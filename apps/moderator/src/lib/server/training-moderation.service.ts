@@ -48,7 +48,20 @@ type FileMetadata = {
  * Ported from the main app's `pickBestTrainingFile` — the scoring, not just "the first row": picking
  * differently shows a moderator a workflow id that belongs to a different attempt.
  */
-function pickBestTrainingFile<T extends { metadata: unknown }>(files: T[]): T | undefined {
+/**
+ * A version's current files, or all of them when none is current. An owner's removed Training Data
+ * (`deletedAt` set) stays readable to moderators until it is purged, but never wins over the
+ * dataset that replaced it.
+ */
+function preferCurrentFiles<T extends { deletedAt?: Date | null }>(files: T[]): T[] {
+  const current = files.filter((file) => file.deletedAt == null);
+  return current.length ? current : files;
+}
+
+function pickBestTrainingFile<T extends { metadata: unknown; deletedAt?: Date | null }>(
+  all: T[]
+): T | undefined {
+  const files = preferCurrentFiles(all);
   if (files.length <= 1) return files[0];
 
   let best: T | undefined;
@@ -449,7 +462,7 @@ async function buildTrainingReviewQueue(): Promise<TrainingReviewQueue> {
   // finished run, and the queue would check a workflow other than the one Approve acts on.
   const files = await dbWrite
     .selectFrom('ModelFile')
-    .select(['id', 'modelVersionId', 'metadata'])
+    .select(['id', 'modelVersionId', 'metadata', 'deletedAt'])
     .where(
       'modelVersionId',
       'in',
@@ -611,7 +624,10 @@ export async function getTrainingVersionDetail(
  * finding a gate — a run waiting on one is by construction the least complete. On a version with two
  * runs the scored picker returns the finished one, and approving would release the wrong workflow.
  */
-function pickGatedTrainingFile<T extends { metadata: unknown }>(files: T[]): T | undefined {
+function pickGatedTrainingFile<T extends { metadata: unknown; deletedAt?: Date | null }>(
+  all: T[]
+): T | undefined {
+  const files = preferCurrentFiles(all);
   const pending = files.filter((file) => {
     const tr = (file.metadata as FileMetadata | null)?.trainingResults;
     return !!tr?.workflowId && !tr?.completedAt;
@@ -623,7 +639,7 @@ function pickGatedTrainingFile<T extends { metadata: unknown }>(files: T[]): T |
 async function getGateTrainingResults(versionId: number): Promise<TrainingResults | null> {
   const files = await dbWrite
     .selectFrom('ModelFile')
-    .select(['id', 'metadata'])
+    .select(['id', 'metadata', 'deletedAt'])
     .where('modelVersionId', '=', versionId)
     .where('type', '=', TRAINING_DATA_FILE_TYPE)
     .orderBy('id', 'asc')
@@ -634,7 +650,7 @@ async function getGateTrainingResults(versionId: number): Promise<TrainingResult
 async function getTrainingResults(versionId: number): Promise<TrainingResults | null> {
   const files = await dbWrite
     .selectFrom('ModelFile')
-    .select(['id', 'metadata'])
+    .select(['id', 'metadata', 'deletedAt'])
     .where('modelVersionId', '=', versionId)
     .where('type', '=', TRAINING_DATA_FILE_TYPE)
     .execute();
@@ -1065,7 +1081,7 @@ async function confirmVersionClaims(
   if (!real.length) return new Set();
   const files = await dbWrite
     .selectFrom('ModelFile')
-    .select(['id', 'modelVersionId', 'metadata'])
+    .select(['id', 'modelVersionId', 'metadata', 'deletedAt'])
     .where(
       'modelVersionId',
       'in',

@@ -434,9 +434,46 @@ const replaceableFileSelect = {
 type ReplaceableFile = Prisma.ModelFileGetPayload<{ select: typeof replaceableFileSelect }>;
 
 /**
- * A new upload behind an existing file becomes a new file record: the old row (and its hashes) is
- * deleted and a new one created in its place, unscanned, so nothing recorded about the old object
- * carries over to the new one.
+ * An owner's Training Data stays on record for moderators when the owner deletes it or uploads new
+ * content behind it: the row is kept with `deletedAt` set, and purge-replaced-files removes the row
+ * and its object later.
+ */
+const keepsRemovedFile = (type: string, isModerator?: boolean) =>
+  type === 'Training Data' && !isModerator;
+
+/**
+ * After commit, best-effort: removes a removed file's stored object and its storage-resolver
+ * registry row. Keyed on the id and url the write actually removed, never a re-read, so a concurrent
+ * url swap cannot point it at an object another row still holds. The registry row is file-keyed
+ * because the version lives on, so the version-keyed deregistration never reaches it.
+ */
+function removeStoredFile(id: number, url: string) {
+  deleteModelFileObject(url)
+    .catch((error) =>
+      logToAxiom({
+        type: 'error',
+        name: 'model-file-delete-s3-object',
+        message: `Failed to delete S3 object for file ${id}`,
+        error,
+      })
+    )
+    .catch(() => undefined);
+  deregisterFileLocationsByFile([id])
+    .catch((error) =>
+      logToAxiom({
+        type: 'error',
+        name: 'model-file-delete-deregister-file-locations',
+        message: `Failed to deregister file locations for file ${id}`,
+        error,
+      })
+    )
+    .catch(() => undefined);
+}
+
+/**
+ * A new upload behind an existing file becomes a new file record, unscanned, so nothing recorded
+ * about the old object carries over to the new one. The old row is deleted with its hashes, or kept
+ * as a removed file (see keepsRemovedFile).
  */
 async function replaceFileContent({
   file,
@@ -481,6 +518,7 @@ async function replaceFileContent({
   // The new file's type can change the version's AIR kind, and the bust after the write derives only
   // the new one. Every time rather than on a type change: the type read above can be stale.
   const oldAirs = await getOrchestratorVersionAirs([file.modelVersionId]);
+  const keep = keepsRemovedFile(file.type, isModerator);
 
   const created = await dbWrite.$transaction(async (tx) => {
     // Lock the version so a training submit or a publish cannot interleave with the swap: both
@@ -497,10 +535,14 @@ async function replaceFileContent({
     assertVersionAcceptsNewUpload(version, file.type);
 
     const removed = await tx.$executeRaw`
-      DELETE FROM "ModelFile" mf
-      USING "ModelVersion" mv, "Model" m
+      ${
+        keep
+          ? Prisma.sql`UPDATE "ModelFile" mf SET "deletedAt" = now() FROM "ModelVersion" mv, "Model" m`
+          : Prisma.sql`DELETE FROM "ModelFile" mf USING "ModelVersion" mv, "Model" m`
+      }
       WHERE mf.id = ${file.id}
         AND mf.url = ${file.url}
+        ${keep ? Prisma.sql`AND mf."deletedAt" IS NULL` : Prisma.empty}
         AND mv.id = mf."modelVersionId"
         AND m.id = mv."modelId"
         ${isModerator ? Prisma.empty : Prisma.sql`AND m."userId" = ${userId}`}
@@ -565,28 +607,9 @@ async function replaceFileContent({
     })
   );
 
-  // Best-effort, after commit. The refcount check inside deleteModelFileObject skips the delete if
-  // any other ModelFile row still references the url.
-  deleteModelFileObject(file.url)
-    .catch((error) =>
-      logToAxiom({
-        type: 'error',
-        name: 'model-file-delete-s3-object',
-        message: `Failed to delete old S3 object for file ${file.id}`,
-        error,
-      })
-    )
-    .catch(() => undefined);
-  deregisterFileLocationsByFile([file.id])
-    .catch((error) =>
-      logToAxiom({
-        type: 'error',
-        name: 'model-file-delete-deregister-file-locations',
-        message: `Failed to deregister file locations for file ${file.id}`,
-        error,
-      })
-    )
-    .catch(() => undefined);
+  // The refcount check inside deleteModelFileObject skips the delete if any other ModelFile row
+  // still references the url.
+  if (!keep) removeStoredFile(file.id, file.url);
 
   return {
     ...file,
@@ -671,7 +694,7 @@ export async function deleteFile({
 
   // Soft for an owner's Training Data so moderators can still audit it; purge-replaced-files
   // removes it later.
-  const softDelete = isTrainingFile && !isModerator;
+  const softDelete = keepsRemovedFile(file.type, isModerator);
   const rows = await dbWrite.$queryRaw<{ modelVersionId: number; modelId: number; url: string }[]>`
     ${
       softDelete
@@ -706,47 +729,9 @@ export async function deleteFile({
   const row = rows[0];
   if (row?.modelVersionId) await deleteFilesForModelVersionCache(row.modelVersionId);
 
-  // Clean up S3 object after DB delete succeeds (best-effort).
-  // Use `row.url` (RETURNING from DELETE) — not the pre-DELETE snapshot — so a
-  // concurrent updateFile that swapped the URL doesn't cause us to delete the
-  // old (still-referenced) object while the row at the new URL is the one
-  // that actually got removed.
-  // Terminal .catch on the chain so an Axiom-side rejection can't leak as
-  // an unhandled rejection in this fire-and-forget path.
-  if (row?.url && !softDelete) {
-    deleteModelFileObject(row.url)
-      .catch((error) =>
-        logToAxiom({
-          type: 'error',
-          name: 'model-file-delete-s3-object',
-          message: `Failed to delete S3 object for file ${id}`,
-          error,
-        })
-      )
-      .catch(() => {});
-  }
-
-  // Post-commit: drop this file's storage-resolver registry row (best-effort).
-  // Deleting one file leaves its model version alive, so the version-keyed
-  // deregistration can never reach this entry — without a file-keyed call the
-  // registry keeps describing a file that no longer exists. Keyed on `id`, the
-  // id the DELETE above actually removed (a returned `row` is the proof it did),
-  // never a re-read. Same fire-and-forget shape as the object cleanup beside it,
-  // with a terminal .catch so an Axiom-side rejection can't leak as an unhandled
-  // rejection. The helper is best-effort and never throws, but the wrapper keeps
-  // a future change from turning a registry blip into a failed delete.
-  if (row && !softDelete) {
-    deregisterFileLocationsByFile([id])
-      .catch((error) =>
-        logToAxiom({
-          type: 'error',
-          name: 'model-file-delete-deregister-file-locations',
-          message: `Failed to deregister file locations for file ${id}`,
-          error,
-        })
-      )
-      .catch(() => undefined);
-  }
+  // `row.url` comes from RETURNING, so a concurrent updateFile that swapped the url cannot make this
+  // delete an object the surviving row still references.
+  if (row && !softDelete) removeStoredFile(id, row.url);
 
   return row ? { modelVersionId: row.modelVersionId, modelId: row.modelId } : undefined;
 }

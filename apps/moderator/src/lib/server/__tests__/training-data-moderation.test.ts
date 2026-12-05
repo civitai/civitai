@@ -84,6 +84,23 @@ beforeEach(() => {
 });
 
 describe('moderateTrainingData', () => {
+  it("gates the current dataset's run, never an owner's replaced dataset's", async () => {
+    serve(204);
+    fileRows.mockResolvedValue([
+      {
+        id: 1,
+        metadata: { trainingResults: { workflowId: '9-20261001000000000-dead' } },
+        deletedAt: new Date(),
+      },
+      { id: 2, metadata: { trainingResults: { workflowId: WF } }, deletedAt: null },
+    ]);
+
+    await moderateTrainingData({ modelVersionId: VERSION, approve: true, moderatorId: MODERATOR });
+
+    expect(gateCalls()).toHaveLength(1);
+    expect(String(gateCalls()[0][0])).toContain(WF);
+  });
+
   it.each([
     [true, 'trainingData:approve'],
     [false, 'trainingData:deny'],

@@ -82,6 +82,26 @@ describe('handleDenyTrainingData', () => {
     );
   });
 
+  it("addresses the gate by the current dataset's run, never an owner's replaced dataset's", async () => {
+    dbMock.dbWrite.modelFile.findMany.mockResolvedValue([
+      { ...trainingFile('wf-replaced'), deletedAt: new Date() },
+      { ...trainingFile('wf-current'), deletedAt: null },
+    ]);
+    getWorkflow.mockResolvedValue({
+      id: 'wf-current',
+      status: 'processing',
+      tags: ['modelVersion:42'],
+    });
+    const fetchMock = vi.fn(async () => ({ ok: true, status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await handleDenyTrainingData({ input: { id: 42 }, moderatorId: 7 });
+
+    expect(gateCalls(fetchMock)[0][0]).toBe(
+      'https://orch.example/v1/manager/workflows/wf-current/moderation-gate'
+    );
+  });
+
   it('records exactly one trainingData:deny activity for the moderator', async () => {
     vi.stubGlobal(
       'fetch',

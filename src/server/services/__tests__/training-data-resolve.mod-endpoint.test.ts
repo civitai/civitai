@@ -38,6 +38,28 @@ beforeEach(() => {
 });
 
 describe('trainingData.resolve', () => {
+  it("resolves the current dataset over an owner's replaced one", async () => {
+    findMany.mockResolvedValue([
+      row({
+        id: 1,
+        url: 's3://bucket/training/replaced.zip',
+        metadata: {},
+        deletedAt: new Date(),
+        ...onModel({}),
+      }),
+      row({ id: 2, url: ZIP_URL, metadata: {}, deletedAt: null, ...onModel({}) }),
+    ]);
+
+    await resolve.handler({ modelVersionId: 123 }, actor);
+
+    expect(resolveDownloadUrl).toHaveBeenCalledWith(
+      2,
+      ZIP_URL,
+      'v_training_data.zip',
+      expect.anything()
+    );
+  });
+
   it('refuses the Training Studio row, whose URL is the selected epoch, and signs nothing', async () => {
     findMany.mockResolvedValue([
       row({

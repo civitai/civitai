@@ -18,6 +18,7 @@ import {
 import { isModelDeletedOrTakenDown } from '~/server/utils/model-withheld';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { getWorkflow } from '~/server/services/orchestrator/workflows';
+import { preferCurrentFiles } from '~/server/schema/model-file.schema';
 import {
   throwBadRequestError,
   throwDbError,
@@ -141,7 +142,10 @@ export const getModelData = async ({ input, ctx }: { input: GetByIdInput; ctx: C
  * a run waiting on a gate is by construction the least complete one. On a version carrying two runs it
  * would hand back the finished one and gate the wrong workflow.
  */
-function pickGatedTrainingFile<T extends { metadata: unknown }>(files: T[]): T | undefined {
+function pickGatedTrainingFile<T extends { metadata: unknown; deletedAt?: Date | null }>(
+  all: T[]
+): T | undefined {
+  const files = preferCurrentFiles(all);
   const pending = files.filter((file) => {
     const tr = ((file.metadata ?? {}) as FileMetadata).trainingResults as
       | TrainingResultsV2
@@ -157,6 +161,7 @@ const getWorkflowFromVersion = async (modelVersionId: number) => {
     where: { modelVersionId, type: 'Training Data' },
     select: {
       metadata: true,
+      deletedAt: true,
       modelVersion: {
         select: {
           trainingStatus: true,
