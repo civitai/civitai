@@ -10,8 +10,8 @@ import {
 
 /**
  * A scan verdict never lifts or lowers an image withheld from moderators without the CSAM grant
- * (`moderatorWithheldSql`): the row is left as stored, and one line names the leg that refused it
- * and the webhook. Run for each leg under both scan webhooks, which share this write.
+ * (`moderatorWithheldSql`): the row only tightens (a higher level, the minor or poi flag), and one
+ * line names the leg that refused it and the webhook. Run for each leg under both scan webhooks, which share this write.
  */
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });

@@ -565,7 +565,8 @@ export type ScanOutcome = {
   /** Present only when the image was audited (i.e. not the `blocked` short-circuit). */
   audit?: Awaited<ReturnType<typeof auditScanResults>>;
   /** The withheld leg that refused this verdict's lift (`unknown` when it could not be read): the
-   *  row is reported as stored, with only the flags and a higher level the verdict adds. */
+   *  row is reported as stored, with only the flags and a higher level the verdict adds (none on
+   *  `unknown`). */
   refused?: ModeratorWithheldLeg | 'unknown';
   /** A refused verdict changed the row's level or flags; `minor` when it set the minor flag. */
   tightened?: { minor: boolean };
@@ -907,7 +908,7 @@ export async function resolveScanOutcome({
   // hash is never replaced on a row the fence may refuse.
   if (lifting && pHash != null)
     await dbWrite.$executeRaw`
-      UPDATE "Image" SET "pHash" = COALESCE("pHash", ${pHash}) WHERE id = ${image.id}
+      UPDATE "Image" SET "pHash" = COALESCE("pHash", ${pHash}) WHERE id = ${image.id} AND "pHash" IS NULL
     `.catch((error: Error) => {
       logToAxiom({
         type: 'error',
@@ -1568,8 +1569,6 @@ export async function applyIngestionSideEffects({
   outcome: ScanOutcome;
 }) {
   if (outcome.refused) {
-    // A refused verdict that raised the level or set a flag is followed into search, its post and the
-    // documents showing it; nothing that follows a lift runs.
     if (outcome.tightened) await followRefusedTightening(image, outcome.tightened);
     return;
   }
