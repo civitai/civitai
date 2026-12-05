@@ -489,6 +489,21 @@ feed-go's public route to the same fixtures.
 TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-storyline-posts.mjs   # from the repo root
 ```
 
+## engaged-models
+
+`engaged-models/*.json` hold `user.getEngagedModelsByIds` (DESIGN.md §33), written by
+`gen-engaged-models.mjs`: per fixture the viewer's id, the input, the two statements Node sends (text,
+arguments and the rows the replica answers with: the engagements and the recommended reviews among the
+ids) and Node's answer as superjson and devalue. The statements (as Kysely compiles them) and the reduce
+are transcriptions; `src/server/services/__tests__/engaged-models.feed-go-golden.test.ts` runs the real
+service, through the real Kysely query functions, over the same rows and requires the same statements
+and bytes. `internal/server/engagedmodels_golden_test.go` holds feed-go's public route to the same
+fixtures.
+
+```bash
+GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-engaged-models.mjs   # from the repo root
+```
+
 ## user-creator
 
 `user-creator/cases.json` holds `user.getCreator` (DESIGN.md §26), written by `gen-user-creator.mjs`
@@ -515,9 +530,10 @@ TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-user-creator.mjs   # f
 `gen-hidden-prefs.mjs` from the REAL `getAllHiddenForUser` (the router's query expression), with the
 cache cluster (the viewer's hidden-preferences hash and the moderated-tags entry, msgpackr-packed as the
 client writes them) and the database replaced by in-memory stores of the case's bytes; every read,
-write and database query each case made is recorded beside Node's superjson answer.
-`internal/server/hiddenprefs_golden_test.go` holds feed-go's SSR serve endpoint to those bytes, and to
-the named hand-back for the compact and field-miss cases.
+write and database query each case made is recorded beside Node's superjson answer. Every spec runs
+in both wire shapes (`<spec>/compact`: the router's `compact: true`).
+`internal/server/hiddenprefs_golden_test.go` holds feed-go's SSR serve endpoint to those bytes in both
+shapes, and to the named hand-back for the field-miss cases.
 
 ```bash
 TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-hidden-prefs.mjs   # from the repo root

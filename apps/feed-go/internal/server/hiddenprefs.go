@@ -26,6 +26,16 @@ const ReasonHiddenPrefsInput = "hidden-prefs-input"
 // never serve another viewer's lists: Node answers.
 const ReasonHiddenPrefsViewer = "hidden-prefs-viewer"
 
+// ReasonHiddenPrefsWireShape: the wire shape the app asks for (SSRHiddenPrefsShapeHeader) is absent or
+// is neither `compact` nor `legacy`.
+const ReasonHiddenPrefsWireShape = "hidden-prefs-wire-shape"
+
+// SSRHiddenPrefsShapeHeader names the wire shape the page's answer takes (the app's
+// FEED_GO_SSR_HIDDEN_PREFS_SHAPE_HEADER): `compact` when the request's own `hiddenPrefsCompact` feature
+// is on (Node's router answers toCompactHiddenPreferences), else `legacy`. The app writes it into the
+// request body's headers itself; it is never forwarded from the page request.
+const SSRHiddenPrefsShapeHeader = "x-feed-go-ssr-hidden-prefs-shape"
+
 // SSRViewerHeader carries the page's own viewer on an SSR serve request whose answer is the viewer's
 // (the app's FEED_GO_SSR_VIEWER_HEADER): the session's user id, or `anon`. The app writes it into the
 // request body's headers itself; it is never forwarded from the page request.
@@ -68,13 +78,12 @@ func (s *Server) ssrComputeHiddenPrefs(ctx context.Context, req ShadowRequest) (
 //
 // Served: a signed-out viewer (the civitai account's hash) and a signed-in session that is not an API
 // key's user or banned, moderators included (the query has no moderator branch), from the two cache
-// entries (hiddenprefs.Serve), in the legacy shape. The compact shape (the `hidden-prefs-compact` flag
-// on) is never asked for: the app evaluates that flag for the request and runs Node's resolver without
-// calling here (prefetchHiddenPreferencesForSsr, `skipped_shape`), so this service reads no flag. The input is
-// none (the procedure takes no input; a page's prefetch sends none). A verified crawler is a signed-out
-// viewer like any other: the answer depends on the user id alone. Handed back by name:
-// ReasonHiddenPrefsInput, `hidden-prefs-banned`, `hidden-prefs-api-key`, ReasonHiddenPrefsViewer and
-// hiddenprefs.Serve's. Never cacheable: no TTL.
+// entries (hiddenprefs.Serve), in the wire shape the app names (SSRHiddenPrefsShapeHeader: the request's
+// own `hiddenPrefsCompact` feature, the object the procedure's context reads), so this service reads no
+// flag. The input is none (the procedure takes no input; a page's prefetch sends none). A verified
+// crawler is a signed-out viewer like any other: the answer depends on the user id alone. Handed back by
+// name: ReasonHiddenPrefsInput, `hidden-prefs-banned`, `hidden-prefs-api-key`, ReasonHiddenPrefsViewer,
+// ReasonHiddenPrefsWireShape and hiddenprefs.Serve's. Never cacheable: no TTL.
 func (s *Server) computeHiddenPrefs(ctx context.Context, r *http.Request) (*computed, error) {
 	if s.HiddenPrefs == nil || s.HiddenPrefs.Cache == nil || s.Resolver == nil {
 		return nil, fallback.New("hidden-prefs-unconfigured")
@@ -108,7 +117,15 @@ func (s *Server) computeHiddenPrefs(ctx context.Context, r *http.Request) (*comp
 	if got := r.Header.Get(SSRViewerHeader); got != want {
 		return nil, fallback.Newf(ReasonHiddenPrefsViewer, "page %q, resolved %q", got, want)
 	}
-	v, err := hiddenprefs.Serve(ctx, s.HiddenPrefs, userID)
+	var compact bool
+	switch r.Header.Get(SSRHiddenPrefsShapeHeader) {
+	case "compact":
+		compact = true
+	case "legacy":
+	default:
+		return nil, fallback.New(ReasonHiddenPrefsWireShape)
+	}
+	v, err := hiddenprefs.Serve(ctx, s.HiddenPrefs, userID, compact)
 	if err != nil {
 		return nil, err
 	}

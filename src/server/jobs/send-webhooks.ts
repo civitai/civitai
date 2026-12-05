@@ -1,23 +1,32 @@
 import { createJob, getJobDate } from './job';
 import { dbWrite } from '~/server/db/client';
+import { logToAxiom } from '~/server/logging/client';
 import { webhookProcessors } from '~/server/webhooks/utils.webhooks';
-import { createLogger } from '~/utils/logging';
+import { buildWebhookRequest, createWebhookDeliverer } from '~/server/webhooks/deliver-webhook';
 import type { Task } from '~/server/utils/concurrency-helpers';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
-import { outboundFetch } from '~/server/utils/fetch-timeout';
-
-const log = createLogger('jobs', 'green');
+import { safeRequest } from '~/server/utils/safe-fetch';
 
 export const sendWebhooksJob = createJob('send-webhooks', '*/1 * * * *', async () => {
   const [lastSent, setLastSent] = await getJobDate('last-sent-webhooks');
 
   const registeredWebhooks = await dbWrite.webhook.findMany({
     where: { active: true },
-    select: { notifyOn: true, url: true },
+    select: { id: true, notifyOn: true, url: true },
   });
 
   const prepTime: Record<string, number> = {};
   const sendingTime: Record<string, number> = {};
+  const { deliver, refusedWebhookIds } = createWebhookDeliverer({
+    send: safeRequest,
+    onRefused: ({ webhookId, code, reason }) =>
+      logToAxiom({
+        type: 'warning',
+        name: 'send-webhooks-refused-target',
+        message: 'Webhook delivery skipped: target is not a public http(s) address',
+        payload: { webhookId, code, reason },
+      }),
+  });
   const tasks: Array<Task> = [];
   if (registeredWebhooks.length > 0) {
     // Enqueue webhook requests
@@ -28,30 +37,11 @@ export const sendWebhooksJob = createJob('send-webhooks', '*/1 * * * *', async (
       for (const webhook of registeredWebhooks) {
         if (!webhook.notifyOn.includes(type)) continue;
 
-        let requestUrl = webhook.url;
-        const headers: HeadersInit = { 'Content-Type': 'application/json' };
-
-        const url = new URL(webhook.url);
-        const { username, password } = url;
-        if (username || password) {
-          requestUrl = requestUrl.replace(`${username}:${password}@`, '');
-          headers['Authorization'] = `Basic ${Buffer.from(`${username}:${password}`).toString(
-            'base64'
-          )}`;
-        }
-
         for (const item of data) {
+          const request = buildWebhookRequest(webhook.url, type, item);
           tasks.push(async () => {
             const sendStart = Date.now();
-            await outboundFetch(requestUrl, {
-              timeoutMs: 15_000,
-              method: 'POST',
-              body: JSON.stringify({
-                event: type,
-                data: item,
-              }),
-              headers,
-            });
+            if (!(await deliver(webhook.id, request))) return;
             sendingTime[type] ??= 0;
             sendingTime[type] += Date.now() - sendStart;
           });
@@ -72,5 +62,6 @@ export const sendWebhooksJob = createJob('send-webhooks', '*/1 * * * *', async (
   return {
     prepTime,
     sendingTime,
+    refusedWebhookIds: [...refusedWebhookIds],
   };
 });
