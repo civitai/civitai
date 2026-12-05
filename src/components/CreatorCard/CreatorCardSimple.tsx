@@ -16,7 +16,6 @@ import {
 import { DomainLinkIcons } from '~/components/DomainIcon/DomainLinkIcons';
 import { RankBadge } from '~/components/Leaderboard/RankBadge';
 import { UserAvatarBase, UserProfileLink } from '~/components/UserAvatar/UserAvatarBase';
-import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { constants, creatorCardStatsDefaults } from '~/server/common/constants';
 import type { UserWithCosmetics } from '~/server/selectors/user.selector';
 import { formatDate } from '~/utils/date-helpers';
@@ -85,12 +84,8 @@ const CreatorCardSimpleContent = ({
   } as unknown as UserCreator;
 
   const creator = data || defaultData;
-  const currentUser = useCurrentUser();
 
   if (!creator || user.id === -1) return null;
-
-  // A mod's click on the avatar opens the profile picture, so only the name links to the profile.
-  const modPicture = !!currentUser?.isModerator && !!creator.profilePicture?.id;
 
   // Not compatible with multiple badges, but should work fine for our use-case
   const cosmetics = uniqBy(
@@ -209,47 +204,47 @@ const CreatorCardSimpleContent = ({
                 <Box
                   style={{ minWidth: 0, flex: `1 1 ${NAME_SIDE_MIN_WIDTH}px`, overflow: 'hidden' }}
                 >
-                  <UserProfileLink user={creator} linkToProfile={!modPicture}>
-                    <Group wrap="nowrap">
-                      <Box className={classes.avatar}>
-                        <UserAvatarBase
-                          size="lg"
-                          avatarProps={{
-                            size: 60,
-                            style: {
-                              minHeight: '100%',
-                              objectFit: 'cover',
-                            },
-                          }}
-                          user={creatorWithCosmetics}
-                          withShowcaseHat
-                          modPictureLink
+                  {/* Avatar and name link separately: a mod's avatar click opens the profile picture. */}
+                  <Group wrap="nowrap">
+                    <Box className={classes.avatar}>
+                      <UserAvatarBase
+                        size="lg"
+                        avatarProps={{
+                          size: 60,
+                          style: {
+                            minHeight: '100%',
+                            objectFit: 'cover',
+                          },
+                        }}
+                        user={creatorWithCosmetics}
+                        withShowcaseHat
+                        linkToProfile
+                        modPictureLink
+                      />
+                    </Box>
+                    <Stack gap={0} ml={70} style={{ minWidth: 0 }}>
+                      <UserProfileLink user={creator} linkToProfile>
+                        <Username
+                          username={creator?.username}
+                          deletedAt={creator?.deletedAt}
+                          cosmetics={cosmetics ?? []}
+                          size="md"
+                          badgeSize={0}
                         />
-                      </Box>
-                      <Stack gap={0} ml={70} style={{ minWidth: 0 }}>
-                        <UserProfileLink user={creator} linkToProfile={modPicture}>
-                          <Username
-                            username={creator?.username}
-                            deletedAt={creator?.deletedAt}
-                            cosmetics={cosmetics ?? []}
-                            size="md"
-                            badgeSize={0}
-                          />
-                        </UserProfileLink>
-                        {!!subText ? (
-                          <>{subText}</>
-                        ) : (
-                          <>
-                            {creator.createdAt && (
-                              <Text size="xs" lh={1} lineClamp={1} className="text-white/75">
-                                Joined {formatDate(creator.createdAt)}
-                              </Text>
-                            )}
-                          </>
-                        )}
-                      </Stack>
-                    </Group>
-                  </UserProfileLink>
+                      </UserProfileLink>
+                      {!!subText ? (
+                        <>{subText}</>
+                      ) : (
+                        <>
+                          {creator.createdAt && (
+                            <Text size="xs" lh={1} lineClamp={1} className="text-white/75">
+                              Joined {formatDate(creator.createdAt)}
+                            </Text>
+                          )}
+                        </>
+                      )}
+                    </Stack>
+                  </Group>
                 </Box>
                 {actions ? (
                   <Box style={{ flexShrink: 0, marginLeft: 'auto' }}>{actions(creator)}</Box>

@@ -31,6 +31,7 @@ import {
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { RoutedDialogLink } from '~/components/Dialog/RoutedDialogLink';
+import { modPictureIdOf } from '~/components/UserAvatar/mod-picture-link';
 import { useViewerBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import {
@@ -160,9 +161,7 @@ export function UserAvatarBase({
   // as no picture so we fall back to user.image below instead of rendering a broken img.
   const hasValidProfilePicture = !!image?.id && !isBlobUrl(image?.url);
   const decoration = withDecorations ? shownDecorationFrame(avatarUser) : undefined;
-  // Mods open the picture itself (to rate or moderate it), including one hidden from them.
-  const modPictureId =
-    modPictureLink && currentUser?.isModerator && !userDeleted && image?.id ? image.id : undefined;
+  const modPictureId = modPictureIdOf({ modPictureLink, viewer: currentUser, user: avatarUser });
 
   const showcaseHat =
     withShowcaseHat && !userDeleted ? (avatarUser as ShowcaseUser).showcaseHat : undefined;
