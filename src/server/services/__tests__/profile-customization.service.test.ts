@@ -345,6 +345,20 @@ describe('getProfileCustomization', () => {
     expect(moderator.background).toMatchObject({ id: 70 });
   });
 
+  it('🔴 tells its owner only that a background is held for review, not why', async () => {
+    tier = 'gold';
+    stored({ backgroundImage: scannedImage(NsfwLevel.PG, { needsReview: 'poi' }) });
+    const owner = await getProfileCustomization({ userId: OWNER, viewerId: OWNER });
+    expect(owner.background).toMatchObject({ id: 70, needsReview: 'review' });
+    expect(owner.stored?.backgroundImage).toMatchObject({ id: 70, needsReview: 'review' });
+    const moderator = await getProfileCustomization({
+      userId: OWNER,
+      viewerId: OWNER,
+      isModerator: true,
+    });
+    expect(moderator.background).toMatchObject({ id: 70, needsReview: 'poi' });
+  });
+
   it('withholds an unscanned background from visitors but not from its owner', async () => {
     tier = 'gold';
     stored({ backgroundImage: scannedImage(NsfwLevel.PG, { ingestion: 'Pending' }) });

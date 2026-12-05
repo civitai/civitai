@@ -160,7 +160,7 @@ func TestBuildFilters(t *testing.T) {
 	cutoff := time.Date(2026, 5, 15, 12, 0, 0, 0, time.UTC)
 	stmt := build(t, PageQuery{
 		Take: 10, Sort: SortMostDiscussed, BrowsingLevel: 3, ViewerID: 7, Archived: true, DisableMinor: true,
-		ExcludedTagIDs: []int{4}, TagID: 9, FromPlatform: true, TargetUserID: 8, Types: []string{"Checkpoint", "LORA"},
+		ExcludedTagIDs: []int{4}, TagIDs: []int{9}, FromPlatform: true, TargetUserID: 8, Types: []string{"Checkpoint", "LORA"},
 		PeriodCutoff: cutoff, AllowCommercialUse: []string{"Sell"}, AllowDerivatives: &no, AllowDifferentLicense: &yes,
 		AllowNoCredit: &no, CheckpointType: "Merge", EarlyAccess: true, PaidAccess: true, HidePaid: true, OnSale: true,
 		ExcludedUserIDs: []int{3}, FileFormats: []string{"SafeTensor", "GGUF"},

@@ -755,6 +755,7 @@ describe('archiveStudioDataset for an in-app trainer run', () => {
     ['another user’s', sourceFile({ modelVersion: { model: { userId: 6 } } })],
     ['another run’s', sourceFile({ metadata: { trainingResults: { workflowId: 'wf-2' } } })],
     ['a purged', sourceFile({ dataPurged: true })],
+    ['an owner-deleted', sourceFile({ deletedAt: new Date() })],
     ['an empty', sourceFile({ sizeKB: 0 })],
     ['a non-dataset', sourceFile({ type: 'Model' })],
     [
@@ -853,6 +854,7 @@ describe('archiveStudioDataset for an in-app trainer run', () => {
         where: {
           modelVersionId: { in: [60, 80] },
           type: 'Training Data',
+          deletedAt: null,
           metadata: { path: ['trainingResults', 'workflowId'], equals: 'wf-1' },
         },
       });
@@ -912,8 +914,11 @@ describe('archiveStudioDataset for an in-app trainer run', () => {
       expect(swaps()[0].data.metadata).toMatchObject({ datasetArchive: { sourceFileId: 33 } });
     });
 
-    it('still copies nothing the run does not own', async () => {
-      byRun(sourceFile({ modelVersion: { model: { userId: 6 } } }));
+    it.each([
+      ['the run does not own', sourceFile({ modelVersion: { model: { userId: 6 } } })],
+      ['the owner deleted', sourceFile({ deletedAt: new Date() })],
+    ])('still copies nothing %s', async (_, source) => {
+      byRun(source);
       getWorkflow.mockRejectedValue(new TRPCError({ code: 'NOT_FOUND' }));
 
       await expect(archiveStudioDataset(7)).resolves.toMatchObject({

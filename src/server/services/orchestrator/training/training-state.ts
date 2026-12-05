@@ -178,7 +178,7 @@ export async function resolveTrainingRun({
       flags: true,
       model: { select: { userId: true, name: true, status: true, mode: true } },
       files: {
-        where: { type: 'Training Data' },
+        where: { type: 'Training Data', deletedAt: null },
         select: { id: true, type: true, metadata: true, sizeKB: true },
       },
     },

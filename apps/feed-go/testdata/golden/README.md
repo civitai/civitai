@@ -433,7 +433,24 @@ read's connection and the cache cluster (the builder's fetch for this cache is t
 script's header). `src/server/__tests__/feed-go-user-creator.test.ts` runs both again through the real
 cache builder over the shared redis mock. `internal/server/usercreator_golden_test.go` holds feed-go to
 the hit's bytes from the same entry, and to the named hand-back for the moderator and username cases.
+The `signed-out` case (no session, the model page's `{ id }` input) is the page prefetch the SSR serve
+endpoint serves (DESIGN.md §26.5) and the public route hands back; its answer is the same as a signed-in
+viewer's, which the generator records rather than assumes.
 
 ```bash
 TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-user-creator.mjs   # from the repo root
+```
+
+## hidden-prefs
+
+`hidden-prefs/cases.json` holds `hiddenPreferences.getHidden` (DESIGN.md §27), written by
+`gen-hidden-prefs.mjs` from the REAL `getAllHiddenForUser` (the router's query expression), with the
+cache cluster (the viewer's hidden-preferences hash and the moderated-tags entry, msgpackr-packed as the
+client writes them) and the database replaced by in-memory stores of the case's bytes; every read,
+write and database query each case made is recorded beside Node's superjson answer.
+`internal/server/hiddenprefs_golden_test.go` holds feed-go's SSR serve endpoint to those bytes, and to
+the named hand-back for the compact and field-miss cases.
+
+```bash
+TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-hidden-prefs.mjs   # from the repo root
 ```

@@ -225,7 +225,7 @@ describe('training.moveAsset — approved checkpoint of an owned run', () => {
         trainingStatus: true,
         flags: true,
         model: { select: { userId: true } },
-        files: { where: { type: 'Training Data' }, select: { metadata: true } },
+        files: { where: { type: 'Training Data', deletedAt: null }, select: { metadata: true } },
       },
     });
     expect(mockGetToken).toHaveBeenCalledWith(OWNER, undefined, {

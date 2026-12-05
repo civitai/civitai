@@ -17,6 +17,8 @@ import {
   DOWNLOAD_SCOPE_REFUSED,
 } from '~/server/utils/download-credential-gate';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { isRedCapableHost } from '~/server/utils/server-domain';
+import { resolveActorFor } from '~/utils/resolve-attribution';
 
 const schema = z.object({
   fileId: z.preprocess((val) => Number(val), z.number()),
@@ -83,6 +85,8 @@ export default PublicEndpoint(
       userId: user?.id,
       ownerView: credential.ownerView,
       isModerator: user?.isModerator,
+      redCapable: isRedCapableHost(req.headers.host),
+      attribution: { caller: 'download-route', actor: resolveActorFor(user) },
     });
 
     if (!file) return notFound(req, res, 'File not found');

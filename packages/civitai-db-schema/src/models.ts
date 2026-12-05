@@ -1297,6 +1297,7 @@ export interface ModelFile {
   visibility: ModelFileVisibility;
   dataPurged: boolean;
   replacedAt: Date | null;
+  deletedAt: Date | null;
 }
 
 export interface File {

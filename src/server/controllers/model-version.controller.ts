@@ -275,7 +275,12 @@ const loadModelVersion = async ({
             meta: true,
           },
         },
-        files: withFiles ? { select: modelFileSelect, where: { replacedAt: null } } : false,
+        files: withFiles
+          ? {
+              select: modelFileSelect,
+              where: { replacedAt: null, deletedAt: ctx.user?.isModerator ? undefined : null },
+            }
+          : false,
         posts: withFiles ? { select: { id: true, userId: true } } : false,
         requireAuth: true,
         settings: true,
@@ -1628,6 +1633,7 @@ export async function publishPrivateModelVersionHandler({
         },
       },
       files: {
+        where: { deletedAt: null },
         select: {
           id: true,
           metadata: true,
