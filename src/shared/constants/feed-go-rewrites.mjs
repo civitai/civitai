@@ -17,6 +17,9 @@ export const FEED_GO_REWRITE_PROCEDURES = [
   'model.getActiveSales',
   'modelVersion.donationGoal',
   'storyline.getForPosts',
+  'placement.getStickerPlacementsAndCounts',
+  'tag.getVotableTags',
+  'user.getEngagedModelsByIds',
 ];
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);

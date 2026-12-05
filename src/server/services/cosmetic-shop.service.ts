@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { ImageSort } from '~/server/common/enums';
-import { imageForViewer } from '~/shared/utils/image-blocked';
+import { moderatorEditorCover, type EditorViewer } from '~/server/common/image-visibility';
+import { strangerCoverPicker } from '~/server/services/collection-cover-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import {
@@ -515,7 +516,7 @@ export async function applyCosmeticShopItemContentChange({
   return true;
 }
 
-export const getShopSections = async (input: GetAllCosmeticShopSections) => {
+export const getShopSections = async (input: GetAllCosmeticShopSections, viewer: EditorViewer) => {
   const where: Prisma.CosmeticShopSectionFindManyArgs['where'] = {};
 
   if (input.title) {
@@ -550,19 +551,22 @@ export const getShopSections = async (input: GetAllCosmeticShopSections) => {
     },
   });
 
-  return sections.map((section) => ({
-    ...section,
-    image: !!section.image
-      ? {
-          ...section.image,
-          meta: section.image.meta as ImageMetaProps,
-          metadata: section.image.metadata as MixedObject,
-        }
-      : section.image,
-  }));
+  return sections.map((section) => {
+    const image = moderatorEditorCover(section.image, viewer);
+    return {
+      ...section,
+      image: image
+        ? {
+            ...image,
+            meta: image.meta as ImageMetaProps,
+            metadata: image.metadata as MixedObject,
+          }
+        : image,
+    };
+  });
 };
 
-export const getSectionById = async ({ id }: GetByIdInput) => {
+export const getSectionById = async ({ id }: GetByIdInput, viewer: EditorViewer) => {
   const sectionFindArgs = {
     where: { id },
     select: {
@@ -589,6 +593,7 @@ export const getSectionById = async ({ id }: GetByIdInput) => {
     return dbWrite.cosmeticShopSection.findUniqueOrThrow(sectionFindArgs);
   });
   const sold = await getSoldCounts(section.items.map((i) => i.shopItem.id));
+  const image = moderatorEditorCover(section.image, viewer);
 
   return {
     ...section,
@@ -596,13 +601,13 @@ export const getSectionById = async ({ id }: GetByIdInput) => {
       ...i,
       shopItem: withSoldCount(i.shopItem, sold.get(i.shopItem.id) ?? 0),
     })),
-    image: !!section.image
+    image: image
       ? {
-          ...section.image,
-          meta: section.image.meta as ImageMetaProps,
-          metadata: section.image.metadata as MixedObject,
+          ...image,
+          meta: image.meta as ImageMetaProps,
+          metadata: image.metadata as MixedObject,
         }
-      : section.image,
+      : image,
   };
 };
 
@@ -631,12 +636,13 @@ async function assertSectionPlaceable(items: number[]) {
 
 export const upsertCosmeticShopSection = async ({
   userId,
+  asOwner,
   tracker,
   id,
   items,
   image, // TODO
   ...cosmeticShopSection
-}: UpsertCosmeticShopSectionInput & { userId: number; tracker?: Tracker }) => {
+}: UpsertCosmeticShopSectionInput & { userId: number; asOwner: boolean; tracker?: Tracker }) => {
   if (items?.length) await assertSectionPlaceable(items);
 
   const shouldCreateImage = image && !image.id;
@@ -727,7 +733,7 @@ export const upsertCosmeticShopSection = async ({
     });
   }
 
-  return getSectionById({ id });
+  return getSectionById({ id }, { userId, asOwner });
 };
 
 /** The sections a shop item is placed in, for the review drawer's section picker. */
@@ -1174,9 +1180,10 @@ export const getShopSectionsWithItems = async ({
         ...section,
         items: section.items.filter((item) => !isEventShopItemData(item.shopItem.cosmetic?.data)),
       }));
-  const sold = await getSoldCounts(
-    visibleSections.flatMap((s) => s.items.map((i) => i.shopItem.id))
-  );
+  const [sold, strangerCover] = await Promise.all([
+    getSoldCounts(visibleSections.flatMap((s) => s.items.map((i) => i.shopItem.id))),
+    strangerCoverPicker(visibleSections.map((s) => s.image)),
+  ]);
 
   return (
     visibleSections
@@ -1196,16 +1203,13 @@ export const getShopSectionsWithItems = async ({
             ),
           },
         })),
-        image: !!section.image
-          ? imageForViewer(
-              {
-                ...section.image,
-                meta: section.image.meta as ImageMetaProps,
-                metadata: section.image.metadata as MixedObject,
-              },
-              false
-            )
-          : section.image,
+        image: section.image
+          ? strangerCover({
+              ...section.image,
+              meta: section.image.meta as ImageMetaProps,
+              metadata: section.image.metadata as MixedObject,
+            })
+          : null,
       }))
   );
 };

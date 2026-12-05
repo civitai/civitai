@@ -31,7 +31,7 @@ var wantNowReads = map[string]int{
 	"hydrate/official.go":              1, // the official-models entry's TTL
 	"hydrate/ordered.go":               1, // cache-entry staleness
 	"hydrate/showcase.go":              1, // the version showcase's staleness
-	"modelfeed/assoc.go":               1, // the promotions window
+	"modelfeed/assoc.go":               2, // the promotions window; the neutral face's version numbering
 	"modelfeed/featured.go":            1, // the featured-models entry's staleness
 	"modelfeed/personal_lead_page1.go": 1, // the personal-lead candidate list's staleness
 	"modelfeed/serve.go":               1, // model.getAll's time filters
@@ -40,6 +40,9 @@ var wantNowReads = map[string]int{
 	"server/commentv3.go":              1, // commentv3.getSection: the showcase window (commentv3.ShowcaseMayBeLive)
 	"server/usercreator.go":            1, // user.getCreator: the showcase window (commentv3.ShowcaseMayBeLive)
 	"server/activesales.go":            1, // model.getActiveSales: the instant the sale windows are read at
+	"server/storylineposts.go":         1, // storyline.getForPosts: chapter 1's publication (getStorylineRootHiddenReason)
+	"server/votabletags.go":            1, // tag.getVotableTags: the instant the vote cutoff is computed at
+	"server/donationgoal.go":           1, // modelVersion.donationGoal: the release time and the gate's window
 	"v1models/build.go":                1, // /api/v1/models time filters
 }
 

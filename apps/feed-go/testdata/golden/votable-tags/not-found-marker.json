@@ -1,0 +1,115 @@
+{
+  "name": "not-found-marker",
+  "now": "2026-12-04T12:00:00.000Z",
+  "viewer": {
+    "id": 7001
+  },
+  "music": false,
+  "request": {
+    "input": "{\"json\":{\"id\":4310004,\"type\":\"image\",\"authed\":true}}"
+  },
+  "redis": {
+    "packed": {
+      "packed:caches:image-tags:4310004": {
+        "value": {
+          "imageId": 4310004,
+          "notFound": true,
+          "cachedAt": {
+            "$date": "2026-12-04T11:30:00.000Z"
+          }
+        },
+        "packed": "3gADp2ltYWdlSWTOAEHD9Khub3RGb3VuZMOoY2FjaGVkQXTW/2sSpDg="
+      }
+    },
+    "hiddenPrefs": {
+      "key": "packed:user:7001:hidden-prefs",
+      "fields": {
+        "blocked-by-users-2": "kd4AAqJpZM0jK6h1c2VybmFtZah1c2VyOTAwMw=="
+      }
+    }
+  },
+  "blockedBy": [
+    9003
+  ],
+  "statements": [
+    {
+      "name": "visibility",
+      "sql": "\n    SELECT i.id, i.\"userId\", i.\"nsfwLevel\", i.\"postId\", i.ingestion::text AS ingestion,\n      i.\"blockedFor\", NULL::boolean AS \"visibleSignedOut\"\n    FROM \"Image\" i\n    LEFT JOIN \"Post\" p ON p.id = i.\"postId\"\n    WHERE i.id = $1 AND ((i.id)::text NOT IN (SELECT listed.id FROM (\n    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id\n    FROM \"CsamReport\" lr\n    CROSS JOIN LATERAL jsonb_array_elements(\n      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END\n    ) le\n  ) listed\n  WHERE listed.id IS NOT NULL) OR i.\"userId\" = $2) AND (i.\"needsReview\" IS NULL AND (\n    \"i\".\"ingestion\" = $3::\"ImageIngestionStatus\"\n    OR (\n      \"i\".\"nsfwLevelLocked\" = TRUE\n      AND \"i\".\"ingestion\" NOT IN ($4::\"ImageIngestionStatus\",$5::\"ImageIngestionStatus\")\n      AND NOT (\n        \"i\".\"ingestion\" = $6::\"ImageIngestionStatus\"\n        AND (\n          COALESCE(\"i\".\"metadata\"->>'nsfwLevelReason', '') = $7\n          OR (\n  COALESCE(\"i\".\"scanJobs\"->'error'->>'failureClass', '') = $8\n  OR COALESCE(\"i\".\"scanJobs\"->'lastFailure'->>'failureClass', '') = $9\n  OR COALESCE(\"i\".\"scanJobs\"->'permanentFailure' = 'true'::jsonb, FALSE)\n)\n        )\n      )\n    )\n  ) OR i.\"userId\" = $10) AND (\n      p.\"publishedAt\" < now()\n      OR p.\"userId\" = $11\n      \n      OR (i.\"postId\" IS NULL AND i.\"userId\" = $12)\n      OR (i.\"postId\" IS NULL AND EXISTS (\n        SELECT 1 FROM \"Article\" a\n        WHERE (a.\"coverId\" = i.id OR a.\"bannerId\" = i.id)\n          AND a.status = 'Published'\n          AND a.\"publishedAt\" IS NOT NULL\n          AND a.ingestion = 'Scanned'\n          AND (a.availability != 'Private' OR a.\"userId\" = $13)\n      ))\n      OR (i.\"postId\" IS NULL AND (\n        EXISTS (\n          SELECT 1 FROM \"ImageConnection\" ic\n          JOIN \"Bounty\" b ON b.id = ic.\"entityId\"\n          WHERE ic.\"imageId\" = i.id\n            AND ic.\"entityType\" = 'Bounty'\n            AND (b.availability != 'Private' OR b.\"userId\" = $14)\n        )\n        OR EXISTS (\n          SELECT 1 FROM \"ImageConnection\" ic\n          JOIN \"BountyEntry\" be ON be.id = ic.\"entityId\"\n          JOIN \"Bounty\" b ON b.id = be.\"bountyId\"\n          WHERE ic.\"imageId\" = i.id\n            AND ic.\"entityType\" = 'BountyEntry'\n            AND (b.availability != 'Private' OR b.\"userId\" = $15)\n        )\n      ))\n      \n    ) AND (i.\"postId\" IS NULL OR p.\"availability\" != 'Private' OR p.\"userId\" = $16) AND (\"p\".\"userId\" = $17 OR NOT EXISTS (\n    SELECT 1 FROM \"ModelVersion\" pmv\n    JOIN \"Model\" pm ON pm.id = pmv.\"modelId\"\n    WHERE pmv.id = \"p\".\"modelVersionId\" AND NOT (\"pm\".poi IS NOT TRUE OR \"pm\".\"userId\" = $18)\n  )) AND (i.\"nsfwLevel\" != $19 OR i.\"userId\" = $20) AND (i.\"nsfwLevel\" != 0 OR i.\"userId\" = $21) AND (i.\"acceptableMinor\" = FALSE OR i.\"userId\" = $22) AND (i.\"needsReview\" IS NULL OR i.\"needsReview\" NOT IN ($23,$24) OR i.\"userId\" = $25) AND (NOT ((COALESCE(i.\"minor\", FALSE)) AND (i.\"nsfwLevel\" IS NULL OR i.\"nsfwLevel\" = 0 OR i.\"nsfwLevel\" >= $26)) OR i.\"userId\" = $27) AND (i.\"blockedFor\" IS NULL OR i.\"userId\" = $28) AND ((i.\"nsfwLevel\" & $29) = 0 OR NOT i.\"modelRestricted\" OR i.\"userId\" = $30) AND NOT ((EXISTS (SELECT 1 FROM \"ServiceDealFileEntry\" d WHERE d.\"imageId\" = \"i\".\"id\") OR EXISTS (SELECT 1 FROM \"ServiceDealFile\" d WHERE d.\"imageId\" = \"i\".\"id\") OR EXISTS (SELECT 1 FROM \"Image\" si WHERE si.id = \"i\".\"id\" AND (EXISTS (SELECT 1 FROM \"ServiceDealFileEntry\" d WHERE d.\"scanKey\" = si.url) OR EXISTS (SELECT 1 FROM \"ServiceDealFile\" d WHERE d.\"scanKey\" = si.url)))) OR EXISTS (SELECT 1 FROM \"ServiceDealReviewImage\" ri WHERE ri.\"imageId\" = \"i\".\"id\")) AND (i.\"type\" != 'audio' OR i.\"userId\" = $31)\n  ",
+      "args": [
+        4310004,
+        7001,
+        "Scanned",
+        "Blocked",
+        "NotFound",
+        "Error",
+        "Knights Vote",
+        "permanent",
+        "permanent",
+        7001,
+        7001,
+        7001,
+        7001,
+        7001,
+        7001,
+        7001,
+        7001,
+        7001,
+        32,
+        7001,
+        7001,
+        7001,
+        "csam",
+        "minor",
+        7001,
+        4,
+        7001,
+        7001,
+        60,
+        7001,
+        7001
+      ],
+      "columns": [
+        "id",
+        "userId",
+        "nsfwLevel",
+        "postId",
+        "ingestion",
+        "blockedFor",
+        "visibleSignedOut"
+      ],
+      "rows": [
+        [
+          4310004,
+          9001,
+          1,
+          4319000,
+          "Scanned",
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "name": "votes",
+      "sql": "select \"tagId\", \"vote\" from \"TagsOnImageVote\" where \"imageId\" = $1 and \"userId\" = $2",
+      "args": [
+        4310004,
+        7001
+      ],
+      "columns": [
+        "tagId",
+        "vote"
+      ],
+      "rows": [
+        [
+          5,
+          1
+        ]
+      ]
+    }
+  ],
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":[]}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[[]]\"}}"
+  }
+}

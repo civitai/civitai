@@ -42,6 +42,7 @@ import { resolveScanOutcome, type ScanImage } from '../image-scan-pipeline';
 import { getImagesModRules } from '~/server/services/image.service';
 import { createNotification } from '~/server/services/notification.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { WITHHELD_RULE_ON_IMAGE_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 
 const holder = vi.hoisted(() => ({ db: null as unknown as PGlite }));
 
@@ -91,6 +92,7 @@ beforeAll(async () => {
       "archivedAt" timestamp(3)
     );
   `);
+  await holder.db.exec(WITHHELD_RULE_ON_IMAGE_SQL);
 });
 
 const runOnPglite = async (strings: TemplateStringsArray, values: unknown[]) => {

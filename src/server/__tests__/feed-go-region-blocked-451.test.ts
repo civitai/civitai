@@ -120,16 +120,21 @@ describe('feed-go region-blocked golden: the app answer on every route feed-go a
         'active-sales',
         'as-posts',
         'comment-section',
+        'engaged-models',
+        'donation-goal',
         'home-block',
         'infinite',
         'model-getall',
         'remix-gallery-cards',
         'remix-gallery-visibility',
         'resource-select',
+        'sticker-placements',
+        'storyline-posts',
         'user-creator',
         'v1-images',
         'v1-models',
         'v1-models-id',
+        'votable-tags',
       ].sort()
     );
   });

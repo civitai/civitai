@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 
 /** A Training Studio publish leaves a `Training Data` row whose URL is the trained model;
@@ -128,6 +129,21 @@ describe('trainingData.resolve', () => {
       url: 'https://signed/url',
     });
   });
+
+  it('refuses any row on a weights-locked version, and signs nothing', async () => {
+    findMany.mockResolvedValue([
+      row({
+        url: ZIP_URL,
+        metadata: {},
+        modelVersion: { meta: null, flags: ModelVersionFlag.WeightsLocked, model: { meta: null } },
+      }),
+    ]);
+
+    await expect(resolve.handler({ modelVersionId: 3407557 }, actor)).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    expect(resolveDownloadUrl).not.toHaveBeenCalled();
+  });
 });
 
 // resolve is a moderator read and must still see owner-deleted files; Postgres, so an added
@@ -137,7 +153,7 @@ describe('trainingData.resolve on a file its owner deleted', () => {
   beforeAll(async () => {
     h = await startPglitePrisma(`
       CREATE TABLE "Model" (id int PRIMARY KEY, meta jsonb DEFAULT '{}');
-      CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int, meta jsonb DEFAULT '{}');
+      CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int, meta jsonb DEFAULT '{}', flags int DEFAULT 0);
       CREATE TABLE "ModelFile" (
         id int PRIMARY KEY, "modelVersionId" int, url text, name text, type text, metadata jsonb,
         "dataPurged" bool DEFAULT false, "deletedAt" timestamp(3)

@@ -183,6 +183,8 @@ import {
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
 import { assertNoFailedScanFiles } from '~/server/utils/failed-scan';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
+import { WEIGHTS_LOCKED_REPLACE_REFUSAL } from '~/server/utils/model-version-gates';
 import {
   assertFileTypeChangeAllowed,
   assertFormatChangeAllowed,
@@ -227,7 +229,13 @@ import {
 import type { ImageMetadata } from '~/server/schema/media.schema';
 import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { flagImagesOnRestrictedVersions } from '~/server/services/restricted-images.service';
-import { hasCompleteSfwFace, resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import {
+  hasCompleteSfwFace,
+  type ModelFaceSite,
+  showsSfwFace,
+  withServedModelNames,
+} from '~/shared/utils/model-sfw-face';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 
 export const getModelVersionRunStrategies = async ({
   modelVersionId,
@@ -254,14 +262,15 @@ export const getVersionById = async <TSelect extends Prisma.ModelVersionSelect>(
 export const getVersionsByIds = async ({
   ids,
   browsingLevel,
+  site,
   viewer,
 }: {
   ids: number[];
   browsingLevel?: number;
+  site: ModelFaceSite;
   viewer: Parameters<typeof filterViewableModelVersions>[1];
 }) => {
   if (ids.length === 0) return [];
-  const showSfwFace = showsSfwFace(browsingLevel);
 
   const results = await dbRead.modelVersion.findMany({
     where: { id: { in: ids } },
@@ -274,7 +283,6 @@ export const getVersionsByIds = async ({
           ...modelVersionVisibilitySelect.model.select,
           id: true,
           name: true,
-          sfwName: true,
           minor: true,
           sfwOnly: true,
         },
@@ -282,15 +290,21 @@ export const getVersionsByIds = async ({
     },
   });
 
-  return (await filterViewableModelVersions(results, viewer)).map((v) => ({
+  const versions = (await filterViewableModelVersions(results, viewer)).map((v) => ({
     id: v.id,
     name: v.name,
     baseModel: v.baseModel,
     modelId: v.model.id,
-    modelName: resolveModelFace(v.model, showSfwFace).name,
+    modelName: v.model.name,
     minor: v.model.minor,
     sfwOnly: v.model.sfwOnly,
   }));
+  const served = await getServedModelNames(
+    versions.map((v) => v.modelId),
+    site,
+    showsSfwFace(browsingLevel)
+  );
+  return withServedModelNames(versions, served, { id: 'id', name: 'name' });
 };
 
 export const getDefaultModelVersion = async ({
@@ -1682,9 +1696,14 @@ export const deleteVersionById = async ({
 
   const version = await dbWrite.$transaction(async (tx) => {
     // Locked, so a run can't enter a locked status between this check and the delete.
-    const [run] = await tx.$queryRaw<{ trainingStatus: TrainingStatus | null }[]>`
-      SELECT "trainingStatus" FROM "ModelVersion" WHERE id = ${id} FOR UPDATE
+    const [run] = await tx.$queryRaw<{ trainingStatus: TrainingStatus | null; flags: number }[]>`
+      SELECT "trainingStatus", flags FROM "ModelVersion" WHERE id = ${id} FOR UPDATE
     `;
+    // The lock stops the owner pulling the weights; it never blocks a moderator's removal.
+    if (run && !isModerator && isWeightsLocked(run.flags))
+      throw throwBadRequestError(
+        "This version's weights are locked, so it can't be deleted until a moderator unlocks them."
+      );
     if (
       !isModerator &&
       run?.trainingStatus &&
@@ -3472,7 +3491,12 @@ export const setLinkedComponents = async ({ id, components }: SetLinkedComponent
 };
 
 export const addLinkedComponent = async (
-  input: AddLinkedComponentInput & { userId: number; isModerator?: boolean }
+  input: AddLinkedComponentInput & {
+    userId: number;
+    isModerator?: boolean;
+    /** A system job's storage dedupe, not a moderator's remedy: the weights lock refuses it. */
+    housekeeping?: boolean;
+  }
 ) => {
   const { userId, isModerator } = input;
 
@@ -3549,9 +3573,10 @@ export const addLinkedComponent = async (
   // replaceFileId can't leave a dangling pointer: it must live on the version
   // being edited and must not be a primary model file (never delete weights).
   if (input.replaceFileId != null) {
-    const replaceFile = await dbRead.modelFile.findUnique({
+    // primary: a lock set since the caller looked must still refuse.
+    const replaceFile = await dbWrite.modelFile.findUnique({
       where: { id: input.replaceFileId },
-      select: { modelVersionId: true, type: true },
+      select: { modelVersionId: true, type: true, modelVersion: { select: { flags: true } } },
     });
     if (!replaceFile || replaceFile.modelVersionId !== input.id)
       throw new TRPCError({
@@ -3566,6 +3591,9 @@ export const addLinkedComponent = async (
         code: 'BAD_REQUEST',
         message: 'Cannot replace a primary model or training-data file',
       });
+    // A replaced file is later purged, so replacing is a removal.
+    if ((!isModerator || input.housekeeping) && isWeightsLocked(replaceFile.modelVersion.flags))
+      throw new TRPCError({ code: 'BAD_REQUEST', message: WEIGHTS_LOCKED_REPLACE_REFUSAL });
   }
 
   const settings = {
@@ -3786,9 +3814,10 @@ export const mergeVersions = async ({
           name: string;
           trainingStatus: TrainingStatus | null;
           baseModel: string;
+          flags: number;
         } & PublishState)[]
       >`
-        SELECT id, name, status, "trainingStatus", "baseModel", "publishedAt", "initialPublishedAt"
+        SELECT id, name, status, "trainingStatus", "baseModel", "publishedAt", "initialPublishedAt", flags
         FROM "ModelVersion"
         WHERE id IN (${Prisma.join([targetVersionId, ...sourceVersionIds])})
         ORDER BY id
@@ -3797,6 +3826,11 @@ export const mergeVersions = async ({
       if (runs.length !== new Set([targetVersionId, ...sourceVersionIds]).size)
         throw throwNotFoundError('One or more versions to merge no longer exist.');
       baseModelByVersion = new Map(runs.map((r) => [r.id, r.baseModel]));
+      const weightsLocked = runs.find((r) => isWeightsLocked(r.flags));
+      if (weightsLocked)
+        throw throwBadRequestError(
+          `Version "${weightsLocked.name}" has its weights locked, so it can't be merged until a moderator unlocks them.`
+        );
       const sourceRuns = runs.filter((r) => sourceVersionIds.includes(r.id));
       const lockedSource = sourceRuns.find(
         (r) => r.trainingStatus && versionRemovalLockedTrainingStatuses.includes(r.trainingStatus)
@@ -3818,7 +3852,8 @@ export const mergeVersions = async ({
           'Files from a published version on a non-commercial base model can only be merged into a published version. Contact a moderator.'
         );
       // A trained dataset stays fixed: its run's results live in the file's metadata, so it can't
-      // move to a version that still takes a new dataset.
+      // move to a version that still takes a new dataset. Owner-deleted datasets count too: step 2
+      // moves them with the rest.
       const trainedSourceIds = sourceRuns
         .filter((r) => !isDatasetEditable(r.trainingStatus))
         .map((r) => r.id);
@@ -3827,7 +3862,6 @@ export const mergeVersions = async ({
           where: {
             modelVersionId: { in: trainedSourceIds },
             type: 'Training Data',
-            deletedAt: null,
           },
           select: { modelVersionId: true },
         });

@@ -42,6 +42,8 @@ import { amIBlockedByUser } from '~/server/services/user.service';
 import { getImageGenerationFields } from '@civitai/db-queries/image';
 import { kyselyRead } from '~/server/db/kyselyDb';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { constants } from '~/server/common/constants';
+import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 
 // assertImageVisibleToViewer reads through Kysely, not Prisma's `$queryRaw`. Its statements get the
 // answers this file's `$queryRaw` fakes give, without counting as `$queryRaw` calls (answerLike).
@@ -241,6 +243,22 @@ describe('getImageGenerationData visibility', () => {
     await seed({});
     expect(await sees(ANON)).toBe(true);
     expect(await sees(OTHER)).toBe(true);
+  });
+
+  it('serves a held image to a moderator on a session, and not on a scoped key', async () => {
+    const systemMod = { id: constants.system.user.id, isModerator: true };
+    expect(
+      withModeratorRightsFor(systemMod, {
+        apiKeyId: 9,
+        apiKeyType: 'User',
+        subject: { type: 'apiKey', id: 9 },
+        tokenScope: TokenScope.ModelsRead,
+      })?.isModerator
+    ).toBe(true);
+    await seed({ image: { '"needsReview"': `'minor'` } });
+    const viewer = { userId: systemMod.id, isModerator: true };
+    expect(await sees(viewer)).toBe(true);
+    expect(await sees(viewer, { scopedToken: true })).toBe(false);
   });
 
   it('serves a postless image only to its owner unless something shows it publicly', async () => {
@@ -1023,5 +1041,68 @@ describe('a flagged image on a single-image read', () => {
       expect(await visibleTo({ userId: MANAGER })).toBe(true);
       expect(await visibleTo({ userId: VIEWER + 1 })).toBe(true);
     });
+  });
+});
+
+describe('getImageGenerationData: the resource names the model page serves', () => {
+  const MATURE_MODEL = 500;
+  const resource = (modelId: number, modelVersionId: number) => ({
+    imageId: 1,
+    modelId,
+    modelVersionId,
+    modelName: 'Red title',
+    versionName: 'Red version',
+    modelType: 'LORA',
+    strength: 1,
+    baseModel: 'SDXL 1.0',
+  });
+  const unlisted = {
+    id: MATURE_MODEL,
+    name: 'Red title',
+    type: 'LORA',
+    nsfw: true,
+    nsfwLevel: 28,
+    sfwName: null,
+    sfwCoverImageId: null,
+    meta: null,
+  };
+
+  beforeEach(async () => {
+    await seed({});
+    vi.spyOn(imageResourcesCache, 'fetch').mockResolvedValue({
+      1: { resources: [resource(MATURE_MODEL, 52)] },
+    } as never);
+    // Display order, newest first: version 52 is the second of three listed.
+    dbMock.dbRead.modelVersion.findMany.mockResolvedValue([
+      { id: 53, modelId: MATURE_MODEL },
+      { id: 52, modelId: MATURE_MODEL },
+      { id: 51, modelId: MATURE_MODEL },
+    ] as never);
+  });
+
+  const resourcesOn = async (viewer: Viewer, canViewNsfw: boolean) =>
+    (await getImageGenerationData({ id: 1, viewer: ctxFor(viewer, { canViewNsfw }) })).resources;
+
+  it('civitai.com names a mature model not listed there, and its version, neutrally', async () => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([unlisted] as never);
+    expect(await resourcesOn(ANON, false)).toEqual([
+      expect.objectContaining({ modelName: 'LoRA on Civitai', versionName: 'V2' }),
+    ]);
+  });
+
+  it('civitai.com shows a model whose .com face lists it there by its .com title', async () => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([
+      { ...unlisted, nsfwLevel: 29, sfwName: 'Com title', sfwCoverImageId: 5 },
+    ] as never);
+    expect(await resourcesOn(ANON, false)).toEqual([
+      expect.objectContaining({ modelName: 'Com title', versionName: 'Red version' }),
+    ]);
+  });
+
+  it('control: a model that is not mature and has no .com face keeps its stored names', async () => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([{ ...unlisted, nsfw: false }] as never);
+    expect(await resourcesOn(ANON, false)).toEqual([
+      expect.objectContaining({ modelName: 'Red title', versionName: 'Red version' }),
+    ]);
   });
 });

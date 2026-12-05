@@ -8,7 +8,8 @@
 // (from the repo root, with the repo's node_modules and the event-engine-common submodule.) The
 // service runs as it is: getAllHiddenForUsersCached (its guarded HGETALL of the viewer's
 // `packed:user:<id>:hidden-prefs` hash and GET of `packed:system:moderated_tags`, each field's
-// fallback to its createUserCache fill) and the compact shape. Only the process boundaries are
+// fallback to its createUserCache fill) and, for every spec, both wire shapes (legacy, and the compact
+// shape `toCompactHiddenPreferences` writes with `hiddenPrefsCompact` on). Only the process boundaries are
 // replaced, each from the case:
 //   - the cache cluster (`redis` from src/server/redis/client): an in-memory store of the case's
 //     bytes, packed with msgpackr's module-level `pack` as the client's hSet / set write them, and
@@ -228,15 +229,23 @@ const SPECS = [
     fields: fullFields({ 'hidden-users-5': [{ hidden: false, id: 1401, username: 'x' }] }),
     moderated: MODERATED_TAGS,
   },
-  // What feed-go hands back (its tests assert the reason): the compact shape (the flag on), and a
-  // field the hash does not hold (Node reads the database for it and fills the field).
+  // Implicit entries the compact split (`img.tagId != null`) reads each way: a tagId of 0 is implicit,
+  // a null or absent one is filed with the explicit ids (its `id`).
   {
-    name: 'compact',
+    name: 'implicit-tag-id-edges',
     viewer: { id: 105 },
-    compact: true,
-    fields: fullFields(),
+    fields: fullFields({
+      'hidden-images-implicit': [
+        { id: 8201, tagId: 0 },
+        { id: 8202, tagId: null },
+        { id: 8203 },
+        { id: 8204, tagId: 301 },
+      ],
+    }),
     moderated: MODERATED_TAGS,
   },
+  // What feed-go hands back (its tests assert the reason): a field the hash does not hold (Node reads
+  // the database for it and fills the field).
   {
     name: 'field-miss',
     viewer: { id: 106 },
@@ -250,8 +259,15 @@ const SPECS = [
   },
 ];
 
+// Every spec in both wire shapes: `compact` is the request's `hiddenPrefsCompact` feature (the
+// router's `compact: !!ctx.features?.hiddenPrefsCompact`), a case named `<spec>/compact`.
+const RUNS = SPECS.flatMap((spec) => [
+  { ...spec, compact: false },
+  { ...spec, name: `${spec.name}/compact`, compact: true },
+]);
+
 const cases = [];
-for (const spec of SPECS) {
+for (const spec of RUNS) {
   const key = hashKey(spec.viewer?.id ?? -1);
   const packedFields = Object.fromEntries(
     Object.entries(spec.fields).map(([f, v]) => [f, Buffer.from(pack(v))])

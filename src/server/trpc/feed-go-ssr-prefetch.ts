@@ -89,6 +89,12 @@ export const FEED_GO_SERVED_BY_HEADER = 'x-feed-go-served';
  * (`assertViewer`): the session's user id, or `anon`. Never read from the page request.
  */
 export const FEED_GO_SSR_VIEWER_HEADER = 'x-feed-go-ssr-viewer';
+/**
+ * The wire shape a `hiddenPreferences.getHidden` answer takes, from the request's own
+ * `hiddenPrefsCompact` feature: `compact` (toCompactHiddenPreferences) or `legacy`. Written by the page,
+ * never read from the page request.
+ */
+export const FEED_GO_SSR_HIDDEN_PREFS_SHAPE_HEADER = 'x-feed-go-ssr-hidden-prefs-shape';
 /** feed-go's hand-back reason header. */
 export const FEED_GO_HANDBACK_REASON_HEADER = 'x-feed-go-handback-reason';
 
@@ -193,10 +199,10 @@ export type SsrQueryHelper = {
 export type PrefetchQueryArgs<TInput> = {
   procedure: SsrQueryProcedure;
   /**
-   * Set when the page itself knows feed-go would not write Node's answer for this request (an answer
-   * shape feed-go does not model): Node's resolver, without asking, counted as `skipped_shape`.
+   * Headers the page itself writes beside the forwarded ones (never taken from the page request): what
+   * the request's own context decides and feed-go must answer by (the wire shape of getHidden).
    */
-  skipShape?: boolean;
+  pageHeaders?: Record<string, string>;
   /**
    * Send the page's viewer (FEED_GO_SSR_VIEWER_HEADER: the session's user id, or `anon`): for a
    * procedure whose answer is the viewer's own, feed-go hands back when it reads the session otherwise.
@@ -420,7 +426,7 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
    */
   async function prefetchQuery<TInput>({
     procedure,
-    skipShape,
+    pageHeaders,
     assertViewer,
     queryClient,
     helper,
@@ -447,10 +453,6 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
         note('skipped_credential');
         return plain();
       }
-      if (skipShape) {
-        note('skipped_shape');
-        return plain();
-      }
       if (!queryEnabled(procedure, ssrRolloutEntityId(session, random))) {
         note('flag_off');
         return plain();
@@ -475,7 +477,7 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
       inFlight++;
       let answer: FeedGoSsrAnswer;
       try {
-        const headers = pickShadowHeaders(forwarded);
+        const headers = { ...pickShadowHeaders(forwarded), ...pageHeaders };
         if (assertViewer) {
           const id = session?.user?.id;
           headers[FEED_GO_SSR_VIEWER_HEADER] = id != null ? String(id) : 'anon';
@@ -499,14 +501,19 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
   }
 
   /**
-   * `hiddenPreferences.getHidden` (prefetchHiddenPreferencesForSsr): the compact shape gated on the
-   * request's own `features` (`skipped_shape`), and the page's viewer always sent (`assertViewer`).
+   * `hiddenPreferences.getHidden` (prefetchHiddenPreferencesForSsr): the wire shape named from the
+   * request's own `features` (FEED_GO_SSR_HIDDEN_PREFS_SHAPE_HEADER), and the page's viewer always sent
+   * (`assertViewer`).
    */
   function prefetchHiddenPreferences(args: PrefetchHiddenPreferencesArgs): Promise<void> {
     if (!args.ssg) return Promise.resolve();
     return prefetchQuery({
       procedure: 'hiddenPreferences.getHidden',
-      skipShape: !!args.features?.hiddenPrefsCompact,
+      pageHeaders: {
+        [FEED_GO_SSR_HIDDEN_PREFS_SHAPE_HEADER]: args.features?.hiddenPrefsCompact
+          ? 'compact'
+          : 'legacy',
+      },
       assertViewer: true,
       queryClient: args.ssg.queryClient,
       helper: args.ssg.hiddenPreferences.getHidden,
@@ -598,8 +605,8 @@ export type PrefetchHiddenPreferencesArgs = {
  * `prefetch`). No `ssg` (a page whose helpers are not built): nothing, as `ssg?.…prefetch()` does.
  *
  * `features` are the request's evaluated flags, the same object the procedure's own context reads: with
- * `hiddenPrefsCompact` on, Node answers the compact shape, which feed-go does not write, so the page
- * runs Node's resolver without asking (`skipped_shape`). feed-go reads no flag of its own for this.
+ * `hiddenPrefsCompact` on Node answers the compact shape, so the page asks feed-go for `compact`, else
+ * `legacy` (FEED_GO_SSR_HIDDEN_PREFS_SHAPE_HEADER). feed-go reads no flag of its own for this.
  */
 export function prefetchHiddenPreferencesForSsr(
   args: PrefetchHiddenPreferencesArgs

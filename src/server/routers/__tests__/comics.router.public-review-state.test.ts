@@ -6,7 +6,7 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 /**
  * The public comics reads select an image's `needsReview` to decide whether it is served, and
  * carry it to no one but a moderator (raw) and the image's uploader (`ownerVisibleNeedsReview`)
- * (civitai/civitai#11411).
+ * (civitai/civitai#11411). The rule: docs/features/image-rating.md, "Who can see it".
  */
 
 const OWNER = 5;

@@ -67,6 +67,8 @@ function modelRow(id, o = {}) {
     poi: false,
     nsfw: false,
     nsfwLevel: 1,
+    // The model's own level (`m."nsfwLevel"`); nsfwLevel is the metric copy.
+    modelNsfwLevel: o.modelNsfwLevel ?? o.nsfwLevel ?? 1,
     status: 'Published',
     createdAt: date('2026-05-01T08:00:00.000Z'),
     lastVersionAt: date('2026-06-01T10:00:00.500Z'),
@@ -370,6 +372,34 @@ const list = (query, headers = {}) => ({
   );
   w.profilePictures[1001] = { ...PICTURES[1001], nsfwLevel: 4 };
   fx('detail-restricted-sfw-face', detail(5002, { 'cf-ipcountry': 'GB' }), w, {
+    config: { regionRestricted: true },
+  });
+}
+
+// 2b. The metric copy of the level and the model's own differ: the metric row is mature only, the
+// model has a safe level. The face follows the model's own level (the .com face, hasSfwFace true)
+// while the response's nsfwLevel keeps the metric value.
+{
+  const w = baseWorld();
+  addModel(
+    w,
+    modelRow(5003, {
+      nsfw: true,
+      nsfwLevel: 28,
+      modelNsfwLevel: 31,
+      sfwName: 'Safe Face Model',
+      sfwDescription: '<p>Safe face</p>',
+      sfwCoverImageId: 8021,
+      coverImageId: 8022,
+      cursorId: '1|2|5003',
+    }),
+    [version(6021, { nsfwLevel: 31 })],
+    {
+      files: { 6021: [file(7021, 6021)] },
+      images: { 6021: [image(8021, 6021, { nsfwLevel: 1 }), image(8022, 6021, { nsfwLevel: 4 })] },
+    }
+  );
+  fx('list-face-reads-model-level', list('limit=5', { 'cf-ipcountry': 'GB' }), w, {
     config: { regionRestricted: true },
   });
 }
@@ -1038,7 +1068,11 @@ for (const [name, query] of [
   const w = baseWorld();
   userModel(w);
   w.usernames['Artist Two'] = 1002;
-  fx('list-filter-model-version-ids', list('user=Artist%20Two&modelVersionIds=6402,,99&limit=5'), w);
+  fx(
+    'list-filter-model-version-ids',
+    list('user=Artist%20Two&modelVersionIds=6402,,99&limit=5'),
+    w
+  );
 }
 // `availability` other than Private: its clause in place of `!= 'Private'`.
 {
@@ -1046,7 +1080,6 @@ for (const [name, query] of [
   tagModel(w);
   fx('list-filter-availability', list('availability=Unsearchable&limit=5'), w);
 }
-
 
 /** The world's cache values under their real keys, as the Node app writes them. */
 function redisEntries(w) {

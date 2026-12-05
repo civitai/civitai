@@ -37,7 +37,7 @@ const SCHEMA = `
     id int PRIMARY KEY, "modelId" int, "trainingStatus" text, "uploadType" "ModelUploadType",
     name text, "trainingDetails" jsonb, status "ModelStatus" DEFAULT 'Draft',
     "trainedWords" text[] DEFAULT '{}', "createdAt" timestamp(3) DEFAULT now(),
-    "updatedAt" timestamp(3) DEFAULT now()
+    "updatedAt" timestamp(3) DEFAULT now(), flags int NOT NULL DEFAULT 0
   );
   CREATE TABLE "ModelFile" (
     id int PRIMARY KEY, "modelVersionId" int, url text, name text, "overrideName" text, type text,
@@ -211,7 +211,7 @@ describe('the purge of deleted files', () => {
     expect(await picked()).toEqual([]);
   });
 
-  it('deletes the object, then the row, then its registry entry', async () => {
+  it('deletes the object, the row and its registry entry', async () => {
     await seed(1, `now() - interval '31 days'`);
     const res = await processDeletedFiles([
       { id: 1, url: 'https://files/1.zip', dataPurged: false },

@@ -58,6 +58,9 @@ describe('feedGoTransportDonationGoal is dark until its own Flipt key turns it o
         key === 'feed-go-transport-user-creator' ||
         key === 'feed-go-transport-active-sales' ||
         key === 'feed-go-transport-storyline-posts' ||
+        key === 'feed-go-transport-sticker-placements' ||
+        key === 'feed-go-transport-votable-tags' ||
+        key === 'feed-go-transport-engaged-models' ||
         null
     );
     const tester = { id: 9452, isModerator: false, tier: 'free' } as SessionUser;
@@ -74,6 +77,9 @@ describe('feedGoTransportDonationGoal is dark until its own Flipt key turns it o
     expect(flags.feedGoTransportUserCreator).toBe(true);
     expect(flags.feedGoTransportActiveSales).toBe(true);
     expect(flags.feedGoTransportStorylinePosts).toBe(true);
+    expect(flags.feedGoTransportStickerPlacements).toBe(true);
+    expect(flags.feedGoTransportVotableTags).toBe(true);
+    expect(flags.feedGoTransportEngagedModels).toBe(true);
     expect(flags.feedGoTransportDonationGoal).toBeFalsy();
   });
 
@@ -97,5 +103,8 @@ describe('feedGoTransportDonationGoal is dark until its own Flipt key turns it o
     expect(flags.feedGoTransportUserCreator).toBeFalsy();
     expect(flags.feedGoTransportActiveSales).toBeFalsy();
     expect(flags.feedGoTransportStorylinePosts).toBeFalsy();
+    expect(flags.feedGoTransportStickerPlacements).toBeFalsy();
+    expect(flags.feedGoTransportVotableTags).toBeFalsy();
+    expect(flags.feedGoTransportEngagedModels).toBeFalsy();
   });
 });

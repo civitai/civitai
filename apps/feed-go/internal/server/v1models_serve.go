@@ -318,6 +318,8 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 				return nil, err
 			}
 			in.Nsfw = list.Nsfw
+			// Node's downloadNameVariesByRegion: file names follow the caller's region on a red board.
+			in.NoStore = s.Hosts.BoardColorOf(r.Host, s.HostPrimaries) == "red"
 		}
 		body, ok := v1models.NodeBody(c.payload)
 		if !ok {

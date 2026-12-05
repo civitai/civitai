@@ -41,6 +41,7 @@ import { getImagesModRules } from '~/server/services/image.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { poiWords } from '@civitai/mod-utils/prompt-audit/lists';
 import { tagsNeedingReview } from '~/libs/tags';
+import { WITHHELD_RULE_ON_IMAGE_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 
 type Verdict = 'clean' | 'poi' | 'minor' | 'tag' | 'newUser' | 'block' | 'hold';
 
@@ -115,6 +116,7 @@ beforeAll(async () => {
       status "AppealStatus" NOT NULL DEFAULT 'Pending'
     );
   `);
+  await holder.db.exec(WITHHELD_RULE_ON_IMAGE_SQL);
 });
 
 beforeEach(async () => {

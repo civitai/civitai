@@ -105,7 +105,8 @@
           "commentCount": 2,
           "collectedCount": 3,
           "tippedAmountCount": 4
-        }
+        },
+        "modelNsfwLevel": 5
       },
       {
         "id": 5006,
@@ -135,7 +136,8 @@
           "commentCount": 2,
           "collectedCount": 3,
           "tippedAmountCount": 4
-        }
+        },
+        "modelNsfwLevel": 5
       },
       {
         "id": 5007,
@@ -165,7 +167,8 @@
           "commentCount": 2,
           "collectedCount": 3,
           "tippedAmountCount": 4
-        }
+        },
+        "modelNsfwLevel": 1
       },
       {
         "id": 5011,
@@ -195,7 +198,8 @@
           "commentCount": 2,
           "collectedCount": 3,
           "tippedAmountCount": 4
-        }
+        },
+        "modelNsfwLevel": 1
       }
     ],
     "modelData": {

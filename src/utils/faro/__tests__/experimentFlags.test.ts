@@ -55,6 +55,32 @@ describe('buildRumExperimentAttributes', () => {
     expect(off.exp_feed_go_transport_remix_cards).toBe('false');
   });
 
+  it('carries the image-tags transport cohort under its exact Loki field name', () => {
+    // A wire string: the image tags' Go-vs-Node RUM comparison splits on
+    // `session_attr_exp_feed_go_transport_votable_tags`. Its own flag, independent of the others.
+    const on = buildRumExperimentAttributes({
+      feedGoTransportVotableTags: true,
+      feedGoTransportStickerPlacements: false,
+    });
+    expect(on.exp_feed_go_transport_votable_tags).toBe('true');
+    expect(on.exp_feed_go_transport_sticker_placements).toBe('false');
+    const off = buildRumExperimentAttributes({ feedGoTransportStickerPlacements: true });
+    expect(off.exp_feed_go_transport_votable_tags).toBe('false');
+  });
+
+  it('carries the sticker-overlay transport cohort under its exact Loki field name', () => {
+    // A wire string: the sticker overlays' Go-vs-Node RUM comparison splits on
+    // `session_attr_exp_feed_go_transport_sticker_placements`. Its own flag, independent of the others.
+    const on = buildRumExperimentAttributes({
+      feedGoTransportStickerPlacements: true,
+      feedGoTransportActiveSales: false,
+    });
+    expect(on.exp_feed_go_transport_sticker_placements).toBe('true');
+    expect(on.exp_feed_go_transport_active_sales).toBe('false');
+    const off = buildRumExperimentAttributes({ feedGoTransportActiveSales: true });
+    expect(off.exp_feed_go_transport_sticker_placements).toBe('false');
+  });
+
   it('carries the donation-goal transport cohort under its exact Loki field name', () => {
     // A wire string: the donation goal's Go-vs-Node RUM comparison splits on
     // `session_attr_exp_feed_go_transport_donation_goal`. Its own flag, independent of the others.
@@ -79,6 +105,19 @@ describe('buildRumExperimentAttributes', () => {
     expect(on.exp_feed_go_transport_active_sales).toBe('false');
     const off = buildRumExperimentAttributes({ feedGoTransportActiveSales: true });
     expect(off.exp_feed_go_transport_storyline_posts).toBe('false');
+  });
+
+  it('carries the engaged-model transport cohort under its exact Loki field name', () => {
+    // A wire string: the engaged-model membership's Go-vs-Node RUM comparison splits on
+    // `session_attr_exp_feed_go_transport_engaged_models`. Its own flag, independent of the others.
+    const on = buildRumExperimentAttributes({
+      feedGoTransportEngagedModels: true,
+      feedGoTransportActiveSales: false,
+    });
+    expect(on.exp_feed_go_transport_engaged_models).toBe('true');
+    expect(on.exp_feed_go_transport_active_sales).toBe('false');
+    const off = buildRumExperimentAttributes({ feedGoTransportActiveSales: true });
+    expect(off.exp_feed_go_transport_engaged_models).toBe('false');
   });
 
   it('carries the sale-badge transport cohort under its exact Loki field name', () => {
