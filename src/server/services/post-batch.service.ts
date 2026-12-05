@@ -134,10 +134,7 @@ const IDEMPOTENCY_TTL_SECONDS = 60 * 60;
 /** How long a created post is recognised when an attempt to create it is repeated. */
 const RETRY_WINDOW_SECONDS = 6 * 60 * 60;
 
-// On the cache client, so a marker can be evicted before RETRY_WINDOW_SECONDS, at any time. A retry
-// then falls back to the first-upload match, which only finds a post still scheduled
-// (publishedAt > now): if the post has already gone live, a retry with the same keys creates a
-// duplicate post.
+// Cache client: the marker can be evicted early (cost: see REDIS_KEYS.POST_BATCH.CREATED).
 const createdPostKey = (userId: number, clientKey: string): RedisKeyTemplateCache =>
   `${REDIS_KEYS.POST_BATCH.CREATED}:${userId}:${clientKey}`;
 
