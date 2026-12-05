@@ -186,6 +186,7 @@ import {
 import { createNotification } from '~/server/services/notification.service';
 import { createBuzzTransactionMany } from '~/server/services/buzz.service';
 import { TransactionType } from '~/shared/constants/buzz.constants';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import {
   EVENT_POINTS_EXCLUDED_FROM_META_KEY,
   UserFlag,
@@ -218,7 +219,11 @@ import {
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
 import { imageRemovalMode, PRIOR_INGESTION_KEY } from '~/server/utils/image-removal-mode';
-import { csamBlockedSql, withoutGraceMarkersSql } from '~/server/common/image-visibility';
+import {
+  csamBlockedSql,
+  strangerCoverImage,
+  withoutGraceMarkersSql,
+} from '~/server/common/image-visibility';
 import { generateKey, generateSecretHash } from '~/server/utils/key-generator';
 import { DEFAULT_PAGE_SIZE, getPagination, getPagingData } from '~/server/utils/pagination-helpers';
 import { invalidateSession, refreshSession } from '~/server/auth/session-invalidation';
@@ -271,7 +276,6 @@ import {
 import { asJsonbObject, asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { postHoldsHeldTextSql } from '~/server/services/post-text-hold';
 import { folderRowsWithoutNames } from '~/server/schema/profile-folders.schema';
-import { imageForViewer } from '~/shared/utils/image-blocked';
 
 export const getUsersByIds = async (userIds: number[]) => {
   const users = await dbRead.user.findMany({
@@ -1604,6 +1608,25 @@ export const deleteUser = async ({
 
   await runStep('invalidate-session', () => invalidateSession(id, 'moderation'));
   await runStep('revoke-user-tokens', () => revokeUserTokens(user.id));
+  if (removeModels && actorId === user.id) {
+    await runStep('log-self-deleted-weights-locked', async () => {
+      const locked = await dbWrite.$queryRaw<{ modelId: number; versionId: number }[]>`
+        SELECT mv."modelId", mv.id AS "versionId"
+        FROM "ModelVersion" mv
+        JOIN "Model" m ON m.id = mv."modelId"
+        WHERE m."userId" = ${user.id} AND (mv.flags & ${ModelVersionFlag.WeightsLocked}) <> 0
+      `;
+      if (!locked.length) return;
+      logToAxiom({
+        name: 'self-deleted-weights-locked',
+        type: 'info',
+        source: 'deleteUser',
+        count: locked.length,
+        modelIds: [...new Set(locked.map((r) => r.modelId))],
+        versionIds: locked.map((r) => r.versionId),
+      });
+    });
+  }
   // A restored account must not get its run authorizations back (restoreUser revokes them again).
   await runStep('revoke-runner-authorizations', () =>
     revokeRunnerAuthorizations(kyselyWrite, { userId: user.id, clientId: null, reason: 'deleted' })
@@ -2268,6 +2291,7 @@ export const removeAllContent = async ({
       Prisma.sql`"userId" = ${id} AND NOT ${postHoldsHeldTextSql(Prisma.raw('"Post".id'))}`
     ),
   });
+  // Locked models included: the weights lock never blocks a moderator's removal.
   await dbWrite.$executeRaw`DELETE FROM "Model" WHERE "userId" = ${id}`;
   await dbWrite.$executeRaw`DELETE FROM "ChatMessage" WHERE "userId" = ${id}`;
   await dbWrite.$executeRaw`DELETE FROM "ChatMember" WHERE "userId" = ${id}`;
@@ -4265,7 +4289,7 @@ export const getUserPurchasedRewards = async ({ userId }: { userId: number }) =>
     ...purchase,
     purchasableReward: reward && {
       ...reward,
-      coverImage: reward.coverImage && imageForViewer(reward.coverImage, false),
+      coverImage: strangerCoverImage(reward.coverImage),
     },
   }));
 };

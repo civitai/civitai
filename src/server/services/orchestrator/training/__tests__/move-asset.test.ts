@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import type * as OrchestratorToken from '~/server/orchestrator/get-orchestrator-token';
 import type * as Workflows from '~/server/services/orchestrator/workflows';
 import type * as S3Utils from '~/utils/s3-utils';
@@ -78,10 +79,12 @@ function dbVersion({
   trainingResults = { version: 2, workflowId: WORKFLOW_ID } as unknown,
   meta = null as unknown,
   status = 'Draft',
+  flags = 0,
 } = {}) {
   return {
     meta,
     status,
+    flags,
     trainingStatus: 'InReview',
     model: { userId: ownerId },
     files: [{ metadata: trainingResults ? { trainingResults } : {} }],
@@ -220,6 +223,7 @@ describe('training.moveAsset — approved checkpoint of an owned run', () => {
         meta: true,
         status: true,
         trainingStatus: true,
+        flags: true,
         model: { select: { userId: true } },
         files: { where: { type: 'Training Data', deletedAt: null }, select: { metadata: true } },
       },
@@ -570,6 +574,18 @@ describe('training.moveAsset — source run', () => {
       ],
     });
     await expect(move()).rejects.toThrow('Invalid asset URL');
+    expectNothingCopied();
+  });
+});
+
+describe('moveAsset on a weights-locked version', () => {
+  it.each([
+    ['its owner', OWNER, false],
+    ['a moderator', 999, true],
+  ])('copies nothing for %s', async (_who, userId, isModerator) => {
+    mockFindUnique.mockResolvedValue(dbVersion({ flags: ModelVersionFlag.WeightsLocked }) as never);
+
+    await expect(move({ userId, isModerator })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     expectNothingCopied();
   });
 });

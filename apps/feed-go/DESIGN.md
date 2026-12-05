@@ -7554,3 +7554,130 @@ Known divergences, each accepted:
 - rows with the same `createdAt` come in the order the replica returns them, for Node and here alike;
 - superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
   (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
+
+## 31. `tag.getVotableTags` (tRPC; served only behind `FEED_GO_SERVE_VOTABLE_TAGS`, default off)
+
+The tags under an image on its page and in its card's tag strip, with their vote counts and the
+viewer's own vote: one call per image shown with its tags. Its Node CPU is the image's visibility
+statement, the cache read and unpack of the image's tag composites, the viewer's votes and the
+answer's serialization (in the 12-04 tRPC re-rank about 1.75% of the tRPC pool's active-JS CPU, plus
+about 0.35% as its share of batches, at ~41 calls/s). It writes nothing. No shadow: parity is pinned by
+fixtures the running Node handler is checked against (§31.4).
+
+What decides the served share (read-only, 2026-12-04/05): by caller over 24 h, sessions ~31.5 calls/s,
+API keys ~3.3, signed-out browsers ~2.7 (`civitai_app_trpc_caller_calls_total{path="tag.getVotableTags"}`),
+so sessions are ~84%. In 24 h of sampled access-log lines naming the procedure (39,381), none asked for
+`type: 'model'` and none sent `take` (the same pattern finds every `type: 'image'` line); ~3% were
+batched. `imageTagsCache` misses about half its reads in Redis (on the tRPC pool over 24 h: ~42 hits/s,
+~46 misses/s, `civitai_app_cache_{hit,miss}_total{cache_name="packed:caches:image-tags"}`; its per-pod L1
+answers almost nothing), so a port handing every miss back would serve half the calls: this one looks
+the miss up itself.
+
+### 31.1 What the Node path does
+
+Router `tag.getVotableTags` (`publicProcedure`, `.meta({ requiredScope: MediaRead })`, input
+`getVotableTagsSchema`, `{ type: 'model' | 'image', id: number, take?: number }`) →
+`getVotableTagsHandler` (`src/server/controllers/tag.controller.ts`): `getVotableTags({ ...input, userId:
+ownerOrModeratorViewer(ctx)?.id, isModerator: ctx.user?.isModerator, ownerSeesHeld:
+isSessionOrFullUserKey(ctx), music: !!ctx.features?.music })` (`src/server/services/tag.service.ts`).
+For an image:
+
+1. `assertImageVisibleToViewer({ id, userId, isModerator, ownerSeesHeld, music })`: an id past int4 is
+   NOT_FOUND; else the visibility statement (`imageVisibilityConditions`, through Kysely on the replica,
+   the songs clause when `music` is off); no row is NOT_FOUND; then, for a signed-in viewer who is not a
+   moderator, `amIBlockedByUser({ userId, targetUserId: owner })`: no owner or the viewer's own image is
+   never blocked (the cache is not read); else the viewer's `BlockedByUsers` cache (the hidden-preferences
+   hash field `blocked-by-users-2`, filled from the primary on a miss) names the owner: NOT_FOUND;
+2. `imageTagsCache.fetch(id)`: a createCachedObject over `packed:caches:image-tags:<id>` (idKey
+   `imageId`, ttl an hour, no stale-while-revalidate, notFound markers, a 15 s per-pod L1). A notFound
+   marker is no tags; no key or a debounce marker is a miss, looked up with `listImageTagsForImages` (one
+   Kysely statement on the replica, the `ImageTag` view's rows ordered score desc then tagId) and written
+   back. Entries are keyed by their own `imageId`;
+3. the first `take ?? 100` cached tags; if any is a WD14 tag, a Rekognition tag is kept only as a
+   Moderation tag or one of `alwaysIncludeTags`; each becomes `{ ...rest, id: tagId, type: tagType,
+   nsfwLevel: tagNsfwLevel, name: tagName }` (`source` dropped);
+4. for a signed-in viewer, `listImageTagVotes` (Kysely on the replica): a tag the viewer voted on gets
+   `vote` (1 above 0, else -1), the first row of its tag;
+5. kept: concrete, `lastUpvote` after now + 24 h (`constants.tagVoting.voteDuration`), the viewer's
+   upvote, or (a moderator only) `needsReview`.
+
+The model branch (`canViewerOpenModel`, `modelVotableTagsCache`, the model votes, the unlisted strip) is
+another path. createContext's cache policy applies (nothing in the chain changes it).
+
+### 31.2 What is served, and what is handed back
+
+Served (`internal/votabletags`, `computeVotableTags`): an unbatched GET with `{ type: 'image', id }`
+(the client's `authed` accepted and ignored), the id a positive int4, from a signed-in session that is
+not a moderator, an API key's user or banned (so the viewer is the session's user and `ownerSeesHeld` is
+true), the `music` flag read per viewer from Flipt. The visibility statement (Node's text and arguments,
+`commentv3.ImageVisibleOwner`), the blocked-by field, the cache entry and the votes are read together;
+then the block check, then a miss (no key, a debounce marker, an unreadable value, a failed read) looked
+up with Node's statement and **not written back**. The vote cutoff is computed at the request's instant
+(`clock.Now`). Each call past its hand-backs counts how the cache answered it in
+`feed_go_votable_tags_cache_total` (§31.4).
+
+| Reason | Why |
+|---|---|
+| `votable-tags-off` | the switch is off (nothing is read) |
+| `votable-tags-unconfigured` | no cache reader, replica, blocked-by reader or resolver wired |
+| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | not a GET, a batch or an envelope the app reads differently; the schema's 400 (a type not model or image, an id or a take not a number); a key zod strips other than `authed` |
+| `votable-tags-model` | `type: 'model'`: the model branch is not ported (the web client asks for images only) |
+| `votable-tags-id` | an id that is not a positive int4 (Node answers NOT_FOUND past int4 and runs the statement for any other) |
+| `votable-tags-take` | a `take` (Node slices at any number with JS slice semantics; the client never sends one) |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
+| `votable-tags-signed-out` | another visibility statement and the public cache policy, and the client sends signed-out browsers to `/api/trpc` |
+| `votable-tags-banned`, `votable-tags-api-key` | a banned session's context and an API key's scope check and owner view are not modelled |
+| `votable-tags-moderator` | another visibility statement, no block check, and the `needsReview` tags |
+| `votable-tags-music-flag-unknown` | the viewer's `music` flag could not be read (the statement depends on it) |
+| `votable-tags-image-not-visible`, `votable-tags-owner-blocked` | Node's NOT_FOUND |
+| `votable-tags-prefs-miss`, `votable-tags-prefs-unread` | another user's image and the viewer's blocked-by list not cached (Node fills it from the primary) or unreadable |
+| `votable-tags-cache-id` | an entry whose `imageId` is not the id it is filed under (Node would look the id up) |
+| `votable-tags-cache-value` | `tags` not a list of objects; a tag without tagId, tagName, tagType or tagNsfwLevel; a rest key the answer's own keys overwrite in place (id, type, nsfwLevel, name, vote); a truthy `lastUpvote` that is not a Date |
+| `votable-tags-value` | an answer value superjson writes otherwise than the writer here (a nested value, a string that is not plain UTF-8, a number that is not finite, a Date past four-digit years) |
+
+A failed statement is an error (`error` hand-back), as Node's is a 500.
+
+### 31.3 Flags and settings
+
+`FEED_GO_SERVE_VOTABLE_TAGS` (default off). Every other env name of this route starts
+`FEED_GO_VOTABLE_TAGS_` (none yet; the deletion clock's `votable-tags` label). The route shares the serve
+slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and `votable-tags` is
+a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web client's Go transport (Flipt
+`feed-go-transport-votable-tags`, web flag `feedGoTransportVotableTags`) and an exact-path edge route
+send `/api/trpc-go/tag.getVotableTags` here; nothing in this change does.
+
+### 31.4 Parity evidence and known divergences
+
+`testdata/golden/votable-tags/` (written by `gen-votable-tags.mjs`) holds per fixture the instant, the
+viewer, the music flag, the cache entry and blocked-by field (packed as Node writes them), the statements
+(text, arguments, rows) and Node's answer as superjson and devalue, or its NOT_FOUND: a cached image of
+another user with WD14 and Rekognition tags, an upvote after the cutoff, the viewer's up- and downvotes;
+a miss looked up on the viewer's own image with music off; a debounce marker with no rows; a notFound
+marker; 101 tags (the slice before the WD14 check); an image the viewer may not see; an owner who
+blocked the viewer. `src/server/services/__tests__/votable-tags.feed-go-golden.test.ts` runs the real
+handler over the same entries and rows at the same instant and requires the same statements and bytes;
+`TestVotableTagsGolden` requires the same of this route; `TestIntegrationLookupAndVotes` runs the lookup,
+the votes and the visibility statement on Postgres.
+
+Known divergences, each accepted:
+
+- **No write-back.** A miss served here is looked up and not cached. Node's other readers of the cache
+  (the image feeds' tags) keep filling it, but with Node answering none of these calls an image seen only
+  here misses on every view: one lookup per call (the `ImageTag` view for one image). At full ramp that
+  could add roughly 15-19 lookups/s (about half of the ~31-37 session calls/s miss today). `LookupSQL` is
+  Node's text byte for byte, so the replica's statement stats cannot tell this route's lookups from
+  Node's: this route counts its own, `feed_go_votable_tags_cache_total{feed_endpoint="votable-tags",
+  outcome}` (seeded at 0; `hit` an entry with tags, `not_found` a notFound marker, `lookup` a miss looked
+  up and not written back; the cache has no stale-while-revalidate, so nothing is served stale). **At the
+  10% transport step, the release owner reads `sum(rate(feed_go_votable_tags_cache_total{outcome="lookup"}[5m]))`
+  (this route's added replica lookups/s) and its share of all three outcomes (the miss ratio here, to
+  compare with Node's `civitai_app_cache_{hit,miss}_total{cache_name="packed:caches:image-tags"}`),
+  and extrapolates both by 10x before the next step.** A write-back (`{ ...entry, cachedAt }` EX an
+  hour, the notFound marker NX) is its own switch when needed;
+- the per-pod L1: Node may answer from a copy up to 15 s older than the Redis entry this route reads;
+- the vote cutoff: the answer is computed at this service's instant, Node's at its own, so an upvote
+  within clock skew of now + 24 h can differ;
+- the votes are read alongside the visibility statement, where Node reads them last: one statement more
+  on a call handed back as not visible or blocked;
+- superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
+  (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.

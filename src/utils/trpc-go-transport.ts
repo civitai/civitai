@@ -3,7 +3,7 @@
  * `feedGoTransportInfinite`, `feedGoTransportHomeBlock`, `feedGoTransportRemixCards`,
  * `feedGoTransportResourceSelect`, `feedGoTransportCommentSection`, `feedGoTransportRemixVisibility`,
  * `feedGoTransportUserCreator`, `feedGoTransportActiveSales`, `feedGoTransportStorylinePosts`,
- * `feedGoTransportStickerPlacements`),
+ * `feedGoTransportStickerPlacements`, `feedGoTransportVotableTags`),
  * kept out of
  * `~/utils/trpc` so the provider that writes them does not import the tRPC client module (component
  * tests mock that module with a fixed export list) — the same split as `~/utils/trpc-batch-window`.
@@ -30,6 +30,7 @@ let feedGoTransportUserCreatorEnabled = false;
 let feedGoTransportActiveSalesEnabled = false;
 let feedGoTransportStorylinePostsEnabled = false;
 let feedGoTransportStickerPlacementsEnabled = false;
+let feedGoTransportVotableTagsEnabled = false;
 
 /**
  * Procedure → whether its flag is on. Each procedure has its OWN flag, so one can be turned on (or
@@ -52,6 +53,7 @@ const GO_TRANSPORT_FLAGS: Readonly<Record<string, () => boolean>> = {
   'model.getActiveSales': () => feedGoTransportActiveSalesEnabled,
   'storyline.getForPosts': () => feedGoTransportStorylinePostsEnabled,
   'placement.getStickerPlacementsAndCounts': () => feedGoTransportStickerPlacementsEnabled,
+  'tag.getVotableTags': () => feedGoTransportVotableTagsEnabled,
 };
 
 /** Procedures a Go-transport flag can move (whichever flag is on). */
@@ -133,4 +135,9 @@ export function setFeedGoTransportStorylinePostsEnabled(enabled: boolean) {
 /** `feedGoTransportStickerPlacements`: `placement.getStickerPlacementsAndCounts`. */
 export function setFeedGoTransportStickerPlacementsEnabled(enabled: boolean) {
   feedGoTransportStickerPlacementsEnabled = enabled;
+}
+
+/** `feedGoTransportVotableTags`: `tag.getVotableTags`. */
+export function setFeedGoTransportVotableTagsEnabled(enabled: boolean) {
+  feedGoTransportVotableTagsEnabled = enabled;
 }
