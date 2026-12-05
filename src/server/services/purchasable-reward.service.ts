@@ -8,7 +8,7 @@ import { dbReadFallbackCounter } from '~/server/prom/client';
 import type { GetByIdInput } from '~/server/schema/base.schema';
 import { TransactionType, type BuzzSpendType } from '~/shared/constants/buzz.constants';
 import type { ImageMetaProps } from '~/server/schema/image.schema';
-import { moderatorEditorCover } from '~/server/common/image-visibility';
+import { moderatorEditorCover, type EditorViewer } from '~/server/common/image-visibility';
 import { strangerCoverPicker } from '~/server/services/collection-cover-visibility';
 import type {
   GetPaginatedPurchasableRewardsModeratorSchema,
@@ -84,7 +84,8 @@ export const getPaginatedPurchasableRewards = async (
 };
 
 export const getPaginatedPurchasableRewardsModerator = async (
-  input: GetPaginatedPurchasableRewardsModeratorSchema
+  input: GetPaginatedPurchasableRewardsModeratorSchema,
+  viewer: EditorViewer
 ) => {
   const { limit = DEFAULT_PAGE_SIZE, page } = input || {};
   const { take, skip } = getPagination(limit, page);
@@ -140,8 +141,12 @@ export const getPaginatedPurchasableRewardsModerator = async (
   });
 
   const count = await dbRead.purchasableReward.count({ where });
+  const shown = items.map((item) => ({
+    ...item,
+    coverImage: moderatorEditorCover(item.coverImage, viewer),
+  }));
 
-  return getPagingData({ items, count: (count as number) ?? 0 }, limit, page);
+  return getPagingData({ items: shown, count: (count as number) ?? 0 }, limit, page);
 };
 
 export const purchasableRewardUpsert = async ({
@@ -348,17 +353,17 @@ export const purchasableRewardPurchase = async ({
   }
 
   const purchased = record.purchasableReward;
-  const strangerCover = await strangerCoverPicker([purchased?.coverImage]);
+  // The buyer is charged and the code issued: a failed cover read sends no cover, not an error.
+  const coverImage = await strangerCoverPicker([purchased?.coverImage])
+    .then((pick) => pick(purchased?.coverImage))
+    .catch(() => null);
   return {
     ...record,
-    purchasableReward: purchased && {
-      ...purchased,
-      coverImage: strangerCover(purchased.coverImage),
-    },
+    purchasableReward: purchased && { ...purchased, coverImage },
   };
 };
 
-export const getPurchasableReward = async ({ id }: GetByIdInput) => {
+export const getPurchasableReward = async ({ id }: GetByIdInput, viewer: EditorViewer) => {
   const rewardDetailFindArgs = {
     where: { id },
     select: {
@@ -371,7 +376,7 @@ export const getPurchasableReward = async ({ id }: GetByIdInput) => {
     return dbWrite.purchasableReward.findUniqueOrThrow(rewardDetailFindArgs);
   });
 
-  const coverImage = moderatorEditorCover(data.coverImage);
+  const coverImage = moderatorEditorCover(data.coverImage, viewer);
   return {
     ...data,
     coverImage: coverImage

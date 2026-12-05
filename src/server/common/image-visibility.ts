@@ -618,15 +618,25 @@ export function withServableImage<
 }
 
 /**
- * A cover in a moderator-only editor read: kept under any review hold but `CSAM_REVIEW_FLAG`. A
- * dropped cover is `undefined`, not null, so saving the editor leaves it set instead of clearing it.
+ * A cover in a moderator-only editor read: kept under any review hold but `CSAM_REVIEW_FLAG`, which
+ * only its uploader keeps (with the owner view). A dropped cover is `undefined`, not null, so saving
+ * the editor leaves it set instead of clearing it.
  */
 export const moderatorEditorCover = <T extends Pick<RestrictableImage, 'userId' | 'needsReview'>>(
-  image: T | null
+  image: T | null,
+  viewer: EditorViewer
 ) =>
-  image && !isClearOfReviewHold(image, null, servableView({ asOwner: false, asModerator: true }))
+  image &&
+  !isClearOfReviewHold(
+    image,
+    viewer.userId,
+    servableView({ asOwner: viewer.asOwner, asModerator: true })
+  )
     ? undefined
     : image;
+
+/** The moderator reading an editor, and whether the request carries their owner view. */
+export type EditorViewer = { userId: number; asOwner: boolean };
 
 /** The exact complement of `imageNotRestrictedSql`: a NULL flag on a mature image counts as restricted. */
 export const imageRestrictedSql = (options: RestrictedImageOptions = {}) =>

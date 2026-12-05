@@ -20,6 +20,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { PurchasableRewardViewMode } from '~/server/common/enums';
 import {
   getPaginatedPurchasableRewards,
+  getPaginatedPurchasableRewardsModerator,
   getPurchasableReward,
   purchasableRewardPurchase,
 } from '~/server/services/purchasable-reward.service';
@@ -113,20 +114,35 @@ describe('a cover the servable rule refuses', () => {
   });
 });
 
-// The editor reads are moderator-only: a moderator keeps every hold but the csam one. A dropped
-// cover is undefined so that saving the editor does not clear it.
+// The editor reads are moderator-only: a moderator keeps every hold but the csam one, which only
+// the cover's uploader keeps. A dropped cover is undefined so that saving the editor does not clear it.
+const OTHER_MOD = { userId: 8, asOwner: true };
 describe.each([
   ['csam', undefined],
   ['minor', HELD],
   [null, HELD],
 ])('a moderator editor read of a cover held for %s', (hold, expected) => {
+  it('getPaginatedPurchasableRewardsModerator', async () => {
+    dbMock.dbRead.purchasableReward.findMany.mockResolvedValue([
+      { ...reward(3, HELD), coverImage: cover(HELD, hold) },
+    ]);
+    dbMock.dbRead.purchasableReward.count.mockResolvedValue(1);
+
+    const { items } = await getPaginatedPurchasableRewardsModerator(
+      {} as Parameters<typeof getPaginatedPurchasableRewardsModerator>[0],
+      OTHER_MOD
+    );
+
+    expect(items[0].coverImage?.id).toBe(expected);
+  });
+
   it('getPurchasableReward', async () => {
     dbMock.dbRead.purchasableReward.findUniqueOrThrow.mockResolvedValue({
       ...reward(3, HELD),
       coverImage: cover(HELD, hold),
     });
 
-    const data = await getPurchasableReward({ id: 3 });
+    const data = await getPurchasableReward({ id: 3 }, OTHER_MOD);
 
     expect(data.coverImage?.id).toBe(expected);
   });
@@ -136,7 +152,7 @@ describe.each([
       { id: 1, title: 'Section', image: cover(HELD, hold), _count: { items: 0 } },
     ]);
 
-    const [section] = await getShopSections({});
+    const [section] = await getShopSections({}, OTHER_MOD);
 
     expect(section.image?.id).toBe(expected);
   });
@@ -149,8 +165,56 @@ describe.each([
       items: [],
     });
 
-    const section = await getSectionById({ id: 1 });
+    const section = await getSectionById({ id: 1 }, OTHER_MOD);
 
     expect(section.image?.id).toBe(expected);
+  });
+});
+
+it('a charged purchase succeeds with no cover when the cover read fails', async () => {
+  paid();
+  dbMock.dbRead.$queryRaw.mockRejectedValue(new Error('replica down'));
+  dbMock.dbRead.userPurchasedRewards.findFirst.mockResolvedValue(null);
+  dbMock.dbWrite.purchasableReward.findUniqueOrThrow.mockResolvedValue(reward(3, CLEAN));
+  dbMock.dbWrite.userPurchasedRewards.create.mockResolvedValue({
+    code: 'CODE-1',
+    meta: {},
+    purchasableReward: reward(3, CLEAN),
+  });
+
+  const record = await purchasableRewardPurchase({
+    userId: 9,
+    purchasableRewardId: 3,
+    buzzType: 'yellow',
+  } as Parameters<typeof purchasableRewardPurchase>[0]);
+
+  expect(record).toMatchObject({ code: 'CODE-1', purchasableReward: { id: 3, coverImage: null } });
+});
+
+// Owners always see their own media: the uploader keeps a csam-held cover on the owner view only.
+describe.each([
+  [{ userId: 7, asOwner: true }, HELD],
+  [{ userId: 7, asOwner: false }, undefined],
+])('a csam-held cover in the editor of its uploader %o', (viewer, expected) => {
+  it('getPurchasableReward', async () => {
+    dbMock.dbRead.purchasableReward.findUniqueOrThrow.mockResolvedValue(reward(3, HELD));
+    expect((await getPurchasableReward({ id: 3 }, viewer)).coverImage?.id).toBe(expected);
+  });
+
+  it('getShopSections', async () => {
+    dbMock.dbRead.cosmeticShopSection.findMany.mockResolvedValue([
+      { id: 1, title: 'Section', image: cover(HELD), _count: { items: 0 } },
+    ]);
+    expect((await getShopSections({}, viewer))[0].image?.id).toBe(expected);
+  });
+
+  it('getSectionById', async () => {
+    dbMock.dbRead.cosmeticShopSection.findUniqueOrThrow.mockResolvedValue({
+      id: 1,
+      title: 'Section',
+      image: cover(HELD),
+      items: [],
+    });
+    expect((await getSectionById({ id: 1 }, viewer)).image?.id).toBe(expected);
   });
 });
