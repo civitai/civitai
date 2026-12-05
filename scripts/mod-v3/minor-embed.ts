@@ -41,7 +41,8 @@ import {
   renameSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import pg from 'pg';
 
 const DIMENSIONS = 256;
@@ -305,6 +306,21 @@ export const failedStepDetail = (step: Step | undefined) =>
   step ? detail(step) : 'no step in the workflow';
 export const failedWorkflowDetail = (wf: Workflow) => detail(wf);
 
+/**
+ * The marker this run counts against. MINOR_EMBED_MARKER exists only so the e2e test can run on the desk without
+ * touching DIAG_MARKER: it is honoured under NODE_ENV=test for a path inside the OS temp dir, and refused otherwise.
+ */
+export function diagMarker(env: { NODE_ENV?: string; MINOR_EMBED_MARKER?: string } = process.env) {
+  const override = env.MINOR_EMBED_MARKER;
+  if (override === undefined) return DIAG_MARKER;
+  const rel = relative(resolve(tmpdir()), resolve(override));
+  if (env.NODE_ENV !== 'test' || !rel || rel.startsWith('..') || isAbsolute(rel))
+    throw new Error(
+      'MINOR_EMBED_MARKER is for tests only (NODE_ENV=test, a path in the temp dir): refusing to run'
+    );
+  return override;
+}
+
 /** Counts `n` more steps against MAX_TOTAL_STEPS in the marker, or throws without writing. */
 export function reserveDiagSteps(n: number, marker = DIAG_MARKER) {
   if (!existsSync(dirname(marker)))
@@ -322,6 +338,7 @@ export function reserveDiagSteps(n: number, marker = DIAG_MARKER) {
 }
 
 async function main() {
+  const marker = diagMarker();
   const setsPath = arg('--sets');
   const out = arg('--out') && resolve(arg('--out')!);
   const tokenEnv = arg('--token-env');
@@ -525,7 +542,7 @@ async function main() {
         }
         // Minted before the batch is counted, so a mint failure leaves no id pending.
         const token = await bearer();
-        reserveDiagSteps(items.length);
+        reserveDiagSteps(items.length, marker);
         // Counted and marked before the POST: a submit that is accepted but whose answer is lost is still paid for.
         sent += items.length;
         writeFileSync(sentPath, JSON.stringify({ sent }));

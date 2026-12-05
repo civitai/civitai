@@ -1,7 +1,15 @@
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import { spawn } from 'child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'fs';
 import { createRequire } from 'module';
 import { createServer, type IncomingMessage, type ServerResponse } from 'http';
 import type { AddressInfo } from 'net';
@@ -9,6 +17,7 @@ import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { DIAG_MARKER } from '../minor-embed';
 
 const script = resolve(__dirname, '../minor-embed.ts');
 // Absolute, because the child runs with a temp cwd that has no node_modules.
@@ -68,14 +77,21 @@ async function harness(
       (n) => `${n},train\n`
     ).join('')}`
   );
-  // The marker is a fixed 'D:/...' path; off Windows it resolves under the child's cwd.
-  mkdirSync(join(dir, 'D:/mod-v3-minor/work'), { recursive: true });
+  const marker = join(dir, 'work', 'remainder-steps.json');
+  mkdirSync(join(dir, 'work'));
+  // The marker the child would count against without the override: the desk's real one on win32, else under cwd.
+  const live = process.platform === 'win32' ? DIAG_MARKER : join(dir, DIAG_MARKER);
+  const snapshot = () =>
+    existsSync(live) ? `${statSync(live).mtimeMs} ${readFileSync(live, 'utf8')}` : 'absent';
+  const before = snapshot();
+  cleanup.push(async () => expect(snapshot(), 'the live marker was touched').toBe(before));
 
   const run = (
     outDir: string,
     onlyIds = '11',
     imageBase = PROD_IMAGE_BASE,
-    limits = ['--max-steps', '1']
+    limits = ['--max-steps', '1'],
+    markerPath = marker
   ) => {
     const child = spawn(
       process.execPath,
@@ -99,6 +115,7 @@ async function harness(
           ORCHESTRATOR_ENDPOINT: `http://127.0.0.1:${(orch.address() as AddressInfo).port}`,
           NEXT_PUBLIC_IMAGE_LOCATION: imageBase,
           MOCK_HEAD: JSON.stringify(heads),
+          MINOR_EMBED_MARKER: markerPath,
         },
       }
     );
@@ -106,7 +123,7 @@ async function harness(
     child.stderr.on('data', (chunk) => (err += chunk));
     return new Promise<[unknown, string]>((done) => child.on('exit', (code) => done([code, err])));
   };
-  return { dir, calls, run, marker: join(dir, 'D:/mod-v3-minor/work/remainder-steps.json') };
+  return { dir, calls, run, marker, live };
 }
 
 const json = (res: ServerResponse, status: number, body: unknown) => {
@@ -114,8 +131,7 @@ const json = (res: ServerResponse, status: number, body: unknown) => {
   res.end(JSON.stringify(body));
 };
 
-// On Windows the marker path would be the desk's real one.
-describe.skipIf(process.platform === 'win32')('minor-embed end to end', () => {
+describe('minor-embed end to end', () => {
   // Desk, 2026-12-04: a 401 mid-run must stop the run (exit 1) and leave the batch's ids `pending`, so they are
   // never re-sent, and the token the orchestrator echoes must not reach the log.
   it('stops on a 401 with exit 1, the batch left pending, and the echoed token redacted', async () => {
@@ -306,6 +322,32 @@ describe.skipIf(process.platform === 'win32')('minor-embed end to end', () => {
     expect(posts).toBe(1);
     expect(JSON.parse(readFileSync(join(out, 'sent.json'), 'utf8'))).toEqual({ sent: 1 });
     expect(readFileSync(join(out, 'failed.csv'), 'utf8')).toBe('imageId,status\n11,pending\n');
+  }, 60_000);
+
+  // Desk, 2026-12-05: this suite runs on the desk, where DIAG_MARKER is the live step count. Every e2e run counts
+  // against a temp marker (the harness also checks the live one after each test); do not drop the override.
+  it('counts a sent step in its temp marker, never the live one', async () => {
+    const h = await harness((_req, res) => json(res, 500, {}));
+    await h.run(join(h.dir, 'vectors'));
+    expect(JSON.parse(readFileSync(h.marker, 'utf8'))).toEqual({ steps: 1 });
+    if (process.platform !== 'win32') expect(existsSync(h.live)).toBe(false);
+  }, 60_000);
+
+  it('refuses a marker override outside the temp dir before sending or counting anything', async () => {
+    const h = await harness((_req, res) => json(res, 500, {}));
+    const outside = resolve(__dirname, 'not-a-marker.json');
+    cleanup.push(async () => rmSync(outside, { force: true }));
+    const [status, stderr] = await h.run(
+      join(h.dir, 'vectors'),
+      '11',
+      undefined,
+      undefined,
+      outside
+    );
+    expect(stderr).toContain('MINOR_EMBED_MARKER is for tests only');
+    expect(status).toBe(1);
+    expect(h.calls).toHaveLength(0);
+    expect(existsSync(outside)).toBe(false);
   }, 60_000);
 
   // Desk, 2026-12-04: every diag step failed because the base had no path segment, so the url skipped the

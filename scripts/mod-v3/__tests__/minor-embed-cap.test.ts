@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { arg, reserveDiagSteps } from '../minor-embed';
+import { arg, DIAG_MARKER, diagMarker, reserveDiagSteps } from '../minor-embed';
 
 let dir = '';
 const marker = () => join(dir, 'diag-steps.json');
@@ -29,6 +29,26 @@ describe('reserveDiagSteps', () => {
     expect(() => reserveDiagSteps(1, join(dir, 'absent', 'diag-steps.json'))).toThrow('is missing');
     writeFileSync(marker(), JSON.stringify({ steps: 'x' }));
     expect(() => reserveDiagSteps(1, marker())).toThrow('unreadable');
+  });
+});
+
+describe('diagMarker', () => {
+  const inTmp = join(tmpdir(), 'x', 'remainder-steps.json');
+  it('is the live marker unless overridden', () => {
+    expect(diagMarker({})).toBe(DIAG_MARKER);
+  });
+
+  it('takes an override only under NODE_ENV=test and only inside the temp dir', () => {
+    expect(diagMarker({ NODE_ENV: 'test', MINOR_EMBED_MARKER: inTmp })).toBe(inTmp);
+    expect(() => diagMarker({ NODE_ENV: 'production', MINOR_EMBED_MARKER: inTmp })).toThrow(
+      'tests only'
+    );
+    expect(() => diagMarker({ MINOR_EMBED_MARKER: inTmp })).toThrow('tests only');
+    for (const bad of [DIAG_MARKER, tmpdir(), join(tmpdir(), '..', 'x.json'), '']) {
+      expect(() => diagMarker({ NODE_ENV: 'test', MINOR_EMBED_MARKER: bad }), bad).toThrow(
+        'tests only'
+      );
+    }
   });
 });
 
