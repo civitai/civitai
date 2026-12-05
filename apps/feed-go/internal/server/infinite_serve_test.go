@@ -239,6 +239,7 @@ func TestPublicEndpointCoversEveryPublicRoute(t *testing.T) {
 		"/api/trpc/commentv3.getSection":                   "comment-section",
 		"/api/trpc/user.getCreator":                        "user-creator",
 		"/api/trpc/model.getActiveSales":                   "active-sales",
+		"/api/trpc/placement.getSpace":                     "placement-space",
 	} {
 		if got := PublicEndpoint(path); got != want {
 			t.Errorf("PublicEndpoint(%q) = %q, want %q", path, got, want)

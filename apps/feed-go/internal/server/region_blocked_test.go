@@ -103,6 +103,8 @@ func regionServer(t *testing.T, reg *prometheus.Registry, answer bool) (*Server,
 		computeUserCreatorFn:     compute,
 		ServeActiveSales:         true,
 		computeActiveSalesFn:     compute,
+		ServePlacementSpace:      true,
+		computePlacementSpaceFn:  compute,
 	}
 	return s, computes, up
 }
