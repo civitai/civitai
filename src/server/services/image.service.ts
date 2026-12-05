@@ -228,7 +228,6 @@ import {
   thumbnailCache,
   userImageVideoCountCaches,
 } from '~/server/redis/caches';
-import type { RedisKeyTemplateSys } from '~/server/redis/client';
 import { redis, REDIS_KEYS, REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
 import { bustAllOfficialPinRecords } from '~/server/services/official-pin-bust';
 import { bustCacheTag, createCachedObject, queryCacheRaw } from '~/server/utils/cache-helpers';
@@ -919,19 +918,6 @@ export async function queueImageStorageDelete({
   }
 }
 
-export const invalidateManyImageExistence = async (ids: number[]) => {
-  // Set keys individually to avoid CROSSSLOT errors
-  await Promise.all(
-    ids.map((id) =>
-      sysRedis.packed.set(
-        `${REDIS_SYS_KEYS.CACHES.IMAGE_EXISTS}:${id}` as RedisKeyTemplateSys,
-        'false',
-        { EX: 60 * 5 }
-      )
-    )
-  );
-};
-
 async function getImageTagsForImages(
   imageIds: number[]
 ): Promise<(VotableTagModel & { imageId: number })[]> {
@@ -991,7 +977,6 @@ export async function refreshLiftedKeptHides({ images, postIds }: LiftedKeptHide
     ...(ids.length
       ? [
           queueImageSearchIndexUpdate({ ids, action: SearchIndexUpdateQueueAction.Update }),
-          invalidateManyImageExistence(ids),
           imageMetaCache.refresh(ids),
           imageMetadataCache.refresh(ids),
           refreshImageLevelCaches(ids),
@@ -1023,7 +1008,6 @@ async function bustKeptImages(kept: KeptImage[], updatePosts: boolean) {
   const ids = kept.map((x) => x.imageId);
   const postIds = updatePosts ? uniq(kept.map((x) => x.postId).filter(isDefined)) : [];
   await Promise.all([
-    invalidateManyImageExistence(ids),
     imageMetaCache.refresh(ids),
     imageMetadataCache.refresh(ids),
     userImageVideoCountCaches.bust(uniq(kept.map((x) => x.userId))),
@@ -1361,7 +1345,6 @@ async function invalidateDeletedImages({
       ids: [...deletedIds, ...kept.map((x) => x.imageId), ...gone],
       action: SearchIndexUpdateQueueAction.Delete,
     }),
-    invalidateManyImageExistence(deletedIds),
     imageMetaCache.refresh(deletedIds),
     imageMetadataCache.refresh(deletedIds),
     bustVersionShowcasesForImages(deletedIds),
@@ -1882,7 +1865,6 @@ function imageBlockSteps(ids: number[], run: BlockStepRunner = (_step, fn) => fn
         run('search', () =>
           queueImageSearchIndexUpdate({ ids, action: SearchIndexUpdateQueueAction.Delete })
         ),
-        run('existence', () => invalidateManyImageExistence(ids)),
         // A block bypasses `processImageScanWorkflow`, so the parent comic project is queued here;
         // without it the comic stays indexed in its pre-block state.
         run('comics', () => queueComicsForPanelImages(ids)),
@@ -9083,9 +9065,6 @@ export async function updateImageAcceptableMinor({
       ? SearchIndexUpdateQueueAction.Delete
       : SearchIndexUpdateQueueAction.Update,
   });
-  if (acceptableMinor) {
-    await invalidateManyImageExistence([id]);
-  }
   if (before?.acceptableMinor !== acceptableMinor) {
     await invalidateImageVisibilityCaches(id, { bustGalleries: bustImageGalleryCaches });
   }

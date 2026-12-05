@@ -23,28 +23,19 @@ import React, {
   useState,
   Fragment,
 } from 'react';
-import type { InstantSearchProps, SearchBoxProps } from 'react-instantsearch';
+import type { SearchBoxProps } from 'react-instantsearch';
 import { InstantSearch, useInstantSearch, useSearchBox } from 'react-instantsearch';
 import { ClearableAutoComplete } from '~/components/ClearableAutoComplete/ClearableAutoComplete';
 import { slugit } from '~/utils/string-helpers';
 import { createInstantMeiliSearch } from '~/components/Search/site-search-client';
+import { createAutocompleteSearchClient } from '~/components/AutocompleteSearch/autocomplete-search-client';
 import { isSiteSearchProxyEnabled } from '~/components/Search/site-search-transport';
-import {
-  isImageSearchIndex,
-  withSemanticImageSearch,
-} from '~/components/Search/semanticImageSearchClient';
-import { withSemanticArticleSearch } from '~/components/Search/semanticArticleSearchClient';
-import { withSemanticComicSearch } from '~/components/Search/semanticComicSearchClient';
-import { withUserHydration } from '~/components/Search/userHydration';
-import { createResilientSearchClient } from '~/components/Search/resilientSearchClient';
+import { isImageSearchIndex } from '~/components/Search/semanticImageSearchClient';
 import {
   shouldRefineSearchQuery,
   useCarriedSearchText,
 } from '~/components/Search/useCarriedSearchText';
-import {
-  autocompleteAvailability,
-  useAutocompleteAvailabilityStore,
-} from '~/components/Search/search-availability.store';
+import { useAutocompleteAvailabilityStore } from '~/components/Search/search-availability.store';
 import { ModelSearchItem } from '~/components/AutocompleteSearch/renderItems/models';
 import { ArticlesSearchItem } from '~/components/AutocompleteSearch/renderItems/articles';
 import { UserSearchItem } from '~/components/AutocompleteSearch/renderItems/users';
@@ -62,8 +53,11 @@ import { reverseSearchIndexMap, searchIndexMap } from '~/components/Search/searc
 import { paired } from '~/utils/type-guards';
 import { BrowsingLevelFilter } from '../Search/CustomSearchComponents';
 import { withSearchBrowsingScope } from '~/components/Search/SearchBrowsingScope';
-import { buildAutocompleteBaseFilters } from '~/components/AutocompleteSearch/autocomplete-filters';
-import { emptyMeiliResults } from '~/components/Search/emptySearchClient';
+import {
+  buildAutocompleteBaseFilters,
+  offeredSearchTargets,
+  SEARCH_TARGETS,
+} from '~/components/AutocompleteSearch/autocomplete-filters';
 import {
   offersImageSearch,
   resolveSearchTarget,
@@ -82,6 +76,7 @@ import {
 import { useFeedSearchSync } from '~/components/AutocompleteSearch/useFeedSearchSync';
 import { ToolSearchItem } from '~/components/AutocompleteSearch/renderItems/tools';
 import { ComicsSearchItem } from '~/components/AutocompleteSearch/renderItems/comics';
+import { SongsSearchItem } from '~/components/AutocompleteSearch/renderItems/songs';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { SearchPolicyMessage } from '~/components/Search/SearchRefusalNotice';
 
@@ -115,60 +110,15 @@ const REFUSAL_ITEMS: Record<string, SearchRefusal> = {
   'blocked-words': 'blocked-words',
 };
 
-const meilisearch = createInstantMeiliSearch({ primaryKey: 'id' });
-
 type Props = Omit<AutocompleteProps, 'data' | 'onSubmit'> & {
   onClear?: VoidFunction;
   onSubmit?: VoidFunction;
   searchBoxProps?: SearchBoxProps;
 };
 
-// Wrapped so a Meili outage degrades to empty results instead of an uncaught
-// `MeiliSearchCommunicationError`. On fallback it flips the autocomplete
-// availability flag so the dropdown shows its "Error" item (the swallowed error
-// never reaches `useInstantSearch().status`, so we can't key off that).
-const searchClient: InstantSearchProps['searchClient'] = withUserHydration(
-  createResilientSearchClient(
-    withSemanticComicSearch(
-      withSemanticArticleSearch(
-        withSemanticImageSearch({
-          ...meilisearch,
-          search(requests) {
-            // Prevent making a request if there is no query
-            // @see https://www.algolia.com/doc/guides/building-search-ui/going-further/conditional-requests/react/#detecting-empty-search-requests
-            // @see https://github.com/algolia/react-instantsearch/issues/1111#issuecomment-496132977
-            if (requests.every(({ params }) => !params?.query)) {
-              return Promise.resolve(emptyMeiliResults(requests));
-            }
-
-            return meilisearch.search(requests);
-          },
-        })
-      )
-    ),
-    {
-      onError: () => autocompleteAvailability.setUnavailable(true),
-      onSuccess: () => {
-        autocompleteAvailability.setUnavailable(false);
-        autocompleteAvailability.setRefusedQuery(null);
-      },
-      onRefused: (query) => autocompleteAvailability.setRefusedQuery(query ?? null),
-    }
-  )
-);
+const searchClient = createAutocompleteSearchClient(createInstantMeiliSearch({ primaryKey: 'id' }));
 
 const DEFAULT_DROPDOWN_ITEM_LIMIT = 6;
-
-const targetData = [
-  { value: 'models', label: 'Models' },
-  { value: 'images', label: 'Images' },
-  { value: 'articles', label: 'Articles' },
-  { value: 'users', label: 'Users' },
-  { value: 'collections', label: 'Collections' },
-  { value: 'bounties', label: 'Bounties' },
-  { value: 'tools', label: 'Tools' },
-  { value: 'comics', label: 'Comics' },
-] as const;
 
 const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref) => {
   const browsingSettingsAddons = useBrowsingSettingsAddons();
@@ -193,7 +143,7 @@ const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref)
   // Default only: an explicit selector pick is not routed through here (see resolveSearchTarget).
   const imageSearchOn = offersImageSearch(features);
   const searchTarget = resolveSearchTarget(
-    targetData.find((t) => t.value === currentSection)?.value ?? 'models',
+    SEARCH_TARGETS.find((t) => t.value === currentSection)?.value ?? 'models',
     { imageSearch: imageSearchOn }
   );
   useEffect(() => {
@@ -203,7 +153,7 @@ const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref)
     // again — in the next section they land in.
     //
     // 🔴 This runs when `searchTarget` CHANGES, which is narrower than "on navigation": the
-    // statement above collapses every first path segment outside `targetData` to `'models'` (and
+    // statement above collapses every first path segment outside `SEARCH_TARGETS` to `'models'` (and
     // `images` too while image search is off), so `/` → `/models/123/slug`, or any move between two
     // such paths, leaves it unchanged and this never runs. The other explicit discard is
     // `blurAndDiscardCarriedText`, on submit and on Escape; separately, emptying the input discards
@@ -225,14 +175,7 @@ const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref)
   // The options the selector OFFERS: every target, narrowed by feature flag. Computed once here
   // because the render below reads it twice — as `data`, and in the `value` expression that
   // blanks the label when the target is not one of these.
-  const enabledTargets = targetData.filter(
-    ({ value }) =>
-      (imageSearchOn ? true : value !== 'images') &&
-      (features.bounties ? true : value !== 'bounties') &&
-      (features.articles ? true : value !== 'articles') &&
-      (features.toolSearch ? true : value !== 'tools') &&
-      (features.comicSearch ? true : value !== 'comics')
-  );
+  const enabledTargets = offeredSearchTargets(features, imageSearchOn);
 
   return (
     <Group ref={wrapperRef} className={classes.wrapper} gap={0} wrap="nowrap">
@@ -505,7 +448,7 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
           : 'name' in hit
           ? searchHitName(hit, showSfwFace)
           : 'title' in hit
-          ? hit.title
+          ? hit.title ?? ''
           : 'username' in hit
           ? hit.username
           : '',
@@ -748,6 +691,8 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
         return `/${indexName}/${slugit(hit.name)}`;
       case 'comics':
         return `/comics/${hit.id as number}`;
+      case 'songs':
+        return `/images/${hit.id as number}`;
       case 'models':
       default:
         return `/${indexName}/${hit.id as number}/${slugit(
@@ -912,4 +857,5 @@ const IndexRenderItem: Record<SearchIndexKey, React.ComponentType<any>> = {
   bounties: BountiesSearchItem,
   tools: ToolSearchItem,
   comics: ComicsSearchItem,
+  songs: SongsSearchItem,
 };
