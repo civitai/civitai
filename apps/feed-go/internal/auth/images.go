@@ -297,7 +297,7 @@ func hasInvalidEscape(s string) bool {
 //   - a full-scope personal key: the user, Full;
 //   - any other key holding MediaRead or AIServicesRead: the user, not Full, unless the user is a
 //     moderator (`v1-images-key-scoped-moderator`: applySessionScope then withholds the moderator flag
-//     under REST_SCOPE_ENFORCE=enforce only, a setting this service does not read);
+//     in every REST_SCOPE_ENFORCE mode; the hand-back is not yet ported);
 //   - any other key: `v1-images-key-scope`, unless opts.KeyScope names the app's REST_SCOPE_ENFORCE
 //     (imagesKeyScope): applySessionScope(scope: {anyOf: [MediaRead, AIServicesRead]}) then returns
 //     no session under `enforce` (signed out, whatever the user: getApiAuthSession's `insufficient`
