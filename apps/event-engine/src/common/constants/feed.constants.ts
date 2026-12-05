@@ -10,9 +10,6 @@
  * Must match REDIS_SYS_KEYS from src/server/redis/client.ts
  */
 export const FEED_REDIS_KEYS = {
-  CACHES: {
-    IMAGE_EXISTS: 'system:image-exists',
-  },
   QUEUES: {
     SEEN_IMAGES: 'queues:seen-images',
   },
