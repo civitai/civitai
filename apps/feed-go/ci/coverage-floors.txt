@@ -12,6 +12,8 @@ cmd/feed-eval 97
 cmd/feed-go 23
 # activesales: first set without a measured run (tests run in CI only); raise it to the measured value.
 internal/activesales 85
+# donationgoal: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/donationgoal 85
 internal/apipolicy 88
 internal/auth 94
 # authhub: first set without a measured run (tests run in CI only); raise it to the measured value.
@@ -24,6 +26,7 @@ internal/commentv3 91
 internal/config 78
 internal/dbpool 95
 internal/devalue 91
+internal/engagedmodels 95
 internal/evalcapture 91
 internal/evalcorpus 90
 # evalharness measured 91.02% and 90.93% on two CI runs of one tree (one timing-dependent statement

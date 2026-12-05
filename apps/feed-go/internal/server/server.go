@@ -32,6 +32,8 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/config"
 	"github.com/civitai/civitai/apps/feed-go/internal/dbpool"
 	"github.com/civitai/civitai/apps/feed-go/internal/devalue"
+	"github.com/civitai/civitai/apps/feed-go/internal/donationgoal"
+	"github.com/civitai/civitai/apps/feed-go/internal/engagedmodels"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
@@ -480,6 +482,23 @@ type Server struct {
 	// public route. Off, every request there is the `votable-tags-off` fallback (proxied to the Node app)
 	// before anything is computed or a serve slot taken.
 	ServeVotableTags bool
+	// EngagedModels serves the public `user.getEngagedModelsByIds` route with ServeEngagedModels
+	// (engagedmodels.go); nil (or no Replica) = every request there is the `engaged-models-unconfigured`
+	// fallback.
+	EngagedModels *engagedmodels.Deps
+	// ServeEngagedModels is FEED_GO_SERVE_ENGAGED_MODELS (default off): compute
+	// `user.getEngagedModelsByIds` on the public route. Off, every request there is the
+	// `engaged-models-off` fallback (proxied to the Node app) before anything is computed or a serve slot
+	// taken.
+	ServeEngagedModels bool
+	// DonationGoal serves the public `modelVersion.donationGoal` route with ServeDonationGoal
+	// (donationgoal.go); nil (or no Cache or Replica) = every request there is the
+	// `donation-goal-unconfigured` fallback.
+	DonationGoal *donationgoal.Deps
+	// ServeDonationGoal is FEED_GO_SERVE_DONATION_GOAL (default off): compute `modelVersion.donationGoal` on
+	// the public route. Off, every request there is the `donation-goal-off` fallback (proxied to the Node
+	// app) before anything is computed or a serve slot taken.
+	ServeDonationGoal bool
 	// HiddenPrefs answers `hiddenPreferences.getHidden` on the SSR serve endpoint with HiddenPrefsServeSSR
 	// (hiddenprefs.go); nil (or no Cache) = every request there is `hidden-prefs-unconfigured`.
 	HiddenPrefs *hiddenprefs.Deps
@@ -868,6 +887,10 @@ type Server struct {
 	computeStickerPlacementsFn func(context.Context, *http.Request) (*computed, error)
 	// computeVotableTagsFn replaces computeVotableTags (tests only).
 	computeVotableTagsFn func(context.Context, *http.Request) (*computed, error)
+	// computeEngagedModelsFn replaces computeEngagedModels (tests only).
+	computeEngagedModelsFn func(context.Context, *http.Request) (*computed, error)
+	// computeDonationGoalFn replaces computeDonationGoal (tests only).
+	computeDonationGoalFn func(context.Context, *http.Request) (*computed, error)
 	// computeHiddenPrefsFn replaces computeHiddenPrefs (tests only).
 	computeHiddenPrefsFn func(context.Context, *http.Request) (*computed, error)
 	// computeRemixVisibilityFn replaces computeRemixVisibility (tests only).

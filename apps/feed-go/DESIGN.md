@@ -7160,10 +7160,17 @@ No moderator branch.
 Served (`internal/hiddenprefs`, `computeHiddenPrefs`): a page's prefetch with no input, for a signed-out
 viewer (the `-1` hash; a verified crawler likewise: the answer depends on the user id alone) or a
 signed-in session that is not an API key's user or banned, moderators included, when the hash holds
-all eight fields and the moderated list is there, in the legacy shape. It writes nothing and reads no
-flag: the compact shape (`hidden-prefs-compact` on) is never asked for, because the app evaluates that
-feature for the request (the same `features` object the procedure's context reads) and, when it is on,
-runs Node's resolver without calling here (`skipped_shape` on the app's prefetch counter).
+all eight fields and the moderated list is there. It writes nothing and reads no flag: the wire shape
+is named by the app (`x-feed-go-ssr-hidden-prefs-shape: compact | legacy`, written by the app from the
+request's own `hiddenPrefsCompact` feature, the `features` object the procedure's context reads, never
+forwarded from the page request).
+
+- `legacy`: the answer of §27.1.
+- `compact`: toCompactHiddenPreferences (`src/shared/hidden-preferences/compact.ts`) of it:
+  `__v: 2`, `hiddenTags`, `hiddenUsers`, `hiddenModels` and `hiddenModel3Ds` as their cached ids,
+  `hiddenImages` (the explicit ids, then the `id` of each implicit entry whose `tagId` is null or
+  absent, since the split is `img.tagId != null`), `hiddenImagesImplicit` (the implicit entries with a
+  non-null `tagId`, `0` included), `blockedUsers`, `blockedByUsers`.
 
 The answer is the viewer's own lists, so the viewer is decided twice and must agree: the app sends its
 page's viewer beside the forwarded headers (`x-feed-go-ssr-viewer`, written by the app, never forwarded
@@ -7176,11 +7183,12 @@ therefore never receives the signed-out (`-1`) lists.
 | `hidden-prefs-ssr-off`, `hidden-prefs-unconfigured` | the switch is off (nothing read); no cache wired |
 | `method`, `hidden-prefs-input` | not the synthetic GET; an input or a batch (the procedure takes none) |
 | `hidden-prefs-banned`, `hidden-prefs-api-key` | viewers not answered here |
+| `hidden-prefs-wire-shape` | the shape header absent, or neither `compact` nor `legacy` |
 | `hidden-prefs-viewer` | the page's own viewer (`x-feed-go-ssr-viewer`: its session's user id, or `anon`) is absent or is not the viewer resolved here from the forwarded session |
 | `hidden-prefs-hash-failed` | the HGETALL failed (Node reads the database) |
 | `hidden-prefs-field-miss` | a field absent, empty, null or not unpacking (Node reads the database and writes it back) |
 | `hidden-prefs-moderated-miss` | the moderated list absent, unreadable or not unpacking (Node rebuilds it) |
-| `hidden-prefs-shape` | a field or the list that is not an array, or a user or tag entry that is not an object |
+| `hidden-prefs-shape` | a field or the list that is not an array, a user or tag entry that is not an object, or (compact) an implicit entry that is not an object |
 | `hidden-prefs-value` | a value superjson writes otherwise than the writer here (`jspack.Wire`) |
 
 ### 27.3 Flags and settings
@@ -7197,12 +7205,13 @@ app's flag off, or this switch.
 
 `testdata/golden/hidden-prefs/cases.json` (written by `gen-hidden-prefs.mjs`) runs the REAL
 `getAllHiddenForUser`, with the cache cluster and the database replaced by in-memory stores of the
-case's bytes, for seven cases: signed out, a full signed-in viewer, a moderator, nothing hidden, an
-entry already holding `hidden`, the compact flag on and a field missing (the last handed back here;
-the miss case records Node's database read and write-back; the compact case is the app's to answer, and
-`feed-go-ssr-prefetch-query.test.ts` pins that the app does not ask then). `TestHiddenPrefsSSRGolden`
-requires the envelope inside Node's superjson body, byte for byte, from the same bytes, with and
-without the crawler header; `TestHiddenPrefsSSRGoldenHandBacks` and
+case's bytes, for seven specs, each in both wire shapes (`<spec>/compact`: the router's `compact: true`,
+so toCompactHiddenPreferences runs): signed out, a full signed-in viewer, a moderator, nothing hidden,
+an entry already holding `hidden`, implicit entries whose `tagId` is `0`, null or absent, and a field
+missing (handed back here in both shapes; it records Node's database read and write-back).
+`TestHiddenPrefsSSRGolden` requires the envelope inside Node's superjson body, byte for byte, for all
+twelve served cases, from the same bytes, with and without the crawler header; `feed-go-ssr-prefetch-query.test.ts`
+pins that the app names the shape from its own features; `TestHiddenPrefsSSRGoldenHandBacks` and
 `TestHiddenPrefsSSRHandBacks` the named hand-backs.
 
 Known divergences: none in the body. Node's cache-health counters and spans count only the calls it
@@ -7679,5 +7688,219 @@ Known divergences, each accepted:
   within clock skew of now + 24 h can differ;
 - the votes are read alongside the visibility statement, where Node reads them last: one statement more
   on a call handed back as not visible or blocked;
+- superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
+  (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
+
+## 33. `user.getEngagedModelsByIds` (tRPC; served only behind `FEED_GO_SERVE_ENGAGED_MODELS`, default off)
+
+The engaged-model membership behind model cards, category cards and image resources: which of the
+model ids on screen the signed-in viewer has favorited, hidden, muted, asked to be notified about or
+recommended. The client asks once per page of ids it has not seen (at most 200 per call). Its Node CPU
+is the procedure chain, the two statements' row handling and the answer's serialization (on 2026-12-04,
+1.03% of the tRPC pool's active-JS CPU, ~31.4 calls/s, ~0.43 ms per call). Node keeps no cache for it,
+so the port reads the replica as Node does. It writes nothing. No shadow: parity is pinned by fixtures
+the running Node service is checked against (§33.4).
+
+### 33.1 What the Node path does
+
+Router `user.getEngagedModelsByIds` (`protectedProcedure`, `.meta({ requiredScope: UserRead })`, input
+`getEngagedModelsByIdsSchema`, `{ modelIds: number[] }` of 1 to 200 finite numbers) →
+`getUserEngagedModelsByIdsHandler` → `getUserEngagedModelsByIds({ id: ctx.user.id, modelIds })`
+(`src/server/services/user.service.ts`):
+
+1. protectedProcedure's isAuthed: signed out, or a user with `deletedAt`, is UNAUTHORIZED; a banned
+   user is FORBIDDEN;
+2. two statements on kyselyRead, concurrently: `listModelEngagements` (`select "modelId", "type" from
+   "ModelEngagement" where "userId" = $1 and "modelId" in (...)`) and `getResourceReviewsByUserId({
+   recommended: true, modelIds })` (`listUserRecommendedReviews`: `select "ResourceReview"."modelId",
+   "ResourceReview"."modelVersionId" from "ResourceReview" where "ResourceReview"."userId" = $1 and
+   "ResourceReview"."recommended" = $2 and "ResourceReview"."modelId" in (...)`). Kysely binds every id
+   as sent, duplicates included; neither statement has an ORDER BY;
+3. the engagement rows are reduced into `{ [type]: modelId[] }` (a key per type in the order the rows
+   first name it, each list in row order), then `Recommended` is set to the review rows' model ids in
+   row order (always present; a model recommended under two versions is listed twice).
+
+A failed statement is `throwDbError`'s 500. No feature flag is read. createContext's cache policy
+applies (nothing in the chain changes it).
+
+### 33.2 What is served, and what is handed back
+
+Served (`internal/engagedmodels`, `computeEngagedModels`): an unbatched GET with `{ modelIds }` (the
+client's `authed` accepted and ignored), each id an int4 (0 and negatives included: bound, matching
+nothing, as in Node), from a signed-in session that is not an API key's user, banned or deleted; a
+moderator is answered for their own id, as anyone. Both statements are sent with Node's text and
+arguments (the session's user id bound), concurrently, and the answer is assembled in row order.
+
+| Reason | Why |
+|---|---|
+| `engaged-models-off` | the switch is off (nothing is read) |
+| `engaged-models-unconfigured` | no replica or resolver wired |
+| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | not a GET, a batch or an envelope the app reads differently; the schema's 400 (no `modelIds`, not an array, empty, more than 200, an element that is not a finite number); a key zod strips other than `authed` |
+| `engaged-models-id` | an id that is not an int4 (a fraction, out of range): Kysely binds it as sent and Postgres refuses the statement, Node's 500 |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
+| `engaged-models-signed-out` | Node's UNAUTHORIZED; the web client never sends it signed out |
+| `engaged-models-banned` | isAuthed's FORBIDDEN |
+| `engaged-models-deleted` | the cached session user's `deletedAt` is truthy, or of a kind whose truthiness is not read here (requireSignedIn's UNAUTHORIZED) |
+| `engaged-models-api-key` | an API key's UserRead scope check is not modelled |
+| `engaged-models-type` | an engagement row whose `type` is not one of ModelEngagementType's four values (a key JS orders or treats otherwise is not modelled) |
+
+A failed statement is an error (`error` hand-back), as Node's is a 500; no partial answer is written.
+
+### 33.3 Flags and settings
+
+`FEED_GO_SERVE_ENGAGED_MODELS` (default off). Every env name of this route starts
+`FEED_GO_ENGAGED_MODELS_` or is that switch (the deletion clock's `engaged-models` label). The route
+shares the serve slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and
+`engaged-models` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web client's Go
+transport (Flipt `feed-go-transport-engaged-models`) and an exact-path edge route send
+`/api/trpc-go/user.getEngagedModelsByIds` here; nothing in this change does.
+
+Measured 2026-12-04 (`civitai_app_trpc_caller_calls_total{path="user.getEngagedModelsByIds"}`, 1 h
+rate): 31.38 calls/s from `session` callers, 0.002/s `anon_browser`, none from `api_key` (the same
+metric reads 26.3/s `api_key` across all procedures, so the class is observable). The served share is
+therefore every signed-in browser call but the banned and deleted sessions'; the client sends at most
+200 positive ids (useEngagedModelMembership), so `engaged-models-id` is not expected from it.
+
+### 33.4 Parity evidence and known divergences
+
+`testdata/golden/engaged-models/` (written by `gen-engaged-models.mjs`) holds per fixture the viewer, the
+two statements (text, arguments, rows) and Node's answer as superjson and devalue: types keyed in
+first-seen order with a duplicate id, an id without rows and a model recommended twice; no rows; every
+type, one met again last, without `authed`; recommendations only; 200 ids with the int4 bounds, 0 and a
+negative id. `src/server/services/__tests__/engaged-models.feed-go-golden.test.ts` runs the real
+service, through the real Kysely query functions, over the same rows and requires the same statements
+and bytes; `TestEngagedModelsGolden` requires the same of this route (for a viewer and a moderator);
+`TestIntegrationServe` runs the statements on Postgres.
+
+Known divergences, each accepted:
+
+- **Row order is the replica's.** Neither statement orders its rows, so the lists (and the types' key
+  order) are in the order Postgres returns them; this port reads them in that order, as Node does, so
+  the same rows give the same bytes, but two executions of the statement (Node's and this one's) are
+  not guaranteed one order. The client reads the lists as sets;
+- each distinct id count is a distinct statement text (Kysely spells one placeholder per id), up to 200
+  shapes per statement. Node's driver sends them unnamed and keeps none; here both run unnamed too
+  (`engagedmodels.Unprepared`, pgx's `QueryExecModeExec`), so they never enter pgx's per-connection
+  statement cache and push out other routes' statements;
+- superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
+  (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
+
+
+## 34. `modelVersion.donationGoal` (tRPC; served only behind `FEED_GO_SERVE_DONATION_GOAL`, default off)
+
+The donation goal on a model page: one call per version on screen. Its Node CPU is the visibility read
+and the owner read the handler and the service each make, the public goal entry and the paid-access
+entry, and the answer's serialization (on 2026-12-04 about 0.86% of the tRPC pool's active-JS CPU,
+~26 calls/s, ~0.43 ms CPU per call). About nine calls in ten come from a session
+(`civitai_app_trpc_caller_calls_total{path="modelVersion.donationGoal"}` by `caller`, 24 h on 2026-12-04:
+24.3/s `session`, 3.0/s `anon_browser`, under 0.01/s `api_key`), and about four public goal entries in ten
+are a miss (`civitai_app_cache_{hit,miss}_total` for the cache, the same day: 15.4/s hits, 11.6/s
+misses), so a port that handed every miss back would serve barely half: this one looks the misses up
+itself. It writes nothing. No shadow: parity is pinned by fixtures the running Node path is checked
+against (§34.4).
+
+### 34.1 What the Node path does
+
+Router `modelVersion.donationGoal` (`publicProcedure`, `.meta({ requiredScope: ModelsRead })`, input
+`getByIdSchema`, `{ id: number }`) → `modelVersionDonationGoalHandler`:
+
+1. `canViewVersion(id, ctx)`: `getViewableModelVersionIds([id], ownerOrModeratorViewer(ctx))`, one
+   `modelVersion.findMany` on `getDbWithoutLag('modelVersion', id)` (the primary while the version's lag
+   flag is set) of the version's status, release time and availability and its model's owner, status,
+   availability and `poi`. The viewer sees it when they own the model or moderate, or when both are
+   Published, it is released by now, the model is not `poi`, and neither is Private (a Private one needs
+   an access grant, `hasEntityAccess`). Not seen: NOT_FOUND;
+2. `modelVersionDonationGoal({ id, userId, isModerator })`: with no viewer, the public variant. With
+   one, the version's owner is read again (Kysely or Prisma on the replica as `kysely-hot-reads-8`
+   says, evaluated with no entity; the primary on a replica miss); an owner or a moderator gets every
+   goal, active or not, with no display filter (`getOwnerDonationGoals`, two uncached reads); anyone else
+   the public variant;
+3. the public variant (`getDonationGoals`): `modelVersionPublicDonationGoalsCache`
+   (`packed:caches:model-version-public-donation-goals:<id>`, a createCachedObject: idKey
+   `modelVersionId`, ttl an hour, no stale-while-revalidate, cacheNotFound off, no L1) holds
+   `{ modelVersionId, goal }`, `goal` the version's one active goal plus its summed donations, or null.
+   A miss is looked up (`publicDonationGoalsLookupFn`: the version's existence and its active goals
+   through Kysely on the replica, the SUM through Prisma, the primary for a version the replica lacks)
+   and written back. Then `getPaidAccess` (the version's PaidAccess row, cached at
+   `packed:caches:paid-access:ModelVersion:<id>`) and the goal owner's opt-out (their `User.settings`
+   `hideDonationGoals`, effective only while `getValidCreatorMembershipMap` says their creator membership
+   is valid, itself cached per user at `packed:caches:creator-membership-valid:<id>`). The goal shows only
+   while the gate's timed window is open (`isTimedGateActive`: an end, after now) and its owner has not
+   hidden it; otherwise null.
+
+The answer is the goal object (`id, goalAmount, title, active, userId, createdAt, description, total`)
+or null. createContext's cache policy applies (nothing in the chain changes it).
+
+### 34.2 What is served, and what is handed back
+
+Served (`internal/donationgoal`, `computeDonationGoal`): an unbatched GET with `{ id }` (the client's
+`authed` accepted and ignored), the id a positive int4, from a signed-in session that is not an API
+key's user, banned or a moderator, and that does not own the version's model. The lag flag, the goal
+entry and the paid-access entry are read in one pipeline; the visibility row on the replica; a goal
+entry's miss (no key, a debounce marker, an unreadable value, a failed read: Node's degraded fetch looks
+those up too) is looked up with the cache's own statements (the two Kysely ones byte for byte) and **not
+written back**; only behind a goal are the gate (its entry, else its row), the goal owner's settings and,
+for an owner who opted out, their membership entry read. The release time and the gate's window are
+read at the request's instant (`clock.Now`).
+
+| Reason | Why |
+|---|---|
+| `donation-goal-off` | the switch is off (nothing is read) |
+| `donation-goal-unconfigured` | no cache, replica or resolver wired |
+| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | not a GET, a batch or an envelope the app reads differently; the schema's 400 (no `id`, not a finite number); a key zod strips other than `authed` |
+| `donation-goal-id` | an id that is not a positive int4 (not modelled) |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
+| `donation-goal-signed-out` | createContext gives Node's signed-out answer the public TTL, and the client sends signed-out browsers to `/api/trpc` |
+| `donation-goal-banned`, `donation-goal-api-key` | a banned session's context and an API key's scope and owner-view rules are not modelled |
+| `donation-goal-moderator`, `donation-goal-owner` | Node answers them every goal, unfiltered (`getOwnerDonationGoals`), not modelled |
+| `donation-goal-lag` | the version's lag flag is set: Node's gate reads the primary, this port only the replica (a failed flag read is no flag, as Node's guard fails open) |
+| `donation-goal-not-found` | no such version, or not visible to this viewer: Node's NOT_FOUND |
+| `donation-goal-private` | a Private model or version, admitted only on an access grant (not modelled) |
+| `donation-goal-cache-id` | an entry whose idKey member is not the id it is filed under (Node keys entries by it) |
+| `donation-goal-cache-value` | a goal-cache notFound marker (Node: NOT_FOUND), a goal not of the lookup's shape, a paid-access `endsAtMs` neither null nor a finite number |
+| `donation-goal-replica-miss` | the lookup finds no version on the replica: Node reads the primary next |
+| `donation-goal-many-goals` | more than one active goal: Node keeps the first row of an unordered read (nothing in the schema makes a goal per version unique) |
+| `donation-goal-membership-miss` | the goal's owner opted out and their membership entry is absent, not a boolean or failed to read: Node reads their subscriptions (not modelled) |
+| `donation-goal-value` | an answer value superjson writes otherwise than the writer here |
+
+A failed statement is an error (`error` hand-back), as Node's is a 500.
+
+### 34.3 Flags and settings
+
+`FEED_GO_SERVE_DONATION_GOAL` (default off). Every env name of this route starts `FEED_GO_DONATION_GOAL_`
+or is that switch (the deletion clock's `donation-goal` label). No Flipt flag decides the answer:
+`kysely-hot-reads-8` (evaluated with no entity) picks only which client reads the owner row, which this
+port takes from the visibility row. The route shares the serve slots, `FEED_GO_FALLBACK_URL` and the
+request budget with the other public routes, and `donation-goal` is a `FEED_GO_HANDBACK_OFF` label.
+Traffic reaches it only once the web client's Go transport (Flipt `feed-go-transport-donation-goal`) and
+an exact-path edge route send `/api/trpc-go/modelVersion.donationGoal` here; nothing in this change does.
+
+### 34.4 Parity evidence and known divergences
+
+`testdata/golden/donation-goal/` (written by `gen-donation-goal.mjs`) holds per fixture the instant, the
+viewer, the cache entries (packed as Node writes them), the rows each read answers with, the lookup
+statements (text, arguments, rows) and Node's answer as superjson and devalue: a cached goal shown (an
+early access version, settings null), no goal, a miss looked up (a null description, an opted-out owner
+who is not a member, the gate read from its row), a debounce marker looked up with no donation and a
+window ending exactly now, a goal hidden by its own user's opt-out (a truthy non-boolean) while a member,
+a miss with no active goal (no SUM sent), and a permanent gate.
+`src/server/services/__tests__/donation-goal.feed-go-golden.test.ts` runs the real gate and service over
+the same entries and rows at the same instant and requires the same statements and bytes;
+`TestDonationGoalGolden` requires the same of this route; `TestIntegrationServe` runs the reads on
+Postgres.
+
+Known divergences, each accepted:
+
+- **No write-back.** A goal-cache miss served here is looked up and not cached, so with Node answering
+  none of these calls the entries would expire within the hour and every call would send the lookup
+  (three statements on one version). While Node still answers part of the traffic its fills keep the
+  shared entries warm. Read the replica's statement rate before the switch serves most of the traffic;
+  a write-back (Node's `{ ...entry, cachedAt }` EX an hour) is its own switch when needed;
+- **One read of the version, not two.** Node reads the owner again after the gate; this port takes it
+  from the gate's row. They differ only if the model changes owner between the two reads;
+- **Fewer reads behind no goal.** Node reads the paid-access entry (and, behind a goal, the owner's
+  settings) whatever the gate says; this port reads only what decides the answer. The answer is the same;
+- a gate's edge and a release time: the answer is computed at this service's instant, Node's at its own,
+  so a request within clock skew of either can differ;
 - superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
   (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
