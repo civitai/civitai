@@ -1,0 +1,90 @@
+{
+  "name": "terms-shapes",
+  "now": "2026-12-04T10:00:00.000Z",
+  "request": {
+    "input": "{\"json\":{\"ids\":[51,52,53,54,55,56]}}"
+  },
+  "redis": {},
+  "expect": {
+    "statements": [
+      {
+        "name": "lookup",
+        "sql": "\n    SELECT\n      mv.\"modelId\" AS \"modelId\", s.id AS \"saleId\", m.\"userId\" AS \"ownerId\",\n      pa.terms AS \"terms\",\n      s.\"startsAt\" AS \"startsAt\", s.\"endsAt\" AS \"endsAt\",\n      s.\"discountType\" AS \"discountType\", s.\"discountAmount\" AS \"discountAmount\"\n    FROM \"ModelVersionSaleItem\" si\n    JOIN \"ModelVersionSale\" s ON s.id = si.\"saleId\"\n    JOIN \"ModelVersion\" mv ON mv.id = si.\"modelVersionId\"\n    JOIN \"Model\" m ON m.id = mv.\"modelId\"\n    JOIN \"PaidAccess\" pa ON pa.\"entityType\" = 'ModelVersion' AND pa.\"entityId\" = mv.id\n    WHERE mv.\"modelId\" IN ($1,$2,$3,$4,$5,$6)\n      AND mv.status = 'Published'::\"ModelStatus\"\n      AND pa.\"timeframeDays\" IS NULL\n      AND s.\"userId\" = m.\"userId\"\n      AND s.\"endsAt\" > $7\n      AND (s.\"canceledAt\" IS NULL OR s.\"canceledAt\" > $8)\n    ORDER BY mv.\"modelId\", s.\"endsAt\"\n  ",
+        "args": [
+          51,
+          52,
+          53,
+          54,
+          55,
+          56,
+          "2026-12-04T10:00:00.000Z",
+          "2026-12-04T10:00:00.000Z"
+        ],
+        "rows": [
+          {
+            "modelId": 51,
+            "saleId": 511,
+            "ownerId": 9001,
+            "terms": "{\"download\":{\"price\":400},\"generation\":{\"free\":true,\"price\":900}}",
+            "startsAt": "2026-12-01T00:00:00.000Z",
+            "endsAt": "2026-12-09T00:00:00.000Z",
+            "discountType": "Percent",
+            "discountAmount": 10
+          },
+          {
+            "modelId": 52,
+            "saleId": 521,
+            "ownerId": 9001,
+            "terms": "{\"generation\":{\"price\":250,\"trialLimit\":3}}",
+            "startsAt": "2026-12-01T00:00:00.000Z",
+            "endsAt": "2026-12-09T00:00:00.000Z",
+            "discountType": "Percent",
+            "discountAmount": 40
+          },
+          {
+            "modelId": 53,
+            "saleId": 531,
+            "ownerId": 9001,
+            "terms": "{}",
+            "startsAt": "2026-12-01T00:00:00.000Z",
+            "endsAt": "2026-12-09T00:00:00.000Z",
+            "discountType": "Percent",
+            "discountAmount": 50
+          },
+          {
+            "modelId": 54,
+            "saleId": 541,
+            "ownerId": 9001,
+            "terms": "{\"download\":{\"price\":120}}",
+            "startsAt": "2026-12-01T00:00:00.000Z",
+            "endsAt": "2026-12-09T00:00:00.000Z",
+            "discountType": "Fixed",
+            "discountAmount": 500
+          },
+          {
+            "modelId": 55,
+            "saleId": 551,
+            "ownerId": 9001,
+            "terms": "{\"download\":{\"price\":33}}",
+            "startsAt": "2026-12-01T00:00:00.000Z",
+            "endsAt": "2026-12-09T00:00:00.000Z",
+            "discountType": "Percent",
+            "discountAmount": 33
+          },
+          {
+            "modelId": 56,
+            "saleId": 561,
+            "ownerId": 9001,
+            "terms": "{\"download\":{\"price\":null},\"generation\":{\"price\":60}}",
+            "startsAt": "2026-12-01T00:00:00.000Z",
+            "endsAt": "2026-12-09T00:00:00.000Z",
+            "discountType": "Fixed",
+            "discountAmount": 15
+          }
+        ]
+      }
+    ],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"51\":{\"endsAt\":\"2026-12-09T00:00:00.000Z\",\"discountType\":\"Percent\",\"discountAmount\":10},\"52\":{\"endsAt\":\"2026-12-09T00:00:00.000Z\",\"discountType\":\"Percent\",\"discountAmount\":40},\"54\":{\"endsAt\":\"2026-12-09T00:00:00.000Z\",\"discountType\":\"Fixed\",\"discountAmount\":500},\"55\":{\"endsAt\":\"2026-12-09T00:00:00.000Z\",\"discountType\":\"Percent\",\"discountAmount\":33},\"56\":{\"endsAt\":\"2026-12-09T00:00:00.000Z\",\"discountType\":\"Fixed\",\"discountAmount\":15}},\"meta\":{\"values\":{\"51.endsAt\":[\"Date\"],\"52.endsAt\":[\"Date\"],\"54.endsAt\":[\"Date\"],\"55.endsAt\":[\"Date\"],\"56.endsAt\":[\"Date\"]},\"v\":1}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"51\\\":1,\\\"52\\\":5,\\\"54\\\":8,\\\"55\\\":12,\\\"56\\\":15},{\\\"endsAt\\\":2,\\\"discountType\\\":3,\\\"discountAmount\\\":4},[\\\"Date\\\",\\\"2026-12-09T00:00:00.000Z\\\"],\\\"Percent\\\",10,{\\\"endsAt\\\":6,\\\"discountType\\\":3,\\\"discountAmount\\\":7},[\\\"Date\\\",\\\"2026-12-09T00:00:00.000Z\\\"],40,{\\\"endsAt\\\":9,\\\"discountType\\\":10,\\\"discountAmount\\\":11},[\\\"Date\\\",\\\"2026-12-09T00:00:00.000Z\\\"],\\\"Fixed\\\",500,{\\\"endsAt\\\":13,\\\"discountType\\\":3,\\\"discountAmount\\\":14},[\\\"Date\\\",\\\"2026-12-09T00:00:00.000Z\\\"],33,{\\\"endsAt\\\":16,\\\"discountType\\\":10,\\\"discountAmount\\\":17},[\\\"Date\\\",\\\"2026-12-09T00:00:00.000Z\\\"],15]\"}}"
+  }
+}
