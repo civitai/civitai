@@ -117,6 +117,8 @@ func regionServer(t *testing.T, reg *prometheus.Registry, answer bool) (*Server,
 		computePlacementSpaceFn:     compute,
 		ServeCheckNotifications:     true,
 		computeCheckNotificationsFn: compute,
+		ServeGenerationData:         true,
+		computeGenerationDataFn:     compute,
 	}
 	return s, computes, up
 }
