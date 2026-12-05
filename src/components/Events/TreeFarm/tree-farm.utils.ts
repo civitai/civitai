@@ -150,8 +150,8 @@ const REWARD_KINDS: Record<string, string> = {
   ProfileDecoration: 'Avatar Frame',
   ProfileBackground: 'Profile Background',
   NamePlate: 'Nameplate',
-  ContentDecoration: 'Content Frame',
-  CardDecoration: 'Card Glow',
+  ContentDecoration: 'Content Decoration',
+  CardDecoration: 'Creator Card Glow',
 };
 const ANIMATED_SUFFIX = /\s*\(animated\)\s*$/i;
 

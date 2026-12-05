@@ -87,22 +87,17 @@ function ShowcaseHatModal({ event, color }: { event: string; color?: string }) {
   return (
     <Modal
       {...dialog}
-      title={
-        <Stack gap={2}>
-          <Text fw={600}>
-            {isOrnament ? 'Pick your showcase ornament' : 'Pick your showcase hat'}
-          </Text>
-          <Text size="sm" c="dimmed">
-            {isOrnament
-              ? 'It shows beside your name on the Celebration Board.'
-              : 'It shows on your avatar on your profile, your creator card, your comments and the team roster until the event ends. It stays on your content too.'}
-          </Text>
-        </Stack>
-      }
+      title={isOrnament ? 'Pick your showcase ornament' : 'Pick your showcase hat'}
       size="lg"
       radius="md"
     >
       <Stack gap="md">
+        {/* Pulled up under the title; it stays out of the title's <h2>. */}
+        <Text size="sm" c="dimmed" mt={-12}>
+          {isOrnament
+            ? 'It shows beside your name on the Celebration Board.'
+            : 'It shows on your avatar on your profile, your creator card, your comments and the team roster until the event ends. It stays on your content too.'}
+        </Text>
         {!isOrnament && <ShowcaseHatPickerToggle />}
         <SimpleGrid cols={{ base: 3, xs: 4 }} spacing="sm">
           <Tile
