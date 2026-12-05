@@ -21,7 +21,7 @@ func num(s string) json.Number { return json.Number(s) }
 
 // The input getHomeBlockByIdInputSchema accepts (`{ id?: number, domain?: DomainColor }`): an id that
 // is a positive int4 is read; the schema's refusals are `input-invalid`, a key it would strip is
-// handed back (`input-unknown-key`), and an id the schema accepts but that cannot name a row Node
+// handed back (`input-unknown-key`) except the client's `authed`, which is ignored, and an id the schema accepts but that cannot name a row Node
 // reads the way this service does is `home-block-id` (a fraction or a value past int4 makes the
 // replica statement fail in Node, which then asks the primary) or `home-block-no-id` (no id: Node
 // takes the Prisma path, which rejects it).
