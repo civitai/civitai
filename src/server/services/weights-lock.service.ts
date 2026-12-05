@@ -15,8 +15,8 @@ const GENERATION_KEY = `${REDIS_KEYS.CACHES.WEIGHTS_LOCKED_KEYS}:generation` as 
 const newGeneration = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 // Cache key carries a generation replaced on every lock change, so a fill computed before the
-// change lands under an unused key. With no generation (evicted or cache down) read the database; a
-// database failure throws.
+// change lands under an unused key. If the cache is down, read the database; a database failure
+// throws.
 async function lockedKeysGeneration(): Promise<string | null> {
   try {
     const current = await redis.packed.get<string>(GENERATION_KEY);
@@ -52,9 +52,8 @@ async function readLockedStorageKeys(): Promise<string[]> {
 }
 
 /**
- * Whether any of `keys` (raw storage keys or file urls) names a file of a weights-locked version. Checks every form the
- * delivery worker would resolve the key to (`getDownloadUrl` parses it as a URL, then tries it
- * decoded and raw).
+ * Whether any of `keys` (storage keys or file urls) names a file of a weights-locked version, in
+ * any form the delivery worker resolves it to.
  */
 export async function isWeightsLockedStorageKey(...keys: string[]): Promise<boolean> {
   const locked = await getLockedStorageKeys();

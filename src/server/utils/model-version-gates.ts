@@ -36,10 +36,6 @@ export async function getVersionEarlyAccess(modelVersionId: number) {
   };
 }
 
-/**
- * The weights lock: only Civitai's generation service, as a provider principal, may fetch the
- * version's files. Everyone else is refused, moderators, the owner and buyers included, so check it
- * before any access exception.
- */
+/** Check before any access exception: the lock refuses moderators, the owner and buyers too. */
 export const isVersionWeightsLocked = (version: { flags: number }) =>
   isWeightsLocked(version.flags);

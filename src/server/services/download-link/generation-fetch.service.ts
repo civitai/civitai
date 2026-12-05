@@ -122,8 +122,9 @@ const refuse = (error: GenerationFetchRefusal): GenerationFetchResult => ({ ok: 
  *
  * For a user or public principal, a generation-only (download-disabled) file is allowed and nothing
  * else is looser, and a weights-locked version is refused. A provider principal is served what
- * generation is served (see `ProviderFetchPrincipal`). For everyone, the owner included, deleted, taken-down and archived
- * models, failed scans and POI models are refused, and nobody is treated as a moderator.
+ * generation is served (see `ProviderFetchPrincipal`). For everyone, the owner included, deleted,
+ * taken-down and archived models, failed scans and POI models are refused, and nobody is treated as
+ * a moderator.
  *
  * `principal: null` is a public link: it names no user, so only a published, open-access version
  * outside early access passes.

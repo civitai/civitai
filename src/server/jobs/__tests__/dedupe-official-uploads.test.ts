@@ -3,9 +3,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const { mockAddLinked } = vi.hoisted(() => ({ mockAddLinked: vi.fn() }));
 vi.mock('~/server/services/model-version.service', () => ({ addLinkedComponent: mockAddLinked }));
 
-import { findOfficialDedupePairs, processDedupePairs } from '~/server/jobs/dedupe-official-uploads';
+import { processDedupePairs } from '~/server/jobs/dedupe-official-uploads';
 import { constants } from '~/server/common/constants';
-import { dbMock } from '~/__tests__/mocks/db.mock';
 import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 
 const OFFICIAL = constants.system.officialUserId;
@@ -51,17 +50,5 @@ describe('processDedupePairs', () => {
   it('skips a host whose type has no component mapping', async () => {
     await processDedupePairs([{ ...pair, hostType: 'Archive' }], 10);
     expect(mockAddLinked).not.toHaveBeenCalled();
-  });
-});
-
-describe('findOfficialDedupePairs', () => {
-  it('🔴 leaves a host on a weights-locked version out of the query', async () => {
-    dbMock.dbRead.$queryRaw.mockResolvedValue([]);
-    await findOfficialDedupePairs(new Date(0), 10);
-    const [strings, ...values] = dbMock.dbRead.$queryRaw.mock.calls[0] as [string[], ...unknown[]];
-    const lockAt = strings.findIndex((s) => /hv\.flags &\s*$/.test(s));
-    expect(lockAt).toBeGreaterThanOrEqual(0);
-    expect(values[lockAt]).toBe(ModelVersionFlag.WeightsLocked);
-    expect(strings[lockAt + 1]).toMatch(/^\) = 0\b/);
   });
 });

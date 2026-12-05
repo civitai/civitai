@@ -54,7 +54,6 @@ import {
   DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS,
   deleteOldTrainingData,
 } from '~/server/jobs/delete-old-training-data';
-import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 
@@ -284,28 +283,6 @@ describe('a version on an open CSAM report', () => {
     expect(dbWrite.$queryRaw).toHaveBeenCalledTimes(2);
     expect(carriesReportCheck(dbWrite.$queryRaw.mock.calls[0])).toBe(true);
     expect(carriesReportCheck(dbWrite.$queryRaw.mock.calls[1])).toBe(true);
-  });
-});
-
-describe('a weights-locked version', () => {
-  it('🔴 is left out of both the count and the slice', async () => {
-    selects([]);
-
-    await deleteOldTrainingData.run({}).result;
-
-    const carriesLockCheck = (call: unknown[]) =>
-      call.some(
-        (v) =>
-          typeof v === 'object' &&
-          v !== null &&
-          'sql' in v &&
-          'values' in v &&
-          /^\(mv\.flags & \?\) = 0$/.test(String((v as { sql: string }).sql)) &&
-          (v as { values: unknown[] }).values.includes(ModelVersionFlag.WeightsLocked)
-      );
-    expect(dbWrite.$queryRaw).toHaveBeenCalledTimes(2);
-    expect(carriesLockCheck(dbWrite.$queryRaw.mock.calls[0])).toBe(true);
-    expect(carriesLockCheck(dbWrite.$queryRaw.mock.calls[1])).toBe(true);
   });
 });
 

@@ -24,6 +24,9 @@ can download them, the owner and moderators included.
   check) skip it.
 - The old-drafts cleanup keeps a model that holds a locked version, the training-data purge skips
   its training data, and the Studio dataset archiver doesn't copy its dataset.
+- The owner deleting their own account with its models removes a locked model too: the lock keeps
+  the owner from changing what generation is served, not from erasing their account. Each such
+  deletion logs the model and locked version ids (`self-deleted-weights-locked`).
 - The lock never blocks a moderation remedy: a moderator's delete, permanent delete, unpublish and
   content removal go through.
 

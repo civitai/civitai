@@ -172,6 +172,8 @@ describe('a weights-locked version', () => {
 
   it('still resolves a run that is not locked', async () => {
     givenModel(PUBLISHED);
-    await expect(resolve(OWNER)).resolves.toBeDefined();
+    await expect(resolve(OWNER)).resolves.toMatchObject({
+      run: { modelName: 'esadribicstyle', versionId: 1284593 },
+    });
   });
 });
