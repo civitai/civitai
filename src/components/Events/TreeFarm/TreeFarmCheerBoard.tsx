@@ -2,14 +2,13 @@ import { Alert, Loader, Paper, SegmentedControl, Switch, Text } from '@mantine/c
 import clsx from 'clsx';
 import type { ReactNode } from 'react';
 import { useMemo, useState } from 'react';
-import { dialogStore } from '~/components/Dialog/dialogStore';
+import { openDialog } from '~/components/Dialog/openDialog';
 import {
   EventLeaderboard,
   EventLeaderboardSkeleton,
   RankChip,
 } from '~/components/Events/Leaderboard/EventLeaderboard';
 import { HatArt } from '~/components/Events/ScoredEvent/HatArt';
-import RosterHatsModal from '~/components/Events/ScoredEvent/roster/RosterHatsModal';
 import { slotPlan } from '~/components/Events/ScoredEvent/roster/roster-cards.utils';
 import { EVENT_CARD_SURFACE } from '~/components/Events/ScoredEvent/scored-event.utils';
 import { ShowcaseHatButton } from '~/components/Events/ScoredEvent/ShowcaseHatPicker';
@@ -36,7 +35,7 @@ const COLOR = 'var(--mantine-color-green-6)';
 const GLOW = 'var(--mantine-color-yellow-5)';
 const FALLBACK_NAME = 'A tree farmer';
 
-function useSetCheerOptIn() {
+export function useSetCheerOptIn() {
   const utils = trpc.useUtils();
   return trpc.treeFarm.setRosterOptIn.useMutation({
     onSuccess: async (result) => {
@@ -78,14 +77,11 @@ function CheerOptIn() {
 }
 
 function openShelf(item: CheerItem) {
-  dialogStore.trigger({
-    component: RosterHatsModal,
-    props: {
-      username: item.user?.username ?? FALLBACK_NAME,
-      hats: item.shelf.map((o) => ({ ...o, worn: false })),
-      glow: GLOW,
-      noun: 'ornaments',
-    },
+  openDialog(() => import('~/components/Events/ScoredEvent/roster/RosterHatsModal'), {
+    username: item.user?.username ?? FALLBACK_NAME,
+    hats: item.shelf.map((o) => ({ ...o, worn: false })),
+    glow: GLOW,
+    noun: 'ornaments',
   });
 }
 
@@ -232,11 +228,12 @@ export function TreeFarmCheerBoard({ header }: { header?: ReactNode }) {
   );
 }
 
-function CheerList() {
+/** `preview`: the top three only, for the event page's celebration board. */
+export function CheerList({ preview }: { preview?: boolean }) {
   const [sort, setSort] = useState<CheerSort>('owned');
   const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } =
     trpc.treeFarm.getRoster.useInfiniteQuery(
-      { sort, limit: PAGE_SIZE },
+      { sort, limit: preview ? 3 : PAGE_SIZE },
       {
         // An empty page means the server's opt-in read failed: stop rather than page to the cap.
         getNextPageParam: (page) => (page.items.length ? page.nextCursor ?? undefined : undefined),
@@ -261,7 +258,7 @@ function CheerList() {
         radius="xl"
         className="self-start"
       />
-      {!isLoading && (
+      {!preview && !isLoading && (
         <Text size="sm" c="dimmed">
           {numberWithCommas(total)} {total === 1 ? 'player' : 'players'}
         </Text>
@@ -283,7 +280,7 @@ function CheerList() {
           You&apos;re in. You&apos;ll appear shortly, once you own or have placed an ornament.
         </Alert>
       )}
-      {hasNextPage && (
+      {!preview && hasNextPage && (
         <InViewLoader loadFn={fetchNextPage} loadCondition={!isFetchingNextPage}>
           <div className="flex justify-center p-4">
             <Loader size="sm" />

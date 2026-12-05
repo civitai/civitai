@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
 import { installTrpcWire, renderWithTrpcWire } from '../../../../test/trpcWireHarness';
 import { TreeFarmCheerBoard } from '~/components/Events/TreeFarm/TreeFarmCheerBoard';
+import { TreeFarmLeaderboardPreview } from '~/components/Events/TreeFarm/TreeFarmLeaderboardPreview';
 import type { RouterOutput } from '~/types/router';
 
 type Roster = RouterOutput['treeFarm']['getRoster'];
@@ -55,8 +56,9 @@ async function renderBoard(initial: boolean) {
 }
 
 describe('the Cheer Board', () => {
-  // The competitive part is optional: the board stays hidden, and is not even fetched, until the
-  // viewer opts in themselves.
+  // A product decision for the Tree Farm launch, not a default: the competitive part is optional.
+  // Change it only with the event owner's say-so. The board stays hidden, and is not even fetched,
+  // until the viewer opts in themselves.
   test('stays hidden until you opt in, shows everyone, and hides again when you opt out', async () => {
     await renderBoard(false);
     await expect.element(page.getByTestId('cheer-locked')).toBeVisible();
@@ -110,5 +112,30 @@ describe('the Cheer Board', () => {
     // No next page, so no loader to scroll into view.
     expect(document.querySelector('.mantine-Loader-root')).toBeNull();
     expect(wire?.callsTo('treeFarm.getRoster')).toHaveLength(1);
+  });
+});
+
+describe('the event page celebration board', () => {
+  // Same decision as the Cheer Board: no names or ranks until the viewer opts in.
+  test('is only an invitation until you opt in, then shows the board', async () => {
+    let optedIn = false;
+    wire = installTrpcWire({
+      'treeFarm.getRoster': () => roster,
+      'treeFarm.getMyRosterOptIn': () => ({ optedIn }),
+      'treeFarm.setRosterOptIn': (input) => {
+        optedIn = (input as { optIn: boolean }).optIn;
+        return { optedIn };
+      },
+    });
+    mounted = await renderWithTrpcWire(<TreeFarmLeaderboardPreview signedIn />, {
+      viewer: VIEWER,
+      flags: {},
+    });
+    await expect.element(page.getByText('Want a spot on the celebration board?')).toBeVisible();
+    expect(wire?.callsTo('treeFarm.getRoster')).toHaveLength(0);
+
+    await page.getByRole('switch', { name: 'Show me the celebration board' }).click();
+    await expect.element(page.getByText('snowmaker')).toBeVisible();
+    await expect.element(page.getByRole('link', { name: 'View all' })).toBeVisible();
   });
 });
