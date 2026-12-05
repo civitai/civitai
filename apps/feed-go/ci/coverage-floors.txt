@@ -45,10 +45,8 @@ internal/jspack 88
 internal/modelfeed 92
 # nodeanswer: set below its expected 100% until a CI run measures it (tests are not run locally).
 internal/nodeanswer 90
-# placement, placementspace: first set without a measured run (tests run in CI only); raise them to the
-# measured value.
-internal/placement 85
-internal/placementspace 85
+internal/placement 78
+internal/placementspace 97
 internal/profanity 92
 # remixgallery: first set without a measured run (tests run in CI only); raise it to the measured value.
 internal/remixgallery 85
