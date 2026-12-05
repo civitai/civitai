@@ -64,13 +64,17 @@ export type PublicApiRateLimitFamily =
   | 'posts'
   | 'comics'
   | 'verify'
-  | 'verify-signed-in-ip';
+  | 'verify-signed-in-ip'
+  | 'images-meta';
 
 // /api/v1/verify parses an uploaded file of up to 10 MiB in-process, so it gets a tighter budget.
 const FAMILY_MAX: Partial<Record<PublicApiRateLimitFamily, { unauth: number; auth: number }>> = {
   verify: { unauth: 10, auth: 30 },
   // Keyed by IP across signed-in callers, so one address can't multiply its budget with accounts.
   'verify-signed-in-ip': { unauth: 60, auth: 60 },
+  // `/api/v1/images?withMeta=true` while `generationDataRequiresLogin` is on: the field stays, but a
+  // signed-out caller reads generation data at a stricter rate than a keyed one.
+  'images-meta': { unauth: 30, auth: 120 },
 };
 
 export type PublicApiRateLimitResult =
