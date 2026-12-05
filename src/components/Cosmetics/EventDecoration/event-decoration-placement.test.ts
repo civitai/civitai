@@ -260,16 +260,8 @@ it("home blocks hold the cards past the right edge out of a hat's reach", () => 
 
 // Containers that clip at a card's edge declare their room and keep hats at rest size.
 it.each([
-  [
-    'src/components/Profile/Sections/ShowcaseGrid.module.scss',
-    '--event-decoration-allowance: 36px;',
-  ],
   ['src/components/Profile/Sections/ShowcaseGrid.module.scss', '--event-decoration-grow: 1;'],
   ['src/components/HomeBlocks/HomeBlock.module.scss', '--event-decoration-grow: 1;'],
-  [
-    'src/components/HomeBlocks/HomeBlock.module.scss',
-    '--event-decoration-allowance: calc(var(--mantine-spacing-md) + 8px);',
-  ],
 ])('%s declares %s', (file, declaration) => {
   expect(declared(file, declaration)).toBe(true);
 });

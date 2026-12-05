@@ -93,6 +93,45 @@
       "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
     },
     {
+      "endpoint": "sticker-placements",
+      "path": "/api/trpc/placement.getStickerPlacementsAndCounts?input=%7B%22json%22%3A%7B%22imageIds%22%3A%5B1%5D%7D%7D",
+      "requestHeaders": {
+        "cf-ipcountry": "GB"
+      },
+      "status": 451,
+      "headers": {
+        "content-type": "application/json",
+        "x-frame-options": "DENY"
+      },
+      "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
+    },
+    {
+      "endpoint": "storyline-posts",
+      "path": "/api/trpc/storyline.getForPosts?input=%7B%22json%22%3A%7B%22postIds%22%3A%5B1%5D%7D%7D",
+      "requestHeaders": {
+        "cf-ipcountry": "GB"
+      },
+      "status": 451,
+      "headers": {
+        "content-type": "application/json",
+        "x-frame-options": "DENY"
+      },
+      "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
+    },
+    {
+      "endpoint": "votable-tags",
+      "path": "/api/trpc/tag.getVotableTags?input=%7B%22json%22%3A%7B%22id%22%3A1%2C%22type%22%3A%22image%22%7D%7D",
+      "requestHeaders": {
+        "cf-ipcountry": "GB"
+      },
+      "status": 451,
+      "headers": {
+        "content-type": "application/json",
+        "x-frame-options": "DENY"
+      },
+      "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
+    },
+    {
       "endpoint": "user-creator",
       "path": "/api/trpc/user.getCreator?input=%7B%22json%22%3A%7B%22id%22%3A1%7D%7D",
       "requestHeaders": {

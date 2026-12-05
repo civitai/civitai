@@ -1,4 +1,5 @@
 import { getByIdSchema } from '~/server/schema/base.schema';
+import { editorViewer } from '~/server/auth/full-user-credential';
 import {
   purchasableRewardPurchaseSchema,
   purchasableRewardUpsertSchema,
@@ -42,8 +43,8 @@ export const purchasableRewardRouter = router({
     }),
   getModeratorPaged: moderatorProcedure
     .input(getPaginatedPurchasableRewardsModeratorSchema)
-    .query(({ input }) => {
-      return getPaginatedPurchasableRewardsModerator(input);
+    .query(({ input, ctx }) => {
+      return getPaginatedPurchasableRewardsModerator(input, editorViewer(ctx));
     }),
   upsert: moderatorProcedure.input(purchasableRewardUpsertSchema).mutation(({ input, ctx }) => {
     return purchasableRewardUpsert({ ...input, userId: ctx.user.id });
@@ -58,7 +59,7 @@ export const purchasableRewardRouter = router({
         buzzType: getAllowedAccountTypes(ctx.features)[0],
       });
     }),
-  getById: moderatorProcedure.input(getByIdSchema).query(({ input }) => {
-    return getPurchasableReward(input);
+  getById: moderatorProcedure.input(getByIdSchema).query(({ input, ctx }) => {
+    return getPurchasableReward(input, editorViewer(ctx));
   }),
 });

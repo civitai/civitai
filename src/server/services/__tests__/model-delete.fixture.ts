@@ -25,7 +25,8 @@ const SCHEMA = `
     "trainingStatus" text,
     "baseModel" text NOT NULL DEFAULT 'SDXL 1.0',
     "publishedAt" timestamp,
-    "initialPublishedAt" timestamp
+    "initialPublishedAt" timestamp,
+    flags int NOT NULL DEFAULT 0
   );
   CREATE TABLE "ModelFile" (
     id int PRIMARY KEY,

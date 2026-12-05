@@ -19,6 +19,13 @@ export const EVIDENCE_MEDIA_TYPES = new Set([
   'video/quicktime',
 ]);
 
+/** A file in this state keeps any copy it has (an exclusion keeps the copy). Held needs `holdsCopy`. */
+export const holdsCopyStatus = (status: unknown) => status === 'preserved' || status === 'excluded';
+
+/** The report holds this file's bytes: an exclusion of a file never copied holds nothing. */
+export const holdsCopy = (blob: { status?: unknown; evidenceKey?: unknown } | null | undefined) =>
+  !!blob && holdsCopyStatus(blob.status) && !!blob.evidenceKey;
+
 /** Report-level state of a report filed with preserved generator evidence, in `details.generatorEvidence`. */
 export type GeneratorEvidenceMeta = {
   version: typeof GENERATOR_EVIDENCE_VERSION;
@@ -29,7 +36,34 @@ export type GeneratorEvidenceMeta = {
   approvedById?: number | null;
 };
 
-export type StoredEvidenceJob = Omit<EvidenceJob, 'refs'> & { blobs: StoredEvidenceBlob[] };
+export type StoredEvidenceJob = Omit<EvidenceJob, 'refs'> & {
+  blobs: StoredEvidenceBlob[];
+  /**
+   * For a workflow: whether its inputs as the stored workflow holds them were read. The orchestrator's
+   * read of a workflow can leave them out, and only a preserve run's manifest carries them.
+   */
+  storedInputs?: StoredInputs;
+  /** For a workflow: the inputs a manifest declared that no job of the report holds a copy of, by blob id. */
+  missingInputs?: string[];
+  /**
+   * For a workflow: the inputs a manifest declared that its generator read did not name, by blob id,
+   * held or not. A named file is already among its blobs; a declared input held only by another job
+   * files no blob here, and would otherwise drop out of this workflow's known inputs.
+   */
+  declaredInputs?: string[];
+};
+
+/**
+ * `not-confirmed-no-run-counts`: nothing confirms the run read the stored workflow whole. The manifest
+ * has no counts row with an unrecognised-shape count, that count is above zero, or it names an input
+ * of this workflow by an invalid key. Any inputs it declares are still filed.
+ */
+export type StoredInputs =
+  | 'from-manifest'
+  | 'from-manifest-partial'
+  | 'not-read-no-manifest'
+  | 'not-read-not-in-manifest'
+  | 'not-confirmed-no-run-counts';
 
 export type GeneratorEvidenceDetails = {
   generatedImages: StoredEvidenceJob[];

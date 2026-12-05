@@ -30,7 +30,6 @@ import {
 } from '~/server/services/collection.service';
 import {
   addBlockedImage,
-  bulkRemoveBlockedImages,
   deleteImagesWithOutcome,
   imagesPendingDeletion,
   getAllImagesIndex,
@@ -60,13 +59,18 @@ import {
   keepPendingAppealFlags,
 } from '~/server/services/image-appeal-flag';
 import { clearAccountDeletionImageMarkers } from '~/server/services/account-deletion-image-markers';
-import { getRequestBrowsingLevel, requestServableLevels } from '~/server/utils/browsing-level';
+import {
+  getRequestBrowsingLevel,
+  requestServableLevels,
+  modelFaceReader,
+} from '~/server/utils/browsing-level';
 import { shownReviewImageLevelsFor } from '~/server/utils/review-image-levels';
 import { holdLeavesImage } from '~/server/utils/held-level';
 import { resolveStrictestAddons } from '~/shared/constants/browsing-settings-addons';
 import { DELETE_PROCESSING_MESSAGE } from '~/shared/constants/delete-after-review.constants';
 import { filterImagesForViewer } from '~/server/utils/model-getall-images';
-import { resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import { withServedResourceNames } from '~/shared/utils/model-sfw-face';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 import { readImageAppChip } from '~/server/services/blocks/image-app-chip.service';
 import { buildSearchActor } from '~/server/meilisearch/client';
 import {
@@ -107,6 +111,7 @@ import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import {
   actsAsModerator,
   canViewImageMedia,
+  credentialViewer,
   keepCrawlerAnswerOutOfEdgeCache,
   viewerCanSeeImageMedia,
   withoutMedia,
@@ -158,7 +163,6 @@ import {
   getTagNamesForImages,
   getPostImageCounts,
 } from './../services/image.service';
-import { Limiter } from '~/server/utils/concurrency-helpers';
 import { withSharedFeedUsers } from '~/server/utils/feed-shared-users';
 import { buildPostImagesWire } from '~/server/utils/images-as-posts-wire';
 import { imagesFeedWithoutIndexCounter } from '~/server/prom/client';
@@ -1403,7 +1407,7 @@ export const getImageStatsHandler = async ({
   try {
     const { stats, visibleSignedOut } = await getImageStats({
       ...input,
-      viewer: ctx.user,
+      viewer: credentialViewer(ctx) ?? undefined,
       ownerView: credentialViews(ctx).asOwner,
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
       features: ctx.features,
@@ -1429,30 +1433,37 @@ export const getImageResourcesHandler = async ({
   try {
     const { resources, visibleSignedOut, variesBySignIn } = await getImageResources({
       ...input,
-      viewer: ctx.user,
+      viewer: credentialViewer(ctx) ?? undefined,
       ownerView: credentialViews(ctx).asOwner,
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
       features: ctx.features,
     });
     // The edge cache replays this body to every caller of the URL, signed in or not, so an image
-    // only its owner or a moderator may open stays out of it. So does a .com face, which makes the
-    // name depend on the viewer, and any answer while `generationDataRequiresLogin` is on, which
-    // a signed-out caller is refused.
+    // only its owner or a moderator may open stays out of it. So does a .com face or a mature
+    // model, whose served name depends on the viewer, and any answer while
+    // `generationDataRequiresLogin` is on, which a signed-out caller is refused.
     if (
       ctx.cache &&
       (!visibleSignedOut ||
         variesBySignIn ||
-        resources.some((resource) => resource.sfwName != null))
+        resources.some((resource) => resource.sfwName != null || resource.modelNsfw))
     )
       ctx.cache.skip = true;
-    const showSfwFace = showsSfwFace(getRequestBrowsingLevel(ctx));
-    return resources.map(({ sfwName, modelName, ...resource }) => ({
-      ...resource,
-      modelName:
-        modelName == null
-          ? modelName
-          : resolveModelFace({ name: modelName, sfwName }, showSfwFace).name,
-    }));
+    const { site, showSfwFace } = modelFaceReader(ctx);
+    const served = await getServedModelNames(
+      resources.map((resource) => resource.modelId as number),
+      site,
+      showSfwFace
+    );
+    return withServedResourceNames(
+      // The join on Model makes both non-null.
+      resources.map(({ sfwName, modelNsfw, modelId, modelName, ...resource }) => ({
+        ...resource,
+        modelId: modelId as number,
+        modelName: modelName as string,
+      })),
+      served
+    );
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);
@@ -1500,7 +1511,7 @@ export const getImageContestCollectionDetailsHandler = async ({
   try {
     // A scoped key is no owner here: no rejection reasons, own scores or permission bypass.
     const userId = ownerOrModeratorViewer(ctx)?.id;
-    const isModerator = ctx.user?.isModerator;
+    const isModerator = actsAsModerator(ctx);
     // An image the viewer may not open gets the same answer as an id with no contest entries.
     const image = await assertImageVisibleToViewer({
       id: input.id,

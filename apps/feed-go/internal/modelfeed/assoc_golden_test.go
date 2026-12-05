@@ -103,6 +103,7 @@ type assocFixtureRow struct {
 	Poi             bool            `json:"poi"`
 	Nsfw            bool            `json:"nsfw"`
 	NsfwLevel       int             `json:"nsfwLevel"`
+	ModelNsfwLevel  int             `json:"modelNsfwLevel"`
 	Status          string          `json:"status"`
 	CreatedAt       time.Time       `json:"createdAt"`
 	LastVersionAt   time.Time       `json:"lastVersionAt"`
@@ -133,7 +134,7 @@ func (r assocFixtureRow) values() []any {
 	if len(r.Meta) > 0 && string(r.Meta) != "null" {
 		meta = []byte(r.Meta)
 	}
-	return []any{r.ID, r.Name, sfwName, cover, sfwCover, r.Type, r.Minor, r.SfwOnly, r.Poi, r.Nsfw, r.NsfwLevel, r.Status,
+	return []any{r.ID, r.Name, sfwName, cover, sfwCover, r.Type, r.Minor, r.SfwOnly, r.Poi, r.Nsfw, r.NsfwLevel, r.ModelNsfwLevel, r.Status,
 		r.CreatedAt, r.LastVersionAt, r.PublishedAt, r.Locked, meta, mode, r.Availability, []byte(r.Rank), r.UserID, nil}
 }
 

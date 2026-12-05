@@ -101,9 +101,10 @@ func (s *Server) prepareAssociated(ctx context.Context, r *http.Request) (modelf
 	color := s.Hosts.ColorOf(r.Host)
 	restricted := regionMatches(s.RegionRules, r)
 	req := modelfeed.AssocRequest{
-		Input:  in,
-		Banned: user != nil && user.Banned,
-		Cap:    browsing.DomainCap(authorized, browsing.CanViewNsfw(color, restricted, isModerator)),
+		Input:      in,
+		Banned:     user != nil && user.Banned,
+		Cap:        browsing.DomainCap(authorized, browsing.CanViewNsfw(color, restricted, isModerator)),
+		BoardColor: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries),
 	}
 	if authorized {
 		req.Viewer = &modelfeed.Viewer{ID: user.ID, Username: user.Username, IsModerator: isModerator,

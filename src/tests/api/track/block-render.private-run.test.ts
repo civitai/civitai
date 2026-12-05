@@ -132,20 +132,21 @@ function makeRes() {
   return res;
 }
 
-function makeReq(body: unknown) {
+function makeReq(body: unknown, context?: Record<string, unknown>) {
   return {
     method: 'POST',
     headers: { host: 'civitai.com', origin: 'https://civitai.com' },
     body: JSON.stringify(body),
+    context,
   } as unknown as NextApiRequest;
 }
 
 /** Drive the BEACON writer. Returns the number of `blockRenders` inserts it produced. */
-async function viaBeacon(body: unknown): Promise<number> {
+async function viaBeacon(body: unknown, context?: Record<string, unknown>): Promise<number> {
   const handler = (await import('~/pages/api/track/block-render')).default;
   const res = makeRes();
   await (handler as (req: NextApiRequest, res: NextApiResponse) => Promise<unknown>)(
-    makeReq(body),
+    makeReq(body, context),
     res
   );
   expect(res.status).toHaveBeenCalledWith(200);
@@ -443,6 +444,28 @@ describe('🔴 the private-run signal cannot be SPOOFED from the request body', 
 
     expect(mockAccess.resolvePrivateRunAccess).toHaveBeenCalledWith(
       expect.objectContaining({ viewer: MODERATOR, by: { appBlockId: DELISTED_APP } })
+    );
+  });
+
+  const keyContext = (tokenScope: bigint) => ({
+    apiKeyId: 5,
+    apiKeyType: 'User',
+    subject: { type: 'apiKey', id: 5 },
+    tokenScope,
+  });
+
+  it.each([
+    ['a scoped key', false, TokenScope.ModelsRead],
+    ['a full-scope personal key', true, TokenScope.Full],
+  ])("a moderator's %s reaches the gate with isModerator %s", async (_, isModerator, scope) => {
+    grants();
+    sessionStore.session = { user: MODERATOR };
+    await viaBeacon(identifiers(), keyContext(scope));
+
+    expect(mockAccess.resolvePrivateRunAccess).toHaveBeenCalledWith(
+      expect.objectContaining({
+        viewer: expect.objectContaining({ id: MODERATOR.id, isModerator }),
+      })
     );
   });
 });

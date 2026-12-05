@@ -39,6 +39,8 @@ beforeEach(() => {
     { id: 2, title: 'No cover', coverImage: null },
   ] as never);
   dbMock.dbRead.purchasableReward.count.mockResolvedValue(2 as never);
+  // strangerCoverPicker's servable-image read: the cover is servable to a stranger.
+  dbMock.dbRead.$queryRaw.mockResolvedValue([{ id: 10 }] as never);
 });
 
 const coversOf = async (user: typeof VIEWER | undefined, flagOn: boolean) => {

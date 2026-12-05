@@ -2,6 +2,7 @@ import { TRPCError } from '@trpc/server';
 import JSZip from 'jszip';
 import type { Readable } from 'stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { envMock } from '~/__tests__/mocks/env.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
@@ -757,6 +758,12 @@ describe('archiveStudioDataset for an in-app trainer run', () => {
     ['an owner-deleted', sourceFile({ deletedAt: new Date() })],
     ['an empty', sourceFile({ sizeKB: 0 })],
     ['a non-dataset', sourceFile({ type: 'Model' })],
+    [
+      'a weights-locked version’s',
+      sourceFile({
+        modelVersion: { flags: ModelVersionFlag.WeightsLocked, model: { userId: 5 } },
+      }),
+    ],
   ])('copies nothing from %s file', async (_, source) => {
     withSource(source);
 

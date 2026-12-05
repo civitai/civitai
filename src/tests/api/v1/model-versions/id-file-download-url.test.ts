@@ -41,9 +41,12 @@ vi.mock('~/server/services/blocked-browsing-tags.service', async (importOriginal
     disableMinor: false,
   }),
 }));
+const mockModelFindMany = vi.hoisted(() => vi.fn(async (): Promise<unknown[]> => []));
 vi.mock('~/server/db/client', () => {
   const stub = {
-    modelVersion: { findUnique: mockFindUnique },
+    // The face read: which name each model is served under (`getServedModelNames`).
+    model: { findMany: mockModelFindMany },
+    modelVersion: { findUnique: mockFindUnique, findMany: vi.fn(async () => []) },
     // by-hash/[hash] resolves the version through modelFile.findFirst.
     modelFile: { findFirst: mockFileFindFirst },
     $queryRaw: vi.fn(),
@@ -419,6 +422,18 @@ describe('GET /api/v1/model-versions/by-hash/[hash] — same shaper, same pin', 
       version.description = '<p>Red version notes</p>';
       version.model.sfwName = 'Com title';
       mockFileFindFirst.mockResolvedValue({ modelVersion: version });
+      mockModelFindMany.mockResolvedValue([
+        {
+          id: 77,
+          name: 'Model 77',
+          type: 'Checkpoint',
+          nsfw: false,
+          nsfwLevel: 1,
+          sfwName: 'Com title',
+          sfwCoverImageId: null,
+          meta: null,
+        },
+      ]);
     });
     afterEach(() => {
       region.restricted = false;
@@ -432,10 +447,34 @@ describe('GET /api/v1/model-versions/by-hash/[hash] — same shaper, same pin', 
       expect(res.body.model).not.toHaveProperty('sfwName');
       expect(res.body.description).toBeNull();
       expect(res.headers['Cache-Control']).toBe('private, no-store');
-      // Download names keep the stored model name, matching the bytes the download route serves.
-      expect(mockGetDownloadFilename).toHaveBeenCalledWith(
-        expect.objectContaining({ model: expect.objectContaining({ name: 'Model 77' }) })
-      );
+      // A model that is not mature keeps its uploaded file names under the .com face.
+      expect(res.body.files.map((file: { name: string }) => file.name)).toEqual([
+        'a.safetensors',
+        'b.ckpt',
+        'c.yaml',
+      ]);
+    });
+
+    it.each([
+      ['with no complete civitai.com face', { nsfwLevel: 28, meta: null }],
+      ['whose civitai.com face was removed', { nsfwLevel: 29, meta: { comFaceRemoved: true } }],
+    ])('names a mature model %s neutrally in a restricted region', async (_, face) => {
+      mockModelFindMany.mockResolvedValue([
+        { id: 77, name: 'Model 77', type: 'Checkpoint', nsfw: true, sfwName: 'Com title', ...face },
+      ]);
+      const version = modelVersion();
+      version.model.sfwName = 'Com title';
+      for (const file of version.files)
+        Object.assign(file, { overrideName: 'Model 77 by its creator.safetensors' });
+      mockFileFindFirst.mockResolvedValue({ modelVersion: version });
+      region.restricted = true;
+      const res = await invokeByHash();
+
+      expect(res.body.model.name).toBe('Checkpoint on Civitai');
+      expect(res.body.trainedWords).toEqual([]);
+      expect(res.body.files.length).toBeGreaterThan(0);
+      for (const file of res.body.files) expect(file.name).toMatch(/^Checkpoint( |\.)/);
+      expect(JSON.stringify(res.body.files)).not.toContain('Model 77');
     });
 
     it('shows everyone else the stored listing, also kept out of the shared cache', async () => {

@@ -81,6 +81,8 @@ func ServeDetail(ctx context.Context, d *Deps, req DetailRequest) (*Answer, erro
 		raw: RawInput{
 			IDs: []int{id}, Sort: SortHighestRated, Archived: true, IncludeWithheld: true, Period: "AllTime", PeriodMode: "published",
 			BrowsingLevel: level, misses: d.misses(req.Serving),
+			// Files are named under the response's face, as the frozen `[id]` record names them.
+			FileShowSfwFace: req.RegionRestricted,
 		},
 		ignoreAddons: true,
 	})
@@ -142,6 +144,8 @@ type ListRequest struct {
 	Query, Path, Host string
 	// RegionRestricted: the caller's region holds the level to PG/PG-13.
 	RegionRestricted bool
+	// RedHost: the request's board color (getRequestBoardDomainColor) is red (fileShowSfwFace).
+	RedHost bool
 	// TrainingDataSQL and Rules vouch for the listing, as on DetailRequest.
 	TrainingDataSQL string
 	Rules           *TrainingDataRules
@@ -333,7 +337,8 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 		AllowCommercialUse: in.AllowCommercialUse, PaidAccess: in.PaidAccess, SupportsGeneration: in.SupportsGeneration,
 		HidePaid: in.HidePaid, OnSale: in.OnSale, CheckpointType: in.CheckpointType, FileFormats: in.FileFormats,
 		ModelVersionIDs: in.ModelVersionIDs, Availability: in.Availability,
-		misses: d.misses(req.Serving),
+		misses:          d.misses(req.Serving),
+		FileShowSfwFace: fileShowSfwFace(req.RegionRestricted, req.RedHost),
 	}
 	if req.Viewer != nil {
 		raw.ViewerID = req.Viewer.ID
