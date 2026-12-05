@@ -72,7 +72,7 @@ func TestIntegrationFieldsVisibilityAndFaces(t *testing.T) {
 	if got := plain(t, m.value); got != `{"2":"y","10":"x","prompt":"p","cfgScale":7,"steps":20,"ControlNet 0":"canny"}` {
 		t.Errorf("meta %s", got)
 	}
-	out, err := answer(5320901, f, m, nil)
+	out, err := answer(f, m, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

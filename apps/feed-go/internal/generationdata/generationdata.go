@@ -16,14 +16,24 @@ package generationdata
 
 import (
 	"context"
+	"encoding/json"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/commentv3"
 	"github.com/civitai/civitai/apps/feed-go/internal/devalue"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/jskeys"
+	"github.com/civitai/civitai/apps/feed-go/internal/modelface"
+	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
 
@@ -134,9 +144,38 @@ var errInvalid = fallback.New("input-invalid")
 // input (authedCacheBypassLink), which zod strips.
 var inputKeys = map[string]bool{"id": true, "authed": true}
 
-// ParseInput is a stub: the port lands in the next commit.
+// ParseInput reads the input getByIdSchema accepts (raw is trpc.ParseInput's, numbers as json.Number)
+// and returns the image id. Handed back, the schema's refusals first:
+//
+//   - `input-unknown-key`: a key other than id and authed (zod strips it);
+//   - `input-invalid`: `id` missing or not a number (the schema's 400);
+//   - ReasonID (see it).
 func ParseInput(raw map[string]any) (int, error) {
-	return 0, fallback.New("generation-data-stub")
+	for k := range raw {
+		if !inputKeys[k] {
+			return 0, fallback.Newf("input-unknown-key", "%s", k)
+		}
+	}
+	id, ok := number(raw["id"])
+	if !ok {
+		return 0, errInvalid
+	}
+	if id != math.Trunc(id) || id < 1 || id > math.MaxInt32 {
+		return 0, fallback.New(ReasonID)
+	}
+	return int(id), nil
+}
+
+// number is a JSON number's finite value.
+func number(v any) (float64, bool) {
+	switch t := v.(type) {
+	case json.Number:
+		f, err := strconv.ParseFloat(string(t), 64)
+		return f, err == nil && !math.IsInf(f, 0) && !math.IsNaN(f)
+	case float64:
+		return t, !math.IsInf(t, 0) && !math.IsNaN(t)
+	}
+	return 0, false
 }
 
 // Request is one call.
@@ -158,12 +197,93 @@ type Request struct {
 	ShowSfwFace func() (bool, error)
 }
 
-// Serve is a stub: the port lands in the next commit.
+// Serve answers getImageGenerationData for an image: the visibility statement, the viewer's
+// blocked-by list and the image-resources entry read together; then the owner block check, the media
+// rule, the generation fields, the meta, and the model faces when a resource's model may be served by
+// another face. A failed statement is an error; every other shape Node answers otherwise is a named
+// hand-back (see the Reason constants).
 func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) {
-	return nil, fallback.New("generation-data-stub")
+	var (
+		row       *commentv3.ImageVisibleRow
+		blockedBy []int
+		prefsOK   bool
+		prefsErr  error
+		b         = hydrate.NewBatch()
+		entry     = d.Cache.QueueOrdered(b, ResourcesKey, []int{req.ImageID}, 0)
+		g, gctx   = errgroup.WithContext(ctx)
+	)
+	g.Go(safe.Go(func() (err error) {
+		row, err = commentv3.ImageVisible(gctx, d.Replica, req.ImageID, req.ViewerID, req.Music)
+		return err
+	}))
+	g.Go(safe.Go(func() error {
+		blockedBy, prefsOK, prefsErr = d.Prefs.BlockedByUserIDs(gctx, req.ViewerID)
+		return nil
+	}))
+	g.Go(safe.Go(func() error { b.Exec(gctx); return nil }))
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return nil, fallback.New(ReasonImageNotVisible)
+	}
+	// amIBlockedByUser: the viewer's own image is never blocked, and its cache is not read.
+	if row.UserID != req.ViewerID {
+		switch {
+		case prefsErr != nil:
+			return nil, fallback.Wrap(ReasonPrefsUnread, prefsErr)
+		case !prefsOK:
+			return nil, fallback.New(ReasonPrefsMiss)
+		case slices.Contains(blockedBy, row.UserID):
+			return nil, fallback.New(ReasonOwnerBlocked)
+		}
+	}
+	if err := mediaVisible(row, req); err != nil {
+		return nil, err
+	}
+	resources, err := cachedResources(entry.Entries(), req.ImageID, d.Observe)
+	if err != nil {
+		return nil, err
+	}
+	f, err := readFields(ctx, d.Replica, req.ImageID)
+	if err != nil {
+		return nil, err
+	}
+	if f == nil {
+		return nil, fallback.New(ReasonImageGone)
+	}
+	if f.typ == "audio" {
+		return nil, fallback.New(ReasonAudio)
+	}
+	m, err := readMeta(f)
+	if err != nil {
+		return nil, err
+	}
+	if resources, err = servedNames(ctx, d.Replica, resources, req); err != nil {
+		return nil, err
+	}
+	return answer(f, m, resources)
 }
 
-func mediaVisible(row *commentv3.ImageVisibleRow, req Request) error { return nil }
+// mediaVisible is viewerCanSeeImageMedia for a viewer who is not a moderator, as far as this port
+// decides it: nil when the viewer may see the image's media (so the meta keeps its media references),
+// else a hand-back. A block marker refuses it to everyone but its owner on an exempt block
+// (ownerMediaAllowed), so any block is handed back (ReasonMediaBlocked). Otherwise the owner sees it,
+// and anyone else when the domain caps nothing or the image's rating is within the cap
+// (canViewImageMedia); outside it Node asks the post's collection managers (ReasonMediaCapped).
+func mediaVisible(row *commentv3.ImageVisibleRow, req Request) error {
+	if row.BlockedFor != nil || row.Ingestion == "Blocked" {
+		return fallback.New(ReasonMediaBlocked)
+	}
+	if row.UserID == req.ViewerID || req.Cap == 0 {
+		return nil
+	}
+	// isRatingWithinCap: unrated and mixed ratings reaching above the cap fail closed.
+	if row.NsfwLevel != 0 && row.NsfwLevel&req.Cap == row.NsfwLevel {
+		return nil
+	}
+	return fallback.New(ReasonMediaCapped)
+}
 
 // resource is one image-resources record, the fields getImageGenerationData reads.
 type resource struct {
@@ -172,6 +292,113 @@ type resource struct {
 	modelName, modelType, versionName string
 	baseModel                         any
 	modelIDNum                        float64
+}
+
+// cachedResources is imageResourcesCache.fetch([id])[id]?.resources ?? []: an entry's records, none
+// for a notFound marker. ReasonResourcesMiss for a miss, ReasonCacheID for an entry filed under another
+// id, ReasonCacheValue for a record this port does not read as Node does.
+func cachedResources(got map[int]hydrate.OrderedEntry, id int, observe func(string)) ([]resource, error) {
+	e, ok := got[id]
+	if !ok {
+		if observe != nil {
+			observe(CacheMiss)
+		}
+		return nil, fallback.New(ReasonResourcesMiss)
+	}
+	if v, _ := e.Value.Get("imageId"); !sameNumber(v, id) {
+		return nil, fallback.Newf(ReasonCacheID, "%v under %d", v, id)
+	}
+	if e.NotFound {
+		if observe != nil {
+			observe(CacheNotFound)
+		}
+		return nil, nil
+	}
+	v, _ := e.Value.Get("resources")
+	list, ok := v.([]any)
+	if !ok {
+		return nil, fallback.Newf(ReasonCacheValue, "resources is a %T", v)
+	}
+	out := make([]resource, 0, len(list))
+	for _, item := range list {
+		o, ok := item.(superjson.Object)
+		if !ok {
+			return nil, fallback.Newf(ReasonCacheValue, "a resource is a %T", item)
+		}
+		r, err := resourceOf(o)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	if observe != nil {
+		observe(CacheHit)
+	}
+	return out, nil
+}
+
+// resourceOf reads one cached record: the numbers as numbers, the names as strings, strength a number
+// or null, baseModel a string or null. Anything else is ReasonCacheValue.
+func resourceOf(o superjson.Object) (resource, error) {
+	var r resource
+	for _, k := range []string{"imageId", "modelVersionId", "modelId"} {
+		v, ok := o.Get(k)
+		if _, isNum := num(v); !ok || !isNum {
+			return r, fallback.Newf(ReasonCacheValue, "%s is a %T", k, v)
+		}
+	}
+	r.imageID, _ = o.Get("imageId")
+	r.modelVersionID, _ = o.Get("modelVersionId")
+	r.modelID, _ = o.Get("modelId")
+	// The faces statement binds it as an int4 (a model id always is one).
+	if r.modelIDNum, _ = num(r.modelID); r.modelIDNum != math.Trunc(r.modelIDNum) || r.modelIDNum < 1 || r.modelIDNum > math.MaxInt32 {
+		return r, fallback.Newf(ReasonCacheValue, "modelId %v", r.modelID)
+	}
+	for _, k := range []string{"modelName", "modelType", "versionName"} {
+		v, _ := o.Get(k)
+		s, ok := v.(string)
+		if !ok {
+			return r, fallback.Newf(ReasonCacheValue, "%s is a %T", k, v)
+		}
+		switch k {
+		case "modelName":
+			r.modelName = s
+		case "modelType":
+			r.modelType = s
+		default:
+			r.versionName = s
+		}
+	}
+	strength, ok := o.Get("strength")
+	if _, isNum := num(strength); !ok || (strength != nil && !isNum) {
+		return r, fallback.Newf(ReasonCacheValue, "strength is a %T", strength)
+	}
+	r.strength = strength
+	base, ok := o.Get("baseModel")
+	if _, isString := base.(string); !ok || (base != nil && !isString) {
+		return r, fallback.Newf(ReasonCacheValue, "baseModel is a %T", base)
+	}
+	r.baseModel = base
+	return r, nil
+}
+
+// sameNumber reports whether a decoded `imageId` is the number id.
+func sameNumber(v any, id int) bool {
+	f, ok := num(v)
+	return ok && f == float64(id)
+}
+
+// num is a decoded number as the float64 JS holds (int64, uint64 or float64).
+func num(v any) (float64, bool) {
+	switch t := v.(type) {
+	case int64:
+		return float64(t), true
+	case uint64:
+		return float64(t), true
+	case float64:
+		return t, true
+	}
+	return 0, false
 }
 
 // FieldsSQL is getImageGenerationFields' statement (packages/civitai-db-queries/src/image.db.ts) as
@@ -188,7 +415,35 @@ type fields struct {
 	tools, techniques []any
 }
 
-func readFields(ctx context.Context, q Querier, id int) (*fields, error) { return nil, nil }
+// readFields runs FieldsSQL: nil when the image has no row. The json columns are parsed as pg parses
+// them (JSON.parse: the text's key order, array-index keys first).
+func readFields(ctx context.Context, q Querier, id int) (*fields, error) {
+	rows, err := q.Query(ctx, FieldsSQL, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out *fields
+	for rows.Next() {
+		var (
+			f                 fields
+			tools, techniques []byte
+		)
+		if err := rows.Scan(&f.hideMeta, &f.generationProcess, &f.meta, &f.typ, &tools, &techniques); err != nil {
+			return nil, err
+		}
+		if f.tools, err = jsonList(tools); err != nil {
+			return nil, err
+		}
+		if f.techniques, err = jsonList(techniques); err != nil {
+			return nil, err
+		}
+		if out == nil {
+			out = &f
+		}
+	}
+	return out, rows.Err()
+}
 
 // jsonList parses a json array column.
 func jsonList(b []byte) ([]any, error) {
@@ -236,22 +491,411 @@ type meta struct {
 	set   bool
 }
 
-func readMeta(f *fields) (meta, error) { return meta{}, nil }
-
-func answer(id int, f *fields, m meta, resources []resource) (superjson.Object, error) {
-	return nil, nil
+// readMeta is the meta half of getImageGenerationData: imageMetaOutput.safeParse(image.meta), then,
+// unless hideMeta, removeEmpty({ ...rest, clipSkip }) with `Clip skip` folded into clipSkip. A meta
+// that is not an object fails the parse, as SQL NULL does: no meta. Handed back before the parse:
+// ReasonComfy, ReasonExternal, ReasonSourceImages (on the raw meta, as Node reads it); then
+// ReasonMetaValue for a value the parse reads otherwise; then ReasonOnSite on the served meta.
+func readMeta(f *fields) (meta, error) {
+	if f.meta == nil {
+		return meta{}, nil
+	}
+	v, err := parseJS(f.meta)
+	if err != nil {
+		return meta{}, err
+	}
+	raw, ok := v.(superjson.Object)
+	if !ok {
+		// safeParse fails on anything but an object: data is {}, meta undefined.
+		return meta{}, nil
+	}
+	if _, ok := raw.Get("comfy"); ok {
+		return meta{}, fallback.New(ReasonComfy)
+	}
+	if _, ok := raw.Get("external"); ok {
+		return meta{}, fallback.New(ReasonExternal)
+	}
+	if extra, ok := raw.Get("extra"); ok {
+		if eo, isObj := extra.(superjson.Object); isObj {
+			if _, ok := eo.Get("sourceImageIds"); ok {
+				return meta{}, fallback.New(ReasonSourceImages)
+			}
+		}
+	}
+	if f.hideMeta {
+		// The parse's outcome reaches only `external`, absent here.
+		return meta{}, nil
+	}
+	data, err := parseMeta(raw)
+	if err != nil {
+		return meta{}, err
+	}
+	// The spread and removeEmpty build new objects, whose array-index keys JS puts first, ascending.
+	out := jskeys.Order(removeEmpty(withClipSkip(data)), func(f superjson.Field) string { return f.Key })
+	if onSite(out) {
+		return meta{}, fallback.New(ReasonOnSite)
+	}
+	return meta{value: out, set: true}, nil
 }
 
-func processOf(m superjson.Object, generationProcess *string) (any, error) { return nil, nil }
+// withClipSkip is `const { 'Clip skip': legacyClipSkip, clipSkip = legacyClipSkip, external, ...rest }
+// = data` then `{ ...rest, clipSkip }`: clipSkip, or the legacy key when it is undefined, last.
+func withClipSkip(data superjson.Object) superjson.Object {
+	legacy, _ := data.Get("Clip skip")
+	clip, ok := data.Get("clipSkip")
+	if !ok || isUndefined(clip) {
+		clip, ok = legacy, legacy != nil
+	}
+	out := make(superjson.Object, 0, len(data)+1)
+	for _, f := range data {
+		if f.Key == "Clip skip" || f.Key == "clipSkip" || f.Key == "external" {
+			continue
+		}
+		out = append(out, f)
+	}
+	if !ok {
+		clip = superjson.Undefined{}
+	}
+	return append(out, superjson.Field{Key: "clipSkip", Val: clip})
+}
 
-func checkValue(v any) error { return nil }
+func isUndefined(v any) bool { _, ok := v.(superjson.Undefined); return ok }
 
-// FacesSQL is a stub: the port lands in the next commit.
-func FacesSQL(n int) string { return "" }
+// removeEmpty is lodash omitBy(isNil || an empty array) over the top-level keys.
+func removeEmpty(o superjson.Object) superjson.Object {
+	out := make(superjson.Object, 0, len(o))
+	for _, f := range o {
+		switch t := f.Val.(type) {
+		case nil, superjson.Undefined:
+			continue
+		case []any:
+			if len(t) == 0 {
+				continue
+			}
+		}
+		out = append(out, f)
+	}
+	return out
+}
 
+// onSite is isImageMetaOnSite: civitaiResources present, no Version key, and no Model key unless it
+// is an AIR string.
+func onSite(m superjson.Object) bool {
+	if _, ok := m.Get("civitaiResources"); !ok {
+		return false
+	}
+	if _, ok := m.Get("Version"); ok {
+		return false
+	}
+	if model, ok := m.Get("Model"); ok {
+		s, isString := model.(string)
+		return isString && strings.HasPrefix(s, "urn:air:")
+	}
+	return true
+}
+
+// answer is getImageGenerationData's return value.
+func answer(f *fields, m meta, resources []resource) (superjson.Object, error) {
+	var metaVal, process any = superjson.Undefined{}, superjson.Undefined{}
+	if m.set {
+		metaVal = m.value
+		p, err := processOf(m.value, f.generationProcess)
+		if err != nil {
+			return nil, err
+		}
+		process = p
+	}
+	res := make([]any, len(resources))
+	for i, r := range resources {
+		var strength any = superjson.Undefined{}
+		if s, ok := num(r.strength); ok && s != 0 && strengthType(r.modelType) {
+			strength = s / 100
+		}
+		res[i] = superjson.Object{
+			{Key: "imageId", Val: r.imageID},
+			{Key: "modelVersionId", Val: r.modelVersionID},
+			{Key: "strength", Val: strength},
+			{Key: "modelId", Val: r.modelID},
+			{Key: "modelName", Val: r.modelName},
+			{Key: "modelType", Val: r.modelType},
+			{Key: "versionId", Val: r.modelVersionID},
+			{Key: "versionName", Val: r.versionName},
+			{Key: "baseModel", Val: r.baseModel},
+		}
+	}
+	tools, err := linked(f.tools, "tool")
+	if err != nil {
+		return nil, err
+	}
+	techniques, err := linked(f.techniques, "technique")
+	if err != nil {
+		return nil, err
+	}
+	canRemix := false
+	var remixOfID any = superjson.Undefined{}
+	if m.set {
+		if p, ok := m.value.Get("prompt"); ok {
+			canRemix = truthy(p)
+		}
+		if extra, ok := m.value.Get("extra"); ok {
+			if eo, isObj := extra.(superjson.Object); isObj {
+				if r, ok := eo.Get("remixOfId"); ok {
+					remixOfID = r
+				}
+			}
+		}
+	}
+	out := superjson.Object{
+		{Key: "type", Val: f.typ},
+		{Key: "onSite", Val: false},
+		{Key: "process", Val: process},
+		{Key: "meta", Val: metaVal},
+		{Key: "displayKeys", Val: superjson.Undefined{}},
+		{Key: "resources", Val: res},
+		{Key: "tools", Val: tools},
+		{Key: "techniques", Val: techniques},
+		{Key: "external", Val: superjson.Undefined{}},
+		{Key: "canRemix", Val: !f.hideMeta && canRemix},
+		{Key: "remixOfId", Val: remixOfID},
+		// getRemixSourceIds: no sourceImageIds reach here (ReasonSourceImages).
+		{Key: "remixOfIds", Val: []any{}},
+	}
+	if err := checkValue(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// strengthTypes are the model types whose strength the answer carries (strength / 100).
+var strengthTypes = []string{"TextualInversion", "LORA", "DoRA", "LoCon"}
+
+func strengthType(t string) bool { return slices.Contains(strengthTypes, t) }
+
+// processOf is the process rule over a served meta: `meta.process ?? meta.type` when it has `engine`;
+// then, when that is falsy, the image's generationProcess (txt2imgHiRes renamed), with ' + ControlNet'
+// when a meta key starts with controlnet (case-insensitively). A string or null. A key that is not
+// ASCII is ReasonMetaValue (JS and Go lower-case other scripts differently).
+func processOf(m superjson.Object, generationProcess *string) (any, error) {
+	var process any = superjson.Undefined{}
+	if _, ok := m.Get("engine"); ok {
+		if p, ok := m.Get("process"); ok {
+			process = p
+		} else if t, ok := m.Get("type"); ok {
+			process = t
+		}
+	}
+	if truthy(process) {
+		return process, nil
+	}
+	controlNet := false
+	for _, f := range m {
+		for i := 0; i < len(f.Key); i++ {
+			if f.Key[i] >= utf8.RuneSelf {
+				return nil, fallback.New(ReasonMetaValue)
+			}
+		}
+		if strings.HasPrefix(strings.ToLower(f.Key), "controlnet") {
+			controlNet = true
+		}
+	}
+	if generationProcess == nil {
+		return nil, nil
+	}
+	p := *generationProcess
+	if p == "txt2imgHiRes" {
+		p = "txt2img + Hi-Res"
+	}
+	if p != "" && controlNet {
+		p += " + ControlNet"
+	}
+	return p, nil
+}
+
+// linked is `links.map(({ notes, tool }) => ({ ...tool, notes }))` (or technique): the linked row's
+// keys in their order, then notes.
+func linked(rows []any, key string) ([]any, error) {
+	out := make([]any, len(rows))
+	for i, r := range rows {
+		o, ok := r.(superjson.Object)
+		if !ok {
+			return nil, fallback.Newf(ReasonValue, "a %s link is a %T", key, r)
+		}
+		inner, _ := o.Get(key)
+		io, ok := inner.(superjson.Object)
+		if !ok {
+			return nil, fallback.Newf(ReasonValue, "a %s is a %T", key, inner)
+		}
+		notes, ok := o.Get("notes")
+		if !ok {
+			notes = superjson.Undefined{}
+		}
+		row := slices.Clone(io)
+		row.Set("notes", notes)
+		out[i] = row
+	}
+	return out, nil
+}
+
+// truthy is JS truthiness for a decoded value.
+func truthy(v any) bool {
+	switch t := v.(type) {
+	case nil, superjson.Undefined:
+		return false
+	case bool:
+		return t
+	case string:
+		return t != ""
+	case int64:
+		return t != 0
+	case uint64:
+		return t != 0
+	case float64:
+		return t != 0 && !math.IsNaN(t)
+	}
+	return true
+}
+
+// checkValue refuses an answer value the superjson and devalue writers here would not write as Node's
+// do (ReasonValue), at any depth.
+func checkValue(v any) error {
+	switch t := v.(type) {
+	case nil, bool, superjson.Undefined:
+		return nil
+	case int64:
+		if t > maxSafeInteger || t < -maxSafeInteger {
+			return fallback.Newf(ReasonValue, "%d", t)
+		}
+		return nil
+	case uint64:
+		if t > maxSafeInteger {
+			return fallback.Newf(ReasonValue, "%d", t)
+		}
+		return nil
+	case string:
+		// U+FFFD: what the JSON decoder makes of a lone surrogate escape, which JS keeps as it is.
+		if !utf8.ValidString(t) || strings.ContainsAny(t, "  �") {
+			return fallback.New(ReasonValue)
+		}
+		return nil
+	case float64:
+		if math.IsNaN(t) || math.IsInf(t, 0) || (t == 0 && math.Signbit(t)) {
+			return fallback.Newf(ReasonValue, "%v", t)
+		}
+		return nil
+	case superjson.Object:
+		for _, f := range t {
+			if f.Key == "__proto__" || checkValue(f.Key) != nil {
+				return fallback.Newf(ReasonValue, "a key %q", f.Key)
+			}
+			if err := checkValue(f.Val); err != nil {
+				return err
+			}
+		}
+		return nil
+	case []any:
+		for _, e := range t {
+			if err := checkValue(e); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return fallback.Newf(ReasonValue, "a %T", v)
+}
+
+// maxSafeInteger is Number.MAX_SAFE_INTEGER.
+const maxSafeInteger = 1<<53 - 1
+
+// FacesSQL is listModelFaces' statement (packages/civitai-db-queries/src/hot-reads-7.db.ts) for n model
+// ids as Kysely compiles it, its arguments the ids then true: getServedModelNames' read with the
+// kysely-hot-reads-7 flag on (Prisma's read, with the flag off, reads the same columns and rows).
+func FacesSQL(n int) string {
+	var b strings.Builder
+	b.WriteString(`select "Model"."id", "Model"."name", "Model"."type", "Model"."nsfw", "Model"."nsfwLevel", "Model"."sfwName", "Model"."sfwCoverImageId", "Model"."meta" from "Model" where "Model"."id" in (`)
+	for i := 1; i <= n; i++ {
+		if i > 1 {
+			b.WriteString(", ")
+		}
+		b.WriteString("$" + strconv.Itoa(i))
+	}
+	b.WriteString(`) and ("Model"."sfwName" is not null or "Model"."nsfw" = $` + strconv.Itoa(n+1) + `)`)
+	return b.String()
+}
+
+// servedNames is getServedModelNames then withServedModelNames over the resources: each model whose
+// served face is its .com one is named by its sfwName (an empty one leaves the stored name, as Node's
+// falsy check does). Nothing is read without a resource, or on the red site for a viewer not shown
+// the SFW face. ReasonModelNeutral for a model served neutral.
 func servedNames(ctx context.Context, q Querier, resources []resource, req Request) ([]resource, error) {
-	return resources, nil
+	if len(resources) == 0 {
+		return resources, nil
+	}
+	showSfwFace, err := req.ShowSfwFace()
+	if err != nil {
+		return nil, err
+	}
+	if req.Red && !showSfwFace {
+		return resources, nil
+	}
+	// [...new Set(modelIds)]: each id once, in first-seen order, then the `nsfw = true` argument.
+	var args []any
+	seen := map[float64]bool{}
+	for _, r := range resources {
+		if !seen[r.modelIDNum] {
+			seen[r.modelIDNum] = true
+			args = append(args, int(r.modelIDNum))
+		}
+	}
+	n := len(args)
+	args = append(args, true)
+	rows, err := q.Query(ctx, FacesSQL(n), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names := map[float64]string{}
+	for rows.Next() {
+		var (
+			id, nsfwLevel   int
+			name, typ       string
+			nsfw            bool
+			sfwName         *string
+			sfwCoverImageID *int
+			metaText        []byte
+		)
+		if err := rows.Scan(&id, &name, &typ, &nsfw, &nsfwLevel, &sfwName, &sfwCoverImageID, &metaText); err != nil {
+			return nil, err
+		}
+		removed := false
+		if metaText != nil {
+			mv, err := parseJS(metaText)
+			if err != nil {
+				return nil, err
+			}
+			if mo, ok := mv.(superjson.Object); ok {
+				r, _ := mo.Get("comFaceRemoved")
+				removed = truthy(r)
+			}
+		}
+		switch modelface.Served(modelface.Model{Nsfw: nsfw, NsfwLevel: nsfwLevel, SfwName: sfwName,
+			SfwCoverImageID: sfwCoverImageID, ComFaceRemoved: removed}, req.Red, showSfwFace) {
+		case modelface.Neutral:
+			return nil, fallback.New(ReasonModelNeutral)
+		case modelface.Com:
+			names[float64(id)] = *sfwName
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := slices.Clone(resources)
+	for i, r := range out {
+		if n := names[r.modelIDNum]; n != "" {
+			out[i].modelName = n
+		}
+	}
+	return out, nil
 }
 
-// ShowsSfwFace is a stub: the port lands in the next commit.
-func ShowsSfwFace(level int) bool { return false }
+// ShowsSfwFace is showsSfwFace(level) (src/shared/utils/model-sfw-face.ts): a level with no mature bit.
+func ShowsSfwFace(level int) bool { return level != 0 && level&browsing.NSFWLevels == 0 }
