@@ -117,7 +117,8 @@ export function ProfileHeader({ username }: { username: string }) {
       !shouldShowProfileMessage({
         message: profile.message,
         userMuted: user.muted,
-        userBanned: !!user.bannedAt,
+        // The server sends it to the owner and moderators only; match that.
+        userBanned: !!user.bannedAt && !isOwner && !currentUser?.isModerator,
         announcementCount: announcements.length,
       })
     ) {
