@@ -319,6 +319,7 @@ const modImageCaller = (credential: Credential) =>
 const PAST_RESOURCES = 'threw relation "ImageResourceHelper" does not exist';
 const PAST_COLLECTIONS = 'threw relation "CollectionItem" does not exist';
 
+// A scoped key does not act as moderator: `actsAsModerator` (src/server/utils/image-media-visibility.ts).
 describe.each<[string, (credential: Credential) => Promise<unknown>, unknown, string]>([
   [
     'the image comment thread',
