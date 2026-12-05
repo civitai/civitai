@@ -256,6 +256,30 @@ describe.each(WEBHOOKS)('a scan verdict from $name', (log) => {
     expect(await columns()).toEqual({ ...before, pHash: 42 });
   });
 
+  it("keeps a refused image's stored hash, and changes no other column", async () => {
+    await holder.db.exec(`
+      INSERT INTO "Image" (id, url, "userId", ingestion, "nsfwLevel", "needsReview", "pHash")
+        VALUES (${IMAGE}, '${URL}', ${OWNER}, 'Scanned', 16, 'csam', 5);
+    `);
+    const columns = async () =>
+      (
+        await holder.db.query<Record<string, unknown>>(`SELECT * FROM "Image" WHERE id = $1`, [
+          IMAGE,
+        ])
+      ).rows[0];
+    const before = await columns();
+
+    const outcome = await scan(log, {
+      ingestion: 'Scanned',
+      nsfwLevel: 16,
+      needsReview: 'csam',
+      pHash: BigInt(42),
+    });
+
+    expect(outcome.refused).toBe('on-row');
+    expect(await columns()).toEqual(before);
+  });
+
   it('refuses a lift the hash this scan found would withhold', async () => {
     await holder.db.exec(`
       INSERT INTO "Image" (id, url, "userId", ingestion, "nsfwLevel")

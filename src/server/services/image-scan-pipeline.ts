@@ -899,9 +899,12 @@ export async function resolveScanOutcome({
   const notWithheld = Prisma.sql`(${csamBlocked} OR ${Prisma.raw(
     notWithheldTargetSql({ csamReview: false })
   )})`;
-  // Stored first, so the fence below reads the hash this scan found: the rule reads it.
+  // A missing hash is filled first, so the fence below reads the one this scan found; a stored
+  // hash is never replaced on a row the fence may refuse.
   if (lifting && pHash != null)
-    await dbWrite.$executeRaw`UPDATE "Image" SET "pHash" = ${pHash} WHERE id = ${image.id}`;
+    await dbWrite.$executeRaw`
+      UPDATE "Image" SET "pHash" = COALESCE("pHash", ${pHash}) WHERE id = ${image.id}
+    `;
   let rowsWritten: number | undefined;
   await writeWithNsfwAxes(
     async (axesTerm) =>
