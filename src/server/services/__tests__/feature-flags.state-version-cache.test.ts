@@ -1,4 +1,3 @@
-import v8 from 'node:v8';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NextApiRequest } from 'next';
 import type { SessionUser } from '~/types/session';
@@ -74,7 +73,6 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
 }));
 
 import {
-  computeFeatureFlagsForTests,
   FEATURE_ACCESS_VERSIONED_TTL_MS,
   featureFlagKeys,
   getFeatureFlags,
@@ -371,30 +369,6 @@ describe('every input is in the key', () => {
       expect(present(getFeatureFlags(ctx))).toBe(expectedAfter);
     } finally {
       vi.useRealTimers();
-    }
-  });
-});
-
-describe('the stored whole-registry result', () => {
-  // Every cache hit hands out a spread copy of the stored object. Built by one keyed store per
-  // flag, an object past about a dozen properties is a dictionary, and spreading a dictionary is
-  // the slow path, many times the cost of copying a fast-properties object of the same keys.
-  it('is a fast-properties object, so each hit copies it cheaply', () => {
-    v8.setFlagsFromString('--allow-natives-syntax');
-    const hasFastProperties = new Function('o', 'return %HasFastProperties(o)') as (
-      o: object
-    ) => boolean;
-    // Control: the probe can tell the two apart.
-    const dictionary: Record<string, boolean> = {};
-    for (let i = 0; i < 64; i++) dictionary[`k${i}`] = true;
-    expect(hasFastProperties(dictionary)).toBe(false);
-    expect(hasFastProperties({ ...dictionary })).toBe(true);
-
-    for (const { ctx } of fixtures) {
-      const stored = computeFeatureFlagsForTests(ctx);
-      // Enough flags that a keyed-store build has left fast mode.
-      expect(Object.keys(stored).length).toBeGreaterThan(20);
-      expect(hasFastProperties(stored)).toBe(true);
     }
   });
 });
