@@ -112,7 +112,7 @@ export const TREE_FARM_ART = {
 
 /** The music video the hero's Watch button opens; `duration` is the file's own length in seconds. */
 export const TREE_FARM_HERO_VIDEO = {
-  id: 'e57ed769-27fe-4cf2-bd5d-808682e9da58',
+  id: '4f81d678-ecba-441d-a2f1-b26189b6a61c',
   title: 'Holiday Tree Farm',
   duration: 35.029,
 };
