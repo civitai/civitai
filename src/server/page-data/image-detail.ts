@@ -96,9 +96,7 @@ export function startImageDetailPageData({
   if (id === null) return { notFound: true };
 
   const image = readImageDetailImage({ id, ssg });
-  // With `generationDataRequiresLogin` on, a signed-out viewer is refused the generation data and
-  // reads only its public part (tools, techniques, external source, remix sources), so that is what
-  // is prefetched for them: the cards that read it render on the server as they do today.
+  // Must match the query the page reads for this viewer.
   const generationData = deferred
     ? undefined
     : generationDataSignInRequired({ signedIn: !!session?.user, features })
