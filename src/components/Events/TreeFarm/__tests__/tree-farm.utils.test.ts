@@ -163,12 +163,19 @@ describe('rewardLabel', () => {
   it('moves "(Animated)" off the title and onto the kind line', () => {
     expect(rewardLabel('Tree Farm Twinkle Frame (Animated)', 'ProfileDecoration')).toEqual({
       title: 'Tree Farm Twinkle Frame',
-      kind: 'Animated avatar frame',
+      kind: 'Animated Avatar Frame',
     });
     expect(rewardLabel('Tree Farm Ornament Badge', 'Badge')).toEqual({
       title: 'Tree Farm Ornament Badge',
       kind: 'Badge',
     });
+  });
+
+  it('calls the nameplate rung animated though its name does not say so', () => {
+    expect(rewardLabel('Tree Farm Evergreen Nameplate', 'NamePlate', 'nameplate').kind).toBe(
+      'Animated Nameplate'
+    );
+    expect(rewardLabel('Tree Farm Ornament Badge', 'Badge', 'badge').kind).toBe('Badge');
   });
 
   it('keeps only "Animated" as the kind when the type is unknown, and nothing otherwise', () => {

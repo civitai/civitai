@@ -8,7 +8,7 @@ import { capitalize } from '~/utils/string-helpers';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { trpc } from '~/utils/trpc';
 import { useTreeFarmMine } from './tree-farm.data';
-import { groupByOrnamentTier } from './tree-farm.utils';
+import { groupByOrnamentTier, ornamentFrameStyle } from './tree-farm.utils';
 
 /**
  * The ornaments on sale, grouped by tier under the box. The shop decides who sees what and runs
@@ -60,6 +60,7 @@ export function TreeFarmOrnamentShelf({ event, color }: { event: string; color: 
                   item={item}
                   color={color}
                   tier={Math.min(rank, 3)}
+                  frame={ornamentFrameStyle(rank)}
                   owned={!!item.cosmetic && owned.has(item.cosmetic.id)}
                 />
               ))}
