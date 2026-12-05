@@ -3608,7 +3608,7 @@ the `input-newCreators` fallback, as before. On:
 - **Input.** `query: z.string().optional()`: a string is the query (`""` is no search); null or any
   other type is the schema's 400 (`input-invalid`). A query holding U+FFFD falls back (`input-query`):
   the JSON decoder writes it for a lone surrogate Node would send as it came. A query with a creator
-  (`username || user`) and no `ids` key falls back too (`input-query`): Node matches it against
+  (`username || user`) or a `collectionId` and no `ids` key falls back too (`input-query`): Node matches it against
   `m."name"` in SQL instead of searching the index.
 - **Search.** `getModelsRaw`, for a truthy query and no non-empty `ids` (with a creator, only when `ids` is present), calls
   `searchClient.index(MODELS_SEARCH_INDEX).search(query, { limit: take ?? 100, filter })` with one
