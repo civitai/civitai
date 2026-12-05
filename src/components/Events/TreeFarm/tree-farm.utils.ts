@@ -79,6 +79,15 @@ export const firstOpenTree = (trees: TreeFarmTree[]) => trees.find((t) => t.stat
 /** The ornament tiers, lowest first; the shelf lists them in this order. */
 const ORNAMENT_TIERS = ['common', 'uncommon', 'rare', 'legendary'] as const;
 
+/** A tier's place in ORNAMENT_TIERS, -1 for none or an unknown tier. */
+const tierIndex = (tier: string | null | undefined) =>
+  ORNAMENT_TIERS.indexOf(tier?.toLowerCase() as (typeof ORNAMENT_TIERS)[number]);
+
+/** An owned ornament's tier as the shelf's dress level; a starter has no tier and stays plain. */
+export function ornamentTierRank(tier: string | null): number {
+  return Math.max(0, tierIndex(tier));
+}
+
 /**
  * Items for sale grouped by the tier on their cosmetic, lowest tier first, each group cheapest
  * first. A tier outside the four, or none, goes last so an item is never hidden by a typo.
@@ -91,7 +100,7 @@ export function groupByOrnamentTier<
     return typeof tier === 'string' ? tier.toLowerCase() : '';
   };
   const rank = (tier: string) => {
-    const i = ORNAMENT_TIERS.indexOf(tier as (typeof ORNAMENT_TIERS)[number]);
+    const i = tierIndex(tier);
     return i === -1 ? ORNAMENT_TIERS.length : i;
   };
   const groups = new Map<string, T[]>();
@@ -103,4 +112,23 @@ export function groupByOrnamentTier<
       rank: rank(tier),
       items: [...list].sort((a, b) => a.unitAmount - b.unitAmount || a.id - b.id),
     }));
+}
+
+const REWARD_KINDS: Record<string, string> = {
+  Badge: 'badge',
+  ProfileDecoration: 'avatar frame',
+  ProfileBackground: 'profile background',
+  NamePlate: 'nameplate',
+};
+const ANIMATED_SUFFIX = /\s*\(animated\)\s*$/i;
+
+/** A milestone reward's title without "(Animated)", and its kind on its own line: "Animated badge". */
+export function rewardLabel(name: string, type: string | null) {
+  const kind = [ANIMATED_SUFFIX.test(name) && 'animated', type && REWARD_KINDS[type]]
+    .filter(Boolean)
+    .join(' ');
+  return {
+    title: name.replace(ANIMATED_SUFFIX, ''),
+    kind: kind ? kind[0].toUpperCase() + kind.slice(1) : null,
+  };
 }
