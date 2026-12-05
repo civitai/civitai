@@ -13,16 +13,24 @@ import { TreeFarmTreeImage } from './TreeFarmTreeImage';
 import { useNow } from './tree-farm.data';
 import { treeElementId, useRefreshAfterHang } from './tree-farm.hang';
 import { useTreeFarmImagesStore } from './tree-farm.store';
+import type { TreeOrnamentScale } from '~/shared/constants/treefarm2026.constants';
 import type { TreeFarmTree } from './tree-farm.types';
 import { TREE_CAPACITY } from './tree-farm.types';
 import { formatCountdown, secondsUntil, treeFill } from './tree-farm.utils';
 
-export function TreeFarmLineSection({ trees }: { trees: TreeFarmTree[] }) {
+export function TreeFarmLineSection({
+  trees,
+  ornamentScale,
+}: {
+  trees: TreeFarmTree[];
+  ornamentScale: TreeOrnamentScale;
+}) {
   const now = useNow(trees.some((t) => t.status === 'full'));
   useRefreshAfterHang(trees);
-  const mark = useTreeFarmImagesStore((s) => s.mark);
+  const { mark, setOrnamentScale } = useTreeFarmImagesStore.getState();
   // Trees are unpublished drafts, so the placement space only accepts them once the client says so.
   useEffect(() => trees.forEach((t) => mark(t.imageId)), [trees, mark]);
+  useEffect(() => setOrnamentScale(ornamentScale), [ornamentScale, setOrnamentScale]);
   return (
     <section id="the-line" className="flex scroll-mt-20 flex-col gap-4" aria-label="The line">
       <EventSectionHeading
@@ -31,11 +39,7 @@ export function TreeFarmLineSection({ trees }: { trees: TreeFarmTree[] }) {
         title="The line"
         subtitle="Three trees, 20 ornaments each. A full tree ships to the feed."
       />
-      <StickerPlacementBatchProvider
-        imageIds={trees.map((t) => t.imageId)}
-        alwaysFetch
-        ignoreStickerFlags
-      >
+      <StickerPlacementBatchProvider imageIds={trees.map((t) => t.imageId)} alwaysFetch>
         <div className="grid grid-cols-1 gap-4 @sm:grid-cols-3">
           {trees.map((tree) => (
             <TreeCard key={tree.treeId} tree={tree} now={now} />

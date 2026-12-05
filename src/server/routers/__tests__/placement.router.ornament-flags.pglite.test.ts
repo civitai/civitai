@@ -13,9 +13,9 @@ import {
 import { testerFlag } from '~/test-utils/testerFlagFake';
 
 /**
- * Hanging an ornament is not behind the sticker flags (mod-only at launch, 2026-12-09): a tree's
- * placements answer to the event's own flag instead. Through the real router and placeOrnament on
- * PGlite, with `stickers` and `stickerPlacement` both off for the caller.
+ * Hanging an ornament is not behind the sticker flags: a tree's placements answer to the event's
+ * own flag instead. Through the real router and placeOrnament on PGlite, with `stickers` and
+ * `stickerPlacement` both off for the caller.
  */
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
