@@ -171,6 +171,19 @@
       "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
     },
     {
+      "endpoint": "placement-space",
+      "path": "/api/trpc/placement.getSpace?input=%7B%22json%22%3A%7B%22surface%22%3A%22sticker%22%2C%22targetType%22%3A%22image%22%2C%22targetId%22%3A1%7D%7D",
+      "requestHeaders": {
+        "cf-ipcountry": "GB"
+      },
+      "status": 451,
+      "headers": {
+        "content-type": "application/json",
+        "x-frame-options": "DENY"
+      },
+      "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
+    },
+    {
       "endpoint": "user-creator",
       "path": "/api/trpc/user.getCreator?input=%7B%22json%22%3A%7B%22id%22%3A1%7D%7D",
       "requestHeaders": {

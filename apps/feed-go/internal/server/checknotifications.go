@@ -15,7 +15,7 @@ import (
 )
 
 // ProcedureCheckNotifications is the tRPC procedure served on the public route only with
-// Server.ServeCheckNotifications (FEED_GO_SERVE_CHECK_NOTIFICATIONS, default off; DESIGN.md §32). It
+// Server.ServeCheckNotifications (FEED_GO_SERVE_CHECK_NOTIFICATIONS, default off; DESIGN.md §35). It
 // has no shadow.
 const ProcedureCheckNotifications = "user.checkNotifications"
 

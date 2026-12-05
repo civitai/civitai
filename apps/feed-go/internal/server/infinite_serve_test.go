@@ -244,6 +244,7 @@ func TestPublicEndpointCoversEveryPublicRoute(t *testing.T) {
 		"/api/trpc/tag.getVotableTags":                      "votable-tags",
 		"/api/trpc/user.getEngagedModelsByIds":              "engaged-models",
 		"/api/trpc/modelVersion.donationGoal":               "donation-goal",
+		"/api/trpc/placement.getSpace":                      "placement-space",
 		"/api/trpc/user.checkNotifications":                 "check-notifications",
 	} {
 		if got := PublicEndpoint(path); got != want {

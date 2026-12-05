@@ -3,7 +3,7 @@
 // per category from the notification service (POST /notifications/count, nothing else), and the
 // menu's other badges read from the replica with Node's statements: the viewer's unopened mystery
 // boxes, unclaimed prizes, pending sticker and remix placements, and the submissions waiting on their
-// review. Each part degrades to zero as Node's does. It writes nothing. DESIGN.md §32.
+// review. Each part degrades to zero as Node's does. It writes nothing. DESIGN.md §35.
 package checknotifications
 
 import (

@@ -1,7 +1,7 @@
 // Generates check-notifications/: Node's answer to `user.checkNotifications`
 // (checkUserNotificationsHandler, src/server/controllers/user.controller.ts) for a signed-in session
 // that is not a moderator, the notification service's answers to its count call, the statements it
-// sends to the replica and the two Prisma reads it makes (DESIGN.md §32).
+// sends to the replica and the two Prisma reads it makes (DESIGN.md §35).
 //
 // What is real Node code and what is transcribed:
 //   - real: Kysely's Postgres compiler (the held-boxes, prizes and placements statements' text and

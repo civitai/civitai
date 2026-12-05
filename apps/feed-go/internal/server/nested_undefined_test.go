@@ -25,6 +25,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
+	"github.com/civitai/civitai/apps/feed-go/internal/placementspace"
 	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
 	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
 	"github.com/civitai/civitai/apps/feed-go/internal/stickerplacements"
@@ -86,6 +87,8 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			"x", "input-unknown-key", "other"},
 		{ProcedureDonationGoal, func(s *Server, r *http.Request) error { _, err := s.computeDonationGoal(ctx, r); return err },
 			"x", "input-unknown-key", "other"},
+		{ProcedurePlacementSpace, func(s *Server, r *http.Request) error { _, err := s.computePlacementSpace(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
 		// No input schema: any key is read past, to the request's next gate.
 		{ProcedureCheckNotifications, func(s *Server, r *http.Request) error { _, err := s.computeCheckNotifications(ctx, r); return err },
 			"x", "verified-bot", "other"},
@@ -108,6 +111,7 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			VotableTags:       &votabletags.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}, Prefs: &modelfeed.PackedHiddenPrefs{Redis: testkit.NewRedis()}},
 			EngagedModels:     &engagedmodels.Deps{Replica: &testkit.DB{}},
 			DonationGoal:      &donationgoal.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}},
+			PlacementSpace:    &placementspace.Deps{Primary: &testkit.DB{}, Replica: &testkit.DB{}},
 			AllowedOrigins:    allowed, TRPCAnswerMalformed: true, TRPCHandBackNestedUndefined: on,
 			CheckNotifications: &checknotifications.Deps{Notifications: unusedCountClient(), Replica: &testkit.DB{}},
 		}
@@ -209,6 +213,7 @@ func TestTRPCInputReadersLedger(t *testing.T) {
 		"internal/server/votabletags.go":        1,
 		"internal/server/engagedmodels.go":      1,
 		"internal/server/donationgoal.go":       1,
+		"internal/server/placementspace.go":     1,
 		"internal/server/associated.go":         1,
 		"internal/server/empty_hydrate.go":      1, // requestFilterKeys (the empty-hydrate note's keys)
 		"internal/server/checknotifications.go": 1,

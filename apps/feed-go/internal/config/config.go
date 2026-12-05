@@ -167,8 +167,12 @@ type Config struct {
 	// the public route (DESIGN.md §34). Off, every request there is the `donation-goal-off` fallback,
 	// proxied to the Node app unchanged.
 	ServeDonationGoal bool
+	// ServePlacementSpace is FEED_GO_SERVE_PLACEMENT_SPACE (default off): compute `placement.getSpace` on
+	// the public route (DESIGN.md §32). Off, every request there is the `placement-space-off` fallback,
+	// proxied to the Node app unchanged.
+	ServePlacementSpace bool
 	// ServeCheckNotifications is FEED_GO_SERVE_CHECK_NOTIFICATIONS (default off): compute
-	// `user.checkNotifications` on the public route (DESIGN.md §32). Off, every request there is the
+	// `user.checkNotifications` on the public route (DESIGN.md §35). Off, every request there is the
 	// `check-notifications-off` fallback, proxied to the Node app unchanged.
 	ServeCheckNotifications bool
 	// NotificationsEndpoint and NotificationsToken are NOTIFICATIONS_ENDPOINT and NOTIFICATIONS_TOKEN
@@ -841,7 +845,8 @@ type Config struct {
 	// PrimaryDatabaseURL is DATABASE_URL, the primary (Node's dbWrite), read only when CacheWriteBack
 	// holds a cache whose lookup reads it (hydrate.PrimaryCaches: the frame, event-decoration,
 	// version-images and model-data lookups then read it as Node's do; DESIGN.md §3.1), or when
-	// RemixGalleryServeVisibility is on (the target, space and subscription reads Node sends there).
+	// RemixGalleryServeVisibility or ServePlacementSpace is on (the target, space and subscription reads
+	// Node sends there).
 	PrimaryDatabaseURL string
 	// PrimaryMaxConns is FEED_GO_PRIMARY_MAX_CONNS: the primary pool's connection ceiling, per pod.
 	// Unset, zero, negative or junk is DefaultPrimaryMaxConns. A pool_max_conns in DATABASE_URL wins
@@ -981,6 +986,7 @@ func Load() (*Config, error) {
 		ServeVotableTags:                 boolEnv("FEED_GO_SERVE_VOTABLE_TAGS", false),
 		ServeEngagedModels:               boolEnv("FEED_GO_SERVE_ENGAGED_MODELS", false),
 		ServeDonationGoal:                boolEnv("FEED_GO_SERVE_DONATION_GOAL", false),
+		ServePlacementSpace:              boolEnv("FEED_GO_SERVE_PLACEMENT_SPACE", false),
 		ServeCheckNotifications:          boolEnv("FEED_GO_SERVE_CHECK_NOTIFICATIONS", false),
 		NotificationsEndpoint:            os.Getenv("NOTIFICATIONS_ENDPOINT"),
 		NotificationsToken:               os.Getenv("NOTIFICATIONS_TOKEN"),
@@ -1171,7 +1177,7 @@ func Load() (*Config, error) {
 	c.CacheWriteBack = writeBack
 	c.CacheWriteLogPerMinute = max(intEnv("FEED_GO_CACHE_WRITE_LOG_PER_MIN", 0), 0)
 	c.FrameCacheNegative = boolEnv("FEED_GO_FRAME_CACHE_NEGATIVE", false)
-	if c.CacheWriteBack.NeedsPrimary() || c.RemixGalleryServeVisibility {
+	if c.CacheWriteBack.NeedsPrimary() || c.RemixGalleryServeVisibility || c.ServePlacementSpace {
 		c.PrimaryDatabaseURL = os.Getenv("DATABASE_URL")
 	}
 	c.PrimaryMaxConns = DefaultPrimaryMaxConns
@@ -1242,6 +1248,9 @@ func Load() (*Config, error) {
 	}
 	if c.RemixGalleryServeVisibility && c.PrimaryDatabaseURL == "" {
 		return nil, errors.New("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY needs DATABASE_URL (the primary its target, space and subscription reads use)")
+	}
+	if c.ServePlacementSpace && c.PrimaryDatabaseURL == "" {
+		return nil, errors.New("FEED_GO_SERVE_PLACEMENT_SPACE needs DATABASE_URL (the primary its target, space and subscription reads use)")
 	}
 	if err := c.ValidateGetAllPersonalLeadHiddenMiss(); err != nil {
 		return nil, err

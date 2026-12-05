@@ -10,6 +10,7 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/placement"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
 
@@ -197,8 +198,8 @@ func resolveSpace(ctx context.Context, d *Deps, id, viewerID int) (space, error)
 		username        *string
 		imgID           int
 	)
-	err := queryRow(ctx, d.Primary, targetSQL, []any{id}, &imgID, &ownerID, &postID, &typ, &username)
-	if errors.Is(err, errNoRow) {
+	err := placement.QueryRow(ctx, d.Primary, placement.ImageTargetSQL, []any{id}, &imgID, &ownerID, &postID, &typ, &username)
+	if errors.Is(err, placement.ErrNoRow) {
 		return space{}, errNoImage
 	}
 	if err != nil {
@@ -210,11 +211,11 @@ func resolveSpace(ctx context.Context, d *Deps, id, viewerID int) (space, error)
 	if viewerID != 0 && viewerID == *ownerID {
 		return space{}, errOwner
 	}
-	levels := []spaceLevel{{"image", id}}
+	levels := []placement.Level{{EntityType: "image", EntityID: id}}
 	if postID != nil && *postID != 0 {
-		levels = append(levels, spaceLevel{"post", *postID})
+		levels = append(levels, placement.Level{EntityType: "post", EntityID: *postID})
 	}
-	levels = append(levels, spaceLevel{"user", *ownerID})
+	levels = append(levels, placement.Level{EntityType: "user", EntityID: *ownerID})
 	rows, err := spaceRows(ctx, d, levels)
 	if err != nil {
 		return space{}, err
@@ -226,28 +227,14 @@ func resolveSpace(ctx context.Context, d *Deps, id, viewerID int) (space, error)
 	)
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
-		var raw []byte
-		var key string
-		err := queryRow(gctx, d.Replica, configSQL, []any{configKey}, &key, &raw)
-		if err != nil && !errors.Is(err, errNoRow) {
-			return err
-		}
-		if string(raw) == "null" {
-			raw = nil
-		}
-		cfg = parseConfig(raw)
-		return nil
+		c, err := placement.ReadConfig(gctx, d.Replica, Surface)
+		cfg = fromConfig(c)
+		return err
 	})
 	g.Go(func() error {
-		var s *int32
-		err := queryRow(gctx, d.Replica, scoreSQL, []any{*ownerID}, &s)
-		if err != nil && !errors.Is(err, errNoRow) {
-			return err
-		}
-		if s != nil {
-			score = int(*s)
-		}
-		return nil
+		var err error
+		score, err = placement.ReadScore(gctx, d.Replica, *ownerID)
+		return err
 	})
 	g.Go(func() error {
 		var err error
@@ -306,38 +293,17 @@ type spaceRow struct {
 	settings         []byte
 }
 
-// spaceRows reads the levels' rows, keyed by entityType.
-func spaceRows(ctx context.Context, d *Deps, levels []spaceLevel) (map[string]spaceRow, error) {
-	sql, args := spacesSQL(levels)
-	rows, err := d.Primary.Query(ctx, sql, args...)
+// spaceRows is placement.SpaceRows for this surface on the primary, keyed by entityType.
+func spaceRows(ctx context.Context, d *Deps, levels []placement.Level) (map[string]spaceRow, error) {
+	rows, err := placement.SpaceRows(ctx, d.Primary, Surface, levels)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := map[string]spaceRow{}
-	for rows.Next() {
-		var (
-			entity string
-			r      spaceRow
-			p, f   *int32
-		)
-		if err := rows.Scan(&entity, &r.mode, &p, &f, &r.settings); err != nil {
-			return nil, err
-		}
-		if p != nil {
-			v := int(*p)
-			r.price = &v
-		}
-		if f != nil {
-			v := int(*f)
-			r.freeSlots = &v
-		}
-		// rows.find(entityType): the first row of a type (the triple is unique, so the only one).
-		if _, seen := out[entity]; !seen {
-			out[entity] = r
-		}
+	out := make(map[string]spaceRow, len(rows))
+	for k, r := range rows {
+		out[k] = spaceRow{mode: r.Mode, price: r.Price, freeSlots: r.FreeSlots, settings: r.Settings}
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // mergedContentRule is remixGalleryContentRule's input, `Object.assign({}, user, post, image)
@@ -368,31 +334,9 @@ func mergedContentRule(rows map[string]spaceRow) (any, error) {
 	return rule, nil
 }
 
-// ownerCapTiers is the tiers placementPriceRange's tier may be: getCapTierViaKysely's rows (the primary)
-// through capTiers.
+// ownerCapTiers is placement.OwnerCapTiers on the primary with no tier key (errTier decides).
 func ownerCapTiers(ctx context.Context, d *Deps, ownerID int) ([]string, error) {
-	sql, args := subscriptionsSQL(ownerID)
-	rows, err := d.Primary.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var subs []subscriptionRow
-	for rows.Next() {
-		vals, err := rows.Values()
-		if err != nil {
-			return nil, err
-		}
-		if len(vals) != 23 {
-			return nil, errProductMetadata
-		}
-		status, _ := vals[1].(string)
-		subs = append(subs, subscriptionRow{status: status, metadata: vals[9], productMetadata: vals[14]})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return capTiers(subs)
+	return remixTiers(placement.OwnerCapTiers(ctx, d.Primary, ownerID, ""))
 }
 
 // galleryHasEntries is galleryHasEntries({ hostImageId: id, browsingLevel }) with levels already
@@ -408,7 +352,7 @@ func galleryHasEntries(ctx context.Context, d *Deps, id, levels int) (bool, erro
 	}
 	sql, args := hasEntriesSQL(id, levels)
 	var exists bool
-	if err := queryRow(ctx, d.Replica, sql, args, &exists); err != nil && !errors.Is(err, errNoRow) {
+	if err := placement.QueryRow(ctx, d.Replica, sql, args, &exists); err != nil && !errors.Is(err, placement.ErrNoRow) {
 		return false, err
 	}
 	return exists, nil
@@ -421,8 +365,8 @@ func readHostImage(ctx context.Context, d *Deps, id int) (*hostImage, error) {
 		level           int32
 		minor, showable bool
 	)
-	err := queryRow(ctx, d.Replica, sql, args, &level, &minor, &showable)
-	if errors.Is(err, errNoRow) {
+	err := placement.QueryRow(ctx, d.Replica, sql, args, &level, &minor, &showable)
+	if errors.Is(err, placement.ErrNoRow) {
 		return nil, nil
 	}
 	if err != nil {
@@ -444,52 +388,7 @@ func hasPending(ctx context.Context, d *Deps, id, viewerID int) (bool, error) {
 	return found, rows.Err()
 }
 
-// reservedFreeSlots is displayedReservedFreeSlots: countFreeTier over reservedFreeSlotsWhere, net of
-// team- and event-waived rows, read in sequence and skipped past an empty base count.
+// reservedFreeSlots is placement.ReservedFreeSlots for this surface on the replica.
 func reservedFreeSlots(ctx context.Context, d *Deps, id int) (int, error) {
-	count := func(waiver string) (int, error) {
-		sql, args := reservedSQL(id, waiver)
-		var n int64
-		if err := queryRow(ctx, d.Replica, sql, args, &n); err != nil {
-			return 0, err
-		}
-		return int(n), nil
-	}
-	all, err := count("")
-	if err != nil || all == 0 {
-		return 0, err
-	}
-	team, err := count("team")
-	if err != nil {
-		return 0, err
-	}
-	event, err := count("event")
-	if err != nil {
-		return 0, err
-	}
-	return all - team - event, nil
-}
-
-// errNoRow is queryRow's answer for a statement returning no row (never a fallback: each caller
-// decides what no row means).
-var errNoRow = errors.New("remixgallery: no row")
-
-// queryRow runs a statement and scans its first row.
-func queryRow(ctx context.Context, q Querier, sql string, args []any, dest ...any) error {
-	rows, err := q.Query(ctx, sql, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		return errNoRow
-	}
-	if err := rows.Scan(dest...); err != nil {
-		return err
-	}
-	rows.Close()
-	return rows.Err()
+	return placement.ReservedFreeSlots(ctx, d.Replica, Surface, TargetType, id)
 }

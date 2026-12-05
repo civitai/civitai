@@ -36,27 +36,27 @@ import (
 func TestRequestOutcomesAreSeeded(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := NewMetrics(reg)
-	// serve: 20 public routes x served, served_empty, fallback, error, + v1-models-id served_cached,
+	// serve: 21 public routes x served, served_empty, fallback, error, + v1-models-id served_cached,
 	// - served_empty on as-posts, v1-models-id, site-search, home-block, resource-select,
 	// remix-gallery-cards, comment-section, remix-gallery-visibility, user-creator, active-sales,
-	// storyline-posts, sticker-placements, votable-tags, engaged-models, donation-goal and check-notifications;
-	// shadow: 8 endpoints x the same 4, + v1-models-id served_cached, - served_empty on as-posts and
-	// site-search; + region_blocked on the 19 public routes that answer it (serve only; site-search hands it
-	// back); + feed_unavailable on infinite (serve only); + not_found on v1-models-id (serve only); +
-	// fixed_answer on the 20 public routes (serve only; site-search's is the profanity refusal).
-	if n := testutil.CollectAndCount(m.Requests); n != 20*4+1-16+8*4+1-2+19+1+1+20 {
-		t.Fatalf("feed_go_requests_total has %d series at construction, want 137", n)
+	// storyline-posts, sticker-placements, votable-tags, engaged-models, donation-goal, placement-space and check-notifications; shadow: 8 endpoints x the same 4, +
+	// v1-models-id served_cached, - served_empty on as-posts and site-search; + region_blocked on the 20
+	// public routes that answer it (serve only; site-search hands it back); + feed_unavailable on
+	// infinite (serve only); + not_found on v1-models-id (serve only); + fixed_answer on the 21 public
+	// routes (serve only; site-search's is the profanity refusal).
+	if n := testutil.CollectAndCount(m.Requests); n != 21*4+1-17+8*4+1-2+20+1+1+21 {
+		t.Fatalf("feed_go_requests_total has %d series at construction, want 142", n)
 	}
-	served := []string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "check-notifications"}
+	served := []string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "check-notifications"}
 	// The shadow's endpoints: model-associated (shadow only) and every public route but home-block,
 	// resource-select, remix-gallery-cards, comment-section, remix-gallery-visibility, user-creator,
-	// active-sales, storyline-posts, sticker-placements, votable-tags, engaged-models, donation-goal and
+	// active-sales, storyline-posts, sticker-placements, votable-tags, engaged-models, donation-goal, placement-space and
 	// check-notifications.
-	all := append([]string{"model-associated"}, served[:len(served)-13]...)
+	all := append([]string{"model-associated"}, served[:len(served)-14]...)
 	for mode, endpoints := range map[string][]string{"serve": served, "shadow": all} {
 		for _, e := range endpoints {
 			outcomes := []string{"served", "fallback", "error"}
-			if e != "as-posts" && e != "site-search" && e != "home-block" && e != "resource-select" && e != "remix-gallery-cards" && e != "comment-section" && e != "remix-gallery-visibility" && e != "user-creator" && e != "active-sales" && e != "storyline-posts" && e != "sticker-placements" && e != "votable-tags" && e != "engaged-models" && e != "donation-goal" && e != "check-notifications" && (e != "v1-models-id" || mode == "shadow") {
+			if e != "as-posts" && e != "site-search" && e != "home-block" && e != "resource-select" && e != "remix-gallery-cards" && e != "comment-section" && e != "remix-gallery-visibility" && e != "user-creator" && e != "active-sales" && e != "storyline-posts" && e != "sticker-placements" && e != "votable-tags" && e != "engaged-models" && e != "donation-goal" && e != "placement-space" && e != "check-notifications" && (e != "v1-models-id" || mode == "shadow") {
 				outcomes = append(outcomes, "served_empty")
 			}
 			for _, o := range outcomes {
@@ -117,6 +117,9 @@ func TestRequestOutcomesAreSeeded(t *testing.T) {
 		{"feed_endpoint": "donation-goal", "mode": "serve", "outcome": "served_empty"},
 		{"feed_endpoint": "donation-goal", "mode": "shadow", "outcome": "served"},
 		{"feed_endpoint": "donation-goal", "mode": "shadow", "outcome": "fallback"},
+		{"feed_endpoint": "placement-space", "mode": "serve", "outcome": "served_empty"},
+		{"feed_endpoint": "placement-space", "mode": "shadow", "outcome": "served"},
+		{"feed_endpoint": "placement-space", "mode": "shadow", "outcome": "fallback"},
 		{"feed_endpoint": "check-notifications", "mode": "serve", "outcome": "served_empty"},
 		{"feed_endpoint": "check-notifications", "mode": "shadow", "outcome": "served"},
 		{"feed_endpoint": "check-notifications", "mode": "shadow", "outcome": "fallback"},
@@ -246,14 +249,14 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	// request-determined serve series (TestRequestFallbackReasonsAreSeeded); the key-state serve
 	// series (TestKeyStateFallbackReasonsAreSeeded); and the viewer-state serve series
 	// (TestViewerStateFallbackReasonsAreSeeded).
-	const want = 20*5 + 8*3 + 4*3 + 380 + 2 + 1
+	const want = 21*5 + 8*3 + 4*3 + 391 + 2 + 1
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
 	cases := map[string]struct {
 		endpoints, reasons []string
 	}{
-		"serve":  {[]string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "check-notifications"}, []string{"bulkhead", "error", "deadline", "canceled", "panic"}},
+		"serve":  {[]string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "check-notifications"}, []string{"bulkhead", "error", "deadline", "canceled", "panic"}},
 		"shadow": {[]string{"as-posts", "v1-images", "infinite", "model-getall", "v1-models", "v1-models-id", "model-associated", "site-search"}, []string{"deadline", "canceled", "panic"}},
 		"probe":  {[]string{"as-posts", "infinite", "model-getall", "v1-images"}, []string{"deadline", "canceled", "panic"}},
 	}
@@ -434,6 +437,11 @@ var wantRequestFallbackReasons = map[string][]string{
 		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
 		"input-envelope", "input-invalid", "input-unknown-key",
 	},
+	EndpointPlacementSpace: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
 	// No input schema: nothing is input-invalid or an unknown key.
 	EndpointCheckNotifications: {
 		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
@@ -458,8 +466,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		}
 		total += len(want)
 	}
-	if total != 380 {
-		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 380", total)
+	if total != 391 {
+		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 391", total)
 	}
 
 	reg := prometheus.NewRegistry()
@@ -516,6 +524,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		{EndpointEngagedModels, "input-ids"},          // model.getAll's input, not this one's
 		{EndpointDonationGoal, "bearer-token"},        // the tRPC routes: API keys not configured
 		{EndpointDonationGoal, "input-ids"},           // model.getAll's input, not this one's
+		{EndpointPlacementSpace, "bearer-token"},      // the tRPC routes: API keys not configured
+		{EndpointPlacementSpace, "input-ids"},         // model.getAll's input, not this one's
 		{EndpointCheckNotifications, "bearer-token"},  // the tRPC routes: API keys not configured
 		{EndpointCheckNotifications, "input-invalid"}, // no input schema
 	} {

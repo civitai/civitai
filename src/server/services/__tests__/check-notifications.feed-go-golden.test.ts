@@ -1,5 +1,5 @@
 /**
- * The feed-go port of `user.checkNotifications` (apps/feed-go, DESIGN.md §32) is held to the fixtures in
+ * The feed-go port of `user.checkNotifications` (apps/feed-go, DESIGN.md §35) is held to the fixtures in
  * apps/feed-go/testdata/golden/check-notifications: the notification service's answers to the count
  * call (each attempt, retries included), the statements the handler sends to the replica, the two
  * Prisma reads it makes, and the answer it gives for a signed-in session that is not a moderator. Those
