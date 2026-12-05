@@ -42,42 +42,44 @@ function decode(value: unknown): unknown {
   return typeof v === 'string' ? undefined : v;
 }
 
-const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
+
+// C0/C1 controls and the bidi overrides, isolates and marks, which can reorder text in the mod UI.
+// eslint-disable-next-line no-control-regex -- matching control characters is the point
+const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+
+/** Strips unsafe characters and cuts to `max` code points, so no surrogate pair is split. */
+function clean(raw: string, max: number): { text: string; cut: boolean } {
+  const chars = Array.from(raw.replace(UNSAFE_CHARS, '').replace(LONE_SURROGATE, '\ufffd'));
+  return { text: chars.slice(0, max).join(''), cut: chars.length > max };
+}
 
 function datasetName(raw: string): string {
   const base = raw.split(/[\\/]/).filter(Boolean).pop() ?? '';
-  return base.slice(0, TRAINING_TAG_LIMITS.datasetNameLength);
+  return clean(base, TRAINING_TAG_LIMITS.datasetNameLength).text;
 }
 
-/** Tag-frequency maps keyed by dataset directory: `{ "<dir>": { tag: count } }`. */
-function tagFrequencyMaps(meta: Obj): Obj | 'missing' | 'invalid' {
+type DatasetEntries = Iterable<[dir: string, tags: unknown]>;
+
+/** Tag-frequency maps as `[dir, { tag: count }]` pairs, read lazily so the bounds apply while reading. */
+function tagFrequencyMaps(meta: Obj): DatasetEntries | 'missing' | 'invalid' {
   if ('ss_tag_frequency' in meta) {
     const decoded = decode(meta.ss_tag_frequency);
-    return isObj(decoded) ? decoded : 'invalid';
+    return isObj(decoded) ? Object.entries(decoded) : 'invalid';
   }
   if ('ss_datasets' in meta) {
     const decoded = decode(meta.ss_datasets);
-    if (!Array.isArray(decoded)) return 'invalid';
-    const merged: Obj = {};
-    for (const dataset of decoded) {
-      if (!isObj(dataset) || !isObj(dataset.tag_frequency)) continue;
-      for (const [dir, tags] of Object.entries(dataset.tag_frequency)) {
-        merged[dir] = mergeTagMaps(merged[dir], tags);
-      }
-    }
-    return merged;
+    return Array.isArray(decoded) ? datasetTagMaps(decoded) : 'invalid';
   }
   return 'missing';
 }
 
-function mergeTagMaps(a: unknown, b: unknown): Obj {
-  const out: Obj = isObj(a) ? { ...a } : {};
-  if (!isObj(b)) return out;
-  for (const [tag, count] of Object.entries(b)) {
-    const prev = out[tag];
-    out[tag] = isCount(prev) && isCount(count) ? prev + count : count;
+function* datasetTagMaps(datasets: unknown[]): Generator<[string, unknown]> {
+  for (const dataset of datasets) {
+    if (isObj(dataset) && isObj(dataset.tag_frequency))
+      yield* Object.entries(dataset.tag_frequency);
   }
-  return out;
 }
 
 /** `ss_dataset_dirs`: `{ "<dir>": { n_repeats, img_count } }`, keyed like the tag-frequency maps. */
@@ -113,25 +115,30 @@ export function summarizeTrainingTags(metadata: unknown): TrainingTagSummary {
   const totals = new Map<string, number>();
   const datasets: TrainingTagSummary['datasets'] = [];
 
-  const entries = Object.entries(maps);
-  if (entries.length > TRAINING_TAG_LIMITS.datasets) truncated = true;
-
-  for (const [dir, tags] of entries.slice(0, TRAINING_TAG_LIMITS.datasets)) {
+  const dirs = new Set<string>();
+  for (const [dir, tags] of maps) {
+    // A dir listed in two datasets (one image set at two resolutions) holds the same captions: count it once.
+    if (dirs.has(dir)) continue;
+    if (dirs.size >= TRAINING_TAG_LIMITS.datasets) {
+      truncated = true;
+      break;
+    }
+    dirs.add(dir);
     const seen = new Set<string>();
     if (isObj(tags)) {
       for (const [rawTag, count] of Object.entries(tags)) {
         if (!isCount(count)) continue;
-        let tag = rawTag.trim().toLowerCase();
+        const { text, cut } = clean(rawTag.trim().toLowerCase(), TRAINING_TAG_LIMITS.tagLength);
+        const tag = text.trim();
         if (!tag) continue;
-        if (tag.length > TRAINING_TAG_LIMITS.tagLength) {
-          tag = tag.slice(0, TRAINING_TAG_LIMITS.tagLength);
-          truncated = true;
-        }
+        if (cut) truncated = true;
         if (!totals.has(tag) && totals.size >= TRAINING_TAG_LIMITS.distinctTags) {
           truncated = true;
           continue;
         }
-        totals.set(tag, (totals.get(tag) ?? 0) + count);
+        const sum = (totals.get(tag) ?? 0) + count;
+        if (sum > Number.MAX_SAFE_INTEGER) truncated = true;
+        totals.set(tag, Math.min(sum, Number.MAX_SAFE_INTEGER));
         seen.add(tag);
       }
     }
@@ -151,7 +158,10 @@ export function summarizeTrainingTags(metadata: unknown): TrainingTagSummary {
   const known = datasets.map((d) => d.imageCount);
   const imageCount =
     known.length && known.every((n) => n !== null)
-      ? (known as number[]).reduce((a, b) => a + b, 0)
+      ? Math.min(
+          (known as number[]).reduce((a, b) => a + b, 0),
+          Number.MAX_SAFE_INTEGER
+        )
       : null;
 
   return { status: 'ok', imageCount, datasets, tags, distinctTags: totals.size, truncated };

@@ -11,7 +11,7 @@ const fixtures = readdirSync(dir)
 
 describe('summarizeTrainingTags golden fixtures', () => {
   it('has fixtures to run', () => {
-    expect(fixtures.length).toBeGreaterThanOrEqual(15);
+    expect(fixtures.length).toBeGreaterThanOrEqual(20);
   });
 
   it.each(fixtures)('$file: $description', ({ input, expected }) => {
@@ -37,5 +37,16 @@ describe('summarizeTrainingTags bounds', () => {
     expect(out.tags[0].tag).toHaveLength(TRAINING_TAG_LIMITS.tagLength);
     expect(out.tags[0].count).toBe(TRAINING_TAG_LIMITS.datasets);
     expect(out.truncated).toBe(true);
+  });
+
+  it('reads a large ss_datasets header in linear time', () => {
+    // One dir repeated across many datasets, each adding a new tag: merging by copying is quadratic here.
+    const datasets = Array.from({ length: 10_000 }, (_, i) => ({
+      tag_frequency: { d: { [`t${i}`]: 1 } },
+    }));
+    const start = performance.now();
+    const out = summarizeTrainingTags({ ss_datasets: JSON.stringify(datasets) });
+    expect(performance.now() - start).toBeLessThan(1000);
+    expect(out.tags).toEqual([{ tag: 't0', count: 1 }]);
   });
 });

@@ -230,15 +230,16 @@ A LoRA's safetensors `__metadata__` often records the tags its training captions
 
 **Rules**
 
-1. **Source.** Read `ss_tag_frequency`, which maps each dataset directory to `{ tag: count }`. If it is absent, read `ss_datasets`, a JSON array whose entries carry a `tag_frequency` of the same shape, merged by directory. If neither key exists, the status is `no-tag-keys`. When both are present, only `ss_tag_frequency` is read. How the counts are produced: see "Model Metadata" in [lora-training.md](lora-training.md).
+1. **Source.** Read `ss_tag_frequency`, which maps each dataset directory to `{ tag: count }`. If it is absent, read `ss_datasets`, a JSON array whose entries carry a `tag_frequency` of the same shape. A directory that appears in more than one entry (one image set trained at two resolutions) holds the same captions, so only its first appearance is read. If neither key exists, the status is `no-tag-keys`. When both are present, only `ss_tag_frequency` is read. How the counts are produced: see "Model Metadata" in [lora-training.md](lora-training.md).
 2. **Decoding.** A value may be an object, a JSON string, or a JSON string encoded twice. Decode at most twice. A key that is present but does not decode to the expected shape gives `parse-failed`, as does metadata that is not an object. Never throw.
-3. **Tags.** Trim and lowercase, matching kohya's own counting. Drop the empty tag. Merge equal tags by summing their counts. Underscores are kept. Counts that are not non-negative integers are dropped.
+3. **Tags.** Trim and lowercase, matching kohya's own counting. Drop the empty tag. Merge equal tags by summing their counts. Underscores are kept. Counts that are not non-negative safe integers (at most 2^53-1) are dropped, and a sum past 2^53-1 is clamped to it. `__proto__` is an ordinary name.
 4. **Placeholder.** If a tag key decodes but yields no usable tag (for example `{"1_": {"": 1}}`, written by some trainers in place of real counts), the status is `placeholder`, never `ok` with no tags.
 5. **Order.** Tags are summed across datasets and sorted by count descending, then by tag ascending (code-unit order). A count is the number of captions containing the tag in that dataset, before repeats. It says nothing about which tags occur together.
-6. **Datasets.** `name` is the directory key's last path segment (so local paths are not passed on), at most 120 characters. `imageCount` comes from `ss_dataset_dirs[<dir>].img_count`, else null. `tagCount` is the dataset's distinct tags. The top-level `imageCount` is the sum, or null unless every dataset has one.
-7. **Bounds.** At most 64 datasets and 50,000 distinct tags; tags are cut to 200 characters. Hitting any bound sets `truncated`.
+6. **Datasets.** `name` is the directory key's last path segment (so local paths are not passed on), at most 120 code points. `imageCount` comes from `ss_dataset_dirs[<dir>].img_count`, else null. `tagCount` is the dataset's distinct tags. The top-level `imageCount` is the sum, or null unless every dataset has one.
+7. **Text.** In tags and dataset names, C0 and C1 control characters and the bidi marks, embeddings, overrides and isolates (U+061C, U+200E, U+200F, U+202A-U+202E, U+2066-U+2069) are removed, and a lone surrogate becomes U+FFFD. Lengths are counted in code points, so a cut never splits a character.
+8. **Bounds.** At most 64 datasets and 50,000 distinct tags; tags are cut to 200 code points. The bounds apply while reading, so reading stops at the 65th dataset. Hitting any bound, or clamping a sum, sets `truncated`.
 
-The metadata is supplied by the uploader. A missing summary, or one with harmless-looking tags, does not show what a model was trained on.
+The metadata is supplied by the uploader. Rule 6 strips the path from a directory key only: a tag or directory name can still contain anything the uploader typed. A missing summary, or one with harmless-looking tags, does not show what a model was trained on.
 
 ---
 

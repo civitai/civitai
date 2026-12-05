@@ -1,0 +1,45 @@
+{
+  "description": "control and bidi characters are stripped, a lone surrogate becomes U+FFFD, and length is cut by code point",
+  "input": {
+    "ss_tag_frequency": {
+      "/data/\u2066set\u2069": {
+        "ab\u202ecd": 1,
+        "x\u0007y": 1,
+        "p\ud83dq": 1,
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ud83d\ude00": 1,
+        "\u202e": 1
+      }
+    }
+  },
+  "expected": {
+    "status": "ok",
+    "imageCount": null,
+    "datasets": [
+      {
+        "name": "set",
+        "imageCount": null,
+        "tagCount": 4
+      }
+    ],
+    "tags": [
+      {
+        "tag": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ud83d\ude00",
+        "count": 1
+      },
+      {
+        "tag": "abcd",
+        "count": 1
+      },
+      {
+        "tag": "p\ufffdq",
+        "count": 1
+      },
+      {
+        "tag": "xy",
+        "count": 1
+      }
+    ],
+    "distinctTags": 4,
+    "truncated": false
+  }
+}
