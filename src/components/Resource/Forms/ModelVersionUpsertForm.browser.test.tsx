@@ -218,11 +218,6 @@ vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
 const currentUser = vi.hoisted(() => ({
   value: { id: 1, tier: 'free', isModerator: false, meta: {} } as Record<string, unknown>,
 }));
-// The turbo LoRA card reads the site's domain.
-vi.mock('~/providers/AppProvider', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  useAppContext: () => ({ domain: { green: true, blue: false, red: false } }),
-}));
 vi.mock('~/hooks/useCurrentUser', () => ({
   useCurrentUser: () => currentUser.value,
 }));
@@ -241,6 +236,8 @@ vi.mock('~/components/RichTextEditor/RichTextEditorComponent', () => ({
 }));
 
 import { ModelVersionUpsertForm } from '~/components/Resource/Forms/ModelVersionUpsertForm';
+import { AppProvider } from '~/providers/AppProvider';
+import type { UserContentSettings } from '~/server/schema/user.schema';
 import {
   monetizationDefaultsStore,
   useMonetizationDefaultsStore,
@@ -1509,10 +1506,28 @@ describe("ModelVersionUpsertForm — a checkpoint's default turbo LoRA", () => {
     turbo: { id: number; strength?: number },
     onSubmit: (v?: unknown) => void = vi.fn()
   ) {
+    // The LoRA card reads the site's domain.
     renderWithProviders(
-      <ModelVersionUpsertForm model={checkpoint} version={withTurboLora(turbo)} onSubmit={onSubmit}>
-        {() => <button type="submit">Save</button>}
-      </ModelVersionUpsertForm>
+      <AppProvider
+        seed={1}
+        canIndex={false}
+        settings={{} as UserContentSettings}
+        liveNow={false}
+        domain="green"
+        host="civitai.com"
+        serverDomains={{ green: 'civitai.com', blue: 'civitai.com', red: 'civitai.red' }}
+        availableOAuthProviders={[]}
+        verifiedBot={null}
+        isAuthed={false}
+      >
+        <ModelVersionUpsertForm
+          model={checkpoint}
+          version={withTurboLora(turbo)}
+          onSubmit={onSubmit}
+        >
+          {() => <button type="submit">Save</button>}
+        </ModelVersionUpsertForm>
+      </AppProvider>
     );
   }
   /** The strength input inside the LoRA's card (it has no label), once it shows `value`. */
