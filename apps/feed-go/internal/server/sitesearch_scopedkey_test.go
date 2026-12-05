@@ -30,12 +30,12 @@ import (
 //   - getApiAuthSession -> applySessionScope with `scope` undefined (session-scope.ts): the key must hold
 //     every TokenScope.Full bit. Under REST_SCOPE_ENFORCE=off nothing is checked; under `report` a short
 //     key is only logged; under `enforce` a short key's session is null and, `insufficient` defaulting
-//     to 'anonymous' (api-auth-session.ts), the search runs SIGNED OUT: never refused. A key holding Full
-//     has a moderator's flag withheld there (withholdsModerator: it is no full-scope personal key; the
-//     one exception, the system user -1 on its own keys, never reaches this: readPrincipal refuses a
-//     userId below 1);
+//     to 'anonymous' (api-auth-session.ts), the search runs SIGNED OUT: never refused. In every mode a
+//     session that stays has a moderator's flag withheld (withholdsModerator: it is no full-scope
+//     personal key; the one exception, the system user -1 on its own keys, never reaches this:
+//     readPrincipal refuses a userId below 1);
 //   - the handler: rate window `user?.id`; the features and browsing level read the session user as
-//     resolved (a moderator under off / report keeps the real flag there); restModeratorViewer withholds
+//     resolved, so a moderator's key reads as a non-moderator there too; restModeratorViewer withholds
 //     the moderator flag and restOwnerOrModeratorViewer reads no one (rest-viewer.ts), so the viewer has
 //     no id and is no moderator.
 //
@@ -159,14 +159,14 @@ func TestServeSearchScopedKey(t *testing.T) {
 		{name: "enforce: Full-plus key, user 42 with neither view", key: "s-fullplus", enforce: "enforce",
 			window: user42, has: []string{poi, private}, lacks: []string{owner42, anyLevel}},
 
-		// A moderator (44). Under off / report the session keeps the real flag (the features read a
-		// moderator: no cap in a restricted region) while the viewer withholds it (POI clauses kept).
-		{name: "moderator, off, restricted: MediaRead key, real flag for the features, none for the viewer", key: "s-mod-media", enforce: "off",
-			restricted: true, headers: gb, window: user44, has: []string{poi, private}, lacks: []string{owner44, anyLevel}},
-		{name: "moderator, report, restricted: System key, real flag for the features, none for the viewer", key: "s-mod-system", enforce: "report",
-			restricted: true, headers: gb, window: user44, has: []string{poi, private}, lacks: []string{owner44, anyLevel}},
-		{name: "moderator, off, restricted: Full-plus key, real flag for the features, none for the viewer", key: "s-mod-fullplus", enforce: "off",
-			restricted: true, headers: gb, window: user44, has: []string{poi, private}, lacks: []string{owner44, anyLevel}},
+		// A moderator (44). Under off / report the flag is withheld on the session too, as under enforce
+		// (SFW cap in a restricted region), while the scope refusal is only logged.
+		{name: "moderator, off, restricted: MediaRead key, flag withheld everywhere", key: "s-mod-media", enforce: "off",
+			restricted: true, headers: gb, window: user44, has: []string{poi, private, sfwCap}, lacks: []string{owner44}},
+		{name: "moderator, report, restricted: System key, flag withheld everywhere", key: "s-mod-system", enforce: "report",
+			restricted: true, headers: gb, window: user44, has: []string{poi, private, sfwCap}, lacks: []string{owner44}},
+		{name: "moderator, off, restricted: Full-plus key, flag withheld everywhere", key: "s-mod-fullplus", enforce: "off",
+			restricted: true, headers: gb, window: user44, has: []string{poi, private, sfwCap}, lacks: []string{owner44}},
 		// Under enforce, holding Full: the flag is withheld on the session too (SFW cap in a restricted region).
 		{name: "moderator, enforce, restricted: Full-plus key, flag withheld everywhere", key: "s-mod-fullplus", enforce: "enforce",
 			restricted: true, headers: gb, window: user44, has: []string{poi, private, sfwCap}, lacks: []string{owner44}},
