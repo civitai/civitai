@@ -1,5 +1,5 @@
 {
-  "description": "__proto__ is an ordinary dataset and tag name on both read paths",
+  "description": "__proto__ is an ordinary dataset and tag name (ss_datasets path)",
   "input": {
     "ss_datasets": "[{\"tag_frequency\": {\"__proto__\": {\"hidden\": 5, \"__proto__\": 2}, \"ok\": {\"a\": 1}}}]"
   },

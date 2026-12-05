@@ -156,13 +156,12 @@ export function summarizeTrainingTags(metadata: unknown): TrainingTagSummary {
     .sort((a, b) => b.count - a.count || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0));
 
   const known = datasets.map((d) => d.imageCount);
-  const imageCount =
-    known.length && known.every((n) => n !== null)
-      ? Math.min(
-          (known as number[]).reduce((a, b) => a + b, 0),
-          Number.MAX_SAFE_INTEGER
-        )
-      : null;
+  let imageCount: number | null = null;
+  if (known.length && known.every((n) => n !== null)) {
+    const sum = (known as number[]).reduce((a, b) => a + b, 0);
+    if (sum > Number.MAX_SAFE_INTEGER) truncated = true;
+    imageCount = Math.min(sum, Number.MAX_SAFE_INTEGER);
+  }
 
   return { status: 'ok', imageCount, datasets, tags, distinctTags: totals.size, truncated };
 }

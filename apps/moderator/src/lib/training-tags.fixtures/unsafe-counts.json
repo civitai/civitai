@@ -1,5 +1,5 @@
 {
-  "description": "counts that are not safe integers are dropped; a sum past 2^53-1 is clamped and sets truncated",
+  "description": "counts that are not safe integers are dropped; a tag sum past 2^53-1 is clamped and sets truncated",
   "input": {
     "ss_tag_frequency": {
       "d": {

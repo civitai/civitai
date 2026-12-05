@@ -49,4 +49,23 @@ describe('summarizeTrainingTags bounds', () => {
     expect(performance.now() - start).toBeLessThan(1000);
     expect(out.tags).toEqual([{ tag: 't0', count: 1 }]);
   });
+
+  it('stops reading ss_datasets at the dataset bound', () => {
+    const datasets: unknown[] = Array.from(
+      { length: TRAINING_TAG_LIMITS.datasets + 1 },
+      (_, i) => ({
+        tag_frequency: { [`d${i}`]: { t: 1 } },
+      })
+    );
+    Object.defineProperty(datasets, datasets.length, {
+      get: () => {
+        throw new Error('read past the bound');
+      },
+      enumerable: true,
+    });
+    datasets.length += 1;
+    const out = summarizeTrainingTags({ ss_datasets: datasets });
+    expect(out.datasets).toHaveLength(TRAINING_TAG_LIMITS.datasets);
+    expect(out.truncated).toBe(true);
+  });
 });
