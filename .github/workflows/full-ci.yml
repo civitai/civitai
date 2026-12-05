@@ -8,21 +8,57 @@ name: Full CI on label
 # on the PR branch, Lint always and every BATCH_WORKFLOWS suite whose paths the PR reaches (see
 # "THE MAIN BATCH'S SUITES"), once, on the head commit at the time.
 #
-# ── THE LABEL IS A TRIGGER: THIS JOB REMOVES IT ──────────────────────────────────────────────
+# ── IT WAITS FOR THE PR'S FAST CHECKS FIRST ─────────────────────────────────────────────────
 #
-# Once the dispatch job has run, a second job (`remove-label`) removes the label again, whatever
-# the dispatch's outcome (`always()`; a failed removal warns and never fails the job). So adding
-# the label is a button: every add starts one full run on the head at that moment, whatever the
-# last run's verdict, and pushes after it get the normal PR run. To test a later commit, or again
-# after a red, add it again. A re-add while the dispatch job is still running is a no-op:
-# GitHub fires no `labeled` event for a label the PR already has, so add it again once it is
-# gone. The removal uses GITHUB_TOKEN, whose `unlabeled` event
-# starts no workflow (and no workflow listens for `unlabeled`; full-ci-label.test.ts). It is its
-# own job, holding only `pull-requests: write` and checking out nothing, so the job that runs
-# the PR's own scripts (the dispatch job) never holds PR-write.
+# The full run (the unit and component + geometry shards, about 1.6 job-hours) starts only once
+# the PR's own fast checks on the head commit have PASSED, and only while that commit is still
+# the PR's head: `ESLint + Prettier (changed files)`, `Typecheck test files (ratchet)`,
+# `Package unit tests` and `Related unit tests + smoke (PR)` of the pull_request Lint run
+# (scripts/ci/full-ci-gate.mjs has the exact rules). Before this, the dispatch started at once,
+# and a full run on a commit whose ESLint or typecheck then failed, or that the next push
+# replaced a minute later, cost the same 1.6 job-hours for nothing. Waiting behind the fast
+# checks works as a debounce: a commit that fails them or gets superseded never starts it.
+#
+#   all passed         dispatch, exactly as before (below).
+#   one failed         no dispatch; `full-ci / unit` is `failure`, naming the check. Fix it,
+#                      push, add the label again.
+#   one cancelled      no dispatch; `error`. Add the label again.
+#   head moved         no dispatch for the old commit (its status becomes `error`, "superseded");
+#                      the gate follows the new head and waits for ITS checks, so the request is
+#                      not dropped for the newest commit when nobody re-adds the label.
+#   25 min, unsettled  no dispatch; `error` saying the checks did not finish. Add the label again.
+#   no PR Lint run     after 5 minutes, dispatch as before (lint.yml's paths filter skips a
+#                      docs-only PR, so there may be nothing to wait for).
+#   API errors         three in a row: dispatch as before (fails open).
+#
+# While it waits, `full-ci / unit` is `pending` on the commit it waits on ("waiting for the PR
+# checks"); lint.yml's dispatched run then posts its own pending and the verdict over it. A run
+# that is cancelled or fails before lint.yml takes over replaces its own pending with `error`
+# (the last step), never a newer run's.
+#
+# WHAT THE WAIT COSTS: the waiting job holds one GitHub-hosted runner while it polls (every 30 s,
+# three API calls a poll). The pull_request Lint run takes about 5.5 min at the median and 10 at
+# p90 (60 recent successful runs), so a wait is roughly 0.1 to 0.2 job-hours, under 15% of the
+# ~1.6 job-hours of shards a single skipped dispatch saves.
+#
+# ONE WAITING RUN PER PR: the workflow's concurrency group is per PR (for the `full-ci` label
+# only; any other label gets a group of its own, so it never cancels a waiting run), with
+# cancel-in-progress, so adding the label again, after a push or not, replaces the waiting run.
+#
+# ── THE LABEL IS A TRIGGER: REMOVED AS SOON AS THE RUN STARTS ───────────────────────────────
+#
+# A second job (`remove-label`) removes the label at once, beside the waiting dispatch job, not
+# after it (a failed removal warns and never fails the job). So adding the label is a button:
+# every add asks for one full run on the PR's head, whatever the last run's verdict, and pushes
+# after it get the normal PR run. To test a later commit, or again after a red, add it again;
+# that cancels a run still waiting (above). The removal uses GITHUB_TOKEN, whose `unlabeled`
+# event starts no workflow (and no workflow listens for `unlabeled`; full-ci-label.test.ts). It
+# is its own job, holding only `pull-requests: write` and checking out nothing, so the job that
+# runs the PR's own scripts (the dispatch job) never holds PR-write.
 #
 # THE VERDICT IS THE `full-ci / unit` COMMIT STATUS, not this workflow's check: `Start full CI on
-# label` is green once it has dispatched, whatever the suites then do. The dispatched Lint run
+# label` is green once it has dispatched, or once the gate decided not to (the status says why),
+# whatever the suites then do. The dispatched Lint run
 # (it carries `pr`) posts `full-ci / unit` on the commit it tests, pending then success / failure
 # / error (lint.yml, the `full-ci-status` jobs), and the PR's checks list shows it.
 #
@@ -83,13 +119,13 @@ name: Full CI on label
 # Not for fork PRs: their branch is not in this repo, so there is nothing here to dispatch on,
 # and their token cannot dispatch anyway. The `if` skips them.
 #
-# ── NO CHECK FOR THE PR'S OWN RUN ─────────────────────────────────────────────────────────────
+# ── THE PR'S OWN RUN: READ FOR ITS FAST CHECKS, NEVER FOR SHARDS ────────────────────────────
 #
-# The PR's own Lint run evaluates lint.yml from the PR's merge ref and never runs the shards, so a
-# poll of it for them could only answer "dispatch": this job dispatches without one.
+# The PR's own Lint run evaluates lint.yml from the PR's merge ref and never runs the shards, so
+# the gate reads it only for the fast checks above, never to decide whether shards ran.
 #
-# When it dispatches Lint on a PR that is not a draft, the PR run on that commit has run (or
-# is running) `Typecheck test files` and `Package unit tests`. So the dispatch passes `skip_passed` and skips
+# When it dispatches Lint, the PR run on that commit has run (on a ready PR)
+# `Typecheck test files` and `Package unit tests`. So the dispatch passes `skip_passed` and skips
 # the suites that run passed (lint.yml, the `passed` job); the unit and component shards always run.
 
 on:
@@ -100,6 +136,12 @@ on:
 permissions:
   contents: read
 
+# One run per PR for the `full-ci` label: a newer one (the label added again) cancels a run still
+# waiting for the PR checks. Any other label gets its own group, so it cancels nothing.
+concurrency:
+  group: full-ci-${{ github.event.pull_request.number }}-${{ github.event.label.name == 'full-ci' && 'label' || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   dispatch:
     name: Start full CI on label
@@ -107,32 +149,59 @@ jobs:
     if: github.event.label.name == 'full-ci' && github.event.pull_request.head.repo.full_name == github.repository
     # `actions: write` is what workflow_dispatch needs. A dispatch is the one event a
     # GITHUB_TOKEN may start another workflow with. (The label removal is `remove-label`'s.)
+    # `pull-requests: read` reads the PR's head; `statuses: write` posts `full-ci / unit` while
+    # the gate waits and when it does not dispatch.
     permissions:
       actions: write
       contents: read
-    timeout-minutes: 5
+      pull-requests: read
+      statuses: write
+    # The gate waits at most 25 minutes (MAX_WAIT_S); the dispatch takes about one.
+    timeout-minutes: 35
     steps:
-      # Only what the step below reads: the path matcher, the batch list and the workflow files
-      # whose `paths:` filters it applies (the PR's merge commit, so the PR's own copies). No
-      # credentials are persisted: this job's token can dispatch workflows.
+      # Only what the steps below read: the gate, the path matcher, the batch list and the
+      # workflow files whose `paths:` filters it applies (the PR's merge commit, so the PR's own
+      # copies). No credentials are persisted: this job's token can dispatch workflows.
       - uses: actions/checkout@v7
         with:
           sparse-checkout: |
+            scripts/ci/full-ci-gate.mjs
             scripts/ci/full-ci-paths.mjs
             scripts/ci/unit-batched.mjs
             .github/workflows/
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
+      # Waits for the PR's fast checks on the head commit (see the header, "IT WAITS FOR THE PR'S
+      # FAST CHECKS FIRST"), posting `full-ci / unit` pending while it does, and failure / error
+      # when it will not dispatch. Outputs `dispatch` and `sha` (the commit it decided on; the
+      # head it followed to, when the head moved).
+      - name: Wait for the PR checks on the head commit
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          STATE_FILE: ${{ runner.temp }}/full-ci-gate-sha
+        run: node scripts/ci/full-ci-gate.mjs
+
       # The branch name reaches the shell through env, never interpolated into the script: a
       # branch name is attacker-chosen text, and `${{ }}` in `run:` is pasted in before the
       # shell parses it.
+      #
+      # It dispatches on the BRANCH, so a push in the seconds between the gate's last read of the
+      # head and this call is what the run tests: the same race as before the gate, narrowed to
+      # seconds.
       - name: Dispatch Lint (only=all) and the batch suites the PR reaches, on the PR branch
+        if: steps.gate.outputs.dispatch == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PR: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
+          SHA: ${{ steps.gate.outputs.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           # skip_passed: the dispatch skips the suites the PR run on this commit already passed
@@ -150,6 +219,12 @@ jobs:
             nopr=1
             gh workflow run lint.yml -R "$REPO" --ref "$HEAD_REF" -f only=all -f skip_passed=true \
               || gh workflow run lint.yml -R "$REPO" --ref "$HEAD_REF" -f only=all
+            # That run posts no status, so the gate's `pending` would stay for good.
+            if [ -n "${SHA:-}" ]; then
+              gh api -X POST "repos/$REPO/statuses/$SHA" -f state=error -f "context=full-ci / unit" \
+                -f "description=No status: this branch's lint.yml predates the pr input; read the dispatched Lint run" \
+                -f "target_url=$RUN_URL" >/dev/null || echo "could not replace the pending full-ci / unit status"
+            fi
           fi
           # The main batch's suites (BATCH_WORKFLOWS, scripts/ci/unit-batched.mjs) left pull requests
           # and pushes, so no PR run covers them, ready or draft: each is dispatched whenever its own
@@ -207,7 +282,7 @@ jobs:
           else
             echo "**The verdict is the \`full-ci / unit\` commit status in the PR's checks (pending until the run finishes), not this check:** this check is green once it has dispatched." >> "$GITHUB_STEP_SUMMARY"
           fi
-          echo "The \`full-ci\` label is removed now; add it again to run the full suite on a later commit, or again after a red." >> "$GITHUB_STEP_SUMMARY"
+          echo "The \`full-ci\` label was removed when this run started; add it again to run the full suite on a later commit, or again after a red." >> "$GITHUB_STEP_SUMMARY"
           for wf in lint.yml "${batch[@]}"; do
             if [ "$wf" != lint.yml ] && [ "${verdict[$wf]}" = skip ]; then
               echo "- $wf: not dispatched: ${reason[$wf]}" >> "$GITHUB_STEP_SUMMARY"
@@ -221,18 +296,30 @@ jobs:
             echo "- $wf: ${url:-not found yet, see the Actions tab}$why" >> "$GITHUB_STEP_SUMMARY"
           done
 
-  # The label is a trigger (see the header): removed once the dispatch job has run, so the next
-  # add starts the next full run. `always()`: after a failed, cancelled or timed-out dispatch too,
-  # or the label would sit on the PR and a re-add could never fire `labeled` (nothing else
-  # removes it). Its own `if` repeats the dispatch job's label and same-repo gate, which
-  # `always()` would otherwise bypass. Only `pull-requests: write`, no checkout, nothing from the
-  # PR's tree runs here. A failed removal only warns; a 404 means it is already gone. No `${{ }}`
-  # in the script: values come through env.
+      # A run cancelled while it waits (the label added again replaces it), or one that failed
+      # before lint.yml took over, would leave its `pending` on the commit for good. This replaces
+      # it with `error`, only while the newest `full-ci / unit` there is still this run's pending.
+      - name: Replace this run's pending status if it never dispatched
+        if: cancelled() || failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          STATE_FILE: ${{ runner.temp }}/full-ci-gate-sha
+        run: node scripts/ci/full-ci-gate.mjs clear-pending
+
+  # The label is a trigger (see the header): removed as soon as the run starts, beside the
+  # dispatch job rather than after it, so adding it again while the gate waits fires `labeled`
+  # and replaces the waiting run (the concurrency group). No `needs`, so a failed, cancelled or
+  # timed-out dispatch job cannot leave the label on the PR, where a re-add could never fire
+  # `labeled`. Its `if` is the dispatch job's label and same-repo gate. Only
+  # `pull-requests: write`, no checkout, nothing from the PR's tree runs here. A failed removal
+  # only warns; a 404 means it is already gone. No `${{ }}` in the script: values come through
+  # env.
   remove-label:
     name: Remove the full-ci label
-    needs: dispatch
     runs-on: ubuntu-latest
-    if: always() && github.event.label.name == 'full-ci' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.label.name == 'full-ci' && github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       pull-requests: write
     timeout-minutes: 3

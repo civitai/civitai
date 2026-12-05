@@ -221,17 +221,19 @@ name: Lint
 # `typecheck-tests` and `packages` applies only to a PR run whose event payload still carries
 # the label (a PR opened with it), since full-ci.yml removes it.
 #
-# THE LABEL IS A TRIGGER: full-ci.yml removes it as soon as it has dispatched, so each add is
-# one full run on the head at that moment, whatever the last run's verdict. Its presence or
-# absence says nothing about a verdict, and neither does the green `Start full CI on label`
-# check (it only dispatched). THE VERDICT IS THE `full-ci / unit` COMMIT STATUS the dispatched
-# run posts on that commit (`pending`, then `success` / `failure` / `error`; the
-# `full-ci-status` jobs), which the PR's checks list shows. A re-add while the dispatcher is
-# still running is a no-op: GitHub fires no `labeled` event for a label the PR already has. Add
-# it again after the label is gone.
+# THE LABEL IS A TRIGGER: full-ci.yml removes it as soon as its run starts, so each add asks
+# for one full run on the PR's head, whatever the last run's verdict. That run first WAITS for
+# this workflow's fast PR checks on the head (ESLint, Typecheck test files, Package unit tests,
+# Related unit tests) and dispatches only if they passed on a commit that is still the head; a
+# push while it waits moves it to the new head, and a re-add replaces it (full-ci.yml header).
+# Its presence or absence says nothing about a verdict, and neither does the green `Start full
+# CI on label` check. THE VERDICT IS THE `full-ci / unit` COMMIT STATUS (`pending` while the
+# gate waits and the dispatched run runs, then `success` / `failure` / `error`; this file's
+# `full-ci-status` jobs, or the gate's `failure` / `error` when it did not dispatch), which the
+# PR's checks list shows.
 #
-# THE TRADE, stated plainly: pushes made AFTER the label was added get no full-suite run of
-# their own. The verdict is for the commit the label was added on; to test a later commit, or
+# THE TRADE, stated plainly: pushes made AFTER the full run was dispatched get no full-suite run
+# of their own. The verdict is for the commit it dispatched on; to test a later commit, or
 # again after a red, add the label again. The batch on `main` still runs every unit and
 # component file after the merge, as it does for every PR.
 #   gh pr edit <n> --add-label full-ci
