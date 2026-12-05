@@ -1,6 +1,6 @@
 # Catalogue integration plan
 
-> 2026-10-22, updated 2026-12-02. How the explicit catalogue in
+> 2026-10-22, updated 2026-12-04. How the explicit catalogue in
 > `packages/civitai-shared/src/catalogue/explicit/` (tables and readers in `model.ts`, rows in
 > `data.ts`, parity pinned by `packages/civitai-shared/src/__tests__/basemodel2.test.ts` and the app-side
 > `src/shared/utils/__tests__/catalogue-*-parity.test.ts`) replaces what the site does today. The
@@ -328,7 +328,7 @@ Non-commercial flags stay exactly as main has them (decided 2026-11-04). Some li
 Decided 2026-11-04:
 
 - **A licence is optional.** A base model can have none: today only the catch-alls (ODOR, Other, and the Upscaler for upscale models) do.
-- **Selling generation means Civitai holds an agreement.** Every base model the generator offers is covered by one, whatever its public licence says about hosting, revenue caps or commercial use; the catalogue does not track the agreements themselves. It records an agreement only where the product shows it (MiniMax H3's notice).
+- **Selling generation means Civitai holds an agreement.** Every base model the generator offers is covered by one, whatever its public licence says about hosting, revenue caps or commercial use. The catalogue does not track the agreements themselves until it is in Postgres (step 8, decided 2026-12-04); until then it records an agreement only where the product shows it (MiniMax H3's notice).
 - **Attribution is set per base model, not on the licence.** The string a base model must show ("Built on NVIDIA Cosmos" for Anima, "Powered by PurpleSmartAI, INC" for Pony V7) depends on that model's lineage or agreement, not on the licence text another model could share. It moves to the base model's settings, beside Civitai's own agreements, and the licence keeps name, link, notice and its restriction flags. Not built yet: `LicenceRow` still carries `poweredBy` and `attribution`, and `baseModelSettingsSchema` has no key for either.
 
 **The mature restriction is set per base model, not on the licence.** Main replaced the licence's `disableMature`, `nsfwRestrictedBaseModels` and the `RestrictedBaseModels` table with one list on the base model record, `matureRestricted?: ('generation' | 'models' | 'images')[]`, read through `isMatureRestricted(baseModel, surface)`. The catalogue's `base_model` row carries it, rendered from the record; nothing reads it from the catalogue yet, so `isMatureRestricted` gets a reader in `base-models.ts` when its callers move. `capsGenerationOutput` caps a submit on its selected `baseModel`; the ecosystem rule ("every base in it restricts") stays only for callers that send an ecosystem key (App Blocks).
@@ -640,7 +640,9 @@ stable.
 
 ### 8. The catalogue moves to Postgres
 
-After the constants are deleted and every caller reads the catalogue (decided 2026-11-04). The
+After the constants are deleted and every caller reads the catalogue (decided 2026-11-04). Which
+database holds it, and how other apps and the orchestrator read it, is decided when this step
+starts (2026-12-04). The
 tables are created by a migration under `packages/civitai-db-schema/prisma/migrations/`, applied
 by hand, and seeded from `data.ts`, which is the source by then. In the same step:
 
@@ -649,6 +651,20 @@ by hand, and seeded from `data.ts`, which is the source by then. In the same ste
   or the coverage view reads the defaults.
 - Readers that import `data.ts` statically read through a cached service instead.
 - The admin UI ships, with `addLike` and `supportLike`.
+
+Licences go first (decided 2026-12-04), in this order:
+
+1. The `licence` table moves, and is the admin UI's first page.
+2. The licence row gains what the licence permits (hosting, generating, training, commercial use,
+   posting outputs) and its territory exclusions, separate from the support rows, which say what
+   Civitai offers. The values come from a legal reading of each licence, done then, not before.
+3. An agreement table records partner terms: the partner, a link to the terms, what they cover,
+   and any attribution they require. A row names a base model or, for terms on one fine-tune, a
+   version. With the licence's permissions beside the support rows, "the licence allows hosting
+   but we don't generate" can be expressed. MiniMax H3's agreement, and attribution an agreement
+   requires (Pony V7's), move into it from the base model's settings; attribution that comes from
+   lineage (Anima's) stays there. A fine-tune's own community terms stay the creator's permissions
+   on `Model` (`allowCommercialUse` and the rest).
 
 `docs/base-model-constants-management.md` is an older database plan built on ecosystems and
 groups; this step and the design doc replace it.

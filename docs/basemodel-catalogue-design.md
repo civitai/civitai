@@ -26,7 +26,8 @@ edits.
    from today, so no later regrouping can change a public identifier), media types, licence,
    hidden, disabled. Licence terms are their own table (`licence`): name, link, notice and
    the restriction flags. A licence is optional, and attribution and Civitai's own agreements
-   belong to the base model, not the licence (plan, step 6, decided 2026-11-04). What it supports is its own table (decision 2a).
+   belong to the base model, not the licence (plan, step 6, decided 2026-11-04), until agreements
+   get their own table (plan, step 8, decided 2026-12-04). What it supports is its own table (decision 2a).
    - **Columns for what is filtered, joined or constrained; `settings` (JSON) for the rest**
      (decided 2026-10-27): what is read only once the base model is in hand. One zod schema
      (`baseModelSettingsSchema`) checks it alongside the other data rules, and a key left out
