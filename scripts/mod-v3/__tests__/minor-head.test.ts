@@ -15,7 +15,7 @@ function runHead(
   name: string,
   rows: SetRow[],
   vector: (row: SetRow, i: number) => number[],
-  blocked = new Set<number>()
+  failed = new Map<number, string>()
 ) {
   const dir = join(root, name);
   mkdirSync(dir);
@@ -28,8 +28,8 @@ function runHead(
       ),
     ].join('\n')
   );
-  // As minor-embed.ts leaves them: a Blocked id gets no vector and a skipped-blocked row in failed.csv.
-  const embedded = rows.filter(([id]) => !blocked.has(id));
+  // As minor-embed.ts leaves them: an id in failed.csv has no vector, and its `pending` row comes first.
+  const embedded = rows.filter(([id]) => !failed.has(id));
   const vecs = new Float32Array(embedded.length * D);
   embedded.forEach((r, i) => vecs.set(vector(r, i), i * D));
   writeFileSync(
@@ -37,10 +37,14 @@ function runHead(
     Buffer.from(Int32Array.from(embedded.map((r) => r[0])).buffer)
   );
   writeFileSync(join(dir, 'vectors.f32'), Buffer.from(vecs.buffer));
-  if (blocked.size)
+  if (failed.size)
     writeFileSync(
       join(dir, 'failed.csv'),
-      ['imageId,status', ...[...blocked].map((id) => `${id},skipped-blocked`)].join('\n')
+      [
+        'imageId,status',
+        ...[...failed.keys()].map((id) => `${id},pending`),
+        ...[...failed].map(([id, s]) => `${id},${s}`),
+      ].join('\n')
     );
   // Scanner negatives are scanned too, so grading them would show in oof's n.
   writeFileSync(
@@ -138,8 +142,12 @@ describe('minor-head.mjs', () => {
 
   it('reports the positives lost to Blocked and grades none of them', () => {
     const rows = fixture();
-    // 4 of the 10 eval positives (even ids 202..220) and 1 eval negative are Blocked.
-    const blocked = new Set([202, 204, 206, 208, 201]);
+    // 4 of the 10 eval positives (even ids 202..220) and 1 eval negative are skipped as Blocked; one more
+    // positive was sent before the embed skipped Blocked, and failed.
+    const blocked = new Map([
+      ...[202, 204, 206, 208, 201].map((id) => [id, 'skipped-blocked'] as const),
+      [210, 'step-failed:failed'] as const,
+    ]);
     const { metrics } = runHead(
       'blocked',
       rows,
@@ -154,13 +162,14 @@ describe('minor-head.mjs', () => {
     expect(metrics.blockedLoss.eval.all).toEqual({
       rows: 20,
       positives: 10,
-      positivesWithVector: 6,
+      positivesWithVector: 5,
       positivesBlocked: 4,
       negativesBlocked: 1,
       blockedShareOfPositives: 0.4,
+      positivesWithoutVectorByStatus: { 'skipped-blocked': 4, 'step-failed:failed': 1 },
     });
     expect(metrics.blockedLoss.eval.anime.positivesBlocked).toBe(4);
-    expect(metrics.holdout.all.ruling.at05).toMatchObject({ tp: 6, fn: 0, n: 15 });
+    expect(metrics.holdout.all.ruling.at05).toMatchObject({ tp: 5, fn: 0, n: 14 });
   });
 
   it('says it could not read the Blocked loss when failed.csv is absent', () => {

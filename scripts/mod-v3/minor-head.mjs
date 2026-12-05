@@ -253,6 +253,12 @@ else {
     const pos = rows.filter((r) => r.y === '1');
     const blocked = (rs) => rs.filter((r) => status.get(Number(r.imageId)) === 'skipped-blocked');
     const k = blocked(pos).length;
+    // A Blocked id sent before the embed skipped Blocked is a step-failed row, not skipped-blocked: show every reason.
+    const positivesWithoutVectorByStatus = {};
+    for (const r of pos.filter((r) => !vectorOf.has(Number(r.imageId)))) {
+      const s = status.get(Number(r.imageId)) ?? 'no failed.csv row';
+      positivesWithoutVectorByStatus[s] = (positivesWithoutVectorByStatus[s] ?? 0) + 1;
+    }
     return {
       rows: rows.length,
       positives: pos.length,
@@ -260,6 +266,7 @@ else {
       positivesBlocked: k,
       negativesBlocked: blocked(rows.filter((r) => r.y !== '1')).length,
       blockedShareOfPositives: pos.length ? k / pos.length : null,
+      positivesWithoutVectorByStatus,
     };
   };
   const all = (set) => sets.filter((r) => r.set === set);
@@ -271,7 +278,6 @@ else {
   for (const [name, rows] of [
     ['eval', all('eval')],
     ['ruled', [...all('eval'), ...all('train').filter((r) => r.negSource !== 'scanner')]],
-    ['train_scan', all('train_scan')],
   ]) {
     report.blockedLoss[name] = { all: lossOf(rows) };
     for (const domain of ['anime', 'real', 'unknown'])
