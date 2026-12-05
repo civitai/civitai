@@ -8,7 +8,11 @@ import type {
   CsamReportFormOutput,
 } from '~/server/schema/csam.schema';
 import type { GeneratorEvidenceDetails } from '~/server/services/generator-evidence/evidence-meta';
-import { isGeneratorEvidenceDetails } from '~/server/services/generator-evidence/evidence-meta';
+import { isRecord } from '~/server/services/generator-evidence/evidence-refs';
+import {
+  holdsCopy,
+  isGeneratorEvidenceDetails,
+} from '~/server/services/generator-evidence/evidence-meta';
 import { clickhouse } from '~/server/clickhouse/client';
 import { getImageUploadIpEvents } from '~/server/services/image-upload-action.service';
 import { getEdgeUrl } from '~/client-utils/edge-url';
@@ -90,9 +94,6 @@ export async function getImageResources({ ids }: GetImageResourcesOutput) {
   });
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
 function unionLists<T>(stored: unknown, added: T[] | undefined, keyOf: (item: T) => unknown) {
   if (!Array.isArray(stored) && !added) return undefined;
   const kept = Array.isArray(stored) ? (stored as T[]) : [];
@@ -107,7 +108,13 @@ function foldImages(stored: unknown, added: { id: number }[]) {
 
 type GeneratedImagesEntry = NonNullable<CsamReportFormOutput['generatedImages']>[number];
 
-type FoldBlob = { url?: string; blobId?: string; status?: string; orchestratorJobId?: string };
+type FoldBlob = {
+  url?: string;
+  blobId?: string;
+  status?: string;
+  orchestratorJobId?: string;
+  fromManifest?: true;
+};
 
 /** A preserved file is one blob however many filings name it; a legacy file is its URL. A copy that
  *  was preserved replaces one that could not be, but never a moderator's exclusion. A kept blob
@@ -132,6 +139,12 @@ function foldBlobs(stored: unknown, added: unknown) {
       );
     else if (!kept.orchestratorJobId && blob?.orchestratorJobId)
       byKey.set(key, { ...kept, orchestratorJobId: blob.orchestratorJobId });
+    // A file stays manifest-only only while no filing's generator read names it.
+    const folded = byKey.get(key);
+    if (kept && folded?.fromManifest && !(kept.fromManifest && blob?.fromManifest)) {
+      const { fromManifest: _manifest, ...named } = folded;
+      byKey.set(key, named);
+    }
   }
   return [...byKey.values()];
 }
@@ -149,9 +162,55 @@ function foldGeneratedImages(stored: unknown, added: GeneratedImagesEntry[] | un
     const kept = byJob.get(entry.jobId);
     const blobs = (value: unknown) => (Array.isArray(value) ? value : undefined);
     if (!kept) byJob.set(entry.jobId, entry);
-    else kept.blobs = foldBlobs(blobs(kept.blobs), blobs(entry.blobs));
+    else {
+      kept.blobs = foldBlobs(blobs(kept.blobs), blobs(entry.blobs));
+      foldStoredInputs(kept, entry);
+    }
   }
-  return [...byJob.values(), ...loose];
+  return [...settleMissingInputs([...byJob.values()]), ...loose];
+}
+
+const MANIFEST_READ = new Set(['from-manifest', 'from-manifest-partial']);
+
+const stringIds = (value: unknown) =>
+  Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
+
+/**
+ * A workflow's stored inputs were read if any filing read them. Its missing inputs are those any
+ * filing declared, so a later filing neither hides a gap nor clears one it did not fill.
+ */
+function foldStoredInputs(kept: Record<string, unknown>, entry: Record<string, unknown>) {
+  const states = [kept.storedInputs, entry.storedInputs];
+  if (!states.some(Boolean)) return;
+  kept.missingInputs = [
+    ...new Set([...stringIds(kept.missingInputs), ...stringIds(entry.missingInputs)]),
+  ];
+  const declared = new Set([...stringIds(kept.declaredInputs), ...stringIds(entry.declaredInputs)]);
+  if (declared.size) kept.declaredInputs = [...declared];
+  if (states.some((state) => MANIFEST_READ.has(state as string)))
+    kept.storedInputs = 'from-manifest';
+  else if (states.includes('not-confirmed-no-run-counts'))
+    kept.storedInputs = 'not-confirmed-no-run-counts';
+  else kept.storedInputs = entry.storedInputs ?? kept.storedInputs;
+}
+
+/** An input is missing only while no job of the folded report holds a copy of it. */
+export function settleMissingInputs(jobs: Record<string, unknown>[]) {
+  const held = new Set(
+    jobs.flatMap((job) =>
+      (Array.isArray(job.blobs) ? job.blobs : []).flatMap((blob) =>
+        isRecord(blob) && typeof blob.blobId === 'string' && holdsCopy(blob) ? [blob.blobId] : []
+      )
+    )
+  );
+  return jobs.map((job) => {
+    if (!job.storedInputs) return job;
+    const { missingInputs, ...rest } = job;
+    const missing = stringIds(missingInputs).filter((id) => !held.has(id));
+    if (MANIFEST_READ.has(rest.storedInputs as string))
+      rest.storedInputs = missing.length ? 'from-manifest-partial' : 'from-manifest';
+    return { ...rest, ...(missing.length > 0 && { missingInputs: missing }) };
+  });
 }
 
 /** The new form's answers win, except that a real-minor depiction is never downgraded. */
@@ -577,6 +636,7 @@ async function getTrainingDataZipStream({
     // Fetched server-side to build a report, not on a user's behalf.
     attribution: { caller: 'other', actor: 'internal' },
     redCapable: true,
+    weightsLockExempt: 'csam-report',
   });
   if (modelFile.status !== 'success') throw new Error('training data not found');
 

@@ -68,6 +68,7 @@ const versionRow = {
     status: 'Published',
     user: { id: OWNER_ID },
     meta: { hideBuzz: true, unpublishedReason: 'other', customMessage: 'mod note' },
+    modelVersions: [{ id: 3369669, status: 'Published', publishedAt: null }],
   },
 };
 
@@ -320,5 +321,82 @@ describe('modelVersion.getById: the model face the model page shows', () => {
     const version = await loadOn('civitai.com', null, { ...matureModel, sfwCoverImageId: null });
     expect(version.model.name).toBe('LoRA on Civitai');
     expect(version.description).toBeNull();
+  });
+
+  describe('the version text under a neutral name, as the model page numbers it', () => {
+    const PUBLISHED = { status: 'Published', publishedAt: null };
+    const unlisted = {
+      ...matureModel,
+      sfwCoverImageId: null,
+      // Display order: the newest first. The draft is not on the page, so this version is V2.
+      modelVersions: [
+        { id: 3369670, ...PUBLISHED },
+        { id: versionRow.id, ...PUBLISHED },
+        { id: 3369671, status: 'Draft', publishedAt: null },
+        { id: 3369668, ...PUBLISHED },
+      ],
+    };
+    const redVersion = {
+      ...versionRow,
+      name: 'Red version',
+      trainedWords: ['red trigger'],
+      trainingDetails: {
+        type: 'Character',
+        samplePrompts: ['red sample prompt'],
+        negativePrompt: 'red negative',
+      },
+      files: [
+        {
+          id: 1,
+          name: 'red-file.safetensors',
+          overrideName: 'red-override.safetensors',
+          type: 'Model',
+          visibility: 'Public',
+        },
+      ],
+    };
+    const loadVersion = (host: string, user: object | null, model: object) => {
+      mockGetVersionById.mockImplementation(async ({ select }) =>
+        project({ ...redVersion, model }, select)
+      );
+      return getModelVersionHandler({
+        input: { id: versionRow.id, withFiles: true },
+        ctx: { user, features: {}, req: { headers: { host } } },
+      } as never);
+    };
+
+    it('civitai.com serves it as the model page does', async () => {
+      const version = await loadVersion('civitai.com', null, unlisted);
+      expect(version.name).toBe('V2');
+      expect(version.trainedWords).toEqual([]);
+      expect(version.trainingDetails).toMatchObject({
+        type: 'Character',
+        samplePrompts: [],
+        negativePrompt: undefined,
+      });
+      expect(version.files).toEqual([
+        expect.objectContaining({ name: 'LoRA.safetensors', overrideName: null }),
+      ]);
+    });
+
+    it('a viewer the model is listed for gets the version text as stored, without the custom file name', async () => {
+      const version = await loadVersion('civitai.com', null, {
+        ...unlisted,
+        sfwCoverImageId: 5,
+      });
+      expect(version.name).toBe('Red version');
+      expect(version.trainedWords).toEqual(['red trigger']);
+      expect(version.files[0]).toMatchObject({
+        name: 'red-file.safetensors',
+        overrideName: null,
+      });
+    });
+
+    it('control: the owner keeps the stored text, since this seeds the editor', async () => {
+      const version = await loadVersion('civitai.com', { id: OWNER_ID }, unlisted);
+      expect(version.name).toBe('Red version');
+      expect(version.trainingDetails).toMatchObject({ samplePrompts: ['red sample prompt'] });
+      expect(version.files[0].overrideName).toBe('red-override.safetensors');
+    });
   });
 });

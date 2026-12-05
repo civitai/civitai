@@ -260,6 +260,36 @@ func TestPackedHiddenPrefs(t *testing.T) {
 	}
 }
 
+// BlockedByUserIDs reads the blocked-by field alone: present while the other two are absent, a miss
+// when it is absent or undecodable, the error when Redis fails.
+func TestPackedHiddenPrefsBlockedBy(t *testing.T) {
+	r := testkit.NewRedis()
+	p := &PackedHiddenPrefs{Redis: r, Prefix: "ns:"}
+	key := "ns:packed:user:9:hidden-prefs"
+	ctx := context.Background()
+	if _, ok, err := p.BlockedByUserIDs(ctx, 9); ok || err != nil {
+		t.Fatalf("no hash: ok=%v err=%v, want a miss", ok, err)
+	}
+	r.SetHash(key, map[string]string{"blocked-by-users-2": packUsers(t, 7, 8)})
+	if ids, ok, err := p.BlockedByUserIDs(ctx, 9); err != nil || !ok || !reflect.DeepEqual(ids, []int{7, 8}) {
+		t.Fatalf("only blocked-by cached: %v %v %v, want [7 8]", ids, ok, err)
+	}
+	r.SetHash(key, map[string]string{"blocked-by-users-2": packUsers(t)})
+	if ids, ok, err := p.BlockedByUserIDs(ctx, 9); err != nil || !ok || len(ids) != 0 {
+		t.Fatalf("an empty list: %v %v %v, want a hit with none", ids, ok, err)
+	}
+	for _, val := range []string{"", "\xc1"} {
+		r.SetHash(key, map[string]string{"blocked-by-users-2": val, "hidden-users-5": packUsers(t, 1)})
+		if _, ok, err := p.BlockedByUserIDs(ctx, 9); ok || err != nil {
+			t.Errorf("%q: ok=%v err=%v, want a miss", val, ok, err)
+		}
+	}
+	r.Err = errors.New("down")
+	if _, _, err := p.BlockedByUserIDs(ctx, 9); err == nil || errors.Is(err, redis.Nil) {
+		t.Fatalf("redis down: %v, want the error", err)
+	}
+}
+
 func TestAssocImageQuerySQL(t *testing.T) {
 	signedOut, args := assocImageQuery{VersionIDs: []int{1, 2}, Level: 1}.build()
 	for _, want := range []string{

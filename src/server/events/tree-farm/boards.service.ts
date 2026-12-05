@@ -206,8 +206,7 @@ const ornamentIdsSql = () => Prisma.sql`
 
 /**
  * Per player: how many of the `shown` ornaments they hold, from any source. UserCosmetic has no
- * cosmeticId index; the planner skip-scans its (userId, cosmeticId) key instead. A failure leaves
- * only the owned board stale.
+ * cosmeticId index; the planner skip-scans its (userId, cosmeticId) key instead.
  */
 export const ownedRowsSql = (shown: number[]) => Prisma.sql`
   SELECT uc."userId", count(DISTINCT uc."cosmeticId")::int AS owned
@@ -231,23 +230,17 @@ async function readCounts() {
   );
 }
 
-/** Isolated from the other boards: a failure here must not block them or the rungs. */
-async function refreshOwnedBoard() {
+async function readOwnedRows() {
   const ornamentIds = (await dbRead.$queryRaw<{ id: number }[]>(ornamentIdsSql())).map((r) => r.id);
   const hidden = new Set(await hiddenOrnamentIds(ornamentIds));
   const shown = ornamentIds.filter((id) => !hidden.has(id));
-  const owned = await dbRead.$transaction(
+  return dbRead.$transaction(
     async (tx) => {
       await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '30s'`);
       return tx.$queryRaw<{ userId: number; owned: number }[]>(ownedRowsSql(shown));
     },
     { timeout: 40_000 }
   );
-  await writeBoard(
-    boardKeys().owned,
-    owned.map((row) => ({ score: row.owned, value: String(row.userId) }))
-  );
-  return owned.length;
 }
 
 // Written to `:next` and swapped in one MULTI, so a reader never sees half a board; an empty board
@@ -263,25 +256,16 @@ async function writeBoard(key: string, members: { score: number; value: string }
   await multi.exec();
 }
 
+/** The top-10 boards list only opted-in players; `treesShipped`, the goal and the rungs count everyone. */
 async function writeBoards(rows: BoardRow[], treesShipped: number) {
   const keys = boardKeys();
-  await writeBoard(
-    keys.ornaments,
-    rows.map((row) => ({ score: row.ornaments, value: String(row.userId) }))
-  );
-  await writeBoard(
-    keys.trees,
-    rows
-      .filter((row) => row.trees > 0)
-      .map((row) => ({ score: row.trees, value: String(row.userId) }))
-  );
   const listed = rows.filter((row) => row.optedIn);
   await writeBoard(
-    keys.rosterOrnaments,
+    keys.ornaments,
     listed.map((row) => ({ score: row.ornaments, value: String(row.userId) }))
   );
   await writeBoard(
-    keys.rosterTrees,
+    keys.trees,
     listed
       .filter((row) => row.trees > 0)
       .map((row) => ({ score: row.trees, value: String(row.userId) }))
@@ -289,6 +273,40 @@ async function writeBoards(rows: BoardRow[], treesShipped: number) {
   await redis.set(keys.goal, JSON.stringify({ treesShipped, updatedAt: new Date() }), {
     EX: BOARD_TTL_S,
   });
+}
+
+/**
+ * For a run whose owned read failed: the last owned counts, kept only for players in this run's
+ * rows, which passed the eligibility filters just now. Owners who placed nothing drop off until the
+ * read recovers.
+ */
+async function lastOwnedRows(rows: BoardRow[]) {
+  const eligible = new Set(rows.filter((row) => row.optedIn).map((row) => row.userId));
+  const entries = await redis.zRangeWithScores(boardKeys().owned, 0, -1);
+  return entries
+    .map((entry) => ({ userId: Number(entry.value), owned: entry.score }))
+    .filter((row) => eligible.has(row.userId));
+}
+
+/**
+ * The three roster sorts order one set of players, with 0 for what they lack: everyone opted in who
+ * placed or owns an ornament (both row sets are filtered to opted-in, eligible players).
+ */
+async function writeRosterBoards(rows: BoardRow[], owned: { userId: number; owned: number }[]) {
+  const counts = new Map<number, { ornaments: number; trees: number; owned: number }>();
+  for (const { userId, ornaments, trees, optedIn } of rows)
+    if (optedIn) counts.set(userId, { ornaments, trees, owned: 0 });
+  for (const { userId, owned: count } of owned) {
+    const c = counts.get(userId);
+    if (c) c.owned = count;
+    else counts.set(userId, { ornaments: 0, trees: 0, owned: count });
+  }
+  const board = (stat: 'ornaments' | 'trees' | 'owned') =>
+    [...counts].map(([userId, c]) => ({ score: c[stat], value: String(userId) }));
+  const keys = rosterKeys();
+  await writeBoard(keys.ornaments, board('ornaments'));
+  await writeBoard(keys.trees, board('trees'));
+  await writeBoard(keys.owned, board('owned'));
 }
 
 type RungCosmetic = {
@@ -492,11 +510,14 @@ export async function refreshTreeFarmBoards(now = new Date(), gates = treeFarmGa
   const started = Date.now();
   const { treesShipped, rows } = await readCounts();
   await writeBoards(rows, treesShipped);
-  const opened = (await gates.launched()) ? await openReachedRungs(treesShipped, now) : [];
-  const owners = await refreshOwnedBoard().catch((e) => {
+  const owned = await readOwnedRows().catch((e) => {
     logToAxiom({ type: 'error', name: 'tree-farm-owned-board', error: safeError(e) });
     return null;
   });
+  // Before the rungs, so a rung failure cannot leave the roster to expire.
+  await writeRosterBoards(rows, owned ?? (await lastOwnedRows(rows)));
+  const opened = (await gates.launched()) ? await openReachedRungs(treesShipped, now) : [];
+  const owners = owned?.length ?? null;
   const ms = Date.now() - started;
   if (ms > 30_000) logToAxiom({ type: 'warning', name: 'tree-farm-boards-slow', payload: { ms } });
   return { treesShipped, players: rows.length, owners, opened, ms };
@@ -514,11 +535,14 @@ async function readOrEmpty<T>(name: string, empty: T, read: () => Promise<T>, op
   }
 }
 
+/** No rows unless the viewer is opted in. */
 export async function getTreeFarmLeaderboard({
   board,
   limit = 10,
+  viewerId,
   onDegraded,
-}: { board: TreeFarmBoard; limit?: number } & Degraded) {
+}: { board: TreeFarmBoard; limit?: number; viewerId?: number } & Degraded) {
+  if (!viewerId) return { updatedAt: null, rows: [] };
   const key = boardKeys()[board];
   const take = Math.min(Math.max(limit, 1), BOARD_LIMIT);
   const { entries, updatedAt } = await readOrEmpty(
@@ -535,7 +559,16 @@ export async function getTreeFarmLeaderboard({
   );
   if (!updatedAt) onDegraded?.();
 
-  const userIds = entries.map((entry) => Number(entry.value));
+  // Empty on failure: an unread opt-in lists nobody, not everybody.
+  const listed = await readOrEmpty(
+    'tree-farm-leaderboard-listed',
+    new Set<number>(),
+    () => listedOnRoster([viewerId, ...entries.map((entry) => Number(entry.value))]),
+    { onDegraded }
+  );
+  if (!listed.has(viewerId)) return { updatedAt, rows: [] };
+  const shown = entries.filter((entry) => listed.has(Number(entry.value)));
+  const userIds = shown.map((entry) => Number(entry.value));
   const [userMap, ornaments] = await Promise.all([
     readOrEmpty(
       'tree-farm-leaderboard-users',
@@ -554,8 +587,8 @@ export async function getTreeFarmLeaderboard({
   let rank = 0;
   return {
     updatedAt,
-    rows: entries.map((entry, index) => {
-      if (index === 0 || entry.score !== entries[index - 1].score) rank = index + 1;
+    rows: shown.map((entry, index) => {
+      if (index === 0 || entry.score !== shown[index - 1].score) rank = index + 1;
       const userId = Number(entry.value);
       return {
         rank,
@@ -567,13 +600,16 @@ export async function getTreeFarmLeaderboard({
   };
 }
 
-/** One page of the roster, best first, from the job's Redis boards. */
+/** One page of the roster, best first, from the job's Redis boards. No rows unless the viewer is opted in. */
 export async function getTreeFarmRoster({
   sort,
   cursor = 0,
   limit = 24,
+  viewerId,
   onDegraded,
-}: { sort: TreeFarmRosterSort; cursor?: number; limit?: number } & Degraded) {
+}: { sort: TreeFarmRosterSort; cursor?: number; limit?: number; viewerId?: number } & Degraded) {
+  const hidden = { updatedAt: null, total: 0, nextCursor: null, items: [] };
+  if (!viewerId) return hidden;
   const keys = rosterKeys();
   const take = Math.min(Math.max(limit, 1), ROSTER_PAGE_MAX);
   const page = await readOrEmpty(
@@ -614,10 +650,11 @@ export async function getTreeFarmRoster({
   const listed = await readOrEmpty(
     'tree-farm-roster-listed',
     new Set<number>(),
-    () => listedOnRoster(page.entries.map((entry) => Number(entry.value))),
+    () => listedOnRoster([viewerId, ...page.entries.map((entry) => Number(entry.value))]),
     { onDegraded }
   );
-  const userIds = [...listed];
+  if (!listed.has(viewerId)) return hidden;
+  const userIds = page.entries.map((entry) => Number(entry.value)).filter((id) => listed.has(id));
   const [userMap, showcase, shelves] = await Promise.all([
     readOrEmpty(
       'tree-farm-roster-users',
@@ -761,7 +798,7 @@ async function myRank(key: string, userId: number) {
 
 /**
  * Lists or unlists the caller on the roster. The setting is the record; the next board refresh
- * lists them. Unlisting also removes them from the roster boards immediately.
+ * lists them. Unlisting also removes them from the roster and top-10 boards immediately.
  */
 export async function setTreeFarmRosterOptIn(userId: number, optIn: boolean) {
   await patchUserSettings(userId, {
@@ -770,7 +807,9 @@ export async function setTreeFarmRosterOptIn(userId: number, optIn: boolean) {
   });
   if (!optIn) {
     const value = String(userId);
-    await Promise.all(Object.values(rosterKeys()).map((key) => redis.zRem(key, value)));
+    const { ornaments, trees } = boardKeys();
+    const keys = [...Object.values(rosterKeys()), ornaments, trees];
+    await Promise.all(keys.map((key) => redis.zRem(key, value)));
   }
   return { optedIn: optIn };
 }
@@ -790,6 +829,7 @@ export async function getMyTreeFarmRanks(userId: number) {
       trees: { rank: number | null; count: number };
     },
     async () => {
+      if (!(await listedOnRoster([userId])).has(userId)) return { ornaments: none, trees: none };
       const [ornaments, trees] = await Promise.all([
         myRank(keys.ornaments, userId),
         myRank(keys.trees, userId),

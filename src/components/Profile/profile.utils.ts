@@ -148,9 +148,11 @@ export const shouldDisplayUserNullState = ({
 export const shouldShowProfileMessage = ({
   message,
   userMuted,
+  userBanned,
   announcementCount,
 }: {
   message?: string | null;
   userMuted?: boolean;
+  userBanned?: boolean;
   announcementCount: number;
-}) => !!message && !userMuted && announcementCount === 0;
+}) => !!message && !userMuted && !userBanned && announcementCount === 0;

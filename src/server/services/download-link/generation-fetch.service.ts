@@ -7,16 +7,22 @@ import { hasEntityAccess } from '~/server/services/common.service';
 import { getDownloadFilename } from '~/server/services/file.service';
 import { readModelVersionForFileViaKysely } from '~/server/services/hot-reads-5.reads';
 import { readDownloadFilesViaKysely } from '~/server/services/hot-reads-6.reads';
+import {
+  mayFetchLockedWeights,
+  type DownloadLinkCredential,
+} from '~/server/services/download-link/download-link.store';
 import { readModeratorFlags } from '~/server/services/download-link/moderator-review.reads';
 import { PROVIDER_FETCHABLE_STATUSES } from '~/server/services/download-link/provider-fetchable';
 import { hasFailedScan } from '~/server/utils/failed-scan';
 import { getPrimaryFile } from '~/server/utils/model-helpers';
+import { isWeightsLockedStorageKey } from '~/server/services/weights-lock.service';
 import {
   getVersionEarlyAccess,
   isModelArchived,
   isModelDeleted,
   isModelTakenDown,
   isVersionPublished,
+  isVersionWeightsLocked,
 } from '~/server/utils/model-version-gates';
 import { Availability, ModelStatus, ModelUsageControl } from '~/shared/utils/prisma/enums';
 
@@ -27,11 +33,18 @@ import { Availability, ModelStatus, ModelUsageControl } from '~/shared/utils/pri
 export type GenerationFetchPrincipal = { id: number; isModerator: false };
 
 /**
- * A provider that runs generation jobs, authenticated by its per-provider download token. It is
- * served what generation is served today: any version that is not removed, refused or in moderator
- * review, whoever owns it and whatever its access settings, and any of its files.
+ * A provider that runs generation jobs, authenticated by its per-provider download token, or by a
+ * provider link minted for `credential`. It is served what generation is served today: any version
+ * that is not removed, refused or in moderator review, whoever owns it and whatever its access
+ * settings, and any of its files. A weights-locked version's files, or a file whose url one of
+ * them shares on any version, only when `credential` may fetch locked weights
+ * (`mayFetchLockedWeights`).
  */
-export type ProviderFetchPrincipal = { kind: 'provider'; provider: string };
+export type ProviderFetchPrincipal = {
+  kind: 'provider';
+  provider: string;
+  credential?: DownloadLinkCredential;
+};
 
 /** The download route's file selectors, honored for a provider as `getFileForModelVersion` does. */
 export type GenerationFetchSelectors = {
@@ -53,6 +66,7 @@ export const GENERATION_FETCH_REFUSALS = [
   'unauthorized',
   'in-review',
   'unsupported-file',
+  'weights-locked',
 ] as const;
 export type GenerationFetchRefusal = (typeof GENERATION_FETCH_REFUSALS)[number];
 
@@ -109,9 +123,10 @@ const refuse = (error: GenerationFetchRefusal): GenerationFetchResult => ({ ok: 
  * `getFileForModelVersion`.
  *
  * For a user or public principal, a generation-only (download-disabled) file is allowed and nothing
- * else is looser. A provider principal is served what generation is served (see
- * `ProviderFetchPrincipal`). For everyone, the owner included, deleted, taken-down and archived
- * models, failed scans and POI models are refused, and nobody is treated as a moderator.
+ * else is looser, and a weights-locked version is refused. A provider principal is served what
+ * generation is served (see `ProviderFetchPrincipal`). For everyone, the owner included, deleted,
+ * taken-down and archived models, failed scans and POI models are refused, and nobody is treated as
+ * a moderator.
  *
  * `principal: null` is a public link: it names no user, so only a published, open-access version
  * outside early access passes.
@@ -160,12 +175,19 @@ export async function checkGenerationFetch({
       !PROVIDER_FETCHABLE_STATUSES.includes(version.model.status)
     )
       return refuse('not-found');
+    if (
+      isVersionWeightsLocked(version) &&
+      !(principal.credential && mayFetchLockedWeights(principal.credential))
+    )
+      return refuse('weights-locked');
     const flags = await read('flags', () => readModeratorFlags(kyselyRead, modelVersionId));
     if (flags.inReview) return refuse('in-review');
     allFiles = true;
   } else {
     const isOwner = !!principal && version.model.userId === principal.id;
     if (!isOwner && !isVersionPublished(version)) return refuse('not-found');
+    // After not-found, so a caller who can't see the version can't learn it is locked.
+    if (isVersionWeightsLocked(version)) return refuse('weights-locked');
     if (!principal && version.requireAuth) return refuse('unauthorized');
     // The site lets only moderators generate with these, and a link's principal never is one.
     if (version.usageControl === ModelUsageControl.InternalGeneration)
@@ -228,6 +250,13 @@ export async function checkGenerationFetch({
   // A generation job never needs a training dataset.
   if (!file || file.type === 'Training Data') return refuse('not-found');
   if (hasFailedScan(file)) return refuse('failed-scan');
+
+  // The lock protects the bytes, not the row: a file sharing a locked version's url goes only to a
+  // credential allowed locked weights, whichever version it is fetched through.
+  const mayFetchLocked =
+    isProvider && !!principal.credential && mayFetchLockedWeights(principal.credential);
+  if (!mayFetchLocked && (await isWeightsLockedStorageKey(file.url)))
+    return refuse('weights-locked');
 
   // Named against every file on the version, as the download route names it.
   const versionFiles = await read('files', () =>

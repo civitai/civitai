@@ -60,6 +60,9 @@ func TestPublicMuxCountsTRPCEntry(t *testing.T) {
 	get("/api/trpc/commentv3.getSection", map[string]string{"X-Replaced-Path": "/api/trpc-go/commentv3.getSection", "Cookie": "__Secure-civ-token=t"})
 	get("/api/trpc/user.getCreator", map[string]string{"X-Replaced-Path": "/api/trpc-go/user.getCreator", "Cookie": "__Secure-civ-token=t"})
 	get("/api/trpc/model.getActiveSales", map[string]string{"X-Replaced-Path": "/api/trpc-go/model.getActiveSales", "Cookie": "__Secure-civ-token=t"})
+	get("/api/trpc/storyline.getForPosts", map[string]string{"X-Replaced-Path": "/api/trpc-go/storyline.getForPosts", "Cookie": "__Secure-civ-token=t"})
+	get("/api/trpc/placement.getStickerPlacementsAndCounts", map[string]string{"X-Replaced-Path": "/api/trpc-go/placement.getStickerPlacementsAndCounts", "Cookie": "__Secure-civ-token=t"})
+	get("/api/trpc/tag.getVotableTags", map[string]string{"X-Replaced-Path": "/api/trpc-go/tag.getVotableTags", "Cookie": "__Secure-civ-token=t"})
 	get("/api/trpc/model.getById", nil) // unrouted: never counted
 
 	want := []struct {
@@ -76,6 +79,9 @@ func TestPublicMuxCountsTRPCEntry(t *testing.T) {
 		{EndpointCommentSection, "trpc-go", "cookie", 1},
 		{EndpointUserCreator, "trpc-go", "cookie", 1},
 		{EndpointActiveSales, "trpc-go", "cookie", 1},
+		{EndpointStorylinePosts, "trpc-go", "cookie", 1},
+		{EndpointStickerPlacements, "trpc-go", "cookie", 1},
+		{EndpointVotableTags, "trpc-go", "cookie", 1},
 	}
 	for _, w := range want {
 		v, ok := metricValue(t, reg, "feed_go_trpc_entry_total", map[string]string{"feed_endpoint": w.endpoint, "entry": w.entry, "session": w.session})
@@ -89,7 +95,7 @@ func TestPublicMuxCountsTRPCEntry(t *testing.T) {
 		seen[w.endpoint+"/"+w.entry+"/"+w.session] = true
 	}
 	total := 0.0
-	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales} {
+	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags} {
 		for _, entry := range []string{"trpc-go", "node-path"} {
 			for _, sess := range []string{"cookie", "none"} {
 				v, ok := metricValue(t, reg, "feed_go_trpc_entry_total", map[string]string{"feed_endpoint": e, "entry": entry, "session": sess})
@@ -103,7 +109,7 @@ func TestPublicMuxCountsTRPCEntry(t *testing.T) {
 			}
 		}
 	}
-	if total != 10 {
-		t.Errorf("feed_go_trpc_entry_total sums to %v over every series, want 10 (the ten routed requests)", total)
+	if total != 13 {
+		t.Errorf("feed_go_trpc_entry_total sums to %v over every series, want 13 (the thirteen routed requests)", total)
 	}
 }

@@ -127,9 +127,9 @@ func (s *Server) searchRegionCredential(r *http.Request) error {
 //
 //   - `enforce` and short of Full: the session is null and, `insufficient` defaulting to 'anonymous',
 //     the search runs signed out (nil). Never refused;
-//   - `enforce` holding Full: its user with the moderator flag withheld (withholdsModerator), on the
-//     session itself, so the features and browsing level read a non-moderator too;
-//   - `off` / `report` (a short key only logged): its user as getBearerTokenUser read it.
+//   - otherwise (`enforce` holding Full; `off` / `report`, where a short key is only logged): its user
+//     with the moderator flag withheld (withholdsModerator, in every mode), on the session itself, so
+//     the features and browsing level read a non-moderator too.
 //
 // Either user is a key user (keyUser): restOwnerOrModeratorViewer reads no one and restModeratorViewer
 // withholds the moderator flag (sitesearch.Session.KeyUser). withholdsModerator's one exception, the
@@ -149,13 +149,10 @@ func (s *Server) searchResolve(ctx context.Context, r *http.Request, serving boo
 	if !ok || k.User == nil || (!k.Uncacheable && !s.SearchServeScopedKey) {
 		return nil, false, err
 	}
-	if s.RestScopeEnforce == "enforce" {
-		if k.Scope&auth.ScopeFull != auth.ScopeFull {
-			return nil, false, nil
-		}
-		u := *k.User
-		u.IsModerator = false
-		return &u, true, nil
+	if s.RestScopeEnforce == "enforce" && k.Scope&auth.ScopeFull != auth.ScopeFull {
+		return nil, false, nil
 	}
-	return k.User, true, nil
+	u := *k.User
+	u.IsModerator = false
+	return &u, true, nil
 }

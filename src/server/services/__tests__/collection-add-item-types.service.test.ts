@@ -87,8 +87,6 @@ beforeEach(() => {
   mockDbRead.collectionItem.findMany.mockResolvedValue([]);
   mockDbRead.collectionContributor.findMany.mockResolvedValue([]);
   mockDbRead.challengeJudge.findMany.mockResolvedValue([]);
-  mockDbWrite.$executeRaw.mockReturnValue('insert' as never);
-  mockDbWrite.$transaction.mockResolvedValue([]);
 });
 
 const arrange = (type: string) => {

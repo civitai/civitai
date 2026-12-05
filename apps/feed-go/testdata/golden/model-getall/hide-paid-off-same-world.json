@@ -549,6 +549,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1001,
+            "modelNsfwLevel": 1,
             "cursorId": "60|70|5021"
           },
           {
@@ -586,6 +587,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1002,
+            "modelNsfwLevel": 1,
             "cursorId": "55|65|5022"
           },
           {
@@ -623,6 +625,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1002,
+            "modelNsfwLevel": 1,
             "cursorId": "50|60|5023"
           }
         ]

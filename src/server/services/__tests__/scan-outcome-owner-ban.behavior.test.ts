@@ -52,6 +52,7 @@ import { getImagesModRules } from '~/server/services/image.service';
 import { evaluateRules } from '~/server/utils/mod-rules';
 import { createNotification } from '~/server/services/notification.service';
 import { ModerationRuleAction } from '~/shared/utils/prisma/enums';
+import { WITHHELD_RULE_ON_IMAGE_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 
 const holder = vi.hoisted(() => ({
   db: null as unknown as PGlite,
@@ -99,6 +100,7 @@ beforeAll(async () => {
     CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
     CREATE TABLE "Appeal" ("entityType" "EntityType", "entityId" int, status "AppealStatus");
   `);
+  await holder.db.exec(WITHHELD_RULE_ON_IMAGE_SQL);
 });
 
 const runOnPglite = async (strings: TemplateStringsArray, values: unknown[]) => {

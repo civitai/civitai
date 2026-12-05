@@ -3,6 +3,7 @@
  * `feedGoTransportInfinite`, `feedGoTransportHomeBlock`, `feedGoTransportRemixCards`,
  * `feedGoTransportResourceSelect`, `feedGoTransportCommentSection`, `feedGoTransportRemixVisibility`,
  * `feedGoTransportUserCreator`, `feedGoTransportActiveSales`, `feedGoTransportStorylinePosts`,
+ * `feedGoTransportStickerPlacements`, `feedGoTransportVotableTags`,
  * `feedGoTransportEngagedModels`),
  * kept out of
  * `~/utils/trpc` so the provider that writes them does not import the tRPC client module (component
@@ -29,6 +30,8 @@ let feedGoTransportRemixVisibilityEnabled = false;
 let feedGoTransportUserCreatorEnabled = false;
 let feedGoTransportActiveSalesEnabled = false;
 let feedGoTransportStorylinePostsEnabled = false;
+let feedGoTransportStickerPlacementsEnabled = false;
+let feedGoTransportVotableTagsEnabled = false;
 let feedGoTransportEngagedModelsEnabled = false;
 
 /**
@@ -51,6 +54,8 @@ const GO_TRANSPORT_FLAGS: Readonly<Record<string, () => boolean>> = {
   'user.getCreator': () => feedGoTransportUserCreatorEnabled,
   'model.getActiveSales': () => feedGoTransportActiveSalesEnabled,
   'storyline.getForPosts': () => feedGoTransportStorylinePostsEnabled,
+  'placement.getStickerPlacementsAndCounts': () => feedGoTransportStickerPlacementsEnabled,
+  'tag.getVotableTags': () => feedGoTransportVotableTagsEnabled,
   'user.getEngagedModelsByIds': () => feedGoTransportEngagedModelsEnabled,
 };
 
@@ -128,6 +133,16 @@ export function setFeedGoTransportActiveSalesEnabled(enabled: boolean) {
 /** `feedGoTransportStorylinePosts`: `storyline.getForPosts`. */
 export function setFeedGoTransportStorylinePostsEnabled(enabled: boolean) {
   feedGoTransportStorylinePostsEnabled = enabled;
+}
+
+/** `feedGoTransportStickerPlacements`: `placement.getStickerPlacementsAndCounts`. */
+export function setFeedGoTransportStickerPlacementsEnabled(enabled: boolean) {
+  feedGoTransportStickerPlacementsEnabled = enabled;
+}
+
+/** `feedGoTransportVotableTags`: `tag.getVotableTags`. */
+export function setFeedGoTransportVotableTagsEnabled(enabled: boolean) {
+  feedGoTransportVotableTagsEnabled = enabled;
 }
 
 /** `feedGoTransportEngagedModels`: `user.getEngagedModelsByIds`. */

@@ -97,6 +97,7 @@ function mockImage(meta: Record<string, unknown>, hideMeta: boolean) {
 const getParams = async (user?: { id: number; isModerator: boolean }) => {
   const data = await getGenerationData({
     query: { type: 'image', id: 1, generation: false },
+    site: 'com',
     user: user as SessionUser | undefined,
     mediaViewer: { user, features: {}, req: { headers: {} } } as never,
   });
@@ -161,6 +162,7 @@ describe('getGenerationData - hidden prompt', () => {
     mockImage(baseMeta, true);
     const data = await getGenerationData({
       query: { type: 'image', id: 1, generation: false, withPreview: false },
+      site: 'com',
       user: user as SessionUser,
       mediaViewer: { user, features: {}, req: { headers: {} }, ...credential } as never,
     });
@@ -239,6 +241,7 @@ describe('getGenerationData - image visibility', () => {
     mockImage(baseMeta, false);
     await getGenerationData({
       query: { type, id: 1, generation: false },
+      site: 'com',
       user: otherUser as SessionUser,
       mediaViewer: { user: otherUser } as never,
     });
@@ -292,7 +295,11 @@ describe('getGenerationData - source media', () => {
   });
 
   const fetchData = () =>
-    getGenerationData({ query: { type: 'image', id: 1, generation: false }, mediaViewer });
+    getGenerationData({
+      query: { type: 'image', id: 1, generation: false },
+      site: 'com',
+      mediaViewer,
+    });
 
   it('asks about the image it found, for the viewer it was given', async () => {
     mockImage(sourceMeta, false);

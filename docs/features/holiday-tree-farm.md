@@ -66,15 +66,22 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 ship. Each row has the player's showcase ornament, all three counts, and the ornaments they hold.
 The `tree-farm-boards` job writes all three counts to Redis every 2 minutes. "Owned" counts distinct
 Tree Farm ornaments from any source. Ornaments withheld from the shop or rated off the trees are
-left out of the count and the shelf. Players excluded from leaderboards are not listed. A sort lists
-only players whose count in it is above zero: a player who has placed no ornament is only on the
-owned sort, and one with no shipped tree is not on the trees sort.
+left out of the count and the shelf. Players excluded from leaderboards are not listed. All three
+sorts list the same players, everyone opted in who owns or has placed an ornament, with 0 for a
+count they lack. If the owned count fails, the job keeps the last owned counts of players who
+placed an ornament, and owners who placed none drop off until it recovers.
 
 Listing is opt-in, as on the team rosters: `treeFarm.setRosterOptIn` writes
 `settings.eventRosterOptIn[treefarm2026]`, and `treeFarm.getMyRosterOptIn` reads it back. An
-opt-in shows on the next job run. An opt-out takes the player off the roster boards, and each
-roster read drops anyone no longer opted in, so they leave the board within the edge cache's
-lifetime (about a minute). The top-10 leaderboards are not opt-in.
+opt-in shows on the next job run. An opt-out takes the player off the roster boards at once, and
+each roster read drops anyone no longer opted in.
+
+The top-10 leaderboards (`treeFarm.getLeaderboard`) use the same opt-in. Both boards are hidden:
+they list only opted-in players, and a viewer who is signed out or has not opted in gets no rows
+(the roster's total too). `treeFarm.getMyRanks` returns no rank for a player who has not opted in.
+An opt-out takes the player off both boards at once. Because the answer depends on the viewer,
+`getLeaderboard` and `getRoster` are not edge-cached. Trees shipped, the community goal and the milestone rungs still count everyone.
+Opt-in defaults to off, so the boards start empty.
 
 ## Community goal milestones
 

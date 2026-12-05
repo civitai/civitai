@@ -41,6 +41,7 @@
         "poi": false,
         "nsfw": false,
         "nsfwLevel": 1,
+        "modelNsfwLevel": 1,
         "status": "Published",
         "createdAt": {
           "$date": "2026-05-01T08:00:00.000Z"

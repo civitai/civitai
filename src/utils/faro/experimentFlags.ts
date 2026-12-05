@@ -70,6 +70,8 @@ export const RUM_EXPERIMENT_FLAGS = [
   { flag: 'feedGoTransportUserCreator', attr: 'exp_feed_go_transport_user_creator' },
   { flag: 'feedGoTransportActiveSales', attr: 'exp_feed_go_transport_active_sales' },
   { flag: 'feedGoTransportStorylinePosts', attr: 'exp_feed_go_transport_storyline_posts' },
+  { flag: 'feedGoTransportStickerPlacements', attr: 'exp_feed_go_transport_sticker_placements' },
+  { flag: 'feedGoTransportVotableTags', attr: 'exp_feed_go_transport_votable_tags' },
   { flag: 'feedGoTransportEngagedModels', attr: 'exp_feed_go_transport_engaged_models' },
   // Client shadow compare cohort, for `shadow_compare` (~/utils/faro/shadowCompare) and its cost.
   { flag: 'clientShadowCompare', attr: 'exp_client_shadow_compare' },
