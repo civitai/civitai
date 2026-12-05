@@ -15,7 +15,8 @@ function runHead(
   name: string,
   rows: SetRow[],
   vector: (row: SetRow, i: number) => number[],
-  failed = new Map<number, string>()
+  failed = new Map<number, string>(),
+  extraArgs: string[] = []
 ) {
   const dir = join(root, name);
   mkdirSync(dir);
@@ -71,6 +72,7 @@ function runHead(
         join(dir, 'detector.csv'),
       ],
       ...['--anime-labels', 'anime', '--out', out],
+      ...extraArgs,
     ],
     { env: { ...process.env, EPOCHS: '50' }, stdio: 'pipe' }
   );
@@ -187,6 +189,28 @@ describe('minor-head.mjs', () => {
   it('says it could not read the Blocked loss when failed.csv is absent', () => {
     const { metrics } = runHead('no-failed', fixture(), () => new Array(D).fill(0.1));
     expect(metrics.blockedLoss).toEqual({ notRead: 'no failed.csv in --vectors' });
+  });
+
+  it('draws a different shuffle per --seed, and the same one for the same seed', () => {
+    const signal = ([, , y]: SetRow, i: number) => {
+      const v = new Array(D).fill(0);
+      v[0] = y ? 1 : -1;
+      v[1 + (i % 7)] = 0.5;
+      return v;
+    };
+    const oof = (name: string, seed: string) =>
+      runHead(name, fixture(), signal, undefined, ['--shuffle-train-labels', '--seed', seed])
+        .metrics;
+    const [a, b, c] = [oof('seed-a', '5'), oof('seed-b', '6'), oof('seed-c', '5')];
+    expect(a.seed).toBe(5);
+    expect(a.oof.all.rulingOof.at05).toEqual(c.oof.all.rulingOof.at05);
+    expect(a.oof.all.rulingOof.at05).not.toEqual(b.oof.all.rulingOof.at05);
+  });
+
+  it('refuses a --seed that is not a whole number', () => {
+    expect(() =>
+      runHead('seed-bad', fixture(), () => new Array(D).fill(0.1), undefined, ['--seed', 'x'])
+    ).toThrow(/--seed/);
   });
 
   it('scores each ruled row with a head that never saw it', () => {

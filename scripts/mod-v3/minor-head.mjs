@@ -90,7 +90,13 @@ const trainSets = { ruling: trainRows, scan: withVectors('train_scan') };
 const ruledRows = [...evalRows, ...trainRows.filter((r) => r.negSource !== 'scanner')];
 const scannerNeg = trainRows.filter((r) => r.negSource === 'scanner');
 
-let seed = 11;
+// --seed picks the shuffle, so repeated control runs draw a null distribution instead of one point.
+const seedArg = arg('--seed') ?? '11';
+if (!/^\d+$/.test(seedArg)) {
+  console.error('--seed must be a whole number');
+  process.exit(1);
+}
+let seed = Number(seedArg);
 const rand = () => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 2 ** 32;
 const permute = (arr) => {
   const a = arr.slice();
@@ -189,6 +195,7 @@ function mcnemar(truth, a, b, positivesOnly) {
 
 const report = {
   shuffle,
+  seed: Number(seedArg),
   epochs: EPOCHS,
   animeLabels,
   thresholdChosenOnEval: 'matched-FPR rows only',
