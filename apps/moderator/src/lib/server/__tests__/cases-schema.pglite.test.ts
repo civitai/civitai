@@ -282,7 +282,7 @@ describe('cases/schema.sql', () => {
 
   describe('case feed views', () => {
     // The disclosure to the read-only role, as the case owners agreed it. Never the submitter, the
-    // parties, an uploader or the content's hash.
+    // parties, a target's url, an uploader or the content's hash.
     const FEED_COLUMNS = {
       case_feed_v: [
         'id',
@@ -301,7 +301,7 @@ describe('cases/schema.sql', () => {
         'restore_latest_at',
         'updated_at',
       ],
-      case_target_feed_v: ['id', 'case_id', 'entity_type', 'entity_id', 'url', 'state', 'acted_at'],
+      case_target_feed_v: ['id', 'case_id', 'entity_type', 'entity_id', 'state', 'acted_at'],
     };
     const VIEWS = Object.keys(FEED_COLUMNS);
 

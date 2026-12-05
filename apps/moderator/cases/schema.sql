@@ -286,9 +286,9 @@ BEGIN
   END IF;
 END $$;
 
--- What internal tools may read of a case: its state and dates, and each target's item and url, as the
--- claim gave it. No submitter, statements, details, parties or messages, and of a target not who
--- uploaded it or its content hash. Not security_invoker: the views
+-- What internal tools may read of a case: its state and dates, and each target's item and state. No
+-- submitter, statements, details, parties or messages, and of a target not its url, who uploaded it or
+-- its content hash. Not security_invoker: the views
 -- read the closed tables with their owner's rights, so the read-only role needs no grant on them. A new
 -- column here is a new disclosure to that role; `cases-schema.pglite.test.ts` pins both lists.
 CREATE OR REPLACE VIEW case_feed_v AS
@@ -298,7 +298,7 @@ CREATE OR REPLACE VIEW case_feed_v AS
   FROM case_record;
 
 CREATE OR REPLACE VIEW case_target_feed_v AS
-  SELECT id, case_id, entity_type, entity_id, url, state, acted_at
+  SELECT id, case_id, entity_type, entity_id, state, acted_at
   FROM case_target;
 
 REVOKE ALL ON process_definition, process_definition_version, case_record, case_target, case_event,
