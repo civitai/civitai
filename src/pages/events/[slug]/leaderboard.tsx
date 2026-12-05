@@ -7,6 +7,7 @@ import {
   TreeFarmCelebrationBoard,
 } from '~/components/Events/TreeFarm/TreeFarmCelebrationBoard';
 import styles from '~/components/Events/TreeFarm/TreeFarm.module.scss';
+import { CelebrationOptInGate } from '~/components/Events/TreeFarm/TreeFarmLeaderboardPreview';
 import type { TreeFarmBoard } from '~/components/Events/TreeFarm/tree-farm.types';
 import { TREE_FARM_EVENT } from '~/components/Events/TreeFarm/tree-farm.types';
 import { Meta } from '~/components/Meta/Meta';
@@ -51,9 +52,13 @@ function TreeFarmLeaderboard() {
         </Button>
         <h1 className="m-0 text-3xl font-extrabold">Tree Farm celebration board</h1>
         <Text c="dimmed">Thank you to everyone hanging ornaments and helping trees ship.</Text>
-        <div className={clsx(styles.surface, 'flex flex-col gap-3 rounded-2xl p-4')}>
-          <TreeFarmBoardTabs board={board} onChange={setBoard} />
-          <TreeFarmCelebrationBoard board={board} limit={LIMIT} signedIn={!!currentUser} />
+        <div
+          className={clsx(styles.surface, 'flex flex-col gap-3 overflow-hidden rounded-2xl p-4')}
+        >
+          <CelebrationOptInGate signedIn={!!currentUser}>
+            <TreeFarmBoardTabs board={board} onChange={setBoard} />
+            <TreeFarmCelebrationBoard board={board} limit={LIMIT} signedIn={!!currentUser} />
+          </CelebrationOptInGate>
         </div>
       </Container>
     </>
