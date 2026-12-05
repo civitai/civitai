@@ -286,7 +286,7 @@ describe('getUserWithProfile — an unbanned user', () => {
   });
 });
 
-// banned-profile policy: a banned account's profile text and announcements are hidden from everyone but the owner and moderators; their media stays.
+// banned-profile policy: see hideForBannedOwner in src/shared/utils/banned-profile.ts (#11725).
 describe('getUserWithProfile — a banned user', () => {
   beforeEach(() =>
     setProfile({ location: 'somewhere' }, { bannedAt: new Date('2026-03-03T00:00:00Z') })

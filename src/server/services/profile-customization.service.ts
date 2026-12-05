@@ -243,7 +243,7 @@ export async function getProfileAbout({
     where: { userId },
     select: { about: true, pinnedItems: true, user: { select: { bannedAt: true } } },
   });
-  // Pinned items are the user's media, which a ban leaves up.
+  // Pinned items stay visible for a banned user; only the About text is hidden.
   const hideAbout = hideForBannedOwner({
     bannedAt: profile?.user.bannedAt,
     isOwner: sameUser,

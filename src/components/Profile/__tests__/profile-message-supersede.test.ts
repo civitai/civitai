@@ -26,7 +26,7 @@ describe('shouldShowProfileMessage', () => {
     ).toBe(false);
   });
 
-  // banned-profile policy: a banned account's profile text and announcements are hidden from everyone but the owner and moderators; their media stays.
+  // banned-profile policy: see hideForBannedOwner in src/shared/utils/banned-profile.ts (#11725).
   it('hides the banner for a banned user, as it hides the rest of the profile', () => {
     expect(
       shouldShowProfileMessage({

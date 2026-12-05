@@ -1,4 +1,8 @@
-/** banned-profile policy. Who still sees a banned user's own words (profile text, About, announcements): them and moderators. */
+/**
+ * banned-profile policy (#11725): a banned account's profile banner, bio, location, About text,
+ * cover image and creator announcements are hidden from everyone but the owner and moderators.
+ * Pinned items, showcase sections and the profile theme stay visible.
+ */
 export const seesBannedUserText = ({
   isOwner,
   isModerator,
