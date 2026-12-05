@@ -23,6 +23,7 @@ CREATE TYPE "ModelType" AS ENUM ('Checkpoint', 'TextualInversion', 'Hypernetwork
   'ComfyWorkflows', 'Detection', 'VisionLanguage', 'CLIP', 'LLM', 'Other');
 CREATE TYPE "CheckpointType" AS ENUM ('Trained', 'Merge');
 CREATE TYPE "CommercialUse" AS ENUM ('None', 'Image', 'RentCivit', 'Rent', 'Sell', 'SellMerge');
+CREATE TYPE "ModelUsageControl" AS ENUM ('Download', 'Generation', 'InternalGeneration', 'ExternalGeneration');
 CREATE TYPE "TrainingStatus" AS ENUM ('Pending', 'Submitted', 'Paused', 'Denied', 'Processing', 'InReview', 'Failed', 'Approved', 'Expired');
 CREATE TYPE "PaidAccessEntityType" AS ENUM ('ModelVersion', 'ComicChapter');
 CREATE TYPE "SaleDiscountType" AS ENUM ('Fixed', 'Percent');
@@ -219,7 +220,8 @@ CREATE TABLE "ModelVersion" (
   availability           "Availability" NOT NULL DEFAULT 'Public',
   "nsfwLevel"            integer NOT NULL DEFAULT 0,
   description            text,
-  "trainedWords"         text[]
+  "trainedWords"         text[],
+  "usageControl"         "ModelUsageControl" NOT NULL DEFAULT 'Download'
 );
 
 -- dataForModelsCache's lookup: the hashes (a view in the app's database), generation coverage and

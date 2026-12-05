@@ -51,7 +51,7 @@ const (
 	goldenMinAsPosts  = 37
 	goldenMinV1       = 55
 	goldenMinInfinite = 177
-	goldenMinModels   = 74
+	goldenMinModels   = 79
 	goldenIssuer      = "https://auth.example.test"
 	goldenCookieName  = "__Secure-civ-token"
 )
@@ -122,6 +122,9 @@ type goldenFixture struct {
 		ServeHidePaid bool `json:"serveHidePaid"`
 		// ServePrice is FEED_GO_GETALL_SERVE_PRICE (absent: off, a price range falls back).
 		ServePrice bool `json:"servePrice"`
+		// ServeInputDownloadable is FEED_GO_GETALL_SERVE_INPUT_DOWNLOADABLE (absent: off, a truthy
+		// `downloadable` falls back).
+		ServeInputDownloadable bool `json:"serveInputDownloadable"`
 		// ServeInputNewCreators and ServePublishedRange are FEED_GO_GETALL_SERVE_INPUT_NEW_CREATORS and
 		// FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE (model-getall/; absent: off, `newCreators` or a
 		// published range falls back).
@@ -459,6 +462,11 @@ type goldenDB struct {
 		// is not in the statement), whether the free-version arm is ORed in (no minimum) and whether
 		// both arms hold the versions to Public (publicOnly).
 		Price *goldenPriceFilter `json:"price"`
+		// Downloadable is the Download Available filter Node adds (absent: none): whether its
+		// version must also be Public (publicOnly).
+		Downloadable *struct {
+			PublicOnly bool `json:"publicOnly"`
+		} `json:"downloadable"`
 	} `json:"modelPages"`
 	// UserFollows are the Follow rows of UserEngagement (userId, targetUserId) a model-getall fixture's
 	// `followed` read, and FollowsRead how many times Node read them (once per getModelsRaw call).
@@ -2624,6 +2632,10 @@ func newGoldenModelPG(t testing.TB, fx *goldenFixture) *goldenModelPG {
 			if err := goldenCheckPrice(page.Price, sql, args); err != nil {
 				return nil, fmt.Errorf("golden: page %d: %w", g.pages, err)
 			}
+			wantDownloadable, downloadablePublic := page.Downloadable != nil, page.Downloadable != nil && page.Downloadable.PublicOnly
+			if err := goldenCheckDownloadable(wantDownloadable, downloadablePublic, sql); err != nil {
+				return nil, fmt.Errorf("golden: page %d: %w", g.pages, err)
+			}
 			rows := make([][]any, len(page.Rows))
 			for i, r := range page.Rows {
 				rows[i] = r.row()
@@ -3060,6 +3072,37 @@ func goldenCheckPrice(want *goldenPriceFilter, sql string, args []any) error {
 	return nil
 }
 
+// The Download Available clause (getModelsRaw's `if (downloadable)`, civitai#11689), whitespace
+// collapsed: its head, and the Public hold that follows the usageControl test under publicOnly.
+const (
+	goldenDownloadableHead   = `EXISTS ( SELECT 1 FROM "ModelVersion" dmv WHERE dmv."modelId" = m.id AND dmv.status = 'Published'::"ModelStatus" AND dmv."usageControl" = 'Download'::"ModelUsageControl"`
+	goldenDownloadablePublic = goldenDownloadableHead + ` AND dmv.availability = 'Public'::"Availability" )`
+	goldenDownloadablePlain  = goldenDownloadableHead + ` )`
+)
+
+// goldenCheckDownloadable checks a page query against the Download Available filter Node built: none
+// in Node, no usageControl test in feed-go's query; else the clause in every keyset branch, held to
+// Public versions exactly when Node's is.
+func goldenCheckDownloadable(want, publicOnly bool, sql string) error {
+	flat := goldenPriceWhitespc.ReplaceAllString(sql, " ")
+	if !want {
+		if strings.Contains(flat, `"usageControl"`) {
+			return errors.New("node has no downloadable filter; feed-go's page query tests usageControl")
+		}
+		return nil
+	}
+	branches := 1
+	if strings.Contains(flat, "UNION ALL") {
+		branches = 2
+	}
+	public, plain := strings.Count(flat, goldenDownloadablePublic), strings.Count(flat, goldenDownloadablePlain)
+	if publicOnly && (public != branches || plain != 0) || !publicOnly && (plain != branches || public != 0) {
+		return fmt.Errorf("node's downloadable clause (Public only %v) is in each of %d branch(es); feed-go's has %d held to Public, %d not",
+			publicOnly, branches, public, plain)
+	}
+	return nil
+}
+
 // goldenCheckIDFilter checks a page's id filter against what Node bound: none in Node, none in
 // feed-go's query; else every copy of the clause (each keyset branch repeats the WHERE) binds exactly
 // Node's ids, in Node's order.
@@ -3151,7 +3194,7 @@ func goldenSetupModelsMode(t testing.TB, fx *goldenFixture, writeBack bool) *gol
 			VisibleDecorationEvents: events,
 			Ports: modelfeed.Ports{IDs: fx.Config.ServeInputIDs, Followed: fx.Config.ServeInputFollowed, HidePaid: fx.Config.ServeHidePaid,
 				NewCreators: fx.Config.ServeInputNewCreators, PublishedRange: fx.Config.ServePublishedRange,
-				Price: fx.Config.ServePrice},
+				Price: fx.Config.ServePrice, Downloadable: fx.Config.ServeInputDownloadable},
 			ServeUserCosmeticsMiss: fx.Config.ServeUserCosmeticsMiss,
 			ServeMembershipMiss:    fx.Config.ServeMembershipMiss,
 		},
