@@ -656,13 +656,24 @@ describe('preserveGeneratorEvidence', () => {
       };
       const inputRow = (over: Record<string, unknown> = {}) =>
         row({ kind: 'input', imageId: SOURCE, objectKey: SOURCE_COPY, stepName: 'video', ...over });
-      const manifestOf = (...rows: string[]) => Buffer.from(rows.join('\n') + '\n');
+      // A run that read the stored workflows ends its manifest with this counts row.
+      const countsRow = (unrecognized = 0) =>
+        JSON.stringify({
+          case: 'case-a',
+          userId: USER,
+          kind: 'run',
+          status: 'counts',
+          counts: { 'input:unrecognized-shape': unrecognized },
+        });
+      const manifestOf = (...rows: string[]) =>
+        Buffer.from([...rows, countsRow()].join('\n') + '\n');
       const preserveRun = (store: EvidenceStore) =>
         preserveGeneratorEvidence(
           { userId: USER, moderatorId: 1, workflowIds: [], triggers: [], manifestKey: MANIFEST },
           { config, store }
         );
       const filedJob = () => createCsamReport.mock.calls[0][0].details.generatedImages[0];
+      const filedIds = () => filedJob().blobs.map((blob: { blobId: string }) => blob.blobId);
 
       beforeEach(() => {
         const served = vi.mocked(globalThis.fetch).getMockImplementation()!;
@@ -680,7 +691,7 @@ describe('preserveGeneratorEvidence', () => {
           [SOURCE_COPY]: bytes,
         });
 
-        await preserveRun(store);
+        const result = await preserveRun(store);
 
         const job = filedJob();
         expect(job.blobs).toEqual([
@@ -692,9 +703,13 @@ describe('preserveGeneratorEvidence', () => {
             evidenceKey: SOURCE_COPY,
             stepName: 'video',
             derivedOutputIds: [OUTPUT],
+            fromManifest: true,
           }),
         ]);
+        expect(job.blobs[0].fromManifest).toBeUndefined();
         expect(job.storedInputs).toBe('from-manifest');
+        expect(job.inputsNotAdopted).toBeUndefined();
+        expect(result.counts).toEqual({ preserved: 2 });
         expect(fetched.filter((path) => path.includes(SOURCE))).toEqual([]);
         expect(store.upload).not.toHaveBeenCalled();
       });
@@ -712,8 +727,22 @@ describe('preserveGeneratorEvidence', () => {
         ]);
       });
 
+      it('files an input two steps used once, under the first step that named it', async () => {
+        const store = memoryStore({
+          [MANIFEST]: manifestOf(row(), inputRow(), inputRow({ stepName: 'upscale' })),
+          [COPY]: bytes,
+          [SOURCE_COPY]: bytes,
+        });
+
+        await preserveRun(store);
+
+        const inputs = filedJob().blobs.filter((blob: { role: string }) => blob.role === 'input');
+        expect(inputs).toEqual([expect.objectContaining({ blobId: SOURCE, stepName: 'video' })]);
+      });
+
       it.each([
-        ['its copy no longer reads back as recorded', {}, Buffer.from('other bytes!!!')],
+        ['its copy holds other bytes of the same length', {}, Buffer.from('other bytes!!!')],
+        ['its copy is a different length', {}, Buffer.from('short')],
         ['the run did not copy it', { status: 'blocked-listed', objectKey: undefined }, bytes],
       ])('leaves out and counts an input when %s, and never fetches it', async (_, over, held) => {
         const store = memoryStore({
@@ -724,10 +753,112 @@ describe('preserveGeneratorEvidence', () => {
 
         const result = await preserveRun(store);
 
-        expect(filedJob().blobs.map((blob: { blobId: string }) => blob.blobId)).toEqual([OUTPUT]);
+        expect(filedIds()).toEqual([OUTPUT]);
+        expect(filedJob()).toMatchObject({
+          storedInputs: 'from-manifest-partial',
+          inputsNotAdopted: 1,
+        });
         expect(result.counts['declared inputs not adopted']).toBe(1);
         expect(fetched.filter((path) => path.includes(SOURCE))).toEqual([]);
         expect(store.upload).not.toHaveBeenCalled();
+      });
+
+      it('reads a workflow the run covered with no input rows as read, when the run read stored inputs', async () => {
+        const store = memoryStore({ [MANIFEST]: manifestOf(row()), [COPY]: bytes });
+
+        const result = await preserveRun(store);
+
+        expect(filedJob().storedInputs).toBe('from-manifest');
+        expect(Object.keys(result.counts)).toEqual(['preserved']);
+      });
+
+      it('says the inputs were not read when the manifest comes from a run that did not read them', async () => {
+        const store = memoryStore({
+          [MANIFEST]: Buffer.from([row(), inputRow()].join('\n') + '\n'),
+          [COPY]: bytes,
+          [SOURCE_COPY]: bytes,
+        });
+
+        const result = await preserveRun(store);
+
+        expect(filedJob().storedInputs).toBe('not-read-manifest-without-inputs');
+        expect(
+          result.counts['workflows whose stored inputs were not read (manifest has no input rows)']
+        ).toBe(1);
+      });
+
+      it('counts the inputs of a workflow the preserve did not read', async () => {
+        const otherUsers = `${USER + 1}-20261101000000000000`;
+        const store = memoryStore({
+          [MANIFEST]: manifestOf(
+            row(),
+            inputRow({ workflowId: otherUsers }),
+            inputRow({ workflowId: otherUsers, stepName: 'upscale' })
+          ),
+          [COPY]: bytes,
+          [SOURCE_COPY]: bytes,
+        });
+
+        const result = await preserveRun(store);
+
+        expect(filedIds()).toEqual([OUTPUT]);
+        expect(createCsamReport.mock.calls[0][0].details.generatedImages).toHaveLength(1);
+        expect(result.counts['declared inputs of workflows not read']).toBe(1);
+      });
+
+      it.each([
+        ['longer than 200 characters', 'a'.repeat(201)],
+        ['outside the safe characters', 'step<b>'],
+      ])('drops and counts a step name %s, and keeps the input', async (_, stepName) => {
+        const store = memoryStore({
+          [MANIFEST]: manifestOf(row(), inputRow({ stepName })),
+          [COPY]: bytes,
+          [SOURCE_COPY]: bytes,
+        });
+
+        const result = await preserveRun(store);
+
+        const input = filedJob().blobs[1];
+        expect(input).toMatchObject({ blobId: SOURCE, status: 'preserved' });
+        expect(input.stepName).toBeUndefined();
+        expect(result.counts['declared input step names dropped']).toBe(1);
+      });
+
+      it('keeps a step name of exactly 200 safe characters', async () => {
+        const stepName = 'a'.repeat(200);
+        const store = memoryStore({
+          [MANIFEST]: manifestOf(row(), inputRow({ stepName })),
+          [COPY]: bytes,
+          [SOURCE_COPY]: bytes,
+        });
+
+        const result = await preserveRun(store);
+
+        expect(filedJob().blobs[1].stepName).toBe(stepName);
+        expect(result.counts['declared input step names dropped']).toBeUndefined();
+      });
+
+      it('counts an input row whose key is not a blob key, and files nothing for it', async () => {
+        const store = memoryStore({
+          [MANIFEST]: manifestOf(row(), inputRow({ imageId: '../escape.png' })),
+          [COPY]: bytes,
+        });
+
+        const result = await preserveRun(store);
+
+        expect(filedIds()).toEqual([OUTPUT]);
+        expect(result.counts['declared inputs with an invalid key']).toBe(1);
+      });
+
+      it('carries the count of inputs the run found at a path it does not recognise', async () => {
+        const store = memoryStore({
+          [MANIFEST]: Buffer.from([row(), countsRow(3)].join('\n') + '\n'),
+          [COPY]: bytes,
+        });
+
+        const result = await preserveRun(store);
+
+        expect(result.counts['stored inputs at a path the run does not recognise']).toBe(3);
       });
     });
   });
@@ -741,6 +872,42 @@ describe('preserveGeneratorEvidence', () => {
     const job = createCsamReport.mock.calls[0][0].details.generatedImages[0];
     expect(job.storedInputs).toBe('not-read-no-manifest');
     expect(result.counts['workflows whose stored inputs were not read (no manifest)']).toBe(1);
+  });
+
+  it('shows on the review page whether stored inputs were read, and which files only a manifest names', async () => {
+    dbMock.dbWrite.csamReport.findFirst.mockResolvedValueOnce({
+      id: 3,
+      createdAt: new Date(),
+      reportedById: 1,
+      details: {
+        generatorEvidence: { version: 1 },
+        generatedImages: [
+          {
+            jobId: WORKFLOW,
+            source: 'workflow',
+            workflowId: WORKFLOW,
+            storedInputs: 'from-manifest-partial',
+            inputsNotAdopted: 2,
+            blobs: [
+              { blobId: OUTPUT, role: 'output', status: 'preserved' },
+              { blobId: INPUT, role: 'input', status: 'preserved', fromManifest: true },
+            ],
+          },
+        ],
+      },
+    } as never);
+    dbMock.dbWrite.modActivity.findMany.mockResolvedValueOnce([] as never);
+
+    const page = await getGeneratorEvidenceReport(USER, 1);
+
+    expect(page?.jobs[0]).toMatchObject({
+      storedInputs: 'from-manifest-partial',
+      inputsNotAdopted: 2,
+    });
+    expect(page?.jobs[0].blobs.map((blob) => [blob.blobId, blob.fromManifest])).toEqual([
+      [OUTPUT, undefined],
+      [INPUT, true],
+    ]);
   });
 
   describe('approving a report', () => {
@@ -934,6 +1101,25 @@ describe('preserveGeneratorEvidence', () => {
         expect.objectContaining({ evidenceKey: OLD_KEY, sha256: 'b'.repeat(64), byId: 2 }),
       ]);
       expect(written().generatorEvidence).toMatchObject({ approvedAt: null });
+    });
+
+    it('refuses to re-copy a file only a manifest names, without fetching it', async () => {
+      const onlyManifest = report();
+      onlyManifest.generatedImages[0].blobs[1] = {
+        ...onlyManifest.generatedImages[0].blobs[1],
+        fromManifest: true,
+      } as (typeof onlyManifest.generatedImages)[0]['blobs'][1];
+      dbMock.dbWrite.csamReport.findFirst.mockResolvedValueOnce({ details: onlyManifest } as never);
+      const store = memoryStore();
+
+      await expect(
+        recopyGeneratorEvidenceFile(
+          { reportId: 3, userId: USER, moderatorId: 2, blobId: INPUT },
+          { config, store }
+        )
+      ).rejects.toThrow(/only a preserve run's manifest names this file/i);
+      expect(fetched).toEqual([]);
+      expect(store.upload).not.toHaveBeenCalled();
     });
 
     it('does not undo an exclusion made while the file was being copied', async () => {

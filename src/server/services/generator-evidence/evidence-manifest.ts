@@ -23,6 +23,8 @@ const RESERVED_PREFIXES = new Set(['external-reports', 'generator-evidence']);
 
 const str = (value: unknown) => (typeof value === 'string' && value ? value : undefined);
 const int = (value: unknown) => (Number.isInteger(value) ? (value as number) : undefined);
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === 'object' && !Array.isArray(value);
 
 /** The user a manifest key is filed under, or null when the key is not a manifest's. */
 export function manifestUserId(key: string) {
@@ -55,10 +57,15 @@ const tooLarge = () =>
 /** An input of one of the run's workflows, as the run read it from the stored workflow. */
 export type DeclaredInput = { workflowId: string; blobId: string; stepName?: string };
 
+// A step name is free text from the run; anything longer or wider than this is not kept.
+const STEP_NAME = /^[A-Za-z0-9 ._:-]{1,200}$/;
+
 /**
  * What a preserve run's manifest offers for one user: the copies it made, by blob id, the
  * workflows and triggers it covered, and the inputs it found in those workflows. Only rows for that
  * user whose copy sits under the manifest's own folder count; nothing is trusted until it is read back.
+ * `storedInputs` is set only by a run that read the stored workflows: its counts row says how many
+ * input keys it found at a path it does not recognise.
  */
 export function parseManifest(text: string, key: string, userId: number) {
   const scope = manifestUserId(key);
@@ -67,6 +74,8 @@ export function parseManifest(text: string, key: string, userId: number) {
   const workflowIds = new Set<string>();
   const triggers = new Map<string, TriggerRef>();
   const inputs: DeclaredInput[] = [];
+  const dropped = { invalidKey: 0, stepName: 0 };
+  let storedInputs: { unrecognized: number } | undefined;
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let row: Record<string, unknown>;
@@ -83,10 +92,23 @@ export function parseManifest(text: string, key: string, userId: number) {
     if (restrictionId && index !== undefined && index >= 0)
       triggers.set(`${restrictionId}:${index}`, { restrictionId, index });
 
+    if (row.kind === 'run' && row.status === 'counts' && isRecord(row.counts)) {
+      const unrecognized = int(row.counts['input:unrecognized-shape']);
+      if (unrecognized !== undefined && unrecognized >= 0) storedInputs = { unrecognized };
+    }
+
     const imageId = str(row.imageId);
-    if (row.kind === 'input' && workflowId && imageId && isBlobKey(imageId)) {
-      const stepName = str(row.stepName);
-      inputs.push({ workflowId, blobId: imageId, ...(stepName && { stepName }) });
+    // An external input has no key, and is not this run's to declare.
+    if (row.kind === 'input' && workflowId && imageId) {
+      if (!isBlobKey(imageId)) dropped.invalidKey++;
+      else {
+        let stepName = str(row.stepName);
+        if (stepName && !STEP_NAME.test(stepName)) {
+          dropped.stepName++;
+          stepName = undefined;
+        }
+        inputs.push({ workflowId, blobId: imageId, ...(stepName && { stepName }) });
+      }
     }
     const objectKey = str(row.objectKey);
     const sha256 = str(row.sha256);
@@ -99,7 +121,14 @@ export function parseManifest(text: string, key: string, userId: number) {
     if (!EVIDENCE_MEDIA_TYPES.has(contentType.toLowerCase())) continue;
     copies.set(imageId, { objectKey, sha256, bytes, contentType });
   }
-  return { copies, workflowIds: [...workflowIds], triggers: [...triggers.values()], inputs };
+  return {
+    copies,
+    workflowIds: [...workflowIds],
+    triggers: [...triggers.values()],
+    inputs,
+    dropped,
+    storedInputs,
+  };
 }
 
 /** A manifest's copy of one blob, if it still reads back as recorded; null means copy it afresh. */

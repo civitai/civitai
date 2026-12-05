@@ -35,8 +35,16 @@ export type StoredEvidenceJob = Omit<EvidenceJob, 'refs'> & {
    * For a workflow: whether its inputs as the stored workflow holds them were read. The orchestrator's
    * read of a workflow can leave them out, and only a preserve run's manifest carries them.
    */
-  storedInputs?: 'from-manifest' | 'not-read-no-manifest';
+  storedInputs?: StoredInputs;
+  /** For a workflow: the inputs its manifest declared that are not in the report. */
+  inputsNotAdopted?: number;
 };
+
+export type StoredInputs =
+  | 'from-manifest'
+  | 'from-manifest-partial'
+  | 'not-read-no-manifest'
+  | 'not-read-manifest-without-inputs';
 
 export type GeneratorEvidenceDetails = {
   generatedImages: StoredEvidenceJob[];

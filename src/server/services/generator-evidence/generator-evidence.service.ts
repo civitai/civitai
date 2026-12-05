@@ -25,6 +25,7 @@ import { CsamReportType } from '~/shared/utils/prisma/enums';
 import type {
   GeneratorEvidenceDetails,
   StoredEvidenceJob,
+  StoredInputs,
   TriggerRef,
 } from '~/server/services/generator-evidence/evidence-meta';
 import type {
@@ -190,12 +191,17 @@ async function loadJobs(deps: PreserveDeps, input: PreserveInput) {
 /**
  * Adds the inputs a preserve run's manifest found in the stored workflows and the orchestrator's read
  * left out. They join after each workflow's own files, so a file the workflow produced stays its output.
+ * `unread` counts the declared inputs of workflows this preserve did not read (refused or not found).
  */
 function addDeclaredInputs(jobs: EvidenceJob[], declared: DeclaredInput[]) {
   const byWorkflow = new Map<string, DeclaredInput[]>();
   for (const d of declared)
     byWorkflow.set(d.workflowId, [...(byWorkflow.get(d.workflowId) ?? []), d]);
   const added = new Set<EvidenceRef>();
+  const read = new Set(jobs.flatMap((job) => (job.source === 'workflow' ? [job.jobId] : [])));
+  let unread = 0;
+  for (const [workflowId, inputs] of byWorkflow)
+    if (!read.has(workflowId)) unread += new Set(inputs.map((d) => d.blobId)).size;
   for (const job of jobs) {
     if (job.source !== 'workflow') continue;
     const have = new Set(job.refs.flatMap((r) => (r.kind === 'blob' ? [r.blobId] : [])));
@@ -212,8 +218,15 @@ function addDeclaredInputs(jobs: EvidenceJob[], declared: DeclaredInput[]) {
       added.add(ref);
     }
   }
-  return added;
+  return { added, unread };
 }
+
+const DECLARED_COUNTS = {
+  unread: 'declared inputs of workflows not read',
+  invalidKey: 'declared inputs with an invalid key',
+  stepName: 'declared input step names dropped',
+  unrecognized: 'stored inputs at a path the run does not recognise',
+} as const;
 
 const jobKeyFor = (job: Pick<EvidenceJob, 'jobId' | 'source'>) =>
   job.source === 'workflow' ? job.jobId : job.jobId.replace(/:/g, '-');
@@ -229,6 +242,8 @@ export async function preserveGeneratorEvidence(
   let copies = new Map<string, AdoptableCopy>();
   let declared: DeclaredInput[] = [];
   const manifestWorkflows = new Set<string>();
+  let readStored = false;
+  const declaredCounts: Record<string, number> = {};
   if (input.manifestKey) {
     const manifest = parseManifest(
       await readManifest(deps.store, input.manifestKey, input.userId),
@@ -238,6 +253,10 @@ export async function preserveGeneratorEvidence(
     copies = manifest.copies;
     declared = manifest.inputs;
     for (const workflowId of manifest.workflowIds) manifestWorkflows.add(workflowId);
+    readStored = !!manifest.storedInputs;
+    declaredCounts[DECLARED_COUNTS.invalidKey] = manifest.dropped.invalidKey;
+    declaredCounts[DECLARED_COUNTS.stepName] = manifest.dropped.stepName;
+    declaredCounts[DECLARED_COUNTS.unrecognized] = manifest.storedInputs?.unrecognized ?? 0;
     input = {
       ...input,
       workflowIds: [...input.workflowIds, ...manifest.workflowIds],
@@ -251,14 +270,16 @@ export async function preserveGeneratorEvidence(
       message: `This request covers ${workflowCount} workflows; at most ${MAX_WORKFLOWS_PER_PRESERVE} can be preserved at once. Preserve them in batches of ${MAX_WORKFLOWS_PER_PRESERVE} or fewer; filing a whole preserve run's manifest larger than that is not available yet.`,
     });
   const { jobs, refused } = await loadJobs(deps, input);
-  const declaredRefs = addDeclaredInputs(jobs, declared);
+  const { added: declaredRefs, unread } = addDeclaredInputs(jobs, declared);
+  declaredCounts[DECLARED_COUNTS.unread] = unread;
+  for (const [key, n] of Object.entries(declaredCounts)) if (!n) delete declaredCounts[key];
   const fileCount = jobs.reduce((n, job) => n + job.refs.length, 0);
   if (fileCount > MAX_FILES_PER_PRESERVE)
     throw new TRPCError({
       code: 'BAD_REQUEST',
       message: `This request covers ${fileCount} files; at most ${MAX_FILES_PER_PRESERVE} can be preserved at once. Pick fewer workflows or triggers.`,
     });
-  if (!jobs.length) return { reportId: null, refused, counts: {} as Record<string, number> };
+  if (!jobs.length) return { reportId: null, refused, counts: declaredCounts };
 
   const pending = await dbWrite.csamReport.findFirst({
     where: generatorEvidenceReportWhere(input.userId),
@@ -280,15 +301,18 @@ export async function preserveGeneratorEvidence(
     );
     const read = await Promise.all(job.refs.map((ref) => limit(() => storedBlobFor(ref))));
     const blobs = read.filter((blob): blob is StoredEvidenceBlob => !!blob);
-    notAdopted += read.length - blobs.length;
+    const missing = read.length - blobs.length;
+    notAdopted += missing;
     const { refs: _refs, ...rest } = job;
-    stored.push({
-      ...rest,
-      blobs,
-      ...(job.source === 'workflow' && {
-        storedInputs: manifestWorkflows.has(job.jobId) ? 'from-manifest' : 'not-read-no-manifest',
-      }),
-    });
+    stored.push({ ...rest, blobs, ...(job.source === 'workflow' && storedInputsOf(job, missing)) });
+
+    function storedInputsOf(job: EvidenceJob, missing: number) {
+      let storedInputs: StoredInputs;
+      if (!manifestWorkflows.has(job.jobId)) storedInputs = 'not-read-no-manifest';
+      else if (!readStored) storedInputs = 'not-read-manifest-without-inputs';
+      else storedInputs = missing ? 'from-manifest-partial' : 'from-manifest';
+      return { storedInputs, ...(missing > 0 && { inputsNotAdopted: missing }) };
+    }
 
     async function adoptFromManifest(ref: EvidenceRef & { kind: 'blob' }) {
       const copy = copies.get(ref.blobId);
@@ -325,10 +349,12 @@ export async function preserveGeneratorEvidence(
           ...(ref.stepName && { stepName: ref.stepName }),
         };
       else if (declaredRefs.has(ref)) {
-        // Only the run's own copy, read back as recorded: a declared input is never fetched.
-        const adopted = keptAs(ref) ?? (await adoptFromManifest(ref));
+        // A copy the report already holds, or the run's own copy read back as recorded: a declared
+        // input is never fetched.
+        const kept = keptAs(ref);
+        const adopted = kept ?? (await adoptFromManifest(ref));
         if (!adopted) return null;
-        blob = adopted;
+        blob = kept ?? { ...adopted, fromManifest: true };
       } else
         blob =
           keptAs(ref) ??
@@ -353,9 +379,15 @@ export async function preserveGeneratorEvidence(
   const counts: Record<string, number> = {};
   for (const job of stored)
     for (const blob of job.blobs) counts[blob.status] = (counts[blob.status] ?? 0) + 1;
-  const notRead = stored.filter((job) => job.storedInputs === 'not-read-no-manifest').length;
-  if (notRead) counts['workflows whose stored inputs were not read (no manifest)'] = notRead;
+  const notRead = (why: StoredInputs) => stored.filter((job) => job.storedInputs === why).length;
+  const noManifest = notRead('not-read-no-manifest');
+  if (noManifest) counts['workflows whose stored inputs were not read (no manifest)'] = noManifest;
+  const oldManifest = notRead('not-read-manifest-without-inputs');
+  if (oldManifest)
+    counts['workflows whose stored inputs were not read (manifest has no input rows)'] =
+      oldManifest;
   if (notAdopted) counts['declared inputs not adopted'] = notAdopted;
+  Object.assign(counts, declaredCounts);
 
   const details: GeneratorEvidenceDetails = {
     generatedImages: stored,
@@ -398,6 +430,7 @@ export async function getGeneratorEvidenceReport(userId: number, viewerId: numbe
       workflowId: job.workflowId,
       restrictionId: job.restrictionId,
       storedInputs: job.storedInputs,
+      inputsNotAdopted: job.inputsNotAdopted,
       dateTime: job.dateTime,
       prompt: job.prompt,
       negativePrompt: job.negativePrompt,
@@ -411,6 +444,7 @@ export async function getGeneratorEvidenceReport(userId: number, viewerId: numbe
         bytes: blob.bytes,
         contentType: blob.contentType,
         refreshedAt: blob.refreshedAt,
+        fromManifest: blob.fromManifest,
         viewed: viewed.has(blob.blobId),
         viewedByMe: viewed.get(blob.blobId)?.includes(viewerId) ?? false,
       })),
@@ -550,6 +584,15 @@ export async function recopyGeneratorEvidenceFile(
     throw new TRPCError({
       code: 'BAD_REQUEST',
       message: 'Only a generator file still in the report can be copied again.',
+    });
+  const uses = report.details.generatedImages.flatMap((j) =>
+    j.blobs.filter((b) => b.blobId === input.blobId)
+  );
+  if (uses.every((b) => b.fromManifest))
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message:
+        "Only a preserve run's manifest names this file, so it is not fetched from the generator.",
     });
 
   const now = deps.now?.() ?? new Date();

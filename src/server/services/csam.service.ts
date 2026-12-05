@@ -149,10 +149,21 @@ function foldGeneratedImages(stored: unknown, added: GeneratedImagesEntry[] | un
     const kept = byJob.get(entry.jobId);
     const blobs = (value: unknown) => (Array.isArray(value) ? value : undefined);
     if (!kept) byJob.set(entry.jobId, entry);
-    else kept.blobs = foldBlobs(blobs(kept.blobs), blobs(entry.blobs));
+    else {
+      kept.blobs = foldBlobs(blobs(kept.blobs), blobs(entry.blobs));
+      // The fullest read of a workflow's stored inputs stands: a later preserve can add them, not unread them.
+      if (storedInputsRank(entry.storedInputs) >= storedInputsRank(kept.storedInputs)) {
+        if (entry.storedInputs !== undefined) kept.storedInputs = entry.storedInputs;
+        if (entry.inputsNotAdopted === undefined) delete kept.inputsNotAdopted;
+        else kept.inputsNotAdopted = entry.inputsNotAdopted;
+      }
+    }
   }
   return [...byJob.values(), ...loose];
 }
+
+const storedInputsRank = (value: unknown) =>
+  value === 'from-manifest' ? 3 : value === 'from-manifest-partial' ? 2 : value ? 1 : 0;
 
 /** The new form's answers win, except that a real-minor depiction is never downgraded. */
 function foldDetails(

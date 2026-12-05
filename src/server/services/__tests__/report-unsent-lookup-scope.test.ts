@@ -629,6 +629,86 @@ describe('a second report folded into an unsent one', () => {
     expect(details.generatorEvidence.approvedAt).toBeNull();
   });
 
+  it.each([
+    [
+      'a later read adds what an earlier one missed',
+      'not-read-no-manifest',
+      undefined,
+      'from-manifest',
+      undefined,
+      ['from-manifest', undefined],
+    ],
+    [
+      'a later preserve without a manifest does not unread them',
+      'from-manifest',
+      undefined,
+      'not-read-no-manifest',
+      undefined,
+      ['from-manifest', undefined],
+    ],
+    [
+      'a complete read clears a partial one',
+      'from-manifest-partial',
+      2,
+      'from-manifest',
+      undefined,
+      ['from-manifest', undefined],
+    ],
+    [
+      'a partial read replaces no read',
+      'not-read-no-manifest',
+      undefined,
+      'from-manifest-partial',
+      1,
+      ['from-manifest-partial', 1],
+    ],
+  ])(
+    'keeps the fullest read of a workflow’s stored inputs: %s',
+    async (_, before, beforeMissing, after, afterMissing, expected) => {
+      const first = seed({
+        userId: 101,
+        type: 'GeneratedImage',
+        details: {
+          generatorEvidence: { version: 1 },
+          generatedImages: [
+            {
+              jobId: 'wf-a',
+              source: 'workflow',
+              storedInputs: before,
+              ...(beforeMissing && { inputsNotAdopted: beforeMissing }),
+              blobs: [],
+            },
+          ],
+        },
+      });
+
+      await createCsamReport({
+        userId: 101,
+        reportedById: MOD,
+        type: 'GeneratedImage',
+        details: {
+          generatorEvidence: { version: 1 },
+          generatedImages: [
+            {
+              jobId: 'wf-a',
+              source: 'workflow',
+              storedInputs: after as 'from-manifest',
+              ...(afterMissing && { inputsNotAdopted: afterMissing }),
+              blobs: [],
+            },
+          ],
+        },
+      });
+
+      const job = (
+        rows.find((r) => r.id === first.id)?.details as {
+          generatedImages: { storedInputs?: string; inputsNotAdopted?: number }[];
+        }
+      ).generatedImages[0];
+      expect([job.storedInputs, job.inputsNotAdopted]).toEqual(expected);
+    }
+  );
+
   describe('the producing job id of a generator file', () => {
     const JOB = 'job-1';
     const filing = (blobs: StoredEvidenceBlob[]) => ({

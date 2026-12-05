@@ -112,10 +112,13 @@ function FileActions({
   userId,
   reportId,
   blobId,
+  canRecopy,
 }: {
   userId: number;
   reportId: number;
   blobId: string;
+  /** False for a file only a preserve run's manifest names: it is never fetched from the generator. */
+  canRecopy: boolean;
 }) {
   const utils = trpc.useUtils();
   const [reason, setReason] = useState('');
@@ -132,14 +135,16 @@ function FileActions({
   return (
     <Stack gap={4}>
       <Group gap={4}>
-        <Button
-          size="compact-xs"
-          variant="light"
-          loading={recopy.isPending}
-          onClick={() => recopy.mutate({ userId, reportId, blobId })}
-        >
-          Re-copy from generator
-        </Button>
+        {canRecopy && (
+          <Button
+            size="compact-xs"
+            variant="light"
+            loading={recopy.isPending}
+            onClick={() => recopy.mutate({ userId, reportId, blobId })}
+          >
+            Re-copy from generator
+          </Button>
+        )}
         <Button
           size="compact-xs"
           variant="light"
@@ -223,6 +228,17 @@ function PendingReport({ userId }: { userId: number }) {
                   : `Restriction ${job.restrictionId} trigger`}
                 {job.dateTime ? ` · ${job.dateTime}` : ''}
               </Text>
+              {job.storedInputs && job.storedInputs !== 'from-manifest' && (
+                <Text size="xs" c="orange">
+                  {job.storedInputs === 'from-manifest-partial'
+                    ? `${
+                        job.inputsNotAdopted ?? 'Some'
+                      } input file(s) the preserve run found are not in this report.`
+                    : job.storedInputs === 'not-read-no-manifest'
+                    ? 'Input files were not read: this workflow was preserved without a preserve run manifest.'
+                    : 'Input files were not read: the preserve run manifest for this workflow has no input rows.'}
+                </Text>
+              )}
               {job.prompt && (
                 <Text size="sm">
                   <b>Prompt:</b> {job.prompt}
@@ -274,7 +290,12 @@ function PendingReport({ userId }: { userId: number }) {
                       </Text>
                     )}
                     {blob.status !== 'external' && blob.status !== 'excluded' && (
-                      <FileActions userId={userId} reportId={report.id} blobId={blob.blobId} />
+                      <FileActions
+                        userId={userId}
+                        reportId={report.id}
+                        blobId={blob.blobId}
+                        canRecopy={!blob.fromManifest}
+                      />
                     )}
                   </Stack>
                   {blob.status === 'preserved' && (
