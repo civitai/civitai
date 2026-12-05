@@ -206,8 +206,14 @@ func TestEngagedModelsBindsTheViewersID(t *testing.T) {
 	fx := loadEngagedModelsFixtures(t)[0]
 	reg := prometheus.NewRegistry()
 	s, _, _ := engagedModelsServer(t, reg, fx)
-	var got []any
+	// The two statements run concurrently (Serve), so the record is locked.
+	var (
+		mu  sync.Mutex
+		got []any
+	)
 	s.EngagedModels.Replica = &testkit.DB{Routes: []testkit.Route{{Match: "", Rows: func(args []any) (*testkit.Rows, error) {
+		mu.Lock()
+		defer mu.Unlock()
 		got = append(got, args[0])
 		return testkit.NewRows([]string{"modelId", "type"}), nil
 	}}}}
