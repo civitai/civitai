@@ -66,9 +66,10 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 ship. Each row has the player's showcase ornament, all three counts, and the ornaments they hold.
 The `tree-farm-boards` job writes all three counts to Redis every 2 minutes. "Owned" counts distinct
 Tree Farm ornaments from any source. Ornaments withheld from the shop or rated off the trees are
-left out of the count and the shelf. Players excluded from leaderboards are not listed. A sort lists
-only players whose count in it is above zero: a player who has placed no ornament is only on the
-owned sort, and one with no shipped tree is not on the trees sort.
+left out of the count and the shelf. Players excluded from leaderboards are not listed. All three
+sorts list the same players, everyone opted in who owns or has placed an ornament, with 0 for a
+count they lack. If the owned count fails, the job keeps the last owned counts of players who
+placed an ornament, and owners who placed none drop off until it recovers.
 
 Listing is opt-in, as on the team rosters: `treeFarm.setRosterOptIn` writes
 `settings.eventRosterOptIn[treefarm2026]`, and `treeFarm.getMyRosterOptIn` reads it back. An
