@@ -41,7 +41,7 @@ CREATE TABLE "User" (
   "profilePictureId" integer UNIQUE,
   -- source: placement.getRemixGalleryCardSummaries' storylines (internal/remixgallery/sql.go).
   "bannedAt"         timestamp(3),
-  -- source: placement.getRemixGalleryVisibility's owner score (internal/remixgallery/visibility_sql.go).
+  -- source: placement.getRemixGalleryVisibility's and placement.getSpace's owner score (internal/placement/reads.go).
   meta               jsonb DEFAULT '{}',
   -- source: modelVersion.donationGoal's creator opt-out (internal/donationgoal: SettingsSQL).
   settings           jsonb DEFAULT '{}'
@@ -286,7 +286,8 @@ CREATE TABLE "Placement" (
   data         jsonb NOT NULL DEFAULT '{}',
   status       text NOT NULL,
   "resolvedAt" timestamp(3),
-  -- source: placement.getRemixGalleryVisibility (internal/remixgallery/visibility_sql.go).
+  -- source: placement.getRemixGalleryVisibility (internal/remixgallery/visibility_sql.go); free also the
+  -- reserved free-slot count placement.getSpace reads (internal/placement/reads.go).
   "placerId"   integer NOT NULL DEFAULT 0,
   -- source: placement.getStickerPlacementsAndCounts (internal/stickerplacements).
   "ownerId"    integer NOT NULL DEFAULT 0,
@@ -481,13 +482,13 @@ CREATE TABLE "PlacementSpace" (
   "entityId"   integer NOT NULL,
   mode         text NOT NULL,
   settings     jsonb,
-  -- source: placement.getRemixGalleryVisibility (internal/remixgallery/visibility_sql.go).
+  -- source: placement.getRemixGalleryVisibility and placement.getSpace (internal/placement/reads.go).
   price        integer,
   "freeSlots"  integer
 );
 
--- placement.getRemixGalleryVisibility: the placement config, and the owner's subscriptions
--- (internal/remixgallery/visibility_sql.go).
+-- placement.getRemixGalleryVisibility and placement.getSpace: the placement config, and the owner's
+-- subscriptions (internal/placement/reads.go).
 CREATE TABLE "KeyValue" (
   key   text PRIMARY KEY,
   value jsonb NOT NULL

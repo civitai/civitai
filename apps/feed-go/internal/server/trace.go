@@ -143,6 +143,8 @@ func PublicEndpoint(path string) string {
 		return EndpointEngagedModels
 	case ProcedureDonationGoal:
 		return EndpointDonationGoal
+	case ProcedurePlacementSpace:
+		return EndpointPlacementSpace
 	}
 	return ""
 }
