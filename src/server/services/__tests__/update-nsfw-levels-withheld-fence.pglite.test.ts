@@ -19,7 +19,7 @@ import {
 const PRISMA = path.resolve(__dirname, '../../../../packages/civitai-db-schema/prisma');
 const MIGRATION = path.join(
   PRISMA,
-  'migrations/20280107120100_update_nsfw_levels_new_withheld_fence/migration.sql'
+  'migrations/20280107120200_update_nsfw_levels_new_withheld_fence/migration.sql'
 );
 const PROGRAMMABILITY = path.join(PRISMA, 'programmability/update_nsfw_level.sql');
 
