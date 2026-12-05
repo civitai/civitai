@@ -4,6 +4,8 @@ import { CASE_CLOSED_TABLES } from './cases-tables';
 /** The read-only login agents use on the moderator database. */
 export const CASES_RO_ROLE = 'internal_tools_ro';
 const DEFINITION_TABLES = ['process_definition', 'process_definition_version'] as const;
+/** Readable by the role; only write grants are checked, and one not created yet is not a failure. */
+const FEED_VIEWS = ['case_feed_v', 'case_target_feed_v'] as const;
 
 export type PiiLockdown = 'ok' | 'open' | 'no-role';
 
@@ -12,15 +14,19 @@ export type PiiLockdown = 'ok' | 'open' | 'no-role';
  * in `cases/schema.sql`, run by the app, because a grant made after the apply (`GRANT SELECT ON ALL
  * TABLES`, a role membership) reopens them and nothing else would notice.
  *
- * `open`: it can read a closed table, or write any case table, directly, through PUBLIC, or through a role it
- * can SET ROLE to; or it can't read the definitions it is meant to. `no-role`: the role doesn't
+ * `open`: it can read a closed table, or write any case table or feed view (both views are auto-updatable,
+ * so a write on one is a write on a closed table), directly, through PUBLIC, or through a role it can SET
+ * ROLE to; or it can't read the definitions it is meant to. A feed view that doesn't exist yet passes, so
+ * a deploy that lands before the schema re-run doesn't block case data. `no-role`: the role doesn't
  * exist, so there is nothing to be open to.
  */
 export async function readPiiLockdown(db: Kysely<unknown>): Promise<PiiLockdown> {
   const { rows } = await sql<{ ok: boolean | null }>`
     SELECT bool_and(
+      (t = ANY(${[...FEED_VIEWS]}::text[]) AND to_regclass(t) IS NULL) OR (
       CASE WHEN t = ANY(${[...DEFINITION_TABLES]}::text[])
         THEN COALESCE(has_table_privilege(r.oid, to_regclass(t), 'SELECT'), false)
+        WHEN t = ANY(${[...FEED_VIEWS]}::text[]) THEN true
         ELSE COALESCE(NOT has_any_column_privilege(r.oid, to_regclass(t), 'SELECT'), false)
           AND NOT EXISTS (SELECT 1 FROM pg_roles g WHERE g.oid <> r.oid AND pg_has_role(r.oid, g.oid, 'MEMBER')
             AND has_any_column_privilege(g.oid, to_regclass(t), 'SELECT'))
@@ -29,9 +35,13 @@ export async function readPiiLockdown(db: Kysely<unknown>): Promise<PiiLockdown>
       -- has_table_privilege alone misses them. A missing table (NULL) counts as not locked down.
       AND NOT EXISTS (SELECT 1 FROM pg_roles g WHERE (g.oid = r.oid OR pg_has_role(r.oid, g.oid, 'MEMBER'))
         AND (COALESCE(has_any_column_privilege(g.oid, to_regclass(t), 'INSERT, UPDATE, REFERENCES'), true)
-          OR COALESCE(has_table_privilege(g.oid, to_regclass(t), 'DELETE, TRUNCATE, TRIGGER'), true)))
+          OR COALESCE(has_table_privilege(g.oid, to_regclass(t), 'DELETE, TRUNCATE, TRIGGER'), true))))
     ) AS ok
-    FROM pg_roles r, unnest(${[...DEFINITION_TABLES, ...CASE_CLOSED_TABLES]}::text[]) t
+    FROM pg_roles r, unnest(${[
+      ...DEFINITION_TABLES,
+      ...CASE_CLOSED_TABLES,
+      ...FEED_VIEWS,
+    ]}::text[]) t
     WHERE r.rolname = ${CASES_RO_ROLE}
   `.execute(db);
   const ok = rows[0]?.ok;

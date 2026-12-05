@@ -23,17 +23,19 @@
 --          (SELECT count(*) FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid
 --            WHERE i.indisunique AND ic.relname IN ('case_notice_idem_key', 'case_record_public_ref_key')) AS unique_keys,
 --          (SELECT bool_and(
+--             (t IN ('case_feed_v', 'case_target_feed_v') AND to_regclass(t) IS NULL) OR (
 --             CASE WHEN t IN ('process_definition', 'process_definition_version')
 --               THEN COALESCE(has_table_privilege(r.oid, to_regclass(t), 'SELECT'), false)
+--               WHEN t IN ('case_feed_v', 'case_target_feed_v') THEN true
 --               ELSE COALESCE(NOT has_any_column_privilege(r.oid, to_regclass(t), 'SELECT'), false)
 --                 AND NOT EXISTS (SELECT 1 FROM pg_roles g WHERE g.oid <> r.oid AND pg_has_role(r.oid, g.oid, 'MEMBER')
 --                   AND has_any_column_privilege(g.oid, to_regclass(t), 'SELECT'))
 --             END
 --             AND NOT EXISTS (SELECT 1 FROM pg_roles g WHERE (g.oid = r.oid OR pg_has_role(r.oid, g.oid, 'MEMBER'))
 --               AND (COALESCE(has_any_column_privilege(g.oid, to_regclass(t), 'INSERT, UPDATE, REFERENCES'), true)
---                 OR COALESCE(has_table_privilege(g.oid, to_regclass(t), 'DELETE, TRUNCATE, TRIGGER'), true))))
+--                 OR COALESCE(has_table_privilege(g.oid, to_regclass(t), 'DELETE, TRUNCATE, TRIGGER'), true)))))
 --             FROM pg_roles r, unnest(ARRAY['process_definition', 'process_definition_version', 'case_record',
---               'case_target', 'case_event', 'case_notice', 'case_party']) t
+--               'case_target', 'case_event', 'case_notice', 'case_party', 'case_feed_v', 'case_target_feed_v']) t
 --            WHERE r.rolname = 'internal_tools_ro') AS ro_ok,
 --          (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name IN
 --            ('process_definition', 'process_definition_version', 'case_record', 'case_target',
@@ -42,18 +44,21 @@
 --   WHERE n.nspname = 'public' AND c.relname IN ('process_definition', 'process_definition_version',
 --     'case_record', 'case_target', 'case_event', 'case_notice', 'case_party');
 -- Before the apply it prints 0 | 0 | 0 | f | 0. `ro_ok` is t only when the read-only role can read the
--- two definition tables, can't read any of the other five, and can't write any of the seven: not
--- directly, through PUBLIC, or through a role it can SET ROLE to. Null means the role doesn't exist yet.
+-- two definition tables, can't read any of the other five, and can't write any of the seven or either
+-- feed view: not directly, through PUBLIC, or through a role it can SET ROLE to. Null means the role doesn't exist yet.
 -- f after a re-run means a grant this file can't revoke (a role membership, PUBLIC from another owner,
 -- or pg_read_all_data): find it with `\dp case_record` and `\du internal_tools_ro`, and ask an infra
 -- owner to remove it. `src/lib/server/cases/pii-lockdown.ts` is the same check for the app to run.
 --
--- Read back the views (one row). Expected: t
---   SELECT bool_and(has_table_privilege(r.oid, to_regclass(v), 'SELECT')
---          AND NOT has_any_column_privilege(r.oid, to_regclass(v), 'INSERT, UPDATE, REFERENCES')
---          AND NOT has_table_privilege(r.oid, to_regclass(v), 'DELETE, TRUNCATE, TRIGGER')) AS views_ok
+-- Read back the feed views (one row). Expected: t | 2
+--   SELECT bool_and(COALESCE(has_table_privilege(r.oid, to_regclass(v), 'SELECT'), false)) AS readable,
+--          (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+--            WHERE n.nspname = 'public' AND c.relkind = 'v' AND c.relname IN ('case_feed_v', 'case_target_feed_v')
+--              AND pg_get_userbyid(c.relowner) = 'internal_tools') AS owned
 --   FROM pg_roles r, unnest(ARRAY['case_feed_v', 'case_target_feed_v']) v
 --   WHERE r.rolname = 'internal_tools_ro';
+-- `readable` is the role's grant; that it can't write them is part of `ro_ok` above. `owned` below 2
+-- means another login created a view; a re-run then stops, naming it, before the grants.
 --
 -- Idempotent: safe to re-run.
 
@@ -265,10 +270,26 @@ BEGIN
     FOREIGN KEY (current_version_id) REFERENCES process_definition_version (id);
 END $$;
 
+-- A feed view created by another login can't be replaced by this one, and the grants below would never
+-- run. Stop here and say so.
+DO $$
+DECLARE
+  foreign_owner text;
+BEGIN
+  SELECT string_agg(c.relname || ' (' || pg_get_userbyid(c.relowner) || ')', ', ') INTO foreign_owner
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public' AND c.relname IN ('case_feed_v', 'case_target_feed_v')
+    AND c.relowner <> (SELECT oid FROM pg_roles WHERE rolname = current_user);
+  IF foreign_owner IS NOT NULL THEN
+    RAISE EXCEPTION 'owned by another role: %; run this file as that owner, or have an infra owner ALTER VIEW ... OWNER TO %',
+      foreign_owner, current_user;
+  END IF;
+END $$;
+
 -- What internal tools may read of a case. Nothing personal: no submitter, statements, details, people
 -- or messages, and of a target not who uploaded it or its content hash. Not security_invoker: the views
--- read the closed tables with their owner's rights, which is the point. A new column here is a new
--- disclosure to that role; `cases-schema.pglite.test.ts` pins both lists.
+-- read the closed tables with their owner's rights, so the read-only role needs no grant on them. A new
+-- column here is a new disclosure to that role; `cases-schema.pglite.test.ts` pins both lists.
 CREATE OR REPLACE VIEW case_feed_v AS
   SELECT id, public_ref, process_key, state, is_test, source, (import_batch_id IS NOT NULL) AS imported,
          minor_flag, received_at, warn_at, due_at, decided_at, decision, restore_earliest_at,

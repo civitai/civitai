@@ -307,14 +307,16 @@ describe('cases/schema.sql', () => {
     const VIEWS = Object.keys(FEED_COLUMNS);
 
     const VIEWS_QUERY = (() => {
-      const block = RAW.match(/-- Read back the views[^\n]*\n((?:-- {3}.*\n)+)/);
+      const block = RAW.match(/-- Read back the feed views[^\n]*\n((?:-- {3}.*\n)+)/);
       return block![1]
         .split('\n')
         .map((l) => l.replace(/^-- {3}/, ''))
         .join('\n');
     })();
     const viewsReadBack = async () =>
-      (await db.query<{ views_ok: boolean | null }>(VIEWS_QUERY)).rows[0].views_ok;
+      (await db.query<unknown[]>(VIEWS_QUERY, [], { rowMode: 'array' })).rows[0].map((v) =>
+        typeof v === 'bigint' ? Number(v) : v
+      );
 
     /** Run `sql` as the read-only role, as an agent on that login would. */
     const asRo = async <T>(sql: string) => {
@@ -367,7 +369,8 @@ describe('cases/schema.sql', () => {
       await expect(asRo(`SELECT 1 FROM case_record`)).rejects.toThrow(/permission denied/);
       await expect(asRo(`SELECT 1 FROM case_target`)).rejects.toThrow(/permission denied/);
       expect(await lockdown()).toBe('ok');
-      expect(await viewsReadBack()).toBe(true);
+      // PGlite connects as postgres, so `owned` reads 0 here and 2 under internal_tools.
+      expect(await viewsReadBack()).toEqual([true, 0]);
     });
 
     it('do not let the read-only role write through them', async () => {
@@ -380,10 +383,45 @@ describe('cases/schema.sql', () => {
 
     it('keep their grant on a re-run, and a re-run removes a write grant on one', async () => {
       await db.exec(`GRANT UPDATE ON case_feed_v TO internal_tools_ro`);
-      expect(await viewsReadBack()).toBe(false);
+      expect((await headerReadBack())[3]).toBe(false);
       await db.exec(DDL);
-      expect(await viewsReadBack()).toBe(true);
+      expect((await headerReadBack())[3]).toBe(true);
+      expect((await viewsReadBack())[0]).toBe(true);
       await expect(asRo(`SELECT count(*) FROM case_feed_v`)).resolves.toHaveLength(1);
+    });
+
+    // Both views are auto-updatable: a write grant on one writes the closed table behind it.
+    it.each([
+      ['to the role', `GRANT UPDATE ON case_feed_v TO internal_tools_ro`],
+      ['to PUBLIC', `GRANT DELETE ON case_target_feed_v TO PUBLIC`],
+      [
+        'through SET ROLE',
+        `CREATE ROLE writers; GRANT INSERT ON case_target_feed_v TO writers;
+         GRANT writers TO internal_tools_ro WITH INHERIT FALSE`,
+      ],
+    ])('report a write grant on one made %s as open', async (_, grant) => {
+      expect(await lockdown()).toBe('ok');
+      await db.exec(grant);
+      expect(await lockdown()).toBe('open');
+      expect((await headerReadBack())[3]).toBe(false);
+    });
+
+    it('the views read-back reports a missing grant', async () => {
+      await db.exec(`REVOKE SELECT ON case_target_feed_v FROM internal_tools_ro`);
+      expect(await viewsReadBack()).toEqual([false, 0]);
+    });
+
+    it('stop a re-run, naming the view, when another role owns one', async () => {
+      await db.exec(
+        `CREATE ROLE someone_else; ALTER VIEW case_target_feed_v OWNER TO someone_else`
+      );
+      await expect(db.exec(DDL)).rejects.toThrow(/case_target_feed_v \(someone_else\)/);
+    });
+
+    it('do not open the lockdown before the re-run creates them', async () => {
+      await db.exec(`DROP VIEW case_feed_v, case_target_feed_v`);
+      expect(await lockdown()).toBe('ok');
+      expect((await headerReadBack())[3]).toBe(true);
     });
 
     it('give PUBLIC nothing, and a re-run takes back a grant made since', async () => {
