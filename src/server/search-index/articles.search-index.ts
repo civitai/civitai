@@ -146,7 +146,8 @@ export const transformData = async ({
               // No generation data (prompt, settings): a search hit is served to anyone, signed in
               // or not, and no search result renders it. `generationDataRequiresLogin` withholds it
               // from signed-out viewers everywhere else.
-              meta: null as ImageMetaProps | null,
+              // Typed as the feed card's `meta` (itself a cast of a nullable column); no card reads it.
+              meta: null as unknown as ImageMetaProps,
               tags: coverImage.tags.map((x) => x.tag),
             }
           : undefined,
