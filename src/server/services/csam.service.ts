@@ -8,6 +8,7 @@ import type {
   CsamReportFormOutput,
 } from '~/server/schema/csam.schema';
 import type { GeneratorEvidenceDetails } from '~/server/services/generator-evidence/evidence-meta';
+import { isRecord } from '~/server/services/generator-evidence/evidence-refs';
 import {
   holdsCopyStatus,
   isGeneratorEvidenceDetails,
@@ -92,9 +93,6 @@ export async function getImageResources({ ids }: GetImageResourcesOutput) {
     },
   });
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 function unionLists<T>(stored: unknown, added: T[] | undefined, keyOf: (item: T) => unknown) {
   if (!Array.isArray(stored) && !added) return undefined;
@@ -198,7 +196,7 @@ function foldStoredInputs(kept: Record<string, unknown>, entry: Record<string, u
     kept.storedInputs = missing.length ? 'from-manifest-partial' : 'from-manifest';
   else if (states.includes('not-confirmed-no-run-counts'))
     kept.storedInputs = 'not-confirmed-no-run-counts';
-  else kept.storedInputs = 'not-read-no-manifest';
+  else kept.storedInputs = entry.storedInputs ?? kept.storedInputs;
   if (missing.length) kept.missingInputs = missing;
   else delete kept.missingInputs;
 }

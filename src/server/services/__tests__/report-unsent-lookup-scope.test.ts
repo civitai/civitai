@@ -720,6 +720,12 @@ describe('a second report folded into an unsent one', () => {
         ['from-manifest-partial', ['C']],
       ],
       [
+        'the later of two not-read reasons stands',
+        { storedInputs: 'not-read-no-manifest' },
+        { storedInputs: 'not-read-not-in-manifest' },
+        ['not-read-not-in-manifest', undefined],
+      ],
+      [
         'an unconfirmed read stands over no read',
         { storedInputs: 'not-confirmed-no-run-counts' },
         { storedInputs: 'not-read-no-manifest' },

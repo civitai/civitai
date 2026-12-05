@@ -51,6 +51,7 @@ export type StoredInputs =
   | 'from-manifest'
   | 'from-manifest-partial'
   | 'not-read-no-manifest'
+  | 'not-read-not-in-manifest'
   | 'not-confirmed-no-run-counts';
 
 export type GeneratorEvidenceDetails = {

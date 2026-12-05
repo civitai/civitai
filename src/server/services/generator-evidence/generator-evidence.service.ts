@@ -317,7 +317,8 @@ export async function preserveGeneratorEvidence(
 
     function storedInputsOf(job: EvidenceJob, missing: string[]) {
       let storedInputs: StoredInputs;
-      if (!manifestWorkflows.has(job.jobId)) storedInputs = 'not-read-no-manifest';
+      if (!input.manifestKey) storedInputs = 'not-read-no-manifest';
+      else if (!manifestWorkflows.has(job.jobId)) storedInputs = 'not-read-not-in-manifest';
       else if (!readStored) storedInputs = 'not-confirmed-no-run-counts';
       else storedInputs = missing.length ? 'from-manifest-partial' : 'from-manifest';
       return { storedInputs, ...(missing.length > 0 && { missingInputs: missing }) };
@@ -403,6 +404,9 @@ export async function preserveGeneratorEvidence(
   const notRead = (why: StoredInputs) => stored.filter((job) => job.storedInputs === why).length;
   const noManifest = notRead('not-read-no-manifest');
   if (noManifest) counts['workflows whose stored inputs were not read (no manifest)'] = noManifest;
+  const notInManifest = notRead('not-read-not-in-manifest');
+  if (notInManifest)
+    counts['workflows whose stored inputs were not read (not in the manifest)'] = notInManifest;
   const unconfirmed = notRead('not-confirmed-no-run-counts');
   if (unconfirmed)
     counts['workflows whose manifest does not confirm their stored inputs were read'] = unconfirmed;

@@ -232,6 +232,8 @@ function PendingReport({ userId }: { userId: number }) {
                 <Text size="xs" c="orange">
                   {job.storedInputs === 'not-read-no-manifest'
                     ? 'Input files were not read: this workflow was preserved without a preserve run manifest.'
+                    : job.storedInputs === 'not-read-not-in-manifest'
+                    ? 'Input files were not read: this workflow is not in the preserve run manifest.'
                     : job.storedInputs === 'not-confirmed-no-run-counts'
                     ? 'The preserve run manifest does not confirm it read this workflow’s input files.'
                     : 'Some input files the preserve run found are not preserved in this report.'}

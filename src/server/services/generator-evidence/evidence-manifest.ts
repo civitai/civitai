@@ -65,7 +65,7 @@ export type DeclaredInput = {
   blocked?: true;
 };
 
-// A step name is free text from the run; anything longer or wider than this is not kept.
+// Free text from the run; a name outside this shape is dropped and counted.
 const STEP_NAME = /^[A-Za-z0-9 ._:-]{1,200}$/;
 
 /**

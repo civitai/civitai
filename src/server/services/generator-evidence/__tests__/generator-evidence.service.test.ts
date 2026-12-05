@@ -821,6 +821,39 @@ describe('preserveGeneratorEvidence', () => {
         ).toBe(1);
       });
 
+      it('says a listed workflow the supplied manifest does not cover was not in it', async () => {
+        const store = memoryStore({
+          [MANIFEST]: Buffer.from(
+            JSON.stringify({
+              case: 'case-a',
+              userId: USER,
+              kind: 'run',
+              status: 'counts',
+              counts: { 'input:unrecognized-shape': 0 },
+            }) + '\n'
+          ),
+        });
+
+        const result = await preserveGeneratorEvidence(
+          {
+            userId: USER,
+            moderatorId: 1,
+            workflowIds: [WORKFLOW],
+            triggers: [],
+            manifestKey: MANIFEST,
+          },
+          { config, store }
+        );
+
+        expect(filedJob().storedInputs).toBe('not-read-not-in-manifest');
+        expect(result.counts).toMatchObject({
+          'workflows whose stored inputs were not read (not in the manifest)': 1,
+        });
+        expect(
+          result.counts['workflows whose stored inputs were not read (no manifest)']
+        ).toBeUndefined();
+      });
+
       it('returns the declared-input counts when no workflow of the manifest could be read', async () => {
         const otherUsers = `${USER + 1}-20261101000000000000`;
         const store = memoryStore({
@@ -1240,10 +1273,7 @@ describe('preserveGeneratorEvidence', () => {
 
     it('refuses to re-copy a file only a manifest names, without fetching it', async () => {
       const onlyManifest = report();
-      onlyManifest.generatedImages[0].blobs[1] = {
-        ...onlyManifest.generatedImages[0].blobs[1],
-        fromManifest: true,
-      } as (typeof onlyManifest.generatedImages)[0]['blobs'][1];
+      Object.assign(onlyManifest.generatedImages[0].blobs[1], { fromManifest: true });
       dbMock.dbWrite.csamReport.findFirst.mockResolvedValueOnce({ details: onlyManifest } as never);
       const store = memoryStore();
 
@@ -1259,10 +1289,7 @@ describe('preserveGeneratorEvidence', () => {
 
     it('re-copies a file a manifest names in one workflow when the generator names it in another', async () => {
       const mixed = report();
-      mixed.generatedImages[0].blobs[1] = {
-        ...mixed.generatedImages[0].blobs[1],
-        fromManifest: true,
-      } as (typeof mixed.generatedImages)[0]['blobs'][1];
+      Object.assign(mixed.generatedImages[0].blobs[1], { fromManifest: true });
       mixed.generatedImages.push({
         ...mixed.generatedImages[0],
         jobId: `${WORKFLOW}-b`,
