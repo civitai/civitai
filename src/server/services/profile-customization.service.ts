@@ -227,13 +227,28 @@ export async function getProfileCustomization({
 }
 
 /** The About tab's text and pinned items: kept out of the main profile read, which every visitor pays for. */
-export async function getProfileAbout({ userId, viewerId }: { userId: number; viewerId?: number }) {
+export async function getProfileAbout({
+  userId,
+  viewerId,
+  isModerator,
+}: {
+  userId: number;
+  viewerId?: number;
+  isModerator?: boolean;
+}) {
+  const sameUser = viewerId === userId;
   // primary: only for the owner, whose save is read back at once.
-  const profile = await (viewerId === userId ? dbWrite : dbRead).userProfile.findUnique({
+  const profile = await (sameUser ? dbWrite : dbRead).userProfile.findUnique({
     where: { userId },
-    select: { about: true, pinnedItems: true },
+    select: { about: true, pinnedItems: true, user: { select: { bannedAt: true } } },
   });
-  return { about: profile?.about ?? null, pinnedItems: parsePinnedItems(profile?.pinnedItems) };
+  // As getUserWithProfile: a ban hides the user's own text from all but them and moderators.
+  // Pinned items are their media, which a ban leaves up.
+  const hideAbout = !!profile?.user.bannedAt && !sameUser && !isModerator;
+  return {
+    about: hideAbout ? null : profile?.about ?? null,
+    pinnedItems: parsePinnedItems(profile?.pinnedItems),
+  };
 }
 
 /**

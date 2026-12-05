@@ -19,8 +19,12 @@ vi.mock('@civitai/auth', async (importOriginal) => ({
   }),
 }));
 
-const { assertPageCustomizationAllowed, getProfileCustomization, setProfileBackground } =
-  await import('~/server/services/profile-customization.service');
+const {
+  assertPageCustomizationAllowed,
+  getProfileAbout,
+  getProfileCustomization,
+  setProfileBackground,
+} = await import('~/server/services/profile-customization.service');
 
 const OWNER = 5;
 const VISITOR = 6;
@@ -435,5 +439,32 @@ describe('setProfileBackground', () => {
     await expect(setProfileBackground({ userId: OWNER, imageId: 70 })).rejects.toThrow(
       /for members/
     );
+  });
+});
+
+describe('getProfileAbout', () => {
+  const aboutRow = (bannedAt: Date | null) => {
+    const row = { about: 'my bio link', pinnedItems: [], user: { bannedAt } };
+    dbMock.dbRead.userProfile.findUnique.mockResolvedValue(row as never);
+    dbMock.dbWrite.userProfile.findUnique.mockResolvedValue(row as never);
+  };
+
+  it("hides a banned user's About text from visitors and signed-out viewers", async () => {
+    aboutRow(new Date());
+    expect((await getProfileAbout({ userId: OWNER, viewerId: VISITOR })).about).toBeNull();
+    expect((await getProfileAbout({ userId: OWNER })).about).toBeNull();
+  });
+
+  it('still shows it to the banned owner and to moderators', async () => {
+    aboutRow(new Date());
+    expect((await getProfileAbout({ userId: OWNER, viewerId: OWNER })).about).toBe('my bio link');
+    expect(
+      (await getProfileAbout({ userId: OWNER, viewerId: VISITOR, isModerator: true })).about
+    ).toBe('my bio link');
+  });
+
+  it("shows an unbanned user's About text to visitors", async () => {
+    aboutRow(null);
+    expect((await getProfileAbout({ userId: OWNER, viewerId: VISITOR })).about).toBe('my bio link');
   });
 });

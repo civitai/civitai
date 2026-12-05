@@ -214,7 +214,6 @@ export async function getCreatorAnnouncements({
       // other one. Without this the profile shows both, which is a browsing-boundary
       // leak rather than a double-render.
       ...(domain ? { domain: { hasSome: [DomainColor.all, domain] } } : {}),
-      // A banned author's banner is hidden; the author and moderators still see it.
       ...(asModerator || viewerId === userId ? {} : { user: { bannedAt: null } }),
       AND: includeHidden ? [] : [activeAnnouncementWhere(now)],
     },

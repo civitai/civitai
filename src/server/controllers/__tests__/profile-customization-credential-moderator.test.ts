@@ -1,7 +1,10 @@
 import type * as CivitaiAuth from '@civitai/auth';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import { getProfileCustomizationHandler } from '~/server/controllers/user-profile.controller';
+import {
+  getProfileAboutHandler,
+  getProfileCustomizationHandler,
+} from '~/server/controllers/user-profile.controller';
 
 // The auth hub, a process boundary: no member tier for anyone.
 vi.mock('@civitai/auth', async (importOriginal) => ({
@@ -80,5 +83,34 @@ describe('getProfileCustomizationHandler reads moderator rights from the credent
   it('skips it for a moderator on a session (control)', async () => {
     ownerBlocksStaff(true);
     expect((await get()).stored).toMatchObject({ backgroundImage: { id: BACKGROUND.id } });
+  });
+});
+
+/**
+ * A banned user's About text is hidden from visitors but must still reach a moderator: the
+ * profile editor saves back what this read returns, so a null here would wipe the text when a
+ * moderator saves that user's profile. Keep passing the moderator view to getProfileAbout.
+ */
+describe("getProfileAboutHandler gives a moderator a banned user's About text", () => {
+  const about = (subject?: unknown) =>
+    getProfileAboutHandler({
+      input: { userId: OWNER },
+      ctx: { user: { id: STAFF, isModerator: true }, subject, domain: 'green' },
+    } as unknown as Parameters<typeof getProfileAboutHandler>[0]);
+
+  beforeEach(() =>
+    dbMock.dbRead.userProfile.findUnique.mockResolvedValue({
+      about: 'banned bio',
+      pinnedItems: [],
+      user: { bannedAt: new Date() },
+    } as never)
+  );
+
+  it('🔴 on a session, so their edit of the profile cannot wipe it', async () => {
+    expect((await about()).about).toBe('banned bio');
+  });
+
+  it('not on a scoped key, which reads as a visitor (control)', async () => {
+    expect((await about({ type: 'oauth' })).about).toBeNull();
   });
 });

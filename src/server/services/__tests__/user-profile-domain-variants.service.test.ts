@@ -274,6 +274,18 @@ describe('getUserWithProfile — showcase sections hidden on a site', () => {
   });
 });
 
+describe('getUserWithProfile — an unbanned user', () => {
+  it('serves the announcement, bio, location and cover image to a visitor', async () => {
+    setProfile({ location: 'somewhere' }, { bannedAt: null });
+    const { profile } = await getUserWithProfile({ id: USER_ID, domain: 'blue', sessionUserId: 5 });
+
+    expect(profile.message).toBe('mature announcement');
+    expect(profile.bio).toBe('mature bio');
+    expect(profile.location).toBe('somewhere');
+    expect(profile.coverImage?.id).toBe(1);
+  });
+});
+
 describe('getUserWithProfile — a banned user', () => {
   beforeEach(() =>
     setProfile({ location: 'somewhere' }, { bannedAt: new Date('2026-03-03T00:00:00Z') })

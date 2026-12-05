@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { shouldShowProfileMessage } from '~/components/Profile/profile.utils';
+import { bannerHiddenForBan, shouldShowProfileMessage } from '~/components/Profile/profile.utils';
 
 /**
  * 26,403 profile banners migrate into profile-only announcements, and the `message` columns
@@ -44,5 +44,22 @@ describe('shouldShowProfileMessage', () => {
     expect(
       shouldShowProfileMessage({ message: null, userMuted: false, announcementCount: 0 })
     ).toBe(false);
+  });
+});
+
+describe('bannerHiddenForBan', () => {
+  const bannedAt = new Date();
+
+  it("hides a banned user's banner from visitors", () => {
+    expect(bannerHiddenForBan({ bannedAt, isOwner: false, isModerator: false })).toBe(true);
+  });
+
+  it('keeps it for the banned owner and for moderators, who the server still sends it to', () => {
+    expect(bannerHiddenForBan({ bannedAt, isOwner: true, isModerator: false })).toBe(false);
+    expect(bannerHiddenForBan({ bannedAt, isOwner: false, isModerator: true })).toBe(false);
+  });
+
+  it('hides nothing for an unbanned user', () => {
+    expect(bannerHiddenForBan({ bannedAt: null, isOwner: false })).toBe(false);
   });
 });

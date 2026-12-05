@@ -224,6 +224,12 @@ describe("a banned author's announcements", () => {
     expect(where.user.bannedAt).toBeNull();
   });
 
+  it("narrow a visitor's read by the author's ban and nothing else, so an unbanned author's show", async () => {
+    const { user, ...visitor } = await whereFor({ viewerId: AUTHOR + 1 });
+    expect(user).toEqual({ bannedAt: null });
+    expect(visitor).toEqual(await whereFor({ viewerId: AUTHOR + 1, asModerator: true }));
+  });
+
   it('still reach the author and a moderator', async () => {
     expect((await whereFor({ viewerId: AUTHOR })).user).toBeUndefined();
     expect((await whereFor({ viewerId: AUTHOR + 1, asModerator: true })).user).toBeUndefined();
