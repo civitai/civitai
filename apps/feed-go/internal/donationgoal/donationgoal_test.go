@@ -418,7 +418,7 @@ func TestServeHandsBack(t *testing.T) {
 		"the owner":          {nil, world{version: row(3, viewerID)}, ReasonOwner},
 		"version draft":      {nil, world{version: row(0, "Draft")}, ReasonNotFound},
 		"model unpublished":  {nil, world{version: row(4, "Unpublished")}, ReasonNotFound},
-		"released after now": {nil, world{version: row(1, &future)}, ReasonNotFound},
+		"released after now": {nil, world{version: row(1, future)}, ReasonNotFound},
 		"poi model":          {nil, world{version: row(6, true)}, ReasonNotFound},
 		"private version":    {nil, world{version: row(2, "Private")}, ReasonPrivate},
 		"private model":      {nil, world{version: row(5, "Private")}, ReasonPrivate},
@@ -488,7 +488,7 @@ func TestServeHandsBack(t *testing.T) {
 	}
 	// A version released exactly now, and an early access or unsearchable one, are visible.
 	for name, r := range map[string][]any{
-		"released now": row(1, &nowAt),
+		"released now": row(1, nowAt),
 		"no release":   row(1, nil),
 		"early access": row(2, "EarlyAccess"),
 		"unsearchable": row(5, "Unsearchable"),
