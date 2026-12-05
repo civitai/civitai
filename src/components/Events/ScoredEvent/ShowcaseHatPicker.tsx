@@ -1,4 +1,4 @@
-import { Button, Modal, SimpleGrid, Stack, Text, UnstyledButton } from '@mantine/core';
+import { Button, Group, Modal, SimpleGrid, Stack, Text, UnstyledButton } from '@mantine/core';
 import { IconSparkles } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
@@ -10,7 +10,6 @@ import type {
   EventDecorationData,
   EventDecorationFit,
 } from '~/shared/constants/event-decoration.constants';
-import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import {
   isShowcaseLive,
   SHOWCASE_EVENT,
@@ -88,16 +87,22 @@ function ShowcaseHatModal({ event, color }: { event: string; color?: string }) {
   return (
     <Modal
       {...dialog}
-      title={isOrnament ? 'Pick your showcase ornament' : 'Pick your showcase hat'}
+      title={
+        <Stack gap={2}>
+          <Text fw={600}>
+            {isOrnament ? 'Pick your showcase ornament' : 'Pick your showcase hat'}
+          </Text>
+          <Text size="sm" c="dimmed">
+            {isOrnament
+              ? 'It shows beside your name on the Celebration Board.'
+              : 'It shows on your avatar on your profile, your creator card, your comments and the team roster until the event ends. It stays on your content too.'}
+          </Text>
+        </Stack>
+      }
       size="lg"
       radius="md"
     >
       <Stack gap="md">
-        <Text size="sm" c="dimmed">
-          {isOrnament
-            ? 'It shows beside your name on the Tree Farm leaderboards.'
-            : 'It shows on your avatar on your profile, your creator card, your comments and the team roster until the event ends. It stays on your content too.'}
-        </Text>
         {!isOrnament && <ShowcaseHatPickerToggle />}
         <SimpleGrid cols={{ base: 3, xs: 4 }} spacing="sm">
           <Tile
@@ -128,21 +133,15 @@ function ShowcaseHatModal({ event, color }: { event: string; color?: string }) {
               label={hat.name}
               testId="showcase-hat-option"
             >
-              {isOrnament ? (
-                <div className="grid aspect-square w-full place-items-center rounded-md bg-gray-1 dark:bg-dark-7">
-                  <EdgeImage
-                    src={hat.url}
-                    alt=""
-                    options={{ height: 256, optimized: true }}
-                    className="h-3/5 w-auto"
-                  />
-                </div>
-              ) : (
-                <HatArt url={hat.url} fit={hat.fit} color={color} width={192} />
-              )}
+              <HatArt url={hat.url} fit={hat.fit} color={color} width={192} />
             </Tile>
           ))}
         </SimpleGrid>
+        <Group justify="flex-end">
+          <Button onClick={dialog.onClose} data-testid="showcase-hat-done">
+            Done
+          </Button>
+        </Group>
       </Stack>
     </Modal>
   );
