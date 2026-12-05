@@ -267,12 +267,20 @@ describe('REST_SCOPE_ENFORCE', () => {
     expect(Object.values(entry.payload)).not.toContain(41);
   });
 
-  it('report logs a withheld moderator right and leaves it in place', async () => {
+  it('report logs a withheld moderator right and withholds it', async () => {
     setEnv({ REST_SCOPE_ENFORCE: 'report' });
     bearerKey(TokenScope.ModelsRead, { user: { id: USER_ID, isModerator: true } });
     const session = await resolve(bearerRequest(), { scope: TokenScope.ModelsRead });
-    expect(session?.user?.isModerator).toBe(true);
+    expect(session?.user).toMatchObject({ id: USER_ID, isModerator: false });
     expect(decisionLogs().map(([entry]) => entry.payload.outcome)).toEqual(['moderator-withheld']);
+  });
+
+  it('report lets a scope refusal through without moderator rights', async () => {
+    setEnv({ REST_SCOPE_ENFORCE: 'report' });
+    bearerKey(TokenScope.ModelsRead, { user: { id: USER_ID, isModerator: true } });
+    const session = await resolve(bearerRequest(), { scope: TokenScope.VaultRead });
+    expect(session?.user).toMatchObject({ id: USER_ID, isModerator: false });
+    expect(decisionLogs().map(([entry]) => entry.payload.outcome)).toEqual(['refused']);
   });
 
   const loggedRoute = async (url: string, query?: Record<string, string | string[]>) => {
@@ -387,11 +395,20 @@ describe('REST_SCOPE_ENFORCE', () => {
     expect(first).not.toBe(createHash('sha256').update('41').digest('hex').slice(0, 16));
   });
 
-  it('off neither refuses nor logs', async () => {
+  it.each(['off', 'report'] as const)(
+    '%s keeps moderator rights for a full personal key',
+    async (mode) => {
+      setEnv({ REST_SCOPE_ENFORCE: mode });
+      bearerKey(TokenScope.Full, { user: { id: USER_ID, isModerator: true } });
+      expect((await resolve(bearerRequest()))?.user?.isModerator).toBe(true);
+    }
+  );
+
+  it('off neither refuses nor logs, and still withholds moderator rights', async () => {
     setEnv({ REST_SCOPE_ENFORCE: 'off' });
     bearerKey(TokenScope.ModelsRead, { user: { id: USER_ID, isModerator: true } });
     const session = await resolve(bearerRequest(), { scope: TokenScope.VaultRead });
-    expect(session?.user).toMatchObject({ id: USER_ID, isModerator: true });
+    expect(session?.user).toMatchObject({ id: USER_ID, isModerator: false });
     expect(decisionLogs()).toHaveLength(0);
   });
 });

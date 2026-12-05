@@ -30,7 +30,9 @@ async function downloadTrainingData(req: NextApiRequest, res: NextApiResponse) {
   const key = keyParts.join('/');
   if (!key) return res.status(400).json({ error: 'Missing key' });
 
-  const session = await getApiAuthSession({ req, res }, { whenBanned: 'refuse' });
+  // `defer`: the moderator flag as the credential's user holds it, so a moderator's scoped key gets
+  // the full-session 403 below rather than a 404. Only a full credential is served.
+  const session = await getApiAuthSession({ req, res }, { whenBanned: 'refuse', scope: 'defer' });
   if (session === false) return;
   const userId = session?.user?.id;
   if (!userId) {

@@ -21,6 +21,7 @@ import {
   setFeedGoTransportUserCreatorEnabled,
   setFeedGoTransportActiveSalesEnabled,
   setFeedGoTransportStorylinePostsEnabled,
+  setFeedGoTransportStickerPlacementsEnabled,
 } from '~/utils/trpc-go-transport';
 
 /**
@@ -57,10 +58,13 @@ const ACTIVE_SALES = 'model.getActiveSales';
 const ACTIVE_SALES_INPUT = { ids: [7, 8, 9] };
 const STORYLINE_POSTS = 'storyline.getForPosts';
 const STORYLINE_POSTS_INPUT = { postIds: [7, 8, 9], browsingLevel: 1 };
+const STICKERS = 'placement.getStickerPlacementsAndCounts';
+const STICKERS_INPUT = { imageIds: [7, 8, 9] };
 /**
  * The Go-transport procedures outside NEVER_BATCH_PROCEDURES: their callers decide batching while the
- * flag is off (the card summaries, the gallery visibility, the comment section and the sale badges batch
- * in the cohort; the resource picker's callers pass skipBatch).
+ * flag is off (the card summaries, the gallery visibility, the comment section, the sale badges, the
+ * storyline pills and the sticker overlays batch in the cohort; the resource picker's callers pass
+ * skipBatch).
  */
 const CALLER_BATCHED = new Set([
   REMIX_CARDS,
@@ -69,6 +73,7 @@ const CALLER_BATCHED = new Set([
   REMIX_VISIBILITY,
   ACTIVE_SALES,
   STORYLINE_POSTS,
+  STICKERS,
 ]);
 
 const allTransport = (enabled: boolean) => {
@@ -83,6 +88,7 @@ const allTransport = (enabled: boolean) => {
   setFeedGoTransportUserCreatorEnabled(enabled);
   setFeedGoTransportActiveSalesEnabled(enabled);
   setFeedGoTransportStorylinePostsEnabled(enabled);
+  setFeedGoTransportStickerPlacementsEnabled(enabled);
 };
 
 beforeEach(() => {
@@ -99,6 +105,7 @@ beforeEach(() => {
   setFeedGoTransportUserCreatorEnabled(false);
   setFeedGoTransportActiveSalesEnabled(false);
   setFeedGoTransportStorylinePostsEnabled(false);
+  setFeedGoTransportStickerPlacementsEnabled(false);
   delete (globalThis as { window?: unknown }).window;
   vi.stubGlobal(
     'fetch',
@@ -125,6 +132,7 @@ afterEach(() => {
   setFeedGoTransportUserCreatorEnabled(false);
   setFeedGoTransportActiveSalesEnabled(false);
   setFeedGoTransportStorylinePostsEnabled(false);
+  setFeedGoTransportStickerPlacementsEnabled(false);
   delete (globalThis as { window?: unknown }).window;
   vi.unstubAllGlobals();
 });
@@ -152,7 +160,7 @@ it('GO_TRANSPORT_URL is the edge route prefix /api/trpc-go', () => {
 
 // Literal: each of these has its own flag and its own exact edge route; a procedure added or dropped
 // here without its route (or route without it) must be a visible change.
-it('the Go-transport procedures are exactly these eleven', () => {
+it('the Go-transport procedures are exactly these twelve', () => {
   expect([...GO_TRANSPORT_PROCEDURES].sort()).toEqual([
     'commentv3.getSection',
     'homeBlock.getHomeBlock',
@@ -163,6 +171,7 @@ it('the Go-transport procedures are exactly these eleven', () => {
     'model.getResourceSelect',
     'placement.getRemixGalleryCardSummaries',
     'placement.getRemixGalleryVisibility',
+    'placement.getStickerPlacementsAndCounts',
     'storyline.getForPosts',
     'user.getCreator',
   ]);
@@ -295,6 +304,20 @@ describe('the /api/trpc-go rewrite', () => {
     expect(rewriteFor(rewrites, '/api/trpc-go/model.getActiveSalesX')).toBeUndefined();
     expect(rewriteFor(rewrites, '/api/trpc-go/model.getById')).toBeUndefined();
     expect(rewriteFor(rewrites, `/api/trpc-go/model.getActiveSales,${ORDINARY}`)).toBeUndefined();
+  });
+
+  it('sends the sticker overlays back to /api/trpc (literal paths), and aliases nothing near it', async () => {
+    const rewrites = await loadRewrites();
+    expect(
+      rewriteFor(rewrites, '/api/trpc-go/placement.getStickerPlacementsAndCounts')?.destination
+    ).toBe('/api/trpc/placement.getStickerPlacementsAndCounts');
+    expect(rewriteFor(rewrites, '/api/trpc-go/placement.getStickerPlacements')).toBeUndefined();
+    expect(
+      rewriteFor(rewrites, '/api/trpc-go/placement.getStickerPlacementCounts')
+    ).toBeUndefined();
+    expect(
+      rewriteFor(rewrites, `/api/trpc-go/placement.getStickerPlacementsAndCounts,${ORDINARY}`)
+    ).toBeUndefined();
   });
 
   it('sends the storyline pills back to /api/trpc (literal paths), and aliases nothing near it', async () => {
@@ -1162,6 +1185,7 @@ describe('feedGoTransportActiveSales', () => {
     setFeedGoTransportRemixVisibilityEnabled(true);
     setFeedGoTransportUserCreatorEnabled(true);
     setFeedGoTransportStorylinePostsEnabled(true);
+    setFeedGoTransportStickerPlacementsEnabled(true);
     await callQuery(ACTIVE_SALES, ACTIVE_SALES_INPUT);
 
     expect(sent).toHaveLength(3);
@@ -1238,12 +1262,90 @@ describe('feedGoTransportStorylinePosts', () => {
     setFeedGoTransportRemixVisibilityEnabled(true);
     setFeedGoTransportUserCreatorEnabled(true);
     setFeedGoTransportActiveSalesEnabled(true);
+    setFeedGoTransportStickerPlacementsEnabled(true);
     await callQuery(STORYLINE_POSTS, STORYLINE_POSTS_INPUT);
 
     expect(sent).toHaveLength(3);
     expect(sent[0].url).toContain('/api/trpc/model.getById?');
     expect(sent[1].url).toContain('/api/trpc-go/storyline.getForPosts?'); // positive control
     expect(sent[2].url).toContain('/api/trpc/storyline.getForPosts?');
+    expect(sent[2].url).not.toContain('/api/trpc-go');
+  });
+});
+
+/**
+ * `feedGoTransportStickerPlacements`: the same transport for `placement.getStickerPlacementsAndCounts`
+ * (the sticker overlays and counts on image cards), behind its OWN flag. Its callers batch it in the
+ * cohort while the flag is off; on the Go path it is a single unbatched GET. Literal paths.
+ */
+describe('feedGoTransportStickerPlacements', () => {
+  it('OFF (the default): the overlays go to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(STICKERS, STICKERS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/placement.getStickerPlacementsAndCounts?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: it goes to /api/trpc-go/placement.getStickerPlacementsAndCounts as a GET', async () => {
+    signIn();
+    setFeedGoTransportStickerPlacementsEnabled(true);
+    await callQuery(STICKERS, STICKERS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/placement.getStickerPlacementsAndCounts?');
+    expect(sent[0].url).toContain('input=');
+  });
+
+  it('in the batch cohort: batched while OFF, unbatched on the Go path while ON', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    await callQuery(STICKERS, STICKERS_INPUT);
+    setFeedGoTransportStickerPlacementsEnabled(true);
+    await callQuery(STICKERS, STICKERS_INPUT);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0].url).toContain('/api/trpc/placement.getStickerPlacementsAndCounts?');
+    expect(sent[0].url).toContain('batch=1'); // positive control: the cohort does batch it
+    expect(sent[1].url).toContain('/api/trpc-go/placement.getStickerPlacementsAndCounts?');
+    expect(sent[1].url).not.toContain('batch=1');
+  });
+
+  it('ON, signed out: it stays on /api/trpc', async () => {
+    setFeedGoTransportStickerPlacementsEnabled(true);
+    await callQuery(STICKERS, STICKERS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/placement.getStickerPlacementsAndCounts?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: other procedures are not moved, and their flags do not move the overlays', async () => {
+    signIn();
+    setFeedGoTransportStickerPlacementsEnabled(true);
+    await callQuery(ORDINARY, ORDINARY_INPUT);
+    await callQuery(STICKERS, STICKERS_INPUT);
+    setFeedGoTransportStickerPlacementsEnabled(false);
+    setFeedGoTransportEnabled(true);
+    setFeedGoTransportModelGetAllEnabled(true);
+    setFeedGoTransportInfiniteEnabled(true);
+    setFeedGoTransportRemixCardsEnabled(true);
+    setFeedGoTransportResourceSelectEnabled(true);
+    setFeedGoTransportHomeBlockEnabled(true);
+    setFeedGoTransportCommentSectionEnabled(true);
+    setFeedGoTransportRemixVisibilityEnabled(true);
+    setFeedGoTransportUserCreatorEnabled(true);
+    setFeedGoTransportActiveSalesEnabled(true);
+    setFeedGoTransportStorylinePostsEnabled(true);
+    await callQuery(STICKERS, STICKERS_INPUT);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/model.getById?');
+    expect(sent[1].url).toContain('/api/trpc-go/placement.getStickerPlacementsAndCounts?'); // positive control
+    expect(sent[2].url).toContain('/api/trpc/placement.getStickerPlacementsAndCounts?');
     expect(sent[2].url).not.toContain('/api/trpc-go');
   });
 });

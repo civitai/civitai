@@ -45,6 +45,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
+	"github.com/civitai/civitai/apps/feed-go/internal/stickerplacements"
 	"github.com/civitai/civitai/apps/feed-go/internal/storylineposts"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
@@ -461,6 +462,15 @@ type Server struct {
 	// on the public route. Off, every request there is the `storyline-posts-off` fallback (proxied to the
 	// Node app) before anything is computed or a serve slot taken.
 	ServeStorylinePosts bool
+	// StickerPlacements serves the public `placement.getStickerPlacementsAndCounts` route with
+	// ServeStickerPlacements (stickerplacements.go); nil (or no Cache or Replica) = every request there is
+	// the `sticker-placements-unconfigured` fallback.
+	StickerPlacements *stickerplacements.Deps
+	// ServeStickerPlacements is FEED_GO_SERVE_STICKER_PLACEMENTS (default off): compute
+	// `placement.getStickerPlacementsAndCounts` on the public route. Off, every request there is the
+	// `sticker-placements-off` fallback (proxied to the Node app) before anything is computed or a serve
+	// slot taken.
+	ServeStickerPlacements bool
 	// HiddenPrefs answers `hiddenPreferences.getHidden` on the SSR serve endpoint with HiddenPrefsServeSSR
 	// (hiddenprefs.go); nil (or no Cache) = every request there is `hidden-prefs-unconfigured`.
 	HiddenPrefs *hiddenprefs.Deps
@@ -845,6 +855,8 @@ type Server struct {
 	computeActiveSalesFn func(context.Context, *http.Request) (*computed, error)
 	// computeStorylinePostsFn replaces computeStorylinePosts (tests only).
 	computeStorylinePostsFn func(context.Context, *http.Request) (*computed, error)
+	// computeStickerPlacementsFn replaces computeStickerPlacements (tests only).
+	computeStickerPlacementsFn func(context.Context, *http.Request) (*computed, error)
 	// computeHiddenPrefsFn replaces computeHiddenPrefs (tests only).
 	computeHiddenPrefsFn func(context.Context, *http.Request) (*computed, error)
 	// computeRemixVisibilityFn replaces computeRemixVisibility (tests only).

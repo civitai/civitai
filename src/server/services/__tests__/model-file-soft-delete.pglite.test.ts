@@ -211,7 +211,7 @@ describe('the purge of deleted files', () => {
     expect(await picked()).toEqual([]);
   });
 
-  it('deletes the object, then the row, then its registry entry', async () => {
+  it('deletes the object, the row and its registry entry', async () => {
     await seed(1, `now() - interval '31 days'`);
     const res = await processDeletedFiles([
       { id: 1, url: 'https://files/1.zip', dataPurged: false },

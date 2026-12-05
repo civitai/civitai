@@ -922,7 +922,9 @@ export function ModEndpoint(
       return res.status(405).json({ error: 'Method not allowed' });
     }
 
-    const session = await getServerAuthSession({ req, res });
+    // `defer`: the moderator flag as the credential's user holds it, so a moderator's scoped key gets
+    // the full-session 403 below rather than a 401. Only a full credential gets past it.
+    const session = await getServerAuthSession({ req, res, scope: 'defer' });
     if (!session || !session.user?.isModerator || !!session.user.bannedAt)
       return res.status(401).json({ error: 'Unauthorized' });
     if (!requireFullScopeSession(req, res)) return;
