@@ -1,8 +1,8 @@
 /**
  * Embeds the sets.csv images with wemm-2b through orchestrator workflows (multimodalEmbedding, the vector-sync
  * step shape) and keeps only image id + vector. Media urls are built in memory per batch and go only into the
- * submit body: never written, printed or logged here (errors are printed with urls replaced). This diagnostic
- * build submits non-ephemeral workflows, so the orchestrator keeps the submitted body, url included.
+ * submit body: never written, printed or logged here (errors are printed with urls replaced). Workflows are
+ * ephemeral, so the orchestrator keeps neither the body nor the vectors.
  *
  *   DATABASE_URL=<replica> ORCHESTRATOR_ENDPOINT=<url> NEXT_PUBLIC_IMAGE_LOCATION=<edge base> \
  *   pnpm exec tsx scripts/mod-v3/minor-embed.ts --sets <dir>/sets.csv --out <dir>/vectors \
@@ -24,7 +24,14 @@
  * sent and lost) and manifest.json.
  */
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import pg from 'pg';
 
@@ -32,13 +39,13 @@ const DIMENSIONS = 256;
 const MODEL = 'wemm-2b';
 /** The image variant vector-sync embeds (apps/event-engine/src/vector-sync/embedder.ts), so vectors match the index's. */
 const IMAGE_PARAMS = 'anim=false,width=800,optimized=true';
-/** Desk, 2026-12-04: the second diagnostic build sends one step, over every run. */
-export const MAX_TOTAL_STEPS = 1;
+/** Desk, 2026-12-05: the pilot build sends at most 65 steps, over every run; the full run gets its own build. */
+export const MAX_TOTAL_STEPS = 65;
 /**
  * Steps this build has sent, counted across every run whatever its --out, so a fresh --out cannot reset the
  * limit. The path is fixed: a box without its folder refuses to send rather than creating one.
  */
-export const DIAG_MARKER = 'D:/mod-v3-minor/work/diag3-steps.json';
+export const DIAG_MARKER = 'D:/mod-v3-minor/work/pilot-steps.json';
 /** A fresh marker for a fresh build: the first build's steps were counted in its own marker. */
 const DIAG_SEED = 0;
 const TERMINAL = new Set(['succeeded', 'failed', 'expired', 'canceled']);
@@ -72,15 +79,29 @@ export function imageUrl(base: string, key: string) {
  * exactly 4 path segments; any other url goes to the worker raw, and the raw fetch fails. A base without its
  * path segment builds 3-segment urls, so every step fails.
  */
-export function assertMediaCacheUrl(url: string) {
+export function mediaCacheProblem(url: string) {
   const { hostname, pathname } = new URL(url);
   const segments = pathname.split('/').filter((s) => s.trim()).length;
-  if (hostname !== 'image.civitai.com' || segments !== 4)
-    throw new Error(
-      `image url would skip the orchestrator media cache (${
-        hostname === 'image.civitai.com' ? 'host ok' : 'host not image.civitai.com'
-      }, ${segments} path segments, need 4): set NEXT_PUBLIC_IMAGE_LOCATION to the prod image base`
-    );
+  if (hostname === 'image.civitai.com' && segments === 4) return undefined;
+  return `image url would skip the orchestrator media cache (${
+    hostname === 'image.civitai.com' ? 'host ok' : 'host not image.civitai.com'
+  }, ${segments} path segments, need 4)`;
+}
+
+export function assertMediaCacheUrl(url: string) {
+  const problem = mediaCacheProblem(url);
+  if (problem) throw new Error(`${problem}: set NEXT_PUBLIC_IMAGE_LOCATION to the prod image base`);
+}
+
+/** Drops the `pending` rows of ids whose outcome is now recorded; every other row is kept as written. */
+export function clearPending(csv: string, resolved: Set<number>) {
+  return csv
+    .split('\n')
+    .filter((line) => {
+      const [id, status] = line.split(',');
+      return !(status?.trim() === 'pending' && resolved.has(Number(id)));
+    })
+    .join('\n');
 }
 
 export function workflowBody(items: { imageId: number; url: string }[]) {
@@ -93,8 +114,9 @@ export function workflowBody(items: { imageId: number; url: string }[]) {
     })),
     currencies: [],
     allowMatureContent: true,
-    // Diagnostic: an ephemeral workflow's jobs are untracked, so its failure reason is kept nowhere.
-    ephemeral: false,
+    // Desk, 2026-12-05: nothing stays on the orchestrator, so the deletion proof covers every copy. The cost is
+    // that a failed step's reason is kept nowhere, which is why the run stops on the first one.
+    ephemeral: true,
     tags: ['mod-v3-offline-embed'],
   };
 }
@@ -237,33 +259,6 @@ export const failedStepDetail = (step: Step | undefined) =>
   step ? detail(step) : 'no step in the workflow';
 export const failedWorkflowDetail = (wf: Workflow) => detail(wf);
 
-/** The job event context keys that carry a failure reason; the rest (a prompt, scan flags) are never printed. */
-const EVENT_KEYS = ['error', 'reason', 'message', 'external_generation_error_message'] as const;
-
-type JobEvent = { type?: unknown; context?: Record<string, unknown> | null };
-/** One job's last event from /v1/consumer/jobs/query: its type, the reason keys masked, and how many keys were dropped. */
-export function jobEventDetail(event: JobEvent | undefined) {
-  if (!event) return 'no last event';
-  const kept: Record<string, string | number> = {};
-  if (typeof event.type === 'string') kept.type = masked(event.type);
-  else if (typeof event.type === 'number') kept.type = event.type;
-  const context = event.context ?? {};
-  for (const key of EVENT_KEYS)
-    if (typeof context[key] === 'string') kept[key] = masked(context[key] as string);
-  // A count only: a key that appears only when a scan fires would label the image by its name alone.
-  const dropped = Object.keys(context).filter(
-    (k) => !(EVENT_KEYS as readonly string[]).includes(k) || typeof context[k] !== 'string'
-  ).length;
-  return `${JSON.stringify(kept)}${dropped ? ` (${dropped} other context keys dropped)` : ''}`;
-}
-
-/** Desk, 2026-12-04: this build sends exactly one chosen image. */
-export function oneId(pick: string | undefined) {
-  if (!pick || pick.split(',').length !== 1)
-    throw new Error('--only-ids must name exactly one id in this build: refusing to start');
-  return pick;
-}
-
 /** Counts `n` more steps against MAX_TOTAL_STEPS in the marker, or throws without writing. */
 export function reserveDiagSteps(n: number, marker = DIAG_MARKER) {
   if (!existsSync(dirname(marker)))
@@ -341,7 +336,7 @@ async function main() {
   const done = new Set<number>(existsSync(idPath) ? Array.from(readIds()) : []);
   for (const l of readFileSync(failPath, 'utf8').trim().split(/\r?\n/).slice(1))
     done.add(Number(l.split(',')[0]));
-  const todo = pickTodo(ids, done, oneId(arg('--only-ids')));
+  const todo = pickTodo(ids, done, arg('--only-ids'));
   console.error(
     `${ids.length} ids, ${done.size} done or failed, ${todo.length} to go, cap ${maxSteps} steps`
   );
@@ -403,14 +398,26 @@ async function main() {
         [slice]
       );
       // External urls are skipped, as vector-sync skips them.
-      const items = rows
+      const built = rows
         .filter((r) => !/^[a-z]+:/i.test(r.url))
         .map((r) => ({ imageId: Number(r.id), url: imageUrl(base, r.url) }));
-      // Before the marker or the sent count moves: a url that would go raw stops the run with nothing sent.
-      for (const it of items) assertMediaCacheUrl(it.url);
-      const skipped = slice.filter((id) => !items.some((it) => it.imageId === id));
-      if (!dryRun && skipped.length)
-        appendFileSync(failPath, skipped.map((id) => `${id},not_sent\n`).join(''));
+      // Before the marker or the sent count moves: an id whose url would go raw is never sent.
+      const items = built.filter((it) => !mediaCacheProblem(it.url));
+      const badUrl = built.filter((it) => !items.includes(it)).map((it) => it.imageId);
+      const skipped = slice.filter(
+        (id) => !items.some((it) => it.imageId === id) && !badUrl.includes(id)
+      );
+      if (badUrl.length)
+        console.error(`${badUrl.length} ids skipped: url would skip the media cache`);
+      if (!dryRun && (skipped.length || badUrl.length))
+        appendFileSync(
+          failPath,
+          [
+            ...skipped.map((id) => `${id},not_sent\n`),
+            ...badUrl.map((id) => `${id},bad_url\n`),
+          ].join('')
+        );
+      if (!items.length) continue;
       const body = workflowBody(items);
       if (dryRun) {
         const shown = JSON.parse(JSON.stringify(body));
@@ -467,51 +474,26 @@ async function main() {
           if (detailed++ < 10) console.error(`step ${id} not ok: ${failedStepDetail(step)}`);
         }
       }
-      if (detailed) {
-        console.error(`workflow ${wf.id} detail: ${failedWorkflowDetail(wf)}`);
-        // One read of the jobs' last events: the v2 workflow hides its jobs, and only the job event carries a reason.
-        // A failed read is logged and the batch is still recorded as failed below.
-        try {
-          // `detailed` returns each job's properties, so only this workflow's jobs are printed whatever the
-          // query matched; the job bodies themselves are never printed.
-          type Found = { job?: { properties?: Record<string, unknown> }; lastEvent?: JobEvent };
-          const { jobs = [] } = await request<{ jobs?: Found[] }>(
-            'POST',
-            '/v1/consumer/jobs/query?detailed=true',
-            await bearer(),
-            { properties: { workflowId: wf.id } }
-          );
-          const ours = jobs.filter((j) => j.job?.properties?.workflowId === wf.id);
-          if (ours.length !== jobs.length)
-            console.error(`job query: ${jobs.length} returned, ${ours.length} for this workflow`);
-          if (!ours.length) console.error('job query: no jobs for this workflow');
-          for (const job of ours.slice(0, 10))
-            console.error(`job event: ${jobEventDetail(job.lastEvent)}`);
-        } catch (error) {
-          console.error(
-            `job query failed: ${masked(error instanceof Error ? error.message : String(error))}`
-          );
-        }
-      }
-      // Desk, 2026-12-04: hide every terminal workflow (its body holds the image url), success too, after any
-      // job read. A soft delete: the orchestrator marks it deleted and does not purge it.
-      try {
-        await request(
-          'DELETE',
-          `/v2/consumer/workflows/${encodeURIComponent(wf.id!)}`,
-          await bearer()
-        );
-        console.error(`workflow ${wf.id} deleted (soft)`);
-      } catch (error) {
-        console.error(
-          `workflow delete failed: ${masked(
-            error instanceof Error ? error.message : String(error)
-          )}`
-        );
-      }
+      if (detailed) console.error(`workflow ${wf.id} detail: ${failedWorkflowDetail(wf)}`);
       appendFileSync(idPath, Buffer.from(Int32Array.from(okIds).buffer));
       appendFileSync(vecPath, Buffer.from(Float32Array.from(vecs).buffer));
       if (failed) appendFileSync(failPath, failed);
+      // Each id now has its outcome on disk, so its `pending` row goes; a crash before this line leaves it
+      // pending, which a resume treats as done and never re-sends.
+      const tmp = `${failPath}.tmp`;
+      writeFileSync(
+        tmp,
+        clearPending(readFileSync(failPath, 'utf8'), new Set(items.map((it) => it.imageId)))
+      );
+      renameSync(tmp, failPath);
+      // Desk, 2026-12-05: an ephemeral failure keeps no reason, so the run stops rather than burn more steps.
+      if (failed) {
+        console.error(
+          `STOPPED on a failed step: ${detailed} of ${items.length} failed in this batch`
+        );
+        process.exitCode = 6;
+        return;
+      }
       console.error(`${Math.min(i + steps, todo.length)}/${todo.length}: ${okIds.length} ok`);
       if (sleepMs) await new Promise((r) => setTimeout(r, sleepMs));
     }

@@ -56,7 +56,12 @@ async function harness(answer: (req: IncomingMessage, res: ServerResponse, body:
   // The marker is a fixed 'D:/...' path; off Windows it resolves under the child's cwd.
   mkdirSync(join(dir, 'D:/mod-v3-minor/work'), { recursive: true });
 
-  const run = (outDir: string, onlyIds = '11', imageBase = PROD_IMAGE_BASE) => {
+  const run = (
+    outDir: string,
+    onlyIds = '11',
+    imageBase = PROD_IMAGE_BASE,
+    limits = ['--max-steps', '1']
+  ) => {
     const child = spawn(
       process.execPath,
       [
@@ -64,7 +69,8 @@ async function harness(answer: (req: IncomingMessage, res: ServerResponse, body:
         tsx,
         script,
         ...['--sets', join(dir, 'sets.csv'), '--out', outDir, '--token-env', 'TEST_TOKEN'],
-        ...['--max-steps', '1', '--sleep-ms', '0', '--only-ids', onlyIds],
+        ...limits,
+        ...['--sleep-ms', '0', '--only-ids', onlyIds],
       ],
       {
         cwd: dir,
@@ -82,7 +88,7 @@ async function harness(answer: (req: IncomingMessage, res: ServerResponse, body:
     child.stderr.on('data', (chunk) => (err += chunk));
     return new Promise<[unknown, string]>((done) => child.on('exit', (code) => done([code, err])));
   };
-  return { dir, calls, run, marker: join(dir, 'D:/mod-v3-minor/work/diag3-steps.json') };
+  return { dir, calls, run, marker: join(dir, 'D:/mod-v3-minor/work/pilot-steps.json') };
 }
 
 const json = (res: ServerResponse, status: number, body: unknown) => {
@@ -110,77 +116,16 @@ describe.skipIf(process.platform === 'win32')('minor-embed end to end', () => {
     expect(JSON.parse(readFileSync(h.marker, 'utf8'))).toEqual({ steps: 1 });
 
     // SEC, 2026-12-04: a fresh --out has an empty sent.json, and must still be refused by the marker.
+    writeFileSync(h.marker, JSON.stringify({ steps: 65 }));
     const [again, againErr] = await h.run(join(h.dir, 'fresh-out'));
-    expect(againErr).toContain('1 steps already sent by this build');
+    expect(againErr).toContain('65 steps already sent by this build');
     expect(again).toBe(1);
     expect(h.calls.filter((c) => c.method === 'POST')).toHaveLength(1);
   }, 60_000);
 
-  // Desk, 2026-12-04: the step's reason sits only on its job's last event, which the v2 workflow hides.
-  it('reads the failed workflow jobs once, printing only the masked reason keys', async () => {
-    const h = await harness((req, res) => {
-      if (req.url === '/v1/consumer/jobs/query?detailed=true')
-        return json(res, 200, {
-          jobs: [
-            {
-              job: { properties: { workflowId: 'wf-1' } },
-              lastEvent: {
-                type: 'Failed',
-                context: {
-                  error: 'getaddrinfo ENOTFOUND image.civitai.com',
-                  prompt: 'SECRET-PROMPT',
-                },
-              },
-            },
-            // SEC, 2026-12-04: a job of another workflow must never be printed, whatever the query matched.
-            {
-              job: { properties: { workflowId: 'someone-else' } },
-              lastEvent: { type: 'Failed', context: { error: 'OTHER-CONSUMER-REASON' } },
-            },
-          ],
-        });
-      json(res, 200, { id: 'wf-1', status: 'failed', steps: [{ name: '11', status: 'failed' }] });
-    });
-    const [status, stderr] = await h.run(join(h.dir, 'vectors'));
-
-    expect(status).toBe(0);
-    const queries = h.calls.filter((c) => c.url === '/v1/consumer/jobs/query?detailed=true');
-    expect(queries).toHaveLength(1);
-    expect(JSON.parse(queries[0].body)).toEqual({ properties: { workflowId: 'wf-1' } });
-    expect(stderr).toContain(
-      'job event: {"type":"Failed","error":"getaddrinfo ENOTFOUND <name>"} (1 other context keys dropped)'
-    );
-    expect(stderr).not.toContain('SECRET-PROMPT');
-    expect(stderr).not.toContain('prompt');
-    expect(stderr).not.toContain('OTHER-CONSUMER-REASON');
-    expect(stderr).toContain('job query: 2 returned, 1 for this workflow');
-    expect(JSON.parse(h.calls[0].body).ephemeral).toBe(false);
-    // The soft delete comes after the read, so the read can still find the workflow's jobs.
-    const urls = h.calls.map((c) => `${c.method} ${c.url}`);
-    expect(urls.indexOf('DELETE /v2/consumer/workflows/wf-1')).toBeGreaterThan(
-      urls.indexOf('POST /v1/consumer/jobs/query?detailed=true')
-    );
-    expect(stderr).toContain('workflow wf-1 deleted (soft)');
-  }, 60_000);
-
-  it('still records the batch as failed when the job read itself fails', async () => {
-    const h = await harness((req, res) => {
-      if (req.url === '/v1/consumer/jobs/query?detailed=true')
-        return json(res, 403, { error: 'forbidden' });
-      json(res, 200, { id: 'wf-1', status: 'failed', steps: [{ name: '11', status: 'failed' }] });
-    });
-    const out = join(h.dir, 'vectors');
-    const [status, stderr] = await h.run(out);
-    expect(stderr).toContain('job query failed: HTTP 403 POST');
-    expect(h.calls.some((c) => c.method === 'DELETE')).toBe(true);
-    expect(status).toBe(0);
-    expect(readFileSync(join(out, 'failed.csv'), 'utf8')).toBe(
-      'imageId,status\n11,pending\n11,failed\n'
-    );
-  }, 60_000);
-
-  // SEC, 2026-12-04: the stored workflow holds the image url, so it is deleted when the step succeeds too.
-  it('soft-deletes a succeeded workflow without reading its jobs', async () => {
+  // Desk, 2026-12-05: a `pending` row is for a submit whose answer was lost; once the step's outcome is on disk
+  // it must go, and a resume must still never re-send a done id.
+  it('clears the pending row once the step succeeds, and a resume sends nothing', async () => {
     const h = await harness((_req, res) =>
       json(res, 200, {
         id: 'wf-1',
@@ -188,13 +133,34 @@ describe.skipIf(process.platform === 'win32')('minor-embed end to end', () => {
         steps: [{ name: '11', status: 'succeeded', output: { embedding: Array(256).fill(0.5) } }],
       })
     );
-    const [status, stderr] = await h.run(join(h.dir, 'vectors'));
+    const out = join(h.dir, 'vectors');
+    const [status, stderr] = await h.run(out);
     expect(status).toBe(0);
     expect(stderr).toContain('1/1: 1 ok');
-    expect(h.calls.map((c) => `${c.method} ${c.url}`)).toContain(
-      'DELETE /v2/consumer/workflows/wf-1'
+    expect(JSON.parse(h.calls[0].body).ephemeral).toBe(true);
+    expect(readFileSync(join(out, 'failed.csv'), 'utf8')).toBe('imageId,status\n');
+    const ids = readFileSync(join(out, 'ids.i32'));
+    expect([ids.length, ids.readInt32LE(0)]).toEqual([4, 11]);
+
+    const [again, againErr] = await h.run(out);
+    expect(again).toBe(0);
+    expect(againErr).toContain('1 done or failed, 0 to go');
+    expect(h.calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+  }, 60_000);
+
+  // Desk, 2026-12-05: an ephemeral step keeps no failure reason, so the first failure stops the run.
+  it('stops on the first failed step with exit 6, recording it and sending no further batch', async () => {
+    const h = await harness((_req, res) =>
+      json(res, 200, { id: 'wf-1', status: 'failed', steps: [{ name: '11', status: 'failed' }] })
     );
-    expect(h.calls.some((c) => c.url?.startsWith('/v1/consumer/jobs/query'))).toBe(false);
+    const out = join(h.dir, 'vectors');
+    const [status, stderr] = await h.run(out, '11,12', PROD_IMAGE_BASE, [
+      ...['--steps', '1', '--max-steps', '2'],
+    ]);
+    expect(stderr).toContain('STOPPED on a failed step: 1 of 1 failed');
+    expect(status).toBe(6);
+    expect(h.calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+    expect(readFileSync(join(out, 'failed.csv'), 'utf8')).toBe('imageId,status\n11,failed\n');
   }, 60_000);
 
   // Desk, 2026-12-04: every diag step failed because the base had no path segment, so the url skipped the
@@ -208,21 +174,16 @@ describe.skipIf(process.platform === 'win32')('minor-embed end to end', () => {
     expect(existsSync(h.marker)).toBe(false);
   }, 60_000);
 
-  it('refuses a stored key whose url would skip the media cache, with nothing sent', async () => {
+  // SEC, 2026-12-05: one stored key that would go raw is skipped as bad_url; it does not stop the run.
+  it('skips a stored key whose url would skip the media cache, sending and counting nothing', async () => {
     const h = await harness((_req, res) => json(res, 500, {}));
-    const [status, stderr] = await h.run(join(h.dir, 'vectors'), '13');
-    expect(stderr).toContain('6 path segments, need 4');
-    expect(status).not.toBe(0);
+    const out = join(h.dir, 'vectors');
+    const [status, stderr] = await h.run(out, '13');
+    expect(stderr).toContain('1 ids skipped: url would skip the media cache');
+    expect(status).toBe(0);
     expect(h.calls).toHaveLength(0);
+    expect(readFileSync(join(out, 'failed.csv'), 'utf8')).toBe('imageId,status\n13,bad_url\n');
     expect(existsSync(h.marker)).toBe(false);
-  }, 60_000);
-
-  it('refuses --only-ids naming more than one id', async () => {
-    const h = await harness((_req, res) => json(res, 500, {}));
-    const [status, stderr] = await h.run(join(h.dir, 'vectors'), '11,12');
-    expect(stderr).toContain('--only-ids must name exactly one id');
-    expect(status).toBe(1);
-    expect(h.calls).toHaveLength(0);
   }, 60_000);
 });
 
@@ -235,7 +196,7 @@ describe('minor-embed step limit', () => {
         '--import',
         'tsx',
         script,
-        ...['--sets', '/nonexistent.csv', '--out', '/nonexistent', '--max-steps', '2'],
+        ...['--sets', '/nonexistent.csv', '--out', '/nonexistent', '--max-steps', '66'],
       ],
       {
         env: {
@@ -249,7 +210,7 @@ describe('minor-embed step limit', () => {
     let stderr = '';
     child.stderr.on('data', (chunk) => (stderr += chunk));
     const status = await new Promise((done) => child.on('exit', done));
-    expect(stderr).toContain("--max-steps 2 is over this build's 1-step limit");
+    expect(stderr).toContain("--max-steps 66 is over this build's 65-step limit");
     expect(status).toBe(1);
   }, 60_000);
 });

@@ -1,11 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  clientCredentials,
-  failedStepDetail,
-  failedWorkflowDetail,
-  jobEventDetail,
-  redact,
-} from '../minor-embed';
+import { clientCredentials, failedStepDetail, failedWorkflowDetail, redact } from '../minor-embed';
 
 // Desk, 2026-12-04: the run uses a service client whose tokens live 15 minutes, so it must re-mint itself.
 const opts = {
@@ -158,27 +152,5 @@ describe('masked via failedStepDetail', () => {
         error: 'connect ECONNREFUSED 10.12.3.4:443 for image 12345678',
       } as Parameters<typeof failedStepDetail>[0])
     ).toBe('{"status":"failed","error":"connect ECONNREFUSED <ip>:443 for image <n>"}');
-  });
-});
-
-describe('jobEventDetail (allow-list)', () => {
-  // SEC LOW-2, 2026-12-04: a count only, since a scan-flag key name alone would label the image.
-  it('prints the event type and reason keys, and only the count of every other context key', () => {
-    expect(
-      jobEventDetail({
-        type: 'Failed',
-        context: {
-          reason: 'download failed for https://edge.example/k/x.jpeg',
-          prompt: 'a prompt',
-          is_csam: false,
-          error: { nested: 'x' },
-          'weird key/with path': 'v',
-        },
-      })
-    ).toBe('{"type":"Failed","reason":"download failed for <url>"} (4 other context keys dropped)');
-  });
-
-  it('says so when the job has no last event', () => {
-    expect(jobEventDetail(undefined)).toBe('no last event');
   });
 });
