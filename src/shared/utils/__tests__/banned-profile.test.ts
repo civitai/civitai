@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { hideForBannedOwner } from '~/shared/utils/banned-profile';
 
+// banned-profile policy: a banned account's profile text and announcements are hidden from everyone but the owner and moderators; their media stays.
 describe('hideForBannedOwner', () => {
   const bannedAt = new Date('2026-01-01');
 

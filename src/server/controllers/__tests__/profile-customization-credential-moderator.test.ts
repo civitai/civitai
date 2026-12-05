@@ -91,6 +91,7 @@ describe('getProfileCustomizationHandler reads moderator rights from the credent
  * profile editor saves back what this read returns, so a null here would wipe the text when a
  * moderator saves that user's profile. Keep passing the moderator view to getProfileAbout.
  */
+// banned-profile policy: a banned account's profile text and announcements are hidden from everyone but the owner and moderators; their media stays.
 describe("getProfileAboutHandler gives a moderator a banned user's About text", () => {
   const about = (subject?: unknown) =>
     getProfileAboutHandler({

@@ -1,4 +1,4 @@
-/** Who still sees a banned user's own words (profile text, About, announcements): them and moderators. */
+/** banned-profile policy. Who still sees a banned user's own words (profile text, About, announcements): them and moderators. */
 export const seesBannedUserText = ({
   isOwner,
   isModerator,

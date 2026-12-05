@@ -199,6 +199,7 @@ describe('creator announcement service pins the author and the surface', () => {
   });
 });
 
+// banned-profile policy: a banned account's profile text and announcements are hidden from everyone but the owner and moderators; their media stays.
 describe("a banned author's announcements", () => {
   const whereFor = async (viewer: { viewerId?: number; asModerator?: boolean }) => {
     await getCreatorAnnouncements({

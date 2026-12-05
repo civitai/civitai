@@ -449,6 +449,7 @@ describe('getProfileAbout', () => {
     dbMock.dbWrite.userProfile.findUnique.mockResolvedValue(row as never);
   };
 
+  // banned-profile policy: a banned account's profile text and announcements are hidden from everyone but the owner and moderators; their media stays.
   it("hides a banned user's About text from visitors and signed-out viewers", async () => {
     aboutRow(new Date());
     expect((await getProfileAbout({ userId: OWNER, viewerId: VISITOR })).about).toBeNull();
