@@ -105,6 +105,7 @@ export function OwnerMinorFlagLabel({
         <span
           role="button"
           tabIndex={0}
+          className="inline-flex h-full items-stretch"
           onClick={(e) => {
             stop(e);
             setOpened((o) => !o);

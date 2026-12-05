@@ -24,7 +24,7 @@ export function TreeFarmLineSection({
   ornamentScale,
 }: {
   trees: TreeFarmTree[];
-  ornamentScale: TreeOrnamentScale;
+  ornamentScale: TreeOrnamentScale | undefined;
 }) {
   const now = useNow(trees.some((t) => t.status === 'full'));
   useRefreshAfterHang(trees);

@@ -7,6 +7,7 @@ import {
   groupByOrnamentTier,
   orderOrnaments,
   ornamentTierRank,
+  rewardLabel,
   ornamentTray,
   secondsUntil,
 } from '../tree-farm.utils';
@@ -155,5 +156,29 @@ describe('ornamentTierRank', () => {
 
   it('leaves a starter with no tier plain', () => {
     expect(ornamentTierRank(null)).toBe(0);
+  });
+});
+
+describe('rewardLabel', () => {
+  it('moves "(Animated)" off the title and onto the kind line', () => {
+    expect(rewardLabel('Tree Farm Twinkle Frame (Animated)', 'ProfileDecoration')).toEqual({
+      title: 'Tree Farm Twinkle Frame',
+      kind: 'Animated avatar frame',
+    });
+    expect(rewardLabel('Tree Farm Ornament Badge', 'Badge')).toEqual({
+      title: 'Tree Farm Ornament Badge',
+      kind: 'Badge',
+    });
+  });
+
+  it('keeps only "Animated" as the kind when the type is unknown, and nothing otherwise', () => {
+    expect(rewardLabel('Tree Farm Snowy Farm (Animated)', null)).toEqual({
+      title: 'Tree Farm Snowy Farm',
+      kind: 'Animated',
+    });
+    expect(rewardLabel('Tree Farm Ornament Garland', null)).toEqual({
+      title: 'Tree Farm Ornament Garland',
+      kind: null,
+    });
   });
 });
