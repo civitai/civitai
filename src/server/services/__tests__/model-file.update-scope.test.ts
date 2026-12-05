@@ -180,13 +180,17 @@ const writtenData = () =>
     .data;
 const createdData = () =>
   (tx.modelFile.create.mock.calls.at(-1)?.[0] as { data: Record<string, unknown> }).data;
-/** The old record's DELETE: its id, url and the owner it is scoped to (none for a moderator). */
-const fileDelete = () => {
-  const call = tx.$executeRaw.mock.calls.find((c) => sqlOf(c).includes('DELETE FROM "ModelFile"'));
-  if (!call) return undefined;
-  const [, id, url, scope] = call as [unknown, number, string, { values: unknown[] }];
-  return { id, url, owner: scope.values[0] };
+/** The old record's write: its id, url and the owner it is scoped to (none for a moderator). */
+const oldFileWrite = (statement: string) => {
+  const sql = tx.$executeRaw.mock.calls
+    .map((c) => Prisma.sql(c[0] as TemplateStringsArray, ...(c.slice(1) as never[])))
+    .find((q) => q.text.includes(statement));
+  if (!sql) return undefined;
+  const [id, url, owner] = sql.values;
+  return { id, url, owner };
 };
+const fileDelete = () => oldFileWrite('DELETE FROM "ModelFile"');
+const fileKept = () => oldFileWrite('SET "deletedAt" = now()');
 const repointCalls = () =>
   tx.$queryRaw.mock.calls.filter((call) => sqlOf(call).includes('UPDATE "RecommendedResource"'));
 
@@ -283,7 +287,8 @@ describe('the Training Studio dataset marker on an edit', () => {
  * Decision (2026-10-18): a new upload behind an existing file is a new file record. The old row is
  * deleted (its hashes go with it) and a fresh, unscanned row takes its place, so nothing recorded
  * about the old object describes the new one. To whoever is about to "simplify" this back into an
- * in-place url update: the new id is the point; do not reuse the old row.
+ * in-place url update: the new id is the point; do not reuse the old row. An owner's Training Data
+ * is the exception to the delete: the old row is kept for moderators with `deletedAt` set.
  */
 describe('a new upload creates a new file record', () => {
   it('deletes the old record and creates an unscanned one with the new id', async () => {
@@ -342,6 +347,26 @@ describe('a new upload creates a new file record', () => {
       visibility: 'Public',
       metadata: { fp: 'fp16', selectedEpochUrl: 'https://orch.test/epoch-4' },
     });
+  });
+
+  it("keeps an owner's old dataset as a removed file, leaving its bytes", async () => {
+    withFile({ type: 'Training Data' });
+
+    await updateFile({ id: 1, url: NEW_URL, userId: 7 });
+
+    expect(fileDelete()).toBeUndefined();
+    expect(fileKept()).toEqual({ id: 1, url: OLD_URL, owner: 7 });
+    expect(tx.modelFile.create).toHaveBeenCalled();
+    expect(mockDeleteObject).not.toHaveBeenCalled();
+  });
+
+  it('deletes the old dataset when a moderator uploads a new one', async () => {
+    withFile({ type: 'Training Data' });
+
+    await updateFile({ id: 1, url: NEW_URL, userId: 99, isModerator: true });
+
+    expect(fileKept()).toBeUndefined();
+    expect(fileDelete()).toEqual({ id: 1, url: OLD_URL, owner: undefined });
   });
 
   it('scopes the delete to the caller unless they are a moderator', async () => {
