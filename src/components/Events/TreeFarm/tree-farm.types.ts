@@ -116,6 +116,11 @@ export const TREE_FARM_ART = {
   shippedEmpty: 'bc963d6b-cefb-406e-8636-527c7fa4057b',
 } as const;
 
+export const TREE_FARM_FALLBACK_NAME = 'A tree farmer';
+
+/** Invitation banner image id; null until the art is uploaded (the card renders without it). */
+export const TREE_FARM_CELEBRATION_ART: string | null = null;
+
 /** The music video the hero's Watch button opens; `duration` is the file's own length in seconds. */
 export const TREE_FARM_HERO_VIDEO = {
   id: '4f81d678-ecba-441d-a2f1-b26189b6a61c',
