@@ -1515,7 +1515,11 @@ describe("ModelVersionUpsertForm — a checkpoint's default turbo LoRA", () => {
         liveNow={false}
         domain="green"
         host="civitai.com"
-        serverDomains={{ green: 'civitai.com', blue: 'civitai.com', red: 'civitai.red' }}
+        serverDomains={{
+          green: { primary: 'civitai.green', aliases: [] },
+          blue: { primary: 'civitai.com', aliases: [] },
+          red: { primary: 'civitai.red', aliases: [] },
+        }}
         availableOAuthProviders={[]}
         verifiedBot={null}
         isAuthed={false}
