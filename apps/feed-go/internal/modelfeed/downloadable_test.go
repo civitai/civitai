@@ -244,8 +244,10 @@ func TestDownloadableNodeSourcePinned(t *testing.T) {
 	if i < 0 {
 		t.Fatal("getModelsRaw no longer has `if (downloadable) {`")
 	}
-	block := body[i:]
-	block = block[:strings.Index(block, "\n  }\n")]
+	block, _, found := strings.Cut(body[i:], "\n  }\n")
+	if !found {
+		t.Fatal("getModelsRaw's `if (downloadable)` block does not end")
+	}
 	const want = "if (downloadable) { // Paid versions count: Hide Paid is the filter for those. AND.push( Prisma.sql`EXISTS (" +
 		` SELECT 1 FROM "ModelVersion" dmv WHERE dmv."modelId" = m.id AND dmv.status = 'Published'::"ModelStatus" AND dmv."usageControl" = 'Download'::"ModelUsageControl" ` +
 		"${ hidePrivateModels || publicVersionsOnly ? Prisma.sql`AND dmv.availability = 'Public'::\"Availability\"` : Prisma.empty } )` );"
@@ -254,10 +256,13 @@ func TestDownloadableNodeSourcePinned(t *testing.T) {
 	}
 	// Node's SQL for each arm, read out of the template (its text before `${`, the Public hold's text,
 	// the closing `)`), is the clause TestBuildDownloadable holds Build to.
-	tmpl := block[strings.Index(block, "Prisma.sql`")+len("Prisma.sql`"):]
-	prefix := tmpl[:strings.Index(tmpl, "${")]
-	hold := tmpl[strings.Index(tmpl, "? Prisma.sql`")+len("? Prisma.sql`"):]
-	hold = hold[:strings.Index(hold, "`")]
+	_, tmpl, ok1 := strings.Cut(block, "Prisma.sql`")
+	prefix, rest, ok2 := strings.Cut(tmpl, "${")
+	_, hold, ok3 := strings.Cut(rest, "? Prisma.sql`")
+	hold, _, ok4 := strings.Cut(hold, "`")
+	if !ok1 || !ok2 || !ok3 || !ok4 {
+		t.Fatalf("the downloadable block's template is not `Prisma.sql` with a `? Prisma.sql` hold:\n%s", block)
+	}
 	if got := norm(prefix + " " + hold + " )"); got != downloadablePublic {
 		t.Errorf("Node's Public arm is\n%s\nBuild's\n%s", got, downloadablePublic)
 	}

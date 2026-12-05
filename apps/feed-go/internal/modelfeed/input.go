@@ -267,7 +267,7 @@ var unsupportedKeys = []string{
 	// Ports.Hidden) and follows, the new-creators board, id lists,
 	// moderator filters, drafts and pending images, the coverage filter, the featured list, a
 	// published-date range, an availability filter, page-based paging, a price range, the
-	// downloadable filter.
+	// downloadable filter (behind Ports.Downloadable).
 	"query", "hidden", "followed", "newCreators", "ids", "modelVersionIds", "status",
 	"needsReview", "pending", "supportsGeneration", "isFeatured", "availability", "publishedFrom",
 	"publishedTo", "poiOnly", "minorOnly", "page", "priceMin", "priceMax", "downloadable",
@@ -303,7 +303,7 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 			(k == "hidden" && p.Hidden) || (k == "supportsGeneration" && p.SupportsGeneration) ||
 			(k == "isFeatured" && p.IsFeatured) || (k == "availability" && p.Availability) ||
 			(k == "pending" && p.Pending) || ((k == "poiOnly" || k == "minorOnly") && p.PoiMinorOnly) ||
-			((k == "priceMin" || k == "priceMax") && p.Price) {
+			((k == "priceMin" || k == "priceMax") && p.Price) || (k == "downloadable" && p.Downloadable) {
 			continue
 		}
 		// priceMax: 0 is a filter (free models only), and "" coerces to it, so any non-null priceMax
@@ -545,6 +545,17 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		}
 		if in.SupportsGeneration, err = booleanString(v); err != nil {
 			return nil, fallback.NewfSafe("input-invalid", "supportsGeneration", "supportsGeneration: %v", err)
+		}
+	}
+	// `downloadable: booleanString().optional()` (civitai#11689), in the schema's key order after
+	// supportsGeneration: present, it must be a boolean, a z.stringbool string or a number (true only
+	// for 1); null is the schema's 400 (optional admits only an absent key).
+	if v, ok := m["downloadable"]; ok && p.Downloadable {
+		if v == nil {
+			return nil, fallback.NewfSafe("input-invalid", "downloadable", "downloadable: null")
+		}
+		if in.Downloadable, err = booleanString(v); err != nil {
+			return nil, fallback.NewfSafe("input-invalid", "downloadable", "downloadable: %v", err)
 		}
 	}
 	// `isFeatured: z.boolean().optional()`: present, only a JSON boolean (null included is the 400).

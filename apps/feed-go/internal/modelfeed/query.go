@@ -202,6 +202,24 @@ func (b *builder) priceRangeSQL(min int, max *int, publicOnly bool) string {
 	return `(` + freePublishedVersionExistsSQL(publicOnly) + ` OR ` + gated + `)`
 }
 
+// downloadableSQL is getModelsRaw's Download Available clause (civitai#11689, `if (downloadable)`,
+// after supportsGeneration): a Published version of the model whose usageControl is Download, held to
+// Public versions when publicOnly (`hidePrivateModels || publicVersionsOnly`; model.getAll never sets
+// publicVersionsOnly). Paid versions count (Hide Paid is the filter for those). It binds nothing.
+func downloadableSQL(publicOnly bool) string {
+	public := ""
+	if publicOnly {
+		public = `
+          AND dmv.availability = 'Public'::"Availability"`
+	}
+	return `EXISTS (
+        SELECT 1 FROM "ModelVersion" dmv
+        WHERE dmv."modelId" = m.id
+          AND dmv.status = 'Published'::"ModelStatus"
+          AND dmv."usageControl" = 'Download'::"ModelUsageControl"` + public + `
+      )`
+}
+
 // orderBy is getModelsRaw's ORDER BY for a sort, over the alias that carries the per-base-model
 // columns.
 func orderBy(sort, p string) string {
@@ -664,6 +682,9 @@ func (q *PageQuery) Build() (SQL, error) {
 	// `supportsGeneration`: coveredForUserSql({ next: true, member: true }, 'gc') is `gc."coveredNext"`.
 	if q.SupportsGeneration {
 		and = append(and, `EXISTS (SELECT 1 FROM "GenerationCoverage" gc WHERE gc."modelId" = m."id" AND gc."coveredNext")`)
+	}
+	if q.Downloadable {
+		and = append(and, downloadableSQL(q.HidePrivate))
 	}
 	// `isFeatured`: `mm."modelId" IN (${Prisma.join(featured ids)})`. The `int8[]` cast keeps its text
 	// apart from the other id lists'.
