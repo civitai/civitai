@@ -113,7 +113,7 @@ export const missedNotificationsDigestEmail = createEmail({
       MISSED_DIGEST_DISPLAY_NAME
     )}"). Or <a href="${escapeHtml(
       unsubscribeUrl
-    )}" style="${linkStyle}">unsubscribe with one click</a>.`;
+    )}" style="${linkStyle}">unsubscribe from this digest</a>.`;
     return simpleEmailWithTemplate({
       icon: '📬',
       accent: 'blue',
@@ -143,7 +143,7 @@ export const missedNotificationsDigestEmail = createEmail({
       more ?? '',
       `See all notifications: ${data.allUrl ?? notificationsPageUrl()}`,
       `You can turn this weekly digest off anytime in your notification settings ("${MISSED_DIGEST_DISPLAY_NAME}"): ${notificationSettingsUrl()}`,
-      `Or unsubscribe with one click: ${ctx?.unsubscribeUrl ?? data.unsubscribeUrl}`,
+      `Or unsubscribe from this digest: ${ctx?.unsubscribeUrl ?? data.unsubscribeUrl}`,
     ]
       .filter(Boolean)
       .join('\n\n');
