@@ -16,6 +16,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/activesales"
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/commentv3"
+	"github.com/civitai/civitai/apps/feed-go/internal/engagedmodels"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/homeblock"
@@ -25,8 +26,11 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/placementspace"
 	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
 	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
+	"github.com/civitai/civitai/apps/feed-go/internal/stickerplacements"
+	"github.com/civitai/civitai/apps/feed-go/internal/storylineposts"
 	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
 	"github.com/civitai/civitai/apps/feed-go/internal/usercreator"
+	"github.com/civitai/civitai/apps/feed-go/internal/votabletags"
 )
 
 // FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED (Server.TRPCHandBackNestedUndefined) on every route that reads
@@ -71,6 +75,14 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			"x", "input-unknown-key", "other"},
 		{ProcedureActiveSales, func(s *Server, r *http.Request) error { _, err := s.computeActiveSales(ctx, r); return err },
 			"x", "input-unknown-key", "other"},
+		{ProcedureStorylinePosts, func(s *Server, r *http.Request) error { _, err := s.computeStorylinePosts(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
+		{ProcedureStickerPlacements, func(s *Server, r *http.Request) error { _, err := s.computeStickerPlacements(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
+		{ProcedureVotableTags, func(s *Server, r *http.Request) error { _, err := s.computeVotableTags(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
+		{ProcedureEngagedModels, func(s *Server, r *http.Request) error { _, err := s.computeEngagedModels(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
 		{ProcedurePlacementSpace, func(s *Server, r *http.Request) error { _, err := s.computePlacementSpace(ctx, r); return err },
 			"x", "input-unknown-key", "other"},
 	}
@@ -85,10 +97,14 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			Resolver: &auth.Resolver{}, Infinite: &feed.InfiniteDeps{}, Models: &modelfeed.Deps{},
 			HomeBlock: &homeblock.Deps{}, ResourceSelect: &resourceselect.Deps{}, Associated: &modelfeed.AssocDeps{},
 			RemixGallery: &remixgallery.Deps{Primary: &testkit.DB{}}, CommentSection: &commentv3.Deps{},
-			UserCreator:    &usercreator.Deps{Cache: testkit.NewRedis()},
-			ActiveSales:    &activesales.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}},
-			PlacementSpace: &placementspace.Deps{Primary: &testkit.DB{}, Replica: &testkit.DB{}},
-			AllowedOrigins: allowed, TRPCAnswerMalformed: true, TRPCHandBackNestedUndefined: on,
+			UserCreator:       &usercreator.Deps{Cache: testkit.NewRedis()},
+			ActiveSales:       &activesales.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}},
+			StorylinePosts:    &storylineposts.Deps{Replica: &testkit.DB{}},
+			StickerPlacements: &stickerplacements.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}},
+			VotableTags:       &votabletags.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}, Prefs: &modelfeed.PackedHiddenPrefs{Redis: testkit.NewRedis()}},
+			EngagedModels:     &engagedmodels.Deps{Replica: &testkit.DB{}},
+			PlacementSpace:    &placementspace.Deps{Primary: &testkit.DB{}, Replica: &testkit.DB{}},
+			AllowedOrigins:    allowed, TRPCAnswerMalformed: true, TRPCHandBackNestedUndefined: on,
 		}
 	}
 	for _, rt := range routes {
@@ -175,17 +191,21 @@ func TestTRPCInputReadersLedger(t *testing.T) {
 		t.Errorf("trpc.ParseInput / DecodeEnvelope callers outside tests: %v, want %v (parseTRPCInput only)", directs, want)
 	}
 	want := map[string]int{
-		"internal/server/server.go":          3, // prepareViewer, prepareInfiniteViewer, prepareModelGetAllViewer
-		"internal/server/homeblock.go":       1,
-		"internal/server/resourceselect.go":  1,
-		"internal/server/remixgallery.go":    1,
-		"internal/server/remixvisibility.go": 1,
-		"internal/server/commentv3.go":       1,
-		"internal/server/usercreator.go":     1,
-		"internal/server/activesales.go":     1,
-		"internal/server/placementspace.go":  1,
-		"internal/server/associated.go":      1,
-		"internal/server/empty_hydrate.go":   1, // requestFilterKeys (the empty-hydrate note's keys)
+		"internal/server/server.go":            3, // prepareViewer, prepareInfiniteViewer, prepareModelGetAllViewer
+		"internal/server/homeblock.go":         1,
+		"internal/server/resourceselect.go":    1,
+		"internal/server/remixgallery.go":      1,
+		"internal/server/remixvisibility.go":   1,
+		"internal/server/commentv3.go":         1,
+		"internal/server/usercreator.go":       1,
+		"internal/server/activesales.go":       1,
+		"internal/server/storylineposts.go":    1,
+		"internal/server/stickerplacements.go": 1,
+		"internal/server/votabletags.go":       1,
+		"internal/server/engagedmodels.go":     1,
+		"internal/server/placementspace.go":    1,
+		"internal/server/associated.go":        1,
+		"internal/server/empty_hydrate.go":     1, // requestFilterKeys (the empty-hydrate note's keys)
 	}
 	if !reflect.DeepEqual(vias, want) {
 		t.Errorf("parseTRPCInput callers: %v, want %v", vias, want)

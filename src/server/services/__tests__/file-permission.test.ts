@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as HotReads5 from '@civitai/db-queries/hot-reads-5';
 import type * as HotReads6 from '@civitai/db-queries/hot-reads-6';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { getFileWithPermission } from '~/server/services/file.service';
 
 // The model version a model file belongs to, and its files, as the download gate reads them.
@@ -89,6 +90,7 @@ beforeEach(() => {
     dbMock.dbRead.bountyBenefactor.findUnique,
   ])
     mock.mockReset();
+  installFakeCacheRedis();
   dbMock.dbRead.modelFile.findMany.mockResolvedValue([]);
   blockedBy();
   attached('Article');

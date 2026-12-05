@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import type * as FileService from '../file.service';
 import type * as FliptClient from '~/server/flipt/client';
 import type * as HotReads6 from '@civitai/db-queries/hot-reads-6';
@@ -165,6 +166,8 @@ describe("getFileForModelVersion (the version's files)", () => {
   }, 60000);
 
   beforeEach(() => {
+    installFakeCacheRedis();
+    dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
     versionRead.mockReset().mockResolvedValue(publishedModelVersion());
     modelFileFindMany.mockReset().mockResolvedValue([prismaFile]);
     hasEntityAccessMock.mockReset().mockResolvedValue([{ hasAccess: true, permissions: 0 }]);

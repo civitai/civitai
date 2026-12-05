@@ -297,6 +297,8 @@ async function rejectThroughWritePath(imageId: number) {
       postId: null,
     },
   ]);
+  dbMock.dbWrite.$queryRaw.mockImplementation((async (strings: TemplateStringsArray) =>
+    strings.join('').includes('UPDATE "CollectionItem"') ? [{ id: 78 }] : []) as never);
 
   await updateCollectionItemsStatus({
     input: {

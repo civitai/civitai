@@ -51,6 +51,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import { legacyJudgeRatingSeedSql } from '~/server/common/judge-rating';
 import { auditPostImageMeta } from '~/utils/metadata/audit';
+import { WITHHELD_RULE_ON_IMAGE_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 
 /**
  * A collection judge's rating (`metadata.judgeRating`) is a floor under the scan's level. The
@@ -115,6 +116,7 @@ beforeAll(async () => {
     CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
     CREATE TABLE "Appeal" ("entityType" "EntityType", "entityId" int, status "AppealStatus");
   `);
+  await db.exec(WITHHELD_RULE_ON_IMAGE_SQL);
 });
 afterAll(() => db.close());
 

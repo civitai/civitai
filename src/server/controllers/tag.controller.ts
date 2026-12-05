@@ -15,6 +15,7 @@ import type {
 } from '~/server/schema/tag.schema';
 import { canViewerOpenModel } from '~/server/services/model-visibility.service';
 import { isSessionOrFullUserKey, ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { getHomeExcludedTags } from '~/server/services/system-cache';
 import {
   addTags,
@@ -129,7 +130,7 @@ export const getVotableTagsHandler = async ({
     const results = await getVotableTags({
       ...input,
       userId: ownerOrModeratorViewer(ctx)?.id,
-      isModerator: ctx.user?.isModerator,
+      isModerator: actsAsModerator(ctx),
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
       music: !!ctx.features?.music,
     });

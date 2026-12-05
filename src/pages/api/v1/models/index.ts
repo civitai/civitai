@@ -1,3 +1,7 @@
+import {
+  downloadNameShowsSfwFace,
+  downloadNameVariesByRegion,
+} from '~/server/utils/browsing-level';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { isRedCapableHost } from '~/server/utils/server-domain';
 import type { Session } from '~/types/session';
@@ -188,6 +192,7 @@ async function handler(
           // An own list on a narrower key still reads as its owner's user, but not their owner
           // view of POI and taken-down models.
           ownerView: isSessionOrFullUserKey(getRequestCredential(req)),
+          fileShowSfwFace: downloadNameShowsSfwFace(req),
           baseUrlOrigin,
           redCapable: isRedCapableHost(req.headers.host),
         }
@@ -224,6 +229,8 @@ async function handler(
 
     const body = { items, metadata: { ...metadata } };
     if (shadow) captureFeedGoShadowRest(shadow, body);
+    // Its file names follow the caller's region, which the shared cache does not key on.
+    if (downloadNameVariesByRegion(req)) res.setHeader('Cache-Control', 'private, no-store');
     return res.status(200).json(body);
   } catch (e) {
     if (e instanceof TextSearchError) {

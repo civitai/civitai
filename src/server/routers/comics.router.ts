@@ -757,6 +757,9 @@ type PanelDisplay<P> = {
   isOwner?: boolean;
   keepSourceImage?: (value: string) => boolean;
   withheld?: (panel: P) => boolean;
+  /** The panel's Image row as read, for a caller whose `image` `withholdRestrictedPanelImages`
+   *  already reduced to the viewer's view: the media decision reads the raw row. */
+  storedImage?: (panel: P) => PanelImageRow | null | undefined;
   /** False for a copy that is stored: the domain's level rule is skipped, and selected ids are
    *  copied unchecked. Every read applies both again through this function. */
   viewerRules?: boolean;
@@ -788,15 +791,20 @@ async function panelsForViewer<P extends PanelMediaRow & { image?: PanelImageRow
     keepSourceImage = () => true,
     withheld = () => false,
     viewerRules = true,
+    storedImage = (panel) => panel.image,
   }: PanelDisplay<P> = {}
 ): Promise<(Omit<P, 'metadata'> & { metadata: Record<string, unknown> | null })[]> {
   const moderator = actsAsModerator(ctx);
   const ownerSeesHeld = isSessionOrFullUserKey(ctx);
   const isGreen = !!ctx.features.isGreen;
-  const mediaRefused = (panel: P) =>
-    !!panel.image &&
-    (!blockLeavesMedia(panel.image, ctx.user?.id, moderator) ||
-      isComicImageWithheld(panel.image, ctx.user?.id, moderator, ownerSeesHeld));
+  const mediaRefused = (panel: P) => {
+    const image = storedImage(panel);
+    return (
+      !!image &&
+      (!blockLeavesMedia(image, ctx.user?.id, moderator) ||
+        isComicImageWithheld(image, ctx.user?.id, moderator, ownerSeesHeld))
+    );
+  };
   const keys = panels.filter((p) => !mediaRefused(p)).flatMap((p) => storedImageKeys(p.metadata));
   const selectedIds = [...new Set(panels.flatMap((p) => selectedImageIdsOf(p.metadata)))];
   const [refused, shownSelectedIds] = await Promise.all([
@@ -1625,6 +1633,7 @@ export const comicsRouter = router({
 
       if (!chapter) throw throwNotFoundError();
       const storedImageUrls = new Map(chapter.panels.map((panel) => [panel.id, panel.imageUrl]));
+      const storedImages = new Map(chapter.panels.map((panel) => [panel.id, panel.image]));
       withholdRestrictedPanelImages(
         [chapter],
         ctx.user.id,
@@ -1659,7 +1668,12 @@ export const comicsRouter = router({
       return {
         ...chapter,
         panels: (
-          await panelsForViewer(chapter.panels, ctx, { isOwner, keepSourceImage, withheld })
+          await panelsForViewer(chapter.panels, ctx, {
+            isOwner,
+            keepSourceImage,
+            withheld,
+            storedImage: (panel) => storedImages.get(panel.id),
+          })
         ).map((panel) => {
           const shown = {
             ...panel,

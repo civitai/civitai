@@ -119,6 +119,19 @@ describe('cover note', () => {
     );
   });
 
+  /** Signed off by Legal, verbatim: change only with the same sign-off. */
+  it('names, in "What\'s left out", the moderation records held but not included', () => {
+    const text = fillCoverNote({
+      username: 'u',
+      link: 'l',
+      takenAt: new Date('2026-11-06T15:15:00Z'),
+    });
+    const leftOut = text.split('\n').find((l) => l.startsWith("**What's left out, and why.**"))!;
+    expect(leftOut).toContain(
+      'Two kinds of moderation record are held but not included: moderation review data, which is numeric representations computed from your uploaded images and used only to help our moderators review content (each is deleted 90 days after it is computed, and a copy held by our processing provider is removed shortly after that, once its deletion is confirmed; all of it is also deleted if you delete your account); and records of your uploads that moderators removed, kept with no set deletion date so the removed files stay offline.'
+    );
+  });
+
   it('escapes the username and link in the email', () => {
     const html = personalDataExportReadyHtml({
       username: '<script>x</script>',

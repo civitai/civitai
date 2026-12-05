@@ -58,6 +58,7 @@ const REFUSAL_STATUS: Record<GenerationFetchRefusal, number> = {
   unauthorized: 403,
   'in-review': 403,
   'unsupported-file': 400,
+  'weights-locked': 403,
 };
 
 export type ProviderServed = { ok: true; url: string } | ({ ok: false } & ProviderRefusal);

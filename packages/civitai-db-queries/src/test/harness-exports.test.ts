@@ -83,6 +83,7 @@ const PACKAGE_EXPORTS = {
   './access-token': './src/access-token.db.ts',
   './recipe-runner': './src/recipe-runner.db.ts',
   './block-delegate': './src/block-delegate.db.ts',
+  './review-vector-set': './src/review-vector-set.db.ts',
   './test-harness': './src/test/compile-harness.ts',
   './test/image-uses': './src/test/image-uses.ts',
 };

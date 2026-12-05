@@ -6,6 +6,7 @@ import type * as Blocklist from '~/server/services/blocklist.service';
 import type * as ImageService from '~/server/services/image.service';
 import type * as SystemCache from '~/server/services/system-cache';
 import type * as Caches from '~/server/redis/caches';
+import { WITHHELD_RULE_ON_IMAGE_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 
 /**
  * Prompt keywords no longer write tags or rate the image; the image's own scan does. The checks
@@ -143,6 +144,7 @@ beforeAll(async () => {
     CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
     CREATE TABLE "Appeal" ("entityType" "EntityType", "entityId" int, status "AppealStatus");
   `);
+  await holder.db.exec(WITHHELD_RULE_ON_IMAGE_SQL);
 });
 
 beforeEach(async () => {

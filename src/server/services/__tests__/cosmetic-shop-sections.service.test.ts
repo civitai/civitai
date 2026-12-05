@@ -116,6 +116,29 @@ describe('getShopSectionsWithItems viewer gating', () => {
     expect(sections[0].items[0].shopItem.title).toBe('Official badge');
   });
 
+  // Which images pass is the database's answer (stranger-cover-picker.pglite.test.ts).
+  it('withholds a section image the servable rule refuses; a servable one is kept', async () => {
+    const image = (id: number) => ({
+      id,
+      userId: 7,
+      nsfwLevel: 1,
+      modelRestricted: false,
+      needsReview: null,
+      meta: null,
+      metadata: null,
+    });
+    dbMock.dbRead.$queryRaw.mockImplementation(soldCountsFake({}, () => [{ id: 42 }]));
+    mocks.sectionFindMany.mockResolvedValue([
+      { ...sectionRow, image: image(41) },
+      { ...sectionRow, id: 6, image: image(42) },
+    ]);
+    const sections = await getShopSectionsWithItems({});
+    expect(sections.map((s) => [s.id, s.image?.id ?? null])).toEqual([
+      [5, null],
+      [6, 42],
+    ]);
+  });
+
   it('serves the purchase rows as the sold count, not the meta counter', async () => {
     // Several items across two sections with distinct counts: one item alone
     // passes an impl that hands every item the first one's count.
@@ -279,7 +302,7 @@ describe('getSectionById serves the row count too', () => {
     });
     dbMock.dbRead.$queryRaw.mockImplementation(soldCountsFake({ 74: 5, 75: 9 }));
 
-    const section = await getSectionById({ id: 5 });
+    const section = await getSectionById({ id: 5 }, { userId: 1, asOwner: true });
 
     expect(section.items.map((i) => i.shopItem.meta.purchases)).toEqual([5, 9]);
     expect(
@@ -311,7 +334,13 @@ describe('mystery box listings stay out of shop sections', () => {
     dbMock.dbWrite.cosmeticShopItem.count.mockResolvedValueOnce(1);
 
     await expect(
-      upsertCosmeticShopSection({ id: 5, title: 'Boxes', items: [7, 2671], userId: 1 })
+      upsertCosmeticShopSection({
+        id: 5,
+        title: 'Boxes',
+        items: [7, 2671],
+        userId: 1,
+        asOwner: true,
+      })
     ).rejects.toThrow('Mystery box listings cannot be placed in a shop section');
     expect(dbMock.dbWrite.cosmeticShopItem.count).toHaveBeenLastCalledWith({
       where: { id: { in: [7, 2671] }, itemDefinitionId: { not: null } },
@@ -323,7 +352,13 @@ describe('mystery box listings stay out of shop sections', () => {
   it('the editor still saves a section of cosmetics (control)', async () => {
     dbMock.dbRead.cosmeticShopSection.findUniqueOrThrow.mockResolvedValue({ id: 5, items: [] });
 
-    await upsertCosmeticShopSection({ id: 5, title: 'Badges', items: [7], userId: 1 });
+    await upsertCosmeticShopSection({
+      id: 5,
+      title: 'Badges',
+      items: [7],
+      userId: 1,
+      asOwner: true,
+    });
 
     expect(dbMock.dbWrite.cosmeticShopSectionItem.deleteMany).toHaveBeenCalled();
   });

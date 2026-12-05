@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
+import { Prisma } from '@prisma/client';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as ImageVisibility from '~/server/services/image-visibility.service';
 import type * as SearchIndex from '~/server/search-index';
@@ -44,6 +45,21 @@ vi.mock('~/server/db/kyselyDb', () => {
 beforeAll(async () => {
   withheld.db = new PGlite();
   await withheld.db.exec(NOTHING_WITHHELD_SQL);
+  // A moderator's ACCEPTED entries are written here, fenced against withheld in the write.
+  await withheld.db.exec(`
+    CREATE TYPE "CollectionItemStatus" AS ENUM ('ACCEPTED', 'REVIEW', 'REJECTED');
+    CREATE TYPE "CollectionItemRejectionReason" AS ENUM ('Other');
+    CREATE TABLE "TagsOnCollection" (
+      "collectionId" int NOT NULL, "tagId" int NOT NULL, "filterableOnly" boolean NOT NULL DEFAULT false
+    );
+    CREATE TABLE "CollectionItem" (
+      id serial PRIMARY KEY, "collectionId" int, "addedById" int,
+      status "CollectionItemStatus" NOT NULL DEFAULT 'ACCEPTED', "reviewedAt" timestamp,
+      "reviewedById" int, "tagId" int, "imageId" int, "updatedAt" timestamp,
+      "rejectionReason" "CollectionItemRejectionReason", "rejectionDetail" text
+    );
+    CREATE UNIQUE INDEX ON "CollectionItem" ("collectionId", "imageId") WHERE "imageId" IS NOT NULL;
+  `);
 }, 60_000);
 
 vi.mock('~/server/services/image-visibility.service', async (importOriginal) => ({
@@ -61,9 +77,9 @@ vi.mock('~/server/services/home-block-cache.service', async (importOriginal) => 
   homeBlockCacheBust: vi.fn(),
 }));
 
-const { saveItemInCollections, bulkSaveItems, upsertCollection } = await import(
-  '~/server/services/collection.service'
-);
+const { saveItemInCollections, bulkSaveItems, upsertCollection, updateCollectionItemsStatus } =
+  await import('~/server/services/collection.service');
+const { collectionsSearchIndex } = await import('~/server/search-index');
 
 const COLLECTION_ID = 10;
 const OWNER_ID = 999;
@@ -106,8 +122,6 @@ beforeEach(() => {
       collaborationDisabledAt: null,
     },
   ]);
-  mockDbWrite.$executeRaw.mockReturnValue('insert' as never);
-  mockDbWrite.$transaction.mockResolvedValue([]);
   mockDbWrite.collectionItem.createMany.mockResolvedValue({ count: 1 });
 });
 
@@ -128,7 +142,7 @@ describe('saveItemInCollections with an image', () => {
       save({ imageId: HIDDEN_IMAGE, collections: [{ collectionId: COLLECTION_ID }] })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
-    expect(mockDbWrite.$executeRaw).not.toHaveBeenCalled();
+    expect(mockDbWrite.$queryRaw).not.toHaveBeenCalled();
     expect(mockDbWrite.$transaction).not.toHaveBeenCalled();
     expect(mockDbWrite.collectionContributor.upsert).not.toHaveBeenCalled();
   });
@@ -443,5 +457,212 @@ describe('upsertCollection creating a collection with a first image', () => {
     mockDbWrite.collection.create.mockResolvedValue({ id: 77, userId: SUBMITTER_ID } as never);
     await create(VISIBLE_IMAGE).catch(() => undefined);
     expect(mockDbWrite.collection.create).toHaveBeenCalledTimes(1);
+  });
+});
+
+// The caller's check passes, then the image is withheld (a CSAM-blocked copy of its file appears)
+// before the write: each write reads withheld itself and leaves that image out.
+describe("a moderator's ACCEPTED write when the image is withheld after the check", () => {
+  const CLEAN = 1;
+  const TARGET = 2;
+  const MOD = 7;
+  let race: { before: RegExp; run: () => Promise<unknown> } | null = null;
+  const withholdTarget = () =>
+    withheld.db.exec(
+      `INSERT INTO "Image" (id, url, ingestion, "blockedFor") VALUES (99, 'key-2', 'Blocked', 'CSAM')`
+    );
+  const entries = async () =>
+    (
+      await withheld.db.query<Record<string, unknown>>(
+        `SELECT "imageId", status::text, "reviewedById", "tagId", "reviewedAt" IS NOT NULL AS reviewed
+         FROM "CollectionItem" ORDER BY "imageId"`
+      )
+    ).rows;
+
+  beforeEach(async () => {
+    race = null;
+    await withheld.db.exec(`
+      DELETE FROM "CollectionItem";
+      DELETE FROM "Image";
+      INSERT INTO "Image" (id, url) VALUES (${CLEAN}, 'key-1'), (${TARGET}, 'key-2');
+    `);
+    // dbWrite's raw SQL on CollectionItem runs on the same database the withheld rule reads.
+    mockDbWrite.$queryRaw.mockImplementation((async (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => {
+      const query = Prisma.sql(strings, ...values);
+      if (!query.text.includes('"CollectionItem"')) return [];
+      if (race && race.before.test(query.text)) {
+        await race.run();
+        race = null;
+      }
+      return (await withheld.db.query(query.text, query.values)).rows;
+    }) as never);
+  });
+
+  describe('saveItemInCollections', () => {
+    const modSave = (csamReview = false) =>
+      save({
+        imageId: TARGET,
+        collections: [{ collectionId: COLLECTION_ID }],
+        userId: MOD,
+        isModerator: true,
+        csamReview,
+      });
+
+    it('refuses, and writes, tags, follows and reports nothing for it', async () => {
+      race = { before: /INSERT INTO "CollectionItem"/, run: withholdTarget };
+      await expect(modSave()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(await entries()).toEqual([]);
+      expect(mockDbWrite.collectionContributor.upsert).not.toHaveBeenCalled();
+      // What else the save committed (a removal in the same request) is still indexed.
+      expect(collectionsSearchIndex.queueUpdate).toHaveBeenCalled();
+    });
+
+    it('adds it when nothing is withheld (control)', async () => {
+      await expect(modSave()).resolves.toBe('added');
+      expect(await entries()).toMatchObject([{ imageId: TARGET, status: 'ACCEPTED' }]);
+    });
+
+    it('adds it for a moderator with the grant', async () => {
+      race = { before: /INSERT INTO "CollectionItem"/, run: withholdTarget };
+      await expect(modSave(true)).resolves.toBe('added');
+      expect(await entries()).toHaveLength(1);
+    });
+  });
+
+  describe('bulkSaveItems', () => {
+    const modBulk = (imageIds: number[]) =>
+      bulkSaveItems({
+        input: { collectionId: COLLECTION_ID, imageIds, userId: MOD, isModerator: true } as never,
+        permissions: {
+          collectionId: COLLECTION_ID,
+          read: true,
+          write: true,
+          writeReview: false,
+          manage: true,
+          follow: false,
+          isContributor: false,
+          isOwner: false,
+          isCollaborator: false,
+        } as never,
+      });
+
+    it('adds and returns only the images that landed', async () => {
+      // The visibility check runs after the withheld check and before the write.
+      assertVisible.mockImplementationOnce(async () => {
+        await withholdTarget();
+      });
+      await expect(modBulk([CLEAN, TARGET])).resolves.toEqual({ count: 1, imageIds: [CLEAN] });
+      expect(await entries()).toEqual([
+        { imageId: CLEAN, status: 'ACCEPTED', reviewedById: MOD, tagId: null, reviewed: true },
+      ]);
+    });
+
+    it('skips an entry another save added first, instead of failing', async () => {
+      await withheld.db.exec(
+        `INSERT INTO "CollectionItem" ("collectionId", "addedById", "imageId") VALUES (${COLLECTION_ID}, ${MOD}, ${CLEAN})`
+      );
+      await expect(modBulk([CLEAN, TARGET])).resolves.toEqual({ count: 1, imageIds: [TARGET] });
+    });
+  });
+
+  describe('updateCollectionItemsStatus', () => {
+    beforeEach(async () => {
+      await withheld.db.exec(`
+        INSERT INTO "CollectionItem" (id, "collectionId", "addedById", status, "imageId")
+        VALUES (11, ${COLLECTION_ID}, ${SUBMITTER_ID}, 'REVIEW', ${CLEAN}),
+               (12, ${COLLECTION_ID}, ${SUBMITTER_ID}, 'REVIEW', ${TARGET});
+      `);
+      mockDbWrite.collection.findUnique.mockResolvedValue(collectionRow as never);
+      mockDbWrite.collectionItem.findMany.mockResolvedValue([
+        { id: 11, addedById: SUBMITTER_ID, status: 'REVIEW', imageId: CLEAN },
+        { id: 12, addedById: SUBMITTER_ID, status: 'REVIEW', imageId: TARGET },
+      ] as never);
+    });
+    const accept = (csamReview = false) =>
+      updateCollectionItemsStatus({
+        input: { collectionId: COLLECTION_ID, collectionItemIds: [11, 12], status: 'ACCEPTED' },
+        userId: MOD,
+        isModerator: true,
+        csamReview,
+      } as never);
+
+    it('leaves its entry in review and tells only the accepted submitter', async () => {
+      race = { before: /UPDATE "CollectionItem"/, run: withholdTarget };
+      await expect(accept()).resolves.toMatchObject({ withheldItemIds: [12] });
+      expect(await entries()).toMatchObject([
+        { imageId: CLEAN, status: 'ACCEPTED' },
+        { imageId: TARGET, status: 'REVIEW' },
+      ]);
+      expect(createNotification).toHaveBeenCalledTimes(1);
+      expect(createNotification.mock.calls[0][0]).toMatchObject({
+        details: { imageId: CLEAN },
+      });
+    });
+
+    it('leaves it in review for the AI review too, when it is withheld after its filter', async () => {
+      race = { before: /UPDATE "CollectionItem"/, run: withholdTarget };
+      await expect(
+        updateCollectionItemsStatus({
+          input: { collectionId: COLLECTION_ID, collectionItemIds: [11, 12], status: 'ACCEPTED' },
+          userId: MOD,
+          isSystem: true,
+        } as never)
+      ).resolves.toMatchObject({ withheldItemIds: [12] });
+      expect((await entries()).map((e) => e.status)).toEqual(['ACCEPTED', 'REVIEW']);
+    });
+
+    it('does not name the withheld entry to an owner who is not a moderator', async () => {
+      race = { before: /UPDATE "CollectionItem"/, run: withholdTarget };
+      await expect(
+        updateCollectionItemsStatus({
+          input: { collectionId: COLLECTION_ID, collectionItemIds: [11, 12], status: 'ACCEPTED' },
+          userId: OWNER_ID,
+          isModerator: false,
+        } as never)
+      ).resolves.toMatchObject({ withheldItemIds: [] });
+      expect((await entries()).map((e) => e.status)).toEqual(['ACCEPTED', 'REVIEW']);
+    });
+
+    it('accepts it for a moderator with the grant', async () => {
+      race = { before: /UPDATE "CollectionItem"/, run: withholdTarget };
+      await expect(accept(true)).resolves.toMatchObject({ withheldItemIds: [] });
+      expect((await entries()).map((e) => e.status)).toEqual(['ACCEPTED', 'ACCEPTED']);
+    });
+  });
+
+  describe('upsertCollection with a first image', () => {
+    const modCreate = () =>
+      upsertCollection({
+        input: {
+          name: 'Mine',
+          type: 'Image',
+          read: 'Public',
+          imageId: TARGET,
+          userId: MOD,
+          isModerator: true,
+          ownerView: true,
+        },
+      } as never);
+
+    it('refuses, rolling the create back', async () => {
+      mockDbWrite.collection.create.mockImplementation((async () => {
+        await withholdTarget();
+        return { id: 77, userId: MOD };
+      }) as never);
+      await expect(modCreate()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    });
+
+    it('creates it when nothing is withheld (control)', async () => {
+      mockDbWrite.collection.create.mockResolvedValue({ id: 77, userId: MOD } as never);
+      const error = await modCreate().then(
+        () => null,
+        (e: unknown) => e
+      );
+      expect(error).not.toMatchObject({ code: 'FORBIDDEN' });
+      expect(mockDbWrite.collection.create).toHaveBeenCalledTimes(1);
+    });
   });
 });

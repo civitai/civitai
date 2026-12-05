@@ -159,6 +159,29 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'feed-go-transport-active-sales',
   },
+  // Sends `storyline.getForPosts` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
+  // Enable only once the edge routes `/api/trpc-go/storyline.getForPosts` to the Go feed service and it
+  // serves the procedure (FEED_GO_SERVE_STORYLINE_POSTS). `[]` = DARK, fails CLOSED when absent or
+  // Flipt is down.
+  feedGoTransportStorylinePosts: {
+    availability: [],
+    fliptKey: 'feed-go-transport-storyline-posts',
+  },
+  // Sends `placement.getStickerPlacementsAndCounts` (signed in) to `/api/trpc-go`, as the flags above
+  // do; its own flag. Enable only once the edge routes
+  // `/api/trpc-go/placement.getStickerPlacementsAndCounts` to the Go feed service and it serves the
+  // procedure (FEED_GO_SERVE_STICKER_PLACEMENTS). `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportStickerPlacements: {
+    availability: [],
+    fliptKey: 'feed-go-transport-sticker-placements',
+  },
+  // Sends `tag.getVotableTags` (signed in) to `/api/trpc-go`, as the flags above do; its own flag. Enable
+  // only once the edge routes `/api/trpc-go/tag.getVotableTags` to the Go feed service and it serves the
+  // procedure (FEED_GO_SERVE_VOTABLE_TAGS). `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportVotableTags: {
+    availability: [],
+    fliptKey: 'feed-go-transport-votable-tags',
+  },
   // Client shadow compare (`~/utils/faro/shadowCompare`): a signed-in browser sends an allowlisted
   // feed query to both the `/api/trpc` route and the Go transport path and beacons whether the two
   // raw responses were byte-identical; the app uses the `/api/trpc` answer. Only for a procedure
@@ -1557,12 +1580,16 @@ function computeFeatureFlags(
   fliptContext: Record<string, string> = buildRequestFliptContext(ctx)
 ): FeatureAccess {
   const keys = Object.keys(featureFlags) as FeatureFlagKey[];
-  return keys.reduce<FeatureAccess>((acc, key) => {
+  const present = keys.reduce<FeatureAccess>((acc, key) => {
     // Delegate the per-key decision to the shared evaluator so eager output is
     // byte-identical to the lazy per-flag path (same code, same order).
     if (isFeatureFlagKeyPresent(key, ctx, fliptContext)) acc[key] = true;
     return acc;
   }, {} as FeatureAccess);
+  // One keyed store per flag leaves V8 holding `present` as a dictionary, and both caches hand
+  // out a spread copy of what they store on every hit: copying a dictionary is the slow path.
+  // A spread copy is a fast-properties object with the same keys in the same order.
+  return { ...present };
 }
 
 // getFeatureFlags is PURE given (user identity, host, region, live Flipt config):
@@ -1777,6 +1804,11 @@ export function resetFeatureFlagsStateVersionCacheForTests() {
   isStateVersionCacheEnabled = createCachedFlagGate(readStateVersionCacheSwitch);
   versionedFeatureAccess = null;
   featureAccessCache = createTwoGenerationCache(FEATURE_ACCESS_MAX);
+}
+
+/** Tests only: the whole-registry result both caches store. */
+export function computeFeatureFlagsForTests(ctx: FeatureAccessContext): FeatureAccess {
+  return computeFeatureFlags(ctx);
 }
 
 /**

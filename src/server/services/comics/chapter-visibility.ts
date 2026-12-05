@@ -64,7 +64,8 @@ export const isComicImageWithheld = (
   );
 
 /** `withServableImage` for a cover or hero image, also withheld where `blockLeavesMedia` is false,
- *  carrying only the review state `withReviewForViewer` gives the viewer. */
+ *  carrying only the review state, block reason and metadata `imageForViewer` and
+ *  `withReviewForViewer` give the viewer. */
 export function withServableCover<
   K extends PropertyKey,
   T extends { [P in K]: PanelImage | null | undefined }
@@ -80,7 +81,7 @@ export function withServableCover<
   return {
     ...servable,
     [key]: blockLeavesMedia(image, viewerId, actsAsModerator)
-      ? withReviewForViewer(image, viewerId, actsAsModerator)
+      ? withReviewForViewer(imageForViewer(image, actsAsModerator), viewerId, actsAsModerator)
       : null,
   };
 }
