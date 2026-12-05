@@ -19,7 +19,7 @@ import {
 const PRISMA = path.resolve(__dirname, '../../../../packages/civitai-db-schema/prisma');
 const MIGRATION = path.join(
   PRISMA,
-  'migrations/20280107120000_update_nsfw_levels_new_withheld_fence/migration.sql'
+  'migrations/20280107120100_update_nsfw_levels_new_withheld_fence/migration.sql'
 );
 const PROGRAMMABILITY = path.join(PRISMA, 'programmability/update_nsfw_level.sql');
 
@@ -64,13 +64,13 @@ beforeEach(async () => {
 });
 
 async function recompute(
-  { stored, tagId }: { stored: number; tagId: number },
+  { stored, tagId, hasMinor = false }: { stored: number; tagId: number; hasMinor?: boolean },
   mark: string,
   needsReview: string | null = null
 ) {
   await db.query(
-    `INSERT INTO "Image" (id, url, "nsfwLevel", "needsReview") VALUES ($1, $2, $3, $4)`,
-    [TARGET.id, TARGET.url, stored, needsReview]
+    `INSERT INTO "Image" (id, url, "nsfwLevel", "needsReview", "scanJobs") VALUES ($1, $2, $3, $4, $5)`,
+    [TARGET.id, TARGET.url, stored, needsReview, { hasMinor }]
   );
   await db.exec(mark);
   await db.query(`INSERT INTO "TagsOnImageDetails" ("imageId", "tagId") VALUES ($1, $2)`, [
@@ -83,11 +83,11 @@ async function recompute(
     [TARGET.id]
   );
   await db.exec(`SELECT update_nsfw_levels_new(ARRAY[${TARGET.id}])`);
-  const level = await db.query<{ nsfwLevel: number }>(
-    `SELECT "nsfwLevel" FROM "Image" WHERE id = $1`,
+  const after = await db.query<{ nsfwLevel: number; needsReview: string | null }>(
+    `SELECT "nsfwLevel", "needsReview" FROM "Image" WHERE id = $1`,
     [TARGET.id]
   );
-  return { withheld: rows[0].withheld, nsfwLevel: level.rows[0].nsfwLevel };
+  return { withheld: rows[0].withheld, ...after.rows[0] };
 }
 
 const withheldStates = [
@@ -101,38 +101,54 @@ const withheldStates = [
 
 describe('update_nsfw_levels_new on a withheld image', () => {
   it('carries the withheld rule as the builder writes it, in the migration and its mirror', () => {
-    const guard = `AND (f."nsfwLevel" > i."nsfwLevel" OR NOT ${moderatorWithheldSql('i', {
-      csamReview: false,
-    })})`;
+    const guard = `"nsfwLevel" = CASE WHEN f."nsfwLevel" > i."nsfwLevel" OR NOT ${moderatorWithheldSql(
+      'i',
+      { csamReview: false }
+    )} THEN f."nsfwLevel" ELSE i."nsfwLevel" END,`;
     expect(readFileSync(MIGRATION, 'utf8')).toContain(guard);
     expect(readFileSync(PROGRAMMABILITY, 'utf8')).toContain(guard);
   });
 
   it('lowers an image nothing withholds', async () => {
-    expect(await recompute({ stored: X, tagId: PG13_TAG }, '')).toEqual({
+    expect(await recompute({ stored: X, tagId: PG13_TAG }, '')).toMatchObject({
       withheld: false,
       nsfwLevel: PG13,
     });
   });
 
   it.each(withheldStates)('keeps the level when the tags rate lower: $label', async (state) => {
-    expect(await recompute({ stored: X, tagId: PG13_TAG }, state.mark, state.needsReview)).toEqual({
+    expect(
+      await recompute({ stored: X, tagId: PG13_TAG }, state.mark, state.needsReview)
+    ).toMatchObject({
       withheld: true,
       nsfwLevel: X,
     });
   });
 
   it.each(withheldStates)('raises the level when the tags rate higher: $label', async (state) => {
-    expect(await recompute({ stored: PG13, tagId: X_TAG }, state.mark, state.needsReview)).toEqual({
+    expect(
+      await recompute({ stored: PG13, tagId: X_TAG }, state.mark, state.needsReview)
+    ).toMatchObject({
       withheld: true,
       nsfwLevel: X,
     });
   });
 
+  it.each(withheldStates.filter((state) => state.needsReview === null))(
+    'still sends a minor-flagged image to minor review when it keeps the level: $label',
+    async (state) => {
+      expect(await recompute({ stored: X, tagId: PG13_TAG, hasMinor: true }, state.mark)).toEqual({
+        withheld: true,
+        nsfwLevel: X,
+        needsReview: 'minor',
+      });
+    }
+  );
+
   it.each(CSAM_RESTRICTION_CASES.filter((c) => !c.restricts).map((c) => ({ label: c.label, c })))(
     'lowers the level when the rule withholds nothing: $label',
     async ({ c }) => {
-      expect(await recompute({ stored: X, tagId: PG13_TAG }, c.mark(TARGET))).toEqual({
+      expect(await recompute({ stored: X, tagId: PG13_TAG }, c.mark(TARGET))).toMatchObject({
         withheld: false,
         nsfwLevel: PG13,
       });

@@ -1,6 +1,7 @@
 -- update_nsfw_levels_new: a tag recompute never lowers the level of an image withheld from a
 -- moderator without the CSAM grant (moderatorWithheldSql in packages/civitai-shared, inlined here with
--- the image aliased i); a raise still lands. Otherwise as 20270105120000. Mirrors
+-- the image aliased i); a raise still lands, and the row still takes its review key. Otherwise as
+-- 20270105120000. Mirrors
 -- programmability/update_nsfw_level.sql.
 CREATE OR REPLACE FUNCTION update_nsfw_levels_new(image_ids INTEGER[])
 RETURNS VOID AS $$
@@ -36,16 +37,7 @@ BEGIN
     JOIN "Image" i ON i.id = il."imageId"
   )
   UPDATE "Image" i SET
-    "nsfwLevel" = f."nsfwLevel",
-    "needsReview" = CASE
-      WHEN i."needsReview" IN ('csam', 'appeal') THEN i."needsReview"
-      WHEN (i."scanJobs"->'hasMinor')::boolean AND f."nsfwLevel" > 1 AND f."nsfwLevel" < 32
-        THEN 'minor'
-        ELSE i."needsReview"
-      END
-  FROM floored f
-  WHERE f."imageId" = i.id AND NOT i."nsfwLevelLocked" AND f."nsfwLevel" != i."nsfwLevel" AND i.ingestion = 'Scanned' AND "blockedFor" IS NULL
-    AND (f."nsfwLevel" > i."nsfwLevel" OR NOT COALESCE((
+    "nsfwLevel" = CASE WHEN f."nsfwLevel" > i."nsfwLevel" OR NOT COALESCE((
     (
     COALESCE((i."needsReview" = 'csam' OR EXISTS (
       SELECT 1 FROM unnest(string_to_array(i."blockedFor", ',')) AS mw_reason(value)
@@ -145,6 +137,14 @@ BEGIN
       AND cc.images @> jsonb_build_array(jsonb_build_object('id', hd."imageId"))
   )
   )
-  ), true));
+  ), true) THEN f."nsfwLevel" ELSE i."nsfwLevel" END,
+    "needsReview" = CASE
+      WHEN i."needsReview" IN ('csam', 'appeal') THEN i."needsReview"
+      WHEN (i."scanJobs"->'hasMinor')::boolean AND f."nsfwLevel" > 1 AND f."nsfwLevel" < 32
+        THEN 'minor'
+        ELSE i."needsReview"
+      END
+  FROM floored f
+  WHERE f."imageId" = i.id AND NOT i."nsfwLevelLocked" AND f."nsfwLevel" != i."nsfwLevel" AND i.ingestion = 'Scanned' AND "blockedFor" IS NULL;
 END;
 $$ LANGUAGE plpgsql;

@@ -73,16 +73,7 @@ BEGIN
     JOIN "Image" i ON i.id = il."imageId"
   )
   UPDATE "Image" i SET
-    "nsfwLevel" = f."nsfwLevel",
-    "needsReview" = CASE
-      WHEN i."needsReview" IN ('csam', 'appeal') THEN i."needsReview"
-      WHEN (i."scanJobs"->'hasMinor')::boolean AND f."nsfwLevel" > 1 AND f."nsfwLevel" < 32
-        THEN 'minor'
-        ELSE i."needsReview"
-      END
-  FROM floored f
-  WHERE f."imageId" = i.id AND NOT i."nsfwLevelLocked" AND f."nsfwLevel" != i."nsfwLevel" AND i.ingestion = 'Scanned' AND "blockedFor" IS NULL
-    AND (f."nsfwLevel" > i."nsfwLevel" OR NOT COALESCE((
+    "nsfwLevel" = CASE WHEN f."nsfwLevel" > i."nsfwLevel" OR NOT COALESCE((
     (
     COALESCE((i."needsReview" = 'csam' OR EXISTS (
       SELECT 1 FROM unnest(string_to_array(i."blockedFor", ',')) AS mw_reason(value)
@@ -182,7 +173,15 @@ BEGIN
       AND cc.images @> jsonb_build_array(jsonb_build_object('id', hd."imageId"))
   )
   )
-  ), true));
+  ), true) THEN f."nsfwLevel" ELSE i."nsfwLevel" END,
+    "needsReview" = CASE
+      WHEN i."needsReview" IN ('csam', 'appeal') THEN i."needsReview"
+      WHEN (i."scanJobs"->'hasMinor')::boolean AND f."nsfwLevel" > 1 AND f."nsfwLevel" < 32
+        THEN 'minor'
+        ELSE i."needsReview"
+      END
+  FROM floored f
+  WHERE f."imageId" = i.id AND NOT i."nsfwLevelLocked" AND f."nsfwLevel" != i."nsfwLevel" AND i.ingestion = 'Scanned' AND "blockedFor" IS NULL;
 END;
 $$ LANGUAGE plpgsql;
 ---
