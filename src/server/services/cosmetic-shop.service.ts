@@ -1017,8 +1017,8 @@ export const getShopSectionsWithItems = async ({
 } & GetShopInput = {}) => {
   // 'Pack' rides in the same filter but is not a CosmeticType.
   const realTypes = (cosmeticTypes ?? []).filter((t): t is CosmeticType => t !== PACK_FILTER_VALUE);
-  // Tree Farm ornaments are Stickers sold on the event shelf while the sticker flags are off, so an
-  // event shelf reads stickers too.
+  // Event shelves read Stickers even with `stickers` off; the shelf filter below keeps only
+  // ornaments (Tree Farm).
   const stickersInQuery = stickersEnabled || !!event;
   // Creator items are only visible to flagged viewers, so blocks only matter
   // there; official items (createdById null) are never block-filtered.
@@ -1066,9 +1066,9 @@ export const getShopSectionsWithItems = async ({
                   ? {
                       type: {
                         ...(realTypes.length > 0 ? { in: realTypes } : {}),
-                        // Stickers stay out of the official shop until the flag is
-                        // on. Rendering is unaffected — this hides the storefront
-                        // entry only.
+                        // Stickers stay out of the shop query until the flag is on,
+                        // except on an event shelf (stickersInQuery). Hides the
+                        // storefront entry only; rendering is unaffected.
                         ...(stickersInQuery ? {} : { not: CosmeticType.Sticker }),
                       },
                     }
