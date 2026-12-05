@@ -207,10 +207,10 @@ it('the Go-transport procedures are exactly these seventeen', () => {
     'modelVersion.donationGoal',
     'placement.getRemixGalleryCardSummaries',
     'placement.getRemixGalleryVisibility',
+    'placement.getSpace',
     'placement.getStickerPlacementsAndCounts',
     'storyline.getForPosts',
     'tag.getVotableTags',
-    'placement.getSpace',
     'user.getCreator',
     'user.getEngagedModelsByIds',
   ]);
