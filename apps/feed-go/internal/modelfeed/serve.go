@@ -17,6 +17,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
+	"github.com/civitai/civitai/apps/feed-go/internal/modelface"
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
@@ -704,13 +705,14 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		rows = rows[:len(rows)-1]
 	}
 	showSfwFace := level != 0 && level&table.Levels.NSFW == 0
+	face := faceOptions{red: scope.board != nil && scope.board.color == "red", now: now}
 	// The build phase: the per-row transform and finishItems (whose version-image and membership
 	// reads are their own child spans).
 	bctx, phase := tracing.StartPhase(ctx, tracing.PhaseBuild)
 	phase.SetInt(tracing.AttrItems, len(rows))
 	items := make([]*feedItem, 0, len(rows))
 	for i := range rows {
-		if it := buildFeedItem(&rows[i], in, raw, hy, gates, showSfwFace, hidePrivateModels); it != nil {
+		if it := buildFeedItem(&rows[i], in, raw, hy, gates, showSfwFace, hidePrivateModels, face); it != nil {
 			items = append(items, it)
 		}
 	}
@@ -809,16 +811,33 @@ func paidAccessGates(ctx context.Context, db Querier, modelIDs []int) (map[int]*
 
 // buildFeedItem is getModelsRaw's per-row transform: the face, the visible versions, the selection
 // filters and the excluded-tag drop. nil = the row is left out.
-func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, gates map[int]*paidGate, showSfwFace, hidePrivate bool) *feedItem {
+//
+// face is the served face's options: red is the site (modelFaceSite of the board color), now the
+// clock the neutral version numbering reads publishedAt against.
+func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, gates map[int]*paidGate, showSfwFace, hidePrivate bool, face faceOptions) *feedItem {
 	data, ok := hy.Data[r.ID]
 	if !ok {
 		return nil
 	}
 	it := &feedItem{row: r, name: r.Name, showSfwFace: showSfwFace}
-	it.hasSfwFace = r.SfwName != nil && r.SfwCoverImageID != nil && r.NsfwLevel&table.Levels.SFW != 0
-	faceOn := showSfwFace && r.SfwName != nil
-	if faceOn {
+	it.hasSfwFace = modelface.HasComplete(r.SfwName, r.SfwCoverImageID, r.NsfwLevel)
+	served := modelface.Served(modelface.Model{
+		Nsfw: r.Nsfw, NsfwLevel: r.NsfwLevel, SfwName: r.SfwName, SfwCoverImageID: r.SfwCoverImageID,
+		ComFaceRemoved: metaComFaceRemoved(r.Meta),
+	}, face.red, showSfwFace)
+	var listed []int
+	switch served {
+	case modelface.Com:
 		it.name = *r.SfwName
+	case modelface.Neutral:
+		it.name = modelface.NeutralModelName(modelface.DisplayName(r.Type))
+		for _, v := range data.Versions {
+			id, _ := hydrate.Int(recField(v, "id"))
+			status, _ := recField(v, "status").(string)
+			if modelface.Listed(r.Status, status, recField(v, "publishedAt"), face.now) {
+				listed = append(listed, id)
+			}
+		}
 	}
 	var versions []superjson.Object
 	for _, v := range data.Versions {
@@ -883,9 +902,14 @@ func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, 
 	it.versionID, _ = hydrate.Int(recField(it.version, "id"))
 	it.hashes = data.Hashes
 	it.tagIDs = data.TagIDs
-	if faceOn {
-		// A .com face has no per-version description.
+	if served != modelface.Own {
+		// Neither the .com face nor the neutral name has a per-version description, and the neutral
+		// name hides version names and trigger words too.
 		it.version = withField(it.version, "description", "")
+		if served == modelface.Neutral {
+			it.version = withField(it.version, "name", modelface.NeutralVersionName(listed, it.versionID))
+			it.version = withField(it.version, "trainedWords", []any{})
+		}
 	}
 	it.user = userWire(r.UserID, hy)
 	if f, ok := hy.Frames[r.ID]; ok {
@@ -960,6 +984,21 @@ type metaPrivacy struct {
 
 var privacyKeys = [3]string{"buzz", "downloads", "generations"}
 var legacyHideKeys = [3]string{"hideBuzz", "hideDownloads", "hideGenerations"}
+
+// metaComFaceRemoved is `!!meta.comFaceRemoved`.
+func metaComFaceRemoved(raw []byte) bool {
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return false
+	}
+	return modelface.Truthy(m["comFaceRemoved"])
+}
+
+// faceOptions is what buildFeedItem's served face reads from the request.
+type faceOptions struct {
+	red bool
+	now time.Time
+}
 
 func parseMetaPrivacy(raw []byte) metaPrivacy {
 	var p metaPrivacy

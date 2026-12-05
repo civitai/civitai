@@ -53,6 +53,7 @@ async function repo(path) {
 }
 const images = await repo('src/server/utils/model-getall-images.ts');
 const face = await repo('src/shared/utils/model-sfw-face.ts');
+const { getDisplayName } = await repo('src/utils/string-helpers.ts');
 const privacy = await repo('src/server/utils/model-metric-privacy.ts');
 const { isGenerationEligible } = await repo(
   'packages/civitai-shared/src/generation-eligibility.ts'
@@ -96,6 +97,46 @@ const { constants } = await repo('src/server/common/constants.ts');
 // The synthetic world
 // ---------------------------------------------------------------------------------------------
 const NOW = new Date('2026-06-15T12:00:00.000Z');
+
+/** getModelsRaw's served face (servedNamesForModels + servedModelText): the model's name and
+ *  description, and a neutral model's version names, numbered among its listed versions
+ *  (publicModelVersionWhere at NOW). */
+function servedFace(rawModel, meta, versions, site, showSfwFace) {
+  const model = { ...rawModel, meta };
+  const served = face.servedModelFace(model, site, { kind: 'viewer', showSfwFace });
+  const text = face.servedModelText(model, served, getDisplayName(model.type));
+  const listed =
+    served === 'neutral'
+      ? versions
+          .filter(
+            (v) =>
+              v.status === 'Published' &&
+              model.status === 'Published' &&
+              (v.publishedAt == null || new Date(v.publishedAt) <= NOW)
+          )
+          .map((v) => v.id)
+      : [];
+  const { sfwName: _n, sfwDescription: _d, ...rest } = rawModel;
+  return {
+    served,
+    model: {
+      ...rest,
+      name: text.name,
+      ...('description' in rawModel ? { description: text.description } : {}),
+    },
+    versions: (vs) =>
+      served === 'own'
+        ? vs
+        : vs.map((v) => ({
+            ...v,
+            description: '',
+            ...(served === 'neutral' && {
+              name: face.neutralVersionName(listed, v.id),
+              trainedWords: [],
+            }),
+          })),
+  };
+}
 const CACHED_AT = new Date('2026-06-15T11:55:00.000Z');
 const HOST = { green: 'green.example.test', blue: 'blue.example.test', red: 'red.example.test' };
 const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -1044,22 +1085,19 @@ function getModelsRaw({
     models.pop();
   }
   const showSfwFace = face.showsSfwFace(input.browsingLevel);
+  // getModelsRaw's site: modelFaceSite(domain), or apiModelFaceSite without one.
+  const site = domain ? face.modelFaceSite(domain) : face.apiModelFaceSite(showSfwFace);
   const items = models
     .map(({ rank: r, cursorId: _c, meta, ...rawModel }) => {
-      const model = {
-        ...face.resolveModelFace(rawModel, showSfwFace),
-        hasSfwFace: face.hasCompleteSfwFace(rawModel),
-      };
-      const data = modelData[model.id.toString()];
+      const data = modelData[rawModel.id.toString()];
+      const shown = servedFace(rawModel, meta, data?.versions ?? [], site, showSfwFace);
+      const model = { ...shown.model, hasSfwFace: face.hasCompleteSfwFace(rawModel) };
       if (!data) return null;
       const publicVersions = data.versions.map((v) => ({
         ...v,
         flags: toPublicApiVersionFlags(v.flags),
       }));
-      let modelVersions =
-        showSfwFace && rawModel.sfwName != null
-          ? publicVersions.map((v) => ({ ...v, description: '' }))
-          : publicVersions;
+      let modelVersions = shown.versions(publicVersions);
       if (!sessionUser?.isModerator || !status?.length)
         modelVersions = modelVersions.filter((mv) => mv.status === 'Published');
       modelVersions = modelVersions.filter(

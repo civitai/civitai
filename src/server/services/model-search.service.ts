@@ -428,10 +428,7 @@ export async function runModelSearch(
                       {
                         modelId: model.id,
                         model: { ...model, name: stored?.models.get(model.id) ?? model.name },
-                        modelVersion: {
-                          ...version,
-                          name: stored?.versions.get(version.id) ?? version.name,
-                        },
+                        modelVersion: { ...version, ...stored?.versions.get(version.id) },
                         file,
                         versionFiles: castedFiles,
                       },
@@ -486,11 +483,17 @@ async function readStoredNames(modelIds: number[]) {
   const rows = modelIds.length
     ? await dbRead.model.findMany({
         where: { id: { in: modelIds } },
-        select: { id: true, name: true, modelVersions: { select: { id: true, name: true } } },
+        select: {
+          id: true,
+          name: true,
+          modelVersions: { select: { id: true, name: true, trainedWords: true } },
+        },
       })
     : [];
   return {
     models: new Map(rows.map((m) => [m.id, m.name])),
-    versions: new Map(rows.flatMap((m) => m.modelVersions.map((v) => [v.id, v.name] as const))),
+    versions: new Map(
+      rows.flatMap((m) => m.modelVersions.map(({ id, ...naming }) => [id, naming] as const))
+    ),
   };
 }
