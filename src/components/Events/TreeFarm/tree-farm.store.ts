@@ -10,14 +10,15 @@ export const useTreeFarmImagesStore = create<{
   ids: ReadonlySet<number>;
   mark: (id: number) => void;
   ornamentScale: TreeOrnamentScale;
-  setOrnamentScale: (scale: TreeOrnamentScale) => void;
+  setOrnamentScale: (scale: TreeOrnamentScale | undefined) => void;
 }>((set) => ({
   ids: new Set<number>(),
   mark: (id) => set((s) => (s.ids.has(id) ? s : { ids: new Set(s.ids).add(id) })),
   ornamentScale: TREE_ORNAMENT_SCALE,
+  // A line read from an API pod still on the release before ornament sizes has no scale: keep the last one.
   setOrnamentScale: (scale) =>
     set((s) =>
-      s.ornamentScale.default === scale.default && s.ornamentScale.max === scale.max
+      !scale || (s.ornamentScale.default === scale.default && s.ornamentScale.max === scale.max)
         ? s
         : { ornamentScale: scale }
     ),
