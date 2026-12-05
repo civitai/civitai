@@ -319,6 +319,8 @@ const SITE_LIMITS_BEFORE: Record<string, string> = {
   'moderation.membership-codes': '86400:10',
   'music.reads': '60:120',
   'music.search': '60:60',
+  // The search bar's keystroke search: the /api/search per-user ceiling (site-search-rate-limit.ts).
+  'music.search-as-you-type': '60:300',
   'post-intents.hourly': '3600:20',
   'posts.batch-draft-checks': '3600:60',
   'posts.batch-schedules': '3600:30',

@@ -4,7 +4,7 @@ import { getIsSafeBrowsingLevel } from '@civitai/shared';
 import { sql } from '@civitai/db/kysely';
 import { violationUserMessage } from '$lib/violations';
 import { deprecatedNsfwName } from '$lib/nsfw-levels';
-import { REDIS_KEYS, REDIS_SYS_KEYS } from '@civitai/redis';
+import { REDIS_KEYS } from '@civitai/redis';
 import { NotificationCategory } from '@civitai/notifications';
 import { isSafeToRetry } from '@civitai/buzz';
 import type { Kysely } from 'kysely';
@@ -15,7 +15,6 @@ import { bustCacheTag, bustCachedObject } from './cache';
 import { getClickhouse } from './clickhouse';
 import { getNotifications } from './notifications';
 import { songNoticeSubject, songTosNoticeDetails } from '@civitai/db-queries/profile-picture-clear';
-import { getSysRedis } from './redis';
 import { evictHomeBlocks } from './home-blocks';
 import { syncSearchIndex, syncSearchIndexBulk } from './search-index';
 import { parkModelSearchUpdates } from './search-index-park';
@@ -81,17 +80,6 @@ export async function queueComicsForImages(imageIds: number[]): Promise<void> {
     .execute();
   for (const { projectId } of rows)
     syncSearchIndex({ entityType: 'comic', entityId: projectId, action: 'update' });
-}
-
-// Per-key set to avoid CROSSSLOT; write the exact `'false'` value the main app's existence reader expects.
-export async function invalidateImagesExistence(imageIds: number[]): Promise<void> {
-  if (!imageIds.length) return;
-  const sys = getSysRedis();
-  await Promise.all(
-    imageIds.map((id) =>
-      sys.packed.set(`${REDIS_SYS_KEYS.CACHES.IMAGE_EXISTS}:${id}`, 'false', { EX: 60 * 5 })
-    )
-  );
 }
 
 // dbRead is safe here: Post→version/model links don't change on a moderation write.
@@ -698,7 +686,6 @@ export async function applyBlockSideEffects(
           reason: violationType ? violationUserMessage(violationType) : undefined,
         }),
     violationType === 'likenessRequest' ? recordLikenessRequest(actorUserId, imageId) : undefined,
-    bestEffort('invalidate-existence', imageId, () => invalidateImagesExistence([imageId])),
     bestEffort('visibility', imageId, () => applyVisibilitySideEffects(imageId, img.postId)),
     evictHomeBlocks([imageId]),
   ]);
