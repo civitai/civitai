@@ -34,6 +34,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
 	"github.com/civitai/civitai/apps/feed-go/internal/flipt"
+	"github.com/civitai/civitai/apps/feed-go/internal/fliptuser"
 	"github.com/civitai/civitai/apps/feed-go/internal/heapdump"
 	"github.com/civitai/civitai/apps/feed-go/internal/hiddenprefs"
 	"github.com/civitai/civitai/apps/feed-go/internal/homeblock"
@@ -303,6 +304,42 @@ func attachMetricsSwitch(ctx context.Context, cfg *config.Config, c *hydrate.Mis
 	c.MetricsClickHouseOn = sw.On
 	sw.Start(ctx)
 	return sw, nil
+}
+
+// generationDataGate reads server.GenerationDataLoginFlag in the background for each host color, as
+// the Node app evaluates it for a signed-out request (entity `anonymous`, its context with `domain`:
+// server.GenerationDataContext), every flipt.RefreshInterval. A request never waits on it: until a
+// color's first read, and once its last good read is older than flipt.DefaultMaxStale, a request the
+// flag could change is handed back. Without FLIPT_URL nothing is read and the flag reads off (nil).
+func generationDataGate(ctx context.Context, cfg *config.Config, log *slog.Logger) (*server.GenerationDataGate, error) {
+	if cfg.FliptURL == "" {
+		log.Info("generation data flag: no FLIPT_URL, read as off", "flag", server.GenerationDataLoginFlag)
+		return nil, nil
+	}
+	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment})
+	if err != nil {
+		return nil, err
+	}
+	g := server.NewGenerationDataGate(func(ctx context.Context, color string) (bool, error) {
+		return fc.BooleanFor(ctx, server.GenerationDataLoginFlag, fliptuser.AnonymousEntityID,
+			server.GenerationDataContext(color, cfg.FliptDeploymentID))
+	})
+	for color, sw := range g.Switches() {
+		var lastLog time.Time
+		sw.OnError = func(err error) {
+			if now := time.Now(); now.Sub(lastLog) >= time.Minute {
+				lastLog = now
+				log.Warn("flag read failed; the last good value holds", "flag", server.GenerationDataLoginFlag,
+					"domain", color, "err", err)
+			}
+		}
+		sw.OnStale = func(age time.Duration) {
+			log.Error("flag unread past its staleness bound; its requests are handed back",
+				"flag", server.GenerationDataLoginFlag, "domain", color, "since_last_good", age.Round(time.Second).String())
+		}
+	}
+	g.Start(ctx)
+	return g, nil
 }
 
 // imageResourcesFlagMaxStale bounds how old the last good read of hydrate.ImageResourceUseWriteFlag
@@ -1124,6 +1161,10 @@ func run(log *slog.Logger) error {
 	} else if passthrough != nil {
 		searchDeps.Passthrough = passthrough
 	}
+	genData, err := generationDataGate(ctx, cfg, log)
+	if err != nil {
+		return err
+	}
 	// nil (no FLIPT_URL, or a bad one): every page the flag could lead falls back.
 	personalHotLead, err := personalHotLeadReader(cfg)
 	if err != nil {
@@ -1242,7 +1283,12 @@ func run(log *slog.Logger) error {
 		WriteDevalue:  cfg.WriteDevalue,
 		Hosts:         cfg.Hosts,
 		HostPrimaries: cfg.HostPrimaries,
-		RegionRules:   cfg.RegionRules,
+		// generationDataRequiresLogin, read per host color (nil without FLIPT_URL: read as off), and the
+		// cache cluster its `/api/v1/images?withMeta=true` windows live on, as Node keeps them.
+		GenerationData:      genData,
+		V1MetaRate:          cache,
+		V1MetaRateKeyPrefix: cfg.CacheKeyPrefix,
+		RegionRules:         cfg.RegionRules,
 		// REGION_BLOCK_CONFIG, else the app's default list (apipolicy.json).
 		RegionBlockRules: cfg.RegionBlockRules,
 		// FEED_GO_ANSWER_REGION_BLOCKED: the app's 451 written here instead of handed back.
