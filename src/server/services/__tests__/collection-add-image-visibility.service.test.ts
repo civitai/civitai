@@ -44,6 +44,11 @@ vi.mock('~/server/db/kyselyDb', () => {
 beforeAll(async () => {
   withheld.db = new PGlite();
   await withheld.db.exec(NOTHING_WITHHELD_SQL);
+  // A moderator's ACCEPTED images are written here, fenced against withheld in the INSERT.
+  await withheld.db.exec(`CREATE TABLE "CollectionItem" (
+    "collectionId" int, "addedById" int, status text, "reviewedAt" timestamp,
+    "reviewedById" int, "tagId" int, "imageId" int
+  )`);
 }, 60_000);
 
 vi.mock('~/server/services/image-visibility.service', async (importOriginal) => ({

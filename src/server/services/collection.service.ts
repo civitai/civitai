@@ -38,6 +38,10 @@ import {
 } from '~/server/common/enums';
 import { hasBlockMarker } from '~/server/common/image-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { kyselyWrite } from '~/server/db/kyselyDb';
+import { sql, type Kysely } from 'kysely';
+import type { DB } from '@civitai/db-schema/kysely';
+import { notWithheldImageSql } from '@civitai/shared/retracted-media-tier';
 import { getImageTagRows } from '~/server/redis/image-tag-rows';
 import {
   bustContestCollectionItemsCache,
@@ -190,7 +194,10 @@ import {
   JUDGE_RATING_METADATA_KEY,
   stripBlockProvenanceMetadata,
 } from '~/shared/utils/block-provenance-metadata';
-import { assertCollectionItemsVisibleToViewer } from '~/server/services/collection-item-visibility';
+import {
+  assertCollectionItemsVisibleToViewer,
+  type CollectionItemKey,
+} from '~/server/services/collection-item-visibility';
 import {
   collectionSupportsCollaborators,
   freeGrantBaseline,
@@ -1166,6 +1173,107 @@ async function notifyCollectionSubmissionReceived({
   }
 }
 
+/**
+ * Adds or re-tags collection entries. With `withheld`, an ACCEPTED image entry is written only if
+ * the image is not withheld from that moderator, read in the write itself.
+ */
+export function upsertCollectionItemsQuery(
+  {
+    itemKey,
+    data,
+    managedCollectionIds,
+    withheld,
+  }: {
+    itemKey: CollectionItemKey;
+    data: object[];
+    managedCollectionIds: number[];
+    withheld?: { csamReview: boolean };
+  },
+  db: typeof dbWrite = dbWrite
+) {
+  return db.$executeRaw`
+    INSERT INTO "CollectionItem" ("collectionId", "addedById", "status", "${Prisma.raw(
+      itemKey
+    )}", "tagId")
+    SELECT
+      v."collectionId",
+      v."addedById",
+      v."status",
+      v."${Prisma.raw(itemKey)}",
+      v."tagId"
+    FROM jsonb_to_recordset(${JSON.stringify(data)}::jsonb) AS v(
+      "collectionId" INTEGER,
+      "addedById" INTEGER,
+      "status" "CollectionItemStatus",
+      "${Prisma.raw(itemKey)}" INTEGER,
+      "tagId" INTEGER
+    )
+    -- Only no tag or one of the collection's category tags is written from here. Any other tag (a
+    -- system tag, on the collection as filterableOnly or not on it at all) only reaches this as an
+    -- entry's stored tag sent back, which the update below keeps anyway, so dropping the row writes
+    -- the same; on a stale read it stops that tag landing on a new or since-cleared entry.
+    WHERE (v."tagId" IS NULL OR EXISTS (
+      SELECT 1 FROM "TagsOnCollection" tc
+      WHERE tc."collectionId" = v."collectionId"
+        AND tc."tagId" = v."tagId"
+        AND NOT tc."filterableOnly"
+    ))
+    ${
+      withheld
+        ? Prisma.raw(
+            `AND (v."status" <> 'ACCEPTED' OR ${notWithheldImageSql('v."imageId"', withheld)})`
+          )
+        : Prisma.empty
+    }
+    ON CONFLICT ("collectionId", "${Prisma.raw(itemKey)}")
+      WHERE "${Prisma.raw(itemKey)}" IS NOT NULL
+      DO UPDATE SET "tagId" = EXCLUDED."tagId"
+      WHERE (
+        "CollectionItem"."addedById" = EXCLUDED."addedById"
+        OR "CollectionItem"."collectionId" = ANY(${managedCollectionIds}::int[])
+      ) AND (
+        "CollectionItem"."tagId" IS NULL
+        OR EXISTS (
+          SELECT 1 FROM "TagsOnCollection" tc
+          WHERE tc."collectionId" = "CollectionItem"."collectionId"
+            AND tc."tagId" = "CollectionItem"."tagId"
+            AND NOT tc."filterableOnly"
+        )
+      );
+  `;
+}
+
+/**
+ * Adds ACCEPTED image entries for a moderator, each only if the image is not withheld from them,
+ * read in the write itself. Returns the images it added.
+ */
+export async function insertAcceptedImageItemsNotWithheld(
+  {
+    collectionId,
+    userId,
+    tagId,
+    imageIds,
+    csamReview,
+  }: {
+    collectionId: number;
+    userId: number;
+    tagId?: number | null;
+    imageIds: number[];
+    csamReview: boolean;
+  },
+  db: Kysely<DB> = kyselyWrite
+) {
+  const { rows } = await sql<{ imageId: number }>`
+    INSERT INTO "CollectionItem"
+      ("collectionId", "addedById", "status", "reviewedAt", "reviewedById", "tagId", "imageId")
+    SELECT ${collectionId}, ${userId}, 'ACCEPTED', now(), ${userId}, ${tagId ?? null}, v."imageId"
+    FROM unnest(${imageIds}::int[]) AS v("imageId")
+    WHERE ${sql.raw(notWithheldImageSql('v."imageId"', { csamReview }))}
+    RETURNING "imageId"
+  `.execute(db);
+  return rows.map((r) => r.imageId);
+}
+
 export const saveItemInCollections = async ({
   input: {
     collections: upsertCollectionItems,
@@ -1469,53 +1577,15 @@ export const saveItemInCollections = async ({
   let removedCount = 0;
 
   if (data.length > 0) {
-    const managedCollectionIds = data
-      .filter((d) => permissionsMap.get(d.collectionId)?.manage)
-      .map((d) => d.collectionId);
     transactions.push(
-      dbWrite.$executeRaw`
-      INSERT INTO "CollectionItem" ("collectionId", "addedById", "status", "${Prisma.raw(
-        itemKey
-      )}", "tagId")
-      SELECT
-        v."collectionId",
-        v."addedById",
-        v."status",
-        v."${Prisma.raw(itemKey)}",
-        v."tagId"
-      FROM jsonb_to_recordset(${JSON.stringify(data)}::jsonb) AS v(
-        "collectionId" INTEGER,
-        "addedById" INTEGER,
-        "status" "CollectionItemStatus",
-        "${Prisma.raw(itemKey)}" INTEGER,
-        "tagId" INTEGER
-      )
-      -- Only no tag or one of the collection's category tags is written from here. Any other tag (a
-      -- system tag, on the collection as filterableOnly or not on it at all) only reaches this as an
-      -- entry's stored tag sent back, which the update below keeps anyway, so dropping the row writes
-      -- the same; on a stale read it stops that tag landing on a new or since-cleared entry.
-      WHERE v."tagId" IS NULL OR EXISTS (
-        SELECT 1 FROM "TagsOnCollection" tc
-        WHERE tc."collectionId" = v."collectionId"
-          AND tc."tagId" = v."tagId"
-          AND NOT tc."filterableOnly"
-      )
-      ON CONFLICT ("collectionId", "${Prisma.raw(itemKey)}")
-        WHERE "${Prisma.raw(itemKey)}" IS NOT NULL
-        DO UPDATE SET "tagId" = EXCLUDED."tagId"
-        WHERE (
-          "CollectionItem"."addedById" = EXCLUDED."addedById"
-          OR "CollectionItem"."collectionId" = ANY(${managedCollectionIds}::int[])
-        ) AND (
-          "CollectionItem"."tagId" IS NULL
-          OR EXISTS (
-            SELECT 1 FROM "TagsOnCollection" tc
-            WHERE tc."collectionId" = "CollectionItem"."collectionId"
-              AND tc."tagId" = "CollectionItem"."tagId"
-              AND NOT tc."filterableOnly"
-          )
-        );
-    `
+      upsertCollectionItemsQuery({
+        itemKey,
+        data,
+        managedCollectionIds: data
+          .filter((d) => permissionsMap.get(d.collectionId)?.manage)
+          .map((d) => d.collectionId),
+        withheld: isModerator && itemKey === 'imageId' ? { csamReview } : undefined,
+      })
     );
   }
 
@@ -4347,8 +4417,21 @@ export const bulkSaveItems = async ({
     throw throwBadRequestError('The tag provided is not allowed in this collection');
   }
 
-  const { count } = await dbWrite.collectionItem.createMany({ data });
-  const savedImageIds = data.map((d) => d.imageId).filter(isDefined);
+  let count: number;
+  let savedImageIds: number[];
+  if (isModerator && status === CollectionItemStatus.ACCEPTED && data.some((d) => d.imageId)) {
+    savedImageIds = await insertAcceptedImageItemsNotWithheld({
+      collectionId,
+      userId,
+      tagId,
+      imageIds: data.map((d) => d.imageId).filter(isDefined),
+      csamReview,
+    });
+    count = savedImageIds.length;
+  } else {
+    ({ count } = await dbWrite.collectionItem.createMany({ data }));
+    savedImageIds = data.map((d) => d.imageId).filter(isDefined);
+  }
   await bustContestCollectionItemsCache(savedImageIds);
 
   // Entry fee (user challenges): charge AFTER the entries are written so a failed save never
@@ -4441,10 +4524,7 @@ export const bulkSaveItems = async ({
   }
 
   // return imageIds for use in controller updateEntityMetrics
-  return {
-    count,
-    imageIds: data.map((d) => d.imageId).filter(isDefined),
-  };
+  return { count, imageIds: savedImageIds };
 };
 
 type ImageProps = {
