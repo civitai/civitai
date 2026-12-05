@@ -4,12 +4,13 @@ import type {
 } from '@civitai/orchestration-client';
 import { submitWorkflow } from '@civitai/orchestration-client';
 import { NsfwLevel } from '~/server/common/enums';
+import { publicModelVersionWhere } from '~/server/common/model-version-visibility';
 import { dbRead } from '~/server/db/client';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import {
-  readSfwModelNamesViaKysely,
-  readSfwModelNamesViaPrisma,
+  readModelFacesViaKysely,
+  readModelFacesViaPrisma,
 } from '~/server/services/hot-reads-7.reads';
 import { logToAxiom } from '~/server/logging/client';
 import type { ModelMeta } from '~/server/schema/model.schema';
@@ -40,7 +41,13 @@ import {
   COM_FACE_CHECK_UNAVAILABLE_MESSAGE,
   COM_FACE_REFUSED_EDIT_MESSAGE,
   COM_FACE_REFUSED_MESSAGE,
+  type ModelFaceSite,
+  neutralVersionName,
+  type ServedModelNames,
+  servedModelFace,
+  servedModelText,
 } from '~/shared/utils/model-sfw-face';
+import { getDisplayName } from '~/utils/string-helpers';
 import { passedSfwFaceCheck } from '~/server/services/model-sfw-face-stamp';
 import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
 import { removeTags } from '~/utils/string-helpers';
@@ -50,16 +57,47 @@ const SFW_FACE_CHECK_WAIT_SECONDS = 10;
 const DISPUTE_CHECK_WAIT_SECONDS = 60;
 
 /**
- * The .com titles of the given models that have a face on, for a viewer `showsSfwFace` admits.
- * Read at request time because the rows that name these models (image resources, notifications)
- * are cached or stored per image and per recipient, where a face change can't reach them.
+ * The names `servedModelFace` gives these models for this viewer, where they differ from the
+ * stored ones. Read at request time because the rows that name these models (image resources,
+ * notifications) are cached or stored per image and per recipient, where a face change can't
+ * reach them.
  */
-export async function getSfwModelNames(modelIds: number[], showSfwFace: boolean) {
+export async function getServedModelNames(
+  modelIds: number[],
+  site: ModelFaceSite,
+  showSfwFace: boolean
+): Promise<ServedModelNames> {
+  const served = {
+    models: new Map<number, string>(),
+    versions: new Map<number, string>(),
+    neutral: new Set<number>(),
+  };
   const ids = [...new Set(modelIds)];
-  if (!showSfwFace || !ids.length) return new Map<number, string>();
-  if (await isFlipt(FLIPT_FEATURE_FLAGS.KYSELY_HOT_READS_7))
-    return readSfwModelNamesViaKysely((await loadKyselyDb()).kyselyRead, ids);
-  return readSfwModelNamesViaPrisma(dbRead, ids);
+  // On .red a viewer browsing mature content gets every model's stored names.
+  if (!ids.length || (site === 'red' && !showSfwFace)) return served;
+  const models = (await isFlipt(FLIPT_FEATURE_FLAGS.KYSELY_HOT_READS_7))
+    ? await readModelFacesViaKysely((await loadKyselyDb()).kyselyRead, ids)
+    : await readModelFacesViaPrisma(dbRead, ids);
+  for (const model of models) {
+    const face = servedModelFace(model, site, { kind: 'viewer', showSfwFace });
+    if (face === 'own') continue;
+    served.models.set(model.id, servedModelText(model, face, getDisplayName(model.type)).name);
+    if (face === 'neutral') served.neutral.add(model.id);
+  }
+  if (!served.neutral.size) return served;
+
+  // Numbered among the versions the model page lists to a viewer who is not the owner, by the
+  // rule the model page applies, so both name a version alike.
+  const listed = await dbRead.modelVersion.findMany({
+    where: { modelId: { in: [...served.neutral] }, ...publicModelVersionWhere() },
+    orderBy: { index: 'asc' },
+    select: { id: true, modelId: true },
+  });
+  const byModel = new Map<number, number[]>();
+  for (const { id, modelId } of listed) byModel.set(modelId, [...(byModel.get(modelId) ?? []), id]);
+  for (const listedIds of byModel.values())
+    for (const id of listedIds) served.versions.set(id, neutralVersionName(listedIds, id));
+  return served;
 }
 
 export type SfwFaceVerdict =

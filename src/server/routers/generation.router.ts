@@ -1,4 +1,6 @@
 import { gateRuleSchema } from '~/shared/generation/gates';
+import { modelFaceSite } from '~/shared/utils/model-sfw-face';
+import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import { assertGenerationDataAccess } from '~/server/utils/generation-data-access';
 import { isMediaGenerationDataType } from '~/shared/utils/generation-data-access';
 import { getByIdSchema } from './../schema/base.schema';
@@ -73,6 +75,7 @@ export const generationRouter = router({
         query: input,
         user: ctx.user,
         browsingLevel: getRequestBrowsingLevel(ctx),
+        site: modelFaceSite(getRequestBoardDomainColor(ctx.req)),
         mediaViewer: ctx,
       });
       if (input.type !== 'modelVersion' && input.type !== 'modelVersions') return data;
@@ -199,6 +202,7 @@ export const generationRouter = router({
           user: ctx.user,
           withPreview: true,
           browsingLevel: getRequestBrowsingLevel(ctx),
+          site: modelFaceSite(getRequestBoardDomainColor(ctx.req)),
           // The generator form's own read of the resources it will submit, so it must agree with
           // the whatIf: an admitted cold checkpoint reads as generatable, not stripped at submit.
           acceptBoostRequired: generatorAcceptsBoostRequired(input.acceptBoostRequired, ctx),
@@ -209,7 +213,12 @@ export const generationRouter = router({
     .meta({ requiredScope: TokenScope.AIServicesRead })
     .input(resolveImageMetaSchema)
     .query(({ input, ctx }) =>
-      resolveImageMeta({ input, user: ctx.user, browsingLevel: getRequestBrowsingLevel(ctx) })
+      resolveImageMeta({
+        input,
+        user: ctx.user,
+        browsingLevel: getRequestBrowsingLevel(ctx),
+        site: modelFaceSite(getRequestBoardDomainColor(ctx.req)),
+      })
     ),
   // App Blocks wildcard-pack import (W13) — the SESSION-authed resolve step for
   // the page-host message bridge. A page block posts GET_WILDCARD_PACK to the

@@ -467,6 +467,7 @@ const caller = (over: Partial<RemixAppCaller> = {}): RemixAppCaller => ({
   isGreenDomain: false,
   isApiCaller: false,
   ownerView: true,
+  moderatorView: false,
   ...over,
 });
 

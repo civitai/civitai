@@ -79,6 +79,15 @@ export const firstOpenTree = (trees: TreeFarmTree[]) => trees.find((t) => t.stat
 /** The ornament tiers, lowest first; the shelf lists them in this order. */
 const ORNAMENT_TIERS = ['common', 'uncommon', 'rare', 'legendary'] as const;
 
+/** A tier's place in ORNAMENT_TIERS, -1 for none or an unknown tier. */
+const tierIndex = (tier: string | null | undefined) =>
+  ORNAMENT_TIERS.indexOf(tier?.toLowerCase() as (typeof ORNAMENT_TIERS)[number]);
+
+/** An owned ornament's tier as the shelf's dress level; a starter has no tier and stays plain. */
+export function ornamentTierRank(tier: string | null): number {
+  return Math.max(0, tierIndex(tier));
+}
+
 /**
  * Items for sale grouped by the tier on their cosmetic, lowest tier first, each group cheapest
  * first. A tier outside the four, or none, goes last so an item is never hidden by a typo.
@@ -91,7 +100,7 @@ export function groupByOrnamentTier<
     return typeof tier === 'string' ? tier.toLowerCase() : '';
   };
   const rank = (tier: string) => {
-    const i = ORNAMENT_TIERS.indexOf(tier as (typeof ORNAMENT_TIERS)[number]);
+    const i = tierIndex(tier);
     return i === -1 ? ORNAMENT_TIERS.length : i;
   };
   const groups = new Map<string, T[]>();

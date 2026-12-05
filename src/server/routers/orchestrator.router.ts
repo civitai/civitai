@@ -791,7 +791,7 @@ export const orchestratorRouter = router({
       const image = await assertImageVisibleToViewer({
         id: input.imageId,
         userId: ownerOrModeratorViewer(ctx)?.id,
-        isModerator: ctx.user.isModerator,
+        isModerator: actsAsModerator(ctx),
         music: !!ctx.features?.music,
         // The mint is a write: a cache "not blocked" is confirmed on the primary.
         confirmBlockOnPrimary: true,

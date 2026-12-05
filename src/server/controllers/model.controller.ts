@@ -139,7 +139,7 @@ import {
   holdsDownloadGrant,
   isVersionDownloadableFor,
 } from '~/shared/utils/model-version-download';
-import { getDownloadFilename, getFilesByEntity } from '~/server/services/file.service';
+import { getFilesByEntity } from '~/server/services/file.service';
 import { isWeightsLockedStorageKey } from '~/server/services/weights-lock.service';
 import { getImagesForModelVersion } from '~/server/services/image.service';
 import {
@@ -214,20 +214,26 @@ import {
 import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import {
+  downloadNameShowsSfwFace,
   getRequestBrowsingLevel,
   relatedPostsBrowsingLevel,
   resolveRequestBrowsingLevels,
 } from '~/server/utils/browsing-level';
 import {
+  apiModelFaceSite,
   hasCompleteSfwFace,
   modelFaceSite,
   resolveModelFace,
   neutralVersionText,
   servedModelFace,
   servedModelText,
+  servedVersionName,
   showsSfwFace,
   type ServedModelFace,
+  withServedLinkedComponentNames,
 } from '~/shared/utils/model-sfw-face';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
+import { servedModelFileName } from '~/utils/model-file-naming';
 import { getDisplayName, removeTags } from '~/utils/string-helpers';
 import { metaDescriptionText } from '~/components/Model/model-meta-description';
 import { getPrimaryFile, selectLiveLinkedComponents } from '~/server/utils/model-helpers';
@@ -448,6 +454,7 @@ export const getModelHandler = async ({
     const generationResources = await getResourceData(regularResourceIds, {
       user: ctx?.user,
       browsingLevel: getRequestBrowsingLevel(ctx),
+      site: modelFaceSite(getRequestBoardDomainColor(ctx.req)),
     });
 
     // Batch-fetch file data for linked components to enrich sizeKB/fileName at read time
@@ -598,9 +605,10 @@ export const getModelHandler = async ({
           : version.flags & ModelVersionFlag.WeightsLocked,
         wildcardSetId,
         // A weights-locked version's epoch urls reach no one, its owner and moderators included.
-        files: (isVersionWeightsLocked(version) ? withoutEpochUrls(files) : files) as Array<
-          Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }
-        >,
+        // A file's custom download name is the owner's text, like the stored model name.
+        files: (isVersionWeightsLocked(version) ? withoutEpochUrls(files) : files).map((file) =>
+          withSfwFace ? { ...file, overrideName: null } : file
+        ) as Array<Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }>,
         baseModel: version.baseModel as BaseModel,
         baseModelType: version.baseModelType as BaseModelType,
         meta: version.meta
@@ -641,6 +649,22 @@ export const getModelHandler = async ({
         ),
       };
     });
+
+    // A neutral name renames every linked component; the editor keeps what the owner linked.
+    const linkedNames =
+      editorRead || servedFace === 'neutral'
+        ? null
+        : await getServedModelNames(
+            mappedVersions.flatMap((v) => v.linkedComponents.map((c) => c.modelId)),
+            site,
+            showsSfwFace(getRequestBrowsingLevel(ctx))
+          );
+    const servedVersions = linkedNames
+      ? mappedVersions.map((v) => ({
+          ...v,
+          linkedComponents: withServedLinkedComponentNames(v.linkedComponents, linkedNames),
+        }))
+      : mappedVersions;
 
     // Gated here to skip the query for the vast majority of page views (visitors);
     // resolveMinorAppeal below is the actual enforced boundary, independent of this.
@@ -734,7 +758,7 @@ export const getModelHandler = async ({
       modelVersions:
         servedFace === 'neutral'
           ? neutralVersionText(mappedVersions, getDisplayName(model.type))
-          : mappedVersions,
+          : servedVersions,
     };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
@@ -1539,7 +1563,27 @@ export const getDownloadCommandHandler = async ({
       }
     }
 
-    const fileName = getDownloadFilename({ model, modelVersion, file, versionFiles: files });
+    // Named as the download route names it; a call with no request is a civitai.com one.
+    const showSfwFace = !ctx.req || downloadNameShowsSfwFace(ctx.req);
+    const served = await getServedModelNames(
+      [model.id],
+      apiModelFaceSite(showSfwFace),
+      showSfwFace
+    );
+    const modelName = served.models.get(model.id) ?? model.name;
+    const modelVersionName = servedVersionName(
+      served,
+      model.id,
+      modelVersion.id,
+      modelVersion.name
+    );
+    const nameFile = (f: (typeof files)[number]) =>
+      servedModelFileName(
+        { modelId: model.id, model, modelVersion, file: f, versionFiles: files },
+        served
+      );
+
+    const fileName = nameFile(file);
     const { url } = await resolveDownloadUrl(file.id, file.url, fileName, {
       caller: 'link',
       actor: resolveActorFor(ctx.user),
@@ -1552,8 +1596,8 @@ export const getDownloadCommandHandler = async ({
         type: model.type,
         hash: file.hashes[0].hash,
         name: fileName,
-        modelName: model.name,
-        modelVersionName: modelVersion.name,
+        modelName,
+        modelVersionName,
         // previewImage: modelVersion.images[0]?.image?.url,
         url,
       },
@@ -1564,20 +1608,15 @@ export const getDownloadCommandHandler = async ({
       const additionalFile = files.find((f) => f.type === type);
       if (!additionalFile) continue;
 
-      const additionalFileName = getDownloadFilename({
-        model,
-        modelVersion,
-        file: additionalFile,
-        versionFiles: files,
-      });
+      const additionalFileName = nameFile(additionalFile);
       commands.push({
         type: 'resources:add',
         resource: {
           type: resourceType,
           hash: additionalFile.hashes[0].hash,
           name: additionalFileName,
-          modelName: model.name,
-          modelVersionName: modelVersion.name,
+          modelName,
+          modelVersionName,
           url: (
             await resolveDownloadUrl(additionalFile.id, additionalFile.url, additionalFileName, {
               caller: 'link',
