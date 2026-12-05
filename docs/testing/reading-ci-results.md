@@ -58,16 +58,22 @@ marked ready (`gh pr ready <pr>`). To get a full verdict while it is still a dra
 label (`gh pr edit <pr> --add-label full-ci`) — only when the change touches code the unit or
 component suites cover and the PR is near merge-ready, not on every PR. The label runs the batch on
 the branch: adding it dispatches Lint (`only: all`, every job but ESLint, so the unit, component
-and geometry suites) on the branch head straight away, and every main batch suite (the
+and geometry suites) on the branch head once the PR's fast checks on that commit have passed
+(below), and every main batch suite (the
 `BATCH_WORKFLOWS` list in `scripts/ci/unit-batched.mjs`, `apps.yml` among them) whose paths the PR
 reaches, ready or draft (`.github/workflows/full-ci.yml`). The `Start full CI on label` summary says, per workflow, whether it was
-dispatched and why. Later pushes do not re-run it. The label is a trigger: `full-ci.yml` removes it
-as soon as it has dispatched, so its presence says nothing about a verdict; add it again to ask
-again, for a later commit or after a red (a re-add while the dispatch job is still running is a
-no-op: GitHub fires no `labeled` event for a label already on the PR). **The verdict is the
-`full-ci / unit` commit status** the dispatched Lint run posts on the commit it tests (`pending`,
-then `success`, `failure`, or `error` when cancelled), which `gh pr checks` does list; the green
-`Start full CI on label` check only says it dispatched. The dispatched unit and
+dispatched and why. **It waits for the PR's fast checks first**: `ESLint + Prettier (changed
+files)`, `Typecheck test files (ratchet)`, `Package unit tests` and `Related unit tests + smoke
+(PR)` of the PR's Lint run on the head commit (`scripts/ci/full-ci-gate.mjs`). It dispatches only
+when they passed on a commit that is still the PR's head; a push while it waits moves it to the
+new head; a failed or cancelled check sets `full-ci / unit` to `failure` / `error` naming it and
+dispatches nothing (fix, push, add the label again); checks unfinished after 25 minutes set
+`error`. Pushes after the dispatch do not re-run it. The label is a trigger: `full-ci.yml`
+removes it as soon as its run starts, so its presence says nothing about a verdict; add it again
+to ask again, for a later commit or after a red (that replaces a run still waiting). **The verdict is the
+`full-ci / unit` commit status** (`pending` while the gate waits and the dispatched Lint run
+runs, then `success`, `failure`, or `error` when cancelled or not dispatched), which
+`gh pr checks` does list; the green `Start full CI on label` check only says the gate decided. The dispatched unit and
 component shards run at most half at a time (`max-parallel`), so the full run takes roughly two
 shard durations. Same-repo PRs only; it does not lift the draft
 gate on schema drift or tRPC parity. Or dispatch one on the branch, which
