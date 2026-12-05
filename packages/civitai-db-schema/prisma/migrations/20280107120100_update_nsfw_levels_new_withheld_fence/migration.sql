@@ -1,7 +1,7 @@
 -- update_nsfw_levels_new: a tag recompute never lowers the level of an image withheld from a
 -- moderator without the CSAM grant (moderatorWithheldSql in packages/civitai-shared, inlined here with
 -- the image aliased i); a raise still lands, and the row still takes its review key. Otherwise as
--- 20270105120000. Mirrors
+-- 20270105120000_update_nsfw_levels_new_judge_rating_floor. Mirrors
 -- programmability/update_nsfw_level.sql.
 CREATE OR REPLACE FUNCTION update_nsfw_levels_new(image_ids INTEGER[])
 RETURNS VOID AS $$
