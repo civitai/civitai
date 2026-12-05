@@ -1663,6 +1663,7 @@ export const saveItemInCollections = async ({
   const [upserted] = await dbWrite.$transaction(transactions);
   const withheldCollectionIds =
     data.length > 0 ? (upserted as { collectionId: number }[]).map((r) => r.collectionId) : [];
+  const written = data.filter((d) => !withheldCollectionIds.includes(d.collectionId));
   // The save has landed; a flag that cannot be written only leaves the next read on the replica.
   await Promise.all(
     touchedCollectionIds.map((id) =>
@@ -1677,12 +1678,10 @@ export const saveItemInCollections = async ({
     )
   );
   if (itemKey === 'imageId') await bustContestCollectionItemsCache([input.imageId]);
-  // Withheld between the check above and the write. Any contest entry fee is already charged.
-  if (withheldCollectionIds.length > 0) throw withheldWriteRefusedError([input.imageId as number]);
-
-  if (followCollectionIds.length > 0) {
+  const followIds = followCollectionIds.filter((id) => !withheldCollectionIds.includes(id));
+  if (followIds.length > 0) {
     await Promise.all(
-      followCollectionIds.map((collectionId) =>
+      followIds.map((collectionId) =>
         addContributorToCollection({
           targetUserId: userId,
           userId,
@@ -1695,7 +1694,7 @@ export const saveItemInCollections = async ({
 
   if (itemKey === 'imageId' && input.imageId) {
     const imageId = input.imageId;
-    for (const { collectionId } of data) {
+    for (const { collectionId } of written) {
       const collection = collections.find((c) => c.id === collectionId);
       await applyCollectionAutoTag(collection?.metadata as CollectionMetadataSchema | null, [
         imageId,
@@ -1706,7 +1705,7 @@ export const saveItemInCollections = async ({
   // Only a new entry is a submission: a re-save of one already there (same tag, or a tag change)
   // must not read as a second one.
   const reviewCollectionIds = uniq(
-    data
+    written
       .filter((d) => d.status === CollectionItemStatus.REVIEW)
       .map((d) => d.collectionId)
       .filter((id) => !existingItemsByCollection.has(id))
@@ -1756,6 +1755,8 @@ export const saveItemInCollections = async ({
     );
   }
 
+  // Withheld between the check above and the write. Any contest entry fee is already charged.
+  if (withheldCollectionIds.length > 0) throw withheldWriteRefusedError([input.imageId as number]);
   return data.length > 0 ? 'added' : removedCount > 0 ? 'removed' : null;
 };
 
@@ -2369,7 +2370,7 @@ export const upsertCollection = async ({
           : undefined,
       },
     });
-    // The first item is ACCEPTED; read after the insert, so a withhold since the checks above rolls it back.
+    // The first item is ACCEPTED; read after the insert, so a withhold committed before this read rolls it back.
     if (isModerator && imageId) await assertMayLoosenImages([imageId], { csamReview });
     return created;
   });

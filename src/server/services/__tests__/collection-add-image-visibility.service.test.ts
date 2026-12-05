@@ -79,6 +79,7 @@ vi.mock('~/server/services/home-block-cache.service', async (importOriginal) => 
 
 const { saveItemInCollections, bulkSaveItems, upsertCollection, updateCollectionItemsStatus } =
   await import('~/server/services/collection.service');
+const { collectionsSearchIndex } = await import('~/server/search-index');
 
 const COLLECTION_ID = 10;
 const OWNER_ID = 999;
@@ -515,6 +516,8 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
       await expect(modSave()).rejects.toMatchObject({ code: 'FORBIDDEN' });
       expect(await entries()).toEqual([]);
       expect(mockDbWrite.collectionContributor.upsert).not.toHaveBeenCalled();
+      // What else the save committed (a removal in the same request) is still indexed.
+      expect(collectionsSearchIndex.queueUpdate).toHaveBeenCalled();
     });
 
     it('adds it when nothing is withheld (control)', async () => {
