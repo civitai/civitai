@@ -125,8 +125,9 @@ function installFakeBoardRedis() {
     };
     return chain;
   });
+  // Redis counts a negative stop from the end: -1 is the last member.
   r.zRangeWithScores.mockImplementation(async (key: string, start: number, stop: number) =>
-    sorted(key).slice(start, stop + 1)
+    sorted(key).slice(start, stop < 0 ? sorted(key).length + stop + 1 : stop + 1)
   );
   r.zRem.mockImplementation(async (key: string, value: string) =>
     zsets.get(key)?.delete(value) ? 1 : 0
@@ -393,8 +394,9 @@ describe('the roster', () => {
     expect(page.items.map((i) => [i.rank, i.userId, i.stats])).toEqual([
       [1, 2, [3, 3, 1]],
       [2, 1, [2, 3, 1]],
+      [3, 3, [0, 1, 1]],
     ]);
-    expect([page.total, page.nextCursor]).toEqual([2, null]);
+    expect([page.total, page.nextCursor]).toEqual([3, null]);
   });
 
   // Alone: inside the roster read, the user lookup this schema cannot serve drops the shared
@@ -427,7 +429,7 @@ describe('the roster', () => {
   it('lists no player excluded from leaderboards', async () => {
     await h.pg.exec(`UPDATE "User" SET "excludeFromLeaderboards" = true WHERE id = 2`);
     await refreshTreeFarmBoards(AFTER_START, gates(false));
-    expect((await roster('owned')).items.map((i) => i.userId)).toEqual([1]);
+    expect((await roster('owned')).items.map((i) => i.userId)).toEqual([1, 3]);
   });
 
   // The owned board is the roster's alone: its failure must not stop the other boards or the rungs.
@@ -437,7 +439,24 @@ describe('the roster', () => {
     const result = await refreshTreeFarmBoards(AFTER_START, gates(false));
     expect(result).toMatchObject({ players: 3, owners: null });
     expect(await boardCounts()).toEqual(WRITTEN);
-    expect((await roster('owned')).items).toEqual([]);
+    await h.recover();
+    // No owned board to fall back on: the roster still lists the placers, owning 0.
+    expect((await roster('ornaments')).items.map((i) => [i.userId, i.stats])).toEqual([
+      [2, [0, 3, 1]],
+      [1, [0, 3, 1]],
+      [3, [0, 1, 1]],
+    ]);
+  });
+
+  // A failed owned read keeps the last owned counts, so the three sorts stay one set and live.
+  it('keeps the last owned counts when the owned read fails', async () => {
+    dbMock.dbRead.cosmeticShopItem.findMany.mockRejectedValue(new Error('db down'));
+    await refreshTreeFarmBoards(AFTER_START, gates(false));
+    expect((await roster('owned')).items.map((i) => [i.userId, i.stats])).toEqual([
+      [2, [3, 3, 1]],
+      [1, [2, 3, 1]],
+      [3, [0, 1, 1]],
+    ]);
   });
 
   // The Cheer Board lists only players who opted in, as the team rosters do; the leaderboards stay
@@ -466,16 +485,24 @@ describe('the roster', () => {
     await setTreeFarmRosterOptIn(2, false);
     expect(await getMyTreeFarmRosterOptIn(2)).toEqual({ optedIn: false });
     expect(storedHas(2)).toEqual([false, false, false]);
-    expect(await listed()).toEqual([[1], [1, 3], [3, 1]]);
+    expect(await listed()).toEqual([
+      [1, 3],
+      [1, 3],
+      [3, 1],
+    ]);
     await refreshTreeFarmBoards(AFTER_START, gates(false));
     expect(storedHas(2)).toEqual([false, false, false]);
-    expect(await listed()).toEqual([[1], [1, 3], [3, 1]]);
+    expect(await listed()).toEqual([
+      [1, 3],
+      [1, 3],
+      [3, 1],
+    ]);
     await setTreeFarmRosterOptIn(2, true);
     expect(await getMyTreeFarmRosterOptIn(2)).toEqual({ optedIn: true });
     await refreshTreeFarmBoards(AFTER_START, gates(false));
     expect(storedHas(2)).toEqual([true, true, true]);
     expect(await listed()).toEqual([
-      [2, 1],
+      [2, 1, 3],
       [2, 1, 3],
       [3, 2, 1],
     ]);
@@ -496,6 +523,7 @@ describe('the roster', () => {
     expect((await roster('owned')).items.map((i) => [i.userId, i.stats[0]])).toEqual([
       [2, 2],
       [1, 2],
+      [3, 0],
     ]);
     await h.recover();
     expect((await getOwnedOrnaments([2])).get(2)?.map((o) => o.cosmeticId)).toEqual([O1, O2]);
@@ -504,7 +532,38 @@ describe('the roster', () => {
   // A job run that read before the opt-out, or a lagging replica, writes them back onto the boards.
   it('leaves off a player whose opt-out the boards have not caught up with', async () => {
     await h.pg.exec(`UPDATE "User" SET settings = '{}' WHERE id = 2`);
-    expect(await listed()).toEqual([[1], [1, 3], [3, 1]]);
+    expect(await listed()).toEqual([
+      [1, 3],
+      [1, 3],
+      [3, 1],
+    ]);
+  });
+
+  // Justin's ask: every listed player, sortable three ways. One set of players, zeros shown.
+  it('lists an owner who placed nothing on every sort, with zeros', async () => {
+    await h.pg.exec(`INSERT INTO "User" (id) VALUES (4)`);
+    await h.pg.exec(
+      `INSERT INTO "UserCosmetic" ("userId", "cosmeticId", "claimKey") VALUES (4, ${O1}, 'claimed')`
+    );
+    await optIn(4);
+    await refreshTreeFarmBoards(AFTER_START, gates(false));
+    expect(storedHas(4)).toEqual([true, true, true]);
+    for (const sort of ['owned', 'ornaments', 'trees'] as const) {
+      const page = await roster(sort);
+      expect([sort, page.total, page.items.find((i) => i.userId === 4)?.stats]).toEqual([
+        sort,
+        4,
+        [1, 0, 0],
+      ]);
+      await h.recover();
+    }
+  });
+
+  // Empty on failure: an unread opt-in lists nobody, not everybody.
+  it('lists nobody when the opt-in check fails', async () => {
+    dbMock.dbWrite.$queryRaw.mockRejectedValueOnce(new Error('primary down'));
+    const page = await roster('owned');
+    expect([page.total, page.items]).toEqual([3, []]);
   });
 
   it('ranks a later page from the players above it', async () => {
