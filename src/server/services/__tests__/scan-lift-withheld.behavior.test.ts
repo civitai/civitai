@@ -125,7 +125,8 @@ const scan = (
     ingestion,
     nsfwLevel,
     needsReview,
-  }: { ingestion: string; nsfwLevel: number; needsReview: string | null }
+    pHash,
+  }: { ingestion: string; nsfwLevel: number; needsReview: string | null; pHash?: bigint }
 ) =>
   resolveScanOutcome({
     image: {
@@ -145,6 +146,7 @@ const scan = (
     } as unknown as ScanImage,
     workflowId: 'wf',
     prompt: 'a landscape',
+    pHash,
     log,
   });
 
@@ -228,6 +230,30 @@ describe.each(WEBHOOKS)('a scan verdict from $name', (log) => {
         ([line]) => (line as { name?: string }).name === 'scan-lift-withheld'
       )
     ).toBe(false);
+  });
+
+  it("fills a refused image's missing hash, and changes no other column", async () => {
+    await holder.db.exec(`
+      INSERT INTO "Image" (id, url, "userId", ingestion, "nsfwLevel", "needsReview")
+        VALUES (${IMAGE}, '${URL}', ${OWNER}, 'Scanned', 16, 'csam');
+    `);
+    const columns = async () =>
+      (
+        await holder.db.query<Record<string, unknown>>(`SELECT * FROM "Image" WHERE id = $1`, [
+          IMAGE,
+        ])
+      ).rows[0];
+    const before = await columns();
+
+    const outcome = await scan(log, {
+      ingestion: 'Scanned',
+      nsfwLevel: 16,
+      needsReview: 'csam',
+      pHash: BigInt(42),
+    });
+
+    expect(outcome.refused).toBe('on-row');
+    expect(await columns()).toEqual({ ...before, pHash: 42 });
   });
 
   it('lifts and lowers an image nothing withholds (control)', async () => {
