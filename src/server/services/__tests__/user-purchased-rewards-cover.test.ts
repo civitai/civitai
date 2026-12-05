@@ -2,31 +2,32 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { getUserPurchasedRewards } from '~/server/services/user.service';
 
-const cover = (needsReview: string) => ({
+const cover = {
   id: 1,
   url: 'cover.png',
   nsfwLevel: 1,
   userId: 999,
   modelRestricted: false,
   ingestion: 'Scanned',
-  needsReview,
-  blockedFor: 'csam',
+  needsReview: null,
+  blockedFor: null,
   meta: null,
-  metadata: { width: 1, ruleId: 'rule-csam-1', ruleReason: 'csam hold', blockPublishedAppId: 7 },
-});
-const heldCover = cover('tag');
+  metadata: { width: 1, ruleId: 'rule-1', ruleReason: 'reason', blockPublishedAppId: 7 },
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
 });
 
 describe('getUserPurchasedRewards', () => {
-  it('serves a held reward cover with only that it is held', async () => {
+  // Which covers pass is the database's answer (stranger-cover-picker.pglite.test.ts).
+  it('sends a servable reward cover without its block provenance', async () => {
+    dbMock.dbRead.$queryRaw.mockResolvedValue([{ id: 1 }]);
     dbMock.dbRead.userPurchasedRewards.findMany.mockResolvedValue([
       {
         code: 'CODE-1',
         meta: {},
-        purchasableReward: { id: 5, title: 'Reward', coverImage: heldCover },
+        purchasableReward: { id: 5, title: 'Reward', coverImage: cover },
       },
     ] as never);
 
@@ -34,32 +35,10 @@ describe('getUserPurchasedRewards', () => {
 
     expect(purchase).toMatchObject({
       code: 'CODE-1',
-      purchasableReward: { id: 5, title: 'Reward' },
-    });
-    expect(purchase.purchasableReward?.coverImage).toMatchObject({
-      needsReview: 'review',
-      blockedFor: null,
-      metadata: { width: 1 },
+      purchasableReward: { id: 5, title: 'Reward', coverImage: { id: 1, metadata: { width: 1 } } },
     });
     expect(JSON.stringify(purchase.purchasableReward)).not.toMatch(
-      /csam|ruleId|ruleReason|blockPublishedAppId/i
-    );
-  });
-
-  it('withholds a reward cover held for csam', async () => {
-    dbMock.dbRead.userPurchasedRewards.findMany.mockResolvedValue([
-      {
-        code: 'CODE-1',
-        meta: {},
-        purchasableReward: { id: 5, title: 'Reward', coverImage: cover('csam') },
-      },
-    ] as never);
-
-    const [purchase] = await getUserPurchasedRewards({ userId: 101 });
-
-    expect(purchase.purchasableReward).toMatchObject({ id: 5, coverImage: null });
-    expect(JSON.stringify(purchase.purchasableReward)).not.toMatch(
-      /csam|ruleId|ruleReason|blockPublishedAppId/i
+      /ruleId|ruleReason|blockPublishedAppId/i
     );
   });
 
