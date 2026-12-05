@@ -3,13 +3,14 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 
 import { getPaginatedPurchasableRewards } from '~/server/services/purchasable-reward.service';
 
-const heldCover = () => ({
+const heldCover = (needsReview = 'tag') => ({
   id: 1,
   url: 'cover.png',
   nsfwLevel: 1,
   userId: 999,
+  modelRestricted: false,
   ingestion: 'Scanned',
-  needsReview: 'csam',
+  needsReview,
   blockedFor: 'csam',
   meta: null,
   metadata: { width: 1, ruleId: 'rule-csam-1', ruleReason: 'csam hold', blockPublishedAppId: 7 },
@@ -35,5 +36,17 @@ describe('purchasable reward covers', () => {
 
     expect(items[0]).toMatchObject({ id: 5 });
     expectHeldOnly(items[0].coverImage);
+  });
+
+  it('the reward list withholds a cover held for csam', async () => {
+    dbMock.dbRead.purchasableReward.findMany.mockResolvedValue([
+      { id: 5, title: 'Reward', coverImage: heldCover('csam') },
+    ] as never);
+    dbMock.dbRead.purchasableReward.count.mockResolvedValue(1 as never);
+
+    const { items } = await getPaginatedPurchasableRewards({ page: 1, limit: 10 } as never);
+
+    expect(items[0]).toMatchObject({ id: 5, coverImage: null });
+    expect(JSON.stringify(items[0])).not.toMatch(/csam|ruleId|ruleReason|blockPublishedAppId/i);
   });
 });
