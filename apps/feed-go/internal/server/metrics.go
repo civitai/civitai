@@ -687,7 +687,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
 		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.CacheWrites, m.BearerLastUsed, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
 		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.VotableTagsCache, m.CheckNotificationsDegraded, m.V1ImagesUsernameMiss, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList)
-	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointCheckNotifications} {
+	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointCheckNotifications} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {
 			for _, sess := range []string{TRPCEntrySessionCookie, TRPCEntrySessionNone} {
 				m.TRPCEntry.WithLabelValues(e, entry, sess)
@@ -906,6 +906,8 @@ func RequestFallbackReasons() map[string][]string {
 	stickerPlacements := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
 	// tag.getVotableTags (votabletags.go): the same set (votabletags.ParseInput).
 	votableTags := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
+	// user.getEngagedModelsByIds (engagedmodels.go): the same set (engagedmodels.ParseInput).
+	engagedModels := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
 	// user.checkNotifications (checknotifications.go): no input to refuse, so no input-invalid or
 	// input-unknown-key; a batch or an envelope the app reads differently is input-envelope.
 	checkNotifications := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope"})
@@ -927,6 +929,7 @@ func RequestFallbackReasons() map[string][]string {
 		EndpointStorylinePosts:     storylinePosts,
 		EndpointStickerPlacements:  stickerPlacements,
 		EndpointVotableTags:        votableTags,
+		EndpointEngagedModels:      engagedModels,
 		EndpointCheckNotifications: checkNotifications,
 	}
 }
@@ -954,11 +957,11 @@ func prefixed(prefix string, keys []string) []string {
 func cachedEndpoint(e string) bool { return e == EndpointV1ModelsID }
 
 // emptyReachable reports whether endpoint can count a trivial answer (served_empty, match_empty) in
-// mode: never on as-posts, site-search, home-block, resource-select, remix-gallery-cards, comment-section, remix-gallery-visibility, user-creator, active-sales, storyline-posts, sticker-placements, votable-tags or check-notifications, whose computes do not mark one, and on the single-model route
+// mode: never on as-posts, site-search, home-block, resource-select, remix-gallery-cards, comment-section, remix-gallery-visibility, user-creator, active-sales, storyline-posts, sticker-placements, votable-tags, engaged-models or check-notifications, whose computes do not mark one, and on the single-model route
 // only in the shadow, as its trivial answer is the not-found body, which the public route answers as
 // not_found (OutcomeNotFound) or falls back on, never as served_empty.
 func emptyReachable(endpoint, mode string) bool {
-	return endpoint != EndpointAsPosts && endpoint != EndpointSearch && endpoint != EndpointHomeBlock && endpoint != EndpointResourceSelect && endpoint != EndpointRemixCards && endpoint != EndpointCommentSection && endpoint != EndpointRemixVisibility && endpoint != EndpointUserCreator && endpoint != EndpointActiveSales && endpoint != EndpointStorylinePosts && endpoint != EndpointStickerPlacements && endpoint != EndpointVotableTags && endpoint != EndpointCheckNotifications &&
+	return endpoint != EndpointAsPosts && endpoint != EndpointSearch && endpoint != EndpointHomeBlock && endpoint != EndpointResourceSelect && endpoint != EndpointRemixCards && endpoint != EndpointCommentSection && endpoint != EndpointRemixVisibility && endpoint != EndpointUserCreator && endpoint != EndpointActiveSales && endpoint != EndpointStorylinePosts && endpoint != EndpointStickerPlacements && endpoint != EndpointVotableTags && endpoint != EndpointEngagedModels && endpoint != EndpointCheckNotifications &&
 		(endpoint != EndpointV1ModelsID || mode == "shadow")
 }
 
@@ -1058,10 +1061,10 @@ func (m *Metrics) seedOutcomes() {
 // shared pool): the three tRPC feed procedures, the two REST model routes, the REST images route, site
 // search, homeBlock.getHomeBlock, model.getResourceSelect, placement.getRemixGalleryCardSummaries,
 // commentv3.getSection, placement.getRemixGalleryVisibility, user.getCreator, model.getActiveSales,
-// storyline.getForPosts, placement.getStickerPlacementsAndCounts, tag.getVotableTags and
-// user.checkNotifications. Not every one is in Endpoints: those last eleven have no shadow, so no
-// shadow series.
-var ServedEndpoints = []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointV1Models, EndpointV1ModelsID, EndpointV1Images, EndpointSearch, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointCheckNotifications}
+// storyline.getForPosts, placement.getStickerPlacementsAndCounts, tag.getVotableTags,
+// user.getEngagedModelsByIds and user.checkNotifications. Not every one is in Endpoints: those last
+// twelve have no shadow, so no shadow series.
+var ServedEndpoints = []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointV1Models, EndpointV1ModelsID, EndpointV1Images, EndpointSearch, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointCheckNotifications}
 
 // SSROnlyEndpoints are the endpoints answered only on the SSR serve endpoint (ssr_serve.go), with no
 // public route: hiddenPreferences.getHidden (DESIGN.md §27). They take a serve slot from the shared pool

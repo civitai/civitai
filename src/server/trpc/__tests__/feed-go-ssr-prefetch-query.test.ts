@@ -388,13 +388,36 @@ describe('hiddenPreferences.getHidden (a procedure without input)', () => {
     expect(helper.prefetch.mock.calls[0]).toEqual([]);
   });
 
-  it("the compact shape on (the request's features): Node's resolver without asking, skipped_shape", async () => {
+  it("names the wire shape from the request's own features: compact on asks for compact, off for legacy", async () => {
+    for (const [compact, shape] of [
+      [true, 'compact'],
+      [false, 'legacy'],
+    ] as const) {
+      const h = hiddenHarness();
+      h.fetchMock.mockResolvedValue(served(hidden()));
+      await h.run(h.newSsg(), { compact });
+      expect(h.fetchMock).toHaveBeenCalledTimes(1);
+      const body = JSON.parse(String(h.fetchMock.mock.calls[0][1]?.body));
+      expect(body.headers['x-feed-go-ssr-hidden-prefs-shape']).toBe(shape);
+      expect(h.resolverCalls()).toBe(0);
+      expect(h.outcomes).toEqual([['served', undefined, 'hiddenPreferences.getHidden']]);
+    }
+  });
+
+  it('a page-request shape header is never forwarded; the page writes its own', async () => {
     const h = hiddenHarness();
-    const ssg = h.newSsg();
-    await h.run(ssg, { compact: true });
-    expect(h.fetchMock).not.toHaveBeenCalled();
-    expect(h.resolverCalls()).toBe(1);
-    expect(h.outcomes).toEqual([['skipped_shape', undefined, 'hiddenPreferences.getHidden']]);
+    h.fetchMock.mockResolvedValue(served(hidden()));
+    await h.prefetch.prefetchHiddenPreferences({
+      ssg: h.newSsg(),
+      req: {
+        ...anonReq,
+        headers: { ...anonReq.headers, 'x-feed-go-ssr-hidden-prefs-shape': 'compact' },
+      },
+      session: null,
+      features: { hiddenPrefsCompact: false },
+    });
+    const body = JSON.parse(String(h.fetchMock.mock.calls[0][1]?.body));
+    expect(body.headers['x-feed-go-ssr-hidden-prefs-shape']).toBe('legacy');
   });
 
   it('a signed-in page sends its own user id as the viewer', async () => {

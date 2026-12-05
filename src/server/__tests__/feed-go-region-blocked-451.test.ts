@@ -121,6 +121,7 @@ describe('feed-go region-blocked golden: the app answer on every route feed-go a
         'as-posts',
         'check-notifications',
         'comment-section',
+        'engaged-models',
         'home-block',
         'infinite',
         'model-getall',

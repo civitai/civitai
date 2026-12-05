@@ -159,6 +159,10 @@ type Config struct {
 	// public route (DESIGN.md §31). Off, every request there is the `votable-tags-off` fallback, proxied
 	// to the Node app unchanged.
 	ServeVotableTags bool
+	// ServeEngagedModels is FEED_GO_SERVE_ENGAGED_MODELS (default off): compute
+	// `user.getEngagedModelsByIds` on the public route (DESIGN.md §33). Off, every request there is the
+	// `engaged-models-off` fallback, proxied to the Node app unchanged.
+	ServeEngagedModels bool
 	// ServeCheckNotifications is FEED_GO_SERVE_CHECK_NOTIFICATIONS (default off): compute
 	// `user.checkNotifications` on the public route (DESIGN.md §32). Off, every request there is the
 	// `check-notifications-off` fallback, proxied to the Node app unchanged.
@@ -971,6 +975,7 @@ func Load() (*Config, error) {
 		ServeStorylinePosts:              boolEnv("FEED_GO_SERVE_STORYLINE_POSTS", false),
 		ServeStickerPlacements:           boolEnv("FEED_GO_SERVE_STICKER_PLACEMENTS", false),
 		ServeVotableTags:                 boolEnv("FEED_GO_SERVE_VOTABLE_TAGS", false),
+		ServeEngagedModels:               boolEnv("FEED_GO_SERVE_ENGAGED_MODELS", false),
 		ServeCheckNotifications:          boolEnv("FEED_GO_SERVE_CHECK_NOTIFICATIONS", false),
 		NotificationsEndpoint:            os.Getenv("NOTIFICATIONS_ENDPOINT"),
 		NotificationsToken:               os.Getenv("NOTIFICATIONS_TOKEN"),

@@ -33,6 +33,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/config"
 	"github.com/civitai/civitai/apps/feed-go/internal/dbpool"
 	"github.com/civitai/civitai/apps/feed-go/internal/devalue"
+	"github.com/civitai/civitai/apps/feed-go/internal/engagedmodels"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
@@ -481,6 +482,15 @@ type Server struct {
 	// public route. Off, every request there is the `votable-tags-off` fallback (proxied to the Node app)
 	// before anything is computed or a serve slot taken.
 	ServeVotableTags bool
+	// EngagedModels serves the public `user.getEngagedModelsByIds` route with ServeEngagedModels
+	// (engagedmodels.go); nil (or no Replica) = every request there is the `engaged-models-unconfigured`
+	// fallback.
+	EngagedModels *engagedmodels.Deps
+	// ServeEngagedModels is FEED_GO_SERVE_ENGAGED_MODELS (default off): compute
+	// `user.getEngagedModelsByIds` on the public route. Off, every request there is the
+	// `engaged-models-off` fallback (proxied to the Node app) before anything is computed or a serve slot
+	// taken.
+	ServeEngagedModels bool
 	// CheckNotifications serves the public `user.checkNotifications` route with ServeCheckNotifications
 	// (checknotifications.go); nil (or no Notifications client or Replica) = every request there is the
 	// `check-notifications-unconfigured` fallback.
@@ -882,6 +892,8 @@ type Server struct {
 	computeStickerPlacementsFn func(context.Context, *http.Request) (*computed, error)
 	// computeVotableTagsFn replaces computeVotableTags (tests only).
 	computeVotableTagsFn func(context.Context, *http.Request) (*computed, error)
+	// computeEngagedModelsFn replaces computeEngagedModels (tests only).
+	computeEngagedModelsFn func(context.Context, *http.Request) (*computed, error)
 	// computeCheckNotificationsFn replaces computeCheckNotifications (tests only).
 	computeCheckNotificationsFn func(context.Context, *http.Request) (*computed, error)
 	// computeHiddenPrefsFn replaces computeHiddenPrefs (tests only).
