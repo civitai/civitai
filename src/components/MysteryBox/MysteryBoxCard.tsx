@@ -171,7 +171,7 @@ export function MysteryBoxPackCard({
       }}
       data-testid="mystery-box-pack-card"
     >
-      <MysteryBoxArt art={view.art} color={color} size={140} className="mx-auto" />
+      <MysteryBoxArt art={view.packArt ?? view.art} color={color} size={140} className="mx-auto" />
       <Stack gap={6}>
         <Group gap="xs">
           <Badge variant="filled" color="yellow">
