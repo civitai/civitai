@@ -324,6 +324,7 @@ describe('mergeVersions file remaps', () => {
 
   const inMerge = {
     modelVersionId: { in: [TARGET, SOURCE] },
+    deletedAt: null,
     modelVersion: { modelId: MODEL, model: { userId: OWNER } },
   };
 
@@ -376,39 +377,17 @@ describe('mergeVersions file remaps', () => {
     expect(fileUpdateMany.mock.calls[0][0].data).toMatchObject({ pickleScanResult: 'Pending' });
   });
 
-  it('sends training data relabelled in a merge back to the model-file scan', async () => {
+  // A merge is the owner's own, and only a moderator changes training data to another type
+  // (docs/features/lora-training.md, the owner-delete paragraph).
+  it('refuses relabelling training data in a merge, writing nothing', async () => {
     fileFindMany.mockResolvedValue([
       storedFile({ type: 'Training Data', virusScanResult: 'Success' }),
     ]);
-
-    await expect(merge([{ fileId: FILE, type: 'Other' }])).rejects.toThrow(PAST_REMAP);
-
-    expect(fileUpdateMany).toHaveBeenCalledWith({
-      where: { id: FILE, ...inMerge, virusScanResult: 'Success' },
-      data: expect.objectContaining({
-        type: 'Other',
-        virusScanResult: 'Pending',
-        pickleScanResult: 'Pending',
-        scanRequestedAt: null,
-      }),
-    });
-    // Prisma refuses a bare null for a Json column.
-    expect(fileUpdateMany.mock.calls[0][0].data.rawScanResult).toBe(Prisma.JsonNull);
-  });
-
-  it('leaves a Danger that landed after the merge read the training data as clean', async () => {
-    fileFindMany.mockResolvedValue([
-      storedFile({ type: 'Training Data', virusScanResult: 'Success' }),
-    ]);
-    fileUpdateMany.mockImplementation(
-      async ({ where }: { where: { virusScanResult?: string } }) => ({
-        count: where.virusScanResult === 'Success' ? 0 : 1,
-      })
-    );
 
     await expect(merge([{ fileId: FILE, type: 'Other' }])).rejects.toThrow(
-      "Training data can't be changed to another type until its security scan completes."
+      "Training data can't be changed to another type. Delete it and upload the file again instead."
     );
+    expect(fileUpdateMany).not.toHaveBeenCalled();
   });
 
   // The lookup above returns nothing for a file outside the merge: another owner's file, or a
@@ -554,7 +533,7 @@ describe('mergeVersions training runs', () => {
       );
       expect(datasetFindFirst).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { modelVersionId: { in: [SOURCE] }, type: 'Training Data' },
+          where: { modelVersionId: { in: [SOURCE] }, type: 'Training Data', deletedAt: null },
         })
       );
       expect(fileMove).not.toHaveBeenCalled();

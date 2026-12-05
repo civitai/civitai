@@ -152,6 +152,13 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'feed-go-transport-user-creator',
   },
+  // Sends `model.getActiveSales` (signed in) to `/api/trpc-go`, as the flags above do; its own flag. Enable
+  // only once the edge routes `/api/trpc-go/model.getActiveSales` to the Go feed service and it serves the
+  // procedure (FEED_GO_SERVE_ACTIVE_SALES). `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportActiveSales: {
+    availability: [],
+    fliptKey: 'feed-go-transport-active-sales',
+  },
   // Sends `storyline.getForPosts` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
   // Enable only once the edge routes `/api/trpc-go/storyline.getForPosts` to the Go feed service and it
   // serves the procedure (FEED_GO_SERVE_STORYLINE_POSTS). `[]` = DARK, fails CLOSED when absent or

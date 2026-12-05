@@ -406,6 +406,7 @@ export const createTrainingWorkflow = async ({
     FROM "ModelVersion" mv
            JOIN "Model" m ON m.id = mv."modelId"
            JOIN "ModelFile" mf ON mf."modelVersionId" = mv.id AND mf.type = 'Training Data'
+             AND mf."deletedAt" IS NULL
     WHERE mv.id = ${modelVersionId}
       AND m."deletedAt" is null
     ORDER BY mf."sizeKB" DESC, mf.id DESC

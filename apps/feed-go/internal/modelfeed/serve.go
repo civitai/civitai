@@ -518,8 +518,8 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 	if viewer != nil {
 		viewerID, isMod = viewer.ID, viewer.IsModerator
 	}
-	// enforceBlockedBrowsingTagsForModels: a blocked tag name is an empty page; then the addons.
-	if in.Tag != "" {
+	// enforceBlockedBrowsingTagsForModels: any blocked tag name is an empty page; then the addons.
+	if len(in.Tags) > 0 {
 		if d.Blocked == nil {
 			return nil, fallback.New("blocked-tags-unconfigured")
 		}
@@ -527,8 +527,10 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		if err != nil {
 			return nil, err
 		}
-		if blocked[strings.ToLower(in.Tag)] {
-			return &page{items: []any{}}, nil
+		for _, name := range in.Tags {
+			if blocked[strings.ToLower(name)] {
+				return &page{items: []any{}}, nil
+			}
 		}
 	}
 	raw := resolveAddons(in, level, d.Addons(ctx), viewer)
@@ -546,14 +548,18 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		}
 	}
 
-	tagID := 0
-	if in.Tag != "" {
-		// A name no tag has is 0: no filter.
-		id, _, err := hydrate.TagIDByName(ctx, d.DB, in.Tag)
+	var tagIDs []int
+	for _, name := range in.Tags {
+		id, found, err := hydrate.TagIDByName(ctx, d.DB, name)
 		if err != nil {
 			return nil, err
 		}
-		tagID = id
+		if found {
+			tagIDs = append(tagIDs, id)
+		} else if len(in.Tags) > 1 {
+			// One name no tag has adds no filter; among several, no model carries it.
+			return &page{items: []any{}}, nil
+		}
 	}
 	targetUserID := 0
 	if name := in.creatorName(); name != "" {
@@ -624,7 +630,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 	q := PageQuery{
 		Take: scope.take, Cursor: cursor, Sort: in.Sort, BrowsingLevel: level, ViewerID: viewerID,
 		IsModerator: isMod, Archived: in.Archived, DisablePoi: raw.disablePoi, DisableMinor: raw.disableMinor,
-		ExcludedTagIDs: raw.excluded, TagID: tagID, FromPlatform: in.FromPlatform, TargetUserID: targetUserID,
+		ExcludedTagIDs: raw.excluded, TagIDs: tagIDs, FromPlatform: in.FromPlatform, TargetUserID: targetUserID,
 		Types: in.Types, BaseModels: in.BaseModels,
 		CheckpointType: in.CheckpointType, AllowCommercialUse: in.AllowCommercialUse,
 		AllowDerivatives: in.AllowDerivatives, AllowDifferentLicense: in.AllowDifferentLicense,

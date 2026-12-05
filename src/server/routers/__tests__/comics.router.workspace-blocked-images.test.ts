@@ -57,7 +57,10 @@ const panels = (blockedFor: string | null) => [
 ];
 const cleanPanel = { id: 8, imageUrl: 'clean-key', image: cleanImage };
 const withheldPanel = { id: 7, imageUrl: null, image: null };
-/** A block withholds the media and leaves the image row, so the owner still sees why. */
+/**
+ * A block withholds the media and leaves the image row. The reason reaches the owner only when it
+ * is one they can act on (`ownerVisibleBlockedFor`); every other reason is moderator-only.
+ */
 const blockedPanel = (blockedFor: string | null) => ({
   id: 7,
   imageUrl: null,
@@ -164,20 +167,14 @@ describe.each([null, BlockedReason.AiNotVerified])(
 );
 
 describe.each([BlockedReason.Moderated, BlockedReason.CSAM, BlockedReason.TOS, 'zzz'])(
-  'a block refuses the panel to its uploader too (blockedFor %s)',
+  'a block refuses the panel to its uploader too, without its reason (blockedFor %s)',
   (blockedFor) => {
     it('in getChapter', async () => {
-      expect(await chapterPanels(UPLOADER, blockedFor)).toEqual([
-        blockedPanel(blockedFor),
-        cleanPanel,
-      ]);
+      expect(await chapterPanels(UPLOADER, blockedFor)).toEqual([blockedPanel(null), cleanPanel]);
     });
 
     it('in getProjectForReader', async () => {
-      expect(await readerPanels(UPLOADER, blockedFor)).toEqual([
-        blockedPanel(blockedFor),
-        cleanPanel,
-      ]);
+      expect(await readerPanels(UPLOADER, blockedFor)).toEqual([blockedPanel(null), cleanPanel]);
     });
   }
 );
@@ -207,7 +204,7 @@ describe('a moderator keeps the media of a blocked image not rated Blocked', () 
       cleanPanel,
     ]);
     expect(await chapter(UPLOADER)).toEqual([
-      { id: 7, imageUrl: null, image: blockedPg },
+      { id: 7, imageUrl: null, image: { ...blockedPg, blockedFor: null } },
       cleanPanel,
     ]);
   });

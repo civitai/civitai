@@ -1564,6 +1564,8 @@ model ModelFile {
   visibility        ModelFileVisibility @default(Public)
   dataPurged        Boolean             @default(false)
   replacedAt        DateTime?
+  /// Set when the owner deletes a Training Data file; NULL means live.
+  deletedAt         DateTime?
 
   @@index([modelVersionId], type: Hash)
 }

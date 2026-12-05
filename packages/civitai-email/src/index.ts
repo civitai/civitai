@@ -55,6 +55,7 @@ export { createEmail } from './create-email';
 export type { Email, EmailSendTags } from './create-email';
 export { removeTags } from './string';
 export {
+  encodeNonAscii,
   renderEmailShell,
   renderEmailSummary,
   renderEmailCallout,

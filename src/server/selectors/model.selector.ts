@@ -127,7 +127,7 @@ export const modelWithDetailsSelect = Prisma.validator<Prisma.ModelSelect>()({
       },
       files: {
         select: modelFileSelect,
-        where: { dataPurged: false, replacedAt: null },
+        where: { dataPurged: false, replacedAt: null, deletedAt: null },
       },
       generationCoverage: { select: { covered: true, coveredNext: true } },
       recommendedResources: {

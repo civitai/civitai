@@ -1,0 +1,207 @@
+// Package hiddenprefs is the port of `hiddenPreferences.getHidden` (DESIGN.md §27): a viewer's hidden
+// tags, images, models, 3D models and users, and the users blocked either way, answered from the two
+// cache entries getAllHiddenForUsersCached reads (src/server/services/user-preferences.service.ts): the
+// viewer's hidden-preferences hash (`packed:user:<id>:hidden-prefs`, the civitai account's, -1, for a
+// signed-out viewer) and the moderated-tags list (`packed:system:moderated_tags`). It answers only when
+// both hold everything the answer is built from; everything else is a named fallback, handed to the
+// Node app, which reads the database for what is missing and writes it back. It never writes.
+//
+// testdata/golden/hidden-prefs (gen-hidden-prefs.mjs, the real service over the same bytes) holds the
+// answers.
+package hiddenprefs
+
+import (
+	"context"
+	"errors"
+	"strconv"
+
+	"github.com/redis/go-redis/v9"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/jspack"
+	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
+)
+
+// KeyModeratedTags is REDIS_KEYS.SYSTEM.MODERATED_TAGS (packages/civitai-redis/src/client.ts), written
+// by getModeratedTags (src/server/services/system-cache.ts).
+const KeyModeratedTags = "packed:system:moderated_tags"
+
+// SignedOutUserID is the user id getAllHiddenForUser reads for a viewer without one (its default, the
+// civitai account).
+const SignedOutUserID = -1
+
+// The hash's fields: each createUserCache `key` (user-preferences.service.ts).
+const (
+	FieldHiddenTags     = "hidden-tags-4"
+	FieldHiddenImages   = "hidden-images-3"
+	FieldHiddenModels   = "hidden-models-3"
+	FieldHiddenModel3Ds = "hidden-model3ds-1"
+	FieldHiddenUsers    = "hidden-users-5"
+	FieldBlockedUsers   = "blocked-users-2"
+	FieldBlockedByUsers = "blocked-by-users-2"
+	FieldImplicitImages = "hidden-images-implicit"
+)
+
+// Fields are every field the answer is built from.
+var Fields = []string{
+	FieldHiddenTags, FieldHiddenImages, FieldHiddenModels, FieldHiddenModel3Ds,
+	FieldHiddenUsers, FieldBlockedUsers, FieldBlockedByUsers, FieldImplicitImages,
+}
+
+// Hand-back reasons of this package (the route's own are in internal/server/hiddenprefs.go).
+const (
+	// ReasonHashFailed: the HGETALL failed. Node reads every preference from the database.
+	ReasonHashFailed = "hidden-prefs-hash-failed"
+	// ReasonFieldMiss: a field the hash does not hold, or one that is empty or does not unpack (Node's
+	// packed hGetAll skips it). Node reads it from the database and writes it back.
+	ReasonFieldMiss = "hidden-prefs-field-miss"
+	// ReasonModeratedMiss: no moderated-tags entry (or one that does not unpack), or a failed read.
+	// Node rebuilds the list (an in-process memo, else the database).
+	ReasonModeratedMiss = "hidden-prefs-moderated-miss"
+	// ReasonShape: a value the answer's builder reads otherwise than this port: a field or the
+	// moderated list that is not an array (`.map` throws, or `??` passes a null to the database read),
+	// or an entry of an object list that is not an object.
+	ReasonShape = "hidden-prefs-shape"
+	// ReasonValue: a value superjson writes otherwise than this service (jspack.Wire).
+	ReasonValue = "hidden-prefs-value"
+)
+
+// Cache reads the cache cluster. Read only: this package never writes.
+type Cache interface {
+	HGetAll(ctx context.Context, key string) *redis.MapStringStringCmd
+	Get(ctx context.Context, key string) *redis.StringCmd
+}
+
+// Deps are what Serve reads.
+type Deps struct {
+	Cache Cache
+	// Prefix is prepended to every key (config.CacheKeyPrefix: CACHE_KEY_NAMESPACE outside production).
+	Prefix string
+}
+
+// HashKey is the viewer's hidden-preferences hash (without the deployment prefix): getUserPrefsHashKey.
+func HashKey(userID int) string {
+	return "packed:user:" + strconv.Itoa(userID) + ":hidden-prefs"
+}
+
+// Serve answers getAllHiddenForUser({ userId, compact: false }) for userID (SignedOutUserID for a
+// signed-out viewer) from the two entries, or returns a fallback. The answer, in its key order:
+//
+//	hiddenImages    [...images.map(id => ({ id, hidden: true })), ...implicitImages]
+//	hiddenModels    models.map(id => ({ id, hidden: true }))
+//	hiddenModel3Ds  model3ds.map(id => ({ id, hidden: true }))
+//	hiddenUsers     users.map(u => ({ ...u, hidden: true }))
+//	hiddenTags      [...hiddenTags.map(t => ({ ...t, hidden: true })), ...moderatedTags]
+//	blockedUsers    blockedUsers.map(u => ({ ...u, hidden: true }))
+//	blockedByUsers  blockedByUsers.map(u => ({ ...u, hidden: true }))
+//
+// `{ ...e, hidden: true }` keeps e's members in order and assigns `hidden` in place when e holds it,
+// else appends it, as JS spread and assignment do. The compact shape is the route's to refuse.
+func Serve(ctx context.Context, d *Deps, userID int) (any, error) {
+	hash, err := d.Cache.HGetAll(ctx, d.Prefix+HashKey(userID)).Result()
+	if err != nil {
+		return nil, fallback.Wrap(ReasonHashFailed, err)
+	}
+	lists := make(map[string][]any, len(Fields))
+	for _, f := range Fields {
+		raw, ok := hash[f]
+		if !ok || raw == "" {
+			return nil, fallback.Newf(ReasonFieldMiss, "%s", f)
+		}
+		v, err := jspack.DecodeBigInt([]byte(raw))
+		if err != nil {
+			return nil, fallback.Newf(ReasonFieldMiss, "%s does not unpack", f)
+		}
+		if v == nil {
+			// Node's `??` takes null as a miss and reads the database.
+			return nil, fallback.Newf(ReasonFieldMiss, "%s is null", f)
+		}
+		arr, isArr := v.([]any)
+		if !isArr {
+			return nil, fallback.Newf(ReasonShape, "%s is a %T", f, v)
+		}
+		lists[f] = arr
+	}
+	modRaw, err := d.Cache.Get(ctx, d.Prefix+KeyModeratedTags).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return nil, fallback.New(ReasonModeratedMiss)
+	}
+	if err != nil {
+		return nil, fallback.Wrap(ReasonModeratedMiss, err)
+	}
+	modV, err := jspack.DecodeBigInt(modRaw)
+	if err != nil || modV == nil {
+		return nil, fallback.New(ReasonModeratedMiss)
+	}
+	moderated, isArr := modV.([]any)
+	if !isArr {
+		return nil, fallback.Newf(ReasonShape, "moderated tags are a %T", modV)
+	}
+
+	hiddenImages := append(idEntries(lists[FieldHiddenImages]), lists[FieldImplicitImages]...)
+	hiddenUsers, err := withHidden(lists[FieldHiddenUsers])
+	if err != nil {
+		return nil, err
+	}
+	hiddenTags, err := withHidden(lists[FieldHiddenTags])
+	if err != nil {
+		return nil, err
+	}
+	blockedUsers, err := withHidden(lists[FieldBlockedUsers])
+	if err != nil {
+		return nil, err
+	}
+	blockedByUsers, err := withHidden(lists[FieldBlockedByUsers])
+	if err != nil {
+		return nil, err
+	}
+	out := jspack.Obj{
+		{K: "hiddenImages", V: hiddenImages},
+		{K: "hiddenModels", V: idEntries(lists[FieldHiddenModels])},
+		{K: "hiddenModel3Ds", V: idEntries(lists[FieldHiddenModel3Ds])},
+		{K: "hiddenUsers", V: hiddenUsers},
+		{K: "hiddenTags", V: append(hiddenTags, moderated...)},
+		{K: "blockedUsers", V: blockedUsers},
+		{K: "blockedByUsers", V: blockedByUsers},
+	}
+	w, err := jspack.Wire(out)
+	if err != nil {
+		return nil, fallback.Newf(ReasonValue, "%s", err.Error())
+	}
+	return w.(superjson.Object), nil
+}
+
+// idEntries is `ids.map(id => ({ id, hidden: true }))`, whatever each element is.
+func idEntries(ids []any) []any {
+	out := make([]any, len(ids))
+	for i, id := range ids {
+		out[i] = jspack.Obj{{K: "id", V: id}, {K: "hidden", V: true}}
+	}
+	return out
+}
+
+// withHidden is `list.map(e => ({ ...e, hidden: true }))` for a list of objects; any other element is
+// ReasonShape (spreading a non-object answers something this port does not model).
+func withHidden(list []any) ([]any, error) {
+	out := make([]any, len(list))
+	for i, e := range list {
+		o, isObj := e.(jspack.Obj)
+		if !isObj {
+			return nil, fallback.Newf(ReasonShape, "a %T entry", e)
+		}
+		c := make(jspack.Obj, 0, len(o)+1)
+		set := false
+		for _, kv := range o {
+			if kv.K == "hidden" {
+				kv.V = true
+				set = true
+			}
+			c = append(c, kv)
+		}
+		if !set {
+			c = append(c, jspack.KV{K: "hidden", V: true})
+		}
+		out[i] = c
+	}
+	return out, nil
+}

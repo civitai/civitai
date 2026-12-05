@@ -41,6 +41,12 @@ export function useFillScrollParent<T extends HTMLElement>() {
       observer.current = new ResizeObserver(measure);
       observer.current.observe(parent);
       if (parent.firstElementChild) observer.current.observe(parent.firstElementChild);
+      // A subnav that collapses (`SubNav`'s `collapseWhenHidden`) frees space above the element
+      // without resizing anything observed above: the scroller keeps its size, `<main>` is a
+      // `flex-1` item that already fills it, and on a phone the first child is the pull-to-refresh
+      // icon, not `<main>`. Only the subnav's own box changes.
+      const subnav = parent.querySelector('[data-subnav]');
+      if (subnav) observer.current.observe(subnav);
       observed.current = parent;
     }
   }, []);

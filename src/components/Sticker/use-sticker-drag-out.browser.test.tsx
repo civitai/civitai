@@ -6,8 +6,8 @@ import { useStickerPlacementDraftStore } from '~/store/sticker-placement-draft.s
 
 const COSMETIC_ID = 5;
 
-function Shelf() {
-  const { grab, shelfRef } = useStickerDragOut(0.5);
+function Shelf({ defaultScale }: { defaultScale?: number }) {
+  const { grab, shelfRef } = useStickerDragOut(0.5, defaultScale);
   return (
     <div ref={shelfRef}>
       <button type="button" data-testid="tile" onPointerDown={grab(COSMETIC_ID)}>
@@ -55,8 +55,8 @@ const press = (type: string, pointerType: string, x: number, y: number, target: 
   return event;
 };
 
-const tile = async () => {
-  await renderWithProviders(<Shelf />);
+const tile = async (defaultScale?: number) => {
+  await renderWithProviders(<Shelf defaultScale={defaultScale} />);
   return document.querySelector('[data-testid="tile"]') as HTMLElement;
 };
 
@@ -71,6 +71,13 @@ describe('picking a sticker off the shelf', () => {
     press('pointermove', 'mouse', 60, 90, window);
     expect(drafts()).toHaveLength(1);
     expect(drafts()[0]).toMatchObject({ cosmeticId: COSMETIC_ID, x: 0.2, y: 0.3 });
+  });
+
+  test('a drag starts at the size the space asks for', async () => {
+    const button = await tile(0.09);
+    press('pointerdown', 'mouse', 150, 400, button);
+    press('pointermove', 'mouse', 60, 90, window);
+    expect(drafts()[0].scale).toBe(0.09);
   });
 
   test('a tap adds the sticker where the image is in view', async () => {

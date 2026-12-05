@@ -14,6 +14,7 @@ export const FEED_GO_REWRITE_PROCEDURES = [
   'commentv3.getSection',
   'placement.getRemixGalleryVisibility',
   'user.getCreator',
+  'model.getActiveSales',
   'storyline.getForPosts',
 ];
 
