@@ -16,15 +16,14 @@ Reduce accumulated Civitai worktrees safely and improve the repo-owned cleanup t
 
 ## State now
 
-- Branch: `docs/civit-worktree-cleanup`; draft PR [#11787](https://github.com/civitai/civitai/pull/11787) is open on `main`. Implementation commit `e9ad1efb2d` is based on the updated `origin/main` through merge commit `f5ccdf3f5b`.
-- Implemented: batched GitHub PR-status lookups, lock reasons in KEEP, and unconditional `wt rm` refusal for locked trees (even with `--force`).
-- The two worktree self-tests and CLI-verbs self-test pass on the merged tree. The port check reports no affected Go ports.
-- The latest read-only `wt stale` run exited 0, but a path-set comparison immediately afterward found one candidate had disappeared during the scan. No worktrees have been removed by this session; cleanup is paused per the stop-on-change decision.
+- Branch: `docs/civit-worktree-cleanup`; draft PR [#11787](https://github.com/civitai/civitai/pull/11787) is open on `main`.
+- The batched PR lookup and locked-worktree protection are implemented; targeted worktree and CLI-verb self-tests pass. Applicable draft checks passed; full suites are skipped for drafts.
+- The latest read-only `wt stale` run exited 0, but the registry changed during the scan: one newly registered worktree appeared before comparison. No worktrees were removed; cleanup remains paused under the stop-on-change decision.
 
 ## Next steps
 
-1. Review PR #11787 CI and address any findings; keep the PR draft until ready. Repo: Civitai; files: `.claude/skills/dev-server/scripts/worktree.mjs`, `.claude/skills/dev-server/scripts/worktree.selftest.mjs`, `.claude/skills/dev-server/scripts/worktree-remove.integration.selftest.mjs`, `.claude/skills/dev-server/cli.mjs`, `docs/dev/worktrees.md`; forcing: user.
-2. Resume cleanup only after a fresh `wt stale` path set matches `git worktree list --porcelain`; remove approved in-scope candidates in batches of 25 via `wt rm`, stopping on any refusal or changed state. Repo: Civitai; files: none expected; forcing: user.
+1. Review PR #11787's checks and keep the PR draft until it is ready. Repo: Civitai; files: `.claude/skills/dev-server/scripts/worktree.mjs`, `.claude/skills/dev-server/scripts/worktree.selftest.mjs`, `.claude/skills/dev-server/scripts/worktree-remove.integration.selftest.mjs`, `.claude/skills/dev-server/cli.mjs`, `docs/dev/worktrees.md`; forcing: user.
+2. Resume cleanup only when directed and a fresh `wt stale` path set matches `git worktree list --porcelain`; remove approved in-scope candidates in batches of 25 through `wt rm`, stopping on any refusal or changed state. Repo: Civitai; files: none expected; forcing: user.
 
 ## Defects (batched)
 
