@@ -145,7 +145,6 @@ function Shelf({ item }: { item: CheerItem }) {
   );
 }
 
-/** The avatar with the showcase ornament as a badge on its corner. A plain avatar without one. */
 function Who({ item, badge, centered }: { item: CheerItem; badge: boolean; centered?: boolean }) {
   return (
     <div className={clsx('flex min-w-0 items-center gap-2', centered && 'justify-center')}>
@@ -204,7 +203,6 @@ function CheerCard({
   );
 }
 
-/** The competitive part is optional: a viewer sees the board only once they have opted in themselves. */
 export function TreeFarmCheerBoard({ header }: { header?: ReactNode }) {
   const currentUser = useCurrentUser();
   const { data: status } = trpc.treeFarm.getMyRosterOptIn.useQuery(undefined, {
@@ -219,7 +217,9 @@ export function TreeFarmCheerBoard({ header }: { header?: ReactNode }) {
         <Text c="dimmed">Players who chose to show their ornaments.</Text>
       </div>
       {currentUser && <CheerOptIn />}
-      {status?.optedIn ? (
+      {currentUser && !status ? (
+        <EventLeaderboardSkeleton podiumHeight={320} restHeight={200} testId="cheer" />
+      ) : status?.optedIn ? (
         <CheerList />
       ) : (
         <Alert color="gray" data-testid="cheer-locked">
