@@ -159,7 +159,8 @@ everyone else, `imageForViewer` (`src/shared/utils/image-blocked.ts`) cuts them 
 - `blockedFor` keeps only a reason the owner can act on (`OWNER_MEDIA_EXEMPT_BLOCKS`), and is `null` otherwise.
 - Server-owned block metadata keys are removed.
 
-`withReviewForViewer` (`image-visibility.ts`) then drops `needsReview` for anyone but the uploader.
+`withReviewForViewer` (`src/server/common/image-visibility.ts`) then drops `needsReview` for anyone who is
+neither the uploader nor a moderator.
 `image-reader-viewer.call-site-ledger.test.ts` lists every read that selects either field, and fails on one
 with no decision recorded.
 
