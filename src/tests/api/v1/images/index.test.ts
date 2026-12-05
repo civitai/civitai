@@ -89,6 +89,7 @@ vi.mock('~/server/utils/endpoint-helpers', async (importOriginal) => ({
 import { TRPCError } from '@trpc/server';
 import handler from '~/pages/api/v1/images/index';
 import { ImagesFeed } from '../../../../../event-engine-common/feeds';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 // 3. Helper to mock NextApiRequest/Response
 function createMocks({ query = {} }: { query?: Record<string, string | string[]> }) {
@@ -850,5 +851,73 @@ describe('/api/v1/images feed-path offset cursor', () => {
 
     await feed.query({ ...(feedInput as object), cursor: first.nextCursor } as never);
     expect(searchOffsets).toEqual([0, 2147483645, 4, 2]);
+  });
+});
+
+// `generationDataRequiresLogin`: `withMeta` stays part of this API, but while the flag is on each
+// `withMeta=true` request is counted against the `images-meta` limit (per IP signed out, per user
+// signed in or keyed), and a caller over it gets a 429 no cache keeps. Without `withMeta`, or with
+// the flag off, nothing is counted. Access policy: generationDataRequiresLogin
+// (civitai/civitai#11617).
+describe('/api/v1/images?withMeta=true and generationDataRequiresLogin', () => {
+  const META = { prompt: 'a lighthouse at dusk', seed: 42 };
+  const incrBy = redisMock.redis.incrBy as unknown as ReturnType<typeof vi.fn>;
+  const metaKeys = () =>
+    incrBy.mock.calls.map(([key]) => String(key)).filter((key) => key.includes(':images-meta:'));
+  const flags = (on: boolean) =>
+    mockGetFeatureFlags.mockReturnValue({
+      datapacketRead: false,
+      ...(on ? { generationDataRequiresLogin: true } : {}),
+    });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetServerAuthSession.mockResolvedValue(null);
+    const found = {
+      items: [{ id: 100, url: 'u', nsfwLevel: 1, type: 'image', user: { username: 'a' } }],
+      nextCursor: undefined,
+    };
+    mockGetImagesFromFeed.mockResolvedValue(found);
+    mockGetAllImages.mockResolvedValue(found);
+    mockImageMetaCacheFetch.mockResolvedValue({ 100: { id: 100, meta: META } });
+    incrBy.mockResolvedValue(1);
+    (redisMock.redis.ttl as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(17);
+  });
+
+  it.each([
+    ['signed out, per IP', null, ':images-meta:ip:'],
+    ['signed in, per user', { user: { id: 9 } }, ':images-meta:user:9'],
+  ])('ON (%s): counted, and served with meta', async (_l, session, bucket) => {
+    flags(true);
+    mockGetServerAuthSession.mockResolvedValue(session);
+    const { req, res } = createMocks({ query: { limit: '10', withMeta: 'true' } });
+    await handler(req, res);
+    expect(metaKeys()).toHaveLength(1);
+    expect(metaKeys()[0]).toContain(bucket);
+    expect(res._getStatusCode()).toBe(200);
+    expect(res._getJSONData().items[0].meta).toEqual(META);
+  });
+
+  it('ON, the 31st signed-out request in a minute: 429, Retry-After, no-store, nothing read', async () => {
+    flags(true);
+    incrBy.mockResolvedValue(31);
+    const { req, res } = createMocks({ query: { limit: '10', withMeta: 'true' } });
+    await handler(req, res);
+    expect(res._getStatusCode()).toBe(429);
+    expect(res._getHeader('retry-after')).toBe('17');
+    expect(res._getHeader('cache-control')).toBe('no-store');
+    expect(mockGetImagesFromFeed).not.toHaveBeenCalled();
+    expect(mockImageMetaCacheFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['OFF, withMeta', false, { limit: '10', withMeta: 'true' }],
+    ['ON, without withMeta', true, { limit: '10' }],
+  ])('%s: nothing is counted', async (_l, on, query) => {
+    flags(on);
+    const { req, res } = createMocks({ query });
+    await handler(req, res);
+    expect(metaKeys()).toEqual([]);
+    expect(res._getStatusCode()).toBe(200);
   });
 });

@@ -244,8 +244,9 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	// shadow endpoint x (deadline, canceled, panic); each probe endpoint x the same three; and the
 	// request-determined serve series (TestRequestFallbackReasonsAreSeeded); the key-state serve
 	// series (TestKeyStateFallbackReasonsAreSeeded); and the viewer-state serve series
-	// (TestViewerStateFallbackReasonsAreSeeded).
-	const want = 20*5 + 8*3 + 4*3 + 382 + 2 + 1
+	// (TestViewerStateFallbackReasonsAreSeeded); and the generationDataRequiresLogin serve series
+	// (TestFlagStateFallbackReasonsAreSeeded).
+	const want = 20*5 + 8*3 + 4*3 + 382 + 2 + 1 + 7
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
