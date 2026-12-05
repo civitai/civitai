@@ -309,6 +309,8 @@ export const failedWorkflowDetail = (wf: Workflow) => detail(wf);
 /**
  * The marker this run counts against. MINOR_EMBED_MARKER exists only so the e2e test can run on the desk without
  * touching DIAG_MARKER: it is honoured under NODE_ENV=test for a path inside the OS temp dir, and refused otherwise.
+ * That check catches a mistake, not a determined caller (TEMP comes from the same env). Sending still needs the
+ * desk's DIAG_MARKER folder, whichever marker counts.
  */
 export function diagMarker(env: { NODE_ENV?: string; MINOR_EMBED_MARKER?: string } = process.env) {
   const override = env.MINOR_EMBED_MARKER;
@@ -540,6 +542,10 @@ async function main() {
           process.exitCode = 5;
           return;
         }
+        if (!existsSync(dirname(DIAG_MARKER)))
+          throw new Error(
+            `${dirname(DIAG_MARKER)} is missing: this build sends only from the desk`
+          );
         // Minted before the batch is counted, so a mint failure leaves no id pending.
         const token = await bearer();
         reserveDiagSteps(items.length, marker);

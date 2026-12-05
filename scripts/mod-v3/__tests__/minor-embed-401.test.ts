@@ -14,7 +14,7 @@ import { createRequire } from 'module';
 import { createServer, type IncomingMessage, type ServerResponse } from 'http';
 import type { AddressInfo } from 'net';
 import { tmpdir } from 'os';
-import { join, resolve } from 'path';
+import { dirname, join, resolve } from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DIAG_MARKER } from '../minor-embed';
@@ -79,6 +79,9 @@ async function harness(
   );
   const marker = join(dir, 'work', 'remainder-steps.json');
   mkdirSync(join(dir, 'work'));
+  // The desk folder the script requires before sending; on win32 it is the desk's own D: folder.
+  const desk = join(dir, dirname(DIAG_MARKER));
+  if (process.platform !== 'win32') mkdirSync(desk, { recursive: true });
   // The marker the child would count against without the override: the desk's real one on win32, else under cwd.
   const live = process.platform === 'win32' ? DIAG_MARKER : join(dir, DIAG_MARKER);
   const snapshot = () =>
@@ -123,7 +126,7 @@ async function harness(
     child.stderr.on('data', (chunk) => (err += chunk));
     return new Promise<[unknown, string]>((done) => child.on('exit', (code) => done([code, err])));
   };
-  return { dir, calls, run, marker, live };
+  return { dir, calls, run, marker, live, desk };
 }
 
 const json = (res: ServerResponse, status: number, body: unknown) => {
@@ -332,6 +335,21 @@ describe('minor-embed end to end', () => {
     expect(JSON.parse(readFileSync(h.marker, 'utf8'))).toEqual({ steps: 1 });
     if (process.platform !== 'win32') expect(existsSync(h.live)).toBe(false);
   }, 60_000);
+
+  // SEC, 2026-12-05: the temp marker must not lift the desk-only guard; off the desk nothing is sent or counted.
+  it.skipIf(process.platform === 'win32')(
+    'sends nothing off the desk even with a temp marker',
+    async () => {
+      const h = await harness((_req, res) => json(res, 500, {}));
+      rmSync(h.desk, { recursive: true });
+      const [status, stderr] = await h.run(join(h.dir, 'vectors'));
+      expect(stderr).toContain('this build sends only from the desk');
+      expect(status).toBe(1);
+      expect(h.calls).toHaveLength(0);
+      expect(existsSync(h.marker)).toBe(false);
+    },
+    60_000
+  );
 
   it('refuses a marker override outside the temp dir before sending or counting anything', async () => {
     const h = await harness((_req, res) => json(res, 500, {}));
