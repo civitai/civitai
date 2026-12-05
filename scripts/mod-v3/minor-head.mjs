@@ -13,9 +13,10 @@
  *
  * --shuffle-train-labels permutes every training label (the control): each head's AUC must fall to ~0.5.
  * Writes head-<name>.json for each trained head (the packages/civitai-shared rating-head format, classes
- * [not_minor, minor]) and metrics.json (aggregates only).
+ * [not_minor, minor]) and metrics.json (aggregates only). metrics.json's blockedLoss reads <vectors>/failed.csv:
+ * per set and domain, the positives that have no vector because the image is Blocked.
  */
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { aucCi, confusion, domainOf, thresholdAtFpr } from './minor-metrics.mjs';
 
@@ -242,6 +243,42 @@ report.oofHeadOnly = {
         ruledRows.map((r) => oofScores.get(Number(r.imageId)))
       ),
 };
+// Blocked originals are never embedded, so their rows drop out of every graded set above. The result's limit:
+// each set's positives lost that way, by the embed's failed.csv (last status per id wins).
+const failedPath = join(vectorDir, 'failed.csv');
+if (!existsSync(failedPath)) report.blockedLoss = { notRead: 'no failed.csv in --vectors' };
+else {
+  const status = new Map(readCsv(failedPath).map((r) => [Number(r.imageId), r.status]));
+  const lossOf = (rows) => {
+    const pos = rows.filter((r) => r.y === '1');
+    const blocked = (rs) => rs.filter((r) => status.get(Number(r.imageId)) === 'skipped-blocked');
+    const k = blocked(pos).length;
+    return {
+      rows: rows.length,
+      positives: pos.length,
+      positivesWithVector: pos.filter((r) => vectorOf.has(Number(r.imageId))).length,
+      positivesBlocked: k,
+      negativesBlocked: blocked(rows.filter((r) => r.y !== '1')).length,
+      blockedShareOfPositives: pos.length ? k / pos.length : null,
+    };
+  };
+  const all = (set) => sets.filter((r) => r.set === set);
+  const domainRows = (rows, domain) =>
+    rows.filter(
+      (r) => domainOf(detector.get(Number(r.imageId))?.animeLabel, animeLabels) === domain
+    );
+  report.blockedLoss = {};
+  for (const [name, rows] of [
+    ['eval', all('eval')],
+    ['ruled', [...all('eval'), ...all('train').filter((r) => r.negSource !== 'scanner')]],
+    ['train_scan', all('train_scan')],
+  ]) {
+    report.blockedLoss[name] = { all: lossOf(rows) };
+    for (const domain of ['anime', 'real', 'unknown'])
+      report.blockedLoss[name][domain] = lossOf(domainRows(rows, domain));
+  }
+}
+
 const unscanned = evalRows.filter((r) => detector.get(Number(r.imageId))?.scanned !== '1');
 report.unscannedEval = { n: unscanned.length };
 for (const { name, notTrained, scores } of heads)
