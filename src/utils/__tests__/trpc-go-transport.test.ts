@@ -21,6 +21,7 @@ import {
   setFeedGoTransportUserCreatorEnabled,
   setFeedGoTransportActiveSalesEnabled,
   setFeedGoTransportDonationGoalEnabled,
+  setFeedGoTransportStorylinePostsEnabled,
 } from '~/utils/trpc-go-transport';
 
 /**
@@ -57,6 +58,8 @@ const ACTIVE_SALES = 'model.getActiveSales';
 const ACTIVE_SALES_INPUT = { ids: [7, 8, 9] };
 const DONATION_GOAL = 'modelVersion.donationGoal';
 const DONATION_GOAL_INPUT = { id: 501 };
+const STORYLINE_POSTS = 'storyline.getForPosts';
+const STORYLINE_POSTS_INPUT = { postIds: [7, 8, 9], browsingLevel: 1 };
 /**
  * The Go-transport procedures outside NEVER_BATCH_PROCEDURES: their callers decide batching while the
  * flag is off (the card summaries, the gallery visibility, the comment section, the sale badges and the
@@ -69,6 +72,7 @@ const CALLER_BATCHED = new Set([
   REMIX_VISIBILITY,
   ACTIVE_SALES,
   DONATION_GOAL,
+  STORYLINE_POSTS,
 ]);
 
 const allTransport = (enabled: boolean) => {
@@ -83,6 +87,7 @@ const allTransport = (enabled: boolean) => {
   setFeedGoTransportUserCreatorEnabled(enabled);
   setFeedGoTransportActiveSalesEnabled(enabled);
   setFeedGoTransportDonationGoalEnabled(enabled);
+  setFeedGoTransportStorylinePostsEnabled(enabled);
 };
 
 beforeEach(() => {
@@ -99,6 +104,7 @@ beforeEach(() => {
   setFeedGoTransportUserCreatorEnabled(false);
   setFeedGoTransportActiveSalesEnabled(false);
   setFeedGoTransportDonationGoalEnabled(false);
+  setFeedGoTransportStorylinePostsEnabled(false);
   delete (globalThis as { window?: unknown }).window;
   vi.stubGlobal(
     'fetch',
@@ -125,6 +131,7 @@ afterEach(() => {
   setFeedGoTransportUserCreatorEnabled(false);
   setFeedGoTransportActiveSalesEnabled(false);
   setFeedGoTransportDonationGoalEnabled(false);
+  setFeedGoTransportStorylinePostsEnabled(false);
   delete (globalThis as { window?: unknown }).window;
   vi.unstubAllGlobals();
 });
@@ -152,7 +159,7 @@ it('GO_TRANSPORT_URL is the edge route prefix /api/trpc-go', () => {
 
 // Literal: each of these has its own flag and its own exact edge route; a procedure added or dropped
 // here without its route (or route without it) must be a visible change.
-it('the Go-transport procedures are exactly these eleven', () => {
+it('the Go-transport procedures are exactly these twelve', () => {
   expect([...GO_TRANSPORT_PROCEDURES].sort()).toEqual([
     'commentv3.getSection',
     'homeBlock.getHomeBlock',
@@ -164,6 +171,7 @@ it('the Go-transport procedures are exactly these eleven', () => {
     'modelVersion.donationGoal',
     'placement.getRemixGalleryCardSummaries',
     'placement.getRemixGalleryVisibility',
+    'storyline.getForPosts',
     'user.getCreator',
   ]);
 });
@@ -307,6 +315,16 @@ describe('the /api/trpc-go rewrite', () => {
     expect(rewriteFor(rewrites, '/api/trpc-go/model.getActiveSalesX')).toBeUndefined();
     expect(rewriteFor(rewrites, '/api/trpc-go/model.getById')).toBeUndefined();
     expect(rewriteFor(rewrites, `/api/trpc-go/model.getActiveSales,${ORDINARY}`)).toBeUndefined();
+  });
+
+  it('sends the storyline pills back to /api/trpc (literal paths), and aliases nothing near it', async () => {
+    const rewrites = await loadRewrites();
+    expect(rewriteFor(rewrites, '/api/trpc-go/storyline.getForPosts')?.destination).toBe(
+      '/api/trpc/storyline.getForPosts'
+    );
+    expect(rewriteFor(rewrites, '/api/trpc-go/storyline.getForPostsX')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/storyline.getById')).toBeUndefined();
+    expect(rewriteFor(rewrites, `/api/trpc-go/storyline.getForPosts,${ORDINARY}`)).toBeUndefined();
   });
 
   it('sends the comment section back to /api/trpc (literal paths), and aliases nothing near it', async () => {
@@ -1163,6 +1181,8 @@ describe('feedGoTransportActiveSales', () => {
     setFeedGoTransportCommentSectionEnabled(true);
     setFeedGoTransportRemixVisibilityEnabled(true);
     setFeedGoTransportUserCreatorEnabled(true);
+    setFeedGoTransportStorylinePostsEnabled(true);
+    setFeedGoTransportDonationGoalEnabled(true);
     await callQuery(ACTIVE_SALES, ACTIVE_SALES_INPUT);
 
     expect(sent).toHaveLength(3);
@@ -1239,12 +1259,90 @@ describe('feedGoTransportDonationGoal', () => {
     setFeedGoTransportRemixVisibilityEnabled(true);
     setFeedGoTransportUserCreatorEnabled(true);
     setFeedGoTransportActiveSalesEnabled(true);
+    setFeedGoTransportStorylinePostsEnabled(true);
     await callQuery(DONATION_GOAL, DONATION_GOAL_INPUT);
 
     expect(sent).toHaveLength(3);
     expect(sent[0].url).toContain('/api/trpc/model.getById?');
     expect(sent[1].url).toContain('/api/trpc-go/modelVersion.donationGoal?'); // positive control
     expect(sent[2].url).toContain('/api/trpc/modelVersion.donationGoal?');
+    expect(sent[2].url).not.toContain('/api/trpc-go');
+  });
+});
+
+/**
+ * `feedGoTransportStorylinePosts`: the same transport for `storyline.getForPosts` (the storyline pill
+ * on post cards), behind its OWN flag. Its callers batch it in the cohort while the flag is off; on
+ * the Go path it is a single unbatched GET. Literal paths.
+ */
+describe('feedGoTransportStorylinePosts', () => {
+  it('OFF (the default): the pills go to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(STORYLINE_POSTS, STORYLINE_POSTS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/storyline.getForPosts?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: it goes to /api/trpc-go/storyline.getForPosts as a GET', async () => {
+    signIn();
+    setFeedGoTransportStorylinePostsEnabled(true);
+    await callQuery(STORYLINE_POSTS, STORYLINE_POSTS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/storyline.getForPosts?');
+    expect(sent[0].url).toContain('input=');
+  });
+
+  it('in the batch cohort: batched while OFF, unbatched on the Go path while ON', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    await callQuery(STORYLINE_POSTS, STORYLINE_POSTS_INPUT);
+    setFeedGoTransportStorylinePostsEnabled(true);
+    await callQuery(STORYLINE_POSTS, STORYLINE_POSTS_INPUT);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0].url).toContain('/api/trpc/storyline.getForPosts?');
+    expect(sent[0].url).toContain('batch=1'); // positive control: the cohort does batch it
+    expect(sent[1].url).toContain('/api/trpc-go/storyline.getForPosts?');
+    expect(sent[1].url).not.toContain('batch=1');
+  });
+
+  it('ON, signed out: it stays on /api/trpc', async () => {
+    setFeedGoTransportStorylinePostsEnabled(true);
+    await callQuery(STORYLINE_POSTS, STORYLINE_POSTS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/storyline.getForPosts?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: other procedures are not moved, and their flags do not move the pills', async () => {
+    signIn();
+    setFeedGoTransportStorylinePostsEnabled(true);
+    await callQuery(ORDINARY, ORDINARY_INPUT);
+    await callQuery(STORYLINE_POSTS, STORYLINE_POSTS_INPUT);
+    setFeedGoTransportStorylinePostsEnabled(false);
+    setFeedGoTransportEnabled(true);
+    setFeedGoTransportModelGetAllEnabled(true);
+    setFeedGoTransportInfiniteEnabled(true);
+    setFeedGoTransportRemixCardsEnabled(true);
+    setFeedGoTransportResourceSelectEnabled(true);
+    setFeedGoTransportHomeBlockEnabled(true);
+    setFeedGoTransportCommentSectionEnabled(true);
+    setFeedGoTransportRemixVisibilityEnabled(true);
+    setFeedGoTransportUserCreatorEnabled(true);
+    setFeedGoTransportActiveSalesEnabled(true);
+    setFeedGoTransportDonationGoalEnabled(true);
+    await callQuery(STORYLINE_POSTS, STORYLINE_POSTS_INPUT);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/model.getById?');
+    expect(sent[1].url).toContain('/api/trpc-go/storyline.getForPosts?'); // positive control
+    expect(sent[2].url).toContain('/api/trpc/storyline.getForPosts?');
     expect(sent[2].url).not.toContain('/api/trpc-go');
   });
 });

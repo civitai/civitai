@@ -57,11 +57,12 @@ describe('feedGoTransportDonationGoal is dark until its own Flipt key turns it o
         key === 'feed-go-transport-remix-visibility' ||
         key === 'feed-go-transport-user-creator' ||
         key === 'feed-go-transport-active-sales' ||
+        key === 'feed-go-transport-storyline-posts' ||
         null
     );
     const tester = { id: 9452, isModerator: false, tier: 'free' } as SessionUser;
     const flags = await getFeatureFlagsAsync({ user: tester });
-    // Control: every other transport flag did read its key as on.
+    // Control: every other transport flag did read its key as on (the eleven on main).
     expect(flags.feedGoTransport).toBe(true);
     expect(flags.feedGoTransportModelGetAll).toBe(true);
     expect(flags.feedGoTransportInfinite).toBe(true);
@@ -72,6 +73,7 @@ describe('feedGoTransportDonationGoal is dark until its own Flipt key turns it o
     expect(flags.feedGoTransportRemixVisibility).toBe(true);
     expect(flags.feedGoTransportUserCreator).toBe(true);
     expect(flags.feedGoTransportActiveSales).toBe(true);
+    expect(flags.feedGoTransportStorylinePosts).toBe(true);
     expect(flags.feedGoTransportDonationGoal).toBeFalsy();
   });
 
@@ -94,5 +96,6 @@ describe('feedGoTransportDonationGoal is dark until its own Flipt key turns it o
     expect(flags.feedGoTransportRemixVisibility).toBeFalsy();
     expect(flags.feedGoTransportUserCreator).toBeFalsy();
     expect(flags.feedGoTransportActiveSales).toBeFalsy();
+    expect(flags.feedGoTransportStorylinePosts).toBeFalsy();
   });
 });
