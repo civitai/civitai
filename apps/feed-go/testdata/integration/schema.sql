@@ -286,6 +286,8 @@ CREATE TABLE "Placement" (
   "resolvedAt" timestamp(3),
   -- source: placement.getRemixGalleryVisibility (internal/remixgallery/visibility_sql.go).
   "placerId"   integer NOT NULL DEFAULT 0,
+  -- source: placement.getStickerPlacementsAndCounts (internal/stickerplacements).
+  "ownerId"    integer NOT NULL DEFAULT 0,
   amount       integer NOT NULL DEFAULT 0,
   free         boolean NOT NULL DEFAULT false,
   "createdAt"  timestamp(3) NOT NULL DEFAULT now(),
@@ -334,6 +336,35 @@ CREATE TABLE "Tag" (
   id   integer PRIMARY KEY,
   name citext NOT NULL UNIQUE,
   type "TagType" NOT NULL DEFAULT 'UserGenerated'
+);
+
+-- tag.getVotableTags' image-tags lookup (internal/votabletags). A view in the app (over
+-- TagsOnImageDetails, TagsOnImageVote and Tag); a table here with the view's column types: score
+-- numeric, the vote counts bigint, lastUpvote the votes' timestamp(3).
+CREATE TABLE "ImageTag" (
+  "imageId"      integer NOT NULL,
+  "tagId"        integer NOT NULL,
+  "tagName"      citext NOT NULL,
+  "tagType"      "TagType" NOT NULL,
+  score          numeric NOT NULL,
+  "upVotes"      bigint NOT NULL,
+  "downVotes"    bigint NOT NULL,
+  "tagNsfwLevel" integer NOT NULL,
+  automated      boolean NOT NULL,
+  "needsReview"  boolean NOT NULL,
+  concrete       boolean NOT NULL,
+  "lastUpvote"   timestamp(3),
+  source         "TagSource" NOT NULL,
+  PRIMARY KEY ("imageId", "tagId")
+);
+
+-- tag.getVotableTags' viewer votes (internal/votabletags).
+CREATE TABLE "TagsOnImageVote" (
+  "imageId" integer NOT NULL,
+  "tagId"   integer NOT NULL,
+  "userId"  integer NOT NULL,
+  vote      integer NOT NULL,
+  PRIMARY KEY ("tagId", "imageId", "userId")
 );
 
 CREATE TABLE "TagsOnModels" (

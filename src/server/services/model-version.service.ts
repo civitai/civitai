@@ -3830,7 +3830,8 @@ export const mergeVersions = async ({
           'Files from a published version on a non-commercial base model can only be merged into a published version. Contact a moderator.'
         );
       // A trained dataset stays fixed: its run's results live in the file's metadata, so it can't
-      // move to a version that still takes a new dataset.
+      // move to a version that still takes a new dataset. Owner-deleted datasets count too: step 2
+      // moves them with the rest.
       const trainedSourceIds = sourceRuns
         .filter((r) => !isDatasetEditable(r.trainingStatus))
         .map((r) => r.id);
@@ -3839,7 +3840,6 @@ export const mergeVersions = async ({
           where: {
             modelVersionId: { in: trainedSourceIds },
             type: 'Training Data',
-            deletedAt: null,
           },
           select: { modelVersionId: true },
         });

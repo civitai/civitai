@@ -218,7 +218,11 @@ import {
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
 import { imageRemovalMode, PRIOR_INGESTION_KEY } from '~/server/utils/image-removal-mode';
-import { csamBlockedSql, withoutGraceMarkersSql } from '~/server/common/image-visibility';
+import {
+  csamBlockedSql,
+  strangerCoverImage,
+  withoutGraceMarkersSql,
+} from '~/server/common/image-visibility';
 import { generateKey, generateSecretHash } from '~/server/utils/key-generator';
 import { DEFAULT_PAGE_SIZE, getPagination, getPagingData } from '~/server/utils/pagination-helpers';
 import { invalidateSession, refreshSession } from '~/server/auth/session-invalidation';
@@ -271,7 +275,6 @@ import {
 import { asJsonbObject, asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { postHoldsHeldTextSql } from '~/server/services/post-text-hold';
 import { folderRowsWithoutNames } from '~/server/schema/profile-folders.schema';
-import { imageForViewer } from '~/shared/utils/image-blocked';
 
 export const getUsersByIds = async (userIds: number[]) => {
   const users = await dbRead.user.findMany({
@@ -4265,7 +4268,7 @@ export const getUserPurchasedRewards = async ({ userId }: { userId: number }) =>
     ...purchase,
     purchasableReward: reward && {
       ...reward,
-      coverImage: reward.coverImage && imageForViewer(reward.coverImage, false),
+      coverImage: strangerCoverImage(reward.coverImage),
     },
   }));
 };
