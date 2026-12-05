@@ -16,7 +16,12 @@ import {
 } from '~/server/schema/blocks/app-collaborator.schema';
 import { enforceAppBlocksAuthorFlag } from '~/server/trpc/app-blocks-author.middleware';
 import { rateLimit } from '~/server/middleware.trpc';
-import { appDeveloperProcedure, middleware, protectedProcedure, router } from '~/server/trpc';
+import {
+  appDeveloperProcedure,
+  protectedProcedure,
+  rejectImpersonation,
+  router,
+} from '~/server/trpc';
 import type { SessionUser } from '~/types/session';
 import { usageLimits } from '~/shared/constants/usage-limits';
 
@@ -104,13 +109,6 @@ function assertNotBanned(user: SessionUser | undefined): void {
 
 const COLLABORATORS_REFUSED = "App collaborators can't be changed while impersonating";
 const TRANSFER_REFUSED = "App ownership can't be transferred while impersonating";
-
-/** Ahead of the rate limit, so a refused impersonated call is not counted against the user. */
-const rejectImpersonation = (message: string) =>
-  middleware(({ ctx, next }) => {
-    assertNotImpersonating(ctx, message);
-    return next();
-  });
 
 export const appCollaboratorsRouter = router({
   // -------------------------------------------------------------------------
