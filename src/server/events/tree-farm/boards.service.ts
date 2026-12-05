@@ -205,8 +205,8 @@ const ornamentIdsSql = () => Prisma.sql`
 `;
 
 /**
- * Per player: how many of the `shown` ornaments they hold, from any source. No cosmeticId index:
- * measured at about 200 ms on prod (2026-12-04), so none was added.
+ * Per player: how many of the `shown` ornaments they hold, from any source. UserCosmetic has no
+ * cosmeticId index; the planner skip-scans its (userId, cosmeticId) key instead.
  */
 export const ownedRowsSql = (shown: number[]) => Prisma.sql`
   SELECT uc."userId", count(DISTINCT uc."cosmeticId")::int AS owned
@@ -230,7 +230,6 @@ async function readCounts() {
   );
 }
 
-/** Isolated from the other boards: a failure here must not block them or the rungs. */
 async function readOwnedRows() {
   const ornamentIds = (await dbRead.$queryRaw<{ id: number }[]>(ornamentIdsSql())).map((r) => r.id);
   const hidden = new Set(await hiddenOrnamentIds(ornamentIds));
@@ -274,15 +273,22 @@ async function writeBoards(rows: BoardRow[], treesShipped: number) {
   });
 }
 
-/** The owned board as last written, for a run whose owned read failed. */
-async function lastOwnedRows() {
+/**
+ * For a run whose owned read failed: the last owned counts, kept only for players in this run's
+ * rows, which passed the eligibility filters just now. Owners who placed nothing drop off until the
+ * read recovers.
+ */
+async function lastOwnedRows(rows: BoardRow[]) {
+  const eligible = new Set(rows.filter((row) => row.optedIn).map((row) => row.userId));
   const entries = await redis.zRangeWithScores(boardKeys().owned, 0, -1);
-  return entries.map((entry) => ({ userId: Number(entry.value), owned: entry.score }));
+  return entries
+    .map((entry) => ({ userId: Number(entry.value), owned: entry.score }))
+    .filter((row) => eligible.has(row.userId));
 }
 
 /**
  * The three roster sorts order one set of players, with 0 for what they lack: everyone opted in who
- * placed or owns an ornament.
+ * placed or owns an ornament (both row sets are filtered to opted-in, eligible players).
  */
 async function writeRosterBoards(rows: BoardRow[], owned: { userId: number; owned: number }[]) {
   const counts = new Map<number, { ornaments: number; trees: number; owned: number }>();
@@ -507,7 +513,7 @@ export async function refreshTreeFarmBoards(now = new Date(), gates = treeFarmGa
     return null;
   });
   // Before the rungs, so a rung failure cannot leave the roster to expire.
-  await writeRosterBoards(rows, owned ?? (await lastOwnedRows()));
+  await writeRosterBoards(rows, owned ?? (await lastOwnedRows(rows)));
   const opened = (await gates.launched()) ? await openReachedRungs(treesShipped, now) : [];
   const owners = owned?.length ?? null;
   const ms = Date.now() - started;

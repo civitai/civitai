@@ -448,6 +448,13 @@ describe('the roster', () => {
     ]);
   });
 
+  it('drops a player excluded since the last owned read, even while the owned read fails', async () => {
+    await h.pg.exec(`UPDATE "User" SET "excludeFromLeaderboards" = true WHERE id = 2`);
+    dbMock.dbRead.cosmeticShopItem.findMany.mockRejectedValue(new Error('db down'));
+    await refreshTreeFarmBoards(AFTER_START, gates(false));
+    expect(storedHas(2)).toEqual([false, false, false]);
+  });
+
   // A failed owned read keeps the last owned counts, so the three sorts stay one set and live.
   it('keeps the last owned counts when the owned read fails', async () => {
     dbMock.dbRead.cosmeticShopItem.findMany.mockRejectedValue(new Error('db down'));
@@ -539,7 +546,6 @@ describe('the roster', () => {
     ]);
   });
 
-  // Justin's ask: every listed player, sortable three ways. One set of players, zeros shown.
   it('lists an owner who placed nothing on every sort, with zeros', async () => {
     await h.pg.exec(`INSERT INTO "User" (id) VALUES (4)`);
     await h.pg.exec(
