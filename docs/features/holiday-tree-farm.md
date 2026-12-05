@@ -27,6 +27,9 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
   takes ornaments only. The client sticker pickers (chat, comments, image placement) read the
   user's cosmetics and still list owned ornaments, which placement then refuses; hiding them there is
   front-end work. The server's owned-sticker cache leaves them out.
+- **Not behind the sticker flags.** `stickers` and `stickerPlacement` stay mod-only. The event shelf
+  lists ornaments, the shop sells them, and a tree on the line takes them for anyone who can play
+  the event; every other sticker stays behind the flags.
 - **Once a day per ornament.** Owning an ornament lets a player hang it once per UTC day; nothing is
   consumed. Several different ornaments from one player may go on one tree.
 - **20 per tree**, decided under the tree's row lock; a full tree is frozen while it loads.
