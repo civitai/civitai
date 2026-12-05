@@ -96,7 +96,8 @@ describe('the Cheer Board', () => {
     });
     mounted = await renderWithTrpcWire(<TreeFarmCheerBoard />, { viewer: VIEWER, flags: {} });
     await expect.element(page.getByText('snowmaker')).toBeVisible();
-    window.scrollTo(0, document.body.scrollHeight); // brings the next-page loader into view
+    // The test browser has no Tailwind, so the next-page loader starts below the fold.
+    window.scrollTo(0, document.body.scrollHeight);
     await expect.element(page.getByText('tinselbot')).toBeVisible();
     expect(page.getByText('snowmaker').all()).toHaveLength(1);
   });
@@ -181,7 +182,7 @@ describe('the event page celebration board', () => {
     );
     await expect.element(page.getByText('Want a spot on the celebration board?')).toBeVisible();
     await expect.poll(() => wire?.callsTo('treeFarm.getMyRanks').length).toBe(1);
-    expect(wire?.callsTo('treeFarm.getLeaderboard')).toHaveLength(1);
+    await expect.poll(() => wire?.callsTo('treeFarm.getLeaderboard').length).toBe(1);
 
     await page.getByRole('switch', { name: 'Show me the celebration board' }).click();
     await expect.element(page.getByText('snowmaker')).toBeVisible();
