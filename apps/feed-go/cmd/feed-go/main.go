@@ -36,6 +36,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
 	"github.com/civitai/civitai/apps/feed-go/internal/flipt"
+	"github.com/civitai/civitai/apps/feed-go/internal/generationdata"
 	"github.com/civitai/civitai/apps/feed-go/internal/heapdump"
 	"github.com/civitai/civitai/apps/feed-go/internal/hiddenprefs"
 	"github.com/civitai/civitai/apps/feed-go/internal/homeblock"
@@ -1303,6 +1304,16 @@ func run(log *slog.Logger) error {
 		// entry, the owner's settings and membership entry; it writes nothing.
 		DonationGoal:      &donationgoal.Deps{Cache: packed, Replica: pool},
 		ServeDonationGoal: cfg.ServeDonationGoal,
+		// image.getGenerationData runs the image's visibility statement and reads the viewer's blocked-by
+		// list, the image-resources cache (a miss is handed back), the generation fields and, where a model
+		// is served by its other face, the models' faces; it writes nothing.
+		GenerationData: &generationdata.Deps{
+			Cache:   packed,
+			Replica: pool,
+			Prefs:   &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
+			Observe: metrics.ObserveGenerationDataResourcesCache,
+		},
+		ServeGenerationData: cfg.ServeGenerationData,
 		// placement.getSpace reads the target, the space rows and the owner's subscriptions on the
 		// primary (nil with the switch off) and the config, score and reserved count on the replica, while
 		// placement-space-read-cache is known off; it writes nothing.
@@ -1593,6 +1604,7 @@ func run(log *slog.Logger) error {
 	log.Info("public tag.getVotableTags", "FEED_GO_SERVE_VOTABLE_TAGS", cfg.ServeVotableTags, "flag_read", music != nil)
 	log.Info("public user.getEngagedModelsByIds", "FEED_GO_SERVE_ENGAGED_MODELS", cfg.ServeEngagedModels)
 	log.Info("public modelVersion.donationGoal", "FEED_GO_SERVE_DONATION_GOAL", cfg.ServeDonationGoal)
+	log.Info("public image.getGenerationData", "FEED_GO_SERVE_GENERATION_DATA", cfg.ServeGenerationData, "flag_read", music != nil)
 	log.Info("public placement.getSpace", "FEED_GO_SERVE_PLACEMENT_SPACE", cfg.ServePlacementSpace,
 		"read-cache flag read", spaceReadCache != nil)
 	log.Info("public model.getResourceSelect", "FEED_GO_RESOURCE_SELECT_SERVE", cfg.ResourceSelectServe,

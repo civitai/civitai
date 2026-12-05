@@ -522,6 +522,24 @@ the same entries and rows at the same instant and requires the same statements a
 TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-donation-goal.mjs   # from the repo root
 ```
 
+## generation-data
+
+`generation-data/*.json` hold `image.getGenerationData` (DESIGN.md §35), written by
+`gen-generation-data.mjs`: per fixture the instant, the viewer (a signed-in session that is not a
+moderator, with its saved browsing level), the host and its `canViewNsfw`, the input, the image-resources
+entry and the viewer's blocked-by field (each as JSON with `$date` markers and as msgpackr-packed
+base64), the statements the procedure sends (the visibility statement, the generation fields, the model
+faces: text, arguments, rows, the json and jsonb columns as the text Postgres prints; the fields and faces
+statements compiled by kysely itself), and Node's answer as superjson and devalue, or its NOT_FOUND. The
+visibility arguments, the media rule, the meta parse and the answer's assembly are transcriptions;
+`src/server/services/__tests__/generation-data.feed-go-golden.test.ts` runs the real procedure body over
+the same entries and rows at the same instant and requires the same statements and bytes.
+`internal/server/generationdata_golden_test.go` holds feed-go's public route to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-generation-data.mjs   # from the repo root
+```
+
 ## placement-space
 
 `placement-space/*.json` hold `placement.getSpace` for a sticker space on an image (DESIGN.md §32), written

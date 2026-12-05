@@ -122,6 +122,7 @@ describe('feed-go region-blocked golden: the app answer on every route feed-go a
         'comment-section',
         'engaged-models',
         'donation-goal',
+        'generation-data',
         'home-block',
         'infinite',
         'model-getall',

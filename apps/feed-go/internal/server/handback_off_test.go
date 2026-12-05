@@ -55,6 +55,7 @@ var handBackCases = map[string]handBackCase{
 	"/api/trpc/" + ProcedureEngagedModels:     {http.MethodGet, "/api/trpc/" + ProcedureEngagedModels + "?input=%7B%22json%22%3A%7B%22modelIds%22%3A%5B1%5D%7D%7D", EndpointEngagedModels, "engaged-models-off", true},
 	"/api/trpc/" + ProcedureDonationGoal:      {http.MethodGet, "/api/trpc/" + ProcedureDonationGoal + "?input=%7B%22json%22%3A%7B%22id%22%3A1%7D%7D", EndpointDonationGoal, "donation-goal-off", true},
 	"/api/trpc/" + ProcedurePlacementSpace:    {http.MethodGet, "/api/trpc/" + ProcedurePlacementSpace + "?input=%7B%22json%22%3A%7B%22surface%22%3A%22sticker%22%2C%22targetType%22%3A%22image%22%2C%22targetId%22%3A1%7D%7D", EndpointPlacementSpace, "placement-space-off", true},
+	"/api/trpc/" + ProcedureGenerationData:    {http.MethodGet, "/api/trpc/" + ProcedureGenerationData + "?input=%7B%22json%22%3A%7B%22id%22%3A1%7D%7D", EndpointGenerationData, "generation-data-off", true},
 }
 
 // handBackServer is a server with every public route mounted, each upstream one counting upstream,
@@ -150,8 +151,8 @@ func TestHandBackOffCoversEveryPublicRoute(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	s, up := handBackServer(reg)
 	routes := publicRoutes(s)
-	if len(routes) != 20 {
-		t.Fatalf("%d public routes, want 20 (update handBackCases)", len(routes))
+	if len(routes) != 21 {
+		t.Fatalf("%d public routes, want 21 (update handBackCases)", len(routes))
 	}
 	s.HandBackOff = map[string]bool{}
 	for _, e := range ServedEndpoints {
@@ -282,13 +283,13 @@ func TestCheckHandBackOff(t *testing.T) {
 		wantErr  string // "" = accepted
 	}{
 		{"empty", nil, without("FEED_GO_FALLBACK_URL"), ""},
-		{"every label, every URL", []string{"as-posts", "model-getall", "infinite", "v1-images", "v1-models", "v1-models-id", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space"}, all, ""},
+		{"every label, every URL", []string{"as-posts", "model-getall", "infinite", "v1-images", "v1-models", "v1-models-id", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "generation-data"}, all, ""},
 		{"a procedure name", []string{"infinite", "image.getInfinite"}, all,
-			"FEED_GO_HANDBACK_OFF names image.getInfinite, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts,sticker-placements,votable-tags,engaged-models,donation-goal,placement-space"},
+			"FEED_GO_HANDBACK_OFF names image.getInfinite, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts,sticker-placements,votable-tags,engaged-models,donation-goal,placement-space,generation-data"},
 		{"search is not a label", []string{"search"}, all,
-			"FEED_GO_HANDBACK_OFF names search, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts,sticker-placements,votable-tags,engaged-models,donation-goal,placement-space"},
+			"FEED_GO_HANDBACK_OFF names search, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts,sticker-placements,votable-tags,engaged-models,donation-goal,placement-space,generation-data"},
 		{"model-associated has no public route", []string{"model-associated"}, all,
-			"FEED_GO_HANDBACK_OFF names model-associated, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts,sticker-placements,votable-tags,engaged-models,donation-goal,placement-space"},
+			"FEED_GO_HANDBACK_OFF names model-associated, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts,sticker-placements,votable-tags,engaged-models,donation-goal,placement-space,generation-data"},
 		{"home-block without FEED_GO_FALLBACK_URL", []string{"home-block"}, without("FEED_GO_FALLBACK_URL"),
 			"FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted, and the Node app's kept routes under it are still proxied there): home-block needs FEED_GO_FALLBACK_URL"},
 		{"tRPC without FEED_GO_FALLBACK_URL", []string{"model-getall"}, without("FEED_GO_FALLBACK_URL"),

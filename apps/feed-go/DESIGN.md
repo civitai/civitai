@@ -8008,3 +8008,141 @@ Known divergences, each accepted:
   so a request within clock skew of either can differ;
 - superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
   (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
+
+## 35. `image.getGenerationData` (tRPC; served only behind `FEED_GO_SERVE_GENERATION_DATA`, default off)
+
+An image's generation data (its prompt and settings, the resources it used, its tools and techniques):
+one call per image opened in the image detail view. On the 2026-12-03 ranking it was about 1.97% of the
+tRPC pool's active-JS CPU at ~33.8 calls/s, ~1.6 ms CPU per call. Measured 2026-12-05 17:11-18:11Z
+(`civitai_app_trpc_caller_calls_total{path="image.getGenerationData"}` by `caller`): 24.2/s `session`,
+9.4/s `api_key`, 1.6/s anonymous. It is in the web client's `NEVER_BATCH_PROCEDURES`, so it arrives as
+an unbatched GET. It writes nothing. No shadow: parity is pinned by fixtures the running Node procedure
+is checked against (§35.4).
+
+### 35.1 What the Node path does
+
+Router `image.getGenerationData` (`publicProcedure`, `.meta({ requiredScope: MediaRead })`, input
+`getByIdSchema`, `{ id: number }`, no cache middleware) → `assertGenerationDataAccess(ctx)` (UNAUTHORIZED
+for a signed-out viewer while `generationDataRequiresLogin` is on) → `getImageGenerationData({ id,
+viewer: ctx })`:
+
+1. `assertImageVisibleToViewer` with the owner-or-moderator viewer, the credential's moderator view, the
+   viewer's `music` flag (`canSeeSongs(ctx.user)`) and `ownerSeesHeld` for a session: the visibility
+   statement (the one `commentv3` and `tag.getVotableTags` run), then `amIBlockedByUser` from the
+   viewer's cached blocked-by list. No row or a block: NOT_FOUND;
+2. `viewerCanSeeImageMedia`: a block marker (`blockedFor`, a Blocked scan) refuses the media to everyone
+   but a moderator and, on an exempt block, the owner; otherwise the owner sees it, and anyone else when
+   the domain caps nothing or the rating is within the cap, else when they manage the post's collection
+   (a read);
+3. `getImageGenerationFields` (Kysely on the replica): `hideMeta`, `generationProcess`, `meta` (jsonb),
+   `type`, the tools (a json aggregate ordered by priority) and the techniques;
+4. `imageResourcesCache` (`packed:caches:image-resources:<id>`, a createCachedObject: ttl 8 h with
+   stale-while-revalidate, a 30 s per-pod L1): the resources; a miss is looked up (on the primary while
+   the image's lag flag is set or `image-resource-use-write` is on) and written back;
+5. `getServedModelNames` (unless no resource, or the red site for a viewer not shown the SFW face): the
+   models' faces (`listModelFaces` through Kysely with `kysely-hot-reads-7` on, else Prisma's read of the
+   same columns); a model served its .com face is named by its `sfwName`, one served neutral by its type
+   and its listed versions (a Prisma read);
+6. `imageMetaOutput.safeParse(meta)` (any failure: no meta), `Clip skip` folded into `clipSkip`, then,
+   unless `hideMeta`, `removeEmpty`; the media references are withheld (`withoutMediaReferences`) when
+   the viewer may not see the media or a recorded source image (`viewerCanSeeSourceMedia`, reads per
+   source);
+7. the process (`meta.process ?? meta.type` behind an `engine`, else the column with ` + ControlNet`),
+   the on-site `displayKeys` (`getGenerationDisplayKeys`: the generation graph), a song's remix rule
+   (`imageMetadataCache`), and the answer `{ type, onSite, process, meta, displayKeys, resources, tools,
+   techniques, external, canRemix, remixOfId, remixOfIds }`.
+
+createContext's cache policy applies; nothing in the chain changes it for a session.
+
+### 35.2 What is served, and what is handed back
+
+Served (`internal/generationdata`, `computeGenerationData`): an unbatched GET with `{ id }` (the
+client's `authed` accepted and ignored), the id a positive int4, from a signed-in session that is not an
+API key's user, banned or a moderator, its `music` flag read from Flipt per viewer (`fliptuser`). The
+visibility statement, the blocked-by list and the resources entry are read together; then the media
+rule, the fields statement and, where a resource's model may be served another face, the faces
+statement. Only shapes the port reproduces exactly are answered:
+
+| Reason | Why |
+|---|---|
+| `generation-data-off` | the switch is off (nothing is read) |
+| `generation-data-unconfigured` | no cache, replica, blocked-by reader or resolver wired |
+| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | not a GET, a batch or an envelope the app reads differently; the schema's 400; a key zod strips other than `authed` |
+| `generation-data-id` | an id that is not a positive int4 (not modelled) |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
+| `generation-data-signed-out` | Node refuses it while `generationDataRequiresLogin` is on and otherwise gives it the public TTL; the client sends signed-out browsers to `/api/trpc` |
+| `generation-data-api-key`, `generation-data-banned` | a key's MediaRead scope, owner view and media rule, and a banned session's context, are not modelled |
+| `generation-data-moderator` | another visibility statement and every image's media |
+| `generation-data-music-flag-unknown` | the `music` flag could not be read; the visibility statement depends on it |
+| `generation-data-image-not-visible`, `generation-data-owner-blocked` | Node's NOT_FOUND |
+| `generation-data-prefs-miss`, `generation-data-prefs-unread` | another user's image and the viewer's blocked-by list not cached or not readable (Node reads the database and fills it) |
+| `generation-data-media-blocked` | a block marker: Node withholds the media references, or for an exempt block the owner keeps them; neither is modelled |
+| `generation-data-media-capped` | another user's image rated outside the domain cap: Node asks the post's collection managers, else withholds the media references |
+| `generation-data-resources-miss` | the image-resources cache does not answer: Node looks it up (on the primary under a lag flag) and writes it back |
+| `generation-data-cache-id`, `generation-data-cache-value` | an entry filed under another id, or a record Node reads with a coercion |
+| `generation-data-image-gone` | the fields statement found no row after the visibility statement did (Node's NOT_FOUND) |
+| `generation-data-audio` | a song: the remix rule reads its metadata cache |
+| `generation-data-level-prefs-unread` | a face is read and the viewer's saved browsing level holds a value JS reads otherwise |
+| `generation-data-model-neutral` | a resource's model served neutral: Node names its versions from a Prisma read |
+| `generation-data-comfy` | ComfyUI meta: zod rewrites and parses its string, and the answer carries the graph |
+| `generation-data-external` | an external source, whose URLs zod validates |
+| `generation-data-source-images` | recorded source images: Node reads each source's visibility to decide the media references |
+| `generation-data-on-site` | an on-site generation: its `displayKeys` run the generation graph (not ported) |
+| `generation-data-meta-value` | a meta value the parse reads with a coercion, a default or a failure (a number as a string, a null where a string or number is read, a malformed nested record), a non-ASCII key where the ControlNet rule lower-cases keys, `__proto__` |
+| `generation-data-value` | an answer value superjson writes otherwise than the writer here |
+
+A failed statement is an error (`error` hand-back), as Node's is a 500. Content safety: every branch in
+which Node would answer a viewer less than the stored meta (a block, a capped rating, unseen source
+images, a hidden meta's prompt) is either reproduced (`hideMeta`, the visibility statement, the owner
+block) or handed back; nothing is answered with more than Node's answer.
+
+What that leaves served, measured read-only on 2026-12-05: of 20,000 recent posted images, 40.9% carry
+on-site meta, 21.8% ComfyUI meta, 6.6% `hideMeta`, 4.0% recorded source images, none an external source;
+36.6% are off-site meta that is neither ComfyUI nor hidden (the served shape, with the hidden ones). The
+image-resources cache answered 39.7% of the reads all its callers made over the hour to 18:11Z (34.4/s
+hits and 7.1/s notFound markers against 63.0/s misses, `civitai_app_cache_{hit,miss}_total`); this
+procedure's own share is read from `feed_go_generation_data_resources_cache_total` once it serves.
+
+### 35.3 Flags and settings
+
+`FEED_GO_SERVE_GENERATION_DATA` (default off). Every other env name of this route starts
+`FEED_GO_GENERATION_DATA_` (the deletion clock's `generation-data` label; `FEED_GO_GENERATION_` alone is
+other knobs'). Flipt: the viewer's `music` flag decides the visibility statement. `kysely-hot-reads-7`
+picks only which client reads the faces; this port always sends the Kysely statement (Prisma's reads the
+same columns and rows). `image-resource-use-write` matters only to a cache miss, which is handed back.
+`generationDataRequiresLogin` refuses only signed-out viewers, who are handed back. The route shares the
+serve slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and
+`generation-data` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web client's Go
+transport (Flipt `feed-go-transport-generation-data`) and an exact-path edge route send
+`/api/trpc-go/image.getGenerationData` here; nothing in this change does.
+
+### 35.4 Parity evidence and known divergences
+
+`testdata/golden/generation-data/` (written by `gen-generation-data.mjs`) holds per fixture the instant,
+the viewer, the host, the image-resources entry and the blocked-by field (packed as Node writes them),
+the statements (text, arguments, rows; the fields and faces statements compiled by kysely itself, the
+jsonb as Postgres prints it) and Node's answer as superjson and devalue: off-site A1111 meta with
+`Clip skip`, a ControlNet key and the Hi-Res process, faces read for a mature viewer; the viewer's own
+image with three faces (renamed, a complete mature face renamed, an empty .com name kept) and an
+`engine`'s process; a hidden meta with a notFound marker on the green domain; a NULL meta; a meta that is
+not an object; an `engine` with only a `type`, falsy strings dropped and array-index keys first; and the
+two NOT_FOUNDs. `src/server/services/__tests__/generation-data.feed-go-golden.test.ts` runs the real
+procedure body over the same entries and rows at the same instant and requires the same statements and
+bytes; `TestGenerationDataGolden` requires the same of this route; `TestIntegrationFieldsVisibilityAndFaces`
+runs the statements on Postgres. Every fixture's viewer holds no `music` flag (the app test cannot set
+it without mocking a module of its own); the statement with it on is held by the comment-section-route
+and votable-tags goldens.
+
+Known divergences, each accepted:
+
+- **A miss is handed back, not looked up.** Node fills the image-resources entry on its miss; this
+  route serves only entries Node filled. Read `feed_go_generation_data_resources_cache_total{outcome}`
+  at the first transport step: a high `miss` share is the next lever (a replica lookup with Node's
+  statement, behind the lag flag and `image-resource-use-write`);
+- **Reads in parallel.** The visibility statement, the blocked-by list and the cache entry are read
+  together; Node reads the cache after the visibility check. On a NOT_FOUND this port has read one cache
+  entry Node would not have; nothing is answered from it;
+- a stale entry: Node serves it and refreshes it behind the answer; this port serves it without the
+  refresh;
+- superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
+  (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
