@@ -21,6 +21,7 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/apipolicy"
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
+	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/stickerplacements"
 	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
@@ -40,6 +41,7 @@ type stickerLookup struct {
 
 type stickerPlacementsFixture struct {
 	Name    string `json:"name"`
+	Now     string `json:"now"`
 	Request struct {
 		Input    string `json:"input"`
 		ViewerID int    `json:"viewerId"`
@@ -219,8 +221,15 @@ func stickerPlacementsRequest(input string, user *auth.SessionUser, headers map[
 // session's answer carries in Node too (applyApiRequestPolicy's default), so no edge keeps it. Nothing
 // is proxied and the cache is never written.
 func TestStickerPlacementsGolden(t *testing.T) {
+	defer clock.Reset()
 	for _, fx := range loadStickerPlacementsFixtures(t) {
 		t.Run(fx.Name, func(t *testing.T) {
+			// The fixture's instant: its cosmetic entries are an hour old there, so none reads as stale.
+			now, err := time.Parse(time.RFC3339Nano, fx.Now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			clock.Freeze(now)
 			formats := []struct {
 				name    string
 				headers map[string]string

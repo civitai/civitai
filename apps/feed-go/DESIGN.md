@@ -7359,7 +7359,8 @@ Served (`internal/stickerplacements`, `computeStickerPlacements`): an unbatched 
 (the client's `authed` accepted and ignored), each id within int4, from a signed-in session that is not
 a moderator, an API key's user or banned. The listing is Node's statement, text and parameters, on the
 replica. The cosmetics are read from the cache in one pipeline; the misses (no key, a debounce marker,
-an unreadable value, a failed read) are looked up on the replica (`SELECT id, flags FROM "Cosmetic"`,
+an unreadable value, a failed read, and a stale entry, older than the cache's day) are looked up on the
+replica (`SELECT id, flags FROM "Cosmetic"`,
 the ids in Node's order) and **not written back**; the flagged rows' images are read on the replica
 (`SELECT id, "nsfwLevel" FROM "Image"`, the ids in Node's order).
 
@@ -7408,9 +7409,11 @@ Known divergences, each accepted:
 
 - **No write-back.** A cosmetic miss looked up here is not cached; the cache's other readers (every
   feed's cosmetic hydration) keep it warm, and its miss rate is about 0.04% of reads;
-- a stale cosmetic entry (older than its day) is read as it is, where Node re-reads one under a refresh
-  lock and serves it stale otherwise; a moderator's rating refreshes the entry at once, so the flags are
-  as fresh as Node's;
+- a stale cosmetic entry (older than its day) is looked up here on every read, where Node re-reads one
+  under a refresh lock and serves it stale to the readers that miss the lock. Looking it up is the safe
+  side: when a moderator's rating refresh fails, `invalidate()` keeps the old record with a backdated
+  `cachedAt`, so a stale entry may hold the flags the rating replaced, and trusting it would show a
+  sticker the rating keeps off until the entry expires (up to two days);
 - the two lookups are this port's own statements, where Node's are Prisma `findMany` reads of the same
   rows (the cosmetic's whole record, of which the check reads `flags`);
 - rows with the same `createdAt` come in the order the replica returns them, for Node and here alike;

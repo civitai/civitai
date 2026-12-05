@@ -405,3 +405,48 @@ func TestServeHandBacksAndFailures(t *testing.T) {
 		}
 	}
 }
+
+// A stale cosmetic entry (older than CosmeticTTL) is a miss: its flags are re-read on the replica and
+// the replica's win, as when a moderator's rating refresh failed and invalidate() left the old record
+// with a backdated cachedAt. Here the cache says unflagged and the replica NSFW-only, on a PG image:
+// stale, the placement is kept off; the same entry fresh (the control) is trusted and shown, with
+// nothing looked up. Nothing is written either way.
+func TestServeStaleCosmeticIsLookedUp(t *testing.T) {
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	for name, c := range map[string]struct {
+		age        time.Duration
+		lookups    [][]int
+		keptOff    bool
+		imageReads int
+	}{
+		"stale": {CosmeticTTL + time.Hour, [][]int{{1}}, true, 1},
+		"fresh": {time.Hour, nil, false, 0},
+	} {
+		rdb := testkit.NewRedis()
+		rdb.SetString(hydrate.KeyCosmetics+":1", cosmeticEntry("id", 1.0, "flags", 0.0, "cachedAt", now.Add(-c.age)))
+		f := &fakeDB{
+			rows:   [][]any{listingRow(11, 100, 9, 8, "approved", geom("1"))},
+			flags:  map[int]int{1: 2},
+			levels: map[int]int{100: 1},
+		}
+		d := &Deps{Cache: &hydrate.PackedReader{Redis: rdb, Now: func() time.Time { return now }}, Replica: f.db()}
+		got, err := Serve(context.Background(), d, []int{100}, viewer)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		b, err := superjson.SerializeBuffer(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := string(b.Bytes())
+		if !reflect.DeepEqual(f.cosmeticIDs, c.lookups) || len(f.imageIDs) != c.imageReads {
+			t.Errorf("%s: cosmetic lookups %v, %d image reads; want %v, %d", name, f.cosmeticIDs, len(f.imageIDs), c.lookups, c.imageReads)
+		}
+		if listed := strings.Contains(body, `"id":11,`); listed == c.keptOff {
+			t.Errorf("%s: placement 11 listed %v, want %v: %s", name, listed, !c.keptOff, body)
+		}
+		if len(rdb.AllKeys()) != 1 {
+			t.Errorf("%s: the cache holds %v; nothing is written", name, rdb.AllKeys())
+		}
+	}
+}

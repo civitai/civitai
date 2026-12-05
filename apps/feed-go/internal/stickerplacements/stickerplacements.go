@@ -291,7 +291,7 @@ func cosmeticID(r row) (int, bool) {
 
 // keptOffIDs is keptOffPlacementIds over the parsed rows: the cosmetics behind them (each once, in
 // row order) are read from the cache; every miss (no key, a debounce marker, an unreadable value, a
-// failed read) is looked up (CosmeticsSQL), a notFound marker is a cosmetic without a row (flags 0);
+// failed read, a stale entry) is looked up (CosmeticsSQL), a notFound marker is a cosmetic without a row (flags 0);
 // a row whose cosmetic carries a placement rating is checked against its image's rating (ImagesSQL;
 // an image the replica does not have is unrated) with IsKeptOffImage.
 func keptOffIDs(ctx context.Context, d *Deps, rows []row) (map[int]bool, error) {
@@ -351,19 +351,38 @@ func keptOffIDs(ctx context.Context, d *Deps, rows []row) (map[int]bool, error) 
 	return keptOff, nil
 }
 
+// CosmeticTTL is cosmeticCache's ttl (CacheTTL.day, src/server/redis/caches.ts): an entry whose
+// `cachedAt` is older is stale.
+const CosmeticTTL = 24 * time.Hour
+
 // cosmeticFlags is `cosmeticCache.fetch(ids, { bypassLocal: true })[id]?.flags ?? 0` per id.
+//
+// A stale entry (older than CosmeticTTL) is a miss here: Node re-reads one from the replica when it
+// takes the refresh lock, and a moderator's rating whose refresh failed is left by invalidate() as the
+// old record with a backdated `cachedAt`, so its flags may be the ones the rating replaced. Like every
+// other miss it is looked up and not written back.
 func cosmeticFlags(ctx context.Context, d *Deps, ids []int) (map[int]int, error) {
 	out := make(map[int]int, len(ids))
 	b := hydrate.NewBatch()
-	rd := d.Cache.Queue(b, hydrate.KeyCosmetics, ids, 0)
+	rd := d.Cache.Queue(b, hydrate.KeyCosmetics, ids, CosmeticTTL)
 	b.Exec(ctx)
 	got := rd.Entries()
-	for id, e := range got {
+	var miss []int
+	for _, id := range ids {
+		e, ok := got[id]
+		if !ok {
+			miss = append(miss, id)
+			continue
+		}
 		rec := e.Ordered()
 		if v, _ := rec.Get("id"); !sameNumber(v, id) {
 			return nil, fallback.Newf(ReasonCosmeticCacheID, "%v under %d", v, id)
 		}
 		if e.NotFound {
+			continue
+		}
+		if e.Stale {
+			miss = append(miss, id)
 			continue
 		}
 		v, _ := rec.Get("flags")
@@ -373,7 +392,6 @@ func cosmeticFlags(ctx context.Context, d *Deps, ids []int) (map[int]int, error)
 		}
 		out[id] = f
 	}
-	miss := hydrate.Missing(ids, got)
 	if len(miss) == 0 {
 		return out, nil
 	}
