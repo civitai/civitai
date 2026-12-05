@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { constants } from '~/server/common/constants';
-import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { readApiKeyScope, TokenScope } from '~/shared/constants/token-scope.constants';
 
 const session = vi.hoisted(() => ({
   user: null as Record<string, unknown> | null,
@@ -123,6 +123,20 @@ describe('createContext moderator rights by credential', () => {
   it("keeps the system account's on its read-scoped keys", async () => {
     const system = { id: constants.system.user.id, isModerator: true };
     expect(await moderatorFlag(system, userKey(TokenScope.UserRead, 9))).toBe(true);
+  });
+
+  it("keeps the system account's on a read-only key row whose legacy scope column says Write", async () => {
+    const system = { id: constants.system.user.id, isModerator: true };
+    const row = { tokenScope: 4, tokenScopeWide: null, scope: ['Read', 'Write'] };
+    const tokenScope = readApiKeyScope(row);
+    expect(tokenScope).toBe(TokenScope.ModelsRead);
+    expect(await moderatorFlag(system, userKey(tokenScope, 9))).toBe(true);
+  });
+
+  it("withholds the system account's on its key that holds a write scope", async () => {
+    const system = { id: constants.system.user.id, isModerator: true };
+    const readWrite = TokenScope.ModelsRead | TokenScope.ModelsWrite;
+    expect(await moderatorFlag(system, userKey(readWrite, 9))).toBe(false);
   });
 
   it("withholds the system account's on an app token", async () => {

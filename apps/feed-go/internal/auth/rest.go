@@ -236,8 +236,9 @@ type ListKey struct {
 // takes its session from getSessionFromBearerToken alone: the cookies are not read. The handler then
 // hands runModelSearch searchViewer's viewer, which is undefined for every credential other than a
 // session or a full-scope personal key, unless the viewer kept moderator rights (only the system
-// user, id -1, on its own keys: withholdsModerator) or the query names the caller's own `hidden`,
-// `followed` or `favorites` list (the route hands those back after this read: ListOwnListKeys). So:
+// user, id -1, on its own read-only keys: withholdsModerator) or the query names the caller's own
+// `hidden`, `followed` or `favorites` list (the route hands those back after this read:
+// ListOwnListKeys). So:
 //
 //   - a full-scope personal key: `v1-models-key-full` (its search runs as the user; served only by
 //     ListCredentialViewer's caller, FEED_GO_V1_MODELS_SERVE_SIGNED_IN);

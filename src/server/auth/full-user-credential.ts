@@ -1,5 +1,10 @@
 import { constants } from '~/server/common/constants';
-import { hasScope, TokenScope } from '~/shared/constants/token-scope.constants';
+import {
+  hasScope,
+  parseTokenScope,
+  TokenScope,
+  TokenScopePresets,
+} from '~/shared/constants/token-scope.constants';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
 
 export type BearerCredential = {
@@ -86,15 +91,21 @@ export function ownerViewerId(userId: number | undefined, ownerView: boolean) {
 
 /**
  * Whether a moderator presenting this bearer credential loses moderator rights: they come only
- * through a full-scope personal key. The internal system account's keys are limited to read scopes
- * and keep its rights by id.
+ * through a full-scope personal key. The internal system account keeps its rights by id on its own
+ * keys only while they hold read scopes alone: a write bit takes them away.
  */
 export function withholdsModerator(
   user: { id: number; isModerator?: boolean | null },
   credential: BearerCredential | null | undefined
 ): boolean {
   if (!user.isModerator || isFullScopeUserKey(credential)) return false;
-  return !(user.id === constants.system.user.id && credential?.subject?.type === 'apiKey');
+  const scope = parseTokenScope(credential?.tokenScope);
+  return !(
+    user.id === constants.system.user.id &&
+    credential?.subject?.type === 'apiKey' &&
+    scope != null &&
+    hasScope(TokenScopePresets.ReadOnly, scope)
+  );
 }
 
 /**
