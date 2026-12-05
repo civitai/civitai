@@ -286,8 +286,9 @@ BEGIN
   END IF;
 END $$;
 
--- What internal tools may read of a case. Nothing personal: no submitter, statements, details, people
--- or messages, and of a target not who uploaded it or its content hash. Not security_invoker: the views
+-- What internal tools may read of a case: its state and dates, and each target's item and url, as the
+-- claim gave it. No submitter, statements, details, parties or messages, and of a target not who
+-- uploaded it or its content hash. Not security_invoker: the views
 -- read the closed tables with their owner's rights, so the read-only role needs no grant on them. A new
 -- column here is a new disclosure to that role; `cases-schema.pglite.test.ts` pins both lists.
 CREATE OR REPLACE VIEW case_feed_v AS

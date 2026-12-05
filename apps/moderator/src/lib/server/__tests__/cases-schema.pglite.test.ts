@@ -281,8 +281,8 @@ describe('cases/schema.sql', () => {
   });
 
   describe('case feed views', () => {
-    // The disclosure to the read-only role. A column added here must be one nobody minds that role
-    // reading: nothing about the people on a case, an uploader, or the content's hash.
+    // The disclosure to the read-only role, as the case owners agreed it. Never the submitter, the
+    // parties, an uploader or the content's hash.
     const FEED_COLUMNS = {
       case_feed_v: [
         'id',
