@@ -44,10 +44,13 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
 	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
 	"github.com/civitai/civitai/apps/feed-go/internal/server"
+	"github.com/civitai/civitai/apps/feed-go/internal/stickerplacements"
+	"github.com/civitai/civitai/apps/feed-go/internal/storylineposts"
 	"github.com/civitai/civitai/apps/feed-go/internal/sysredis"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
 	"github.com/civitai/civitai/apps/feed-go/internal/usercreator"
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
+	"github.com/civitai/civitai/apps/feed-go/internal/votabletags"
 )
 
 func main() {
@@ -1222,6 +1225,26 @@ func run(log *slog.Logger) error {
 		// Node's statement; it writes nothing.
 		ActiveSales:      &activesales.Deps{Cache: packed, Replica: pool},
 		ServeActiveSales: cfg.ServeActiveSales,
+		// storyline.getForPosts reads the replica with Node's Kysely statements and the viewer's
+		// hidden-preferences hash; it writes nothing. Its `storylines` flag is StorylinesReader.
+		StorylinePosts: &storylineposts.Deps{
+			Replica: pool,
+			Hidden:  &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
+		},
+		ServeStorylinePosts: cfg.ServeStorylinePosts,
+		// placement.getStickerPlacementsAndCounts reads the listing and the kept-off check's ratings on
+		// the replica and the cosmetic cache; it writes nothing.
+		StickerPlacements:      &stickerplacements.Deps{Cache: packed, Replica: pool},
+		ServeStickerPlacements: cfg.ServeStickerPlacements,
+		// tag.getVotableTags runs the image's visibility statement and reads the image-tags cache, the
+		// viewer's blocked-by list and votes, and looks a cache miss up on the replica; it writes nothing.
+		VotableTags: &votabletags.Deps{
+			Cache:   packed,
+			Replica: pool,
+			Prefs:   &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
+			Observe: metrics.ObserveVotableTagsCache,
+		},
+		ServeVotableTags: cfg.ServeVotableTags,
 		// user.getEngagedModelsByIds reads the replica with Node's two statements, unnamed (one text
 		// per id count would crowd the statement cache); it writes nothing.
 		EngagedModels:      &engagedmodels.Deps{Replica: engagedmodels.Unprepared(pool)},
@@ -1504,6 +1527,10 @@ func run(log *slog.Logger) error {
 		"FEED_GO_USER_CREATOR_SERVE_SSR", cfg.UserCreatorServeSSR)
 	log.Info("ssr hiddenPreferences.getHidden", "FEED_GO_HIDDEN_PREFS_SERVE_SSR", cfg.HiddenPrefsServeSSR)
 	log.Info("public model.getActiveSales", "FEED_GO_SERVE_ACTIVE_SALES", cfg.ServeActiveSales)
+	log.Info("public storyline.getForPosts", "FEED_GO_SERVE_STORYLINE_POSTS", cfg.ServeStorylinePosts,
+		"storylines_flag_read", storylinesFlag != nil)
+	log.Info("public placement.getStickerPlacementsAndCounts", "FEED_GO_SERVE_STICKER_PLACEMENTS", cfg.ServeStickerPlacements)
+	log.Info("public tag.getVotableTags", "FEED_GO_SERVE_VOTABLE_TAGS", cfg.ServeVotableTags, "flag_read", music != nil)
 	log.Info("public user.getEngagedModelsByIds", "FEED_GO_SERVE_ENGAGED_MODELS", cfg.ServeEngagedModels)
 	log.Info("public model.getResourceSelect", "FEED_GO_RESOURCE_SELECT_SERVE", cfg.ResourceSelectServe,
 		"FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", cfg.ResourceSelectServeOfficialPin,

@@ -56,6 +56,10 @@ internal/searchkey 96
 internal/server 93
 internal/shadow 95
 internal/sitesearch 70
+# stickerplacements: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/stickerplacements 85
+# storylineposts: 94.8% on a reviewer's local single-package run (go test -cover); raise it if CI measures more.
+internal/storylineposts 94
 internal/superjson 97
 internal/sysredis 88
 internal/tracing 92
@@ -63,3 +67,5 @@ internal/trpc 89
 # usercreator: 98.3% on a local single-package run (go test -cover); raise it if CI measures more.
 internal/usercreator 98
 internal/v1models 91
+# votabletags: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/votabletags 85

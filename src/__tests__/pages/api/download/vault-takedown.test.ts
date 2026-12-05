@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type * as S3Utils from '~/utils/s3-utils';
+import type * as DeliveryWorker from '~/utils/delivery-worker';
 import type { NextApiRequest, NextApiResponse } from 'next';
 
 /** A vault copy of a taken-down model's file, images or details is served to moderators only. */
@@ -15,10 +17,16 @@ vi.mock('~/server/services/vault.service', () => ({
 
 vi.mock('~/server/services/common.service', () => ({ hasEntityAccess: mockHasEntityAccess }));
 
-vi.mock('~/utils/delivery-worker', () => ({ resolveDownloadUrl: mockResolveDownloadUrl }));
+vi.mock('~/utils/delivery-worker', async (importOriginal) => ({
+  ...(await importOriginal<typeof DeliveryWorker>()),
+  resolveDownloadUrl: mockResolveDownloadUrl,
+}));
 
 const { mockGetGetUrlByKey } = vi.hoisted(() => ({ mockGetGetUrlByKey: vi.fn() }));
-vi.mock('~/utils/s3-utils', () => ({ getGetUrlByKey: mockGetGetUrlByKey }));
+vi.mock('~/utils/s3-utils', async (importOriginal) => ({
+  parseKey: (await importOriginal<typeof S3Utils>()).parseKey,
+  getGetUrlByKey: mockGetGetUrlByKey,
+}));
 
 const TEST_USER = { id: 4242, isModerator: false };
 
@@ -32,6 +40,7 @@ vi.mock('~/server/utils/endpoint-helpers', () => ({
 import handler from '~/pages/api/download/vault/[vaultItemId]';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 const mockVaultItemFindUnique = dbMock.dbRead.vaultItem.findUnique;
 const mockModelVersionFindUnique = dbMock.dbRead.modelVersion.findUnique;
 
@@ -62,11 +71,18 @@ const givenModel = (model: { status: string; mode: string | null }) =>
     ...(args.include?.model ? { model } : {}),
   })) as never);
 
+// The storage urls of every weights-locked version's files, as the locked-key read returns them.
+let lockedUrls: string[] = [];
+
 describe('/api/download/vault/[vaultItemId] — a taken-down model', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     TEST_USER.isModerator = false;
     setEnv({ S3_VAULT_BUCKET: 'vault-bucket' });
+    installFakeCacheRedis();
+    lockedUrls = [];
+    dbMock.dbRead.$queryRaw.mockImplementation((async () =>
+      lockedUrls.map((url) => ({ url }))) as never);
     dbMock.dbRead.keyValue.findUnique.mockResolvedValue(null);
     dbMock.dbRead.modelFile.findUnique.mockResolvedValue(null);
     mockGetVaultWithStorage.mockResolvedValue({
@@ -87,6 +103,35 @@ describe('/api/download/vault/[vaultItemId] — a taken-down model', () => {
     mockGetGetUrlByKey.mockImplementation(async (key: string) => ({
       url: `https://example.invalid/${key}`,
     }));
+  });
+
+  it('refuses a weights-locked version to its buyer and to a moderator', async () => {
+    mockModelVersionFindUnique.mockResolvedValue({
+      id: 9,
+      usageControl: 'Download',
+      flags: 128,
+      model: { status: 'Published', mode: null },
+    } as never);
+    for (const isModerator of [false, true]) {
+      TEST_USER.isModerator = isModerator;
+      const { promise, res } = run();
+      await promise;
+      expect(res.status).toHaveBeenCalledWith(503);
+    }
+    expect(mockResolveDownloadUrl).not.toHaveBeenCalled();
+  });
+
+  // docs/features/weights-lock.md: the lock protects the bytes, not the row.
+  it("refuses an unlocked version's vault copy of a locked version's file", async () => {
+    givenModel({ status: 'Published', mode: null });
+    lockedUrls = ['files/model.safetensors'];
+    for (const isModerator of [false, true]) {
+      TEST_USER.isModerator = isModerator;
+      const { promise, res } = run();
+      await promise;
+      expect(res.status).toHaveBeenCalledWith(503);
+    }
+    expect(mockResolveDownloadUrl).not.toHaveBeenCalled();
   });
 
   it("refuses the vault's owner with the same 404 as a file it does not hold", async () => {

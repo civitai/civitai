@@ -19,6 +19,8 @@ import type * as TextModerationService from '~/server/services/text-moderation.s
 import type * as ModeModule from '~/server/services/text-scan/mode';
 import type * as NotificationService from '~/server/services/notification.service';
 import { dbMock, loggingMock } from '~/__tests__/mocks';
+import { constants } from '~/server/common/constants';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { CrucibleSort, NotificationCategory } from '~/server/common/enums';
 import { imageNotRestrictedWhere } from '~/server/common/image-visibility';
 import { crucibleCoverListedWhere } from '~/server/services/crucible-visibility.sql';
@@ -81,6 +83,7 @@ vi.mock('~/server/services/blocklist.service', async (importOriginal) => ({
 const { activateScheduledCrucibles, createCrucible, getCrucibles } = await import(
   '~/server/services/crucible.service'
 );
+const { createCrucibleHandler } = await import('~/server/controllers/crucible.controller');
 
 // 24 hours is free and the split below is custom, so the customization fee is the whole setup cost.
 const SETUP_FEE = CRUCIBLE_PRIZE_CUSTOMIZATION_COST;
@@ -1098,6 +1101,31 @@ describe('createCrucible — starting images', () => {
     await createCrucible(
       input({ startingImages: [startingImage], startingImageMode: 'enforce', isModerator: true })
     );
+    expect(crucibleCreate.mock.calls[0][0].data.startingImageMode).toBe('enforce');
+  });
+
+  it("treats the system account's scoped key as a creator, a session as a moderator", async () => {
+    const user = { id: constants.system.user.id, isModerator: true };
+    const scopedKey = {
+      apiKeyId: 7,
+      apiKeyType: 'User' as const,
+      subject: { type: 'apiKey' as const, id: 7 },
+      tokenScope: TokenScope.AIServicesRead,
+    };
+    const { userId: _, ...rest } = input({
+      startingImages: [startingImage],
+      startingImageMode: 'enforce',
+    });
+    const create = (credential: object) =>
+      createCrucibleHandler({
+        input: rest,
+        ctx: { user, features: { crucibleStartingImages: true }, ...credential },
+      } as unknown as Parameters<typeof createCrucibleHandler>[0]);
+
+    await expect(create(scopedKey)).rejects.toThrow('Only moderators');
+    expect(crucibleCreate).not.toHaveBeenCalled();
+
+    await create({});
     expect(crucibleCreate.mock.calls[0][0].data.startingImageMode).toBe('enforce');
   });
 

@@ -147,6 +147,7 @@ import {
 } from '~/server/services/bounty.service';
 import { deleteImages } from '~/server/services/image.service';
 import { FEEDBACK_CAPTURE_OWNER_ID } from '@civitai/shared/feedback-capture';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { refundBidsForVersions } from '~/server/services/auction.service';
 import { purgeUserAppStorageForAccountWipe } from '~/server/services/apps/user-storage-purge.service';
 import deleteUserImages from '~/server/api-routes/mod/delete-user-images';
@@ -264,7 +265,8 @@ beforeAll(async () => {
     );
     ALTER TABLE "Model" ADD COLUMN status text NOT NULL DEFAULT 'Published', ADD COLUMN meta jsonb;
     CREATE TABLE "ModelVersion" (
-      id serial PRIMARY KEY, "modelId" int NOT NULL, status text NOT NULL DEFAULT 'Published'
+      id serial PRIMARY KEY, "modelId" int NOT NULL, status text NOT NULL DEFAULT 'Published',
+      flags int NOT NULL DEFAULT 0
     );
   `);
   await holder.db.exec(`
@@ -511,6 +513,20 @@ describe('removeAllContent', () => {
     expect(await remaining(REPORTED)).toEqual(all(0));
     expect(await remaining(BYSTANDER)).toEqual(all(1));
     expect(deleteImages).toHaveBeenNthCalledWith(1, [REPORTED * 100], expect.anything());
+  });
+
+  // A moderator's ToS remedy: the weights lock never blocks one.
+  it('wipes a model whose version has its weights locked', async () => {
+    await holder.db.query(`INSERT INTO "ModelVersion" (id, "modelId", flags) VALUES ($1, $2, $3)`, [
+      MODEL_VERSION(MODEL),
+      MODEL,
+      ModelVersionFlag.WeightsLocked,
+    ]);
+
+    await removeAllContent({ id: CLEAN });
+
+    const left = await holder.db.query(`SELECT id FROM "Model" WHERE id = ${MODEL}`);
+    expect(left.rows).toHaveLength(0);
   });
 
   it('wipes an account banned with a note naming CSAM or NCMEC', async () => {

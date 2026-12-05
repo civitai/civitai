@@ -421,6 +421,23 @@ transcriptions, checked in CI against the real service by
 TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-resource-select.mjs
 ```
 
+## votable-tags
+
+`votable-tags/*.json` hold `tag.getVotableTags` for an image (DESIGN.md §31), written by
+`gen-votable-tags.mjs`: per fixture the instant, the viewer and their music flag, the image-tags cache
+entry (`packed:caches:image-tags:<id>`, as JSON with `$date` markers and as msgpackr-packed base64), the
+viewer's blocked-by field, the statements Node sends (the image's visibility statement, whose text is read
+from `comment-section-route/cases.json`; the image-tags lookup for a miss; the viewer's votes: text,
+arguments, columns and rows) and Node's answer as superjson and devalue, or the NOT_FOUND it throws. The
+arguments, the Kysely texts and getVotableTags' image branch are transcriptions;
+`src/server/services/__tests__/votable-tags.feed-go-golden.test.ts` runs the real handler over the same
+entries and rows at the same instant and requires the same statements and bytes.
+`internal/server/votabletags_golden_test.go` holds feed-go's public route to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-votable-tags.mjs   # from the repo root
+```
+
 ## active-sales
 
 `active-sales/*.json` hold `model.getActiveSales` (DESIGN.md §28), written by `gen-active-sales.mjs`: per
@@ -434,6 +451,42 @@ over the same entries and rows at the same instant and requires the same stateme
 
 ```bash
 TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-active-sales.mjs   # from the repo root
+```
+
+## sticker-placements
+
+`sticker-placements/*.json` hold `placement.getStickerPlacementsAndCounts` (DESIGN.md §30), written by
+`gen-sticker-placements.mjs`: per fixture the input and the viewer, the listing statement Node sends
+(Kysely's text and parameters, and the rows the replica answers with, `data` as Postgres writes a jsonb),
+the cosmetic cache entries the kept-off check reads (`packed:caches:cosmetics2:<id>`, each as JSON with
+`$date` markers and as msgpackr-packed base64), the ids of the two lookups behind it (the cosmetics the
+cache does not answer, the images under a flagged sticker) with their rows, and Node's answer as
+superjson and devalue. The statement is compiled by Kysely; the row parsing, the kept-off rule, the
+counts and the views are transcriptions; `src/server/services/__tests__/sticker-placements.feed-go-golden.test.ts`
+runs the real service over the same rows and entries and requires the same statement, lookups and
+bytes. `internal/server/stickerplacements_golden_test.go` holds feed-go's public route to the same
+fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-sticker-placements.mjs   # from the repo root
+```
+
+## storyline-posts
+
+`storyline-posts/*.json` hold `storyline.getForPosts` (DESIGN.md §29), written by `gen-storyline-posts.mjs`:
+per fixture the instant, the host, the input and the viewer's session levels, the level Node calls the
+service with, the viewer's hidden-preferences hash (`packed:user:<id>:hidden-prefs`, each field
+msgpackr-packed as base64, and as lists), the statements Node sends with `kysely-hot-reads-8` on (the
+four Kysely chapter reads, then the participation statement; text, arguments and the rows the replica
+answers with), and Node's answer as superjson and devalue. The statements, the level, the row assembly
+and the visibility rules are transcriptions;
+`src/server/services/__tests__/storyline-for-posts.feed-go-golden.test.ts` runs the real middleware level
+steps, `storylineReaderLevel` and `getStorylinesForPosts` over the same rows and hash at the same instant
+and requires the same level, statements and bytes. `internal/server/storylineposts_golden_test.go` holds
+feed-go's public route to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-storyline-posts.mjs   # from the repo root
 ```
 
 ## engaged-models

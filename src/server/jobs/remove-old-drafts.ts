@@ -8,6 +8,7 @@ import {
   draftKeptSql,
   draftModeratedSql,
   draftReportTiedSql,
+  draftWeightsLockedSql,
 } from '~/server/common/draft-keep';
 import { deregisterFileLocationsBatch } from '~/utils/storage-resolver';
 import { chunk } from 'lodash-es';
@@ -18,6 +19,7 @@ const draftKept = Prisma.raw(draftKeptSql('m'));
 const draftModerated = Prisma.raw(draftModeratedSql('m'));
 const draftReportTied = Prisma.raw(draftReportTiedSql('m'));
 const draftHoldsPublishedDataset = Prisma.raw(draftHoldsPublishedDatasetSql('m'));
+const draftWeightsLocked = Prisma.raw(draftWeightsLockedSql('m'));
 
 /**
  * The reaping schedule now lives in `src/server/common/draft-reaping.ts` and is
@@ -261,20 +263,33 @@ export const removeOldDrafts = createJob('remove-old-drafts', '43 2 * * *', asyn
       const notDeleted = deletable.filter((id) => !deletedSet.has(id));
       if (notDeleted.length > 0) {
         await dbWrite.$queryRaw<
-          { id: number; moderated: boolean; reportTied: boolean; holdsDataset: boolean }[]
+          {
+            id: number;
+            moderated: boolean;
+            reportTied: boolean;
+            holdsDataset: boolean;
+            weightsLocked: boolean;
+          }[]
         >`
           SELECT m.id, ${draftModerated} AS moderated, ${draftReportTied} AS "reportTied",
-                 ${draftHoldsPublishedDataset} AS "holdsDataset"
+                 ${draftHoldsPublishedDataset} AS "holdsDataset",
+                 ${draftWeightsLocked} AS "weightsLocked"
           FROM "Model" m WHERE m.id = ANY(${notDeleted}) ORDER BY m.id
         `.then(
           (rows) => {
             const moderated = rows.filter((r) => r.moderated).map((r) => r.id);
-            // A report outranks a held dataset, so `reportedCount` counts every report-tied draft.
+            // A report outranks a held dataset or a lock, so `reportedCount` counts every
+            // report-tied draft.
             const reported = rows
-              .filter((r) => !r.moderated && (r.reportTied || !r.holdsDataset))
+              .filter(
+                (r) => !r.moderated && (r.reportTied || (!r.holdsDataset && !r.weightsLocked))
+              )
               .map((r) => r.id);
             const holdsDataset = rows
               .filter((r) => !r.moderated && !r.reportTied && r.holdsDataset)
+              .map((r) => r.id);
+            const weightsLocked = rows
+              .filter((r) => !r.moderated && !r.reportTied && !r.holdsDataset && r.weightsLocked)
               .map((r) => r.id);
             reportedCount += reported.length;
             // Model ids only: the same kept drafts come up every night.
@@ -292,6 +307,13 @@ export const removeOldDrafts = createJob('remove-old-drafts', '43 2 * * *', asyn
                 message:
                   "Kept old draft models holding a published version's only training dataset",
                 modelIds: holdsDataset,
+              });
+            if (weightsLocked.length > 0)
+              logToAxiom({
+                type: 'info',
+                name: 'remove-old-drafts',
+                message: 'Kept old draft models with a weights-locked version',
+                modelIds: weightsLocked,
               });
             if (reported.length > 0)
               logToAxiom({

@@ -179,6 +179,54 @@ describe.each([BlockedReason.Moderated, BlockedReason.CSAM, BlockedReason.TOS, '
   }
 );
 
+describe('getChapter decides a panel on its image row as read, not the viewer view of it', () => {
+  // Scanned with a reason the owner may not see: the viewer view reads as unblocked.
+  const blockedScanned = { ...blockedImage(BlockedReason.TOS), nsfwLevel: NsfwLevel.PG };
+  const sourceOf = async (viewer: typeof MODERATOR, image: object = blockedScanned) => {
+    dbMock.dbWrite.comicProject.findUnique.mockResolvedValue({ id: 3, userId: OWNER } as never);
+    dbMock.dbWrite.comicChapter.findUnique.mockResolvedValue({
+      projectId: 3,
+      position: 0,
+      panels: [
+        {
+          id: 7,
+          imageUrl: 'panel-key',
+          image: { ...image },
+          metadata: { sourceImageUrl: 'source-key' },
+        },
+      ],
+    } as never);
+    dbMock.dbWrite.image.findMany.mockResolvedValue([
+      { url: 'source-key', ...cleanImage },
+    ] as never);
+    const { panels: returned } = await callerFor(viewer).getChapter({
+      projectId: 3,
+      chapterPosition: 0,
+    });
+    return returned[0].metadata;
+  };
+
+  it('gives the uploader no source image of a panel the block refuses them', async () => {
+    expect(await sourceOf(UPLOADER)).toEqual({ hasSourceImage: true });
+  });
+
+  it('gives a moderator the source image (control)', async () => {
+    expect(await sourceOf(MODERATOR)).toEqual({
+      hasSourceImage: true,
+      sourceImageUrl: 'source-key',
+    });
+  });
+
+  // Deliberate: the reader is not where moderators review Blocked-rated media, and on this path
+  // failing closed is the requirement. Do not restore the source image for moderators here
+  // without that review moving into the reader.
+  it('gives a moderator no source image of a panel rated Blocked (fail-closed by decision)', async () => {
+    expect(await sourceOf(MODERATOR, { ...cleanImage, nsfwLevel: NsfwLevel.Blocked })).toEqual({
+      hasSourceImage: true,
+    });
+  });
+});
+
 describe('a moderator keeps the media of a blocked image not rated Blocked', () => {
   const blockedPg = { ...blockedImage(BlockedReason.Moderated), nsfwLevel: NsfwLevel.PG };
   // Fresh rows per read: the withholding writes to the panels it is given.

@@ -122,6 +122,27 @@ func rawStmt(sql string, args []any) *stmt {
 	return s
 }
 
+// ImageVisibleOwner runs assertImageVisibleToViewer's statement for `{ id: imageID, userId: viewerID,
+// isModerator: false, ownerSeesHeld: true, music }` (imageVisibleStmt) on db: visible false when it
+// returns no row (Node then answers NOT_FOUND), else the row's userId, the image's owner. Its owner
+// block check is the caller's. Shared by the section read here and tag.getVotableTags
+// (internal/votabletags), whose handler passes the same arguments for a session.
+func ImageVisibleOwner(ctx context.Context, db Querier, imageID, viewerID int, music bool) (ownerID int, visible bool, err error) {
+	sql, args := imageVisibleStmt(imageID, viewerID, music)
+	rows, err := queryMaps(ctx, db, rawStmt(sql, args))
+	if err != nil {
+		return 0, false, err
+	}
+	if len(rows) == 0 {
+		return 0, false, nil
+	}
+	owner, err := toInt(rows[0]["userId"])
+	if err != nil {
+		return 0, false, fmt.Errorf("commentv3: image userId: %w", err)
+	}
+	return owner, true, nil
+}
+
 // assertReadable is assertSectionReadable for the request: nil and the entity's owner when the
 // viewer may read the section, else a hand-back (Node answers NOT_FOUND).
 //
@@ -131,17 +152,12 @@ func rawStmt(sql string, args []any) *stmt {
 func assertReadable(ctx context.Context, db Querier, req Request) (ownerID int, err error) {
 	switch req.Input.Entity.Type {
 	case "image":
-		sql, args := imageVisibleStmt(req.Input.Entity.ID, req.ViewerID, req.Music)
-		rows, err := queryMaps(ctx, db, rawStmt(sql, args))
+		owner, visible, err := ImageVisibleOwner(ctx, db, req.Input.Entity.ID, req.ViewerID, req.Music)
 		if err != nil {
 			return 0, err
 		}
-		if len(rows) == 0 {
+		if !visible {
 			return 0, fallback.New(ReasonImageNotVisible)
-		}
-		owner, err := toInt(rows[0]["userId"])
-		if err != nil {
-			return 0, fmt.Errorf("commentv3: image userId: %w", err)
 		}
 		return owner, nil
 	case "model":

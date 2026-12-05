@@ -5,6 +5,7 @@ import { withAxiom } from '@civitai/next-axiom';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import type { SessionUser } from '~/types/session';
 import { getSessionFromBearerToken } from '~/server/auth/bearer-token';
+import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 import {
   submitVersionParseErrorMessage,
   submitVersionSchema,
@@ -234,7 +235,8 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     const result = await submitVersion({
       bundleBuffer,
       submittedByUserId: user.id,
-      submitterIsModerator: !!user.isModerator,
+      // Moderator overrides (another owner's app) only through a key withModeratorRightsFor spares.
+      submitterIsModerator: !!withModeratorRightsFor(user, session)?.isModerator,
       // #4059 — pass the client's provenance CLAIM through untouched. Absent
       // stays absent; the service must not invent a value.
       sourceCommit: parsed.data.sourceCommit,

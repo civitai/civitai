@@ -7,6 +7,7 @@ import { useCallback, useMemo } from 'react';
 import { FilterButton } from '~/components/Buttons/FilterButton';
 import classes from '~/components/Filters/FeedFilters/FeedFilters.module.scss';
 import { FilterChip } from '~/components/Filters/FilterChip';
+import { fitDropdownStyle, fitPopoverMiddlewares } from '~/components/Filters/fitPopover';
 import { StagedFiltersFooter } from '~/components/Filters/StagedFiltersFooter';
 import { useStagedFilters } from '~/components/Filters/useStagedFilters';
 import { IsClient } from '~/components/IsClient/IsClient';
@@ -267,12 +268,16 @@ export function Model3DFeedFilters({ ...groupProps }: GroupProps) {
           onChange={(next) => {
             if (!next) close();
           }}
-          middlewares={{ flip: true, shift: true }}
+          middlewares={fitPopoverMiddlewares}
           withinPortal
         >
           <Popover.Target>{target}</Popover.Target>
-          <Popover.Dropdown maw={468} p={0} w="100%">
-            <ScrollArea.Autosize type="hover" mah={'calc(90vh - var(--header-height) - 156px)'}>
+          <Popover.Dropdown maw={468} p={0} w="100%" style={fitDropdownStyle}>
+            <ScrollArea.Autosize
+              mih={0}
+              type="hover"
+              mah={'calc(90vh - var(--header-height) - 156px)'}
+            >
               {dropdownBody}
             </ScrollArea.Autosize>
             {dropdownFooter}

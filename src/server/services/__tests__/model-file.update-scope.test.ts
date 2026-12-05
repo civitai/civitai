@@ -4,6 +4,7 @@ import type * as CacheHelpers from '~/server/utils/cache-helpers';
 import type * as StorageResolver from '~/utils/storage-resolver';
 import type * as TrainingDataRestricted from '~/server/services/training-data-restricted.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 
 /**
@@ -67,6 +68,9 @@ vi.mock('~/server/services/training-data-restricted.service', async (importOrigi
 }));
 beforeEach(() => {
   mockVersionHasStudioDataset.mockImplementation(async () => false);
+  // No version is weights-locked unless a test says so.
+  installFakeCacheRedis();
+  dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
 });
 
 import { createFile, updateFile } from '~/server/services/model-file.service';
@@ -564,7 +568,7 @@ describe('training data once training has started', () => {
 
     const lock = tx.$queryRaw.mock.calls.find((call) => sqlOf(call).includes('FOR UPDATE'));
     expect(lock && sqlOf(lock)).toBe(
-      'SELECT status, "trainingStatus" FROM "ModelVersion" WHERE id = ?::int FOR UPDATE'
+      'SELECT status, "trainingStatus", flags FROM "ModelVersion" WHERE id = ?::int FOR UPDATE'
     );
     expect(lock?.slice(1)).toEqual([10]);
     expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
