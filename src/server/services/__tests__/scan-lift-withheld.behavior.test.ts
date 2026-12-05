@@ -428,6 +428,21 @@ describe.each(WEBHOOKS)('a scan verdict from $name', (log) => {
     expect(dbCalls()).toBe(0);
   });
 
+  it('runs the lift side effects for the same image when its verdict lands (control)', async () => {
+    await holder.db.query(
+      `INSERT INTO "Image" (id, url, "userId", ingestion, "nsfwLevel") VALUES ($1, $2, $3, 'Scanned', 16)`,
+      [IMAGE, URL, OWNER]
+    );
+    const image = { id: IMAGE, userId: OWNER, type: 'image', postId: null } as unknown as ScanImage;
+
+    const outcome = await scan(log, { ingestion: 'Scanned', nsfwLevel: 16, needsReview: null });
+    vi.clearAllMocks();
+    await applyIngestionSideEffects({ image, outcome });
+
+    expect(outcome.refused).toBeUndefined();
+    expect(dbCalls()).toBeGreaterThan(0);
+  });
+
   it('still refuses the lift when filling the missing hash fails', async () => {
     await holder.db.exec(`
       INSERT INTO "Image" (id, url, "userId", ingestion, "nsfwLevel", "needsReview")
@@ -493,11 +508,41 @@ describe('the side effects of a refused scan verdict', () => {
     expect(dbCalls()).toBe(0);
   });
 
-  it('follows a refused verdict that tightened the row into search and its post', async () => {
-    await applyIngestionSideEffects({
-      image,
-      outcome: { ...refused, tightened: { minor: true } },
-    } as never);
-    expect(dbCalls()).toBeGreaterThan(0);
+  // No song, model, article or comic shows the image.
+  beforeEach(() => {
+    vi.mocked(dbMock.dbWrite.$queryRaw).mockResolvedValue([] as never);
+  });
+
+  const queried = (fragment: string) =>
+    dbMock.dbWrite.$queryRaw.mock.calls.some(([strings]) =>
+      (strings as unknown as string[]).join('').includes(fragment)
+    );
+  const tighten = (minor: boolean) =>
+    applyIngestionSideEffects({ image, outcome: { ...refused, tightened: { minor } } } as never);
+  // The images index is retired; the search Update reaches the database through the songs queue.
+  const SEARCH_UPDATE = 'SELECT id, type::text FROM "Image"';
+  // A written minor flag requeues the models showing the image without first reading the flag.
+  const MINOR_REQUEUE = 'FROM "ModelVersionShowcaseItem"';
+  const LEVEL_ONLY_READ = 'AND minor';
+
+  it.each([true, false])(
+    'queues the search update for a refused verdict that tightened the row (minor %s)',
+    async (minor) => {
+      await tighten(minor);
+      expect(queried(SEARCH_UPDATE)).toBe(true);
+    }
+  );
+
+  it('requeues the documents showing the image when the tightening set the minor flag', async () => {
+    await tighten(true);
+    expect(queried(MINOR_REQUEUE)).toBe(true);
+    expect(queried(LEVEL_ONLY_READ)).toBe(false);
+  });
+
+  it('only checks the stored minor flag when the tightening raised the level alone', async () => {
+    await tighten(false);
+    expect(queried(LEVEL_ONLY_READ)).toBe(true);
+    expect(queried(MINOR_REQUEUE)).toBe(false);
+    expect(queried('FROM "Article"')).toBe(true);
   });
 });
