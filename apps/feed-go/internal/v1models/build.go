@@ -680,7 +680,7 @@ func fileShowSfwFace(regionRestricted, redHost bool) bool {
 	return regionRestricted || !redHost
 }
 
-// showsSfwFace is showsSfwFace: a level with no mature bits.
+// Port of Node showsSfwFace.
 func showsSfwFace(level int) bool {
 	return level != 0 && level&browsing.NSFWLevels == 0
 }

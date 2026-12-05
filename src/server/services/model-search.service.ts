@@ -368,20 +368,22 @@ export async function runModelSearch(
   const preferredFormat = { metadata: user?.filePreferences };
 
   const modelIds = orderedItems.map((m) => m.id);
-  const fileServed = await getServedModelNames(
-    modelIds,
-    apiModelFaceSite(fileShowSfwFace),
-    fileShowSfwFace
-  );
   // The items carry the names the response's face serves; files named under the stored face
   // while the response serves .com's need the stored ones.
-  const stored = showSfwFace && !fileShowSfwFace ? await readStoredNames(modelIds) : undefined;
-
-  const listed = await trainingDataListing(
-    dbRead,
-    orderedItems.flatMap((m) => m.modelVersions),
-    { redCapable }
-  );
+  const [fileServed, stored, listed] = await Promise.all([
+    getServedModelNames(modelIds, apiModelFaceSite(fileShowSfwFace), fileShowSfwFace),
+    showSfwFace && !fileShowSfwFace
+      ? readStoredNames(
+          modelIds,
+          orderedItems.flatMap((m) => m.modelVersions.map((v) => v.id))
+        )
+      : undefined,
+    trainingDataListing(
+      dbRead,
+      orderedItems.flatMap((m) => m.modelVersions),
+      { redCapable }
+    ),
+  ]);
   const shaped = orderedItems.map(({ modelVersions, tagsOnModels, user: modelUser, ...model }) => ({
     ...model,
     mode: model.mode == null ? undefined : model.mode,
@@ -479,14 +481,17 @@ export async function runModelSearch(
   return { items: shaped, nextCursor };
 }
 
-async function readStoredNames(modelIds: number[]) {
+async function readStoredNames(modelIds: number[], versionIds: number[]) {
   const rows = modelIds.length
     ? await dbRead.model.findMany({
         where: { id: { in: modelIds } },
         select: {
           id: true,
           name: true,
-          modelVersions: { select: { id: true, name: true, trainedWords: true } },
+          modelVersions: {
+            where: { id: { in: versionIds } },
+            select: { id: true, name: true, trainedWords: true },
+          },
         },
       })
     : [];
