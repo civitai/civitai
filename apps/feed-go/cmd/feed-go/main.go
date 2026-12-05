@@ -31,6 +31,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/commentv3"
 	"github.com/civitai/civitai/apps/feed-go/internal/config"
 	"github.com/civitai/civitai/apps/feed-go/internal/dbpool"
+	"github.com/civitai/civitai/apps/feed-go/internal/donationgoal"
 	"github.com/civitai/civitai/apps/feed-go/internal/engagedmodels"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
@@ -1249,6 +1250,11 @@ func run(log *slog.Logger) error {
 		// per id count would crowd the statement cache); it writes nothing.
 		EngagedModels:      &engagedmodels.Deps{Replica: engagedmodels.Unprepared(pool)},
 		ServeEngagedModels: cfg.ServeEngagedModels,
+		// modelVersion.donationGoal reads the visibility row, the public donation-goal cache (its misses
+		// looked up on the replica with the cache's own statements) and, behind a goal, the paid-access
+		// entry, the owner's settings and membership entry; it writes nothing.
+		DonationGoal:      &donationgoal.Deps{Cache: packed, Replica: pool},
+		ServeDonationGoal: cfg.ServeDonationGoal,
 		// FEED_GO_USER_CREATOR_SERVE_SSR: a page's user.getCreator prefetch, from the same entry.
 		UserCreatorServeSSR: cfg.UserCreatorServeSSR,
 		// FEED_GO_HIDDEN_PREFS_SERVE_SSR: a page's hiddenPreferences.getHidden prefetch, read from the
@@ -1532,6 +1538,7 @@ func run(log *slog.Logger) error {
 	log.Info("public placement.getStickerPlacementsAndCounts", "FEED_GO_SERVE_STICKER_PLACEMENTS", cfg.ServeStickerPlacements)
 	log.Info("public tag.getVotableTags", "FEED_GO_SERVE_VOTABLE_TAGS", cfg.ServeVotableTags, "flag_read", music != nil)
 	log.Info("public user.getEngagedModelsByIds", "FEED_GO_SERVE_ENGAGED_MODELS", cfg.ServeEngagedModels)
+	log.Info("public modelVersion.donationGoal", "FEED_GO_SERVE_DONATION_GOAL", cfg.ServeDonationGoal)
 	log.Info("public model.getResourceSelect", "FEED_GO_RESOURCE_SELECT_SERVE", cfg.ResourceSelectServe,
 		"FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", cfg.ResourceSelectServeOfficialPin,
 		"search configured", rawSearch != nil)

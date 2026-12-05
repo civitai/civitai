@@ -12,6 +12,8 @@ cmd/feed-eval 97
 cmd/feed-go 23
 # activesales: first set without a measured run (tests run in CI only); raise it to the measured value.
 internal/activesales 85
+# donationgoal: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/donationgoal 85
 internal/apipolicy 88
 internal/auth 94
 # authhub: first set without a measured run (tests run in CI only); raise it to the measured value.

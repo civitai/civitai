@@ -111,6 +111,8 @@ func regionServer(t *testing.T, reg *prometheus.Registry, answer bool) (*Server,
 		computeVotableTagsFn:       compute,
 		ServeEngagedModels:         true,
 		computeEngagedModelsFn:     compute,
+		ServeDonationGoal:          true,
+		computeDonationGoalFn:      compute,
 	}
 	return s, computes, up
 }

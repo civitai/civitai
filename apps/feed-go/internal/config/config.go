@@ -163,6 +163,10 @@ type Config struct {
 	// `user.getEngagedModelsByIds` on the public route (DESIGN.md §33). Off, every request there is the
 	// `engaged-models-off` fallback, proxied to the Node app unchanged.
 	ServeEngagedModels bool
+	// ServeDonationGoal is FEED_GO_SERVE_DONATION_GOAL (default off): compute `modelVersion.donationGoal` on
+	// the public route (DESIGN.md §34). Off, every request there is the `donation-goal-off` fallback,
+	// proxied to the Node app unchanged.
+	ServeDonationGoal bool
 	// UserCreatorServeSSR is FEED_GO_USER_CREATOR_SERVE_SSR (default off): answer a page's in-process
 	// `user.getCreator` prefetch on the internal SSR serve endpoint (DESIGN.md §26.5). Off, every
 	// request there is the `user-creator-ssr-off` hand-back and the page runs Node's resolver.
@@ -966,6 +970,7 @@ func Load() (*Config, error) {
 		ServeStickerPlacements:           boolEnv("FEED_GO_SERVE_STICKER_PLACEMENTS", false),
 		ServeVotableTags:                 boolEnv("FEED_GO_SERVE_VOTABLE_TAGS", false),
 		ServeEngagedModels:               boolEnv("FEED_GO_SERVE_ENGAGED_MODELS", false),
+		ServeDonationGoal:                boolEnv("FEED_GO_SERVE_DONATION_GOAL", false),
 		UserCreatorServeSSR:              boolEnv("FEED_GO_USER_CREATOR_SERVE_SSR", false),
 		HiddenPrefsServeSSR:              boolEnv("FEED_GO_HIDDEN_PREFS_SERVE_SSR", false),
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),
