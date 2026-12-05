@@ -156,8 +156,8 @@ describe('the event page celebration board', () => {
     expect(page.getByRole('link', { name: 'View all' }).all()).toHaveLength(0);
   });
 
-  // The server gates getLeaderboard, getMyRanks and getRoster to opted-in viewers, so a board
-  // already on screen must refetch when the switch flips, or it keeps showing the old answer.
+  // Opting in or out changes what these boards return to the viewer (civitai/civitai#11748 gates
+  // them to opted-in viewers), so a board already on screen must refetch when the switch flips.
   test('refetches the boards when the switch flips', async () => {
     let optedIn = false;
     wire = installTrpcWire({
