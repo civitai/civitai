@@ -26,6 +26,18 @@ export function withoutImageMetaIf<T extends { meta?: unknown }>(withheld: boole
   return withheld ? ({ ...image, meta: null } as T) : image;
 }
 
+/**
+ * An image feed input without `metaSelect` (each image's full `meta`) when `withheld`; every other
+ * `include` is kept. The feed then answers `meta: null`, as it does when nobody asked for it.
+ */
+export function withoutMetaSelectIf<T extends { include: string[] }>(
+  withheld: boolean,
+  input: T
+): T {
+  if (!withheld || !input.include.includes('metaSelect')) return input;
+  return { ...input, include: input.include.filter((value) => value !== 'metaSelect') } as T;
+}
+
 /** A profile's cover images (shown, default and SFW) without their `meta`. */
 export function withoutProfileCoverMeta<
   P extends {

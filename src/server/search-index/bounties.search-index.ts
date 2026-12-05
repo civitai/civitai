@@ -341,7 +341,9 @@ export const bountiesSearchIndex = createSearchIndexUpdateProcessor({
               'mimeType', i."mimeType",
               'scannedAt', i."scannedAt",
               'type', i."type",
-              'meta', CASE WHEN i."hideMeta" THEN NULL ELSE i."meta" END,
+              -- No generation data (prompt, settings): a search hit is served to anyone, signed in
+              -- or not, and no search result renders it (generationDataRequiresLogin).
+              'meta', NULL,
               'generationProcess', i."generationProcess",
               'needsReview', i."needsReview",
               'minor', i."minor",

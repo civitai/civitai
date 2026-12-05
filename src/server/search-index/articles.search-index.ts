@@ -143,7 +143,10 @@ export const transformData = async ({
               // the article's true rating whenever content images, userNsfwLevel,
               // or the moderation floor raised it above the cover's own level.
               nsfwLevel: Math.max(articleRecord.nsfwLevel ?? 0, coverImage.nsfwLevel ?? 0),
-              meta: coverImage.meta as ImageMetaProps,
+              // No generation data (prompt, settings): a search hit is served to anyone, signed in
+              // or not, and no search result renders it. `generationDataRequiresLogin` withholds it
+              // from signed-out viewers everywhere else.
+              meta: null as ImageMetaProps | null,
               tags: coverImage.tags.map((x) => x.tag),
             }
           : undefined,

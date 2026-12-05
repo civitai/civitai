@@ -15,13 +15,30 @@ import {
 import { moderatorProcedure, protectedProcedure, publicProcedure, router } from '~/server/trpc';
 import { getAllowedAccountTypes } from '~/server/utils/buzz-helpers';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { withoutImageMetaIf } from '~/server/utils/generation-data-access';
+import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
 
 export const purchasableRewardRouter = router({
   getPaged: publicProcedure
     .meta({ requiredScope: TokenScope.CollectionsRead })
     .input(getPaginatedPurchasableRewardsSchema)
-    .query(({ input, ctx }) => {
-      return getPaginatedPurchasableRewards({ ...input, userId: ctx?.user?.id });
+    .query(async ({ input, ctx }) => {
+      const page = await getPaginatedPurchasableRewards({ ...input, userId: ctx?.user?.id });
+      // `generationDataRequiresLogin`: a signed-out viewer's covers carry no `meta`. Only a
+      // signed-out answer is edge-cached here (createContext).
+      const withheld = generationDataSignInRequired({
+        signedIn: !!ctx.user,
+        features: ctx.features,
+      });
+      if (!withheld) return page;
+      return {
+        ...page,
+        items: page.items.map((item) =>
+          item.coverImage
+            ? { ...item, coverImage: withoutImageMetaIf(true, item.coverImage) }
+            : item
+        ),
+      };
     }),
   getModeratorPaged: moderatorProcedure
     .input(getPaginatedPurchasableRewardsModeratorSchema)

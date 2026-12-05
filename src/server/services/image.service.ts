@@ -46,7 +46,7 @@ import {
 import { ingestionResolveRefusal } from '@civitai/shared/image-ingestion';
 import { mirrorBlockedHashesSql, NEWEST_BLOCKLIST_ROW_SQL } from '@civitai/shared/held-media';
 import { randomUUID } from 'crypto';
-import { chunk, isEqual, partition, truncate, uniq, uniqBy } from 'lodash-es';
+import { chunk, isEqual, partition, uniq, uniqBy } from 'lodash-es';
 import {
   MINOR_QUEUE_REVIEW_DETAILS,
   MINOR_REVIEW_QUEUE,
@@ -88,7 +88,7 @@ import {
   type FeedPrimaryRoute,
 } from '~/server/services/feed-primary.service';
 import { parseFeedCursor } from '~/server/common/feed-cursor';
-import { CacheTTL, constants } from '~/server/common/constants';
+import { CacheTTL } from '~/server/common/constants';
 import {
   hasBlockMarker,
   hasBlockMarkerSql,
@@ -7237,13 +7237,10 @@ export const updateEntityImages = async ({
 };
 
 export async function get404Images() {
-  const imagesRaw = await dbRead.$queryRaw<
-    { url: string; username: string; meta: ImageMetaProps | null }[]
-  >`
+  const imagesRaw = await dbRead.$queryRaw<{ url: string; username: string }[]>`
     SELECT
       u.username,
-      i.url,
-      CASE WHEN i."hideMeta" THEN NULL ELSE i.meta END AS meta
+      i.url
     FROM "CollectionItem" ci
     JOIN "Image" i ON i.id = ci."imageId"
     LEFT JOIN "Post" p ON p.id = i."postId"
@@ -7259,10 +7256,13 @@ export async function get404Images() {
       AND ci.status = 'ACCEPTED';
   `;
 
-  const images = Object.values(imagesRaw).map(({ meta, username, url }) => {
-    const alt = truncate(meta?.prompt, { length: constants.altTruncateLength });
-    return [username, url, alt];
-  });
+  // The alt text names the entry, not its prompt: the answer is edge-cached for every caller, and
+  // `generationDataRequiresLogin` withholds generation data from a signed-out viewer.
+  const images = Object.values(imagesRaw).map(({ username, url }) => [
+    username,
+    url,
+    `404 Contest entry by ${username}`,
+  ]);
 
   return images;
 }

@@ -15,6 +15,9 @@ import {
   HEAVY_REQUEST_CONCURRENCY,
 } from '~/server/utils/request-bulkhead';
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
+import { getFeatureFlags } from '~/server/services/feature-flags.service';
+import { checkPublicApiRateLimit } from '~/server/utils/public-api-rate-limit';
+import { generationDataGateActive } from '~/shared/utils/generation-data-access';
 import {
   beginFeedGoShadowV1Images,
   captureFeedGoShadowV1Images,
@@ -149,6 +152,26 @@ async function handleImagesRequest(req: NextApiRequest, res: NextApiResponse) {
       withTags,
       ...data
     } = reqParams.data;
+
+    // `generationDataRequiresLogin`: `withMeta` stays part of this API, but while the flag is on a
+    // request for it is rate-limited, per user for a signed-in or keyed caller and per IP (stricter)
+    // otherwise. Without `withMeta`, or with the flag off, nothing is counted.
+    if (withMeta) {
+      const features = getFeatureFlags({ user: session?.user, req });
+      if (generationDataGateActive(features)) {
+        const rateLimit = await checkPublicApiRateLimit({
+          req,
+          family: 'images-meta',
+          userId: session?.user?.id,
+        });
+        if (!rateLimit.allowed) {
+          res.setHeader('Retry-After', String(rateLimit.retryAfterSeconds));
+          res.setHeader('Cache-Control', 'no-store');
+          return res.status(429).json({ error: 'Rate limit exceeded, please retry shortly.' });
+        }
+      }
+    }
+
     let skip: number | undefined;
     const usingPaging = page && !cursor;
     if (usingPaging) {
