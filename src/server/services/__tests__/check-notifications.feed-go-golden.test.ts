@@ -80,6 +80,10 @@ const state = vi.hoisted(() => {
   };
 });
 
+// The REAL shared notifications client (setup.ts stubs it for every file): its only fake is fetch,
+// below, at the loopback endpoint above.
+vi.mock('~/server/notifications/client', async (importOriginal) => importOriginal());
+
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
   isFlipt: vi.fn(async (flag: string) => {
