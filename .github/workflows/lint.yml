@@ -2302,7 +2302,10 @@ jobs:
     needs: [full-ci-status-pending, unit, component, component-ledger]
     runs-on: ubuntu-latest
     if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.pr != '' }}
+    # `actions: read`: when this run was cancelled, it reads its own start time to tell a newer
+    # run's status from an older one (the step below).
     permissions:
+      actions: read
       statuses: write
     timeout-minutes: 3
     steps:
@@ -2326,15 +2329,25 @@ jobs:
           set -uo pipefail
           if ! [[ "$PR" =~ ^[0-9]+$ ]]; then echo "::warning::the pr input is not a PR number; no status posted"; exit 0; fi
           read -r state description < <(node scripts/ci/full-ci-status.mjs "$UNIT" "$COMPONENT" "$COMPONENT_LEDGER")
-          # A cancelled run was usually replaced by a newer dispatch: post `error` only while the
-          # newest `full-ci / unit` status on this commit is still this run's, so it never
-          # overwrites the newer run's `pending`.
+          # A cancelled run was usually replaced by a newer dispatch: post `error` unless the
+          # newest `full-ci / unit` status on this commit is another run's AND was posted after
+          # this run started, so it never overwrites the newer run's `pending`. A status from
+          # before this run started is not newer: above all full-ci.yml's own "waiting for the PR
+          # checks" pending, which this run's `pending` job would have replaced had it posted
+          # before the cancel, and which would otherwise stay pending for good. When either time
+          # cannot be read, it does not post (the old rule).
           if [ "$state" = error ]; then
             latest=$(gh api "repos/$REPO/commits/$SHA/statuses?per_page=100" \
-              --jq '[.[] | select(.context == "full-ci / unit")][0].target_url // ""' || echo "$RUN_URL")
-            if [ -n "$latest" ] && [ "$latest" != "$RUN_URL" ]; then
-              echo "A newer run owns full-ci / unit on this commit ($latest); not posting error."
-              exit 0
+              --jq '[.[] | select(.context == "full-ci / unit")][0] | "\(.target_url // "") \(.created_at // "")"' || echo "$RUN_URL")
+            url=${latest%% *}
+            at=""; [[ "$latest" == *" "* ]] && at=${latest#* }
+            if [ -n "$url" ] && [ "$url" != "$RUN_URL" ]; then
+              started=$(gh api "repos/$REPO/actions/runs/${RUN_URL##*/}" --jq '.run_started_at // ""' || echo "")
+              if [ -z "$at" ] || [ -z "$started" ] || ! [[ "$at" < "$started" ]]; then
+                echo "A newer run owns full-ci / unit on this commit ($url, $at; this run started $started); not posting error."
+                exit 0
+              fi
+              echo "The newest full-ci / unit ($url, $at) predates this run ($started): replacing it with error."
             fi
           fi
           gh api -X POST "repos/$REPO/statuses/$SHA" -f "state=$state" -f "context=full-ci / unit" \

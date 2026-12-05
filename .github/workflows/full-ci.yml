@@ -30,16 +30,21 @@ name: Full CI on label
 #   no PR Lint run     after 5 minutes, dispatch as before (lint.yml's paths filter skips a
 #                      docs-only PR, so there may be nothing to wait for).
 #   API errors         three in a row: dispatch as before (fails open).
+#   PR closed          no dispatch; `error` (so a reopened PR shows no pending nothing replaces).
 #
 # While it waits, `full-ci / unit` is `pending` on the commit it waits on ("waiting for the PR
 # checks"); lint.yml's dispatched run then posts its own pending and the verdict over it. A run
 # that is cancelled or fails before lint.yml takes over replaces its own pending with `error`
 # (the last step), never a newer run's.
 #
-# WHAT THE WAIT COSTS: the waiting job holds one GitHub-hosted runner while it polls (every 30 s,
-# three API calls a poll). The pull_request Lint run takes about 5.5 min at the median and 10 at
-# p90 (60 recent successful runs), so a wait is roughly 0.1 to 0.2 job-hours, under 15% of the
-# ~1.6 job-hours of shards a single skipped dispatch saves.
+# WHAT THE WAIT COSTS: the waiting job holds one GitHub-hosted runner while it polls. The
+# pull_request Lint run takes about 5.5 min at the median and 10 at p90 (60 recent successful
+# runs), so a wait is roughly 0.1 to 0.2 job-hours, under 15% of the ~1.6 job-hours of shards a
+# single skipped dispatch saves. API: GITHUB_TOKEN requests share one hourly budget per
+# repository with every other workflow, so the gate polls every 60 s with ONE call (the Lint runs
+# on the commit; the PR every 5th poll and once the run completes, the jobs only then), all
+# conditional (a 304 is not counted): at most ~72 counted requests an hour per waiting gate. It
+# prints `x-ratelimit-remaining` every poll.
 #
 # ONE WAITING RUN PER PR: the workflow's concurrency group is per PR (for the `full-ci` label
 # only; any other label gets a group of its own, so it never cancels a waiting run), with

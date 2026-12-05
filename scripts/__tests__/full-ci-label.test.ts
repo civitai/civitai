@@ -16,7 +16,14 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { CONTEXT, FAST_CHECKS, clearPending, decideChecks, gate } from '../ci/full-ci-gate.mjs';
+import {
+  CONTEXT,
+  FAST_CHECKS,
+  clearPending,
+  decideChecks,
+  gate,
+  main,
+} from '../ci/full-ci-gate.mjs';
 import { fullCiStatus } from '../ci/full-ci-status.mjs';
 import { SUITES } from '../ci/lint-dispatch-passed.mjs';
 import { BATCH_WORKFLOWS, dispatchArgs } from '../ci/unit-batched.mjs';
@@ -500,10 +507,11 @@ describe('the full-ci label', () => {
     });
 
     it.each([
-      ['pending', pending],
-      ['verdict', verdict],
-    ])('%s: statuses write only, SHA and PR through env, nothing interpolated', (_n, job) => {
-      expect(job.permissions).toEqual({ statuses: 'write' });
+      ['pending', pending, { statuses: 'write' }],
+      // `actions: read`: a cancelled run reads its own start time (the newer-status rule below).
+      ['verdict', verdict, { actions: 'read', statuses: 'write' }],
+    ])('%s: least permissions, SHA and PR through env, nothing interpolated', (_n, job, perms) => {
+      expect(job.permissions).toEqual(perms);
       expect(job['continue-on-error']).toBeUndefined();
       const step = (job.steps ?? []).find((st) => typeof st.run === 'string');
       expect(step?.run).not.toContain('${{');
@@ -527,6 +535,7 @@ describe('the full-ci label', () => {
           `printf '%s\\n' "$*" >> '${log}'`,
           'case "$*" in',
           '  *"/commits/"*"/statuses"*) printf "%s" "$LATEST" ;;',
+          '  *"/actions/runs/"*) printf "%s" "$STARTED" ;;',
           'esac',
           '',
         ].join('\n')
@@ -548,6 +557,7 @@ describe('the full-ci label', () => {
             PR: '305',
             RUN_URL: RUN,
             LATEST: RUN,
+            STARTED: '',
             ...env,
           },
           stdio: ['ignore', 'ignore', 'pipe'],
@@ -584,6 +594,41 @@ describe('the full-ci label', () => {
         const env = { UNIT: 'cancelled', COMPONENT: 'skipped', COMPONENT_LEDGER: 'skipped' };
         expect(
           runStep(verdict, { ...env, LATEST: 'https://github.com/o/r/actions/runs/78' })
+        ).toEqual([]);
+      });
+
+      // REGRESSION (red at 684ffb6341, which compared target_urls only): full-ci.yml's gate posts
+      // a "waiting for the PR checks" pending, linking ITS run, before it dispatches this one.
+      // When this run is cancelled before its own `pending` job posts, that older pending is the
+      // newest status, and it is not a newer run's: replace it with error, or it stays for good.
+      it('a cancelled run replaces a status posted before it started (the gate pending)', () => {
+        const env = { UNIT: 'cancelled', COMPONENT: 'skipped', COMPONENT_LEDGER: 'skipped' };
+        expect(
+          runStep(verdict, {
+            ...env,
+            LATEST: 'https://github.com/o/r/actions/runs/66 2026-12-05T18:37:54Z',
+            STARTED: '2026-12-05T18:50:00Z',
+          })
+        ).toEqual([post('error', 'Full unit suite cancelled')]);
+      });
+
+      it('a cancelled run posts nothing over a status posted after it started', () => {
+        const env = { UNIT: 'cancelled', COMPONENT: 'skipped', COMPONENT_LEDGER: 'skipped' };
+        for (const at of ['2026-12-05T18:50:01Z', '2026-12-05T18:50:00Z'])
+          expect(
+            runStep(verdict, {
+              ...env,
+              LATEST: `https://github.com/o/r/actions/runs/78 ${at}`,
+              STARTED: '2026-12-05T18:50:00Z',
+            })
+          ).toEqual([]);
+        // Either time unreadable: the old rule, post nothing.
+        expect(
+          runStep(verdict, {
+            ...env,
+            LATEST: 'https://github.com/o/r/actions/runs/66 2026-12-05T18:37:54Z',
+            STARTED: '',
+          })
         ).toEqual([]);
       });
 
@@ -1049,8 +1094,8 @@ describe('full-ci-gate.mjs', () => {
   });
 
   /**
-   * Each PR read starts a new poll; the poll's entry (the last one repeats) answers that read
-   * and the runs/jobs reads after it.
+   * Each poll starts with the run listing, which takes the next entry (the last one repeats);
+   * the PR and jobs reads in that poll answer from the same entry.
    */
   async function drive(polls: Poll[], over: Partial<Parameters<typeof gate>[0]> = {}) {
     let clock = 1_000_000;
@@ -1063,7 +1108,7 @@ describe('full-ci-gate.mjs', () => {
       pr: '7',
       sha: A,
       maxWaitMs: 1500_000,
-      pollMs: 30_000,
+      pollMs: 60_000,
       noRunGraceMs: 300_000,
       now: () => clock,
       sleep: async (ms: number) => {
@@ -1074,21 +1119,21 @@ describe('full-ci-gate.mjs', () => {
       },
       fetchJson: async (p: string) => {
         paths.push(p);
-        if (p === 'repos/o/r/pulls/7') {
-          i++;
-          if (cur().error) throw new Error('HTTP 502');
-          return { state: cur().state ?? 'open', head: { sha: cur().head ?? A } };
-        }
-        const runs = cur().runs ?? [];
         const listed =
           /^repos\/o\/r\/actions\/workflows\/lint\.yml\/runs\?event=pull_request&head_sha=([0-9a-f]{40})&per_page=20$/.exec(
             p
           );
-        if (listed) return { workflow_runs: runs.filter((r) => r.head_sha === listed[1]) };
+        if (listed) {
+          i++;
+          if (cur().error) throw new Error('HTTP 502');
+          return { workflow_runs: (cur().runs ?? []).filter((r) => r.head_sha === listed[1]) };
+        }
+        if (p === 'repos/o/r/pulls/7')
+          return { state: cur().state ?? 'open', head: { sha: cur().head ?? A } };
         const jobs = /^repos\/o\/r\/actions\/runs\/(\d+)\/jobs\?filter=latest&per_page=100$/.exec(
           p
         );
-        if (jobs) return { jobs: runs.find((r) => r.id === Number(jobs[1]))?.jobs };
+        if (jobs) return { jobs: (cur().runs ?? []).find((r) => r.id === Number(jobs[1]))?.jobs };
         throw new Error(`unexpected path ${p}`);
       },
       ...over,
@@ -1097,6 +1142,8 @@ describe('full-ci-gate.mjs', () => {
   }
 
   const WAITING = 'Waiting for the PR checks on this commit to pass before the full suite starts';
+  const LIST_A = `repos/o/r/actions/workflows/lint.yml/runs?event=pull_request&head_sha=${A}&per_page=20`;
+  const PULL = 'repos/o/r/pulls/7';
 
   it('names exactly the four fast checks, each a lint.yml job that runs on pull requests', () => {
     expect(FAST_CHECKS).toEqual([ESL, TT, PKG, REL]);
@@ -1111,8 +1158,8 @@ describe('full-ci-gate.mjs', () => {
     }
   });
 
-  it('dispatches once the fast checks on the head passed, after waiting for them', async () => {
-    const { result, statuses, polls } = await drive([
+  it('dispatches once the PR run on the head completed with the fast checks passed', async () => {
+    const { result, statuses, polls, paths } = await drive([
       { runs: [run(1, A, [done(ESL), going(TT), going(PKG)], 'in_progress')] },
       {
         runs: [run(1, A, [done(ESL), done(TT), going(PKG), going(`${REL} (1/2)`)], 'in_progress')],
@@ -1126,6 +1173,14 @@ describe('full-ci-gate.mjs', () => {
     });
     expect(polls).toBe(3);
     expect(statuses).toEqual([[A, 'pending', WAITING]]);
+    expect(paths).toEqual([
+      LIST_A,
+      PULL,
+      LIST_A,
+      LIST_A,
+      PULL,
+      'repos/o/r/actions/runs/1/jobs?filter=latest&per_page=100',
+    ]);
   });
 
   it('treats checks a draft run skipped as passed', async () => {
@@ -1134,13 +1189,16 @@ describe('full-ci-gate.mjs', () => {
     expect(result.dispatch).toBe(true);
   });
 
-  it('waits while a running run does not list a check yet', async () => {
-    const { result, polls } = await drive([
-      { runs: [run(1, A, [done(ESL), done(TT), done(PKG)], 'in_progress')] },
-      { runs: [run(1, A, greenJobs())] },
-    ]);
-    expect(result.dispatch).toBe(true);
-    expect(polls).toBe(2);
+  // The GITHUB_TOKEN budget is shared by every workflow in the repository: while the PR run is
+  // going, ONE call a poll (the run listing), the PR every 5th poll, never the jobs. 26 polls
+  // in 25 minutes: 26 listings + 6 PR reads, so ~72 counted requests an hour at a 60 s poll.
+  it('reads only the run listing while the run is going, and the PR every 5th poll', async () => {
+    const { paths, polls } = await drive([{ runs: [run(1, A, [going(ESL)], 'in_progress')] }]);
+    expect(polls).toBe(26);
+    expect(paths.filter((p) => p === LIST_A)).toHaveLength(26);
+    expect(paths.filter((p) => p === PULL)).toHaveLength(6);
+    expect(paths).toHaveLength(32);
+    expect(paths.slice(0, 8)).toEqual([LIST_A, PULL, LIST_A, LIST_A, LIST_A, LIST_A, LIST_A, PULL]);
   });
 
   it.each([
@@ -1157,12 +1215,14 @@ describe('full-ci-gate.mjs', () => {
     ]);
   });
 
-  it('stops at a failure without waiting for the checks still running', async () => {
-    const { result, polls } = await drive([
+  it('reads the jobs once the run completed, a failure included', async () => {
+    const { result, polls, paths } = await drive([
       { runs: [run(1, A, [done(ESL, 'failure'), going(TT), going(PKG)], 'in_progress')] },
+      { runs: [run(1, A, [done(ESL, 'failure'), done(TT), done(PKG)])] },
     ]);
     expect(result.dispatch).toBe(false);
-    expect(polls).toBe(1);
+    expect(polls).toBe(2);
+    expect(paths.filter((p) => p.includes('/jobs'))).toHaveLength(1);
   });
 
   it('reads only the newest PR run on the commit', async () => {
@@ -1211,6 +1271,24 @@ describe('full-ci-gate.mjs', () => {
     ]);
   });
 
+  it('sees a moved head at the periodic PR read while the old run still shows running', async () => {
+    const going1 = { head: A, runs: [run(1, A, [going(ESL)], 'in_progress')] };
+    const { result, polls } = await drive([
+      going1,
+      going1,
+      going1,
+      going1,
+      going1,
+      { head: B, runs: [run(1, A, [going(ESL)], 'in_progress'), run(2, B, greenJobs())] },
+    ]);
+    expect(result).toEqual({
+      dispatch: true,
+      sha: B,
+      reason: 'the PR checks on this commit passed',
+    });
+    expect(polls).toBe(7);
+  });
+
   it('does not dispatch the old commit even when its checks passed after the head moved', async () => {
     const { result, statuses } = await drive([
       { head: B, runs: [run(1, A, greenJobs()), run(2, B, [done(ESL, 'failure')])] },
@@ -1235,7 +1313,7 @@ describe('full-ci-gate.mjs', () => {
       reason: 'the PR checks did not finish within 25 min',
     });
     expect(waitedMs).toBe(1500_000);
-    expect(polls).toBe(51);
+    expect(polls).toBe(26);
     expect(statuses[statuses.length - 1]).toEqual([
       A,
       'error',
@@ -1245,7 +1323,7 @@ describe('full-ci-gate.mjs', () => {
 
   it('keeps one deadline across a moved head', async () => {
     const polls: Poll[] = [
-      ...Array.from({ length: 40 }, () => ({
+      ...Array.from({ length: 15 }, () => ({
         head: A,
         runs: [run(1, A, [going(ESL)], 'in_progress')],
       })),
@@ -1264,11 +1342,11 @@ describe('full-ci-gate.mjs', () => {
       sha: A,
       reason: 'no pull_request Lint run on this commit after 300 s: nothing to wait for',
     });
-    expect(polls).toBe(11);
+    expect(polls).toBe(6);
     expect(statuses).toEqual([[A, 'pending', WAITING]]);
     // A run listed for another commit is no run for this one.
     const other = await drive([{ runs: [run(9, B, greenJobs())] }]);
-    expect(other.polls).toBe(11);
+    expect(other.polls).toBe(6);
   });
 
   it('fails open on the third API error in a row, and retries before that', async () => {
@@ -1289,17 +1367,22 @@ describe('full-ci-gate.mjs', () => {
     expect(recovered.result.dispatch).toBe(false);
   });
 
-  it('stops without a dispatch or a verdict when the PR is closed', async () => {
+  // REGRESSION (red at 684ffb6341, which returned without a status): a PR closed while the gate
+  // waits gets `error`, so a reopened PR shows no `pending` that nothing will ever replace.
+  it('posts error and does not dispatch when the PR is closed while waiting', async () => {
     const { result, statuses } = await drive([{ state: 'closed' }]);
-    expect(result).toEqual({ dispatch: false, sha: A, reason: 'the PR is closed' });
-    expect(statuses).toEqual([[A, 'pending', WAITING]]);
+    expect(result).toEqual({ dispatch: false, sha: A, reason: 'the PR was closed while waiting' });
+    expect(statuses).toEqual([
+      [A, 'pending', WAITING],
+      [A, 'error', 'Not run: the PR was closed while waiting. Add the full-ci label again'],
+    ]);
   });
 
   it('asks for the pull_request Lint runs on the commit and the latest attempt of the newest', async () => {
     const { paths } = await drive([{ runs: [run(41, A, greenJobs())] }]);
     expect(paths).toEqual([
-      'repos/o/r/pulls/7',
-      `repos/o/r/actions/workflows/lint.yml/runs?event=pull_request&head_sha=${A}&per_page=20`,
+      LIST_A,
+      PULL,
       'repos/o/r/actions/runs/41/jobs?filter=latest&per_page=100',
     ]);
   });
@@ -1369,6 +1452,161 @@ describe('full-ci-gate.mjs', () => {
 
     it('posts nothing without a commit to clear', async () => {
       expect((await drive2([], '')).did).toBe(false);
+    });
+  });
+  // The CLI itself (full-ci.yml runs `node scripts/ci/full-ci-gate.mjs [clear-pending]`): its
+  // $GITHUB_OUTPUT lines are what the dispatch step's `if` reads, so they are pinned exactly.
+  describe('main', () => {
+    const RUN_URL = 'https://github.com/o/r/actions/runs/99';
+    type Call = { method: string; path: string; headers: Record<string, string>; body?: string };
+    type Answer = { status?: number; body?: unknown; etag?: string };
+
+    /** A fake `fetch`: `answer` picks the reply for each call; every call is recorded. */
+    const fakeFetch = (answer: (c: Call, n: number) => Answer) => {
+      const calls: Call[] = [];
+      const impl = async (url: string | URL | Request, init?: RequestInit) => {
+        const c: Call = {
+          method: init?.method ?? 'GET',
+          path: String(url).replace('https://api.example/', ''),
+          headers: (init?.headers ?? {}) as Record<string, string>,
+          body: typeof init?.body === 'string' ? init.body : undefined,
+        };
+        calls.push(c);
+        const a = answer(c, calls.filter((x) => x.path === c.path).length);
+        const headers: Record<string, string> = { 'x-ratelimit-remaining': '4321' };
+        if (a.etag) headers.etag = a.etag;
+        const status = a.status ?? 200;
+        return new Response(status === 304 ? null : JSON.stringify(a.body ?? {}), {
+          status,
+          headers,
+        });
+      };
+      return { calls, impl: impl as typeof fetch };
+    };
+
+    const tmp = mkdtempSync(path.join(tmpdir(), 'full-ci-gate-main-'));
+    afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+    let n = 0;
+    const files = () => {
+      n++;
+      const output = path.join(tmp, `out-${n}`);
+      const state = path.join(tmp, `state-${n}`);
+      writeFileSync(output, '');
+      return { output, state };
+    };
+    const envFor = (output: string, state: string, extra: Record<string, string> = {}) => ({
+      GITHUB_REPOSITORY: 'o/r',
+      GITHUB_API_URL: 'https://api.example',
+      GH_TOKEN: 't',
+      PR: '7',
+      SHA: A,
+      RUN_URL,
+      STATE_FILE: state,
+      GITHUB_OUTPUT: output,
+      POLL_S: '0',
+      ...extra,
+    });
+    const gateApi =
+      (jobs: FakeJob[]) =>
+      (c: Call): Answer => {
+        if (c.method === 'POST') return { status: 201 };
+        if (c.path.startsWith('repos/o/r/actions/workflows/lint.yml/runs'))
+          return { body: { workflow_runs: [run(3, A, [])] } };
+        if (c.path === 'repos/o/r/pulls/7') return { body: { state: 'open', head: { sha: A } } };
+        if (c.path === 'repos/o/r/actions/runs/3/jobs?filter=latest&per_page=100')
+          return { body: { jobs } };
+        return { status: 404 };
+      };
+    const quiet = () => {};
+    const noSleep = async () => {};
+
+    it('writes dispatch=true and the sha when the checks passed, and the state file', async () => {
+      const { output, state } = files();
+      const api = fakeFetch(gateApi(greenJobs()));
+      await main('gate', envFor(output, state), api.impl, noSleep, quiet);
+      expect(readFileSync(output, 'utf8')).toBe(`dispatch=true\nsha=${A}\n`);
+      expect(readFileSync(state, 'utf8')).toBe(`${A}\n`);
+      const posts = api.calls.filter((c) => c.method === 'POST');
+      expect(posts.map((c) => [c.path, JSON.parse(c.body ?? '{}')])).toEqual([
+        [
+          `repos/o/r/statuses/${A}`,
+          {
+            state: 'pending',
+            context: 'full-ci / unit',
+            description: `${WAITING} (full-ci for #7)`,
+            target_url: RUN_URL,
+          },
+        ],
+      ]);
+    });
+
+    it('writes dispatch=false and the sha when a check failed', async () => {
+      const { output, state } = files();
+      const jobs = greenJobs().map((j) => (j.name === PKG ? done(PKG, 'failure') : j));
+      await main('gate', envFor(output, state), fakeFetch(gateApi(jobs)).impl, noSleep, quiet);
+      expect(readFileSync(output, 'utf8')).toBe(`dispatch=false\nsha=${A}\n`);
+    });
+
+    it('writes dispatch=true alone for a malformed SHA, calling nothing', async () => {
+      const { output, state } = files();
+      const api = fakeFetch(() => ({ status: 500 }));
+      await main('gate', envFor(output, state, { SHA: 'nope' }), api.impl, noSleep, quiet);
+      expect(readFileSync(output, 'utf8')).toBe('dispatch=true\n');
+      expect(api.calls).toEqual([]);
+    });
+
+    // Conditional requests: a 304 does not count against the shared GITHUB_TOKEN budget.
+    it('sends the last ETag, reuses the cached body on a 304, and logs the rate limit', async () => {
+      const { output, state } = files();
+      const lines: string[] = [];
+      const list = 'repos/o/r/actions/workflows/lint.yml/runs';
+      const api = fakeFetch((c, nth) => {
+        if (c.path.startsWith(list)) {
+          if (nth === 1)
+            return { etag: '"e1"', body: { workflow_runs: [run(3, A, [], 'in_progress')] } };
+          if (nth === 2) return { status: 304 };
+          return { etag: '"e2"', body: { workflow_runs: [run(3, A, [])] } };
+        }
+        return gateApi(greenJobs())(c);
+      });
+      await main('gate', envFor(output, state), api.impl, noSleep, (l) => lines.push(l));
+      const listCalls = api.calls.filter((c) => c.path.startsWith(list));
+      expect(listCalls.map((c) => c.headers['if-none-match'])).toEqual([undefined, '"e1"', '"e1"']);
+      expect(readFileSync(output, 'utf8')).toBe(`dispatch=true\nsha=${A}\n`);
+      expect(lines.filter((l) => /^poll \d+ on /.test(l))).toHaveLength(2);
+      expect(lines).toContain(
+        'poll 2 on aaaaaaaaaa: 4 API calls so far (1 answered 304), x-ratelimit-remaining=4321'
+      );
+    });
+
+    it('clear-pending replaces the pending of the commit in STATE_FILE', async () => {
+      const { output, state } = files();
+      writeFileSync(state, `${A}\n`);
+      const api = fakeFetch((c) => {
+        if (c.method === 'POST') return { status: 201 };
+        if (c.path === `repos/o/r/commits/${A}/statuses?per_page=100`)
+          return { body: [{ context: 'full-ci / unit', state: 'pending', target_url: RUN_URL }] };
+        return { status: 404 };
+      });
+      await main('clear-pending', envFor(output, state), api.impl, noSleep, quiet);
+      const posts = api.calls.filter((c) => c.method === 'POST');
+      expect(posts.map((c) => [c.path, JSON.parse(c.body ?? '{}').state])).toEqual([
+        [`repos/o/r/statuses/${A}`, 'error'],
+      ]);
+      expect(readFileSync(output, 'utf8')).toBe('');
+    });
+
+    it('clear-pending calls nothing without a STATE_FILE', async () => {
+      const { output } = files();
+      const api = fakeFetch(() => ({ status: 500 }));
+      await main(
+        'clear-pending',
+        envFor(output, path.join(tmp, 'missing')),
+        api.impl,
+        noSleep,
+        quiet
+      );
+      expect(api.calls).toEqual([]);
     });
   });
 });
