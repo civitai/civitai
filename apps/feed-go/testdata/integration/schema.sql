@@ -124,12 +124,34 @@ CREATE TABLE "TagsOnImageDetails" (
   PRIMARY KEY ("imageId", "tagId")
 );
 
--- source: getAllImages' `tools` filter (internal/feed/query.go). The app's notes and createdAt are
--- not read.
+-- source: getAllImages' `tools` filter (internal/feed/query.go) and image.getGenerationData's tools
+-- (internal/generationdata). The app's createdAt is not read.
 CREATE TABLE "ImageTool" (
   "imageId" integer NOT NULL,
   "toolId"  integer NOT NULL,
+  notes     text,
   PRIMARY KEY ("imageId", "toolId")
+);
+
+-- source: image.getGenerationData's tools and techniques (internal/generationdata).
+CREATE TABLE "Tool" (
+  id       integer PRIMARY KEY,
+  name     text NOT NULL,
+  icon     text,
+  domain   text,
+  priority integer
+);
+
+CREATE TABLE "Technique" (
+  id   integer PRIMARY KEY,
+  name text NOT NULL
+);
+
+CREATE TABLE "ImageTechnique" (
+  "imageId"     integer NOT NULL,
+  "techniqueId" integer NOT NULL,
+  notes         text,
+  PRIMARY KEY ("imageId", "techniqueId")
 );
 
 CREATE TABLE "ImageReaction" (

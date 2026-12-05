@@ -14,6 +14,8 @@ cmd/feed-go 23
 internal/activesales 85
 # donationgoal: first set without a measured run (tests run in CI only); raise it to the measured value.
 internal/donationgoal 85
+# generationdata: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/generationdata 85
 internal/apipolicy 88
 internal/auth 94
 # authhub: first set without a measured run (tests run in CI only); raise it to the measured value.

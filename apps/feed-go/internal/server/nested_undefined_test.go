@@ -20,6 +20,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/engagedmodels"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
+	"github.com/civitai/civitai/apps/feed-go/internal/generationdata"
 	"github.com/civitai/civitai/apps/feed-go/internal/homeblock"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
@@ -85,6 +86,8 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			"x", "input-unknown-key", "other"},
 		{ProcedureDonationGoal, func(s *Server, r *http.Request) error { _, err := s.computeDonationGoal(ctx, r); return err },
 			"x", "input-unknown-key", "other"},
+		{ProcedureGenerationData, func(s *Server, r *http.Request) error { _, err := s.computeGenerationData(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
 	}
 	request := func(procedure, input string) *http.Request {
 		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/trpc/"+procedure+"?input="+url.QueryEscape(input), nil)
@@ -104,6 +107,7 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			VotableTags:       &votabletags.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}, Prefs: &modelfeed.PackedHiddenPrefs{Redis: testkit.NewRedis()}},
 			EngagedModels:     &engagedmodels.Deps{Replica: &testkit.DB{}},
 			DonationGoal:      &donationgoal.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}},
+			GenerationData:    &generationdata.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}, Prefs: &modelfeed.PackedHiddenPrefs{Redis: testkit.NewRedis()}},
 			AllowedOrigins:    allowed, TRPCAnswerMalformed: true, TRPCHandBackNestedUndefined: on,
 		}
 	}
@@ -204,6 +208,7 @@ func TestTRPCInputReadersLedger(t *testing.T) {
 		"internal/server/votabletags.go":       1,
 		"internal/server/engagedmodels.go":     1,
 		"internal/server/donationgoal.go":      1,
+		"internal/server/generationdata.go":    1,
 		"internal/server/associated.go":        1,
 		"internal/server/empty_hydrate.go":     1, // requestFilterKeys (the empty-hydrate note's keys)
 	}
