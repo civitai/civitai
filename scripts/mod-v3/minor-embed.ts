@@ -288,8 +288,6 @@ async function main() {
   const [clientIdEnv, clientSecretEnv] = arg('--client-env')?.split(',') ?? [];
   const steps = num('--steps', 32) || 1;
   const maxSteps = num('--max-steps');
-  if (maxSteps > MAX_TOTAL_STEPS)
-    throw new Error(`--max-steps ${maxSteps} is over this build's ${MAX_TOTAL_STEPS}-step limit`);
   const sleepMs = num('--sleep-ms', 1000);
   const waitS = num('--wait-s', 60);
   const dryRun = process.argv.includes('--dry-run');
@@ -298,6 +296,16 @@ async function main() {
   const base = process.env.NEXT_PUBLIC_IMAGE_LOCATION?.replace(/\/$/, '');
   if (!setsPath || !out || !process.env.DATABASE_URL || !base?.startsWith('https://'))
     throw new Error('--sets, --out, DATABASE_URL and an https NEXT_PUBLIC_IMAGE_LOCATION required');
+  // The cap is cumulative across resumes: a resumed run cannot spend past it without the file being edited.
+  const sentPath = join(out, 'sent.json');
+  let sent: unknown = existsSync(sentPath) ? JSON.parse(readFileSync(sentPath, 'utf8')).sent : 0;
+  if (typeof sent !== 'number' || !Number.isFinite(sent) || sent < 0)
+    throw new Error('sent.json is unreadable: refusing to run without a cap');
+  // --max-steps counts the out dir's earlier runs too; only what this run may add is held to the build limit.
+  if (maxSteps - sent > MAX_TOTAL_STEPS)
+    throw new Error(
+      `--max-steps ${maxSteps} less ${sent} already sent is over this build's ${MAX_TOTAL_STEPS}-step limit`
+    );
   if (!dryRun && !endpoint) throw new Error('ORCHESTRATOR_ENDPOINT required');
   assertMediaCacheUrl(imageUrl(base, 'probe.jpeg'));
   const clientId = clientIdEnv && process.env[clientIdEnv];
@@ -385,11 +393,6 @@ async function main() {
     return (text ? JSON.parse(text) : undefined) as T;
   };
 
-  // The cap is cumulative across resumes: a resumed run cannot spend past it without the file being edited.
-  const sentPath = join(out, 'sent.json');
-  let sent: unknown = existsSync(sentPath) ? JSON.parse(readFileSync(sentPath, 'utf8')).sent : 0;
-  if (typeof sent !== 'number' || !Number.isFinite(sent) || sent < 0)
-    throw new Error('sent.json is unreadable: refusing to run without a cap');
   let workflows = 0;
   /** Stops on any money or callback on a workflow, read on the submit and again once terminal. */
   const carriesMoney = (wf: Workflow, when: string) => {

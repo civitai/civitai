@@ -278,14 +278,16 @@ describe.skipIf(process.platform === 'win32')('minor-embed end to end', () => {
 
 describe('minor-embed step limit', () => {
   // Desk, 2026-12-04: the diagnostic build may never send more than 1 step, whatever the command says.
-  it('refuses a --max-steps over the build limit before reading anything', async () => {
+  const start = async (out: string, maxSteps: string) => {
     const child = spawn(
       process.execPath,
       [
         '--import',
         'tsx',
         script,
-        ...['--sets', '/nonexistent.csv', '--out', '/nonexistent', '--max-steps', '9080'],
+        ...['--sets', '/nonexistent.csv', '--out', out],
+        '--max-steps',
+        maxSteps,
       ],
       {
         env: {
@@ -299,7 +301,31 @@ describe('minor-embed step limit', () => {
     let stderr = '';
     child.stderr.on('data', (chunk) => (stderr += chunk));
     const status = await new Promise((done) => child.on('exit', done));
-    expect(stderr).toContain("--max-steps 9080 is over this build's 9079-step limit");
+    return [status, stderr] as const;
+  };
+
+  it('refuses a --max-steps over the build limit before reading anything', async () => {
+    const [status, stderr] = await start('/nonexistent', '9080');
+    expect(stderr).toContain(
+      "--max-steps 9080 less 0 already sent is over this build's 9079-step limit"
+    );
     expect(status).toBe(1);
+  }, 60_000);
+
+  // Desk, 2026-12-05: the full run resumes in the pilot's out dir, whose sent.json already holds 64. Its
+  // --max-steps counts those, so the build limit applies only to what this run may add on top of them.
+  it('holds a resumed run to the build limit on top of what its out dir already sent', async () => {
+    const out = mkdtempSync(join(tmpdir(), 'minor-embed-resume-'));
+    cleanup.push(async () => rmSync(out, { recursive: true, force: true }));
+    writeFileSync(join(out, 'sent.json'), JSON.stringify({ sent: 64 }));
+    const [over, overErr] = await start(out, '9144');
+    expect(overErr).toContain(
+      "--max-steps 9144 less 64 already sent is over this build's 9079-step limit"
+    );
+    expect(over).toBe(1);
+    // Past the limit check, the next refusal is the missing endpoint.
+    const [, okErr] = await start(out, '9143');
+    expect(okErr).not.toContain('step limit');
+    expect(okErr).toContain('ORCHESTRATOR_ENDPOINT required');
   }, 60_000);
 });
