@@ -22,6 +22,9 @@
  * the run; a second loss stops with exit 7, its ids left pending.
  * --resend-pending re-sends every id whose rows are all `pending`, whatever lost it: a batch lost to a crash, a 401
  * or a re-mint failure may already have been paid for, and is then paid for twice.
+ * Only ids whose Image row is `Scanned` are sent. The rest are recorded in failed.csv with no step spent, as
+ * skipped-missing (no row), skipped-blocked, skipped-not-scanned, not_sent (not an image, or an external url) or
+ * bad_url, and a resume skips them.
  * The first workflow's currencies, transactions and callbacks are printed; any non-empty one stops (exit 4).
  * Any non-2xx stops (exit 1). Writes ids.i32 + vectors.f32 (float32, 256 per id, same order), failed.csv
  * (imageId, status; every id is written `pending` before its submit, so one pending and absent from ids.i32 was
@@ -43,13 +46,16 @@ const DIMENSIONS = 256;
 const MODEL = 'wemm-2b';
 /** The image variant vector-sync embeds (apps/event-engine/src/vector-sync/embedder.ts), so vectors match the index's. */
 const IMAGE_PARAMS = 'anim=false,width=800,optimized=true';
-/** Desk, 2026-12-05: the full-run build sends the 9,015 ids left after the pilot, plus 64 for lost-batch re-sends. */
-export const MAX_TOTAL_STEPS = 9079;
+/**
+ * Desk, 2026-12-05: the remainder build sends only the Scanned ids not yet embedded (7,922 Scanned in the list, less
+ * 186 embedded), with no headroom: a re-send that would pass it stops with exit 5.
+ */
+export const MAX_TOTAL_STEPS = 7736;
 /**
  * Steps this build has sent, counted across every run whatever its --out, so a fresh --out cannot reset the
  * limit. The path is fixed: a box without its folder refuses to send rather than creating one.
  */
-export const DIAG_MARKER = 'D:/mod-v3-minor/work/full-steps.json';
+export const DIAG_MARKER = 'D:/mod-v3-minor/work/remainder-steps.json';
 /** A fresh marker for a fresh build: the first build's steps were counted in its own marker. */
 const DIAG_SEED = 0;
 const TERMINAL = new Set(['succeeded', 'failed', 'expired', 'canceled']);
@@ -407,38 +413,45 @@ async function main() {
   try {
     for (let i = 0; i < todo.length; i += steps) {
       const slice = todo.slice(i, i + steps);
-      if (sent + slice.length > maxSteps) {
+      const { rows } = await db.query(
+        `SELECT id, url, type, ingestion::text AS ingestion FROM "Image" WHERE id = ANY($1::int[])`,
+        [slice]
+      );
+      const byId = new Map(rows.map((r) => [Number(r.id), r]));
+      // Each id not sent gets its reason; none of these spends a step.
+      const notSent = new Map<number, string>();
+      const built: { imageId: number; url: string }[] = [];
+      for (const id of slice) {
+        const r = byId.get(id);
+        if (!r) notSent.set(id, 'skipped-missing');
+        // Desk, 2026-12-05: a blocked image's media is not served to the orchestrator, so its step fails.
+        else if (r.ingestion === 'Blocked') notSent.set(id, 'skipped-blocked');
+        else if (r.ingestion !== 'Scanned') notSent.set(id, 'skipped-not-scanned');
+        // External urls are skipped, as vector-sync skips them.
+        else if (r.type !== 'image' || /^[a-z]+:/i.test(r.url)) notSent.set(id, 'not_sent');
+        else built.push({ imageId: id, url: imageUrl(base, r.url) });
+      }
+      // Before the marker or the sent count moves: an id whose url would go raw is never sent.
+      const items = built.filter((it) => !mediaCacheProblem(it.url));
+      for (const it of built) if (!items.includes(it)) notSent.set(it.imageId, 'bad_url');
+      const reasons = [...notSent.values()];
+      if (reasons.length)
+        console.error(
+          `${reasons.length} ids not sent: ${[...new Set(reasons)]
+            .map((r) => `${r} ${reasons.filter((x) => x === r).length}`)
+            .join(', ')}`
+        );
+      if (!dryRun && notSent.size)
+        appendFileSync(failPath, [...notSent].map(([id, reason]) => `${id},${reason}\n`).join(''));
+      if (!items.length) continue;
+      // Counted on what would be sent, so ids skipped above never use up the cap.
+      if (sent + items.length > maxSteps) {
         console.error(
           `cap reached: ${sent} steps sent over all runs, next batch would pass ${maxSteps}. STOPPED.`
         );
         process.exitCode = 5;
         return;
       }
-      const { rows } = await db.query(
-        `SELECT id, url FROM "Image" WHERE id = ANY($1::int[]) AND type = 'image'`,
-        [slice]
-      );
-      // External urls are skipped, as vector-sync skips them.
-      const built = rows
-        .filter((r) => !/^[a-z]+:/i.test(r.url))
-        .map((r) => ({ imageId: Number(r.id), url: imageUrl(base, r.url) }));
-      // Before the marker or the sent count moves: an id whose url would go raw is never sent.
-      const items = built.filter((it) => !mediaCacheProblem(it.url));
-      const badUrl = built.filter((it) => !items.includes(it)).map((it) => it.imageId);
-      const skipped = slice.filter(
-        (id) => !items.some((it) => it.imageId === id) && !badUrl.includes(id)
-      );
-      if (badUrl.length)
-        console.error(`${badUrl.length} ids skipped: url would skip the media cache`);
-      if (!dryRun && (skipped.length || badUrl.length))
-        appendFileSync(
-          failPath,
-          [
-            ...skipped.map((id) => `${id},not_sent\n`),
-            ...badUrl.map((id) => `${id},bad_url\n`),
-          ].join('')
-        );
-      if (!items.length) continue;
       const body = workflowBody(items);
       if (dryRun) {
         const shown = JSON.parse(JSON.stringify(body));

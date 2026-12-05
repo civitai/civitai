@@ -28,8 +28,9 @@ type Call = { method?: string; url?: string; body: string };
 /** A replica with two images, a fake orchestrator answering with `answer`, and a runner for the script. */
 async function harness(answer: (req: IncomingMessage, res: ServerResponse, body: string) => void) {
   const db = await PGlite.create();
-  await db.exec(`CREATE TABLE "Image" (id int, url text, type text);
-    INSERT INTO "Image" VALUES (11, 'b.jpeg', 'image'), (12, 'd.jpeg', 'image'), (13, 'x/y.jpeg', 'image');`);
+  await db.exec(`CREATE TABLE "Image" (id int, url text, type text, ingestion text);
+    INSERT INTO "Image" VALUES (11, 'b.jpeg', 'image', 'Scanned'), (12, 'd.jpeg', 'image', 'Scanned'),
+      (13, 'x/y.jpeg', 'image', 'Scanned'), (14, 'f.jpeg', 'image', 'Blocked'), (16, 'g.jpeg', 'image', 'Pending');`);
   const pg = new PGLiteSocketServer({ db, host: '127.0.0.1', port: 0 });
   await pg.start();
   const pgPort = (pg as unknown as { server: { address(): AddressInfo } }).server.address().port;
@@ -52,7 +53,10 @@ async function harness(answer: (req: IncomingMessage, res: ServerResponse, body:
 
   const dir = mkdtempSync(join(tmpdir(), 'minor-embed-e2e-'));
   cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
-  writeFileSync(join(dir, 'sets.csv'), 'imageId,set\n11,eval\n12,train\n13,train\n');
+  writeFileSync(
+    join(dir, 'sets.csv'),
+    'imageId,set\n11,eval\n12,train\n13,train\n14,train\n15,train\n16,train\n'
+  );
   // The marker is a fixed 'D:/...' path; off Windows it resolves under the child's cwd.
   mkdirSync(join(dir, 'D:/mod-v3-minor/work'), { recursive: true });
 
@@ -88,7 +92,7 @@ async function harness(answer: (req: IncomingMessage, res: ServerResponse, body:
     child.stderr.on('data', (chunk) => (err += chunk));
     return new Promise<[unknown, string]>((done) => child.on('exit', (code) => done([code, err])));
   };
-  return { dir, calls, run, marker: join(dir, 'D:/mod-v3-minor/work/full-steps.json') };
+  return { dir, calls, run, marker: join(dir, 'D:/mod-v3-minor/work/remainder-steps.json') };
 }
 
 const json = (res: ServerResponse, status: number, body: unknown) => {
@@ -116,9 +120,9 @@ describe.skipIf(process.platform === 'win32')('minor-embed end to end', () => {
     expect(JSON.parse(readFileSync(h.marker, 'utf8'))).toEqual({ steps: 1 });
 
     // SEC, 2026-12-04: a fresh --out has an empty sent.json, and must still be refused by the marker.
-    writeFileSync(h.marker, JSON.stringify({ steps: 9079 }));
+    writeFileSync(h.marker, JSON.stringify({ steps: 7736 }));
     const [again, againErr] = await h.run(join(h.dir, 'fresh-out'));
-    expect(againErr).toContain('9079 steps already sent by this build');
+    expect(againErr).toContain('7736 steps already sent by this build');
     expect(again).toBe(1);
     expect(h.calls.filter((c) => c.method === 'POST')).toHaveLength(1);
   }, 60_000);
@@ -268,11 +272,35 @@ describe.skipIf(process.platform === 'win32')('minor-embed end to end', () => {
     const h = await harness((_req, res) => json(res, 500, {}));
     const out = join(h.dir, 'vectors');
     const [status, stderr] = await h.run(out, '13');
-    expect(stderr).toContain('1 ids skipped: url would skip the media cache');
+    expect(stderr).toContain('1 ids not sent: bad_url 1');
     expect(status).toBe(0);
     expect(h.calls).toHaveLength(0);
     expect(readFileSync(join(out, 'failed.csv'), 'utf8')).toBe('imageId,status\n13,bad_url\n');
     expect(existsSync(h.marker)).toBe(false);
+  }, 60_000);
+
+  // Desk, 2026-12-05: every step the full run sent for a Blocked image failed, so only Scanned ids are sent.
+  it('sends only Scanned ids, recording the rest without spending a step', async () => {
+    const h = await harness((req, res) =>
+      json(res, 200, {
+        id: 'wf-ok',
+        status: 'succeeded',
+        steps: [{ name: '11', status: 'succeeded', output: { embedding: Array(256).fill(0.5) } }],
+      })
+    );
+    const out = join(h.dir, 'vectors');
+    // One step allowed for a batch of four ids: the cap counts only the id that is sent.
+    const [status, stderr] = await h.run(out, '11,14,15,16');
+    expect(stderr).toContain(
+      '3 ids not sent: skipped-blocked 1, skipped-missing 1, skipped-not-scanned 1'
+    );
+    expect(status).toBe(0);
+    expect(h.calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+    expect(JSON.parse(h.calls[0].body).steps.map((s: { name: string }) => s.name)).toEqual(['11']);
+    expect(JSON.parse(readFileSync(h.marker, 'utf8'))).toEqual({ steps: 1 });
+    expect(readFileSync(join(out, 'failed.csv'), 'utf8')).toBe(
+      'imageId,status\n14,skipped-blocked\n15,skipped-missing\n16,skipped-not-scanned\n'
+    );
   }, 60_000);
 });
 
@@ -305,9 +333,9 @@ describe('minor-embed step limit', () => {
   };
 
   it('refuses a --max-steps over the build limit before reading anything', async () => {
-    const [status, stderr] = await start('/nonexistent', '9080');
+    const [status, stderr] = await start('/nonexistent', '7737');
     expect(stderr).toContain(
-      "--max-steps 9080 less 0 already sent is over this build's 9079-step limit"
+      "--max-steps 7737 less 0 already sent is over this build's 7736-step limit"
     );
     expect(status).toBe(1);
   }, 60_000);
@@ -318,13 +346,13 @@ describe('minor-embed step limit', () => {
     const out = mkdtempSync(join(tmpdir(), 'minor-embed-resume-'));
     cleanup.push(async () => rmSync(out, { recursive: true, force: true }));
     writeFileSync(join(out, 'sent.json'), JSON.stringify({ sent: 64 }));
-    const [over, overErr] = await start(out, '9144');
+    const [over, overErr] = await start(out, '7801');
     expect(overErr).toContain(
-      "--max-steps 9144 less 64 already sent is over this build's 9079-step limit"
+      "--max-steps 7801 less 64 already sent is over this build's 7736-step limit"
     );
     expect(over).toBe(1);
     // Past the limit check, the next refusal is the missing endpoint.
-    const [, okErr] = await start(out, '9143');
+    const [, okErr] = await start(out, '7800');
     expect(okErr).not.toContain('step limit');
     expect(okErr).toContain('ORCHESTRATOR_ENDPOINT required');
   }, 60_000);
