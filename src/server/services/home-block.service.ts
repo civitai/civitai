@@ -86,7 +86,10 @@ import { normalizeCrucibleEventTag } from '~/shared/constants/crucible.constants
 import type { DomainColor } from '~/shared/utils/prisma/enums';
 import { isDefined } from '~/utils/type-guards';
 import { imageForViewer } from '~/shared/utils/image-blocked';
-import { withoutImageMetaIf } from '~/server/utils/generation-data-access';
+import {
+  withoutCollectionItemMeta,
+  withoutImageMetaIf,
+} from '~/server/utils/generation-data-access';
 
 /**
  * A collection block's covers and items carry no image `meta` (prompt, settings), for any viewer.
@@ -98,17 +101,6 @@ function homeBlockCoverWithoutMeta<
   T extends Parameters<typeof imageForViewer>[0] & { meta?: unknown }
 >(image: T | null) {
   return image && withoutImageMetaIf(true, imageForViewer(image, false));
-}
-
-function homeBlockItemWithoutMeta<I extends { type: string; data: unknown }>(item: I): I {
-  if (item.type === 'image')
-    return { ...item, data: withoutImageMetaIf(true, item.data as { meta?: unknown }) };
-  if (item.type === 'article') {
-    const data = item.data as { coverImage?: { meta?: unknown } | null };
-    if (data.coverImage)
-      return { ...item, data: { ...data, coverImage: withoutImageMetaIf(true, data.coverImage) } };
-  }
-  return item;
 }
 
 /**
@@ -683,7 +675,7 @@ export const getHomeBlockData = async ({
         collection: {
           ...collection,
           image: homeBlockCoverWithoutMeta(collection.image),
-          items: result.items.map(homeBlockItemWithoutMeta),
+          items: result.items.map(withoutCollectionItemMeta),
         },
       };
     }
@@ -882,7 +874,7 @@ export const getHomeBlockData = async ({
           if (!input.withCoreData && result.items.length === 0) return null;
           return {
             collection: { ...col, image: homeBlockCoverWithoutMeta(col.image) },
-            items: result.items.map(homeBlockItemWithoutMeta),
+            items: result.items.map(withoutCollectionItemMeta),
             rows,
             limit,
             maxPerUser,
