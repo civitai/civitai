@@ -58,6 +58,7 @@ var trpcProcedures = map[string]string{
 	EndpointStickerPlacements: ProcedureStickerPlacements,
 	EndpointVotableTags:       ProcedureVotableTags,
 	EndpointEngagedModels:     ProcedureEngagedModels,
+	EndpointDonationGoal:      ProcedureDonationGoal,
 	EndpointPlacementSpace:    ProcedurePlacementSpace,
 }
 
@@ -233,6 +234,7 @@ var HandBackOffFallbackEnv = map[string]string{
 	EndpointStickerPlacements: "FEED_GO_FALLBACK_URL",
 	EndpointVotableTags:       "FEED_GO_FALLBACK_URL",
 	EndpointEngagedModels:     "FEED_GO_FALLBACK_URL",
+	EndpointDonationGoal:      "FEED_GO_FALLBACK_URL",
 	EndpointPlacementSpace:    "FEED_GO_FALLBACK_URL",
 }
 
