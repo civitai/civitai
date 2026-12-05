@@ -340,8 +340,8 @@ export const placementRouter = router({
   createSticker: guardedProcedure
     .input(createStickerPlacementSchema)
     .mutation(async ({ input, ctx }) => {
-      // A tree on the Tree Farm line is not behind the sticker flags: placeOrnament takes only an
-      // owned ornament from a viewer who can play the event, so the event's own flag gates it.
+      // Trees on the Tree Farm line skip the sticker flags; createStickerPlacement hands them to
+      // placeOrnament, which has its own gate.
       if (!placementEnabled(ctx) && !(await findEventTreeByImage(input.imageId)))
         assertPlacementEnabled(ctx);
       if (input.track && !ctx.features.stickerVideoTracks)

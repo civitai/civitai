@@ -15,7 +15,7 @@ import { testerFlag } from '~/test-utils/testerFlagFake';
 /**
  * Hanging an ornament is not behind the sticker flags: a tree's placements answer to the event's
  * own flag instead. Through the real router and placeOrnament on PGlite, with `stickers` and
- * `stickerPlacement` both off for the caller.
+ * `stickerPlacement` both off for the caller. Policy: docs/features/holiday-tree-farm.md, civitai/civitai#11699.
  */
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });

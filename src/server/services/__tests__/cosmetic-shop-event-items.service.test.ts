@@ -649,7 +649,7 @@ describe('before launch, behind the flag', () => {
 /**
  * Tree Farm ornaments are Sticker cosmetics but are not behind the sticker flags: the event shelf
  * lists them and the shop sells them to anyone who can play the event, and to nobody else; every
- * other sticker stays behind the flags.
+ * other sticker stays behind the flags. Policy: docs/features/holiday-tree-farm.md, civitai/civitai#11699.
  */
 
 const TREE_FARM_DAY = new Date(TREE_FARM_2026_STARTS_AT.getTime() + 24 * 60 * 60 * 1000);
