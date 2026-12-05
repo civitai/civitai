@@ -73,7 +73,7 @@ vi.mock('~/components/Events/events.utils', async (importOriginal) => ({
   useTeamColor: () => () => '#339af0',
 }));
 
-import { MysteryBoxCard } from '../MysteryBoxCard';
+import { MysteryBoxCard, MysteryBoxPackCard } from '../MysteryBoxCard';
 import { TeamHatShelf } from '~/components/Events/ScoredEvent/TeamHatShelf';
 import { MyEventHats } from '~/components/Events/ScoredEvent/MyEventHats';
 import type { MysteryBoxView } from '../mystery-box.utils';
@@ -212,6 +212,35 @@ describe('MysteryBoxCard', () => {
     expect(container.textContent).toContain('2 / 2 collected');
     expect(byTestId('box-card-buy')).toBeNull();
     expect(byTestId('box-card-open')).toBeNull();
+  });
+});
+
+describe('MysteryBoxPackCard', () => {
+  const pack = {
+    shopItemId: 43,
+    title: 'Birthday Box 10-pack',
+    unitAmount: 4500,
+    availableTo: null,
+    size: 10,
+    guaranteedTierIds: [7],
+  };
+  const artSrc = () =>
+    byTestId('mystery-box-pack-card')?.querySelector('img')?.getAttribute('data-src') ?? '';
+
+  it("draws the pack pile, and the box's own art when there is none", async () => {
+    const art = { closed: 'box-closed-id' };
+    const view = (packArt?: { closed: string }) =>
+      React.createElement(MysteryBoxPackCard, {
+        source: { event: 'e' },
+        view: box({ art, packListing: pack, packArt }),
+        color: '#000',
+      });
+
+    await render(view({ closed: 'pile-closed-id' }));
+    expect(artSrc()).toContain('pile-closed-id');
+
+    await render(view());
+    expect(artSrc()).toContain('box-closed-id');
   });
 });
 
