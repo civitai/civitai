@@ -236,6 +236,8 @@ function requestHop(
         method: hopRequest.method,
         // Pin the socket to the validated IP — the crux of the TOCTOU fix.
         lookup: pinnedLookup(validated),
+        // A pooled keep-alive socket is keyed without `lookup`, so reusing one could bypass the pin.
+        agent: false,
         signal,
         headers: hopRequest.headers,
       },
@@ -451,7 +453,10 @@ export type SafeRequestOptions = {
   method: 'POST' | 'PUT' | 'GET';
   headers?: Record<string, string>;
   body?: string;
-  /** Per-hop timeout in ms: connect + response headers. The response body is never read. */
+  /**
+   * One deadline in ms for the whole redirect chain (connect + response headers of every hop);
+   * each hop gets what remains. DNS resolution is not timed. The response body is never read.
+   */
   timeoutMs: number;
   /** Max redirect hops to follow (each re-validated and re-pinned). Default 3; 0 refuses any redirect. */
   maxRedirects?: number;
@@ -476,7 +481,7 @@ function assertRequestUrlShape(raw: string): URL {
   if (parsed.username || parsed.password) {
     throw new SafeFetchError('invalid_url', 'URL must not contain credentials (user:pass@host)');
   }
-  const host = bareHostname(parsed);
+  const host = checkedHostname(parsed);
   if (isIP(host)) return parsed;
   if (!host.includes('.') || host.endsWith('.')) {
     throw new SafeFetchError('invalid_url', 'hostname must be a public dotted name');
@@ -485,6 +490,14 @@ function assertRequestUrlShape(raw: string): URL {
     throw new SafeFetchError('invalid_url', 'private/internal hostname');
   }
   return parsed;
+}
+
+/**
+ * The host as {@link safeRequest} checks and resolves it: bare, with ONE trailing dot dropped so a
+ * fully-qualified `example.com.` passes and `localhost.` still meets the dot-less/pattern checks.
+ */
+function checkedHostname(parsed: URL): string {
+  return bareHostname(parsed).replace(/\.$/, '');
 }
 
 const REDIRECT_KEEPS_METHOD = new Set([307, 308]);
@@ -510,12 +523,16 @@ export async function safeRequest(
     body: opts.body,
   };
 
+  const deadlineAt = Date.now() + opts.timeoutMs;
+
   for (let hop = 0; ; hop++) {
     const parsed = assertRequestUrlShape(currentUrl);
-    const validated = await resolveAndValidateHost(bareHostname(parsed));
+    const validated = await resolveAndValidateHost(checkedHostname(parsed));
 
+    const remaining = deadlineAt - Date.now();
+    if (remaining <= 0) throw new SafeFetchError('timeout', 'overall deadline exceeded');
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
+    const timer = setTimeout(() => controller.abort(), remaining);
     let res: Hop;
     try {
       res = await requestHop(parsed, validated, hopRequest, undefined, controller.signal);

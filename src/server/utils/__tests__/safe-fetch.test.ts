@@ -442,6 +442,70 @@ describe('safeRequest — webhook-style sends to a user-supplied http(s) URL', (
     });
   });
 
+  it('delivers to a fully-qualified name with one trailing dot, resolving it without the dot', async () => {
+    lookupMock.mockResolvedValue([{ address: '203.0.113.9', family: 4 }] as never);
+    primeTransport(fakeResponse({ status: 200 }));
+    expect((await safeRequest('https://hooks.example.com./in', POST)).status).toBe(200);
+    expect(lookupMock).toHaveBeenCalledWith('hooks.example.com', { all: true });
+    expect(invokeLookup(capturedOptions[0].lookup, false)).toEqual({
+      address: '203.0.113.9',
+      family: 4,
+    });
+  });
+
+  it('still refuses localhost. after dropping the trailing dot', async () => {
+    expect(await requestCode('http://localhost./hook')).toBe('invalid_url');
+    expect(await requestCode('http://localhost.:3000/hook')).toBe('invalid_url');
+    expect(requestMock).not.toHaveBeenCalled();
+  });
+
+  it('opens every request with agent: false so no pooled socket bypasses the pin', async () => {
+    primeTransport(fakeResponse({ status: 200 }));
+    await safeRequest('https://example.com/in', POST);
+    expect(capturedOptions[0].agent).toBe(false);
+  });
+
+  it('applies timeoutMs once across the whole redirect chain', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      let hop = 0;
+      requestMock.mockImplementation((options: any, cb: (res: unknown) => void) => {
+        capturedOptions.push(options);
+        const req = new EventEmitter() as EventEmitter & { end: (body?: string) => void };
+        req.end = () => {
+          if (hop++ === 0) {
+            // Hop 1 uses 10 s of the 15 s budget, then redirects.
+            setTimeout(
+              () => cb(fakeResponse({ status: 307, headers: { location: '/next' } })),
+              10_000
+            );
+            return;
+          }
+          // Hop 2 never answers; only the deadline can end it.
+          options.signal?.addEventListener('abort', () => {
+            const e = new Error('aborted');
+            e.name = 'AbortError';
+            req.emit('error', e);
+          });
+        };
+        return req;
+      });
+
+      let outcome: string | undefined;
+      void requestCode('https://example.com/in', { ...POST, timeoutMs: 15_000 }).then((c) => {
+        outcome = c;
+      });
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(requestMock).toHaveBeenCalledTimes(2);
+      expect(outcome).toBeUndefined();
+      // A per-hop timer would still have 10 s left on hop 2 here.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(outcome).toBe('timeout');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('returns a non-2xx status instead of throwing', async () => {
     primeTransport(fakeResponse({ status: 503 }));
     expect((await safeRequest('https://example.com/hook', POST)).status).toBe(503);
