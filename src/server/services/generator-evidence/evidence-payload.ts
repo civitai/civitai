@@ -188,6 +188,8 @@ export function evidenceReportInfo(details: GeneratorEvidenceDetails) {
       if (seen.has(blob.blobId) || blob.status === 'preserved') continue;
       // Known only from a preserve run's manifest and holding no copy: only its workflow's line counts it.
       if (blob.fromManifest && !blob.evidenceKey) continue;
+      // The notice says the content is preserved, which is false for an excluded file with no copy.
+      if (blob.status === 'excluded' && !holdsCopy(blob)) continue;
       seen.add(blob.blobId);
       counts[blob.status] += 1;
     }

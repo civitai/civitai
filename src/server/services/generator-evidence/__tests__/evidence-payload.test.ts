@@ -194,6 +194,31 @@ describe('the report lines for files a report cannot carry', () => {
 
     expect(lines).toEqual([WITHHELD_LINE(1), EXCLUDED_FILES_NOTICE]);
   });
+
+  it.each<[string, StoredEvidenceBlob, string[]]>([
+    [
+      'no notice for an input excluded with no copy',
+      { blobId: 'X1', role: 'input', status: 'excluded' },
+      [WITHHELD_LINE(1)],
+    ],
+    [
+      'the notice for an input excluded with its copy',
+      { blobId: 'X1', role: 'input', status: 'excluded', evidenceKey: 'k-X1' },
+      [WITHHELD_LINE(1), EXCLUDED_FILES_NOTICE],
+    ],
+    [
+      'no notice for an output excluded with no copy',
+      { blobId: 'X1', role: 'output', status: 'excluded' },
+      [WITHHELD_LINE(1)],
+    ],
+    [
+      'the notice for an output excluded with its copy',
+      { blobId: 'X1', role: 'output', status: 'excluded', evidenceKey: 'k-X1' },
+      [WITHHELD_LINE(1), EXCLUDED_FILES_NOTICE],
+    ],
+  ])('%s', (_, excludedBlob, expected) => {
+    expect(evidenceReportInfo(details([withheld('W1'), excludedBlob]))).toEqual(expected);
+  });
 });
 
 describe('the report line for a workflow whose input files were not all retrieved', () => {
@@ -243,6 +268,19 @@ describe('the report line for a workflow whose input files were not all retrieve
       'an input excluded with no copy of it',
       { storedInputs: 'from-manifest', blobs: [input('IN1'), stub('M1', 'excluded')] },
       [SOME_OF(1, 2)],
+    ],
+    [
+      'an input the generator read names, excluded with no copy of it',
+      {
+        storedInputs: 'from-manifest',
+        blobs: [input('IN1'), { blobId: 'IN2', role: 'input', status: 'excluded' }],
+      },
+      [SOME_OF(1, 2)],
+    ],
+    [
+      'an input excluded with its copy',
+      { storedInputs: 'from-manifest', blobs: [input('IN1'), input('IN2', 'excluded')] },
+      [EXCLUDED_FILES_NOTICE],
     ],
     // Nothing confirms the workflow had no other inputs.
     ['no manifest, no known input', { storedInputs: 'not-read-no-manifest' }, [ZERO]],
