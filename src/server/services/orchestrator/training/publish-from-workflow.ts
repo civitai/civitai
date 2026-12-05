@@ -499,8 +499,10 @@ async function prepareRunPublish({
   if (!workflow.id) throw throwBadRequestError('Workflow is missing an id');
   // Ahead of the idempotency lookup, so re-entry on an existing draft is refused too.
   assertTrainingModerationApproved(workflow);
-  if (!user.isModerator && (await studioWithheldWorkflowIds(user.id, [workflow.id])).length > 0)
-    throw throwNotFoundError('Training run not found');
+  const withheld = await studioWithheldWorkflowIds(user.id, [workflow.id], {
+    lockedOnly: !!user.isModerator,
+  });
+  if (withheld.length > 0) throw throwNotFoundError('Training run not found');
 
   const trainingResults = mapWorkflowToTrainingResultsV2(workflow);
   const selectedEpoch =
