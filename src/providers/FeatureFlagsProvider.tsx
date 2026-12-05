@@ -19,6 +19,7 @@ import {
   setFeedGoTransportStorylinePostsEnabled,
   setFeedGoTransportStickerPlacementsEnabled,
   setFeedGoTransportVotableTagsEnabled,
+  setFeedGoTransportCheckNotificationsEnabled,
   setFeedGoTransportEngagedModelsEnabled,
   setFeedGoTransportPlacementSpaceEnabled,
 } from '~/utils/trpc-go-transport';
@@ -130,6 +131,7 @@ export const FeatureFlagsProvider = ({
   // `feedGoTransportRemixCards` / `feedGoTransportResourceSelect` / `feedGoTransportCommentSection` /
   // `feedGoTransportRemixVisibility` / `feedGoTransportUserCreator` / `feedGoTransportActiveSales` /
   // `feedGoTransportStorylinePosts` / `feedGoTransportStickerPlacements` / `feedGoTransportVotableTags` /
+  // `feedGoTransportCheckNotifications` /
   // `feedGoTransportEngagedModels` / `feedGoTransportDonationGoal` / `feedGoTransportPlacementSpace` /
   // `clientShadowCompare` to the tRPC
   // link. Written while rendering, so the searches InstantSearch starts from the first commit's
@@ -153,6 +155,7 @@ export const FeatureFlagsProvider = ({
     setFeedGoTransportStorylinePostsEnabled(!!featureFlags.feedGoTransportStorylinePosts);
     setFeedGoTransportStickerPlacementsEnabled(!!featureFlags.feedGoTransportStickerPlacements);
     setFeedGoTransportVotableTagsEnabled(!!featureFlags.feedGoTransportVotableTags);
+    setFeedGoTransportCheckNotificationsEnabled(!!featureFlags.feedGoTransportCheckNotifications);
     setFeedGoTransportEngagedModelsEnabled(!!featureFlags.feedGoTransportEngagedModels);
     setFeedGoTransportPlacementSpaceEnabled(!!featureFlags.feedGoTransportPlacementSpace);
     setClientShadowCompareEnabled(!!featureFlags.clientShadowCompare);

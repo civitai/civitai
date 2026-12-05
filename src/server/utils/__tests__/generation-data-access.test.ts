@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   assertGenerationDataAccess,
+  imageFeedInputForViewer,
+  withoutCollectionItemMeta,
   withoutImageMetaIf,
   withoutProfileCoverMeta,
 } from '~/server/utils/generation-data-access';
@@ -76,5 +78,54 @@ describe('withoutProfileCoverMeta', () => {
     expect(
       withoutProfileCoverMeta({ coverImage: null, defaultCoverImage: null, sfwCoverImage: null })
     ).toEqual({ coverImage: null, defaultCoverImage: null, sfwCoverImage: null });
+  });
+});
+
+// image.getInfinite and image.getImagesAsPostsInfinite read the input this returns.
+describe('imageFeedInputForViewer', () => {
+  const input = { limit: 10, include: ['cosmetics', 'metaSelect', 'tags'] };
+
+  it('signed out, flag on: the input without metaSelect, everything else kept', () => {
+    expect(imageFeedInputForViewer(input, { user: undefined, features: ON })).toEqual({
+      limit: 10,
+      include: ['cosmetics', 'tags'],
+    });
+    expect(input.include).toEqual(['cosmetics', 'metaSelect', 'tags']);
+  });
+
+  it.each([
+    ['signed out, flag off', undefined, {}],
+    ['signed in, flag on', { id: 1 }, ON],
+  ] as const)('%s: the same input', (_l, user, features) => {
+    expect(imageFeedInputForViewer(input, { user, features })).toBe(input);
+  });
+});
+
+// Home blocks (Collection, Featured Collections) map their items through this for every viewer.
+describe('withoutCollectionItemMeta', () => {
+  const META = { prompt: 'a lighthouse at dusk' };
+
+  it("drops an image item's meta and an article item's cover meta, and keeps the rest", () => {
+    expect(
+      withoutCollectionItemMeta({ id: 1, type: 'image', data: { id: 2, url: 'i', meta: META } })
+    ).toEqual({ id: 1, type: 'image', data: { id: 2, url: 'i', meta: null } });
+    expect(
+      withoutCollectionItemMeta({
+        id: 3,
+        type: 'article',
+        data: { id: 4, title: 't', coverImage: { id: 5, url: 'c', meta: META } },
+      })
+    ).toEqual({
+      id: 3,
+      type: 'article',
+      data: { id: 4, title: 't', coverImage: { id: 5, url: 'c', meta: null } },
+    });
+  });
+
+  it('leaves an item without image meta as it is', () => {
+    const model = { id: 6, type: 'model', data: { id: 7, name: 'm' } };
+    const coverless = { id: 8, type: 'article', data: { id: 9, coverImage: null } };
+    expect(withoutCollectionItemMeta(model)).toBe(model);
+    expect(withoutCollectionItemMeta(coverless)).toBe(coverless);
   });
 });
