@@ -15,6 +15,10 @@ export const utcDayStartSql = Prisma.sql`date_trunc('day', now() AT TIME ZONE 'U
 export const ornamentCosmeticSql = (c: Prisma.Sql = Prisma.raw('c')) =>
   Prisma.sql`(${c}.data ->> 'event' = ${TREE_FARM_2026_EVENT} AND (${c}.data ->> 'ornament')::boolean IS TRUE)`;
 
+/** A Cosmetic row `c` that is a Tree Farm ornament sticker. */
+export const stickerOrnamentSql = () =>
+  Prisma.sql`c.type = 'Sticker'::"CosmeticType" AND ${ornamentCosmeticSql()}`;
+
 /**
  * The `Placement.data` an ornament is written with. `waiver: 'event'` is what keeps it out of the
  * free sticker allowance and the team remix waiver (placement-count-predicates.ts).

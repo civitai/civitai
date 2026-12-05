@@ -2,7 +2,8 @@
  * State for the Go-transport flags (`feedGoTransport`, `feedGoTransportModelGetAll`,
  * `feedGoTransportInfinite`, `feedGoTransportHomeBlock`, `feedGoTransportRemixCards`,
  * `feedGoTransportResourceSelect`, `feedGoTransportCommentSection`, `feedGoTransportRemixVisibility`,
- * `feedGoTransportUserCreator`, `feedGoTransportActiveSales`, `feedGoTransportEngagedModels`),
+ * `feedGoTransportUserCreator`, `feedGoTransportActiveSales`, `feedGoTransportStorylinePosts`,
+ * `feedGoTransportEngagedModels`),
  * kept out of
  * `~/utils/trpc` so the provider that writes them does not import the tRPC client module (component
  * tests mock that module with a fixed export list) — the same split as `~/utils/trpc-batch-window`.
@@ -27,6 +28,7 @@ let feedGoTransportCommentSectionEnabled = false;
 let feedGoTransportRemixVisibilityEnabled = false;
 let feedGoTransportUserCreatorEnabled = false;
 let feedGoTransportActiveSalesEnabled = false;
+let feedGoTransportStorylinePostsEnabled = false;
 let feedGoTransportEngagedModelsEnabled = false;
 
 /**
@@ -48,6 +50,7 @@ const GO_TRANSPORT_FLAGS: Readonly<Record<string, () => boolean>> = {
   'placement.getRemixGalleryVisibility': () => feedGoTransportRemixVisibilityEnabled,
   'user.getCreator': () => feedGoTransportUserCreatorEnabled,
   'model.getActiveSales': () => feedGoTransportActiveSalesEnabled,
+  'storyline.getForPosts': () => feedGoTransportStorylinePostsEnabled,
   'user.getEngagedModelsByIds': () => feedGoTransportEngagedModelsEnabled,
 };
 
@@ -120,6 +123,11 @@ export function setFeedGoTransportUserCreatorEnabled(enabled: boolean) {
 /** `feedGoTransportActiveSales`: `model.getActiveSales`. */
 export function setFeedGoTransportActiveSalesEnabled(enabled: boolean) {
   feedGoTransportActiveSalesEnabled = enabled;
+}
+
+/** `feedGoTransportStorylinePosts`: `storyline.getForPosts`. */
+export function setFeedGoTransportStorylinePostsEnabled(enabled: boolean) {
+  feedGoTransportStorylinePostsEnabled = enabled;
 }
 
 /** `feedGoTransportEngagedModels`: `user.getEngagedModelsByIds`. */

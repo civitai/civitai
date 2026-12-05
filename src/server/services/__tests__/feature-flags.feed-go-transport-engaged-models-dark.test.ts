@@ -31,6 +31,7 @@ const OTHER_TRANSPORT_FLAGS = {
   feedGoTransportRemixVisibility: 'feed-go-transport-remix-visibility',
   feedGoTransportUserCreator: 'feed-go-transport-user-creator',
   feedGoTransportActiveSales: 'feed-go-transport-active-sales',
+  feedGoTransportStorylinePosts: 'feed-go-transport-storyline-posts',
 } as const;
 
 /**
