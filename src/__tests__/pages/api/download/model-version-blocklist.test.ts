@@ -241,7 +241,7 @@ describe('/api/download/models/[modelVersionId] — IP blocklist', () => {
 });
 
 describe('/api/download/models/[modelVersionId] — anonymous download quota bucket', () => {
-  it('keeps the download count on the cache client', () => {
+  it('keeps the download count on the cache client (moved off sysRedis in #11685)', () => {
     expect(limiterConfigs).toEqual([expect.objectContaining({ counterStore: 'cache' })]);
   });
 
