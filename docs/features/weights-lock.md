@@ -9,7 +9,8 @@ can download them, the owner and moderators included.
   (`generation.setWeightsLocked`). Every change records a moderator activity row with who made it and
   the state before and after.
 - While it is on, the routes that deliver the version's files refuse, before any owner, moderator
-  or purchase exception: file downloads, attachments, training epochs, and the epoch urls stored in
+  or purchase exception: file downloads, attachments, training epochs (in the Training Studio too:
+  its run page, epoch archive and publish-from-run), and the epoch urls stored in
   the version's training-data metadata. Only Civitai's generation service fetches the files, and
   only with a credential named in `LOCKED_WEIGHTS_API_KEY_IDS` (deployment config). Being allowed to
   fetch for generation in general is not enough; while that list is unset, no download link fetches a
