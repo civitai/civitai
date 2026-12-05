@@ -7736,7 +7736,12 @@ read past), from a signed-in session that is not a moderator, an API key's user 
 `mysteryBox` and `userMenuV2` flags read per viewer from Flipt. The five parts run together, each with
 Node's statements and Node's degrade-to-zero; the notification service is called through
 `checknotifications.CountClient`, whose only method is `Count` and only path `POST /notifications/count`
-(redirects are not followed). The endpoint and token are `NOTIFICATIONS_ENDPOINT` and
+(redirects are not followed). The property holds by construction: the client's transport is wrapped in a
+guard that refuses, before sending, any request that is not a POST to exactly the configured count URL
+(`check-notifications-count-refused`, an error naming no URL), and `Config.NotificationsToken` has one
+reader, the client's wiring in `main.go` (`TestNotificationsTokenReadersLedger`). The transport is a
+clone of the default keeping 16 idle connections per host, as feed-go's other upstreams do (the count
+runs once per page load; the default's 2 would re-dial inside the 1.5 s attempt). The endpoint and token are `NOTIFICATIONS_ENDPOINT` and
 `NOTIFICATIONS_TOKEN`, read at startup and never logged; either unset, the route is unconfigured. Each
 part that degrades is counted in `feed_go_check_notifications_degraded_total{part}` (§32.4).
 
@@ -7754,6 +7759,7 @@ part that degrades is counted in `feed_go_check_notifications_degraded_total{par
 | `check-notifications-event-box` | a held box kind of an event: Node counts it only through the event's gate (registry, access, team), which is not ported |
 | `check-notifications-blocked-regions` | a blocked-regions entry that is not ASCII (Node's Unicode trim and upper-case) |
 | `check-notifications-count-redirect` | the count answered a 3xx (fetch follows it; this client calls no other path) |
+| `check-notifications-count-refused` | the client's transport guard refused a request that was not a POST to exactly the count URL (only a defect builds one; nothing is sent) |
 | `check-notifications-count-answer` | an answer Node's client throws a TypeError on (a 500): an empty body, not an array, an element not an object; or past 1 MiB |
 | `check-notifications-count-category` | a category not keyed as this port keys it: not a string, not printable ASCII, `all`, `__proto__`, an array index |
 | `check-notifications-count-value` | a count `Number()` reads otherwise than as a safe non-negative integer (null, a boolean, a fraction, a spaced or empty string), or a total past 2^53 - 1 |
@@ -7784,7 +7790,8 @@ country; an answer that is not JSON twice.
 `src/server/services/__tests__/check-notifications.feed-go-golden.test.ts` runs the real handler over the
 same answers and rows (the service faked at fetch) and requires the same calls and bytes;
 `TestCheckNotificationsGolden` requires the same of this route, the count's path, body and token included;
-`TestCountClientCallsOnlyCountPath` pins the only path the client ever requests;
+`TestCountClientCallsOnlyCountPath` pins the only path the client ever requests, and
+`TestCountTransportRefusesAllButCount` the transport guard that makes it hold;
 `TestIntegrationServe` runs every statement on Postgres.
 
 Known divergences, each accepted:

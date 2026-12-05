@@ -357,3 +357,89 @@ func TestNewCountClient(t *testing.T) {
 		}
 	}
 }
+
+// The pin by construction: the client's own transport refuses every request that is not a POST to
+// exactly its count URL, before anything is sent, with an error that names no URL. Through it: the
+// count request passes; a GET of it, a POST to the service's write paths (and to the count path with a
+// query or another host) are refused, and the service receives none of them.
+func TestCountTransportRefusesAllButCount(t *testing.T) {
+	rc := &recorder{answers: []func(http.ResponseWriter, *http.Request){status(200, `[]`)}}
+	srv := httptest.NewServer(rc)
+	defer srv.Close()
+	c := newTestClient(t, srv)
+	send := func(method, target string) (int, error) {
+		req, err := http.NewRequestWithContext(context.Background(), method, target, strings.NewReader(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := c.http.Transport.RoundTrip(req)
+		if err != nil {
+			return 0, err
+		}
+		_ = res.Body.Close()
+		return res.StatusCode, nil
+	}
+	if code, err := send(http.MethodPost, srv.URL+CountPath); err != nil || code != 200 {
+		t.Fatalf("the count request: %d, %v; want it sent", code, err)
+	}
+	for _, k := range []struct{ method, target string }{
+		{http.MethodGet, srv.URL + CountPath},
+		{http.MethodPut, srv.URL + CountPath},
+		{http.MethodPost, srv.URL + "/notifications"},
+		{http.MethodPost, srv.URL + "/notifications/bulk"},
+		{http.MethodPost, srv.URL + "/notifications/mark-read"},
+		{http.MethodPost, srv.URL + "/notifications/cleanup"},
+		{http.MethodPost, srv.URL + CountPath + "?x=1"},
+		{http.MethodPost, srv.URL + CountPath + "/"},
+		{http.MethodPost, "http://elsewhere.test" + CountPath},
+	} {
+		_, err := send(k.method, k.target)
+		if !errors.Is(err, errNotCount) {
+			t.Errorf("%s %s: %v, want refused", k.method, k.target, err)
+		}
+		if err != nil && strings.Contains(err.Error(), srv.URL) {
+			t.Errorf("%s %s: the refusal names the URL: %v", k.method, k.target, err)
+		}
+	}
+	// Positive control: the one sent request reached the service, the refused ones did not.
+	if got := rc.seen(); !slices.Equal(got, []string{http.MethodPost + " " + CountPath}) {
+		t.Errorf("the service received %v, want only the count request", got)
+	}
+}
+
+// A client whose code builds any other request (the shape of a URL rewritten towards a write path)
+// sends nothing: Count hands it back as ReasonCountRefused, with no URL in the error.
+func TestCountRefusedRequestIsHandedBack(t *testing.T) {
+	rc := &recorder{answers: []func(http.ResponseWriter, *http.Request){status(200, `[]`)}}
+	srv := httptest.NewServer(rc)
+	defer srv.Close()
+	c := newTestClient(t, srv)
+	c.url = strings.Replace(c.url, CountPath, "/notifications/mark-read", 1)
+	_, err := c.Count(context.Background(), 1)
+	if fallback.Reason(err) != ReasonCountRefused || strings.Contains(err.Error(), srv.URL) {
+		t.Errorf("err %v, want %s naming no URL", err, ReasonCountRefused)
+	}
+	if n := len(rc.seen()); n != 0 {
+		t.Errorf("the service received %d requests, want none", n)
+	}
+}
+
+// With no transport given, the client's is a clone of the default with countIdleConns idle
+// connections per host (the default's 2 would re-dial under load), under the guard.
+func TestCountTransportPooled(t *testing.T) {
+	c, err := NewCountClient("http://svc.test", "tok", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard, ok := c.http.Transport.(countOnly)
+	if !ok {
+		t.Fatalf("transport %T, want countOnly", c.http.Transport)
+	}
+	tr, ok := guard.next.(*http.Transport)
+	if !ok {
+		t.Fatalf("inner transport %T, want *http.Transport", guard.next)
+	}
+	if tr == http.DefaultTransport || tr.MaxIdleConnsPerHost != countIdleConns {
+		t.Errorf("inner transport is the default: %v, idle per host %d; want a clone with %d", tr == http.DefaultTransport, tr.MaxIdleConnsPerHost, countIdleConns)
+	}
+}

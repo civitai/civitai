@@ -34,6 +34,9 @@ const (
 	// ReasonCountRedirect: the count answered with a 3xx. fetch follows it; this client calls no path
 	// but CountPath.
 	ReasonCountRedirect = "check-notifications-count-redirect"
+	// ReasonCountRefused: the client's transport refused a request that was not a POST to exactly the
+	// count URL (countOnly). Only a defect here builds one; nothing is sent.
+	ReasonCountRefused = "check-notifications-count-refused"
 	// ReasonCountAnswer: a count answer Node's client throws a TypeError on (a 500, not a
 	// NotificationsClientError): an empty body, a value that is not an array or an element that is not
 	// an object; or an answer past countBodyLimit.

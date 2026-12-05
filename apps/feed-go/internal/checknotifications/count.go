@@ -34,6 +34,11 @@ const (
 	countBackoffCap     = 2 * time.Second
 )
 
+// countIdleConns is the count transport's idle connections per host (MaxIdleConnsPerHost), as
+// feed-go's other upstreams keep: the count runs once per page load of every signed-in user, and the
+// default of 2 would re-dial under load inside the 1.5 s attempt.
+const countIdleConns = 16
+
 // countBodyLimit bounds the answer read here (a user's per-category counts: a few dozen bytes). Past
 // it, ReasonCountAnswer.
 const countBodyLimit = 1 << 20
@@ -72,8 +77,9 @@ type CountClient struct {
 // token (NOTIFICATIONS_TOKEN): nil when either is empty or endpoint is not an absolute http(s) URL.
 // The error names what is missing, never a value. transport nil is http.DefaultTransport.
 //
-// Redirects are not followed: a 3xx is ReasonCountRedirect, so no request leaves for any path but
-// CountPath.
+// Redirects are not followed: a 3xx is ReasonCountRedirect. And the client's transport is wrapped in
+// countOnly, which refuses any request that is not a POST to exactly this client's count URL, so no
+// request can leave for another path or method, whatever the code above it builds.
 func NewCountClient(endpoint, token string, transport http.RoundTripper) (*CountClient, error) {
 	if endpoint == "" || token == "" {
 		return nil, errors.New("NOTIFICATIONS_ENDPOINT and NOTIFICATIONS_TOKEN must both be set")
@@ -85,18 +91,40 @@ func NewCountClient(endpoint, token string, transport http.RoundTripper) (*Count
 		return nil, errors.New("NOTIFICATIONS_ENDPOINT is not an absolute http(s) URL")
 	}
 	if transport == nil {
-		transport = http.DefaultTransport
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.MaxIdleConnsPerHost = countIdleConns
+		transport = tr
 	}
 	return &CountClient{
 		url:   u.String(),
 		token: token,
 		http: &http.Client{
-			Transport:     transport,
+			Transport:     countOnly{url: u.String(), next: transport},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		retryBase: CountRetryBase,
 		jitter:    rand.Float64,
 	}, nil
+}
+
+// errNotCount is countOnly's refusal. It names neither the request's URL nor the configured one.
+var errNotCount = errors.New("refused: not the notifications count request")
+
+// countOnly is the count client's transport guard: a request that is not a POST to exactly url is
+// refused before it is sent (its body closed, as a RoundTripper must), whatever built it.
+type countOnly struct {
+	url  string
+	next http.RoundTripper
+}
+
+func (t countOnly) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method != http.MethodPost || r.URL.String() != t.url {
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+		return nil, errNotCount
+	}
+	return t.next.RoundTrip(r)
 }
 
 // errRetryable marks an attempt's failure postAttempt calls retryable: a transport error, an
@@ -153,6 +181,11 @@ func (c *CountClient) attempt(ctx context.Context, body []byte) (any, error) {
 	req.Header.Set("content-type", "application/json")
 	req.Header.Set("authorization", "Bearer "+c.token)
 	res, err := c.http.Do(req)
+	if errors.Is(err, errNotCount) {
+		// Only a code defect builds such a request; hand it back without the URL (url.Error's text
+		// carries it).
+		return nil, fallback.New(ReasonCountRefused)
+	}
 	if err != nil {
 		return nil, errRetryable{err}
 	}
