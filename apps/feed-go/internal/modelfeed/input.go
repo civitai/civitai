@@ -503,8 +503,8 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		if strings.ContainsRune(s, utf8.RuneError) {
 			return nil, fallback.New("input-query")
 		}
-		// With a creator (`username || user`) and no `ids`, Node matches the name in SQL instead of the index search.
-		if s != "" && in.creatorName() != "" && !in.HasIDs {
+		// With a creator (`username || user`) or a collection and no `ids`, Node matches the name in SQL instead of the index search.
+		if s != "" && (in.creatorName() != "" || in.CollectionID != 0) && !in.HasIDs {
 			return nil, fallback.New("input-query")
 		}
 		in.Query = s
