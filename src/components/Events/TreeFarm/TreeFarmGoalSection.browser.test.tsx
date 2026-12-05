@@ -111,7 +111,7 @@ describe('the community goal Claim', () => {
 
     // A ship that opens no rung re-reads nothing.
     await page.getByRole('button', { name: 'Ship one' }).click();
-    await expect.element(page.getByText('37 trees to go')).toBeVisible();
+    await expect.element(page.getByText(/^13\s*\/\s*50 trees shipped$/)).toBeVisible();
     expect(reads()).toBe(1);
 
     await page.getByRole('button', { name: 'Ship to 50' }).click();
