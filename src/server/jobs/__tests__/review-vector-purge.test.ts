@@ -3,7 +3,10 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
-import { REVIEW_VECTOR_RETENTION_DAYS } from '@civitai/db-queries/review-vector-set';
+import {
+  REVIEW_VECTOR_RETENTION_DAYS,
+  purgeReviewVectors,
+} from '@civitai/db-queries/review-vector-set';
 import { reviewVectorPurgeJob } from '~/server/jobs/review-vector-purge';
 
 const MIGRATION =
@@ -59,6 +62,18 @@ describe('review-vector-purge job', () => {
       `SELECT counts FROM "ReviewVectorDay"`
     );
     expect(day.rows).toEqual([{ counts: { expired: 7, 'owner-deleted': 2 } }]);
+  });
+
+  it('works through more doomed rows than one batch holds', async () => {
+    await pg.db.exec(readFileSync(MIGRATION, 'utf8'));
+    await pg.db.exec(`
+      INSERT INTO "ReviewVector" ("imageId", "userId", lane, "orchBlobKey")
+      SELECT id, 9, 'open', 'key-' || id FROM generate_series(1, 5) AS id;
+    `);
+    const { kyselyWrite } = await import('~/server/db/kyselyDb');
+    expect(await purgeReviewVectors(kyselyWrite, 2)).toEqual({ expired: 0, ownerDeleted: 5 });
+    const keys = await pg.db.query(`SELECT key FROM "ReviewVectorBlobDeletion"`);
+    expect(keys.rows).toHaveLength(5);
   });
 
   it('skips while the migration is not applied', async () => {

@@ -49,12 +49,24 @@ export async function removeOwnerReviewVectors(db: Kysely<DB>, userId: number): 
  * review-set process runs. Returns null while the table does not exist.
  */
 export async function purgeReviewVectors(
-  db: Kysely<DB>
+  db: Kysely<DB>,
+  batch = 5000
 ): Promise<{ expired: number; ownerDeleted: number } | null> {
   const { rows } = await sql<{ t: string | null }>`
     SELECT to_regclass('"ReviewVector"')::text AS t
   `.execute(db);
   if (!rows[0]?.t) return null;
+  const total = { expired: 0, ownerDeleted: 0 };
+  // Batches keep each transaction's locks and its blob-key insert (one bind parameter per key) bounded.
+  for (;;) {
+    const done = await purgeBatch(db, batch);
+    total.expired += done.expired;
+    total.ownerDeleted += done.ownerDeleted;
+    if (done.expired + done.ownerDeleted < batch) return total;
+  }
+}
+
+function purgeBatch(db: Kysely<DB>, batch: number) {
   return db.transaction().execute(async (tx) => {
     // One statement locking in "imageId" order, as event-engine's reconcile does, so the two cannot
     // deadlock. A row both expired and owner-deleted counts as expired.
@@ -66,6 +78,7 @@ export async function purgeReviewVectors(
         WHERE COALESCE("embeddedAt", "enqueuedAt") < now() - make_interval(days => ${REVIEW_VECTOR_RETENTION_DAYS})
           OR NOT EXISTS (SELECT 1 FROM "User" u WHERE u.id = rv."userId" AND u."deletedAt" IS NULL)
         ORDER BY "imageId"
+        LIMIT ${batch}
         FOR UPDATE
       )
       DELETE FROM "ReviewVector" r USING doomed d
