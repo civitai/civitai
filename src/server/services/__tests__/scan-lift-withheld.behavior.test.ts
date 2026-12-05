@@ -18,6 +18,7 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
 import {
   LEGACY_SCAN_LOG,
+  applyIngestionSideEffects,
   resolveScanOutcome,
   type ScanImage,
   type ScanLog,
@@ -27,7 +28,14 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 
-const holder = vi.hoisted(() => ({ db: null as unknown as PGlite }));
+const holder = vi.hoisted(() => ({
+  db: null as unknown as PGlite,
+  /** The level of the one tag the scan reads, and whether a minor resource is associated. */
+  tagLevel: 1,
+  minor: false,
+  failLegRead: false,
+  failHashFill: false,
+}));
 
 const IMAGE = 501;
 const OWNER = 7;
@@ -72,10 +80,15 @@ const runOnPglite = async (strings: TemplateStringsArray, values: unknown[]) => 
 
 beforeEach(async () => {
   vi.clearAllMocks();
-  dbMock.dbWrite.$executeRaw.mockImplementation(
-    (async (strings: TemplateStringsArray, ...values: unknown[]) =>
-      (await runOnPglite(strings, values)).affectedRows ?? 0) as never
-  );
+  Object.assign(holder, { tagLevel: 1, minor: false, failLegRead: false, failHashFill: false });
+  dbMock.dbWrite.$executeRaw.mockImplementation((async (
+    strings: TemplateStringsArray,
+    ...values: unknown[]
+  ) => {
+    if (holder.failHashFill && strings.join('').includes('COALESCE("pHash", '))
+      throw new Error('fill failed');
+    return (await runOnPglite(strings, values)).affectedRows ?? 0;
+  }) as never);
   dbMock.dbWrite.appeal.findMany.mockResolvedValue([] as never);
   // No moderation rules: read through the cache, whose lock this takes.
   redisMock.redis.setNxKeepTtlWithEx.mockResolvedValue(true as never);
@@ -86,7 +99,8 @@ beforeEach(async () => {
   ) => {
     const text = strings.join('');
     if (text.includes('TagsOnImageDetails'))
-      return [{ id: 10, name: 'tag', type: 'Label', nsfwLevel: 1, confidence: 90 }];
+      return [{ id: 10, name: 'tag', type: 'Label', nsfwLevel: holder.tagLevel, confidence: 90 }];
+    if (holder.failLegRead && text.includes(' AS leg')) throw new Error('read failed');
     if (text.includes('is_new_user')) return [{ isNewUser: false }];
     if (
       text.includes(' AS kept ') ||
@@ -94,10 +108,11 @@ beforeEach(async () => {
       text.includes('FROM "Image" i WHERE i.id') ||
       text.includes('SELECT ingestion, "blockedFor", "nsfwLevel" FROM "Image"') ||
       text.includes('SELECT "blockedFor" FROM "Image"') ||
-      text.includes('AS "judgeFloor" FROM "Image"')
+      text.includes('AS "judgeFloor" FROM "Image"') ||
+      text.includes('RETURNING ingestion')
     )
       return (await runOnPglite(strings, values)).rows;
-    return [{ poi: false, minor: false, hasResource: false }];
+    return [{ poi: false, minor: holder.minor, hasResource: false }];
   }) as never);
   await holder.db.exec(`
     ${csamCaseCleanupSql({ id: IMAGE, url: URL })}
@@ -118,6 +133,10 @@ const stored = async () =>
       [IMAGE]
     )
   ).rows[0];
+
+const row = async () =>
+  (await holder.db.query<Record<string, unknown>>(`SELECT * FROM "Image" WHERE id = $1`, [IMAGE]))
+    .rows[0];
 
 const scan = (
   log: ScanLog,
@@ -314,6 +333,100 @@ describe.each(WEBHOOKS)('a scan verdict from $name', (log) => {
     });
   });
 
+  describe.each(LEGS.filter(({ leg }) => leg === 'url-sibling' || leg === 'held-url'))(
+    'on an image withheld by its $leg leg',
+    ({ leg, mark }) => {
+      it('takes a higher level and the minor flag from a refused verdict, and nothing else', async () => {
+        await holder.db.query(
+          `INSERT INTO "Image" (id, url, "userId", ingestion, "nsfwLevel") VALUES ($1, $2, $3, 'Scanned', 2)`,
+          [IMAGE, URL, OWNER]
+        );
+        await holder.db.exec(mark);
+        const before = await row();
+        Object.assign(holder, { tagLevel: 8, minor: true });
+
+        const outcome = await scan(log, { ingestion: 'Scanned', nsfwLevel: 2, needsReview: null });
+
+        expect(outcome).toMatchObject({ ingestion: 'Scanned', nsfwLevel: 8, refused: leg });
+        expect(await row()).toEqual({ ...before, nsfwLevel: 8, minor: true });
+      });
+
+      it('changes nothing on a refused verdict that rates it lower', async () => {
+        await holder.db.query(
+          `INSERT INTO "Image" (id, url, "userId", ingestion, "nsfwLevel") VALUES ($1, $2, $3, 'Scanned', 16)`,
+          [IMAGE, URL, OWNER]
+        );
+        await holder.db.exec(mark);
+        const before = await row();
+
+        const outcome = await scan(log, { ingestion: 'Scanned', nsfwLevel: 16, needsReview: null });
+
+        expect(outcome).toMatchObject({ nsfwLevel: 16, refused: leg });
+        expect(await row()).toEqual(before);
+      });
+    }
+  );
+
+  it('takes the skip path, keeping the stored hash, when the withheld read fails', async () => {
+    await holder.db.exec(`
+      INSERT INTO "Image" (id, url, "userId", ingestion, "nsfwLevel", "needsReview", "pHash")
+        VALUES (${IMAGE}, '${URL}', ${OWNER}, 'Pending', 0, 'csam', 5);
+    `);
+    const before = await row();
+    holder.failLegRead = true;
+
+    const outcome = await scan(log, {
+      ingestion: 'Pending',
+      nsfwLevel: 0,
+      needsReview: 'csam',
+      pHash: BigInt(42),
+    });
+
+    expect(outcome.refused).toBeUndefined();
+    expect(outcome).toMatchObject({ ingestion: 'Pending', nsfwLevel: 0 });
+    expect(await row()).toEqual(before);
+    expect(
+      loggingMock.logToAxiom.mock.calls.filter(
+        ([line]) => (line as { name?: string }).name === 'scan-lift-withheld'
+      )
+    ).toEqual([
+      [
+        {
+          type: 'warning',
+          name: 'scan-lift-withheld',
+          imageId: IMAGE,
+          leg: 'unknown',
+          webhook: log.name,
+        },
+        'webhooks',
+      ],
+    ]);
+  });
+
+  it('still refuses the lift when filling the missing hash fails', async () => {
+    await holder.db.exec(`
+      INSERT INTO "Image" (id, url, "userId", ingestion, "nsfwLevel", "needsReview")
+        VALUES (${IMAGE}, '${URL}', ${OWNER}, 'Pending', 0, 'csam');
+    `);
+    const before = await row();
+    holder.failHashFill = true;
+
+    const outcome = await scan(log, {
+      ingestion: 'Pending',
+      nsfwLevel: 0,
+      needsReview: 'csam',
+      pHash: BigInt(42),
+    });
+
+    expect(outcome.refused).toBe('on-row');
+    expect(await row()).toEqual(before);
+    expect(
+      loggingMock.logToAxiom.mock.calls.some(
+        ([line]) => (line as { name?: string }).name === 'scan-fill-phash'
+      )
+    ).toBe(true);
+  });
+
   it('lifts and lowers an image nothing withholds (control)', async () => {
     await holder.db.query(
       `INSERT INTO "Image" (id, url, "userId", ingestion, "nsfwLevel") VALUES ($1, $2, $3, 'Scanned', 16)`,
@@ -333,5 +446,34 @@ describe.each(WEBHOOKS)('a scan verdict from $name', (log) => {
         ([line]) => (line as { name?: string }).name === 'scan-lift-withheld'
       )
     ).toBe(false);
+  });
+});
+
+describe('the side effects of a refused scan verdict', () => {
+  const image = {
+    id: IMAGE,
+    userId: OWNER,
+    type: 'image',
+    postId: null,
+  } as unknown as ScanImage;
+  const dbCalls = () =>
+    dbMock.dbWrite.$queryRaw.mock.calls.length +
+    dbMock.dbWrite.$executeRaw.mock.calls.length +
+    dbMock.dbRead.$queryRaw.mock.calls.length;
+
+  it('runs none for a refused verdict', async () => {
+    await applyIngestionSideEffects({
+      image,
+      outcome: { ingestion: 'Scanned', blockedFor: null, reviewKey: null, refused: 'on-row' },
+    } as never);
+    expect(dbCalls()).toBe(0);
+  });
+
+  it('runs them for a verdict that landed (control)', async () => {
+    await applyIngestionSideEffects({
+      image,
+      outcome: { ingestion: 'Scanned', blockedFor: null, reviewKey: null },
+    } as never).catch(() => undefined);
+    expect(dbCalls()).toBeGreaterThan(0);
   });
 });

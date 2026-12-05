@@ -564,9 +564,9 @@ export type ScanOutcome = {
   reviewKey: string | null;
   /** Present only when the image was audited (i.e. not the `blocked` short-circuit). */
   audit?: Awaited<ReturnType<typeof auditScanResults>>;
-  /** The withheld leg that refused this verdict's lift (`unknown` when it could not be read): the
-   *  row is reported as stored. */
-  refused?: ModeratorWithheldLeg | 'unknown';
+  /** The withheld leg that refused this verdict's lift: the row is reported as stored, with only
+   *  the flags and a higher level the verdict adds. */
+  refused?: ModeratorWithheldLeg;
 };
 
 /** The `needsReview` a skipped verdict leaves: it fills only an empty one. */
@@ -904,7 +904,15 @@ export async function resolveScanOutcome({
   if (lifting && pHash != null)
     await dbWrite.$executeRaw`
       UPDATE "Image" SET "pHash" = COALESCE("pHash", ${pHash}) WHERE id = ${image.id}
-    `;
+    `.catch((error: Error) => {
+      logToAxiom({
+        type: 'error',
+        name: 'scan-fill-phash',
+        imageId: image.id,
+        message: error.message,
+      });
+      return 0;
+    });
   let rowsWritten: number | undefined;
   await writeWithNsfwAxes(
     async (axesTerm) =>
@@ -959,7 +967,7 @@ export async function resolveScanOutcome({
           Prisma.sql`(${graceBlockedSql} OR ${blockKeptByBanSql('Image')} OR ${keptFromScan})`
         )
       : undefined;
-  if (refusal !== undefined) {
+  if (refusal !== undefined)
     logToAxiom(
       {
         type: 'warning',
@@ -970,28 +978,46 @@ export async function resolveScanOutcome({
       },
       'webhooks'
     );
-    // An unread row is reported as loaded: nothing this verdict decided is applied.
-    return refusal
-      ? {
-          ingestion: refusal.ingestion,
-          nsfwLevel: refusal.nsfwLevel,
-          blockedFor: refusal.blockedFor,
-          reviewKey: refusal.needsReview,
-          refused: refusal.leg,
-        }
-      : {
-          ingestion: image.ingestion,
-          nsfwLevel: image.nsfwLevel,
-          blockedFor: image.blockedFor,
-          reviewKey: image.needsReview,
-          refused: 'unknown',
-        };
+  if (refusal) {
+    // A refused verdict still takes what only tightens: the flags, and a higher level on a rated,
+    // unlocked row (an unrated row stays out of every feed until it is rated).
+    const [tightened] = await dbWrite.$queryRaw<
+      { ingestion: ImageIngestionStatus; blockedFor: string | null; nsfwLevel: number }[]
+    >`
+      UPDATE "Image" SET
+        "minor" = "minor" OR ${(toUpdate.minor as boolean) ?? false},
+        "poi" = "poi" OR ${(toUpdate.poi as boolean) ?? false},
+        "nsfwLevel" = CASE WHEN "nsfwLevelLocked" OR "nsfwLevel" = 0 THEN "nsfwLevel"
+          ELSE GREATEST("nsfwLevel", ${scanLevel}::int) END
+      WHERE id = ${image.id}
+      RETURNING ingestion, "blockedFor", "nsfwLevel"
+    `.catch((error: Error) => {
+      logToAxiom({
+        type: 'error',
+        name: 'scan-refused-tighten',
+        imageId: image.id,
+        message: error.message,
+      });
+      return [];
+    });
+    const row = tightened ?? refusal;
+    return {
+      ingestion: row.ingestion,
+      nsfwLevel: row.nsfwLevel,
+      blockedFor: row.blockedFor,
+      reviewKey: refusal.needsReview,
+      refused: refusal.leg,
+    };
   }
   if (!blocking && rowsWritten === 0) {
     // Skipped as grace-blocked, kept from the scan, or blocked by a ban or hold since the read: the hash is still kept (a later block reads it), and the outcome is
     // the row as it stands, so no Scanned effects run.
     await dbWrite.$executeRaw`
-      UPDATE "Image" SET "pHash" = COALESCE(${pHash ?? null}, "pHash") WHERE id = ${image.id}
+      UPDATE "Image" SET "pHash" = ${
+        refusal === null
+          ? Prisma.sql`COALESCE("pHash", ${pHash ?? null})`
+          : Prisma.sql`COALESCE(${pHash ?? null}, "pHash")`
+      } WHERE id = ${image.id}
     `.catch((error: Error) => {
       logToAxiom({
         type: 'error',
