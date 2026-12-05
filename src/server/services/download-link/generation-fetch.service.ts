@@ -184,9 +184,10 @@ export async function checkGenerationFetch({
     if (flags.inReview) return refuse('in-review');
     allFiles = true;
   } else {
-    if (isVersionWeightsLocked(version)) return refuse('weights-locked');
     const isOwner = !!principal && version.model.userId === principal.id;
     if (!isOwner && !isVersionPublished(version)) return refuse('not-found');
+    // After not-found, so a caller who can't see the version can't learn it is locked.
+    if (isVersionWeightsLocked(version)) return refuse('weights-locked');
     if (!principal && version.requireAuth) return refuse('unauthorized');
     // The site lets only moderators generate with these, and a link's principal never is one.
     if (version.usageControl === ModelUsageControl.InternalGeneration)

@@ -1379,6 +1379,31 @@ describe('getFileForModelVersion — a weights-locked version', () => {
     expect(resolveDownloadUrlMock).not.toHaveBeenCalled();
   });
 
+  // A caller who can't see the version must not learn that it exists and is locked.
+  it("answers a caller who can't see a locked version exactly as for a missing one", async () => {
+    const fetchAs = (user: Record<string, unknown>) =>
+      getFileForModelVersion({
+        modelVersionId: 1,
+        user,
+        attribution: { caller: 'download-route', actor: 'user' },
+        redCapable: false,
+      });
+    versionRead.mockResolvedValue(undefined);
+    const missing = await fetchAs(member);
+    expect(missing).toEqual({ status: 'not-found' });
+
+    const flags = ModelVersionFlag.WeightsLocked;
+    versionRead.mockResolvedValue(unpublishedModelVersion({ flags }));
+    expect(await fetchAs(member)).toEqual(missing);
+    expect((await fetchAs(owner)).status).toBe('downloads-disabled');
+
+    const deleted = publishedModelVersion({ flags });
+    versionRead.mockResolvedValue({ ...deleted, model: { ...deleted.model, status: 'Deleted' } });
+    expect(await fetchAs(member)).toEqual(missing);
+    expect(await fetchAs(owner)).toEqual(missing);
+    expect((await fetchAs(moderator)).status).toBe('downloads-disabled');
+  });
+
   it('still serves an unlocked Generation-Only version to a moderator and the owner only', async () => {
     expect(await statusesFor({ usageControl: 'Generation', flags: 0 })).toEqual([
       'success',

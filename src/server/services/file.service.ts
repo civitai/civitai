@@ -443,9 +443,6 @@ export const getFileForModelVersion = async ({
   const modelVersion = await readModelVersionForFileViaKysely(kyselyRead, modelVersionId);
 
   if (!modelVersion) return { status: 'not-found' };
-  // The lock refuses before any viewer-specific exception (owner, moderator, buyer).
-  if (isVersionWeightsLocked(modelVersion) && weightsLockExempt !== 'csam-report')
-    return { status: 'downloads-disabled' };
 
   // disablePoi - Disables downloads for POI resources.
   const poiViewer = ownerViewOrModerator(user, poiOwnerView);
@@ -482,6 +479,10 @@ export const getFileForModelVersion = async ({
   const canDownload = noAuth || isMod || isOwner || isVersionPublished(modelVersion);
 
   if (!canDownload) return { status: 'not-found' };
+  // After the not-found gates, so a caller who can't see the version can't learn it is locked;
+  // before every exception below (grant, buyer), and it binds owners and moderators too.
+  if (isVersionWeightsLocked(modelVersion) && weightsLockExempt !== 'csam-report')
+    return { status: 'downloads-disabled' };
 
   let grantedDownload = false;
   if (modelVersion.usageControl !== ModelUsageControl.Download && !isMod && !isOwner) {

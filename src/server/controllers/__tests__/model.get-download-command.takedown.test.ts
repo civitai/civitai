@@ -335,6 +335,32 @@ describe('model.getDownloadCommand on a weights-locked version', () => {
     }
   );
 
+  // A caller who can't see the version must not learn that it exists and is locked.
+  it("answers a caller who can't see a locked version exactly as for a missing one", async () => {
+    const errorFor = (user: typeof OWNER) =>
+      call(user).then(
+        () => null,
+        (e: { code: string; message: string }) => ({ code: e.code, message: e.message })
+      );
+    dbMock.dbRead.modelVersion.findFirst.mockResolvedValue(null as never);
+    const missing = await errorFor(OTHER_USER);
+    expect(missing).toMatchObject({ code: 'NOT_FOUND' });
+
+    const lock = async (model: { status?: string; poi?: boolean }) => {
+      givenModel(model, 'Download');
+      const version = await dbMock.dbRead.modelVersion.findFirst();
+      dbMock.dbRead.modelVersion.findFirst.mockResolvedValue({ ...version, flags: 128 } as never);
+    };
+    await lock({ status: 'Deleted' });
+    expect(await errorFor(OTHER_USER)).toEqual(missing);
+    expect(await errorFor(OWNER)).toEqual(missing);
+    expect(await errorFor(MODERATOR)).toMatchObject({ code: 'UNAUTHORIZED' });
+
+    await lock({ poi: true });
+    expect(await errorFor(OTHER_USER)).toEqual(missing);
+    expect(await errorFor(OWNER)).toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
   it('control: a moderator still gets an unlocked Generation-Only version', async () => {
     givenModel({}, 'Generation');
 

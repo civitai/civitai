@@ -409,6 +409,30 @@ describe('a weights-locked version', () => {
     ).toEqual(locked('ok'));
   });
 
+  // A caller who can't see the version must not learn that it exists and is locked.
+  it("answers a user or public link that can't see a locked version as for a missing one", async () => {
+    const missing = await checkGenerationFetch({
+      modelVersionId: 999_999,
+      principal: { id: 5, isModerator: false },
+    });
+    expect(missing).toEqual({ ok: false, error: 'not-found' });
+    const flags = ModelVersionFlag.WeightsLocked;
+    for (const hidden of [
+      { status: 'Unpublished', flags },
+      { status: 'Draft', modelStatus: 'Draft', flags },
+    ]) {
+      const id = version(hidden);
+      expect(
+        await checkGenerationFetch({ modelVersionId: id, principal: { id: 5, isModerator: false } })
+      ).toEqual(missing);
+      expect(await checkGenerationFetch({ modelVersionId: id, principal: null })).toEqual(missing);
+      // The owner (user 1) can see it, so it learns of the lock.
+      expect(
+        await checkGenerationFetch({ modelVersionId: id, principal: { id: 1, isModerator: false } })
+      ).toEqual({ ok: false, error: 'weights-locked' });
+    }
+  });
+
   it('is refused to a user principal, the owner included, and to a public link', async () => {
     const id = version({ flags: ModelVersionFlag.WeightsLocked, usageControl: 'Generation' });
     // The world's models all belong to user 1.

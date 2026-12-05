@@ -1456,8 +1456,6 @@ export const getDownloadCommandHandler = async ({
       orderBy: { index: 'asc' },
     });
     if (!modelVersion) throw throwNotFoundError();
-    if (isVersionWeightsLocked(modelVersion))
-      throw throwAuthorizationError('Downloads are locked for this version');
     // Matches the download route: a deleted or taken-down model is moderators-only, and that is
     // decided before any other refusal.
     if ((isModelDeleted(modelVersion) || isModelTakenDown(modelVersion)) && !ctx.user?.isModerator)
@@ -1471,6 +1469,9 @@ export const getDownloadCommandHandler = async ({
       )
     )
       throw throwNotFoundError();
+    // After the not-found gates, so a caller who can't see the version can't learn it is locked.
+    if (isVersionWeightsLocked(modelVersion))
+      throw throwAuthorizationError('Downloads are locked for this version');
 
     const isOwner = ctx.user?.id === modelVersion.model.userId;
     const isOwnerOrMod = isOwner || !!ctx.user?.isModerator;
