@@ -42,6 +42,14 @@ downloaded) and deletes it 7 days later. Training data lives under `training-ima
 doesn't touch; the trailing slash keeps it that way. Don't use `UploadType.TrainingImagesTemp` for
 anything that must outlive a week.
 
+An owner's delete of a Training Data file is soft: it stamps `ModelFile.deletedAt` and keeps the
+row and object. Owner and public reads leave it out; a moderator can still reach it from the
+version editor and the training-data resolve endpoint. The nightly
+`purge-replaced-files.ts` job removes the object and row 30 days later. A moderator's delete stays
+hard. Uploading a new file over a Training Data file replaces it at once; the earlier file is not
+kept. Deleting a whole version removes its training data at once. Only a moderator can change a
+Training Data file to another type.
+
 ### 3. Training Parameters
 
 Users select the model they want to train on (defined list or custom models), the training engine (specific models), and can tune the training parameters (advanced).
