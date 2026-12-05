@@ -38,6 +38,13 @@ describe('startHang', () => {
     expect(useStickerPlacementDraftStore.getState().drafts[0].scale).toBe(0.1);
   });
 
+  it('keeps the last ornament size when the line comes back without one', () => {
+    useTreeFarmImagesStore.getState().setOrnamentScale({ default: 0.07, max: 0.12 });
+    expect(() => useTreeFarmImagesStore.getState().setOrnamentScale(undefined)).not.toThrow();
+    startHang(tree(0), 1);
+    expect(useStickerPlacementDraftStore.getState().drafts[0].scale).toBe(0.07);
+  });
+
   it('starting on another tree drops the first draft rather than keeping two', () => {
     startHang(tree(0), 1);
     startHang({ ...tree(3), imageId: 78 }, 2);
