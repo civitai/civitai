@@ -1403,8 +1403,9 @@ describe('feedGoTransportDonationGoal', () => {
  * both ways.
  */
 describe('feedGoTransportGenerationData', () => {
-  // Every other Go-transport procedure with an input, so the isolation cases cover each.
-  const OTHERS: [string, Record<string, unknown>][] = [
+  // Every other Go-transport procedure with its input (none for user.checkNotifications), so the
+  // isolation cases cover each.
+  const OTHERS: [string, Record<string, unknown> | undefined][] = [
     [FEED, FEED_INPUT],
     [MODELS, MODELS_INPUT],
     [IMAGES, IMAGES_INPUT],
@@ -1421,6 +1422,7 @@ describe('feedGoTransportGenerationData', () => {
     [VOTABLE_TAGS, VOTABLE_TAGS_INPUT],
     [ENGAGED_MODELS, ENGAGED_MODELS_INPUT],
     [PLACEMENT_SPACE, PLACEMENT_SPACE_INPUT],
+    [CHECK_NOTIFICATIONS, undefined],
   ];
 
   it('the isolation cases name every other Go-transport procedure', () => {
