@@ -22,14 +22,21 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
  *     from the slug, the committed manifest carries the SLUG.
  */
 
-const { mockIsAppBlocksEnabled, mockCommitFiles, mockRecordPending, mockValidate, mockStamp } =
-  vi.hoisted(() => ({
-    mockIsAppBlocksEnabled: vi.fn(),
-    mockCommitFiles: vi.fn(),
-    mockRecordPending: vi.fn(),
-    mockValidate: vi.fn(),
-    mockStamp: vi.fn(),
-  }));
+const {
+  mockIsAppBlocksEnabled,
+  mockCommitFiles,
+  mockRecordPending,
+  mockWithdrawRequest,
+  mockValidate,
+  mockStamp,
+} = vi.hoisted(() => ({
+  mockIsAppBlocksEnabled: vi.fn(),
+  mockCommitFiles: vi.fn(),
+  mockRecordPending: vi.fn(),
+  mockWithdrawRequest: vi.fn(),
+  mockValidate: vi.fn(),
+  mockStamp: vi.fn(),
+}));
 
 vi.mock('~/server/services/app-blocks-flag', () => ({
   isAppBlocksEnabled: mockIsAppBlocksEnabled,
@@ -44,6 +51,7 @@ vi.mock('~/server/services/blocks/forgejo.service', () => ({
 }));
 vi.mock('~/server/services/blocks/publish-request.service', () => ({
   recordPendingFromPush: mockRecordPending,
+  withdrawRequest: mockWithdrawRequest,
 }));
 vi.mock('~/server/services/block-manifest-validator.service', () => ({
   // The router now calls the async submission gate (validate + settings-pattern
@@ -156,6 +164,7 @@ beforeEach(() => {
   mockIsAppBlocksEnabled.mockReset().mockResolvedValue(true);
   mockCommitFiles.mockReset().mockResolvedValue({ sha: 'a'.repeat(40) });
   mockRecordPending.mockReset().mockResolvedValue({ publishRequestId: 'pubreq_x' });
+  mockWithdrawRequest.mockReset().mockResolvedValue(undefined);
   mockValidate.mockReset().mockReturnValue({ valid: true });
   mockStamp.mockReset().mockImplementation((m: Record<string, unknown>) => m);
   findUnique.mockReset();
@@ -614,5 +623,36 @@ describe('blocks.updateManifest — Phase 1 web manifest editor', () => {
     const commitArg = mockCommitFiles.mock.calls[0][0];
     const committed = JSON.parse(commitArg.files[0].content.toString('utf8'));
     expect(committed.trustTier).toBe('unverified');
+  });
+});
+
+describe('app-author writes refuse an impersonated session', () => {
+  const SETTINGS_REFUSED = "App settings can't be changed while impersonating";
+  // A moderator clears the app-developer gate without a flag fake.
+  const moderatorOwner = { ...ownerUser, isModerator: true };
+  const impersonated = () =>
+    blocksRouter.createCaller({ ...fakeCtx(moderatorOwner), impersonatedBy: 5 } as never);
+  const own = () => blocksRouter.createCaller(fakeCtx(moderatorOwner) as never);
+
+  it('updateManifest: refused before it reads the app', async () => {
+    findUnique.mockResolvedValue({ ...approvedBlock, app: { ...approvedBlock.app } });
+    await expect(
+      impersonated().updateManifest({ appBlockId: 'ab_1', patch: validPatch })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: SETTINGS_REFUSED });
+    expect(findUnique).not.toHaveBeenCalled();
+    expect(mockCommitFiles).not.toHaveBeenCalled();
+    // Control: the same caller on its own session reads the app and commits.
+    await own().updateManifest({ appBlockId: 'ab_1', patch: validPatch });
+    expect(mockCommitFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it('withdrawPublishRequest: refused, nothing withdrawn', async () => {
+    await expect(
+      impersonated().withdrawPublishRequest({ publishRequestId: 'pubreq_x' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: SETTINGS_REFUSED });
+    expect(mockWithdrawRequest).not.toHaveBeenCalled();
+    // Control: the same caller on its own session withdraws.
+    await own().withdrawPublishRequest({ publishRequestId: 'pubreq_x' });
+    expect(mockWithdrawRequest).toHaveBeenCalledWith({ publishRequestId: 'pubreq_x', userId: 7 });
   });
 });

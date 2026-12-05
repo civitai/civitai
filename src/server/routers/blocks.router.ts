@@ -535,6 +535,9 @@ import {
   MEDIA_UPLOAD_BATCH_TOO_LARGE_ERROR,
 } from '~/shared/constants/media-upload-batch.constants';
 
+const APP_SETTINGS_REFUSED = "App settings can't be changed while impersonating";
+const APP_PERMISSIONS_REFUSED = "App permissions can't be changed while impersonating";
+
 // G6 — the terminal orchestrator states (as mapped onto the block-contract
 // status by snapshotFromWorkflow). A block-workflow read-model row only ever
 // advances to one of these; `pending`/`processing` are still in-flight. Typed
@@ -2883,7 +2886,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
+      assertNotImpersonating(ctx, APP_PERMISSIONS_REFUSED);
       await assertCanManageBlocks(ctx, input.modelId);
       // PAGE-ONLY LAUNCH GATE: installOnModel only ever targets a MODEL slot
       // (KNOWN_SLOT_IDS is the 3 model slots; the page slot never flows here),
@@ -2907,7 +2910,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
+      assertNotImpersonating(ctx, APP_SETTINGS_REFUSED);
       const modelId = await resolveModelIdFromBlockInstance(input.blockInstanceId);
       await assertCanManageBlocks(ctx, modelId);
       // B3: forward modelId so the write pins on (blockInstanceId, modelId).
@@ -2929,7 +2932,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
+      assertNotImpersonating(ctx, APP_SETTINGS_REFUSED);
       // Post kill_per_model_installs: the per-model-pinned shape lives on
       // block_user_subscriptions (block_instance_id is UNIQUE there for
       // pinned rows).
@@ -2963,7 +2966,7 @@ export const blocksRouter = router({
     .use(enforceAppBlocksFlag)
     .input(z.object({ blockInstanceId: z.string().min(1).max(64) }))
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
+      assertNotImpersonating(ctx, APP_SETTINGS_REFUSED);
       const sub = await dbWrite.blockUserSubscription.findUnique({
         where: { blockInstanceId: input.blockInstanceId },
         select: { appBlockId: true, slotId: true, targetModelIds: true },
@@ -3001,6 +3004,7 @@ export const blocksRouter = router({
     .mutation(async ({ ctx, input }) => {
       const { withdrawRequest } = await import('~/server/services/blocks/publish-request.service');
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
+      assertNotImpersonating(ctx, APP_SETTINGS_REFUSED);
       try {
         await withdrawRequest({
           publishRequestId: input.publishRequestId,
@@ -3137,6 +3141,7 @@ export const blocksRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
+      assertNotImpersonating(ctx);
       const { isAppBlocksDevTunnelEnabled } = await import('~/server/services/app-blocks-flag');
       if (!(await isAppBlocksDevTunnelEnabled({ user: flagAccount(ctx) }))) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Dev tunnels are not available' });
@@ -4469,7 +4474,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
+      assertNotImpersonating(ctx, APP_SETTINGS_REFUSED);
       const { setSubscriptionPinnedVersion } = await import(
         '~/server/services/blocks/user-app-surface.service'
       );
@@ -4555,7 +4560,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
+      assertNotImpersonating(ctx, APP_PERMISSIONS_REFUSED);
       if (!ctx.features.appBlocks) {
         throw new TRPCError({
           code: 'FORBIDDEN',
@@ -4830,7 +4835,7 @@ export const blocksRouter = router({
         })
     )
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
+      assertNotImpersonating(ctx, APP_PERMISSIONS_REFUSED);
       const userId = ctx.user!.id;
       const { isAppConfirmedStepWithinLimitEnabled } = await import(
         '~/server/services/app-blocks-flag'
@@ -4930,7 +4935,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
+      assertNotImpersonating(ctx, APP_PERMISSIONS_REFUSED);
       const userId = ctx.user!.id;
       const { isAppDailyLimitRaiseEnabled } = await import('~/server/services/app-blocks-flag');
       if (!ctx.features.appBlocks || !(await isAppDailyLimitRaiseEnabled({ user: ctx.user }))) {
@@ -5369,7 +5374,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
+      assertNotImpersonating(ctx, APP_SETTINGS_REFUSED);
       const { revokeStorageImportGrant } = await import(
         '~/server/services/apps/storage-import-grant.service'
       );
@@ -5900,7 +5905,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
+      assertNotImpersonating(ctx, APP_PERMISSIONS_REFUSED);
       // Resolve the appBlock once for both status check and manifest-driven
       // settings validation. Need the manifest + approvedScopes here.
       const block = await dbRead.appBlock.findUnique({
@@ -5958,7 +5963,7 @@ export const blocksRouter = router({
     .use(enforceAppBlocksFlag)
     .input(z.object({ subscriptionId: z.string().min(1).max(64) }))
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
+      assertNotImpersonating(ctx, APP_SETTINGS_REFUSED);
       await BlockRegistry.deleteSubscription({
         subscriptionId: input.subscriptionId,
         userId: ctx.user!.id,
@@ -10734,6 +10739,7 @@ export const blocksRouter = router({
           message: 'Apps are not available to this account',
         });
       }
+      assertNotImpersonating(ctx, APP_SETTINGS_REFUSED);
 
       const block = await dbRead.appBlock.findUnique({
         where: { id: input.appBlockId },

@@ -299,6 +299,28 @@ describe('stopDevTunnel / devTunnelStatus', () => {
     expect(mockStop).toHaveBeenCalledWith(100, 'bki_s');
   });
 
+  it('stopDevTunnel under an impersonation → FORBIDDEN, never stops', async () => {
+    const caller = blocksRouter.createCaller({
+      ...authedCtx(100, true),
+      impersonatedBy: 7,
+    } as never);
+    await expect(caller.stopDevTunnel({ sessionId: 'bki_s' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Apps are paused while impersonating',
+    });
+    await expect(caller.stopDevTunnel({ blockId: 'my-app' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Apps are paused while impersonating',
+    });
+    expect(mockStop).not.toHaveBeenCalled();
+    expect(mockStopForUserBlock).not.toHaveBeenCalled();
+    // Control: the same caller without the impersonation stops.
+    await blocksRouter.createCaller(authedCtx(100, true) as never).stopDevTunnel({
+      sessionId: 'bki_s',
+    });
+    expect(mockStop).toHaveBeenCalledTimes(1);
+  });
+
   it('stopDevTunnel flag OFF → FORBIDDEN', async () => {
     mockIsDevTunnelEnabled.mockResolvedValue(false);
     const caller = blocksRouter.createCaller(authedCtx(100, true) as never);
