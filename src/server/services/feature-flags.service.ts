@@ -159,6 +159,14 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'feed-go-transport-active-sales',
   },
+  // Sends `modelVersion.donationGoal` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
+  // Enable only once the edge routes `/api/trpc-go/modelVersion.donationGoal` to the Go feed service and it
+  // serves the procedure (FEED_GO_SERVE_DONATION_GOAL). `[]` = DARK, fails CLOSED when absent or Flipt is
+  // down.
+  feedGoTransportDonationGoal: {
+    availability: [],
+    fliptKey: 'feed-go-transport-donation-goal',
+  },
   // Client shadow compare (`~/utils/faro/shadowCompare`): a signed-in browser sends an allowlisted
   // feed query to both the `/api/trpc` route and the Go transport path and beacons whether the two
   // raw responses were byte-identical; the app uses the `/api/trpc` answer. Only for a procedure
