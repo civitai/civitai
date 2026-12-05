@@ -102,8 +102,6 @@ describe('the Cheer Board', () => {
     expect(page.getByText('snowmaker').all()).toHaveLength(1);
   });
 
-  // A failed opt-in read on the server serves empty pages that still carry a next cursor; paging on
-  // would fetch up to the cursor cap from every open tab.
   test('shows the locked prompt and an enabled switch when the opt-in status cannot be read', async () => {
     // getMyRosterOptIn is left unscripted, so the wire answers it with a 500.
     wire = installTrpcWire({ 'treeFarm.getRoster': () => roster });
@@ -114,6 +112,8 @@ describe('the Cheer Board', () => {
       .toBeEnabled();
   });
 
+  // A failed opt-in read on the server serves empty pages that still carry a next cursor; paging on
+  // would fetch up to the cursor cap from every open tab.
   test('stops paging at an empty page', async () => {
     wire = installTrpcWire({
       'treeFarm.getRoster': () => ({ ...roster, total: 50, nextCursor: 24, items: [] }),
