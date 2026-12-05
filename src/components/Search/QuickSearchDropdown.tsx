@@ -48,6 +48,7 @@ import { isDefined } from '~/utils/type-guards';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { ToolSearchItem } from '~/components/AutocompleteSearch/renderItems/tools';
 import { ComicsSearchItem } from '~/components/AutocompleteSearch/renderItems/comics';
+import { SongsSearchItem } from '~/components/AutocompleteSearch/renderItems/songs';
 import { resolveSearchTarget } from '~/components/Search/search-target';
 import classes from './QuickSearchDropdown.module.scss';
 import { truncate } from 'lodash-es';
@@ -620,4 +621,5 @@ const IndexRenderItem: Record<SearchIndexKey, React.ComponentType<any>> = {
   bounties: BountiesSearchItem,
   tools: ToolSearchItem,
   comics: ComicsSearchItem,
+  songs: SongsSearchItem,
 };

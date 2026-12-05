@@ -10,6 +10,11 @@ const genreTags = vi.hoisted(() => ({ Pop: 11, Synthwave: 29 }));
 const landing = vi.hoisted(() => ({
   rising: [] as number[],
   imageReads: [] as { ids?: number[]; tags?: number[] }[],
+  searchInputs: [] as { query: string; sort: string; tagIds?: number[] }[],
+  searchIds: [] as number[],
+  searchMore: false,
+  searchError: null as unknown,
+  hydrationFails: false,
 }));
 
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
@@ -24,6 +29,20 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
     ...stubbed.image,
     getSongGenreTags: { useQuery: () => ({ data: genreTags, isLoading: false }) },
     getRisingSongs: { useQuery: () => ({ data: landing.rising }) },
+    searchSongs: {
+      useInfiniteQuery: (
+        input: { query: string; sort: string; tagIds?: number[] },
+        options: { enabled?: boolean }
+      ) => {
+        if (options.enabled) landing.searchInputs.push(input);
+        return {
+          data: { pages: [{ ids: landing.searchIds }] },
+          error: landing.searchError,
+          isLoading: false,
+          hasNextPage: landing.searchMore,
+        };
+      },
+    },
   };
   const trpc = new Proxy(stubbed, {
     get: (target, key) => (key === 'image' ? image : Reflect.get(target, key)),
@@ -59,15 +78,19 @@ vi.mock('~/components/Image/Infinite/ImagesInfinite', () => ({
 vi.mock('~/components/Music/useSongList', () => ({
   useSongList: (filters: { ids?: number[]; tags?: number[] }) => {
     landing.imageReads.push(filters);
+    if (landing.hydrationFails) return { songs: [], isLoading: false, isError: true };
     return {
-      songs: (filters.ids ?? []).map((id) => ({
-        id,
-        url: `song-${id}.mp3`,
-        type: 'audio',
-        metadata: { title: `Song ${id}`, duration: 120 },
-        user: { id: 100 + id, username: `artist${id}` },
-        stats: {},
-      })),
+      // The image feed answers by id, not in the order asked: sorted, as a real read can be.
+      songs: [...(filters.ids ?? [])]
+        .sort((a, b) => a - b)
+        .map((id) => ({
+          id,
+          url: `song-${id}.mp3`,
+          type: 'audio',
+          metadata: { title: `Song ${id}`, duration: 120 },
+          user: { id: 100 + id, username: `artist${id}` },
+          stats: {},
+        })),
       isLoading: false,
     };
   },
@@ -95,6 +118,7 @@ vi.mock('~/components/Filters/useSortAvailability', () => ({
 import { MusicFeedPage } from '~/components/Music/MusicFeedPage';
 import { FiltersProvider, getInitialLocalStorageValues } from '~/providers/FiltersProvider';
 import { useMusicPlayerStore } from '~/store/music-player.store';
+import { SEARCH_POLICY_MESSAGE } from '~/shared/constants/search-refusal.constants';
 
 const render = () =>
   renderWithProviders(
@@ -109,6 +133,11 @@ const lastReplace = () => vi.mocked(Router.replace).mock.calls.at(-1)?.[0] as { 
 beforeEach(() => {
   landing.rising = [];
   landing.imageReads = [];
+  landing.searchInputs = [];
+  landing.searchIds = [];
+  landing.searchMore = false;
+  landing.searchError = null;
+  landing.hydrationFails = false;
   useMusicPlayerStore.setState({ recentlyPlayed: [] });
   localStorage.clear();
   Router.query = {};
@@ -215,6 +244,77 @@ describe('the genre chips', () => {
 
     await chip('All').click();
     expect(lastReplace().query).toEqual({});
+  });
+});
+
+// `?query=` from the search bar (docs/features/music.md, Top search bar).
+describe('the /music page searched', () => {
+  test('shows the matches in rank order in place of the landing sections and the feed', async () => {
+    landing.rising = [7];
+    landing.searchIds = [3, 1, 2];
+    Router.query = { query: ' night drive ' };
+    await render();
+
+    await expect.element(page.getByText('Results for “night drive”')).toBeVisible();
+    await expect.element(page.getByText('Song 3')).toBeVisible();
+    const titles = page
+      .getByText(/^Song \d$/)
+      .elements()
+      .map((el) => el.textContent);
+    expect(titles).toEqual(['Song 3', 'Song 1', 'Song 2']);
+    expect(landing.searchInputs.at(-1)).toMatchObject({ query: 'night drive', sort: 'relevance' });
+    expect(page.getByText('Rising this week').elements()).toHaveLength(0);
+    expect(page.getByTestId('feed').elements()).toHaveLength(0);
+  });
+
+  test('without a query the landing sections and the feed show, and nothing is searched', async () => {
+    landing.rising = [7];
+    await render();
+    await expect.element(page.getByText('Rising this week')).toBeVisible();
+    await expect.element(page.getByTestId('feed')).toBeInTheDocument();
+    expect(landing.searchInputs).toEqual([]);
+  });
+
+  // The image feed reads at most 200 ids at once (image.getInfinite).
+  test('loads no more than 200 results, and offers no more past them', async () => {
+    landing.searchIds = Array.from({ length: 250 }, (_, i) => i + 1);
+    landing.searchMore = true;
+    Router.query = { query: 'night drive' };
+    await render();
+    await expect.element(page.getByText('Song 1', { exact: true })).toBeVisible();
+    expect(landing.imageReads.at(-1)?.ids).toHaveLength(200);
+    expect(page.getByRole('button', { name: 'Load more' }).elements()).toHaveLength(0);
+  });
+
+  test('offers more results below the cap', async () => {
+    landing.searchIds = [3, 1, 2];
+    landing.searchMore = true;
+    Router.query = { query: 'night drive' };
+    await render();
+    await expect.element(page.getByRole('button', { name: 'Load more' })).toBeVisible();
+  });
+
+  test('a failed read of the matches shows an error, not "no songs"', async () => {
+    landing.searchIds = [3];
+    landing.hydrationFails = true;
+    Router.query = { query: 'night drive' };
+    await render();
+    await expect
+      .element(page.getByText('Search is unavailable right now, try again.'))
+      .toBeVisible();
+    expect(page.getByText('No songs match your search').elements()).toHaveLength(0);
+  });
+
+  test('a query the server refuses shows the search policy message, not results', async () => {
+    landing.searchIds = [3];
+    landing.searchError = {
+      message: 'search_refused',
+      data: { code: 'UNPROCESSABLE_CONTENT' },
+    };
+    Router.query = { query: 'something refused' };
+    await render();
+    await expect.element(page.getByText(SEARCH_POLICY_MESSAGE.title)).toBeVisible();
+    expect(page.getByText('Song 3').elements()).toHaveLength(0);
   });
 });
 
