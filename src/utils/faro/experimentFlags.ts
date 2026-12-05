@@ -69,6 +69,7 @@ export const RUM_EXPERIMENT_FLAGS = [
   { flag: 'feedGoTransportRemixVisibility', attr: 'exp_feed_go_transport_remix_visibility' },
   { flag: 'feedGoTransportUserCreator', attr: 'exp_feed_go_transport_user_creator' },
   { flag: 'feedGoTransportActiveSales', attr: 'exp_feed_go_transport_active_sales' },
+  { flag: 'feedGoTransportDonationGoal', attr: 'exp_feed_go_transport_donation_goal' },
   { flag: 'feedGoTransportStorylinePosts', attr: 'exp_feed_go_transport_storyline_posts' },
   { flag: 'feedGoTransportStickerPlacements', attr: 'exp_feed_go_transport_sticker_placements' },
   { flag: 'feedGoTransportVotableTags', attr: 'exp_feed_go_transport_votable_tags' },
