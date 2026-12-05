@@ -204,6 +204,43 @@ describe('review vector set membership', () => {
   });
 });
 
+describe('review vector set retention window', () => {
+  const update = (id: number, minor: boolean) => ({ op: 'u', before: null, after: { id, minor } });
+
+  test('an event on an image whose ruling is past the window adds no row', async () => {
+    await image(1);
+    await rule(1, 'minor:true', { daysAgo: 91 });
+    await handleImageEvents(db, IMAGE_TOPIC, [update(1, true)]);
+    await sweep(db);
+    expect(await rows()).toEqual([]);
+  });
+
+  test('moves and removals apply to a row whose ruling is past the window', async () => {
+    await image(1);
+    await image(2);
+    for (const id of [1, 2]) await rule(id, 'minor:true', { daysAgo: 91 });
+    await exec(
+      `INSERT INTO "ReviewVector" ("imageId", "userId", lane) VALUES (1, 7, 'open'), (2, 7, 'open')`
+    );
+    await exec(`UPDATE "Image" SET ingestion = 'Blocked' WHERE id = 1`);
+    await rule(2, 'clearMinor');
+    await handleImageEvents(db, IMAGE_TOPIC, [update(1, true), update(2, true)]);
+    expect((await rows()).map((r) => [r.imageId, r.lane])).toEqual([[1, 'blocked']]);
+  });
+
+  test('a restored owner gets rows back only for rulings inside the window that are still newest', async () => {
+    await exec(`UPDATE "User" SET "deletedAt" = now() WHERE id = 8`);
+    for (const id of [1, 2, 3]) await image(id, { userId: 8 });
+    await rule(1, 'minor:true');
+    await rule(2, 'minor:true', { daysAgo: 91 });
+    await rule(3, 'minor:true', { daysAgo: 1 });
+    await rule(3, 'clearMinor');
+    await exec(`UPDATE "User" SET "deletedAt" = NULL WHERE id = 8`);
+    await sweep(db);
+    expect((await rows()).map((r) => r.imageId)).toEqual([1]);
+  });
+});
+
 describe('review vector set lifecycle through events', () => {
   const update = (id: number, minor: boolean) => ({ op: 'u', before: null, after: { id, minor } });
 
@@ -302,6 +339,21 @@ describe('review vector set drain', () => {
     });
     expect((await rows())[0].hasVector).toBe(false);
     expect(await queuedKeys()).toEqual([{ key: 'blob-1', state: 'pending' }]);
+  });
+
+  test('rows past the cap wait for the next pass, and the cap is recorded', async () => {
+    for (const id of [1, 2, 3]) {
+      await image(id);
+      await rule(id, 'minor:true');
+    }
+    await reconcile(db, [1, 2, 3]);
+    const { embedder } = orchestrator();
+    const run = () =>
+      drain({ db, embedder, blobKeyFor: keyFor, reachable: async () => true, cap: 2 });
+    expect(await run()).toMatchObject({ 'cap-reached': 1, embedded: 2 });
+    expect((await rows()).map((r) => r.hasVector)).toEqual([true, true, false]);
+    expect(await run()).toEqual({ embedded: 1 });
+    expect((await rows()).every((r) => r.hasVector)).toBe(true);
   });
 
   test('unreachable media is skipped and not sent', async () => {

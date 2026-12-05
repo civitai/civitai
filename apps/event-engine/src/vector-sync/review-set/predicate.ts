@@ -6,18 +6,13 @@
  * this app depends on no workspace package (see its MIGRATION.md).
  * src/server/services/__tests__/review-vector-predicate-parity.test.ts pins them to the originals.
  */
-import { csamFlaggedImageSql } from '../image-flags';
+import { csamFlaggedImageSql, sqlAlias as alias } from '../image-flags';
 
 /** Days a row is kept, and how far back the sweep looks for rulings. */
 export const RETENTION_DAYS = 90;
 
 /** The newest ruling an image in the set carries. */
 const SET_RULING = 'minor:true';
-
-function alias(name: string): string {
-  if (!/^[a-z_][a-z0-9_]*$/i.test(name)) throw new Error(`Bad table alias: ${name}`);
-  return name;
-}
 
 /** SQL: the ModActivity row aliased `alias` was not written by an image's owner. */
 export const notOwnerWrittenSql = (alias: string) =>

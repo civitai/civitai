@@ -234,7 +234,6 @@ export const config = {
     accessKey: process.env.S3_ACCESS_KEY ?? '',
     secretKey: process.env.S3_SECRET_KEY ?? '',
   },
-  // Semantic image search: see docs/features/semantic-image-search.md at the repo root.
   // The moderation review vector set (vector-sync/review-set). Both off by default: off, the process
   // refuses to start; with the set on and embedding off, it keeps the rows, sweeps and proves, but
   // sends nothing to the orchestrator.
@@ -247,6 +246,7 @@ export const config = {
     // Between the daily passes (sweep, blob deletes, embed, proof).
     everyMs: vectorInt('REVIEW_VECTOR_SET_EVERY_MS', 24 * 60 * 60_000, 60_000),
   },
+  // Semantic image search: see docs/features/semantic-image-search.md at the repo root.
   vectorSync: {
     consumerGroup: process.env.VECTOR_SYNC_CONSUMER_GROUP ?? 'image-vector-sync',
     modelConsumerGroup: process.env.VECTOR_MODEL_CONSUMER_GROUP ?? 'model-vector-sync',

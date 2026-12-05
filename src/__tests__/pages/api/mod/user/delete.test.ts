@@ -660,4 +660,19 @@ describe('user.delete — review vector set rows', () => {
     const keys = await reviewVectors.db.query(`SELECT key FROM "ReviewVectorBlobDeletion"`);
     expect(keys.rows).toEqual([{ key: 'blob-1' }]);
   });
+
+  it('still deletes the account, and logs, when the removal fails', async () => {
+    await reviewVectors.db.exec(`DROP TABLE "ReviewVector"`);
+    liveTarget();
+    expect(
+      (await call({ userId: String(TARGET), username: NAME, removeImages: true })).status
+    ).toBe(200);
+    expect(deleteUser).toHaveBeenCalled();
+    expect(
+      vi
+        .mocked(loggingMock.logToAxiom)
+        .mock.calls.map(([e]) => (e as { name?: string }).name)
+        .filter((name) => name === 'mod-delete-review-vectors-failed')
+    ).toHaveLength(1);
+  });
 });

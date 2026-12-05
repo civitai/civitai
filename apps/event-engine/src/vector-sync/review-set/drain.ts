@@ -86,7 +86,10 @@ export async function drain({
   const counts: Counts = {};
   const bump = (k: string) => (counts[k] = (counts[k] ?? 0) + 1);
   const inputs: EmbedInput[] = [];
-  for (const row of await claimRows(db, cap)) {
+  const claimed = await claimRows(db, cap);
+  // Rows past the cap wait for the next pass; none is dropped.
+  if (claimed.length === cap) bump('cap-reached');
+  for (const row of claimed) {
     const built = buildEmbedInput(row);
     if ('skip' in built) {
       await skip(db, row.id, built.skip);
