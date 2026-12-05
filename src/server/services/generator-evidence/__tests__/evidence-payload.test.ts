@@ -206,7 +206,6 @@ describe('the report line for a workflow whose input files were not all retrieve
     ({ blobId, role: 'input', status, fromManifest: true } as StoredEvidenceBlob);
 
   const ZERO = `Generation workflow ${ID}: no input files were retrieved when this report was prepared; whether it had any input files could not be confirmed.`;
-  const NOT_RETRIEVED = `Generation workflow ${ID}: its input files were not retrieved when this report was prepared.`;
   const SOME_OF = (n: number, m: number) =>
     `Generation workflow ${ID}: ${n} of ${m} input files were retrieved when this report was prepared; the rest were not.`;
   const GAP = (n: number) =>
@@ -246,7 +245,7 @@ describe('the report line for a workflow whose input files were not all retrieve
     [
       'a manifest that does not confirm the read, no known input',
       { storedInputs: 'not-confirmed-no-run-counts' },
-      [NOT_RETRIEVED],
+      [ZERO],
     ],
     [
       'no manifest, every known input retrieved',
@@ -291,13 +290,18 @@ describe('the report line for a workflow whose input files were not all retrieve
     const other = '7-20261102000000000000';
     const lines = linesFor(
       job({ storedInputs: 'not-read-no-manifest' }),
-      job({ jobId: other, workflowId: other, storedInputs: 'not-confirmed-no-run-counts' }),
+      job({
+        jobId: other,
+        workflowId: other,
+        storedInputs: 'not-confirmed-no-run-counts',
+        blobs: [input('IN1')],
+      }),
       { jobId: 'restriction-1:0', source: 'trigger', restrictionId: 1, blobs: [] }
     );
 
     expect(lines).toEqual([
       ZERO,
-      `Generation workflow ${other}: its input files were not retrieved when this report was prepared.`,
+      `Generation workflow ${other}: 1 input file(s) were retrieved when this report was prepared; whether it had other input files could not be confirmed.`,
     ]);
   });
 });

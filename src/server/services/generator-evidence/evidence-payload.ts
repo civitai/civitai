@@ -225,9 +225,7 @@ function unretrievedInputsLines(jobs: StoredEvidenceJob[]) {
         ? `Generation workflow ${id}: ${n} of ${m} input files were retrieved when this report was prepared; the rest were not.`
         : null;
     if (m === 0)
-      return job.storedInputs === 'not-confirmed-no-run-counts'
-        ? `Generation workflow ${id}: its input files were not retrieved when this report was prepared.`
-        : `Generation workflow ${id}: no input files were retrieved when this report was prepared; whether it had any input files could not be confirmed.`;
+      return `Generation workflow ${id}: no input files were retrieved when this report was prepared; whether it had any input files could not be confirmed.`;
     if (n === m)
       return `Generation workflow ${id}: ${n} input file(s) were retrieved when this report was prepared; whether it had other input files could not be confirmed.`;
     return `Generation workflow ${id}: ${n} of ${m} known input files were retrieved when this report was prepared; whether it had other input files could not be confirmed.`;
