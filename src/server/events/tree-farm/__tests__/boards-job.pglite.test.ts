@@ -342,8 +342,8 @@ describe('board reads', () => {
   });
 });
 
-// By product ruling, the competitive boards are opt-in and hidden. Only opted-in players are listed, and
-// only an opted-in viewer sees them; the community goal still counts everyone.
+// The competitive boards are opt-in and hidden (docs/features/holiday-tree-farm.md, opt-in). Only
+// opted-in players are listed, and only an opted-in viewer sees them; the goal still counts everyone.
 describe('the top-10 boards are opt-in', () => {
   const NOBODY = { ornaments: [], trees: [] };
 

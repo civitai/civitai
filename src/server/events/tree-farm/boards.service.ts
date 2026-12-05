@@ -535,7 +535,7 @@ async function readOrEmpty<T>(name: string, empty: T, read: () => Promise<T>, op
   }
 }
 
-/** No rows unless the viewer is opted in: the boards are visible only to players who joined them. */
+/** No rows unless the viewer is opted in. */
 export async function getTreeFarmLeaderboard({
   board,
   limit = 10,
