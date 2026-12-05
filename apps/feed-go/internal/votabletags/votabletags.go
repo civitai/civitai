@@ -95,7 +95,26 @@ type Deps struct {
 	Replica Querier
 	// Prefs reads the viewer's blocked-by list.
 	Prefs BlockedBy
+	// Observe, when set, is told how the image-tags cache answered each served call: CacheHit,
+	// CacheNotFound or CacheLookup (feed_go_votable_tags_cache_total). Not called for a call handed
+	// back before the cache is read, or for an entry handed back as ReasonCacheID or ReasonCacheValue.
+	Observe func(outcome string)
 }
+
+// The image-tags cache outcomes Deps.Observe is told: an entry with tags (CacheHit), a notFound marker
+// (CacheNotFound: no tags, no statement), or a miss looked up on the replica with LookupSQL and not
+// written back (CacheLookup: no key, a debounce marker, an unreadable value or a failed read). The
+// cache has no stale-while-revalidate, so no entry is served stale. CacheLookup is the replica load
+// this route adds that Node's own lookups would otherwise have cached: LookupSQL is Node's text byte
+// for byte, so the replica's statement stats cannot tell the two apart.
+const (
+	CacheHit      = "hit"
+	CacheNotFound = "not_found"
+	CacheLookup   = "lookup"
+)
+
+// CacheOutcomes are the outcomes, in that order (the metric is seeded on each).
+var CacheOutcomes = []string{CacheHit, CacheNotFound, CacheLookup}
 
 var errInvalid = fallback.New("input-invalid")
 
@@ -216,9 +235,20 @@ func Serve(ctx context.Context, d *Deps, req Request) ([]any, error) {
 			return nil, fallback.New(ReasonOwnerBlocked)
 		}
 	}
-	tags, hit, err := cachedTags(entry.Entries(), req.ImageID)
+	got := entry.Entries()
+	tags, hit, err := cachedTags(got, req.ImageID)
 	if err != nil {
 		return nil, err
+	}
+	if d.Observe != nil {
+		switch {
+		case !hit:
+			d.Observe(CacheLookup)
+		case got[req.ImageID].NotFound:
+			d.Observe(CacheNotFound)
+		default:
+			d.Observe(CacheHit)
+		}
 	}
 	if !hit {
 		if tags, err = lookup(ctx, d.Replica, req.ImageID); err != nil {

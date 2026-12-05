@@ -69,6 +69,30 @@ type votableFixture struct {
 	} `json:"expect"`
 }
 
+// votableCacheOutcome is how the image-tags cache answers each served fixture
+// (feed_go_votable_tags_cache_total's outcome).
+var votableCacheOutcome = map[string]string{
+	"cached-wd-filter":         votabletags.CacheHit,
+	"slice-before-wd-check":    votabletags.CacheHit,
+	"not-found-marker":         votabletags.CacheNotFound,
+	"miss-looked-up-own-image": votabletags.CacheLookup,
+	"debounce-no-rows":         votabletags.CacheLookup,
+}
+
+// votableCacheCounts is feed_go_votable_tags_cache_total by outcome.
+func votableCacheCounts(t *testing.T, reg *prometheus.Registry) map[string]float64 {
+	t.Helper()
+	out := map[string]float64{}
+	for _, o := range votabletags.CacheOutcomes {
+		v, found := metricValue(t, reg, "feed_go_votable_tags_cache_total", map[string]string{"feed_endpoint": EndpointVotableTags, "outcome": o})
+		if !found {
+			t.Fatalf("feed_go_votable_tags_cache_total{outcome=%q} is not exported", o)
+		}
+		out[o] = v
+	}
+	return out
+}
+
 // votableNotFound is the hand-back each NOT_FOUND fixture is answered with.
 var votableNotFound = map[string]string{
 	"not-visible":   votabletags.ReasonImageNotVisible,
@@ -190,8 +214,9 @@ func votableServer(t *testing.T, reg *prometheus.Registry, fx votableFixture) (*
 	}
 	db := &votableDB{t: t, fx: fx, used: map[string]int{}}
 	up := &proxyRecorder{}
+	m := NewMetrics(reg)
 	s := &Server{
-		Metrics:          NewMetrics(reg),
+		Metrics:          m,
 		Log:              quietLog(),
 		AllowedOrigins:   allowed,
 		Fallback:         up,
@@ -203,6 +228,7 @@ func votableServer(t *testing.T, reg *prometheus.Registry, fx votableFixture) (*
 			Cache:   &hydrate.PackedReader{Redis: rdb},
 			Replica: &testkit.DB{Routes: []testkit.Route{db.route()}},
 			Prefs:   &modelfeed.PackedHiddenPrefs{Redis: rdb},
+			Observe: m.ObserveVotableTagsCache,
 		},
 	}
 	return s, rdb, up, db
@@ -254,6 +280,9 @@ func TestVotableTagsGolden(t *testing.T) {
 					t.Errorf("statements %v; want the visibility statement once and no lookup", db.used)
 				}
 				l := map[string]string{"feed_endpoint": EndpointVotableTags, "mode": "serve", "reason": reason}
+				if c := votableCacheCounts(t, reg); c[votabletags.CacheHit]+c[votabletags.CacheNotFound]+c[votabletags.CacheLookup] != 0 {
+					t.Errorf("cache outcomes %v on a NOT_FOUND, want none (the cache is not read past the hand-back)", c)
+				}
 				if v, _ := metricValue(t, reg, "feed_go_fallback_total", l); v != 1 {
 					t.Errorf("fallback%v = %v, want 1 (reasons %v)", l, v, endpointFallbackReasons(t, reg, EndpointVotableTags))
 				}
@@ -300,11 +329,35 @@ func TestVotableTagsGolden(t *testing.T) {
 						t.Errorf("%s: %s sent %d times, want once", f.name, st.Name, db.used[st.Name])
 					}
 				}
+				// The cache outcome is counted once, under the fixture's outcome only.
+				want, ok := votableCacheOutcome[fx.Name]
+				if !ok {
+					t.Fatalf("no cache outcome named for fixture %s", fx.Name)
+				}
+				for o, v := range votableCacheCounts(t, reg) {
+					if w := map[bool]float64{true: 1, false: 0}[o == want]; v != w {
+						t.Errorf("%s: feed_go_votable_tags_cache_total{outcome=%q} = %v, want %v", f.name, o, v, w)
+					}
+				}
 				l := map[string]string{"feed_endpoint": EndpointVotableTags, "mode": "serve", "outcome": "served"}
 				if v, _ := metricValue(t, reg, "feed_go_requests_total", l); v != 1 {
 					t.Errorf("%s: requests%v = %v, want 1", f.name, l, v)
 				}
 			}
 		})
+	}
+}
+
+// feed_go_votable_tags_cache_total exists at 0 for every outcome on a fresh registry.
+func TestVotableTagsCacheOutcomesAreSeeded(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	NewMetrics(reg)
+	for o, v := range votableCacheCounts(t, reg) {
+		if v != 0 {
+			t.Errorf("outcome %s = %v at construction, want 0", o, v)
+		}
+	}
+	if len(votabletags.CacheOutcomes) != 3 {
+		t.Errorf("outcomes %v, want hit, not_found and lookup", votabletags.CacheOutcomes)
 	}
 }

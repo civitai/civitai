@@ -293,18 +293,19 @@ func TestServeMissesLookedUp(t *testing.T) {
 	entry := jspack.Pack(jspack.O("imageId", 11.0, "tags", []any{jspack.O("tagId", 1.0, "tagName", "a", "tagType",
 		"Label", "tagNsfwLevel", 1.0, "concrete", true, "source", "User")}))
 	for _, c := range []struct {
-		name   string
-		value  []byte
-		keyErr bool
-		looked int
-		tags   int
+		name    string
+		value   []byte
+		keyErr  bool
+		looked  int
+		tags    int
+		outcome string
 	}{
-		{"no key", nil, false, 1, 1},
-		{"debounce", jspack.Pack(jspack.O("imageId", 11.0, "debounce", true)), false, 1, 1},
-		{"undecodable", []byte{0xc1}, false, 1, 1},
-		{"read fails", entry, true, 1, 1},
-		{"notFound", jspack.Pack(jspack.O("imageId", 11.0, "notFound", true)), false, 0, 0},
-		{"entry", entry, false, 0, 1},
+		{"no key", nil, false, 1, 1, CacheLookup},
+		{"debounce", jspack.Pack(jspack.O("imageId", 11.0, "debounce", true)), false, 1, 1, CacheLookup},
+		{"undecodable", []byte{0xc1}, false, 1, 1, CacheLookup},
+		{"read fails", entry, true, 1, 1, CacheLookup},
+		{"notFound", jspack.Pack(jspack.O("imageId", 11.0, "notFound", true)), false, 0, 0, CacheNotFound},
+		{"entry", entry, false, 0, 1, CacheHit},
 	} {
 		rdb := testkit.NewRedis()
 		if c.value != nil {
@@ -314,14 +315,19 @@ func TestServeMissesLookedUp(t *testing.T) {
 			rdb.KeyErr = func(string) error { return errors.New("shard down") }
 		}
 		l := &lookupLog{}
-		out, err := Serve(context.Background(), deps(rdb, &stubPrefs{ok: true}, visibleRow(8), votesRoute(),
-			l.route([]any{11, 2, "b", "Label", 1.5, 0, 0, 1, true, false, true, nil, "User"})),
-			Request{ImageID: imageID, ViewerID: 7, Now: now})
+		d := deps(rdb, &stubPrefs{ok: true}, visibleRow(8), votesRoute(),
+			l.route([]any{11, 2, "b", "Label", 1.5, 0, 0, 1, true, false, true, nil, "User"}))
+		var observed []string
+		d.Observe = func(o string) { observed = append(observed, o) }
+		out, err := Serve(context.Background(), d, Request{ImageID: imageID, ViewerID: 7, Now: now})
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		if l.calls != c.looked || len(out) != c.tags {
 			t.Errorf("%s: looked up %d times, %d tags; want %d and %d", c.name, l.calls, len(out), c.looked, c.tags)
+		}
+		if len(observed) != 1 || observed[0] != c.outcome {
+			t.Errorf("%s: cache outcomes %v, want [%s]", c.name, observed, c.outcome)
 		}
 	}
 }

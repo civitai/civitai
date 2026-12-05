@@ -7369,7 +7369,8 @@ true), the `music` flag read per viewer from Flipt. The visibility statement (No
 `commentv3.ImageVisibleOwner`), the blocked-by field, the cache entry and the votes are read together;
 then the block check, then a miss (no key, a debounce marker, an unreadable value, a failed read) looked
 up with Node's statement and **not written back**. The vote cutoff is computed at the request's instant
-(`clock.Now`).
+(`clock.Now`). Each call past its hand-backs counts how the cache answered it in
+`feed_go_votable_tags_cache_total` (§31.4).
 
 | Reason | Why |
 |---|---|
@@ -7418,9 +7419,17 @@ Known divergences, each accepted:
 
 - **No write-back.** A miss served here is looked up and not cached. Node's other readers of the cache
   (the image feeds' tags) keep filling it, but with Node answering none of these calls an image seen only
-  here misses on every view: one lookup per call (the `ImageTag` view for one image). Read the replica's
-  statement rate before the switch serves most of the traffic; a write-back (`{ ...entry, cachedAt }` EX
-  an hour, the notFound marker NX) is its own switch when needed;
+  here misses on every view: one lookup per call (the `ImageTag` view for one image). At full ramp that
+  could add roughly 15-19 lookups/s (about half of the ~31-37 session calls/s miss today). `LookupSQL` is
+  Node's text byte for byte, so the replica's statement stats cannot tell this route's lookups from
+  Node's: this route counts its own, `feed_go_votable_tags_cache_total{feed_endpoint="votable-tags",
+  outcome}` (seeded at 0; `hit` an entry with tags, `not_found` a notFound marker, `lookup` a miss looked
+  up and not written back; the cache has no stale-while-revalidate, so nothing is served stale). **At the
+  10% transport step, the release owner reads `sum(rate(feed_go_votable_tags_cache_total{outcome="lookup"}[5m]))`
+  (this route's added replica lookups/s) and its share of all three outcomes (the miss ratio here, to
+  compare with Node's `civitai_app_cache_{hit,miss}_total{cache_name="packed:caches:image-tags"}`),
+  and extrapolates both by 10x before the next step.** A write-back (`{ ...entry, cachedAt }` EX an
+  hour, the notFound marker NX) is its own switch when needed;
 - the per-pod L1: Node may answer from a copy up to 15 s older than the Redis entry this route reads;
 - the vote cutoff: the answer is computed at this service's instant, Node's at its own, so an upvote
   within clock skew of now + 24 h can differ;

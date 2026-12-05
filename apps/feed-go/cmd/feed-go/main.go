@@ -1228,6 +1228,7 @@ func run(log *slog.Logger) error {
 			Cache:   packed,
 			Replica: pool,
 			Prefs:   &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
+			Observe: metrics.ObserveVotableTagsCache,
 		},
 		ServeVotableTags: cfg.ServeVotableTags,
 		// FEED_GO_USER_CREATOR_SERVE_SSR: a page's user.getCreator prefetch, from the same entry.
