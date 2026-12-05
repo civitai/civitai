@@ -1,4 +1,5 @@
 import type { TreeFarmMilestone, TreeFarmTree } from './tree-farm.types';
+import { STICKER_MAX_SCALE_KEY } from '~/shared/utils/sticker-placement';
 import { TREE_CAPACITY } from './tree-farm.types';
 
 export const treeFill = (tree: Pick<TreeFarmTree, 'ornaments'>) =>
@@ -33,15 +34,16 @@ export function goalProgress(
 
 /**
  * What the sticker tray reads as a tree's placement space: nothing to pay, nothing free to claim,
- * default ceilings. The server's own space for the tree post is `off`, so a tree the client has not
- * marked would show "not accepting stickers" instead.
+ * and the ornament size ceiling the line reports. The server's own space for the tree post is
+ * `off`, so a tree the client has not marked would show "not accepting stickers" instead.
  */
-export const TREE_PLACEMENT_SPACE = {
-  mode: 'auto',
-  price: 0,
-  settings: {},
-  freeSlotsRemaining: 0,
-} as const;
+export const treePlacementSpace = (maxScale: number) =>
+  ({
+    mode: 'auto',
+    price: 0,
+    settings: { [STICKER_MAX_SCALE_KEY]: maxScale },
+    freeSlotsRemaining: 0,
+  } as const);
 
 /** The viewer's owned ornaments for the tray: which to list, and which are spent for today. */
 export function ornamentTray(mine: { ornaments: { cosmeticId: number; hungToday: boolean }[] }) {

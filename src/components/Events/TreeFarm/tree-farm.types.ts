@@ -8,6 +8,7 @@ type UserAvatarProps = ComponentProps<typeof UserAvatar>;
 
 export const TREE_FARM_EVENT = 'treefarm2026';
 import { TREE_CAPACITY } from '~/shared/constants/treefarm2026.constants';
+import type { TreeOrnamentScale } from '~/shared/constants/treefarm2026.constants';
 
 export { TREE_CAPACITY };
 
@@ -35,6 +36,7 @@ export type TreeFarmLine = {
   liveTopic: string | null;
   treesShipped: number;
   trees: TreeFarmTree[];
+  ornamentScale: TreeOrnamentScale;
 };
 
 export type TreeFarmMyOrnament = {

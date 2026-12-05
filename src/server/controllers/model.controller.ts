@@ -1724,7 +1724,7 @@ export const getMyTrainingModelsHandler = async ({
             sizeKB: true,
             dataPurged: true,
           },
-          where: { type: { equals: 'Training Data' } },
+          where: { type: { equals: 'Training Data' }, deletedAt: null },
         },
       },
     });
