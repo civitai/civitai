@@ -1,5 +1,6 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { Node } from '@tiptap/core';
 import { generateJSON as tiptapGenerateJSON } from '@tiptap/html/server';
 import { Window } from 'happy-dom';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -41,6 +42,80 @@ describe('generateJSON matches @tiptap/html/server', () => {
       );
     });
   }
+});
+
+describe('generateJSON does its fixed work once', () => {
+  // `parseHTML` runs once per schema built from an extension list, and `getAttrs` once per
+  // <probe-el> parsed, so these count what each call rebuilds.
+  const counts = { schemas: 0, parses: 0 };
+  const Probe = Node.create({
+    name: 'probe',
+    group: 'block',
+    atom: true,
+    parseHTML() {
+      counts.schemas++;
+      return [
+        {
+          tag: 'probe-el',
+          getAttrs: () => {
+            counts.parses++;
+            return {};
+          },
+        },
+      ];
+    },
+    renderHTML() {
+      return ['probe-el'];
+    },
+  });
+  // A new list per test: what is kept is kept per list.
+  const probeExtensions = () => [...tiptapExtensions, Probe];
+
+  beforeEach(() => {
+    counts.schemas = 0;
+    counts.parses = 0;
+  });
+
+  it('builds the schema once per extension list, not once per call', () => {
+    const extensions = probeExtensions();
+    generateJSON('<p>first</p>', extensions);
+    const perBuild = counts.schemas;
+    expect(perBuild).toBeGreaterThan(0);
+
+    for (const html of ['<p>a</p>', '<p>b</p>', '<p>c</p>', '<p>d</p>']) {
+      generateJSON(html, extensions);
+    }
+    expect(counts.schemas).toBe(perBuild);
+  });
+
+  it('parses a body once, and parses a different body', () => {
+    const extensions = probeExtensions();
+    const html = '<p>x</p><probe-el></probe-el>';
+    const first = generateJSON(html, extensions);
+    const perParse = counts.parses;
+    expect(perParse).toBeGreaterThan(0);
+
+    for (let i = 0; i < 4; i++) expect(generateJSON(html, extensions)).toEqual(first);
+    expect(counts.parses).toBe(perParse);
+
+    generateJSON('<probe-el></probe-el><p>y</p>', extensions);
+    expect(counts.parses).toBe(2 * perParse);
+  });
+
+  // Invariant: holds without any reuse too. It pins that a reused result is never the object an
+  // earlier caller got (callers mutate the doc, e.g. `boundTextStyleMarks`).
+  it('a caller changing its result does not change the next call', () => {
+    const extensions = probeExtensions();
+    const html = '<p>keep <strong>this</strong></p>';
+    const first = generateJSON(html, extensions);
+    const expected = structuredClone(first);
+
+    first.content[0].type = 'heading';
+    first.content[0].content.push({ type: 'text', text: 'added' });
+
+    expect(generateJSON(html, extensions)).toEqual(expected);
+    expect(generateJSON(html, extensions)).toEqual(tiptapGenerateJSON(html, extensions));
+  });
 });
 
 describe('parsing makes no network connections', () => {

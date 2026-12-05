@@ -1779,6 +1779,11 @@ export function resetFeatureFlagsStateVersionCacheForTests() {
   featureAccessCache = createTwoGenerationCache(FEATURE_ACCESS_MAX);
 }
 
+/** Tests only: the whole-registry result both caches store. */
+export function computeFeatureFlagsForTests(ctx: FeatureAccessContext): FeatureAccess {
+  return computeFeatureFlags(ctx);
+}
+
 /**
  * PER-FLAG lazy FeatureAccess. Accessing `features.X` evaluates ONLY key `X`
  * (via the shared `isFeatureFlagKeyPresent`), instead of forcing a full
