@@ -27,7 +27,6 @@ vi.mock('~/server/services/image.service', async () => {
   const { fromPrismaSql } = await import('~/server/db/prisma-sql-kysely');
   const { dbWrite } = await import('~/server/db/client');
   return {
-    invalidateManyImageExistence: vi.fn(),
     deleteImages: (ids: number[], { actor, onlyWhere }: { actor: never; onlyWhere?: Prisma.Sql }) =>
       deleteImageRows(kyselyOver(dbWrite), {
         ids,

@@ -713,6 +713,32 @@ describe('getMysteryBoxesForEvent', () => {
     mocks.boxViewer.mockResolvedValue({ team: 'Green', playable: true });
     expect((await read())[0].art).toBeNull();
   });
+
+  it('draws the default art for a viewer with no team, or a team without its own', async () => {
+    world.boxes[0].params = {
+      event: EVENT,
+      art: { Pink: { closed: 'pink.png' }, default: { closed: 'tree.png', open: 'tree-open.png' } },
+    };
+    mocks.boxViewer.mockResolvedValue({ team: undefined, playable: true });
+    expect((await read())[0].art).toEqual({ closed: 'tree.png', open: 'tree-open.png' });
+    mocks.boxViewer.mockResolvedValue({ team: 'Green', playable: true });
+    expect((await read())[0].art).toEqual({ closed: 'tree.png', open: 'tree-open.png' });
+    mocks.boxViewer.mockResolvedValue({ team: 'Pink', playable: true });
+    expect((await read())[0].art).toEqual({ closed: 'pink.png', open: undefined });
+  });
+
+  it('draws the pack pile from params.art.pack, for every team, and none without one', async () => {
+    world.boxes[0].params = {
+      event: EVENT,
+      art: { default: { closed: 'tree.png' }, pack: { closed: 'pile.png' } },
+    };
+    expect((await read())[0].packArt).toEqual({ closed: 'pile.png', open: undefined });
+    mocks.boxViewer.mockResolvedValue({ team: 'Pink', playable: true });
+    expect((await read())[0].packArt).toEqual({ closed: 'pile.png', open: undefined });
+
+    world.boxes[0].params = { event: EVENT, art: { default: { closed: 'tree.png' } } };
+    expect((await read())[0].packArt).toBeNull();
+  });
 });
 
 describe('getMysteryBoxCatalogForEvent', () => {
@@ -746,8 +772,17 @@ describe('getMysteryBoxCatalogForEvent', () => {
       { contentId: 5, tierId: RARE, team: null },
     ]);
     expect(view.teams).toEqual(['Pink', 'Blue']);
+    expect(view.art).toBeNull();
     expect(mocks.boxViewer).not.toHaveBeenCalled();
     expect(mocks.catalogAccess).toHaveBeenCalledWith(EVENT, undefined);
+  });
+
+  it("carries the box's default art, never a team's", async () => {
+    world.boxes[0].params = {
+      event: EVENT,
+      art: { Pink: { closed: 'pink.png' }, default: { closed: 'tree.png' } },
+    };
+    expect((await catalog())[0].art).toEqual({ closed: 'tree.png', open: undefined });
   });
 
   it('asks the event about a signed-in viewer', async () => {
