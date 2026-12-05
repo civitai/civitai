@@ -7,13 +7,21 @@ import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 import { useStickerPlacementDraftStore } from '~/store/sticker-placement-draft.store';
 import type { TreeFarmTree } from './tree-farm.types';
+import { useTreeFarmImagesStore } from './tree-farm.store';
 import { defaultSpot } from './tree-farm.utils';
 
 /** Puts an ornament on a tree as a draft at its default spot, ready to drag and place. */
 export function startHang(tree: TreeFarmTree, cosmeticId: number) {
   const { open, begin, closeTray } = useStickerPlacementDraftStore.getState();
+  const { ornamentScale } = useTreeFarmImagesStore.getState();
   open(tree.imageId);
-  begin(cosmeticId, defaultSpot(tree.ornaments));
+  begin(
+    cosmeticId,
+    defaultSpot(tree.ornaments),
+    ornamentScale.max,
+    undefined,
+    ornamentScale.default
+  );
   // `open` raises the sticker tray; the ornaments under the tree are the picker.
   closeTray();
 }

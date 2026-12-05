@@ -67,7 +67,7 @@ export const getModelData = async ({ input, ctx }: { input: GetByIdInput; ctx: C
                 sizeKB: true,
                 visibility: true,
               },
-              where: { type: { equals: 'Training Data' } },
+              where: { type: { equals: 'Training Data' }, deletedAt: null },
             },
           },
         },

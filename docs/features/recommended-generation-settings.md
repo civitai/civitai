@@ -71,7 +71,8 @@
   ecosystems, not LoRAs, so they have no toggle.
 - **Per-checkpoint override:** `settings.generation.turboLora` (`id`, optional
   `strength`), picked in the editor from the resource modal pinned to turbo
-  variants, with a strength input beside it. It outranks the family default. MOSS
+  variants; the card's slider sets the strength, stored only when it differs from
+  the LoRA's default. It outranks the family default. MOSS
   Base's own LoRA is such a setting, not code. It rides the version's settings into
   the generator's resource data, so no extra subquery; and because the store holds
   a default checkpoint as a bare id, the form writes the hydrated checkpoint back
