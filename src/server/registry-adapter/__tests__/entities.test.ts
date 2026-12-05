@@ -316,7 +316,7 @@ describe('buildEntities', () => {
       auth: {
         required: false,
         scheme: 'bearer',
-        tokens: ['api-key', 'oauth', 'civitai-session'],
+        tokens: ['api-key', 'oauth'],
       },
       api: { version: 'v1' },
       health: { url: 'https://site.example/api/readyz' },
@@ -608,7 +608,7 @@ describe('buildEntities', () => {
         auth: {
           required: false,
           scheme: 'bearer',
-          tokens: ['api-key', 'oauth', 'civitai-session'],
+          tokens: ['api-key', 'oauth'],
         },
         api: { version: 'v1' },
         health: SITE_HEALTH,
@@ -672,6 +672,24 @@ describe('buildEntities', () => {
         .filter(([, v]) => v === undefined)
         .map(([k]) => k);
       expect(undefinedKeys, e.urn).toEqual([]);
+    }
+  });
+
+  // api.version repeats the version the endpoint's path names; this keeps the two from drifting.
+  it('api.version is the version segment of the endpoint path', () => {
+    const out = buildEntities([], {
+      baseUrl: 'https://site.example',
+      appSearchUrl: 'https://search.invalid/search',
+      appDataUrl: 'https://data.invalid/data/v1',
+      blockTokenExchangeUrl: 'https://hub.invalid/api/auth/oauth/token',
+    });
+    const versioned = (out.get(SERVICE) ?? []).flatMap((e) => {
+      const body = e.body as { endpoint: string; api?: { version: string } };
+      return body.api ? [[e.urn, body.api.version, new URL(body.endpoint).pathname] as const] : [];
+    });
+    expect(versioned.length).toBe(5);
+    for (const [urn, version, path] of versioned) {
+      expect({ urn, segments: path.split('/') }).toEqual({ urn, segments: expect.arrayContaining([version]) });
     }
   });
 

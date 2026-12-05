@@ -422,7 +422,7 @@ export function appCatalogEntity(baseUrl: string): Entity {
     auth: {
       required: false,
       scheme: 'bearer',
-      tokens: ['api-key', 'oauth', 'civitai-session'],
+      tokens: ['api-key', 'oauth'],
     },
     api: { version: 'v1' },
     health: siteHealth(baseUrl),

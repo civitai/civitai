@@ -109,9 +109,9 @@ export const ENTITY_SCHEMA_DOCUMENTS: ReadonlyArray<Record<string, unknown>> = [
             type: 'array',
             items: { type: 'string' },
             uniqueItems: true,
-            examples: [['app-block', 'oauth', 'api-key', 'civitai-session']],
+            examples: [['app-block', 'oauth', 'api-key']],
             description:
-              "The kinds of credential the service accepts: app-block (an App Block token), oauth (a Civitai OAuth access token), api-key (a Civitai API key), civitai-session (the site's signed-in session cookie, sent as a cookie rather than under scheme).",
+              "The kinds of credential the service accepts: app-block (an App Block token), oauth (a Civitai OAuth access token), api-key (a Civitai API key). Each is sent under scheme.",
           },
           scopes: {
             type: 'array',
