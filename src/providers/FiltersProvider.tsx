@@ -419,7 +419,7 @@ const getInitialValues = <TSchema extends z.ZodObject>({
  * The published range is a fixed pair of days: stored, it would go stale and come back on every
  * later visit, and on feeds whose menu can't show it. It lives in the /models URL only.
  */
-const unstoredModelFilters = { publishedFrom: undefined, publishedTo: undefined };
+export const unstoredModelFilters = { publishedFrom: undefined, publishedTo: undefined };
 
 export const getInitialLocalStorageValues = ({ isRed }: { isRed: boolean }) => {
   const values = Object.entries(localStorageSchemas).reduce<Record<string, unknown>>(

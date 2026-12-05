@@ -5,7 +5,7 @@ import { useSearchSort } from '~/components/Search/useSearchSort';
 import { isSortAvailable, modelSortOptions } from '~/components/Filters/sort-availability';
 import { useSortAvailability } from '~/components/Filters/useSortAvailability';
 import { keepPreviousData } from '@tanstack/react-query';
-import { isEqual } from 'lodash-es';
+import { isEqual, omit } from 'lodash-es';
 import { useRouter } from 'next/router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as z from 'zod';
@@ -16,7 +16,11 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useZodRouteParams } from '~/hooks/useZodRouteParams';
 import { useBrowsingSettingsAddons } from '~/providers/BrowsingSettingsAddonsProvider';
 import type { ModelFilterSchema } from '~/providers/FiltersProvider';
-import { modelSortPeriodDefaults, useFiltersContext } from '~/providers/FiltersProvider';
+import {
+  modelSortPeriodDefaults,
+  unstoredModelFilters,
+  useFiltersContext,
+} from '~/providers/FiltersProvider';
 import { constants } from '~/server/common/constants';
 import { ModelSort } from '~/server/common/enums';
 import { periodModeSchema } from '~/server/schema/base.schema';
@@ -188,7 +192,7 @@ function compactBrowseFilters(filters: Partial<ModelBrowseFilters>) {
 /**
  * The /models filters. A URL that carries filters is the whole truth, so a bookmark never picks up
  * the visitor's own stored filters; with none in the URL the stored filters apply, as they always
- * have. Writes go to both, so the next bare visit and the address bar agree.
+ * have. Writes go to both, except the published range, which stays in the URL only.
  */
 export const useModelBrowseFilters = () => {
   const params = useModelQueryParams();
@@ -255,8 +259,7 @@ export const useModelBrowseUrlSync = () => {
   // Without this, Clear on a bookmark would bring the filters back on the next bare visit.
   useEffect(() => {
     if (!isReady || !hasUrlFilters) return;
-    // The store never keeps the published range, so it is left out of the comparison.
-    const { publishedFrom: _from, publishedTo: _to, ...storable } = urlFilters;
+    const storable = omit(urlFilters, Object.keys(unstoredModelFilters));
     if (isEqual(compactBrowseFilters(storedRef.current), storable)) return;
     setStored({ ...unsetBrowseFilters, ...modelSortPeriodDefaults, ...storable });
   }, [isReady, hasUrlFilters, urlFilters, setStored]);
@@ -304,7 +307,6 @@ export const useQueryModels = (
       ? []
       : browsingSettingsAddons.settings.excludedTagIds ?? []),
   ];
-  const queryUtils = trpc.useUtils();
   const browsingLevel = useBrowsingLevelDebounced();
   const { data, isLoading, error, ...rest } = trpc.model.getAll.useInfiniteQuery(
     {
@@ -328,19 +330,14 @@ export const useQueryModels = (
       ...withPlaceholderData(options),
     }
   );
-  // v5: query onError removed — preserve prior data and notify on fetch failure.
+  // v5 keeps the last good pages after a failed refetch, so the error only needs surfacing.
   useEffect(() => {
     if (!error) return;
-    queryUtils.model.getAll.setInfiniteData(
-      { ..._filters, browsingLevel },
-      // cast: v5 InfiniteData pageParams typing (bigint vs string|number) is stricter here.
-      (oldData) => oldData ?? (data as typeof oldData)
-    );
     showErrorNotification({
       title: 'Failed to fetch data',
       error: new Error(getQueryErrorMessage(error)),
     });
-  }, [error]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [error]);
 
   const { items, loadingPreferences } = useModelFeedItems(data?.pages, _filters, {
     isRefetching: rest.isRefetching,
