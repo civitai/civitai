@@ -183,13 +183,11 @@ export function DumbModelFiltersDropdown({
     onClear: handleClear,
   });
 
-  const patchPublished = (value: string, edited: 'from' | 'to') => {
+  // A native date input emits partial values while typed (`0002-…`, `0020-…`, `''` on a backspace),
+  // so the other end is only adjusted once the edited one loses focus.
+  const commitPublished = (edited: 'from' | 'to') => {
     const range = adjustPublishedRange(
-      {
-        from: mergedFilters.publishedFrom,
-        to: mergedFilters.publishedTo,
-        [edited]: value || undefined,
-      },
+      { from: mergedFilters.publishedFrom, to: mergedFilters.publishedTo },
       edited
     );
     patchPending({ publishedFrom: range.from, publishedTo: range.to });
@@ -277,13 +275,15 @@ export function DumbModelFiltersDropdown({
               type="date"
               aria-label="Published from"
               value={mergedFilters.publishedFrom ?? ''}
-              onChange={(e) => patchPublished(e.currentTarget.value, 'from')}
+              onChange={(e) => patchPending({ publishedFrom: e.currentTarget.value || undefined })}
+              onBlur={() => commitPublished('from')}
             />
             <TextInput
               type="date"
               aria-label="Published to"
               value={mergedFilters.publishedTo ?? ''}
-              onChange={(e) => patchPublished(e.currentTarget.value, 'to')}
+              onChange={(e) => patchPending({ publishedTo: e.currentTarget.value || undefined })}
+              onBlur={() => commitPublished('to')}
             />
           </Group>
         </Stack>

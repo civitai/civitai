@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { modelsEndpointSchema } from '~/server/schema/model.schema';
-import { modelFeedTagNames } from '~/shared/utils/model-feed-tags';
+import { getAllModelsSchema } from '~/server/schema/model.schema';
+import {
+  MAX_MODEL_FEED_TAGS,
+  modelFeedTagNames,
+  modelFeedTagParam,
+} from '~/shared/utils/model-feed-tags';
 
 describe('modelFeedTagNames', () => {
   it('reads one tag or several, without empty or repeated names', () => {
@@ -16,9 +20,15 @@ describe('modelFeedTagNames', () => {
   });
 });
 
-describe('/api/v1/models', () => {
-  it('keeps its public contract of one tag', () => {
-    expect(modelsEndpointSchema.safeParse({ tag: 'anime' }).success).toBe(true);
-    expect(modelsEndpointSchema.safeParse({ tag: ['anime', 'style'] }).success).toBe(false);
+describe('modelFeedTagParam', () => {
+  it('turns a URL with too many or repeated tags into a list the feed accepts', () => {
+    const tags = modelFeedTagParam.parse(['a', 'a', 'b', 'c', 'd', 'e', 'f']);
+    expect(tags).toEqual(['a', 'b', 'c', 'd', 'e']);
+    expect(tags).toHaveLength(MAX_MODEL_FEED_TAGS);
+    expect(getAllModelsSchema.safeParse({ tag: tags }).success).toBe(true);
+  });
+
+  it('passes one tag through', () => {
+    expect(modelFeedTagParam.parse('anime')).toBe('anime');
   });
 });

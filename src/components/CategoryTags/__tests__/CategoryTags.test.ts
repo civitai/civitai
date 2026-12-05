@@ -178,7 +178,7 @@ describe('CategoryTags', () => {
     expect(backgroundOf(container, 'All')).toBe('var(--mantine-color-gray-filled)');
   });
 
-  it('fills no chip, not even All, when ?tag= holds several tags', () => {
+  it('does not light All while several ?tag= tags are filtering', () => {
     mocks.query = { tag: ['style', 'character'] };
     const container = render();
 

@@ -265,9 +265,29 @@ describe('/models filters and the address bar', () => {
     await mount();
 
     await userEvent.click(page.getByRole('button', { name: 'Filters' }));
-    await userEvent.fill(page.getByLabelText('Published from'), '2024-12-05');
+    const from = page.getByLabelText('Published from');
+    await userEvent.fill(from, '2024-12-05');
+    (from.element() as HTMLInputElement).blur();
 
     await expect.element(page.getByLabelText('Published to')).toHaveValue('2024-12-05');
+  });
+
+  test('typing a date segment by segment leaves the other end alone until the field is left', async () => {
+    router.query = { publishedFrom: '2024-12-01', publishedTo: '2024-12-31' };
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    const from = page.getByLabelText('Published from');
+    // What a native date input emits while its year is typed or a segment is backspaced.
+    for (const partial of ['', '0002-12-10', '0020-12-10', '0202-12-10', '2024-12-10']) {
+      await userEvent.fill(from, partial);
+    }
+    await expect.element(page.getByLabelText('Published to')).toHaveValue('2024-12-31');
+
+    // Tab only walks the date input's own segments; leaving the field is a blur.
+    (from.element() as HTMLInputElement).blur();
+    await expect.element(from).toHaveValue('2024-12-10');
+    await expect.element(page.getByLabelText('Published to')).toHaveValue('2024-12-31');
   });
 
   test('a published range the server would refuse is not sent', async () => {

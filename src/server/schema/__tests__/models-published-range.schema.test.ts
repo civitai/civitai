@@ -27,3 +27,10 @@ describe('published range on the model feed input', () => {
     expect(parsed).not.toHaveProperty('publishedTo');
   });
 });
+
+describe('/api/v1/models tag param', () => {
+  it('keeps its public contract of one tag', () => {
+    expect(modelsEndpointSchema.safeParse({ tag: 'anime' }).success).toBe(true);
+    expect(modelsEndpointSchema.safeParse({ tag: ['anime', 'style'] }).success).toBe(false);
+  });
+});

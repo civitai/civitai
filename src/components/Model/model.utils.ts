@@ -37,6 +37,7 @@ import { isViewerUsername } from '~/utils/is-viewer';
 import { showErrorNotification } from '~/utils/notifications';
 import { removeEmpty } from '~/utils/object-helpers';
 import { publishedDateParam, publishedRangeError } from '~/shared/utils/published-range';
+import { modelFeedTagParam } from '~/shared/utils/model-feed-tags';
 import { postgresSlugify } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
 import { booleanString } from '~/utils/zod-helpers';
@@ -57,7 +58,7 @@ export const modelQueryParamSchema = z
     username: usernameSchema.transform(postgresSlugify),
     tagname: z.string(),
     // A repeated `?tag=` is several tags, all required.
-    tag: z.union([z.string(), z.string().array()]),
+    tag: modelFeedTagParam,
     favorites: booleanString(),
     hidden: booleanString(),
     archived: booleanString(),

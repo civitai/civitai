@@ -97,8 +97,8 @@ describe('the models feed filtered by tags', () => {
   });
 
   it('answers empty when one of several names is no tag, without querying', async () => {
-    const { result } = await feed(['anime', 'missing']);
-    expect(result.items).toEqual([]);
+    await feed(['anime', 'missing']);
+    // The fake query always answers [], so only the absence of a query proves the early return.
     expect(capturedQueries).toHaveLength(0);
   });
 
