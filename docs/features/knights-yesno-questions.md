@@ -247,7 +247,10 @@ and whichever side rules first takes it out of the other's queue. Off unless the
 - **Write-back (tick).** A settled item is written back through the moderator app's `image-tag-moderate` action
   (`@civitai/moderation`), which runs the queue's own `moderateImageTags` in a guarded mode and records `moderateTagKono` for the
   player who closed the consensus: that activity in image lookup is the history of player rulings. Outcomes `applied` and
-  `already-ruled` end the episode; `ineligible` and `missing` are final and leave the tag with moderators. A moderator app that is
+  `already-ruled` end the episode; `ineligible` and `missing` are final and leave the tag with moderators. The exception is an
+  `ineligible` for `lowers-level`: two removals on one image can each settle 2-0 while the other tag still holds the level, and once
+  the first lands the second would lower it. That item is recorded as `lowers-level` and ends its episode, so the next tick asks
+  again, where the vote-time check holds a "no" for a third vote. A moderator app that is
   not ready (not deployed, not configured, credential not accepted) is retried without spending attempts; other failures back off
   and stop at the attempt cap as `attempts-exhausted` (paid, not applied). Config: `MODERATOR_APP_INTERNAL_URL` (else
   `MODERATOR_APP_URL`) and `KNIGHTS_TAG_REVIEW_TOKEN`.
