@@ -44,6 +44,8 @@ function useSetCheerOptIn() {
       await Promise.all([
         utils.treeFarm.getMyRosterOptIn.invalidate(),
         utils.treeFarm.getRoster.invalidate(),
+        utils.treeFarm.getLeaderboard.invalidate(),
+        utils.treeFarm.getMyRanks.invalidate(),
       ]);
     },
     onError: (error) => showErrorNotification({ title: 'Could not save', error }),
@@ -204,40 +206,14 @@ function CheerCard({
 
 /**
  * The Tree Farm Cheer Board: every player who chose to be listed, ranked by ornaments owned,
- * ornaments placed or trees helped ship. The birthday team roster, without teams.
+ * ornaments placed or trees helped ship. The birthday team roster, without teams. The competitive
+ * part is optional: a viewer sees the board only once they have opted in themselves.
  */
 export function TreeFarmCheerBoard({ header }: { header?: ReactNode }) {
   const currentUser = useCurrentUser();
-  const [sort, setSort] = useState<CheerSort>('owned');
-  const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } =
-    trpc.treeFarm.getRoster.useInfiniteQuery(
-      { sort, limit: PAGE_SIZE },
-      {
-        // An empty page means the server's opt-in read failed: stop rather than page to the cap.
-        getNextPageParam: (page) => (page.items.length ? page.nextCursor ?? undefined : undefined),
-      }
-    );
-  // The roster is edge-cached, so a refetch right after opting out can still list you: your own
-  // setting, read uncached, decides your own card.
   const { data: status } = trpc.treeFarm.getMyRosterOptIn.useQuery(undefined, {
     enabled: !!currentUser,
   });
-  const hideSelf = !!currentUser && status?.optedIn === false;
-  const { items, total } = useMemo(() => {
-    // Pages are offsets into a board that can rebuild between fetches: a player can land on two.
-    const seen = new Set<number>();
-    let hidden = 0;
-    const items = (data?.pages.flatMap((p) => p.items) ?? []).filter((i) => {
-      if (seen.has(i.userId)) return false;
-      seen.add(i.userId);
-      if (hideSelf && i.userId === currentUser?.id) {
-        hidden++;
-        return false;
-      }
-      return true;
-    });
-    return { items, total: Math.max(0, (data?.pages[0]?.total ?? 0) - hidden) };
-  }, [data, hideSelf, currentUser?.id]);
 
   return (
     <div className="flex flex-col gap-4 @container">
@@ -247,6 +223,40 @@ export function TreeFarmCheerBoard({ header }: { header?: ReactNode }) {
         <Text c="dimmed">Players who chose to show their ornaments.</Text>
       </div>
       {currentUser && <CheerOptIn />}
+      {status?.optedIn ? (
+        <CheerList />
+      ) : (
+        <Alert color="gray" data-testid="cheer-locked">
+          {currentUser
+            ? 'Turn on \u201cShow me on the Cheer Board\u201d to see everyone who joined in.'
+            : 'Sign in and turn on \u201cShow me on the Cheer Board\u201d to see everyone who joined in.'}
+        </Alert>
+      )}
+    </div>
+  );
+}
+
+function CheerList() {
+  const [sort, setSort] = useState<CheerSort>('owned');
+  const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } =
+    trpc.treeFarm.getRoster.useInfiniteQuery(
+      { sort, limit: PAGE_SIZE },
+      {
+        // An empty page means the server's opt-in read failed: stop rather than page to the cap.
+        getNextPageParam: (page) => (page.items.length ? page.nextCursor ?? undefined : undefined),
+      }
+    );
+  // Pages are offsets into a board that can rebuild between fetches: a player can land on two.
+  const items = useMemo(() => {
+    const seen = new Set<number>();
+    return (data?.pages.flatMap((p) => p.items) ?? []).filter(
+      (i) => !seen.has(i.userId) && !!seen.add(i.userId)
+    );
+  }, [data]);
+  const total = data?.pages[0]?.total ?? 0;
+
+  return (
+    <>
       <SegmentedControl
         value={sort}
         onChange={(v) => setSort(v as CheerSort)}
@@ -274,8 +284,7 @@ export function TreeFarmCheerBoard({ header }: { header?: ReactNode }) {
         />
       ) : (
         <Alert color="gray">
-          No one is on the Cheer Board yet. It only lists players who turn on &ldquo;Show me on the
-          Cheer Board&rdquo;.
+          You&apos;re in. You&apos;ll appear shortly, once you own or have placed an ornament.
         </Alert>
       )}
       {hasNextPage && (
@@ -285,6 +294,6 @@ export function TreeFarmCheerBoard({ header }: { header?: ReactNode }) {
           </div>
         </InViewLoader>
       )}
-    </div>
+    </>
   );
 }

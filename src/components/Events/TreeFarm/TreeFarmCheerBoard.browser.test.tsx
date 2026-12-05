@@ -56,16 +56,16 @@ async function renderBoard(initial: boolean) {
 }
 
 describe('the Cheer Board', () => {
-  // Opting out is promised immediate, but the roster is edge-cached: the viewer's own setting,
-  // read uncached, must hide their own card while the cached roster still lists them.
-  test('hides your own card while opted out; opting in saves it and brings the card back', async () => {
+  // The competitive part is optional: the board stays hidden, and is not even fetched, until the
+  // viewer opts in themselves.
+  test('stays hidden until you opt in, then shows everyone', async () => {
     await renderBoard(false);
-    await expect.element(page.getByText('snowmaker')).toBeVisible();
-    await expect.element(page.getByText(VIEWER.username)).not.toBeInTheDocument();
-    await expect.element(page.getByText('1 player', { exact: true })).toBeVisible();
+    await expect.element(page.getByTestId('cheer-locked')).toBeVisible();
+    expect(page.getByText('snowmaker').all()).toHaveLength(0);
+    expect(wire?.callsTo('treeFarm.getRoster')).toHaveLength(0);
 
     await page.getByRole('switch', { name: 'Show me on the Cheer Board' }).click();
-    await expect.element(page.getByText("You'll appear shortly", { exact: false })).toBeVisible();
+    await expect.element(page.getByText('snowmaker')).toBeVisible();
     await expect.element(page.getByText(VIEWER.username)).toBeVisible();
     await expect.element(page.getByText('2 players', { exact: true })).toBeVisible();
     expect(
@@ -93,5 +93,19 @@ describe('the Cheer Board', () => {
     window.scrollTo(0, document.body.scrollHeight); // brings the next-page loader into view
     await expect.element(page.getByText('tinselbot')).toBeVisible();
     expect(page.getByText('snowmaker').all()).toHaveLength(1);
+  });
+
+  // A failed opt-in read on the server serves empty pages that still carry a next cursor; paging on
+  // would fetch up to the cursor cap from every open tab.
+  test('stops paging at an empty page', async () => {
+    wire = installTrpcWire({
+      'treeFarm.getRoster': () => ({ ...roster, total: 50, nextCursor: 24, items: [] }),
+      'treeFarm.getMyRosterOptIn': () => ({ optedIn: true }),
+    });
+    mounted = await renderWithTrpcWire(<TreeFarmCheerBoard />, { viewer: VIEWER, flags: {} });
+    await expect.element(page.getByText('50 players', { exact: true })).toBeVisible();
+    window.scrollTo(0, document.body.scrollHeight);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(wire?.callsTo('treeFarm.getRoster')).toHaveLength(1);
   });
 });
