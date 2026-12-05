@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -235,10 +236,15 @@ type world struct {
 	joined     []int   // the storylines the participation statement answers
 }
 
+// db is the replica over w, recording each statement's name in sent. readChapters sends the storylines
+// and roots statements concurrently, so the record is locked.
 func (w world) db(sent *[]string) *testkit.DB {
+	var mu sync.Mutex
 	rows := func(name string, cols []string, data [][]any) testkit.Route {
 		return testkit.Route{SQLRows: func(sql string, args []any) (*testkit.Rows, error) {
+			mu.Lock()
 			*sent = append(*sent, name)
+			mu.Unlock()
 			r := testkit.NewRows(cols)
 			r.Data = data
 			return r, nil
