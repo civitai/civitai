@@ -54,6 +54,7 @@ import {
 } from '../image-nsfw-axes';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { WITHHELD_RULE_ON_IMAGE_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 
 const migration = readFileSync(
   join(
@@ -101,6 +102,7 @@ beforeAll(async () => {
     CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
     CREATE TABLE "Appeal" ("entityType" "EntityType", "entityId" int, status "AppealStatus");
   `);
+  await holder.db.exec(WITHHELD_RULE_ON_IMAGE_SQL);
   await holder.db.exec(migration);
 });
 
