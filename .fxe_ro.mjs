@@ -1,0 +1,10 @@
+import fs from 'node:fs';
+import pg from 'pg';
+const env = fs.readFileSync('.claude/skills/postgres-query/.env','utf8');
+const url = env.match(/^DATABASE_URL=(.*)$/m)[1];
+const c = new pg.Client({ connectionString: url.replace('sslmode=require','sslmode=no-verify'), options: '-c default_transaction_read_only=on -c statement_timeout=60000' });
+await c.connect();
+await c.query('BEGIN READ ONLY');
+const r = await c.query(fs.readFileSync(process.argv[2],'utf8'));
+console.log(JSON.stringify(r.rows, null, 1));
+await c.query('ROLLBACK'); await c.end();
