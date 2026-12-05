@@ -42,7 +42,7 @@ type Call = { method?: string; url?: string; body: string };
 /** A replica with two images, a fake orchestrator answering with `answer`, and a runner for the script. */
 async function harness(
   answer: (req: IncomingMessage, res: ServerResponse, body: string) => void,
-  heads: Record<string, number> = {}
+  heads: Record<string, number | [number, string]> = {}
 ) {
   const db = await PGlite.create();
   await db.exec(`CREATE TABLE "Image" (id int, url text, type text, ingestion text);
@@ -438,6 +438,46 @@ describe('minor-embed end to end', () => {
     expect(readFileSync(join(out, 'failed.csv'), 'utf8')).toBe(
       'imageId,status\n21,skipped-head-503\n22,skipped-head-error\n'
     );
+  }, 60_000);
+
+  // Desk, 2026-12-05: the image cacher 301s some variants to a pre-rendered transcode on REDIRECT_HOST. One hop
+  // there is followed to check the media; the orchestrator still gets the original url. Ruled by the Lead.
+  const B2 = 'https://blobs-b2.civitai.com/file/blobs-managed-public/t21';
+  it('follows a 301 to the transcode host and sends the original url, recording host and status', async () => {
+    const h = await harness(failing([]), { 'k21.jpeg': [301, B2] });
+    const out = join(h.dir, 'vectors');
+    const [status, stderr] = await h.run(out, '21');
+    expect(status).toBe(0);
+    const steps = JSON.parse(h.calls[0].body).steps;
+    expect(steps.map((s: { name: string }) => s.name)).toEqual(['21']);
+    expect(h.calls[0].body).toContain('k21.jpeg');
+    expect(h.calls[0].body).not.toContain('blobs-b2');
+    expect(readFileSync(join(out, 'redirects.csv'), 'utf8')).toBe(
+      'imageId,host,status\n21,blobs-b2.civitai.com,200\n'
+    );
+    expect(stderr).not.toContain('t21');
+  }, 60_000);
+
+  it('refuses a 301 anywhere else, a second hop, or a target that is not 200', async () => {
+    const h = await harness(failing([]), {
+      'k21.jpeg': [301, 'https://evil.example/file/blobs-managed-public/t21'],
+      'k22.jpeg': [301, 'https://blobs-b2.civitai.com/other/t22'],
+      'k23.jpeg': [301, `${B2.slice(0, -3)}t23`],
+      t23: [301, `${B2.slice(0, -3)}t23b`],
+      'k24.jpeg': [301, `${B2.slice(0, -3)}t24`],
+      t24: 404,
+    });
+    const out = join(h.dir, 'vectors');
+    const [status, stderr] = await h.run(out, '21,22,23,24');
+    expect(status).toBe(0);
+    expect(h.calls).toHaveLength(0);
+    expect(readFileSync(join(out, 'failed.csv'), 'utf8')).toBe(
+      'imageId,status\n21,skipped-head-301\n22,skipped-head-301\n23,skipped-redirect-301\n24,skipped-redirect-404\n'
+    );
+    expect(readFileSync(join(out, 'redirects.csv'), 'utf8')).toBe(
+      'imageId,host,status\n21,evil.example,refused\n22,blobs-b2.civitai.com,refused\n23,blobs-b2.civitai.com,301\n24,blobs-b2.civitai.com,404\n'
+    );
+    expect(stderr).not.toMatch(/t2[1-4]|other\//);
   }, 60_000);
 
   it('stops with exit 8 once more than 20 media checks are neither 200 nor 404', async () => {

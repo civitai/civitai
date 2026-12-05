@@ -25,7 +25,9 @@
  * Only ids whose Image row is `Scanned` are sent. The rest are recorded in failed.csv with no step spent, as
  * skipped-missing (no row), skipped-blocked, skipped-not-scanned, not_sent (not an image, or an external url),
  * bad_url, skipped-no-media (HEAD 404) or skipped-head-<status> (any other HEAD answer), and a resume skips them.
- * More than 20 skipped-head ids in a run stops it (exit 8). A sent step that fails is recorded as
+ * A 301 to REDIRECT_HOST is followed one hop to check the media (the original url is still the one sent); a
+ * non-200 there is skipped-redirect-<status>. Every 301 is written to redirects.csv (imageId, host, target status
+ * or `refused`), host only. More than 20 skipped-head or skipped-redirect ids in a run stops it (exit 8). A sent step that fails is recorded as
  * step-failed:<status> and the run goes on, unless more than 3 fail in one batch or 20 in the run (exit 6).
  * The first workflow's currencies, transactions and callbacks are printed; any non-empty one stops (exit 4).
  * Any non-2xx stops (exit 1). Writes ids.i32 + vectors.f32 (float32, 256 per id, same order), failed.csv
@@ -89,27 +91,75 @@ export const redact = (value: unknown) =>
     .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]*/g, '<jwt>')
     .slice(0, 2000);
 
+/** The one redirect followed: the image cacher's 301 to a pre-rendered transcode of the same variant. */
+export const REDIRECT_HOST = 'blobs-b2.civitai.com';
+const REDIRECT_PATH = '/file/blobs-managed-public/';
+
+/** The 301 target to HEAD, or undefined when the Location is anywhere but REDIRECT_HOST under REDIRECT_PATH. */
+export function redirectTarget(from: string, location: string | null) {
+  try {
+    const to = new URL(location ?? '', from);
+    const ok =
+      to.protocol === 'https:' &&
+      to.host === REDIRECT_HOST &&
+      !to.username &&
+      !to.password &&
+      to.pathname.startsWith(REDIRECT_PATH);
+    return ok ? to.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A Location's host, cut to hostname characters so it is safe in a csv; never the path or key. */
+export function locationHost(from: string, location: string | null) {
+  try {
+    return (
+      new URL(location ?? '', from).host
+        .replace(/[^a-z0-9.:-]/gi, '')
+        .replace(/^[-.:]+/, '')
+        .slice(0, 255) || 'none'
+    );
+  } catch {
+    return 'none';
+  }
+}
+
+const head = async (url: string) => {
+  try {
+    return await fetch(url, {
+      method: 'HEAD',
+      redirect: 'manual',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch {
+    return undefined;
+  }
+};
+
 /**
- * HEAD status of each media url (0 when the request itself fails), `concurrency` at a time. Headers only, no
- * redirect followed, and the url is never printed.
+ * `status` is the media url's HEAD answer (0 when the request fails). On a 301, `host` is the Location's host and
+ * `target` the answer of one HEAD at it (0 on failure), sent only when redirectTarget allows it; a second redirect
+ * is an answer like any other, never followed. Headers only, and no url is printed.
  */
+export type Head = { status: number; host?: string; target?: number };
+
+/** HEADs each media url, `concurrency` at a time. */
 export async function headStatuses(urls: string[], concurrency = 8) {
-  const out: number[] = new Array(urls.length).fill(0);
+  const out: Head[] = urls.map(() => ({ status: 0 }));
   let next = 0;
   const worker = async () => {
     while (next < urls.length) {
       const k = next++;
-      try {
-        const res = await fetch(urls[k], {
-          method: 'HEAD',
-          redirect: 'manual',
-          cache: 'no-store',
-          signal: AbortSignal.timeout(15_000),
-        });
-        out[k] = res.status;
-      } catch {
-        out[k] = 0;
-      }
+      const res = await head(urls[k]);
+      if (!res) continue;
+      out[k] = { status: res.status };
+      if (res.status !== 301) continue;
+      const location = res.headers.get('location');
+      out[k].host = locationHost(urls[k], location);
+      const to = redirectTarget(urls[k], location);
+      if (to) out[k].target = (await head(to))?.status ?? 0;
     }
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, urls.length) }, worker));
@@ -402,6 +452,7 @@ async function main() {
   const idPath = join(out, 'ids.i32');
   const vecPath = join(out, 'vectors.f32');
   const failPath = join(out, 'failed.csv');
+  const redirectPath = join(out, 'redirects.csv');
   if (!existsSync(failPath)) writeFileSync(failPath, 'imageId,status\n');
   const readIds = () => {
     const buf = readFileSync(idPath);
@@ -492,15 +543,33 @@ async function main() {
       for (const it of built) if (!cached.includes(it)) notSent.set(it.imageId, 'bad_url');
       // Desk, 2026-12-05: some Scanned ids have no media at the edge (HEAD 404) and their step fails, so each url
       // is checked first. Anything but a 200 is not sent.
-      const heads = dryRun ? cached.map(() => 200) : await headStatuses(cached.map((it) => it.url));
-      const items = cached.filter((_, k) => heads[k] === 200);
+      // Desk, 2026-12-05: the cacher answers some urls with a 301 to REDIRECT_HOST; one such hop is followed to
+      // check the media, but the orchestrator is still sent the original url.
+      const heads: Head[] = dryRun
+        ? cached.map(() => ({ status: 200 }))
+        : await headStatuses(cached.map((it) => it.url));
+      const sendable = (h: Head) => h.status === 200 || (h.status === 301 && h.target === 200);
+      const items = cached.filter((_, k) => sendable(heads[k]));
+      const redirects: string[] = [];
       cached.forEach((it, k) => {
-        if (heads[k] === 404) notSent.set(it.imageId, 'skipped-no-media');
-        else if (heads[k] !== 200) {
-          notSent.set(it.imageId, `skipped-head-${heads[k] || 'error'}`);
+        const h = heads[k];
+        if (h.status === 301) redirects.push(`${it.imageId},${h.host},${h.target ?? 'refused'}\n`);
+        if (sendable(h)) return;
+        if (h.status === 404) notSent.set(it.imageId, 'skipped-no-media');
+        else {
+          notSent.set(
+            it.imageId,
+            h.target === undefined
+              ? `skipped-head-${h.status || 'error'}`
+              : `skipped-redirect-${h.target || 'error'}`
+          );
           headUnknown++;
         }
       });
+      if (!dryRun && redirects.length) {
+        if (!existsSync(redirectPath)) writeFileSync(redirectPath, 'imageId,host,status\n');
+        appendFileSync(redirectPath, redirects.join(''));
+      }
       const reasons = [...notSent.values()];
       for (const r of reasons) notSentTotals.set(r, (notSentTotals.get(r) ?? 0) + 1);
       if (reasons.length)

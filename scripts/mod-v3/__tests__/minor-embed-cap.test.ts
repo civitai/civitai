@@ -2,7 +2,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { arg, DIAG_MARKER, diagMarker, reserveDiagSteps } from '../minor-embed';
+import {
+  arg,
+  DIAG_MARKER,
+  diagMarker,
+  locationHost,
+  redirectTarget,
+  reserveDiagSteps,
+} from '../minor-embed';
 
 let dir = '';
 const marker = () => join(dir, 'diag-steps.json');
@@ -49,6 +56,34 @@ describe('diagMarker', () => {
         'tests only'
       );
     }
+  });
+});
+
+describe('redirectTarget', () => {
+  const from = 'https://image.civitai.com/base/k/w=450/k.jpeg';
+  const ok = 'https://blobs-b2.civitai.com/file/blobs-managed-public/t';
+  it('allows only https on the transcode host under its public path', () => {
+    expect(redirectTarget(from, ok)).toBe(ok);
+    for (const bad of [
+      null,
+      '',
+      'not a url',
+      ok.replace('https:', 'http:'),
+      ok.replace('.com/', '.com:8443/'),
+      ok.replace('https://', 'https://u:p@'),
+      ok.replace('blobs-b2.civitai.com', 'blobs-b2.civitai.com.evil.example'),
+      'https://blobs-b2.civitai.com@evil.example/file/blobs-managed-public/t',
+      'https://blobs-b2.civitai.com/file/blobs-managed-public/../private/t',
+      '/file/blobs-managed-public/t',
+    ])
+      expect(redirectTarget(from, bad), String(bad)).toBeUndefined();
+  });
+
+  it('records a host only, csv-safe', () => {
+    expect(locationHost(from, ok)).toBe('blobs-b2.civitai.com');
+    expect(locationHost(from, '/x')).toBe('image.civitai.com');
+    expect(locationHost(from, null)).toBe('image.civitai.com');
+    expect(locationHost('bad', 'also bad')).toBe('none');
   });
 });
 
