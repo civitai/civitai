@@ -8,7 +8,7 @@ import type { LookupFunction } from 'node:net';
 import { checkPublicUrl, isPrivateIp } from '~/server/utils/ssrf-hostname';
 
 /**
- * SSRF-hardened server-side fetch — the ONE guarded outbound-fetch primitive for
+ * SSRF-hardened server-side fetch for
  * pulling an attacker-influenced URL (an App Blocks external-listing page or its
  * og:image). `safeRequest` (below) is its sibling for SENDING to a user-supplied
  * http(s) URL (webhook delivery), sharing the DNS guard, pinning and per-hop
