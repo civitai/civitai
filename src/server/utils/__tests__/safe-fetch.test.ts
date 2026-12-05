@@ -2,14 +2,20 @@ import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Mock the DNS resolver AND the node:https transport the fetch-time guard uses;
-// each test drives them. `node:https` is a default-import (`https.request`) in the
-// module under test, so the mock exposes a `default`. `requestMock` is `vi.hoisted`
-// so it exists when the hoisted `vi.mock` factory runs.
-const { requestMock } = vi.hoisted(() => ({ requestMock: vi.fn() }));
+// Mock the DNS resolver AND the node:http / node:https transports the fetch-time
+// guard uses; each test drives them. Both are default-imports (`https.request`) in
+// the module under test, so the mocks expose a `default`. Each module gets its OWN
+// `request` mock, so a test can tell which one a URL reached; both delegate to
+// `requestMock`, which drives the fake transport and counts calls across both.
+// They are `vi.hoisted` so they exist when the hoisted `vi.mock` factories run.
+const { requestMock, httpRequestMock, httpsRequestMock } = vi.hoisted(() => ({
+  requestMock: vi.fn(),
+  httpRequestMock: vi.fn(),
+  httpsRequestMock: vi.fn(),
+}));
 vi.mock('node:dns/promises', () => ({ lookup: vi.fn() }));
-vi.mock('node:https', () => ({ default: { request: requestMock } }));
-vi.mock('node:http', () => ({ default: { request: requestMock } }));
+vi.mock('node:https', () => ({ default: { request: httpsRequestMock } }));
+vi.mock('node:http', () => ({ default: { request: httpRequestMock } }));
 
 import { lookup } from 'node:dns/promises';
 import { SafeFetchError, safeFetch, safeRequest } from '~/server/utils/safe-fetch';
@@ -22,7 +28,7 @@ import { SafeFetchError, safeFetch, safeRequest } from '~/server/utils/safe-fetc
  * IP (the DNS-rebinding TOCTOU fix): the `lookup` override handed to
  * `https.request` yields the address `resolveAndValidateHost` validated, so a
  * public-then-private rebind can never land the connect on the private IP.
- * `https.request` + `node:dns` are mocked so the tests are pure + fast.
+ * `http.request` / `https.request` + `node:dns` are mocked so the tests are pure + fast.
  */
 
 const lookupMock = vi.mocked(lookup);
@@ -74,6 +80,10 @@ function primeTransport(...responses: Array<ReturnType<typeof fakeResponse> | Er
 
 beforeEach(() => {
   requestMock.mockReset();
+  httpRequestMock.mockReset();
+  httpsRequestMock.mockReset();
+  httpRequestMock.mockImplementation((...args: unknown[]) => requestMock(...args));
+  httpsRequestMock.mockImplementation((...args: unknown[]) => requestMock(...args));
   capturedOptions = [];
   capturedBodies = [];
   lookupMock.mockReset();
@@ -157,6 +167,8 @@ describe('safeFetch — connection pinning (DNS-rebinding TOCTOU fix)', () => {
     primeTransport(fakeResponse({ headers: { 'content-type': 'text/html' }, chunks: ['ok'] }));
     await safeFetch('https://vendor.example.com/app', HTML);
 
+    expect(httpsRequestMock).toHaveBeenCalledTimes(1);
+    expect(httpRequestMock).not.toHaveBeenCalled();
     const opts = capturedOptions[0];
     // Host header + SNI + cert identity ride the real hostname, NOT the pinned IP.
     expect(opts.hostname).toBe('vendor.example.com');
@@ -417,6 +429,9 @@ describe('safeRequest — webhook-style sends to a user-supplied http(s) URL', (
     primeTransport(fakeResponse({ status: 204 }));
     const r = await safeRequest('http://hooks.example.com:8080/in?x=1', POST);
 
+    expect(httpRequestMock).toHaveBeenCalledTimes(1);
+    expect(httpsRequestMock).not.toHaveBeenCalled();
+
     expect(r).toEqual({ status: 204, finalUrl: 'http://hooks.example.com:8080/in?x=1' });
     const opts = capturedOptions[0];
     expect(opts.protocol).toBe('http:');
@@ -504,6 +519,26 @@ describe('safeRequest — webhook-style sends to a user-supplied http(s) URL', (
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('sends an https: URL through https.request and a redirect to http: through http.request', async () => {
+    primeTransport(
+      fakeResponse({ status: 307, headers: { location: 'http://plain.example.net/in' } }),
+      fakeResponse({ status: 200 })
+    );
+    const r = await safeRequest('https://example.com/in', POST);
+
+    expect(r.status).toBe(200);
+    expect(httpsRequestMock).toHaveBeenCalledTimes(1);
+    expect(httpsRequestMock.mock.calls[0][0]).toMatchObject({
+      protocol: 'https:',
+      hostname: 'example.com',
+    });
+    expect(httpRequestMock).toHaveBeenCalledTimes(1);
+    expect(httpRequestMock.mock.calls[0][0]).toMatchObject({
+      protocol: 'http:',
+      hostname: 'plain.example.net',
+    });
   });
 
   it('returns a non-2xx status instead of throwing', async () => {
