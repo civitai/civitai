@@ -18,6 +18,7 @@ import { useCallback, useMemo } from 'react';
 import { FilterButton } from '~/components/Buttons/FilterButton';
 import { PeriodFilter } from '~/components/Filters';
 import { FilterChip } from '~/components/Filters/FilterChip';
+import { fitDropdownStyle, fitPopoverMiddlewares } from '~/components/Filters/fitPopover';
 import { StagedFiltersFooter } from '~/components/Filters/StagedFiltersFooter';
 import { useStagedFilters } from '~/components/Filters/useStagedFilters';
 import { IsClient } from '~/components/IsClient/IsClient';
@@ -640,15 +641,16 @@ export function DumbModelFiltersDropdown({
         onChange={(next) => {
           if (!next) close();
         }}
-        middlewares={{ flip: true, shift: true }}
+        middlewares={fitPopoverMiddlewares}
         withinPortal
         withArrow
       >
         <Indicator {...indicatorProps}>
           <Popover.Target>{filterButton}</Popover.Target>
         </Indicator>
-        <Popover.Dropdown maw={576} p={0} w="100%">
+        <Popover.Dropdown maw={576} p={0} w="100%" style={fitDropdownStyle}>
           <ScrollArea.Autosize
+            mih={0}
             mah={maxPopoverHeight ?? 'calc(90vh - var(--header-height) - 156px)'}
             type="hover"
           >
