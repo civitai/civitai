@@ -449,17 +449,19 @@ type modelRow struct {
 	Poi             bool
 	Nsfw            bool
 	NsfwLevel       int
-	Status          string
-	CreatedAt       time.Time
-	LastVersionAt   *time.Time
-	PublishedAt     *time.Time
-	Locked          bool
-	Meta            []byte
-	Mode            *string
-	Availability    string
-	Rank            []byte
-	UserID          int
-	CursorID        *string
+	// ModelNsfwLevel is the model's own level (the face reads it); NsfwLevel is the metric copy.
+	ModelNsfwLevel int
+	Status         string
+	CreatedAt      time.Time
+	LastVersionAt  *time.Time
+	PublishedAt    *time.Time
+	Locked         bool
+	Meta           []byte
+	Mode           *string
+	Availability   string
+	Rank           []byte
+	UserID         int
+	CursorID       *string
 }
 
 func scanModelRows(rows pgx.Rows) ([]modelRow, error) {
@@ -468,7 +470,7 @@ func scanModelRows(rows pgx.Rows) ([]modelRow, error) {
 	for rows.Next() {
 		var r modelRow
 		if err := rows.Scan(&r.ID, &r.Name, &r.SfwName, &r.CoverImageID, &r.SfwCoverImageID, &r.Type, &r.Minor,
-			&r.SfwOnly, &r.Poi, &r.Nsfw, &r.NsfwLevel, &r.Status, &r.CreatedAt, &r.LastVersionAt, &r.PublishedAt,
+			&r.SfwOnly, &r.Poi, &r.Nsfw, &r.NsfwLevel, &r.ModelNsfwLevel, &r.Status, &r.CreatedAt, &r.LastVersionAt, &r.PublishedAt,
 			&r.Locked, &r.Meta, &r.Mode, &r.Availability, &r.Rank, &r.UserID, &r.CursorID); err != nil {
 			return nil, err
 		}
@@ -820,9 +822,9 @@ func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, 
 		return nil
 	}
 	it := &feedItem{row: r, name: r.Name, showSfwFace: showSfwFace}
-	it.hasSfwFace = modelface.HasComplete(r.SfwName, r.SfwCoverImageID, r.NsfwLevel)
+	it.hasSfwFace = modelface.HasComplete(r.SfwName, r.SfwCoverImageID, r.ModelNsfwLevel)
 	served := modelface.Served(modelface.Model{
-		Nsfw: r.Nsfw, NsfwLevel: r.NsfwLevel, SfwName: r.SfwName, SfwCoverImageID: r.SfwCoverImageID,
+		Nsfw: r.Nsfw, NsfwLevel: r.ModelNsfwLevel, SfwName: r.SfwName, SfwCoverImageID: r.SfwCoverImageID,
 		ComFaceRemoved: metaComFaceRemoved(r.Meta),
 	}, face.red, showSfwFace)
 	var listed []int

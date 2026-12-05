@@ -478,6 +478,8 @@ type ModelRaw = {
   sfwOnly?: boolean;
   nsfw: boolean;
   nsfwLevel: number;
+  // The model's own level; \`nsfwLevel\` is the metric table's copy, per base model on one path.
+  modelNsfwLevel: number;
   allowNoCredit?: boolean;
   allowCommercialUse?: CommercialUse[];
   allowDerivatives?: boolean;
@@ -1490,6 +1492,7 @@ export const getModelsRaw = async ({
       ${pSql}."poi",
       m."nsfw",
       ${pSql}."nsfwLevel",
+      m."nsfwLevel" as "modelNsfwLevel",
       ${pSql}."status",
       m."createdAt",
       mm."lastVersionAt",
@@ -1623,14 +1626,14 @@ export const getModelsRaw = async ({
 
   const showSfwFace = showsSfwFace(faceBrowsingLevel ?? input.browsingLevel);
   const served = await servedNamesForModels(
-    models,
+    models.map((model) => ({ ...model, nsfwLevel: model.modelNsfwLevel })),
     domain ? modelFaceSite(domain) : apiModelFaceSite(showSfwFace),
     showSfwFace
   );
   return {
     items: withSpan('model:getAll:transform', () =>
       models
-        .map(({ rank, cursorId, meta, sfwName, sfwDescription, ...rawModel }) => {
+        .map(({ rank, cursorId, meta, sfwName, sfwDescription, modelNsfwLevel, ...rawModel }) => {
           const face = servedFaceOf(served, rawModel.id);
           const text = servedModelText(
             { ...rawModel, sfwName, sfwDescription },
@@ -1641,7 +1644,7 @@ export const getModelsRaw = async ({
             ...rawModel,
             name: text.name,
             ...('description' in rawModel ? { description: text.description } : {}),
-            hasSfwFace: hasCompleteSfwFace({ ...rawModel, sfwName }),
+            hasSfwFace: hasCompleteSfwFace({ ...rawModel, sfwName, nsfwLevel: modelNsfwLevel }),
           };
           const data = modelData[model.id.toString()];
           if (!data) return null;

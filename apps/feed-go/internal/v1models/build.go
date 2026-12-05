@@ -564,7 +564,7 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 			continue
 		}
 		face := modelface.Model{
-			Nsfw: r.Nsfw, NsfwLevel: r.NsfwLevel, SfwName: r.SfwName, SfwCoverImageID: r.SfwCoverImageID,
+			Nsfw: r.Nsfw, NsfwLevel: r.ModelNsfwLevel, SfwName: r.SfwName, SfwCoverImageID: r.SfwCoverImageID,
 			ComFaceRemoved: modelface.Truthy(r.Meta["comFaceRemoved"]),
 		}
 		// apiModelFaceSite: .red unless the request shows .com faces.
@@ -751,7 +751,7 @@ func baseObject(r *rawItem, supportsGeneration bool, stats superjson.Object) sup
 		name = modelface.NeutralModelName(modelface.DisplayName(row.Type))
 		desc = nil
 	}
-	hasSfwFace := modelface.HasComplete(row.SfwName, row.SfwCoverImageID, row.NsfwLevel)
+	hasSfwFace := modelface.HasComplete(row.SfwName, row.SfwCoverImageID, row.ModelNsfwLevel)
 	var acu any
 	if row.AllowCommercialUse != nil {
 		acu = stringsToAny(row.AllowCommercialUse)

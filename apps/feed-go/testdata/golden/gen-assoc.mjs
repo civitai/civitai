@@ -76,9 +76,13 @@ const NOW = new Date('2026-06-15T12:00:00.000Z');
 /** getModelsRaw's served face (servedNamesForModels + servedModelText): the model's name and
  *  description, and a neutral model's version names, numbered among its listed versions
  *  (publicModelVersionWhere at NOW). */
-function servedFace(rawModel, meta, versions, site, showSfwFace) {
+function servedFace(rawModel, meta, versions, site, showSfwFace, modelNsfwLevel) {
   const model = { ...rawModel, meta };
-  const served = face.servedModelFace(model, site, { kind: 'viewer', showSfwFace });
+  // The face reads the model's own level (modelNsfwLevel), not the metric copy (nsfwLevel).
+  const served = face.servedModelFace({ ...model, nsfwLevel: modelNsfwLevel }, site, {
+    kind: 'viewer',
+    showSfwFace,
+  });
   const text = face.servedModelText(model, served, getDisplayName(model.type));
   const listed =
     served === 'neutral'
@@ -403,11 +407,14 @@ function getModelsRaw(world, input, user) {
   const showSfwFace = face.showsSfwFace(input.browsingLevel);
   const items = [];
   for (const m of rows) {
-    const { rank, meta, tagIds, hashes, versions, ...rawModel0 } = m;
+    const { rank, meta, tagIds, hashes, versions, modelNsfwLevel = m.nsfwLevel, ...rawModel0 } = m;
     const rawModel = { ...rawModel0, earlyAccessDeadline: null, hasActivePaidAccess: false };
     // The fixtures record no host: getRequestBoardDomainColor's default, a .com site.
-    const shown = servedFace(rawModel, meta, versions, 'com', showSfwFace);
-    const mdl = { ...shown.model, hasSfwFace: face.hasCompleteSfwFace(rawModel) };
+    const shown = servedFace(rawModel, meta, versions, 'com', showSfwFace, modelNsfwLevel);
+    const mdl = {
+      ...shown.model,
+      hasSfwFace: face.hasCompleteSfwFace({ ...rawModel, nsfwLevel: modelNsfwLevel }),
+    };
     const publicVersions = versions.map((v) => ({ ...v, flags: toPublicApiVersionFlags(v.flags) }));
     let mvs = shown.versions(publicVersions);
     mvs = mvs.filter((v) => v.status === 'Published');
@@ -1057,6 +1064,7 @@ const rowOf = (m) => {
   const { tagIds, hashes, versions, ...row } = m;
   return {
     ...row,
+    modelNsfwLevel: row.modelNsfwLevel ?? row.nsfwLevel,
     createdAt: row.createdAt.toISOString(),
     lastVersionAt: row.lastVersionAt.toISOString(),
     publishedAt: row.publishedAt.toISOString(),

@@ -67,6 +67,8 @@ function modelRow(id, o = {}) {
     poi: false,
     nsfw: false,
     nsfwLevel: 1,
+    // The model's own level (\`m."nsfwLevel"\`); nsfwLevel is the metric copy.
+    modelNsfwLevel: o.nsfwLevel ?? 1,
     status: 'Published',
     createdAt: date('2026-05-01T08:00:00.000Z'),
     lastVersionAt: date('2026-06-01T10:00:00.500Z'),
@@ -1038,7 +1040,11 @@ for (const [name, query] of [
   const w = baseWorld();
   userModel(w);
   w.usernames['Artist Two'] = 1002;
-  fx('list-filter-model-version-ids', list('user=Artist%20Two&modelVersionIds=6402,,99&limit=5'), w);
+  fx(
+    'list-filter-model-version-ids',
+    list('user=Artist%20Two&modelVersionIds=6402,,99&limit=5'),
+    w
+  );
 }
 // `availability` other than Private: its clause in place of `!= 'Private'`.
 {
@@ -1046,7 +1052,6 @@ for (const [name, query] of [
   tagModel(w);
   fx('list-filter-availability', list('availability=Unsearchable&limit=5'), w);
 }
-
 
 /** The world's cache values under their real keys, as the Node app writes them. */
 function redisEntries(w) {

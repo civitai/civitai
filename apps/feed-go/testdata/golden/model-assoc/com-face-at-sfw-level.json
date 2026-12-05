@@ -93,7 +93,8 @@
           "commentCount": 1,
           "collectedCount": 7,
           "tippedAmountCount": 0
-        }
+        },
+        "modelNsfwLevel": 1
       },
       {
         "id": 5012,
@@ -123,7 +124,8 @@
           "commentCount": 2,
           "collectedCount": 3,
           "tippedAmountCount": 4
-        }
+        },
+        "modelNsfwLevel": 5
       }
     ],
     "modelData": {

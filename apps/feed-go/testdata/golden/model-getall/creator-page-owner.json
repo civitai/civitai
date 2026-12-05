@@ -853,6 +853,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1001,
+            "modelNsfwLevel": 1,
             "cursorId": "2026-06-12 10:00:00.25|5001"
           },
           {
@@ -894,6 +895,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1001,
+            "modelNsfwLevel": 1,
             "cursorId": "2026-06-08 10:00:00|5004"
           },
           {
@@ -931,6 +933,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1001,
+            "modelNsfwLevel": 5,
             "cursorId": "2026-06-06 10:00:00|5006"
           },
           {
@@ -968,6 +971,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1001,
+            "modelNsfwLevel": 1,
             "cursorId": "2026-06-04 10:00:00|5008"
           }
         ]

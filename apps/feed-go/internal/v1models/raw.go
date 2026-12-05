@@ -698,6 +698,7 @@ func RawQuery(in *RawInput) (string, []any, error) {
       ` + pAlias + `."poi",
       m."nsfw",
       ` + pAlias + `."nsfwLevel",
+      m."nsfwLevel" as "modelNsfwLevel",
       ` + pAlias + `."status",
       m."createdAt",
       mm."lastVersionAt",
