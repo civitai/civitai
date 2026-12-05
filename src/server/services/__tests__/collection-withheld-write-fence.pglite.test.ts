@@ -116,6 +116,14 @@ describe('saveItemInCollections, a moderator saving an image', () => {
     expect(await entries()).toHaveLength(2);
   });
 
+  it('does not count an entry already in the collection as left out', async () => {
+    await harness.pg.exec(
+      `INSERT INTO "CollectionItem" ("collectionId", "addedById", status, "imageId") VALUES (${COLLECTION}, ${MOD}, 'ACCEPTED', ${WITHHELD})`
+    );
+    expect(await upsert('ACCEPTED', false)).toEqual([]);
+    expect(await entries()).toHaveLength(2);
+  });
+
   it('writes a REVIEW entry, which shows nothing', async () => {
     expect(await upsert('REVIEW', false)).toEqual([]);
     expect(await entries()).toHaveLength(2);

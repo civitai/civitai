@@ -1198,7 +1198,11 @@ export function upsertCollectionItemsQuery(
       SELECT r.*, ${
         withheld
           ? Prisma.raw(
-              `(r."status" <> 'ACCEPTED' OR ${notWithheldImageSql('r."imageId"', withheld)})`
+              // An entry already there keeps its status on conflict, so only a new one loosens.
+              `(r."status" <> 'ACCEPTED' OR EXISTS (
+                SELECT 1 FROM "CollectionItem" ci
+                WHERE ci."collectionId" = r."collectionId" AND ci."imageId" = r."imageId"
+              ) OR ${notWithheldImageSql('r."imageId"', withheld)})`
             )
           : Prisma.raw('true')
       } AS "allowed"
@@ -3415,6 +3419,7 @@ export const updateCollectionItemsStatus = async ({
   }
 
   // Ahead of every write, the rescan an approval queues included.
+  let imageItemIds: number[] = [];
   if (status === CollectionItemStatus.ACCEPTED && collectionItemIds.length > 0) {
     const imageItems = await dbWrite.$queryRaw<{ id: number; imageId: number }[]>`
       SELECT id, "imageId" FROM "CollectionItem"
@@ -3422,6 +3427,7 @@ export const updateCollectionItemsStatus = async ({
         AND "imageId" IS NOT NULL
     `;
     const imageIds = imageItems.map((item) => item.imageId);
+    imageItemIds = imageItems.map((item) => item.id);
     if (!isSystem) await assertMayLoosenImagesAs(imageIds, { isModerator, csamReview });
     else {
       // The AI review accepts the rest and leaves a withheld entry as it is.
@@ -3531,14 +3537,14 @@ export const updateCollectionItemsStatus = async ({
       : [];
 
   let written = priorItems;
+  let withheldItemIds: number[] = [];
   if (collectionItemIds.length > 0) {
-    // A person's accept only: the AI review leaves its withheld entries out above.
     const fence =
-      status === CollectionItemStatus.ACCEPTED && !isSystem
+      status === CollectionItemStatus.ACCEPTED
         ? Prisma.raw(
             `AND ${notWithheldImageSql(
               '"CollectionItem"."imageId"',
-              isModerator ? { csamReview } : { csamReview: false }
+              isModerator && !isSystem ? { csamReview } : { csamReview: false }
             )}`
           )
         : Prisma.empty;
@@ -3556,6 +3562,10 @@ export const updateCollectionItemsStatus = async ({
     `;
     const updatedIds = new Set(updated.map((r) => r.id));
     written = priorItems.filter((item) => updatedIds.has(item.id));
+    // An image entry in this collection that the UPDATE skipped can only be the fence's.
+    withheldItemIds = imageItemIds.filter(
+      (id) => collectionItemIds.includes(id) && !updatedIds.has(id)
+    );
     await bustContestCollectionItemsCacheForItems([...updatedIds]);
   }
 
@@ -3599,8 +3609,9 @@ export const updateCollectionItemsStatus = async ({
     );
   }
 
-  // Send back the collection to update/invalidate state accordingly
-  return collection;
+  // Send back the collection to update/invalidate state accordingly, and the entries left in place
+  // because their image was withheld after the check above.
+  return { ...collection, withheldItemIds };
 };
 
 /**

@@ -591,7 +591,7 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
 
     it('leaves its entry in review and tells only the accepted submitter', async () => {
       race = { before: /UPDATE "CollectionItem"/, run: withholdTarget };
-      await accept();
+      await expect(accept()).resolves.toMatchObject({ withheldItemIds: [12] });
       expect(await entries()).toMatchObject([
         { imageId: CLEAN, status: 'ACCEPTED' },
         { imageId: TARGET, status: 'REVIEW' },
@@ -602,9 +602,21 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
       });
     });
 
+    it('leaves it in review for the AI review too, when it is withheld after its filter', async () => {
+      race = { before: /UPDATE "CollectionItem"/, run: withholdTarget };
+      await expect(
+        updateCollectionItemsStatus({
+          input: { collectionId: COLLECTION_ID, collectionItemIds: [11, 12], status: 'ACCEPTED' },
+          userId: MOD,
+          isSystem: true,
+        } as never)
+      ).resolves.toMatchObject({ withheldItemIds: [12] });
+      expect((await entries()).map((e) => e.status)).toEqual(['ACCEPTED', 'REVIEW']);
+    });
+
     it('accepts it for a moderator with the grant', async () => {
       race = { before: /UPDATE "CollectionItem"/, run: withholdTarget };
-      await accept(true);
+      await expect(accept(true)).resolves.toMatchObject({ withheldItemIds: [] });
       expect((await entries()).map((e) => e.status)).toEqual(['ACCEPTED', 'ACCEPTED']);
     });
   });
