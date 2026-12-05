@@ -672,7 +672,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
 		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.CacheWrites, m.BearerLastUsed, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
 		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.VotableTagsCache, m.V1ImagesUsernameMiss, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList)
-	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels} {
+	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {
 			for _, sess := range []string{TRPCEntrySessionCookie, TRPCEntrySessionNone} {
 				m.TRPCEntry.WithLabelValues(e, entry, sess)
@@ -793,6 +793,17 @@ var viewerStateFallbackReasons = map[string][]string{
 	EndpointModelGetAll: {modelfeed.ReasonPendingHeld},
 }
 
+// flagStateFallbackReasons are, per public route, the hand-back reasons seeded at 0 for mode serve
+// that generationDataRequiresLogin's state decides with the viewer and the window (gendata.go), not
+// the request alone: the flag not read yet or stale (`generation-data-flag`), a viewer Node evaluates as
+// its user (`generation-data-viewer`), and on the images route the `images-meta` window's hand-backs.
+// Seeded so the hand-back volume, a pod's first included, reads as an increase from 0.
+var flagStateFallbackReasons = map[string][]string{
+	EndpointInfinite: {"generation-data-flag", "generation-data-viewer"},
+	EndpointV1Images: {"generation-data-flag", "generation-data-viewer", "v1-images-meta-rate-ip",
+		"v1-images-meta-rate-limited", "v1-images-meta-rate-unconfigured"},
+}
+
 // RequestFallbackReasons is, per public route, every fallback reason the request alone decides (its
 // method, region, user agent, headers, credential form, path, query or input, never a store's state
 // or this process's config) that the route's serve path can reach: the series seedOutcomes creates at
@@ -890,6 +901,10 @@ func RequestFallbackReasons() map[string][]string {
 	votableTags := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
 	// user.getEngagedModelsByIds (engagedmodels.go): the same set (engagedmodels.ParseInput).
 	engagedModels := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
+	// modelVersion.donationGoal (donationgoal.go): the same set (donationgoal.ParseInput).
+	donationGoal := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
+	// placement.getSpace (placementspace.go): the same set (placementspace.ParseInput).
+	placementSpace := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
 	return map[string][]string{
 		EndpointAsPosts:           asPosts,
 		EndpointInfinite:          infinite,
@@ -909,6 +924,8 @@ func RequestFallbackReasons() map[string][]string {
 		EndpointStickerPlacements: stickerPlacements,
 		EndpointVotableTags:       votableTags,
 		EndpointEngagedModels:     engagedModels,
+		EndpointDonationGoal:      donationGoal,
+		EndpointPlacementSpace:    placementSpace,
 	}
 }
 
@@ -935,11 +952,11 @@ func prefixed(prefix string, keys []string) []string {
 func cachedEndpoint(e string) bool { return e == EndpointV1ModelsID }
 
 // emptyReachable reports whether endpoint can count a trivial answer (served_empty, match_empty) in
-// mode: never on as-posts, site-search, home-block, resource-select, remix-gallery-cards, comment-section, remix-gallery-visibility, user-creator, active-sales, storyline-posts, sticker-placements, votable-tags or engaged-models, whose computes do not mark one, and on the single-model route
+// mode: never on as-posts, site-search, home-block, resource-select, remix-gallery-cards, comment-section, remix-gallery-visibility, user-creator, active-sales, storyline-posts, sticker-placements, votable-tags, engaged-models, donation-goal or placement-space, whose computes do not mark one, and on the single-model route
 // only in the shadow, as its trivial answer is the not-found body, which the public route answers as
 // not_found (OutcomeNotFound) or falls back on, never as served_empty.
 func emptyReachable(endpoint, mode string) bool {
-	return endpoint != EndpointAsPosts && endpoint != EndpointSearch && endpoint != EndpointHomeBlock && endpoint != EndpointResourceSelect && endpoint != EndpointRemixCards && endpoint != EndpointCommentSection && endpoint != EndpointRemixVisibility && endpoint != EndpointUserCreator && endpoint != EndpointActiveSales && endpoint != EndpointStorylinePosts && endpoint != EndpointStickerPlacements && endpoint != EndpointVotableTags && endpoint != EndpointEngagedModels &&
+	return endpoint != EndpointAsPosts && endpoint != EndpointSearch && endpoint != EndpointHomeBlock && endpoint != EndpointResourceSelect && endpoint != EndpointRemixCards && endpoint != EndpointCommentSection && endpoint != EndpointRemixVisibility && endpoint != EndpointUserCreator && endpoint != EndpointActiveSales && endpoint != EndpointStorylinePosts && endpoint != EndpointStickerPlacements && endpoint != EndpointVotableTags && endpoint != EndpointEngagedModels && endpoint != EndpointDonationGoal && endpoint != EndpointPlacementSpace &&
 		(endpoint != EndpointV1ModelsID || mode == "shadow")
 }
 
@@ -1013,6 +1030,11 @@ func (m *Metrics) seedOutcomes() {
 			m.Fallbacks.WithLabelValues(e, "serve", r)
 		}
 	}
+	for e, reasons := range flagStateFallbackReasons {
+		for _, r := range reasons {
+			m.Fallbacks.WithLabelValues(e, "serve", r)
+		}
+	}
 	for _, e := range Endpoints {
 		for _, o := range RequestOutcomes {
 			if outcomeReachable(e, "shadow", o) {
@@ -1039,10 +1061,10 @@ func (m *Metrics) seedOutcomes() {
 // shared pool): the three tRPC feed procedures, the two REST model routes, the REST images route, site
 // search, homeBlock.getHomeBlock, model.getResourceSelect, placement.getRemixGalleryCardSummaries,
 // commentv3.getSection, placement.getRemixGalleryVisibility, user.getCreator, model.getActiveSales,
-// storyline.getForPosts, placement.getStickerPlacementsAndCounts, tag.getVotableTags and
-// user.getEngagedModelsByIds. Not every one is in Endpoints: those last eleven have no shadow, so no
-// shadow series.
-var ServedEndpoints = []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointV1Models, EndpointV1ModelsID, EndpointV1Images, EndpointSearch, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels}
+// storyline.getForPosts, placement.getStickerPlacementsAndCounts, tag.getVotableTags,
+// user.getEngagedModelsByIds, modelVersion.donationGoal and placement.getSpace. Not every one is in
+// Endpoints: those last thirteen have no shadow, so no shadow series.
+var ServedEndpoints = []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointV1Models, EndpointV1ModelsID, EndpointV1Images, EndpointSearch, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace}
 
 // SSROnlyEndpoints are the endpoints answered only on the SSR serve endpoint (ssr_serve.go), with no
 // public route: hiddenPreferences.getHidden (DESIGN.md §27). They take a serve slot from the shared pool
