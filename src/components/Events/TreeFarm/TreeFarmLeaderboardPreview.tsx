@@ -3,13 +3,16 @@ import { IconConfetti } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useRouter } from 'next/router';
 import type { ReactNode } from 'react';
+import { useState } from 'react';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { getLoginLink } from '~/utils/login-helpers';
 import { trpc } from '~/utils/trpc';
 import styles from './TreeFarm.module.scss';
+import { TreeFarmBoardTabs, TreeFarmCelebrationBoard } from './TreeFarmCelebrationBoard';
 import { CheerList, useSetCheerOptIn } from './TreeFarmCheerBoard';
+import type { TreeFarmBoard } from './tree-farm.types';
 import { TREE_FARM_CELEBRATION_ART, TREE_FARM_EVENT } from './tree-farm.types';
 
 const BOARDS_COPY =
@@ -76,6 +79,17 @@ export function CelebrationOptInGate({
   });
   if (signedIn && !status && !isError) return <Skeleton h={240} radius="md" />;
   return status?.optedIn ? <>{children}</> : <Invitation signedIn={signedIn} />;
+}
+
+/** The full celebration boards page body: hidden behind the opt-in like the event-page card. */
+export function TreeFarmFullBoards({ signedIn, limit }: { signedIn: boolean; limit: number }) {
+  const [board, setBoard] = useState<TreeFarmBoard>('ornaments');
+  return (
+    <CelebrationOptInGate signedIn={signedIn}>
+      <TreeFarmBoardTabs board={board} onChange={setBoard} />
+      <TreeFarmCelebrationBoard board={board} limit={limit} signedIn={signedIn} />
+    </CelebrationOptInGate>
+  );
 }
 
 function BoardSwitch({ on }: { on: boolean }) {

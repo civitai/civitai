@@ -4,7 +4,7 @@ import { installTrpcWire, renderWithTrpcWire } from '../../../../test/trpcWireHa
 import { TreeFarmCelebrationBoard } from '~/components/Events/TreeFarm/TreeFarmCelebrationBoard';
 import { TreeFarmCheerBoard } from '~/components/Events/TreeFarm/TreeFarmCheerBoard';
 import {
-  CelebrationOptInGate,
+  TreeFarmFullBoards,
   TreeFarmLeaderboardPreview,
 } from '~/components/Events/TreeFarm/TreeFarmLeaderboardPreview';
 import type { RouterOutput } from '~/types/router';
@@ -224,8 +224,9 @@ describe('the event page celebration board', () => {
 });
 
 describe('the celebration board page', () => {
-  // Justin's ruling for the Tree Farm launch: don't even show the board until the viewer flips the
-  // switch. The server returns no rows to them, so an ungated board says "No trees shipped yet".
+  // A product decision for the Tree Farm launch: the board is not shown until the viewer opts in.
+  // The server returns no rows to them (civitai/civitai#11748), so an ungated board would claim
+  // "No trees shipped yet".
   test('shows the invitation, not an empty board, until you opt in', async () => {
     let optedIn = false;
     wire = installTrpcWire({
@@ -241,17 +242,27 @@ describe('the celebration board page', () => {
       }),
       'treeFarm.getRoster': () => roster,
     });
-    mounted = await renderWithTrpcWire(
-      <CelebrationOptInGate signedIn>
-        <TreeFarmCelebrationBoard board="trees" limit={100} signedIn />
-      </CelebrationOptInGate>,
-      { viewer: VIEWER, flags: {} }
-    );
+    mounted = await renderWithTrpcWire(<TreeFarmFullBoards signedIn limit={100} />, {
+      viewer: VIEWER,
+      flags: {},
+    });
     await expect.element(page.getByText('Want a spot on the celebration board?')).toBeVisible();
     expect(page.getByText('No trees shipped yet', { exact: false }).all()).toHaveLength(0);
     expect(wire?.callsTo('treeFarm.getLeaderboard')).toHaveLength(0);
 
     await page.getByRole('switch', { name: 'Show me the celebration board' }).click();
+    await page.getByText('Trees helped ship').click();
     await expect.element(page.getByText('No trees shipped yet', { exact: false })).toBeVisible();
+  });
+
+  test('signed out: the sign-in invitation, with no board fetch', async () => {
+    wire = installTrpcWire({ 'treeFarm.getLeaderboard': () => ({ rows: [], updatedAt: null }) });
+    mounted = await renderWithTrpcWire(<TreeFarmFullBoards signedIn={false} limit={100} />, {
+      viewer: VIEWER,
+      flags: {},
+    });
+    await expect.element(page.getByRole('link', { name: 'Sign in to join' })).toBeVisible();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(wire?.callsTo('treeFarm.getLeaderboard')).toHaveLength(0);
   });
 });
