@@ -3793,6 +3793,15 @@ const REDIS_KEYS_UNPREFIXED = {
      */
     REDETECTION_LOCK: 'system:text-scan:redetection-lock',
   },
+  V3_SHADOW: {
+    /*
+      Use: a V3 shadow producer's daily budget, reserved before each submit, so in-flight work counts
+        (`admit` in src/server/services/v3-shadow/producer.ts). Lost on eviction, a producer may spend up to
+        one more day's cap that day.
+      Structure: integer (INCRBY), TTL 2d, key = `v3-shadow:budget:{${producer}:${yyyy-mm-dd}}:${rows|spend}`.
+     */
+    BUDGET: 'v3-shadow:budget',
+  },
   MEMBERSHIP_EXTEND: {
     // Per-member lock around a moderator's Stripe membership extend, cancel or re-sync.
     LOCK: 'membership-extend:lock',

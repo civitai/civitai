@@ -35,7 +35,7 @@ export async function moveAsset({
       status: true,
       trainingStatus: true,
       model: { select: { userId: true } },
-      files: { where: { type: 'Training Data' }, select: { metadata: true } },
+      files: { where: { type: 'Training Data', deletedAt: null }, select: { metadata: true } },
     },
   });
   if (!version) throw throwNotFoundError(`No model version with id ${modelVersionId}`);

@@ -34,6 +34,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
 	"github.com/civitai/civitai/apps/feed-go/internal/flipt"
 	"github.com/civitai/civitai/apps/feed-go/internal/heapdump"
+	"github.com/civitai/civitai/apps/feed-go/internal/hiddenprefs"
 	"github.com/civitai/civitai/apps/feed-go/internal/homeblock"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
@@ -1215,6 +1216,12 @@ func run(log *slog.Logger) error {
 		// user.getCreator reads the creator-card cache entry only, never writes it (a miss is handed back).
 		UserCreator:      &usercreator.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix},
 		ServeUserCreator: cfg.ServeUserCreator,
+		// FEED_GO_USER_CREATOR_SERVE_SSR: a page's user.getCreator prefetch, from the same entry.
+		UserCreatorServeSSR: cfg.UserCreatorServeSSR,
+		// FEED_GO_HIDDEN_PREFS_SERVE_SSR: a page's hiddenPreferences.getHidden prefetch, read from the
+		// viewer's hidden-preferences hash and the moderated-tags entry, never written.
+		HiddenPrefs:         &hiddenprefs.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix},
+		HiddenPrefsServeSSR: cfg.HiddenPrefsServeSSR,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR: a flagged viewer's later Hot pages, lead excluded.
 		ServePersonalLeadCursor: cfg.GetAllServePersonalLeadCursor,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1: a flagged viewer's Hot page 1, led by their lead.
@@ -1483,7 +1490,9 @@ func run(log *slog.Logger) error {
 	log.Info("public placement.getRemixGalleryCardSummaries", "FEED_GO_REMIX_GALLERY_SERVE_CARDS", cfg.RemixGalleryServeCards,
 		"FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", cfg.RemixGalleryHostsWriteBack)
 	log.Info("public commentv3.getSection", "FEED_GO_SERVE_COMMENT_SECTION", cfg.ServeCommentSection, "flag_read", music != nil)
-	log.Info("public user.getCreator", "FEED_GO_SERVE_USER_CREATOR", cfg.ServeUserCreator)
+	log.Info("public user.getCreator", "FEED_GO_SERVE_USER_CREATOR", cfg.ServeUserCreator,
+		"FEED_GO_USER_CREATOR_SERVE_SSR", cfg.UserCreatorServeSSR)
+	log.Info("ssr hiddenPreferences.getHidden", "FEED_GO_HIDDEN_PREFS_SERVE_SSR", cfg.HiddenPrefsServeSSR)
 	log.Info("public model.getResourceSelect", "FEED_GO_RESOURCE_SELECT_SERVE", cfg.ResourceSelectServe,
 		"FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", cfg.ResourceSelectServeOfficialPin,
 		"search configured", rawSearch != nil)

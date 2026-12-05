@@ -1280,6 +1280,7 @@
       "ids",
       "modelVersionIds",
       "supportsGeneration",
+      "downloadable",
       "fromPlatform",
       "followed",
       "newCreators",
@@ -2012,6 +2013,48 @@
         ],
         "path": [
           "supportsGeneration"
+        ],
+        "message": "Invalid input"
+      },
+      "downloadable": {
+        "code": "invalid_union",
+        "errors": [
+          [
+            {
+              "code": "invalid_union",
+              "errors": [
+                [
+                  {
+                    "expected": "boolean",
+                    "code": "invalid_type",
+                    "path": [],
+                    "message": "Invalid input: expected boolean, received array"
+                  }
+                ],
+                [
+                  {
+                    "expected": "string",
+                    "code": "invalid_type",
+                    "path": [],
+                    "message": "Invalid input: expected string, received array"
+                  }
+                ]
+              ],
+              "path": [],
+              "message": "Invalid input"
+            }
+          ],
+          [
+            {
+              "expected": "number",
+              "code": "invalid_type",
+              "path": [],
+              "message": "Invalid input: expected number, received array"
+            }
+          ]
+        ],
+        "path": [
+          "downloadable"
         ],
         "message": "Invalid input"
       },
@@ -3809,6 +3852,7 @@
       "cursor",
       "disableMinor",
       "disablePoi",
+      "downloadable",
       "earlyAccess",
       "excludedImageIds",
       "excludedModelIds",

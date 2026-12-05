@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { canPlayEvent, canReadEvent } from '~/shared/constants/event-access.constants';
+import { TREE_ORNAMENT_SCALE } from '~/shared/constants/treefarm2026.constants';
 import { skyBlendAt } from '~/shared/utils/north-pole-time';
 import { useQueryImages } from '~/components/Image/image.utils';
 import { ImageSort } from '~/server/common/enums';
 import { showErrorNotification } from '~/utils/notifications';
+import { refreshHeldCosmetics } from '~/components/Cosmetics/cosmetics.util';
 import { trpc } from '~/utils/trpc';
 import type {
   SkyBlend,
@@ -33,7 +35,13 @@ export function useTreeFarmAccess({ enabled = true } = {}) {
   };
 }
 
-const EMPTY_LINE: TreeFarmLine = { capacity: 20, liveTopic: null, treesShipped: 0, trees: [] };
+const EMPTY_LINE: TreeFarmLine = {
+  capacity: 20,
+  liveTopic: null,
+  treesShipped: 0,
+  trees: [],
+  ornamentScale: TREE_ORNAMENT_SCALE,
+};
 export function useTreeFarmLine() {
   const browsingLevel = useBrowsingLevelDebounced();
   const query = trpc.treeFarm.getLine.useQuery({ browsingLevel }, { refetchInterval: 15_000 });
@@ -42,7 +50,12 @@ export function useTreeFarmLine() {
     isLoading: query.isLoading,
   };
 }
-const EMPTY_GOAL: TreeFarmGoal = { treesShipped: 0, claimsCloseAt: new Date(0), milestones: [] };
+const EMPTY_GOAL: TreeFarmGoal = {
+  treesShipped: 0,
+  claimsCloseAt: new Date(0),
+  milestones: [],
+  lockedMilestones: [],
+};
 export function useTreeFarmGoal() {
   const query = trpc.treeFarm.getGoal.useQuery(undefined, { refetchInterval: 60_000 });
   return { data: query.data ?? EMPTY_GOAL, isLoading: query.isLoading };
@@ -119,16 +132,11 @@ export function useTreeFarmShipped() {
   };
 }
 
-// The hang draft draws the ornament's art from user.getCosmetics.
-export const afterStarterClaimed = (utils: {
-  treeFarm: { getMine: { invalidate: () => Promise<void> } };
-  user: { getCosmetics: { invalidate: () => Promise<void> } };
-}) => Promise.all([utils.treeFarm.getMine.invalidate(), utils.user.getCosmetics.invalidate()]);
-
 export function useClaimStarter() {
   const utils = trpc.useUtils();
   const mutation = trpc.treeFarm.claimStarter.useMutation({
-    onSuccess: () => afterStarterClaimed(utils),
+    // The hang draft draws the ornament's art from user.getCosmetics.
+    onSuccess: () => refreshHeldCosmetics(utils),
     onError: (error) =>
       showErrorNotification({
         title: 'Unable to keep that ornament',

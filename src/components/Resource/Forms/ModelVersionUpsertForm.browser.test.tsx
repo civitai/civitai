@@ -19,6 +19,8 @@ const mutateAsync = vi.hoisted(() =>
   vi.fn(async (input: unknown) => ({ id: 456, ...(input as object) }))
 );
 
+const turboLoras = vi.hoisted(() => ({ list: [] as { id: number }[] }));
+
 const allowance = vi.hoisted(() => ({
   data: { used: 0, baseLimit: 3 } as Record<string, unknown>,
 }));
@@ -148,6 +150,16 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
       getPricingAllowance: { useQuery: () => ({ data: allowance.data }) },
       upsert: { useMutation: () => ({ mutateAsync, isPending: false }) },
     },
+    generation: {
+      getResourceDataByIds: {
+        useQuery: (input: { ids: number[] }, opts?: { enabled?: boolean }) => ({
+          data:
+            opts?.enabled === false
+              ? undefined
+              : turboLoras.list.filter((r) => input.ids.includes(r.id)),
+        }),
+      },
+    },
     // Rebuilt per call, so each render gets its own spies — the shape the hand-listed version had.
     useUtils: () =>
       utils({
@@ -224,6 +236,8 @@ vi.mock('~/components/RichTextEditor/RichTextEditorComponent', () => ({
 }));
 
 import { ModelVersionUpsertForm } from '~/components/Resource/Forms/ModelVersionUpsertForm';
+import { AppProvider } from '~/providers/AppProvider';
+import type { UserContentSettings } from '~/server/schema/user.schema';
 import {
   monetizationDefaultsStore,
   useMonetizationDefaultsStore,
@@ -1468,5 +1482,100 @@ describe('ModelVersionUpsertForm — a staff-locked licence fee', () => {
 
     await expect.element(feeInput()).toBeInTheDocument();
     expect(page.getByTestId('locked-licensing-fee').elements()).toHaveLength(0);
+  });
+});
+
+describe("ModelVersionUpsertForm — a checkpoint's default turbo LoRA", () => {
+  const turboLora = {
+    id: 9001,
+    name: 'turbo-v1',
+    baseModel: 'Anima',
+    canGenerate: true,
+    model: { id: 900, name: 'Anima Turbo', type: 'LORA' },
+    settings: { strength: { min: 0, max: 2, default: 1 } },
+  };
+  const checkpoint = { ...(model as object), type: 'Checkpoint' } as typeof model;
+  const withTurboLora = (turbo: { id: number; strength?: number }) =>
+    ({
+      ...(version as object),
+      baseModel: 'Anima',
+      settings: { generation: { turboLora: turbo } },
+    } as unknown as typeof version);
+
+  function renderCheckpointForm(
+    turbo: { id: number; strength?: number },
+    onSubmit: (v?: unknown) => void = vi.fn()
+  ) {
+    // The LoRA card reads the site's domain.
+    renderWithProviders(
+      <AppProvider
+        seed={1}
+        canIndex={false}
+        settings={{} as UserContentSettings}
+        liveNow={false}
+        domain="green"
+        host="civitai.com"
+        serverDomains={{
+          green: { primary: 'civitai.green', aliases: [] },
+          blue: { primary: 'civitai.com', aliases: [] },
+          red: { primary: 'civitai.red', aliases: [] },
+        }}
+        availableOAuthProviders={[]}
+        verifiedBot={null}
+        isAuthed={false}
+      >
+        <ModelVersionUpsertForm
+          model={checkpoint}
+          version={withTurboLora(turbo)}
+          onSubmit={onSubmit}
+        >
+          {() => <button type="submit">Save</button>}
+        </ModelVersionUpsertForm>
+      </AppProvider>
+    );
+  }
+  /** The strength input inside the LoRA's card (it has no label), once it shows `value`. */
+  async function cardStrengthInputShowing(value: string) {
+    const find = () => {
+      let el: Element | null = page.getByText(turboLora.model.name).query();
+      while (el && !el.querySelector('input:not([type="hidden"])')) el = el.parentElement;
+      const input = el?.querySelector<HTMLInputElement>('input:not([type="hidden"])');
+      return input?.value === value ? input : undefined;
+    };
+    await expect.poll(find).toBeTruthy();
+    return page.elementLocator(find()!);
+  }
+  const savedTurboLora = () =>
+    (mutateAsync.mock.calls.at(-1)?.[0] as { settings?: { generation?: { turboLora?: unknown } } })
+      ?.settings?.generation?.turboLora;
+
+  beforeEach(() => {
+    turboLoras.list = [turboLora];
+  });
+
+  test('the card slider shows the stored strength and saves a new one', async () => {
+    renderCheckpointForm({ id: turboLora.id, strength: 0.6 });
+
+    await expect.element(page.getByText('Anima Turbo')).toBeVisible();
+    await userEvent.fill(await cardStrengthInputShowing('0.6'), '0.8');
+    await userEvent.click(page.getByRole('button', { name: 'Save' }));
+
+    await expect.poll(savedTurboLora).toEqual({ id: turboLora.id, strength: 0.8 });
+  });
+
+  test("moving the slider back to the LoRA's default stores no override", async () => {
+    renderCheckpointForm({ id: turboLora.id, strength: 0.6 });
+
+    await userEvent.fill(await cardStrengthInputShowing('0.6'), '1');
+    await userEvent.click(page.getByRole('button', { name: 'Save' }));
+
+    await expect.poll(savedTurboLora).toEqual({ id: turboLora.id });
+  });
+
+  test('there is no second strength box', async () => {
+    renderCheckpointForm({ id: turboLora.id });
+
+    await expect.element(page.getByText('Anima Turbo')).toBeVisible();
+    await expect.element(page.getByLabelText('Turbo LoRA strength')).not.toBeInTheDocument();
   });
 });
