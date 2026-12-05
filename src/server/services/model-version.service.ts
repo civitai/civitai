@@ -3322,7 +3322,7 @@ export const createModelVersionPostFromTraining = async ({
   const now = new Date();
   // TODO(replica-toast): revert to dbRead once the data-packet logical subscriber replicates ModelFile.metadata TOAST correctly
   const files = await dbWrite.modelFile.findMany({
-    where: { modelVersionId },
+    where: { modelVersionId, deletedAt: null },
     select: { id: true, metadata: true },
   });
   const trainingFile = files.find((file) => {
@@ -3528,7 +3528,7 @@ export const addLinkedComponent = async (
   } else {
     // No explicit file requested — auto-pick the primary by modelFileOrder priority.
     const files = await dbRead.modelFile.findMany({
-      where: { modelVersionId: input.targetVersionId },
+      where: { modelVersionId: input.targetVersionId, deletedAt: null },
       select: { id: true, name: true, sizeKB: true, type: true, metadata: true },
     });
 
@@ -3824,7 +3824,11 @@ export const mergeVersions = async ({
         .map((r) => r.id);
       if (target && versionAcceptsNewTrainingData(target) && trainedSourceIds.length) {
         const dataset = await tx.modelFile.findFirst({
-          where: { modelVersionId: { in: trainedSourceIds }, type: 'Training Data' },
+          where: {
+            modelVersionId: { in: trainedSourceIds },
+            type: 'Training Data',
+            deletedAt: null,
+          },
           select: { modelVersionId: true },
         });
         const trainedSource = dataset && sourceRuns.find((r) => r.id === dataset.modelVersionId);
@@ -3840,6 +3844,7 @@ export const mergeVersions = async ({
         const mergedVersionIds = [targetVersionId, ...sourceVersionIds];
         const inMerge = {
           modelVersionId: { in: mergedVersionIds },
+          deletedAt: null,
           modelVersion: { modelId, model: { userId } },
         } satisfies Prisma.ModelFileWhereInput;
         const files = await tx.modelFile.findMany({
@@ -3859,7 +3864,7 @@ export const mergeVersions = async ({
         for (const mapping of fileTypeMappings) {
           const file = fileById.get(mapping.fileId);
           if (!file) throw throwBadRequestError('A file to update is not part of this merge.');
-          assertFileTypeChangeAllowed(file, mapping.type);
+          assertFileTypeChangeAllowed(file, mapping.type, false);
           const change = { type: mapping.type, format: mapping.metadata?.format };
           assertFormatChangeAllowed(file, change, false);
 

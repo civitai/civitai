@@ -84,7 +84,6 @@ export async function assertPageCustomizationAllowed({
     image: UserProfileUpdateSchema['backgroundImage'],
     storedId: number | null | undefined
   ) => !!image && image.id !== storedId;
-  // A theme colour counts as set only where it differs from what is stored for that theme.
   const setsTheme = (next: UserProfileUpdateSchema['pageTheme'], storedRaw: unknown) =>
     pageThemeSetsChange(next, parsePageTheme(storedRaw));
 

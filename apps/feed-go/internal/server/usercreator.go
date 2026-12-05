@@ -47,8 +47,16 @@ func (s *Server) ServeUserCreatorHTTP(w http.ResponseWriter, r *http.Request) {
 	s.serve(w, r, EndpointUserCreator, ProcedureUserCreator, off, fn)
 }
 
-// computeUserCreator answers a `user.getCreator` request (getUserCreatorHandler), or returns a
-// fallback.
+// computeUserCreator is computeUserCreatorFor on the public route.
+func (s *Server) computeUserCreator(ctx context.Context, r *http.Request) (*computed, error) {
+	return s.computeUserCreatorFor(ctx, r, false)
+}
+
+// computeUserCreatorFor answers a `user.getCreator` request (getUserCreatorHandler), or returns a
+// fallback. ssr is the SSR serve endpoint's request (a page's in-process prefetch, DESIGN.md §26.5):
+// there a signed-out caller and a verified crawler are served too, because the answer for any viewer
+// who is not a moderator is the same entry with the same mask (the handler has no owner or viewer
+// branch but the moderator's), and the in-process call has no edge cache to keep it.
 //
 // Served: an id lookup by a signed-in session that is not a moderator, an API key's user or banned,
 // from the creator-card cache entry (usercreator.Serve). Handed back by name: `verified-bot`,
@@ -62,7 +70,7 @@ func (s *Server) ServeUserCreatorHTTP(w http.ResponseWriter, r *http.Request) {
 // write can purge it from the edge, and this service writes no such record, so an answer it let the
 // edge keep could not be purged (DESIGN.md §26.4). Uncacheable, it is written as devalue for a web
 // client that reads it.
-func (s *Server) computeUserCreator(ctx context.Context, r *http.Request) (*computed, error) {
+func (s *Server) computeUserCreatorFor(ctx context.Context, r *http.Request, ssr bool) (*computed, error) {
 	if s.UserCreator == nil || s.UserCreator.Cache == nil || s.Resolver == nil {
 		return nil, fallback.New("user-creator-unconfigured")
 	}
@@ -77,7 +85,7 @@ func (s *Server) computeUserCreator(ctx context.Context, r *http.Request) (*comp
 	if err != nil {
 		return nil, err
 	}
-	if r.Header.Get(verifiedBotHeader) != "" || verifiedCrawler(r) {
+	if !ssr && (r.Header.Get(verifiedBotHeader) != "" || verifiedCrawler(r)) {
 		return nil, fallback.New("verified-bot")
 	}
 	user, err := s.Resolver.Resolve(ctx, r)
@@ -85,6 +93,8 @@ func (s *Server) computeUserCreator(ctx context.Context, r *http.Request) (*comp
 		return nil, err
 	}
 	switch {
+	case user == nil && ssr:
+		// Signed out on a page: served (see the doc above).
 	case user == nil:
 		return nil, fallback.New(ReasonUserCreatorSignedOut)
 	case user.Banned:

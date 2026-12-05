@@ -85,7 +85,7 @@ beforeAll(async () => {
       id int PRIMARY KEY, url text, "sizeKB" float, name text, "overrideName" text, type text,
       visibility text, metadata jsonb, "pickleScanResult" text, "pickleScanMessage" text,
       "virusScanResult" text, "virusScanMessage" text, "scannedAt" timestamp(3),
-      "modelVersionId" int
+      "modelVersionId" int, "deletedAt" timestamp(3)
     );
     CREATE TABLE "ModelFileHash" ("fileId" int, type text, hash text);
 

@@ -356,6 +356,15 @@ export enum FLIPT_FEATURE_FLAGS {
   // rollout splits traffic; the only serving gate (also needs FEED_GO_SHADOW_URL on the pool).
   // See `src/server/trpc/feed-go-ssr-prefetch.ts`.
   FEED_GO_SSR_PREFETCH_INFINITE = 'feed-go-ssr-prefetch-infinite',
+  // Boolean, default off: a page's `user.getCreator` prefetch (the model page's creator card) asks
+  // feed-go's internal SSR serve endpoint first, per request entity (the user id or an anonymous
+  // bucket). Also needs FEED_GO_SHADOW_URL on the pool and FEED_GO_USER_CREATOR_SERVE_SSR on feed-go
+  // (off there, every call is handed back). See `src/server/trpc/feed-go-ssr-prefetch.ts`.
+  FEED_GO_SSR_PREFETCH_USER_CREATOR = 'feed-go-ssr-prefetch-user-creator',
+  // Boolean, default off: a page's `hiddenPreferences.getHidden` prefetch asks feed-go's internal SSR
+  // serve endpoint first, per request entity. Also needs FEED_GO_SHADOW_URL on the pool and
+  // FEED_GO_HIDDEN_PREFS_SERVE_SSR on feed-go. See `src/server/trpc/feed-go-ssr-prefetch.ts`.
+  FEED_GO_SSR_PREFETCH_HIDDEN_PREFS = 'feed-go-ssr-prefetch-hidden-prefs',
   // The store grid's and the public REST list's reads of the app store's listings read model
   // (app-index-go `GET /listings`). Variant: `shadow` (serve the database, compare off the response
   // path) | `serve` (serve the read model where it can answer, the database otherwise); any other

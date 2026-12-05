@@ -230,7 +230,7 @@ describe('updateFile', () => {
     await updateFile({ id: 1, overrideName: 'x', userId: 7 });
     expect(dbMock.dbWrite.modelFile.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 1, modelVersion: { model: { userId: 7 } } },
+        where: { id: 1, deletedAt: null, modelVersion: { model: { userId: 7 } } },
       })
     );
 
@@ -648,10 +648,23 @@ describe('a file type change to or from training data on a trained version', () 
     expect(dbMock.dbWrite.modelFile.updateMany).not.toHaveBeenCalled();
   });
 
-  it("lets an uploaded model's owner relabel scanned training data, which the model-file scan then takes", async () => {
+  // Decision (docs/features/lora-training.md, the owner-delete paragraph): only a moderator changes
+  // training data to another type, since an owner's relabel would turn the kept delete into a hard one.
+  it("refuses an uploaded model's owner relabelling training data, writing nothing", async () => {
     withFile({ type: 'Training Data', uploadType: 'Created', trainingStatus: null });
 
-    await expect(updateFile({ id: 1, type: 'Other', userId: 7 })).resolves.toMatchObject({ id: 1 });
+    await expect(updateFile({ id: 1, type: 'Other', userId: 7 })).rejects.toThrow(
+      "Training data can't be changed to another type. Delete it and upload the file again instead."
+    );
+    expect(dbMock.dbWrite.modelFile.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("lets a moderator relabel an uploaded model's scanned training data, which the model-file scan then takes", async () => {
+    withFile({ type: 'Training Data', uploadType: 'Created', trainingStatus: null });
+
+    await expect(
+      updateFile({ id: 1, type: 'Other', userId: 7, isModerator: true })
+    ).resolves.toMatchObject({ id: 1 });
     // Training Data had only a virus scan; as another type it needs the full one.
     expect(dbMock.dbWrite.modelFile.updateMany.mock.calls[0][0].data).toMatchObject({
       type: 'Other',
@@ -679,7 +692,9 @@ describe('a file type change to or from training data on a trained version', () 
       where: { virusScanResult?: string };
     }) => ({ count: where.virusScanResult === 'Success' ? 0 : 1 })) as never);
 
-    await expect(updateFile({ id: 1, type: 'Other', userId: 7 })).rejects.toThrow(
+    await expect(
+      updateFile({ id: 1, type: 'Other', userId: 7, isModerator: true })
+    ).rejects.toThrow(
       "Training data can't be changed to another type until its security scan completes."
     );
   });
@@ -741,7 +756,9 @@ describe('a file type change to or from training data on a trained version', () 
         virusScanResult,
       });
 
-      await expect(updateFile({ id: 1, type: 'Other', userId: 7 })).rejects.toThrow(
+      await expect(
+        updateFile({ id: 1, type: 'Other', userId: 7, isModerator: true })
+      ).rejects.toThrow(
         "Training data can't be changed to another type until its security scan completes."
       );
       expect(dbMock.dbWrite.modelFile.updateMany).not.toHaveBeenCalled();
