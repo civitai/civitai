@@ -1,3 +1,4 @@
+import { modelFaceReader } from '~/server/utils/browsing-level';
 import { generationDataGateActive } from '~/shared/utils/generation-data-access';
 import { assertGenerationDataAccess } from '~/server/utils/generation-data-access';
 import {
@@ -61,7 +62,6 @@ import {
   keepPendingAppealFlags,
 } from '~/server/services/image-appeal-flag';
 import type { SessionUser } from '~/types/session';
-import { isDev, isProd } from '~/env/other';
 import { env } from '~/env/server';
 import {
   isTrustedOrchestratorUrl,
@@ -104,7 +104,6 @@ import {
   servableLevelWhere,
   KNIGHTS_VOTE_NSFW_LEVEL_REASON,
   minorMatureImageVisibleSql,
-  reviewKeptWhenLiftedSql,
   liftedBlockedForSql,
   liftedIngestionSql,
   liftedNeedsReviewSql,
@@ -128,9 +127,7 @@ import {
   ratingRecordedUnderGrace,
 } from '@civitai/shared/account-deletion-grace';
 import {
-  PRIOR_BLOCKED_FOR_KEY,
   PRIOR_INGESTION_KEY,
-  PRIOR_NEEDS_REVIEW_KEY,
   PRIOR_NSFW_LEVEL_KEY,
   PRIOR_NSFW_LOCKED_KEY,
 } from '~/server/utils/image-removal-mode';
@@ -262,7 +259,6 @@ import type {
   ImageEntityType,
   ImageMetaProps,
   ImageModerationBlockSchema,
-  ImageModerationSchema,
   ImageModerationUnblockSchema,
   ImageReferenceInput,
   ImageSchema,
@@ -290,9 +286,7 @@ import type {
 } from '~/server/selectors/cosmetic.selector';
 import type { ImageResourceHelperModel } from '~/server/selectors/image.selector';
 import { getServedModelNames } from '~/server/services/model-sfw-face.service';
-import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
-import { getRequestBrowsingLevel } from '~/server/utils/browsing-level';
-import { modelFaceSite, showsSfwFace, withServedModelNames } from '~/shared/utils/model-sfw-face';
+import { withServedModelNames } from '~/shared/utils/model-sfw-face';
 import {
   entryDraftImageWhere,
   imageSelect,
@@ -300,7 +294,7 @@ import {
   publishedOrEntryDraftImageWhere,
 } from '~/server/selectors/image.selector';
 import type { ImageV2Model, ImageV2Stats } from '~/server/selectors/imagev2.selector';
-import { imageTagCompositeSelect, simpleTagSelect } from '~/server/selectors/tag.selector';
+import { imageTagCompositeSelect } from '~/server/selectors/tag.selector';
 import {
   getCollectionRandomSeed,
   getUserCollectionPermissionsById,
@@ -400,7 +394,6 @@ import {
   Availability,
   BlockImageReason,
   CosmeticEntity,
-  CollectionMode,
   AppealStatus,
   EntityType,
   ImageIngestionStatus,
@@ -428,7 +421,7 @@ import {
 import { resolveMediaLocation } from '~/server/services/storage-resolver';
 import { isDefined, isNumber } from '~/utils/type-guards';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '../flipt/client';
-import { getExplainSql, queryWithTimeout } from '~/server/db/db-helpers';
+import { queryWithTimeout } from '~/server/db/db-helpers';
 import { getImageGenerationFields, listImageReactionsMany } from '@civitai/db-queries/image';
 import {
   coversOfDeletedSongs,
@@ -439,7 +432,6 @@ import {
   queueImageStorageDelete as queueStorageDelete,
   queuePostNsfwLevelUpdates,
   type DeleteActor,
-  type DeleteOutcome,
   type LiftedKeptHides,
   type DeletedImage as DeletedImageWithFiles,
   type DeletedImageRow,
@@ -8398,10 +8390,11 @@ export async function getImageGenerationData({ id, viewer }: { id: number; viewe
 
   const cachedResources = (await imageResourcesCache.fetch([id]))[id]?.resources ?? [];
   // The cache is per image, so a model's served face is looked up here rather than stored in it.
+  const { site, showSfwFace } = modelFaceReader(viewer);
   const servedNames = await getServedModelNames(
     cachedResources.map((r) => r.modelId),
-    modelFaceSite(getRequestBoardDomainColor(viewer.req)),
-    showsSfwFace(getRequestBrowsingLevel(viewer))
+    site,
+    showSfwFace
   );
   const resources = withServedModelNames(cachedResources, servedNames, {
     id: 'modelVersionId',

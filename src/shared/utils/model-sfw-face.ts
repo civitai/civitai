@@ -145,6 +145,12 @@ export type ServedModelNames = {
   neutral: ReadonlySet<number>;
 };
 
+/** The face `served` names this model by. */
+export function servedFaceOf(served: ServedModelNames, modelId: number): ServedModelFace {
+  if (served.neutral.has(modelId)) return 'neutral';
+  return served.models.has(modelId) ? 'face' : 'own';
+}
+
 /** The name a row that names a version by id serves it with. */
 export function servedVersionName(
   served: ServedModelNames,

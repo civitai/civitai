@@ -552,6 +552,36 @@ async function runFixture(f: Fixture, extraHeaders: Record<string, string>, real
   vi.setSystemTime(new Date(f.now));
   try {
     dbMock.dbRead.modelFile.findMany.mockImplementation(async () => revive(f.world.vaeFiles));
+    // getServedModelNames' model read (the files' face) over the statement's rows, and
+    // runModelSearch's stored-name read over the cached versions.
+    dbMock.dbRead.model.findMany.mockImplementation((async (args: any) => {
+      const ids: number[] = args.where.id.in;
+      if (args?.select?.modelVersions)
+        return revive(f.world.models ?? [])
+          .filter((m: any) => ids.includes(m.id))
+          .map(({ id, name }: any) => ({
+            id,
+            name,
+            modelVersions: (f.world.modelData?.[id]?.versions ?? []).map(
+              ({ id, name, trainedWords }: any) => ({ id, name, trainedWords })
+            ),
+          }));
+      if (!args?.select?.sfwCoverImageId) throw new Error('golden: an unrecorded model read');
+      return revive(f.world.models ?? [])
+        .filter((m: any) => ids.includes(m.id) && (m.sfwName != null || m.nsfw))
+        .map(({ id, name, type, nsfw, modelNsfwLevel, sfwName, sfwCoverImageId, meta }: any) => ({
+          id,
+          name,
+          type,
+          nsfw,
+          // The Model table's own level: a world row's nsfwLevel is the metric copy.
+          nsfwLevel: modelNsfwLevel,
+          sfwName,
+          sfwCoverImageId,
+          meta,
+        }));
+    }) as any);
+    dbMock.dbRead.modelVersion.findMany.mockImplementation((async () => []) as any);
     dbMock.dbRead.user.findUnique.mockImplementation(async (args: any) => {
       const id = f.world.usernames?.[args?.where?.username];
       return id ? { id } : null;

@@ -825,6 +825,7 @@ func (q *PageQuery) Build() (SQL, error) {
       ` + p + `."poi",
       m."nsfw",
       ` + p + `."nsfwLevel",
+      m."nsfwLevel" as "modelNsfwLevel",
       ` + p + `."status"::text as "status",
       m."createdAt",
       mm."lastVersionAt",

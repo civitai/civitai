@@ -9,7 +9,7 @@ import * as z from 'zod';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import { isProd } from '~/env/other';
 import { servedModelFileName } from '~/utils/model-file-naming';
-import { getServedModelNames } from '~/server/services/model-sfw-face.service';
+import { getServedModelNamesForResponse } from '~/server/services/model-sfw-face.service';
 import {
   createModelFileDownloadUrl,
   createSerializedFileDownloadUrl,
@@ -38,7 +38,6 @@ import type { Session } from '~/types/session';
 import { modelVersionToAir } from '~/server/utils/resource-air';
 import { safeDecodeURIComponent } from '~/utils/string-helpers';
 import {
-  apiModelFaceSite,
   neutralVersionText,
   resolveModelFace,
   type ServedModelNames,
@@ -265,20 +264,6 @@ export async function showcaseVariesByRegion(
     getShowcaseImageFilterByImageLevel({ browsingLevel: allBrowsingLevelsFlag }),
   ]);
   return images.some((image) => withinSfw(image) !== withinAll(image));
-}
-
-/** The served names `prepareModelVersionResponse` reads, for both of the request's faces. */
-export async function getServedModelNamesForResponse(
-  modelIds: number[],
-  showSfwFace: boolean,
-  fileShowSfwFace: boolean
-) {
-  const served = await getServedModelNames(modelIds, apiModelFaceSite(showSfwFace), showSfwFace);
-  const fileServed =
-    fileShowSfwFace === showSfwFace
-      ? served
-      : await getServedModelNames(modelIds, apiModelFaceSite(fileShowSfwFace), fileShowSfwFace);
-  return { served, fileServed };
 }
 
 export async function prepareModelVersionResponse(

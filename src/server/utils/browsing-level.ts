@@ -96,6 +96,14 @@ export const getRequestBrowsingLevel = ({
     ? publicBrowsingLevelsFlag
     : getServerBrowsingLevel({ canViewNsfw: !!features.canViewNsfw, user });
 
+/** The host and browsing level a request serves a model's face by (`servedModelFace`). */
+export const modelFaceReader = (
+  request: Pick<Context, 'features' | 'user'> & { req: Pick<NextApiRequest, 'headers'> | undefined }
+) => ({
+  site: modelFaceSite(getRequestBoardDomainColor(request.req ?? { headers: {} })),
+  showSfwFace: showsSfwFace(getRequestBrowsingLevel(request)),
+});
+
 /**
  * What the viewer may see, with the SFW domain applied.
  *
@@ -268,4 +276,9 @@ export function downloadNameShowsSfwFace(req: NextApiRequest) {
   return (
     showsSfwFace(apiBrowsingLevel(req)) || modelFaceSite(getRequestBoardDomainColor(req)) === 'com'
   );
+}
+
+/** Whether `downloadNameShowsSfwFace` turns on the caller's region: only off a .com board. */
+export function downloadNameVariesByRegion(req: NextApiRequest) {
+  return modelFaceSite(getRequestBoardDomainColor(req)) !== 'com';
 }

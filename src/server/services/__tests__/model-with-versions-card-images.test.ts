@@ -15,6 +15,7 @@ import {
 } from '~/server/services/image.service';
 import type * as ImageService from '~/server/services/image.service';
 import { getBrowsingSettingAddons } from '~/server/services/system-cache';
+import { getFilesForModelVersionCache } from '~/server/services/model-file.service';
 import type * as SystemCache from '~/server/services/system-cache';
 import type { NextApiRequest, NextApiResponse } from 'next';
 
@@ -32,6 +33,8 @@ const VERSION = 200;
 const MATURE_TAG = 5351; // excluded only by an R+ rule
 const ANY_LEVEL_TAG = 5249; // excluded at every level
 const OTHER_TAG = 42;
+
+const { modelRow } = vi.hoisted(() => ({ modelRow: { current: {} as Record<string, unknown> } }));
 
 redisMock.redis.packed.get.mockImplementation(async () => null);
 redisMock.redis.packed.set.mockImplementation(async () => undefined);
@@ -52,10 +55,6 @@ vi.mock('~/server/meilisearch/client', async (importOriginal) => ({
   searchClient: undefined,
 }));
 vi.mock('~/client-utils/edge-url', () => ({ getEdgeUrl: (url: string) => url }));
-vi.mock('~/server/services/file.service', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  getDownloadFilename: vi.fn(() => 'model.safetensors'),
-}));
 vi.mock('~/server/common/model-helpers', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   createModelFileDownloadUrl: vi.fn(() => '/download'),
@@ -111,6 +110,7 @@ vi.mock('~/server/db/pgDb', () => ({
           rank: {},
           meta: null,
           cursorId: null,
+          ...modelRow.current,
         },
       ],
     }),
@@ -127,6 +127,9 @@ vi.mock('~/server/redis/caches', async (importOriginal) => ({
         versions: [
           {
             id: 200,
+            name: 'v1',
+            description: '<p>stored version text</p>',
+            trainedWords: ['stored trigger'],
             status: 'Published',
             availability: 'Public',
             nsfwLevel: 31,
@@ -267,11 +270,13 @@ async function cardImages({
 }
 
 beforeEach(() => {
+  modelRow.current = {};
   vi.mocked(getBrowsingSettingAddons).mockResolvedValue(ADDONS);
   vi.mocked(getImagesForModelVersionCache).mockResolvedValue({
     [VERSION]: { modelVersionId: VERSION, images: IMAGES },
   } as never);
   for (const table of [
+    dbMock.dbRead.model,
     dbMock.dbRead.modelMetric,
     dbMock.dbRead.modelVersionMetric,
     dbMock.dbRead.modelVersion,
@@ -508,5 +513,109 @@ describe('the REST handlers, for an anonymous caller', () => {
       'u4',
       'u5',
     ]);
+  });
+});
+
+// A mature model with a .com title but no .com cover has no complete .com face.
+describe('a mature model with no complete .com face, on the REST model routes', () => {
+  const STORED = 'Stored title';
+  beforeEach(() => {
+    // A Checkpoint's generic upload name is built from the model name, which a LoRA's is not.
+    modelRow.current = {
+      name: STORED,
+      type: 'Checkpoint',
+      sfwName: 'Clean title',
+      nsfw: true,
+      sfwCoverImageId: null,
+    };
+    // Answers both the face read and the stored-name read.
+    dbMock.dbRead.model.findMany.mockResolvedValue([
+      {
+        id: MODEL,
+        name: STORED,
+        type: 'Checkpoint',
+        nsfw: true,
+        nsfwLevel: 31,
+        sfwName: 'Clean title',
+        sfwCoverImageId: null,
+        meta: null,
+        modelVersions: [{ id: VERSION, name: 'v1' }],
+      },
+    ] as never);
+    dbMock.dbRead.modelVersion.findMany.mockResolvedValue([
+      { id: VERSION, modelId: MODEL },
+    ] as never);
+  });
+
+  const served = async (browsingLevel: number) => {
+    const { items } = await getModelsWithVersions({
+      input: { browsingLevel, sort: 'Highest Rated', period: 'AllTime', take: 10 } as never,
+    });
+    const model = items.find((m) => m.id === MODEL);
+    if (!model) throw new Error('model not served');
+    const [version] = model.modelVersions;
+    return {
+      name: model.name,
+      version: version.name,
+      description: version.description,
+      trainedWords: version.trainedWords,
+    };
+  };
+
+  const searched = async (browsingLevel: number, fileShowSfwFace?: boolean) => {
+    const { items } = await runModelSearch({ limit: 10 } as Parameters<typeof runModelSearch>[0], {
+      browsingLevel,
+      nsfwImagePassthrough: false,
+      baseUrlOrigin: 'https://civitai.com',
+      fileShowSfwFace,
+    });
+    type Served = {
+      id: number;
+      name: string;
+      modelVersions: { files: { name: string; overrideName?: string | null }[] }[];
+    };
+    const model = (items as Served[]).find((m) => m.id === MODEL);
+    if (!model) throw new Error('model not served');
+    return { name: model.name, files: model.modelVersions[0].files };
+  };
+
+  it('serves the neutral name at safe levels, with no version text', async () => {
+    expect(await served(publicBrowsingLevelsFlag)).toEqual({
+      name: 'Checkpoint on Civitai',
+      version: 'V1',
+      description: '',
+      trainedWords: [],
+    });
+  });
+
+  it('serves the stored names at every level', async () => {
+    expect(await served(allBrowsingLevelsFlag)).toEqual({
+      name: STORED,
+      version: 'v1',
+      description: '<p>stored version text</p>',
+      trainedWords: ['stored trigger'],
+    });
+  });
+
+  it('names its files by type at safe levels, with no override', async () => {
+    const [file] = (await getFilesForModelVersionCache([VERSION]))[VERSION].files;
+    vi.mocked(getFilesForModelVersionCache).mockResolvedValueOnce({
+      [VERSION]: { files: [{ ...file, overrideName: 'Owner Override.safetensors' }] },
+    } as never);
+    const { name, files } = await searched(publicBrowsingLevelsFlag);
+    expect(name).toBe('Checkpoint on Civitai');
+    expect(files.map((f) => [f.name, f.overrideName])).toEqual([['Checkpoint.safetensors', null]]);
+  });
+
+  it('names its files by the stored names when the download serves them', async () => {
+    const { name, files } = await searched(publicBrowsingLevelsFlag, false);
+    expect(name).toBe('Checkpoint on Civitai');
+    expect(files[0].name).toMatch(/^storedTitle_v1/i);
+  });
+
+  it('names its files neutrally when the download serves .com names at every level', async () => {
+    const { name, files } = await searched(allBrowsingLevelsFlag, true);
+    expect(name).toBe(STORED);
+    expect(files[0].name).toBe('Checkpoint.safetensors');
   });
 });

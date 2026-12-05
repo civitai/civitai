@@ -258,7 +258,7 @@ func TestRawQueryDetail(t *testing.T) {
 	}
 	want := `SELECT mm."modelId" as "id", m."name", m."sfwName", m."coverImageId", m."sfwCoverImageId", ` +
 		`m."description", m."sfwDescription", m."allowNoCredit", m."allowCommercialUse", m."allowDerivatives", ` +
-		`m."allowDifferentLicense", m."type", mm."minor", m."sfwOnly", mm."poi", m."nsfw", mm."nsfwLevel", ` +
+		`m."allowDifferentLicense", m."type", mm."minor", m."sfwOnly", mm."poi", m."nsfw", mm."nsfwLevel", m."nsfwLevel" as "modelNsfwLevel", ` +
 		`mm."status", m."createdAt", mm."lastVersionAt", m."publishedAt", m."locked", m."meta", mm."mode", ` +
 		`mm."availability", jsonb_build_object( 'downloadCount', mm."downloadCount", 'thumbsUpCount', ` +
 		`mm."thumbsUpCount", 'thumbsDownCount', mm."thumbsDownCount", 'commentCount', mm."commentCount", ` +

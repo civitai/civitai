@@ -36,7 +36,7 @@ import { getEpochJobAndFileName, getPrimaryFile } from '~/server/utils/model-hel
 import { getGenerationFile } from '~/server/utils/resource-air';
 import { getBaseUrl } from '~/server/utils/url-helpers';
 import { resolveModelFileName, servedModelFileName } from '~/utils/model-file-naming';
-import { getServedModelNames } from '~/server/services/model-sfw-face.service';
+import { getServedModelNamesForResponse } from '~/server/services/model-sfw-face.service';
 import { safeDecodeURIComponent } from '~/utils/string-helpers';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import type {
@@ -65,7 +65,7 @@ import {
   allBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
-import { apiModelFaceSite, servedVersionName, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import { servedVersionName, showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { UserFlag } from '~/shared/constants/user-flags.constants';
 import { isCreatorTipEligible } from '~/shared/utils/creator-tip';
 import { isEvictable, isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
@@ -372,22 +372,13 @@ async function handler(
   )
     return modelNotFound(res);
   const showSfwFace = showsSfwFace(servedLevel);
-  const served = await getServedModelNames(
+  // Files are named as the download route names them for this request.
+  const { served, fileServed } = await getServedModelNamesForResponse(
     [modelVersion.modelId],
-    apiModelFaceSite(showSfwFace),
-    showSfwFace
+    showSfwFace,
+    downloadNameShowsSfwFace(req)
   );
   const modelName = served.models.get(modelVersion.modelId) ?? modelVersion.modelName;
-  // Named as the download route names it for this request.
-  const fileShowSfwFace = downloadNameShowsSfwFace(req);
-  const fileServed =
-    fileShowSfwFace === showSfwFace
-      ? served
-      : await getServedModelNames(
-          [modelVersion.modelId],
-          apiModelFaceSite(fileShowSfwFace),
-          fileShowSfwFace
-        );
 
   const files = await dbWrite.$queryRaw<FileRow[]>`
     SELECT 

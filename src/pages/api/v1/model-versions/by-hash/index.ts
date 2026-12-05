@@ -3,9 +3,9 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { restOwnerOrModeratorViewer } from '~/server/auth/rest-viewer';
 import { isRedCapableHost } from '~/server/utils/server-domain';
 import * as z from 'zod';
+import { getServedModelNamesForResponse } from '~/server/services/model-sfw-face.service';
 import { isProd } from '~/env/other';
 import {
-  getServedModelNamesForResponse,
   getVersionShowcaseImages,
   prepareModelVersionResponse,
   showcaseVariesByRegion,
