@@ -464,8 +464,7 @@ func versionNaming(version superjson.Object) nameVersion {
 	return ver
 }
 
-// knownVariantSuffix is knownVariantSuffix: the variant suffix built only from known values (fp and
-// quantType are otherwise free text).
+// Built only from known values: fp and quantType are otherwise free text.
 func knownVariantSuffix(f nameFile) string {
 	parts := make([]string, 0, 3)
 	for _, p := range []struct {
@@ -479,9 +478,8 @@ func knownVariantSuffix(f nameFile) string {
 	return strings.Join(parts, "_")
 }
 
-// neutralVersionFileName is neutralVersionFileName: a neutral model's file named by its type alone,
-// unique among the files beside it: a name another file shares takes the file's known variant
-// suffix, or else its id.
+// A neutral model's file named by its type alone, unique among the files beside it: a name another
+// file shares takes the file's known variant suffix, or else its id.
 func neutralVersionFileName(modelType string, f nameFile, versionFiles []nameFile) string {
 	typeName := modelface.DisplayName(modelType)
 	named := func(x nameFile) string { return modelface.NeutralFileName(x.name, x.typ, typeName) }

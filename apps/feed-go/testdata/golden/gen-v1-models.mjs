@@ -67,7 +67,7 @@ function modelRow(id, o = {}) {
     poi: false,
     nsfw: false,
     nsfwLevel: 1,
-    // The model's own level (\`m."nsfwLevel"\`); nsfwLevel is the metric copy.
+    // The model's own level (`m."nsfwLevel"`); nsfwLevel is the metric copy.
     modelNsfwLevel: o.modelNsfwLevel ?? o.nsfwLevel ?? 1,
     status: 'Published',
     createdAt: date('2026-05-01T08:00:00.000Z'),

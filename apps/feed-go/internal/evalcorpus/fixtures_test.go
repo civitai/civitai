@@ -215,7 +215,7 @@ func TestEveryGoldenFixtureHasASignature(t *testing.T) {
 	if seenPinned != len(pinned) {
 		t.Errorf("%d pinned fixtures found, want %d (one was renamed or removed)", seenPinned, len(pinned))
 	}
-	// 39 list fixtures in v1-models/, 5 in v1-models-headers/.
+	// v1-models list fixtures span v1-models/ and v1-models-headers/.
 	if unsupported != 44 {
 		t.Errorf("%d v1-models list fixtures, want 44", unsupported)
 	}
