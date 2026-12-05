@@ -12,8 +12,8 @@ import { TREE_FARM_EVENT } from './tree-farm.types';
 export function TreeFarmLeaderboardPreview({ signedIn }: { signedIn: boolean }) {
   const [board, setBoard] = useState<TreeFarmBoard>('ornaments');
   return (
-    <section className="flex flex-col gap-4" aria-label="Cheer Board">
-      <EventSectionHeading icon={IconConfetti} color="yellow" title="Cheer Board">
+    <section className="flex flex-col gap-4" aria-label="Celebration board">
+      <EventSectionHeading icon={IconConfetti} color="yellow" title="Celebration board">
         <Button
           component={NextLink}
           href={`/events/${TREE_FARM_EVENT}/leaderboard`}
