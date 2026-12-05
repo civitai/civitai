@@ -10,6 +10,7 @@
  *   - `sniffSupportedImage` (block image upload): JPEG / PNG / GIF / WebP, 4-byte PNG prefix,
  *     and nothing shorter than 12 bytes.
  *   - `sniffUploadMediaMimeType` (image/video upload routes): every UPLOAD_MEDIA_MIME_TYPES format.
+ *   - `sniffVideoMimeType` (cover video, published video outputs): MP4 / WebM only.
  * Pinned across all of them by `image-sniffer-characterisation.test.ts`.
  */
 
@@ -126,7 +127,7 @@ export function sniffImageFormat<F extends MediaMagicFormat>(
   return null;
 }
 
-export const UPLOAD_MEDIA_FORMAT_MIME = {
+const UPLOAD_MEDIA_FORMAT_MIME = {
   png: 'image/png',
   jpeg: 'image/jpeg',
   webp: 'image/webp',
@@ -144,4 +145,10 @@ const UPLOAD_MEDIA_FORMATS = Object.keys(UPLOAD_MEDIA_FORMAT_MIME) as MediaMagic
 export function sniffUploadMediaMimeType(bytes: Uint8Array): string | null {
   const format = sniffImageFormat(bytes, { formats: UPLOAD_MEDIA_FORMATS, pngSignature: 'full' });
   return format ? UPLOAD_MEDIA_FORMAT_MIME[format] : null;
+}
+
+/** `video/mp4` or `video/webm` when the bytes are that container, else null (images included). */
+export function sniffVideoMimeType(bytes: Uint8Array): 'video/mp4' | 'video/webm' | null {
+  const format = sniffImageFormat(bytes, { formats: ['mp4', 'webm'], pngSignature: 'full' });
+  return format === 'mp4' || format === 'webm' ? UPLOAD_MEDIA_FORMAT_MIME[format] : null;
 }

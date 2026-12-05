@@ -402,6 +402,32 @@ describe('getBlockGatedImagesByIds — video rows', () => {
     expect(image.url).toBe('edge:key-2@1200');
   });
 
+  it('serves the viewer their own unrated video, and their own generation-source video, as video', async () => {
+    queryRaw.mockResolvedValue([
+      clean(1, {
+        type: 'video',
+        userId: VIEWER,
+        nsfwLevel: 0,
+        ingestion: ImageIngestionStatus.Pending,
+      }),
+      clean(2, { type: 'video', userId: VIEWER, viaPublished: false, viaSource: true }),
+    ]);
+    const { images } = await getBlockGatedImagesByIds({
+      imageIds: [1, 2],
+      browsingLevel: SFW,
+      appId: APP,
+      userId: VIEWER,
+    });
+    expect(images).toHaveLength(2);
+    for (const [i, img] of (images as Array<{ url: string; mediaType?: string }>).entries()) {
+      expect(img).toMatchObject({ status: 'visible', mediaType: 'video' });
+      expect(img.url).toMatch(
+        new RegExp(`(^|/)key-${i + 1}/[^/]*transcode=true[^/]*/key-${i + 1}\\.mp4$`)
+      );
+    }
+    expect(images[0]).toMatchObject({ ratingPending: true });
+  });
+
   it('still hides a video row above the viewer ceiling', async () => {
     queryRaw.mockResolvedValue([clean(1, { type: 'video', nsfwLevel: NsfwLevel.X })]);
     const { images } = await getBlockGatedImagesByIds({
