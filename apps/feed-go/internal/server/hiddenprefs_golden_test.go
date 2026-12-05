@@ -45,13 +45,21 @@ type hiddenPrefsCase struct {
 
 // hiddenPrefsHandBacks are the golden cases Node answers and this port hands back, by reason.
 var hiddenPrefsHandBacks = map[string]string{
-	"field-miss": hiddenprefs.ReasonFieldMiss,
+	"field-miss":         hiddenprefs.ReasonFieldMiss,
+	"field-miss/compact": hiddenprefs.ReasonFieldMiss,
 }
 
-// hiddenPrefsAppAnswers are the golden cases the app answers without asking this service: the compact
-// shape (the request's `hiddenPrefsCompact` feature on), which the app gates on before calling
-// (prefetchHiddenPreferencesForSsr, `skipped_shape`). This port writes the legacy shape only.
-var hiddenPrefsAppAnswers = map[string]bool{"compact": true}
+// hiddenPrefsShapeHeader is the wire shape the app asks for (the request's `hiddenPrefsCompact`
+// feature): `compact` or `legacy`, written by the app beside the forwarded headers.
+const hiddenPrefsShapeHeader = "x-feed-go-ssr-hidden-prefs-shape"
+
+// shapeOf is the shape header value a golden case's request carries.
+func (c hiddenPrefsCase) shapeOf() string {
+	if c.Compact {
+		return "compact"
+	}
+	return "legacy"
+}
 
 func loadHiddenPrefsGolden(t *testing.T) []hiddenPrefsCase {
 	t.Helper()
@@ -63,22 +71,26 @@ func loadHiddenPrefsGolden(t *testing.T) []hiddenPrefsCase {
 	if err := json.Unmarshal(b, &g); err != nil {
 		t.Fatal(err)
 	}
-	// Positive control: served cases signed out and in, a moderator, both hand-backs.
-	served, signedOut, mod := 0, 0, 0
+	// Positive control: every spec in both shapes, served signed out and in and as a moderator, and the
+	// hand-backs.
+	served, compact, signedOut, mod := 0, 0, 0, 0
 	for _, c := range g.Cases {
-		if _, back := hiddenPrefsHandBacks[c.Name]; back || hiddenPrefsAppAnswers[c.Name] {
+		if _, back := hiddenPrefsHandBacks[c.Name]; back {
 			continue
 		}
 		served++
+		if c.Compact {
+			compact++
+		}
 		if c.Viewer == nil {
 			signedOut++
 		} else if c.Viewer.IsModerator {
 			mod++
 		}
 	}
-	if served != 5 || signedOut != 1 || mod != 1 || len(g.Cases) != served+len(hiddenPrefsHandBacks)+len(hiddenPrefsAppAnswers) {
-		t.Fatalf("%d cases, %d served (%d signed out, %d moderator); want 5 served, 1 signed out, 1 moderator, the %d hand-backs and the %d app-answered",
-			len(g.Cases), served, signedOut, mod, len(hiddenPrefsHandBacks), len(hiddenPrefsAppAnswers))
+	if served != 12 || compact != 6 || signedOut != 2 || mod != 2 || len(g.Cases) != served+len(hiddenPrefsHandBacks) {
+		t.Fatalf("%d cases, %d served (%d compact, %d signed out, %d moderator); want 12 served, 6 compact, 2 signed out, 2 moderator and the %d hand-backs",
+			len(g.Cases), served, compact, signedOut, mod, len(hiddenPrefsHandBacks))
 	}
 	return g.Cases
 }
@@ -123,8 +135,8 @@ func (c hiddenPrefsCase) session() *auth.SessionUser {
 // an empty one) to the SSR serve endpoint on the internal mux, as user or signed out.
 func postHiddenPrefsSSR(t *testing.T, s *Server, user *auth.SessionUser, input string, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
-	// The page's own viewer, as the app sends it, unless the case sets it.
-	h := map[string]string{SSRViewerHeader: "anon"}
+	// The page's own viewer and the legacy shape, as the app sends them, unless the case sets them.
+	h := map[string]string{SSRViewerHeader: "anon", hiddenPrefsShapeHeader: "legacy"}
 	if user != nil {
 		h[SSRViewerHeader] = strconv.Itoa(user.ID)
 	}
@@ -151,13 +163,13 @@ func postHiddenPrefsSSR(t *testing.T, s *Server, user *auth.SessionUser, input s
 // written.
 func TestHiddenPrefsSSRGolden(t *testing.T) {
 	for _, c := range loadHiddenPrefsGolden(t) {
-		if _, back := hiddenPrefsHandBacks[c.Name]; back || hiddenPrefsAppAnswers[c.Name] {
+		if _, back := hiddenPrefsHandBacks[c.Name]; back {
 			continue
 		}
 		t.Run(c.Name, func(t *testing.T) {
 			for _, h := range []map[string]string{
-				{"host": "civitai.example"},
-				{"host": "civitai.example", "x-civitai-verified-bot": "googlebot"},
+				{"host": "civitai.example", hiddenPrefsShapeHeader: c.shapeOf()},
+				{"host": "civitai.example", "x-civitai-verified-bot": "googlebot", hiddenPrefsShapeHeader: c.shapeOf()},
 			} {
 				reg := prometheus.NewRegistry()
 				s, rdb := hiddenPrefsServer(t, reg, c)
@@ -188,9 +200,6 @@ func TestHiddenPrefsSSRGoldenHandBacks(t *testing.T) {
 	back := 0
 	for _, c := range loadHiddenPrefsGolden(t) {
 		reason, isBack := hiddenPrefsHandBacks[c.Name]
-		if hiddenPrefsAppAnswers[c.Name] {
-			continue
-		}
 		for _, on := range []bool{false, true} {
 			if on && !isBack {
 				continue
@@ -202,7 +211,7 @@ func TestHiddenPrefsSSRGoldenHandBacks(t *testing.T) {
 			reg := prometheus.NewRegistry()
 			s, rdb := hiddenPrefsServer(t, reg, c)
 			s.HiddenPrefsServeSSR = on
-			w := postHiddenPrefsSSR(t, s, c.session(), "", map[string]string{"host": "civitai.example"})
+			w := postHiddenPrefsSSR(t, s, c.session(), "", map[string]string{"host": "civitai.example", hiddenPrefsShapeHeader: c.shapeOf()})
 			if w.Code != http.StatusNoContent || w.Header().Get(ServedByHeader) != ServedByNode ||
 				w.Header().Get(HandbackReasonHeader) != want {
 				t.Errorf("%s (switch %v): %d served by %q reason %q, want 204 node %q", c.Name, on, w.Code,
@@ -239,6 +248,16 @@ func TestHiddenPrefsSSRHandBacks(t *testing.T) {
 		want      string
 	}{
 		{name: "an input", input: `{"json":{}}`, want: ReasonHiddenPrefsInput},
+		// The wire shape is the app's to name (its own hiddenPrefsCompact feature): absent or unknown, Node answers.
+		{name: "no shape header", headers: map[string]string{hiddenPrefsShapeHeader: ""}, want: "hidden-prefs-wire-shape"},
+		{name: "an unknown shape", headers: map[string]string{hiddenPrefsShapeHeader: "Compact"}, want: "hidden-prefs-wire-shape"},
+		// The compact split reads each implicit entry's tagId: an entry that is not an object is not modelled.
+		{name: "compact, an implicit entry that is not an object", headers: map[string]string{hiddenPrefsShapeHeader: "compact"},
+			mutate: func(_ *Server, r *testkit.Redis) {
+				h := r.Hash(full.Hash.Key)
+				h[hiddenprefs.FieldImplicitImages] = "\x91\x07" // msgpack [7]
+				r.SetHash(full.Hash.Key, h)
+			}, want: hiddenprefs.ReasonShape},
 		// The page and this service read the session differently: never another viewer's lists.
 		{name: "page signed in, resolved signed out", user: nil, headers: map[string]string{SSRViewerHeader: "101"},
 			signedOut: true, want: ReasonHiddenPrefsViewer},
