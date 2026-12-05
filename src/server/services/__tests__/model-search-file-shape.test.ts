@@ -30,9 +30,6 @@ vi.mock('~/server/meilisearch/client', () => ({
   MeiliCallTimeoutError: class extends Error {},
   isTransientMeiliError: () => false,
 }));
-vi.mock('~/server/services/file.service', () => ({
-  getDownloadFilename: ({ file }: any) => `${file.id}.safetensors`,
-}));
 vi.mock('~/client-utils/edge-url', () => ({ getEdgeUrl: (url: string) => url }));
 // The listing rule is tested on PGlite (training-data-share.behavior.test.ts); here only that this
 // surface asks it with the request's host and applies the answer.
@@ -55,6 +52,7 @@ const LINKED_VAE_VERSION_ID = 9999;
 const FILES = [
   {
     id: 11,
+    name: 'file-11.safetensors',
     modelVersionId: HOST_VERSION_ID,
     type: 'Model',
     visibility: 'Public',
@@ -64,6 +62,7 @@ const FILES = [
   },
   {
     id: 12,
+    name: 'file-12.safetensors',
     modelVersionId: HOST_VERSION_ID,
     type: 'Model',
     visibility: 'Public',
@@ -74,6 +73,7 @@ const FILES = [
   // Spliced off the linked VAE version by getModelsWithVersions.
   {
     id: 91,
+    name: 'file-91.safetensors',
     modelVersionId: LINKED_VAE_VERSION_ID,
     type: 'VAE',
     visibility: 'Public',
@@ -87,6 +87,7 @@ function shapedItem() {
   return {
     id: 7,
     name: 'Model 7',
+    type: 'LORA',
     mode: null,
     tagsOnModels: [],
     user: { username: 'creator', image: null, profilePicture: null },
@@ -165,6 +166,7 @@ describe('runModelSearch (GET /api/v1/models) — a mature training dataset', ()
       ...FILES,
       {
         id: 15,
+        name: 'dataset.zip',
         modelVersionId: HOST_VERSION_ID,
         type: 'Training Data',
         visibility: 'Public',

@@ -1,3 +1,4 @@
+import { downloadNameShowsSfwFace } from '~/server/utils/browsing-level';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { recordBlockClaimsRateLimitRefusal } from '~/server/services/blocks/rate-limit-refusal.service';
 import { withAxiom } from '@civitai/next-axiom';
@@ -257,6 +258,7 @@ const baseHandler = withAxiom(async function handler(req: NextApiRequest, res: N
         // personalization the block never asked for.
         user: undefined,
         baseUrlOrigin,
+        fileShowSfwFace: downloadNameShowsSfwFace(req),
         // Ownership is a FILTER here, never a viewer: the owner's own Private
         // and unpublished versions stay out exactly as for anyone else.
         ownerUserId,

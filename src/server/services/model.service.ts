@@ -368,6 +368,7 @@ import { prepareFile } from '~/utils/file-helpers';
 import { fromJson, toJson } from '~/utils/json-helpers';
 import { deleteModelFileObjects } from '~/utils/s3-utils';
 import { deregisterFileLocationsBatch } from '~/utils/storage-resolver';
+import { getDisplayName } from '~/utils/string-helpers';
 import { isDefined } from '~/utils/type-guards';
 import type {
   GetAssociatedResourcesInput,
@@ -381,10 +382,15 @@ import {
   hoistCoverImage,
   imagesForFace,
   normalizeSfwFaceInput,
+  apiModelFaceSite,
+  modelFaceSite,
   pickCoverImageId,
-  resolveModelFace,
+  servedFaceOf,
+  servedModelFace,
+  servedModelText,
+  servedVersionName,
   showsSfwFace,
-  type ModelSfwFaceSource,
+  type ModelFaceSite,
 } from '~/shared/utils/model-sfw-face';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
 import { ownerViewOrModerator } from '~/server/auth/full-user-credential';
@@ -398,7 +404,11 @@ import {
   showcaseSiteForBrowsingLevel,
   siteForCoverId,
 } from '~/shared/constants/version-showcase.constants';
-import { assertSfwFaceSafe } from '~/server/services/model-sfw-face.service';
+import {
+  assertSfwFaceSafe,
+  type ModelFaceRow,
+  servedNamesForModels,
+} from '~/server/services/model-sfw-face.service';
 import {
   hasSfwFaceParts,
   losesSfwFace,
@@ -1612,13 +1622,26 @@ export const getModelsRaw = async ({
   }
 
   const showSfwFace = showsSfwFace(faceBrowsingLevel ?? input.browsingLevel);
+  const served = await servedNamesForModels(
+    models,
+    domain ? modelFaceSite(domain) : apiModelFaceSite(showSfwFace),
+    showSfwFace
+  );
   return {
     items: withSpan('model:getAll:transform', () =>
       models
-        .map(({ rank, cursorId, meta, ...rawModel }) => {
+        .map(({ rank, cursorId, meta, sfwName, sfwDescription, ...rawModel }) => {
+          const face = servedFaceOf(served, rawModel.id);
+          const text = servedModelText(
+            { ...rawModel, sfwName, sfwDescription },
+            face,
+            getDisplayName(rawModel.type)
+          );
           const model = {
-            ...resolveModelFace(rawModel, showSfwFace),
-            hasSfwFace: hasCompleteSfwFace(rawModel),
+            ...rawModel,
+            name: text.name,
+            ...('description' in rawModel ? { description: text.description } : {}),
+            hasSfwFace: hasCompleteSfwFace({ ...rawModel, sfwName }),
           };
           const data = modelData[model.id.toString()];
           if (!data) return null;
@@ -1628,11 +1651,19 @@ export const getModelsRaw = async ({
             ...version,
             flags: toPublicApiVersionFlags(version.flags),
           }));
-          // A .com face has no per-version description; the .red one is not shown in its place.
+          // Neither the .com face nor the neutral name has a per-version description, and the
+          // neutral name hides version names and trigger words too.
           let modelVersions =
-            showSfwFace && rawModel.sfwName != null
-              ? publicVersions.map((version) => ({ ...version, description: '' }))
-              : publicVersions;
+            face === 'own'
+              ? publicVersions
+              : publicVersions.map((version) => ({
+                  ...version,
+                  description: '',
+                  ...(face === 'neutral' && {
+                    name: servedVersionName(served, model.id, version.id, version.name),
+                    trainedWords: [],
+                  }),
+                }));
 
           // Visibility filters first, so the badge's base-model list reflects only
           // versions the viewer can actually see (no Private/license-restricted leaks).
@@ -6570,7 +6601,13 @@ export async function shownAssociatedArticleIds(
 }
 
 export const getAssociatedResourcesSimple = async (
-  { fromId, type, browsingLevel, ...addons }: GetAssociatedResourcesInput & AssociatedModelAddons,
+  {
+    fromId,
+    type,
+    browsingLevel,
+    site,
+    ...addons
+  }: GetAssociatedResourcesInput & AssociatedModelAddons & { site: ModelFaceSite },
   reader: ArticleRegionReader,
   viewer: ArticleReader
 ) => {
@@ -6580,7 +6617,14 @@ export const getAssociatedResourcesSimple = async (
     select: {
       id: true,
       toModel: {
-        select: { ...associatedResourceSelect, ...associatedModelVisibilitySelect, sfwName: true },
+        select: {
+          ...associatedResourceSelect,
+          ...associatedModelVisibilitySelect,
+          nsfw: true,
+          sfwName: true,
+          sfwCoverImageId: true,
+          meta: true,
+        },
       },
       toArticle: {
         select: {
@@ -6601,7 +6645,7 @@ export const getAssociatedResourcesSimple = async (
   );
   const items = associations
     .map(({ id, toModel, toArticle }) => {
-      if (toModel) return associatedModelItem(id, toModel, viewer, browsingLevel, addons);
+      if (toModel) return associatedModelItem(id, toModel, viewer, browsingLevel, site, addons);
       if (!toArticle || !shown.has(toArticle.id)) return null;
       const { userId, publishedAt, status, ingestion, availability, ...item } = toArticle;
       return { id, item, resourceType: 'article' as const };
@@ -6611,17 +6655,35 @@ export const getAssociatedResourcesSimple = async (
   return { items, regionDependent };
 };
 
-function associatedModelItem<T extends AssociatedModelVisibility & ModelSfwFaceSource>(
+function associatedModelItem<T extends AssociatedModelVisibility & ModelFaceRow>(
   id: number,
   model: T,
   viewer: ArticleReader,
   browsingLevel: number,
+  site: ModelFaceSite,
   addons: AssociatedModelAddons
 ) {
   if (!canListAssociatedModel(model, viewer, browsingLevel, addons)) return null;
-  const { userId, status, availability, mode, poi, minor, tagsOnModels, ...item } =
-    resolveModelFace(model, showsSfwFace(browsingLevel));
-  return { id, item, resourceType: 'model' as const };
+  const face = servedModelFace(model, site, {
+    kind: 'viewer',
+    showSfwFace: showsSfwFace(browsingLevel),
+  });
+  const {
+    userId,
+    status,
+    availability,
+    mode,
+    poi,
+    minor,
+    tagsOnModels,
+    nsfw,
+    sfwName,
+    sfwCoverImageId,
+    meta,
+    ...item
+  } = model;
+  const { name } = servedModelText(model, face, getDisplayName(model.type));
+  return { id, item: { ...item, name }, resourceType: 'model' as const };
 }
 
 export const setAssociatedResources = async (

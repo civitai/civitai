@@ -15,6 +15,7 @@ import {
 } from '~/shared/constants/browsingLevel.constants';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import type { SessionUser } from '~/types/session';
+import { showsSfwFace } from '~/shared/utils/model-sfw-face';
 
 /**
  * `/api/notification/getDetails` enriches a notification with the CONTENT of whatever it points at —
@@ -33,10 +34,17 @@ const populateNotificationDetails = vi.fn(async (..._a: unknown[]) => undefined)
 vi.mock('~/server/notifications/client', () => ({ notifications: { queryNotifications } }));
 vi.mock('~/server/notifications/detail-fetchers', () => ({ populateNotificationDetails }));
 const getRequestBrowsingLevel = vi.fn((..._a: unknown[]): number => sfwBrowsingLevelsFlag);
-vi.mock('~/server/utils/browsing-level', async (importOriginal) => ({
-  ...(await importOriginal<typeof BrowsingLevelUtils>()),
-  getRequestBrowsingLevel,
-}));
+// The reader's level is set here; the host part of `modelFaceReader` runs as is.
+vi.mock('~/server/utils/browsing-level', async (importOriginal) => {
+  const actual = await importOriginal<typeof BrowsingLevelUtils>();
+  return {
+    ...actual,
+    modelFaceReader: (request: Parameters<typeof actual.modelFaceReader>[0]) => ({
+      ...actual.modelFaceReader(request),
+      showSfwFace: showsSfwFace(getRequestBrowsingLevel(request)),
+    }),
+  };
+});
 vi.mock('~/server/utils/endpoint-helpers', async (importOriginal) => ({
   ...(await importOriginal<typeof EndpointHelpers>()),
   // Unwrap the auth wrapper: the session is not what is under test, the ownership check is.

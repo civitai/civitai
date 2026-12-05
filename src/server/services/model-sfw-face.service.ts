@@ -42,6 +42,7 @@ import {
   COM_FACE_CHECK_UNAVAILABLE_MESSAGE,
   COM_FACE_REFUSED_EDIT_MESSAGE,
   COM_FACE_REFUSED_MESSAGE,
+  apiModelFaceSite,
   type ModelFaceSite,
   neutralVersionName,
   type ServedModelNames,
@@ -57,6 +58,12 @@ const SFW_FACE_CHECK_WAIT_SECONDS = 10;
 /** A dispute is judged by a job, with no owner waiting on the answer. */
 const DISPUTE_CHECK_WAIT_SECONDS = 60;
 
+const noServedNames: ServedModelNames = {
+  models: new Map(),
+  versions: new Map(),
+  neutral: new Set(),
+};
+
 /**
  * The names `servedModelFace` gives these models for this viewer, where they differ from the
  * stored ones. Read at request time because the rows that name these models (image resources,
@@ -70,12 +77,28 @@ export async function getServedModelNames(
 ): Promise<ServedModelNames> {
   const ids = [...new Set(modelIds)];
   // On .red a viewer browsing mature content gets every model's stored names.
-  if (!ids.length || (site === 'red' && !showSfwFace))
-    return servedNamesForModels([], site, showSfwFace);
+  if (!ids.length || (site === 'red' && !showSfwFace)) return noServedNames;
   const models = (await isFlipt(FLIPT_FEATURE_FLAGS.KYSELY_HOT_READS_7))
     ? await readModelFacesViaKysely((await loadKyselyDb()).kyselyRead, ids)
     : await readModelFacesViaPrisma(dbRead, ids);
   return servedNamesForModels(models, site, showSfwFace);
+}
+
+/**
+ * `getServedModelNames` for both of an API request's faces: the response's, and the one its files
+ * are named under (`downloadNameShowsSfwFace`), read once when they agree.
+ */
+export async function getServedModelNamesForResponse(
+  modelIds: number[],
+  showSfwFace: boolean,
+  fileShowSfwFace: boolean
+) {
+  const served = await getServedModelNames(modelIds, apiModelFaceSite(showSfwFace), showSfwFace);
+  const fileServed =
+    fileShowSfwFace === showSfwFace
+      ? served
+      : await getServedModelNames(modelIds, apiModelFaceSite(fileShowSfwFace), fileShowSfwFace);
+  return { served, fileServed };
 }
 
 /** What `servedModelFace` reads from a model row. */

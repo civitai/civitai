@@ -44,7 +44,6 @@ import {
 } from '~/server/controllers/model.controller';
 import { dbRead } from '~/server/db/client';
 import {
-  applyUserPreferences,
   cacheIt,
   edgeCacheIt,
   rateLimit,
@@ -144,7 +143,7 @@ import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import type { AssociatedModelAddons } from '~/server/services/associated-model-visibility';
 import type { Context } from '~/server/createContext';
 import { getBrowsingSettingAddons } from '~/server/services/system-cache';
-import { requestServableLevels } from '~/server/utils/browsing-level';
+import { requestServableLevels, modelFaceReader } from '~/server/utils/browsing-level';
 import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { resolveStrictestAddons } from '~/shared/constants/browsing-settings-addons';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
@@ -521,7 +520,11 @@ export const modelRouter = router({
     .use(associationSourceVisible)
     .query(async ({ input, ctx }) => {
       const { items, regionDependent } = await getAssociatedResourcesSimple(
-        { ...input, ...(await resolveAssociatedModelAddons(ctx)) },
+        {
+          ...input,
+          ...(await resolveAssociatedModelAddons(ctx)),
+          site: modelFaceReader(ctx).site,
+        },
         ...associatedResourcesReadersOf(ctx)
       );
       if (regionDependent) keepAnswerOutOfEdgeCache(ctx);

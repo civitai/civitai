@@ -76,7 +76,6 @@ import {
   getUserMetricPrivacyDefaults,
   resolveModelHiddenMetrics,
   resolveVersionHiddenMetrics,
-  type HiddenModelMetrics,
 } from '~/server/utils/model-metric-privacy';
 import { dataForModelsCache, modelTagCache } from '~/server/redis/caches';
 import { getOwnerDonationGoals } from '~/server/services/donation-goal.service';
@@ -217,17 +216,16 @@ import {
   getRequestBrowsingLevel,
   relatedPostsBrowsingLevel,
   resolveRequestBrowsingLevels,
+  modelFaceReader,
 } from '~/server/utils/browsing-level';
 import {
   apiModelFaceSite,
   hasCompleteSfwFace,
-  modelFaceSite,
   resolveModelFace,
   neutralVersionText,
   servedModelFace,
   servedModelText,
   servedVersionName,
-  showsSfwFace,
   type ServedModelFace,
   withServedLinkedComponentNames,
 } from '~/shared/utils/model-sfw-face';
@@ -338,12 +336,8 @@ export const getModelHandler = async ({
     const isOwner = ownerViewer?.id === model.user.id || !!ownerViewer?.isModerator;
     // The editor needs the stored .red pair; the page shows owners and mods the same face as everyone.
     const editorRead = isOwner && !!forEditor;
-    const site = modelFaceSite(getRequestBoardDomainColor(ctx.req));
-    const servedFace = servedModelFace(model, site, {
-      kind: 'viewer',
-      showSfwFace: showsSfwFace(getRequestBrowsingLevel(ctx)),
-      editorRead,
-    });
+    const { site, showSfwFace } = modelFaceReader(ctx);
+    const servedFace = servedModelFace(model, site, { kind: 'viewer', showSfwFace, editorRead });
     const withSfwFace = servedFace === 'face';
     // The page's og:/twitter: tags are read by link previews, which get their own answer.
     const previewFace = servedModelFace(model, site, { kind: 'linkPreview' });
@@ -451,7 +445,7 @@ export const getModelHandler = async ({
     const generationResources = await getResourceData(regularResourceIds, {
       user: ctx?.user,
       browsingLevel: getRequestBrowsingLevel(ctx),
-      site: modelFaceSite(getRequestBoardDomainColor(ctx.req)),
+      site,
     });
 
     // Batch-fetch file data for linked components to enrich sizeKB/fileName at read time
@@ -650,7 +644,7 @@ export const getModelHandler = async ({
         : await getServedModelNames(
             mappedVersions.flatMap((v) => v.linkedComponents.map((c) => c.modelId)),
             site,
-            showsSfwFace(getRequestBrowsingLevel(ctx))
+            showSfwFace
           );
     const servedVersions = linkedNames
       ? mappedVersions.map((v) => ({
@@ -2281,6 +2275,7 @@ export const getAssociatedResourcesCardDataHandler = async ({
             user,
             ownerView: isSessionOrFullUserKey(ctx),
             input: modelInput,
+            domain: getRequestBoardDomainColor(ctx.req),
           })
         : { items: [] };
 
