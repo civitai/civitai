@@ -8748,7 +8748,7 @@ model ReviewVector {
 model ReviewVectorBlobDeletion {
   key       String    @id
   createdAt DateTime  @default(now()) @db.Timestamptz(3)
-  /// 'pending', 'never-visible' or 'aged-out' (set by hand only). A confirmed key is deleted from the table.
+  /// 'pending' or 'never-visible' (re-read weekly). A confirmed key is deleted from the table.
   state     String    @default("pending")
   checkedAt DateTime? @db.Timestamptz(3)
 }

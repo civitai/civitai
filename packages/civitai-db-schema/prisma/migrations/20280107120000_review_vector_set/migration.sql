@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS "ReviewVectorBlobDeletion" (
   "state" TEXT NOT NULL DEFAULT 'pending',
   "checkedAt" TIMESTAMPTZ(3),
   CONSTRAINT "ReviewVectorBlobDeletion_state_check"
-    CHECK ("state" IN ('pending', 'never-visible', 'aged-out'))
+    CHECK ("state" IN ('pending', 'never-visible'))
 );
 
 CREATE TABLE IF NOT EXISTS "ReviewVectorDay" (

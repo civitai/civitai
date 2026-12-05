@@ -5868,7 +5868,7 @@ export type ReviewVectorBlobDeletion = {
   key: string;
   createdAt: Generated<Timestamp>;
   /**
-   * 'pending', 'never-visible' or 'aged-out' (set by hand only). A confirmed key is deleted from the table.
+   * 'pending' or 'never-visible' (re-read weekly). A confirmed key is deleted from the table.
    */
   state: Generated<string>;
   checkedAt: Timestamp | null;

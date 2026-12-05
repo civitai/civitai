@@ -356,6 +356,22 @@ describe('review vector set drain', () => {
     expect((await rows()).every((r) => r.hasVector)).toBe(true);
   });
 
+  test('an embed with no blob key keeps no vector and is not sent again', async () => {
+    await image(1);
+    await rule(1, 'minor:true');
+    await reconcile(db, [1]);
+    const { embedder, bodies } = orchestrator();
+    const run = () =>
+      drain({ db, embedder, blobKeyFor: () => null, reachable: async () => true, cap: 100 });
+    expect(await run()).toEqual({ unkeyed: 1 });
+    expect(bodies).toHaveLength(1);
+    await run();
+    expect(bodies).toHaveLength(1);
+    expect(await rows()).toEqual([
+      { imageId: 1, lane: 'open', hasVector: false, orchBlobKey: null, skipReason: 'unkeyed' },
+    ]);
+  });
+
   test('unreachable media is skipped and not sent', async () => {
     await image(1);
     await rule(1, 'minor:true');
