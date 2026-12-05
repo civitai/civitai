@@ -2,7 +2,7 @@
  * State for the Go-transport flags (`feedGoTransport`, `feedGoTransportModelGetAll`,
  * `feedGoTransportInfinite`, `feedGoTransportHomeBlock`, `feedGoTransportRemixCards`,
  * `feedGoTransportResourceSelect`, `feedGoTransportCommentSection`, `feedGoTransportRemixVisibility`,
- * `feedGoTransportUserCreator`),
+ * `feedGoTransportUserCreator`, `feedGoTransportActiveSales`),
  * kept out of
  * `~/utils/trpc` so the provider that writes them does not import the tRPC client module (component
  * tests mock that module with a fixed export list) — the same split as `~/utils/trpc-batch-window`.
@@ -26,6 +26,7 @@ let feedGoTransportResourceSelectEnabled = false;
 let feedGoTransportCommentSectionEnabled = false;
 let feedGoTransportRemixVisibilityEnabled = false;
 let feedGoTransportUserCreatorEnabled = false;
+let feedGoTransportActiveSalesEnabled = false;
 
 /**
  * Procedure → whether its flag is on. Each procedure has its OWN flag, so one can be turned on (or
@@ -45,6 +46,7 @@ const GO_TRANSPORT_FLAGS: Readonly<Record<string, () => boolean>> = {
   'commentv3.getSection': () => feedGoTransportCommentSectionEnabled,
   'placement.getRemixGalleryVisibility': () => feedGoTransportRemixVisibilityEnabled,
   'user.getCreator': () => feedGoTransportUserCreatorEnabled,
+  'model.getActiveSales': () => feedGoTransportActiveSalesEnabled,
 };
 
 /** Procedures a Go-transport flag can move (whichever flag is on). */
@@ -111,4 +113,9 @@ export function setFeedGoTransportRemixVisibilityEnabled(enabled: boolean) {
 /** `feedGoTransportUserCreator`: `user.getCreator`. */
 export function setFeedGoTransportUserCreatorEnabled(enabled: boolean) {
   feedGoTransportUserCreatorEnabled = enabled;
+}
+
+/** `feedGoTransportActiveSales`: `model.getActiveSales`. */
+export function setFeedGoTransportActiveSalesEnabled(enabled: boolean) {
+  feedGoTransportActiveSalesEnabled = enabled;
 }
