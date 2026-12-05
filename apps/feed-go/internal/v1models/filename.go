@@ -488,7 +488,7 @@ func neutralVersionFileName(modelType string, f nameFile, versionFiles []nameFil
 	name := named(f)
 	var clashing []nameFile
 	for _, x := range versionFiles {
-		if !(f.hasID && x.hasID && x.id == f.id) && nameKey(named(x)) == nameKey(name) {
+		if (!f.hasID || !x.hasID || x.id != f.id) && nameKey(named(x)) == nameKey(name) {
 			clashing = append(clashing, x)
 		}
 	}
