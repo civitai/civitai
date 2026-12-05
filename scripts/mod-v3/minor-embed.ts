@@ -23,8 +23,10 @@
  * --resend-pending re-sends every id whose rows are all `pending`, whatever lost it: a batch lost to a crash, a 401
  * or a re-mint failure may already have been paid for, and is then paid for twice.
  * Only ids whose Image row is `Scanned` are sent. The rest are recorded in failed.csv with no step spent, as
- * skipped-missing (no row), skipped-blocked, skipped-not-scanned, not_sent (not an image, or an external url) or
- * bad_url, and a resume skips them.
+ * skipped-missing (no row), skipped-blocked, skipped-not-scanned, not_sent (not an image, or an external url),
+ * bad_url, skipped-no-media (HEAD 404) or skipped-head-<status> (any other HEAD answer), and a resume skips them.
+ * More than 20 skipped-head ids in a run stops it (exit 8). A sent step that fails is recorded as
+ * step-failed:<status> and the run goes on, unless more than 3 fail in one batch or 20 in the run (exit 6).
  * The first workflow's currencies, transactions and callbacks are printed; any non-empty one stops (exit 4).
  * Any non-2xx stops (exit 1). Writes ids.i32 + vectors.f32 (float32, 256 per id, same order), failed.csv
  * (imageId, status; every id is written `pending` before its submit, so one pending and absent from ids.i32 was
@@ -61,6 +63,11 @@ const DIAG_SEED = 0;
 const TERMINAL = new Set(['succeeded', 'failed', 'expired', 'canceled']);
 /** Sends of one batch: the first, plus one re-send if its result is lost. */
 const MAX_SENDS = 2;
+/** Desk, 2026-12-05: failed steps tolerated before the run stops (exit 6). Every one is still counted as spent. */
+const MAX_FAILED_PER_BATCH = 3;
+const MAX_FAILED_PER_RUN = 20;
+/** Media checks that give neither 200 nor 404 before the run stops (exit 8). */
+const MAX_HEAD_UNKNOWN = 20;
 
 export const arg = (name: string, fallback?: string, argv = process.argv) => {
   const i = argv.indexOf(name);
@@ -80,6 +87,33 @@ export const redact = (value: unknown) =>
     .replace(/\bBearer\s+[^\s"',]+/gi, 'Bearer <token>')
     .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]*/g, '<jwt>')
     .slice(0, 2000);
+
+/**
+ * HEAD status of each media url (0 when the request itself fails), `concurrency` at a time. Headers only, no
+ * redirect followed, and the url is never printed.
+ */
+export async function headStatuses(urls: string[], concurrency = 8) {
+  const out: number[] = new Array(urls.length).fill(0);
+  let next = 0;
+  const worker = async () => {
+    while (next < urls.length) {
+      const k = next++;
+      try {
+        const res = await fetch(urls[k], {
+          method: 'HEAD',
+          redirect: 'manual',
+          cache: 'no-store',
+          signal: AbortSignal.timeout(15_000),
+        });
+        out[k] = res.status;
+      } catch {
+        out[k] = 0;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, urls.length) }, worker));
+  return out;
+}
 
 export function imageUrl(base: string, key: string) {
   const name = key.replaceAll('%', '').replace(/\.[^./]*$/, '');
@@ -400,6 +434,9 @@ async function main() {
   };
 
   let workflows = 0;
+  let failedSteps = 0;
+  let headUnknown = 0;
+  const notSentTotals = new Map<string, number>();
   /** Stops on any money or callback on a workflow, read on the submit and again once terminal. */
   const carriesMoney = (wf: Workflow, when: string) => {
     const stored = moneyOrCallbacks(wf);
@@ -432,9 +469,21 @@ async function main() {
         else built.push({ imageId: id, url: imageUrl(base, r.url) });
       }
       // Before the marker or the sent count moves: an id whose url would go raw is never sent.
-      const items = built.filter((it) => !mediaCacheProblem(it.url));
-      for (const it of built) if (!items.includes(it)) notSent.set(it.imageId, 'bad_url');
+      const cached = built.filter((it) => !mediaCacheProblem(it.url));
+      for (const it of built) if (!cached.includes(it)) notSent.set(it.imageId, 'bad_url');
+      // Desk, 2026-12-05: some Scanned ids have no media at the edge (HEAD 404) and their step fails, so each url
+      // is checked first. Anything but a 200 is not sent.
+      const heads = dryRun ? cached.map(() => 200) : await headStatuses(cached.map((it) => it.url));
+      const items = cached.filter((_, k) => heads[k] === 200);
+      cached.forEach((it, k) => {
+        if (heads[k] === 404) notSent.set(it.imageId, 'skipped-no-media');
+        else if (heads[k] !== 200) {
+          notSent.set(it.imageId, `skipped-head-${heads[k] || 'error'}`);
+          headUnknown++;
+        }
+      });
       const reasons = [...notSent.values()];
+      for (const r of reasons) notSentTotals.set(r, (notSentTotals.get(r) ?? 0) + 1);
       if (reasons.length)
         console.error(
           `${reasons.length} ids not sent: ${[...new Set(reasons)]
@@ -443,6 +492,11 @@ async function main() {
         );
       if (!dryRun && notSent.size)
         appendFileSync(failPath, [...notSent].map(([id, reason]) => `${id},${reason}\n`).join(''));
+      if (headUnknown > MAX_HEAD_UNKNOWN) {
+        console.error(`STOPPED: ${headUnknown} media checks gave neither 200 nor 404 in this run`);
+        process.exitCode = 8;
+        return;
+      }
       if (!items.length) continue;
       // Counted on what would be sent, so ids skipped above never use up the cap.
       if (sent + items.length > maxSteps) {
@@ -531,7 +585,7 @@ async function main() {
           okIds.push(id);
           vecs.push(...emb);
         } else {
-          failed += `${id},${
+          failed += `${id},step-failed:${
             step?.status === 'succeeded' ? 'malformed' : step?.status ?? 'missing'
           }\n`;
           if (detailed++ < 10) console.error(`step ${id} not ok: ${failedStepDetail(step)}`);
@@ -549,10 +603,12 @@ async function main() {
         clearPending(readFileSync(failPath, 'utf8'), new Set(items.map((it) => it.imageId)))
       );
       renameSync(tmp, failPath);
-      // Desk, 2026-12-05: an ephemeral failure keeps no reason, so the run stops rather than burn more steps.
-      if (failed) {
+      // Desk, 2026-12-05: clean Scanned ids can fail with no reason given, so a few failures are recorded and the
+      // run goes on; more than that stops it rather than burn steps on a systematic fault.
+      failedSteps += detailed;
+      if (detailed > MAX_FAILED_PER_BATCH || failedSteps > MAX_FAILED_PER_RUN) {
         console.error(
-          `STOPPED on a failed step: ${detailed} of ${items.length} failed in this batch`
+          `STOPPED on failed steps: ${detailed} of ${items.length} in this batch, ${failedSteps} in this run`
         );
         process.exitCode = 6;
         return;
@@ -571,6 +627,10 @@ async function main() {
         .filter((l) => l.endsWith(',pending'))
         .map((l) => l.split(',')[0]);
       console.error(`pending ids: ${new Set(left).size}`);
+      console.error(`step failures: ${failedSteps}`);
+      console.error(
+        `not sent this run: ${[...notSentTotals].map(([r, n]) => `${r} ${n}`).join(', ') || 'none'}`
+      );
     }
     if (!dryRun && existsSync(idPath)) {
       const sha = (p: string) => createHash('sha256').update(readFileSync(p)).digest('hex');

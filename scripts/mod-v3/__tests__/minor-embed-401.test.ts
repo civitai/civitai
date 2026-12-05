@@ -13,6 +13,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 const script = resolve(__dirname, '../minor-embed.ts');
 // Absolute, because the child runs with a temp cwd that has no node_modules.
 const tsx = pathToFileURL(createRequire(script).resolve('tsx')).href;
+/** Answers the script's media HEADs in-process, so a test never reaches the real edge. */
+const mockHead = pathToFileURL(resolve(__dirname, 'mock-head.mjs')).href;
 const ECHOED = 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl';
 
 let cleanup: (() => Promise<void>)[] = [];
@@ -24,13 +26,20 @@ afterEach(async () => {
 /** The public prod image base, as in the apps' .env.example: one path segment. */
 const PROD_IMAGE_BASE = 'https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA';
 
+/** Scanned ids 21-44, for the failure bounds. */
+const RANGE = Array.from({ length: 24 }, (_, k) => 21 + k);
+
 type Call = { method?: string; url?: string; body: string };
 /** A replica with two images, a fake orchestrator answering with `answer`, and a runner for the script. */
-async function harness(answer: (req: IncomingMessage, res: ServerResponse, body: string) => void) {
+async function harness(
+  answer: (req: IncomingMessage, res: ServerResponse, body: string) => void,
+  heads: Record<string, number> = {}
+) {
   const db = await PGlite.create();
   await db.exec(`CREATE TABLE "Image" (id int, url text, type text, ingestion text);
     INSERT INTO "Image" VALUES (11, 'b.jpeg', 'image', 'Scanned'), (12, 'd.jpeg', 'image', 'Scanned'),
-      (13, 'x/y.jpeg', 'image', 'Scanned'), (14, 'f.jpeg', 'image', 'Blocked'), (16, 'g.jpeg', 'image', 'Pending');`);
+      (13, 'x/y.jpeg', 'image', 'Scanned'), (14, 'f.jpeg', 'image', 'Blocked'), (16, 'g.jpeg', 'image', 'Pending');
+    INSERT INTO "Image" SELECT n, 'k' || n || '.jpeg', 'image', 'Scanned' FROM generate_series(21, 44) n;`);
   const pg = new PGLiteSocketServer({ db, host: '127.0.0.1', port: 0 });
   await pg.start();
   const pgPort = (pg as unknown as { server: { address(): AddressInfo } }).server.address().port;
@@ -55,7 +64,9 @@ async function harness(answer: (req: IncomingMessage, res: ServerResponse, body:
   cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(
     join(dir, 'sets.csv'),
-    'imageId,set\n11,eval\n12,train\n13,train\n14,train\n15,train\n16,train\n'
+    `imageId,set\n11,eval\n12,train\n13,train\n14,train\n15,train\n16,train\n${RANGE.map(
+      (n) => `${n},train\n`
+    ).join('')}`
   );
   // The marker is a fixed 'D:/...' path; off Windows it resolves under the child's cwd.
   mkdirSync(join(dir, 'D:/mod-v3-minor/work'), { recursive: true });
@@ -71,6 +82,8 @@ async function harness(answer: (req: IncomingMessage, res: ServerResponse, body:
       [
         '--import',
         tsx,
+        '--import',
+        mockHead,
         script,
         ...['--sets', join(dir, 'sets.csv'), '--out', outDir, '--token-env', 'TEST_TOKEN'],
         ...limits,
@@ -85,6 +98,7 @@ async function harness(answer: (req: IncomingMessage, res: ServerResponse, body:
           DATABASE_URL: `postgres://postgres@127.0.0.1:${pgPort}/postgres?sslmode=disable`,
           ORCHESTRATOR_ENDPOINT: `http://127.0.0.1:${(orch.address() as AddressInfo).port}`,
           NEXT_PUBLIC_IMAGE_LOCATION: imageBase,
+          MOCK_HEAD: JSON.stringify(heads),
         },
       }
     );
@@ -152,19 +166,57 @@ describe.skipIf(process.platform === 'win32')('minor-embed end to end', () => {
     expect(h.calls.filter((c) => c.method === 'POST')).toHaveLength(1);
   }, 60_000);
 
-  // Desk, 2026-12-05: an ephemeral step keeps no failure reason, so the first failure stops the run.
-  it('stops on the first failed step with exit 6, recording it and sending no further batch', async () => {
-    const h = await harness((_req, res) =>
-      json(res, 200, { id: 'wf-1', status: 'failed', steps: [{ name: '11', status: 'failed' }] })
-    );
+  // Desk, 2026-12-05: clean Scanned ids can fail with no reason. A few failures are recorded and the run goes on;
+  // more than 3 in a batch or 20 in a run stops it.
+  /** A fake orchestrator that fails the named steps and embeds the rest. */
+  const failing = (names: string[]) => (_req: IncomingMessage, res: ServerResponse, body: string) =>
+    json(res, 200, {
+      id: 'wf',
+      status: 'succeeded',
+      steps: (JSON.parse(body).steps as { name: string }[]).map(({ name }) =>
+        names.includes(name)
+          ? { name, status: 'failed' }
+          : { name, status: 'succeeded', output: { embedding: Array(256).fill(0.5) } }
+      ),
+    });
+  const ids = (from: number, n: number) => RANGE.slice(from - 21, from - 21 + n).map(String);
+
+  it('records a failed step and goes on to the next batch', async () => {
+    const h = await harness(failing(['11']));
     const out = join(h.dir, 'vectors');
     const [status, stderr] = await h.run(out, '11,12', PROD_IMAGE_BASE, [
       ...['--steps', '1', '--max-steps', '2'],
     ]);
-    expect(stderr).toContain('STOPPED on a failed step: 1 of 1 failed');
+    expect(status).toBe(0);
+    expect(h.calls.filter((c) => c.method === 'POST')).toHaveLength(2);
+    expect(readFileSync(join(out, 'failed.csv'), 'utf8')).toBe(
+      'imageId,status\n11,step-failed:failed\n'
+    );
+    expect(readFileSync(join(out, 'ids.i32')).length).toBe(4);
+    expect(stderr).toContain('step failures: 1');
+  }, 60_000);
+
+  it('stops with exit 6 when more than 3 steps fail in one batch', async () => {
+    const h = await harness(failing(ids(21, 4)));
+    const out = join(h.dir, 'vectors');
+    const [status, stderr] = await h.run(out, ids(21, 8).join(','), PROD_IMAGE_BASE, [
+      ...['--steps', '4', '--max-steps', '8'],
+    ]);
+    expect(stderr).toContain('STOPPED on failed steps: 4 of 4 in this batch, 4 in this run');
     expect(status).toBe(6);
     expect(h.calls.filter((c) => c.method === 'POST')).toHaveLength(1);
-    expect(readFileSync(join(out, 'failed.csv'), 'utf8')).toBe('imageId,status\n11,failed\n');
+  }, 60_000);
+
+  it('stops with exit 6 once more than 20 steps fail in the run, at most 3 per batch', async () => {
+    // 24 ids in batches of 3, every step failing: the 7th batch brings the run to 21.
+    const h = await harness(failing(ids(21, 24)));
+    const out = join(h.dir, 'vectors');
+    const [status, stderr] = await h.run(out, ids(21, 24).join(','), PROD_IMAGE_BASE, [
+      ...['--steps', '3', '--max-steps', '24'],
+    ]);
+    expect(stderr).toContain('STOPPED on failed steps: 3 of 3 in this batch, 21 in this run');
+    expect(status).toBe(6);
+    expect(h.calls.filter((c) => c.method === 'POST')).toHaveLength(7);
   }, 60_000);
 
   // SEC, 2026-12-05: an ephemeral workflow that finishes between polls is gone (GET 404). The batch is re-sent
@@ -301,6 +353,43 @@ describe.skipIf(process.platform === 'win32')('minor-embed end to end', () => {
     expect(readFileSync(join(out, 'failed.csv'), 'utf8')).toBe(
       'imageId,status\n14,skipped-blocked\n15,skipped-missing\n16,skipped-not-scanned\n'
     );
+  }, 60_000);
+
+  // Desk, 2026-12-05: two clean Scanned ids failed because the edge has no media for them (HEAD 404).
+  it('skips an id whose media HEAD is 404, spending no step on it', async () => {
+    const h = await harness(failing([]), { 'k21.jpeg': 404 });
+    const out = join(h.dir, 'vectors');
+    const [status, stderr] = await h.run(out, '21,22');
+    expect(status).toBe(0);
+    expect(JSON.parse(h.calls[0].body).steps.map((s: { name: string }) => s.name)).toEqual(['22']);
+    expect(JSON.parse(readFileSync(h.marker, 'utf8'))).toEqual({ steps: 1 });
+    expect(readFileSync(join(out, 'failed.csv'), 'utf8')).toBe(
+      'imageId,status\n21,skipped-no-media\n'
+    );
+    expect(stderr).toContain('not sent this run: skipped-no-media 1');
+  }, 60_000);
+
+  it('does not send an id whose media HEAD is neither 200 nor 404, and records why', async () => {
+    const h = await harness(failing([]), { 'k21.jpeg': 503, 'k22.jpeg': 0 });
+    const out = join(h.dir, 'vectors');
+    const [status] = await h.run(out, '21,22');
+    expect(status).toBe(0);
+    expect(h.calls).toHaveLength(0);
+    expect(readFileSync(join(out, 'failed.csv'), 'utf8')).toBe(
+      'imageId,status\n21,skipped-head-503\n22,skipped-head-error\n'
+    );
+  }, 60_000);
+
+  it('stops with exit 8 once more than 20 media checks are neither 200 nor 404', async () => {
+    const run = ids(21, 21);
+    const h = await harness(failing([]), Object.fromEntries(run.map((n) => [`k${n}.jpeg`, 500])));
+    const out = join(h.dir, 'vectors');
+    const [status, stderr] = await h.run(out, run.join(','), PROD_IMAGE_BASE, [
+      ...['--steps', '7', '--max-steps', '21'],
+    ]);
+    expect(stderr).toContain('STOPPED: 21 media checks gave neither 200 nor 404 in this run');
+    expect(status).toBe(8);
+    expect(h.calls).toHaveLength(0);
   }, 60_000);
 });
 
