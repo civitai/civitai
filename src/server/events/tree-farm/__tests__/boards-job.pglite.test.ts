@@ -4,6 +4,7 @@ import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { NsfwLevel } from '~/server/common/enums';
 import {
+  boardKeys,
   getMyTreeFarmRanks,
   getTreeFarmLeaderboard,
   getOwnedOrnaments,
@@ -449,13 +450,26 @@ describe('the roster', () => {
     expect(await boardCounts()).toEqual(WRITTEN);
   });
 
+  // The stored roster sets, not the read: getTreeFarmRoster re-checks opt-in per page, so a read
+  // alone still passes when the removal or the refresh's opt-in filter is broken.
+  const storedHas = (userId: number) => {
+    const keys = boardKeys();
+    return [keys.owned, keys.rosterOrnaments, keys.rosterTrees].map(
+      (key) => fake.zsets.get(key)?.has(String(userId)) ?? false
+    );
+  };
+
   it('takes a player off every sort at once when they opt out, and lists them on opting in', async () => {
+    expect(storedHas(2)).toEqual([true, true, true]);
     await setTreeFarmRosterOptIn(2, false);
+    expect(storedHas(2)).toEqual([false, false, false]);
     expect(await listed()).toEqual([[1], [1, 3], [3, 1]]);
     await refreshTreeFarmBoards(AFTER_START, gates(false));
+    expect(storedHas(2)).toEqual([false, false, false]);
     expect(await listed()).toEqual([[1], [1, 3], [3, 1]]);
     await setTreeFarmRosterOptIn(2, true);
     await refreshTreeFarmBoards(AFTER_START, gates(false));
+    expect(storedHas(2)).toEqual([true, true, true]);
     expect(await listed()).toEqual([
       [2, 1],
       [2, 1, 3],

@@ -120,8 +120,7 @@ function rosterKeys() {
   return { owned: keys.owned, ornaments: keys.rosterOrnaments, trees: keys.rosterTrees };
 }
 
-// The same per-event opt-in setting the team rosters use; this event has no team roster, so only
-// the roster boards read it.
+// The same per-event opt-in setting the team rosters use.
 const rosterOptedInSql = () =>
   Prisma.sql`coalesce((u.settings -> ${ROSTER_SETTING} ->> ${EVENT}) = 'true', false)`;
 
@@ -211,7 +210,8 @@ const ornamentIdsSql = () => Prisma.sql`
 
 /**
  * Per player: how many of the `shown` ornaments they hold, from any source. UserCosmetic has no
- * cosmeticId index; the planner skip-scans the (userId, cosmeticId) primary key for the passed ids.
+ * cosmeticId index, so this can scan the table; the refresh isolates it, and a failure leaves only
+ * the owned board stale.
  */
 export const ownedRowsSql = (shown: number[]) => Prisma.sql`
   SELECT uc."userId", count(DISTINCT uc."cosmeticId")::int AS owned
