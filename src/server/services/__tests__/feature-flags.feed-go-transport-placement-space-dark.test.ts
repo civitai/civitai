@@ -63,6 +63,7 @@ describe('feedGoTransportPlacementSpace is dark until its own Flipt key turns it
         key === 'feed-go-transport-engaged-models' ||
         key === 'feed-go-transport-donation-goal' ||
         key === 'feed-go-transport-check-notifications' ||
+        key === 'feed-go-transport-generation-data' ||
         null
     );
     const tester = { id: 9452, isModerator: false, tier: 'free' } as SessionUser;
@@ -84,6 +85,7 @@ describe('feedGoTransportPlacementSpace is dark until its own Flipt key turns it
     expect(flags.feedGoTransportEngagedModels).toBe(true);
     expect(flags.feedGoTransportDonationGoal).toBe(true);
     expect(flags.feedGoTransportCheckNotifications).toBe(true);
+    expect(flags.feedGoTransportGenerationData).toBe(true);
     expect(flags.feedGoTransportPlacementSpace).toBeFalsy();
   });
 
@@ -105,5 +107,6 @@ describe('feedGoTransportPlacementSpace is dark until its own Flipt key turns it
     expect(flags.feedGoTransportEngagedModels).toBeFalsy();
     expect(flags.feedGoTransportDonationGoal).toBeFalsy();
     expect(flags.feedGoTransportCheckNotifications).toBeFalsy();
+    expect(flags.feedGoTransportGenerationData).toBeFalsy();
   });
 });

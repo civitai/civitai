@@ -167,6 +167,14 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'feed-go-transport-donation-goal',
   },
+  // Sends `image.getGenerationData` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
+  // Enable only once the edge routes `/api/trpc-go/image.getGenerationData` to the Go feed service and it
+  // serves the procedure (FEED_GO_SERVE_GENERATION_DATA). `[]` = DARK, fails CLOSED when absent or Flipt
+  // is down.
+  feedGoTransportGenerationData: {
+    availability: [],
+    fliptKey: 'feed-go-transport-generation-data',
+  },
   // Sends `storyline.getForPosts` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
   // Enable only once the edge routes `/api/trpc-go/storyline.getForPosts` to the Go feed service and it
   // serves the procedure (FEED_GO_SERVE_STORYLINE_POSTS). `[]` = DARK, fails CLOSED when absent or

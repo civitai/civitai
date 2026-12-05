@@ -37,6 +37,7 @@ const OTHER_TRANSPORT_KEYS = [
   'feed-go-transport-engaged-models',
   'feed-go-transport-donation-goal',
   'feed-go-transport-placement-space',
+  'feed-go-transport-generation-data',
 ];
 
 /**
@@ -65,7 +66,7 @@ describe('feedGoTransportCheckNotifications is dark until its own Flipt key turn
   });
 
   it('the other transport keys on do not turn it on', async () => {
-    expect(OTHER_TRANSPORT_KEYS).toHaveLength(16);
+    expect(OTHER_TRANSPORT_KEYS).toHaveLength(17);
     mocks.isFliptSync.mockImplementation((key?: string) =>
       key !== undefined && OTHER_TRANSPORT_KEYS.includes(key) ? true : null
     );
@@ -84,6 +85,7 @@ describe('feedGoTransportCheckNotifications is dark until its own Flipt key turn
     expect(flags.feedGoTransportEngagedModels).toBe(true);
     expect(flags.feedGoTransportDonationGoal).toBe(true);
     expect(flags.feedGoTransportPlacementSpace).toBe(true);
+    expect(flags.feedGoTransportGenerationData).toBe(true);
     expect(flags.feedGoTransportCheckNotifications).toBeFalsy();
   });
 
@@ -112,5 +114,6 @@ describe('feedGoTransportCheckNotifications is dark until its own Flipt key turn
     expect(flags.feedGoTransportEngagedModels).toBeFalsy();
     expect(flags.feedGoTransportDonationGoal).toBeFalsy();
     expect(flags.feedGoTransportPlacementSpace).toBeFalsy();
+    expect(flags.feedGoTransportGenerationData).toBeFalsy();
   });
 });

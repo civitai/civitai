@@ -16,6 +16,7 @@ export const FEED_GO_REWRITE_PROCEDURES = [
   'user.getCreator',
   'model.getActiveSales',
   'modelVersion.donationGoal',
+  'image.getGenerationData',
   'storyline.getForPosts',
   'placement.getStickerPlacementsAndCounts',
   'tag.getVotableTags',
