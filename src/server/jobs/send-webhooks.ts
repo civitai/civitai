@@ -24,7 +24,7 @@ export const sendWebhooksJob = createJob('send-webhooks', '*/1 * * * *', async (
         type: 'warning',
         name: 'send-webhooks-refused-target',
         message: 'Webhook delivery skipped: target is not a public http(s) address',
-        details: { webhookId, code, reason },
+        payload: { webhookId, code, reason },
       }),
   });
   const tasks: Array<Task> = [];
