@@ -3,7 +3,30 @@ import { page, userEvent } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
 import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
+import { useRef, type RefObject } from 'react';
+import type * as AdsProvider from '~/components/Ads/AdsProvider';
+import type * as ConsumerBlobUpload from '~/utils/consumer-blob-upload';
 import { ImageSearchUpload } from '~/components/Search/ImageSearchUpload/ImageSearchUpload';
+import { ScrollAreaContext } from '~/components/ScrollArea/ScrollAreaContext';
+import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
+import { uploadConsumerBlob } from '~/utils/consumer-blob-upload';
+
+// The real upload unless a test scripts its result: the upload itself is not what is tested here.
+vi.mock('~/utils/consumer-blob-upload', async (importOriginal) => {
+  const actual = await importOriginal<typeof ConsumerBlobUpload>();
+  return { ...actual, uploadConsumerBlob: vi.fn(actual.uploadConsumerBlob) };
+});
+vi.mock('~/components/Ads/AdsProvider', async (importOriginal) => ({
+  ...(await importOriginal<typeof AdsProvider>()),
+  useAdsContext: () => ({ adsEnabled: false, useDirectAds: false }),
+}));
+// A result card that needs none of the feed's providers: the grid around it is under test.
+vi.mock('~/components/Image/Infinite/ImagesCard', () => ({
+  ImagesCardMemoized: ({ data }: { data: { id: number } }) => (
+    <div data-testid="result-card">{data.id}</div>
+  ),
+}));
 
 const PRESIGN_PATH = '/api/orchestrator/getConsumerBlobUploadUrl';
 const HINT = 'Enter the item you started from to search with your image.';
@@ -87,5 +110,51 @@ describe('ImageSearchUpload — a file dropped before the source is entered', ()
 
     await vi.waitFor(() => expect(presigns).toHaveLength(1));
     expect(document.body.textContent).not.toContain(HINT);
+  });
+});
+
+describe('ImageSearchUpload — results', () => {
+  const BLOB_URL = 'https://orchestration.civitai.com/v2/consumer/blobs/blob-1?sig=s';
+  const hit = (id: number) => ({ id, width: 512, height: 512, nsfwLevel: 1 });
+
+  /** The page as the app lays it out: in the app's scroll area, with no feed layout around it. */
+  function ScrollArea({ children }: { children: React.ReactNode }) {
+    const ref = useRef<HTMLDivElement>(null);
+    return (
+      <ScrollAreaContext.Provider value={{ ref: ref as RefObject<HTMLDivElement> }}>
+        <div ref={ref} style={{ height: 800, width: 1200, overflowY: 'auto' }}>
+          {children}
+        </div>
+      </ScrollAreaContext.Provider>
+    );
+  }
+
+  afterEach(() => {
+    vi.mocked(uploadConsumerBlob).mockReset();
+  });
+
+  test('shows a card for each hit once the search answers', async () => {
+    vi.mocked(uploadConsumerBlob).mockResolvedValueOnce({ url: BLOB_URL } as never);
+    renderWithProviders(
+      <ScriptedTrpcNetwork
+        answer={(path) => {
+          if (path === 'imageSearchUpload.prepare') return { uploadId: 'up-1' };
+          if (path === 'imageSearchUpload.status') return { status: 'ready' };
+          if (path === 'imageSearchUpload.search') return { items: [hit(11), hit(12)] };
+          return undefined;
+        }}
+      >
+        <FeatureFlagsProvider flags={{} as FeatureAccess}>
+          <ScrollArea>
+            <ImageSearchUpload />
+          </ScrollArea>
+        </FeatureFlagsProvider>
+      </ScriptedTrpcNetwork>
+    );
+    await page.getByLabelText('ID').fill('123');
+    await dropFile(pngFile('cat.png'));
+
+    await vi.waitFor(() => expect(page.getByTestId('result-card').elements()).toHaveLength(2));
+    expect(document.body.textContent).not.toContain('MasonryContext not in tree');
   });
 });
