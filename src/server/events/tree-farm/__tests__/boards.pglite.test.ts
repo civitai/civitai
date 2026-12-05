@@ -24,7 +24,7 @@ const SCHEMA = `
     id int PRIMARY KEY, "createdAt" timestamp(3) NOT NULL DEFAULT '2020-01-01', "bannedAt" timestamp(3),
     "deletedAt" timestamp(3), flags int NOT NULL DEFAULT 0, meta jsonb NOT NULL DEFAULT '{}',
     muted boolean NOT NULL DEFAULT false, "excludeFromLeaderboards" boolean NOT NULL DEFAULT false,
-    "isModerator" boolean
+    "isModerator" boolean, settings jsonb NOT NULL DEFAULT '{}'
   );
   CREATE TABLE "EventTree" (
     id int PRIMARY KEY, event text NOT NULL, status text NOT NULL, "imageId" int, "shippedAt" timestamp(3)
@@ -144,6 +144,7 @@ const board = async (keptOff: number[] = []) =>
       userId: number;
       ornaments: number;
       trees: number;
+      optedIn: boolean;
     }[]
   )
     .map((row) => ({ ...row }))
@@ -152,8 +153,8 @@ const board = async (keptOff: number[] = []) =>
 describe('tree farm boards', () => {
   it('counts ornaments since the start, and each shipped tree once per player', async () => {
     expect(await board()).toEqual([
-      { userId: USERS.player, ornaments: 3, trees: 1 },
-      { userId: USERS.second, ornaments: 1, trees: 1 },
+      { userId: USERS.player, ornaments: 3, trees: 1, optedIn: false },
+      { userId: USERS.second, ornaments: 1, trees: 1, optedIn: false },
     ]);
   });
 
@@ -163,6 +164,7 @@ describe('tree farm boards', () => {
       userId: USERS.player,
       ornaments: 2,
       trees: 1,
+      optedIn: false,
     });
   });
 

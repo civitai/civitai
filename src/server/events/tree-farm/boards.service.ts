@@ -10,13 +10,15 @@ import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { cosmeticQueryPasses, isCosmeticWindowOpen } from '~/server/services/cosmetic.service';
 import type { TreeFarmMilestoneReason } from '~/shared/constants/treefarm2026.constants';
 import { toUtcTimestamp } from '~/server/services/creator-milestone-exclusions';
+import { ROSTER_SETTING, rosterOptedInSql } from '~/server/events/points/roster-sync';
 import { getEventUserMap } from '~/server/services/event.service';
+import { getUserSettings, patchUserSettings } from '~/server/services/user.service';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import { keptOffPlacementIds } from '~/server/services/sticker-placement.service';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { inlineSqlValues } from '~/server/utils/sql-inline';
 import { isTreeFarmLaunched } from './live';
-import { ornamentCosmeticSql } from './ornament-row';
+import { stickerOrnamentSql } from './ornament-row';
 import { SHOWCASE_SETTING } from '~/server/events/showcase-hat';
 import { getWithheldCosmeticIds } from '~/server/services/creator-shop-withheld';
 import { STICKER_PLACEMENT_RATING_MASK } from '~/shared/constants/cosmetic-flags.constants';
@@ -61,6 +63,11 @@ export const MILESTONE_TARGETS_KEY = `${EVENT}:milestone-targets`;
 const FIRST_TARGET_DEFAULT = 50;
 
 export type TreeFarmBoard = 'ornaments' | 'trees';
+export type TreeFarmRosterSort = 'owned' | TreeFarmBoard;
+const ROSTER_STATS = ['owned', 'ornaments', 'trees'] as const;
+const ROSTER_PAGE_MAX = 48;
+/** Deepest offset a roster page may start at; the procedure's input cap. */
+export const ROSTER_CURSOR_MAX = 10_000;
 
 const BOARD_TTL_S = 10 * 60;
 const BOARD_LIMIT = 100;
@@ -71,6 +78,9 @@ export function boardKeys() {
   return {
     ornaments: `${root}:ornaments` as const,
     trees: `${root}:trees` as const,
+    owned: `${root}:owned` as const,
+    rosterOrnaments: `${root}:roster-ornaments` as const,
+    rosterTrees: `${root}:roster-trees` as const,
     goal: `${root}:goal` as const,
   };
 }
@@ -101,7 +111,15 @@ export function participationAvailableQuery() {
   )})) AS available`;
 }
 
-type BoardRow = { userId: number; ornaments: number; trees: number };
+type BoardRow = { userId: number; ornaments: number; trees: number; optedIn: boolean };
+
+/** `owned` has no public board; it exists only for the roster. */
+function rosterKeys() {
+  const keys = boardKeys();
+  return { owned: keys.owned, ornaments: keys.rosterOrnaments, trees: keys.rosterTrees };
+}
+
+const rosterOptedIn = () => rosterOptedInSql(EVENT);
 
 /** Ornament placements a moderator's sticker rating keeps off their tree; none unless an ornament is rated. */
 async function keptOffOrnamentIds(tx: Prisma.TransactionClient) {
@@ -115,9 +133,7 @@ async function keptOffOrnamentIds(tx: Prisma.TransactionClient) {
   `;
   if (!used.length) return [];
   const cosmetics = await cosmeticCache.fetch(used.map((row) => row.cosmeticId));
-  const rated = used
-    .map((row) => row.cosmeticId)
-    .filter((id) => Flags.intersects(cosmetics[id]?.flags ?? 0, STICKER_PLACEMENT_RATING_MASK));
+  const rated = used.map((row) => row.cosmeticId).filter((id) => isRatedOff(cosmetics[id]));
   if (!rated.length) return [];
 
   const rows = await tx.$queryRaw<{ id: number; targetId: number; cosmeticId: number }[]>`
@@ -144,7 +160,8 @@ export const boardRowsSql = (keptOff: number[]) => Prisma.sql`
   SELECT p."placerId" AS "userId",
          count(*)::int AS ornaments,
          (count(DISTINCT t.id) FILTER (
-           WHERE t.status = 'shipped' AND t."shippedAt" >= ${START}))::int AS trees
+           WHERE t.status = 'shipped' AND t."shippedAt" >= ${START}))::int AS trees,
+         bool_or(${rosterOptedIn()}) AS "optedIn"
   FROM "EventTree" t
   JOIN "Placement" p ON p.surface = 'sticker' AND p."targetType" = 'image'
     AND p."targetId" = t."imageId" AND p.status = 'approved'
@@ -154,6 +171,51 @@ export const boardRowsSql = (keptOff: number[]) => Prisma.sql`
   WHERE t.event = ${EVENT} AND t."imageId" IS NOT NULL AND t.status <> 'failed'
     AND ${treeFarmPlayerSql()} AND NOT ${Prisma.raw(leaderboardExcludedSql())}
   GROUP BY p."placerId"
+`;
+
+type OrnamentLookup = { name: string; data: unknown; flags?: number | null };
+
+/** Rated off the trees by a moderator's sticker rating. */
+const isRatedOff = (cosmetic: { flags?: number | null } | undefined) =>
+  Flags.intersects(cosmetic?.flags ?? 0, STICKER_PLACEMENT_RATING_MASK);
+
+/** Kept off every shelf, showcase and owned count: withheld from the shop, or rated off the trees. */
+const isOrnamentHidden = (
+  id: number,
+  cosmetics: Record<number, OrnamentLookup | undefined>,
+  withheld: Set<number>
+) => withheld.has(id) || isRatedOff(cosmetics[id]);
+
+async function loadOrnamentRules(ids: number[]) {
+  const [cosmetics, withheld] = await Promise.all([
+    cosmeticCache.fetch(ids, { bypassLocal: true }),
+    getWithheldCosmeticIds(ids),
+  ]);
+  return { cosmetics, withheld };
+}
+
+async function hiddenOrnamentIds(ids: number[]) {
+  if (!ids.length) return [];
+  const { cosmetics, withheld } = await loadOrnamentRules(ids);
+  return ids.filter((id) => isOrnamentHidden(id, cosmetics, withheld));
+}
+
+const ornamentIdsSql = () => Prisma.sql`
+  SELECT c.id FROM "Cosmetic" c WHERE ${stickerOrnamentSql()}
+`;
+
+/**
+ * Per player: how many of the `shown` ornaments they hold, from any source. UserCosmetic has no
+ * cosmeticId index; the planner skip-scans its (userId, cosmeticId) key instead. A failure leaves
+ * only the owned board stale.
+ */
+export const ownedRowsSql = (shown: number[]) => Prisma.sql`
+  SELECT uc."userId", count(DISTINCT uc."cosmeticId")::int AS owned
+  FROM "UserCosmetic" uc
+  JOIN "User" u ON u.id = uc."userId"
+  WHERE uc."cosmeticId" = ANY(${shown}::int[]) AND ${rosterOptedIn()}
+    AND ${treeFarmPlayerSql()} AND NOT ${Prisma.raw(leaderboardExcludedSql())}
+  GROUP BY uc."userId"
 `;
 
 async function readCounts() {
@@ -167,6 +229,25 @@ async function readCounts() {
     },
     { timeout: 60_000 }
   );
+}
+
+/** Isolated from the other boards: a failure here must not block them or the rungs. */
+async function refreshOwnedBoard() {
+  const ornamentIds = (await dbRead.$queryRaw<{ id: number }[]>(ornamentIdsSql())).map((r) => r.id);
+  const hidden = new Set(await hiddenOrnamentIds(ornamentIds));
+  const shown = ornamentIds.filter((id) => !hidden.has(id));
+  const owned = await dbRead.$transaction(
+    async (tx) => {
+      await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '30s'`);
+      return tx.$queryRaw<{ userId: number; owned: number }[]>(ownedRowsSql(shown));
+    },
+    { timeout: 40_000 }
+  );
+  await writeBoard(
+    boardKeys().owned,
+    owned.map((row) => ({ score: row.owned, value: String(row.userId) }))
+  );
+  return owned.length;
 }
 
 // Written to `:next` and swapped in one MULTI, so a reader never sees half a board; an empty board
@@ -191,6 +272,17 @@ async function writeBoards(rows: BoardRow[], treesShipped: number) {
   await writeBoard(
     keys.trees,
     rows
+      .filter((row) => row.trees > 0)
+      .map((row) => ({ score: row.trees, value: String(row.userId) }))
+  );
+  const listed = rows.filter((row) => row.optedIn);
+  await writeBoard(
+    keys.rosterOrnaments,
+    listed.map((row) => ({ score: row.ornaments, value: String(row.userId) }))
+  );
+  await writeBoard(
+    keys.rosterTrees,
+    listed
       .filter((row) => row.trees > 0)
       .map((row) => ({ score: row.trees, value: String(row.userId) }))
   );
@@ -401,9 +493,13 @@ export async function refreshTreeFarmBoards(now = new Date(), gates = treeFarmGa
   const { treesShipped, rows } = await readCounts();
   await writeBoards(rows, treesShipped);
   const opened = (await gates.launched()) ? await openReachedRungs(treesShipped, now) : [];
+  const owners = await refreshOwnedBoard().catch((e) => {
+    logToAxiom({ type: 'error', name: 'tree-farm-owned-board', error: safeError(e) });
+    return null;
+  });
   const ms = Date.now() - started;
   if (ms > 30_000) logToAxiom({ type: 'warning', name: 'tree-farm-boards-slow', payload: { ms } });
-  return { treesShipped, players: rows.length, opened, ms };
+  return { treesShipped, players: rows.length, owners, opened, ms };
 }
 
 type Degraded = { onDegraded?: () => void };
@@ -471,6 +567,140 @@ export async function getTreeFarmLeaderboard({
   };
 }
 
+/** One page of the roster, best first, from the job's Redis boards. */
+export async function getTreeFarmRoster({
+  sort,
+  cursor = 0,
+  limit = 24,
+  onDegraded,
+}: { sort: TreeFarmRosterSort; cursor?: number; limit?: number } & Degraded) {
+  const keys = rosterKeys();
+  const take = Math.min(Math.max(limit, 1), ROSTER_PAGE_MAX);
+  const page = await readOrEmpty(
+    'tree-farm-roster-read',
+    {
+      entries: [] as { score: number; value: string }[],
+      total: 0,
+      above: 0,
+      stats: ROSTER_STATS.map(() => [] as (number | null)[]),
+      updatedAt: null as Date | null,
+    },
+    async () => {
+      const [entries, total, goal] = await Promise.all([
+        redis.zRangeWithScores(keys[sort], cursor, cursor + take - 1, { REV: true }),
+        redis.zCard(keys[sort]),
+        redis.get(boardKeys().goal),
+      ]);
+      const members = entries.map((entry) => entry.value);
+      const [above, ...stats] = await Promise.all([
+        entries.length ? redis.zCount(keys[sort], `(${entries[0].score}`, '+inf') : 0,
+        ...ROSTER_STATS.map((stat) =>
+          members.length ? redis.zmScore(keys[stat], members) : Promise.resolve([])
+        ),
+      ]);
+      return {
+        entries,
+        total,
+        above,
+        stats,
+        updatedAt: goal ? (new Date(JSON.parse(goal).updatedAt) as Date | null) : null,
+      };
+    },
+    { onDegraded }
+  );
+  if (!page.updatedAt) onDegraded?.();
+
+  // Empty on failure: an unread opt-in lists nobody, not everybody.
+  const listed = await readOrEmpty(
+    'tree-farm-roster-listed',
+    new Set<number>(),
+    () => listedOnRoster(page.entries.map((entry) => Number(entry.value))),
+    { onDegraded }
+  );
+  const userIds = [...listed];
+  const [userMap, showcase, shelves] = await Promise.all([
+    readOrEmpty(
+      'tree-farm-roster-users',
+      new Map() as Awaited<ReturnType<typeof getEventUserMap>>,
+      () => getEventUserMap(userIds),
+      { onDegraded }
+    ),
+    readOrEmpty(
+      'tree-farm-roster-showcase',
+      new Map() as Awaited<ReturnType<typeof getShowcaseOrnaments>>,
+      () => getShowcaseOrnaments(userIds),
+      { onDegraded }
+    ),
+    readOrEmpty(
+      'tree-farm-roster-shelves',
+      new Map() as Awaited<ReturnType<typeof getOwnedOrnaments>>,
+      () => getOwnedOrnaments(userIds),
+      { onDegraded }
+    ),
+  ]);
+  const [owned, ornaments, trees] = page.stats;
+  // Competition rank: the first row from the players above it, later ones from their position.
+  let rank = page.above;
+  const next = cursor + page.entries.length;
+  return {
+    updatedAt: page.updatedAt,
+    total: page.total,
+    nextCursor: next > cursor && next < page.total && next <= ROSTER_CURSOR_MAX ? next : null,
+    items: page.entries
+      .map((entry, index) => {
+        if (index === 0) rank = page.above + 1;
+        else if (entry.score !== page.entries[index - 1].score) rank = cursor + index + 1;
+        const userId = Number(entry.value);
+        return {
+          rank,
+          userId,
+          user: userMap.get(userId) ?? null,
+          showcase: showcase.get(userId) ?? null,
+          owned: owned[index] ?? 0,
+          ornaments: ornaments[index] ?? 0,
+          trees: trees[index] ?? 0,
+          shelf: shelves.get(userId) ?? [],
+        };
+      })
+      .filter((item) => listed.has(item.userId)),
+  };
+}
+
+/**
+ * Of `userIds`, those opted in now, read from the primary: a board written by a job run that began
+ * before an opt-out, or from a lagging replica, can still hold them.
+ */
+async function listedOnRoster(userIds: number[]) {
+  if (!userIds.length) return new Set<number>();
+  const rows = await dbWrite.$queryRaw<{ id: number }[]>`
+    SELECT u.id FROM "User" u WHERE u.id = ANY(${userIds}::int[]) AND ${rosterOptedIn()}
+  `;
+  return new Set(rows.map((row) => row.id));
+}
+
+/** Each user's Tree Farm ornaments, oldest first, without the ones every shelf hides. */
+export async function getOwnedOrnaments(userIds: number[]) {
+  const shelves = new Map<number, TreeFarmShowcaseOrnament[]>();
+  if (!userIds.length) return shelves;
+  const rows = await dbRead.$queryRaw<
+    { userId: number; cosmeticId: number; name: string; url: string | null }[]
+  >`
+    SELECT uc."userId", c.id AS "cosmeticId", c.name, c.data ->> 'url' AS url
+    FROM "UserCosmetic" uc
+    JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
+    WHERE uc."userId" = ANY(${userIds}::int[])
+      AND ${stickerOrnamentSql()}
+    GROUP BY uc."userId", c.id
+    ORDER BY uc."userId", min(uc."obtainedAt"), c.id
+  `;
+  const hidden = new Set(await hiddenOrnamentIds([...new Set(rows.map((r) => r.cosmeticId))]));
+  for (const { userId, cosmeticId, name, url } of rows) {
+    if (!url || hidden.has(cosmeticId)) continue;
+    shelves.set(userId, [...(shelves.get(userId) ?? []), { cosmeticId, name, url }]);
+  }
+  return shelves;
+}
+
 /** Each user's picked showcase ornament that they still hold. */
 export const showcasePicksSql = (userIds: number[]) => {
   const pick = Prisma.sql`(u.settings -> ${SHOWCASE_SETTING} ->> ${EVENT})`;
@@ -481,7 +711,7 @@ export const showcasePicksSql = (userIds: number[]) => {
     JOIN "Cosmetic" c
       ON c.id = CASE WHEN ${pick} ~ '^[0-9]{1,9}$' THEN (${pick})::int END
     WHERE u.id = ANY(${userIds}::int[])
-      AND c.type = 'Sticker'::"CosmeticType" AND ${ornamentCosmeticSql()}
+      AND ${stickerOrnamentSql()}
       AND EXISTS (
         SELECT 1 FROM "UserCosmetic" uc WHERE uc."userId" = u.id AND uc."cosmeticId" = c.id
       )
@@ -499,17 +729,13 @@ export async function getShowcaseOrnaments(userIds: number[]) {
   if (!userIds.length) return new Map<number, TreeFarmShowcaseOrnament>();
   const picks = await dbRead.$queryRaw<ShowcasePick[]>(showcasePicksSql(userIds));
   if (!picks.length) return new Map<number, TreeFarmShowcaseOrnament>();
-  const ids = [...new Set(picks.map((p) => p.cosmeticId))];
-  const [cosmetics, withheld] = await Promise.all([
-    cosmeticCache.fetch(ids, { bypassLocal: true }),
-    getWithheldCosmeticIds(ids),
+  const { cosmetics, withheld } = await loadOrnamentRules([
+    ...new Set(picks.map((p) => p.cosmeticId)),
   ]);
   return shownOrnaments(picks, cosmetics, withheld);
 }
 
 type ShowcasePick = { userId: number; cosmeticId: number };
-type OrnamentLookup = { name: string; data: unknown; flags?: number | null };
-
 export function shownOrnaments(
   picks: ShowcasePick[],
   cosmetics: Record<number, OrnamentLookup | undefined>,
@@ -519,8 +745,8 @@ export function shownOrnaments(
   for (const { userId, cosmeticId } of picks) {
     const cosmetic = cosmetics[cosmeticId];
     const url = (cosmetic?.data as { url?: unknown } | null)?.url;
-    if (!cosmetic || typeof url !== 'string' || withheld.has(cosmeticId)) continue;
-    if (Flags.intersects(cosmetic.flags ?? 0, STICKER_PLACEMENT_RATING_MASK)) continue;
+    if (!cosmetic || typeof url !== 'string') continue;
+    if (isOrnamentHidden(cosmeticId, cosmetics, withheld)) continue;
     shown.set(userId, { cosmeticId, name: cosmetic.name, url });
   }
   return shown;
@@ -531,6 +757,27 @@ async function myRank(key: string, userId: number) {
   if (score == null) return { rank: null, count: 0 };
   const above = await redis.zCount(key, `(${score}`, '+inf');
   return { rank: above + 1, count: score };
+}
+
+/**
+ * Lists or unlists the caller on the roster. The setting is the record; the next board refresh
+ * lists them. Unlisting also removes them from the roster boards immediately.
+ */
+export async function setTreeFarmRosterOptIn(userId: number, optIn: boolean) {
+  await patchUserSettings(userId, {
+    mergeInto: { [ROSTER_SETTING]: { [EVENT]: optIn } },
+    location: 'tree-farm:setRosterOptIn',
+  });
+  if (!optIn) {
+    const value = String(userId);
+    await Promise.all(Object.values(rosterKeys()).map((key) => redis.zRem(key, value)));
+  }
+  return { optedIn: optIn };
+}
+
+export async function getMyTreeFarmRosterOptIn(userId: number) {
+  const settings = await getUserSettings(userId);
+  return { optedIn: settings[ROSTER_SETTING]?.[EVENT] === true };
 }
 
 export async function getMyTreeFarmRanks(userId: number) {

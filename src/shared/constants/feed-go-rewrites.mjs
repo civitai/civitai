@@ -15,6 +15,7 @@ export const FEED_GO_REWRITE_PROCEDURES = [
   'placement.getRemixGalleryVisibility',
   'user.getCreator',
   'model.getActiveSales',
+  'storyline.getForPosts',
   'placement.getStickerPlacementsAndCounts',
 ];
 

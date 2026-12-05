@@ -57,6 +57,7 @@ describe('feedGoTransportStickerPlacements is dark until its own Flipt key turns
         key === 'feed-go-transport-remix-visibility' ||
         key === 'feed-go-transport-user-creator' ||
         key === 'feed-go-transport-active-sales' ||
+        key === 'feed-go-transport-storyline-posts' ||
         null
     );
     const tester = { id: 9452, isModerator: false, tier: 'free' } as SessionUser;
@@ -68,6 +69,7 @@ describe('feedGoTransportStickerPlacements is dark until its own Flipt key turns
     expect(flags.feedGoTransportRemixVisibility).toBe(true);
     expect(flags.feedGoTransportUserCreator).toBe(true);
     expect(flags.feedGoTransportActiveSales).toBe(true);
+    expect(flags.feedGoTransportStorylinePosts).toBe(true);
     expect(flags.feedGoTransportStickerPlacements).toBeFalsy();
   });
 
@@ -83,5 +85,6 @@ describe('feedGoTransportStickerPlacements is dark until its own Flipt key turns
     expect(flags.feedGoTransportRemixCards).toBeFalsy();
     expect(flags.feedGoTransport).toBeFalsy();
     expect(flags.feedGoTransportActiveSales).toBeFalsy();
+    expect(flags.feedGoTransportStorylinePosts).toBeFalsy();
   });
 });

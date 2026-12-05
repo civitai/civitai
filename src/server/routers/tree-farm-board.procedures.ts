@@ -5,8 +5,11 @@ import { eventViewerOf } from '~/server/events/event-viewer';
 import {
   getMyTreeFarmMilestones,
   getMyTreeFarmRanks,
+  getMyTreeFarmRosterOptIn,
   getTreeFarmGoal,
   getTreeFarmLeaderboard,
+  getTreeFarmRoster,
+  ROSTER_CURSOR_MAX,
   setTreeFarmMilestoneTarget,
   TREE_FARM_RUNG_IDS,
 } from '~/server/events/tree-farm/boards.service';
@@ -61,6 +64,26 @@ export const treeFarmBoardProcedures = {
     .query(async ({ ctx, input }) => {
       await assertReadable(ctx);
       return getTreeFarmLeaderboard({ ...input, onDegraded: () => skipEdgeCache(ctx) });
+    }),
+  getRoster: publicProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(
+      z.object({
+        sort: z.enum(['owned', 'ornaments', 'trees']),
+        cursor: z.number().int().min(0).max(ROSTER_CURSOR_MAX).default(0),
+        limit: z.number().int().min(1).max(48).default(24),
+      })
+    )
+    .use(edgeCacheIt({ ttl: CacheTTL.xs }))
+    .query(async ({ ctx, input }) => {
+      await assertReadable(ctx);
+      return getTreeFarmRoster({ ...input, onDegraded: () => skipEdgeCache(ctx) });
+    }),
+  getMyRosterOptIn: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .query(async ({ ctx }) => {
+      await assertReadable(ctx);
+      return getMyTreeFarmRosterOptIn(ctx.user.id);
     }),
   getMyRanks: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
