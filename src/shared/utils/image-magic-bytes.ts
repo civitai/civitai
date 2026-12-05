@@ -126,7 +126,7 @@ export function sniffImageFormat<F extends MediaMagicFormat>(
   return null;
 }
 
-const UPLOAD_MEDIA_FORMAT_MIME = {
+export const UPLOAD_MEDIA_FORMAT_MIME = {
   png: 'image/png',
   jpeg: 'image/jpeg',
   webp: 'image/webp',
