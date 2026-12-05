@@ -54,6 +54,11 @@ export function isPublicHttpsUrl(raw: string): { ok: true } | { ok: false; reaso
 }
 
 export type PublicUrlOptions = {
+  /**
+   * Refuse credentials in the URL (`https://user:pass@host`, `https://example.com@evil.com`): a
+   * display-vs-real-host phishing/SSRF vector, and nothing a server-side fetch should send.
+   */
+  rejectUserinfo?: boolean;
   /** Accept `http:` as well as `https:`. */
   allowHttp?: boolean;
   /**
@@ -67,7 +72,7 @@ export type PublicUrlOptions = {
 
 export type PublicUrlCheck =
   | { ok: true; url: URL; host: string }
-  | { ok: false; reason: string; blockedIp?: true };
+  | { ok: false; reason: string; blockedIp?: true; malformed?: true };
 
 /**
  * The one lexical scheme + host-shape check for a user-supplied URL. `host` is the hostname as
@@ -78,7 +83,10 @@ export function checkPublicUrl(raw: string, opts: PublicUrlOptions = {}): Public
   try {
     url = new URL(raw);
   } catch {
-    return { ok: false, reason: 'malformed URL' };
+    return { ok: false, reason: 'malformed URL', malformed: true };
+  }
+  if (opts.rejectUserinfo && (url.username || url.password)) {
+    return { ok: false, reason: 'URL must not contain credentials (user:pass@host)' };
   }
   if (opts.allowHttp) {
     if (url.protocol !== 'https:' && url.protocol !== 'http:') {

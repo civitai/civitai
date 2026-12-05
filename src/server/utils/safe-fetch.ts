@@ -5,6 +5,7 @@ import https from 'node:https';
 import { isIP } from 'node:net';
 import type { LookupFunction } from 'node:net';
 
+import type { PublicUrlOptions } from '~/server/utils/ssrf-hostname';
 import { checkPublicUrl, isPrivateIp } from '~/server/utils/ssrf-hostname';
 
 /**
@@ -54,7 +55,7 @@ import { checkPublicUrl, isPrivateIp } from '~/server/utils/ssrf-hostname';
  */
 
 export type SafeFetchErrorCode =
-  | 'invalid_url' // lexical reject (non-https, bad host shape, userinfo)
+  | 'invalid_url' // lexical reject (disallowed scheme, bad host shape, userinfo)
   | 'blocked_host' // host is, or DNS resolved to, a private/reserved address
   | 'dns_failure' // host didn't resolve
   | 'too_many_redirects'
@@ -116,22 +117,17 @@ export type SafeFetchResult = {
 /** A DNS-resolved, SSRF-validated address the socket is pinned to. */
 type ValidatedAddress = { address: string; family: number };
 
+/** `checkPublicUrl` with userinfo refused, as a throw. A non-public IP literal is `blocked_host`. */
+function assertPublicUrl(raw: string, opts: PublicUrlOptions): { url: URL; host: string } {
+  const lexical = checkPublicUrl(raw, { ...opts, rejectUserinfo: true });
+  if (lexical.ok) return { url: lexical.url, host: lexical.host };
+  if (lexical.malformed) throw new SafeFetchError('invalid_url', 'unparseable URL');
+  throw new SafeFetchError(lexical.blockedIp ? 'blocked_host' : 'invalid_url', lexical.reason);
+}
+
 /** Lexical + userinfo validation of a single URL. Throws SafeFetchError on reject. */
 function assertLexicallySafe(raw: string): URL {
-  let parsed: URL;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    throw new SafeFetchError('invalid_url', `unparseable URL`);
-  }
-  // Reject credentials in the URL (`https://example.com@evil.com`,
-  // `https://user:pass@host`) — a display-vs-real-host phishing/SSRF vector.
-  if (parsed.username || parsed.password) {
-    throw new SafeFetchError('invalid_url', 'URL must not contain credentials (user:pass@host)');
-  }
-  const lexical = checkPublicUrl(raw);
-  if (!lexical.ok) throw new SafeFetchError('invalid_url', lexical.reason);
-  return parsed;
+  return assertPublicUrl(raw, {}).url;
 }
 
 /**
@@ -471,24 +467,12 @@ export type SafeRequestResult = { status: number; finalUrl: string };
  * `example.com.` passes and `localhost.` still fails the dot-less check.
  */
 function assertRequestUrlShape(raw: string): { parsed: URL; host: string } {
-  let parsed: URL;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    throw new SafeFetchError('invalid_url', 'unparseable URL');
-  }
-  if (parsed.username || parsed.password) {
-    throw new SafeFetchError('invalid_url', 'URL must not contain credentials (user:pass@host)');
-  }
-  const lexical = checkPublicUrl(raw, {
+  const { url, host } = assertPublicUrl(raw, {
     allowHttp: true,
     allowIpLiteral: true,
     stripTrailingDot: true,
   });
-  if (!lexical.ok) {
-    throw new SafeFetchError(lexical.blockedIp ? 'blocked_host' : 'invalid_url', lexical.reason);
-  }
-  return { parsed, host: lexical.host };
+  return { parsed: url, host };
 }
 
 const REDIRECT_KEEPS_METHOD = new Set([307, 308]);

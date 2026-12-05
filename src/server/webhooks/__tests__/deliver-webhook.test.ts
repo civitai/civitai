@@ -32,6 +32,21 @@ describe('buildWebhookRequest', () => {
       },
     });
   });
+
+  it('adds no Authorization header when the URL has no userinfo', () => {
+    expect(
+      buildWebhookRequest('https://hooks.example.com/in?k=1', 'model-added', { id: 41 })
+    ).toEqual({
+      url: 'https://hooks.example.com/in?k=1',
+      opts: {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{"event":"model-added","data":{"id":41}}',
+        timeoutMs: 15_000,
+        maxRedirects: 20,
+      },
+    });
+  });
 });
 
 describe('createWebhookDeliverer', () => {
