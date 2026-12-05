@@ -123,8 +123,10 @@ export async function drain({
     const input = byId.get(id);
     const key = input && result.stamp ? blobKeyFor(input, result.stamp) : null;
     if (!key) {
-      // Without a key its orchestrator copy could never be deleted, so the vector is not kept.
+      // Without a key its orchestrator copy could never be deleted, so the vector is not kept, and the
+      // row is skipped so it is not sent again.
       logger.error({ imageId: id }, 'review-set: no blob key for an embedded input');
+      await skip(db, id, 'unkeyed');
       bump('unkeyed');
       continue;
     }

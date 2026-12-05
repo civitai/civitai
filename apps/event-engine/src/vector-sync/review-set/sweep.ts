@@ -22,6 +22,8 @@ import {
 const TODAY = `(now() AT TIME ZONE 'UTC')::date`;
 const REMOVALS = ['deleted', 'owner-deleted', 'lifted'];
 const PAGE = 1000;
+/** A never-visible key is read again after this long, in case its copy appeared late. */
+const RECHECK_DAYS = 7;
 
 function merge(into: Counts, from: Counts) {
   for (const [k, n] of Object.entries(from)) into[k] = (into[k] ?? 0) + n;
@@ -59,7 +61,7 @@ export type BlobStore = {
 /**
  * Deletes queued blob keys. A key counts as gone only when it was read as present, deleted, then
  * read as absent. A key never read as present stays queued, and is marked never-visible only when
- * a kept key (the control) reads as present in the same run.
+ * a kept key (the control) reads as present in the same run; it is read again a week later.
  */
 export async function deleteQueuedBlobs(db: Db, blobs: BlobStore, limit = 1000): Promise<Counts> {
   const counts: Counts = {};
@@ -70,7 +72,10 @@ export async function deleteQueuedBlobs(db: Db, blobs: BlobStore, limit = 1000):
   const controlSeen = control.length ? await blobs.exists(control[0].orchBlobKey) : null;
   if (controlSeen === false) bump('control-missing');
   const { rows } = await db.query<{ key: string }>(
-    `SELECT key FROM ${KEYS_TABLE} WHERE state = 'pending' ORDER BY "createdAt" LIMIT $1`,
+    `SELECT key FROM ${KEYS_TABLE}
+     WHERE state = 'pending'
+        OR (state = 'never-visible' AND "checkedAt" < now() - interval '${RECHECK_DAYS} days')
+     ORDER BY "createdAt" LIMIT $1`,
     [limit]
   );
   for (const { key } of rows) {

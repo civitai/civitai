@@ -416,6 +416,18 @@ describe('review vector set sweep and proof', () => {
     expect(await queuedKeys()).toEqual([{ key: 'blob-unseen', state: 'never-visible' }]);
   });
 
+  test('a never-visible key is read again later, and deleted once it is seen', async () => {
+    await image(1);
+    await rule(1, 'minor:true');
+    await reconcile(db, [1]);
+    await drainWith(orchestrator().embedder);
+    await exec(`INSERT INTO "ReviewVectorBlobDeletion" (key, state, "checkedAt")
+      VALUES ('blob-late', 'never-visible', now() - interval '8 days')`);
+    const present = new Set(['blob-1', 'blob-late']);
+    expect(await deleteQueuedBlobs(db, blobStore(present))).toEqual({ 'orch-confirmed': 1 });
+    expect(await queuedKeys()).toEqual([]);
+  });
+
   test('with no readable control, an unseen key stays pending', async () => {
     await exec(`INSERT INTO "ReviewVectorBlobDeletion" (key) VALUES ('blob-unseen')`);
     expect(await deleteQueuedBlobs(db, blobStore(new Set()))).toEqual({});
