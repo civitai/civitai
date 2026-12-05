@@ -5847,6 +5847,44 @@ export type ResourceReviewReport = {
   resourceReviewId: number;
   reportId: number;
 };
+export type ReviewVector = {
+  imageId: number;
+  userId: number;
+  /**
+   * 'open' or 'blocked'. A blocked row never holds a vector.
+   */
+  lane: string;
+  enqueuedAt: Generated<Timestamp>;
+  embeddedAt: Timestamp | null;
+  expiresAt: Timestamp | null;
+  /**
+   * The orchestrator's stored copy of the vector; moved to ReviewVectorBlobDeletion when the row goes.
+   */
+  orchBlobKey: string | null;
+  skipReason: string | null;
+  skippedAt: Timestamp | null;
+};
+export type ReviewVectorBlobDeletion = {
+  key: string;
+  createdAt: Generated<Timestamp>;
+  /**
+   * 'pending', 'never-visible' or 'aged-out'. A confirmed key is deleted from the table.
+   */
+  state: Generated<string>;
+  checkedAt: Timestamp | null;
+};
+export type ReviewVectorDay = {
+  day: Timestamp;
+  counts: Generated<unknown>;
+  lastEventAt: Timestamp | null;
+  /**
+   * The Image topic's summed high-water offset at the day's proof, to tell a quiet topic from a stalled consumer.
+   */
+  topicOffset: string | null;
+  sweepCompletedAt: Timestamp | null;
+  proofAt: Timestamp | null;
+  proofFailures: Generated<string[]>;
+};
 export type RewardsBonusEvent = {
   id: Generated<number>;
   name: string;
@@ -7688,6 +7726,9 @@ export type DB = {
   ResourceReviewHelper: ResourceReviewHelper;
   ResourceReviewReaction: ResourceReviewReaction;
   ResourceReviewReport: ResourceReviewReport;
+  ReviewVector: ReviewVector;
+  ReviewVectorBlobDeletion: ReviewVectorBlobDeletion;
+  ReviewVectorDay: ReviewVectorDay;
   RewardsBonusEvent: RewardsBonusEvent;
   Role: Role;
   RunStrategy: RunStrategy;
