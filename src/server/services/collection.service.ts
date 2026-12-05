@@ -3,6 +3,7 @@ import {
   assertMayLoosenImages,
   assertMayLoosenImagesAs,
   withheldImageIds,
+  withheldWriteRefusedError,
 } from '~/server/services/moderator-withheld.service';
 import { Prisma } from '@prisma/client';
 import { hasScanWorkflowSql } from '~/server/common/judge-rating';
@@ -1175,7 +1176,8 @@ async function notifyCollectionSubmissionReceived({
 
 /**
  * Adds or re-tags collection entries. With `withheld`, an ACCEPTED image entry is written only if
- * the image is not withheld from that moderator, read in the write itself.
+ * the image is not withheld from that moderator, read in the write itself. Returns the collections
+ * whose entry that check left out.
  */
 export function upsertCollectionItemsQuery(
   {
@@ -1191,55 +1193,60 @@ export function upsertCollectionItemsQuery(
   },
   db: typeof dbWrite = dbWrite
 ) {
-  return db.$executeRaw`
-    INSERT INTO "CollectionItem" ("collectionId", "addedById", "status", "${Prisma.raw(
-      itemKey
-    )}", "tagId")
-    SELECT
-      v."collectionId",
-      v."addedById",
-      v."status",
-      v."${Prisma.raw(itemKey)}",
-      v."tagId"
-    FROM jsonb_to_recordset(${JSON.stringify(data)}::jsonb) AS v(
-      "collectionId" INTEGER,
-      "addedById" INTEGER,
-      "status" "CollectionItemStatus",
-      "${Prisma.raw(itemKey)}" INTEGER,
-      "tagId" INTEGER
-    )
-    -- Only no tag or one of the collection's category tags is written from here. Any other tag (a
-    -- system tag, on the collection as filterableOnly or not on it at all) only reaches this as an
-    -- entry's stored tag sent back, which the update below keeps anyway, so dropping the row writes
-    -- the same; on a stale read it stops that tag landing on a new or since-cleared entry.
-    WHERE (v."tagId" IS NULL OR EXISTS (
-      SELECT 1 FROM "TagsOnCollection" tc
-      WHERE tc."collectionId" = v."collectionId"
-        AND tc."tagId" = v."tagId"
-        AND NOT tc."filterableOnly"
-    ))
-    ${
-      withheld
-        ? Prisma.raw(
-            `AND (v."status" <> 'ACCEPTED' OR ${notWithheldImageSql('v."imageId"', withheld)})`
+  return db.$queryRaw<{ collectionId: number }[]>`
+    WITH v AS MATERIALIZED (
+      SELECT r.*, ${
+        withheld
+          ? Prisma.raw(
+              `(r."status" <> 'ACCEPTED' OR ${notWithheldImageSql('r."imageId"', withheld)})`
+            )
+          : Prisma.raw('true')
+      } AS "allowed"
+      FROM jsonb_to_recordset(${JSON.stringify(data)}::jsonb) AS r(
+        "collectionId" INTEGER,
+        "addedById" INTEGER,
+        "status" "CollectionItemStatus",
+        "${Prisma.raw(itemKey)}" INTEGER,
+        "tagId" INTEGER
+      )
+    ), written AS (
+      INSERT INTO "CollectionItem" ("collectionId", "addedById", "status", "${Prisma.raw(
+        itemKey
+      )}", "tagId")
+      SELECT
+        v."collectionId",
+        v."addedById",
+        v."status",
+        v."${Prisma.raw(itemKey)}",
+        v."tagId"
+      FROM v
+      -- Only no tag or one of the collection's category tags is written from here. Any other tag (a
+      -- system tag, on the collection as filterableOnly or not on it at all) only reaches this as an
+      -- entry's stored tag sent back, which the update below keeps anyway, so dropping the row writes
+      -- the same; on a stale read it stops that tag landing on a new or since-cleared entry.
+      WHERE v."allowed" AND (v."tagId" IS NULL OR EXISTS (
+        SELECT 1 FROM "TagsOnCollection" tc
+        WHERE tc."collectionId" = v."collectionId"
+          AND tc."tagId" = v."tagId"
+          AND NOT tc."filterableOnly"
+      ))
+      ON CONFLICT ("collectionId", "${Prisma.raw(itemKey)}")
+        WHERE "${Prisma.raw(itemKey)}" IS NOT NULL
+        DO UPDATE SET "tagId" = EXCLUDED."tagId"
+        WHERE (
+          "CollectionItem"."addedById" = EXCLUDED."addedById"
+          OR "CollectionItem"."collectionId" = ANY(${managedCollectionIds}::int[])
+        ) AND (
+          "CollectionItem"."tagId" IS NULL
+          OR EXISTS (
+            SELECT 1 FROM "TagsOnCollection" tc
+            WHERE tc."collectionId" = "CollectionItem"."collectionId"
+              AND tc."tagId" = "CollectionItem"."tagId"
+              AND NOT tc."filterableOnly"
           )
-        : Prisma.empty
-    }
-    ON CONFLICT ("collectionId", "${Prisma.raw(itemKey)}")
-      WHERE "${Prisma.raw(itemKey)}" IS NOT NULL
-      DO UPDATE SET "tagId" = EXCLUDED."tagId"
-      WHERE (
-        "CollectionItem"."addedById" = EXCLUDED."addedById"
-        OR "CollectionItem"."collectionId" = ANY(${managedCollectionIds}::int[])
-      ) AND (
-        "CollectionItem"."tagId" IS NULL
-        OR EXISTS (
-          SELECT 1 FROM "TagsOnCollection" tc
-          WHERE tc."collectionId" = "CollectionItem"."collectionId"
-            AND tc."tagId" = "CollectionItem"."tagId"
-            AND NOT tc."filterableOnly"
         )
-      );
+    )
+    SELECT v."collectionId" FROM v WHERE NOT v."allowed";
   `;
 }
 
@@ -1269,6 +1276,7 @@ export async function insertAcceptedImageItemsNotWithheld(
     SELECT ${collectionId}, ${userId}, 'ACCEPTED', now(), ${userId}, ${tagId ?? null}, v."imageId"
     FROM unnest(${imageIds}::int[]) AS v("imageId")
     WHERE ${sql.raw(notWithheldImageSql('v."imageId"', { csamReview }))}
+    ON CONFLICT DO NOTHING
     RETURNING "imageId"
   `.execute(db);
   return rows.map((r) => r.imageId);
@@ -1573,7 +1581,7 @@ export const saveItemInCollections = async ({
     )
   ).filter(isDefined);
 
-  const transactions: Prisma.PrismaPromise<Prisma.BatchPayload | number>[] = [];
+  const transactions: Prisma.PrismaPromise<Prisma.BatchPayload | { collectionId: number }[]>[] = [];
   let removedCount = 0;
 
   if (data.length > 0) {
@@ -1652,7 +1660,9 @@ export const saveItemInCollections = async ({
     );
   }
 
-  await dbWrite.$transaction(transactions);
+  const [upserted] = await dbWrite.$transaction(transactions);
+  const withheldCollectionIds =
+    data.length > 0 ? (upserted as { collectionId: number }[]).map((r) => r.collectionId) : [];
   // The save has landed; a flag that cannot be written only leaves the next read on the replica.
   await Promise.all(
     touchedCollectionIds.map((id) =>
@@ -1667,6 +1677,8 @@ export const saveItemInCollections = async ({
     )
   );
   if (itemKey === 'imageId') await bustContestCollectionItemsCache([input.imageId]);
+  // Withheld between the check above and the write. Any contest entry fee is already charged.
+  if (withheldCollectionIds.length > 0) throw withheldWriteRefusedError([input.imageId as number]);
 
   if (followCollectionIds.length > 0) {
     await Promise.all(
@@ -1774,6 +1786,7 @@ export const upsertCollection = async ({
     asModerator?: boolean;
     /** `credentialViews(ctx).asOwner`, for an initial image item's visibility check. */
     ownerView: boolean;
+    csamReview?: boolean;
   };
   /** Who the editor's read showed the cover to, as for getCollectionById; the editor by default. */
   coverViewer?: { id?: number; isModerator?: boolean };
@@ -1798,6 +1811,7 @@ export const upsertCollection = async ({
     tags,
     asFolder,
     ownerView,
+    csamReview = false,
     ...collectionItem
   } = input;
   const coverOwnerId = ownerViewerId(userId, ownerView);
@@ -2277,82 +2291,87 @@ export const upsertCollection = async ({
       await assertClientKeysIssuedToCaller({ urls: [image.url], userId, site: 'collection-cover' });
   }
 
-  const collection = await dbWrite.collection.create({
-    select: {
-      id: true,
-      image: { select: { id: true, url: true, ingestion: true, type: true } },
-      name: true,
-      description: true,
-      read: true,
-      write: true,
-      availability: true,
-      userId: true,
-      mode: true,
-    },
-    data: {
-      name,
-      description,
-      nsfw,
-      read,
-      write: createWrite,
-      // The relation form, not `userId`: Prisma takes the nested `image` write only on a checked create.
-      user: { connect: { id: userId } },
-      ...(asFolder
-        ? {
-            type: null,
-            mode: CollectionMode.Folder,
-            // Keeps folders out of every collection search index without a clause in each.
-            availability: Availability.Unsearchable,
-          }
-        : { type, mode }),
-      metadata: pinnedMetadata(undefined) as Prisma.JsonObject,
-      image: !image
-        ? undefined
-        : existingCover
-        ? { connect: { id: existingCover.id } }
-        : {
-            create: {
-              ...pickClientStillImageColumns(image),
-              meta:
-                (sanitizeProvenance(image.meta as Record<string, unknown> | null | undefined) as
-                  | Prisma.JsonObject
-                  | undefined) ?? Prisma.JsonNull,
-              metadata: stripBlockProvenanceMetadata(image.metadata),
-              userId,
-              resources: undefined,
-              id: undefined,
-            },
-          },
-      contributors: {
-        create: {
-          userId,
-          permissions: [
-            CollectionContributorPermission.MANAGE,
-            CollectionContributorPermission.ADD,
-            CollectionContributorPermission.VIEW,
-          ],
-        },
+  const collection = await dbWrite.$transaction(async (tx) => {
+    const created = await tx.collection.create({
+      select: {
+        id: true,
+        image: { select: { id: true, url: true, ingestion: true, type: true } },
+        name: true,
+        description: true,
+        read: true,
+        write: true,
+        availability: true,
+        userId: true,
+        mode: true,
       },
-      // Only with an entity: an item-less row would count toward itemCount and the per-user cap.
-      ...(hasInitialItem && {
-        items: { create: { ...collectionItem, imageId, addedById: userId } },
-      }),
-      tags: tags
-        ? {
-            create: tags.map((tag) => {
-              const name = tag.name.toLowerCase().trim();
-              return {
-                tag: {
-                  connectOrCreate: {
-                    where: { name },
-                    create: { name, target: [TagTarget.Collection] },
+      data: {
+        name,
+        description,
+        nsfw,
+        read,
+        write: createWrite,
+        // The relation form, not `userId`: Prisma takes the nested `image` write only on a checked create.
+        user: { connect: { id: userId } },
+        ...(asFolder
+          ? {
+              type: null,
+              mode: CollectionMode.Folder,
+              // Keeps folders out of every collection search index without a clause in each.
+              availability: Availability.Unsearchable,
+            }
+          : { type, mode }),
+        metadata: pinnedMetadata(undefined) as Prisma.JsonObject,
+        image: !image
+          ? undefined
+          : existingCover
+          ? { connect: { id: existingCover.id } }
+          : {
+              create: {
+                ...pickClientStillImageColumns(image),
+                meta:
+                  (sanitizeProvenance(image.meta as Record<string, unknown> | null | undefined) as
+                    | Prisma.JsonObject
+                    | undefined) ?? Prisma.JsonNull,
+                metadata: stripBlockProvenanceMetadata(image.metadata),
+                userId,
+                resources: undefined,
+                id: undefined,
+              },
+            },
+        contributors: {
+          create: {
+            userId,
+            permissions: [
+              CollectionContributorPermission.MANAGE,
+              CollectionContributorPermission.ADD,
+              CollectionContributorPermission.VIEW,
+            ],
+          },
+        },
+        // Only with an entity: an item-less row would count toward itemCount and the per-user cap.
+        ...(hasInitialItem && {
+          items: { create: { ...collectionItem, imageId, addedById: userId } },
+        }),
+        tags: tags
+          ? {
+              create: tags.map((tag) => {
+                const name = tag.name.toLowerCase().trim();
+                return {
+                  tag: {
+                    connectOrCreate: {
+                      where: { name },
+                      create: { name, target: [TagTarget.Collection] },
+                    },
                   },
-                },
-              };
-            }),
-          }
-        : undefined,
-    },
+                };
+              }),
+            }
+          : undefined,
+      },
+    });
+    // The first item is ACCEPTED; read after the insert, so a withhold since the checks above rolls it back.
+    if (isModerator && imageId) await assertMayLoosenImages([imageId], { csamReview });
+    return created;
   });
 
   await userCollectionCountCache.refresh(userId);
@@ -3510,8 +3529,19 @@ export const updateCollectionItemsStatus = async ({
         })
       : [];
 
+  let written = priorItems;
   if (collectionItemIds.length > 0) {
-    await dbWrite.$executeRaw`
+    // A person's accept only: the AI review leaves its withheld entries out above.
+    const fence =
+      status === CollectionItemStatus.ACCEPTED && !isSystem
+        ? Prisma.raw(
+            `AND ${notWithheldImageSql(
+              '"CollectionItem"."imageId"',
+              isModerator ? { csamReview } : { csamReview: false }
+            )}`
+          )
+        : Prisma.empty;
+    const updated = await dbWrite.$queryRaw<{ id: number }[]>`
       UPDATE "CollectionItem"
       SET "reviewedById" = ${userId},
       "reviewedAt" = ${new Date()},
@@ -3520,18 +3550,22 @@ export const updateCollectionItemsStatus = async ({
       "rejectionReason" = ${persistedReason}::"CollectionItemRejectionReason",
       "rejectionDetail" = ${persistedDetail}
       WHERE "collectionId" = ${collectionId} AND "id" IN (${Prisma.join(collectionItemIds)})
+        ${fence}
+      RETURNING id
     `;
-    await bustContestCollectionItemsCacheForItems(collectionItemIds);
+    const updatedIds = new Set(updated.map((r) => r.id));
+    written = priorItems.filter((item) => updatedIds.has(item.id));
+    await bustContestCollectionItemsCacheForItems([...updatedIds]);
   }
 
-  if (priorItems.length > 0) {
+  if (written.length > 0) {
     const notificationType =
       status === CollectionItemStatus.ACCEPTED
         ? 'collection-item-accepted'
         : 'collection-item-rejected';
 
     await Promise.all(
-      priorItems.map(async (item) => {
+      written.map(async (item) => {
         // A re-reject rewrites the stored reason, so "same status" alone is not a no-op: without
         // the copy comparison the row would end up disagreeing with the sentence the submitter read.
         const isNoop =

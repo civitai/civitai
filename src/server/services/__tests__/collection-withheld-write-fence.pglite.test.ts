@@ -107,17 +107,17 @@ describe('saveItemInCollections, a moderator saving an image', () => {
     );
 
   it('leaves out an ACCEPTED entry for the withheld image', async () => {
-    await upsert('ACCEPTED', false);
+    expect(await upsert('ACCEPTED', false)).toEqual([{ collectionId: COLLECTION }]);
     expect(await entries()).toEqual([{ imageId: CLEAN, status: 'ACCEPTED' }]);
   });
 
   it('writes it for a moderator with the grant', async () => {
-    await upsert('ACCEPTED', true);
+    expect(await upsert('ACCEPTED', true)).toEqual([]);
     expect(await entries()).toHaveLength(2);
   });
 
   it('writes a REVIEW entry, which shows nothing', async () => {
-    await upsert('REVIEW', false);
+    expect(await upsert('REVIEW', false)).toEqual([]);
     expect(await entries()).toHaveLength(2);
   });
 });
