@@ -184,7 +184,7 @@ async function isVersionOfSameOwnedModel(
 // stops qualifying its files' urls.
 async function isUrlOfOwnedLiveFile(url: string, userId: number) {
   const file = await dbWrite.modelFile.findFirst({
-    where: { url, replacedAt: null, modelVersion: { model: { userId } } },
+    where: { url, replacedAt: null, deletedAt: null, modelVersion: { model: { userId } } },
     select: { id: true },
   });
   return !!file;

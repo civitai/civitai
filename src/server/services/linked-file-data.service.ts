@@ -13,7 +13,7 @@ export async function getLinkedFileData(links: { fileId: number; modelVersionId:
   if (links.length === 0) return byId;
   const linked = new Set(links.map((l) => `${l.fileId}:${l.modelVersionId}`));
   const files = await dbRead.modelFile.findMany({
-    where: { id: { in: [...new Set(links.map((l) => l.fileId))] } },
+    where: { id: { in: [...new Set(links.map((l) => l.fileId))] }, deletedAt: null },
     select: {
       id: true,
       modelVersionId: true,

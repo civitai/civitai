@@ -401,6 +401,42 @@ func TestLoadServeUserCreatorDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_USER_CREATOR_SERVE_SSR is off unless set to a true value, and apart from the public route's
+// FEED_GO_SERVE_USER_CREATOR (DESIGN.md §26.5).
+func TestLoadUserCreatorServeSSRDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_SERVE_USER_CREATOR", "true")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_USER_CREATOR_SERVE_SSR", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.UserCreatorServeSSR != want {
+			t.Errorf("FEED_GO_USER_CREATOR_SERVE_SSR=%q -> %v, want %v", in, c.UserCreatorServeSSR, want)
+		}
+	}
+}
+
+// FEED_GO_HIDDEN_PREFS_SERVE_SSR is off unless set to a true value (DESIGN.md §27).
+func TestLoadHiddenPrefsServeSSRDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_HIDDEN_PREFS_SERVE_SSR", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.HiddenPrefsServeSSR != want {
+			t.Errorf("FEED_GO_HIDDEN_PREFS_SERVE_SSR=%q -> %v, want %v", in, c.HiddenPrefsServeSSR, want)
+		}
+	}
+}
+
 // FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN is off unless set to a true value, and apart from
 // FEED_GO_RESOURCE_SELECT_SERVE (DESIGN.md §23.6).
 func TestLoadResourceSelectServeOfficialPinDefaultsOff(t *testing.T) {

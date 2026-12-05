@@ -34,6 +34,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
+	"github.com/civitai/civitai/apps/feed-go/internal/hiddenprefs"
 	"github.com/civitai/civitai/apps/feed-go/internal/homeblock"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
@@ -442,6 +443,17 @@ type Server struct {
 	// public route. Off, every request there is the `user-creator-off` fallback (proxied to the Node app)
 	// before anything is computed or a serve slot taken.
 	ServeUserCreator bool
+	// HiddenPrefs answers `hiddenPreferences.getHidden` on the SSR serve endpoint with HiddenPrefsServeSSR
+	// (hiddenprefs.go); nil (or no Cache) = every request there is `hidden-prefs-unconfigured`.
+	HiddenPrefs *hiddenprefs.Deps
+	// HiddenPrefsServeSSR is FEED_GO_HIDDEN_PREFS_SERVE_SSR (default off): answer the SSR serve endpoint
+	// `/internal/serve/hiddenPreferences.getHidden`. Off, every request there is the
+	// `hidden-prefs-ssr-off` hand-back before anything is read or a serve slot taken.
+	HiddenPrefsServeSSR bool
+	// UserCreatorServeSSR is FEED_GO_USER_CREATOR_SERVE_SSR (default off): answer the SSR serve endpoint
+	// `/internal/serve/user.getCreator` (ssr_serve.go). Off, every request there is the
+	// `user-creator-ssr-off` hand-back before anything is read or a serve slot taken.
+	UserCreatorServeSSR bool
 	// CommentSection serves the public `commentv3.getSection` route with ServeCommentSection
 	// (commentv3.go); nil = every request there is the `comment-section-unconfigured` fallback.
 	CommentSection *commentv3.Deps
@@ -811,6 +823,8 @@ type Server struct {
 	computeCommentSectionFn func(context.Context, *http.Request) (*computed, error)
 	// computeUserCreatorFn replaces computeUserCreator (tests only).
 	computeUserCreatorFn func(context.Context, *http.Request) (*computed, error)
+	// computeHiddenPrefsFn replaces computeHiddenPrefs (tests only).
+	computeHiddenPrefsFn func(context.Context, *http.Request) (*computed, error)
 	// computeRemixVisibilityFn replaces computeRemixVisibility (tests only).
 	computeRemixVisibilityFn func(context.Context, *http.Request) (*computed, error)
 	// computeResourceSelectFn replaces computeResourceSelect (tests only).

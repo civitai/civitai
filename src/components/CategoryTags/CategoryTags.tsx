@@ -32,7 +32,8 @@ export function CategoryTags({
   // resource-select modal opens over /models, so `selected ?? tagQuery` would let the
   // page's `?tag=` light up a chip the modal has not actually filtered on.
   const controlled = !!setSelected;
-  const _tag = controlled ? selected : tagQuery;
+  // Several tags in `?tag=` are no one category, nor All: '' names no chip.
+  const _tag = controlled ? selected : Array.isArray(tagQuery) ? '' : tagQuery;
   const _setTag = setSelected ?? handleSetTag;
 
   // This bar identifies a category by NAME — `?tag=` carries the name, not the id — so the

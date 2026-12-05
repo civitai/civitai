@@ -25,6 +25,7 @@ import { areOrnamentNotesOn, countOrnaments, isTreeLineOn, shipsAt } from './tre
 import { treeFarmLineTopic } from '~/shared/utils/tree-farm-live';
 import { lineTopicId, sendLineChanged } from './live';
 import { ornamentOnImageSql, utcDayStartSql } from './ornament-row';
+import { getOrnamentScale } from './ornament-scale';
 import { ACTIVE_TREE_RECIPE, recipeLabel } from './recipes';
 import type { SkyBand } from '~/shared/utils/north-pole-time';
 import {
@@ -631,6 +632,7 @@ export async function getLine() {
     capacity: TREE_CAPACITY,
     liveTopic: await liveLineTopic(),
     notesEnabled: areOrnamentNotesOn(),
+    ornamentScale: await getOrnamentScale(),
     northPole: { ...northPoleClock(), band: skyBandAt(), timeZone: NORTH_POLE_TIME_ZONE },
     treesShipped: line.treesShipped,
     trees: line.trees.map((t) => ({

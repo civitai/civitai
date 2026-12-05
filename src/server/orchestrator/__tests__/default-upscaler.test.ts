@@ -31,6 +31,7 @@ describe('default upscaler', () => {
       } as Parameters<typeof createStableDiffusionInput>[0],
       {
         airs: { getOrThrow: (id: number) => `urn:air:test:${id}` },
+        user: { id: 1, isModerator: false, isMember: false },
         baseStepIndex: 0,
       } as Parameters<typeof createStableDiffusionInput>[1]
     );

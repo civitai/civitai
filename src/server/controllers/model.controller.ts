@@ -40,6 +40,7 @@ import {
   countSuggestedResourcesViaKysely,
   readModelPagePostsViaKysely,
   readOwnerSettingsViaKysely,
+  type ModelPagePostsInput,
 } from '~/server/services/hot-reads-3.reads';
 import { getDbWithoutLag, getKyselyWithoutLag } from '~/server/db/db-lag-helpers';
 import { readModelMetaViaKysely } from '~/server/services/hot-reads-5.reads';
@@ -130,6 +131,14 @@ import { getArticles } from '~/server/services/article.service';
 import { imageForViewer } from '~/shared/utils/image-blocked';
 import { getCollectionItemCount } from '~/server/services/collection.service';
 import { hasEntityAccess } from '~/server/services/common.service';
+import {
+  getModelVersionAccessPermissions,
+  getModelVersionsAccessPermissions,
+} from '~/server/services/model-version-access.service';
+import {
+  holdsDownloadGrant,
+  isVersionDownloadableFor,
+} from '~/shared/utils/model-version-download';
 import { getDownloadFilename, getFilesByEntity } from '~/server/services/file.service';
 import { getImagesForModelVersion } from '~/server/services/image.service';
 import {
@@ -349,7 +358,10 @@ export const getModelHandler = async ({
     );
     const modelVersionIds = filteredVersions.map((version) => version.id);
     const { kyselyRead } = await loadKyselyDb();
-    const postsInput = { modelVersionIds, userId: model.user.id };
+    // Owners and moderators see every owner post on the versions; anyone else only published ones.
+    const postsInput: ModelPagePostsInput = isOwner
+      ? { modelVersionIds, userId: model.user.id }
+      : { modelVersionIds, userId: model.user.id, publishedOnly: true };
     // `model-getbyid-skip-owner-posts` on: a viewer who is neither the owner nor a moderator gets
     // `posts: []` on every version without the read — every reader of the field is owner/mod-only.
     const skipOwnerPosts =
@@ -395,6 +407,16 @@ export const getModelHandler = async ({
       isModerator: ctx.user?.isModerator,
       userId: ctx.user?.id,
     });
+
+    const heldPermissionsByVersion =
+      ctx.user &&
+      !isOwner &&
+      filteredVersions.some((x) => x.usageControl !== ModelUsageControl.Download)
+        ? await getModelVersionsAccessPermissions(
+            ctx.user.id,
+            filteredVersions.map((x) => x.id)
+          )
+        : new Map<number, number>();
 
     const monetizationByVersion = await getViewerMonetization({
       versions: filteredVersions.map((x) => ({
@@ -479,7 +501,12 @@ export const getModelHandler = async ({
       const earlyAccessDeadline = paidAccessGated ? paidAccess?.endsAt ?? undefined : undefined;
 
       const entityAccessForVersion = entityAccess.find((x) => x.entityId === version.id);
-      const isDownloadable = version.usageControl === ModelUsageControl.Download || isOwner;
+      const viewerHoldsDownload = holdsDownloadGrant(heldPermissionsByVersion.get(version.id) ?? 0);
+      const isDownloadable = isVersionDownloadableFor({
+        usageControl: version.usageControl,
+        isOwnerOrMod: isOwner,
+        holdsDownload: viewerHoldsDownload,
+      });
       const canDownload =
         isDownloadable &&
         model.mode !== ModelModifier.Archived &&
@@ -557,6 +584,7 @@ export const getModelHandler = async ({
         paidAccess: toModelVersionPaidAccessDto(paidAccess, sale),
         donationGoal: eaDonationGoal ? { goalAmount: eaDonationGoal.goalAmount } : null,
         canDownload,
+        viewerHoldsDownload,
         canGenerate,
         // Raw flags are mod-only — they also carry payout/licensing state that
         // isn't public. `...version` spreads the real value in, so overwrite it
@@ -1411,8 +1439,17 @@ export const getDownloadCommandHandler = async ({
       throw throwNotFoundError();
 
     const isOwner = ctx.user?.id === modelVersion.model.userId;
+    const isOwnerOrMod = isOwner || !!ctx.user?.isModerator;
     const isDownloadable =
-      modelVersion.usageControl === ModelUsageControl.Download || isOwner || ctx.user?.isModerator;
+      modelVersion.usageControl === ModelUsageControl.Download ||
+      isOwnerOrMod ||
+      isVersionDownloadableFor({
+        usageControl: modelVersion.usageControl,
+        isOwnerOrMod,
+        holdsDownload: holdsDownloadGrant(
+          await getModelVersionAccessPermissions(ctx.user.id, modelVersion.id)
+        ),
+      });
 
     if (!isDownloadable) {
       throw throwAuthorizationError();
@@ -1691,7 +1728,7 @@ export const getMyTrainingModelsHandler = async ({
             sizeKB: true,
             dataPurged: true,
           },
-          where: { type: { equals: 'Training Data' } },
+          where: { type: { equals: 'Training Data' }, deletedAt: null },
         },
       },
     });
