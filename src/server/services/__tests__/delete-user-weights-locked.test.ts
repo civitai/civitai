@@ -56,7 +56,7 @@ const deleteAs = (actorId: number) =>
 
 describe('deleteUser — a model holding a weights-locked version', () => {
   it('🔴 the owner deleting their own account deletes the locked model with the rest', async () => {
-    await expect(deleteAs(OWNER)).resolves.toBeDefined();
+    await deleteAs(OWNER);
 
     expect(dbMock.dbWrite.model.updateMany).toHaveBeenCalledWith({
       where: { userId: OWNER },

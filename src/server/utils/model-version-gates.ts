@@ -39,3 +39,6 @@ export async function getVersionEarlyAccess(modelVersionId: number) {
 /** Check before any access exception: the lock refuses moderators, the owner and buyers too. */
 export const isVersionWeightsLocked = (version: { flags: number }) =>
   isWeightsLocked(version.flags);
+
+export const WEIGHTS_LOCKED_REPLACE_REFUSAL =
+  "This version's weights are locked, so its files can't be replaced until a moderator unlocks them.";

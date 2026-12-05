@@ -5,7 +5,7 @@ vi.mock('~/server/services/model-version.service', () => ({ addLinkedComponent: 
 
 import { processDedupePairs } from '~/server/jobs/dedupe-official-uploads';
 import { constants } from '~/server/common/constants';
-import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
+import { WEIGHTS_LOCKED_REPLACE_REFUSAL } from '~/server/utils/model-version-gates';
 
 const OFFICIAL = constants.system.officialUserId;
 
@@ -21,7 +21,6 @@ describe('processDedupePairs', () => {
     canonicalModelId: 7,
     canonicalModelName: 'Boogu VAE',
     canonicalVersionName: 'v1',
-    hostVersionFlags: 0,
   };
 
   it('links each host onto the official canonical and reclaims its bytes', async () => {
@@ -39,11 +38,16 @@ describe('processDedupePairs', () => {
     );
   });
 
-  it('🔴 skips and counts a host on a weights-locked version, and keeps going', async () => {
-    const locked = { ...pair, hostVersionId: 11, hostVersionFlags: ModelVersionFlag.WeightsLocked };
-    const result = await processDedupePairs([locked, pair], 10);
-    expect(mockAddLinked).toHaveBeenCalledTimes(1);
-    expect(mockAddLinked).toHaveBeenCalledWith(expect.objectContaining({ id: 10 }));
+  it('🔴 asks for the housekeeping lock check on every replace', async () => {
+    await processDedupePairs([pair], 10);
+    expect(mockAddLinked).toHaveBeenCalledWith(expect.objectContaining({ housekeeping: true }));
+  });
+
+  it('counts a lock refusal as skipped, not failed, and keeps going', async () => {
+    mockAddLinked.mockImplementation(async ({ id }: { id: number }) => {
+      if (id === 11) throw new Error(WEIGHTS_LOCKED_REPLACE_REFUSAL);
+    });
+    const result = await processDedupePairs([{ ...pair, hostVersionId: 11 }, pair], 10);
     expect(result).toMatchObject({ linked: 1, failed: 0, skippedLocked: 1 });
   });
 

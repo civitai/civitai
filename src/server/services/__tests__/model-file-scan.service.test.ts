@@ -2592,6 +2592,7 @@ describe('model-file-scan.service', () => {
           componentType: 'VAE',
           userId: OFFICIAL,
           isModerator: true,
+          housekeeping: true,
         })
       );
     });

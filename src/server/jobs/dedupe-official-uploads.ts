@@ -6,10 +6,8 @@ import { inferComponentType } from '~/server/utils/model-helpers';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { logToAxiom } from '~/server/logging/client';
 import { primaryModelFileTypes } from '~/utils/file-display-helpers';
-import {
-  isWeightsLocked,
-  ModelVersionFlag,
-} from '~/shared/constants/model-version-flags.constants';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
+import { WEIGHTS_LOCKED_REPLACE_REFUSAL } from '~/server/utils/model-version-gates';
 import { createJob, getJobDate } from './job';
 
 const OFFICIAL_USER_ID = constants.system.officialUserId;
@@ -33,7 +31,6 @@ export type DedupePair = {
   canonicalModelId: number;
   canonicalModelName: string;
   canonicalVersionName: string;
-  hostVersionFlags: number;
 };
 
 // Official files scanned since `since`, joined to every non-official published
@@ -64,8 +61,7 @@ export async function findOfficialDedupePairs(since: Date, limit: number): Promi
            c.canonical_version_id   AS "canonicalVersionId",
            c.canonical_model_id     AS "canonicalModelId",
            c.canonical_model_name   AS "canonicalModelName",
-           c.canonical_version_name AS "canonicalVersionName",
-           hv.flags                 AS "hostVersionFlags"
+           c.canonical_version_name AS "canonicalVersionName"
     FROM canonical c
     JOIN "ModelFileHash" hh ON hh.hash = c.hash AND hh.type = 'SHA256'
     JOIN "ModelFile" h ON h.id = hh."fileId"
@@ -110,22 +106,6 @@ export async function processDedupePairs(pairs: DedupePair[], concurrency: numbe
     for (const pair of group) {
       const componentType = inferComponentType(pair.hostType);
       if (!componentType) continue;
-      // Housekeeping, not a moderator's remedy: a replaced file is purged, and the lock keeps its files.
-      // The query already leaves locked hosts out; this catches a lock set since it ran.
-      if (isWeightsLocked(pair.hostVersionFlags)) {
-        skippedLocked++;
-        logToAxiom(
-          {
-            type: 'info',
-            name: 'dedupe-official-uploads',
-            message: 'skipped a host on a weights-locked version',
-            hostFileId: pair.hostFileId,
-            hostVersionId: pair.hostVersionId,
-          },
-          'webhooks'
-        );
-        continue;
-      }
       try {
         await addLinkedComponent({
           id: pair.hostVersionId,
@@ -139,9 +119,25 @@ export async function processDedupePairs(pairs: DedupePair[], concurrency: numbe
           isRequired: true,
           userId: OFFICIAL_USER_ID,
           isModerator: true,
+          housekeeping: true,
         });
         linked++;
       } catch (e) {
+        // The query leaves locked hosts out; a lock set since it ran is refused here.
+        if ((e as Error).message === WEIGHTS_LOCKED_REPLACE_REFUSAL) {
+          skippedLocked++;
+          logToAxiom(
+            {
+              type: 'info',
+              name: 'dedupe-official-uploads',
+              message: 'skipped a host on a weights-locked version',
+              hostFileId: pair.hostFileId,
+              hostVersionId: pair.hostVersionId,
+            },
+            'webhooks'
+          );
+          continue;
+        }
         failed++;
         logToAxiom(
           {

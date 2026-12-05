@@ -482,6 +482,7 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
           isRequired: true,
           userId: constants.system.officialUserId,
           isModerator: true,
+          housekeeping: true,
         });
       }
     } catch (e) {

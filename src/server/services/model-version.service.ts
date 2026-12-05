@@ -184,6 +184,7 @@ import {
 } from '~/server/utils/errorHandling';
 import { assertNoFailedScanFiles } from '~/server/utils/failed-scan';
 import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
+import { WEIGHTS_LOCKED_REPLACE_REFUSAL } from '~/server/utils/model-version-gates';
 import {
   assertFileTypeChangeAllowed,
   assertFormatChangeAllowed,
@@ -3478,7 +3479,12 @@ export const setLinkedComponents = async ({ id, components }: SetLinkedComponent
 };
 
 export const addLinkedComponent = async (
-  input: AddLinkedComponentInput & { userId: number; isModerator?: boolean }
+  input: AddLinkedComponentInput & {
+    userId: number;
+    isModerator?: boolean;
+    /** A system job's storage dedupe, not a moderator's remedy: the weights lock refuses it. */
+    housekeeping?: boolean;
+  }
 ) => {
   const { userId, isModerator } = input;
 
@@ -3555,7 +3561,8 @@ export const addLinkedComponent = async (
   // replaceFileId can't leave a dangling pointer: it must live on the version
   // being edited and must not be a primary model file (never delete weights).
   if (input.replaceFileId != null) {
-    const replaceFile = await dbRead.modelFile.findUnique({
+    // primary: a lock set since the caller looked must still refuse.
+    const replaceFile = await dbWrite.modelFile.findUnique({
       where: { id: input.replaceFileId },
       select: { modelVersionId: true, type: true, modelVersion: { select: { flags: true } } },
     });
@@ -3572,13 +3579,9 @@ export const addLinkedComponent = async (
         code: 'BAD_REQUEST',
         message: 'Cannot replace a primary model or training-data file',
       });
-    // A replaced file is later purged, so replacing is a removal. The lock never blocks a moderator's removal.
-    if (!isModerator && isWeightsLocked(replaceFile.modelVersion.flags))
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message:
-          "This version's weights are locked, so its files can't be replaced until a moderator unlocks them.",
-      });
+    // A replaced file is later purged, so replacing is a removal.
+    if ((!isModerator || input.housekeeping) && isWeightsLocked(replaceFile.modelVersion.flags))
+      throw new TRPCError({ code: 'BAD_REQUEST', message: WEIGHTS_LOCKED_REPLACE_REFUSAL });
   }
 
   const settings = {

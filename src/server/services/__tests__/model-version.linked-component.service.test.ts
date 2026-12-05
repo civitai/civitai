@@ -68,6 +68,7 @@ vi.mock('~/server/services/paid-access.service', () => ({
 }));
 
 import { addLinkedComponent } from '~/server/services/model-version.service';
+import { WEIGHTS_LOCKED_REPLACE_REFUSAL } from '~/server/utils/model-version-gates';
 import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
@@ -199,10 +200,12 @@ describe('addLinkedComponent with replaceFileId (dedup / byte reclaim)', () => {
     modelVersion: { flags: ModelVersionFlag.WeightsLocked },
   };
 
-  const findUniqueByFile = (files: Record<number, unknown>) =>
-    mockDbRead.modelFile.findUnique.mockImplementation(({ where }: { where: { id: number } }) =>
-      Promise.resolve(files[where.id] ?? null)
-    );
+  // The replaced file is read from the primary, the linked file from a replica.
+  const findUniqueByFile = (files: Record<number, unknown>) => {
+    const byId = ({ where }: { where: { id: number } }) => Promise.resolve(files[where.id] ?? null);
+    mockDbRead.modelFile.findUnique.mockImplementation(byId);
+    mockDbWrite.modelFile.findUnique.mockImplementation(byId);
+  };
 
   it('deletes the redundant local file after the link is created', async () => {
     findUniqueByFile({ 555: ownFile, 888: replaceFile });
@@ -251,6 +254,22 @@ describe('addLinkedComponent with replaceFileId (dedup / byte reclaim)', () => {
     await expect(
       addLinkedComponent({ ...baseInput, targetFileId: 555, replaceFileId: 888 })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mockMarkReplaced).not.toHaveBeenCalled();
+    expect(mockDbWrite.recommendedResource.create).not.toHaveBeenCalled();
+  });
+
+  it("🔴 refuses a system job's housekeeping replace on a locked version, moderator rights notwithstanding", async () => {
+    findUniqueByFile({ 555: ownFile, 888: { ...lockedReplaceFile } });
+
+    await expect(
+      addLinkedComponent({
+        ...baseInput,
+        isModerator: true,
+        housekeeping: true,
+        targetFileId: 555,
+        replaceFileId: 888,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: WEIGHTS_LOCKED_REPLACE_REFUSAL });
     expect(mockMarkReplaced).not.toHaveBeenCalled();
     expect(mockDbWrite.recommendedResource.create).not.toHaveBeenCalled();
   });

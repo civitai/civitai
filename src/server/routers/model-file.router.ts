@@ -85,7 +85,7 @@ function versionModel(data: VersionFiles, modelVersionId: number) {
         where: { id: modelVersionId },
         select: { flags: true, model: { select: { userId: true, status: true, mode: true } } },
       })
-      .then((version) => version && { ...version.model, flags: version.flags });
+      .then((version) => (version ? { ...version.model, flags: version.flags } : undefined));
   if (!data) return read();
   let pending = versionModelByResponse.get(data);
   if (!pending) {
