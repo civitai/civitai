@@ -282,7 +282,10 @@ const TIMED_OUT = Symbol('settings bootstrap timed out');
 let parsedBootstrapHost: { baseUrl: string | undefined; host: string } | undefined;
 function bootstrapHost(): string {
   const baseUrl = process.env.NEXTAUTH_URL_INTERNAL ?? clientEnv.NEXT_PUBLIC_BASE_URL;
-  if (parsedBootstrapHost?.baseUrl === baseUrl) return parsedBootstrapHost.host;
+  // Not `parsedBootstrapHost?.baseUrl === baseUrl`: with no base URL and nothing parsed yet, that
+  // compares `undefined` with `undefined`.
+  if (parsedBootstrapHost && parsedBootstrapHost.baseUrl === baseUrl)
+    return parsedBootstrapHost.host;
   let host: string;
   try {
     host = new URL(SETTINGS_BOOTSTRAP_PATH, baseUrl).host;
