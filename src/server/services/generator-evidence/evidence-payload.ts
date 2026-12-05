@@ -5,7 +5,10 @@ import type {
   GeneratorEvidenceDetails,
   StoredEvidenceJob,
 } from '~/server/services/generator-evidence/evidence-meta';
-import { EVIDENCE_MEDIA_TYPES } from '~/server/services/generator-evidence/evidence-meta';
+import {
+  EVIDENCE_MEDIA_TYPES,
+  holdsCopyStatus,
+} from '~/server/services/generator-evidence/evidence-meta';
 import { escapeXml, xmlSafe, xmlText } from '~/server/services/ncmec-xml';
 import type { StoredEvidenceBlob } from '~/server/services/generator-evidence/preserve-blob';
 
@@ -196,7 +199,32 @@ export function evidenceReportInfo(details: GeneratorEvidenceDetails) {
     counts.external &&
       `${counts.external} input file(s) came from another source and are not attached.`,
     counts.excluded && EXCLUDED_FILES_NOTICE,
+    ...details.generatedImages.map(unretrievedInputsLine),
   ].filter((line): line is string => !!line);
+}
+
+/**
+ * One line for a generation workflow whose input files were not all retrieved. The wording is fixed:
+ * facts only, no reason. A line that would not be true of the workflow is not written.
+ */
+function unretrievedInputsLine(job: StoredEvidenceJob) {
+  if (job.source !== 'workflow' || !job.storedInputs || job.storedInputs === 'from-manifest')
+    return null;
+  const id = job.workflowId ?? job.jobId;
+  const retrieved = new Set(
+    job.blobs.flatMap((blob) =>
+      blob.role === 'input' && holdsCopyStatus(blob.status) ? [blob.blobId] : []
+    )
+  ).size;
+  const missing = new Set(job.missingInputs ?? []).size;
+  if (missing)
+    return `Generation workflow ${id}: ${retrieved} of ${
+      retrieved + missing
+    } input files were retrieved when this report was prepared; the rest were not.`;
+  if (retrieved || job.storedInputs === 'from-manifest-partial') return null;
+  return job.storedInputs === 'not-confirmed-no-run-counts'
+    ? `Generation workflow ${id}: its input files were not retrieved when this report was prepared.`
+    : `Generation workflow ${id}: no record of its input files was found when this report was prepared.`;
 }
 
 export type VerifiedEvidence =
