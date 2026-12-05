@@ -191,7 +191,9 @@ async function resolveActor(
     };
   }
 
-  const session = await getServerAuthSession({ req, res });
+  // `defer`: the moderator flag as the credential's user holds it, so a moderator's scoped key is
+  // refused for its credential (fullCredential) rather than as a non-moderator.
+  const session = await getServerAuthSession({ req, res, scope: 'defer' });
   if (!session?.user) return { status: 401, error: 'Not signed in' };
   return {
     actor: session.user as SessionUser,
