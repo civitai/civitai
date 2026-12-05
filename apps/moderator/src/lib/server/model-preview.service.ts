@@ -1,14 +1,8 @@
 import { sql } from 'kysely';
 import { dbRead } from './db';
 import { cappedText } from './html-to-text';
-import {
-  type ModelFile,
-  getCurrentFiles,
-  getModel,
-  getReports,
-  getTags,
-  getVersions,
-} from './model-lookup.service';
+import { getCurrentFiles, type ModelFile } from './model-files.service';
+import { getModel, getReports, getTags, getVersions } from './model-lookup.service';
 
 /**
  * Enough of a reported model to judge the report from the reports panel: what the model page shows
