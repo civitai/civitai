@@ -68,7 +68,8 @@ The `tree-farm-boards` job writes all three counts to Redis every 2 minutes. "Ow
 Tree Farm ornaments from any source. Ornaments withheld from the shop or rated off the trees are
 left out of the count and the shelf. Players excluded from leaderboards are not listed. All three
 sorts list the same players, everyone opted in who owns or has placed an ornament, with 0 for a
-count they lack. If the owned count fails, the job keeps the last owned counts.
+count they lack. If the owned count fails, the job keeps the last owned counts of players who
+placed an ornament, and owners who placed none drop off until it recovers.
 
 Listing is opt-in, as on the team rosters: `treeFarm.setRosterOptIn` writes
 `settings.eventRosterOptIn[treefarm2026]`, and `treeFarm.getMyRosterOptIn` reads it back. An
