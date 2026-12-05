@@ -24,8 +24,9 @@ import (
 // ServeStickerPlacements (FEED_GO_SERVE_STICKER_PLACEMENTS; ServeStickerPlacementsHTTP), and
 // `tag.getVotableTags`, the same behind ServeVotableTags (FEED_GO_SERVE_VOTABLE_TAGS; ServeVotableTagsHTTP), and
 // `user.getEngagedModelsByIds`, the same behind ServeEngagedModels (FEED_GO_SERVE_ENGAGED_MODELS;
-// ServeEngagedModelsHTTP), and `user.checkNotifications`, the same behind ServeCheckNotifications
-// (FEED_GO_SERVE_CHECK_NOTIFICATIONS; ServeCheckNotificationsHTTP). With V1Fallback set (FEED_GO_V1_FALLBACK_URL), also
+// ServeEngagedModelsHTTP), `modelVersion.donationGoal`, the same behind ServeDonationGoal
+// (FEED_GO_SERVE_DONATION_GOAL; ServeDonationGoalHTTP), and `user.checkNotifications`, the same behind
+// ServeCheckNotifications (FEED_GO_SERVE_CHECK_NOTIFICATIONS; ServeCheckNotificationsHTTP). With V1Fallback set (FEED_GO_V1_FALLBACK_URL), also
 // `GET /api/v1/models` and everything under `/api/v1/models/`, computed only with ServeV1Models
 // (FEED_GO_SERVE_V1_MODELS), else proxied to V1Fallback; without it those paths are not routed here.
 // With V1ImagesFallback set (FEED_GO_V1_IMAGES_FALLBACK_URL; V1Fallback alone does not mount it),
@@ -87,6 +88,7 @@ func publicRoutes(s *Server) []publicRoute {
 		{"/api/trpc/" + ProcedureStickerPlacements, s.countTRPCEntry(EndpointStickerPlacements, http.HandlerFunc(s.ServeStickerPlacementsHTTP))},
 		{"/api/trpc/" + ProcedureVotableTags, s.countTRPCEntry(EndpointVotableTags, http.HandlerFunc(s.ServeVotableTagsHTTP))},
 		{"/api/trpc/" + ProcedureEngagedModels, s.countTRPCEntry(EndpointEngagedModels, http.HandlerFunc(s.ServeEngagedModelsHTTP))},
+		{"/api/trpc/" + ProcedureDonationGoal, s.countTRPCEntry(EndpointDonationGoal, http.HandlerFunc(s.ServeDonationGoalHTTP))},
 		{"/api/trpc/" + ProcedureCheckNotifications, s.countTRPCEntry(EndpointCheckNotifications, http.HandlerFunc(s.ServeCheckNotificationsHTTP))},
 	}
 	// In eval mode every route is mounted, its upstream or not: the stub never dials one (handBack), and

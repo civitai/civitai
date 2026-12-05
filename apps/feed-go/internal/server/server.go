@@ -33,6 +33,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/config"
 	"github.com/civitai/civitai/apps/feed-go/internal/dbpool"
 	"github.com/civitai/civitai/apps/feed-go/internal/devalue"
+	"github.com/civitai/civitai/apps/feed-go/internal/donationgoal"
 	"github.com/civitai/civitai/apps/feed-go/internal/engagedmodels"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
@@ -491,6 +492,14 @@ type Server struct {
 	// `engaged-models-off` fallback (proxied to the Node app) before anything is computed or a serve slot
 	// taken.
 	ServeEngagedModels bool
+	// DonationGoal serves the public `modelVersion.donationGoal` route with ServeDonationGoal
+	// (donationgoal.go); nil (or no Cache or Replica) = every request there is the
+	// `donation-goal-unconfigured` fallback.
+	DonationGoal *donationgoal.Deps
+	// ServeDonationGoal is FEED_GO_SERVE_DONATION_GOAL (default off): compute `modelVersion.donationGoal` on
+	// the public route. Off, every request there is the `donation-goal-off` fallback (proxied to the Node
+	// app) before anything is computed or a serve slot taken.
+	ServeDonationGoal bool
 	// CheckNotifications serves the public `user.checkNotifications` route with ServeCheckNotifications
 	// (checknotifications.go); nil (or no Notifications client or Replica) = every request there is the
 	// `check-notifications-unconfigured` fallback.
@@ -894,6 +903,8 @@ type Server struct {
 	computeVotableTagsFn func(context.Context, *http.Request) (*computed, error)
 	// computeEngagedModelsFn replaces computeEngagedModels (tests only).
 	computeEngagedModelsFn func(context.Context, *http.Request) (*computed, error)
+	// computeDonationGoalFn replaces computeDonationGoal (tests only).
+	computeDonationGoalFn func(context.Context, *http.Request) (*computed, error)
 	// computeCheckNotificationsFn replaces computeCheckNotifications (tests only).
 	computeCheckNotificationsFn func(context.Context, *http.Request) (*computed, error)
 	// computeHiddenPrefsFn replaces computeHiddenPrefs (tests only).

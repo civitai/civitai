@@ -17,6 +17,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/checknotifications"
 	"github.com/civitai/civitai/apps/feed-go/internal/commentv3"
+	"github.com/civitai/civitai/apps/feed-go/internal/donationgoal"
 	"github.com/civitai/civitai/apps/feed-go/internal/engagedmodels"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
@@ -83,6 +84,8 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			"x", "input-unknown-key", "other"},
 		{ProcedureEngagedModels, func(s *Server, r *http.Request) error { _, err := s.computeEngagedModels(ctx, r); return err },
 			"x", "input-unknown-key", "other"},
+		{ProcedureDonationGoal, func(s *Server, r *http.Request) error { _, err := s.computeDonationGoal(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
 		// No input schema: any key is read past, to the request's next gate.
 		{ProcedureCheckNotifications, func(s *Server, r *http.Request) error { _, err := s.computeCheckNotifications(ctx, r); return err },
 			"x", "verified-bot", "other"},
@@ -98,14 +101,15 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			Resolver: &auth.Resolver{}, Infinite: &feed.InfiniteDeps{}, Models: &modelfeed.Deps{},
 			HomeBlock: &homeblock.Deps{}, ResourceSelect: &resourceselect.Deps{}, Associated: &modelfeed.AssocDeps{},
 			RemixGallery: &remixgallery.Deps{Primary: &testkit.DB{}}, CommentSection: &commentv3.Deps{},
-			UserCreator:        &usercreator.Deps{Cache: testkit.NewRedis()},
-			ActiveSales:        &activesales.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}},
-			StorylinePosts:     &storylineposts.Deps{Replica: &testkit.DB{}},
-			StickerPlacements:  &stickerplacements.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}},
-			VotableTags:        &votabletags.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}, Prefs: &modelfeed.PackedHiddenPrefs{Redis: testkit.NewRedis()}},
-			EngagedModels:      &engagedmodels.Deps{Replica: &testkit.DB{}},
+			UserCreator:       &usercreator.Deps{Cache: testkit.NewRedis()},
+			ActiveSales:       &activesales.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}},
+			StorylinePosts:    &storylineposts.Deps{Replica: &testkit.DB{}},
+			StickerPlacements: &stickerplacements.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}},
+			VotableTags:       &votabletags.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}, Prefs: &modelfeed.PackedHiddenPrefs{Redis: testkit.NewRedis()}},
+			EngagedModels:     &engagedmodels.Deps{Replica: &testkit.DB{}},
+			DonationGoal:      &donationgoal.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}},
+			AllowedOrigins:    allowed, TRPCAnswerMalformed: true, TRPCHandBackNestedUndefined: on,
 			CheckNotifications: &checknotifications.Deps{Notifications: unusedCountClient(), Replica: &testkit.DB{}},
-			AllowedOrigins:     allowed, TRPCAnswerMalformed: true, TRPCHandBackNestedUndefined: on,
 		}
 	}
 	for _, rt := range routes {
@@ -204,9 +208,10 @@ func TestTRPCInputReadersLedger(t *testing.T) {
 		"internal/server/stickerplacements.go":  1,
 		"internal/server/votabletags.go":        1,
 		"internal/server/engagedmodels.go":      1,
-		"internal/server/checknotifications.go": 1,
+		"internal/server/donationgoal.go":       1,
 		"internal/server/associated.go":         1,
 		"internal/server/empty_hydrate.go":      1, // requestFilterKeys (the empty-hydrate note's keys)
+		"internal/server/checknotifications.go": 1,
 	}
 	if !reflect.DeepEqual(vias, want) {
 		t.Errorf("parseTRPCInput callers: %v, want %v", vias, want)
