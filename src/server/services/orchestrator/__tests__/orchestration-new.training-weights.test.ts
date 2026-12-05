@@ -42,6 +42,7 @@ vi.mock('~/server/services/image.service', () => ({
   imagesForModelVersionsCache: {},
 }));
 
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as WorkflowsMod from '~/server/services/orchestrator/workflows';
 import type * as PromptAuditingMod from '~/server/services/orchestrator/promptAuditing';
 import {
@@ -88,8 +89,15 @@ const workflowWithPreparation = () => {
   return base as never;
 };
 
+// docs/features/weights-lock.md: a locked version's epochs reach no one, moderators included.
+const LOCKED = [{ workflowId: 'wf-1' }];
+const mockQueryRaw = dbMock.dbWrite.$queryRaw;
+
 describe('formatGenerationResponse2 — a training run’s weights', () => {
-  beforeEach(() => mockGetHighestTierSubscription.mockResolvedValue(null));
+  beforeEach(() => {
+    mockGetHighestTierSubscription.mockResolvedValue(null);
+    mockQueryRaw.mockReset().mockResolvedValue([]);
+  });
 
   it('names none of them to a non-moderator, even copies planted in step metadata', async () => {
     const formatted = await formatGenerationResponse2([workflow()], { id: 5, isModerator: false });
@@ -100,10 +108,19 @@ describe('formatGenerationResponse2 — a training run’s weights', () => {
     const formatted = await formatGenerationResponse2([workflow()], { id: 1, isModerator: true });
     expect(JSON.stringify(formatted)).toContain(MARKER);
   });
+
+  it("names none of them to a moderator when the run's version is weights-locked", async () => {
+    mockQueryRaw.mockResolvedValue(LOCKED);
+    const formatted = await formatGenerationResponse2([workflow()], { id: 1, isModerator: true });
+    expect(JSON.stringify(formatted)).not.toContain(MARKER);
+  });
 });
 
 describe('getWorkflowStatusUpdate — a training run’s weights', () => {
-  beforeEach(() => mockGetWorkflow.mockReset().mockResolvedValue(workflowWithPreparation()));
+  beforeEach(() => {
+    mockGetWorkflow.mockReset().mockResolvedValue(workflowWithPreparation());
+    mockQueryRaw.mockReset().mockResolvedValue([]);
+  });
 
   it('names none of them to a non-moderator', async () => {
     const update = await getWorkflowStatusUpdate({
@@ -118,8 +135,20 @@ describe('getWorkflowStatusUpdate — a training run’s weights', () => {
     const update = await getWorkflowStatusUpdate({
       token: 't',
       workflowId: 'wf-1',
+      userId: 1,
       isModerator: true,
     });
     expect(JSON.stringify(update)).toContain(MARKER);
+  });
+
+  it("names none of them to a moderator when the run's version is weights-locked", async () => {
+    mockQueryRaw.mockResolvedValue(LOCKED);
+    const update = await getWorkflowStatusUpdate({
+      token: 't',
+      workflowId: 'wf-1',
+      userId: 1,
+      isModerator: true,
+    });
+    expect(JSON.stringify(update)).not.toContain(MARKER);
   });
 });

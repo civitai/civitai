@@ -1,5 +1,10 @@
+import type { Workflow } from '@civitai/orchestration-client';
 import { isTrainingStepTypeIgnoringCase } from '~/server/services/blocks/steps/orchestrator-denylist';
 import { studioWithheldWorkflowIds } from '~/server/services/orchestrator/training/studio-withheld';
+import {
+  trainsWeights,
+  withoutTrainingWeightHandles,
+} from '~/server/services/orchestrator/training/workflow-epoch-urls';
 
 type StepLike = { $type?: string; name?: string; status?: unknown };
 type WorkflowLike = { id?: string | null; steps?: StepLike[] | null };
@@ -34,5 +39,29 @@ export async function withholdTrainingOutputs<W extends WorkflowLike>(
           steps: w.steps?.map((s) => (isTrainingStep(s) ? withheldStep(s) : s)),
         }
       : w
+  );
+}
+
+/**
+ * `withoutTrainingWeightHandles` for `user`: a moderator is named a run's weight handles unless the
+ * run's version is weights-locked, which binds moderators too. A moderator with no id is not.
+ */
+export async function withoutTrainingWeightHandlesFor<W extends Workflow>(
+  user: { id?: number; isModerator?: boolean } | undefined,
+  workflows: W[]
+): Promise<W[]> {
+  const moderatorId = user?.isModerator ? user.id : undefined;
+  const ids = moderatorId
+    ? workflows.flatMap((w) => (w?.id && trainsWeights(w) ? [w.id] : []))
+    : [];
+  const locked = new Set(
+    moderatorId && ids.length > 0
+      ? await studioWithheldWorkflowIds(moderatorId, ids, { lockedOnly: true })
+      : []
+  );
+  return workflows.map((w) =>
+    withoutTrainingWeightHandles(w, {
+      isModerator: !!moderatorId && !(w?.id && locked.has(w.id)),
+    })
   );
 }
