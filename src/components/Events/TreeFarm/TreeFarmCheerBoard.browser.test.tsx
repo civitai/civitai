@@ -62,12 +62,36 @@ describe('the Cheer Board', () => {
     await renderBoard(false);
     await expect.element(page.getByText('snowmaker')).toBeVisible();
     await expect.element(page.getByText(VIEWER.username)).not.toBeInTheDocument();
+    await expect.element(page.getByText('1 player', { exact: true })).toBeVisible();
 
     await page.getByRole('switch', { name: 'Show me on the Cheer Board' }).click();
     await expect.element(page.getByText("You'll appear shortly", { exact: false })).toBeVisible();
     await expect.element(page.getByText(VIEWER.username)).toBeVisible();
+    await expect.element(page.getByText('2 players', { exact: true })).toBeVisible();
     expect(
       wire?.callsTo('treeFarm.setRosterOptIn').map((c) => (c.input as { optIn: boolean }).optIn)
     ).toEqual([true]);
+  });
+
+  // Each page is an offset into a board that can rebuild between fetches, so a player can come
+  // back on the next page. They must show once, not as two cards.
+  test('shows a player once when the next page repeats them', async () => {
+    wire = installTrpcWire({
+      'treeFarm.getRoster': (input) =>
+        (input as { cursor?: number }).cursor
+          ? {
+              ...roster,
+              total: 3,
+              nextCursor: null,
+              items: [player(8, 'snowmaker', 2), player(9, 'tinselbot', 3)],
+            }
+          : { ...roster, total: 3, nextCursor: 2 },
+      'treeFarm.getMyRosterOptIn': () => ({ optedIn: true }),
+    });
+    mounted = await renderWithTrpcWire(<TreeFarmCheerBoard />, { viewer: VIEWER, flags: {} });
+    await expect.element(page.getByText('snowmaker')).toBeVisible();
+    window.scrollTo(0, document.body.scrollHeight); // brings the next-page loader into view
+    await expect.element(page.getByText('tinselbot')).toBeVisible();
+    expect(page.getByText('snowmaker').all()).toHaveLength(1);
   });
 });

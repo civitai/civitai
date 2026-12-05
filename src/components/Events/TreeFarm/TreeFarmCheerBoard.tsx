@@ -212,7 +212,10 @@ export function TreeFarmCheerBoard({ header }: { header?: ReactNode }) {
   const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } =
     trpc.treeFarm.getRoster.useInfiniteQuery(
       { sort, limit: PAGE_SIZE },
-      { getNextPageParam: (page) => page.nextCursor ?? undefined }
+      {
+        // An empty page means the server's opt-in read failed: stop rather than page to the cap.
+        getNextPageParam: (page) => (page.items.length ? page.nextCursor ?? undefined : undefined),
+      }
     );
   // The roster is edge-cached, so a refetch right after opting out can still list you: your own
   // setting, read uncached, decides your own card.
@@ -220,14 +223,21 @@ export function TreeFarmCheerBoard({ header }: { header?: ReactNode }) {
     enabled: !!currentUser,
   });
   const hideSelf = !!currentUser && status?.optedIn === false;
-  const items = useMemo(
-    () =>
-      (data?.pages.flatMap((p) => p.items) ?? []).filter(
-        (i) => !(hideSelf && i.userId === currentUser?.id)
-      ),
-    [data, hideSelf, currentUser?.id]
-  );
-  const total = data?.pages[0]?.total ?? 0;
+  const { items, total } = useMemo(() => {
+    // Pages are offsets into a board that can rebuild between fetches: a player can land on two.
+    const seen = new Set<number>();
+    let hidden = 0;
+    const items = (data?.pages.flatMap((p) => p.items) ?? []).filter((i) => {
+      if (seen.has(i.userId)) return false;
+      seen.add(i.userId);
+      if (hideSelf && i.userId === currentUser?.id) {
+        hidden++;
+        return false;
+      }
+      return true;
+    });
+    return { items, total: Math.max(0, (data?.pages[0]?.total ?? 0) - hidden) };
+  }, [data, hideSelf, currentUser?.id]);
 
   return (
     <div className="flex flex-col gap-4 @container">
