@@ -569,12 +569,13 @@ async function runFixture(f: Fixture, extraHeaders: Record<string, string>, real
       if (!args?.select?.sfwCoverImageId) throw new Error('golden: an unrecorded model read');
       return revive(f.world.models ?? [])
         .filter((m: any) => ids.includes(m.id) && (m.sfwName != null || m.nsfw))
-        .map(({ id, name, type, nsfw, nsfwLevel, sfwName, sfwCoverImageId, meta }: any) => ({
+        .map(({ id, name, type, nsfw, modelNsfwLevel, sfwName, sfwCoverImageId, meta }: any) => ({
           id,
           name,
           type,
           nsfw,
-          nsfwLevel,
+          // The Model table's own level: a world row's nsfwLevel is the metric copy.
+          nsfwLevel: modelNsfwLevel,
           sfwName,
           sfwCoverImageId,
           meta,
