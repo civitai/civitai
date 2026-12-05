@@ -447,17 +447,18 @@ const keepsRemovedFile = (type: string, isModerator?: boolean) =>
  * url swap cannot point it at an object another row still holds. The registry row is file-keyed
  * because the version lives on, so the version-keyed deregistration never reaches it.
  */
-function removeStoredFile(id: number, url: string) {
-  deleteModelFileObject(url)
-    .catch((error) =>
-      logToAxiom({
-        type: 'error',
-        name: 'model-file-delete-s3-object',
-        message: `Failed to delete S3 object for file ${id}`,
-        error,
-      })
-    )
-    .catch(() => undefined);
+function removeStoredFile(id: number, url: string | null) {
+  if (url)
+    deleteModelFileObject(url)
+      .catch((error) =>
+        logToAxiom({
+          type: 'error',
+          name: 'model-file-delete-s3-object',
+          message: `Failed to delete S3 object for file ${id}`,
+          error,
+        })
+      )
+      .catch(() => undefined);
   deregisterFileLocationsByFile([id])
     .catch((error) =>
       logToAxiom({
