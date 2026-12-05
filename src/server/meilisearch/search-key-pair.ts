@@ -173,8 +173,8 @@ export class SearchKeyPair {
   }
 }
 
-// One pair per key for the life of the process, so a switch one caller learns holds for every
-// caller of that key.
+// One pair per key, so a switch one caller learns holds for every caller of that key. Rebuilt
+// only when the configured values differ.
 const pairs = new Map<string, SearchKeyPair>();
 
 function pairFor(name: string, current: string | undefined, next: string | undefined) {
