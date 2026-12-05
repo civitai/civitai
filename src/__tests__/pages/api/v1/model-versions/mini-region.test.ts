@@ -257,15 +257,16 @@ describe('mini/[id] orchestrator exemption', () => {
     expect(cacheControl).toBe(NO_STORE);
   });
 
-  // Neutral file names repeat across models; one job's resources must not share a name.
-  it('names the orchestrator the stored file on civitai.com, where a viewer gets the neutral name', async () => {
+  // Neutral file names repeat across models; one job's resources must not share a name. The
+  // orchestrator keeps the stored-name download name, which renames a generic upload.
+  it("names the orchestrator's file from the stored names on civitai.com, where a viewer gets the neutral name", async () => {
     dbMock.dbRead.model.findMany.mockResolvedValue([faceRow({})] as never);
     dbMock.dbRead.modelVersion.findMany.mockResolvedValue([
       { id: VERSION_ID, modelId: 77 },
     ] as never);
     const orchestrator = await call(versionRow(PG, 'Com Name'), false, `Bearer ${SERVICE_TOKEN}`);
     const viewer = await call(versionRow(PG, 'Com Name'), false);
-    expect(orchestrator.body).toMatchObject({ fileName: 'model.safetensors' });
+    expect(orchestrator.body).toMatchObject({ fileName: 'redName_v1.safetensors' });
     expect(viewer.body).toMatchObject({ fileName: 'Checkpoint.safetensors' });
   });
 

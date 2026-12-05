@@ -35,7 +35,7 @@ import { getConsumerBlobId, shouldRefreshBlobUrl } from '~/shared/orchestrator/b
 import { getEpochJobAndFileName, getPrimaryFile } from '~/server/utils/model-helpers';
 import { getGenerationFile } from '~/server/utils/resource-air';
 import { getBaseUrl } from '~/server/utils/url-helpers';
-import { servedModelFileName } from '~/utils/model-file-naming';
+import { resolveModelFileName, servedModelFileName } from '~/utils/model-file-naming';
 import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 import { safeDecodeURIComponent } from '~/utils/string-helpers';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
@@ -866,6 +866,13 @@ async function handler(
       : undefined;
 
   const includeModeration = receivesMiniModeration(req, user);
+  const fileNaming = {
+    modelId: modelVersion.modelId,
+    model: { name: modelVersion.modelName, type: modelVersion.type },
+    modelVersion: { name: modelVersion.versionName, trainedWords: modelVersion.trainedWords },
+    file: targetFile,
+    versionFiles: files,
+  };
   const data = {
     air,
     defaultFileId: getGenerationFile(files)?.id ?? null,
@@ -882,25 +889,11 @@ async function handler(
     publishedAt: modelVersion.publishedAt,
     size: targetFile.sizeKB, // nullable
     fileType: targetFile.type,
-    // A viewer gets the name the download route serves. The orchestrator is not a viewer, and
-    // neutral names repeat across models, so one job's resources could share a file name.
-    fileName: orchestrator
-      ? targetFile.name
-      : safeDecodeURIComponent(
-          servedModelFileName(
-            {
-              modelId: modelVersion.modelId,
-              model: { name: modelVersion.modelName, type: modelVersion.type },
-              modelVersion: {
-                name: modelVersion.versionName,
-                trainedWords: modelVersion.trainedWords,
-              },
-              file: targetFile,
-              versionFiles: files,
-            },
-            fileServed
-          )
-        ),
+    // A viewer gets the name the download route serves under its face. The orchestrator is not a
+    // viewer, and neutral names repeat across models, so it keeps the stored-name download name.
+    fileName: safeDecodeURIComponent(
+      orchestrator ? resolveModelFileName(fileNaming) : servedModelFileName(fileNaming, fileServed)
+    ),
     // nullable - hashes (all available hash types)
     hashes: targetFile.hashes,
     downloadUrls: withholdEpochUrl ? [] : downloadUrls, // nullable
