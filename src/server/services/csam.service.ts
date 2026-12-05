@@ -151,19 +151,44 @@ function foldGeneratedImages(stored: unknown, added: GeneratedImagesEntry[] | un
     if (!kept) byJob.set(entry.jobId, entry);
     else {
       kept.blobs = foldBlobs(blobs(kept.blobs), blobs(entry.blobs));
-      // The fullest read of a workflow's stored inputs stands: a later preserve can add them, not unread them.
-      if (storedInputsRank(entry.storedInputs) >= storedInputsRank(kept.storedInputs)) {
-        if (entry.storedInputs !== undefined) kept.storedInputs = entry.storedInputs;
-        if (entry.inputsNotAdopted === undefined) delete kept.inputsNotAdopted;
-        else kept.inputsNotAdopted = entry.inputsNotAdopted;
-      }
+      foldStoredInputs(kept, entry);
     }
   }
   return [...byJob.values(), ...loose];
 }
 
-const storedInputsRank = (value: unknown) =>
-  value === 'from-manifest' ? 3 : value === 'from-manifest-partial' ? 2 : value ? 1 : 0;
+const MANIFEST_READ = new Set(['from-manifest', 'from-manifest-partial']);
+
+/**
+ * A workflow's stored inputs were read if any filing read them. The inputs still missing are those any
+ * filing declared that the folded report holds no copy of, so a later filing neither hides a gap
+ * nor clears one it did not fill.
+ */
+function foldStoredInputs(kept: Record<string, unknown>, entry: Record<string, unknown>) {
+  const states = [kept.storedInputs, entry.storedInputs];
+  if (!states.some(Boolean)) return;
+  const ids = (value: unknown) =>
+    Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
+  const held = new Set(
+    (Array.isArray(kept.blobs) ? kept.blobs : []).flatMap((blob) =>
+      isRecord(blob) &&
+      typeof blob.blobId === 'string' &&
+      (blob.status === 'preserved' || blob.status === 'excluded')
+        ? [blob.blobId]
+        : []
+    )
+  );
+  const missing = [...new Set([...ids(kept.missingInputs), ...ids(entry.missingInputs)])].filter(
+    (id) => !held.has(id)
+  );
+  if (states.some((state) => MANIFEST_READ.has(state as string)))
+    kept.storedInputs = missing.length ? 'from-manifest-partial' : 'from-manifest';
+  else if (states.includes('not-confirmed-no-run-counts'))
+    kept.storedInputs = 'not-confirmed-no-run-counts';
+  else kept.storedInputs = 'not-read-no-manifest';
+  if (missing.length) kept.missingInputs = missing;
+  else delete kept.missingInputs;
+}
 
 /** The new form's answers win, except that a real-minor depiction is never downgraded. */
 function foldDetails(

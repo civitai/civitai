@@ -708,7 +708,7 @@ describe('preserveGeneratorEvidence', () => {
         ]);
         expect(job.blobs[0].fromManifest).toBeUndefined();
         expect(job.storedInputs).toBe('from-manifest');
-        expect(job.inputsNotAdopted).toBeUndefined();
+        expect(job.missingInputs).toBeUndefined();
         expect(result.counts).toEqual({ preserved: 2 });
         expect(fetched.filter((path) => path.includes(SOURCE))).toEqual([]);
         expect(store.upload).not.toHaveBeenCalled();
@@ -743,7 +743,7 @@ describe('preserveGeneratorEvidence', () => {
       it.each([
         ['its copy holds other bytes of the same length', {}, Buffer.from('other bytes!!!')],
         ['its copy is a different length', {}, Buffer.from('short')],
-        ['the run did not copy it', { status: 'blocked-listed', objectKey: undefined }, bytes],
+        ['the run did not copy it', { status: 'gone', objectKey: undefined }, bytes],
       ])('leaves out and counts an input when %s, and never fetches it', async (_, over, held) => {
         const store = memoryStore({
           [MANIFEST]: manifestOf(row(), inputRow(over)),
@@ -756,9 +756,42 @@ describe('preserveGeneratorEvidence', () => {
         expect(filedIds()).toEqual([OUTPUT]);
         expect(filedJob()).toMatchObject({
           storedInputs: 'from-manifest-partial',
-          inputsNotAdopted: 1,
+          missingInputs: [SOURCE],
         });
         expect(result.counts['declared inputs not adopted']).toBe(1);
+        expect(fetched.filter((path) => path.includes(SOURCE))).toEqual([]);
+        expect(store.upload).not.toHaveBeenCalled();
+      });
+
+      it('files an input the run found blocked as blocked, without bytes and without fetching it', async () => {
+        const store = memoryStore({
+          [MANIFEST]: manifestOf(
+            row(),
+            inputRow({ status: 'blocked-listed', objectKey: undefined })
+          ),
+          [COPY]: bytes,
+        });
+
+        const result = await preserveRun(store);
+
+        const job = filedJob();
+        expect(job.blobs[1]).toEqual({
+          blobId: SOURCE,
+          role: 'input',
+          status: 'blocked-unreadable',
+          reason: 'The preserve run found this input blocked; it is not fetched.',
+          fromManifest: true,
+          stepName: 'video',
+          derivedOutputIds: [OUTPUT],
+        });
+        expect(job).toMatchObject({
+          storedInputs: 'from-manifest-partial',
+          missingInputs: [SOURCE],
+        });
+        expect(result.counts).toMatchObject({
+          'blocked-unreadable': 1,
+          'declared inputs not adopted': 1,
+        });
         expect(fetched.filter((path) => path.includes(SOURCE))).toEqual([]);
         expect(store.upload).not.toHaveBeenCalled();
       });
@@ -772,7 +805,7 @@ describe('preserveGeneratorEvidence', () => {
         expect(Object.keys(result.counts)).toEqual(['preserved']);
       });
 
-      it('says the inputs were not read when the manifest comes from a run that did not read them', async () => {
+      it('files the declared inputs but does not call them complete when the manifest has no counts row', async () => {
         const store = memoryStore({
           [MANIFEST]: Buffer.from([row(), inputRow()].join('\n') + '\n'),
           [COPY]: bytes,
@@ -781,10 +814,112 @@ describe('preserveGeneratorEvidence', () => {
 
         const result = await preserveRun(store);
 
-        expect(filedJob().storedInputs).toBe('not-read-manifest-without-inputs');
+        expect(filedIds()).toEqual([OUTPUT, SOURCE]);
+        expect(filedJob().storedInputs).toBe('not-confirmed-no-run-counts');
         expect(
-          result.counts['workflows whose stored inputs were not read (manifest has no input rows)']
+          result.counts['workflows whose manifest does not confirm their stored inputs were read']
         ).toBe(1);
+      });
+
+      it('returns the declared-input counts when no workflow of the manifest could be read', async () => {
+        const otherUsers = `${USER + 1}-20261101000000000000`;
+        const store = memoryStore({
+          [MANIFEST]: manifestOf(inputRow({ workflowId: otherUsers })),
+          [SOURCE_COPY]: bytes,
+        });
+
+        const result = await preserveRun(store);
+
+        expect(result).toMatchObject({
+          reportId: null,
+          counts: { 'declared inputs of workflows not read': 1 },
+        });
+        expect(createCsamReport).not.toHaveBeenCalled();
+      });
+
+      it('counts a bad key or step name once per input, not once per row', async () => {
+        const store = memoryStore({
+          [MANIFEST]: manifestOf(
+            row(),
+            inputRow({ imageId: '../escape.png' }),
+            inputRow({ imageId: '../escape.png', stepName: 'upscale' }),
+            inputRow({ stepName: 'step<b>' }),
+            inputRow({ stepName: 'step<b>' })
+          ),
+          [COPY]: bytes,
+          [SOURCE_COPY]: bytes,
+        });
+
+        const result = await preserveRun(store);
+
+        expect(result.counts).toMatchObject({
+          'declared inputs with an invalid key': 1,
+          'declared input step names dropped': 1,
+        });
+      });
+
+      describe('a file the pending report already holds', () => {
+        const pendingWith = (blob: Record<string, unknown>) =>
+          dbMock.dbWrite.csamReport.findFirst.mockResolvedValueOnce({
+            details: {
+              generatorEvidence: { version: 1 },
+              generatedImages: [{ jobId: 'other-job', source: 'workflow', blobs: [blob] }],
+            },
+          } as never);
+        const held = (over: Record<string, unknown> = {}) => ({
+          blobId: SOURCE,
+          role: 'input',
+          status: 'preserved',
+          evidenceKey: 'held-key',
+          sha256: 'd'.repeat(64),
+          ...over,
+        });
+
+        it('is not marked manifest-only when the generator named it before', async () => {
+          pendingWith(held());
+          const store = memoryStore({ [MANIFEST]: manifestOf(row(), inputRow()), [COPY]: bytes });
+
+          await preserveRun(store);
+
+          const input = filedJob().blobs[1];
+          expect(input).toMatchObject({
+            blobId: SOURCE,
+            status: 'preserved',
+            evidenceKey: 'held-key',
+          });
+          expect(input.fromManifest).toBeUndefined();
+        });
+
+        it('stays manifest-only when only a manifest named it before', async () => {
+          pendingWith(held({ fromManifest: true }));
+          const store = memoryStore({ [MANIFEST]: manifestOf(row(), inputRow()), [COPY]: bytes });
+
+          await preserveRun(store);
+
+          expect(filedJob().blobs[1]).toMatchObject({ blobId: SOURCE, fromManifest: true });
+        });
+
+        it('does not pass a manifest-only mark to a use the generator names', async () => {
+          pendingWith(held({ blobId: INPUT, fromManifest: true }));
+          // This workflow read names INPUT itself.
+          const served = vi.mocked(globalThis.fetch).getMockImplementation()!;
+          vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
+            new URL(String(input)).pathname === `/v1/manager/workflows/${WORKFLOW}`
+              ? new Response(JSON.stringify(workflow), { status: 200 })
+              : served(input, init)
+          );
+          const store = memoryStore();
+
+          await preserveGeneratorEvidence(
+            { userId: USER, moderatorId: 1, workflowIds: [WORKFLOW], triggers: [] },
+            { config, store }
+          );
+
+          const job = createCsamReport.mock.calls[0][0].details.generatedImages[0];
+          const input = job.blobs.find((blob: { blobId: string }) => blob.blobId === INPUT);
+          expect(input).toMatchObject({ status: 'preserved', evidenceKey: 'held-key' });
+          expect(input.fromManifest).toBeUndefined();
+        });
       });
 
       it('counts the inputs of a workflow the preserve did not read', async () => {
@@ -887,7 +1022,7 @@ describe('preserveGeneratorEvidence', () => {
             source: 'workflow',
             workflowId: WORKFLOW,
             storedInputs: 'from-manifest-partial',
-            inputsNotAdopted: 2,
+            missingInputs: ['MISSING00000001.png', 'MISSING00000002.png'],
             blobs: [
               { blobId: OUTPUT, role: 'output', status: 'preserved' },
               { blobId: INPUT, role: 'input', status: 'preserved', fromManifest: true },
@@ -902,7 +1037,7 @@ describe('preserveGeneratorEvidence', () => {
 
     expect(page?.jobs[0]).toMatchObject({
       storedInputs: 'from-manifest-partial',
-      inputsNotAdopted: 2,
+      inputsMissing: 2,
     });
     expect(page?.jobs[0].blobs.map((blob) => [blob.blobId, blob.fromManifest])).toEqual([
       [OUTPUT, undefined],
@@ -1120,6 +1255,32 @@ describe('preserveGeneratorEvidence', () => {
       ).rejects.toThrow(/only a preserve run's manifest names this file/i);
       expect(fetched).toEqual([]);
       expect(store.upload).not.toHaveBeenCalled();
+    });
+
+    it('re-copies a file a manifest names in one workflow when the generator names it in another', async () => {
+      const mixed = report();
+      mixed.generatedImages[0].blobs[1] = {
+        ...mixed.generatedImages[0].blobs[1],
+        fromManifest: true,
+      } as (typeof mixed.generatedImages)[0]['blobs'][1];
+      mixed.generatedImages.push({
+        ...mixed.generatedImages[0],
+        jobId: `${WORKFLOW}-b`,
+        workflowId: `${WORKFLOW}-b`,
+        blobs: [
+          { blobId: INPUT, role: 'input', status: 'preserved', evidenceKey: 'k', sha256: 'c' },
+        ],
+      } as (typeof mixed.generatedImages)[0]);
+      dbMock.dbWrite.csamReport.findFirst.mockResolvedValueOnce({ details: mixed } as never);
+      dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([{ details: mixed }] as never);
+
+      const result = await recopyGeneratorEvidenceFile(
+        { reportId: 3, userId: USER, moderatorId: 2, blobId: INPUT },
+        { config, store: memoryStore() }
+      );
+
+      expect(result.status).toBe('preserved');
+      expect(fetched).toContain(`/v2/consumer/blobs/${INPUT}`);
     });
 
     it('does not undo an exclusion made while the file was being copied', async () => {

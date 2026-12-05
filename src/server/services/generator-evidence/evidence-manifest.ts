@@ -55,7 +55,13 @@ const tooLarge = () =>
   });
 
 /** An input of one of the run's workflows, as the run read it from the stored workflow. */
-export type DeclaredInput = { workflowId: string; blobId: string; stepName?: string };
+export type DeclaredInput = {
+  workflowId: string;
+  blobId: string;
+  stepName?: string;
+  /** The run found the file blocked and kept no copy of it. */
+  blocked?: true;
+};
 
 // A step name is free text from the run; anything longer or wider than this is not kept.
 const STEP_NAME = /^[A-Za-z0-9 ._:-]{1,200}$/;
@@ -74,7 +80,9 @@ export function parseManifest(text: string, key: string, userId: number) {
   const workflowIds = new Set<string>();
   const triggers = new Map<string, TriggerRef>();
   const inputs: DeclaredInput[] = [];
-  const dropped = { invalidKey: 0, stepName: 0 };
+  // Counted per input, not per row: a run writes one row for each step that used a file.
+  const invalidKeys = new Set<string>();
+  const droppedStepNames = new Set<string>();
   let storedInputs: { unrecognized: number } | undefined;
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
@@ -100,14 +108,19 @@ export function parseManifest(text: string, key: string, userId: number) {
     const imageId = str(row.imageId);
     // An external input has no key, and is not this run's to declare.
     if (row.kind === 'input' && workflowId && imageId) {
-      if (!isBlobKey(imageId)) dropped.invalidKey++;
+      if (!isBlobKey(imageId)) invalidKeys.add(`${workflowId}|${imageId}`);
       else {
         let stepName = str(row.stepName);
         if (stepName && !STEP_NAME.test(stepName)) {
-          dropped.stepName++;
+          droppedStepNames.add(`${workflowId}|${imageId}|${stepName}`);
           stepName = undefined;
         }
-        inputs.push({ workflowId, blobId: imageId, ...(stepName && { stepName }) });
+        inputs.push({
+          workflowId,
+          blobId: imageId,
+          ...(stepName && { stepName }),
+          ...(row.status === 'blocked-listed' && { blocked: true as const }),
+        });
       }
     }
     const objectKey = str(row.objectKey);
@@ -126,7 +139,7 @@ export function parseManifest(text: string, key: string, userId: number) {
     workflowIds: [...workflowIds],
     triggers: [...triggers.values()],
     inputs,
-    dropped,
+    dropped: { invalidKey: invalidKeys.size, stepName: droppedStepNames.size },
     storedInputs,
   };
 }

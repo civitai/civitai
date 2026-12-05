@@ -197,7 +197,7 @@ function addDeclaredInputs(jobs: EvidenceJob[], declared: DeclaredInput[]) {
   const byWorkflow = new Map<string, DeclaredInput[]>();
   for (const d of declared)
     byWorkflow.set(d.workflowId, [...(byWorkflow.get(d.workflowId) ?? []), d]);
-  const added = new Set<EvidenceRef>();
+  const added = new Map<EvidenceRef, DeclaredInput>();
   const read = new Set(jobs.flatMap((job) => (job.source === 'workflow' ? [job.jobId] : [])));
   let unread = 0;
   for (const [workflowId, inputs] of byWorkflow)
@@ -215,11 +215,14 @@ function addDeclaredInputs(jobs: EvidenceJob[], declared: DeclaredInput[]) {
         ...(d.stepName && { stepName: d.stepName }),
       };
       job.refs.push(ref);
-      added.add(ref);
+      added.set(ref, d);
     }
   }
   return { added, unread };
 }
+
+const holdsCopy = (blob: StoredEvidenceBlob | null) =>
+  blob?.status === 'preserved' || blob?.status === 'excluded';
 
 const DECLARED_COUNTS = {
   unread: 'declared inputs of workflows not read',
@@ -301,17 +304,20 @@ export async function preserveGeneratorEvidence(
     );
     const read = await Promise.all(job.refs.map((ref) => limit(() => storedBlobFor(ref))));
     const blobs = read.filter((blob): blob is StoredEvidenceBlob => !!blob);
-    const missing = read.length - blobs.length;
-    notAdopted += missing;
+    // A declared input the report holds no copy of: not adopted, or filed as blocked.
+    const missing = job.refs.flatMap((ref, i) =>
+      ref.kind === 'blob' && declaredRefs.has(ref) && !holdsCopy(read[i]) ? [ref.blobId] : []
+    );
+    notAdopted += missing.length;
     const { refs: _refs, ...rest } = job;
     stored.push({ ...rest, blobs, ...(job.source === 'workflow' && storedInputsOf(job, missing)) });
 
-    function storedInputsOf(job: EvidenceJob, missing: number) {
+    function storedInputsOf(job: EvidenceJob, missing: string[]) {
       let storedInputs: StoredInputs;
       if (!manifestWorkflows.has(job.jobId)) storedInputs = 'not-read-no-manifest';
-      else if (!readStored) storedInputs = 'not-read-manifest-without-inputs';
-      else storedInputs = missing ? 'from-manifest-partial' : 'from-manifest';
-      return { storedInputs, ...(missing > 0 && { inputsNotAdopted: missing }) };
+      else if (!readStored) storedInputs = 'not-confirmed-no-run-counts';
+      else storedInputs = missing.length ? 'from-manifest-partial' : 'from-manifest';
+      return { storedInputs, ...(missing.length > 0 && { missingInputs: missing }) };
     }
 
     async function adoptFromManifest(ref: EvidenceRef & { kind: 'blob' }) {
@@ -333,6 +339,7 @@ export async function preserveGeneratorEvidence(
         derivedOutputIds: _derived,
         stepName: _step,
         orchestratorJobId: _job,
+        fromManifest: _manifest,
         ...copy
       } = prior;
       return { ...copy, role: ref.role, ...(ref.stepName && { stepName: ref.stepName }) };
@@ -350,11 +357,24 @@ export async function preserveGeneratorEvidence(
         };
       else if (declaredRefs.has(ref)) {
         // A copy the report already holds, or the run's own copy read back as recorded: a declared
-        // input is never fetched.
-        const kept = keptAs(ref);
-        const adopted = kept ?? (await adoptFromManifest(ref));
-        if (!adopted) return null;
-        blob = kept ?? { ...adopted, fromManifest: true };
+        // input is never fetched. A use stays manifest-only unless the report already held the file
+        // from the generator's own read.
+        const declaredInput = declaredRefs.get(ref)!;
+        const held = keptAs(ref);
+        const adopted = held ? null : await adoptFromManifest(ref);
+        if (held)
+          blob = kept.get(ref.blobId)?.fromManifest ? { ...held, fromManifest: true } : held;
+        else if (adopted) blob = { ...adopted, fromManifest: true };
+        else if (declaredInput.blocked)
+          blob = {
+            blobId: ref.blobId,
+            role: 'input',
+            status: 'blocked-unreadable',
+            reason: 'The preserve run found this input blocked; it is not fetched.',
+            fromManifest: true,
+            ...(ref.stepName && { stepName: ref.stepName }),
+          };
+        else return null;
       } else
         blob =
           keptAs(ref) ??
@@ -382,10 +402,9 @@ export async function preserveGeneratorEvidence(
   const notRead = (why: StoredInputs) => stored.filter((job) => job.storedInputs === why).length;
   const noManifest = notRead('not-read-no-manifest');
   if (noManifest) counts['workflows whose stored inputs were not read (no manifest)'] = noManifest;
-  const oldManifest = notRead('not-read-manifest-without-inputs');
-  if (oldManifest)
-    counts['workflows whose stored inputs were not read (manifest has no input rows)'] =
-      oldManifest;
+  const unconfirmed = notRead('not-confirmed-no-run-counts');
+  if (unconfirmed)
+    counts['workflows whose manifest does not confirm their stored inputs were read'] = unconfirmed;
   if (notAdopted) counts['declared inputs not adopted'] = notAdopted;
   Object.assign(counts, declaredCounts);
 
@@ -430,7 +449,7 @@ export async function getGeneratorEvidenceReport(userId: number, viewerId: numbe
       workflowId: job.workflowId,
       restrictionId: job.restrictionId,
       storedInputs: job.storedInputs,
-      inputsNotAdopted: job.inputsNotAdopted,
+      inputsMissing: job.missingInputs?.length,
       dateTime: job.dateTime,
       prompt: job.prompt,
       negativePrompt: job.negativePrompt,

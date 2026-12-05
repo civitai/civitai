@@ -230,13 +230,12 @@ function PendingReport({ userId }: { userId: number }) {
               </Text>
               {job.storedInputs && job.storedInputs !== 'from-manifest' && (
                 <Text size="xs" c="orange">
-                  {job.storedInputs === 'from-manifest-partial'
-                    ? `${
-                        job.inputsNotAdopted ?? 'Some'
-                      } input file(s) the preserve run found are not in this report.`
-                    : job.storedInputs === 'not-read-no-manifest'
+                  {job.storedInputs === 'not-read-no-manifest'
                     ? 'Input files were not read: this workflow was preserved without a preserve run manifest.'
-                    : 'Input files were not read: the preserve run manifest for this workflow has no input rows.'}
+                    : job.storedInputs === 'not-confirmed-no-run-counts'
+                    ? 'The preserve run manifest does not confirm it read this workflow’s input files.'
+                    : 'Some input files the preserve run found are not preserved in this report.'}
+                  {!!job.inputsMissing && ` ${job.inputsMissing} input file(s) have no copy here.`}
                 </Text>
               )}
               {job.prompt && (

@@ -36,15 +36,19 @@ export type StoredEvidenceJob = Omit<EvidenceJob, 'refs'> & {
    * read of a workflow can leave them out, and only a preserve run's manifest carries them.
    */
   storedInputs?: StoredInputs;
-  /** For a workflow: the inputs its manifest declared that are not in the report. */
-  inputsNotAdopted?: number;
+  /** For a workflow: the inputs a manifest declared that the report holds no copy of, by blob id. */
+  missingInputs?: string[];
 };
 
+/**
+ * `not-confirmed-no-run-counts`: the manifest carries no counts row, so nothing says its run read the
+ * stored workflow; any inputs it declares are still filed.
+ */
 export type StoredInputs =
   | 'from-manifest'
   | 'from-manifest-partial'
   | 'not-read-no-manifest'
-  | 'not-read-manifest-without-inputs';
+  | 'not-confirmed-no-run-counts';
 
 export type GeneratorEvidenceDetails = {
   generatedImages: StoredEvidenceJob[];
