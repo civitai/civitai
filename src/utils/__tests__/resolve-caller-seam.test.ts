@@ -240,8 +240,9 @@ describe('storage-resolver attribution call-site ledger', () => {
       'pages/api/v1/model-files/[id]/tensor-metadata.ts': ['other|derived'],
       'server/services/csam.service-new.ts': ['other|internal'],
       'server/services/csam.service.ts': ['other|internal'],
-      // The linked-component fallback resolves the linked version for the same caller.
-      'server/services/file.service.ts': ['threaded'],
+      // A bounty entry file that is a model file, and the linked-component fallback, resolve for
+      // the download route that called them.
+      'server/services/file.service.ts': ['threaded', 'threaded'],
       'server/services/resource-file.service.ts': ['other|derived'],
       'server/services/wildcard-pack.service.ts': ['wildcard|derived'],
     });

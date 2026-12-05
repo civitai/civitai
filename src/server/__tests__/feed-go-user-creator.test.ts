@@ -29,7 +29,8 @@ type Query = { statement: number; parameters: unknown[]; rows: Record<string, un
 type GoldenCase = {
   name: string;
   input: string;
-  viewer: { id: number; isModerator: boolean };
+  /** null: a signed-out page prefetch (no session). */
+  viewer: { id: number; isModerator: boolean } | null;
   fill: { queries: Query[]; cacheReads: string[]; written: Record<string, unknown> | null };
   entry: { key: string; value: Record<string, unknown>; packed: string } | null;
   hit: { queries: Query[]; cacheReads: string[] };
@@ -105,9 +106,15 @@ const recordedOf = (queries: Query[]) =>
 
 async function answer(c: GoldenCase) {
   const json = JSON.parse(c.input).json;
-  const ctx = {
-    user: { id: c.viewer.id, username: `user${c.viewer.id}`, isModerator: c.viewer.isModerator },
-  };
+  const ctx = c.viewer
+    ? {
+        user: {
+          id: c.viewer.id,
+          username: `user${c.viewer.id}`,
+          isModerator: c.viewer.isModerator,
+        },
+      }
+    : {};
   try {
     return {
       value: await getUserCreatorHandler({
@@ -128,8 +135,10 @@ function withoutCachedAt(v: unknown) {
 
 describe('feed-go user-creator golden: the real handler over each case', () => {
   it('records the cases the port must answer', () => {
-    const served = golden.cases.filter((c) => c.entry && !c.error && !c.viewer.isModerator);
+    const served = golden.cases.filter((c) => c.entry && !c.error && !c.viewer?.isModerator);
     expect(served.length).toBeGreaterThanOrEqual(5);
+    // A signed-out page prefetch (the SSR serve endpoint's, DESIGN.md §26.5) is among them.
+    expect(served.some((c) => c.viewer === null)).toBe(true);
     expect(golden.cases.some((c) => c.superjsonBody === '{"result":{"data":{"json":null}}}')).toBe(
       true
     );
