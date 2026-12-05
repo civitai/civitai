@@ -3,7 +3,8 @@
  * `feedGoTransportInfinite`, `feedGoTransportHomeBlock`, `feedGoTransportRemixCards`,
  * `feedGoTransportResourceSelect`, `feedGoTransportCommentSection`, `feedGoTransportRemixVisibility`,
  * `feedGoTransportUserCreator`, `feedGoTransportActiveSales`, `feedGoTransportStorylinePosts`,
- * `feedGoTransportStickerPlacements`, `feedGoTransportVotableTags`),
+ * `feedGoTransportStickerPlacements`, `feedGoTransportVotableTags`,
+ * `feedGoTransportCheckNotifications`),
  * kept out of
  * `~/utils/trpc` so the provider that writes them does not import the tRPC client module (component
  * tests mock that module with a fixed export list) — the same split as `~/utils/trpc-batch-window`.
@@ -55,6 +56,7 @@ const GO_TRANSPORT_FLAGS: Readonly<Record<string, () => boolean>> = {
   'storyline.getForPosts': () => feedGoTransportStorylinePostsEnabled,
   'placement.getStickerPlacementsAndCounts': () => feedGoTransportStickerPlacementsEnabled,
   'tag.getVotableTags': () => feedGoTransportVotableTagsEnabled,
+  'user.checkNotifications': () => feedGoTransportCheckNotificationsEnabled,
 };
 
 /** Procedures a Go-transport flag can move (whichever flag is on). */
