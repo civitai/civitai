@@ -276,14 +276,21 @@ const TIMED_OUT = Symbol('settings bootstrap timed out');
  * cached under different keys that went stale independently.
  *
  * No base URL rejects, as the fetch to `undefined/...` did: the render degrades.
+ *
+ * Parsed once per base URL rather than once per render; a failed parse is not kept.
  */
+let parsedBootstrapHost: { baseUrl: string | undefined; host: string } | undefined;
 function bootstrapHost(): string {
   const baseUrl = process.env.NEXTAUTH_URL_INTERNAL ?? clientEnv.NEXT_PUBLIC_BASE_URL;
+  if (parsedBootstrapHost?.baseUrl === baseUrl) return parsedBootstrapHost.host;
+  let host: string;
   try {
-    return new URL(SETTINGS_BOOTSTRAP_PATH, baseUrl).host;
+    host = new URL(SETTINGS_BOOTSTRAP_PATH, baseUrl).host;
   } catch {
     throw new Error('settings bootstrap has no usable base URL');
   }
+  parsedBootstrapHost = { baseUrl, host };
+  return host;
 }
 
 type BootstrapSourceRequest = IncomingMessage & { cookies?: Partial<Record<string, string>> };

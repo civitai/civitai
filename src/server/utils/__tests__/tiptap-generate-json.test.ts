@@ -102,19 +102,33 @@ describe('generateJSON does its fixed work once', () => {
     expect(counts.parses).toBe(2 * perParse);
   });
 
+  // `toStrictEqual`, not `toEqual`: ProseMirror's `attrs` have no prototype, and a copy that gave
+  // them one would still pass `toEqual` while a prototype-aware serializer writes it differently.
+  it('returns a repeated body exactly as a fresh parse does, prototypes included', () => {
+    const extensions = probeExtensions();
+    for (const html of Object.values(SAMPLES)) {
+      const expected = tiptapGenerateJSON(html, extensions);
+      expect(generateJSON(html, extensions)).toStrictEqual(expected);
+      expect(generateJSON(html, extensions)).toStrictEqual(expected);
+    }
+  });
+
   // Invariant: holds without any reuse too. It pins that a reused result is never the object an
   // earlier caller got (callers mutate the doc, e.g. `boundTextStyleMarks`).
   it('a caller changing its result does not change the next call', () => {
     const extensions = probeExtensions();
-    const html = '<p>keep <strong>this</strong></p>';
-    const first = generateJSON(html, extensions);
-    const expected = structuredClone(first);
+    const html = '<p>keep <span style="color: #ff0000">this</span></p>';
+    const expected = tiptapGenerateJSON(html, extensions);
+    expect(expected.content[0].content[1].marks[0].attrs.color).toBe('#ff0000');
 
-    first.content[0].type = 'heading';
-    first.content[0].content.push({ type: 'text', text: 'added' });
-
-    expect(generateJSON(html, extensions)).toEqual(expected);
-    expect(generateJSON(html, extensions)).toEqual(tiptapGenerateJSON(html, extensions));
+    // Every result is changed, the first (parsed) and the later ones alike, down to a mark's attrs.
+    for (let i = 0; i < 3; i++) {
+      const doc = generateJSON(html, extensions);
+      expect(doc).toStrictEqual(expected);
+      doc.content[0].type = 'heading';
+      doc.content[0].content.push({ type: 'text', text: 'added' });
+      doc.content[0].content[1].marks[0].attrs.color = null;
+    }
   });
 });
 
