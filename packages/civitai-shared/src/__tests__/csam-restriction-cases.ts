@@ -84,6 +84,16 @@ ALTER TABLE "ImageCdnShopTakedown" ADD COLUMN IF NOT EXISTS url text, ADD COLUMN
 ALTER TABLE IF EXISTS "Image" ADD COLUMN IF NOT EXISTS url text, ADD COLUMN IF NOT EXISTS "pHash" bigint;
 `;
 
+/** `WITHHELD_RULE_TABLES_SQL` for a suite whose "Image" exists already, with one url per row unless
+ *  a test sets one, so no row is another's url sibling. */
+export const WITHHELD_RULE_ON_IMAGE_SQL = `
+${WITHHELD_RULE_TABLES_SQL}
+CREATE FUNCTION image_default_url() RETURNS trigger LANGUAGE plpgsql AS $$
+  BEGIN NEW.url := COALESCE(NEW.url, 'img-' || NEW.id); RETURN NEW; END $$;
+CREATE TRIGGER image_default_url BEFORE INSERT ON "Image"
+  FOR EACH ROW EXECUTE FUNCTION image_default_url();
+`;
+
 /** The whole withheld rule over an empty "Image", for a suite that only needs nothing withheld. */
 export const NOTHING_WITHHELD_SQL = `
 ${CSAM_LINK_TABLES_SQL}

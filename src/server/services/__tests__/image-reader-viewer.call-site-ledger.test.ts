@@ -412,6 +412,11 @@ const LEDGER: Record<string, { decision: Decision; sites: number; evidence: stri
     sites: 4,
     evidence: 'scan pipeline; ownerIngestionSignalData',
   },
+  'src/server/services/image-scan-pipeline.ts#withheldLegOfSkippedLift': {
+    decision: 'server-internal',
+    sites: 2,
+    evidence: 'scan pipeline; ownerIngestionSignalData',
+  },
   'src/server/services/image-visibility.service.ts#assertImageVisibleToViewer': {
     decision: 'gate-only',
     sites: 1,

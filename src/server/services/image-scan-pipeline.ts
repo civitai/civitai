@@ -97,6 +97,11 @@ import { isV1KnightsLive } from '~/server/games/new-order/v1-gate';
 import { addImageToQueue } from '~/server/services/games/new-order.service';
 import { logToAxiom } from '~/server/logging/client';
 import {
+  moderatorWithheldLegSql,
+  notWithheldTargetSql,
+  type ModeratorWithheldLeg,
+} from '@civitai/shared/retracted-media-tier';
+import {
   logShadowSexualPromptError,
   submitShadowSexualPromptScan,
 } from '~/server/services/shadow-sexual-prompt.service';
@@ -559,6 +564,8 @@ export type ScanOutcome = {
   reviewKey: string | null;
   /** Present only when the image was audited (i.e. not the `blocked` short-circuit). */
   audit?: Awaited<ReturnType<typeof auditScanResults>>;
+  /** The withheld leg that refused this verdict's lift: the row is reported as stored. */
+  refused?: ModeratorWithheldLeg;
 };
 
 /** The `needsReview` a skipped verdict leaves: it fills only an empty one. */
@@ -643,6 +650,30 @@ async function logScanAfterReview(image: ScanImage, toUpdate: Prisma.ImageUpdate
   } catch {
     /* empty */
   }
+}
+
+/**
+ * The withheld leg that kept a lifting verdict off the row, with the row as stored, or undefined
+ * when `skippedOtherwise` (SQL over "Image") skipped it, it is not withheld, or the read failed.
+ */
+async function withheldLegOfSkippedLift(imageId: number, skippedOtherwise: Prisma.Sql) {
+  const [row] = await dbWrite.$queryRaw<
+    {
+      leg: ModeratorWithheldLeg | null;
+      ingestion: ImageIngestionStatus;
+      blockedFor: string | null;
+      nsfwLevel: number;
+      needsReview: string | null;
+    }[]
+  >`
+    SELECT CASE WHEN ${skippedOtherwise} THEN NULL ELSE (
+        SELECT ${Prisma.raw(moderatorWithheldLegSql('i', { csamReview: false }))}
+        FROM (SELECT "Image".*) i
+      ) END AS leg,
+      ingestion, "blockedFor", "nsfwLevel", "needsReview"
+    FROM "Image" WHERE id = ${imageId}
+  `.catch(() => []);
+  return row?.leg ? { ...row, leg: row.leg } : undefined;
 }
 
 /** Never throws: the block has landed, and a failure leaves the song as it was. */
@@ -860,6 +891,11 @@ export async function resolveScanOutcome({
   // Blocked/Error/NotFound rows a block marker keeps: the verdict skips them (CSAM is left to csamBlocked below).
   const keptFromScan = Prisma.sql`(COALESCE("ingestion" IN ('Blocked'::"ImageIngestionStatus", 'Error'::"ImageIngestionStatus", 'NotFound'::"ImageIngestionStatus"), false)
     AND ${scanKeepsRowSql('Image')} AND NOT ${csamBlocked})`;
+  // Only a moderator with the CSAM grant lifts what is withheld from moderators without it. A
+  // stored CSAM block is not lifted by this write (csamBlocked above), so it still lands.
+  const notWithheld = Prisma.sql`(${csamBlocked} OR ${Prisma.raw(
+    notWithheldTargetSql({ csamReview: false })
+  )})`;
   let rowsWritten: number | undefined;
   await writeWithNsfwAxes(
     async (axesTerm) =>
@@ -898,13 +934,45 @@ export async function resolveScanOutcome({
       )}::jsonb)${axesTerm}
     WHERE id = ${image.id}${blocking ? Prisma.empty : Prisma.sql` AND NOT ${graceBlockedSql}`}${
         lifting
-          ? Prisma.sql` AND NOT ${blockKeptByBanSql('Image')} AND NOT ${keptFromScan}`
+          ? Prisma.sql` AND NOT ${blockKeptByBanSql(
+              'Image'
+            )} AND NOT ${keptFromScan} AND ${notWithheld}`
           : Prisma.empty
       }
   `),
     axesSet,
     axesTarget
   );
+  const refusal =
+    lifting && rowsWritten === 0
+      ? await withheldLegOfSkippedLift(
+          image.id,
+          Prisma.sql`(${graceBlockedSql} OR ${blockKeptByBanSql('Image')} OR ${keptFromScan})`
+        )
+      : undefined;
+  if (refusal) {
+    // The hash is kept, as on any skip: a later CSAM hash block reads it.
+    await dbWrite.$executeRaw`
+      UPDATE "Image" SET "pHash" = COALESCE(${pHash ?? null}, "pHash") WHERE id = ${image.id}
+    `.catch(() => 0);
+    logToAxiom(
+      {
+        type: 'warning',
+        name: 'scan-lift-withheld',
+        imageId: image.id,
+        leg: refusal.leg,
+        webhook: log.name,
+      },
+      'webhooks'
+    );
+    return {
+      ingestion: refusal.ingestion,
+      nsfwLevel: refusal.nsfwLevel,
+      blockedFor: refusal.blockedFor,
+      reviewKey: refusal.needsReview,
+      refused: refusal.leg,
+    };
+  }
   if (!blocking && rowsWritten === 0) {
     // Skipped as grace-blocked, kept from the scan, or blocked by a ban or hold since the read: the hash is still kept (a later block reads it), and the outcome is
     // the row as it stands, so no Scanned effects run.
@@ -1437,6 +1505,8 @@ export async function applyIngestionSideEffects({
   image: ScanImage;
   outcome: ScanOutcome;
 }) {
+  // A refused lift changed nothing to follow.
+  if (outcome.refused) return;
   if (image.type === MediaType.image && image.postId == null) await rerateSongOfCover(image.id);
 
   // handle blocked image updates
