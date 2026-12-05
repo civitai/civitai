@@ -448,6 +448,52 @@ describe('search upload status and search anchor', () => {
     await expect(anchor(false, `${BLOB_URL}?v=2`)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
+  describe('a later upload of the same blob, which comes back with a new signed url', () => {
+    const signed = (sig: string, host = 'orchestration.civitai.com', extra = '') =>
+      `https://${host}/v2/consumer/blobs/blob-1?sig=${sig}${extra}`;
+    const prep = (url: string) =>
+      prepareSearchUpload({ userId: 5, url, source: SOURCE, req: {} as never });
+
+    beforeEach(async () => {
+      store.clear();
+      ({ uploadId } = await prep(signed('a')));
+      // Scanned and passed, so the viewer is free to upload again.
+      await expect(status()).resolves.toMatchObject({ status: 'ready' });
+    });
+
+    it('reuses the upload when only the values differ, and searches from the new url', async () => {
+      await expect(prep(signed('b'))).resolves.toEqual({ uploadId });
+      await expect(anchor(false, signed('b'))).resolves.toMatchObject({ imageUrl: signed('b') });
+      await expect(anchor(false, signed('a'))).resolves.toMatchObject({ imageUrl: signed('a') });
+      await expect(anchor(false, signed('c'))).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
+    it('scans it afresh when it adds a query parameter', async () => {
+      const extra = signed('b', undefined, '&w=64');
+      await expect(prep(extra)).resolves.not.toEqual({ uploadId });
+      await expect(anchor(false, extra)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
+    it('scans it afresh on another trusted host', async () => {
+      const other = signed('b', 'orchestration-new.civitai.com');
+      await expect(prep(other)).resolves.not.toEqual({ uploadId });
+      await expect(anchor(false, other)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
+    it('scans it afresh when the upload was kept before its url shape was', async () => {
+      const key = [...store.keys()].find((k) => k.endsWith(`search-upload:${uploadId}`))!;
+      const { urlShape: _, ...older } = store.get(key) as Record<string, unknown>;
+      store.set(key, older);
+      await expect(prep(signed('b'))).resolves.not.toEqual({ uploadId });
+    });
+
+    it('keeps a refused upload refused', async () => {
+      store.set(`packed:caches:search-upload:${uploadId}:refused`, 'blocked');
+      await expect(prep(signed('b'))).resolves.toEqual({ uploadId });
+      await expect(anchor(false, signed('b'))).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    });
+  });
+
   it('refuses a scan that finished after the timeout, read for the first time later', async () => {
     const late = scanned();
     (late.steps[0] as { completedAt: string }).completedAt = new Date(
