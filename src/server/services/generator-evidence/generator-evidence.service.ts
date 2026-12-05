@@ -396,7 +396,8 @@ export async function preserveGeneratorEvidence(
   let notAdopted = 0;
   stored.forEach((job, i) => {
     if (job.source !== 'workflow') return;
-    const missing = [...new Set(declaredIds[i])].filter((id) => !held.has(id));
+    const declared = [...new Set(declaredIds[i])];
+    const missing = declared.filter((id) => !held.has(id));
     notAdopted += missing.length;
     let storedInputs: StoredInputs;
     if (!input.manifestKey) storedInputs = 'not-read-no-manifest';
@@ -406,6 +407,7 @@ export async function preserveGeneratorEvidence(
     else storedInputs = missing.length ? 'from-manifest-partial' : 'from-manifest';
     job.storedInputs = storedInputs;
     if (missing.length) job.missingInputs = missing;
+    if (declared.length) job.declaredInputs = declared;
   });
 
   const counts: Record<string, number> = {};

@@ -1177,6 +1177,7 @@ describe('preserveGeneratorEvidence', () => {
           jobId: string;
           storedInputs?: string;
           missingInputs?: string[];
+          declaredInputs?: string[];
           blobs: { blobId: string; status: string }[];
         }[];
         const byId = (id: string) => jobs.find((job) => job.jobId === id)!;
@@ -1185,6 +1186,8 @@ describe('preserveGeneratorEvidence', () => {
         );
         expect(byId(WORKFLOW).storedInputs).toBe('from-manifest');
         expect(byId(WORKFLOW).missingInputs).toBeUndefined();
+        // It files no blob of its own for the input, so only this keeps it among its known inputs.
+        expect(byId(WORKFLOW).declaredInputs).toEqual([SOURCE]);
         expect(result.counts['declared inputs not adopted']).toBeUndefined();
       });
 

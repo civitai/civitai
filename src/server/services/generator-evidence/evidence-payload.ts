@@ -218,6 +218,7 @@ function unretrievedInputsLines(jobs: StoredEvidenceJob[]) {
     const id = job.workflowId ?? job.jobId;
     const known = new Set([
       ...job.blobs.flatMap((blob) => (blob.role === 'input' ? [blob.blobId] : [])),
+      ...(job.declaredInputs ?? []),
       ...(job.missingInputs ?? []),
     ]);
     const m = known.size;

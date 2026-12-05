@@ -345,6 +345,26 @@ describe('the report line for a workflow whose input files were not all retrieve
     expect(lines).toEqual([]);
   });
 
+  it.each<[string, Partial<StoredEvidenceJob>, string]>([
+    ['an unconfirmed read', { storedInputs: 'not-confirmed-no-run-counts' }, GAP(1)],
+    [
+      'a confirmed read with another declared input missing',
+      { storedInputs: 'from-manifest-partial', missingInputs: ['Y'], declaredInputs: ['X', 'Y'] },
+      SOME_OF(1, 2),
+    ],
+  ])(
+    'counts a declared input another workflow holds as known and retrieved, after %s',
+    (_, over, expected) => {
+      const other = '7-20261102000000000000';
+      const lines = linesFor(
+        job({ blobs: [], declaredInputs: ['X'], ...over }),
+        job({ jobId: other, workflowId: other, storedInputs: 'from-manifest', blobs: [input('X')] })
+      );
+
+      expect(lines).toEqual([expected]);
+    }
+  );
+
   it('writes one line per affected workflow and none for a trigger', () => {
     const other = '7-20261102000000000000';
     const lines = linesFor(

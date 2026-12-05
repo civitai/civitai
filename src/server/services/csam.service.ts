@@ -185,6 +185,8 @@ function foldStoredInputs(kept: Record<string, unknown>, entry: Record<string, u
   kept.missingInputs = [
     ...new Set([...stringIds(kept.missingInputs), ...stringIds(entry.missingInputs)]),
   ];
+  const declared = new Set([...stringIds(kept.declaredInputs), ...stringIds(entry.declaredInputs)]);
+  if (declared.size) kept.declaredInputs = [...declared];
   if (states.some((state) => MANIFEST_READ.has(state as string)))
     kept.storedInputs = 'from-manifest';
   else if (states.includes('not-confirmed-no-run-counts'))

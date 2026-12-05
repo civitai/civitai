@@ -45,6 +45,11 @@ export type StoredEvidenceJob = Omit<EvidenceJob, 'refs'> & {
   storedInputs?: StoredInputs;
   /** For a workflow: the inputs a manifest declared that no job of the report holds a copy of, by blob id. */
   missingInputs?: string[];
+  /**
+   * For a workflow: every input a manifest declared, by blob id, held or not. A declared input held only
+   * by another job files no blob here, and would otherwise drop out of this workflow's known inputs.
+   */
+  declaredInputs?: string[];
 };
 
 /**

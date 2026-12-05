@@ -837,6 +837,38 @@ describe('a second report folded into an unsent one', () => {
       expect([job.storedInputs, job.missingInputs]).toEqual(expected);
     });
 
+    it('keeps the inputs every filing declared, held or not', async () => {
+      const first = seed({
+        userId: 101,
+        type: 'GeneratedImage',
+        details: {
+          generatorEvidence: { version: 1 },
+          generatedImages: [
+            { ...entry({ storedInputs: 'from-manifest', held: ['A'] }), declaredInputs: ['A'] },
+          ],
+        },
+      });
+
+      await createCsamReport({
+        userId: 101,
+        reportedById: MOD,
+        type: 'GeneratedImage',
+        details: {
+          generatorEvidence: { version: 1 },
+          generatedImages: [
+            { ...entry({ storedInputs: 'from-manifest' }), declaredInputs: ['B'] } as never,
+          ],
+        },
+      });
+
+      const job = (
+        rows.find((r) => r.id === first.id)?.details as {
+          generatedImages: { declaredInputs?: string[] }[];
+        }
+      ).generatedImages[0];
+      expect(job.declaredInputs).toEqual(['A', 'B']);
+    });
+
     const foldedJobs = async (before: unknown[], after: unknown[]) => {
       const first = seed({
         userId: 101,
