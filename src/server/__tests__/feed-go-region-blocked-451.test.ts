@@ -117,6 +117,7 @@ describe('feed-go region-blocked golden: the app answer on every route feed-go a
   it('covers each public feed-go route once', () => {
     expect(golden.map((g) => g.endpoint).sort()).toEqual(
       [
+        'active-sales',
         'as-posts',
         'comment-section',
         'home-block',

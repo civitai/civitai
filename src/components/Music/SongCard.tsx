@@ -18,7 +18,9 @@ import { formatPlaybackTime } from '~/utils/audio-player';
 import { abbreviateNumber } from '~/utils/number-helpers';
 import clsx from 'clsx';
 
-export const UNTITLED_SONG = 'Untitled song';
+import { UNTITLED_SONG } from '~/components/Music/song-card.constants';
+
+export { UNTITLED_SONG };
 
 export function SongStat({
   icon,
