@@ -286,6 +286,8 @@ CREATE TABLE "Placement" (
   "resolvedAt" timestamp(3),
   -- source: placement.getRemixGalleryVisibility (internal/remixgallery/visibility_sql.go).
   "placerId"   integer NOT NULL DEFAULT 0,
+  -- source: placement.getStickerPlacementsAndCounts (internal/stickerplacements).
+  "ownerId"    integer NOT NULL DEFAULT 0,
   amount       integer NOT NULL DEFAULT 0,
   free         boolean NOT NULL DEFAULT false,
   "createdAt"  timestamp(3) NOT NULL DEFAULT now(),
