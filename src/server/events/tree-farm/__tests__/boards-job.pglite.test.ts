@@ -9,6 +9,7 @@ import {
   getTreeFarmLeaderboard,
   getOwnedOrnaments,
   getTreeFarmRoster,
+  getMyTreeFarmRosterOptIn,
   setTreeFarmRosterOptIn,
   refreshTreeFarmBoards,
   TREE_FARM_CLAIM_END,
@@ -35,7 +36,8 @@ const SCHEMA = `
     id int PRIMARY KEY, "createdAt" timestamp(3) NOT NULL DEFAULT '2020-01-01', "bannedAt" timestamp(3),
     "deletedAt" timestamp(3), flags int NOT NULL DEFAULT 0, meta jsonb NOT NULL DEFAULT '{}',
     muted boolean NOT NULL DEFAULT false, "excludeFromLeaderboards" boolean NOT NULL DEFAULT false,
-    "isModerator" boolean, settings jsonb NOT NULL DEFAULT '{}'
+    "isModerator" boolean, settings jsonb NOT NULL DEFAULT '{}', "showNsfw" boolean NOT NULL DEFAULT false,
+    "blurNsfw" boolean NOT NULL DEFAULT true, "autoplayGifs" boolean
   );
   CREATE TABLE "EventTree" (
     id int PRIMARY KEY, event text NOT NULL, status text NOT NULL, "imageId" int, "shippedAt" timestamp(3)
@@ -462,12 +464,14 @@ describe('the roster', () => {
   it('takes a player off every sort at once when they opt out, and lists them on opting in', async () => {
     expect(storedHas(2)).toEqual([true, true, true]);
     await setTreeFarmRosterOptIn(2, false);
+    expect(await getMyTreeFarmRosterOptIn(2)).toEqual({ optedIn: false });
     expect(storedHas(2)).toEqual([false, false, false]);
     expect(await listed()).toEqual([[1], [1, 3], [3, 1]]);
     await refreshTreeFarmBoards(AFTER_START, gates(false));
     expect(storedHas(2)).toEqual([false, false, false]);
     expect(await listed()).toEqual([[1], [1, 3], [3, 1]]);
     await setTreeFarmRosterOptIn(2, true);
+    expect(await getMyTreeFarmRosterOptIn(2)).toEqual({ optedIn: true });
     await refreshTreeFarmBoards(AFTER_START, gates(false));
     expect(storedHas(2)).toEqual([true, true, true]);
     expect(await listed()).toEqual([
