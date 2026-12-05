@@ -252,6 +252,14 @@ async function nodeAnswer(c, host, input, rowText, packed) {
   return { status: res.status, headers, body: await res.text() };
 }
 
+// The signed-in cases also asked with `authed: true`, the key the site's tRPC client adds to a
+// signed-in browser's object input (authedCacheBypassLink, src/utils/trpc.ts) and the schema strips:
+// the input every signed-in browser sends. Each is written as `<name>-authed`, and only after Node's
+// answer to it is checked to be the same bytes (status, headers, body) as its answer without the key.
+const AUTHED = new Set(['signed-in-ungated', 'user-collection-public']);
+const authedNote =
+  " Asked with the `authed: true` the site's tRPC client adds to a signed-in browser's input (authedCacheBypassLink): the schema strips it, and the generator checks Node's answer is the same bytes as without it.";
+
 mkdirSync(OUT, { recursive: true });
 const host = 'green.example.test';
 for (const c of cases) {
@@ -263,15 +271,35 @@ for (const c of cases) {
   const answer = await nodeAnswer(c, host, input, rowText, packed);
   if (answer.status !== 200)
     throw new Error(`${c.name}: Node answered ${answer.status}: ${answer.body}`);
-  const fixture = {
-    name: c.name,
-    description: c.description,
-    viewer: c.viewer,
-    request: { host, input, headers: c.headers ?? {} },
-    db: { homeBlock: rowText, ...(c.collection ? { collection: c.collection } : {}) },
-    redis: { key: c.key, packed, value: mark(c.entry) },
-    expect: answer,
-  };
-  writeFileSync(join(OUT, `${c.name}.json`), JSON.stringify(fixture, null, 2) + '\n');
-  console.log('wrote', c.name, c.key, answer.headers['cache-control']);
+  const variants = [{ name: c.name, description: c.description, input, answer }];
+  if (AUTHED.has(c.name)) {
+    if (!c.viewer) throw new Error(`${c.name}: an authed variant of a signed-out case`);
+    const authedInput = JSON.stringify({ json: { id: c.row.id, authed: true } });
+    const authed = await nodeAnswer(c, host, authedInput, rowText, packed);
+    if (JSON.stringify(authed) !== JSON.stringify(answer))
+      throw new Error(
+        `${c.name}: Node's answer with authed differs:\n${JSON.stringify(authed)}\n${JSON.stringify(
+          answer
+        )}`
+      );
+    variants.push({
+      name: `${c.name}-authed`,
+      description: c.description + authedNote,
+      input: authedInput,
+      answer: authed,
+    });
+  }
+  for (const v of variants) {
+    const fixture = {
+      name: v.name,
+      description: v.description,
+      viewer: c.viewer,
+      request: { host, input: v.input, headers: c.headers ?? {} },
+      db: { homeBlock: rowText, ...(c.collection ? { collection: c.collection } : {}) },
+      redis: { key: c.key, packed, value: mark(c.entry) },
+      expect: v.answer,
+    };
+    writeFileSync(join(OUT, `${v.name}.json`), JSON.stringify(fixture, null, 2) + '\n');
+    console.log('wrote', v.name, c.key, v.answer.headers['cache-control']);
+  }
 }
