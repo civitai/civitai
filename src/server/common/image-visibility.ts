@@ -16,7 +16,7 @@ import {
 import { Flags } from '~/shared/utils/flags';
 import { Availability, ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
-import { ownerVisibleNeedsReview } from '~/shared/utils/image-blocked';
+import { imageForViewer, ownerVisibleNeedsReview } from '~/shared/utils/image-blocked';
 import { KNIGHTS_VOTE_NSFW_LEVEL_REASON } from '@civitai/shared/new-order';
 import { IMAGE_REVIEW_PRECEDENCE, CSAM_REVIEW_FLAG } from '@civitai/shared/image-review-types';
 import { LIFT_WHILE_OWNER_DELETED } from '@civitai/shared/account-deletion-grace';
@@ -616,6 +616,13 @@ export function withServableImage<
   const image = row[key];
   return { ...row, [key]: image && isImageServable(image, viewerId, options) ? image : null };
 }
+
+/**
+ * A cover every viewer is sent alike (no owner or moderator exception): null unless a stranger may
+ * see it (`isImageServable`), else stripped as `imageForViewer` strips it for a non-moderator.
+ */
+export const strangerCoverImage = <T extends RestrictableImage>(image: T | null | undefined) =>
+  image && isImageServable(image) ? imageForViewer(image, false) : null;
 
 /** The exact complement of `imageNotRestrictedSql`: a NULL flag on a mature image counts as restricted. */
 export const imageRestrictedSql = (options: RestrictedImageOptions = {}) =>
