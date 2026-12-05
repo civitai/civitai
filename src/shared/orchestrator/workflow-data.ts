@@ -1,4 +1,5 @@
 import type { NsfwLevel, WorkflowCost } from '@civitai/orchestration-client';
+import { normalizeSelection, surfaceOfParams } from '~/shared/form-graph/generation/base-model';
 import { isGlbFormat } from '~/shared/orchestrator/model3d-output';
 import type {
   NormalizedWorkflow,
@@ -91,7 +92,7 @@ export const blockedReasonMessage = (blockedReason: string | undefined) =>
  * Video engines the orchestrator never rates (the provider moderates its own output), so a hold
  * on them never releases. Remove once it writes `nsfwLevel: 'na'` on unscanned outputs.
  */
-const NEVER_RATED_VIDEO_ECOSYSTEMS = new Set(['GeminiOmni', 'Grok', 'Kling', 'Veo3', 'Vidu']);
+const NEVER_RATED_VIDEO_SURFACES = new Set(['GeminiOmni', 'Grok', 'Kling', 'Veo3', 'Vidu']);
 
 type StepParamsSource = {
   $type?: string;
@@ -127,15 +128,16 @@ export function resolveStepParams(
 
 /**
  * Whether a step is one of those engines generating video. An upscale or interpolation step
- * carries its source's ecosystem in its params, but the orchestrator scans what it produces.
+ * carries its source's base model in its params, but the orchestrator scans what it produces.
  */
 export function isNeverRatedVideoStep(
   step: StepParamsSource,
   wfParams: NormalizedWorkflowMetadata['params'] | null | undefined
 ) {
   if (step.$type !== 'videoGen') return false;
-  const ecosystem = resolveStepParams(step.metadata, wfParams).ecosystem;
-  return typeof ecosystem === 'string' && NEVER_RATED_VIDEO_ECOSYSTEMS.has(ecosystem);
+  // Params record a base model, or an older release's ecosystem key.
+  const surface = surfaceOfParams(resolveStepParams(step.metadata, wfParams));
+  return !!surface && NEVER_RATED_VIDEO_SURFACES.has(surface);
 }
 
 /**
@@ -643,9 +645,9 @@ export abstract class BlobData {
     return this.step.remixOfId;
   }
 
-  /** Ecosystem key from params (ecosystem or baseModel). */
-  get ecosystemKey(): string | undefined {
-    return (this.params as any)?.ecosystem ?? this.params?.baseModel;
+  /** The base model the params record, read from an older ecosystem key too. */
+  get baseModel(): string | undefined {
+    return normalizeSelection({ ...this.params }).baseModel as string | undefined;
   }
 }
 

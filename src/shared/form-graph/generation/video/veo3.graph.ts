@@ -60,7 +60,7 @@ export const veo3 = defineGraph<FamilyExt>({ scope: familyScope })
     // Both workflows share ONE option
     // list, so the cross-workflow machinery is inert
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: veo3VersionOptions },

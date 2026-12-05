@@ -21,7 +21,6 @@ export {
   shouldShowBackButton,
   isWorkflowOrVariant,
   getWorkflowsForEcosystem,
-  getWorkflowsWithCompatibility,
   getAllWorkflowsGrouped,
   getDefaultEcosystemForWorkflow,
   getEcosystemsForWorkflow,

@@ -44,8 +44,8 @@ export const baseModelWarnings: Partial<Record<BaseModel, BaseModelWarning>> = {
   },
 };
 
-/** The generator shows these in place of the per-base-model warnings for the whole ecosystem. */
-export const ecosystemWarnings: Record<string, Omit<BaseModelWarning, 'acknowledgement'>> = {
+/** The generator shows these in place of the per-base-model warnings for the whole surface. */
+export const surfaceWarnings: Record<string, Omit<BaseModelWarning, 'acknowledgement'>> = {
   Ideogram: {
     title: 'Ideogram is SFW only',
     points: [

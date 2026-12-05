@@ -2,8 +2,8 @@ import { Checkbox, Stack, Switch } from '@mantine/core';
 import { SheetSelect } from '~/components/generation_v2/inputs/SheetSelect';
 import { AccordionLayout } from '~/components/generation_v2/AccordionLayout';
 import { Controller, MultiController } from 'form-graph/react';
-import { TurboRow } from '~/components/form-graph/generation/TurboRow';
-import { additionalResources, turboMetaOf } from '~/shared/form-graph/generation/turbo';
+import { AcceleratorRow } from '~/components/form-graph/generation/AcceleratorRow';
+import { acceleratorMetaOf, additionalResources } from '~/shared/form-graph/generation/accelerator';
 
 import { ActiveWildcards } from '~/components/Generate/Input/ActiveWildcards';
 import { GenerationTextEditor } from '~/components/Generate/Input/GenerationTextEditor';
@@ -95,28 +95,15 @@ export function ImageGenerationForm({ store }: { store: GenerationStore }) {
         graph={imageHub}
         name="resources"
         render={({ meta, onChange: setResources }) => {
-          const turbo = turboMetaOf(meta);
-          if (!turbo) return null;
+          const accelerator = acceleratorMetaOf(meta);
+          if (!accelerator) return null;
           return (
-            <Controller
-              graph={imageHub}
-              name="turboLora"
-              render={({ value: pick, meta: loraMeta, onChange: setPick }) =>
-                pick && loraMeta ? (
-                  <TurboRow
-                    turbo={turbo}
-                    pick={pick}
-                    familyDefaultId={loraMeta.familyDefaultId}
-                    options={loraMeta.options}
-                    onToggle={(on, lora) =>
-                      setResources(on && lora ? [...turbo.withoutTurbo, lora] : turbo.withoutTurbo)
-                    }
-                    onChange={(lora) => {
-                      setPick(lora);
-                      if (turbo.enabled) setResources([...turbo.withoutTurbo, lora]);
-                    }}
-                  />
-                ) : null
+            <AcceleratorRow
+              accelerator={accelerator}
+              onChange={(lora) =>
+                setResources(
+                  lora ? [...accelerator.withoutAccelerator, lora] : accelerator.withoutAccelerator
+                )
               }
             />
           );
@@ -126,7 +113,7 @@ export function ImageGenerationForm({ store }: { store: GenerationStore }) {
         graph={imageHub}
         name="resources"
         render={({ value, meta, onChange }) => {
-          const list = additionalResources(turboMetaOf(meta), value, meta?.limit);
+          const list = additionalResources(acceleratorMetaOf(meta), value, meta?.limit);
           return (
             <ResourceSelectMultipleInput
               value={list.value}

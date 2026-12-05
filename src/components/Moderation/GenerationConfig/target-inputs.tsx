@@ -11,6 +11,7 @@ import {
   Text,
 } from '@mantine/core';
 import { useMemo } from 'react';
+import { getBaseModelName, getBaseModelSelectData } from '@civitai/shared/basemodel2';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { ecosystemByKey, ecosystems } from '~/shared/constants/basemodel.constants';
 import { workflowConfigByKey } from '~/shared/generation/config/workflows';
@@ -39,6 +40,7 @@ export function normalizeKeys(values: string[] | undefined): string[] {
 }
 
 type Targets = {
+  baseModels?: string[];
   ecosystems: string[];
   workflows: string[];
   modelVersionIds: (string | number)[];
@@ -130,12 +132,18 @@ const targetBadges = (values: string[]) =>
 
 /** Every target, grouped by kind and named, for a read-only card. */
 export function TargetDetails({
+  baseModels = [],
   ecosystems,
   workflows,
   modelVersionIds,
   emptyText,
 }: Targets & { emptyText: string }) {
   const groups = [
+    {
+      label: 'Base models',
+      count: baseModels.length,
+      content: targetBadges(baseModels.map(getBaseModelName)),
+    },
     {
       label: 'Ecosystems',
       count: ecosystems.length,
@@ -210,7 +218,30 @@ function useWorkflowOptions(attachedKeys: string[]) {
   }, [fingerprint]);
 }
 
-export type TargetValues = { ecosystems: string[]; workflows: string[]; modelVersionIds: string[] };
+export type TargetValues = {
+  /** Set to pick base models in place of ecosystems. */
+  baseModels?: string[];
+  ecosystems: string[];
+  workflows: string[];
+  modelVersionIds: string[];
+};
+
+/** Base model options by surface; a key already saved but no longer listed stays, to be removed. */
+function useBaseModelOptions(attachedKeys: string[]) {
+  const fingerprint = attachedKeys.join(',');
+  return useMemo(() => {
+    const groups = getBaseModelSelectData();
+    const listed = new Set(groups.flatMap((g) => g.items.map((i) => i.value)));
+    const unlisted = attachedKeys.filter((key) => !listed.has(key));
+    return unlisted.length
+      ? [
+          ...groups,
+          { group: 'Not listed', items: unlisted.map((value) => ({ value, label: value })) },
+        ]
+      : groups;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- attachedKeys is rebuilt each render; compare by value
+  }, [fingerprint]);
+}
 
 export function TargetInputs({
   value,
@@ -224,22 +255,36 @@ export function TargetInputs({
   comboboxProps?: ComboboxProps;
 }) {
   const workflowOptions = useWorkflowOptions(value.workflows);
+  const baseModelOptions = useBaseModelOptions(value.baseModels ?? []);
   const versionIds = parseIds(value.modelVersionIds).ids;
 
   return (
     <>
-      <TagsInput
-        label="Ecosystems"
-        placeholder="Pick or type an ecosystem key…"
-        data={ECOSYSTEM_SUGGESTIONS}
-        renderOption={renderEcosystemOption}
-        value={value.ecosystems}
-        onChange={(v) => onChange({ ecosystems: v })}
-        splitChars={[',', ' ']}
-        acceptValueOnBlur
-        clearable
-        comboboxProps={comboboxProps}
-      />
+      {value.baseModels ? (
+        <MultiSelect
+          label="Base models"
+          placeholder="Pick a base model…"
+          data={baseModelOptions}
+          value={value.baseModels}
+          onChange={(v) => onChange({ baseModels: v })}
+          searchable
+          clearable
+          comboboxProps={comboboxProps}
+        />
+      ) : (
+        <TagsInput
+          label="Ecosystems"
+          placeholder="Pick or type an ecosystem key…"
+          data={ECOSYSTEM_SUGGESTIONS}
+          renderOption={renderEcosystemOption}
+          value={value.ecosystems}
+          onChange={(v) => onChange({ ecosystems: v })}
+          splitChars={[',', ' ']}
+          acceptValueOnBlur
+          clearable
+          comboboxProps={comboboxProps}
+        />
+      )}
       <MultiSelect
         label="Workflows"
         placeholder="Pick a workflow…"

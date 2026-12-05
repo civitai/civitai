@@ -1407,9 +1407,6 @@ export const ecosystemSupport: EcosystemSupport[] = [
   // Boogu - checkpoint and LORA (training upcoming per orchestrator)
   { ecosystemId: ECO.Boogu, supportType: 'generation', modelTypes: checkpointAndLora },
 
-  // LTXV - checkpoint only (parent ecosystem)
-  { ecosystemId: ECO.LTXV, supportType: 'generation', modelTypes: checkpointOnly },
-
   // LTXV2 - checkpoint and LORA
   { ecosystemId: ECO.LTXV2, supportType: 'generation', modelTypes: checkpointAndLora },
 

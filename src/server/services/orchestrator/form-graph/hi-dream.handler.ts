@@ -11,9 +11,9 @@ import {
 import { removeEmpty } from '~/utils/object-helpers';
 import { getRandomInt } from '~/utils/number-helpers';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
-export const createHiDreamInput = defineHandler<EcosystemData<'HiDream'>, [ImageGenStepTemplate]>(
+export const createHiDreamInput = defineHandler<SurfaceData<'HiDream'>, [ImageGenStepTemplate]>(
   (data, ctx) => {
     if (!data.aspectRatio) throw new Error('Aspect ratio is required for HiDream workflows');
     if (!data.model) throw new Error('Model is required for HiDream workflows');

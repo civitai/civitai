@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { generationHub } from '../hub.graph';
+import { normalizeSelection } from '../base-model';
 
 const EXT = {
   limits: { maxQuantity: 4, maxResources: 9, vidQuantity: 4 },
@@ -28,7 +29,7 @@ describe('snippets targets are registered on a SUPPLIED value, not just the defa
       prompt: 'a cat',
     };
     if (snippets) input.snippets = snippets;
-    const result = generationHub.parse(input as never, EXT);
+    const result = generationHub.parse(normalizeSelection(input as never), EXT);
     if (!result.success) throw new Error('hub parse failed');
     return (result.data as Record<string, unknown>).snippets as {
       wildcardSetIds: number[];

@@ -113,7 +113,7 @@ export const mageFlow = defineGraph<FamilyExt>({ scope: familyScope })
     const isEdit = isEditWorkflow(_ext.workflow);
     const workflowKey = isEdit ? ('img2img:edit' as const) : ('txt2img' as const);
     const base = checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: isEdit ? mageFlowEditVersionOptions : mageFlowTxt2ImgVersionOptions },

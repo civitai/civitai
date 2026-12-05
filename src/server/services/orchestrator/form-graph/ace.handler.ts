@@ -17,7 +17,7 @@ import {
 } from '~/shared/form-graph/generation/audio/ace.graph';
 import { defineHandler } from '../handlers/handler-factory';
 import type { StepInput } from '../handlers';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 const SIMPLE_CHAT_TEMPERATURE = 0.9;
 const SIMPLE_SYSTEM_PROMPT =
@@ -42,7 +42,7 @@ const SIMPLE_RESPONSE_FORMAT = {
   },
 };
 
-export const createAceAudioInput = defineHandler<EcosystemData<'Ace'>, StepInput[]>((data, ctx) => {
+export const createAceAudioInput = defineHandler<SurfaceData<'Ace'>, StepInput[]>((data, ctx) => {
   // aceAudioMode picks the mode arm, so these narrow to the same split
   const simple = 'prompt' in data ? data : undefined;
   const custom = 'musicDescription' in data ? data : undefined;

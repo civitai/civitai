@@ -10,20 +10,20 @@ import type { generationHub } from '~/shared/form-graph/generation/hub.graph';
 export type GenerationData = InferData<typeof generationHub>;
 
 /**
- * The arms the ECOSYSTEM dispatcher serves — the root union minus the
+ * The arms the SURFACE dispatcher serves — the root union minus the
  * standalone workflow arms (upscale/interpolate/remove-background/…), whose
  * step creation lives in the submit service, keyed on the workflow.
  */
-export type EcosystemGenerationData = Extract<GenerationData, { ecosystem: string }>;
+export type SurfaceGenerationData = Extract<GenerationData, { surface: string }>;
 
 /**
- * One (or several) family arms, selected by the ecosystem discriminant — the
- * hub tables type every arm's ecosystem as a literal, so this is the typed
+ * One (or several) family arms, selected by the surface discriminant — the
+ * hub tables type every arm's surface as a literal, so this is the typed
  * view a handler declares instead of narrowing a loose bag by hand.
  */
-export type EcosystemData<E extends EcosystemGenerationData['ecosystem']> = InferArm<
+export type SurfaceData<E extends SurfaceGenerationData['surface']> = InferArm<
   typeof generationHub,
-  'ecosystem',
+  'surface',
   E
 >;
 

@@ -1,9 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { SONILO_MAX_PROMPT_LENGTH } from '~/shared/constants/sonilo.constants';
 import { MAX_PROMPT_LENGTH } from '~/shared/form-graph/generation/defs';
 import { applyGenerationData } from '../ingestion';
+
+import { useDialogStore } from '~/components/Dialog/dialogStore';
+
+/** The compatibility dialogs ingestion opened. */
+const compatibilityDialogs = () =>
+  useDialogStore.getState().dialogs.filter((d) => d.id === 'compatibility-confirm');
+beforeEach(() => useDialogStore.setState({ dialogs: [], closing: [] }));
 
 const EXT: GenerationCtx = {
   limits: { maxQuantity: 8, maxResources: 9, vidQuantity: 4 },
@@ -30,7 +38,14 @@ const res = (r: Record<string, unknown>) => r as unknown as Payload['resources']
 describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
   it('remix: full override, but output settings survive the reset', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2img', ecosystem: 'SDXL', quantity: 4, prompt: 'my old prompt' });
+    store.set(
+      normalizeSelection({
+        workflow: 'txt2img',
+        ecosystem: 'SDXL',
+        quantity: 4,
+        prompt: 'my old prompt',
+      })
+    );
     applyGenerationData(store, {
       runType: 'remix',
       params: {
@@ -43,7 +58,7 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
     } satisfies Payload);
     const s = state(store);
     expect(s.workflow).toBe('txt2img');
-    expect(s.ecosystem).toBe('Illustrious');
+    expect(s.surface).toBe('Illustrious');
     expect(s.prompt).toBe('remixed prompt');
     expect(s.quantity).toBe(4); // preserved through reset exclude
     expect((s.model as { id?: number })?.id).toBe(555);
@@ -56,7 +71,7 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
   // exactly the path it exists for.
   it('remix: a long prompt is truncated to the TARGET family cap, not the source’s', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'short' });
+    store.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'short' }));
 
     applyGenerationData(store, {
       runType: 'remix',
@@ -69,7 +84,7 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
     } satisfies Payload);
 
     const s = state(store);
-    expect(s.ecosystem).toBe('Sonilo');
+    expect(s.surface).toBe('Sonilo');
     expect((s.prompt as string).length).toBe(SONILO_MAX_PROMPT_LENGTH);
 
     // The point of the truncation: without it the value is stored verbatim and
@@ -91,7 +106,7 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
   // it here so every replay entry point gets it, not only the queue card.
   it('replay: a retired 3D ecosystem opens Image to 3D on Meshy', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'a cat' });
+    store.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'a cat' }));
 
     // The params QueueItem.handleGenerate sends for a stored Hunyuan3D image-to-3D job.
     applyGenerationData(store, {
@@ -106,8 +121,8 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
     } satisfies Payload);
 
     const s = state(store);
-    expect({ ecosystem: s.ecosystem, workflow: s.workflow }).toEqual({
-      ecosystem: 'PolyGen',
+    expect({ surface: s.surface, workflow: s.workflow }).toEqual({
+      surface: 'PolyGen',
       workflow: 'img2model3d',
     });
   });
@@ -116,7 +131,7 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
   // ecosystem, not the one on screen. img2model3d resolves to PolyGen, max 1.
   it('append: a cross-output target keeps the NEWEST image, not the first', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'a cat' });
+    store.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'a cat' }));
 
     applyGenerationData(store, {
       runType: 'append',
@@ -142,7 +157,7 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
   // survives, so the slice is not firing unconditionally.
   it('append: under the target cap, every image survives in order', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'a cat' });
+    store.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'a cat' }));
 
     applyGenerationData(store, {
       runType: 'append',
@@ -172,9 +187,36 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
     expect(state(store).workflow).toBe('txt2img');
   });
 
+  // A retired key resolves to no base model: the user is asked, as when the key was unknown.
+  it('remix of a retired ecosystem asks for a base model instead of landing on a default', () => {
+    const store = makeStore();
+    applyGenerationData(store, {
+      runType: 'remix',
+      params: { workflow: 'txt2vid', ecosystem: 'Haiper', prompt: 'p' },
+      resources: [],
+    } satisfies Payload);
+    const [dialog] = compatibilityDialogs();
+    expect(compatibilityDialogs()).toHaveLength(1);
+    expect(
+      (dialog.props as { pendingChange: { currentBaseModel: string } }).pendingChange
+        .currentBaseModel
+    ).toBe('Haiper');
+  });
+
+  it('remix of a resolvable ecosystem applies without asking', () => {
+    const store = makeStore();
+    applyGenerationData(store, {
+      runType: 'remix',
+      params: { workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'p' },
+      resources: [],
+    } satisfies Payload);
+    expect(compatibilityDialogs()).toEqual([]);
+    expect(state(store).baseModel).toBe('SDXL 1.0');
+  });
+
   it('wildcard: adds the set id once, preserving snippets state', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2img', ecosystem: 'SDXL' });
+    store.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'SDXL' }));
     store.set({ snippets: { wildcardSetIds: [1], mode: 'batch', batchCount: 3, targets: {} } });
     applyGenerationData(store, {
       runType: 'wildcard',
@@ -195,7 +237,7 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
     const img = (url: string) => ({ url, width: 512, height: 512 });
     const store = makeStore({
       workflow: 'txt2img',
-      'ecosystem@image': 'SDXL',
+      'baseModel@image': 'SDXL 1.0',
       'images@img2img:edit': [img('a')],
     });
     applyGenerationData(store, {
@@ -208,9 +250,9 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
     expect((s.images as { url: string }[]).map((i) => i.url)).toEqual(['a', 'b']);
   });
 
-  it('run: merges resources onto compatible existing, keeping the current ecosystem', () => {
+  it('run: merges resources onto compatible existing, keeping the current base model', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2img', ecosystem: 'SDXL' });
+    store.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'SDXL' }));
     store.set({ resources: [{ id: 1, model: { type: 'LORA' }, baseModel: 'SDXL 1.0' }] });
     applyGenerationData(store, {
       runType: 'run',
@@ -218,7 +260,7 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
       resources: [res({ id: 2, model: { type: 'LORA' }, baseModel: 'SDXL 1.0' })],
     } satisfies Payload);
     const s = state(store);
-    expect(s.ecosystem).toBe('SDXL');
+    expect(s.surface).toBe('SDXL');
     expect((s.resources as { id: number }[]).map((r) => r.id).sort()).toEqual([1, 2]);
   });
 
@@ -229,7 +271,7 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
     'patch: an ecosystem picked with no resources replaces the current one (%s)',
     (picked) => {
       const store = makeStore();
-      store.set({ workflow: 'txt2img', ecosystem: 'Illustrious' });
+      store.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'Illustrious' }));
       applyGenerationData(store, {
         runType: 'patch',
         params: { workflow: 'img2img:edit', ecosystem: picked, prompt: 'a cat' },
@@ -237,7 +279,7 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
       } satisfies Payload);
       const s = state(store);
       expect(s.workflow).toBe('img2img:edit');
-      expect(s.ecosystem).toBe(picked);
+      expect(s.surface).toBe(picked);
     }
   );
 });
@@ -255,7 +297,7 @@ describe('append respects the target cap', () => {
   // they clicked, which reads as a button that did nothing.
   it('drops the OLDEST image, not the one being appended', () => {
     const store = makeStore();
-    store.set({ workflow: 'img2img:edit', ecosystem: 'Qwen', prompt: 'x' });
+    store.set(normalizeSelection({ workflow: 'img2img:edit', ecosystem: 'Qwen', prompt: 'x' }));
     const cap = (store.getField('images')?.meta as { max: number }).max;
     const existing = Array.from({ length: cap }, (_, i) => img(i));
     store.set({ images: existing });
@@ -275,7 +317,7 @@ describe('append respects the target cap', () => {
 
   it('appends normally when the target has room', () => {
     const store = makeStore();
-    store.set({ workflow: 'img2img:edit', ecosystem: 'Qwen', prompt: 'x' });
+    store.set(normalizeSelection({ workflow: 'img2img:edit', ecosystem: 'Qwen', prompt: 'x' }));
     store.set({ images: [img(0)] });
 
     applyGenerationData(store, {
@@ -291,7 +333,7 @@ describe('append respects the target cap', () => {
 describe('replay null params (QueueItem shape)', () => {
   it('null params are dropped, not written as trusted values that poison validate', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'x' });
+    store.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'x' }));
     applyGenerationData(store, {
       runType: 'replay',
       params: { workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'a cat', seed: null, images: null },
@@ -314,7 +356,7 @@ describe('replay null params (QueueItem shape)', () => {
   // — which is the regression that would bring the dead button back.
   it('out-of-contract remix params are corrected, not left to poison validate', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'x' });
+    store.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'x' }));
     const nine = Array.from({ length: 9 }, (_, i) => ({
       url: `https://image.civitai.com/x/${i}.jpeg`,
       width: 1024,
@@ -364,30 +406,32 @@ describe('replay null params (QueueItem shape)', () => {
   });
 });
 
-// Remix rebuilds each resource through `toResourceData`; MOSS Image keys its turbo
-// defaults off `model.id`, so a remix that dropped it would leave turbo values behind
-// once the LoRA is removed.
-describe('applyGenerationData: MOSS Image turbo LoRA remix', () => {
-  it('a remixed turbo LoRA is recognised, so removing it restores the standard values', () => {
+// The remixed values belong to the accelerator LoRA, so removing it restores the checkpoint's.
+describe('applyGenerationData: MOSS Image accelerator LoRA remix', () => {
+  it('a remixed accelerator LoRA is recognised, so removing it restores the standard values', () => {
     const store = makeStore();
     applyGenerationData(store, {
       runType: 'remix',
-      params: { workflow: 'txt2img', ecosystem: 'MossImage', prompt: 'p', steps: 9, cfgScale: 1 },
+      params: { workflow: 'txt2img', ecosystem: 'MossImage', prompt: 'p', steps: 6, cfgScale: 1 },
       resources: [
         res({ id: 3409867, model: { id: 2960000, type: 'Checkpoint' }, baseModel: 'MOSS Image' }),
-        res({ id: 3411385, model: { id: 3006599, type: 'LORA' }, baseModel: 'MOSS Image' }),
+        res({
+          id: 3411385,
+          model: { id: 3006599, type: 'LORA' },
+          baseModel: 'MOSS Image',
+          accelerator: 'turbo',
+        }),
       ],
     } satisfies Payload);
-    expect(state(store)).toMatchObject({ steps: 9, cfgScale: 1 });
+    expect(state(store)).toMatchObject({ steps: 6, cfgScale: 1 });
     expect(state(store).resources).toHaveLength(1);
 
     store.set({ resources: [] });
     expect(state(store)).toMatchObject({ steps: 40, cfgScale: 3 });
   });
 
-  // A community turbo LoRA is recognised only by its `turbo` flag; a rebuild that drops it
-  // (toResourceData) would file it under Additional Resources.
-  it('a remixed turbo LoRA keeps its turbo flag, so the Turbo row claims it', () => {
+  // A rebuild that drops the kind (toResourceData) would file the LoRA under Additional Resources.
+  it('a remixed accelerator LoRA keeps its kind, so the accelerator row claims it', () => {
     const store = makeStore();
     const recommendedSettings = {
       steps: { min: 4, max: 8, default: 8 },
@@ -402,33 +446,16 @@ describe('applyGenerationData: MOSS Image turbo LoRA remix', () => {
           id: 3418353,
           model: { id: 2994272, type: 'LORA' },
           baseModel: 'MOSS Image',
-          turbo: true,
+          accelerator: 'turbo',
           recommendedSettings,
         }),
       ],
     } satisfies Payload);
     const meta = store.getField('resources')?.meta as {
-      turbo: { enabled: boolean; active?: { id: number }; withoutTurbo: unknown[] };
+      accelerator: { active?: { id: number }; withoutAccelerator: unknown[] };
     };
-    expect(meta.turbo).toMatchObject({ enabled: true, active: { id: 3418353 }, withoutTurbo: [] });
+    expect(meta.accelerator).toMatchObject({ active: { id: 3418353 }, withoutAccelerator: [] });
     expect(state(store)).toMatchObject({ steps: 8, cfgScale: 1 });
-  });
-
-  it('a remixed checkpoint keeps its own default turbo LoRA, so the pick starts on it', () => {
-    const store = makeStore();
-    applyGenerationData(store, {
-      runType: 'remix',
-      params: { workflow: 'txt2img', ecosystem: 'MossImage', prompt: 'p' },
-      resources: [
-        res({
-          id: 3409868,
-          model: { id: 3005406, type: 'Checkpoint' },
-          baseModel: 'MOSS Image',
-          settings: { turboLora: { id: 3413516, strength: 0.7 } },
-        }),
-      ],
-    } satisfies Payload);
-    expect(store.getField('turboLora')?.value).toMatchObject({ id: 3413516, strength: 0.7 });
   });
 });
 

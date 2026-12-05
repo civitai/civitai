@@ -100,6 +100,7 @@ const rule = (over: Partial<GateRule>): GateRule => ({
   availableTo: 'members',
   presentation: 'hidden',
   message: null,
+  baseModels: [],
   ecosystems: [],
   workflows: [],
   modelVersionIds: [],

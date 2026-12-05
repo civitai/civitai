@@ -72,6 +72,24 @@ describe('selectUnratedOutputs', () => {
       ])
     ).toEqual(['c', 'd', 'e']);
   });
+
+  // Params written since the base model selection carry no ecosystem key.
+  it('skips it when the params record a base model', () => {
+    const veo = { params: { baseModel: 'Veo 3' } };
+    const sdxl = { params: { baseModel: 'SDXL 1.0' } };
+    expect(
+      select([
+        {
+          id: 'veo',
+          steps: [{ $type: 'videoGen', metadata: veo, output: [image('a', { type: 'video' })] }],
+        },
+        {
+          id: 'sdxl',
+          steps: [{ $type: 'videoGen', metadata: sdxl, output: [image('b', { type: 'video' })] }],
+        },
+      ])
+    ).toEqual(['b']);
+  });
 });
 
 describe('createUnratedOutputWatcher', () => {

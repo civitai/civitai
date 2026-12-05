@@ -146,9 +146,11 @@ export function buildFilter({
     filterBaseModels,
     filterLoaded,
     filterTurbo,
+    filterAccelerator,
     tagName,
     hidePaid,
   } = input;
+  const accelerator = filterAccelerator ?? (filterTurbo ? 'turbo' : undefined);
 
   // Featured checkpoints span ecosystems (picking one switches it), so only their base models are
   // skipped.
@@ -203,7 +205,7 @@ export function buildFilter({
     filterBaseModels.length > 0 && inArray('versions.baseModel', filterBaseModels),
     // Any version resident, not the one the card happens to show — Meili matches a nested array.
     filterLoaded && eq('versions.generatorLoaded', true),
-    filterTurbo && eq('versions.turbo', true),
+    accelerator && eq('versions.accelerator', accelerator),
     tagName ? eq('tags.name', tagName) : null,
     modelPricingFilterClause({ hidePaid }),
     tabIds && inArray('id', tabIds),
@@ -343,6 +345,7 @@ async function lookupResourceSelectModel(
         filterBaseModels: [],
         filterLoaded: false,
         filterTurbo: false,
+        filterAccelerator: undefined,
         hidePaid: false,
       },
       user,
@@ -358,21 +361,25 @@ async function lookupResourceSelectModel(
   return { items: transformModelHits(results.hits), nextCursor: undefined, coverageNext, member };
 }
 
+/**
+ * The official pin only applies to the default `all` browse: no search query and no active
+ * filter — otherwise it would force off-filter models to the front.
+ */
+export const isOfficialPinActive = (input: GetResourceSelectInput) =>
+  input.tab === 'all' &&
+  !input.query &&
+  input.filterTypes.length === 0 &&
+  input.filterBaseModels.length === 0 &&
+  !input.filterLoaded &&
+  !input.filterTurbo &&
+  !input.filterAccelerator &&
+  !input.tagName;
+
 export async function getResourceSelectModels(
   input: GetResourceSelectInput,
   { user, signal }: { user: ServiceUser; signal?: AbortSignal }
 ) {
-  const {
-    tab,
-    query = '',
-    sort,
-    cursor,
-    limit,
-    filterTypes,
-    filterBaseModels,
-    filterLoaded,
-    tagName,
-  } = input;
+  const { tab, query = '', sort, cursor, limit } = input;
 
   const { next: coverageNext, member } = await coverageAudience(user);
   if (input.lookup)
@@ -381,19 +388,10 @@ export async function getResourceSelectModels(
   const featuredModels = tab === 'featured' ? await getFeaturedModels() : undefined;
   const tabIds = await resolveTabIds(input, user);
 
-  // The official pin only applies to the default `all` browse: no search query and
-  // no active facet filters (type/baseModel/category) — otherwise it would force
-  // off-filter models to the front. When active, the matching official ids are
+  // When the official pin is active, the matching official ids are
   // excluded from the Meili stream on EVERY page (so a naturally-ranked official
   // model isn't emitted twice) and prepended, from Postgres, on the first page.
-  const officialPinActive =
-    tab === 'all' &&
-    !query &&
-    filterTypes.length === 0 &&
-    filterBaseModels.length === 0 &&
-    !filterLoaded &&
-    !input.filterTurbo &&
-    !tagName;
+  const officialPinActive = isOfficialPinActive(input);
 
   // Filtered by type only (cheap, cached). Type-matching ids that don't match the
   // ecosystem base model aren't in the Meili stream anyway, so excluding them is a

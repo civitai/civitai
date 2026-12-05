@@ -27,7 +27,7 @@ const operations = branch('soniloOperation', [
 export const sonilo = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: [{ label: 'V1.1', value: soniloVersionIds['V1.1'] }] },

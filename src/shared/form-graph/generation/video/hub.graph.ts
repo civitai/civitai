@@ -1,9 +1,8 @@
 import { z } from 'zod';
 import { branch, defFamily, defineGraph, rootScope } from 'form-graph';
-import { VID_QUANTITY_ECOSYSTEMS } from '~/shared/constants/generation.constants';
-import { getEcosystemStates } from '../ecosystem-gates';
+import { VID_QUANTITY_BASE_MODELS } from '~/shared/constants/generation.constants';
 import { modelSelectorRules } from '../reconcile';
-import { ecosystemFieldSchemas, type RootCtx } from '../shared';
+import { baseModelDef, surfaceDef, type RootCtx } from '../shared';
 
 import { ltx } from './ltx.graph';
 import { seedance } from './seedance.graph';
@@ -19,9 +18,9 @@ import { vidu } from './vidu.graph';
 import { kling } from './kling.graph';
 
 /**
- * The VIDEO hub: ecosystem selection scoped to video output, quantity for the
- * video ecosystems that batch, then the family dispatch — a keyed branch
- * whose table types each arm's `ecosystem` as its literal (the model-wins
+ * The VIDEO hub: base model selection scoped to video output, quantity for the
+ * video base models that batch, then the family dispatch — a keyed branch
+ * whose table types each arm's `surface` as its literal (the model-wins
  * families' own emits then narrow it to the keys they can rewrite to).
  * Workflow and the output/input computeds live on the root (`../hub.graph.ts`).
  */
@@ -53,62 +52,21 @@ const QUANTITY = defFamily((max: number) => {
 });
 
 export const videoHub = defineGraph<RootCtx>()
-  .field('ecosystem', ({ _ext }) => {
-    const { compatibleEcosystems, hiddenEcosystems, ecosystemStates } = getEcosystemStates(
-      _ext.workflow,
-      _ext
-    );
-    const disabledSet = new Set(ecosystemStates.map((e) => e.key));
-    const usableEcosystems = disabledSet.size
-      ? compatibleEcosystems.filter((key) => !disabledSet.has(key))
-      : compatibleEcosystems;
-    const defaultValue = usableEcosystems.includes('MiniMaxH3')
-      ? 'MiniMaxH3'
-      : usableEcosystems[0] ?? compatibleEcosystems[0] ?? 'MiniMaxH3';
-
-    return {
-      ...ecosystemFieldSchemas(_ext.workflow, hiddenEcosystems, ecosystemStates, usableEcosystems),
-      default: defaultValue,
-      // The ecosystem selection is stored per OUTPUT type.
-      scope: 'video',
-      meta: {
-        compatibleEcosystems,
-        hiddenEcosystems,
-        ecosystemStates,
-        mediaType: 'video' as const,
-      },
-      // the SELECTION: shadowed off the wire by the model-wins families'
-      // `emit: 'ecosystem'` computeds, which carry the derived backend
-    };
-  })
-  .field('quantity', ({ ecosystem, _ext }) => {
-    if (!VID_QUANTITY_ECOSYSTEMS.has(ecosystem)) return null;
+  .field('baseModel', ({ _ext }) => baseModelDef(_ext, 'video'))
+  .field('surface', surfaceDef)
+  .field('quantity', ({ baseModel, _ext }) => {
+    if (!VID_QUANTITY_BASE_MODELS.has(baseModel)) return null;
     // Scoped per output, like the image hub's quantity: vidQuantity can equal
     // maxQuantity (gold: 4), so clamping alone doesn't stop an image count of 4
     // carrying into LTXV and queueing 4 videos.
     return { ...QUANTITY(_ext.limits.vidQuantity), scope: rootScope('video') };
   })
   .use(
-    // one entry per family, however many ecosystems it serves — the keys
-    // type each arm's `ecosystem` literal
-    branch('ecosystem', [
-      [
-        [
-          'WanVideo',
-          'WanVideo14B_T2V',
-          'WanVideo14B_I2V_720p',
-          'WanVideo14B_I2V_480p',
-          'WanVideo-22-T2V-A14B',
-          'WanVideo-22-I2V-A14B',
-          'WanVideo-22-TI2V-5B',
-          'WanVideo-25-T2V',
-          'WanVideo-25-I2V',
-          'WanVideo27',
-          'WanVideo30',
-        ],
-        wan,
-      ],
-      [['LTXV2', 'LTXV23', 'LTXV25'], ltx],
+    // one entry per family, however many surfaces it serves — the keys
+    // type each arm's `surface` literal
+    branch('surface', [
+      [['WanVideo', 'WanVideo30'], wan],
+      [['LTXV'], ltx],
       [['Seedance'], seedance],
       [['Grok'], grokVideo],
       [['HyV1'], hunyuan],

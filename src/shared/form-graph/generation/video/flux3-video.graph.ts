@@ -162,7 +162,7 @@ const versions = branch(
 export const flux3Video = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) => {
     const base = checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: flux3VideoVersionOptions },

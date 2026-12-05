@@ -19,6 +19,7 @@ export async function readRules() {
 
 export function describeRule(rule) {
   const targets = [
+    rule.baseModels?.length && `base models: ${rule.baseModels.join(', ')}`,
     rule.ecosystems.length && `ecosystems: ${rule.ecosystems.join(', ')}`,
     rule.workflows.length && `workflows: ${rule.workflows.join(', ')}`,
     rule.modelVersionIds.length && `versions: ${rule.modelVersionIds.join(', ')}`,
@@ -44,7 +45,12 @@ export function gatingRulesFor(rules, resource) {
     .filter((r) => GATING_PRESENTATIONS.includes(r.presentation))
     .flatMap((rule) => {
       const targets = [
-        ...rule.ecosystems.filter(matchesEcosystem).map((key) => `--ecosystem ${key}`),
+        // A rule with base models is edited on the page; its ecosystems are a rollback copy.
+        ...(rule.baseModels?.length
+          ? rule.ecosystems.some(matchesEcosystem)
+            ? ['(edit on /moderator/generation-config)']
+            : []
+          : rule.ecosystems.filter(matchesEcosystem).map((key) => `--ecosystem ${key}`)),
         ...(rule.modelVersionIds.includes(resource.id) ? [`--version ${resource.id}`] : []),
       ];
       return targets.length ? [{ rule, targets }] : [];
@@ -52,7 +58,10 @@ export function gatingRulesFor(rules, resource) {
 }
 
 if (isMain(import.meta.url)) {
-  const { flags, writable, required, requiredInt, fail, dryRun, dispatch } = createCli(['writable', 'json']);
+  const { flags, writable, required, requiredInt, fail, dryRun, dispatch } = createCli([
+    'writable',
+    'json',
+  ]);
 
   const gateTarget = () => {
     if (flags.ecosystem && flags.version) fail('pass --ecosystem or --version, not both');
@@ -90,8 +99,11 @@ if (isMain(import.meta.url)) {
     const target = gateTarget();
     const rules = await readRules();
 
-    const others = rules.filter((r) => r.id !== target.ruleId && r[target.list].includes(target.value));
-    for (const r of others) console.log(`Note: ${target.label} is already in rule ${r.id} ("${r.name}").`);
+    const others = rules.filter(
+      (r) => r.id !== target.ruleId && r[target.list].includes(target.value)
+    );
+    for (const r of others)
+      console.log(`Note: ${target.label} is already in rule ${r.id} ("${r.name}").`);
 
     const existing = rules.find((r) => r.id === target.ruleId);
     if (existing) {
@@ -123,8 +135,16 @@ if (isMain(import.meta.url)) {
     if (fromRule) {
       const rule = rules.find((r) => r.id === fromRule);
       if (!rule) fail(`no rule with id ${fromRule}`);
-      if (!rule[target.list].includes(target.value)) fail(`${target.label} is not in rule ${fromRule}`);
-      const updated = { ...rule, [target.list]: rule[target.list].filter((v) => v !== target.value) };
+      if (!rule[target.list].includes(target.value))
+        fail(`${target.label} is not in rule ${fromRule}`);
+      // The generator reads a rule's base models ahead of its ecosystems, so dropping the ecosystem
+      // alone would leave the gate in place.
+      if (target.list === 'ecosystems' && rule.baseModels?.length)
+        fail(`rule ${fromRule} targets base models; edit it on /moderator/generation-config`);
+      const updated = {
+        ...rule,
+        [target.list]: rule[target.list].filter((v) => v !== target.value),
+      };
       if (!writable) return dryRun('generation.saveGateRule', updated);
       await trpcCall('generation.saveGateRule', updated);
       return console.log(`Removed ${target.label} from rule ${fromRule}.`);
@@ -151,7 +171,9 @@ if (isMain(import.meta.url)) {
   const disable = async () => {
     const target = gateTarget();
     const message = required('message');
-    const ruleId = `${INCIDENT_RULE_PREFIX}${target.incidentKey}-${new Date().toISOString().slice(0, 10)}`;
+    const ruleId = `${INCIDENT_RULE_PREFIX}${target.incidentKey}-${new Date()
+      .toISOString()
+      .slice(0, 10)}`;
     const rules = await readRules();
 
     const open = rules.filter(
@@ -180,7 +202,9 @@ if (isMain(import.meta.url)) {
   const enable = async () => {
     const target = gateTarget();
     const rules = await readRules();
-    const incidents = rules.filter((r) => isIncidentRule(r) && r[target.list].includes(target.value));
+    const incidents = rules.filter(
+      (r) => isIncidentRule(r) && r[target.list].includes(target.value)
+    );
     if (!incidents.length) return console.log(`No incident rule disables ${target.label}.`);
 
     const shared = incidents.filter(

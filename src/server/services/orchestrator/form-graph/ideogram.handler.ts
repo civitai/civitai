@@ -13,7 +13,7 @@ import type {
 import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
 import { resourcesToLoras } from './types';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 type FalInput =
   | Ideogram45CreateFalImageGenInput
@@ -23,7 +23,7 @@ type FalInput =
 
 const falModels = { 'v4.5': 'ideogram45', 'v4.6': 'ideogram46' } as const;
 
-export const createIdeogramInput = defineHandler<EcosystemData<'Ideogram'>, [ImageGenStepTemplate]>(
+export const createIdeogramInput = defineHandler<SurfaceData<'Ideogram'>, [ImageGenStepTemplate]>(
   (data, ctx) => {
     if (data.ideogramVersion === 'v4.5' || data.ideogramVersion === 'v4.6') {
       // A transparent background needs png or webp output.

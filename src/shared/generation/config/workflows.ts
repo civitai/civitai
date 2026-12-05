@@ -689,26 +689,6 @@ export const workflowCategories: { category: WorkflowCategory; label: string }[]
 ];
 
 /**
- * Get all workflows grouped by category with compatibility info for an ecosystem.
- */
-export function getWorkflowsWithCompatibility(ecosystemId: number): {
-  category: WorkflowCategory;
-  label: string;
-  workflows: (WorkflowOption & { compatible: boolean })[];
-}[] {
-  return workflowCategories.map(({ category, label }) => ({
-    category,
-    label,
-    workflows: workflowOptions
-      .filter((w) => w.category === category && !workflowConfigByKey.get(w.graphKey)?.hidden)
-      .map((w) => ({
-        ...w,
-        compatible: w.ecosystemIds.length === 0 || w.ecosystemIds.includes(ecosystemId),
-      })),
-  }));
-}
-
-/**
  * Get all workflows grouped by category (without compatibility info).
  */
 export function getAllWorkflowsGrouped(): {
@@ -722,31 +702,6 @@ export function getAllWorkflowsGrouped(): {
     workflows: workflowOptions
       .filter((w) => w.category === category && !workflowConfigByKey.get(w.graphKey)?.hidden)
       .map((w) => ({ ...w, compatible: true })),
-  }));
-}
-
-/**
- * Drop workflow options whose backing ecosystems are all in `gatedEcosystemKeys`.
- * Standalone workflows (no ecosystem) are always kept; a workflow with at least
- * one ungated ecosystem is kept too.
- *
- * Used by `WorkflowInput` so e.g. the Audio segment disappears when the
- * AceAudio ecosystem is mod-only and the current user is not a moderator.
- */
-export function filterWorkflowsByGatedEcosystems<T extends { workflows: WorkflowOption[] }>(
-  grouped: T[],
-  gatedEcosystemKeys: ReadonlySet<string>
-): T[] {
-  if (gatedEcosystemKeys.size === 0) return grouped;
-  return grouped.map((group) => ({
-    ...group,
-    workflows: group.workflows.filter((w) => {
-      if (w.ecosystemIds.length === 0) return true;
-      return w.ecosystemIds.some((id) => {
-        const key = ecosystemById.get(id)?.key;
-        return !key || !gatedEcosystemKeys.has(key);
-      });
-    }),
   }));
 }
 
@@ -861,29 +816,6 @@ export function shouldShowBackButton(workflowId: string): boolean {
   return workflowConfigByKey.get(workflowId)?.showBackButton === true;
 }
 
-/**
- * Get the display label for a workflow on a specific ecosystem (alias-aware).
- * Returns the alias label when the ecosystem matches an alias entry,
- * otherwise returns the primary config label.
- * Skips aliases excluded for the given model version.
- */
-export function getWorkflowLabelForEcosystem(
-  graphKey: string,
-  ecosystemId?: number,
-  modelVersionId?: number
-): string {
-  if (ecosystemId !== undefined) {
-    const match = workflowOptions.find(
-      (o) =>
-        o.graphKey === graphKey &&
-        o.ecosystemIds.includes(ecosystemId) &&
-        !(modelVersionId && o.excludeModelVersionIds?.includes(modelVersionId))
-    );
-    if (match) return match.label;
-  }
-  return workflowConfigByKey.get(graphKey)?.label ?? graphKey;
-}
-
 // =============================================================================
 // Workflow Groups (Mode Switching)
 // =============================================================================
@@ -947,33 +879,6 @@ export function getWorkflowModes(
   });
 
   return modes.length > 1 ? modes : [];
-}
-
-/**
- * Get the valid ecosystem for a workflow, considering the current value.
- * If the current ecosystem supports the workflow, returns it.
- * Otherwise returns the default ecosystem for that workflow.
- */
-export function getValidEcosystemForWorkflow(
-  workflowId: string,
-  currentEcosystemKey?: string
-): { id: number; key: string; displayName: string } | undefined {
-  // If current value supports the workflow, use it
-  if (currentEcosystemKey) {
-    const ecosystem = ecosystemByKey.get(currentEcosystemKey);
-    if (ecosystem && isWorkflowAvailable(workflowId, ecosystem.id)) {
-      return { id: ecosystem.id, key: ecosystem.key, displayName: ecosystem.displayName };
-    }
-  }
-  // Otherwise get the default
-  const defaultEcoId = getDefaultEcosystemForWorkflow(workflowId);
-  if (defaultEcoId) {
-    const eco = ecosystemById.get(defaultEcoId);
-    if (eco) {
-      return { id: eco.id, key: eco.key, displayName: eco.displayName };
-    }
-  }
-  return undefined;
 }
 
 // =============================================================================

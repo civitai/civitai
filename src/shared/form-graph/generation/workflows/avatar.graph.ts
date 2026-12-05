@@ -1,4 +1,5 @@
 import { defineGraph, rootScope } from 'form-graph';
+import { resolveBaseModel } from '@civitai/shared/basemodel2';
 import type { GenerationCtx } from '~/shared/generation/context';
 import {
   AVATAR_WORKFLOW,
@@ -29,15 +30,17 @@ const avatarModelVersions = {
 const avatarModelBaseModels = [
   ...new Set(
     ['NanoBanana', 'OpenAI', 'Krea2', 'Krea3', 'Flux3Klein'].flatMap(
-      (ecosystem) =>
-        getResourceSelectOptions(ecosystem, ['Checkpoint'] as ModelType[])[0]?.baseModels ?? []
+      (surface) =>
+        getResourceSelectOptions(resolveBaseModel(surface) ?? surface, [
+          'Checkpoint',
+        ] as ModelType[])[0]?.baseModels ?? []
     )
   ),
 ];
 
 function avatarModelDef(ext: GenerationCtx) {
   const def = checkpointDef({
-    ecosystem: 'NanoBanana',
+    baseModel: resolveBaseModel('NanoBanana') ?? 'NanoBanana',
     workflow: AVATAR_WORKFLOW,
     ext,
     versions: avatarModelVersions,

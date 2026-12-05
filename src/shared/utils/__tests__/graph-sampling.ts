@@ -1,0 +1,60 @@
+import { generationHub } from '~/shared/form-graph/generation/hub.graph';
+import type { GenerationCtx } from '~/shared/generation/context';
+import {
+  getDefaultBaseModelForWorkflow,
+  getWorkflowsFor,
+} from '~/shared/generation/config/workflow-availability';
+import {
+  baseModelRecords,
+  ecosystemSettings,
+  getEcosystemSupport,
+} from '~/shared/constants/basemodel.constants';
+import type { Sampling } from '../../../../packages/civitai-shared/src/catalogue/explicit/model';
+import { getGenerationSettings } from '../../../../packages/civitai-shared/src/basemodel2';
+
+const EXT = {
+  limits: { maxQuantity: 8, maxResources: 9, vidQuantity: 4 },
+  user: { isMember: true, tier: 'gold' },
+  flags: {},
+  gateRules: [],
+} as unknown as GenerationCtx;
+
+/**
+ * The steps and CFG sliders the generator shows today for a checkpoint of this base model, or
+ * null where it shows neither (or offers no workflow to show them in, as Ideogram 4.0). Undefined
+ * where the base model does not generate. A version id reads a version filed under it instead of
+ * the default (a few-step build's).
+ */
+export function samplingFromGraph(
+  baseModelName: string,
+  versionId?: number
+): Sampling | null | undefined {
+  const b = baseModelRecords.find((r) => r.name === baseModelName);
+  if (!b || b.disabled || !getEcosystemSupport(b.ecosystemId, 'generation')) return undefined;
+  const flow = getWorkflowsFor(b.name).find((w) => getDefaultBaseModelForWorkflow(w.id));
+  if (!flow) return null;
+  // The graphs pick sliders by version id: the base model's declared default where it has one.
+  const modelId =
+    versionId ??
+    getGenerationSettings(b.name)?.defaultVersionId ??
+    ecosystemSettings.find((s) => s.ecosystemId === b.ecosystemId)?.defaults?.model?.id ??
+    1;
+  const store = generationHub.createStore({ ext: EXT });
+  store.set({
+    workflow: flow.graphKey,
+    baseModel: b.name,
+    model: { id: modelId, baseModel: b.name, model: { id: 1, type: 'Checkpoint' } },
+    prompt: 'x',
+  } as never);
+  const read = (key: 'steps' | 'cfgScale') => {
+    const f = store.getField(key) as
+      | { value: number; meta?: { min?: number; max?: number; step?: number } }
+      | undefined;
+    if (f?.meta?.min === undefined || f.meta.max === undefined) return undefined;
+    return { min: f.meta.min, max: f.meta.max, default: f.value, step: f.meta.step ?? 1 };
+  };
+  const cfgScale = read('cfgScale');
+  const steps = read('steps');
+  if (!cfgScale && !steps) return null;
+  return { ...(cfgScale && { cfgScale }), ...(steps && { steps }) };
+}

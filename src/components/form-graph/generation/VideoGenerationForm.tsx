@@ -29,7 +29,7 @@ import {
 } from '~/components/generation_v2/inputs/ControlVideoInput';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { videoHub } from '~/shared/form-graph/generation/video/hub.graph';
-import { wanVersionDefs, wanVersionOptions } from '~/shared/form-graph/generation/video/wan.graph';
+import { wanBaseModelFor, wanVersionOptions } from '~/shared/form-graph/generation/video/wan.graph';
 
 import { FieldCorrectionNote } from './FieldCorrectionNote';
 import { SegmentedEnumField } from './inputs/SegmentedEnumField';
@@ -92,17 +92,9 @@ export function VideoGenerationForm({ store }: { store: GenerationStore }) {
                     // arm is active and the tag is set
                     value={value ?? ''}
                     onChange={(v: string) => {
-                      const def = wanVersionDefs.find((d) => d.version === v);
-                      if (!def) return;
-                      const snap = store.getSnapshot().state as { workflow?: string };
-                      const isImg2vid = snap.workflow === 'img2vid';
-                      // Set ecosystem directly — wanVersion is computed from it.
-                      // v2.1: always T2V; the graph derives the resolution-dependent I2V backend.
-                      const eco =
-                        isImg2vid && def.version !== 'v2.1'
-                          ? def.ecosystems.i2v
-                          : def.ecosystems.t2v;
-                      store.set({ ecosystem: eco });
+                      const { workflow } = store.getSnapshot().state as { workflow?: string };
+                      const baseModel = wanBaseModelFor(v, workflow);
+                      if (baseModel) store.set({ baseModel });
                     }}
                     data={wanVersionOptions}
                     dynamicColumns={6}

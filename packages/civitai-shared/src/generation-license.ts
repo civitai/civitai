@@ -1,5 +1,6 @@
 /**
- * Licences a user must accept, once, before generating with or training on an ecosystem. Each
+ * Licences a user must accept, once, before generating with a base model or training on an AI
+ * Toolkit ecosystem. Each
  * acceptance is recorded on the user (`settings.generationLicenseAcceptances[key]`) with the terms
  * version, and the generate and training submit paths refuse a submission without it. Bump
  * `version` when the wording changes, so everyone is asked again for the new text.
@@ -7,8 +8,8 @@
 export type GenerationLicenseTerms = {
   key: string;
   version: number;
-  ecosystems: readonly string[];
-  /** The AI Toolkit training ecosystems that train these ecosystems' weights. */
+  baseModels: readonly string[];
+  /** The AI Toolkit training ecosystems that train these base models' weights. */
   trainingEcosystems: readonly string[];
   title: string;
   licenseName: string;
@@ -22,7 +23,7 @@ export const GENERATION_LICENSE_TERMS: readonly GenerationLicenseTerms[] = [
   {
     key: 'minimax-h3-image-community-license',
     version: 1,
-    ecosystems: ['MiniMaxH3Image'],
+    baseModels: ['MiniMax H3 Image'],
     trainingEcosystems: ['minimaxh3image'],
     title: 'MiniMax-H3-Image licence terms',
     licenseName:
@@ -39,14 +40,15 @@ export const GENERATION_LICENSE_TERMS: readonly GenerationLicenseTerms[] = [
   },
 ];
 
-const termsByEcosystem = new Map(
-  GENERATION_LICENSE_TERMS.flatMap((terms) => terms.ecosystems.map((eco) => [eco, terms] as const))
+const termsByBaseModel = new Map(
+  GENERATION_LICENSE_TERMS.flatMap((terms) => terms.baseModels.map((b) => [b, terms] as const))
 );
 
-export function getGenerationLicenseTerms(
-  ecosystem: string | undefined
+/** The terms a base model requires, by its exact name. */
+export function getBaseModelLicenseTerms(
+  baseModel: string | undefined
 ): GenerationLicenseTerms | undefined {
-  return ecosystem ? termsByEcosystem.get(ecosystem) : undefined;
+  return baseModel ? termsByBaseModel.get(baseModel) : undefined;
 }
 
 const termsByTrainingEcosystem = new Map(

@@ -14,7 +14,7 @@ const ponyV7VersionId = 2152373;
 export const ponyV7 = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       defaultModelId: ponyV7VersionId,

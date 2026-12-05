@@ -12,7 +12,7 @@ const ctx = {
 } as unknown as GenerationHandlerCtx;
 
 const base = {
-  ecosystem: 'MiniMaxMusic3',
+  surface: 'MiniMaxMusic3',
   workflow: 'txt2music',
   model: { id: minimaxMusicVersionIds['v3.0'] },
   duration: 60,
@@ -20,7 +20,7 @@ const base = {
 
 // Routed through the dispatcher rather than the handler directly: the switch case
 // is the wiring most easily forgotten, and a missing one throws
-// `Unknown ecosystem: MiniMaxMusic3` here rather than at submit time.
+// `form-graph lane has no handler for surface "MiniMaxMusic3"` here rather than at submit time.
 const steps = (data: Record<string, unknown>) =>
   createFormGraphStepInput({ ...base, ...data } as any, ctx);
 

@@ -3,7 +3,7 @@
  *
  * A `GateRule` is ONE named gate — *who* it applies to (`availableTo`) and *how* a
  * gated item is presented (`presentation`) — with any number of targets
- * (ecosystems / workflows / model-version IDs) attached. It replaces the sparse
+ * (base models / workflows / model-version IDs) attached. It replaces the sparse
  * matrix of per-(target × state) lists with a single normalized shape a mod can
  * author by hand.
  *
@@ -22,7 +22,13 @@
  */
 
 import { z } from 'zod';
-import { baseModelByName, ecosystemById } from '~/shared/constants/basemodel.constants';
+import {
+  baseModelsOfEcosystem,
+  getSurfaceBaseModels,
+  getSurfaceGeneratingBaseModels,
+  getSurfaceKeyFor,
+} from '@civitai/shared/basemodel2';
+import { getEcosystem } from '~/shared/constants/basemodel.constants';
 
 // WHO keeps access — everyone else is gated. Positive ("available to") framing,
 // matching the legacy allow-list model ("testers have it; others hidden"):
@@ -35,7 +41,7 @@ export type GateAvailableTo = z.infer<typeof gateAvailableToSchema>;
 
 // HOW a gated item is presented to a gated user. `hidden` is always removed.
 // `disabled` keeps a MODEL VERSION selectable so the form can say why, and it is
-// refused by `gatedSelectionRefusal`; a disabled ecosystem/workflow still fails
+// refused by `gatedSelectionRefusal`; a disabled base model/workflow still fails
 // its node's output refine. `experimental` does NOT gate at all: the item stays
 // fully usable and only picks up the "Experimental Build" alert.
 // Standalone messaging is NOT a gate — see `shared/generation/messages.ts`.
@@ -55,6 +61,8 @@ export const gateRuleSchema = z.object({
    */
   message: z.string().nullish(),
   // attach any number of targets:
+  baseModels: z.array(z.string()).default([]),
+  /** The older target, read only when `baseModels` is empty (`targetBaseModels`). */
   ecosystems: z.array(z.string()).default([]),
   workflows: z.array(z.string()).default([]),
   modelVersionIds: z.array(z.number().int().positive()).default([]),
@@ -91,7 +99,10 @@ export function applicableRulesFor(rules: GateRule[], user: GateUserCtx): GateRu
 export type GateRuleView = Pick<
   GateRule,
   'availableTo' | 'presentation' | 'message' | 'ecosystems' | 'workflows' | 'modelVersionIds'
->;
+> & {
+  /** Absent from an earlier release's server, which sent no base models. */
+  baseModels?: string[];
+};
 
 /** SERVER: the client-rendered form of applicable rules. Hidden items render no message, so none is sent. */
 export function toGateRuleViews(rules: GateRule[]): GateRuleView[] {
@@ -99,6 +110,7 @@ export function toGateRuleViews(rules: GateRule[]): GateRuleView[] {
     availableTo: r.availableTo,
     presentation: r.presentation,
     message: r.presentation === 'hidden' ? undefined : r.message,
+    baseModels: r.baseModels,
     ecosystems: r.ecosystems,
     workflows: r.workflows,
     modelVersionIds: r.modelVersionIds,
@@ -125,14 +137,16 @@ export type GateResolution = { state: GateState; message?: string };
 
 /**
  * A picker-facing shown-but-disabled entry (hidden items are removed from the
- * list upstream, so they never carry one). Used by both the ecosystem and
+ * list upstream, so they never carry one). Used by both the surface and
  * workflow pickers to badge an item + drive its tooltip/alert copy.
  */
 export type GateItemState = { key: string; state: Exclude<GateState, 'hidden'>; message?: string };
 
 /** Per-target maps of value → its single effective gate for this user. */
 export type ResolvedGates = {
-  ecosystems: Map<string, GateResolution>;
+  baseModels: Map<string, GateResolution>;
+  /** Per surface: see `bySurface`. */
+  surfaces: Map<string, GateResolution>;
   workflows: Map<string, GateResolution>;
   modelVersionIds: Map<number, GateResolution>;
 };
@@ -155,7 +169,7 @@ export function pickStrongerGate(a: GateResolution | undefined, b: GateResolutio
  * Merge a legacy "disabled for everyone" list with the rule-resolved states for
  * one target type into the picker split: `hidden` (remove from the list) vs
  * `states` (shown-but-disabled, badged). Shared by the workflow node + picker so
- * client and server agree. The ecosystem side has its own helper because it
+ * client and server agree. The surface side has its own helper because it
  * also folds the self-hosted toggle + compatible filtering.
  */
 export function mergeGateStates(
@@ -192,7 +206,9 @@ const ruleState = (rule: GateRuleView): GateState =>
  * `experimentalTargets` instead.
  */
 export function rulesToStates(rules: GateRuleView[]): ResolvedGates {
-  const ecosystems = new Map<string, GateResolution>();
+  const cached = resolvedByRules.get(rules);
+  if (cached) return cached;
+  const baseModels = new Map<string, GateResolution>();
   const workflows = new Map<string, GateResolution>();
   const modelVersionIds = new Map<number, GateResolution>();
 
@@ -204,18 +220,68 @@ export function rulesToStates(rules: GateRuleView[]): ResolvedGates {
       state,
       message: state === 'hidden' ? undefined : rule.message ?? undefined,
     };
-    for (const e of rule.ecosystems)
-      ecosystems.set(e, pickStrongerGate(ecosystems.get(e), resolution));
+    for (const b of targetBaseModels(rule))
+      baseModels.set(b, pickStrongerGate(baseModels.get(b), resolution));
     for (const w of rule.workflows)
       workflows.set(w, pickStrongerGate(workflows.get(w), resolution));
     for (const id of rule.modelVersionIds)
       modelVersionIds.set(id, pickStrongerGate(modelVersionIds.get(id), resolution));
   }
 
-  return { ecosystems, workflows, modelVersionIds };
+  const surfaces = surfaceGates(baseModels);
+  const resolved = { baseModels, surfaces, workflows, modelVersionIds };
+  resolvedByRules.set(rules, resolved);
+  return resolved;
 }
 
-export type CanGenerateBlockedTargets = { ecosystems: Set<string>; versionIds: Set<number> };
+/** Each surface's gate, from its base models' (see `bySurface`): the weakest of theirs. */
+export function surfaceGates(baseModels: Map<string, GateResolution>): Map<string, GateResolution> {
+  return bySurface(baseModels, (states) =>
+    states.reduce((weakest, r) => (STATE_RANK[r.state] < STATE_RANK[weakest.state] ? r : weakest))
+  );
+}
+
+/** Each context's rules are folded once: the graph reads them on every pass. */
+const resolvedByRules = new WeakMap<GateRuleView[], ResolvedGates>();
+
+/**
+ * A rule's base model targets. A rule without `baseModels` (or an earlier server's view of one,
+ * which has no such field) is an older one: its ecosystems are read
+ * as their base models. A rule with them carries `ecosystems` only for releases that predate
+ * `baseModels`, and they are ignored here because they cover each picked base model's siblings too.
+ */
+export function targetBaseModels(rule: Pick<GateRuleView, 'baseModels' | 'ecosystems'>): string[] {
+  return rule.baseModels?.length ? rule.baseModels : rule.ecosystems.flatMap(baseModelsOfEcosystem);
+}
+
+/**
+ * The `ecosystems` a rule saved with `baseModels` carries for a rollback: a release that reads only
+ * `ecosystems` gates each base model's ecosystem, siblings included, so the rule fails closed there.
+ * A base model only the catalogue knows (the Turbo builds) takes its surface's key, which is its
+ * ecosystem's.
+ */
+export function legacyEcosystemsOf(baseModels: string[]): string[] {
+  return [...new Set(baseModels.flatMap((b) => getEcosystem(b)?.key ?? getSurfaceKeyFor(b) ?? []))];
+}
+
+/**
+ * Base model values per surface: a surface is gated when every base model it offers is, with the
+ * weakest of their values (`pick`), so gating one base model leaves its surface open.
+ */
+function bySurface<V>(byBaseModel: Map<string, V>, pick: (values: V[]) => V): Map<string, V> {
+  const out = new Map<string, V>();
+  for (const surface of new Set([...byBaseModel.keys()].map(getSurfaceKeyFor))) {
+    if (!surface) continue;
+    const listed = getSurfaceBaseModels(surface);
+    const offered = getSurfaceGeneratingBaseModels(surface);
+    const members = offered.length ? offered : listed;
+    if (members.every((key) => byBaseModel.has(key)))
+      out.set(surface, pick(members.map((key) => byBaseModel.get(key)!)));
+  }
+  return out;
+}
+
+export type CanGenerateBlockedTargets = { baseModels: Set<string>; versionIds: Set<number> };
 
 const hiddenKeys = <K>(states: Map<K, GateResolution>) =>
   new Set([...states].filter(([, r]) => r.state === 'hidden').map(([key]) => key));
@@ -228,7 +294,7 @@ const hiddenKeys = <K>(states: Map<K, GateResolution>) =>
 export function canGenerateBlockedTargets(rules: GateRuleView[]): CanGenerateBlockedTargets {
   const states = rulesToStates(rules);
   return {
-    ecosystems: hiddenKeys(states.ecosystems),
+    baseModels: hiddenKeys(states.baseModels),
     versionIds: hiddenKeys(states.modelVersionIds),
   };
 }
@@ -240,20 +306,17 @@ export function canGenerateBlockedTargets(rules: GateRuleView[]): CanGenerateBlo
 export function gatingTargets(rules: GateRuleView[]): CanGenerateBlockedTargets {
   const states = rulesToStates(rules);
   return {
-    ecosystems: new Set(states.ecosystems.keys()),
+    baseModels: new Set(states.baseModels.keys()),
     versionIds: new Set(states.modelVersionIds.keys()),
   };
 }
 
-/** Whether gate targets name this version by id or by its base model's ecosystem. */
+/** Whether gate targets name this version by id or by its base model. */
 export function isTargetedBy(
   resource: { id: number; baseModel: string },
   targets: CanGenerateBlockedTargets
 ): boolean {
-  if (targets.versionIds.has(resource.id)) return true;
-  const baseModel = baseModelByName.get(resource.baseModel);
-  const ecosystemKey = baseModel ? ecosystemById.get(baseModel.ecosystemId)?.key : undefined;
-  return !!ecosystemKey && targets.ecosystems.has(ecosystemKey);
+  return targets.versionIds.has(resource.id) || targets.baseModels.has(resource.baseModel);
 }
 
 /**
@@ -267,8 +330,8 @@ export function unselectableVersionIds(rules: GateRuleView[]): number[] {
     .map(([id]) => id);
 }
 
-export type GateSubject = 'ecosystem' | 'workflow' | 'modelVersion';
-export type GateSelection = { ecosystem?: string; workflow?: string; versionIds?: number[] };
+export type GateSubject = 'baseModel' | 'workflow' | 'modelVersion';
+export type GateSelection = { baseModel?: string; workflow?: string; versionIds?: number[] };
 export type SelectionGate = { subject: GateSubject; state: GateState; message?: string };
 
 /** Every gate the current selection hits, most-restrictive target first. */
@@ -278,14 +341,14 @@ export function selectionGates(rules: GateRuleView[], selection: GateSelection):
   const add = (subject: GateSubject, gate?: GateResolution) => {
     if (gate) gates.push({ subject, state: gate.state, message: gate.message });
   };
-  add('ecosystem', selection.ecosystem ? states.ecosystems.get(selection.ecosystem) : undefined);
+  add('baseModel', selection.baseModel ? states.baseModels.get(selection.baseModel) : undefined);
   add('workflow', selection.workflow ? states.workflows.get(selection.workflow) : undefined);
   for (const id of selection.versionIds ?? []) add('modelVersion', states.modelVersionIds.get(id));
   return gates;
 }
 
 const GATE_SUBJECT_NOUN: Record<GateSubject, string> = {
-  ecosystem: 'This base model',
+  baseModel: 'This base model',
   workflow: 'This workflow',
   modelVersion: 'This model version',
 };
@@ -300,9 +363,9 @@ export function gateMessage({ subject, state, message }: SelectionGate): string 
 }
 
 /**
- * The graph nodes' stable refusal text for a gated ecosystem / workflow. API
- * callers (App Blocks apps included) match on these, so a rule's copy is only
- * ever APPENDED to them — see `gateRefusalText`.
+ * The graph nodes' stable refusal text for a gated base model / workflow. API callers (App Blocks
+ * apps included) match on these, so the base model one keeps its ecosystem-era wording and a rule's
+ * copy is only ever APPENDED to them — see `gateRefusalText`.
  */
 export const ECOSYSTEM_UNAVAILABLE = 'Ecosystem is currently unavailable';
 export const WORKFLOW_UNAVAILABLE = 'Workflow is currently unavailable';
@@ -322,9 +385,11 @@ export function gateRefusalText(base: string, message?: string): string {
 }
 
 /**
- * SERVER: why this selection can't generate, or `undefined`. In practice only a
- * `disabled` model version reaches here — gated ecosystems and workflows are
- * already rejected by their nodes' output refines.
+ * SERVER: why this selection can't generate, or `undefined`. Called on the parsed
+ * selection: the output refines have already rejected a gated selection, so what is
+ * left is a `disabled` model version, or a base model a family's computed emits (LTX's
+ * effective one, Wan's backend one) that the field's refine never saw. Also called on
+ * each checkpoint's own base model (`validateAndEnrichResources`).
  */
 export function gatedSelectionRefusal(
   rules: GateRuleView[],
@@ -348,7 +413,9 @@ export function disabledSelectionGates(
 
 /** Target → the rule's optional extra copy for the experimental alert. */
 export type ExperimentalTargets = {
-  ecosystems: Map<string, string | undefined>;
+  baseModels: Map<string, string | undefined>;
+  /** Per surface, as in `ResolvedGates`. */
+  surfaces: Map<string, string | undefined>;
   workflows: Map<string, string | undefined>;
   modelVersionIds: Map<number, string | undefined>;
 };
@@ -360,17 +427,16 @@ export type ExperimentalTargets = {
  * item (`availableTo` is not consulted; see `applicableRulesFor`).
  */
 export function experimentalTargets(rules: GateRuleView[]): ExperimentalTargets {
-  const targets: ExperimentalTargets = {
-    ecosystems: new Map(),
-    workflows: new Map(),
-    modelVersionIds: new Map(),
-  };
+  const baseModels = new Map<string, string | undefined>();
+  const workflows = new Map<string, string | undefined>();
+  const modelVersionIds = new Map<number, string | undefined>();
   for (const rule of rules) {
     if (rule.presentation !== 'experimental') continue;
     const message = rule.message ?? undefined;
-    for (const e of rule.ecosystems) targets.ecosystems.set(e, message);
-    for (const w of rule.workflows) targets.workflows.set(w, message);
-    for (const id of rule.modelVersionIds) targets.modelVersionIds.set(id, message);
+    for (const b of targetBaseModels(rule)) baseModels.set(b, message);
+    for (const w of rule.workflows) workflows.set(w, message);
+    for (const id of rule.modelVersionIds) modelVersionIds.set(id, message);
   }
-  return targets;
+  const surfaces = bySurface(baseModels, (messages) => messages.find(Boolean));
+  return { baseModels, surfaces, workflows, modelVersionIds };
 }

@@ -4683,8 +4683,8 @@ export function PageBlockHost({
       // This comment used to claim the opposite ("no checkpoints rather than all
       // families"). It was wrong. Three layers each special-case the empty array
       // as "no narrowing": ResourceSelectProvider (`resourceBaseModels.length > 0
-      // ? … : filterBaseModels`), `selectableVersions` in resource-select.types
-      // (`modelBaseModels.length === 0 ||`), and the query builder in
+      // ? … : filterBaseModels`), `versionHiddenReason` in resource-select.types
+      // (`modelBaseModels.length > 0 &&`), and the query builder in
       // resource-select.service (`_baseModels.length ? and(eq(type), inArray(…))
       // : eq(type)`).
       //

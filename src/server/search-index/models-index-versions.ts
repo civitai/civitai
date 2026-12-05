@@ -2,7 +2,6 @@ import type { Prisma } from '@prisma/client';
 import { modelVersionPricingSignals } from '@civitai/buzz';
 import type { RecommendedSettingsSchema } from '~/server/schema/model-version.schema';
 import type { modelSearchIndexSelect } from '~/server/selectors/model.selector';
-import { getVersionAccelerator } from '~/server/search-index/version-accelerator';
 import type { HiddenModelMetrics } from '~/server/utils/model-metric-privacy';
 import type { getModelVersionPaidAccessTerms } from '~/server/services/paid-access.service';
 import type { BaseModel } from '~/shared/constants/basemodel.constants';
@@ -10,6 +9,7 @@ import { getPartnerDisclosure } from '~/shared/constants/model-version-flags.con
 import { indexedVersionEligibility } from '~/shared/generation/coverage-fields';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 import { isGeneratorReady } from '~/shared/generation/generator-readiness';
+import { getLoraAccelerator } from '~/shared/utils/lora-accelerator';
 
 type IndexedModelVersion = Prisma.ModelGetPayload<{
   select: typeof modelSearchIndexSelect;
@@ -86,9 +86,9 @@ export function toIndexedVersions(
       ...getPartnerDisclosure(flags),
       // Keeps the column's name but holds readiness — the loaded-only filter reads this.
       generatorLoaded: isGeneratorReady({ generatorLoaded: x.generatorLoaded, usageControl }),
-      // A turbo block on the version is what makes it a turbo variant; the picker filters on this.
-      turbo: !!(settings as RecommendedSettingsSchema | null)?.turbo,
-      accelerator: getVersionAccelerator(settings),
+      // The picker's Turbo filter reads this.
+      turbo: getLoraAccelerator(settings)?.kind === 'turbo',
+      accelerator: getLoraAccelerator(settings)?.kind ?? null,
       pricing: modelVersionPricingSignals({ paidAccess: paidAccessTerms.get(x.id) ?? null }),
       metrics: maskHiddenVersionMetrics(vMetrics[0], hidden),
       hashes: hashes.map((hash) => hash.hash),

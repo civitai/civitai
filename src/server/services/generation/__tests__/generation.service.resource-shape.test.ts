@@ -94,7 +94,7 @@ const fetchOne = async (row: ReturnType<typeof dbRow>) => {
 };
 
 describe('getResourceData: the resource data shape', () => {
-  it('lifts the columns and the settings JSON into settings, the turbo flag and the bands', async () => {
+  it('lifts the columns and the settings JSON into settings, the accelerator and the bands', async () => {
     const band = {
       steps: { min: 4, max: 8, default: 8 },
       cfgScale: { min: 1, max: 1, default: 1 },
@@ -107,6 +107,7 @@ describe('getResourceData: the resource data shape', () => {
           maxStrength: 1.4,
           strength: 0.9,
           turbo: band,
+          // A checkpoint's default turbo LoRA from before step 3: nothing reads it any more.
           generation: { turboLora: { id: 77, strength: 0.6 } },
         },
       })
@@ -114,9 +115,8 @@ describe('getResourceData: the resource data shape', () => {
     expect(resource.settings).toEqual({
       strength: { min: 0.2, max: 1.4, default: 0.9 },
       clipSkip: 2,
-      turboLora: { id: 77, strength: 0.6 },
     });
-    expect(resource.turbo).toBe(true);
+    expect(resource.accelerator).toBe('turbo');
     expect(resource.recommendedSettings).toEqual(band);
     // The data carries no weight; a value takes one from `settings.strength.default`.
     for (const gone of [
@@ -125,16 +125,42 @@ describe('getResourceData: the resource data shape', () => {
       'maxStrength',
       'clipSkip',
       'vaeId',
+      'turbo',
       'turboLora',
     ]) {
       expect(resource).not.toHaveProperty(gone);
     }
   });
 
+  it("carries an accelerator LoRA's kind, with its own band or none", async () => {
+    const steps = { min: 4, max: 8, default: 6 };
+    const withBand = await fetchOne(
+      dbRow({ settings: { accelerator: 'turbo', sampling: { steps } } })
+    );
+    expect(withBand.accelerator).toBe('turbo');
+    expect(withBand.recommendedSettings).toEqual({ steps });
+    const withoutBand = await fetchOne(dbRow({ settings: { accelerator: 'turbo' } }));
+    expect(withoutBand.accelerator).toBe('turbo');
+    expect(withoutBand.recommendedSettings).toBeUndefined();
+    const lightning = await fetchOne(dbRow({ settings: { accelerator: 'lightning' } }));
+    expect(lightning.accelerator).toBe('lightning');
+  });
+
+  // Every turbo save keeps a block for the previous release; switched off, the key decides.
+  it('does not flag a LoRA whose accelerator was switched off beside a turbo block', async () => {
+    const band = {
+      steps: { min: 4, max: 8, default: 6 },
+      cfgScale: { min: 1, max: 2, default: 1 },
+    };
+    const resource = await fetchOne(dbRow({ settings: { accelerator: null, turbo: band } }));
+    expect(resource).not.toHaveProperty('accelerator');
+    expect(resource).not.toHaveProperty('recommendedSettings');
+  });
+
   it('a version with no settings gets the default range and no flag, band or companions', async () => {
     const resource = await fetchOne(dbRow());
     expect(resource.settings).toEqual({ strength: { min: -1, max: 2, default: 1 } });
-    expect(resource).not.toHaveProperty('turbo');
+    expect(resource).not.toHaveProperty('accelerator');
     expect(resource).not.toHaveProperty('recommendedSettings');
   });
 

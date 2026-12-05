@@ -34,17 +34,15 @@ import { logToAxiom } from '~/server/logging/client';
 import { logHostOf } from '~/server/services/orchestrator/trusted-blob-url';
 import { env as clientEnv } from '~/env/client';
 import {
-  isWorkflowAvailable,
   isEnhancementWorkflow,
   getOutputTypeForWorkflow,
-  getWorkflowsForEcosystem,
   workflowConfigByKey,
 } from '~/shared/generation/config/workflows';
 import {
-  ecosystemByKey,
-  getBaseModelConfig,
-  getBaseModelMediaType,
-} from '~/shared/constants/basemodel.constants';
+  getWorkflowsFor,
+  isWorkflowAvailableFor,
+} from '~/shared/generation/config/workflow-availability';
+import { getBaseModelMediaType, resolveBaseModel } from '@civitai/shared/basemodel2';
 import { removeEmpty } from '~/utils/object-helpers';
 
 // =============================================================================
@@ -140,14 +138,10 @@ import { ENGINE_TO_ECOSYSTEM, getEngineFromEcosystem } from '~/shared/utils/engi
 // Alias for backwards compatibility with existing code
 const ENGINE_TO_BASE_MODEL = ENGINE_TO_ECOSYSTEM;
 
-/**
- * Checks if a baseModel key's ecosystem is listed in a workflow config's ecosystemIds.
- * Uses the aggregated workflowConfigByKey (includes alias ecosystemIds).
- */
-function ecosystemSupportsWorkflow(baseModel: string, workflowKey: string): boolean {
-  const eco = ecosystemByKey.get(baseModel);
-  if (!eco) return false;
-  return isWorkflowAvailable(workflowKey, eco.id);
+/** `value` is a base model or an older ecosystem key. */
+function offersWorkflow(value: string, workflowKey: string): boolean {
+  const baseModel = resolveBaseModel(value);
+  return !!baseModel && isWorkflowAvailableFor(workflowKey, baseModel);
 }
 
 /**
@@ -160,8 +154,8 @@ function ecosystemSupportsWorkflow(baseModel: string, workflowKey: string): bool
  */
 function resolveImg2ImgWorkflow(baseModel: string | undefined): string {
   if (!baseModel) return 'img2img:upscale';
-  if (ecosystemSupportsWorkflow(baseModel, 'img2img')) return 'img2img';
-  if (ecosystemSupportsWorkflow(baseModel, 'img2img:edit')) return 'img2img:edit';
+  if (offersWorkflow(baseModel, 'img2img')) return 'img2img';
+  if (offersWorkflow(baseModel, 'img2img:edit')) return 'img2img:edit';
   return 'img2img';
 }
 
@@ -174,7 +168,7 @@ function resolveImg2ImgWorkflow(baseModel: string | undefined): string {
  */
 function resolveImg2VidWorkflow(baseModel: string | undefined, imageCount: number): string {
   if (baseModel) {
-    if (imageCount >= 3 && ecosystemSupportsWorkflow(baseModel, 'img2vid:ref2vid')) {
+    if (imageCount >= 3 && offersWorkflow(baseModel, 'img2vid:ref2vid')) {
       return 'img2vid:ref2vid';
     }
   }
@@ -197,13 +191,13 @@ function ensureEcosystemCompatible(
   baseModel: string | undefined,
   imageCount: number
 ): string {
-  if (!baseModel || ecosystemSupportsWorkflow(baseModel, workflow)) return workflow;
+  if (!baseModel || offersWorkflow(baseModel, workflow)) return workflow;
   if (isEnhancementWorkflow(workflow)) return workflow;
 
   // Try the base workflow (strip variant) before crossing categories.
   // e.g. txt2img:hires-fix → txt2img when the ecosystem has no hires-fix
   const [base] = workflow.split(':');
-  if (base !== workflow && ecosystemSupportsWorkflow(baseModel, base)) {
+  if (base !== workflow && offersWorkflow(baseModel, base)) {
     return base;
   }
 
@@ -221,7 +215,7 @@ function ensureEcosystemCompatible(
       : ['txt2img'];
 
   for (const fallback of fallbacks) {
-    if (ecosystemSupportsWorkflow(baseModel, fallback)) {
+    if (offersWorkflow(baseModel, fallback)) {
       if (fallback === 'img2vid') return resolveImg2VidWorkflow(baseModel, imageCount);
       return fallback;
     }
@@ -343,11 +337,11 @@ function resolveWorkflowFromParams(
   // More future-proof than hardcoding 'txt2music' for audio: new audio
   // ecosystems may have different primary workflows, so we let the workflow
   // config drive the choice.
-  if (baseModel) {
-    const mediaType = getBaseModelMediaType(baseModel);
-    const config = getBaseModelConfig(baseModel);
-    if (mediaType && config && config.name !== 'Other') {
-      const found = getWorkflowsForEcosystem(config.ecosystemId).find((w) => {
+  const resolved = resolveBaseModel(baseModel);
+  if (resolved) {
+    const mediaType = getBaseModelMediaType(resolved);
+    if (mediaType && resolved !== 'Other') {
+      const found = getWorkflowsFor(resolved).find((w) => {
         const wConfig = workflowConfigByKey.get(w.graphKey);
         return wConfig?.category === mediaType && !wConfig.enhancement && !wConfig.noSubmit;
       });

@@ -6,8 +6,8 @@
 > gating now lives in one normalized **rules** store (sysRedis hash
 > `generation:gate-rules:by-id`, one field per rule).
 > Each rule names **who keeps access** (`availableTo`) + **how it appears to
-> everyone else** (`presentation`) + any mix of ecosystem / workflow /
-> modelVersion targets. The self-hosted toggle is kept as its own feature.
+> everyone else** (`presentation`) + any mix of base model / workflow /
+> modelVersion targets (an older rule's ecosystems read as their base models). The self-hosted toggle is kept as its own feature.
 >
 > Supersedes the "descriptor-form" idea in
 > [generation-gating-consolidation.md](./generation-gating-consolidation.md).
@@ -36,12 +36,15 @@
   backup and never read again. A pod still on the previous build writes only the
   array, so gate-rule edits made mid-rollout after the copy are lost.
 - **Graph (generator UI + submit)** — `GenerationCtx.gateRules` (+ `selfHostedMode`),
-  populated by both ext builders. The ecosystem + workflow nodes merge the
-  self-hosted toggle + rules into one per-item state map; the model node drops
+  populated by both ext builders. The base model + workflow nodes merge the
+  self-hosted toggle + rules into one per-item state map (`getSurfaceStates`; a
+  surface is gated when every base model it offers is); the model node drops
   the version IDs no picker offers (`unselectableVersionIds`). Node refines
   enforce `hidden` and `memberOnly` (and the self-hosted toggle) on submit.
 - **`disabled` is selectable** — the one state that leaves an item in the
-  pickers and valid in the graph. `whatIf` and the generate button are blocked
+  pickers. A disabled model version stays valid in the graph; a disabled base
+  model or workflow fails its node's `output` refine. A checkpoint whose own
+  base model is gated is refused at the request too. `whatIf` and the generate button are blocked
   client-side (`useDisabledGates`), and `validateInput` refuses the request
   server-side (`gatedSelectionRefusal`, with the user's real membership) — so
   the form explains itself instead of the item vanishing.
@@ -49,7 +52,7 @@
   `hidden` state** (`canGenerateBlockedTargets`, via `getCanGenerateHiddenGates`):
   membership is ignored (no tier lookup — `isMember: true` drops member rules),
   so model pages and search hard-block a resource only when a rule hides its
-  ecosystem or version. Mini (the orchestrator's read) is the exception, below.
+  base model or version. Mini (the orchestrator's read) is the exception, below.
 - **Generation through the API (orchestrator)** — the orchestrator reads
   `/api/v1/model-versions/mini/{id}`, then asks `/api/v1/permissions/check` for the
   generating user when `checkPermission` is true. Mini's `canGenerate` leaves gate
@@ -70,7 +73,7 @@
   support and is not done yet, so an ecosystem rule reaches existing cached answers
   only when the orchestrator next refreshes them; the moderator is told which ecosystems.
 - **Pickers** — `BaseModelInput` / `WorkflowPicker` read one per-item state;
-  `FormFooter` resolves the selected ecosystem's state (members-only reuses the
+  `FormFooter` resolves the selected base model's state (members-only reuses the
   existing upsell + CTA).
 - **Mod UI** — on `/moderator/generation-config`, a "Gate rules" list of compact
   read-only cards (below the two status cards, above "Generator messages"); a
@@ -136,7 +139,8 @@ type GateRule = {
   // `members` + `disabled`, the client also renders the Become-a-member CTA).
   message?: string;
   // attach any number of targets:
-  ecosystems: string[];
+  baseModels: string[];
+  ecosystems: string[]; // older target: read as its base models only when baseModels is empty
   workflows: string[];
   modelVersionIds: number[];
 };
@@ -181,19 +185,19 @@ So `disabled ≠ hidden` ever. A mod picks which per rule.
 Example rules (each one gate, many targets):
 
 ```ts
-// Maintenance: disable some workflows + an ecosystem for everyone, keep visible:
+// Maintenance: disable some workflows + a base model for everyone, keep visible:
 { id: 'r1', name: 'Maintenance', availableTo: 'nobody', presentation: 'disabled',
   message: 'Down for maintenance — back shortly.',
-  workflows: ['img2img', 'img2img:upscale'], ecosystems: ['Flux1'], modelVersionIds: [] }
+  workflows: ['img2img', 'img2img:upscale'], baseModels: ['Flux.1 D'], modelVersionIds: [] }
 
 // Premium tier: members keep access; free users see greyed + upsell:
 { id: 'r2', name: 'Premium', availableTo: 'members', presentation: 'disabled',
   message: 'Available to members.', // CTA added automatically because `members`
-  ecosystems: ['Flux2'], workflows: [], modelVersionIds: [987] }
+  baseModels: ['Flux.2 D'], workflows: [], modelVersionIds: [987] }
 
 // Internal: only mods see it; everyone else has it removed entirely:
 { id: 'r3', name: 'Internal', availableTo: 'moderators', presentation: 'hidden',
-  ecosystems: ['SecretX'], workflows: [], modelVersionIds: [] }
+  baseModels: ['SecretX'], workflows: [], modelVersionIds: [] }
 ```
 
 ### `experimental` — a rule that gates nothing
@@ -277,11 +281,15 @@ blocking rules separately — see "As built".)
    (authoritative; the granular tiers never leave the server).
 3. **`GenerationCtx.gateRules`** carries them into the graph (alongside the
    self-hosted toggle fields, which the nodes merge in).
-4. **The graph nodes apply them.** The ecosystem / workflow / model nodes resolve
-   each item to a `GateState` and act: `hidden` → drop from `compatibleEcosystems`;
+4. **The graph nodes apply them.** The base model / workflow / model nodes resolve
+   each item to a `GateState` and act: `hidden` → a hidden base model is dropped from the field (a stored one falls to an
+   open one), and its surface leaves `compatibleSurfaces` once every base model it offers is
+   hidden; a hidden workflow leaves the workflow picker;
    `memberOnly` → keep, put `{ state, message }` in node `meta`, and reject in the
    `output` refine (so submit is blocked client- and server-side); `disabled` →
-   keep and accept, because it is refused at the request instead.
+   keep it in the picker; a disabled base model or workflow fails its node's
+   `output` refine, and a disabled model version is refused at the request
+   (`gatedSelectionRefusal`).
 5. **Picker + footer read node `meta`** — badge from `state`; `memberOnly` shows
    the existing `syncAccount(…/pricing)` CTA (`SelfHostedBlockedAlert`'s button).
 
@@ -316,7 +324,10 @@ confirms before calling `deleteGateRule`. The editor has:
   is one entry, not four, because it has no exempt tier to vary.
 - **Message** field — optional extra copy on top of the standard badge/alert
   (replaces the body copy for `experimental`).
-- Three target inputs — **ecosystems**, **workflows**, **model version IDs**.
+- Three target inputs — **base models**, **workflows**, **model version IDs**. An older rule's
+  ecosystems open as their base models. A save writes the base models, plus each one's
+  ecosystem key for a release that predates `baseModels` (there it gates the siblings too, so it
+  fails closed).
 
 > Nine options today. Each gating presentation contributes one entry per tier and
 > `experimental` exactly one, so the list grows as gates × tiers.

@@ -21,7 +21,7 @@ describe('default upscaler', () => {
   it('is what SD hires fix upscales with', async () => {
     const steps = await createStableDiffusionInput(
       {
-        ecosystem: 'SDXL',
+        surface: 'SDXL',
         workflow: 'img2img:hires-fix',
         model: { id: 1 },
         prompt: 'a cat',

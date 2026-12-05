@@ -11086,7 +11086,14 @@ model GenerationPreset {
   user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   name        String   @db.Citext
   description String?  @db.VarChar(500)
+  /// The ecosystem key the preset was saved under, kept for releases that read it.
   ecosystem   String
+  /// The generator surface the preset shows under. Reads follow `ecosystem` while an earlier
+  /// release, which writes only that, can still run.
+  surface     String?
+  /// The base model the preset was saved under. Nothing reads it yet; it is kept because a
+  /// surface spans several base models, so it cannot be recovered once `ecosystem` is gone.
+  baseModel   String?
   values      Json
   sortOrder   Int      @default(0)
   createdAt   DateTime @default(now())

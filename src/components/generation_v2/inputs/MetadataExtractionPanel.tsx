@@ -47,7 +47,6 @@ import { GenerationDataSignIn } from '~/components/Image/DetailV2/GenerationData
 import { useGenerationDataSignInRequired } from '~/hooks/useGenerationDataSignInRequired';
 import { isAndroidDevice } from '~/utils/device-helpers';
 import { EdgeVideo } from '~/components/EdgeMedia/EdgeVideo';
-import { getEcosystem } from '~/shared/constants/basemodel.constants';
 import { generationGraphStore, generationGraphPanel } from '~/store/generation-graph.store';
 import { ResourceItemContent } from './ResourceItemContent';
 import { ResidencyBatchProvider } from '~/components/ResourceLoad/ResourceResidency';
@@ -191,7 +190,7 @@ export function MetadataExtractionPanel() {
     if (resources.length === 0) return;
     const checkpoint = resources.find((r) => r.model.type === 'Checkpoint') ?? resources[0];
     generationGraphStore.setData({
-      params: { ecosystem: getEcosystem(checkpoint.baseModel)?.key },
+      params: { baseModel: checkpoint.baseModel },
       resources,
       runType: 'run',
     });

@@ -240,7 +240,7 @@ export const krea2 = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) => {
     const isEdit = _ext.workflow === 'img2img:edit';
     return checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: isEdit ? krea2EditVersionOptions : krea2VersionOptions },

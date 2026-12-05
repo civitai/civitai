@@ -173,6 +173,7 @@ describe('clearOrchestratorForGateChange', () => {
     availableTo: 'members',
     presentation: 'hidden',
     message: null,
+    baseModels: [],
     ecosystems: [],
     workflows: [],
     modelVersionIds: [],
@@ -211,6 +212,18 @@ describe('clearOrchestratorForGateChange', () => {
     expect(clearedVersions().sort()).toEqual([11, 21, 22]);
     // The ecosystem's own versions can't be cleared yet; the moderator is told which.
     expect(result.ecosystemsNotCleared).toEqual(['Anima']);
+  });
+
+  // A rule saved with base models names those alone: its `ecosystems` copy is for a rollback.
+  it('clears alias versions whose target is a base model the rule names, not its siblings', async () => {
+    dbMock.dbRead.$queryRaw.mockResolvedValue([
+      { id: 31, targetId: 97, targetBaseModel: 'SDXL Turbo' },
+      { id: 32, targetId: 96, targetBaseModel: 'SDXL 1.0' },
+    ] as never);
+    await clearOrchestratorForGateChange([
+      rule({ baseModels: ['SDXL Turbo'], ecosystems: ['SDXL'] }),
+    ]);
+    expect(clearedVersions()).toEqual([31]);
   });
 
   it('reports a failed clear so the moderator can retry', async () => {

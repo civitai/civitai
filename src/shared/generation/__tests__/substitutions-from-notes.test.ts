@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import { getWorkflowCapability } from '../workflow-capability';
 import { ecosystems } from '~/shared/constants/basemodel.constants';
 import { getWorkflowsForEcosystem } from '../config/workflows';
@@ -54,14 +56,14 @@ describe('substitutionsFromNotes matches the substitution that actually took eff
         prompt: 'a cat',
         model: { id: UNRECOGNIZED_ID, model: { type: 'Checkpoint' } },
       };
-      const result = generationHub.parse(input as never, ctx() as never);
+      const result = generationHub.parse(normalizeSelection(input as never), ctx() as never);
       const state = (result.success ? result.state : {}) as {
-        ecosystem?: string;
+        surface?: string;
         workflow?: string;
         model?: { id?: number };
       };
       const events = substitutionsFromNotes(result.notes, {
-        ecosystem: state.ecosystem ?? pair.ecosystem,
+        surface: state.surface ?? getSurfaceKeyFor(pair.ecosystem),
         workflow: state.workflow ?? pair.workflow,
       });
       const appliedId = state.model?.id;
@@ -85,21 +87,21 @@ describe('substitutionsFromNotes matches the substitution that actually took eff
     const silent: string[] = [];
     for (const pair of pairs) {
       const result = generationHub.parse(
-        {
+        normalizeSelection({
           workflow: pair.workflow,
           ecosystem: pair.ecosystem,
           prompt: 'a cat',
           model: { id: UNRECOGNIZED_ID, model: { type: 'Checkpoint' } },
-        } as never,
+        } as never),
         ctx() as never
       );
       const state = (result.success ? result.state : {}) as {
-        ecosystem?: string;
+        surface?: string;
         workflow?: string;
       };
       if (
         !substitutionsFromNotes(result.notes, {
-          ecosystem: state.ecosystem ?? pair.ecosystem,
+          surface: state.surface ?? getSurfaceKeyFor(pair.ecosystem),
           workflow: state.workflow ?? pair.workflow,
         }).length
       )

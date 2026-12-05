@@ -32,13 +32,13 @@
  * a hot path pays it at most once per pair.
  */
 
-import { ecosystemByKey } from '~/shared/constants/basemodel.constants';
 import {
   getAllVersionIds,
   type VersionGroup,
   type VersionOption,
 } from '~/shared/generation/values';
-import { getWorkflowsForEcosystem } from '~/shared/generation/config/workflows';
+import { resolveBaseModel } from '@civitai/shared/basemodel2';
+import { getWorkflowsFor } from '~/shared/generation/config/workflow-availability';
 import type {
   ModelSubstitutionEvent,
   ModelSubstitutionReason,
@@ -88,7 +88,7 @@ export function getWorkflowCapability(
   const cacheKey = `${ecosystem}|${workflow}`;
   if (capabilityCache.has(cacheKey)) return capabilityCache.get(cacheKey);
 
-  const modelMeta = probeFieldMeta('model', { workflow, ecosystem }, PROBE_CTX) as
+  const modelMeta = probeFieldMeta('model', { workflow, baseModel: ecosystem }, PROBE_CTX) as
     | { versions?: VersionGroup; defaultModelId?: number; modelLocked?: boolean }
     | undefined;
   const capability: WorkflowCapability | undefined = modelMeta
@@ -236,10 +236,9 @@ export function resolveVersionWorkflowScope(opts: {
 export function classifyModelSubstitutionReason(
   event: ModelSubstitutionEvent
 ): ModelSubstitutionReason {
-  const ecosystem = ecosystemByKey.get(event.ecosystem);
-  const candidateWorkflows = ecosystem
-    ? getWorkflowsForEcosystem(ecosystem.id).map((w) => w.graphKey)
-    : [];
+  // The event's `ecosystem` dimension carries a surface key.
+  const baseModel = resolveBaseModel(event.ecosystem);
+  const candidateWorkflows = baseModel ? getWorkflowsFor(baseModel).map((w) => w.graphKey) : [];
 
   const scope = resolveVersionWorkflowScope({
     ecosystem: event.ecosystem,

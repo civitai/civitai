@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { acceleratorKinds } from '@civitai/shared/basemodel2/model';
 import { rangeSchema } from '~/shared/zod/range.schema';
 import type { Sampler } from '~/server/common/constants';
 import { constants } from '~/server/common/constants';
@@ -48,10 +49,9 @@ const generationResourceSchemaBase = z.object({
     .object({
       strength: rangeSchema,
       clipSkip: z.number().optional(),
-      turboLora: z.object({ id: z.number(), strength: z.number().optional() }).optional(),
     })
     .default({ strength: DEFAULT_STRENGTH_RANGE }),
-  turbo: z.boolean().optional(),
+  accelerator: z.enum(acceleratorKinds).optional(),
   recommendedSettings: z
     .object({ steps: rangeSchema.optional(), cfgScale: rangeSchema.optional() })
     .optional(),

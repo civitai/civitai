@@ -106,7 +106,7 @@ const MESSAGE = /can't animate images rated above PG-13/;
 
 function flux3Store(workflow: 'img2vid' | 'img2vid:keyframes') {
   const store = generationHub.createStore({ ext: EXT });
-  store.set({ workflow, ecosystem: 'Flux3Video', prompt: 'a cat' });
+  store.set({ workflow, baseModel: 'Flux3Video', prompt: 'a cat' });
   store.set({
     model: {
       id: flux3VideoVersionIds[workflow === 'img2vid' ? 'v3.0' : 'v3.0-max'],
@@ -176,7 +176,7 @@ describe('Flux 3 Video with a source image rated above PG-13', () => {
 
     switchButton()?.click();
     await vi.waitFor(() => expect(showsMessage()).toBe(false));
-    expect((store.getSnapshot().state as { ecosystem?: string }).ecosystem).toBe('MiniMaxH3');
+    expect((store.getSnapshot().state as { baseModel?: string }).baseModel).toBe('MiniMax H3');
     expect(generateButton().disabled).toBe(false);
   });
 

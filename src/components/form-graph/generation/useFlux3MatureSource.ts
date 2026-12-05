@@ -92,7 +92,7 @@ export function useFlux3MatureSource(store: GenerationStore): {
 /** Keeps the source images: H3 takes the same first and last frame slots. */
 export function switchToMatureSourceAlternative(store: GenerationStore) {
   store.set({
-    ecosystem: MATURE_SOURCE_ALTERNATIVE.ecosystem,
+    baseModel: MATURE_SOURCE_ALTERNATIVE.baseModel,
     model: { id: MATURE_SOURCE_ALTERNATIVE.modelId, model: { type: 'Checkpoint' } } as ResourceData,
   });
 }

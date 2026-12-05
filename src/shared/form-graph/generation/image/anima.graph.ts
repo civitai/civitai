@@ -1,15 +1,9 @@
-import { branch, defineGraph } from 'form-graph';
+import { defineGraph } from 'form-graph';
 import { animaControlNetPreprocessors } from '~/shared/constants/controlnets.constants';
 import { checkpointDef } from '../checkpoint';
 import { SDXL_FULL_AR_2MP, SEED, comfySamplerAliases, controlNetsDef, selectDef } from '../defs';
-import {
-  familyResources,
-  familyScope,
-  modelIdOf,
-  perModelSlider,
-  textBlock,
-  type FamilyExt,
-} from '../shared';
+import { acceleratorResources, acceleratorSlider } from '../accelerator';
+import { familyScope, modelIdOf, textBlock, type FamilyExt } from '../shared';
 
 /**
  * Anima (base + turbo). Comfy engine —
@@ -48,30 +42,41 @@ const variantOf = (ext: AnimaModeExt): AnimaVariant => {
   return (id != null ? versionIdToVariant.get(id) : undefined) ?? 'base';
 };
 
-const base = defineGraph<AnimaModeExt>()
-  .field('cfgScale', perModelSlider({ min: 1, max: 20, default: 7, step: 0.5 }))
-  .field('steps', perModelSlider({ min: 8, max: 50, default: 25 }));
+const sliders = {
+  base: {
+    cfgScale: { min: 1, max: 20, default: 7, step: 0.5 },
+    steps: { min: 8, max: 50, default: 25 },
+  },
+  turbo: {
+    cfgScale: { min: 1, max: 2, step: 0.1, default: 1 },
+    steps: { min: 1, max: 15, default: 8 },
+  },
+};
 
-const turbo = defineGraph<AnimaModeExt>()
-  .field('cfgScale', perModelSlider({ min: 1, max: 2, step: 0.1, default: 1 }))
-  .field('steps', perModelSlider({ min: 1, max: 15, default: 8 }));
+/** The checkpoint variant's slider; a Turbo LoRA on the base checkpoint takes Anima Turbo's band. */
+const animaSlider =
+  (key: 'cfgScale' | 'steps') =>
+  (ctx: Parameters<ReturnType<typeof acceleratorSlider>>[0] & { _ext: AnimaModeExt }) =>
+    acceleratorSlider(sliders[variantOf(ctx._ext)][key], key)(ctx);
 
-/** Tagged: the picked key is stamped into state as `animaVariant`. */
-const variants = branch('animaVariant', variantOf, { base, turbo });
+/** Pulled in with `.use()`: fields declared on the family graph itself don't see the chosen checkpoint as `_ext.model`. */
+const resourceBlock = defineGraph<AnimaModeExt>()
+  .field('resources', acceleratorResources)
+  .field('cfgScale', animaSlider('cfgScale'))
+  .field('steps', animaSlider('steps'));
 
 export const anima = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       defaultModelId: animaVersionIds.anima,
     })
   )
-  .field('resources', familyResources)
+  .use(resourceBlock)
   .field('seed', SEED)
   .field('aspectRatio', SDXL_FULL_AR_2MP)
-  .use(variants)
   .field(
     'sampler',
     selectDef({

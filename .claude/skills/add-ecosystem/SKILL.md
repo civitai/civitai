@@ -99,15 +99,28 @@ Apply all changes in one pass:
 5. **`ecosystems`**: add the new `EcosystemRecord` under the right family's section comment. Include `parentEcosystemId` only if it's a child ecosystem (rare).
 6. **`baseModelRecords`**: add the new `BaseModelRecord` in alphabetical or thematic position (scan existing entries for the pattern).
 
-### 5. Typecheck
+### 5. Re-render the catalogue
+
+Until `basemodel.constants.ts` is deleted, the catalogue (`packages/civitai-shared/src/catalogue/explicit/data.ts`, read through `@civitai/shared/basemodel2`) is generated from it, and the generator reads the catalogue. A base model that is only in the constants does not exist for the generator.
+
+```bash
+pnpm exec tsx scripts/catalogue/render-explicit-catalogue.ts
+pnpm run prettier:write
+```
+
+This rewrites `data.ts` and `src/shared/generation/config/workflow-base-models.ts`. Don't edit either by hand, except a generation row's `defaultFor`, and its `defaultVersionId` where the base model shares its ecosystem: a re-render keeps those. A base model alone in its ecosystem always takes the ecosystem's default from `ecosystemSettings`. If the script fails partway, restore both files (`git checkout -- <file>`) before running it again: it reads them, and a half-written pair refers to ids the other lacks.
+
+### 6. Typecheck and parity
 
 ```bash
 pnpm run typecheck
+pnpm exec vitest run --project 'unit*' src/shared/utils/__tests__/catalogue-workflow-parity.test.ts src/shared/utils/__tests__/catalogue-air-parity.test.ts
+cd packages/civitai-shared && pnpm exec vitest run src/__tests__/basemodel2.test.ts src/catalogue/explicit/__tests__/parity.test.ts src/catalogue/explicit/__tests__/rules.test.ts
 ```
 
 If it fails, fix the error and re-run. Don't continue until clean.
 
-### 6. Offer generation support
+### 7. Offer generation support
 
 After the ecosystem is added and typecheck passes, ask:
 

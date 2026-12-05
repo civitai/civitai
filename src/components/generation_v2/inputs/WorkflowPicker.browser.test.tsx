@@ -79,7 +79,7 @@ describe('WorkflowPicker (the workflow card)', () => {
     await page.getByText('Image to Video', { exact: true }).click();
 
     expect(onChange).toHaveBeenCalledTimes(1);
-    expect(onChange).toHaveBeenCalledWith('img2vid', expect.any(Array), 'img2vid');
+    expect(onChange).toHaveBeenCalledWith('img2vid', 'img2vid');
     await expect.element(page.getByText('Image to Video', { exact: true })).not.toBeInTheDocument();
   });
 
@@ -135,7 +135,7 @@ describe('WorkflowPicker (the workflow card)', () => {
     await picker.getByText('Image to Video', { exact: true }).first().click();
 
     expect(onChange).toHaveBeenCalledTimes(1);
-    expect(onChange.mock.calls[0][2]).toMatch(/^img2vid/);
+    expect(onChange.mock.calls[0][1]).toMatch(/^img2vid/);
     await expect.element(picker).not.toBeInTheDocument();
   });
 

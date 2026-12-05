@@ -958,7 +958,6 @@
   "src/components/generation_v2/hooks/__tests__/resolveBoostSubmitFields.test.ts": 1,
   "src/components/generation_v2/hooks/__tests__/usePreBoostWhatIf.test.ts": 3,
   "src/components/generation_v2/inputs/AspectRatioInput.browser.test.tsx": 1,
-  "src/components/generation_v2/inputs/BaseModelInput.browser.test.tsx": 1,
   "src/components/generation_v2/inputs/MetadataExtractionPanel.browser.test.tsx": 5,
   "src/components/generation_v2/inputs/OutputFormatInput.browser.test.tsx": 1,
   "src/components/generation_v2/inputs/PriorityInput.browser.test.tsx": 3,

@@ -29,7 +29,7 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import type { GenerationPanelView } from '~/store/generation-panel.store';
 import { useGenerationPanelStore } from '~/store/generation-panel.store';
-import { getAllEcosystemVersionIdsForPrefetch } from '~/components/Generation/form-helpers';
+import { getAllSurfaceVersionIdsForPrefetch } from '~/components/Generation/form-helpers';
 import { ResourceDataProvider } from '~/components/generation_v2/inputs/ResourceDataProvider';
 import { HelpButton } from '~/components/HelpButton/HelpButton';
 import { useTourContext } from '~/components/Tours/ToursProvider';
@@ -113,10 +113,10 @@ export function GenerationFormPane(props: CloseProps) {
 }
 
 function GenerationShell({ children }: { children: ReactNode }) {
-  // Pre-seed the ResourceDataProvider with ecosystem defaults + last-used models.
+  // Pre-seed the ResourceDataProvider with surface defaults + last-used models.
   // The provider keeps resources alive across tab switches and fires the initial
   // query before form IDs are added — giving the compatibility modal a cache hit.
-  const initialIds = useMemo(() => getAllEcosystemVersionIdsForPrefetch(), []);
+  const initialIds = useMemo(() => getAllSurfaceVersionIdsForPrefetch(), []);
   const isClient = useIsClient();
   if (!isClient) return null;
 

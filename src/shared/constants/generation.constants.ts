@@ -462,10 +462,10 @@ export const fluxUltraAirId = 1088507;
 export const fluxProAirId = 922358;
 export const ponyV7Air = 'urn:air:auraflow:checkpoint:civitai:1901521@2152373';
 
-// Ecosystems that expose the `enhancedCompatibility` toggle — txt2img only.
+// Surfaces that expose the `enhancedCompatibility` toggle — txt2img only.
 // Off (the default) runs sdcpp; on runs comfy. Pony/Illustrious/NoobAI are SDXL derivatives and
 // stay on sdcpp with SDXL.
-export const EXPERIMENTAL_MODE_SUPPORTED_MODELS: string[] = [
+export const EXPERIMENTAL_MODE_SUPPORTED_SURFACES: string[] = [
   'SD1',
   'SDXL',
   'Pony',
@@ -473,34 +473,30 @@ export const EXPERIMENTAL_MODE_SUPPORTED_MODELS: string[] = [
   'NoobAI',
 ];
 
-// Ecosystems that qualify for the 2-for-1 quantity bonus + footer alert. Historical name: membership
+// Surfaces that qualify for the 2-for-1 quantity bonus + footer alert. Historical name: membership
 // is a pricing decision, not "runs on sdcpp" (Flux2Klein submits 'flux2').
-export const SDCPP_SUPPORTED_ECOSYSTEMS: string[] = [
-  ...EXPERIMENTAL_MODE_SUPPORTED_MODELS,
-  'Flux2Klein_9B',
-  'Flux2Klein_9B_base',
-  'Flux2Klein_4B',
-  'Flux2Klein_4B_base',
+export const SDCPP_SUPPORTED_SURFACES: string[] = [
+  ...EXPERIMENTAL_MODE_SUPPORTED_SURFACES,
+  'Flux2Klein',
   'Flux3Klein',
-  'Flux3Klein_base',
 ];
 
 // Flux Pro 1.1 / Ultra: excluded from the sdcpp 2-for-1 bonus and its footer alert.
 export const SDCPP_EXCLUDED_MODEL_IDS: number[] = [fluxProAirId, fluxUltraAirId];
 
 export function usesComfyEngine({
-  ecosystem,
+  surface,
   enhancedCompatibility,
 }: {
-  ecosystem: string;
+  surface: string;
   enhancedCompatibility?: boolean;
 }): boolean {
-  return EXPERIMENTAL_MODE_SUPPORTED_MODELS.includes(ecosystem) && enhancedCompatibility === true;
+  return EXPERIMENTAL_MODE_SUPPORTED_SURFACES.includes(surface) && enhancedCompatibility === true;
 }
 
-// Per-tier per-request video quantity for ecosystems that batch multiple
+// Per-tier per-request video quantity for base models that batch multiple
 // outputs in a single job. Drives `ext.limits.vidQuantity` and the quantity
-// node max for those ecosystems. Founder treated as gold so legacy paid
+// node max for those base models. Founder treated as gold so legacy paid
 // members retain the highest cap.
 export const VID_QUANTITY_BY_TIER: Record<
   'free' | 'founder' | 'bronze' | 'silver' | 'gold',
@@ -517,7 +513,7 @@ export const VID_MAX_QUANTITY = Math.max(...Object.values(VID_QUANTITY_BY_TIER))
 // Ecosystems whose engine produces several videos from one job (Seed +
 // slotIndex), so the quantity node applies to video output and the tier cap
 // is worth upselling against.
-export const VID_QUANTITY_ECOSYSTEMS = new Set<string>(['LTXV23', 'LTXV25']);
+export const VID_QUANTITY_BASE_MODELS = new Set<string>(['LTXV 2.3', 'LTXV 2.5']);
 export const fluxModeOptions = [
   { label: 'Draft', value: fluxDraftAir },
   { label: 'Standard', value: fluxStandardAir },

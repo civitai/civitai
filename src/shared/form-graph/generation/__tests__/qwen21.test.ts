@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { getImagesLimit } from '~/shared/generation/images-limit';
 import { generationHub } from '../hub.graph';
+import { normalizeSelection } from '../base-model';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { qwen21AspectRatios } from '~/shared/constants/qwen21.constants';
 
@@ -13,7 +14,7 @@ const EXT: GenerationCtx = {
 const IMAGE = { url: 'https://example.com/reference.png', width: 896, height: 1152 };
 const parse = (raw: Record<string, unknown>) => {
   const result = generationHub.parse(
-    { ecosystem: 'Qwen21', prompt: 'A ceramic teapot', seed: 42, ...raw },
+    normalizeSelection({ ecosystem: 'Qwen21', prompt: 'A ceramic teapot', seed: 42, ...raw }),
     EXT
   );
   if (!result.success)

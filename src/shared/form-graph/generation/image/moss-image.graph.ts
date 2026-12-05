@@ -2,7 +2,7 @@ import { defineGraph } from 'form-graph';
 import { checkpointDef } from '../checkpoint';
 import { SDXL_FULL_AR, SEED, comfySamplerAliases, selectDef } from '../defs';
 import { familyScope, makeTextBlock, versionModeOf, type FamilyExt } from '../shared';
-import { comfyResourceBlock } from '../turbo';
+import { comfyResourceBlock } from '../accelerator';
 
 /**
  * Base and SFT share one ecosystem (their LoRAs are interchangeable), so the
@@ -40,7 +40,7 @@ const mossImageSchedules = ['simple', 'sgm_uniform', 'normal', 'beta'];
 export const mossImage = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: mossImageVersionOptions },
@@ -50,8 +50,6 @@ export const mossImage = defineGraph<FamilyExt>({ scope: familyScope })
     comfyResourceBlock({
       cfgScale: { min: 1, max: 10, step: 0.5, default: 3 },
       steps: { min: 4, max: 60, default: 40 },
-      // SFT 8-step LoRA
-      turbo: { lora: 3411385 },
     })
   )
   .field(

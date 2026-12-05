@@ -191,19 +191,19 @@ export function ResourceAlerts({ model, resources, vae }: ResourceAlertsProps) {
 }
 
 // =============================================================================
-// Grok Ecosystem Alert
+// Grok Surface Alert
 // =============================================================================
 
-interface GrokEcosystemAlertProps {
-  ecosystem?: string;
+interface GrokSurfaceAlertProps {
+  surface?: string;
 }
 
 /**
- * Displays a warning when the Grok ecosystem is selected, informing users
+ * Displays a warning when the Grok surface is selected, informing users
  * that violations of xAI terms will still be charged.
  */
-export function GrokEcosystemAlert({ ecosystem }: GrokEcosystemAlertProps) {
-  if (ecosystem !== 'Grok') return null;
+export function GrokSurfaceAlert({ surface }: GrokSurfaceAlertProps) {
+  if (surface !== 'Grok') return null;
 
   return (
     <Alert color="yellow" radius="md">
@@ -220,7 +220,7 @@ export function GrokEcosystemAlert({ ecosystem }: GrokEcosystemAlertProps) {
 // =============================================================================
 
 interface SeedanceImg2VidAlertProps {
-  ecosystem?: string;
+  surface?: string;
   workflow?: string;
 }
 
@@ -228,8 +228,8 @@ interface SeedanceImg2VidAlertProps {
  * Warns users that Seedance's img2vid workflows are frequently rejected by the
  * provider's copyright detection (false positives).
  */
-export function SeedanceImg2VidAlert({ ecosystem, workflow }: SeedanceImg2VidAlertProps) {
-  if (ecosystem !== 'Seedance' || !workflow || !isWorkflowOrVariant(workflow, 'img2vid')) {
+export function SeedanceImg2VidAlert({ surface, workflow }: SeedanceImg2VidAlertProps) {
+  if (surface !== 'Seedance' || !workflow || !isWorkflowOrVariant(workflow, 'img2vid')) {
     return null;
   }
 

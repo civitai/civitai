@@ -344,7 +344,7 @@ function classifyOutputs(
   return propagateMeshRating(slots, step, workflow).map((m) => {
     const output = classifyBlockOutput(m, workflow as BlockOutputWorkflowFacts, view, {
       neverRated: m.neverRated === true,
-      // 🔴 MIRRORS THE SITE (`workflow-data.ts`, `NEVER_RATED_VIDEO_ECOSYSTEMS`): the
+      // 🔴 MIRRORS THE SITE (`workflow-data.ts`, `NEVER_RATED_VIDEO_SURFACES`): the
       // provider moderates a never-rated engine's own output, so an UNRATED video from
       // one is delivered — neither held nor locked — whatever the ceiling. A rating
       // that does arrive still meets every ceiling check.
@@ -368,8 +368,8 @@ function classifyOutputs(
 /**
  * The orchestrator `videoGen` engines whose output is never rated, as App Blocks submits
  * them: `input.engine` is the value the block sent, echoed back unchanged. The SAME set
- * as the site's `NEVER_RATED_VIDEO_ECOSYSTEMS` (`GeminiOmni`, `Grok`, `Kling`, `Veo3`,
- * `Vidu`), spelled as engines — the site reads the ECOSYSTEM from
+ * as the site's `NEVER_RATED_VIDEO_SURFACES` (`GeminiOmni`, `Grok`, `Kling`, `Veo3`,
+ * `Vidu`), spelled as engines — the site reads the SURFACE from
  * `workflow.metadata.params`, which the App Blocks submit never writes. A versioned
  * engine (`kling-v3`, `vidu-q4`) matches by its family prefix.
  */

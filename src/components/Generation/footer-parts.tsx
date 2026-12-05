@@ -25,15 +25,15 @@ import { Currency } from '~/shared/utils/prisma/enums';
 import { useGenerationFormStore } from '~/store/generation-form.store';
 import { numberWithCommas } from '~/utils/number-helpers';
 import {
-  getEcosystemsForWorkflow,
-  isWorkflowAvailable,
-} from '~/shared/generation/config/workflows';
-import { ecosystemByKey } from '~/shared/constants/basemodel.constants';
+  getDefaultBaseModelForWorkflow,
+  isWorkflowAvailableFor,
+} from '~/shared/generation/config/workflow-availability';
+import { baseModelsOfEcosystem, getBaseModelName } from '@civitai/shared/basemodel2';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import {
   openCompatibilityConfirmModal,
   buildWorkflowPendingChange,
 } from '~/components/generation_v2/CompatibilityConfirmModal';
-import { workflowPreferences } from '~/store/workflow-preferences.store';
 import { useMetadataExtractionStore } from '~/store/metadata-extraction.store';
 import { useGeneratedItemWorkflows } from '~/components/generation_v2/hooks/useGeneratedItemWorkflows';
 import { generationGraphStore, REMIX_WORKFLOW_OVERRIDES } from '~/store/generation-graph.store';
@@ -212,11 +212,13 @@ export function MetadataExtractionFooter() {
   } = useMetadataExtractionStore();
 
   const hasMetadata = metadata && Object.keys(metadata).length > 0;
-  const ecosystemKey = serverParams?.ecosystem as string | undefined;
+  const baseModel = serverParams
+    ? (normalizeSelection(serverParams).baseModel as string | undefined)
+    : undefined;
 
   const { groups } = useGeneratedItemWorkflows({
     outputType: 'image',
-    ecosystemKey,
+    baseModel,
     filterBy: 'output',
   });
 
@@ -231,13 +233,13 @@ export function MetadataExtractionFooter() {
 
   const applyToForm = (
     workflowKey: string,
-    ecosystem: string | undefined,
+    target: string | undefined,
     opts?: { withSeed?: boolean; forceImage?: boolean }
   ) => {
     if (!serverParams) return;
 
     const params: Record<string, unknown> = { ...serverParams, workflow: workflowKey };
-    if (ecosystem) params.ecosystem = ecosystem;
+    if (target) params.baseModel = target;
     if (!opts?.withSeed) delete params.seed;
     if (opts?.forceImage && fileUrl && !isVideo) {
       params.images = [{ url: fileUrl }];
@@ -245,7 +247,7 @@ export function MetadataExtractionFooter() {
 
     generationGraphStore.setData({
       params,
-      resources: ecosystem && ecosystem !== ecosystemKey ? [] : resolvedResources,
+      resources: target && target !== baseModel ? [] : resolvedResources,
       runType: 'remix',
     });
   };
@@ -256,41 +258,27 @@ export function MetadataExtractionFooter() {
   ) => {
     if (!serverParams) return;
 
-    const workflowEcosystems = getEcosystemsForWorkflow(workflowKey);
-    const isStandalone = workflowEcosystems.length === 0;
-
-    if (isStandalone) {
+    // A standalone workflow takes no base model.
+    if (getDefaultBaseModelForWorkflow(workflowKey) === undefined) {
       applyToForm(workflowKey, undefined, opts);
       return;
     }
 
-    const ecosystemId = ecosystemKey ? ecosystemByKey.get(ecosystemKey)?.id : undefined;
-    const compatible = ecosystemId != null && isWorkflowAvailable(workflowKey, ecosystemId);
-
+    const compatible = !!baseModel && isWorkflowAvailableFor(workflowKey, baseModel);
     if (compatible) {
-      applyToForm(workflowKey, ecosystemKey, opts);
+      applyToForm(workflowKey, baseModel, opts);
       return;
     }
 
-    const storedPref = workflowPreferences.getPreferredEcosystem(workflowKey);
-    const storedEco = storedPref ? ecosystemByKey.get(storedPref) : undefined;
-    const defaultEcosystemKey = storedEco?.key ?? undefined;
-
     const pendingChange = {
-      ...buildWorkflowPendingChange({
-        workflowId: workflowKey,
-        currentEcosystem: ecosystemKey ?? '',
-        defaultEcosystemKey,
-      }),
-      incompatible: !!ecosystemKey && !compatible,
+      ...buildWorkflowPendingChange({ workflowId: workflowKey, currentBaseModel: baseModel ?? '' }),
+      incompatible: !!baseModel,
     };
 
     openCompatibilityConfirmModal({
       pendingChange,
-      onConfirm: (selectedEcosystemKey) => {
-        const targetEco = selectedEcosystemKey ?? pendingChange.defaultEcosystemKey;
-        applyToForm(workflowKey, targetEco, opts);
-      },
+      onConfirm: (selected) =>
+        applyToForm(workflowKey, selected ?? pendingChange.defaultBaseModel, opts),
     });
   };
 
@@ -366,31 +354,30 @@ export function MetadataExtractionFooter() {
 }
 
 /**
- * Detects whether the SELECTED ecosystem is shown-but-disabled for the current
+ * Detects whether the SELECTED base model is shown-but-disabled for the current
  * user, merging every gate source — the self-hosted toggle and the rules model
  * — into one resolution (the picker already filtered out hidden ones, so a
  * selected value is at worst `disabled`/`memberOnly`). Returns the blocked
- * ecosystem key (or undefined) plus its state + optional rule message. Consumed
+ * base model (or undefined) plus its state + optional rule message. Consumed
  * by `GenerationLayout`, which renders `SelfHostedBlockedAlert` in the same slot
  * as `MembershipUpsell` and hides the form controls while blocked.
  */
 export function useSelfHostedBlock() {
   const { selfHostedMode, selfHostedDisabledEcosystems, gateRules } = useGenerationConfig();
-  // Subscribe to only `ecosystem` — not the whole form — so prompt/seed/etc.
+  // Subscribe to only `baseModel` — not the whole form — so prompt/seed/etc.
   // edits don't needlessly re-render this.
-  const selectedEcosystem = useGenerationFormValue<string>('ecosystem');
-  if (!selectedEcosystem)
-    return { blockedEcosystem: undefined, state: undefined, message: undefined };
+  const selected = useGenerationFormValue<string>('baseModel');
+  if (!selected) return { blockedBaseModel: undefined, state: undefined, message: undefined };
 
   let resolution: GateResolution | undefined;
-  if (selfHostedDisabledEcosystems.includes(selectedEcosystem))
+  if (selfHostedDisabledEcosystems.some((key) => baseModelsOfEcosystem(key).includes(selected)))
     resolution = pickStrongerGate(resolution, {
       state: selfHostedMode === 'memberOnly' ? 'memberOnly' : 'disabled',
     });
   // Rule-`disabled` is deliberately absent: it must not take over the footer or
   // hide the form controls. It reports itself in the form body instead, and
   // blocks whatIf + submit through `useDisabledGates`.
-  const ruleRes = rulesToStates(gateRules).ecosystems.get(selectedEcosystem);
+  const ruleRes = rulesToStates(gateRules).baseModels.get(selected);
   if (ruleRes && ruleRes.state === 'memberOnly') resolution = pickStrongerGate(resolution, ruleRes);
 
   const state = resolution
@@ -399,14 +386,14 @@ export function useSelfHostedBlock() {
       : 'disabled'
     : undefined;
   return {
-    blockedEcosystem: resolution ? selectedEcosystem : undefined,
+    blockedBaseModel: resolution ? selected : undefined,
     state,
     message: resolution?.message,
   };
 }
 
 /**
- * Footer-spanning alert shown when the selected ecosystem can't be generated
+ * Footer-spanning alert shown when the selected base model can't be generated
  * (self-hosted toggle or a gate rule). Styled like `MembershipUpsell`
  * (edge-to-edge, bigger title, filled CTA). `memberOnly` → membership upsell
  * with a "Become a member" button; `disabled` → temporarily unavailable. A
@@ -414,13 +401,13 @@ export function useSelfHostedBlock() {
  * badge/title/CTA. Renders null when not blocked.
  */
 export function SelfHostedBlockedAlert() {
-  const { blockedEcosystem, state, message } = useSelfHostedBlock();
+  const { blockedBaseModel, state, message } = useSelfHostedBlock();
   const serverDomains = useServerDomains();
   const syncAccount = useSyncAccount();
 
-  if (!blockedEcosystem) return null;
+  if (!blockedBaseModel) return null;
 
-  const displayName = ecosystemByKey.get(blockedEcosystem)?.displayName ?? blockedEcosystem;
+  const displayName = getBaseModelName(blockedBaseModel);
 
   if (state === 'memberOnly') {
     return (

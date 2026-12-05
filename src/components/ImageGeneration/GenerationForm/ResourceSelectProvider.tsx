@@ -1,4 +1,5 @@
 import { createContext, useContext, useMemo, useState } from 'react';
+import type { AcceleratorKind } from '@civitai/shared/basemodel2/model';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { isSortAvailable } from '~/components/Filters/sort-availability';
 import { useSortAvailability } from '~/components/Filters/useSortAvailability';
@@ -8,6 +9,7 @@ import type {
   ResourceSelectSource,
   ResourceSort,
   Tabs,
+  VersionFilter,
 } from '~/components/ImageGeneration/GenerationForm/resource-select.types';
 import { resourceSort } from '~/components/ImageGeneration/GenerationForm/resource-select.types';
 import { useCurrentUserSettings } from '~/components/UserSettings/hooks';
@@ -29,6 +31,9 @@ const modelTypes = Object.values(ModelType);
  * caller supplies `onSelectMultiple`, collects several picks before committing.
  */
 export type ResourceSelectRole = 'resource';
+
+/** Stable, so the context value keeps its identity where no kinds are excluded. */
+const noKinds: AcceleratorKind[] = [];
 
 export type ResourceSelectModalProps = {
   title?: React.ReactNode;
@@ -61,8 +66,9 @@ type ResourceSelectState = Omit<
   setTab: React.Dispatch<React.SetStateAction<Tabs>>;
   filters: ResourceFilter;
   setFilters: React.Dispatch<React.SetStateAction<ResourceFilter>>;
-  turboPinned: boolean;
-  excludeTurbo: boolean;
+  acceleratorPinned: boolean;
+  excludeAccelerators: AcceleratorKind[];
+  versionFilter: VersionFilter;
   sort: ResourceSort;
   setSort: React.Dispatch<React.SetStateAction<ResourceSort>>;
   categoryTag?: string;
@@ -136,10 +142,11 @@ export function ResourceSelectProvider({
   const setFilterTypes = persist ? setStoredTypes : setLocalTypes;
   const [filterBaseModels, setFilterBaseModels] = useState<BaseModel[]>([]);
   const [loadedOnly, setLoadedOnly] = useState(false);
-  const [turboChip, setTurboChip] = useState(false);
-  const turboPinned = !!props.options?.turboOnly;
-  const turboOnly = turboPinned || turboChip;
-  const excludeTurbo = !!props.options?.excludeTurbo;
+  const [acceleratorChip, setAcceleratorChip] = useState<AcceleratorKind>();
+  const pinnedAccelerator = props.options?.acceleratorOnly;
+  const acceleratorPinned = !!pinnedAccelerator;
+  const accelerator = pinnedAccelerator ?? acceleratorChip;
+  const excludeAccelerators = props.options?.excludeAccelerators ?? noKinds;
   // Not persisted: the chip renders only where `showsPricingFilter` allows, but `hidePaid` is sent
   // on every select source — a remembered `true` would filter a picker with no chip to clear it.
   const [hidePaid, setHidePaid] = useState(false);
@@ -150,14 +157,14 @@ export function ResourceSelectProvider({
             types: filterTypes,
             baseModels: filterBaseModels,
             loadedOnly,
-            turboOnly,
+            accelerator,
             hidePaid,
           })
         : action;
     setFilterTypes(next.types);
     setFilterBaseModels(next.baseModels);
     setLoadedOnly(next.loadedOnly);
-    if (!turboPinned) setTurboChip(next.turboOnly);
+    if (!acceleratorPinned) setAcceleratorChip(next.accelerator);
     setHidePaid(!!next.hidePaid);
   };
   const [categoryTag, setCategoryTag] = useState<string | undefined>();
@@ -201,8 +208,14 @@ export function ResourceSelectProvider({
   // `types`/`baseModels` are fresh arrays each render; inlining this object re-runs every memo keyed
   // on `filters`.
   const filters = useMemo(
-    () => ({ types, baseModels, loadedOnly, turboOnly, hidePaid }),
-    [types.join(), baseModels.join(), loadedOnly, turboOnly, hidePaid] // eslint-disable-line react-hooks/exhaustive-deps
+    () => ({ types, baseModels, loadedOnly, accelerator, hidePaid }),
+    [types.join(), baseModels.join(), loadedOnly, accelerator, hidePaid] // eslint-disable-line react-hooks/exhaustive-deps
+  );
+
+  const canGenerate = activeOptions?.canGenerate;
+  const versionFilter = useMemo(
+    () => ({ canGenerate, loadedOnly, accelerator, excludeAccelerators, excludedIds }),
+    [canGenerate, loadedOnly, accelerator, excludeAccelerators, excludedIds]
   );
 
   function handleSelect(value: GenerationResource) {
@@ -236,15 +249,16 @@ export function ResourceSelectProvider({
       value={{
         ...props,
         selectSource,
-        canGenerate: activeOptions?.canGenerate,
+        canGenerate,
         excludedIds,
         resources,
         tab,
         setTab,
         filters,
         setFilters,
-        turboPinned,
-        excludeTurbo,
+        acceleratorPinned,
+        excludeAccelerators,
+        versionFilter,
         sort,
         setSort,
         categoryTag,

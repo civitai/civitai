@@ -2,6 +2,8 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
+import type * as TrpcModule from '~/utils/trpc';
+import { makeTrpcProxy } from '../../../../../test/trpcProxyStub';
 
 /**
  * 🔴 The single wire between the chip and the query.
@@ -20,13 +22,14 @@ const filters = {
   types: ['LORA'],
   baseModels: ['SDXL 1.0'],
   hidePaid: true,
-  turboOnly: true,
+  accelerator: 'turbo',
 };
 
-vi.mock('~/utils/trpc', () => ({
-  trpc: {
-    model: { getResourceSelect: { useInfiniteQuery: (...a: unknown[]) => useInfiniteQuery(...a) } },
-  },
+vi.mock('~/utils/trpc', async (importOriginal) => ({
+  ...(await importOriginal<typeof TrpcModule>()),
+  trpc: makeTrpcProxy({
+    'model.getResourceSelect': { useInfiniteQuery: (...a: unknown[]) => useInfiniteQuery(...a) },
+  }),
   queryRetry: () => false,
 }));
 
@@ -77,6 +80,7 @@ describe('useResourceSelectInfinite — the tRPC input', () => {
     expect(renderHook()).toMatchObject({
       filterTypes: ['LORA'],
       filterBaseModels: ['SDXL 1.0'],
+      filterAccelerator: 'turbo',
       filterTurbo: true,
     });
   });

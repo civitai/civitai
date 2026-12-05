@@ -139,7 +139,7 @@ const versions = branch(
 export const ideogram = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) => {
     return checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: ideogramVersionOptions },

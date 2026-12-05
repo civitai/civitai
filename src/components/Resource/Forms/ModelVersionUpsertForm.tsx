@@ -19,7 +19,7 @@ import {
   useMantineTheme,
 } from '@mantine/core';
 import { Popover } from '~/components/MantineOverlays';
-import { IconAlertTriangle, IconInfoCircle, IconPlus } from '@tabler/icons-react';
+import { IconAlertTriangle, IconInfoCircle } from '@tabler/icons-react';
 import { getQueryKey } from '@trpc/react-query';
 import { uniq } from 'lodash-es';
 import { useRouter } from 'next/router';
@@ -44,8 +44,6 @@ import {
 import { MetricPrivacyControls } from '~/components/Resource/Forms/MetricPrivacyControls';
 import { RecommendedRangeInputs } from '~/components/Resource/Forms/RecommendedRangeInputs';
 import { scopeRecommendedSettings } from '~/components/Resource/Forms/model-version-settings';
-import { ResourceSelect } from '~/components/ImageGeneration/GenerationForm/ResourceSelect';
-import type { GenerationResource } from '~/shared/types/generation.types';
 import {
   getMetricVisibilityChoices,
   type HiddenModelMetrics,
@@ -68,9 +66,13 @@ import {
   isNonCommercialBaseModel,
 } from '~/server/common/constants';
 import { LORA_STRENGTH_BOUNDS } from '~/shared/constants/generation.constants';
+import { type AcceleratorKind, getAccelerators } from '@civitai/shared/basemodel2';
 import {
-  getBaseModelConfig,
-  getEcosystemTurboSettings,
+  acceleratorLoraLabel,
+  readAcceleratorSettings,
+  writeAcceleratorSettings,
+} from '~/shared/utils/lora-accelerator';
+import {
   isMatureRestricted,
   matureRestrictedBaseModels,
 } from '~/shared/constants/basemodel.constants';
@@ -326,6 +328,7 @@ export function ModelVersionUpsertForm({
     licensingSourceVersionId: version?.licensingSourceVersionId ?? null,
     requireAuth: version?.requireAuth ?? true,
     recommendedResources: version?.recommendedResources ?? [],
+    settings: readAcceleratorSettings(version?.settings),
     // Being extra safe here and ensuring this value exists.
     usageControl: !!version?.usageControl
       ? version?.usageControl ?? ModelUsageControl.Download
@@ -352,25 +355,15 @@ export function ModelVersionUpsertForm({
     'settings.minStrength',
     'settings.maxStrength',
   ]) as number[];
-  const isTurbo = !!form.watch('settings.turbo');
-  const ecosystemTurboSettings = getEcosystemTurboSettings(
-    getBaseModelConfig(baseModel).ecosystemId
-  );
-  const showTurboSection =
-    !!ecosystemTurboSettings && TURBO_VARIANT_MODEL_TYPES.includes(model?.type as ModelType);
-  const showTurboLoraPicker = isCheckpointVersion && !!ecosystemTurboSettings;
-  // The form keeps only the id; the card needs the resource, picked here or fetched for a stored id.
-  const turboLoraId = form.watch('settings.generation.turboLora')?.id;
-  const [pickedTurboLora, setPickedTurboLora] = useState<GenerationResource | null>(null);
-  const { data: storedTurboLora } = trpc.generation.getResourceDataByIds.useQuery(
-    { ids: [turboLoraId ?? 0] },
-    { enabled: isCheckpointVersion && !!turboLoraId && pickedTurboLora?.id !== turboLoraId }
-  );
-  const turboLora = !turboLoraId
-    ? null
-    : pickedTurboLora?.id === turboLoraId
-    ? pickedTurboLora
-    : storedTurboLora?.find((r) => r.id === turboLoraId) ?? null;
+  const loraAccelerator = form.watch('settings.accelerator');
+  const accelerators = TURBO_VARIANT_MODEL_TYPES.includes(model?.type as ModelType)
+    ? getAccelerators(baseModel)
+    : [];
+  const showAcceleratorSection = accelerators.length > 0;
+  const setLoraAccelerator = (kind: AcceleratorKind | null) =>
+    form.setValue('settings.accelerator', kind, { shouldDirty: true, shouldValidate: true });
+  // The turbo block a save keeps for the previous release fills its empty bands from this.
+  const turboPreset = accelerators.find((a) => a.kind === 'turbo')?.sampling ?? undefined;
   const { isDirty } = form.formState;
   const paidAccessConfig = form.watch('paidAccessConfig');
   // The three generation grants the terms model supports. Seeded from the stored config so an existing
@@ -700,10 +693,10 @@ export function ModelVersionUpsertForm({
     ...data
   }: Schema) => {
     const schemaResult = querySchema.safeParse(router.query);
-    const settings = scopeRecommendedSettings(data.settings, {
-      turboSection: showTurboSection,
-      turboLoraPicker: showTurboLoraPicker,
-    });
+    const settings = writeAcceleratorSettings(
+      scopeRecommendedSettings(data.settings, { acceleratorSection: showAcceleratorSection }),
+      turboPreset
+    );
     const decision = decideModelVersionSubmit(
       { ...data, settings, recommendedResources: rawRecommendedResources },
       {
@@ -1244,75 +1237,10 @@ export function ModelVersionUpsertForm({
                   />
                 </Group>
               </Stack>
-              {(showClipSkip ||
-                showStrengthInput ||
-                showRecommendedResources ||
-                showTurboLoraPicker) && (
+              {(showClipSkip || showStrengthInput || showRecommendedResources) && (
                 <Stack gap={4}>
                   <Divider label="Recommended Settings" />
                   <Group gap="xs" className="*:grow">
-                    {showTurboLoraPicker && (
-                      <Stack gap="xs" w="100%">
-                        <ResourceSelect
-                          buttonLabel={
-                            <Stack gap={2} align="center" py="xs">
-                              <Group gap={6}>
-                                <IconPlus size={18} />
-                                <Text fw={600}>Default turbo LoRA</Text>
-                              </Group>
-                              <Text size="xs" c="dimmed" ta="center" fw={400}>
-                                What the generator&apos;s Turbo picker starts on with this
-                                checkpoint. Leave empty for the ecosystem&apos;s default.
-                              </Text>
-                            </Stack>
-                          }
-                          buttonProps={{
-                            variant: 'default',
-                            h: 'auto',
-                            leftSection: null,
-                            className: 'border-2 border-dashed',
-                            styles: {
-                              root: { borderColor: 'var(--mantine-color-default-border)' },
-                              label: { whiteSpace: 'normal' },
-                            },
-                          }}
-                          value={turboLora}
-                          onChange={(resource) => {
-                            setPickedTurboLora(resource);
-                            form.setValue(
-                              'settings.generation.turboLora',
-                              resource ? { id: resource.id } : null,
-                              { shouldDirty: true }
-                            );
-                          }}
-                          selectSource="modelVersion"
-                          options={{
-                            resources: TURBO_VARIANT_MODEL_TYPES.map((type) => ({
-                              type,
-                              baseModels: [baseModel],
-                            })),
-                            turboOnly: true,
-                          }}
-                        />
-                        {turboLora && (
-                          <InputNumber
-                            name="settings.generation.turboLora.strength"
-                            label="Turbo LoRA strength"
-                            description={`Leave empty for the LoRA's own default (${turboLora.settings.strength.default}).`}
-                            min={turboLora.settings.strength.min}
-                            max={turboLora.settings.strength.max}
-                            decimalScale={2}
-                            step={0.05}
-                          />
-                        )}
-                        {turboLora && (turboLora.isPrivate || !turboLora.canGenerate) && (
-                          <Text size="xs" c="yellow.6">
-                            This LoRA is not published or not generatable right now. The generator
-                            uses the ecosystem default until it is, and your pick is kept.
-                          </Text>
-                        )}
-                      </Stack>
-                    )}
                     {showClipSkip && (
                       <InputNumber
                         name="clipSkip"
@@ -1368,38 +1296,51 @@ export function ModelVersionUpsertForm({
                   </Group>
                 </Stack>
               )}
-              {showTurboSection && (
+              {showAcceleratorSection && (
                 <Stack gap="xs">
-                  <Divider label="Turbo" />
-                  <Checkbox
-                    label="Turbo variant"
-                    description="A distillation LoRA for fewer steps. The generator's Turbo picker lists it and applies these settings when it is on."
-                    checked={isTurbo}
-                    onChange={(e) =>
-                      form.setValue(
-                        'settings.turbo',
-                        e.currentTarget.checked ? ecosystemTurboSettings ?? null : null,
-                        { shouldDirty: true, shouldValidate: true }
-                      )
-                    }
-                  />
-                  {isTurbo && (
+                  <Divider label="Accelerator" />
+                  {accelerators.length === 1 ? (
+                    <Checkbox
+                      label={acceleratorLoraLabel(accelerators[0].kind)}
+                      description="A distillation LoRA for fewer steps. The generator lists it under its toggle and samples with the settings below when it is on."
+                      checked={loraAccelerator === accelerators[0].kind}
+                      onChange={(e) =>
+                        setLoraAccelerator(e.currentTarget.checked ? accelerators[0].kind : null)
+                      }
+                    />
+                  ) : (
+                    <Select
+                      label="Accelerator"
+                      description="A distillation LoRA for fewer steps. The generator lists it under its toggle and samples with the settings below when it is on."
+                      placeholder="None"
+                      clearable
+                      data={accelerators.map((a) => ({
+                        value: a.kind,
+                        label: acceleratorLoraLabel(a.kind),
+                      }))}
+                      value={loraAccelerator ?? null}
+                      onChange={(value) => setLoraAccelerator((value as AcceleratorKind) ?? null)}
+                    />
+                  )}
+                  {loraAccelerator && (
                     <>
+                      <Text size="xs" c="dimmed">
+                        Optional. A row left empty uses the base model&apos;s own settings for this
+                        LoRA type.
+                      </Text>
                       <RecommendedRangeInputs
-                        name="settings.turbo.steps"
+                        name="settings.sampling.steps"
                         label="Steps"
                         min={1}
                         max={100}
-                        required
                       />
                       <RecommendedRangeInputs
-                        name="settings.turbo.cfgScale"
+                        name="settings.sampling.cfgScale"
                         label="CFG scale"
                         min={0}
                         max={30}
                         step={0.5}
                         decimalScale={1}
-                        required
                       />
                     </>
                   )}

@@ -9,14 +9,15 @@
  *
  * Two sources are folded here so callers can't disagree about them:
  *   - gate rules with `presentation: 'experimental'` (optional message)
- *   - base-model `experimental` flags, for ecosystems (no message)
+ *   - base-model `experimental` flags, for base models and surfaces (no message)
  */
 
-import { isEcosystemExperimental } from '~/shared/constants/basemodel.constants';
+import { getGenerationSettings, resolveBaseModel } from '@civitai/shared/basemodel2';
 import type { ExperimentalTargets } from './gates';
 
 export type ExperimentalTarget =
-  | { kind: 'ecosystem'; key: string }
+  | { kind: 'baseModel'; key: string }
+  | { kind: 'surface'; key: string }
   | { kind: 'workflow'; key: string }
   | { kind: 'modelVersion'; key: number };
 
@@ -28,9 +29,10 @@ export type ExperimentalMatch = {
   key: string;
 };
 
-/** Key prefixes keep an ecosystem and a version id from colliding. */
+/** Key prefixes keep a surface and a version id from colliding. */
 const KIND_PREFIX: Record<ExperimentalTarget['kind'], string> = {
-  ecosystem: 'eco',
+  baseModel: 'bm',
+  surface: 'srf',
   workflow: 'wf',
   modelVersion: 'mv',
 };
@@ -40,10 +42,15 @@ function lookup(
   target: ExperimentalTarget
 ): { matched: boolean; message?: string } {
   switch (target.kind) {
-    case 'ecosystem':
+    case 'baseModel':
       return {
-        matched: targets.ecosystems.has(target.key),
-        message: targets.ecosystems.get(target.key),
+        matched: targets.baseModels.has(target.key),
+        message: targets.baseModels.get(target.key),
+      };
+    case 'surface':
+      return {
+        matched: targets.surfaces.has(target.key),
+        message: targets.surfaces.get(target.key),
       };
     case 'workflow':
       return {
@@ -68,7 +75,14 @@ export function resolveExperimental(
   target: ExperimentalTarget
 ): ExperimentalMatch | undefined {
   const { matched, message } = lookup(targets, target);
-  const matchedStatically = target.kind === 'ecosystem' && isEcosystemExperimental(target.key);
+  // A surface reads its default base model's flag.
+  const baseModel =
+    target.kind === 'baseModel'
+      ? target.key
+      : target.kind === 'surface'
+      ? resolveBaseModel(target.key)
+      : undefined;
+  const matchedStatically = !!baseModel && !!getGenerationSettings(baseModel)?.experimental;
   if (!matched && !matchedStatically) return undefined;
   return { target, message, key: `${KIND_PREFIX[target.kind]}:${target.key}` };
 }

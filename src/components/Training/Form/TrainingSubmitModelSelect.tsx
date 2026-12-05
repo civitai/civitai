@@ -88,7 +88,7 @@ import {
   getDefaultEngine,
   isSamplePromptsRequired,
   type TrainingBaseModelType,
-  trainingLicenseEcosystem,
+  trainingLicenseBaseModel,
   trainingModelInfo,
 } from '~/utils/training';
 import { getBaseModelsByGroup } from '~/shared/constants/basemodel.constants';
@@ -443,7 +443,7 @@ export const ModelSelect = ({
   const formBaseModel = selectedRun.base;
   const selectedDown = modelUnavailability(status, formBaseModel);
   const isCustomModel = !!selectedRun.customModel;
-  const license = useGenerationLicenseFor(trainingLicenseEcosystem(formBaseModel));
+  const license = useGenerationLicenseFor(trainingLicenseBaseModel(formBaseModel));
 
   const baseModelInfo = !isCustomModel
     ? trainingModelInfo[formBaseModel as TrainingDetailsBaseModelList]

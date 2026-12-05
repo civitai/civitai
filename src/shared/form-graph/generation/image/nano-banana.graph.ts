@@ -152,7 +152,7 @@ export const nanoBanana = defineGraph<FamilyExt>({ scope: familyScope })
     // Standard (Gemini 2.5 Flash) only creates; the orchestrator retired its edit operation.
     const edits = !_ext.workflow.startsWith('txt');
     return checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: {

@@ -11,21 +11,18 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { VID_QUANTITY_BY_TIER } from '~/shared/constants/generation.constants';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
+import { getSurfaceKeyFor, resolveBaseModel } from '@civitai/shared/basemodel2';
 import type { GenerationCtx } from '~/shared/generation/context';
-import { getWorkflowModes } from '~/shared/generation/config';
+import { getWorkflowModesFor } from '~/shared/generation/config/workflow-availability';
 import {
   shouldShowBackButton,
   shouldReturnAfterSubmit,
 } from '~/shared/generation/config/workflows';
 import { useWorkflowHistoryStore } from '~/store/workflow-history.store';
-import { workflowPreferences } from '~/store/workflow-preferences.store';
 import { generationGraphPanel } from '~/store/generation-graph.store';
 
 import { GenerationLayout, GenerationFooter } from '~/components/generation_v2/GenerationLayout';
-import {
-  GrokEcosystemAlert,
-  SeedanceImg2VidAlert,
-} from '~/components/generation_v2/ResourceAlerts';
+import { GrokSurfaceAlert, SeedanceImg2VidAlert } from '~/components/generation_v2/ResourceAlerts';
 import { useCompatibilityInfo } from '~/components/generation_v2/hooks/useCompatibilityInfo';
 import { useGenerationTour } from '~/components/generation_v2/hooks/useGenerationTour';
 import { PresetControl } from '~/components/generation_v2/preset/PresetControl';
@@ -36,7 +33,6 @@ import { MetadataExtractionPanel } from '~/components/generation_v2/inputs/Metad
 import { MetadataExtractionFooter } from '~/components/Generation/footer-parts';
 import { PromptEnhancePanel } from '~/components/Generation/PromptEnhance/PromptEnhancePanel';
 import { usePromptEnhanceStore } from '~/components/Generation/PromptEnhance/promptEnhanceStore';
-import { ecosystemByKey } from '~/shared/constants/basemodel.constants';
 import { useResourceDataContext } from '~/components/generation_v2/inputs/ResourceDataProvider';
 import {
   needsHydration,
@@ -49,7 +45,8 @@ import { AudioGenerationForm } from './AudioGenerationForm';
 import { Model3dGenerationForm } from './Model3dGenerationForm';
 import { FormFooter } from './FormFooter';
 import { WhatIfProvider } from './WhatIfProvider';
-import { migrateV1GenerationStorage } from './migrate-v1-storage';
+import { migrateSelectionStorage, migrateV1GenerationStorage } from './migrate-v1-storage';
+import { GENERATION_FORM_STORAGE_KEY } from '~/components/Generation/form-helpers';
 import { useGenerationIngestion } from './ingestion';
 import { useOutputType, type GenerationStore } from './store';
 import { useWhatIfContext } from './WhatIfProvider';
@@ -65,12 +62,12 @@ import { useActiveGenerationForm } from '~/store/active-generation-form.store';
  * rendering splits.
  *
  * Persistence: one localStorage record of scoped intent addresses
- * (`steps@SDXL`, `ecosystem@image`, …) — the scopes themselves live on the
+ * (`steps@SDXL`, `baseModel@image`, …) — the scopes themselves live on the
  * graphs (`familyScope`/`workflowScoped`/field `scope`), so this component
  * only attaches the adapter. Debounced writes; flushed on pagehide.
  */
 
-const STORAGE_KEY = 'form-graph:generation';
+const STORAGE_KEY = GENERATION_FORM_STORAGE_KEY;
 
 export function BaseGenerationForm() {
   const status = useGenerationStatus();
@@ -110,6 +107,7 @@ export function BaseGenerationForm() {
 
   const storage = useMemo(() => {
     migrateV1GenerationStorage(STORAGE_KEY);
+    migrateSelectionStorage(STORAGE_KEY);
     return persistedStorage(STORAGE_KEY);
   }, []);
   useEffect(() => () => storage?.dispose(), [storage]);
@@ -130,7 +128,7 @@ export function BaseGenerationForm() {
   );
 }
 
-/** A checkpoint's own turbo LoRA rides on its hydrated data, but the store holds a default checkpoint as a bare id, so the graph would never see it. */
+/** The accelerator row reads the checkpoint's base model from hydrated data, but the store holds a default checkpoint as a bare id. */
 function useModelWriteBack(store: GenerationStore) {
   const { getResourceData } = useResourceDataContext();
   useEffect(() => {
@@ -202,23 +200,23 @@ function GenerationFormBody({ store, isMember }: { store: GenerationStore; isMem
   useGenerationTour();
   const output = useOutputType(store);
   const workflow = useField<string>(store, 'workflow')?.value;
-  const ecosystem = useField<string>(store, 'ecosystem')?.value;
-  const ecosystemId = ecosystem ? ecosystemByKey.get(ecosystem)?.id : undefined;
-  const compatibility = useCompatibilityInfo({ workflow, ecosystem });
-  // Track workflow/ecosystem history for enhancement-workflow back-nav —
+  const baseModel = useField<string>(store, 'baseModel')?.value;
+  const surface = useField<string>(store, 'surface')?.value;
+  const compatibility = useCompatibilityInfo({ workflow, baseModel });
+  // Track workflow/base model history for enhancement-workflow back-nav —
   // skipping the entries created by Back itself.
   const workflowHistory = useWorkflowHistoryStore();
   const isNavigatingRef = useRef(false);
   useEffect(() => {
     if (!workflow || isNavigatingRef.current) return;
-    useWorkflowHistoryStore.getState().push({ workflow, ecosystem: ecosystem ?? '' });
-  }, [workflow, ecosystem]);
+    useWorkflowHistoryStore.getState().push({ workflow, baseModel: baseModel ?? '' });
+  }, [workflow, baseModel]);
 
   const handleNavigationBack = useCallback(() => {
-    const prev = workflowHistory.back() ?? workflowPreferences.getLastUsedWorkflow();
+    const prev = workflowHistory.back();
     if (!prev) return;
     isNavigatingRef.current = true;
-    store.set({ workflow: prev.workflow, ecosystem: prev.ecosystem });
+    store.set({ workflow: prev.workflow, baseModel: prev.baseModel });
     generationGraphPanel.restorePreviousView();
     requestAnimationFrame(() => {
       isNavigatingRef.current = false;
@@ -226,10 +224,10 @@ function GenerationFormBody({ store, isMember }: { store: GenerationStore; isMem
   }, [store, workflowHistory]);
 
   const modesFor = (value: string) =>
-    ecosystem
-      ? getWorkflowModes(
+    baseModel
+      ? getWorkflowModesFor(
           value,
-          ecosystem,
+          baseModel,
           (store.getSnapshot().state as { model?: { id?: number } }).model?.id
         )
       : [];
@@ -243,26 +241,25 @@ function GenerationFormBody({ store, isMember }: { store: GenerationStore; isMem
         render={({ value, onChange }) => (
           <WorkflowRow
             workflow={value}
-            ecosystemId={ecosystemId}
+            baseModel={baseModel}
             onChange={onChange}
             isCompatible={compatibility.isWorkflowCompatible}
             isMember={isMember}
             onBack={shouldShowBackButton(value) ? handleNavigationBack : undefined}
             modes={modesFor(value)}
-            ecosystemInput={
+            baseModelInput={
               <Controller
                 graph={generationHub}
-                name="ecosystem"
-                render={({ value: ecosystemValue, meta, onChange: onEcosystemChange }) => (
+                name="baseModel"
+                render={({ value: baseModel, meta, onChange: onBaseModelChange }) => (
                   <BaseModelInput
-                    value={ecosystemValue}
-                    onChange={onEcosystemChange}
-                    compatibleEcosystems={meta?.compatibleEcosystems}
-                    excludeEcosystems={meta?.hiddenEcosystems}
-                    ecosystemStates={meta?.ecosystemStates}
-                    isCompatible={compatibility.isEcosystemKeyCompatible}
+                    value={getSurfaceKeyFor(baseModel)}
+                    onChange={(key) => onBaseModelChange(resolveBaseModel(key) ?? key)}
+                    excludeSurfaces={meta?.hiddenSurfaces}
+                    surfaceStates={meta?.surfaceStates}
+                    isCompatible={compatibility.isSurfaceCompatible}
                     getTargetWorkflow={(key) =>
-                      compatibility.getTargetWorkflowForEcosystem(key).label
+                      compatibility.getTargetWorkflowForSurface(key).label
                     }
                     outputType={meta?.mediaType}
                   />
@@ -292,8 +289,8 @@ function GenerationFormBody({ store, isMember }: { store: GenerationStore; isMem
 
       {workflow !== 'img2meta' && workflow !== 'prompt:enhance' && (
         <>
-          <GrokEcosystemAlert ecosystem={ecosystem} />
-          <SeedanceImg2VidAlert ecosystem={ecosystem} workflow={workflow} />
+          <GrokSurfaceAlert surface={surface} />
+          <SeedanceImg2VidAlert surface={surface} workflow={workflow} />
           {output === 'image' ? (
             <ImageGenerationForm store={store} />
           ) : output === 'video' ? (

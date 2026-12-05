@@ -3574,7 +3574,20 @@ export type GenerationPreset = {
   userId: number;
   name: string;
   description: string | null;
+  /**
+   * The ecosystem key the preset was saved under, kept for releases that read it.
+   */
   ecosystem: string;
+  /**
+   * The generator surface the preset shows under. Reads follow `ecosystem` while an earlier
+   * release, which writes only that, can still run.
+   */
+  surface: string | null;
+  /**
+   * The base model the preset was saved under. Nothing reads it yet; it is kept because a
+   * surface spans several base models, so it cannot be recovered once `ecosystem` is gone.
+   */
+  baseModel: string | null;
   values: unknown;
   sortOrder: Generated<number>;
   createdAt: Generated<Timestamp>;

@@ -95,11 +95,8 @@ function FillingMasonryGrid({
 }
 
 export function ResourceHitList({ query }: { query: string }) {
-  const { canGenerate, resources, selectSource, excludedIds, tab, filters, excludeTurbo } =
-    useResourceSelectContext();
+  const { resources, selectSource, tab, versionFilter } = useResourceSelectContext();
   const compact = useIsMobile({ type: 'media' });
-  const loadedOnly = filters.loadedOnly;
-  const turboOnly = filters.turboOnly;
 
   const { data: featured } = trpc.model.getFeaturedModels.useQuery(undefined, {
     enabled: tab === 'featured',
@@ -142,30 +139,15 @@ export function ResourceHitList({ query }: { query: string }) {
         .flatMap((x) => x.baseModels);
 
       return selectableVersions(model.versions, {
-        canGenerate,
+        ...versionFilter,
         coverageNext,
         member,
         isCheckpoint: model.type === 'Checkpoint',
-        loadedOnly,
-        turboOnly,
-        excludeTurbo,
         skipBaseModel,
         modelBaseModels,
-        excludedIds,
       });
     },
-    [
-      canGenerate,
-      coverageNext,
-      member,
-      loadedOnly,
-      turboOnly,
-      excludeTurbo,
-      resources,
-      excludedIds,
-      tab,
-      selectSource,
-    ]
+    [versionFilter, coverageNext, member, resources, tab, selectSource]
   );
 
   const browsingLevel = useBrowsingLevelDebounced();
@@ -264,8 +246,7 @@ export function ResourceHitList({ query }: { query: string }) {
   const topItemIds = useMemo(() => new Set(topItems.map((m) => m.id)), [topItems]);
 
   const filtered = useMemo(() => {
-    if (!needsVersionFilter({ canGenerate, resources, loadedOnly, turboOnly, excludeTurbo }))
-      return models;
+    if (!needsVersionFilter({ ...versionFilter, resources })) return models;
 
     const ret = models
       .map((model) => {
@@ -287,17 +268,7 @@ export function ResourceHitList({ query }: { query: string }) {
     }
 
     return ret;
-  }, [
-    canGenerate,
-    loadedOnly,
-    turboOnly,
-    excludeTurbo,
-    featured,
-    models,
-    resources,
-    tab,
-    filterVersions,
-  ]);
+  }, [versionFilter, featured, models, resources, tab, filterVersions]);
 
   const renderCard = useCallback(
     ({ data, height }: { data: TransformedModel; height: number }) => (

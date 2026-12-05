@@ -6,9 +6,16 @@ import React, { useMemo } from 'react';
 import { LineClamp } from '~/components/LineClamp/LineClamp';
 import { CopyButton } from '~/components/CopyButton/CopyButton';
 import { useMetadataCopy } from '~/hooks/useMetadataCopy';
-import { ecosystemByKey } from '~/shared/constants/basemodel.constants';
+import { getSurface } from '@civitai/shared/basemodel2';
+import { surfaceOfParams } from '~/shared/form-graph/generation/base-model';
 import { useImageGenerationData } from '~/components/Image/DetailV2/useImageGenerationData';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
+
+/** The picker name of the surface a song's saved base model (an older one's ecosystem key) is under. */
+function surfaceNameOf(params: Record<string, unknown>): string | undefined {
+  const key = surfaceOfParams(params);
+  return key ? getSurface(key)?.name : undefined;
+}
 
 export function ImageMeta({ imageId }: { imageId: number }) {
   const { data } = useImageGenerationData(imageId);
@@ -193,12 +200,10 @@ export function SongMeta({
   const details = [
     {
       label: 'Model',
-      // A song made on-site often has no resource row; its ecosystem names the model.
+      // A song made on-site often has no resource row; its base model (an older one's ecosystem
+      // key) names the model.
       value:
-        [model?.modelName, model?.versionName].filter(Boolean).join(' ') ||
-        (typeof meta.ecosystem === 'string'
-          ? ecosystemByKey.get(meta.ecosystem)?.displayName
-          : undefined),
+        [model?.modelName, model?.versionName].filter(Boolean).join(' ') || surfaceNameOf(meta),
     },
     {
       label: 'Seed',

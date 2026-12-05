@@ -19,6 +19,8 @@ Gate targets:
 - a **new ecosystem**: `--ecosystem <EcosystemRecord.key>`. The key is case-sensitive. A misspelled key has no effect, and nothing reports the mistake.
 - a **new version in an existing ecosystem**: `--version <id>`.
 
+The generator reads an ecosystem key as that ecosystem's base models. A rule saved from `/moderator/generation-config` targets base models, and they win over its ecosystems, so `remove --ecosystem --from-rule` refuses to edit one: change it on that page. `--version` removal still works on it.
+
 Adding the rule **before** the code deploys is safe. A rule that names something the running code doesn't know yet has no effect.
 
 ## What `disable` writes

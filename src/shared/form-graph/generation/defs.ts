@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { acceleratorKinds, type AcceleratorKind } from '@civitai/shared/basemodel2/model';
 import { rangeSchema } from '~/shared/zod/range.schema';
 import { rootScope } from 'form-graph';
 import type { FieldDef } from 'form-graph';
@@ -30,12 +31,10 @@ import {
   type VideoControlNetPreprocessorKey,
 } from '~/shared/constants/controlnets.constants';
 import {
-  baseModelByName,
-  ecosystemByKey,
   filterCompatibleResources,
-  getCompatibleBaseModels,
-  getGenerationSupport,
-} from '~/shared/constants/basemodel.constants';
+  getAddonLevel,
+  getCompatibleAddonBaseModels,
+} from '@civitai/shared/basemodel2';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 
 export const MAX_PROMPT_LENGTH = 6000;
@@ -382,17 +381,12 @@ export const SNIPPETS: FieldDef<SnippetsValue> = {
 
 // --- resources / model ---------------------------------------------------------
 
-/** Client state: `settings` comes from a hydrated checkpoint and `resourceSchema` omits it, so it never reaches the request. */
-const resourceStateSchema = z.object({
-  settings: z
-    .object({ turboLora: z.object({ id: z.number(), strength: z.number().optional() }).optional() })
-    .optional(),
+export const resourceSchema = z.object({
   id: z.number(),
   baseModel: z.string().optional(),
   model: z.object({ type: z.string() }),
   strength: z.number().optional(),
-  // Form state saved before the flag carries the band here; it still means turbo.
-  turbo: z.preprocess((v) => (v && typeof v === 'object' ? true : v), z.boolean().optional()),
+  accelerator: z.enum(acceleratorKinds).optional(),
   // Client-supplied: clamp before use.
   recommendedSettings: z
     .object({ steps: rangeSchema.optional(), cfgScale: rangeSchema.optional() })
@@ -400,14 +394,13 @@ const resourceStateSchema = z.object({
   trainedWords: z.array(z.string()).optional(),
   epochDetails: z.object({ epochNumber: z.number().optional() }).optional(),
   // Raw orchestrator-blob AIR resources (training epochs without a ModelVersion row):
-  // negative id + air + workflowId. Dropping them from `resourceSchema` (derived from this)
-  // makes the server's StrictAirMap 400 on the synthetic id.
+  // negative id + air + workflowId. The schema must keep them, or the server's StrictAirMap
+  // 400s on the synthetic id.
   air: z.string().optional(),
   workflowId: z.string().optional(),
   name: z.string().optional(),
 });
-export type ResourceData = z.infer<typeof resourceStateSchema>;
-export const resourceSchema = resourceStateSchema.omit({ settings: true });
+export type ResourceData = z.infer<typeof resourceSchema>;
 
 export const resourceInputSchema = z.union([
   z.number().transform((id) => ({ id })),
@@ -422,20 +415,13 @@ export interface ResourceSelectOption {
 }
 
 export function getResourceSelectOptions(
-  ecosystem: string,
+  baseModel: string,
   resourceTypes: ModelType[]
 ): ResourceSelectOption[] {
-  const ecosystemData = ecosystemByKey.get(ecosystem);
   return resourceTypes
     .map((type) => {
-      const compatible = ecosystemData
-        ? getCompatibleBaseModels(ecosystemData.id, type)
-        : { full: [], partial: [] };
-      return {
-        type,
-        baseModels: compatible.full.map((m) => m.name),
-        partialSupport: compatible.partial.map((m) => m.name),
-      };
+      const { full, partial } = getCompatibleAddonBaseModels(baseModel, type);
+      return { type, baseModels: full, partialSupport: partial };
     })
     .filter((r) => r.baseModels.length > 0 || r.partialSupport.length > 0);
 }
@@ -448,31 +434,30 @@ export interface ResourcesMeta {
     canGenerate: boolean;
     resources: ResourceSelectOption[];
     excludeIds: number[];
-    turboOnly?: boolean;
-    excludeTurbo?: boolean;
+    acceleratorOnly?: AcceleratorKind;
+    excludeAccelerators?: AcceleratorKind[];
   };
   limit: number;
 }
 
 /**
  * Lenient array input, strict capped output, the picker's type/baseModel filter in
- * meta, and the ecosystem-compatibility filter — a `correct`, so an incompatible
+ * meta, and the base model compatibility filter — a `correct`, so an incompatible
  * resource is dropped DURING the parse and leaves a note.
  */
 export const resourcesDef = cachedFactory(function resourcesDef(opts: {
-  ecosystem: string;
+  baseModel: string;
   limit: number;
   resourceTypes?: ModelType[];
   /**
-   * Filtering cross-ecosystem resources is the default; ernie is the one family
+   * Filtering incompatible resources is the default; ernie is the one family
    * that keeps them.
    */
   filterIncompatible?: boolean;
 }) {
-  const { ecosystem, limit } = opts;
+  const { baseModel, limit } = opts;
   const resourceTypes = opts.resourceTypes ?? DEFAULT_RESOURCE_TYPES;
-  const selectOptions = getResourceSelectOptions(ecosystem, resourceTypes);
-  const ecosystemData = ecosystemByKey.get(ecosystem);
+  const selectOptions = getResourceSelectOptions(baseModel, resourceTypes);
   return {
     input: resourceInputSchema.array().optional(),
     // .optional() on the OUTPUT schema; the state itself is never
@@ -492,13 +477,13 @@ export const resourcesDef = cachedFactory(function resourcesDef(opts: {
     }),
     correct: (value) => {
       if (opts.filterIncompatible === false) return undefined;
-      if (!value?.length || !ecosystemData) return undefined;
-      const filtered = filterCompatibleResources(ecosystemData.id, value);
+      if (!value?.length) return undefined;
+      const filtered = filterCompatibleResources(baseModel, value);
       if (filtered.length === value.length) return undefined;
       return {
         value: filtered,
-        reason: 'ecosystem_incompatible',
-        detail: { ecosystem, dropped: value.length - filtered.length },
+        reason: 'base_model_incompatible',
+        detail: { baseModel, dropped: value.length - filtered.length },
       };
     },
   } satisfies FieldDef<ResourceData[], ResourcesMeta>;
@@ -508,9 +493,8 @@ export const resourcesDef = cachedFactory(function resourcesDef(opts: {
  * A single optional resource with no default; an incompatible VAE is cleared by a
  * `correct`, during the parse.
  */
-export const vaeDef = cachedFactory(function vaeDef(opts: { ecosystem: string }) {
-  const selectOptions = getResourceSelectOptions(opts.ecosystem, ['VAE'] as ModelType[]);
-  const ecosystemData = ecosystemByKey.get(opts.ecosystem);
+export const vaeDef = cachedFactory(function vaeDef(opts: { baseModel: string }) {
+  const selectOptions = getResourceSelectOptions(opts.baseModel, ['VAE'] as ModelType[]);
   return {
     input: resourceInputSchema.optional(),
     output: resourceSchema.optional(),
@@ -523,15 +507,12 @@ export const vaeDef = cachedFactory(function vaeDef(opts: { ecosystem: string })
       },
     }),
     correct: (value) => {
-      if (!value?.baseModel || !ecosystemData) return undefined;
-      const resourceEco = baseModelByName.get(value.baseModel);
-      if (!resourceEco) return undefined;
-      if (getGenerationSupport(ecosystemData.id, resourceEco.ecosystemId, 'VAE') !== null)
-        return undefined;
+      if (!value?.baseModel) return undefined;
+      if (getAddonLevel(opts.baseModel, value.baseModel, 'VAE') !== null) return undefined;
       return {
         value: undefined,
-        reason: 'ecosystem_incompatible',
-        detail: { ecosystem: opts.ecosystem, baseModel: value.baseModel },
+        reason: 'base_model_incompatible',
+        detail: { baseModel: opts.baseModel, resourceBaseModel: value.baseModel },
       };
     },
   } satisfies FieldDef<ResourceData | undefined, Omit<ResourcesMeta, 'limit'>>;

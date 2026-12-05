@@ -1,10 +1,14 @@
 import type { ModelVersionPricingSignal } from '@civitai/buzz';
+import { acceleratorLoraLabel } from '~/shared/utils/lora-accelerator';
 import type {
   ResourceFilter,
   SelectableVersion,
 } from '~/components/ImageGeneration/GenerationForm/resource-select.types';
-import { selectableVersions } from '~/components/ImageGeneration/GenerationForm/resource-select.types';
-import { versionGeneratableFor } from '~/shared/generation/coverage-fields';
+import {
+  selectableVersions,
+  versionHiddenReason,
+  type VersionHiddenReason,
+} from '~/components/ImageGeneration/GenerationForm/resource-select.types';
 import { versionSatisfiesPricingFilter } from '~/shared/search/model-pricing-filter';
 import { parseCivitaiUrlSafe } from '~/utils/civitai-url';
 import { getDisplayName } from '~/utils/string-helpers';
@@ -41,8 +45,6 @@ type LookupVersion = SelectableVersion & {
   pricing?: ModelVersionPricingSignal[];
 };
 
-type HiddenReason = 'added' | 'baseModel' | 'generate' | 'loaded' | 'turbo' | 'excludeTurbo';
-
 export type LookupContext = {
   modelVersionId?: number;
   resources: { type: string; baseModels: string[] }[];
@@ -51,7 +53,7 @@ export type LookupContext = {
   canGenerate?: boolean;
   coverageNext?: boolean;
   member?: boolean;
-  excludeTurbo?: boolean;
+  excludeAccelerators?: readonly string[];
 };
 
 function listOf(items: string[], max = 3) {
@@ -101,48 +103,21 @@ export function resolveLookupHit<V extends LookupVersion>(
     .filter((r) => r.type === model.type)
     .flatMap((r) => r.baseModels);
 
-  const visible = selectableVersions(model.versions, {
+  const scope = {
     canGenerate: ctx.canGenerate,
     coverageNext: ctx.coverageNext,
     member: ctx.member,
     isCheckpoint,
     loadedOnly: filters.loadedOnly,
-    turboOnly: filters.turboOnly,
-    excludeTurbo: ctx.excludeTurbo,
+    accelerator: filters.accelerator,
+    excludeAccelerators: ctx.excludeAccelerators,
     skipBaseModel: false,
     modelBaseModels: allowedBaseModels,
     excludedIds: ctx.excludedIds,
-  });
-
-  const reasonFor = (v: V): HiddenReason | null => {
-    if (ctx.excludedIds.includes(v.id)) return 'added';
-    if (allowedBaseModels.length > 0 && !allowedBaseModels.includes(v.baseModel))
-      return 'baseModel';
-    if (
-      ctx.canGenerate &&
-      !versionGeneratableFor(v, {
-        coverageNext: ctx.coverageNext,
-        member: !!ctx.member,
-        isCheckpoint,
-      })
-    )
-      return 'generate';
-    if (
-      filters.loadedOnly &&
-      !selectableVersions([v], {
-        loadedOnly: true,
-        skipBaseModel: true,
-        modelBaseModels: [],
-        excludedIds: [],
-      }).length
-    )
-      return 'loaded';
-    if (filters.turboOnly && !v.turbo) return 'turbo';
-    if (ctx.excludeTurbo && v.turbo) return 'excludeTurbo';
-    return null;
   };
+  const visible = selectableVersions(model.versions, scope);
 
-  const noteFor = (reason: HiddenReason | null, subject: string, baseModels: string[]) => {
+  const noteFor = (reason: VersionHiddenReason | null, subject: string, baseModels: string[]) => {
     switch (reason) {
       case 'added':
         return `${subject} is already added.`;
@@ -154,10 +129,12 @@ export function resolveLookupHit<V extends LookupVersion>(
         return `${subject} isn't available for generation.`;
       case 'loaded':
         return `${subject} is hidden by your “Loaded only” filter.`;
-      case 'turbo':
-        return `${subject} is hidden by your “Turbo only” filter.`;
-      case 'excludeTurbo':
-        return `${subject} is a turbo version, which can't be added here.`;
+      case 'accelerator':
+        return filters.accelerator
+          ? `${subject} isn't a ${acceleratorLoraLabel(filters.accelerator)}.`
+          : `${subject} can't be added here.`;
+      case 'excluded':
+        return `${subject} is an accelerator LoRA, which can't be added here.`;
       default:
         return `${subject} can't be added here.`;
     }
@@ -169,9 +146,11 @@ export function resolveLookupHit<V extends LookupVersion>(
 
   if (requested) {
     if (visible.includes(requested)) return { versions: [requested], note: null };
-    const note = noteFor(reasonFor(requested), `${requested.name} of “${model.name}”`, [
-      requested.baseModel,
-    ]);
+    const note = noteFor(
+      versionHiddenReason(requested, scope),
+      `${requested.name} of “${model.name}”`,
+      [requested.baseModel]
+    );
     return {
       versions: visible,
       note: visible.length ? `${note} Versions you can add are shown below.` : note,
@@ -180,7 +159,7 @@ export function resolveLookupHit<V extends LookupVersion>(
 
   if (visible.length) return { versions: visible, note: null };
 
-  const reasons = model.versions.map(reasonFor);
+  const reasons = model.versions.map((v) => versionHiddenReason(v, scope));
   const reason = reasons.every((r) => r === 'baseModel') ? 'baseModel' : reasons[0];
   return {
     versions: [],

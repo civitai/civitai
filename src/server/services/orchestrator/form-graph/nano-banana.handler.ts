@@ -10,10 +10,10 @@ import type {
 import type { NanoBanana21ImageGenInput } from '@civitai/orchestration-client';
 import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 export const createNanoBananaInput = defineHandler<
-  EcosystemData<'NanoBanana'>,
+  SurfaceData<'NanoBanana'>,
   [ImageGenStepTemplate]
 >((data) => {
   const quantity = data.quantity ?? 1;

@@ -67,7 +67,7 @@ describe('ResourceSelectProvider persistence', () => {
       types: ['LORA'],
       baseModels: ['SDXL 1.0'],
       loadedOnly: false,
-      turboOnly: false,
+      accelerator: undefined,
       hidePaid: false,
     });
     first.unmount();
@@ -80,7 +80,7 @@ describe('ResourceSelectProvider persistence', () => {
       types: ['LORA'],
       baseModels: [],
       loadedOnly: false,
-      turboOnly: false,
+      accelerator: undefined,
       hidePaid: false,
     });
     second.unmount();
@@ -134,21 +134,21 @@ describe('ResourceSelectProvider persistence', () => {
     view.unmount();
   });
 
-  it('a picker pinned to turbo variants cannot be unpinned through the chip', () => {
-    const view = mount({ options: { turboOnly: true } });
-    expect(view.ctx().turboPinned).toBe(true);
-    expect(view.ctx().filters.turboOnly).toBe(true);
-    act(() => view.ctx().setFilters((f) => ({ ...f, turboOnly: false })));
-    expect(view.ctx().filters.turboOnly).toBe(true);
+  it('a picker pinned to a kind cannot be unpinned through the chip', () => {
+    const view = mount({ options: { acceleratorOnly: 'lightning' } });
+    expect(view.ctx().acceleratorPinned).toBe(true);
+    expect(view.ctx().filters.accelerator).toBe('lightning');
+    act(() => view.ctx().setFilters((f) => ({ ...f, accelerator: undefined })));
+    expect(view.ctx().filters.accelerator).toBe('lightning');
     view.unmount();
   });
 
   it('an unpinned picker starts with the turbo chip off and lets it toggle', () => {
     const view = mount();
-    expect(view.ctx().turboPinned).toBe(false);
-    expect(view.ctx().filters.turboOnly).toBe(false);
-    act(() => view.ctx().setFilters((f) => ({ ...f, turboOnly: true })));
-    expect(view.ctx().filters.turboOnly).toBe(true);
+    expect(view.ctx().acceleratorPinned).toBe(false);
+    expect(view.ctx().filters.accelerator).toBeUndefined();
+    act(() => view.ctx().setFilters((f) => ({ ...f, accelerator: 'turbo' })));
+    expect(view.ctx().filters.accelerator).toBe('turbo');
     view.unmount();
   });
 });

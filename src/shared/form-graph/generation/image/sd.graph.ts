@@ -11,7 +11,8 @@ import {
   sdxlControlNetPreprocessors,
 } from '~/shared/constants/controlnets.constants';
 import { checkpointDef } from '../checkpoint';
-import { effectiveEcosystemOf } from '../reconcile';
+import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { effectiveBaseModelOf } from '../reconcile';
 import {
   SEED,
   defaultSamplerPresets,
@@ -27,7 +28,7 @@ import {
   type AspectRatioValue,
   type ImageEntry,
 } from '../defs';
-import { familyScope, textBlock, type FamilyExt, narrowEcosystem } from '../shared';
+import { familyScope, textBlock, type FamilyExt, narrowKey } from '../shared';
 
 /**
  * Stable Diffusion family (SD1 / SDXL / Pony / Illustrious / NoobAI).
@@ -72,8 +73,8 @@ const STEPS = sliderDef({
 const CLIP_SKIP = sliderDef({ min: 1, max: 3, default: 2 });
 
 // Draft's narrow ranges would clamp the stored values one-way, so draft keeps its own, per
-// ecosystem since SD1's and SDXL's ranges differ too.
-const draftScope = (ecosystem: string) => rootScope(DRAFT_WORKFLOW, ecosystem);
+// surface since SD1's and SDXL's ranges differ too.
+const draftScope = (surface: string) => rootScope(DRAFT_WORKFLOW, surface);
 
 const hasImages = (images: ImageEntry[] | undefined) => Array.isArray(images) && images.length > 0;
 
@@ -94,65 +95,68 @@ const upscaleDims = (
 export const sd = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       modelWins: true,
     })
   )
-  // An unlocked model from another ecosystem drags the ecosystem with it (when the
+  // An unlocked model from another surface drags the surface with it (when the
   // workflow allows). The selection stays in the
   // hub field (shadowed off the wire); this derived value carries the wire
-  // name, and everything ecosystem-dependent below reads IT.
+  // name, and everything surface-dependent below reads IT.
+  .computed('effectiveBaseModel', ({ model, _ext }) =>
+    effectiveBaseModelOf(model, _ext.baseModel, _ext.workflow)
+  )
   .computed(
-    'effectiveEcosystem',
-    ({ model, _ext }) =>
-      narrowEcosystem(
+    'effectiveSurface',
+    ({ effectiveBaseModel }) =>
+      narrowKey(
         ['SD1', 'SDXL', 'Pony', 'Illustrious', 'NoobAI'],
-        effectiveEcosystemOf(model, _ext.ecosystem, _ext.workflow)
+        getSurfaceKeyFor(effectiveBaseModel) ?? ''
       ),
-    { emit: 'ecosystem' }
+    { emit: 'surface' }
   )
   .field(
     'images',
     workflowScoped(({ _ext }) => (_ext.workflow.startsWith('img2img') ? imagesDef({}) : null))
   )
-  .field('resources', ({ effectiveEcosystem, _ext }) =>
-    resourcesDef({ ecosystem: effectiveEcosystem, limit: _ext.limits.maxResources })
+  .field('resources', ({ effectiveBaseModel, _ext }) =>
+    resourcesDef({ baseModel: effectiveBaseModel, limit: _ext.limits.maxResources })
   )
-  .field('vae', ({ effectiveEcosystem }) => vaeDef({ ecosystem: effectiveEcosystem }))
-  .field('aspectRatio', ({ images, effectiveEcosystem }) =>
+  .field('vae', ({ effectiveBaseModel }) => vaeDef({ baseModel: effectiveBaseModel }))
+  .field('aspectRatio', ({ images, effectiveSurface }) =>
     hasImages(images)
       ? null
-      : effectiveEcosystem === 'SD1'
+      : effectiveSurface === 'SD1'
       ? aspectRatioDef({ options: sd1AspectRatioBuckets, custom: sd1CustomDimensionLimits })
       : SDXL_FULL_AR
   )
   .use(textBlock)
-  .field('sampler', ({ effectiveEcosystem, _ext }) => {
+  .field('sampler', ({ effectiveSurface, _ext }) => {
     if (_ext.workflow !== DRAFT_WORKFLOW) return SAMPLER;
-    const { sampler } = getSdDraftMode(effectiveEcosystem);
+    const { sampler } = getSdDraftMode(effectiveSurface);
     return {
       ...selectDef({ options: [sampler], default: sampler }),
-      scope: draftScope(effectiveEcosystem),
+      scope: draftScope(effectiveSurface),
     };
   })
-  .field('cfgScale', ({ effectiveEcosystem, _ext }) => {
+  .field('cfgScale', ({ effectiveSurface, _ext }) => {
     if (_ext.workflow !== DRAFT_WORKFLOW) return CFG;
-    const { cfgScale } = getSdDraftMode(effectiveEcosystem);
-    return { ...sliderDef({ ...cfgScale, step: 0.5 }), scope: draftScope(effectiveEcosystem) };
+    const { cfgScale } = getSdDraftMode(effectiveSurface);
+    return { ...sliderDef({ ...cfgScale, step: 0.5 }), scope: draftScope(effectiveSurface) };
   })
-  .field('steps', ({ effectiveEcosystem, _ext }) => {
+  .field('steps', ({ effectiveSurface, _ext }) => {
     if (_ext.workflow !== DRAFT_WORKFLOW) return STEPS;
-    const { steps } = getSdDraftMode(effectiveEcosystem);
-    return { ...sliderDef(steps), scope: draftScope(effectiveEcosystem) };
+    const { steps } = getSdDraftMode(effectiveSurface);
+    return { ...sliderDef(steps), scope: draftScope(effectiveSurface) };
   })
   .field('clipSkip', CLIP_SKIP)
-  .field('controlNets', ({ effectiveEcosystem, _ext }) =>
+  .field('controlNets', ({ effectiveSurface, _ext }) =>
     _ext.workflow === 'txt2img'
       ? controlNetsDef({
           preprocessors:
-            effectiveEcosystem === 'SD1' ? sd1ControlNetPreprocessors : sdxlControlNetPreprocessors,
+            effectiveSurface === 'SD1' ? sd1ControlNetPreprocessors : sdxlControlNetPreprocessors,
           limit: 1,
         })
       : null

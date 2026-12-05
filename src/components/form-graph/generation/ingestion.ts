@@ -10,21 +10,23 @@ import {
   GENERATION_HANDOFF_PARAM,
 } from '~/components/generation_v2/utils/generation-url-handoff';
 import {
-  ecosystemByKey,
-  ecosystemById,
-  getEcosystem,
   areResourcesCompatible,
   filterCompatibleResources,
-  getBaseModelsByEcosystemId,
-  MODEL3D_ECOSYSTEM_KEYS,
-} from '~/shared/constants/basemodel.constants';
+  getBaseModelMediaType,
+  getSurfaceKeyFor,
+  resolveBaseModel,
+} from '@civitai/shared/basemodel2';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
+import { targetWorkflowFor } from '~/shared/form-graph/generation/selector-coherence';
+import {
+  getDefaultBaseModelForWorkflow,
+  isWorkflowAvailableFor,
+} from '~/shared/generation/config/workflow-availability';
 import { seedRawAirResource } from '~/components/form-graph/generation/raw-air-seed';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import {
   workflowConfigByKey,
   getRequiredFeatureFlagForWorkflow,
-  isWorkflowAvailable,
-  getEcosystemsForWorkflow,
 } from '~/shared/generation/config/workflows';
 import type { ResourceData, SnippetsNodeValue } from '~/shared/generation/values';
 import { splitResourcesByType } from '~/shared/utils/resource.utils';
@@ -34,7 +36,6 @@ import {
   generationGraphStore,
   generationGraphPanel,
 } from '~/store/generation-graph.store';
-import { workflowPreferences } from '~/store/workflow-preferences.store';
 
 import { getStoreImages, type GenerationStore } from './store';
 import { REMIX_RESET } from './remix-reset';
@@ -245,32 +246,33 @@ export function applyGenerationData(store: GenerationStore, data: GenerationData
   } as GenerationData;
 
   // Params are already mapped via mapDataToGraphInput (workflow,
-  // ecosystem, aspectRatio, etc.); split flat resources into
+  // baseModel, aspectRatio, etc.); split flat resources into
   // model/resources/vae for the form's fields.
   const split = splitResourcesByType(data.resources.map(toResourceData));
 
   if (data.runType === 'remix' || data.runType === 'replay') {
     // Exclude output settings from remixed params so they don't override current values
-    const { quantity, priority, outputFormat, ...paramsWithoutOutputSettings } = data.params;
+    const { quantity, priority, outputFormat, ...remixParams } = data.params;
     void quantity;
     void priority;
     void outputFormat;
+    const paramsWithoutOutputSettings = normalizeSelection(remixParams);
 
-    const remixEcosystemKey = paramsWithoutOutputSettings.ecosystem as string | undefined;
+    const remixBaseModel = paramsWithoutOutputSettings.baseModel as string | undefined;
+    // A key the catalogue no longer resolves (a retired ecosystem): ask, rather than land on a default.
+    const requested = remixParams.baseModel ?? remixParams.ecosystem;
+    const unresolvedSelection =
+      !remixBaseModel && typeof requested === 'string' && requested ? requested : undefined;
     const incomingWorkflow = paramsWithoutOutputSettings.workflow as string | undefined;
+    const remixIs3d = !!remixBaseModel && getBaseModelMediaType(remixBaseModel) === 'model3d';
 
     // PolyGen short-circuit: detect a 3D-model remix from either the
-    // ecosystem key or the workflow key, before any "unknown-workflow
+    // base model or the workflow key, before any "unknown-workflow
     // fallback" can rewrite it to `txt2img`.
     const isPolyGenRemix =
-      (!!remixEcosystemKey && MODEL3D_ECOSYSTEM_KEYS.has(remixEcosystemKey)) ||
-      incomingWorkflow === 'txt2model3d' ||
-      incomingWorkflow === 'img2model3d';
+      remixIs3d || incomingWorkflow === 'txt2model3d' || incomingWorkflow === 'img2model3d';
 
-    const model3dEcosystem =
-      remixEcosystemKey && MODEL3D_ECOSYSTEM_KEYS.has(remixEcosystemKey)
-        ? remixEcosystemKey
-        : 'PolyGen';
+    const model3dBaseModel = remixIs3d ? remixBaseModel : resolveBaseModel('PolyGen');
 
     let resolvedWorkflow: string;
     if (isPolyGenRemix) {
@@ -279,7 +281,7 @@ export function applyGenerationData(store: GenerationStore, data: GenerationData
       resolvedWorkflow =
         incomingWorkflow === 'txt2model3d' || incomingWorkflow === 'img2model3d'
           ? incomingWorkflow
-          : model3dEcosystem !== 'PolyGen' ||
+          : getSurfaceKeyFor(model3dBaseModel) !== 'PolyGen' ||
             paramsWithoutOutputSettings.process === 'imageTo3D' ||
             paramsWithoutOutputSettings.process === 'multiImageTo3D'
           ? 'img2model3d'
@@ -287,24 +289,19 @@ export function applyGenerationData(store: GenerationStore, data: GenerationData
     } else if (incomingWorkflow && workflowConfigByKey.has(incomingWorkflow)) {
       resolvedWorkflow = incomingWorkflow;
     } else {
-      // Workflow unknown — infer output type from the workflow key prefix or ecosystem
+      // Workflow unknown — infer output type from the workflow key prefix or base model
       const isVideoWorkflow =
         incomingWorkflow?.includes('2vid') || incomingWorkflow?.startsWith('vid2');
-      const remixEcoEntry = remixEcosystemKey ? ecosystemByKey.get(remixEcosystemKey) : undefined;
-      const isVideoEco =
-        remixEcoEntry &&
-        getBaseModelsByEcosystemId(remixEcoEntry.id).some((m) =>
-          Array.isArray(m.type) ? m.type.includes('video') : m.type === 'video'
-        );
-      resolvedWorkflow = isVideoWorkflow || isVideoEco ? 'txt2vid' : 'txt2img';
+      const isVideoBaseModel =
+        !!remixBaseModel && getBaseModelMediaType(remixBaseModel) === 'video';
+      resolvedWorkflow = isVideoWorkflow || isVideoBaseModel ? 'txt2vid' : 'txt2img';
     }
 
-    const remixEco = remixEcosystemKey ? ecosystemByKey.get(remixEcosystemKey) : undefined;
-    const ecosystemSupportsWorkflow = isPolyGenRemix
-      ? true
-      : remixEco
-      ? isWorkflowAvailable(resolvedWorkflow, remixEco.id)
-      : !remixEcosystemKey;
+    const baseModelSupportsWorkflow =
+      isPolyGenRemix ||
+      (remixBaseModel
+        ? isWorkflowAvailableFor(resolvedWorkflow, remixBaseModel)
+        : !unresolvedSelection);
 
     // Nulls are already `undefined` (see the entry), and the reset below clears
     // everything anyway — so an absent key here means "leave it at its default".
@@ -312,7 +309,7 @@ export function applyGenerationData(store: GenerationStore, data: GenerationData
       ...(isPolyGenRemix
         ? migrateModel3dParams(paramsWithoutOutputSettings)
         : paramsWithoutOutputSettings),
-      ...(isPolyGenRemix ? { ecosystem: model3dEcosystem } : {}),
+      ...(isPolyGenRemix ? { baseModel: model3dBaseModel } : {}),
       workflow: resolvedWorkflow,
       model: split.model,
       upscaler: split.upscaler,
@@ -332,27 +329,28 @@ export function applyGenerationData(store: GenerationStore, data: GenerationData
     //    refuses — a Generate button that does nothing, which is the class the hooks in
     //    `defs.ts` exist to close. `correct` is immune: it runs inside resolution, after the
     //    patch. `coerce` is the one hook in the set with this asymmetry.
-    const applyRemix = (ecosystemOverride?: string) => {
-      const ecosystem =
-        ecosystemOverride ?? (remixValues as { ecosystem?: string }).ecosystem ?? undefined;
+    const applyRemix = (baseModelOverride?: string) => {
+      const baseModel =
+        baseModelOverride ?? (remixValues as { baseModel?: string }).baseModel ?? undefined;
 
       // 3. The reset runs BETWEEN the two sets, not before both: `scope: 'active'` reads the
       //    resolution as it stands, so the discriminators go first to make the TARGET family
       //    active. Reset first and it clears the family being LEFT while sparing the one being
       //    entered, which is the inverse of the point. REMIX_RESET says what it keeps and why.
-      store.set({ ...(ecosystem ? { ecosystem } : {}), workflow: resolvedWorkflow });
+      store.set({ ...(baseModel ? { baseModel } : {}), workflow: resolvedWorkflow });
       store.reset(REMIX_RESET);
-      store.set(ecosystemOverride ? { ...remixValues, ecosystem: ecosystemOverride } : remixValues);
+      store.set(baseModelOverride ? { ...remixValues, baseModel: baseModelOverride } : remixValues);
     };
 
-    if (!ecosystemSupportsWorkflow && remixEcosystemKey) {
+    const currentBaseModel = remixBaseModel ?? unresolvedSelection;
+    if (!baseModelSupportsWorkflow && currentBaseModel) {
       openCompatibilityConfirmModal({
         pendingChange: buildWorkflowPendingChange({
           workflowId: resolvedWorkflow,
-          currentEcosystem: remixEcosystemKey,
+          currentBaseModel,
         }),
-        onConfirm: (selectedEcosystemKey) => {
-          if (selectedEcosystemKey) applyRemix(selectedEcosystemKey);
+        onConfirm: (selected) => {
+          if (selected) applyRemix(selected);
         },
       });
     } else {
@@ -388,12 +386,12 @@ export function applyGenerationData(store: GenerationStore, data: GenerationData
     // image IS the user's request and silently discarding it reads as a dead button.
     //
     // Set the workflow FIRST and read the field's own meta, rather than asking
-    // `getImagesLimit` for an (ecosystem, workflow) pair we cannot name: append crosses
-    // output types ("send to Image-to-Video"), and the current ecosystem does not belong to
-    // the target workflow. That pin resolves to a different ecosystem, so the probe fails
+    // `getImagesLimit` for an (base model, workflow) pair we cannot name: append crosses
+    // output types ("send to Image-to-Video"), and the current base model does not belong to
+    // the target workflow. That pin resolves to a different base model, so the probe fails
     // closed and returns no cap at all — measured undefined for every cross-output target,
     // which left the newest image to be trimmed after all. The store answers exactly,
-    // because by then it has resolved the target and corrected its ecosystem.
+    // because by then it has resolved the target and corrected its base model.
     store.set({ workflow: targetWorkflow });
     const cap = (store.getField('images')?.meta as { max?: number } | undefined)?.max;
     const mergedImages =
@@ -405,109 +403,72 @@ export function applyGenerationData(store: GenerationStore, data: GenerationData
     const snap = state();
     const existingResources = (snap.resources ?? []) as ResourceData[];
     const incomingIds = new Set(split.resources.map((r) => r.id));
+    const params = normalizeSelection(data.params);
 
-    const incomingEcosystem = data.params.ecosystem as string | undefined;
-    // An empty resource list is compatible with every ecosystem, so it can't be the reason
-    // to keep the current one over an ecosystem the caller named (the workflow picker).
-    const switchesEcosystem = !!incomingEcosystem && data.resources.length === 0;
+    const incomingBaseModel = params.baseModel as string | undefined;
+    // An empty resource list is compatible with every base model, so it can't be the reason
+    // to keep the current one over a base model the caller named (the workflow picker).
+    const switchesBaseModel = !!incomingBaseModel && data.resources.length === 0;
 
-    // Preserve the current ecosystem when ALL incoming resources are
+    // Preserve the current base model when ALL incoming resources are
     // compatible with it; switch only on a truly incompatible resource.
-    const currentEcosystem = snap.ecosystem as string | undefined;
-    const currentEco = currentEcosystem ? ecosystemByKey.get(currentEcosystem) : undefined;
+    const currentBaseModel = snap.baseModel as string | undefined;
     const allCompatible =
-      !switchesEcosystem && currentEco && areResourcesCompatible(currentEco.id, data.resources);
+      !switchesBaseModel &&
+      !!currentBaseModel &&
+      areResourcesCompatible(currentBaseModel, data.resources);
 
     const currentWorkflow = snap.workflow as string | undefined;
-    const currentWorkflowConfig = currentWorkflow
-      ? workflowConfigByKey.get(currentWorkflow)
-      : undefined;
-    let targetWorkflow = data.params.workflow as string | undefined;
+    let targetWorkflow = params.workflow as string | undefined;
 
     // Upscaler models always switch to the upscale workflow
     if (split.upscaler) {
       targetWorkflow = 'img2img:upscale';
     }
 
-    if (
-      !targetWorkflow &&
-      currentWorkflowConfig &&
-      currentWorkflowConfig.ecosystemIds.length === 0
-    ) {
-      // Current workflow has no ecosystems (e.g. img2meta) — land on the
-      // user's last used workflow that fits the resource's ecosystem.
+    if (!targetWorkflow && currentWorkflow && !getDefaultBaseModelForWorkflow(currentWorkflow)) {
+      // Current workflow takes no base model (e.g. img2meta) — land on a workflow the
+      // resource's base model offers.
       const resourceWithBaseModel =
         split.resources.find((r) => r.model.type === 'Checkpoint') ??
         split.resources.find((r) => r.baseModel);
-      const resourceEcosystem = resourceWithBaseModel?.baseModel
-        ? getEcosystem(resourceWithBaseModel.baseModel)
-        : undefined;
-
-      if (resourceEcosystem) {
-        const lastUsed = workflowPreferences.getLastUsedWorkflowForEcosystem(resourceEcosystem.id);
-        targetWorkflow = lastUsed?.workflow ?? 'txt2img';
-      } else {
-        const lastUsed = workflowPreferences.getLastUsedWorkflow();
-        targetWorkflow = lastUsed?.workflow ?? 'txt2img';
-      }
+      targetWorkflow = resourceWithBaseModel?.baseModel
+        ? targetWorkflowFor(resourceWithBaseModel.baseModel, undefined)
+        : 'txt2img';
     }
 
-    // No current ecosystem and incoming resources fit several — let the
+    // No current base model and incoming resources fit several surfaces — let the
     // user choose rather than silently picking one.
-    if (!currentEco && !allCompatible && !switchesEcosystem) {
+    if (!currentBaseModel && !switchesBaseModel) {
       const resolvedWorkflow = targetWorkflow ?? currentWorkflow ?? 'txt2img';
-      const workflowEcosystemIds = getEcosystemsForWorkflow(resolvedWorkflow);
-      const compatibleEcosystemIds = workflowEcosystemIds.filter((ecoId) =>
-        areResourcesCompatible(ecoId, data.resources)
+      const pending = buildWorkflowPendingChange({
+        workflowId: resolvedWorkflow,
+        currentBaseModel: incomingBaseModel ?? '',
+      });
+      const compatibleSurfaces = pending.compatibleSurfaces.filter((surface) =>
+        areResourcesCompatible(resolveBaseModel(surface) ?? surface, data.resources)
       );
 
-      if (compatibleEcosystemIds.length > 1) {
-        const lastUsed = workflowPreferences.getLastUsedWorkflow();
-        const lastUsedEco = lastUsed?.ecosystem
-          ? ecosystemByKey.get(lastUsed.ecosystem)
-          : undefined;
-        const lastUsedIsCompatible = lastUsedEco && compatibleEcosystemIds.includes(lastUsedEco.id);
-
-        const resolvedDefault =
-          (lastUsedIsCompatible ? lastUsed!.ecosystem : undefined) ??
-          (compatibleEcosystemIds[0]
-            ? ecosystemById.get(compatibleEcosystemIds[0])?.key
-            : undefined) ??
-          '';
-
+      if (compatibleSurfaces.length > 1) {
         openCompatibilityConfirmModal({
           pendingChange: {
-            type: 'workflow',
-            value: resolvedWorkflow,
-            optionId: resolvedWorkflow,
-            currentEcosystem: incomingEcosystem ?? '',
-            compatibleEcosystemIds,
-            defaultEcosystemKey: resolvedDefault,
+            ...pending,
+            compatibleSurfaces,
+            defaultBaseModel: resolveBaseModel(compatibleSurfaces[0]) ?? '',
           },
-          onConfirm: (selectedEcosystemKey) => {
-            if (selectedEcosystemKey) {
-              // Step 1: switch workflow+ecosystem so the store restores
-              // that branch's remembered resources from its buckets.
-              const { ecosystem: _, ...restParams } = data.params;
-              void _;
-              store.set({
-                ...restParams,
-                ecosystem: selectedEcosystemKey,
-                workflow: resolvedWorkflow,
-              });
-              // Step 2: merge incoming on top of the restored resources.
-              const restoredResources = (state().resources ?? []) as ResourceData[];
-              const selectedEco = ecosystemByKey.get(selectedEcosystemKey);
-              const filtered = selectedEco
-                ? filterCompatibleResources(selectedEco.id, restoredResources, incomingIds)
-                : restoredResources.filter((r) => !incomingIds.has(r.id));
-              const merged = [...filtered, ...split.resources];
-              store.set({
-                resources: merged,
-                ...(split.model && { model: split.model }),
-                ...(split.vae && { vae: split.vae }),
-              });
-            }
+          onConfirm: (selected) => {
+            if (!selected) return;
+            // Step 1: switch workflow+base model so the store restores
+            // that branch's remembered resources from its buckets.
+            store.set({ ...params, baseModel: selected, workflow: resolvedWorkflow });
+            // Step 2: merge incoming on top of the restored resources.
+            const restoredResources = (state().resources ?? []) as ResourceData[];
+            const filtered = filterCompatibleResources(selected, restoredResources, incomingIds);
+            store.set({
+              resources: [...filtered, ...split.resources],
+              ...(split.model && { model: split.model }),
+              ...(split.vae && { vae: split.vae }),
+            });
           },
         });
         generationGraphStore.clearData();
@@ -515,31 +476,25 @@ export function applyGenerationData(store: GenerationStore, data: GenerationData
       }
     }
 
-    const effectiveEcosystemKey = allCompatible ? currentEcosystem : incomingEcosystem;
-    const effectiveEcosystem = effectiveEcosystemKey
-      ? ecosystemByKey.get(effectiveEcosystemKey)
-      : undefined;
-
-    const compatibleExisting = effectiveEcosystem
-      ? filterCompatibleResources(effectiveEcosystem.id, existingResources, incomingIds)
+    const effectiveBaseModel = allCompatible ? currentBaseModel : incomingBaseModel;
+    const compatibleExisting = effectiveBaseModel
+      ? filterCompatibleResources(effectiveBaseModel, existingResources, incomingIds)
       : existingResources.filter((r) => !incomingIds.has(r.id));
 
-    const mergedResources = [...compatibleExisting, ...split.resources];
-
-    const { ecosystem: _incomingEco, ...paramsWithoutEcosystem } = data.params;
-    void _incomingEco;
+    const { baseModel: _incoming, ...paramsWithoutBaseModel } = params;
+    void _incoming;
     const values = {
-      ...(allCompatible ? paramsWithoutEcosystem : data.params),
+      ...(allCompatible ? paramsWithoutBaseModel : params),
       ...(targetWorkflow && { workflow: targetWorkflow }),
-      resources: mergedResources,
+      resources: [...compatibleExisting, ...split.resources],
       ...(split.model && { model: split.model }),
       ...(split.upscaler && { upscaler: split.upscaler }),
       ...(split.vae && { vae: split.vae }),
     };
     // Discriminators first, for the reasons on `applyRemix`.
-    if (switchesEcosystem) {
+    if (switchesBaseModel) {
       store.set({
-        ecosystem: incomingEcosystem,
+        baseModel: incomingBaseModel,
         ...(targetWorkflow && { workflow: targetWorkflow }),
       });
     }

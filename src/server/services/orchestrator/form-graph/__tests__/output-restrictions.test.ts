@@ -55,6 +55,15 @@ describe('capsGenerationOutput', () => {
     expect(capsGenerationOutput({ baseModels: ['SDXL 1.0'], ecosystem: 'Fibo2' })).toBe(true);
   });
 
+  it('caps a restricted selected base model whatever base models its resources carry', () => {
+    expect(capsGenerationOutput({ baseModels: ['SDXL 1.0'], baseModel: 'Ideogram 4.0' })).toBe(
+      true
+    );
+    expect(capsGenerationOutput({ baseModels: [], baseModel: 'SDXL Turbo' })).toBe(true);
+    expect(capsGenerationOutput({ baseModels: [], baseModel: 'SDXL 1.0' })).toBe(false);
+    expect(capsGenerationOutput({ baseModels: [], baseModel: 'Fibo2' })).toBe(true);
+  });
+
   it('caps a base-model string that differs from the record only in case', () => {
     expect(capsGenerationOutput({ baseModels: ['FIBO 2.0'] })).toBe(true);
   });

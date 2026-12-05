@@ -7,27 +7,33 @@
  */
 
 import { useMemo } from 'react';
-import { ecosystemById, ecosystemByKey } from '~/shared/constants/basemodel.constants';
+import {
+  catalogue,
+  getSurfaceBaseModels,
+  getSurfaces,
+  resolveBaseModel,
+} from '@civitai/shared/basemodel2';
 import {
   getOutputTypeForWorkflow,
   getInputTypeForWorkflow,
-  getValidEcosystemForWorkflow,
-  isWorkflowAvailable,
   workflowConfigByKey,
   workflowOptionById,
   workflowOptions,
   type WorkflowOption,
   type WorkflowCategory,
-  getEcosystemsForWorkflow,
   bulkWorkflowLimits,
 } from '~/shared/generation/config/workflows';
+import {
+  getDefaultBaseModelForWorkflow,
+  isWorkflowAvailableFor,
+} from '~/shared/generation/config/workflow-availability';
+import { workflowBaseModelIds } from '~/shared/generation/config/workflow-base-models';
 import { getWorkflowsForMediaType, workflowHasField } from '~/shared/generation/workflow-media';
 import {
   openCompatibilityConfirmModal,
   buildWorkflowPendingChange,
 } from '~/components/generation_v2/CompatibilityConfirmModal';
 import { generationGraphPanel, generationGraphStore } from '~/store/generation-graph.store';
-import { workflowPreferences } from '~/store/workflow-preferences.store';
 import { useActiveGenerationForm } from '~/store/active-generation-form.store';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import type { BlobData } from '~/shared/orchestrator/workflow-data';
@@ -52,8 +58,8 @@ export interface GeneratedItemWorkflowGroup {
 export interface UseGeneratedItemWorkflowsOptions {
   /** Output type of the generated item */
   outputType: 'image' | 'video' | 'audio' | 'model3d';
-  /** Ecosystem key from the generated output (step.params.baseModel) */
-  ecosystemKey?: string;
+  /** The generated output's base model */
+  baseModel?: string;
   /**
    * How to filter workflows:
    * - 'input' (default): workflows that accept this media type as input (for generated item actions)
@@ -65,7 +71,7 @@ export interface UseGeneratedItemWorkflowsOptions {
 export interface UseGeneratedItemWorkflowsReturn {
   /** Workflow groups filtered to relevant categories with compatibility info */
   groups: GeneratedItemWorkflowGroup[];
-  /** Check if a specific workflow is compatible with the output's ecosystem */
+  /** Check if a specific workflow is compatible with the output's base model */
   isCompatible: (workflowId: string) => boolean;
 }
 
@@ -98,12 +104,10 @@ const categoryOrderByOutputType: Record<
 
 export function useGeneratedItemWorkflows({
   outputType,
-  ecosystemKey,
+  baseModel,
   filterBy = 'input',
 }: UseGeneratedItemWorkflowsOptions): UseGeneratedItemWorkflowsReturn {
   return useMemo(() => {
-    const ecosystemId = ecosystemKey ? ecosystemByKey.get(ecosystemKey)?.id : undefined;
-
     // Get workflows based on filter mode:
     // - 'input': workflows that accept this media type as input (for generated item actions)
     // - 'output': all workflows that produce this media type (for remix/workflow selection)
@@ -114,18 +118,11 @@ export function useGeneratedItemWorkflows({
 
     // Determine compatibility for each workflow
     const isCompatible = (workflowId: string): boolean => {
-      const workflowEcosystems = getEcosystemsForWorkflow(workflowId);
-      // Standalone workflows (no ecosystem requirement) are always compatible
-      if (workflowEcosystems.length === 0) return true;
-      // If no ecosystem info, treat as compatible
-      if (ecosystemId === undefined) return true;
-
-      // Cross-media workflows (e.g., img2vid) are always "compatible" since
-      // an ecosystem switch is inherent to the workflow change
-      const workflowOutputType = getOutputTypeForWorkflow(workflowId);
-      if (outputType !== workflowOutputType) return true;
-
-      return isWorkflowAvailable(workflowId, ecosystemId);
+      // Standalone workflows (no base model requirement), and an output with no base model, are
+      // compatible; so is a cross-media workflow (img2vid), where the switch is inherent.
+      if (!isListed(workflowId) || !baseModel) return true;
+      if (outputType !== getOutputTypeForWorkflow(workflowId)) return true;
+      return isWorkflowAvailableFor(workflowId, baseModel);
     };
 
     // Group workflows by category
@@ -142,7 +139,7 @@ export function useGeneratedItemWorkflows({
       .filter((g) => g.workflows.length > 0);
 
     return { groups, isCompatible };
-  }, [outputType, ecosystemKey, filterBy]);
+  }, [outputType, baseModel, filterBy]);
 }
 
 // =============================================================================
@@ -159,34 +156,29 @@ function isCrossMediaWorkflow(image: BlobData, workflowId: string): boolean {
   return image.mediaType !== getOutputTypeForWorkflow(workflowId);
 }
 
+/** A workflow with a base model list, not a standalone one. */
+const isListed = (workflowId: string) => getDefaultBaseModelForWorkflow(workflowId) !== undefined;
+
 /**
- * Get the target ecosystem for a workflow, respecting stored preferences.
- * - Cross-media with alias constraint: force an ecosystem from the alias's ecosystemIds
- * - Cross-media with single-ecosystem workflow: force that ecosystem (e.g., ref2vid → Vidu)
- * - Cross-media with broad support: let the graph keep its current ecosystem (effect validates)
- * - Same-media: use image's ecosystem, falling back to stored preference
+ * The base model a workflow applies with.
+ * - Cross-media with an alias (First/Last Frame → Vidu only): the alias's first base model
+ * - Cross-media with one surface offering it (ref2vid → Vidu): that surface's default
+ * - Cross-media otherwise: none, so the form keeps its selection
+ * - Same-media: the output's base model
  */
-function getTargetEcosystemKey(
+function getTargetBaseModel(
   workflowId: string,
-  ecosystemKey: string | undefined,
+  baseModel: string | undefined,
   isCrossMedia: boolean,
-  aliasEcosystemIds?: number[]
+  aliasOptionId?: string
 ): string | undefined {
-  if (isCrossMedia) {
-    // Alias-specific workflows (e.g., "First/Last Frame" → Vidu only) need a forced ecosystem
-    if (aliasEcosystemIds && aliasEcosystemIds.length > 0) {
-      return ecosystemById.get(aliasEcosystemIds[0])?.key;
-    }
-    // Single-ecosystem workflows (e.g., ref2vid → Vidu only) must force
-    // the ecosystem so the legacy form gets the correct engine
-    const workflowEcosystems = getEcosystemsForWorkflow(workflowId);
-    if (workflowEcosystems.length === 1) {
-      return ecosystemById.get(workflowEcosystems[0])?.key;
-    }
-    // Broad cross-media: let the graph keep its current ecosystem
-    return undefined;
-  }
-  return ecosystemKey ?? workflowPreferences.getPreferredEcosystem(workflowId);
+  if (!isCrossMedia) return baseModel;
+  const aliasFirst = aliasOptionId ? workflowBaseModelIds[aliasOptionId]?.[0] : undefined;
+  if (aliasFirst !== undefined) return catalogue.baseModel(aliasFirst).key;
+  const surfaces = getSurfaces().filter((surface) =>
+    getSurfaceBaseModels(surface.key).some((b) => isWorkflowAvailableFor(workflowId, b))
+  );
+  return surfaces.length === 1 ? resolveBaseModel(surfaces[0].key) : undefined;
 }
 
 function loadImageDimensions(image: BlobData) {
@@ -244,9 +236,9 @@ async function appendUpscaleImage(image: BlobData) {
 async function applyWorkflowToForm({
   workflowId,
   image,
-  ecosystem,
+  baseModel,
   clearResources,
-}: ApplyWorkflowOptions & { ecosystem?: string; clearResources: boolean }) {
+}: ApplyWorkflowOptions & { baseModel?: string; clearResources: boolean }) {
   dialogStore.closeById('generated-image');
 
   const config = workflowConfigByKey.get(workflowId);
@@ -290,7 +282,7 @@ async function applyWorkflowToForm({
       negativePrompt: image.params?.negativePrompt,
       ...(images ? { images } : {}),
       ...(inputType === 'video' ? { video: image.url } : {}),
-      ...(ecosystem ? { ecosystem } : {}),
+      ...(baseModel ? { baseModel } : {}),
     },
     resources: clearResources ? [] : image.resources ?? [],
     runType: 'patch',
@@ -298,10 +290,8 @@ async function applyWorkflowToForm({
 }
 
 /**
- * Apply a workflow to the form with ecosystem selection.
- * For non-enhancement workflows, always shows an ecosystem selection modal
- * so the user can choose which ecosystem to use. Incompatible ecosystems
- * show a warning message; compatible ones just show the picker.
+ * Apply a workflow to the form. A compatible output is sent whole, as a replay; an incompatible
+ * one opens the surface picker modal.
  */
 export async function applyWorkflowWithCheck({
   workflowId: rawWorkflowId,
@@ -309,24 +299,23 @@ export async function applyWorkflowWithCheck({
   compatible,
   isLightbox,
 }: ApplyWorkflowOptions & { compatible: boolean; isLightbox?: boolean }) {
-  const ecosystemKey = image.ecosystemKey;
+  const baseModel = image.baseModel;
   // Resolve alias option IDs (e.g., 'img2vid#0') to the actual graph key ('img2vid')
   const option = workflowOptionById.get(rawWorkflowId);
   const workflowId = option?.graphKey ?? rawWorkflowId;
-  // For aliases, capture their specific ecosystem constraint (e.g., First/Last Frame → Vidu only)
-  const isAlias = option && option.id !== option.graphKey;
-  const aliasEcosystemIds = isAlias ? option.ecosystemIds : undefined;
+  // An alias carries its own base model constraint (e.g., First/Last Frame → Vidu only)
+  const aliasOptionId = option && option.id !== option.graphKey ? option.id : undefined;
 
   // Close the lightbox if we're in the lightbox context (enhancement modals stay on top)
   if (isLightbox) dialogStore.closeById('generated-image');
 
   const isCrossMedia = isCrossMediaWorkflow(image, workflowId);
   const config = workflowConfigByKey.get(workflowId);
-  const isStandalone = (config?.ecosystemIds.length ?? 0) === 0;
+  const isStandalone = !isListed(workflowId);
   const isEnhancement = config?.enhancement === true;
   const isModel3d = config?.category === 'model3d';
 
-  // Enhancement and standalone workflows: apply directly (no ecosystem choice needed)
+  // Enhancement and standalone workflows: apply directly (no base model choice needed)
   if (isEnhancement || isStandalone || isModel3d) {
     // Upscale always appends images to build a batch
     if (workflowId === 'img2img:upscale') {
@@ -337,16 +326,16 @@ export async function applyWorkflowWithCheck({
     await applyWorkflowToForm({
       workflowId,
       image,
-      ecosystem: getTargetEcosystemKey(workflowId, ecosystemKey, isCrossMedia, aliasEcosystemIds),
+      baseModel: getTargetBaseModel(workflowId, baseModel, isCrossMedia, aliasOptionId),
       clearResources: isStandalone || isCrossMedia || isModel3d,
     });
     return;
   }
 
-  // If the generated image's ecosystem is already compatible, skip the modal
+  // If the generated image's base model is already compatible, skip the modal
   // and treat it like a remix — send all original params/resources with the
   // workflow overridden so the form is fully populated from the generated image.
-  if (compatible && ecosystemKey) {
+  if (compatible && baseModel) {
     dialogStore.closeById('generated-image');
     generationGraphPanel.setView('generate');
 
@@ -382,34 +371,26 @@ export async function applyWorkflowWithCheck({
     return;
   }
 
-  // Incompatible ecosystem: show ecosystem selection modal
-  // Determine default ecosystem key — prefer stored preference, then first valid
-  const storedPref = workflowPreferences.getPreferredEcosystem(workflowId);
-  const storedEco = storedPref ? ecosystemByKey.get(storedPref) : undefined;
-  const defaultTarget = storedEco
-    ? { key: storedEco.key }
-    : getValidEcosystemForWorkflow(workflowId, ecosystemKey);
-
+  // Incompatible base model: the surface picker modal
   const pendingChange = {
     ...buildWorkflowPendingChange({
       workflowId,
-      currentEcosystem: ecosystemKey ?? '',
+      currentBaseModel: baseModel ?? '',
       optionId: rawWorkflowId,
-      defaultEcosystemKey: defaultTarget?.key,
+      defaultBaseModel: getDefaultBaseModelForWorkflow(workflowId),
     }),
     incompatible: !compatible,
   };
 
   openCompatibilityConfirmModal({
     pendingChange,
-    onConfirm: (selectedEcosystemKey) => {
-      const targetEco = selectedEcosystemKey ?? pendingChange.defaultEcosystemKey;
-      const ecosystemChanged = targetEco !== ecosystemKey;
+    onConfirm: (selected) => {
+      const target = selected ?? pendingChange.defaultBaseModel;
       applyWorkflowToForm({
         workflowId,
         image,
-        ecosystem: targetEco,
-        clearResources: isCrossMedia || ecosystemChanged,
+        baseModel: target,
+        clearResources: isCrossMedia || target !== baseModel,
       });
     },
   });

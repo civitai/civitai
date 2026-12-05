@@ -33,7 +33,7 @@ import { maxRandomSeed } from '~/server/common/constants';
 import { defineHandler } from '../handlers/handler-factory';
 import { buildControlNetSteps } from '../handlers/controlnets.helper';
 import { buildStepRef } from '../step-ref';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 const IMAGE_GEN_ECOSYSTEM: Record<string, 'sd1' | 'sdxl' | undefined> = {
   SD1: 'sd1',
@@ -58,7 +58,7 @@ const passOf = (workflow: string): Pass =>
     : undefined;
 
 export const createStableDiffusionInput = defineHandler<
-  EcosystemData<'SD1' | 'SDXL' | 'Pony' | 'Illustrious' | 'NoobAI'>,
+  SurfaceData<'SD1' | 'SDXL' | 'Pony' | 'Illustrious' | 'NoobAI'>,
   SdStep[]
 >(async (data, ctx) => {
   if (!data.model) throw new Error('Model is required for SD family workflows');
@@ -70,7 +70,7 @@ export const createStableDiffusionInput = defineHandler<
   const pass = passOf(workflow);
 
   const userResources = data.resources ?? [];
-  const draft = workflow === DRAFT_WORKFLOW ? getSdDraftMode(data.ecosystem) : undefined;
+  const draft = workflow === DRAFT_WORKFLOW ? getSdDraftMode(data.surface) : undefined;
   const sampler = draft ? draft.sampler : data.sampler ?? 'Euler';
   const steps = draft ? clampToRange(data.steps, draft.steps) : data.steps ?? 25;
   const cfgScale = draft ? clampToRange(data.cfgScale, draft.cfgScale) : data.cfgScale ?? 7;
@@ -78,8 +78,8 @@ export const createStableDiffusionInput = defineHandler<
 
   const seed = data.seed ?? getRandomInt(quantity, maxRandomSeed) - quantity;
 
-  const ecosystem = IMAGE_GEN_ECOSYSTEM[data.ecosystem];
-  if (!ecosystem) throw new Error(`No imageGen ecosystem for ${data.ecosystem}`);
+  const ecosystem = IMAGE_GEN_ECOSYSTEM[data.surface];
+  if (!ecosystem) throw new Error(`No imageGen ecosystem for ${data.surface}`);
   const embeddings = userResources.filter((r) => r.model?.type === 'TextualInversion');
 
   const loras: Record<string, number> = {};
@@ -212,7 +212,7 @@ export const createStableDiffusionInput = defineHandler<
   const comfyEngine =
     controlNets.length > 0 ||
     usesComfyEngine({
-      ecosystem: data.ecosystem,
+      surface: data.surface,
       enhancedCompatibility: data.enhancedCompatibility,
     });
 

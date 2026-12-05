@@ -24,13 +24,13 @@ describe('probeFieldMeta guards on the workflow, not the ecosystem', () => {
     // `img2img:upscale` resolves its ecosystem to undefined and still carries a distinctive
     // limit, so this asserts the answer rather than merely that something came back.
     expect(
-      probeFieldMeta('images', { workflow: 'img2img:upscale', ecosystem: 'Flux1' }, CTX)
+      probeFieldMeta('images', { workflow: 'img2img:upscale', baseModel: 'Flux1' }, CTX)
     ).toMatchObject({ min: 1, max: 10 });
   });
 
   it('answers when the hub keeps the stated ecosystem and corrects the model instead', () => {
     expect(
-      probeFieldMeta('images', { workflow: 'img2vid', ecosystem: 'WanVideo14B_T2V' }, CTX)
+      probeFieldMeta('images', { workflow: 'img2vid', baseModel: 'WanVideo14B_T2V' }, CTX)
     ).toMatchObject({ min: 1, max: 1 });
   });
 
@@ -41,16 +41,16 @@ describe('probeFieldMeta guards on the workflow, not the ecosystem', () => {
     // of this test passed with the guard DELETED. cfgScale is a field txt2img does have, so the
     // coerced answer is observable: unguarded this returns txt2img's {min:1,max:10,...}.
     expect(
-      probeFieldMeta('cfgScale', { workflow: 'not-a-real-workflow', ecosystem: 'SDXL' }, CTX)
+      probeFieldMeta('cfgScale', { workflow: 'not-a-real-workflow', baseModel: 'SDXL' }, CTX)
     ).toBeUndefined();
     expect(
-      probeFieldMeta('cfgScale', { workflow: 'txt2img', ecosystem: 'SDXL' }, CTX)
+      probeFieldMeta('cfgScale', { workflow: 'txt2img', baseModel: 'SDXL' }, CTX)
     ).toBeDefined();
   });
 
   it('returns undefined for a field the workflow does not have', () => {
     expect(
-      probeFieldMeta('images', { workflow: 'txt2img', ecosystem: 'SDXL' }, CTX)
+      probeFieldMeta('images', { workflow: 'txt2img', baseModel: 'SDXL' }, CTX)
     ).toBeUndefined();
   });
 });
@@ -62,20 +62,20 @@ describe('probeFieldMeta guards on the workflow, not the ecosystem', () => {
  */
 describe('probeField separates absent from undetermined', () => {
   it('absent: the pin survives and the route has no such field', () => {
-    expect(probeField('sampler', { workflow: 'txt2img', ecosystem: 'Flux1' }, CTX)).toEqual({
+    expect(probeField('sampler', { workflow: 'txt2img', baseModel: 'Flux1' }, CTX)).toEqual({
       kind: 'absent',
     });
   });
 
   it('present: carries the resolved value as well as the meta', () => {
-    const probe = probeField('sampler', { workflow: 'txt2img', ecosystem: 'SDXL' }, CTX);
+    const probe = probeField('sampler', { workflow: 'txt2img', baseModel: 'SDXL' }, CTX);
     expect(probe).toMatchObject({ kind: 'present', value: 'Euler a' });
   });
 
   it('undetermined, not present: Flux1/img2img is re-routed to SD1, which HAS a sampler', () => {
     // The ecosystem guard is what makes this undetermined. Without it the answer is SD1's
     // sampler list, reported as Flux1's.
-    expect(probeField('sampler', { workflow: 'img2img', ecosystem: 'Flux1' }, CTX)).toEqual({
+    expect(probeField('sampler', { workflow: 'img2img', baseModel: 'Flux1' }, CTX)).toEqual({
       kind: 'undetermined',
     });
   });
@@ -85,13 +85,13 @@ describe('probeField separates absent from undetermined', () => {
     // default (Dev), which has no sampler field. Unguarded this reads `absent` — a confident
     // answer about a version nobody asked for.
     expect(
-      probeField('sampler', { workflow: 'txt2img', ecosystem: 'HiDream', model: { id: 1 } }, CTX)
+      probeField('sampler', { workflow: 'txt2img', baseModel: 'HiDream', model: { id: 1 } }, CTX)
     ).toEqual({ kind: 'undetermined' });
     // Positive control: a version the hub keeps is answered — HiDream FP8 Full has UniPC.
     expect(
       probeField(
         'sampler',
-        { workflow: 'txt2img', ecosystem: 'HiDream', model: { id: 1772448 } },
+        { workflow: 'txt2img', baseModel: 'HiDream', model: { id: 1772448 } },
         CTX
       )
     ).toMatchObject({ kind: 'present', value: 'UniPC' });

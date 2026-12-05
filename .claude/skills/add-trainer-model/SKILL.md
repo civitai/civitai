@@ -195,9 +195,15 @@ Edit `trainingModels.ts`:
 6. **Update the mirror-date comment** at the top of `trainingModels.ts` (and the `PARAM_DEFAULTS`
    comment if numbers changed) so the next re-mirror knows the snapshot moved.
 
-## Step 4 — Typecheck both trainers, then the gate test
+## Step 4 — Re-render the catalogue, typecheck both trainers, then the gate tests
+
+The catalogue's training rows are rendered from both trainers' offers, so render after Step 3 (the
+render `add-training-support` ran in Step 2 predates the Training Studio entry):
 
 ```bash
+pnpm exec tsx scripts/catalogue/render-explicit-catalogue.ts
+pnpm run prettier:write
+pnpm exec vitest run --project 'unit*' src/shared/utils/__tests__/catalogue-training-parity.test.ts
 pnpm run typecheck                                            # main app (TS 7, authoritative)
 pnpm --filter @civitai/training-studio-app run typecheck      # Training Studio (svelte-check; NEVER `check`)
 pnpm exec vitest run --project 'unit*' src/utils/__tests__/new-training-models.test.ts   # every catalog flagKey is in studioModelFlagFeatures — typecheck cannot see a missing key

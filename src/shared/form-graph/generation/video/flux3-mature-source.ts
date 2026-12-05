@@ -6,7 +6,7 @@ import { isWorkflowOrVariant } from '~/shared/generation/config/workflows';
 import { FLUX3_KEYFRAMES_WORKFLOW } from './flux3-video.graph';
 
 type Flux3SourceState = {
-  ecosystem?: string;
+  surface?: string;
   workflow?: string;
   images?: { url: string }[];
   keyframes?: { image?: { url: string } }[];
@@ -14,7 +14,7 @@ type Flux3SourceState = {
 
 /** The source image urls Flux 3 Video's provider checks, or none outside its image workflows. */
 export function flux3SourceImageUrls(state: Flux3SourceState): string[] {
-  if (state.ecosystem !== 'Flux3Video' || !state.workflow) return [];
+  if (state.surface !== 'Flux3Video' || !state.workflow) return [];
   if (state.workflow === FLUX3_KEYFRAMES_WORKFLOW)
     return (state.keyframes ?? []).flatMap((k) => (k.image?.url ? [k.image.url] : []));
   if (isWorkflowOrVariant(state.workflow, 'img2vid')) return (state.images ?? []).map((i) => i.url);

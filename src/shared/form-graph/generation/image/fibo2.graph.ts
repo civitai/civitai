@@ -8,7 +8,7 @@ import {
   perModelSlider,
   type FamilyExt,
 } from '../shared';
-import { comfyResourceBlock } from '../turbo';
+import { comfyResourceBlock } from '../accelerator';
 
 /**
  * Fibo 2.0. Dev creates, with the Turbo toggle adding the turbo LoRA; Edit
@@ -38,7 +38,6 @@ const dev = defineGraph<Fibo2ModeExt>().use(
   comfyResourceBlock({
     cfgScale: { min: 1, max: 10, step: 0.5, default: 5 },
     steps: { min: 4, max: 60, default: 30 },
-    turbo: { lora: 3469218 },
   })
 );
 
@@ -54,7 +53,7 @@ export const fibo2 = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) => {
     const isEdit = isEditWorkflow(_ext.workflow);
     const base = checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: isEdit ? { options: fibo2EditVersionOptions } : undefined,

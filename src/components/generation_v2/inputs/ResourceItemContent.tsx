@@ -16,6 +16,7 @@ import { HoverCard } from '~/components/MantineOverlays';
 import { IconAlertTriangle, IconBan, IconLock, IconShield } from '@tabler/icons-react';
 import type { ReactNode } from 'react';
 import { defaultStrength } from '~/shared/utils/resource.utils';
+import { acceleratorName } from '~/shared/utils/lora-accelerator';
 import { strengthSliderBounds } from '~/shared/constants/generation.constants';
 import { useViewerBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
@@ -244,9 +245,9 @@ export function ResourceItemContent({
                 Epoch {epochDetails.epochNumber}
               </Badge>
             )}
-            {resource.turbo && (
+            {resource.accelerator && (
               <Badge size="sm" color="orange" variant="filled" className="shrink-0">
-                Turbo
+                {acceleratorName(resource.accelerator)}
               </Badge>
             )}
             <ExperimentalFlask target={{ kind: 'modelVersion', key: resource.id }} />

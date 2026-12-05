@@ -45,7 +45,7 @@ function samplerControls(): Control[] {
       for (const pin of pins) {
         const probe = probeField(
           'sampler',
-          { workflow, ecosystem, ...(pin.model ? { model: pin.model } : {}) },
+          { workflow, baseModel: ecosystem, ...(pin.model ? { model: pin.model } : {}) },
           PROBE_CTX
         );
         if (probe.kind === 'present') {

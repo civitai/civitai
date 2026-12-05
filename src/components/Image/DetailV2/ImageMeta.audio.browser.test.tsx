@@ -38,6 +38,12 @@ describe("a song's generation data", () => {
     await expect.element(page.getByText('MiniMax Music 3')).toBeVisible();
   });
 
+  test('names the model by its base model, as new songs record it', async () => {
+    const { ecosystem: _, ...rest } = meta;
+    renderWithProviders(<SongMeta meta={{ ...rest, baseModel: 'MiniMax Music 3' }} />);
+    await expect.element(page.getByText('MiniMax Music 3')).toBeVisible();
+  });
+
   test('lists no lyrics or raw generator keys', async () => {
     renderWithProviders(<SongMeta meta={meta} />);
     await expect.element(page.getByText('Style', { exact: true })).toBeVisible();

@@ -8,6 +8,7 @@
  */
 
 import { z } from 'zod';
+import { baseModelsOfEcosystem } from '@civitai/shared/basemodel2';
 
 /**
  * WHO sees the message. Multi-select, evaluated as a union; an empty list means
@@ -55,7 +56,7 @@ export type GeneratorMessage = z.infer<typeof generatorMessageSchema>;
 export type MessageUserCtx = { isMember: boolean; tier: string };
 
 export type MessageSelection = {
-  ecosystem?: string;
+  baseModel?: string;
   workflow?: string;
   versionIds?: number[];
 };
@@ -93,7 +94,10 @@ export function messageMatchesSelection(
 ): boolean {
   const { ecosystems, workflows, modelVersionIds } = message;
   if (!ecosystems.length && !workflows.length && !modelVersionIds.length) return true;
-  if (selection.ecosystem && ecosystems.includes(selection.ecosystem)) return true;
+  // Messages target ecosystem keys; each names the base models of that ecosystem.
+  const { baseModel } = selection;
+  if (baseModel && ecosystems.some((key) => baseModelsOfEcosystem(key).includes(baseModel)))
+    return true;
   if (selection.workflow && workflows.includes(selection.workflow)) return true;
   return (selection.versionIds ?? []).some((id) => modelVersionIds.includes(id));
 }

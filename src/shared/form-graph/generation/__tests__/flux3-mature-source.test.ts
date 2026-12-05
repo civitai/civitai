@@ -21,7 +21,7 @@ const LAST = { url: 'https://example.com/last.jpg', width: 1216, height: 832 };
 
 function flux3Store(workflow: string, modelId = flux3VideoVersionIds['v3.0']) {
   const store = generationHub.createStore({ ext: EXT });
-  store.set({ workflow, ecosystem: 'Flux3Video', prompt: 'x' });
+  store.set({ workflow, baseModel: 'Flux 3 Video', prompt: 'x' });
   store.set({ model: { id: modelId } });
   return store;
 }
@@ -49,11 +49,11 @@ describe('Flux 3 Video mature source block', () => {
     expect(sourcesOf(store)).toEqual([FIRST.url, LAST.url]);
   });
 
-  it('checks nothing for text to video or another ecosystem', () => {
+  it('checks nothing for text to video or another surface', () => {
     expect(sourcesOf(flux3Store('txt2vid'))).toEqual([]);
 
     const h3 = generationHub.createStore({ ext: EXT });
-    h3.set({ workflow: 'img2vid', ecosystem: 'MiniMaxH3', prompt: 'x' });
+    h3.set({ workflow: 'img2vid', baseModel: 'MiniMax H3', prompt: 'x' });
     h3.set({ images: [FIRST] });
     expect(flux3SourceImageUrls(h3.getSnapshot().state)).toEqual([]);
   });
@@ -74,19 +74,19 @@ describe('Flux 3 Video mature source block', () => {
 
   it('the switch lands on self-hosted H3, over a hosted build picked earlier, and keeps both frames', () => {
     const store = generationHub.createStore({ ext: EXT });
-    store.set({ workflow: 'img2vid', ecosystem: 'MiniMaxH3', prompt: 'x' });
+    store.set({ workflow: 'img2vid', baseModel: 'MiniMax H3', prompt: 'x' });
     store.set({ model: { id: minimaxVersionIds.max } });
-    store.set({ ecosystem: 'Flux3Video' });
+    store.set({ baseModel: 'Flux 3 Video' });
     store.set({ model: { id: flux3VideoVersionIds['v3.0'] } });
     store.set({ images: [FIRST, LAST] });
 
     switchToMatureSourceAlternative(store);
 
     const state = store.getSnapshot().state as {
-      ecosystem?: string;
+      surface?: string;
       images?: { url: string }[];
     };
-    expect(state.ecosystem).toBe('MiniMaxH3');
+    expect(state.surface).toBe('MiniMaxH3');
     expect((store.getField('model')?.value as { id: number }).id).toBe(minimaxVersionIds.comfy);
     expect(state.images?.map((i) => i.url)).toEqual([FIRST.url, LAST.url]);
   });

@@ -13,18 +13,18 @@ const EXT: GenerationCtx = {
 describe('quantity scoped per output', () => {
   it("an image quantity doesn't carry into LTXV; each output remembers its own", () => {
     const store = generationHub.createStore({ ext: EXT });
-    store.set({ workflow: 'txt2img', ecosystem: 'Flux1', prompt: 'x' });
+    store.set({ workflow: 'txt2img', baseModel: 'Flux.1 D', prompt: 'x' });
     store.set({ quantity: 4 });
     expect(store.getField('quantity')?.value).toBe(4);
 
-    store.set({ workflow: 'txt2vid', ecosystem: 'LTXV23' });
+    store.set({ workflow: 'txt2vid', baseModel: 'LTXV 2.3' });
     expect(store.getField('quantity')?.value).toBe(1);
 
     store.set({ quantity: 2 });
-    store.set({ workflow: 'txt2img', ecosystem: 'Flux1' });
+    store.set({ workflow: 'txt2img', baseModel: 'Flux.1 D' });
     expect(store.getField('quantity')?.value).toBe(4);
 
-    store.set({ workflow: 'txt2vid', ecosystem: 'LTXV23' });
+    store.set({ workflow: 'txt2vid', baseModel: 'LTXV 2.3' });
     expect(store.getField('quantity')?.value).toBe(2);
   });
 });

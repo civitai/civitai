@@ -5,7 +5,7 @@ import type * as InstantSearch from 'react-instantsearch';
 
 /**
  * The SFW-only badge on each surface that renders it through `SfwOnlyBadge`: the generator picker
- * (real `BaseModelListContent` over the real ecosystem display items), the base model filter
+ * (real `BaseModelListContent` over the real catalogue surfaces), the base model filter
  * (`BaseModelFilterSelect`, which the Models and Images dropdowns both render) and the search
  * refinement list (real `SearchableMultiSelectRefinementList`, instantsearch stubbed; the search
  * pages pass it `renderBaseModelOption`, which nothing here checks). The model
@@ -40,13 +40,13 @@ const { BaseModelListContent } = await import('~/components/generation_v2/inputs
 const { SearchableMultiSelectRefinementList } = await import(
   '~/components/Search/CustomSearchComponents'
 );
-const {
-  baseModelSelectData,
-  ecosystemByKey,
-  getEcosystemDisplayItems,
-  matureRestrictedBaseModels,
-} = await import('~/shared/constants/basemodel.constants');
-const { getWorkflowsForEcosystem } = await import('~/shared/generation/config/workflows');
+const { baseModelSelectData, matureRestrictedBaseModels } = await import(
+  '~/shared/constants/basemodel.constants'
+);
+const { getSurfaces } = await import('@civitai/shared/basemodel2');
+const { getDefaultBaseModelForWorkflow, getWorkflowsFor } = await import(
+  '~/shared/generation/config/workflow-availability'
+);
 
 const RED = { green: false, blue: true, red: false };
 const GREEN = { green: true, blue: false, red: false };
@@ -111,20 +111,16 @@ describe('SfwOnlyBadge', () => {
 });
 
 describe('generator base model picker', () => {
-  // What the picker offers: ecosystems with a dedicated generation workflow (as in BaseModelInput).
-  const hasWorkflow = (id: number) =>
-    getWorkflowsForEcosystem(id).some((w) => w.ecosystemIds.includes(id));
-  const items = getEcosystemDisplayItems().filter((item) =>
-    item.type === 'group'
-      ? (item.ecosystemIds ?? []).some(hasWorkflow)
-      : hasWorkflow(ecosystemByKey.get(item.key)?.id ?? -1)
+  // What the picker offers: surfaces with a base model that has a workflow (as in BaseModelInput).
+  const items = getSurfaces().filter((s) =>
+    s.baseModels.some((b) => getWorkflowsFor(b).some((w) => getDefaultBaseModelForWorkflow(w.id)))
   );
   const renderPicker = () =>
     renderWithProviders(
       <BaseModelListContent
         recentItems={[]}
-        groupedByFamily={[{ familyId: null, familyName: null, items }]}
-        allGroupedByFamily={[{ familyId: null, familyName: null, items }]}
+        groupedByFamily={[{ familyKey: null, familyName: null, items }]}
+        allGroupedByFamily={[{ familyKey: null, familyName: null, items }]}
         onSelect={vi.fn()}
         activeTab="all"
         onTabChange={vi.fn()}
@@ -137,8 +133,8 @@ describe('generator base model picker', () => {
       (b) => b.querySelector('p')?.textContent === name
     );
 
-  // Today Ideogram is the only offered ecosystem whose every base is restricted; SDXL holds SDXL
-  // Turbo but is not. If a new one appears, add it here after checking the badge belongs.
+  // A surface is marked only when every base on it is restricted: SDXL holds SDXL Turbo but is not.
+  // If a new restricted surface appears, add it here after checking the badge belongs.
   test('marks Ideogram and Fibo 2.0 and nothing else on red', async () => {
     renderPicker();
     await expect.element(page.getByText('Ideogram', { exact: true })).toBeInTheDocument();

@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import { cachedFactory, defFamily, defineGraph, rootScope, type Scope } from 'form-graph';
-import { ecosystemByKey, getEcosystemGroupByKey } from '~/shared/constants/basemodel.constants';
-import { resolveCompatibleEcosystem } from './ecosystem-gates';
+import {
+  getDefaultBaseModel,
+  getSurfaceGeneratingBaseModels,
+  getSurfaceKeyFor,
+  resolveBaseModel,
+} from '@civitai/shared/basemodel2';
+import { getSurfaceStates, resolveCompatibleBaseModel } from './surface-gates';
 import { ECOSYSTEM_UNAVAILABLE, gateRefusalText } from '~/shared/generation/gates';
 
 import type { GenerationCtx } from '~/shared/generation/context';
@@ -25,7 +30,7 @@ export type RootCtx = GenerationCtx & {
 };
 
 /** Hub facts every family reads: what the outer graphs already resolved. */
-export type HubCtx = { workflow: string; ecosystem: string };
+export type HubCtx = { workflow: string; surface: string; baseModel: string };
 
 /** Everything upstream of a family graph: the generation ctx plus hub ctx. */
 export type FamilyExt = GenerationCtx & HubCtx;
@@ -186,13 +191,12 @@ export function makeTextBlock(
 }
 
 /**
- * The per-family persistence bucket:
- * grouped ecosystems (wan versions, klein variants) share their group id so
- * settings survive version switches; standalone ecosystems get their own key.
- * Family graphs attach it with `defineGraph({ scope: familyScope })`.
+ * The per-family persistence bucket: the surface, so a surface's base models (wan versions, klein
+ * variants) share settings across switches. Family graphs attach it with
+ * `defineGraph({ scope: familyScope })`.
  */
-export function familyScope(ext: { ecosystem: string }): Scope {
-  return getEcosystemGroupByKey(ext.ecosystem)?.id ?? ext.ecosystem;
+export function familyScope(ext: { surface: string }): Scope {
+  return ext.surface;
 }
 
 /**
@@ -203,20 +207,16 @@ export function familyScope(ext: { ecosystem: string }): Scope {
 export function perModelScope(ext: { model?: unknown }): Scope | undefined {
   const id = modelIdOf(ext.model);
   // a RELATIVE segment: appended to the family bucket the graph inherits,
-  // yielding an ['ecosystem', 'model.id'] address; no model -> inherit as-is
+  // yielding a ['surface', 'model.id'] address; no model -> inherit as-is
   return id != null ? [id] : undefined;
 }
 
 /**
- * Runtime-checked narrowing for a multi-ecosystem family's `effectiveEcosystem`
- * emit: the value is one of the family's served keys, typed as their literal
- * union so `GenerationData` discriminates per arm. The fallback can only fire
- * if an unserved ecosystem reached the family — the hub dispatch prevents it.
+ * Runtime-checked narrowing for a family's derived discriminator emit: the value is one of the
+ * family's served keys, typed as their literal union so `GenerationData` discriminates per arm.
+ * The fallback can only fire if an unserved key reached the family — the hub dispatch prevents it.
  */
-export function narrowEcosystem<const E extends readonly string[]>(
-  served: E,
-  value: string
-): E[number] {
+export function narrowKey<const E extends readonly string[]>(served: E, value: string): E[number] {
   return (served.includes(value) ? value : served[0]) as E[number];
 }
 
@@ -231,16 +231,16 @@ export function modelIdOf(model: unknown): number | undefined {
   return undefined;
 }
 
-/** The standard family resources field: this ecosystem, the ctx limit. */
+/** The standard family resources field: this base model, the ctx limit. */
 export const familyResources = ({ _ext }: { _ext: FamilyExt }) =>
-  resourcesDef({ ecosystem: _ext.ecosystem, limit: _ext.limits.maxResources });
+  resourcesDef({ baseModel: _ext.baseModel, limit: _ext.limits.maxResources });
 
 /**
  * A slider remembered per MODEL VERSION (the turbo-variant refinement) — the
  * one shape every distilled/base family repeats for cfgScale/steps.
  */
 export function perModelSlider(opts: Parameters<typeof sliderDef>[0]) {
-  return ({ _ext }: { _ext: { ecosystem: string; model?: unknown } }) => ({
+  return ({ _ext }: { _ext: { baseModel: string; model?: unknown } }) => ({
     ...sliderDef(opts),
     scope: perModelScope(_ext),
   });
@@ -271,51 +271,113 @@ export const textBlock = makeTextBlock();
 export const promptOnlyTextBlock = makeTextBlock({ negativePrompt: false });
 
 /**
- * The per-output hubs' `ecosystem` field schemas, memoized on what they
- * actually depend on — the workflow (`correct` redirects unsupported
- * selections) and the hidden/disabled/usable sets (the output refuses the
- * first two, `correct` redirects into the third). Unmemoized these rebuilt
- * every pass, the single hottest schema on the keystroke path. Meta and the
- * default stay per-pass at the call site.
+ * The per-output hubs' `baseModel` field schemas, memoized on what they actually depend on — the
+ * workflow and the usable surfaces (`correct` redirects into them), and the gated base models (the
+ * input drops hidden ones, the output refuses both). Unmemoized these rebuilt every pass, the
+ * single hottest schema on the keystroke path. Meta and the default stay per-pass in `baseModelDef`.
  */
-export const ecosystemFieldSchemas = cachedFactory(function ecosystemFieldSchemas(
+const baseModelFieldSchemas = cachedFactory(function baseModelFieldSchemas(
   workflow: string,
-  hiddenEcosystems: readonly string[],
-  disabled: readonly { key: string; message?: string }[],
-  usableEcosystems: readonly string[]
+  hiddenBaseModels: readonly string[],
+  disabledBaseModels: readonly { key: string; message?: string }[],
+  usableSurfaces: readonly string[]
 ) {
-  const hiddenSet = new Set(hiddenEcosystems);
-  const disabledRefusals = new Map(
-    disabled.map((e) => [e.key, gateRefusalText(ECOSYSTEM_UNAVAILABLE, e.message)])
-  );
+  const hidden = new Set(hiddenBaseModels);
+  const refusals = new Map<string, string>(hiddenBaseModels.map((b) => [b, ECOSYSTEM_UNAVAILABLE]));
+  for (const { key, message } of disabledBaseModels)
+    refusals.set(key, gateRefusalText(ECOSYSTEM_UNAVAILABLE, message));
   return {
     input: z
       .string()
       .optional()
       .transform((v) => {
-        if (!v) return undefined;
-        // Hidden values are dropped at the boundary so a stale stored value
-        // falls back to the default; disabled/memberOnly are kept so the
-        // picker can explain them, and refused on output. An unknown key
-        // would have no member graph — it falls to the default too.
-        if (!ecosystemByKey.has(v) || hiddenSet.has(v)) return undefined;
-        return v;
+        const baseModel = resolveBaseModel(v);
+        // Hidden values are dropped at the boundary so a stale stored value falls back to the
+        // default; disabled/memberOnly are kept so the picker can explain them, and refused on
+        // output. A base model on no surface falls to the default too.
+        if (!baseModel || hidden.has(baseModel) || !getSurfaceKeyFor(baseModel)) return undefined;
+        return baseModel;
       }),
-    output:
-      hiddenSet.size || disabledRefusals.size
-        ? z.string().superRefine((v, ctx) => {
-            const refusal = hiddenSet.has(v) ? ECOSYSTEM_UNAVAILABLE : disabledRefusals.get(v);
-            if (refusal) ctx.addIssue({ code: 'custom', message: refusal });
-          })
-        : z.string(),
-    // This used to be an effect keyed on `workflow`, so a one-shot parse that
-    // supplied `ecosystem` without `workflow` skipped it and failed validation
-    // instead. On the field it runs whatever the caller sent.
+    output: refusals.size
+      ? z.string().superRefine((v, ctx) => {
+          const refusal = refusals.get(v);
+          if (refusal) ctx.addIssue({ code: 'custom', message: refusal });
+        })
+      : z.string(),
+    // On the field, not an effect keyed on `workflow`: a one-shot parse that omits `workflow` must
+    // still be corrected.
     correct: (value: string) => {
-      const target = resolveCompatibleEcosystem(workflow, value, usableEcosystems);
-      return target === value
-        ? undefined
-        : { value: target, reason: 'ecosystem_workflow_unavailable' };
+      const baseModel = resolveBaseModel(value);
+      // A trusted write naming no base model (a handoff link) would leave the branch no arm.
+      const target = baseModel
+        ? resolveCompatibleBaseModel(workflow, baseModel, usableSurfaces)
+        : resolveBaseModel(usableSurfaces[0]);
+      // A surface stays open while any of its base models is, so a pick can land on a hidden one.
+      const open = target && hidden.has(target) ? openBaseModelOf(target, hidden) : target;
+      if (!open || open === value) return undefined;
+      return { value: open, reason: 'base_model_workflow_unavailable' };
     },
   };
 });
+
+/** The first base model outside `gated` on the surface of `value`: its default, then the others. */
+function openBaseModelOf(value: string, gated: ReadonlySet<string>): string | undefined {
+  const surface = getSurfaceKeyFor(value);
+  if (!surface) return undefined;
+  return [resolveBaseModel(surface), ...getSurfaceGeneratingBaseModels(surface)].find(
+    (b) => b && !gated.has(b)
+  );
+}
+
+/**
+ * A hub's selection: a base model, from the surfaces the workflow offers, stored per output type.
+ * It opens on the output type's default base model (`getDefaultBaseModel`) where the workflow
+ * offers it. The hub branches on its surface (`surfaceDef`), derived from it.
+ */
+export function baseModelDef(ext: RootCtx, mediaType: RootCtx['output']) {
+  const preferred = getSurfaceKeyFor(getDefaultBaseModel(mediaType)) ?? '';
+  const {
+    compatibleSurfaces,
+    hiddenSurfaces,
+    surfaceStates,
+    hiddenBaseModels,
+    disabledBaseModels,
+  } = getSurfaceStates(ext.workflow, ext);
+  const disabledSet = new Set(surfaceStates.map((e) => e.key));
+  const usableSurfaces = disabledSet.size
+    ? compatibleSurfaces.filter((key) => !disabledSet.has(key))
+    : compatibleSurfaces;
+  const defaultSurface = usableSurfaces.includes(preferred)
+    ? preferred
+    : usableSurfaces[0] ?? compatibleSurfaces[0] ?? preferred;
+  return {
+    ...baseModelFieldSchemas(ext.workflow, hiddenBaseModels, disabledBaseModels, usableSurfaces),
+    default:
+      openBaseModelOf(
+        defaultSurface,
+        new Set([...hiddenBaseModels, ...disabledBaseModels.map((b) => b.key)])
+      ) ??
+      resolveBaseModel(defaultSurface),
+    scope: mediaType,
+    meta: { compatibleSurfaces, hiddenSurfaces, surfaceStates, mediaType },
+  };
+}
+
+const SURFACE_INPUT = z.string().optional();
+const SURFACE_OUTPUT = z.string();
+
+/**
+ * The surface a hub branches on, derived from `baseModel`. A field, not a computed, so a family's
+ * own derived `surface` can still take over the wire key. Store writes and adopted defaults skip
+ * validation, so `correct` is what keeps it on the selection.
+ */
+export const surfaceDef = ({ baseModel }: { baseModel?: string }) => {
+  const surface = getSurfaceKeyFor(baseModel) ?? '';
+  return {
+    input: SURFACE_INPUT,
+    output: SURFACE_OUTPUT,
+    default: surface,
+    correct: (value: string | undefined) =>
+      value === surface ? undefined : { value: surface, reason: 'surface_from_base_model' },
+  };
+};

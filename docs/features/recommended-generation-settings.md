@@ -1,8 +1,29 @@
 # Turbo LoRAs and the Turbo picker
 
-> Status: **PR 1 merged (#6350), PR 2 merged (#6463), resource data shape and weight split built on `feat/generation-resource-settings`, unmerged** (2026-10-20). Agreed in the 2026-10-19 sync
-> and refined with Briant the same day. Also covers where the MOSS Turbo toggle's
-> default LoRA lives.
+> Status: **Superseded** (see the banner below). PR 1 (#6350) and PR 2 (#6463) merged; the rest of
+> this page records the design as it shipped.
+
+> **Superseded by the catalogue's accelerators** (`docs/catalogue-integration-plan.md`, steps 1–3),
+> on `feat/weights-lineage-mockup`, unreleased. What changes:
+>
+> - A LoRA names an accelerator kind (`settings.accelerator`: turbo, lightning, hyper, lcm)
+>   with an optional own band (`settings.sampling`). The kinds offered are the catalogue
+>   accelerator rows from the version's base model, not ecosystem opt-ins. A turbo block is still
+>   written beside it until the release settles.
+> - The generator offers one accelerator option on the graphs that mount it (Anima base and
+>   MOSS Image today), wherever the checkpoint's base model has an accelerator row: named by the kind, with a kind choice
+>   where there are several. **No default LoRA**: switching it on opens the picker, and it is on
+>   once a LoRA is chosen. The checkpoint's `settings.generation.turboLora` and the MOSS graph's
+>   default LoRA are removed.
+> - With an accelerator LoRA on, the sliders keep their range, widened where the target base
+>   model's band (Anima Turbo's, MOSS Image Turbo's) reaches past it, and recommend the LoRA's own
+>   band or else the target's. The ecosystem turbo presets no longer apply.
+>
+> The rest of this page records the turbo design as it shipped; its code references (`turbo.ts`,
+> `TurboRow`, the `turboLora` form field, `excludeTurbo`/`turboOnly`, `withExistingTurboLora`,
+> `recommendedGenerationSettingsSchema`) no longer exist. Current code:
+> `src/shared/form-graph/generation/accelerator.ts`, `AcceleratorRow.tsx`, and the picker's
+> `accelerator`/`excludeAccelerators` filter.
 
 ## What was decided
 
@@ -91,7 +112,7 @@
   reindex like any version edit.
 - **`versions.accelerator`** (filterable) holds the version's accelerator LoRA kind,
   ahead of `settings.accelerator` replacing the turbo block: that key where it is
-  set, even to null, otherwise `turbo` for a turbo block (`getVersionAccelerator`).
+  set, even to null, otherwise `turbo` for a turbo block (`getLoraAccelerator`).
   Nothing filters on it yet. `queue-accelerator-models-reindex` queues the models
   whose documents predate it.
 

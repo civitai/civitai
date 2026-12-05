@@ -36,7 +36,7 @@ const expectValid = (store: ReturnType<typeof makeStore>, label: string) => {
 describe('seedance: model switch reshapes resolution options and duration range', () => {
   it('1080p on v2 does not ride onto v2-mini; each model remembers its own', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2vid', ecosystem: 'Seedance', prompt: 'x' });
+    store.set({ workflow: 'txt2vid', baseModel: 'Seedance', prompt: 'x' });
     store.set({ model: { id: seedanceVersionIds.v2, model: { type: 'Checkpoint' } } });
     store.set({ resolution: '1080p' });
 
@@ -50,7 +50,7 @@ describe('seedance: model switch reshapes resolution options and duration range'
 
   it('duration 20 on v2.5 does not ride onto the max-15 models', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2vid', ecosystem: 'Seedance', prompt: 'x' });
+    store.set({ workflow: 'txt2vid', baseModel: 'Seedance', prompt: 'x' });
     store.set({ model: { id: seedanceVersionIds['v2.5'], model: { type: 'Checkpoint' } } });
     store.set({ duration: 20 });
 
@@ -63,7 +63,7 @@ describe('seedance: model switch reshapes resolution options and duration range'
 describe('kling: v4 duration range vs v3', () => {
   it('a 30s duration on v4 does not ride onto v3', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2vid', ecosystem: 'Kling', prompt: 'x' });
+    store.set({ workflow: 'txt2vid', baseModel: 'Kling', prompt: 'x' });
     store.set({ model: { id: klingVersionIds.v4, model: { type: 'Checkpoint' } } });
     store.set({ duration: 30 });
     expectValid(store, 'kling v4');
@@ -77,7 +77,7 @@ describe('kling: v4 duration range vs v3', () => {
 describe('kling: legacy string-enum duration vs v3 number range', () => {
   it('a version switch never leaves the other arm type stranded', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2vid', ecosystem: 'Kling', prompt: 'x' });
+    store.set({ workflow: 'txt2vid', baseModel: 'Kling', prompt: 'x' });
     store.set({ model: { id: klingVersionIds.v1_6, model: { type: 'Checkpoint' } } });
     store.set({ duration: '10' });
     expectValid(store, 'kling legacy');
@@ -96,7 +96,7 @@ describe('kling: legacy string-enum duration vs v3 number range', () => {
 describe('grok video: v1.5 adds 1080p', () => {
   it('a 1080p pick does not ride onto v1.0', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2vid', ecosystem: 'Grok', prompt: 'x' });
+    store.set({ workflow: 'txt2vid', baseModel: 'Grok', prompt: 'x' });
     store.set({ model: { id: grokVersionIds['v1.5'], model: { type: 'Checkpoint' } } });
     store.set({ resolution: '1080p' });
 
@@ -109,7 +109,7 @@ describe('grok video: v1.5 adds 1080p', () => {
 describe('ltx: duration range differs per resolution', () => {
   it('18s at 720p does not ride onto the max-15 1080p', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2vid', ecosystem: 'LTXV23', prompt: 'x' });
+    store.set({ workflow: 'txt2vid', baseModel: 'LTXV 2.3', prompt: 'x' });
     store.set({ duration: 18 });
 
     store.set({ resolution: '1080p' });
@@ -122,10 +122,10 @@ describe('ltx: duration range differs per resolution', () => {
 
   it("v23's slider duration does not ride onto v2's enum", () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2vid', ecosystem: 'LTXV23', prompt: 'x' });
+    store.set({ workflow: 'txt2vid', baseModel: 'LTXV 2.3', prompt: 'x' });
     store.set({ duration: 20 });
 
-    store.set({ ecosystem: 'LTXV2' });
+    store.set({ baseModel: 'LTXV2' });
     expectValid(store, 'ltx v2 enum duration');
   });
 });
@@ -133,11 +133,11 @@ describe('ltx: duration range differs per resolution', () => {
 describe('wan: resolution and duration options differ per version in one family bucket', () => {
   it("2.5's 1080p and 10s do not ride onto 2.2", () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2vid', ecosystem: 'WanVideo-25-T2V', prompt: 'x' });
+    store.set({ workflow: 'txt2vid', baseModel: 'Wan Video 2.5 T2V', prompt: 'x' });
     store.set({ resolution: '1080p', duration: 10 });
     expectValid(store, 'wan 2.5');
 
-    store.set({ ecosystem: 'WanVideo-22-T2V-A14B' });
+    store.set({ baseModel: 'Wan Video 2.2 T2V-A14B' });
     expectValid(store, 'wan after switch');
   });
 });
@@ -145,11 +145,11 @@ describe('wan: resolution and duration options differ per version in one family 
 describe('flux2-klein: base steps range does not ride onto distilled', () => {
   it('steps 30 on Base is not stranded on the max-12 distilled arm', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2img', ecosystem: 'Flux2Klein_9B_base', prompt: 'x' });
+    store.set({ workflow: 'txt2img', baseModel: 'Flux.2 Klein 9B-base', prompt: 'x' });
     store.set({ steps: 30 });
     expectValid(store, 'klein base');
 
-    store.set({ ecosystem: 'Flux2Klein_9B' });
+    store.set({ baseModel: 'Flux.2 Klein 9B' });
     expect(Number(val(store, 'steps'))).toBeLessThanOrEqual(12);
     expectValid(store, 'klein distilled');
   });
@@ -162,12 +162,12 @@ describe('image hub: bogo quantity floor', () => {
       flags: { enhancedCompatibilitySdcpp: true } as GenerationCtx['flags'],
     };
     const store = generationHub.createStore({ ext });
-    store.set({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'x' });
+    store.set({ workflow: 'txt2img', baseModel: 'SDXL 1.0', prompt: 'x' });
     store.set({ quantity: 1 });
     expectValid(store, 'quantity pre-bogo');
 
     // Must be on SDCPP_SUPPORTED_ECOSYSTEMS (the bogo list), and not the starting SDXL.
-    store.set({ ecosystem: 'Flux2Klein_9B' });
+    store.set({ baseModel: 'Flux.2 Klein 9B' });
     expect(Number(val(store, 'quantity'))).toBeGreaterThanOrEqual(2);
     expectValid(store, 'quantity under bogo');
   });
@@ -178,10 +178,10 @@ describe('image hub: bogo quantity floor', () => {
       flags: { enhancedCompatibilitySdcpp: true } as GenerationCtx['flags'],
     };
     const store = generationHub.createStore({ ext });
-    store.set({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'x' });
+    store.set({ workflow: 'txt2img', baseModel: 'SDXL 1.0', prompt: 'x' });
     store.set({ quantity: 1 });
 
-    store.set({ ecosystem: 'ZImageBase' });
+    store.set({ baseModel: 'ZImageBase' });
     expect(Number(val(store, 'quantity'))).toBe(1);
     expectValid(store, 'ZImage quantity');
   });
@@ -190,7 +190,7 @@ describe('image hub: bogo quantity floor', () => {
 describe('grok image: v2 image cap', () => {
   it('7 staged images truncate to 3 on a v2 switch instead of failing max(3)', () => {
     const store = makeStore(EXT);
-    store.set({ workflow: 'img2img:edit', ecosystem: 'Grok', prompt: 'x' });
+    store.set({ workflow: 'img2img:edit', baseModel: 'Grok', prompt: 'x' });
     const img = (i: number) => ({ url: `https://example.com/${i}.png`, width: 512, height: 512 });
     store.set({ model: { id: grokVersionIds['v1.5'], model: { type: 'Checkpoint' } } });
     store.set({ images: [1, 2, 3, 4, 5].map(img) });

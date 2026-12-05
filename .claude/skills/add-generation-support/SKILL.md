@@ -168,8 +168,8 @@ version-to-model-string mapping.
 
 #### 5d. Register the graph
 
-Add it to that modality's `hub.graph.ts` as a `branch` arm — `[['<Name>'], <name>]` — placed with
-its family grouping.
+Add it to that modality's `hub.graph.ts` as a `branch` arm — `[['<Name>'], <name>]`, where `<Name>` is
+the surface key — placed with its family grouping.
 
 #### 5e. Create the handler file
 
@@ -181,9 +181,9 @@ import type { <EcosystemSpecificInputType>Writable } from '@civitai/orchestratio
 import { removeEmpty } from '~/utils/object-helpers';
 import { <name>VersionIds } from '~/shared/form-graph/generation/<modality>/<name>.graph';
 import { defineHandler } from '../handlers/handler-factory';
-import { resourcesToLoras, type EcosystemData } from './types';
+import { resourcesToLoras, type SurfaceData } from './types';
 
-export const create<Name>Input = defineHandler<EcosystemData<'<Name>'>, [<StepTemplateType>Writable]>(
+export const create<Name>Input = defineHandler<SurfaceData<'<Name>'>, [<StepTemplateType>Writable]>(
   (data, ctx) => {
     if (!data.aspectRatio) throw new Error('Aspect ratio is required');
 
@@ -218,10 +218,22 @@ case '<Name>':
   return create<Name>Input(data, handlerCtx);
 ```
 
-### 6. Typecheck
+### 6. Re-render the catalogue
+
+The catalogue's generation rows (support, default checkpoint, sampling) and `workflow-base-models.ts` are rendered from the constants, the trainers and these graphs. Re-render after the graph and workflow config are in place, then check the defaults it wrote:
+
+```bash
+pnpm exec tsx scripts/catalogue/render-explicit-catalogue.ts
+pnpm run prettier:write
+```
+
+A re-render keeps a generation row's `defaultFor`, and its `defaultVersionId` where the base model shares its ecosystem. A base model alone in its ecosystem always takes the ecosystem's default from `ecosystemSettings`, so change that default in the constants, not in `data.ts`. A new row takes the ecosystem's default only if it is the ecosystem's first base model; otherwise it has none until you set one in `data.ts`. If the script fails partway, restore `data.ts` and `workflow-base-models.ts` before running it again.
+
+### 7. Typecheck
 
 ```bash
 pnpm run typecheck
+pnpm exec vitest run --project 'unit*' src/shared/utils/__tests__/catalogue-workflow-parity.test.ts src/shared/utils/__tests__/catalogue-sampling-parity.test.ts
 pnpm exec vitest run --project 'unit*' src/server/services/orchestrator/__tests__/form-graph-step-input.test.ts src/server/services/orchestrator/form-graph/__tests__/data-discrimination.test.ts
 ```
 
@@ -231,7 +243,7 @@ If there are errors, iterate until clean. Common failures:
 - **Discriminator value not in union**: verify the key in the modality's `hub.graph.ts` `branch` arm matches the case in `form-graph/index.ts` exactly (case-sensitive).
 - **Graph context missing a key**: the hub's shared fields (`prompt`, `enhancedCompatibility`) expect certain keys — don't redefine them in your ecosystem subgraph.
 
-### 7. Verify in the form (optional but recommended)
+### 8. Verify in the form (optional but recommended)
 
 If a dev server is running (check via the `dev-server` skill), ask the user to:
 - Select the new ecosystem in the form
