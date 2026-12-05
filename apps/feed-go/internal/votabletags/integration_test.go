@@ -42,7 +42,12 @@ func TestIntegrationLookupAndVotes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := superjson.SerializeBuffer(got)
+	// The records as one list value (the writer takes []any, not []superjson.Object).
+	records := make([]any, len(got))
+	for i, o := range got {
+		records[i] = o
+	}
+	b, err := superjson.SerializeBuffer(records)
 	if err != nil {
 		t.Fatal(err)
 	}
