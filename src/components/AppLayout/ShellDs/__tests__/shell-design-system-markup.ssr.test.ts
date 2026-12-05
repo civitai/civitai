@@ -94,7 +94,6 @@ describe('AppFooter server render, shellDesignSystemMarkup ON', () => {
     expect(links).toEqual([
       { text: 'Terms of Service', href: '/content/tos', ...local, ...ds },
       { text: 'Privacy', href: '/content/privacy', ...local, ...ds },
-      { text: 'Remove Intimate Images', href: '/content/take-it-down', ...local, ...ds },
       { text: 'Safety', href: '/safety', ...local, ...ds },
       { text: 'API', href: 'https://developer.civitai.com/', ...blank, ...ds },
       { text: 'Status', href: 'https://status.civitai.com', ...blank, ...ds },
