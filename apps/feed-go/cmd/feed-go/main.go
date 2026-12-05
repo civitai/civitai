@@ -31,6 +31,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/commentv3"
 	"github.com/civitai/civitai/apps/feed-go/internal/config"
 	"github.com/civitai/civitai/apps/feed-go/internal/dbpool"
+	"github.com/civitai/civitai/apps/feed-go/internal/engagedmodels"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
 	"github.com/civitai/civitai/apps/feed-go/internal/flipt"
@@ -1221,6 +1222,9 @@ func run(log *slog.Logger) error {
 		// Node's statement; it writes nothing.
 		ActiveSales:      &activesales.Deps{Cache: packed, Replica: pool},
 		ServeActiveSales: cfg.ServeActiveSales,
+		// user.getEngagedModelsByIds reads the replica with Node's two statements; it writes nothing.
+		EngagedModels:      &engagedmodels.Deps{Replica: pool},
+		ServeEngagedModels: cfg.ServeEngagedModels,
 		// FEED_GO_USER_CREATOR_SERVE_SSR: a page's user.getCreator prefetch, from the same entry.
 		UserCreatorServeSSR: cfg.UserCreatorServeSSR,
 		// FEED_GO_HIDDEN_PREFS_SERVE_SSR: a page's hiddenPreferences.getHidden prefetch, read from the
@@ -1499,6 +1503,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_USER_CREATOR_SERVE_SSR", cfg.UserCreatorServeSSR)
 	log.Info("ssr hiddenPreferences.getHidden", "FEED_GO_HIDDEN_PREFS_SERVE_SSR", cfg.HiddenPrefsServeSSR)
 	log.Info("public model.getActiveSales", "FEED_GO_SERVE_ACTIVE_SALES", cfg.ServeActiveSales)
+	log.Info("public user.getEngagedModelsByIds", "FEED_GO_SERVE_ENGAGED_MODELS", cfg.ServeEngagedModels)
 	log.Info("public model.getResourceSelect", "FEED_GO_RESOURCE_SELECT_SERVE", cfg.ResourceSelectServe,
 		"FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", cfg.ResourceSelectServeOfficialPin,
 		"search configured", rawSearch != nil)

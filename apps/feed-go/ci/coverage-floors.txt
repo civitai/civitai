@@ -24,6 +24,8 @@ internal/commentv3 91
 internal/config 78
 internal/dbpool 95
 internal/devalue 91
+# engagedmodels: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/engagedmodels 85
 internal/evalcapture 91
 internal/evalcorpus 90
 # evalharness measured 91.02% and 90.93% on two CI runs of one tree (one timing-dependent statement
