@@ -15,6 +15,7 @@ import { readModeratorFlags } from '~/server/services/download-link/moderator-re
 import { PROVIDER_FETCHABLE_STATUSES } from '~/server/services/download-link/provider-fetchable';
 import { hasFailedScan } from '~/server/utils/failed-scan';
 import { getPrimaryFile } from '~/server/utils/model-helpers';
+import { isWeightsLockedStorageKey } from '~/server/services/weights-lock.service';
 import {
   getVersionEarlyAccess,
   isModelArchived,
@@ -247,6 +248,13 @@ export async function checkGenerationFetch({
   // A generation job never needs a training dataset.
   if (!file || file.type === 'Training Data') return refuse('not-found');
   if (hasFailedScan(file)) return refuse('failed-scan');
+
+  // The lock protects the bytes, not the row: a file sharing a locked version's url goes only to a
+  // credential allowed locked weights, whichever version it is fetched through.
+  const mayFetchLocked =
+    isProvider && !!principal.credential && mayFetchLockedWeights(principal.credential);
+  if (!mayFetchLocked && (await isWeightsLockedStorageKey(file.url)))
+    return refuse('weights-locked');
 
   // Named against every file on the version, as the download route names it.
   const versionFiles = await read('files', () =>

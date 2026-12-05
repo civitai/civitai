@@ -1,6 +1,7 @@
 import { ownerViewerId } from '~/server/auth/full-user-credential';
 import type { Prisma } from '@prisma/client';
 import { env } from '~/env/server';
+import { isWeightsLockedStorageKey } from '~/server/services/weights-lock.service';
 import type { ComponentFileType, ModelFileType } from '~/server/common/constants';
 import { componentFileTypes } from '~/server/common/constants';
 import { EntityAccessPermission, UploadType } from '~/server/common/enums';
@@ -437,7 +438,7 @@ export const getFileForModelVersion = async ({
   const modelVersion = await readModelVersionForFileViaKysely(kyselyRead, modelVersionId);
 
   if (!modelVersion) return { status: 'not-found' };
-  // Before every exception below.
+  // The lock refuses before any viewer-specific exception (owner, moderator, buyer).
   if (isVersionWeightsLocked(modelVersion) && weightsLockExempt !== 'csam-report')
     return { status: 'downloads-disabled' };
 
@@ -624,6 +625,10 @@ export const getFileForModelVersion = async ({
     file,
     versionFiles,
   });
+  // The lock protects the bytes, not the row: a file sharing a locked version's url is refused on
+  // any version.
+  if (weightsLockExempt !== 'csam-report' && (await isWeightsLockedStorageKey(file.url)))
+    return { status: 'downloads-disabled' };
   try {
     const { url, urlExpiryDate } = await resolveDownloadUrl(file.id, file.url, filename, {
       direct,

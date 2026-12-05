@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import type * as HotReads5 from '~/server/services/hot-reads-5.reads';
 import type * as HotReads6 from '~/server/services/hot-reads-6.reads';
 import type * as PaidAccess from '~/server/services/paid-access.service';
@@ -151,6 +153,12 @@ beforeEach(() => {
   world.paidAccess.clear();
   world.inReview.clear();
   clearGateReadCache();
+  installFakeCacheRedis();
+  // The locked-key read: every file of a weights-locked version.
+  dbMock.dbRead.$queryRaw.mockImplementation((async () =>
+    world.files
+      .filter((f) => (world.versions.get(f.versionId)?.flags ?? 0) & ModelVersionFlag.WeightsLocked)
+      .map(({ url }) => ({ url }))) as never);
 });
 
 describe('a provider is served what generation is served', () => {
@@ -376,6 +384,29 @@ describe('a weights-locked version', () => {
         principal: { kind: 'provider', provider: 'orchestrator', credential: GENERATION_KEY },
       })
     ).toEqual(locked('weights-locked'));
+  });
+
+  // docs/features/weights-lock.md: the lock protects the bytes, not the row.
+  it("refuses an unlocked version's file that shares a locked version's url, except to the generation key", async () => {
+    const lockedId = version({ flags: ModelVersionFlag.WeightsLocked });
+    const shared = version({}, [{ url: `https://bucket/${lockedId}-0.safetensors` }]);
+    expect(await asProvider(shared)).toEqual(locked('weights-locked'));
+    expect(
+      await asProvider(shared, {
+        principal: { kind: 'provider', provider: 'orchestrator', credential: OTHER_PROVIDER_KEY },
+      })
+    ).toEqual(locked('weights-locked'));
+    expect(
+      await checkGenerationFetch({
+        modelVersionId: shared,
+        principal: { id: 1, isModerator: false },
+      })
+    ).toEqual(locked('weights-locked'));
+    expect(
+      await asProvider(shared, {
+        principal: { kind: 'provider', provider: 'orchestrator', credential: GENERATION_KEY },
+      })
+    ).toEqual(locked('ok'));
   });
 
   it('is refused to a user principal, the owner included, and to a public link', async () => {

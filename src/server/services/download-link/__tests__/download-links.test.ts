@@ -3,6 +3,7 @@ import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { rejectCrossSlot } from '~/__tests__/cluster-slots';
@@ -620,6 +621,9 @@ beforeEach(() => {
   world.reads = { version: 0, files: 0 };
   vi.clearAllMocks();
   wireDb();
+  // The weights-locked key set (none here) is read through the cache's packed codec.
+  installFakeCacheRedis();
+  dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
   installFakeRedis();
   mockIsFlipt.mockResolvedValue(true);
   mockModelVersionEvent.mockResolvedValue(true);

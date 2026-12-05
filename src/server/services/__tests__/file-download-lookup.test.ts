@@ -1,6 +1,9 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as DeliveryWorker from '~/utils/delivery-worker';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 // Type-only: erased at runtime, so the dynamic-import warm-up in each describe
 // (which is what keeps the heavy module graph off the per-test timeout) still
 // does the actual loading. Replaces inline `typeof import(...)` annotations,
@@ -108,7 +111,8 @@ vi.mock('~/server/services/paid-access.service', () => ({
 // "genuinely unresolvable URL" case the fix must turn into a 404 (`not-found`),
 // NOT a 500 (`error`).
 const resolveDownloadUrlMock = vi.fn();
-vi.mock('~/utils/delivery-worker', () => ({
+vi.mock('~/utils/delivery-worker', async (importOriginal) => ({
+  ...(await importOriginal<typeof DeliveryWorker>()),
   resolveDownloadUrl: resolveDownloadUrlMock,
 }));
 
@@ -157,6 +161,15 @@ function unpublishedModelVersion(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
 }
+
+// The storage urls of every weights-locked version's files, as the locked-key read returns them.
+let lockedUrls: string[] = [];
+beforeEach(() => {
+  installFakeCacheRedis();
+  lockedUrls = [];
+  dbMock.dbRead.$queryRaw.mockImplementation((async () =>
+    lockedUrls.map((url) => ({ url }))) as never);
+});
 
 const aFile = {
   id: 55,
@@ -1309,7 +1322,7 @@ describe('getFileForModelVersion — a weights-locked version', () => {
 
   it('refuses a moderator, the owner and a member holding a download grant', async () => {
     for (const usageControl of ['Download', 'Generation']) {
-      expect(await statusesFor({ usageControl, flags: 128 })).toEqual([
+      expect(await statusesFor({ usageControl, flags: ModelVersionFlag.WeightsLocked })).toEqual([
         'downloads-disabled',
         'downloads-disabled',
         'downloads-disabled',
@@ -1326,8 +1339,21 @@ describe('getFileForModelVersion — a weights-locked version', () => {
     ]);
   });
 
+  // docs/features/weights-lock.md: the lock protects the bytes, not the row.
+  it("refuses everyone a file of an unlocked version that shares a locked version's url", async () => {
+    lockedUrls = [aFile.url];
+    expect(await statusesFor({ usageControl: 'Download', flags: 0 })).toEqual([
+      'downloads-disabled',
+      'downloads-disabled',
+      'downloads-disabled',
+    ]);
+    expect(resolveDownloadUrlMock).not.toHaveBeenCalled();
+  });
+
   it("serves the CSAM report archiver's fetch, and refuses the same moderator without it", async () => {
-    versionRead.mockResolvedValue(publishedModelVersion({ usageControl: 'Download', flags: 128 }));
+    versionRead.mockResolvedValue(
+      publishedModelVersion({ usageControl: 'Download', flags: ModelVersionFlag.WeightsLocked })
+    );
     const fetchAs = (weightsLockExempt?: 'csam-report') =>
       getFileForModelVersion({
         modelVersionId: 1,

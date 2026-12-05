@@ -52,7 +52,6 @@ type ModelVersionModActivity = {
     | 'review'
     | `trainingData:${'approve' | 'deny'}`
     | 'revokeEarlyAccess'
-    // Written by `setWeightsLocked` itself, with `details: { from, to }`.
     | 'setWeightsLocked';
 };
 
