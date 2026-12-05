@@ -918,15 +918,22 @@ export function listingBody(
  * read, `sharedRead` in `cursor.ts`), every call returns the same sets, so the polls of every
  * subscription share one build and one narrowing per audience (`createReadableMemo`). Only the
  * latest build is held.
+ *
+ * `sign`, when given, signs each build once (`createEntitySigner` in `signing.ts`, which never
+ * rejects); calls during the signing wait for it rather than sign again.
  */
 export function buildEntitiesPerRead(
   readApps: () => Promise<readonly CatalogApp[]>,
-  opts: Parameters<typeof buildEntities>[1]
+  opts: Parameters<typeof buildEntities>[1],
+  sign?: (sets: EntitySets) => Promise<EntitySets>
 ): () => Promise<EntitySets> {
-  let last: { apps: readonly CatalogApp[]; sets: EntitySets } | null = null;
+  let last: { apps: readonly CatalogApp[]; sets: Promise<EntitySets> } | null = null;
   return async () => {
     const apps = await readApps();
-    if (last?.apps !== apps) last = { apps, sets: buildEntities(apps, opts) };
+    if (last?.apps !== apps) {
+      const built = buildEntities(apps, opts);
+      last = { apps, sets: sign ? sign(built).catch(() => built) : Promise.resolve(built) };
+    }
     return last.sets;
   };
 }

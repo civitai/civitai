@@ -308,11 +308,26 @@ export type ResourceConfig = {
   issuers: string[];
 };
 
-export function protectedResourceMetadata(config: ResourceConfig) {
+/** What signing adds to the metadata (`signingPublication` in `signing.ts`). */
+export type SigningMetadataConfig = { resource: string; jwksUri: string };
+
+/**
+ * The protected resource metadata (RFC 9728): the auth extension's fields when a resource is
+ * configured, and the signing extension's (`jwks_uri`, `resource_signing_alg_values_supported`)
+ * when a signing key is. With only signing, `resource` is the signer's own URL.
+ */
+export function protectedResourceMetadata(
+  config: ResourceConfig | undefined,
+  signing?: SigningMetadataConfig
+): Record<string, unknown> {
   return {
-    resource: config.resource,
-    authorization_servers: config.issuers,
-    bearer_methods_supported: ['header'],
+    resource: config?.resource ?? signing?.resource,
+    ...(config
+      ? { authorization_servers: config.issuers, bearer_methods_supported: ['header'] }
+      : {}),
+    ...(signing
+      ? { jwks_uri: signing.jwksUri, resource_signing_alg_values_supported: ['EdDSA'] }
+      : {}),
   };
 }
 

@@ -89,6 +89,16 @@
  *                                  is served on REGISTRY_ADAPTER_METRICS_PORT (default 7132).
  *                                  REGISTRY_ADAPTER_POLICY_TIMEOUT_MS bounds one comparison
  *                                  (default 250). Unset: no comparison and no metrics port
+ *   REGISTRY_ADAPTER_SIGNING_KEY   a base64url 32-byte Ed25519 seed; when set, the `service`
+ *                                  stream's entities are signed (`signing.ts`) and the keys are
+ *                                  served at /.well-known/jwks.json, named by the protected
+ *                                  resource metadata. Unset: nothing is signed. A malformed key, or
+ *                                  a seq store that cannot be reached, sends entities unsigned and
+ *                                  is logged; it never stops the adapter
+ *   REGISTRY_ADAPTER_SIGNING_RETIRED_KEYS
+ *                                  comma-separated base64url 32-byte public keys of rotated-out
+ *                                  signing keys, still listed in the JWKS; a malformed one is
+ *                                  skipped and logged
  *   REGISTRY_ADAPTER_POLICY_ENFORCE "1" (with REGISTRY_ADAPTER_POLICY_URL): a signed-in user's
  *                                  subscription streams the service's audience instead, waiting
  *                                  at most the timeout above, and this source's own on any
@@ -179,6 +189,12 @@ import { DEFAULT_METRICS_PORT, createMetricsServer } from '~/server/registry-ada
 import { createRegistryServer, keepAliveTimeoutFromEnv } from '~/server/registry-adapter/serve';
 import { describeRegionConfig } from '~/server/registry-adapter/request-origin';
 import { createRedisSnapshotStore } from '~/server/registry-adapter/snapshot-store.redis';
+import {
+  createEntitySigner,
+  parseSigningConfig,
+  signingPublication,
+} from '~/server/registry-adapter/signing';
+import { createRedisSigningSeqStore } from '~/server/registry-adapter/signing-seq.redis';
 import { REGISTRY_NAMESPACE } from '~/server/registry-adapter/urn';
 
 function positiveNumber(name: string, fallback: number): number {
@@ -219,6 +235,25 @@ function main() {
     resourceUrl && issuer
       ? { resource: resourceUrl, issuers: [issuer.replace(/\/+$/, '')] }
       : undefined;
+  // Signing never stops the adapter: an unset or malformed key signs nothing (`signing.ts`).
+  const signingConfig = parseSigningConfig(process.env);
+  for (const line of signingConfig.warnings) console.warn('registry-adapter: WARNING:', line);
+  const signingKey = signingConfig.key;
+  const signing = signingKey
+    ? signingPublication(signingKey, signingConfig.retired, resourceUrl)
+    : undefined;
+  console.log(
+    signingKey
+      ? `registry-adapter: signing ON, key ${signingKey.kid} (${signingConfig.retired.length} retired)`
+      : 'registry-adapter: signing off (no usable REGISTRY_ADAPTER_SIGNING_KEY)'
+  );
+  const signer = signingKey
+    ? createEntitySigner({
+        key: signingKey,
+        store: createRedisSigningSeqStore(),
+        log: (line) => console.warn('registry-adapter: WARNING:', line),
+      })
+    : undefined;
   // The region lists in force, so a missing configuration shows in the log; never fatal.
   const regions = describeRegionConfig();
   for (const line of regions.info) console.log('registry-adapter:', line);
@@ -334,11 +369,15 @@ function main() {
   const polling = createPollingAdapter({
     namespace: REGISTRY_NAMESPACE,
     serves: served,
-    read: buildEntitiesPerRead(readApps, {
-      ...entityOptions,
-      listings,
-      onSkip: (reason) => console.warn('registry-adapter:', reason),
-    }),
+    read: buildEntitiesPerRead(
+      readApps,
+      {
+        ...entityOptions,
+        listings,
+        onSkip: (reason) => console.warn('registry-adapter:', reason),
+      },
+      signer?.signSets
+    ),
     store,
     pollMs,
     sleep: abortableSleep,
@@ -457,6 +496,7 @@ function main() {
     onError,
     ...auth,
     onNeverServed,
+    signing,
     keepAliveTimeoutMs: keepAliveTimeoutFromEnv(process.env),
   });
   server.listen(port, () =>
