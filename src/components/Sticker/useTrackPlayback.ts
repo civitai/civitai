@@ -22,13 +22,22 @@ const sameIds = (a: ReadonlySet<number>, b: ReadonlySet<number>) =>
 
 type Ref = (node: HTMLElement | null) => void;
 
+/** A `<video>`, or anything that keeps time like one (the seamless loop player's handle). */
+export type TrackClock = {
+  readonly currentTime: number;
+  addEventListener(type: 'seeked' | 'timeupdate', listener: () => void): void;
+  removeEventListener(type: 'seeked' | 'timeupdate', listener: () => void): void;
+  requestVideoFrameCallback?: HTMLVideoElement['requestVideoFrameCallback'];
+  cancelVideoFrameCallback?: HTMLVideoElement['cancelVideoFrameCallback'];
+};
+
 /**
  * Plays sticker tracks against this video's time; `bindPose(id)` is the ref that lets a track
  * move and fade a placed sticker. Each such sticker gets one paused Web Animation of its track,
  * and the video's time is its clock: playback sets one number per sticker per frame and never
  * renders React. A hidden sticker (`hiddenIds`) is hidden outright as well, so it takes no tap.
  */
-export function useTrackPlayback(imageId: number, video: HTMLVideoElement | null) {
+export function useTrackPlayback(imageId: number, video: TrackClock | null) {
   const { data: tracks } = trpc.placement.getStickerTracks.useQuery(
     { imageId },
     { enabled: !!video, staleTime: 60_000 }
@@ -97,12 +106,10 @@ export function useTrackPlayback(imageId: number, video: HTMLVideoElement | null
     };
 
     let frame = 0;
-    const usesVideoFrames = typeof video.requestVideoFrameCallback === 'function';
+    const requestVideoFrame = video.requestVideoFrameCallback?.bind(video);
     const onFrame = () => {
       update();
-      frame = usesVideoFrames
-        ? video.requestVideoFrameCallback(onFrame)
-        : requestAnimationFrame(onFrame);
+      frame = requestVideoFrame ? requestVideoFrame(onFrame) : requestAnimationFrame(onFrame);
     };
     onFrame();
 
@@ -110,7 +117,7 @@ export function useTrackPlayback(imageId: number, video: HTMLVideoElement | null
     video.addEventListener('seeked', update);
     video.addEventListener('timeupdate', update);
     return () => {
-      if (usesVideoFrames) video.cancelVideoFrameCallback(frame);
+      if (requestVideoFrame) video.cancelVideoFrameCallback?.(frame);
       else cancelAnimationFrame(frame);
       video.removeEventListener('seeked', update);
       video.removeEventListener('timeupdate', update);
