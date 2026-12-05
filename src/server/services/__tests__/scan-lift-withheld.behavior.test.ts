@@ -347,7 +347,12 @@ describe.each(WEBHOOKS)('a scan verdict from $name', (log) => {
 
         const outcome = await scan(log, { ingestion: 'Scanned', nsfwLevel: 2, needsReview: null });
 
-        expect(outcome).toMatchObject({ ingestion: 'Scanned', nsfwLevel: 8, refused: leg });
+        expect(outcome).toMatchObject({
+          ingestion: 'Scanned',
+          nsfwLevel: 8,
+          refused: leg,
+          tightened: { minor: true },
+        });
         expect(await row()).toEqual({ ...before, nsfwLevel: 8, minor: true });
       });
 
@@ -362,6 +367,7 @@ describe.each(WEBHOOKS)('a scan verdict from $name', (log) => {
         const outcome = await scan(log, { ingestion: 'Scanned', nsfwLevel: 16, needsReview: null });
 
         expect(outcome).toMatchObject({ nsfwLevel: 16, refused: leg });
+        expect(outcome.tightened).toBeUndefined();
         expect(await row()).toEqual(before);
       });
     }
@@ -382,8 +388,7 @@ describe.each(WEBHOOKS)('a scan verdict from $name', (log) => {
       pHash: BigInt(42),
     });
 
-    expect(outcome.refused).toBeUndefined();
-    expect(outcome).toMatchObject({ ingestion: 'Pending', nsfwLevel: 0 });
+    expect(outcome).toMatchObject({ ingestion: 'Pending', nsfwLevel: 0, refused: 'unknown' });
     expect(await row()).toEqual(before);
     expect(
       loggingMock.logToAxiom.mock.calls.filter(
@@ -401,6 +406,26 @@ describe.each(WEBHOOKS)('a scan verdict from $name', (log) => {
         'webhooks',
       ],
     ]);
+  });
+
+  it('reports a Scanned image whose withheld read fails as unknown, and none of its lift side effects run', async () => {
+    await holder.db.query(
+      `INSERT INTO "Image" (id, url, "userId", ingestion, "nsfwLevel") VALUES ($1, $2, $3, 'Scanned', 16)`,
+      [IMAGE, URL, OWNER]
+    );
+    await holder.db.exec(shared('a row on its url blocked as CSAM'));
+    const before = await row();
+    holder.failLegRead = true;
+    const image = { id: IMAGE, userId: OWNER, type: 'image', postId: null } as unknown as ScanImage;
+
+    const outcome = await scan(log, { ingestion: 'Scanned', nsfwLevel: 16, needsReview: null });
+    vi.clearAllMocks();
+    await applyIngestionSideEffects({ image, outcome });
+
+    expect(outcome).toMatchObject({ ingestion: 'Scanned', nsfwLevel: 16, refused: 'unknown' });
+    expect(await row()).toEqual(before);
+    // Knights, the New Order queue, review tags and search all go through the database.
+    expect(dbCalls()).toBe(0);
   });
 
   it('still refuses the lift when filling the missing hash fails', async () => {
@@ -449,31 +474,30 @@ describe.each(WEBHOOKS)('a scan verdict from $name', (log) => {
   });
 });
 
-describe('the side effects of a refused scan verdict', () => {
-  const image = {
-    id: IMAGE,
-    userId: OWNER,
-    type: 'image',
-    postId: null,
-  } as unknown as ScanImage;
-  const dbCalls = () =>
-    dbMock.dbWrite.$queryRaw.mock.calls.length +
-    dbMock.dbWrite.$executeRaw.mock.calls.length +
-    dbMock.dbRead.$queryRaw.mock.calls.length;
+const dbCalls = () =>
+  dbMock.dbWrite.$queryRaw.mock.calls.length +
+  dbMock.dbWrite.$executeRaw.mock.calls.length +
+  dbMock.dbRead.$queryRaw.mock.calls.length;
 
-  it('runs none for a refused verdict', async () => {
-    await applyIngestionSideEffects({
-      image,
-      outcome: { ingestion: 'Scanned', blockedFor: null, reviewKey: null, refused: 'on-row' },
-    } as never);
+describe('the side effects of a refused scan verdict', () => {
+  const image = { id: IMAGE, userId: OWNER, type: 'image', postId: 9 } as unknown as ScanImage;
+  const refused = {
+    ingestion: 'Scanned',
+    blockedFor: null,
+    reviewKey: null,
+    refused: 'url-sibling',
+  };
+
+  it('runs none for a refused verdict that changed nothing', async () => {
+    await applyIngestionSideEffects({ image, outcome: refused } as never);
     expect(dbCalls()).toBe(0);
   });
 
-  it('runs them for a verdict that landed (control)', async () => {
+  it('follows a refused verdict that tightened the row into search and its post', async () => {
     await applyIngestionSideEffects({
       image,
-      outcome: { ingestion: 'Scanned', blockedFor: null, reviewKey: null },
-    } as never).catch(() => undefined);
+      outcome: { ...refused, tightened: { minor: true } },
+    } as never);
     expect(dbCalls()).toBeGreaterThan(0);
   });
 });

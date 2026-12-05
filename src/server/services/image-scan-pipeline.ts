@@ -564,9 +564,11 @@ export type ScanOutcome = {
   reviewKey: string | null;
   /** Present only when the image was audited (i.e. not the `blocked` short-circuit). */
   audit?: Awaited<ReturnType<typeof auditScanResults>>;
-  /** The withheld leg that refused this verdict's lift: the row is reported as stored, with only
-   *  the flags and a higher level the verdict adds. */
-  refused?: ModeratorWithheldLeg;
+  /** The withheld leg that refused this verdict's lift (`unknown` when it could not be read): the
+   *  row is reported as stored, with only the flags and a higher level the verdict adds. */
+  refused?: ModeratorWithheldLeg | 'unknown';
+  /** A refused verdict changed the row's level or flags; `minor` when it set the minor flag. */
+  tightened?: { minor: boolean };
 };
 
 /** The `needsReview` a skipped verdict leaves: it fills only an empty one. */
@@ -666,13 +668,15 @@ async function withheldLegOfSkippedLift(imageId: number, skippedOtherwise: Prism
       blockedFor: string | null;
       nsfwLevel: number;
       needsReview: string | null;
+      minor: boolean;
+      poi: boolean;
     }[]
   >`
     SELECT CASE WHEN ${skippedOtherwise} THEN NULL ELSE (
         SELECT ${Prisma.raw(moderatorWithheldLegSql('i', { csamReview: false }))}
         FROM (SELECT "Image".*) i
       ) END AS leg,
-      ingestion, "blockedFor", "nsfwLevel", "needsReview"
+      ingestion, "blockedFor", "nsfwLevel", "needsReview", minor, poi
     FROM "Image" WHERE id = ${imageId}
   `.catch(() => null);
   if (row === null) return null;
@@ -982,7 +986,13 @@ export async function resolveScanOutcome({
     // A refused verdict still takes what only tightens: the flags, and a higher level on a rated,
     // unlocked row (an unrated row stays out of every feed until it is rated).
     const [tightened] = await dbWrite.$queryRaw<
-      { ingestion: ImageIngestionStatus; blockedFor: string | null; nsfwLevel: number }[]
+      {
+        ingestion: ImageIngestionStatus;
+        blockedFor: string | null;
+        nsfwLevel: number;
+        minor: boolean;
+        poi: boolean;
+      }[]
     >`
       UPDATE "Image" SET
         "minor" = "minor" OR ${(toUpdate.minor as boolean) ?? false},
@@ -990,7 +1000,7 @@ export async function resolveScanOutcome({
         "nsfwLevel" = CASE WHEN "nsfwLevelLocked" OR "nsfwLevel" = 0 THEN "nsfwLevel"
           ELSE GREATEST("nsfwLevel", ${scanLevel}::int) END
       WHERE id = ${image.id}
-      RETURNING ingestion, "blockedFor", "nsfwLevel"
+      RETURNING ingestion, "blockedFor", "nsfwLevel", minor, poi
     `.catch((error: Error) => {
       logToAxiom({
         type: 'error',
@@ -1001,12 +1011,15 @@ export async function resolveScanOutcome({
       return [];
     });
     const row = tightened ?? refusal;
+    const changed =
+      row.nsfwLevel !== refusal.nsfwLevel || row.minor !== refusal.minor || row.poi !== refusal.poi;
     return {
       ingestion: row.ingestion,
       nsfwLevel: row.nsfwLevel,
       blockedFor: row.blockedFor,
       reviewKey: refusal.needsReview,
       refused: refusal.leg,
+      ...(changed && { tightened: { minor: row.minor && !refusal.minor } }),
     };
   }
   if (!blocking && rowsWritten === 0) {
@@ -1064,6 +1077,15 @@ export async function resolveScanOutcome({
       toUpdate.blockedFor = kept.blockedFor;
       toUpdate.nsfwLevel = scanLevel = kept.nsfwLevel;
     }
+    // The row may be withheld: it is reported as it stands, and nothing that follows a lift runs.
+    if (refusal === null)
+      return {
+        ingestion: toUpdate.ingestion as ImageIngestionStatus,
+        nsfwLevel: toUpdate.nsfwLevel as number,
+        blockedFor: (toUpdate.blockedFor as string | null) ?? null,
+        reviewKey: image.needsReview,
+        refused: 'unknown',
+      };
   }
   if (!blocking && rowsWritten && hasBlockMarker(image))
     await queueCdnAccessSyncWhen(
@@ -1545,8 +1567,12 @@ export async function applyIngestionSideEffects({
   image: ScanImage;
   outcome: ScanOutcome;
 }) {
-  // A refused lift changed nothing to follow.
-  if (outcome.refused) return;
+  if (outcome.refused) {
+    // A refused verdict that raised the level or set a flag is followed into search, its post and the
+    // documents showing it; nothing that follows a lift runs.
+    if (outcome.tightened) await followRefusedTightening(image, outcome.tightened);
+    return;
+  }
   if (image.type === MediaType.image && image.postId == null) await rerateSongOfCover(image.id);
 
   // handle blocked image updates
@@ -1650,6 +1676,22 @@ export async function applyIngestionSideEffects({
       }
     }
   }
+}
+
+async function followRefusedTightening(image: ScanImage, { minor }: { minor: boolean }) {
+  await queueImageSearchIndexUpdate({
+    ids: [image.id],
+    action: SearchIndexUpdateQueueAction.Update,
+  });
+  if (image.postId) {
+    await updatePostNsfwLevel(image.postId);
+    await bustCachesForPosts(image.postId);
+  }
+  if (!minor) await queueArticlesAndComicsForImages([image.id]);
+  await queueDocumentsForImageMinorChanges({
+    levelImageIds: [image.id],
+    ...(minor && { minorImageIds: [image.id] }),
+  });
 }
 
 const KONO_NSFW_SAMPLING_RATE = 0.3; // 30%
