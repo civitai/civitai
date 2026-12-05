@@ -71,9 +71,21 @@ describe('review-vector-purge job', () => {
       SELECT id, 9, 'open', 'key-' || id FROM generate_series(1, 5) AS id;
     `);
     const { kyselyWrite } = await import('~/server/db/kyselyDb');
-    expect(await purgeReviewVectors(kyselyWrite, 2)).toEqual({ expired: 0, ownerDeleted: 5 });
+    // Counts transactions, one per batch: 2 + 2 + 1 rows is three, where an unbounded batch is two.
+    let transactions = 0;
+    const counted = new Proxy(kyselyWrite, {
+      get(target, prop) {
+        if (prop === 'transaction') transactions++;
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    expect(await purgeReviewVectors(counted, 2)).toEqual({ expired: 0, ownerDeleted: 5 });
+    expect(transactions).toBe(3);
     const keys = await pg.db.query(`SELECT key FROM "ReviewVectorBlobDeletion"`);
     expect(keys.rows).toHaveLength(5);
+    const day = await pg.db.query(`SELECT counts FROM "ReviewVectorDay"`);
+    expect(day.rows).toEqual([{ counts: { 'owner-deleted': 5 } }]);
   });
 
   it('skips while the migration is not applied', async () => {
