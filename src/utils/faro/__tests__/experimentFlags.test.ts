@@ -55,6 +55,19 @@ describe('buildRumExperimentAttributes', () => {
     expect(off.exp_feed_go_transport_remix_cards).toBe('false');
   });
 
+  it('carries the notification-counts transport cohort under its exact Loki field name', () => {
+    // A wire string: the notification counts' Go-vs-Node RUM comparison splits on
+    // `session_attr_exp_feed_go_transport_check_notifications`. Its own flag, independent of the others.
+    const on = buildRumExperimentAttributes({
+      feedGoTransportCheckNotifications: true,
+      feedGoTransportVotableTags: false,
+    });
+    expect(on.exp_feed_go_transport_check_notifications).toBe('true');
+    expect(on.exp_feed_go_transport_votable_tags).toBe('false');
+    const off = buildRumExperimentAttributes({ feedGoTransportVotableTags: true });
+    expect(off.exp_feed_go_transport_check_notifications).toBe('false');
+  });
+
   it('carries the image-tags transport cohort under its exact Loki field name', () => {
     // A wire string: the image tags' Go-vs-Node RUM comparison splits on
     // `session_attr_exp_feed_go_transport_votable_tags`. Its own flag, independent of the others.

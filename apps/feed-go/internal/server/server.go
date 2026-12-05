@@ -27,6 +27,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/apipolicy"
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
+	"github.com/civitai/civitai/apps/feed-go/internal/checknotifications"
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/commentv3"
 	"github.com/civitai/civitai/apps/feed-go/internal/config"
@@ -222,7 +223,17 @@ type Server struct {
 	// HostPrimaries is each color's SERVER_DOMAIN_<COLOR> (config.HostPrimaries): the board color of
 	// image.getInfinite's `newCreators` reads it.
 	HostPrimaries map[string]string
-	RegionRules   []browsing.RegionRule
+	// GenerationData reads GenerationDataLoginFlag per host color (gendata.go). While it is on, a
+	// signed-out image.getInfinite answers without `metaSelect` and a served `/api/v1/images?withMeta=
+	// true` is counted against V1MetaRate; while it is unknown, either request is handed back. nil
+	// (no FLIPT_URL): the flag reads off, and nothing changes.
+	GenerationData *GenerationDataGate
+	// V1MetaRate is the cache cluster the `images-meta` rate-limit windows live on (chargeV1Meta);
+	// V1MetaRateKeyPrefix is prefixCacheKey's namespace (CACHE_KEY_NAMESPACE + ":", empty in
+	// production). nil while the flag is on: every `withMeta=true` request is handed back.
+	V1MetaRate          V1MetaCounter
+	V1MetaRateKeyPrefix string
+	RegionRules         []browsing.RegionRule
 	// RegionBlockRules is REGION_BLOCK_CONFIG (config.RegionBlockRules): a public request from a region
 	// on it is the app's 451, answered here with AnswerRegionBlocked, else handed to the route's
 	// fallback, where applyApiRequestPolicy answers it.
@@ -508,6 +519,19 @@ type Server struct {
 	// the public route. Off, every request there is the `placement-space-off` fallback (proxied to the
 	// Node app) before anything is computed or a serve slot taken.
 	ServePlacementSpace bool
+	// CheckNotifications serves the public `user.checkNotifications` route with ServeCheckNotifications
+	// (checknotifications.go); nil (or no Notifications client or Replica) = every request there is the
+	// `check-notifications-unconfigured` fallback.
+	CheckNotifications *checknotifications.Deps
+	// ServeCheckNotifications is FEED_GO_SERVE_CHECK_NOTIFICATIONS (default off): compute
+	// `user.checkNotifications` on the public route. Off, every request there is the
+	// `check-notifications-off` fallback (proxied to the Node app) before anything is computed or a serve
+	// slot taken.
+	ServeCheckNotifications bool
+	// MysteryBoxReader and UserMenuV2Reader read the `mystery-box` and `user-menu-v2` flags per viewer
+	// (user.checkNotifications' box and prize counts); nil = every request there is handed back.
+	MysteryBoxReader UserFlagReader
+	UserMenuV2Reader UserFlagReader
 	// HiddenPrefs answers `hiddenPreferences.getHidden` on the SSR serve endpoint with HiddenPrefsServeSSR
 	// (hiddenprefs.go); nil (or no Cache) = every request there is `hidden-prefs-unconfigured`.
 	HiddenPrefs *hiddenprefs.Deps
@@ -902,6 +926,8 @@ type Server struct {
 	computeDonationGoalFn func(context.Context, *http.Request) (*computed, error)
 	// computePlacementSpaceFn replaces computePlacementSpace (tests only).
 	computePlacementSpaceFn func(context.Context, *http.Request) (*computed, error)
+	// computeCheckNotificationsFn replaces computeCheckNotifications (tests only).
+	computeCheckNotificationsFn func(context.Context, *http.Request) (*computed, error)
 	// computeHiddenPrefsFn replaces computeHiddenPrefs (tests only).
 	computeHiddenPrefsFn func(context.Context, *http.Request) (*computed, error)
 	// computeRemixVisibilityFn replaces computeRemixVisibility (tests only).
@@ -975,6 +1001,9 @@ type computed struct {
 	// served_empty and result match_empty, so the per-served-call CPU and the match rate cover only
 	// answers that did the work.
 	trivial bool
+	// v1Meta: a `/api/v1/images?withMeta=true` answer computed while generationDataRequiresLogin is on,
+	// to be counted against the `images-meta` limit before it is written (chargeV1Meta); nil otherwise.
+	v1Meta *v1MetaCharge
 	// viewerClass is the sample's viewer class when the endpoint reports one (model-associated:
 	// modelfeed.ViewerClasses; the tRPC feeds: FeedViewerClasses); "" = not reported. The body's
 	// comparison result, and the headers' for the tRPC feeds, are also counted under it.
@@ -1154,6 +1183,15 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 		return feed.InfiniteRequest{}, nil, false, err
 	}
 	authorized := user != nil && !user.Banned
+	if in.MetaSelect {
+		// generationDataRequiresLogin (imageFeedInputForViewer): a signed-out viewer reads the page
+		// without `metaSelect` while the flag is on; a banned session is decided by Node.
+		keep, err := infiniteMetaSelect(s.generationDataStateFor(r.Host), authorized, user != nil && user.Banned)
+		if err != nil {
+			return feed.InfiniteRequest{}, nil, false, err
+		}
+		in.MetaSelect = keep
+	}
 	isModerator := authorized && user.IsModerator
 	color := s.Hosts.ColorOf(r.Host)
 	restricted := regionMatches(s.RegionRules, r)
@@ -1376,6 +1414,16 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 		// nextPage is gone (v1ModelsHost). A Node sample is rebuilt in origin form.
 		return nil, fallback.New("v1-host")
 	}
+	// generationDataRequiresLogin: `withMeta` stays, but while the flag is on a served signed-out
+	// request is counted against the `images-meta` limit (its window read here, before the page;
+	// counted by chargeV1Meta once the answer is written); anything the anonymous answer cannot decide
+	// is handed back (v1MetaDecision).
+	metaCharged := false
+	if serving && in.WithMeta {
+		if metaCharged, err = s.v1MetaDecision(ctx, r, user); err != nil {
+			return nil, err
+		}
+	}
 	var viewer *feed.Viewer
 	viewerUsername := ""
 	sessionUserID := 0
@@ -1400,8 +1448,13 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 	}
 	// A header with no token part that reads as nobody is classed as a credential with no session
 	// (its answer carries the credentialed headers); a cookie's user is classed as that session.
-	return &computed{payload: buf.Bytes(), buf: buf, trivial: ans.Trivial,
-		viewerClass: v1ImagesViewerClass(user, apiKey || (keyNone && user == nil), full, verifiedCrawler(r))}, nil
+	c := &computed{payload: buf.Bytes(), buf: buf, trivial: ans.Trivial,
+		viewerClass: v1ImagesViewerClass(user, apiKey || (keyNone && user == nil), full, verifiedCrawler(r))}
+	if metaCharged {
+		// Counted by the public route once it answers (serveV1ImagesLabelled), never by a probe.
+		c.v1Meta = &v1MetaCharge{user: user}
+	}
+	return c, nil
 }
 
 // v1ImagesSessionUser is the images route's session read for a request with no API credential (or,

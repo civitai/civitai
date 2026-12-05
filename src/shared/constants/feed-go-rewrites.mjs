@@ -20,6 +20,7 @@ export const FEED_GO_REWRITE_PROCEDURES = [
   'storyline.getForPosts',
   'placement.getStickerPlacementsAndCounts',
   'tag.getVotableTags',
+  'user.checkNotifications',
   'user.getEngagedModelsByIds',
   'placement.getSpace',
 ];
