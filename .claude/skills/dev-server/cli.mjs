@@ -60,7 +60,9 @@ const serverScript = resolve(daemonHome.skillDir, 'scripts/daemon.mjs');
  */
 function drainThenExit(code) {
   let pending = 2;
-  const done = () => { if (--pending === 0) process.exit(code); };
+  const done = () => {
+    if (--pending === 0) process.exit(code);
+  };
   process.stdout.write('', done);
   process.stderr.write('', done);
   // Safety: if neither callback fires within 500ms (unlikely but makes the bug unreproducible
@@ -466,7 +468,9 @@ function resolveWorktreeArg(worktreeArg) {
   if (!isDir) {
     console.error(`Error: "${worktreeArg}" is not a directory.`);
     console.error(`Usage: app <name> [status|start|stop|restart|logs] [worktree]`);
-    console.error(`The positional on an app command is a worktree path — there is no "since" here.`);
+    console.error(
+      `The positional on an app command is a worktree path — there is no "since" here.`
+    );
     process.exit(1);
   }
   return resolved;
@@ -489,7 +493,9 @@ async function cmdApp(name, subcmd, worktreeArg) {
     }
     for (const app of result.data.apps) {
       const state = app.ready ? 'ready' : app.status;
-      console.log(`${app.name.padEnd(16)} ${state.padEnd(9)} ${app.url.padEnd(24)} ${app.worktree}`);
+      console.log(
+        `${app.name.padEnd(16)} ${state.padEnd(9)} ${app.url.padEnd(24)} ${app.worktree}`
+      );
       if (app.lastError) console.log(`${' '.repeat(16)} ${app.lastError}`);
     }
     return;
@@ -734,7 +740,9 @@ async function resolveSession(sessionId) {
   if (sessionId) {
     const found = sessions.find((s) => s.id === sessionId);
     if (!found) {
-      console.error(`No session ${sessionId}. Known: ${sessions.map((s) => s.id).join(', ') || 'none'}`);
+      console.error(
+        `No session ${sessionId}. Known: ${sessions.map((s) => s.id).join(', ') || 'none'}`
+      );
       process.exit(1);
     }
     return found;
@@ -803,8 +811,11 @@ async function cmdProbe(rest) {
   await ensureDaemon();
   const { probe, formatProbe, normalizeRoute } = await import('./scripts/probe.mjs');
 
-  rejectUnknownFlags(rest, ['--route', '--session', '--port', '--timeout', '--json'],
-    'probe [route] [--route /x] [--session id] [--port n] [--timeout ms] [--json]');
+  rejectUnknownFlags(
+    rest,
+    ['--route', '--session', '--port', '--timeout', '--json'],
+    'probe [route] [--route /x] [--session id] [--port n] [--timeout ms] [--json]'
+  );
   // Two routes given, one silently discarded, is the same class of quiet wrong answer as the rest
   // of this function.
   if (stringFlag(rest, '--route') && positionalArgs(rest)[0]) {
@@ -862,11 +873,17 @@ async function cmdUnwedge(rest) {
   // group that was not named — so a session deliberately started `--dev db` could come back up on
   // the PRODUCTION database, with nothing but a mode summary scrolling past to say so.
   const groups = Object.entries(session.envModes || {});
-  const prod = groups.filter(([, m]) => m === 'prod').map(([g]) => g).join(',');
+  const prod = groups
+    .filter(([, m]) => m === 'prod')
+    .map(([g]) => g)
+    .join(',');
   // `m === 'dev'`, NOT `m !== 'prod'`. getStatus() also reports `base` — a group with no section
   // for the chosen mode, which the resolver deliberately tolerates. Naming one on a flag turns that
   // tolerated case into a throw, and this runs AFTER the purge, so the session is already down.
-  const dev = groups.filter(([, m]) => m === 'dev').map(([g]) => g).join(',');
+  const dev = groups
+    .filter(([, m]) => m === 'dev')
+    .map(([g]) => g)
+    .join(',');
 
   console.log(`Stopping ${session.id} (${session.branch}) on port ${session.port}...`);
   const stopped = await daemonRequest(`/sessions/${session.id}`, { method: 'DELETE' });
@@ -880,7 +897,9 @@ async function cmdUnwedge(rest) {
   try {
     purged = purgeDistDir(session.worktree, session.distDir);
   } catch (err) {
-    console.error(`${err.message}\nThe session is stopped; start it again with: cli.mjs start ${session.worktree}`);
+    console.error(
+      `${err.message}\nThe session is stopped; start it again with: cli.mjs start ${session.worktree}`
+    );
     process.exit(1);
   }
   console.log(
@@ -1109,8 +1128,8 @@ Commands:
                       [--saturating <n>] how many box-hungry runs may share the machine
                       [--light <n>] how many cheap runs may sit beside them
                       [--cache off|shadow|on] result cache: on skips unchanged tests
-  wt stale            List worktrees whose PR merged (read-only)
-  wt rm <path>        Remove a worktree safely (unlinks junctions first)
+  wt stale            List removable worktrees and reasons others are kept (read-only)
+  wt rm <path>        Remove an unlocked worktree safely (unlinks junctions first)
                       [--stop-server] [--force]
 `);
     if (command) {

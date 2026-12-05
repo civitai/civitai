@@ -19,9 +19,11 @@ import {
   daemonHeldFrom,
   describePrRows,
   describePrune,
+  inspect,
   keepReasons,
   partitionStale,
   prStatus,
+  prStatuses,
   tipIsIn,
   worktreesRootOf,
 } from './worktree.mjs';
@@ -34,26 +36,60 @@ let failures = 0;
 function check(name, actual, expected) {
   const pass = actual === expected;
   if (!pass) failures++;
-  console.log(`${pass ? 'PASS' : 'FAIL'}  ${name}\n        got=${JSON.stringify(actual)}\n       want=${JSON.stringify(expected)}`);
+  console.log(
+    `${pass ? 'PASS' : 'FAIL'}  ${name}\n        got=${JSON.stringify(actual)}\n       want=${JSON.stringify(expected)}`
+  );
 }
 
 const TIP = 'a'.repeat(40);
 const own = (r) => ({ isCrossRepository: false, headRefOid: TIP, ...r });
 const holdsTip = (sha) => sha === TIP;
 
-check('merged PR', describePrRows([own({ number: 4321, state: 'MERGED' })], holdsTip).label, 'PR #4321 merged');
-check('merged PR carries the number', describePrRows([own({ number: 4321, state: 'MERGED' })], holdsTip).merged, 4321);
+check(
+  'merged PR',
+  describePrRows([own({ number: 4321, state: 'MERGED' })], holdsTip).label,
+  'PR #4321 merged'
+);
+check(
+  'merged PR carries the number',
+  describePrRows([own({ number: 4321, state: 'MERGED' })], holdsTip).merged,
+  4321
+);
 
 // The four cases that used to collapse into one string. Each must differ from the others.
-check('open PR', describePrRows([own({ number: 99, state: 'OPEN', isDraft: false })], holdsTip).label, 'PR #99 still OPEN');
-check('draft PR', describePrRows([own({ number: 99, state: 'OPEN', isDraft: true })], holdsTip).label, 'PR #99 still OPEN (draft)');
-check('closed unmerged', describePrRows([own({ number: 12, state: 'CLOSED' })], holdsTip).label, 'PR #12 closed WITHOUT merging');
+check(
+  'open PR',
+  describePrRows([own({ number: 99, state: 'OPEN', isDraft: false })], holdsTip).label,
+  'PR #99 still OPEN'
+);
+check(
+  'draft PR',
+  describePrRows([own({ number: 99, state: 'OPEN', isDraft: true })], holdsTip).label,
+  'PR #99 still OPEN (draft)'
+);
+check(
+  'closed unmerged',
+  describePrRows([own({ number: 12, state: 'CLOSED' })], holdsTip).label,
+  'PR #12 closed WITHOUT merging'
+);
 check('gh found none', describePrRows([], holdsTip).label, 'gh found no PR for this branch');
 // `gh` flips accounts on this box and an unprivileged account answers []. The empty case must not
 // claim no PR EXISTS, because deleting a tree on the strength of that is the expensive mistake.
-check('and it does not claim none exists', describePrRows([], holdsTip).label.includes('no PR for'), true);
-check('a row with no number', describePrRows([own({ state: 'CLOSED' })], holdsTip).label, 'PR of unknown number closed WITHOUT merging');
-check('gh returned a non-array', describePrRows(null).label, 'PR state unknown (gh returned unparseable JSON)');
+check(
+  'and it does not claim none exists',
+  describePrRows([], holdsTip).label.includes('no PR for'),
+  true
+);
+check(
+  'a row with no number',
+  describePrRows([own({ state: 'CLOSED' })], holdsTip).label,
+  'PR of unknown number closed WITHOUT merging'
+);
+check(
+  'gh returned a non-array',
+  describePrRows(null).label,
+  'PR state unknown (gh returned unparseable JSON)'
+);
 
 // None of the four may be treated as removable.
 for (const rows of [
@@ -68,7 +104,10 @@ for (const rows of [
 // A merged row wins even when an older closed PR for the same branch comes back first.
 check(
   'merged wins over a closed sibling',
-  describePrRows([own({ number: 12, state: 'CLOSED' }), own({ number: 13, state: 'MERGED' })], holdsTip).label,
+  describePrRows(
+    [own({ number: 12, state: 'CLOSED' }), own({ number: 13, state: 'MERGED' })],
+    holdsTip
+  ).label,
   'PR #13 merged'
 );
 
@@ -81,11 +120,27 @@ check(
   describePrRows([FORK], holdsTip).label,
   "gh found no PR for this branch (only a fork's PR #4603 shares its name)"
 );
-check('a row that does not say which repo is treated as a fork', describePrRows([{ ...FORK, isCrossRepository: undefined }], holdsTip).merged, null);
+check(
+  'a row that does not say which repo is treated as a fork',
+  describePrRows([{ ...FORK, isCrossRepository: undefined }], holdsTip).merged,
+  null
+);
 const REUSED = own({ number: 5079, state: 'MERGED', headRefOid: 'b'.repeat(40) });
-check('a merged PR that does not hold the tip clears nothing', describePrRows([REUSED], holdsTip).merged, null);
-check('and says why', describePrRows([REUSED], holdsTip).label, "PR #5079 merged, but this branch's tip is not in what merged");
-check('with no tip check supplied, nothing merged clears', describePrRows([own({ number: 1, state: 'MERGED' })]).merged, null);
+check(
+  'a merged PR that does not hold the tip clears nothing',
+  describePrRows([REUSED], holdsTip).merged,
+  null
+);
+check(
+  'and says why',
+  describePrRows([REUSED], holdsTip).label,
+  "PR #5079 merged, but this branch's tip is not in what merged"
+);
+check(
+  'with no tip check supplied, nothing merged clears',
+  describePrRows([own({ number: 1, state: 'MERGED' })]).merged,
+  null
+);
 check(
   'the new work on a reused name reports its own open PR',
   describePrRows([REUSED, own({ number: 6000, state: 'OPEN', headRefOid: TIP })], holdsTip).label,
@@ -99,10 +154,14 @@ check(
 const repo = mkdtempSync(join(tmpdir(), 'wt-tip-'));
 try {
   const g = (...a) =>
-    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], {
-      cwd: repo,
-      encoding: 'utf8',
-    }).trim();
+    execFileSync(
+      'git',
+      ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a],
+      {
+        cwd: repo,
+        encoding: 'utf8',
+      }
+    ).trim();
   g('init', '-q', '-b', 'work');
   g('commit', '-q', '--allow-empty', '-m', 'one');
   const merged = g('rev-parse', 'HEAD');
@@ -122,12 +181,61 @@ try {
     asked.push(args);
     return JSON.stringify(rows);
   };
-  const ownMerge = (headRefOid) => [{ number: 7, state: 'MERGED', isCrossRepository: false, headRefOid }];
-  check('prStatus clears a merge that holds the tip', prStatus('work', repo, fakeGh(ownMerge(later))).merged, 7);
-  check('prStatus keeps a branch with commits after the merge', prStatus('work', repo, fakeGh(ownMerge(merged))).merged, null);
+  const ownMerge = (headRefOid) => [
+    { number: 7, state: 'MERGED', isCrossRepository: false, headRefOid },
+  ];
+  check(
+    'prStatus clears a merge that holds the tip',
+    prStatus('work', repo, fakeGh(ownMerge(later))).merged,
+    7
+  );
+  check(
+    'prStatus keeps a branch with commits after the merge',
+    prStatus('work', repo, fakeGh(ownMerge(merged))).merged,
+    null
+  );
   const fields = asked[0][asked[0].indexOf('--json') + 1].split(',');
   check('gh is asked which repo each PR is from', fields.includes('isCrossRepository'), true);
   check('and for its head commit', fields.includes('headRefOid'), true);
+
+  const batchCalls = [];
+  const batchGh = (args) => {
+    batchCalls.push(args);
+    return JSON.stringify({
+      data: {
+        repository: {
+          p0: { nodes: ownMerge(later) },
+          p1: { nodes: [] },
+        },
+      },
+    });
+  };
+  const batched = prStatuses(['work', 'behind'], repo, batchGh);
+  check('one GraphQL request looks up both branches', batchCalls.length, 1);
+  check('batch maps a merged PR to the matching branch tip', batched.get('work').merged, 7);
+  check(
+    'batch keeps the other branch independent',
+    batched.get('behind').label,
+    'gh found no PR for this branch'
+  );
+  check('batch query uses the GraphQL endpoint', batchCalls[0][1], 'graphql');
+  check(
+    'batch rejects valid non-object JSON conservatively',
+    prStatuses(['work'], repo, () => 'null').get('work').label,
+    'PR state unknown (gh returned unparseable JSON)'
+  );
+
+  const manyCalls = [];
+  const manyBranches = Array.from({ length: 26 }, (_, i) => `branch-${i}`);
+  const manyStatuses = prStatuses(manyBranches, repo, (args) => {
+    manyCalls.push(args);
+    const query = args.find((arg) => arg.startsWith('query='));
+    const aliases = [...query.matchAll(/p(\d+): pullRequests/g)].map(([, index]) => index);
+    const repository = Object.fromEntries(aliases.map((index) => [`p${index}`, { nodes: [] }]));
+    return JSON.stringify({ data: { repository } });
+  });
+  check('a 26-branch inventory uses two bounded PR batches', manyCalls.length, 2);
+  check('every branch gets a conservative status', manyStatuses.size, 26);
 } finally {
   rmSync(repo, { recursive: true, force: true });
 }
@@ -137,17 +245,31 @@ try {
 // else, so a test of any other shape is a test of a branch no input reaches.
 const ADMIN = 'C:\\Dev\\Repos\\work\\model-share\\.git\\worktrees\\mine1';
 const REASON = 'gitdir file points to non-existent location';
-const PRUNE = [`Removing worktrees/mine1: ${REASON}`, `Removing worktrees/mine: ${REASON}`].join('\n');
+const PRUNE = [`Removing worktrees/mine1: ${REASON}`, `Removing worktrees/mine: ${REASON}`].join(
+  '\n'
+);
 
 const pruned = describePrune(PRUNE, ADMIN);
-check('the target is not marked collateral', pruned[0], `pruned: Removing worktrees/mine1: ${REASON}`);
+check(
+  'the target is not marked collateral',
+  pruned[0],
+  `pruned: Removing worktrees/mine1: ${REASON}`
+);
 check(
   'somebody else\u2019s tree IS marked collateral',
   pruned[1],
   `pruned (ALSO, not your target): Removing worktrees/mine: ${REASON}`
 );
-check('and the count is stated', pruned[2], 'note: 1 of those registration(s) were stale before this command ran - prune is repo-wide');
-check('no collateral note when there is none', describePrune(`Removing worktrees/mine1: ${REASON}`, ADMIN).length, 1);
+check(
+  'and the count is stated',
+  pruned[2],
+  'note: 1 of those registration(s) were stale before this command ran - prune is repo-wide'
+);
+check(
+  'no collateral note when there is none',
+  describePrune(`Removing worktrees/mine1: ${REASON}`, ADMIN).length,
+  1
+);
 
 // The finding this pair exists for: `git worktree add` de-duplicates a colliding BASENAME by
 // appending a digit, so two live trees both called `mine` register as `mine` and `mine1`. Matching
@@ -187,7 +309,11 @@ check(
   describePrune('Something git has never printed', ADMIN)[0],
   'pruned (could not tell whose): Something git has never printed'
 );
-check('empty prune output says so', describePrune('', ADMIN)[0], 'pruned: no stale worktree registrations');
+check(
+  'empty prune output says so',
+  describePrune('', ADMIN)[0],
+  'pruned: no stale worktree registrations'
+);
 
 // 868kzk7pf: `wt stale` called a tree safe while the daemon ran out of it, because it asked about
 // dev servers and never about the daemon's own home. HELD, ruled out, and never asked — the last
@@ -234,13 +360,21 @@ check(
   daemonBlockReason(daemonHeldFrom(IN_TREE, TREE)),
   `hosts the dev-server daemon (pid 7) - its running script: ${skill(TREE)}`
 );
-check('a ruled-out daemon blocks nothing', daemonBlockReason(daemonHeldFrom(AT_PRIMARY, TREE)), null);
+check(
+  'a ruled-out daemon blocks nothing',
+  daemonBlockReason(daemonHeldFrom(AT_PRIMARY, TREE)),
+  null
+);
 check(
   'and an unanswered check blocks removal too',
   daemonBlockReason(daemonHeldFrom(TOO_OLD, TREE))?.includes('NOT ruled out'),
   true
 );
-check('but a daemon that is down blocks nothing', daemonBlockReason(daemonHeldFrom(DOWN, TREE)), null);
+check(
+  'but a daemon that is down blocks nothing',
+  daemonBlockReason(daemonHeldFrom(DOWN, TREE)),
+  null
+);
 // `reachable` turns on the transport, not on `ok`. A live daemon that 500s on `/` — one session's
 // status throwing is enough — arrives as ok:false too, and reading that as "no daemon is running"
 // hands back the same confidently-wrong verdict from a rarer cause.
@@ -267,21 +401,43 @@ const row = (over) => ({
 });
 const PRIME = row({ path: PRIMARY, isPrimary: true, daemon: daemonHeldFrom(AT_PRIMARY, PRIMARY) });
 
-check('a merged, clean, unheld tree is offered', partitionStale([PRIME, row({})], daemonAnswer(AT_PRIMARY)).removable.length, 1);
+check(
+  'a merged, clean, unheld tree is offered',
+  partitionStale([PRIME, row({})], daemonAnswer(AT_PRIMARY)).removable.length,
+  1
+);
+check(
+  'a locked tree is not offered',
+  partitionStale(
+    [PRIME, row({ locked: true, lockReason: 'keep for review' })],
+    daemonAnswer(AT_PRIMARY)
+  ).removable.length,
+  0
+);
+check(
+  'and its lock reason is shown',
+  keepReasons(row({ locked: true, lockReason: 'keep for review' }), false).includes(
+    'worktree locked: keep for review'
+  ),
+  true
+);
 check(
   'the same tree is NOT offered when the daemon lives in it',
-  partitionStale([PRIME, row({ daemon: daemonHeldFrom(IN_TREE, TREE) })], daemonAnswer(IN_TREE)).removable.length,
+  partitionStale([PRIME, row({ daemon: daemonHeldFrom(IN_TREE, TREE) })], daemonAnswer(IN_TREE))
+    .removable.length,
   0
 );
 check(
   'nor when no running daemon would say',
-  partitionStale([PRIME, row({ daemon: daemonHeldFrom(TOO_OLD, TREE) })], daemonAnswer(TOO_OLD)).removable.length,
+  partitionStale([PRIME, row({ daemon: daemonHeldFrom(TOO_OLD, TREE) })], daemonAnswer(TOO_OLD))
+    .removable.length,
   0
 );
 // The regression this pair exists for: a down daemon must not zero the command.
 check(
   'but a down daemon offers it as before',
-  partitionStale([PRIME, row({ daemon: daemonHeldFrom(DOWN, TREE) })], daemonAnswer(DOWN)).removable.length,
+  partitionStale([PRIME, row({ daemon: daemonHeldFrom(DOWN, TREE) })], daemonAnswer(DOWN)).removable
+    .length,
   1
 );
 check(
@@ -294,15 +450,21 @@ check(
 // never for a single held tree, which is named on its own row instead.
 check(
   'the banner fires when nothing could be asked',
-  partitionStale([PRIME, row({ daemon: daemonHeldFrom(TOO_OLD, TREE) })], daemonAnswer(TOO_OLD)).daemonUnasked,
+  partitionStale([PRIME, row({ daemon: daemonHeldFrom(TOO_OLD, TREE) })], daemonAnswer(TOO_OLD))
+    .daemonUnasked,
   true
 );
 check(
   'but not for a daemon that answered and named one tree',
-  partitionStale([PRIME, row({ daemon: daemonHeldFrom(IN_TREE, TREE) })], daemonAnswer(IN_TREE)).daemonUnasked,
+  partitionStale([PRIME, row({ daemon: daemonHeldFrom(IN_TREE, TREE) })], daemonAnswer(IN_TREE))
+    .daemonUnasked,
   false
 );
-check('nor when the daemon answered and there is nothing to judge', partitionStale([PRIME], daemonAnswer(AT_PRIMARY)).daemonUnasked, false);
+check(
+  'nor when the daemon answered and there is nothing to judge',
+  partitionStale([PRIME], daemonAnswer(AT_PRIMARY)).daemonUnasked,
+  false
+);
 // Read from the daemon, not tallied out of the rows: a box holding only the primary checkout has no
 // candidates to tally, and used to print no banner while `wt rm` refused on that same daemon.
 check(
@@ -324,9 +486,61 @@ check(
 // Every other reason survives alongside it; the daemon term is added, not substituted.
 check(
   'the other reasons are still all there',
-  keepReasons(row({ dirty: 3, mergedPr: null, prLabel: 'PR #9 still OPEN', sessions: [{ id: 'a', port: 3001 }], daemon: daemonHeldFrom(IN_TREE, TREE) }), false).length,
+  keepReasons(
+    row({
+      dirty: 3,
+      mergedPr: null,
+      prLabel: 'PR #9 still OPEN',
+      sessions: [{ id: 'a', port: 3001 }],
+      daemon: daemonHeldFrom(IN_TREE, TREE),
+    }),
+    false
+  ).length,
   4
 );
+
+// An inspection should make one batched lookup; prStatuses bounds each GitHub request to 25 branches,
+// rather than issuing one request per branch.
+{
+  const inspectionRepo = mkdtempSync(join(tmpdir(), 'wt-inspect-'));
+  const treeA = `${inspectionRepo}-a`;
+  const treeB = `${inspectionRepo}-b`;
+  const g = (...args) =>
+    execFileSync(
+      'git',
+      ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args],
+      {
+        cwd: inspectionRepo,
+        encoding: 'utf8',
+      }
+    ).trim();
+  try {
+    g('init', '-q', '-b', 'main');
+    g('commit', '-q', '--allow-empty', '-m', 'base');
+    g('worktree', 'add', '-q', treeA, '-b', 'inspect/a', 'main');
+    g('worktree', 'add', '-q', treeB, '-b', 'inspect/b', 'main');
+    g('worktree', 'lock', '--reason', 'keep for review', treeA);
+
+    let calls = 0;
+    const batchLookup = (branches) => {
+      calls++;
+      const status = { merged: null, label: 'PR state unknown (selftest)' };
+      return Array.isArray(branches) ? new Map(branches.map((branch) => [branch, status])) : status;
+    };
+    const daemonRequest = async (path) =>
+      path === '/' ? AT_PRIMARY : { ok: true, status: 200, data: { sessions: [], apps: [] } };
+
+    const inspected = await inspect(inspectionRepo, daemonRequest, batchLookup);
+    check('one PR lookup batch covers all three branches', calls, 1);
+    const locked = inspected.rows.find((candidate) => candidate.path === treeA);
+    check('inspection carries the locked bit', locked.locked, true);
+    check('inspection carries the lock reason', locked.lockReason, 'keep for review');
+  } finally {
+    rmSync(inspectionRepo, { recursive: true, force: true, maxRetries: 3 });
+    rmSync(treeA, { recursive: true, force: true, maxRetries: 3 });
+    rmSync(treeB, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
 
 // WORKTREE_ROOT: where `wt new` puts trees. Unset must stay exactly <repos-root>/worktrees.
 {
@@ -337,18 +551,46 @@ check(
   const envFile = join(scratch, '.env');
   const elsewhere = join(scratch, 'wt');
   try {
-    check('unset: the sibling worktrees dir, as before', worktreesRootOf(PRIMARY, {}, NO_FILE), DEFAULT);
-    check('process env overrides', worktreesRootOf(PRIMARY, { WORKTREE_ROOT: elsewhere }, NO_FILE), elsewhere);
-    check('empty process env means default', worktreesRootOf(PRIMARY, { WORKTREE_ROOT: '' }, NO_FILE), DEFAULT);
+    check(
+      'unset: the sibling worktrees dir, as before',
+      worktreesRootOf(PRIMARY, {}, NO_FILE),
+      DEFAULT
+    );
+    check(
+      'process env overrides',
+      worktreesRootOf(PRIMARY, { WORKTREE_ROOT: elsewhere }, NO_FILE),
+      elsewhere
+    );
+    check(
+      'empty process env means default',
+      worktreesRootOf(PRIMARY, { WORKTREE_ROOT: '' }, NO_FILE),
+      DEFAULT
+    );
     writeFileSync(envFile, `# a comment\nWORKTREE_ROOT="${elsewhere}"  # kept off C:\nOTHER=1\n`);
-    check('the skill .env sets it, quotes and trailing comment stripped', worktreesRootOf(PRIMARY, {}, envFile), elsewhere);
-    check('process env beats the file', worktreesRootOf(PRIMARY, { WORKTREE_ROOT: '' }, envFile), DEFAULT);
+    check(
+      'the skill .env sets it, quotes and trailing comment stripped',
+      worktreesRootOf(PRIMARY, {}, envFile),
+      elsewhere
+    );
+    check(
+      'process env beats the file',
+      worktreesRootOf(PRIMARY, { WORKTREE_ROOT: '' }, envFile),
+      DEFAULT
+    );
     writeFileSync(envFile, `# WORKTREE_ROOT=${elsewhere}\n`);
     check('a commented-out line is not a setting', worktreesRootOf(PRIMARY, {}, envFile), DEFAULT);
     const spaced = join(scratch, 'my #dir');
-    check('a quoted value keeps a # inside it', worktreesRootOf(PRIMARY, { WORKTREE_ROOT: `"${spaced}"` }, NO_FILE), spaced);
+    check(
+      'a quoted value keeps a # inside it',
+      worktreesRootOf(PRIMARY, { WORKTREE_ROOT: `"${spaced}"` }, NO_FILE),
+      spaced
+    );
     writeFileSync(envFile, `export WORKTREE_ROOT='${spaced}'\n`);
-    check('export prefix and single quotes in the file', worktreesRootOf(PRIMARY, {}, envFile), spaced);
+    check(
+      'export prefix and single quotes in the file',
+      worktreesRootOf(PRIMARY, {}, envFile),
+      spaced
+    );
     writeFileSync(envFile, `WORKTREE_ROOT=${join(scratch, 'first')}\nWORKTREE_ROOT=${elsewhere}\n`);
     check('with two settings the last wins', worktreesRootOf(PRIMARY, {}, envFile), elsewhere);
     let nested = null;
@@ -357,7 +599,11 @@ check(
     } catch (e) {
       nested = e.message;
     }
-    check('a root inside the primary checkout is refused', nested, `WORKTREE_ROOT must be outside the primary checkout: ${join(PRIMARY, 'wt')}`);
+    check(
+      'a root inside the primary checkout is refused',
+      nested,
+      `WORKTREE_ROOT must be outside the primary checkout: ${join(PRIMARY, 'wt')}`
+    );
     let message = null;
     try {
       worktreesRootOf(PRIMARY, { WORKTREE_ROOT: 'wt' }, NO_FILE);

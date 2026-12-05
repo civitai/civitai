@@ -136,7 +136,11 @@ try {
     const tree = freshTree();
     const r = run(tree, tooOld, true);
     check('--force overrides an unanswered daemon', r.code, 0);
-    check('  and says that is why it proceeded', r.out.includes('proceeding because --force'), true);
+    check(
+      '  and says that is why it proceeded',
+      r.out.includes('proceeding because --force'),
+      true
+    );
     check('  and the tree is gone', existsSync(tree), false);
   }
 
@@ -148,6 +152,25 @@ try {
     check('a daemon at the primary blocks nothing', r.code, 0);
     check('  and says nothing about the daemon', r.out.includes('dev-server daemon'), false);
     check('  and the tree is gone', existsSync(tree), false);
+  }
+
+  // A Git lock is an explicit keep decision. Neither a hand-entered `wt rm` nor --force may bypass it.
+  for (const force of [false, true]) {
+    const tree = freshTree();
+    git(['worktree', 'lock', '--reason', 'keep for review', tree], primary);
+    const r = run(tree, atPrimary, force);
+    check(`a locked tree refuses${force ? ' with --force' : ''}`, r.code, 1);
+    check(
+      `  and names its lock${force ? ' with --force' : ''}`,
+      r.out.includes('worktree locked'),
+      true
+    );
+    check(
+      `  and says --force does not override the lock${force ? ' with --force' : ''}`,
+      r.out.includes('--force does not override a lock'),
+      true
+    );
+    check(`  and stays intact${force ? ' with --force' : ''}`, existsSync(tree), true);
   }
 } finally {
   // `git worktree remove` would refuse the trees already deleted above, so the directory goes
