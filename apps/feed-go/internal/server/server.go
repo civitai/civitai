@@ -27,6 +27,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/apipolicy"
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
+	"github.com/civitai/civitai/apps/feed-go/internal/checknotifications"
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/commentv3"
 	"github.com/civitai/civitai/apps/feed-go/internal/config"
@@ -480,6 +481,19 @@ type Server struct {
 	// public route. Off, every request there is the `votable-tags-off` fallback (proxied to the Node app)
 	// before anything is computed or a serve slot taken.
 	ServeVotableTags bool
+	// CheckNotifications serves the public `user.checkNotifications` route with ServeCheckNotifications
+	// (checknotifications.go); nil (or no Notifications client or Replica) = every request there is the
+	// `check-notifications-unconfigured` fallback.
+	CheckNotifications *checknotifications.Deps
+	// ServeCheckNotifications is FEED_GO_SERVE_CHECK_NOTIFICATIONS (default off): compute
+	// `user.checkNotifications` on the public route. Off, every request there is the
+	// `check-notifications-off` fallback (proxied to the Node app) before anything is computed or a serve
+	// slot taken.
+	ServeCheckNotifications bool
+	// MysteryBoxReader and UserMenuV2Reader read the `mystery-box` and `user-menu-v2` flags per viewer
+	// (user.checkNotifications' box and prize counts); nil = every request there is handed back.
+	MysteryBoxReader UserFlagReader
+	UserMenuV2Reader UserFlagReader
 	// HiddenPrefs answers `hiddenPreferences.getHidden` on the SSR serve endpoint with HiddenPrefsServeSSR
 	// (hiddenprefs.go); nil (or no Cache) = every request there is `hidden-prefs-unconfigured`.
 	HiddenPrefs *hiddenprefs.Deps
@@ -868,6 +882,8 @@ type Server struct {
 	computeStickerPlacementsFn func(context.Context, *http.Request) (*computed, error)
 	// computeVotableTagsFn replaces computeVotableTags (tests only).
 	computeVotableTagsFn func(context.Context, *http.Request) (*computed, error)
+	// computeCheckNotificationsFn replaces computeCheckNotifications (tests only).
+	computeCheckNotificationsFn func(context.Context, *http.Request) (*computed, error)
 	// computeHiddenPrefsFn replaces computeHiddenPrefs (tests only).
 	computeHiddenPrefsFn func(context.Context, *http.Request) (*computed, error)
 	// computeRemixVisibilityFn replaces computeRemixVisibility (tests only).

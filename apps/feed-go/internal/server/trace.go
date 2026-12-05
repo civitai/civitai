@@ -139,6 +139,8 @@ func PublicEndpoint(path string) string {
 		return EndpointStickerPlacements
 	case ProcedureVotableTags:
 		return EndpointVotableTags
+	case ProcedureCheckNotifications:
+		return EndpointCheckNotifications
 	}
 	return ""
 }

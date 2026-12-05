@@ -119,6 +119,7 @@ describe('feed-go region-blocked golden: the app answer on every route feed-go a
       [
         'active-sales',
         'as-posts',
+        'check-notifications',
         'comment-section',
         'home-block',
         'infinite',

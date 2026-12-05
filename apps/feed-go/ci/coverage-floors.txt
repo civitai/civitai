@@ -17,6 +17,8 @@ internal/auth 94
 # authhub: first set without a measured run (tests run in CI only); raise it to the measured value.
 internal/authhub 80
 internal/browsing 98
+# checknotifications: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/checknotifications 85
 internal/chread 93
 internal/chwrite 96
 internal/clock 100

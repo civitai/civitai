@@ -490,6 +490,48 @@ func TestLoadServeActiveSalesDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_SERVE_CHECK_NOTIFICATIONS is off unless set to a true value (DESIGN.md §32).
+func TestLoadServeCheckNotificationsDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_CHECK_NOTIFICATIONS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeCheckNotifications != want {
+			t.Errorf("FEED_GO_SERVE_CHECK_NOTIFICATIONS=%q -> %v, want %v", in, c.ServeCheckNotifications, want)
+		}
+	}
+}
+
+// NOTIFICATIONS_ENDPOINT and NOTIFICATIONS_TOKEN are read under the Node app's names, as they are; unset
+// they are empty (the route is then unconfigured, never a default endpoint).
+func TestLoadNotificationsEndpointAndToken(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("NOTIFICATIONS_ENDPOINT", "")
+	t.Setenv("NOTIFICATIONS_TOKEN", "")
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.NotificationsEndpoint != "" || c.NotificationsToken != "" {
+		t.Errorf("unset: endpoint %q, token set %v; want both empty", c.NotificationsEndpoint, c.NotificationsToken != "")
+	}
+	t.Setenv("NOTIFICATIONS_ENDPOINT", "http://notifications.test/")
+	t.Setenv("NOTIFICATIONS_TOKEN", "tok-1")
+	if c, err = Load(); err != nil {
+		t.Fatal(err)
+	}
+	if c.NotificationsEndpoint != "http://notifications.test/" || c.NotificationsToken != "tok-1" {
+		t.Errorf("set: endpoint %q, token %q; want them as they are", c.NotificationsEndpoint, c.NotificationsToken)
+	}
+}
+
 // FEED_GO_SERVE_VOTABLE_TAGS is off unless set to a true value (DESIGN.md §31).
 func TestLoadServeVotableTagsDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {

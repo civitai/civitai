@@ -438,6 +438,26 @@ entries and rows at the same instant and requires the same statements and bytes.
 TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-votable-tags.mjs   # from the repo root
 ```
 
+## check-notifications
+
+`check-notifications/*.json` hold `user.checkNotifications` for a signed-in session that is not a
+moderator (DESIGN.md §32), written by `gen-check-notifications.mjs`: per fixture the viewer, their
+`mysteryBox` and `userMenuV2` flags and the host's `canViewNsfw`, the request's host and country headers,
+the levels the review count reads, the notification service's answer to each count attempt (status and
+body, retries included) and the request body Node sends, the two Prisma reads (the blocked-regions
+KeyValue row and the box definitions, by their arguments), the statements Node sends to the replica (the
+held boxes, the unclaimed prizes, the pending placements and the review count: text, arguments, columns
+and rows, or a failure), the parts Node degrades to zero, and Node's answer as superjson and devalue. The
+three Kysely texts are compiled by Kysely; the review statement, the count's attempts, summarizeUnreadCounts
+and the handler are transcriptions. `src/server/services/__tests__/check-notifications.feed-go-golden.test.ts`
+runs the real handler over the same answers and rows (the service faked at fetch) and requires the same
+calls and bytes. `internal/server/checknotifications_golden_test.go` holds feed-go's public route to the
+same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-check-notifications.mjs   # from the repo root
+```
+
 ## active-sales
 
 `active-sales/*.json` hold `model.getActiveSales` (DESIGN.md §28), written by `gen-active-sales.mjs`: per
