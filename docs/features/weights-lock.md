@@ -17,7 +17,10 @@ can download them, the owner and moderators included.
   locked version's files. The model-version mini route still hands the url to the orchestrator's
   own service token. Set the list before locking anything.
 - The lock protects the bytes, not the row: a file on another, unlocked version that shares a locked
-  version's storage url is refused the same way on file downloads, the vault and download links.
+  version's storage url is refused the same way on file downloads, the Link download command, the
+  vault and download links.
+- A training run is withheld by the lock of the version it trained, whoever owns that model now. If
+  the set of locked runs can't be read, every run asked about is withheld.
 - One system path is exempt: the CSAM report pipeline's own fetch of a reported version's files.
 - The owner can't delete the locked version, the model that holds it, or one of its files. Merging
   it, replacing one of its files, moving a training checkpoint into it, and attaching one of its

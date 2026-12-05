@@ -29,14 +29,51 @@ async function lockedKeysGeneration(): Promise<string | null> {
   }
 }
 
-async function getLockedStorageKeys(): Promise<string[]> {
+// Both locked sets live under the same generation, so one bust refreshes both.
+async function throughLockedCache<T>(name: string, read: () => Promise<T>): Promise<T> {
   const generation = await lockedKeysGeneration();
-  if (!generation) return readLockedStorageKeys();
-  return fetchThroughCache(
-    `${REDIS_KEYS.CACHES.WEIGHTS_LOCKED_KEYS}:${generation}`,
-    readLockedStorageKeys,
-    { ttl: CacheTTL.sm }
-  );
+  if (!generation) return read();
+  return fetchThroughCache(`${REDIS_KEYS.CACHES.WEIGHTS_LOCKED_KEYS}:${name}${generation}`, read, {
+    ttl: CacheTTL.sm,
+  });
+}
+
+const getLockedStorageKeys = () => throughLockedCache('', readLockedStorageKeys);
+
+async function readLockedTrainingWorkflowIds(): Promise<string[]> {
+  const db = await getDbWithoutLag('weightsLockedKeys', 'all');
+  // Every link a training run has to a locked version, whoever owns the model now. A Model.meta link
+  // names the model, so any locked version of it counts.
+  const rows = await db.$queryRaw<{ workflowId: string }[]>(Prisma.sql`
+        SELECT DISTINCT w."workflowId" FROM (
+          SELECT m.meta->>'trainingStudioWorkflowId' AS "workflowId"
+          FROM "ModelVersion" lv JOIN "Model" m ON m.id = lv."modelId"
+          WHERE (lv.flags & ${ModelVersionFlag.WeightsLocked}::int) <> 0
+          UNION ALL
+          SELECT lv.meta->>'trainingWorkflowId' FROM "ModelVersion" lv
+          WHERE (lv.flags & ${ModelVersionFlag.WeightsLocked}::int) <> 0
+          UNION ALL
+          SELECT lv.meta->>'trainingStudioWorkflowId' FROM "ModelVersion" lv
+          WHERE (lv.flags & ${ModelVersionFlag.WeightsLocked}::int) <> 0
+          UNION ALL
+          SELECT mf.metadata->'trainingResults'->>'workflowId'
+          FROM "ModelVersion" lv
+          JOIN "ModelFile" mf ON mf."modelVersionId" = lv.id AND mf.type = 'Training Data'
+          WHERE (lv.flags & ${ModelVersionFlag.WeightsLocked}::int) <> 0
+        ) w
+        WHERE w."workflowId" IS NOT NULL
+      `);
+  return rows.map(({ workflowId }) => workflowId);
+}
+
+/**
+ * Which of `workflowIds` trained a weights-locked version, whoever owns its model now. Throws when
+ * the set can't be read; callers withhold on a throw.
+ */
+export async function lockedTrainingWorkflowIds(workflowIds: string[]): Promise<string[]> {
+  if (workflowIds.length === 0) return [];
+  const locked = new Set(await throughLockedCache('workflows:', readLockedTrainingWorkflowIds));
+  return workflowIds.filter((id) => locked.has(id));
 }
 
 async function readLockedStorageKeys(): Promise<string[]> {

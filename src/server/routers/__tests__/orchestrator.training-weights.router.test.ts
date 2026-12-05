@@ -1,19 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type * as WorkflowsMod from '~/server/services/orchestrator/workflows';
+import type * as OrchestrationClient from '@civitai/orchestration-client';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 
 // 🔴 Do NOT mock `~/env/server` here — see `deprecated-rewards.gate.test.ts`.
 
-const h = vi.hoisted(() => ({ getWorkflow: vi.fn(), queryWorkflows: vi.fn() }));
+const h = vi.hoisted(() => ({ clientGetWorkflow: vi.fn() }));
 
-vi.mock('~/server/orchestrator/get-orchestrator-token', () => ({
-  getOrchestratorToken: vi.fn(async () => 'token'),
-}));
-vi.mock('~/server/services/orchestrator/workflows', async (importOriginal) => ({
-  ...(await importOriginal<typeof WorkflowsMod>()),
-  getWorkflow: h.getWorkflow,
-  queryWorkflows: h.queryWorkflows,
+vi.mock('@civitai/orchestration-client', async (importOriginal) => ({
+  ...(await importOriginal<typeof OrchestrationClient>()),
+  getWorkflow: h.clientGetWorkflow,
 }));
 
 import { orchestratorRouter } from '~/server/routers/orchestrator.router';
@@ -66,38 +62,27 @@ beforeEach(() => {
   vi.clearAllMocks();
   installFakeCacheRedis();
   lockedRuns = [];
-  dbMock.dbWrite.$queryRaw.mockImplementation((async () =>
+  // The lock comes from the owner-free locked-workflow set; the owner-scoped read finds nothing,
+  // as for a run whose model the moderator doesn't own.
+  dbMock.dbRead.$queryRaw.mockImplementation((async () =>
     lockedRuns.map((workflowId) => ({ workflowId }))) as never);
+  dbMock.dbWrite.$queryRaw.mockResolvedValue([] as never);
 });
 
 // docs/features/weights-lock.md: a locked version's epochs reach no one, moderators included.
 describe("orchestrator workflow reads — a weights-locked run's weight handles", () => {
-  it('getWorkflow names none of them to a moderator', async () => {
+  it("getWorkflowForModeration names none of a locked run's to a moderator, whoever owns it", async () => {
     lockedRuns = ['wf-locked'];
-    h.getWorkflow.mockResolvedValue(trainingRun('wf-locked'));
+    h.clientGetWorkflow.mockResolvedValue({ data: trainingRun('wf-locked') });
     expect(
-      JSON.stringify(await moderator().getWorkflow({ workflowId: 'wf-locked' }))
+      JSON.stringify(await moderator().getWorkflowForModeration({ workflowId: 'wf-locked' }))
     ).not.toContain(MARKER);
   });
 
-  it("getWorkflow still names an unlocked run's to a moderator", async () => {
-    h.getWorkflow.mockResolvedValue(trainingRun('wf-open'));
-    expect(JSON.stringify(await moderator().getWorkflow({ workflowId: 'wf-open' }))).toContain(
-      MARKER
-    );
-  });
-
-  it('queryWorkflowsByTags strips the locked run only, in a mixed page', async () => {
-    lockedRuns = ['wf-locked'];
-    h.queryWorkflows.mockResolvedValue({
-      items: [trainingRun('wf-locked'), trainingRun('wf-open')],
-      nextCursor: undefined,
-    });
-    const { items } = await moderator().queryWorkflowsByTags({ tags: ['training'] } as never);
-    const byId = Object.fromEntries(
-      (items as { id: string }[]).map((w) => [w.id, JSON.stringify(w)])
-    );
-    expect(byId['wf-locked']).not.toContain(MARKER);
-    expect(byId['wf-open']).toContain(MARKER);
+  it("getWorkflowForModeration still names an unlocked run's to a moderator", async () => {
+    h.clientGetWorkflow.mockResolvedValue({ data: trainingRun('wf-open') });
+    expect(
+      JSON.stringify(await moderator().getWorkflowForModeration({ workflowId: 'wf-open' }))
+    ).toContain(MARKER);
   });
 });

@@ -19,7 +19,7 @@ vi.mock('~/server/services/subscriptions.service', () => ({
 vi.mock('~/server/redis/fail-open-log', () => ({ logSysRedisFailOpen: vi.fn() }));
 vi.mock('~/server/db/pgDb', () => ({ pgDbReadLong: {}, pgDbRead: {}, pgDbWrite: {} }));
 vi.mock('~/server/db/db-lag-helpers', () => ({
-  getDbWithoutLag: vi.fn(),
+  getDbWithoutLag: vi.fn(async () => (await import('~/__tests__/mocks/db.mock')).dbMock.dbRead),
   getDbWithoutLagBatch: vi.fn(),
   preventReplicationLag: vi.fn(),
 }));
@@ -43,6 +43,7 @@ vi.mock('~/server/services/image.service', () => ({
 }));
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import type * as WorkflowsMod from '~/server/services/orchestrator/workflows';
 import type * as PromptAuditingMod from '~/server/services/orchestrator/promptAuditing';
 import {
@@ -90,12 +91,14 @@ const workflowWithPreparation = () => {
 };
 
 // docs/features/weights-lock.md: a locked version's epochs reach no one, moderators included.
+// The locked-workflow read behind the cached set.
 const LOCKED = [{ workflowId: 'wf-1' }];
-const mockQueryRaw = dbMock.dbWrite.$queryRaw;
+const mockQueryRaw = dbMock.dbRead.$queryRaw;
 
 describe('formatGenerationResponse2 — a training run’s weights', () => {
   beforeEach(() => {
     mockGetHighestTierSubscription.mockResolvedValue(null);
+    installFakeCacheRedis();
     mockQueryRaw.mockReset().mockResolvedValue([]);
   });
 
@@ -111,6 +114,12 @@ describe('formatGenerationResponse2 — a training run’s weights', () => {
 
   it("names none of them to a moderator when the run's version is weights-locked", async () => {
     mockQueryRaw.mockResolvedValue(LOCKED);
+    const formatted = await formatGenerationResponse2([workflow()], { id: 1, isModerator: true });
+    expect(JSON.stringify(formatted)).not.toContain(MARKER);
+  });
+
+  it("names none of them to a moderator when the locked set can't be read", async () => {
+    mockQueryRaw.mockRejectedValue(new Error('db down'));
     const formatted = await formatGenerationResponse2([workflow()], { id: 1, isModerator: true });
     expect(JSON.stringify(formatted)).not.toContain(MARKER);
   });
@@ -131,6 +140,7 @@ describe('formatGenerationResponse2 — a training run’s weights', () => {
 describe('getWorkflowStatusUpdate — a training run’s weights', () => {
   beforeEach(() => {
     mockGetWorkflow.mockReset().mockResolvedValue(workflowWithPreparation());
+    installFakeCacheRedis();
     mockQueryRaw.mockReset().mockResolvedValue([]);
   });
 
