@@ -545,6 +545,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.ServeInFlight[e] = serveInFlight.WithLabelValues(e)
 		m.Fallbacks.WithLabelValues(e, "serve", "bulkhead")
 	}
+	// The SSR-only endpoints take their slot from the same pool (computeInSlot reads this map).
+	for _, e := range SSROnlyEndpoints {
+		m.ServeInFlight[e] = serveInFlight.WithLabelValues(e)
+	}
 	// One family per comparison, with `source` (SourceLabel) last so the curried vectors keep the
 	// label order every caller uses.
 	shadowResults := prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -1007,6 +1011,11 @@ func (m *Metrics) seedOutcomes() {
 // commentv3.getSection, placement.getRemixGalleryVisibility, user.getCreator and model.getActiveSales.
 // Not every one is in Endpoints: those last seven have no shadow, so no shadow series.
 var ServedEndpoints = []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointV1Models, EndpointV1ModelsID, EndpointV1Images, EndpointSearch, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales}
+
+// SSROnlyEndpoints are the endpoints answered only on the SSR serve endpoint (ssr_serve.go), with no
+// public route: hiddenPreferences.getHidden (DESIGN.md §27). They take a serve slot from the shared pool
+// like a public route, so they carry a feed_go_serve_in_flight series, and nothing else here seeds them.
+var SSROnlyEndpoints = []string{EndpointHiddenPrefs}
 
 // ErrorModes are the `mode` values of feed_go_errors_total: a compute error on the public route, in a
 // shadow sample, in a Go-first probe or on the SSR serve endpoint (ModeSSR), and a fallback-proxy

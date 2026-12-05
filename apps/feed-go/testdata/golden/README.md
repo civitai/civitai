@@ -423,7 +423,7 @@ TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golde
 
 ## active-sales
 
-`active-sales/*.json` hold `model.getActiveSales` (DESIGN.md §27), written by `gen-active-sales.mjs`: per
+`active-sales/*.json` hold `model.getActiveSales` (DESIGN.md §28), written by `gen-active-sales.mjs`: per
 fixture the instant, the input, the sale-window cache entries (`packed:caches:paid-access:ModelSales:v2:<id>`,
 each as JSON with `$date` markers and as msgpackr-packed base64), the lookup statement Node sends for the
 ids those entries do not answer (text, arguments and the rows the replica answers with), and Node's
@@ -454,4 +454,18 @@ viewer's, which the generator records rather than assumes.
 
 ```bash
 TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-user-creator.mjs   # from the repo root
+```
+
+## hidden-prefs
+
+`hidden-prefs/cases.json` holds `hiddenPreferences.getHidden` (DESIGN.md §27), written by
+`gen-hidden-prefs.mjs` from the REAL `getAllHiddenForUser` (the router's query expression), with the
+cache cluster (the viewer's hidden-preferences hash and the moderated-tags entry, msgpackr-packed as the
+client writes them) and the database replaced by in-memory stores of the case's bytes; every read,
+write and database query each case made is recorded beside Node's superjson answer.
+`internal/server/hiddenprefs_golden_test.go` holds feed-go's SSR serve endpoint to those bytes, and to
+the named hand-back for the compact and field-miss cases.
+
+```bash
+TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-hidden-prefs.mjs   # from the repo root
 ```

@@ -10,7 +10,7 @@ import { getActiveSalesSchema } from '~/server/schema/model-sale.schema';
 import { getActiveSalesForModels } from '~/server/services/paid-access.service';
 
 /**
- * The feed-go port of `model.getActiveSales` (apps/feed-go, DESIGN.md §27) is held to the fixtures in
+ * The feed-go port of `model.getActiveSales` (apps/feed-go, DESIGN.md §28) is held to the fixtures in
  * apps/feed-go/testdata/golden/active-sales: the cache entries the service reads, the lookup statement it
  * sends for the ids those entries do not answer, and the answer it gives at the fixture's instant. Those
  * fixtures are written by gen-active-sales.mjs from TRANSCRIPTIONS of this service; this test runs the

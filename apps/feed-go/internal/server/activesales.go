@@ -10,7 +10,7 @@ import (
 )
 
 // ProcedureActiveSales is the tRPC procedure served on the public route only with
-// Server.ServeActiveSales (FEED_GO_SERVE_ACTIVE_SALES, default off; DESIGN.md §27). It has no shadow.
+// Server.ServeActiveSales (FEED_GO_SERVE_ACTIVE_SALES, default off; DESIGN.md §28). It has no shadow.
 const ProcedureActiveSales = "model.getActiveSales"
 
 // EndpointActiveSales is its feed_endpoint label.

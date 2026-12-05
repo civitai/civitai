@@ -3,7 +3,7 @@
 // sale running now on each, as the card badge shows it. It reads the per-model sale-window cache Node
 // reads (createModelSaleCache, a createCachedObject) and, for the ids that cache does not answer, the
 // replica with Node's own lookup statement (querySalesForModels). It writes nothing: a miss looked up
-// here is not written back, so it stays a miss until the Node app fills it. DESIGN.md §27.
+// here is not written back, so it stays a miss until the Node app fills it. DESIGN.md §28.
 package activesales
 
 import (

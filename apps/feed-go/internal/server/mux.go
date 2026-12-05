@@ -98,7 +98,8 @@ func publicRoutes(s *Server) []publicRoute {
 // InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints (every
 // mirrored route but GET /api/v1/models/[id]), the Go-first
 // probe endpoint (`/internal/probe/<procedure>`), the SSR serve endpoint
-// (`/internal/serve/image.getInfinite` and `/internal/serve/user.getCreator`, ssr_serve.go), the heap-threshold dump's
+// (`/internal/serve/image.getInfinite`, `/internal/serve/user.getCreator` and
+// `/internal/serve/hiddenPreferences.getHidden`, ssr_serve.go), the heap-threshold dump's
 // `/debug/heapdump/latest[/goroutine]` when Server.HeapDump is set (FEED_GO_HEAP_DUMP), and — only when
 // withPprof (FEED_GO_PPROF) — the net/http/pprof handlers under /debug/pprof/, so a CPU profile can be
 // pulled through a port-forward (`/debug/pprof/profile?seconds=30`).
@@ -136,6 +137,8 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 	mux.HandleFunc(SSRServePathPrefix+ProcedureInfinite, s.SSRServeInfiniteHandler)
 	// user.getCreator's: behind its own switch (FEED_GO_USER_CREATOR_SERVE_SSR) as well as the app's flag.
 	mux.HandleFunc(SSRServePathPrefix+ProcedureUserCreator, s.SSRServeUserCreatorHandler)
+	// hiddenPreferences.getHidden's: behind FEED_GO_HIDDEN_PREFS_SERVE_SSR as well as the app's flag.
+	mux.HandleFunc(SSRServePathPrefix+ProcedureHiddenPrefs, s.SSRServeHiddenPrefsHandler)
 	return withPprofRoutes(mux, withPprof)
 }
 

@@ -1,7 +1,7 @@
 // Generates active-sales/: Node's answer to `model.getActiveSales` (getActiveSalesForModels,
 // src/server/services/paid-access.service.ts), the sale-window cache entries it reads, and the lookup
 // statement it sends for the ids that cache does not answer, for the rows each fixture's replica holds
-// (DESIGN.md §27).
+// (DESIGN.md §28).
 //
 // What is real Node code and what is transcribed:
 //   - real: msgpackr's module-level `pack` (the cache entries, as packages/civitai-redis/src/client.ts

@@ -330,7 +330,7 @@ export type GenerationHandlerCtx = {
   /**
    * The user initiating the generation request.
    */
-  user: { id: number; isModerator: boolean };
+  user: { id: number; isModerator: boolean; isMember: boolean };
   /**
    * Index in the final flat steps array at which this handler's first step
    * will sit. Handlers that emit cross-step `$ref` objects (e.g. preprocess
@@ -1423,7 +1423,11 @@ export async function createWorkflowStepsFromGraph({
   for (const r of rawAirResources) airs.set(r.id, r.air);
   const handlerCtx: GenerationHandlerCtx = {
     airs,
-    user: { id: user?.id ?? 0, isModerator: !!user?.isModerator },
+    user: {
+      id: user?.id ?? 0,
+      isModerator: !!user?.isModerator,
+      isMember: !!user?.tier && user.tier !== 'free',
+    },
     // Updated per variant inside the snippets-overlay loop below.
     baseStepIndex: 0,
     canUseMusic,
@@ -1563,16 +1567,18 @@ export async function createWorkflowStepsFromGraph({
     // `orchestration.jobs`, which is what makes the remix product loop measurable.
     // See civitai-orchestration#216. Kept on workflow.metadata as well for the
     // app's own replay/normalization path (NormalizedWorkflowMetadata.remixOfId).
-    // Intermediate steps (videoInterpolation) don't get outputFormat injected.
     const wrappedSteps = steps.map((step) => ({
       $type: step.$type,
       input: {
         ...(step.input as object),
-        // A handler-set outputFormat wins (e.g. model3DPreview pins 'png');
-        // otherwise inherit the workflow's image outputFormat choice. For
-        // non-image workflows `data.outputFormat` is undefined, so this also
-        // avoids clobbering an intermediate step's own format with undefined.
-        outputFormat: (step.input as { outputFormat?: string }).outputFormat ?? data.outputFormat,
+        // A handler-set outputFormat wins (e.g. model3DPreview pins 'png'). Hidden (suppressOutput)
+        // steps inherit none: a png/webp there bills non-members a format fee for output that is
+        // shown only if a later step fails.
+        outputFormat:
+          (step.input as { outputFormat?: string }).outputFormat ??
+          ((step.metadata as { suppressOutput?: boolean } | undefined)?.suppressOutput
+            ? undefined
+            : data.outputFormat),
       },
       priority: data.priority,
       metadata: isWhatIf
