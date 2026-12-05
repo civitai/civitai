@@ -1,7 +1,12 @@
 import { constants } from '~/server/common/constants';
 import type { ModelFileType } from '~/server/common/constants';
 import { ModelType } from '~/shared/utils/prisma/enums';
-import { filenamize, replaceInsensitive } from '~/utils/string-helpers';
+import { filenamize, getDisplayName, replaceInsensitive } from '~/utils/string-helpers';
+import {
+  neutralFileName,
+  plainFileExtension,
+  type ServedModelNames,
+} from '~/shared/utils/model-sfw-face';
 
 export type NameableModel = { name: string; type: ModelType };
 export type NameableVersion = { name: string; trainedWords?: string[] };
@@ -290,20 +295,13 @@ export const MAX_OVERRIDE_NAME_BYTES = 200;
 // Bidi overrides and zero-width characters spoof a displayed name.
 const unsafeNameChars = /[\p{Cc}\p{Cf}]/gu;
 
-/** The stored name comes from a client too, so an extension that is not plain is not kept. */
-function fileExtension(fileName: string) {
-  const dot = fileName.lastIndexOf('.');
-  const ext = dot > 0 ? fileName.slice(dot) : '';
-  return /^\.[A-Za-z0-9]{1,16}$/.test(ext) ? ext : '';
-}
-
 /**
  * The server's copy of a creator's download name, ending in the stored file's extension when that
  * extension is plain. Null when nothing is left, which clears the override.
  */
 export function sanitizeOverrideName(value: string | null | undefined, storedName: string) {
   if (value == null) return null;
-  const ext = fileExtension(storedName);
+  const ext = plainFileExtension(storedName);
   let base = value
     .normalize('NFC')
     .replace(/\s+/g, ' ')
@@ -327,4 +325,69 @@ export function sanitizeOverrideName(value: string | null | undefined, storedNam
   base = kept.replace(/[\s.]+$/, '');
 
   return base ? `${base}${ext}` : null;
+}
+
+/** The variant suffix built only from known values: fp and quantType are otherwise free text. */
+function knownVariantSuffix(file: NameableFile) {
+  const metadata = (file.metadata ?? {}) as Record<string, unknown>;
+  const known = (value: unknown, set: readonly string[]) =>
+    typeof value === 'string' && set.includes(value) ? value : undefined;
+  return [
+    known(metadata.size, constants.modelFileSizes),
+    known(metadata.fp, constants.modelFileFp),
+    known(metadata.quantType, constants.modelFileQuantTypes),
+  ]
+    .filter((part): part is string => !!part && part !== 'None')
+    .map((part) => filenamize(part))
+    .join('_');
+}
+
+/**
+ * A neutral model's file named by its type alone, unique among the files it sits beside: a name
+ * another file on the version shares takes the file's known variant suffix, or else its id.
+ */
+function neutralVersionFileName({
+  model,
+  file,
+  versionFiles,
+}: Parameters<typeof resolveModelFileName>[0]) {
+  const typeName = getDisplayName(model.type);
+  const named = (f: NameableFile) => neutralFileName(f.name, f.type, typeName);
+  const name = named(file);
+  const isFile = (f: NameableFile) => f === file || (file.id != null && f.id === file.id);
+  const clashing = (versionFiles ?? []).filter(
+    (f) => !isFile(f) && fileNameKey(named(f)) === fileNameKey(name)
+  );
+  if (!clashing.length) return name;
+
+  const suffixed = (f: NameableFile) => {
+    const suffix = knownVariantSuffix(f);
+    return suffix ? insertBeforeExtension(named(f), suffix) : named(f);
+  };
+  const own = suffixed(file);
+  if (own !== name && !clashing.some((f) => fileNameKey(suffixed(f)) === fileNameKey(own)))
+    return own;
+  return file.id != null ? insertBeforeExtension(name, String(file.id)) : name;
+}
+
+/**
+ * `resolveModelFileName` for a reader `served` names models for: a neutral model's file is named
+ * by its type alone, as `neutralVersionText` names it. A model served under its .com face drops the
+ * override: the file keeps its uploaded name, and a generic or trainer-blob name is built against
+ * the face title.
+ */
+export function servedModelFileName(
+  { modelId, ...naming }: Parameters<typeof resolveModelFileName>[0] & { modelId: number },
+  served: ServedModelNames
+) {
+  if (served.neutral.has(modelId)) return headerSafeName(neutralVersionFileName(naming));
+  const name = served.models.get(modelId);
+  if (!name) return resolveModelFileName(naming);
+  const unOverridden = <F extends NameableFile>(f: F): F => ({ ...f, overrideName: null });
+  return resolveModelFileName({
+    ...naming,
+    model: { ...naming.model, name },
+    file: unOverridden(naming.file),
+    versionFiles: naming.versionFiles?.map(unOverridden),
+  });
 }

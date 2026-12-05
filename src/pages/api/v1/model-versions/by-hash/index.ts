@@ -5,11 +5,12 @@ import { isRedCapableHost } from '~/server/utils/server-domain';
 import * as z from 'zod';
 import { isProd } from '~/env/other';
 import {
+  getServedModelNamesForResponse,
   getVersionShowcaseImages,
   prepareModelVersionResponse,
   showcaseVariesByRegion,
 } from '~/pages/api/v1/model-versions/[id]';
-import { apiBrowsingLevel } from '~/server/utils/browsing-level';
+import { apiBrowsingLevel, downloadNameShowsSfwFace } from '~/server/utils/browsing-level';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
@@ -83,6 +84,12 @@ export default PublicEndpoint(
       isProd && req.headers.host ? `https://${req.headers.host}` : 'http://localhost:3000'
     );
     const showSfwFace = showsSfwFace(browsingLevel);
+    const fileShowSfwFace = downloadNameShowsSfwFace(req);
+    const servedNames = await getServedModelNamesForResponse(
+      files.map((file) => file.modelVersion.modelId),
+      showSfwFace,
+      fileShowSfwFace
+    );
     const imagesOf = (versionId: number) => images.filter((x) => x.modelVersionId === versionId);
     const modelVersions = await Promise.all(
       files.map((file) =>
@@ -93,7 +100,10 @@ export default PublicEndpoint(
           paidAccess[file.modelVersion.id] ?? null,
           showSfwFace,
           isRedCapableHost(req.headers.host),
-          browsingLevel
+          browsingLevel,
+          undefined,
+          fileShowSfwFace,
+          servedNames
         )
       )
     );
@@ -108,7 +118,9 @@ export default PublicEndpoint(
       browsingLevel !== allBrowsingLevelsFlag ||
       files.some(
         (file) =>
-          isPrivateModelVersion(file.modelVersion) || file.modelVersion.model.sfwName != null
+          isPrivateModelVersion(file.modelVersion) ||
+          file.modelVersion.model.sfwName != null ||
+          file.modelVersion.model.nsfw
       ) ||
       variesByRegion.some(Boolean) ||
       (await hasCuratedShowcase(modelVersionIds))

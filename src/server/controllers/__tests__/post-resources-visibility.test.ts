@@ -166,3 +166,66 @@ describe('post.getResources visibility', () => {
     findMany.mockRestore();
   });
 });
+
+describe('post.getResources: the names the model page serves', () => {
+  const STORED = {
+    postId: POST_ID,
+    modelVersionId: 32,
+    modelId: 3,
+    modelName: 'Red title',
+    modelVersionName: 'Red version',
+    name: 'Red title - Red version',
+  };
+  const mature = {
+    id: 3,
+    name: 'Red title',
+    type: 'LORA',
+    nsfw: true,
+    nsfwLevel: 28,
+    sfwName: null,
+    sfwCoverImageId: null,
+    meta: null,
+  };
+  const read = async (model: typeof mature) => {
+    postIs({});
+    mockGetPostResources.mockResolvedValue([STORED]);
+    // One read for the model owners, one for the served faces.
+    const models = vi
+      .spyOn(dbRead.model, 'findMany')
+      .mockImplementation((async (args: { select: object }) =>
+        'userId' in args.select ? [{ id: 3, userId: OWNER }] : [model]) as never);
+    // Display order, newest first: version 32 is the second of two listed.
+    const versions = vi.spyOn(dbRead.modelVersion, 'findMany').mockResolvedValue([
+      { id: 33, modelId: 3 },
+      { id: 32, modelId: 3 },
+    ] as never);
+    try {
+      return await resourcesFor(STRANGER, { features: { canViewNsfw: false } });
+    } finally {
+      models.mockRestore();
+      versions.mockRestore();
+    }
+  };
+
+  it('civitai.com serves a mature model not listed there with neutral names only', async () => {
+    const resources = await read(mature);
+    expect(resources).toEqual([
+      expect.objectContaining({
+        modelName: 'LoRA on Civitai',
+        modelVersionName: 'V1',
+        name: 'LoRA on Civitai - V1',
+      }),
+    ]);
+    expect(JSON.stringify(resources)).not.toContain('Red');
+  });
+
+  it('control: a model that is not mature and has no .com face keeps its stored names', async () => {
+    expect(await read({ ...mature, nsfw: false })).toEqual([
+      expect.objectContaining({
+        modelName: 'Red title',
+        modelVersionName: 'Red version',
+        name: 'Red title - Red version',
+      }),
+    ]);
+  });
+});

@@ -59,6 +59,13 @@ import { CollectionMode, CollectionType, EntityType } from '~/shared/utils/prism
 import { closeAppealsDeletedByOwner } from '~/server/services/report.service';
 import { isDefined } from '~/utils/type-guards';
 import { dbRead, dbWrite } from '../db/client';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
+import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
+import {
+  modelFaceSite,
+  showsSfwFace,
+  withServedResourceNames,
+} from '~/shared/utils/model-sfw-face';
 import { dbReadFallbackCounter } from '~/server/prom/client';
 import { getGalleryPostIds, getHeldGalleryLevel } from '~/server/services/model.service';
 import { Flags } from '~/shared/utils/flags';
@@ -935,7 +942,12 @@ export const getPostResourcesHandler = async ({
         })
       : [];
     const ownerByModelId = new Map(models.map((m) => [m.id, m.userId]));
-    return rows.map((x) => ({
+    const served = await getServedModelNames(
+      modelIds,
+      modelFaceSite(getRequestBoardDomainColor(ctx.req)),
+      showsSfwFace(getRequestBrowsingLevel(ctx))
+    );
+    return withServedResourceNames(rows, served).map((x) => ({
       ...x,
       modelUserId: x.modelId != null ? ownerByModelId.get(x.modelId) ?? null : null,
     }));

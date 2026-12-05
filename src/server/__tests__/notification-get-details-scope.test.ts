@@ -1,4 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+// As in production: civitai.red is both the blue and the red domain. Read when the modules load.
+vi.hoisted(() => {
+  Object.assign(process.env, {
+    SERVER_DOMAIN_GREEN: 'civitai.com',
+    SERVER_DOMAIN_BLUE: 'civitai.red',
+    SERVER_DOMAIN_RED: 'civitai.red',
+  });
+});
 import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
 import type * as BrowsingLevelUtils from '~/server/utils/browsing-level';
 import {
@@ -53,8 +61,14 @@ const OWN = {
 
 /** Minimal req/res pair. `node-mocks-http` is not a dependency here; the sibling REST-envelope suite
  *  hand-rolls the same shape for the same reason. */
-const post = (body: unknown) => {
-  const req = { method: 'POST', url: '/api/test', headers: {}, query: {}, body } as NextApiRequest;
+const post = (body: unknown, host?: string) => {
+  const req = {
+    method: 'POST',
+    url: '/api/test',
+    headers: host ? { host } : {},
+    query: {},
+    body,
+  } as NextApiRequest;
   let statusCode = 200;
   let payload: unknown;
   const res = {
@@ -88,6 +102,16 @@ describe('POST /api/notification/getDetails — the reader’s model face', () =
 
     expect(populateNotificationDetails).toHaveBeenCalledTimes(1);
     expect(populateNotificationDetails).toHaveBeenCalledWith(expect.any(Array), {
+      site: 'com',
+      showSfwFace: true,
+    });
+  });
+
+  it('reads the face for the host the reader is on', async () => {
+    await post({ id: 1 }, 'civitai.red').promise;
+
+    expect(populateNotificationDetails).toHaveBeenCalledWith(expect.any(Array), {
+      site: 'red',
       showSfwFace: true,
     });
   });
@@ -98,6 +122,7 @@ describe('POST /api/notification/getDetails — the reader’s model face', () =
 
     expect(populateNotificationDetails).toHaveBeenCalledTimes(1);
     expect(populateNotificationDetails).toHaveBeenCalledWith(expect.any(Array), {
+      site: 'com',
       showSfwFace: false,
     });
   });

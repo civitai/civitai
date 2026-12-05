@@ -13,7 +13,8 @@ import {
   pickCoverImageId,
   resolveModelFace,
   showsSfwFace,
-  withSfwModelNames,
+  neutralVersionName,
+  withServedModelNames,
 } from '~/shared/utils/model-sfw-face';
 
 const model = {
@@ -65,26 +66,59 @@ describe('resolveModelFace', () => {
   });
 });
 
-describe('withSfwModelNames', () => {
+describe('withServedModelNames', () => {
   const rows = [
-    { modelId: 1, modelName: 'Red title', versionName: 'v1' },
-    { modelId: 2, modelName: 'No face', versionName: 'v2' },
+    { modelId: 1, modelName: 'Red title', versionId: 11, versionName: 'Red v1' },
+    { modelId: 2, modelName: 'No face', versionId: 21, versionName: 'v2' },
+    { modelId: 3, modelName: 'Red neutral', versionId: 31, versionName: 'Red version' },
+    { modelId: 3, modelName: 'Red neutral', versionId: 39, versionName: 'Red unlisted' },
   ];
+  const served = {
+    models: new Map([
+      [1, 'Com title'],
+      [3, 'LoRA on Civitai'],
+    ]),
+    versions: new Map([[31, 'V2']]),
+    neutral: new Set([3]),
+  };
+  const version = { id: 'versionId', name: 'versionName' } as const;
 
-  it('renames only the models that have a face', () => {
-    expect(withSfwModelNames(rows, new Map([[1, 'Com title']]))).toEqual([
-      { modelId: 1, modelName: 'Com title', versionName: 'v1' },
-      { modelId: 2, modelName: 'No face', versionName: 'v2' },
+  it('renames the served models, and the versions of a neutral one by their listed place', () => {
+    expect(withServedModelNames(rows, served, version)).toEqual([
+      { modelId: 1, modelName: 'Com title', versionId: 11, versionName: 'Red v1' },
+      rows[1],
+      { modelId: 3, modelName: 'LoRA on Civitai', versionId: 31, versionName: 'V2' },
+      { modelId: 3, modelName: 'LoRA on Civitai', versionId: 39, versionName: 'V1' },
     ]);
   });
 
-  it('leaves the rows untouched for a viewer who gets the .red face', () => {
-    expect(withSfwModelNames(rows, new Map())).toEqual(rows);
+  it('leaves the version name alone when the row is not said to carry one', () => {
+    expect(withServedModelNames(rows, served)[2].versionName).toBe('Red version');
+  });
+
+  it('leaves the rows untouched for a viewer who gets every stored name', () => {
+    const none = { models: new Map(), versions: new Map(), neutral: new Set<number>() };
+    expect(withServedModelNames(rows, none, version)).toEqual(rows);
   });
 
   it('does not write into rows shared with a cache', () => {
-    withSfwModelNames(rows, new Map([[1, 'Com title']]));
+    withServedModelNames(rows, served, version);
     expect(rows[0].modelName).toBe('Red title');
+    expect(rows[2].versionName).toBe('Red version');
+  });
+});
+
+describe('neutralVersionName', () => {
+  it('numbers a version by its place among the listed ones, the last shown V1', () => {
+    expect([30, 20, 10].map((id) => neutralVersionName([30, 20, 10], id))).toEqual([
+      'V3',
+      'V2',
+      'V1',
+    ]);
+  });
+
+  it('names an unlisted version as if it were the only one', () => {
+    expect(neutralVersionName([30, 20], 99)).toBe('V1');
   });
 });
 

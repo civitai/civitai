@@ -289,9 +289,10 @@ import type {
   EventDecorationCosmetic,
 } from '~/server/selectors/cosmetic.selector';
 import type { ImageResourceHelperModel } from '~/server/selectors/image.selector';
-import { getSfwModelNames } from '~/server/services/model-sfw-face.service';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
+import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import { getRequestBrowsingLevel } from '~/server/utils/browsing-level';
-import { showsSfwFace, withSfwModelNames } from '~/shared/utils/model-sfw-face';
+import { modelFaceSite, showsSfwFace, withServedModelNames } from '~/shared/utils/model-sfw-face';
 import {
   entryDraftImageWhere,
   imageSelect,
@@ -5280,7 +5281,7 @@ export const getImageResources = async ({
     ownerSeesHeld,
   });
   const resources = await dbRead.$queryRaw<
-    (ImageResourceHelperModel & { sfwName: string | null })[]
+    (ImageResourceHelperModel & { sfwName: string | null; modelNsfw: boolean })[]
   >`
     SELECT
       irh."imageId",
@@ -5301,7 +5302,8 @@ export const getImageResources = async ({
       irh."modelType",
       irh."modelVersionBaseModel",
       irh."detected",
-      m."sfwName"
+      m."sfwName",
+      m."nsfw" AS "modelNsfw"
     FROM
       "ImageResourceHelper" irh
     JOIN "Model" m ON m.id = irh."modelId" AND m."status" = 'Published'
@@ -8395,12 +8397,16 @@ export async function getImageGenerationData({ id, viewer }: { id: number; viewe
   const techniques = image.techniques.map(({ notes, technique }) => ({ ...technique, notes }));
 
   const cachedResources = (await imageResourcesCache.fetch([id]))[id]?.resources ?? [];
-  // The cache is per image, so a model's .com face is looked up here rather than stored in it.
-  const sfwModelNames = await getSfwModelNames(
+  // The cache is per image, so a model's served face is looked up here rather than stored in it.
+  const servedNames = await getServedModelNames(
     cachedResources.map((r) => r.modelId),
+    modelFaceSite(getRequestBoardDomainColor(viewer.req)),
     showsSfwFace(getRequestBrowsingLevel(viewer))
   );
-  const resources = withSfwModelNames(cachedResources, sfwModelNames).map((r) => ({
+  const resources = withServedModelNames(cachedResources, servedNames, {
+    id: 'modelVersionId',
+    name: 'versionName',
+  }).map((r) => ({
     imageId: r.imageId,
     modelVersionId: r.modelVersionId,
     strength: r.strength,

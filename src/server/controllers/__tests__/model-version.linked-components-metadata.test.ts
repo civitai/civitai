@@ -125,3 +125,80 @@ describe('getModelVersionHandler linked components', () => {
     expect(JSON.stringify(version.linkedComponents)).not.toContain('elsewhere.safetensors');
   });
 });
+
+describe('getModelVersionHandler linked component names', () => {
+  // The names stored when the component was linked; the linked model is mature, with no .com cover.
+  const linkedTo = (user: object | undefined, host: string) => {
+    getVersionByIdWithGenerationChildren.mockResolvedValue({
+      id: 10,
+      status: 'Published',
+      availability: 'Public',
+      baseModel: 'Flux.1 D',
+      flags: 0,
+      meta: null,
+      model: {
+        id: 1,
+        name: 'm',
+        sfwName: null,
+        type: 'Checkpoint',
+        status: 'Published',
+        mode: null,
+        poi: false,
+        user: { id: 7 },
+        meta: null,
+      },
+      recommendedResources: [
+        {
+          id: 3,
+          resource: { id: 20 },
+          settings: {
+            isLinkedComponent: true,
+            fileId: LINKED_FILE,
+            componentType: 'VAE',
+            modelId: 900,
+            modelName: 'Red other model',
+            versionName: 'Red other version',
+            fileName: 'red-settings-file.safetensors',
+          },
+        },
+      ],
+    });
+    dbMock.dbRead.model.findMany.mockResolvedValueOnce([
+      {
+        id: 900,
+        name: 'Red other model',
+        type: 'VAE',
+        nsfw: true,
+        nsfwLevel: 28,
+        sfwName: null,
+        sfwCoverImageId: null,
+        meta: null,
+      },
+    ] as never);
+    dbMock.dbRead.modelVersion.findMany.mockResolvedValueOnce([{ id: 20, modelId: 900 }] as never);
+    return getModelVersionHandler({
+      input: { id: 10 } as never,
+      ctx: { user, features: {}, req: { headers: { host } } } as never,
+    });
+  };
+
+  it('names a component as its own model is served to this viewer', async () => {
+    const version = await linkedTo(undefined, 'civitai.com');
+    expect(version.linkedComponents).toEqual([
+      expect.objectContaining({
+        modelId: 900,
+        modelName: 'VAE on Civitai',
+        versionName: 'V1',
+        fileName: 'VAE.safetensors',
+      }),
+    ]);
+  });
+
+  it('control: the owner keeps the names linked, since this seeds the editor', async () => {
+    const version = await linkedTo({ id: 7, isModerator: false }, 'civitai.com');
+    expect(version.linkedComponents[0]).toMatchObject({
+      modelName: 'Red other model',
+      versionName: 'Red other version',
+    });
+  });
+});
