@@ -34,7 +34,8 @@ import {
 } from '~/shared/constants/cosmetic-flags.constants';
 import { isOrnamentData } from '~/shared/utils/ornament';
 import type { StickerPlacementInput } from '~/shared/utils/sticker-placement';
-import { normalizeStickerComment, stickerMaxScale } from '~/shared/utils/sticker-placement';
+import { normalizeStickerComment } from '~/shared/utils/sticker-placement';
+import { getOrnamentScale } from './ornament-scale';
 
 const EVENT = TREE_FARM_2026_EVENT;
 
@@ -123,7 +124,7 @@ export async function placeOrnament({
     throw throwBadRequestError('Ornament notes are off right now');
   await throwOnBlockedUserContent(comment, { surface: 'sticker-placement' });
 
-  const maxScale = stickerMaxScale();
+  const { max: maxScale } = await getOrnamentScale();
   if (data.scale > maxScale)
     throw throwBadRequestError(
       `Ornaments can be up to ${Math.round(maxScale * 100)}% of the tree's width`
