@@ -3,7 +3,7 @@
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import { IconDownload } from '@tabler/icons-svelte';
   import { bytes } from '$lib/format';
-  import { previewFileControl } from '$lib/model-preview-file';
+  import { fileScanFlag, previewFileControl } from '$lib/model-preview-file';
   import type { ModelPreviewFile } from '$lib/server/model-preview.service';
 
   /** One file of a version in `ModelPreview`. */
@@ -23,22 +23,7 @@
 
   const control = $derived(previewFileControl(file));
 
-  // Clean files say nothing: a column of "Success" badges would bury the one that is not. A purged
-  // file keeps only a Danger result; "not scanned yet" on bytes that are gone would read as pending.
-  const flagged = $derived.by(() => {
-    if (file.pickleScan === 'Danger' || file.virusScan === 'Danger')
-      return {
-        label: file.virusScan === 'Danger' ? 'Virus detected' : 'Unsafe pickle',
-        class: 'border-red-500/40 bg-red-500/15 text-red-300',
-      };
-    if (file.purged) return null;
-    const amber = 'border-amber-500/40 bg-amber-500/10 text-amber-300';
-    if (file.pickleScan === 'Error' || file.virusScan === 'Error')
-      return { label: 'Scan failed', class: amber };
-    if (file.pickleScan !== 'Success' || file.virusScan !== 'Success')
-      return { label: 'Not scanned yet', class: amber };
-    return null;
-  });
+  const flagged = $derived(fileScanFlag(file));
 </script>
 
 <li class="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">

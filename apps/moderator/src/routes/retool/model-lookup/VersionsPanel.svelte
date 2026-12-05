@@ -3,7 +3,10 @@
   import { Badge } from '@civitai/ui/components/ui/badge/index.js';
   import { bulkImageManagerUrl, modelVersionUrl } from '$lib/entity-url';
   import { humanizeUnpublishReason } from '$lib/articles';
+  import TrainingDataSheet from '$lib/components/TrainingDataSheet.svelte';
+  import TrainingTagsPanel from '$lib/components/TrainingTagsPanel.svelte';
   import { LINK_CLASS, dateTime, num, plural } from '$lib/format';
+  import { previewFileControl } from '$lib/model-preview-file';
   import type { PageData } from './$types';
 
   type Result = NonNullable<PageData['result']>;
@@ -14,13 +17,23 @@
     highlightVersionId,
     actors,
     civitaiUrl,
+    canViewTrainingData,
   }: {
     modelId: number;
     versions: Result['versions'];
     highlightVersionId: number | null;
     actors: Result['actors'];
     civitaiUrl: string;
+    canViewTrainingData: boolean;
   } = $props();
+
+  type Version = Result['versions'][number];
+  const MODEL_FILE_TYPES = new Set(['Model', 'Pruned Model']);
+  const hasTrainingData = (v: Version) =>
+    v.files.some((f) => previewFileControl(f).kind === 'view');
+
+  let trainingOpen = $state(false);
+  let trainingVersion = $state<{ id: number; title: string } | null>(null);
 
   /**
    * A version carries its own unpublish record, and a version can be unpublished while the model stays
@@ -114,6 +127,18 @@
             </a>
           </p>
 
+          {#each v.files.filter((f) => MODEL_FILE_TYPES.has(f.type)) as file (file.id)}
+            <TrainingTagsPanel
+              {file}
+              onviewcaptions={canViewTrainingData && hasTrainingData(v)
+                ? () => {
+                    trainingVersion = { id: v.id, title: v.name };
+                    trainingOpen = true;
+                  }
+                : undefined}
+            />
+          {/each}
+
           {#if u}
             <p class="mt-1 text-xs wrap-break-word text-amber-300">
               Unpublished{u.reason ? `: ${u.reason}` : ''}{u.at ? ` · ${dateTime(u.at)}` : ''}{u.by
@@ -126,3 +151,11 @@
     </ul>
   {/if}
 </section>
+
+{#if trainingVersion}
+  <TrainingDataSheet
+    bind:open={trainingOpen}
+    versionId={trainingVersion.id}
+    title={trainingVersion.title}
+  />
+{/if}
