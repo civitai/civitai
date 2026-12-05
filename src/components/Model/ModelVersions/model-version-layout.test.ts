@@ -168,3 +168,21 @@ describe('getDownloadAvailability', () => {
     ).toEqual({ hideDownload: false, notice: null });
   });
 });
+
+describe('getDownloadAvailability on a weights-locked version', () => {
+  it('hides the download from everyone and tells only the owner and moderators why', () => {
+    const locked = { weightsLocked: true, isDownloadable: true, downloadsDisabled: false };
+    expect(getDownloadAvailability({ ...locked, isOwner: true, isModerator: false })).toEqual({
+      hideDownload: true,
+      notice: 'locked',
+    });
+    expect(getDownloadAvailability({ ...locked, isOwner: false, isModerator: true })).toEqual({
+      hideDownload: true,
+      notice: 'locked',
+    });
+    expect(getDownloadAvailability({ ...locked, isOwner: false, isModerator: false })).toEqual({
+      hideDownload: true,
+      notice: null,
+    });
+  });
+});

@@ -191,6 +191,7 @@ const PROVIDER_REFUSAL_PRECEDENCE: GenerationFetchRefusal[] = [
   'unauthorized',
   'no-access',
   'no-generation',
+  'weights-locked',
   'unsupported-file',
   'not-found',
 ];

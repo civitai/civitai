@@ -5,6 +5,7 @@ import type * as CoverageSource from '~/server/services/generation/coverage-sour
 import type * as GenerationService from '~/server/services/generation/generation.service';
 import type * as ModelService from '~/server/services/model.service';
 import type * as SystemCache from '~/server/services/system-cache';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { ApiKeyType, ModelStatus } from '~/shared/utils/prisma/enums';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -40,9 +41,10 @@ vi.mock('~/server/services/generation/generation.service', async (importOriginal
   resolveCanGenerateForVersions: vi.fn(async () => new Map()),
 }));
 
+const { hasEntityAccess } = vi.hoisted(() => ({ hasEntityAccess: vi.fn() }));
 vi.mock('~/server/services/common.service', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  hasEntityAccess: vi.fn(async () => []),
+  hasEntityAccess,
 }));
 
 const { getModelHandler } = await import('~/server/controllers/model.controller');
@@ -57,6 +59,7 @@ const LINKED_FILE = 55;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  hasEntityAccess.mockResolvedValue([]);
   installUserCosmeticCacheFake({ userCosmetics: [], cosmetics: [], profilePictures: [] });
   getModel.mockResolvedValue({
     id: 1,
@@ -174,7 +177,77 @@ describe('model.getById linked components', () => {
   });
 });
 
-const { hasEntityAccess } = await import('~/server/services/common.service');
+describe('model.getById on a weights-locked version', () => {
+  async function servedFiles(flags: number, user: { id: number; isModerator: boolean }) {
+    const stored = await getModel();
+    getModel.mockResolvedValue({
+      ...stored,
+      modelVersions: [
+        {
+          ...stored.modelVersions[0],
+          flags,
+          recommendedResources: [],
+          files: [
+            {
+              id: 1,
+              name: 'training.zip',
+              type: 'Training Data',
+              visibility: 'Public',
+              metadata: {
+                selectedEpochUrl: EPOCH_URL,
+                trainingResults: { epochs: [{ epochNumber: 3, modelUrl: EPOCH_URL }] },
+              },
+              hashes: [],
+            },
+          ],
+        },
+      ],
+    });
+    const model = await getModelHandler({
+      input: { id: 1 },
+      ctx: { user, features: {} },
+    } as never);
+    return JSON.stringify(model.modelVersions[0].files);
+  }
+
+  it.each([
+    ['the owner', { id: 10, isModerator: false }],
+    ['a moderator', { id: 30, isModerator: true }],
+  ])('withholds the epoch urls from %s', async (_, user) => {
+    expect(await servedFiles(0, user)).toContain(EPOCH_URL);
+    expect(await servedFiles(ModelVersionFlag.WeightsLocked, user)).not.toContain(EPOCH_URL);
+  });
+});
+
+describe('model.getById tells the owner a version is weights-locked', () => {
+  // Any other flag bit: it carries state that is not public.
+  const OTHER_BIT = 1;
+
+  async function ownerView(flags: number) {
+    const stored = await getModel();
+    getModel.mockResolvedValue({
+      ...stored,
+      modelVersions: [
+        { ...stored.modelVersions[0], flags, usageControl: 'Download', recommendedResources: [] },
+      ],
+    });
+    hasEntityAccess.mockResolvedValue([{ entityId: 10, hasAccess: true, permissions: 0 }]);
+    const model = await getModelHandler({
+      input: { id: 1 },
+      ctx: { user: { id: 10, isModerator: false }, features: {} },
+    } as never);
+    const { canDownload, flags: served } = model.modelVersions[0];
+    return { canDownload, flags: served };
+  }
+
+  it('with the lock bit alone, and no download', async () => {
+    expect(await ownerView(OTHER_BIT)).toEqual({ canDownload: true, flags: 0 });
+    expect(await ownerView(OTHER_BIT | ModelVersionFlag.WeightsLocked)).toEqual({
+      canDownload: false,
+      flags: ModelVersionFlag.WeightsLocked,
+    });
+  });
+});
 
 /**
  * A version switched to Generation-only after people bought download access. On an ungated version

@@ -421,7 +421,9 @@ import {
   rescanTextAfterFaceLoss,
 } from '~/server/services/model-com-face-recheck.service';
 import {
+  ModelVersionFlag,
   isGenerationDisabled,
+  isWeightsLocked,
   toPublicApiVersionFlags,
 } from '~/shared/constants/model-version-flags.constants';
 import {
@@ -2643,6 +2645,17 @@ export const deleteModelById = async ({
         'Cannot unpublish a model with early access purchases. You may still unpublish individual versions.'
       );
     }
+
+    // primary: a lock a moderator just set must stop the delete.
+    const [locked] = await dbWrite.$queryRaw<{ id: number }[]>`
+      SELECT id FROM "ModelVersion"
+      WHERE "modelId" = ${id} AND (flags & ${ModelVersionFlag.WeightsLocked}) <> 0
+      LIMIT 1
+    `;
+    if (locked)
+      throw throwBadRequestError(
+        "One of this model's versions has its weights locked, so it can't be deleted until a moderator unlocks them."
+      );
   }
 
   const deletedModel = await dbWrite.$transaction(async (tx) => {
@@ -2881,7 +2894,12 @@ export const permaDeleteModelById = async ({
   // primary: these reads pick what the deletes below remove.
   const model = await dbWrite.model.findUnique({
     where: { id },
-    select: { id: true, userId: true, nsfwLevel: true, modelVersions: { select: { id: true } } },
+    select: {
+      id: true,
+      userId: true,
+      nsfwLevel: true,
+      modelVersions: { select: { id: true } },
+    },
   });
   if (!model) throw new TRPCError({ code: 'NOT_FOUND', message: `No model with id ${id}` });
   // The ModelFile urls and version ids, read before the cascade removes them, for the storage

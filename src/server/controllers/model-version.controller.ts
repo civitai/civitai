@@ -146,7 +146,10 @@ import { modelFileSelect } from '../selectors/modelFile.selector';
 import { getDownloadFilename, getFilesByEntity } from '../services/file.service';
 import { createFile } from '../services/model-file.service';
 import { getLinkedFileData } from '~/server/services/linked-file-data.service';
-import { assertBountyEntryFileUrlAllowed } from '~/server/utils/model-file-url-bound';
+import {
+  assertBountyEntryFileUrlAllowed,
+  assertNotWeightsLockedElsewhere,
+} from '~/server/utils/model-file-url-bound';
 import { getResourceData } from './../services/generation/generation.service';
 import { getWorkflow } from '~/server/services/orchestrator/workflows';
 import { assertBaseModelAttestations } from '~/server/services/base-model-attestation.service';
@@ -603,13 +606,15 @@ async function getAwardedEntryFiles({ bountyId, userId }: { bountyId: number; us
     return null;
 
   const files = await getFilesByEntity({ id: entry.id, type: 'BountyEntry' });
-  for (const file of files)
+  for (const file of files) {
     assertBountyEntryFileUrlAllowed({
       url: file.url,
       authorId: entry.userId,
       userId,
       bountyEntryId: entry.id,
     });
+    await assertNotWeightsLockedElsewhere(file.url);
+  }
   return { entry, files };
 }
 
