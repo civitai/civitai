@@ -22,12 +22,14 @@ const {
   mockHasExceededLimit,
   mockIncrement,
   mockModelVersionEvent,
+  limiterConfigs,
 } = vi.hoisted(() => ({
   mockGetServerAuthSession: vi.fn(),
   mockGetFileForModelVersion: vi.fn(),
   mockHasExceededLimit: vi.fn(),
   mockIncrement: vi.fn(),
   mockModelVersionEvent: vi.fn(),
+  limiterConfigs: [] as unknown[],
 }));
 
 vi.mock('~/server/auth/get-server-auth-session', () => ({
@@ -57,7 +59,7 @@ vi.mock('~/server/logging/client', () => ({
 
 vi.mock('~/server/redis/client', () => {
   // Recursive key proxy so module-eval-time dereferences like
-  // REDIS_SYS_KEYS.DOWNLOAD.COUNT resolve without a real redis client. The
+  // REDIS_KEYS.DOWNLOAD.COUNT resolve without a real redis client. The
   // return type is genuinely recursive-any; same shape as the sibling
   // adjust-tag-level test.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -67,11 +69,14 @@ vi.mock('~/server/redis/client', () => {
 
 // Capture the exact userKey the quota is charged against.
 vi.mock('~/server/utils/rate-limiting', () => ({
-  createLimiter: () => ({
-    hasExceededLimit: mockHasExceededLimit,
-    increment: mockIncrement,
-    getCount: vi.fn(),
-  }),
+  createLimiter: (config: unknown) => {
+    limiterConfigs.push(config);
+    return {
+      hasExceededLimit: mockHasExceededLimit,
+      increment: mockIncrement,
+      getCount: vi.fn(),
+    };
+  },
 }));
 
 vi.mock('~/server/utils/endpoint-helpers', () => ({
@@ -236,6 +241,10 @@ describe('/api/download/models/[modelVersionId] — IP blocklist', () => {
 });
 
 describe('/api/download/models/[modelVersionId] — anonymous download quota bucket', () => {
+  it('keeps the download count on the cache client (moved off sysRedis in #11685)', () => {
+    expect(limiterConfigs).toEqual([expect.objectContaining({ counterStore: 'cache' })]);
+  });
+
   it('charges the quota to the edge-attested address for an anonymous caller', async () => {
     mockFindUnique.mockResolvedValue(null);
     const { promise } = run({ 'cf-ray': CF_RAY, 'cf-connecting-ip': BLOCKED });

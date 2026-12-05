@@ -39,7 +39,6 @@ vi.mock('~/server/services/image.service', () => ({
   createEntityImages: vi.fn(async () => []),
   updateEntityImages: vi.fn(async () => []),
   enqueueImageIngestion: vi.fn(),
-  invalidateManyImageExistence: vi.fn(),
 }));
 vi.mock('~/server/redis/caches', () => ({
   userBountyCountCache: { refresh: vi.fn() },
