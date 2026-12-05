@@ -7309,3 +7309,110 @@ Known divergences, each accepted:
   clock skew of a sale's start or end can differ;
 - superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
   (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
+
+## 30. `placement.getStickerPlacementsAndCounts` (tRPC; served only behind `FEED_GO_SERVE_STICKER_PLACEMENTS`, default off)
+
+The sticker overlay and the sticker count on every image card a signed-in viewer sees: one call per
+chunk of up to 100 image ids on screen (`StickerPlacementBatchProvider`, `useStickerPlacements`). Its
+Node CPU is the listing read, the per-row JSON parse and clamp, the kept-off check and the answer's
+serialization (the 2026-12-04 re-rank: 1.65% of the tRPC pool's active JS CPU plus ~0.76% as its share
+of batches, at 97.6 calls/s; 88.4 calls/s over the hour read below). Almost every call comes from a session: over an hour on 2026-12-04,
+`civitai_app_trpc_caller_calls_total{path="placement.getStickerPlacementsAndCounts"}` read 88.27/s
+`caller="session"` against 0.048/s `anon_browser` and 0 `anon_tool_ua`, so the signed-out hand-back
+costs almost nothing. The cosmetic cache the kept-off check leans on answers nearly every read: 311.8
+hits/s against 0.11 misses/s (`civitai_app_cache_{hit,miss}_total{cache_name="packed:caches:cosmetics2",
+cache_type="cachedArray"}`, all its readers, the same hour). It writes nothing. No shadow: parity is
+pinned by fixtures the running Node service is checked against (§30.4).
+
+### 30.1 What the Node path does
+
+Router `placement.getStickerPlacementsAndCounts` (`publicProcedure`, no meta, input
+`getStickerPlacementsSchema`, `{ imageIds: number[] }`: 1 to 100 positive integers) →
+`getStickerPlacementsAndCounts({ imageIds, viewerId: ctx.user?.id, isModerator })`
+(`src/server/services/sticker-placement.service.ts`):
+
+1. `listStickerPlacementRows` on `kyselyRead`: the `Placement` rows of surface `sticker`, target type
+   `image`, target in the ids (each bound, duplicates kept), approved, or pending with the viewer as
+   placer or owner; `id, targetId, placerId, ownerId, status, amount, free, data, createdAt`, ordered
+   by `createdAt`;
+2. each row's `data` through `parseStickerPlacementData` (null unless an object with a number
+   `cosmeticId` and finite `x`, `y`, `scale`, `rotation`; else every member as stored, then the
+   geometry clamped and `flip`/`opacity` defaulted, a member keeping its position);
+3. `keptOffPlacementIds` over the parsed rows: `cosmeticCache.fetch(distinct cosmeticIds, { bypassLocal:
+   true })` (`packed:caches:cosmetics2:<id>`, idKey `id`, a day's TTL, stale-while-revalidate,
+   notFound markers); only when some cosmetic carries `SfwPlacementsOnly | NsfwPlacementsOnly`, an
+   image `findMany` of the flagged rows' targets for `nsfwLevel` (a missing image is 0); a row is kept
+   off by `isStickerKeptOffImage` (unrated kept off either way, SFW-only off an unsafe image, NSFW-only
+   off a safe one);
+4. `placements`: the parsed rows not kept off (a moderator's keep them, marked `keptOff: true`), each
+   `{ id, imageId, placerId, ownerId, status, amount, free, placedAt, data: { ...data, comment:
+   undefined, commentHidden: undefined }, isPending, hasComment }`, where `hasComment` is a non-empty
+   string note not hidden from a viewer who is neither owner nor placer; `counts`: every approved row
+   not kept off (a row whose data does not parse still counted), image ids ascending.
+
+No Flipt flag is read on this path. createContext's cache policy applies (nothing in the chain changes
+it).
+
+### 30.2 What is served, and what is handed back
+
+Served (`internal/stickerplacements`, `computeStickerPlacements`): an unbatched GET with `{ imageIds }`
+(the client's `authed` accepted and ignored), each id within int4, from a signed-in session that is not
+a moderator, an API key's user or banned. The listing is Node's statement, text and parameters, on the
+replica. The cosmetics are read from the cache in one pipeline; the misses (no key, a debounce marker,
+an unreadable value, a failed read) are looked up on the replica (`SELECT id, flags FROM "Cosmetic"`,
+the ids in Node's order) and **not written back**; the flagged rows' images are read on the replica
+(`SELECT id, "nsfwLevel" FROM "Image"`, the ids in Node's order).
+
+| Reason | Why |
+|---|---|
+| `sticker-placements-off` | the switch is off (nothing is read) |
+| `sticker-placements-unconfigured` | no cache reader, replica or resolver wired |
+| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | not a GET, a batch or an envelope the app reads differently; the schema's 400 (no `imageIds`, not an array, empty, more than 100, an element that is not a positive integer); a key zod strips other than `authed` |
+| `sticker-placements-id` | an image id past int4 (Node binds it against an int4 column, which Postgres refuses) |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
+| `sticker-placements-signed-out` | createContext gives Node's signed-out answer the public TTL, and the client sends signed-out browsers to `/api/trpc` |
+| `sticker-placements-banned`, `sticker-placements-api-key` | a banned session's context and an API key's scope are not modelled |
+| `sticker-placements-moderator` | a moderator's listing keeps the kept-off rows, marked `keptOff`, which this port does not write |
+| `sticker-placements-cosmetic-id` | a parsed row's `cosmeticId` that is not a positive int4 (Node spells a key from it, and its lookup refuses a fraction) |
+| `sticker-placements-cosmetic-cache-id` | a cosmetic entry whose `id` is not the id it is filed under (Node keys entries by `id`) |
+| `sticker-placements-cosmetic-flags` | a cosmetic's `flags` present, not null and not an int32 number (Node's bitwise read is not modelled) |
+| `sticker-placements-value` | a value superjson writes otherwise than the writer here: a `-0`, a non-finite number or a lone surrogate in a row's `data`, a `__proto__` member |
+
+A failed statement is an error (`error` hand-back), as Node's is a 500.
+
+### 30.3 Flags and settings
+
+`FEED_GO_SERVE_STICKER_PLACEMENTS` (default off). Every env name of this route starts
+`FEED_GO_STICKER_PLACEMENTS_` or is that switch (the deletion clock's `sticker-placements` label). The
+route shares the serve slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes,
+and `sticker-placements` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web
+client's Go transport (Flipt `feed-go-transport-sticker-placements`) and an exact-path edge route send
+`/api/trpc-go/placement.getStickerPlacementsAndCounts` here; nothing in this change does.
+
+### 30.4 Parity evidence and known divergences
+
+`testdata/golden/sticker-placements/` (written by `gen-sticker-placements.mjs`) holds per fixture the
+input and viewer, the listing statement (Kysely's text and parameters, and the rows), the cosmetic
+cache entries (packed as Node writes them), the ids and rows of the two lookups, and Node's answer as
+superjson and devalue: the listing for a party and a non-party (a hidden note, a pending placement
+placed by and one owned by the viewer, geometry clamped and defaulted, a row that does not parse, extra
+members carried through, ids unsorted with a duplicate), the kept-off check (SFW-only and NSFW-only
+stickers on safe, unsafe, unrated and missing images, a withheld sticker, a notFound marker, a looked-up
+cosmetic), every cosmetic a miss (a debounce marker, a cosmetic with no row), and images nobody has
+stickered. `src/server/services/__tests__/sticker-placements.feed-go-golden.test.ts` runs the real
+service over the same rows and entries and requires the same statement, lookups and bytes;
+`TestStickerPlacementsGolden` requires the same of this route; `TestIntegrationServe` runs the three
+statements on Postgres.
+
+Known divergences, each accepted:
+
+- **No write-back.** A cosmetic miss looked up here is not cached; the cache's other readers (every
+  feed's cosmetic hydration) keep it warm, and its miss rate is about 0.04% of reads;
+- a stale cosmetic entry (older than its day) is read as it is, where Node re-reads one under a refresh
+  lock and serves it stale otherwise; a moderator's rating refreshes the entry at once, so the flags are
+  as fresh as Node's;
+- the two lookups are this port's own statements, where Node's are Prisma `findMany` reads of the same
+  rows (the cosmetic's whole record, of which the check reads `flags`);
+- rows with the same `createdAt` come in the order the replica returns them, for Node and here alike;
+- superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
+  (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.

@@ -133,6 +133,8 @@ func PublicEndpoint(path string) string {
 		return EndpointUserCreator
 	case ProcedureActiveSales:
 		return EndpointActiveSales
+	case ProcedureStickerPlacements:
+		return EndpointStickerPlacements
 	}
 	return ""
 }

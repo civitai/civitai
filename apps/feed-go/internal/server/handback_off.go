@@ -44,16 +44,17 @@ var handBackOffBody = []byte(`{"error":` + strconv.Quote(HandBackOffMessage) + `
 // trpcProcedures are the tRPC procedure of each tRPC endpoint (the error envelope's path); an endpoint
 // absent here is a REST one.
 var trpcProcedures = map[string]string{
-	EndpointAsPosts:         Procedure,
-	EndpointModelGetAll:     ProcedureModelGetAll,
-	EndpointInfinite:        ProcedureInfinite,
-	EndpointHomeBlock:       ProcedureHomeBlock,
-	EndpointRemixCards:      ProcedureRemixCards,
-	EndpointResourceSelect:  ProcedureResourceSelect,
-	EndpointCommentSection:  ProcedureCommentSection,
-	EndpointRemixVisibility: ProcedureRemixVisibility,
-	EndpointUserCreator:     ProcedureUserCreator,
-	EndpointActiveSales:     ProcedureActiveSales,
+	EndpointAsPosts:           Procedure,
+	EndpointModelGetAll:       ProcedureModelGetAll,
+	EndpointInfinite:          ProcedureInfinite,
+	EndpointHomeBlock:         ProcedureHomeBlock,
+	EndpointRemixCards:        ProcedureRemixCards,
+	EndpointResourceSelect:    ProcedureResourceSelect,
+	EndpointCommentSection:    ProcedureCommentSection,
+	EndpointRemixVisibility:   ProcedureRemixVisibility,
+	EndpointUserCreator:       ProcedureUserCreator,
+	EndpointActiveSales:       ProcedureActiveSales,
+	EndpointStickerPlacements: ProcedureStickerPlacements,
 }
 
 // handBackOff reports whether a request on endpoint that this service does not answer is answered with
@@ -210,20 +211,21 @@ func writeHandBackOff(w http.ResponseWriter, r *http.Request, endpoint, reason s
 // hand-back-off route still needs it set, and it is still dialled for the routes the Node app keeps under
 // the route's prefix (nodeKeptPath), so it must point at the live Node app.
 var HandBackOffFallbackEnv = map[string]string{
-	EndpointAsPosts:         "FEED_GO_FALLBACK_URL",
-	EndpointModelGetAll:     "FEED_GO_FALLBACK_URL",
-	EndpointInfinite:        "FEED_GO_FALLBACK_URL",
-	EndpointV1Models:        "FEED_GO_V1_FALLBACK_URL",
-	EndpointV1ModelsID:      "FEED_GO_V1_FALLBACK_URL",
-	EndpointV1Images:        "FEED_GO_V1_IMAGES_FALLBACK_URL",
-	EndpointSearch:          "FEED_GO_SEARCH_FALLBACK_URL",
-	EndpointHomeBlock:       "FEED_GO_FALLBACK_URL",
-	EndpointRemixCards:      "FEED_GO_FALLBACK_URL",
-	EndpointResourceSelect:  "FEED_GO_FALLBACK_URL",
-	EndpointCommentSection:  "FEED_GO_FALLBACK_URL",
-	EndpointRemixVisibility: "FEED_GO_FALLBACK_URL",
-	EndpointUserCreator:     "FEED_GO_FALLBACK_URL",
-	EndpointActiveSales:     "FEED_GO_FALLBACK_URL",
+	EndpointAsPosts:           "FEED_GO_FALLBACK_URL",
+	EndpointModelGetAll:       "FEED_GO_FALLBACK_URL",
+	EndpointInfinite:          "FEED_GO_FALLBACK_URL",
+	EndpointV1Models:          "FEED_GO_V1_FALLBACK_URL",
+	EndpointV1ModelsID:        "FEED_GO_V1_FALLBACK_URL",
+	EndpointV1Images:          "FEED_GO_V1_IMAGES_FALLBACK_URL",
+	EndpointSearch:            "FEED_GO_SEARCH_FALLBACK_URL",
+	EndpointHomeBlock:         "FEED_GO_FALLBACK_URL",
+	EndpointRemixCards:        "FEED_GO_FALLBACK_URL",
+	EndpointResourceSelect:    "FEED_GO_FALLBACK_URL",
+	EndpointCommentSection:    "FEED_GO_FALLBACK_URL",
+	EndpointRemixVisibility:   "FEED_GO_FALLBACK_URL",
+	EndpointUserCreator:       "FEED_GO_FALLBACK_URL",
+	EndpointActiveSales:       "FEED_GO_FALLBACK_URL",
+	EndpointStickerPlacements: "FEED_GO_FALLBACK_URL",
 }
 
 // CheckHandBackOff refuses a FEED_GO_HANDBACK_OFF naming anything but a public route's endpoint label
