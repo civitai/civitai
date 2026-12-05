@@ -9,6 +9,7 @@ import { ESCALATED_FROM_LEVEL_META_KEY, readWithoutJit } from '@civitai/db/knigh
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { KNIGHTS_NSFW_LEVEL_QUESTION } from '@civitai/shared/new-order';
+import { logToAxiom } from '../axiom';
 import { metrics, type ReviewOutcome } from '../metrics';
 import { readImageState } from '../queue/image-state';
 import { hasBlockMarker, moderatorRuling, type ImageState } from '../queue/resolution';
@@ -674,14 +675,25 @@ export async function castReviewVote(
     const image = await readImageState(db, first.review.imageId);
     const landed =
       !!image && String(image.nsfwLevel) === input.answer && moderatorRuling(image) !== null;
-    console.error("knights: could not confirm the moderators' level was written", {
-      reviewId: input.reviewId,
-      landed,
-      error,
+    const known = error instanceof OverrideWriteError;
+    const ambiguous = !known || error.ambiguous;
+    void logToAxiom({
+      type: landed ? 'info' : 'error',
+      name: 'knights-inquisitor-override-failed',
+      message: "The moderators' level could not be confirmed as written",
+      payload: {
+        reviewId: input.reviewId,
+        imageId: first.review.imageId,
+        moderatorId: input.moderatorId,
+        level: Number(input.answer),
+        status: known ? error.status : null,
+        ambiguous,
+        landed,
+        error: error instanceof Error ? error.message : String(error),
+      },
     });
     if (!landed) {
       await releaseClaim(db, input.reviewId, input.moderatorId);
-      const ambiguous = !(error instanceof OverrideWriteError) || error.ambiguous;
       return { status: 'rejected', reason: ambiguous ? 'override-uncertain' : 'override-failed' };
     }
   }

@@ -15,7 +15,7 @@ import {
   resetUsageLimitConfigCache,
   resolveUsageLimitRules,
 } from '~/server/services/usage-limit-config.service';
-import type { UsageLimitRef } from '~/shared/constants/usage-limits';
+import { getUsageLimitDef, type UsageLimitRef } from '~/shared/constants/usage-limits';
 
 /**
  * The limits, 429 messages and unlock labels served before the usage-limit registry, pinned as
@@ -261,5 +261,102 @@ describe('usage limits served today', () => {
       .filter((unlock) => /^(daily-|comment-rate|reaction-rate)/.test(unlock.key))
       .map(({ key, minScore, label }) => ({ key, minScore, label }));
     expect(unlocks).toEqual(UNLOCKS);
+  });
+});
+
+/**
+ * Migration pin for civitai/civitai#11485: each limit as it was enforced before it had a registry entry (a literal rule,
+ * or the service's own constant, on origin/main). With no override the entry must serve exactly
+ * this: `<window seconds or type>:<limit>`.
+ */
+// prettier-ignore
+const SITE_LIMITS_BEFORE: Record<string, string> = {
+  'account.buzz-transaction-reads': '3600:120',
+  'account.crypto-deposit-addresses': '3600:60',
+  'account.crypto-deposit-checks': '60:1',
+  'account.email-changes': '86400:2',
+  'account.hidden-model-search': '60:30',
+  'account.onboarding-profile': '3600:10',
+  'account.verification-emails': '3600:3',
+  'articles.reframes': '60:30',
+  'articles.share-links': '3600:10',
+  'articles.shared-reads': '60:30',
+  'auto-label.daily-items': 'utc-day:1200',
+  'challenges.daily': '86400:5',
+  'comments.mutes-daily': '86400:300',
+  'comments.mutes-hourly': '3600:60',
+  'content.bandcamp-embeds': '3600:30',
+  'content.embed-checks': '3600:300',
+  'cosmetics.event-decorations': '60:120',
+  'crucibles.judging-actions': '60:60',
+  'crucibles.judging-reads': '60:120',
+  'crucibles.judging-statuses': '60:60',
+  'events.hat-removals': '60:10',
+  'events.points-reads': '60:60',
+  'events.settings': '60:20',
+  'feedback.feature-vote-reads': '60:30',
+  'feedback.feature-votes': '60:30',
+  'feedback.hourly': '3600:5',
+  'feedback.platform-daily': '86400:40',
+  'feedback.platform-hourly': '3600:10',
+  'feedback.platform-status-reads': '60:60',
+  'generation.boost-cost-reads': '60:120',
+  'generation.model-download-status-reads': '60:60',
+  'generation.model-residency-reads': '60:120',
+  'hat-turf.actions': '60:60',
+  'hat-turf.settings': '60:20',
+  'images.acceptable-minor-updates': '3600:30',
+  'images.minor-review-requests': '86400:5',
+  'images.owner-minor-flags': '3600:30',
+  'is-this-ai.watermark-checks': '600:10',
+  'is-this-ai.watermark-status': '60:120',
+  'merch.claim-attempts': '600:20',
+  'models.gallery-hidden-users': '3600:100',
+  'models.sfw-face-checks': '3600:300',
+  'models.sfw-face-drafts': '3600:20',
+  'moderation.comp-gifts': '86400:10',
+  'moderation.creator-score-grants': '86400:20',
+  'moderation.membership-codes': '86400:10',
+  'music.reads': '60:120',
+  'music.search': '60:60',
+  // The search bar's keystroke search: the /api/search per-user ceiling (site-search-rate-limit.ts).
+  'music.search-as-you-type': '60:300',
+  'post-intents.hourly': '3600:20',
+  'posts.batch-draft-checks': '3600:60',
+  'posts.batch-schedules': '3600:30',
+  'posts.planner': '600:60',
+  'prizes.claims': '60:30',
+  'rating-disputes.daily': '86400:3',
+  'reports.feature-requests': '86400:5',
+  'reports.site-appeals': '86400:5',
+  'reports.takedown-requests': '3600:10',
+  'search.feedback': '3600:30',
+  'search.image-searches-user-daily': '86400:1000',
+  'search.image-upload-search': '60:60',
+  'search.image-upload-status': '60:120',
+  'search.image-uploads-daily': '86400:50',
+  'search.image-uploads-ten-minutes': '600:10',
+  'search.image-uploads-user-daily': '86400:100',
+  'search.own-images': '60:20',
+  'search.semantic': '60:60',
+  'search.semantic-signed-out': '60:20',
+  'service-deals.attachments-daily': '86400:100',
+  'service-deals.attachments-hourly': '3600:30',
+  'service-deals.prompt-expansions': '3600:60',
+  'service-deals.review-edits': '3600:10',
+  'service-deals.review-images': '3600:20',
+  'storylines.continuations': '3600:30',
+  'storylines.text-edits': '3600:300',
+  'training.epoch-archive-reads': '60:30',
+  'training.run-state-reads': '60:300',
+  'training.trigger-word-audits-daily': '86400:100',
+  'training.trigger-word-audits-minute': '60:10',
+};
+
+describe('site limits moved onto the registry', () => {
+  it.each(Object.entries(SITE_LIMITS_BEFORE))('%s serves %s', (id, served) => {
+    const def = getUsageLimitDef(id);
+    const window = def.window.type === 'rolling' ? def.window.seconds : def.window.type;
+    expect(`${window}:${def.base}`).toBe(served);
   });
 });

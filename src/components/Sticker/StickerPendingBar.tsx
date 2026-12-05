@@ -1,4 +1,5 @@
-import { Text } from '@mantine/core';
+import { ActionIcon, Text } from '@mantine/core';
+import { IconChevronLeft, IconChevronRight } from '@tabler/icons-react';
 import clsx from 'clsx';
 import Link from 'next/link';
 import type { CSSProperties, KeyboardEvent } from 'react';
@@ -11,6 +12,9 @@ export function StickerPendingBar({
   count,
   selected,
   selectedName,
+  position,
+  onStep,
+  onAnswered,
   onClear,
   edge = 'bottom',
   lifted = false,
@@ -20,6 +24,10 @@ export function StickerPendingBar({
   count: number;
   selected?: PlacedSticker;
   selectedName?: string;
+  /** The selected sticker's 1-based place in reading order. */
+  position?: number;
+  onStep: (delta: -1 | 1) => void;
+  onAnswered: () => void;
   onClear: () => void;
   edge?: 'top' | 'bottom';
   /** Sit above a video's controls when on the bottom edge. */
@@ -54,14 +62,40 @@ export function StickerPendingBar({
       )}
       style={style}
     >
-      <div className="flex min-w-0 flex-col">
-        <Text size="xs" fw={600} className="truncate" c="white">
-          {selected ? `${selectedName ?? 'Sticker'} · ${count} waiting` : `${count} waiting`}
-        </Text>
-        {!selected && (
-          <Text size="xs" c="gray.3">
-            Pick a sticker to approve or decline
+      <div className="flex min-w-0 items-center gap-1">
+        {selected && (
+          <ActionIcon
+            size="sm"
+            variant="subtle"
+            color="gray.3"
+            aria-label="Previous sticker"
+            onClick={() => onStep(-1)}
+          >
+            <IconChevronLeft size={16} />
+          </ActionIcon>
+        )}
+        <div className="flex min-w-0 flex-col">
+          <Text size="xs" fw={600} className="truncate" c="white">
+            {selected
+              ? `${selectedName ?? 'Sticker'} · ${position} of ${count}`
+              : `${count} waiting`}
           </Text>
+          {!selected && (
+            <Text size="xs" c="gray.3">
+              Pick a sticker to approve or decline
+            </Text>
+          )}
+        </div>
+        {selected && (
+          <ActionIcon
+            size="sm"
+            variant="subtle"
+            color="gray.3"
+            aria-label="Next sticker"
+            onClick={() => onStep(1)}
+          >
+            <IconChevronRight size={16} />
+          </ActionIcon>
         )}
       </div>
       <div className="flex flex-wrap items-center gap-2 max-sm:w-full max-sm:justify-between">
@@ -71,6 +105,9 @@ export function StickerPendingBar({
             placementIds={[selected.id]}
             hasComment={selected.hasComment}
             free={selected.free}
+            onDone={(failed) => {
+              if (!failed) onAnswered();
+            }}
             compact
           />
         )}

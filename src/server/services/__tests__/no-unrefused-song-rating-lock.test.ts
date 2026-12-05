@@ -34,9 +34,9 @@ type Decision =
   | { kind: 'reads'; why: string };
 
 const LEDGER: Record<string, { locks: number; decision: Decision }> = {
-  // A moderator rating, the Knights consensus rating (its raw UPDATE and its WHERE), the
-  // ingestion-error resolve, and one select; the rating paths refuse a song before writing.
-  'src/server/services/image.service.ts': { locks: 5, decision: { kind: 'refuses' } },
+  // A moderator rating's raw UPDATE, the Knights consensus rating's raw UPDATE, the ingestion-error
+  // resolve, and one select; the rating paths refuse a song before writing.
+  'src/server/services/image.service.ts': { locks: 4, decision: { kind: 'refuses' } },
   'apps/moderator/src/lib/server/image-nsfw-level.ts': { locks: 1, decision: { kind: 'refuses' } },
   'apps/moderator/src/lib/server/ingestion.service.ts': { locks: 1, decision: { kind: 'refuses' } },
   'src/server/services/image-scan-pipeline.ts': {
@@ -70,6 +70,21 @@ const LEDGER: Record<string, { locks: number; decision: Decision }> = {
   'packages/civitai-db-queries/src/profile-picture-clear.db.ts': {
     locks: 1,
     decision: { kind: 'reads', why: 'a WHERE condition' },
+  }, // feed-go's golden generator transcribes imageReviewedSql (remix-gallery visibility's host predicate).
+  'apps/feed-go/testdata/golden/gen-remix-visibility.mjs': {
+    locks: 1,
+    decision: {
+      kind: 'reads',
+      why: 'a WHERE condition (a transcription, never run against a database)',
+    },
+  },
+  // feed-go's golden generator transcribes imageReviewedSql (the pending review count's image branch).
+  'apps/feed-go/testdata/golden/gen-check-notifications.mjs': {
+    locks: 1,
+    decision: {
+      kind: 'reads',
+      why: 'a WHERE condition (a transcription, never run against a database)',
+    },
   },
 };
 

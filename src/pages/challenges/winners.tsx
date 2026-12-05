@@ -1,5 +1,6 @@
 import { Stack, Title, Group, ThemeIcon, Text } from '@mantine/core';
 import { IconTrophy } from '@tabler/icons-react';
+import { Announcements } from '~/components/Announcements/Announcements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
 import { CompletedChallengesInfinite } from '~/components/Challenge/Infinite/CompletedChallengesInfinite';
@@ -46,4 +47,7 @@ function PreviousWinnersPage() {
   );
 }
 
-export default Page(PreviousWinnersPage, { InnerLayout: FeedLayout, announcements: true });
+export default Page(PreviousWinnersPage, {
+  InnerLayout: FeedLayout,
+  announcements: <Announcements className="mb-3" />,
+});

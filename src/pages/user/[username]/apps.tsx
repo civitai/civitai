@@ -5,7 +5,7 @@ import { NotFound } from '~/components/AppLayout/NotFound';
 import { Page } from '~/components/AppLayout/Page';
 import { UserAppsGrid } from '~/components/Apps/UserAppsGrid';
 import { UserProfileLayout } from '~/components/Profile/ProfileLayout2';
-import { canShowProfileAppsTab } from '~/components/Profile/profile-apps-tab';
+import { canOpenProfileApps } from '~/components/Profile/profile-apps-tab';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { getUserBannedAtByUsername } from '~/server/services/user-banned-at.service';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
@@ -14,8 +14,9 @@ import { trpc } from '~/utils/trpc';
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
   resolver: async ({ ctx, features, ssg }) => {
-    // The same predicate as the profile tab: no store access, no page.
-    if (!canShowProfileAppsTab(features, null)) return { notFound: true };
+    // The store-access half of the profile tab's predicate: no store access, no page. The page
+    // does not require an app count, so a direct link renders (empty) for a profile with none.
+    if (!canOpenProfileApps(features, null)) return { notFound: true };
 
     const username = ctx.query.username as string;
     const user = await getUserBannedAtByUsername(username);
@@ -49,7 +50,7 @@ function UserAppsPage() {
         </Center>
       </Box>
     );
-  if (!user || !canShowProfileAppsTab(features, user)) return <NotFound />;
+  if (!user || !canOpenProfileApps(features, user)) return <NotFound />;
 
   // The `/apps` store narrowed to this developer: what it hides from a viewer, this hides too.
   return (

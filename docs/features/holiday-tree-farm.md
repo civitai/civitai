@@ -27,6 +27,9 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
   takes ornaments only. The client sticker pickers (chat, comments, image placement) read the
   user's cosmetics and still list owned ornaments, which placement then refuses; hiding them there is
   front-end work. The server's owned-sticker cache leaves them out.
+- **Not behind the sticker flags.** `stickers` and `stickerPlacement` stay mod-only. The event shelf
+  lists ornaments, the shop sells them, and a tree on the line takes them for anyone who can play
+  the event; every other sticker stays behind the flags.
 - **Once a day per ornament.** Owning an ornament lets a player hang it once per UTC day; nothing is
   consumed. Several different ornaments from one player may go on one tree.
 - **20 per tree**, decided under the tree's row lock; a full tree is frozen while it loads.
@@ -57,13 +60,41 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 | `treeFarm2026Line`  | off (dark) | The line job, tree generation, the line read and the tree lookup in sticker placement. Off stops all spend, and nothing reads `EventTree`. |
 | `treeFarm2026Notes` | on         | Ornament notes.                                                                                                                            |
 
+## Cheer Board
+
+`treeFarm.getRoster` pages the players who opted in, sorted by ornaments owned, ornaments placed or trees helped
+ship. Each row has the player's showcase ornament, all three counts, and the ornaments they hold.
+The `tree-farm-boards` job writes all three counts to Redis every 2 minutes. "Owned" counts distinct
+Tree Farm ornaments from any source. Ornaments withheld from the shop or rated off the trees are
+left out of the count and the shelf. Players excluded from leaderboards are not listed. All three
+sorts list the same players, everyone opted in who owns or has placed an ornament, with 0 for a
+count they lack. If the owned count fails, the job keeps the last owned counts of players who
+placed an ornament, and owners who placed none drop off until it recovers.
+
+Listing is opt-in, as on the team rosters: `treeFarm.setRosterOptIn` writes
+`settings.eventRosterOptIn[treefarm2026]`, and `treeFarm.getMyRosterOptIn` reads it back. An
+opt-in shows on the next job run. An opt-out takes the player off the roster boards at once, and
+each roster read drops anyone no longer opted in.
+
+The top-10 leaderboards (`treeFarm.getLeaderboard`) use the same opt-in. Both boards are hidden:
+they list only opted-in players, and a viewer who is signed out or has not opted in gets no rows
+(the roster's total too). `treeFarm.getMyRanks` returns no rank for a player who has not opted in.
+An opt-out takes the player off both boards at once. Because the answer depends on the viewer,
+`getLeaderboard` and `getRoster` are not edge-cached. Trees shipped, the community goal and the milestone rungs still count everyone.
+Opt-in defaults to off, so the boards start empty.
+
 ## Community goal milestones
 
 A ladder of claimable cosmetics (`TREE_FARM_MILESTONES` in `boards.service.ts`), unlocked in order as
-trees ship. Players see only the opened rungs and the next one. Later rungs, including their targets
-and rewards, never leave the server. Each target after the first is picked when the rung before it
-unlocks, and lives in the `KeyValue` row `treefarm2026:milestone-targets`. The first rung defaults to
-50. The `tree-farm-boards` job opens a reached rung every 2 minutes once `treeFarm2026` is public.
+trees ship. Players see the opened rungs and the next one in full. Later rungs reach the page as
+`lockedMilestones` on `treeFarm.getGoal`: name and cosmetic type only, for a placeholder shaped like
+the reward. Their targets and reward art never leave the server. Each target after the first is picked when the rung before it
+unlocks, and lives in the `KeyValue` row `treefarm2026:milestone-targets`. The first rung defaults
+to 50. The `tree-farm-boards` job opens a reached rung every 2 minutes once `treeFarm2026` is public.
+
+Each rung's cosmetic is found by its exact name, `source = 'Claim'` and
+`data.treeFarmMilestone = 'treefarm2026'`. The row must not have `data.event`: a string `data.event`
+makes a cosmetic an event decoration, which profiles hide and frames skip.
 
 To set the next target, a moderator calls `treeFarm.setMilestoneTarget` with
 `{ "rung": "<rung id>", "at": <trees> }`, for example through `/api/trpc` with a full-scope token. It

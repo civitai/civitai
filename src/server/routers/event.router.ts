@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { CacheTTL } from '~/server/common/constants';
 import { cacheIt, edgeCacheIt, rateLimit } from '~/server/middleware.trpc';
 import type { EventInput } from '~/server/schema/event.schema';
@@ -45,6 +46,7 @@ import {
   setShowcaseHat,
 } from '~/server/services/event.service';
 import { getNavBanners } from '~/server/services/nav-banner.service';
+import { unequipEventHats } from '~/server/services/cosmetic.service';
 import { middleware, protectedProcedure, publicProcedure, router } from '~/server/trpc';
 import { throwNotFoundError } from '~/server/utils/errorHandling';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -201,6 +203,11 @@ export const eventRouter = router({
     .query(({ ctx, input }) =>
       getMyEventHats({ user: eventUserOf(ctx), asOwner: isSessionOrFullUserKey(ctx), ...input })
     ),
+  removeMyHats: protectedProcedure
+    .meta({ requiredScope: TokenScope.CollectionsWrite })
+    .input(eventSchema)
+    .use(rateLimit(usageLimits('events.hat-removals')))
+    .mutation(({ ctx, input }) => unequipEventHats({ userId: ctx.user.id, event: input.event })),
   getMyHatPlacementStats: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(eventSchema)
@@ -232,7 +239,7 @@ export const eventRouter = router({
   watchPoints: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(watchEventPointsSchema)
-    .use(rateLimit({ limit: 60, period: 60 }))
+    .use(rateLimit(usageLimits('events.points-reads')))
     .mutation(({ ctx, input }) => markEventPointsWatched(input, eventViewerOf(ctx))),
   // One page of a team's roster: only members who opted in. The same for every viewer who sees the
   // event, so short-lived at the edge; cards then move on pushes.
@@ -249,7 +256,7 @@ export const eventRouter = router({
   setRosterOptIn: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite })
     .input(rosterOptInSchema)
-    .use(rateLimit({ limit: 20, period: 60 }))
+    .use(rateLimit(usageLimits('events.settings')))
     .mutation(({ ctx, input }) => setRosterOptIn({ user: eventUserOf(ctx), ...input })),
   getMyShowcaseHat: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
@@ -262,7 +269,7 @@ export const eventRouter = router({
   setShowcaseHat: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite })
     .input(showcaseHatSchema)
-    .use(rateLimit({ limit: 20, period: 60 }))
+    .use(rateLimit(usageLimits('events.settings')))
     .mutation(({ ctx, input }) => setShowcaseHat({ user: eventUserOf(ctx), ...input })),
   getUserRank: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })

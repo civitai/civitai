@@ -2,6 +2,7 @@ package modelfeed
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,15 +25,19 @@ type PageQuery struct {
 	PeriodCutoff  time.Time
 	BrowsingLevel int
 	// ViewerID is the session user (0 = signed out: bound as NULL, as Node binds `undefined`).
-	ViewerID     int
+	ViewerID int
+	// KeyUser: ViewerID is an API key's user read without the owner's view (Viewer.KeyUser):
+	// ownerViewOrModerator(sessionUser, ownerView) is no one, so the taken-down, poi and minor clauses
+	// carve out no owner (ownerViewerID); the other clauses still read ViewerID.
+	KeyUser      bool
 	IsModerator  bool
 	Archived     bool
 	DisablePoi   bool
 	DisableMinor bool
 	// ExcludedTagIDs is the resolved list (the request's plus the browsing-settings addons').
 	ExcludedTagIDs []int
-	// TagID is the `tag`/`tagname` filter's tag (0 = none, also when the name found no tag).
-	TagID        int
+	// TagIDs are the `tag`/`tagname` filter's tags, all required (none when no name found a tag).
+	TagIDs       []int
 	FromPlatform bool
 	// TargetUserID is the `username || user` filter's user (0 = none).
 	TargetUserID          int
@@ -47,7 +52,7 @@ type PageQuery struct {
 	PaidAccess            bool
 	HidePaid              bool
 	// HidePrivate is getModelsRaw's hidePrivateModels (Serve): under HidePaid, the free version that
-	// keeps a gated model must then also be Public.
+	// keeps a gated model must then also be Public, and so must the versions a price range reads.
 	HidePrivate     bool
 	OnSale          bool
 	ExcludedUserIDs []int
@@ -97,6 +102,11 @@ type PageQuery struct {
 	// marked POI / minor; without it they add nothing.
 	PoiOnly   bool
 	MinorOnly bool
+	// PriceMin / PriceMax are the price range (Input.PriceMin / PriceMax): a model with a live gate on a
+	// Published version priced in range, or without a minimum a free Published version; both held to
+	// Public versions under HidePrivate. PriceMin 0 is no lower bound, a nil PriceMax no upper one.
+	PriceMin int
+	PriceMax *int
 }
 
 // SQL is one statement and its arguments.
@@ -148,6 +158,45 @@ func freePublishedVersionExistsSQL(publicOnly bool) string {
             AND mv.id = fv.id
         )
     )`
+}
+
+// paidAccessPriceSQL is paidAccessPriceSql (paid-access-sql.ts): accessPrice in SQL, the download price,
+// else the generation price unless the grant is a free one, each read only where it is a JSON number.
+const paidAccessPriceSQL = `COALESCE(
+      CASE WHEN jsonb_typeof(pa.terms->'download'->'price') = 'number'
+        THEN (pa.terms->'download'->>'price')::numeric END,
+      CASE WHEN pa.terms->'generation'->'free' IS NULL
+        AND jsonb_typeof(pa.terms->'generation'->'price') = 'number'
+        THEN (pa.terms->'generation'->>'price')::numeric END)`
+
+// priceRangeSQL is getModelsRaw's price range clause (civitai#11385): a live gate on a Published
+// version of the model whose list price is within the bounds set (both inclusive; a minimum of 0 is
+// none), ORed after a free Published version when there is no minimum; publicOnly holds both arms to
+// Public versions. It binds the bounds, minimum first.
+func (b *builder) priceRangeSQL(min int, max *int, publicOnly bool) string {
+	public := ""
+	if publicOnly {
+		public = `
+          AND mv.availability = 'Public'::"Availability"`
+	}
+	var bounds []string
+	if min != 0 {
+		bounds = append(bounds, paidAccessPriceSQL+` >= `+b.arg(min))
+	}
+	if max != nil {
+		bounds = append(bounds, paidAccessPriceSQL+` <= `+b.arg(*max))
+	}
+	gated := `EXISTS (
+        SELECT 1 FROM "PaidAccess" pa
+        JOIN "ModelVersion" mv ON mv.id = pa."entityId"
+        WHERE ` + paidAccessLiveSQL + `
+          AND mv."modelId" = m.id` + public + `
+          AND ` + strings.Join(bounds, " AND ") + `
+      )`
+	if min != 0 {
+		return gated
+	}
+	return `(` + freePublishedVersionExistsSQL(publicOnly) + ` OR ` + gated + `)`
 }
 
 // orderBy is getModelsRaw's ORDER BY for a sort, over the alias that carries the per-base-model
@@ -403,17 +452,17 @@ func (q *PageQuery) Build() (SQL, error) {
 	// owner's and moderators' alone.
 	if !q.IsModerator {
 		withheld := `(` + p + `."mode" IS DISTINCT FROM 'TakenDown'::"ModelModifier"`
-		if q.ViewerID != 0 {
+		if q.ownerViewerID() != 0 {
 			withheld += ` OR mm."userId" = ` + withheldViewerSlot
 		}
 		and = append(and, withheld+`)`)
 	}
 	if q.DisablePoi {
-		and = append(and, `(`+p+`."poi" = false OR mm."userId" = `+b.viewer(q.ViewerID)+`)`)
+		and = append(and, `(`+p+`."poi" = false OR mm."userId" = `+b.viewer(q.ownerViewerID())+`)`)
 	}
 	if q.DisableMinor {
-		if q.ViewerID != 0 {
-			and = append(and, `(`+p+`."minor" = false OR mm."userId" = `+b.arg(q.ViewerID)+`)`)
+		if owner := q.ownerViewerID(); owner != 0 {
+			and = append(and, `(`+p+`."minor" = false OR mm."userId" = `+b.arg(owner)+`)`)
 		} else {
 			and = append(and, p+`."minor" = false`)
 		}
@@ -440,10 +489,10 @@ func (q *PageQuery) Build() (SQL, error) {
 			and = append(and, p+`."minor" = true`)
 		}
 	}
-	if q.TagID != 0 {
+	for _, tagID := range q.TagIDs {
 		and = append(and, `EXISTS (
             SELECT 1 FROM "TagsOnModels" tom
-            WHERE tom."modelId" = m."id" AND tom."tagId" = `+b.arg(q.TagID)+`
+            WHERE tom."modelId" = m."id" AND tom."tagId" = `+b.arg(tagID)+`
           )`)
 	}
 	if q.FromPlatform {
@@ -504,7 +553,24 @@ func (q *PageQuery) Build() (SQL, error) {
 	// `!sessionUser?.isModerator || !status?.length`: status is not ported, so always Published.
 	and = append(and, p+`."status" = 'Published'::"ModelStatus"`)
 	if len(q.AllowCommercialUse) > 0 {
-		and = append(and, `m."allowCommercialUse" && `+b.arg(q.AllowCommercialUse)+`::text[]::"CommercialUse"[]`)
+		// Keep in sync with getModelsRaw (model.service.ts): a card version on a non-commercial base
+		// allows [None] whatever is stored. The card shows the first published version the feed's
+		// version filters leave.
+		stored := `m."allowCommercialUse" && ` + b.arg(q.AllowCommercialUse) + `::text[]::"CommercialUse"[]`
+		shown := `lv."modelId" = m.id AND lv.status = 'Published'::"ModelStatus"`
+		if q.HidePrivate {
+			shown += ` AND lv.availability = 'Public'::"Availability"`
+		}
+		if len(q.BaseModels) > 0 {
+			shown += ` AND lv."baseModel" = ANY(` + b.arg(q.BaseModels) + `::text[])`
+		}
+		nonCommercialBase := `COALESCE((SELECT lv."baseModel" FROM "ModelVersion" lv WHERE ` + shown +
+			` ORDER BY lv.index LIMIT 1) = ANY(` + b.arg(table.NonCommercial) + `::text[]), false)`
+		if slices.Contains(q.AllowCommercialUse, "None") {
+			and = append(and, `(`+nonCommercialBase+` OR `+stored+`)`)
+		} else {
+			and = append(and, `(NOT `+nonCommercialBase+` AND `+stored+`)`)
+		}
 	}
 	if q.AllowDerivatives != nil {
 		and = append(and, `m."allowDerivatives" = `+b.arg(*q.AllowDerivatives))
@@ -579,6 +645,11 @@ func (q *PageQuery) Build() (SQL, error) {
           AND s."startsAt" <= NOW() AND s."endsAt" > NOW()
           AND (s."canceledAt" IS NULL OR s."canceledAt" > NOW())
       )`)
+	}
+	// `if (priceMin || priceMax != null)`: publicOnly is hidePrivateModels (model.getAll never sets
+	// publicVersionsOnly).
+	if q.PriceMin != 0 || q.PriceMax != nil {
+		and = append(and, b.priceRangeSQL(q.PriceMin, q.PriceMax, q.HidePrivate))
 	}
 	// `if (availability) … = ${availability}::"Availability"` (the Private refusal is Serve's), else a
 	// non-moderator's feed never holds Private models.
@@ -754,6 +825,7 @@ func (q *PageQuery) Build() (SQL, error) {
       ` + p + `."poi",
       m."nsfw",
       ` + p + `."nsfwLevel",
+      m."nsfwLevel" as "modelNsfwLevel",
       ` + p + `."status"::text as "status",
       m."createdAt",
       mm."lastVersionAt",
@@ -819,9 +891,19 @@ func (q *PageQuery) Build() (SQL, error) {
 	// Bound last, so the clause leaves every other placeholder's number as it was. A split cursor
 	// puts the WHERE in both UNION ALL branches: one bind, every occurrence.
 	if strings.Contains(text, withheldViewerSlot) {
-		text = strings.ReplaceAll(text, withheldViewerSlot, b.arg(q.ViewerID))
+		text = strings.ReplaceAll(text, withheldViewerSlot, b.arg(q.ownerViewerID()))
 	}
 	return SQL{Text: text, Args: b.args}, nil
+}
+
+// ownerViewerID is moderationOwnerId (getModelsRaw: ownerViewOrModerator(sessionUser, ownerView)?.id),
+// the owner the taken-down, poi and minor clauses carve out: the viewer, or no one (0) for a key user.
+// A moderator's key user has no moderator rights left (IsModerator false), so it is no one too.
+func (q PageQuery) ownerViewerID() int {
+	if q.KeyUser {
+		return 0
+	}
+	return q.ViewerID
 }
 
 func contains(list []string, s string) bool {

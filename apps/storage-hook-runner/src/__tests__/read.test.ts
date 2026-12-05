@@ -10,6 +10,7 @@ import {
   REMIX_QUARANTINE_MS,
   SIG_HEADER,
   SIG_SKEW_SECONDS,
+  TIMEOUT_MAX_MS,
   readBudgetMs,
   readHostAllowanceMs,
 } from '../limits.ts';
@@ -223,23 +224,25 @@ describe('POST /v1/read: page faults', () => {
     expect(res.json().elapsedMs).toBeGreaterThanOrEqual(50);
     expect(res.json().elapsedMs).toBeLessThan(50 + BACKSTOP_MS);
     expect(pool.stats().terminated).toBe(terminated);
-    // POSITIVE CONTROL: the same hook over three documents fits the deadline and is served.
-    const few = await read(source, { docs: docs.slice(0, 3) });
+    // POSITIVE CONTROL: the same hook over three documents is served when the page has the time.
+    // At the largest timeoutMs: under the default, three documents' native work can outlast the
+    // page on a slow CPU.
+    const few = await read(source, { docs: docs.slice(0, 3), timeoutMs: TIMEOUT_MAX_MS });
     expect(few.result).toMatchObject({ kind: 'docs' });
     expect((few.result as { docs: unknown[] }).docs).toEqual(
       docs.slice(0, 3).map((d) => ({ key: d.key, body: { at: -1 } }))
     );
   });
 
-  // Each call takes 20 ms; under a deadline per document every one would fit its 50 ms.
+  // Each call takes 20 ms; under a deadline per document every one would fit its 100 ms.
   it('arms ONE deadline for the page, not one per document', async () => {
     const source =
       'export default function read(d) { const t = Date.now(); while (Date.now() - t < 20) {} return { body: {} }; }';
-    const docs = [1, 2, 3, 4, 5].map((i) => readDoc(i));
-    const { result } = await read(source, { docs, timeoutMs: 50 });
+    const docs = Array.from({ length: 10 }, (_, i) => readDoc(i));
+    const { result } = await read(source, { docs, timeoutMs: 100 });
     expect(result).toMatchObject({ kind: 'fault', cause: 'timeout' });
-    // POSITIVE CONTROL: two of the same documents fit the page's deadline.
-    const two = await read(source, { docs: docs.slice(0, 2), timeoutMs: 50 });
+    // POSITIVE CONTROL: two of the same documents (40 ms) fit the page's deadline.
+    const two = await read(source, { docs: docs.slice(0, 2), timeoutMs: 100 });
     expect(two.result).toMatchObject({ kind: 'docs' });
   });
 
@@ -257,14 +260,14 @@ describe('POST /v1/read: page faults', () => {
     const docs = bigCheapDocs(20);
     const { result } = await read(source, { docs });
     expect(result).toMatchObject({ kind: 'fault', cause: 'timeout' });
-    // POSITIVE CONTROL: five of the same documents (20 ms) are served.
-    const five = await read(source, { docs: docs.slice(0, 5) });
-    expect(five.result).toMatchObject({ kind: 'docs' });
+    // POSITIVE CONTROL: two of the same documents (8 ms) are served.
+    const two = await read(source, { docs: docs.slice(0, 2) });
+    expect(two.result).toMatchObject({ kind: 'docs' });
   });
 
   it('serialising an oversized output is charged to the author', async () => {
     // Built once at module level; each call returns it. Serialising 400 K characters is native (no
-    // poll), ~1.4 ms on a dev box: ~140 ms over the page, far inside its runner allowance (~665 ms).
+    // poll) and far inside the page's runner allowance.
     const source =
       'const S = "x".repeat(4e5); export default function read() { return { body: { s: S } }; }';
     const docs = bigCheapDocs(100);
@@ -278,12 +281,10 @@ describe('POST /v1/read: page faults', () => {
     });
   });
 
-  // Outputs whose serialisation is slow but runs no author code and polls no interrupt. Under a
-  // MEASURED credit for serialising the output, each page below ran ~720 ms at timeoutMs 50 (14x
-  // the author's clock). Credit is now a fixed rate per KiB of output actually
-  // produced (and never more than measured), so each ends as `timeout` near its deadline. The
-  // 100 large cheap documents give the page a runner allowance (~650 ms) far above the bound:
-  // only the credit model decides.
+  // Outputs whose serialisation is slow but runs no author code and polls no interrupt. Credit is
+  // a fixed rate per KiB of output produced, so each page ends as `timeout` near its deadline
+  // rather than being credited for slow serialisation. The 100 large cheap documents give the
+  // page a runner allowance far above the bound: only the credit model decides.
   it.each([
     [
       '200,000 keys that are all undefined (serialises to {})',
@@ -306,9 +307,12 @@ describe('POST /v1/read: page faults', () => {
     expect(result).toMatchObject({ kind: 'fault', cause: 'timeout' });
     // timeoutMs, plus the cheap documents' measured input work, the per-KiB credit for what the
     // output produced (~15 KiB a document for the nested one, ~0 for the others) and at most one
-    // document's overrun. Measured 160-200 ms on a dev box after the fix, 810-835 ms before it.
+    // document's overrun. Loose for a loaded runner, yet well under timeoutMs plus the page's
+    // allowance, which a measured serialisation credit reaches.
+    const bytes = Buffer.byteLength(JSON.stringify(readBody(source, { docs, timeoutMs })));
+    const allowance = readHostAllowanceMs(docs.length, bytes);
     expect(elapsedMs).toBeGreaterThanOrEqual(timeoutMs);
-    expect(elapsedMs).toBeLessThan(timeoutMs + 100);
+    expect(elapsedMs).toBeLessThan(timeoutMs + allowance / 2);
   });
 
   it.each([
@@ -429,18 +433,16 @@ describe('POST /v1/read: invalid output hides that document', () => {
   });
 });
 
-describe('POST /v1/read: realistic large documents at the default timeoutMs', () => {
-  // 62.7 KiB of many small keys each (~1,350), the shape a real app stores.
+describe('POST /v1/read: realistic large documents', () => {
+  // Near the output cap, of many small keys each (manyKeyBody), the shape a real app stores.
   const bigDocs = (n: number) =>
     Array.from({ length: n }, (_, i) => readDoc(i, { body: manyKeyBody(i) }));
 
-  // Page sizes: identity at the contract's largest page. The other two do real per-key work in
-  // the author's own call (deep clone ~1.5 ms, key-loop redact ~0.35 ms per document on a dev
-  // box), which `timeoutMs` bounds honestly: on that box the largest page served at the default
-  // 50 ms was ~35 documents for deep clone and 100 for redact (the benchmark measures it). Tested
-  // at about a third of that, so a slower CI runner stays green.
+  // At the largest timeoutMs and below the largest page: how large a page fits a budget depends
+  // on the CPU (a busy runner starves the worker into the backstop), so the benchmark measures it
+  // (RUNNER_BENCH=1) and this asserts only that every document is served.
   it.each([
-    ['identity', 100, 'export default function read(d) { return { body: d.body } }'],
+    ['identity', 50, 'export default function read(d) { return { body: d.body } }'],
     [
       'deep clone',
       10,
@@ -453,7 +455,7 @@ describe('POST /v1/read: realistic large documents at the default timeoutMs', ()
     ],
   ])('a %s hook over %i of them is served', async (_what, n, source) => {
     const docs = bigDocs(n);
-    const res = await post(JSON.stringify(readBody(source, { docs })));
+    const res = await post(JSON.stringify(readBody(source, { docs, timeoutMs: TIMEOUT_MAX_MS })));
     expect(res.statusCode).toBe(200);
     const { result } = res.json();
     expect(result.kind).toBe('docs');

@@ -18,6 +18,8 @@ describe('describeActiveLimitsByTier', () => {
   it('states every tier limit, merging tiers that share one', async () => {
     const { describeActiveLimitsByTier } = await import('~/shared/constants/challenge.constants');
 
-    expect(describeActiveLimitsByTier()).toBe('Free 1, Founder and Bronze 2, Silver 3, Gold 5');
+    expect(
+      describeActiveLimitsByTier({ free: 1, founder: 2, bronze: 2, silver: 3, gold: 5 })
+    ).toBe('Free 1, Founder and Bronze 2, Silver 3, Gold 5');
   });
 });

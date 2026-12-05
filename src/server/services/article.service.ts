@@ -1,3 +1,4 @@
+import { rateLimitMetaUntil, throwRateLimited } from '~/server/utils/rate-limit-error';
 import { queueImageDeletes } from '@civitai/db-queries/content-deletion';
 import { ownerMediaAllowed, ownerVisibleBlockedFor } from '~/server/common/image-block-marker';
 import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
@@ -149,7 +150,7 @@ import { decreaseDate } from '~/utils/date-helpers';
 import { removeTags } from '~/utils/string-helpers';
 import { removeSpoilers } from '~/utils/html-sanitize-helpers';
 import { isDefined } from '~/utils/type-guards';
-import { getFilesByEntity } from './file.service';
+import { assertOwnUploadUrls, getFilesByEntity } from './file.service';
 import { articleContentJson } from '~/server/utils/article-content-json';
 import { getContentMedia } from '~/server/services/article-content-cleanup.service';
 import { isProbeableMediaKey } from '~/server/utils/created-image-media-probe';
@@ -353,11 +354,12 @@ export const getArticles = async ({
   forceHidePrivate?: boolean;
 }) => {
   const userId = sessionUser?.id;
-  const isModerator = sessionUser?.isModerator ?? false;
+  // The moderator view is the credential's (`asModerator`), not `sessionUser`'s.
+  const isModerator = asModerator;
+  const viewer = sessionUser && { id: sessionUser.id, isModerator };
   const includeCosmetics = !!include?.includes('cosmetics');
   try {
     const take = limit + 1;
-    const isMod = sessionUser?.isModerator ?? false;
     let isOwnerRequest = false;
     const hidePrivateArticles =
       forceHidePrivate ||
@@ -445,7 +447,7 @@ export const getArticles = async ({
     }
 
     if (!isOwnerRequest) {
-      if (!isMod) {
+      if (!isModerator) {
         AND.push(Prisma.sql`a."status" = ${ArticleStatus.Published}::"ArticleStatus"`);
         if (userId) {
           AND.push(
@@ -498,7 +500,7 @@ export const getArticles = async ({
     }
 
     const publishedAtFilter: Prisma.Sql | undefined =
-      isMod && includeDrafts
+      isModerator && includeDrafts
         ? undefined
         : period !== MetricTimeframe.AllTime && periodMode !== 'stats'
         ? Prisma.sql`a."publishedAt" >= ${decreaseDate(
@@ -711,16 +713,13 @@ export const getArticles = async ({
         // This take prio over mod status just so mods can see the same as users.
         if (hidePrivateArticles && a.availability === Availability.Private) return false;
         // Whatever filter is set, a private article is only listed for its owner and staff.
-        return canViewArticle(a, sessionUser);
+        return canViewArticle(a, viewer);
       })
       .map(({ tags, user, userCosmetics, cursorV, storedCoverId, ...article }) => {
         const { profilePictureId, ...u } = user;
         const profilePicture = profilePictures.find((p) => p.id === profilePictureId) ?? null;
         const cover = coverImages.find((x) => x.id === article.coverId);
-        const viewable = isArticleImageViewable(
-          cover,
-          articleImageViewer(sessionUser, article.userId)
-        )
+        const viewable = isArticleImageViewable(cover, articleImageViewer(viewer, article.userId))
           ? cover
           : undefined;
         // Nor does its author get a cover whose block refuses them the media (`ownerMediaAllowed`).
@@ -1038,9 +1037,10 @@ export const getArticleById = async ({
     const withheld = bodyImages
       .filter((image) => !keptImages.includes(image))
       .map((image) => image.url);
-    const contentImages = keptImages.map(({ blockedFor: _blockedFor, ...image }) =>
-      withoutMinorFlag(image)
-    );
+    const contentImages = keptImages.map((image) => {
+      const { blockedFor: _blockedFor, ...viewed } = imageForViewer(image, !!isModerator);
+      return withoutMinorFlag(viewed);
+    });
     const nonOwner = !isModerator && userId !== article.userId;
     const rowUrls =
       nonOwner && article.content
@@ -1465,6 +1465,11 @@ export const upsertArticle = async ({
           });
 
         if (attachments) {
+          assertOwnUploadUrls(
+            attachments.map((x) => x.url),
+            userId,
+            'Article'
+          );
           await tx.file.createMany({
             data: attachments.map((attachment) => ({
               ...attachment,
@@ -1787,6 +1792,11 @@ export const upsertArticle = async ({
         });
 
         // Create any new attachments.
+        assertOwnUploadUrls(
+          attachments.filter((x) => !x.id).map((x) => x.url),
+          userId,
+          'Article'
+        );
         await tx.file.createMany({
           data: attachments
             .filter((x) => !x.id)
@@ -3781,6 +3791,8 @@ export async function resolveArticleImageScan({
 
 const RESCAN_LIMIT = 3;
 const RESCAN_WINDOW_SECONDS = CacheTTL.day; // 24 hours
+/** When the oldest of `attempts` (epoch ms) leaves the window and frees a rescan. */
+const rescanFreesAt = (attempts: number[]) => Math.min(...attempts) + RESCAN_WINDOW_SECONDS * 1000;
 
 const rescanImageSelect = {
   id: true,
@@ -3987,12 +3999,11 @@ export async function rescanArticle({
     const cutoff = Date.now() - RESCAN_WINDOW_SECONDS * 1000;
     const recentAttempts = attempts.filter((t) => t > cutoff);
 
-    if (recentAttempts.length >= RESCAN_LIMIT) {
-      throw new TRPCError({
-        code: 'TOO_MANY_REQUESTS',
-        message: `This article can only be rescanned ${RESCAN_LIMIT} times per day. Please try again later.`,
-      });
-    }
+    if (recentAttempts.length >= RESCAN_LIMIT)
+      throwRateLimited(
+        rateLimitMetaUntil(rescanFreesAt(recentAttempts)),
+        `This article can only be rescanned ${RESCAN_LIMIT} times per day. Please try again later.`
+      );
   }
 
   // --- Fetch article ---
@@ -4163,12 +4174,12 @@ export async function rescanArticleImage({
   if (!isModerator) {
     const attempts = (await redis.packed.get<number[]>(cacheKey)) ?? [];
     const cutoff = Date.now() - RESCAN_WINDOW_SECONDS * 1000;
-    if (attempts.filter((t) => t > cutoff).length >= RESCAN_LIMIT) {
-      throw new TRPCError({
-        code: 'TOO_MANY_REQUESTS',
-        message: `This image can only be rescanned ${RESCAN_LIMIT} times per day. Please try again later.`,
-      });
-    }
+    const recentAttempts = attempts.filter((t) => t > cutoff);
+    if (recentAttempts.length >= RESCAN_LIMIT)
+      throwRateLimited(
+        rateLimitMetaUntil(rescanFreesAt(recentAttempts)),
+        `This image can only be rescanned ${RESCAN_LIMIT} times per day. Please try again later.`
+      );
   }
 
   const image = await dbWrite.image.findUnique({

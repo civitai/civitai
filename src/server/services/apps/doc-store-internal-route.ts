@@ -59,6 +59,7 @@ export function createInternalStorageRoute(deps: InternalStorageRouteDeps = {}) 
   return withAppDataSignature(
     // The public route's options, verbatim (`src/pages/api/v1/blocks/storage/[[...path]].ts`).
     withBlockScope(withAxiom(createStorageHandler({ ...storage, via: 'service' })), {
+      admitDelegate: true,
       endpoint: storageEndpointLabel,
       requiredScope: 'apps:storage',
       allowOpaqueOrigin: true,

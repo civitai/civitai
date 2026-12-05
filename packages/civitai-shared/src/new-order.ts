@@ -13,8 +13,12 @@ export const KNIGHTS_WRITEBACK_REASONS = [
   'level-moved',
   'moderator-locked',
   'attempts-exhausted',
+  'held',
 ] as const;
 export type KnightsWritebackReason = (typeof KNIGHTS_WRITEBACK_REASONS)[number];
+
+/** `reason` of a rating item re-rated to its most-voted level because its last stage reached no consensus (`rerate`). */
+export const NO_CONSENSUS_RERATE_REASON = 'no-consensus-rerate';
 
 /** Ranks a queue item can wait at. Acolytes cannot judge and Inquisitors are the end of the path. */
 export const KNIGHTS_STAGE_RANKS = ['Knight', 'Templar', 'Paladin'] as const;
@@ -85,6 +89,11 @@ export type KnightsSourcesConfig = {
   game?: KnightsGameSettings;
   /** Paladins judge the moderator tag review queue as yes/no questions. Absent reads as off. */
   modTagReview?: boolean;
+  /**
+   * Restricted-review backlog items kept open for players at once; the main app's hourly drip job tops up to it.
+   * Absent or 0 reads as off.
+   */
+  restrictedReviewDrip?: number;
 };
 
 const isFiniteNumber = (value: unknown): value is number =>
@@ -249,6 +258,9 @@ export const KNIGHTS_SOURCES_DEFAULT_MAX_OPEN = 5000;
 /** The highest open-item cap the moderator Config page accepts. */
 export const KNIGHTS_SOURCES_MAX_OPEN_LIMIT = 1_000_000;
 
+/** The highest restricted-review drip the moderator Config page accepts: one backlog call's limit. */
+export const KNIGHTS_RESTRICTED_REVIEW_DRIP_LIMIT = 2000;
+
 export const knightsSourcesMaxOpen = (config: KnightsSourcesConfig): number =>
   config.maxOpen ?? KNIGHTS_SOURCES_DEFAULT_MAX_OPEN;
 
@@ -283,6 +295,9 @@ export function readKnightsSourcesConfig(raw: string | Buffer | null): {
     const yesNoShare = readShare(config.yesNoShare);
     const game = readGame(config.game);
     const modTagReview = typeof config.modTagReview === 'boolean' ? config.modTagReview : undefined;
+    const drip = readCap(config.restrictedReviewDrip);
+    const restrictedReviewDrip =
+      drip !== undefined && drip <= KNIGHTS_RESTRICTED_REVIEW_DRIP_LIMIT ? drip : undefined;
     return {
       stored: true,
       config: {
@@ -294,6 +309,7 @@ export function readKnightsSourcesConfig(raw: string | Buffer | null): {
         ...(yesNoShare === undefined ? {} : { yesNoShare }),
         ...(game === undefined ? {} : { game }),
         ...(modTagReview === undefined ? {} : { modTagReview }),
+        ...(restrictedReviewDrip === undefined ? {} : { restrictedReviewDrip }),
       },
     };
   } catch {

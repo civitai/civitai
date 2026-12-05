@@ -74,30 +74,66 @@ func recordOwnListDecisions(s *Server) *[]ownListDecision {
 	return got
 }
 
-// ownListCount is feed_go_v1_models_own_list_total{feed_endpoint="v1-models", caller, outcome}; a
-// missing series fails.
-func ownListCount(t *testing.T, reg *prometheus.Registry, caller, outcome string) float64 {
+// ownListCount is feed_go_v1_models_own_list_total{feed_endpoint="v1-models", caller, outcome, reason};
+// a missing series fails.
+func ownListCount(t *testing.T, reg *prometheus.Registry, caller, outcome, reason string) float64 {
 	t.Helper()
-	v, found := metricValue(t, reg, "feed_go_v1_models_own_list_total", map[string]string{"feed_endpoint": EndpointV1Models, "caller": caller, "outcome": outcome})
+	v, found := metricValue(t, reg, "feed_go_v1_models_own_list_total", map[string]string{"feed_endpoint": EndpointV1Models, "caller": caller, "outcome": outcome, "reason": reason})
 	if !found {
-		t.Fatalf("feed_go_v1_models_own_list_total{caller=%q,outcome=%q} is not exported", caller, outcome)
+		t.Fatalf("feed_go_v1_models_own_list_total{caller=%q,outcome=%q,reason=%q} is not exported", caller, outcome, reason)
 	}
 	return v
 }
 
-// assertOwnListCounts holds every (caller, outcome) series at 0 except want (caller "" = none counted).
-func assertOwnListCounts(t *testing.T, reg *prometheus.Registry, caller, outcome string) {
+// ownListTotal is the sum of every feed_go_v1_models_own_list_total series.
+func ownListTotal(t *testing.T, reg *prometheus.Registry) float64 {
+	t.Helper()
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := 0.0
+	for _, mf := range mfs {
+		if mf.GetName() == "feed_go_v1_models_own_list_total" {
+			for _, m := range mf.GetMetric() {
+				sum += m.GetCounter().GetValue()
+			}
+		}
+	}
+	return sum
+}
+
+// assertOwnListCounts holds every own-list series at 0 except want (caller "" = none counted): the
+// (caller, outcome) series under reason, its fallback reason on handed-back and "" on every other
+// outcome. Each (caller, outcome) is exported from the start, handed-back under `other` too.
+func assertOwnListCounts(t *testing.T, reg *prometheus.Registry, caller, outcome, reason string) {
 	t.Helper()
 	for _, c := range []string{"session", "full-key", "scoped-key"} {
 		for _, o := range []string{"answered", "unauthorized", "fixed", "favorites-missing", "handed-back"} {
-			want := 0.0
-			if c == caller && o == outcome {
-				want = 1
+			seeded := ""
+			if o == "handed-back" {
+				seeded = "other"
 			}
-			if n := ownListCount(t, reg, c, o); n != want {
-				t.Fatalf("own_list{%s,%s} = %v, want %v", c, o, n, want)
+			if c != caller || o != outcome {
+				if n := ownListCount(t, reg, c, o, seeded); n != 0 {
+					t.Fatalf("own_list{%s,%s,%q} = %v, want 0", c, o, seeded, n)
+				}
 			}
 		}
+	}
+	want := 0.0
+	if caller != "" {
+		want = 1
+		label := ""
+		if outcome == "handed-back" {
+			label = reason
+		}
+		if n := ownListCount(t, reg, caller, outcome, label); n != 1 {
+			t.Fatalf("own_list{%s,%s,%q} = %v, want 1", caller, outcome, label, n)
+		}
+	}
+	if n := ownListTotal(t, reg); n != want {
+		t.Fatalf("own_list total %v, want %v", n, want)
 	}
 }
 
@@ -131,21 +167,21 @@ var ownListCases = []ownListCase{
 	{"full key, hidden, enforce", ownListPath + "&hidden=true", "k-full", 0, "enforce", 200, "", &v1models.ListViewer{ID: 61, Username: "full-a"}, false, "full-key", "answered"},
 	{"full key, favorites", ownListPath + "&favorites=true", "k-full", 0, "off", 200, "", &v1models.ListViewer{ID: 61, Username: "full-a"}, false, "full-key", "answered"},
 	// A scoped key holding CollectionsRead and ModelsRead (the read-only preset).
-	{"scoped key with CollectionsRead, hidden, enforce", ownListPath + "&hidden=true", "k-read", 0, "enforce", 200, "", &v1models.ListViewer{ID: 62, Username: "read-b"}, false, "scoped-key", "answered"},
-	{"scoped key with CollectionsRead, followed, enforce", ownListPath + "&followed=yes", "k-read", 0, "enforce", 200, "", &v1models.ListViewer{ID: 62, Username: "read-b"}, false, "scoped-key", "answered"},
+	{"scoped key with CollectionsRead, hidden, enforce", ownListPath + "&hidden=true", "k-read", 0, "enforce", 200, "", &v1models.ListViewer{ID: 62, Username: "read-b", NoOwnerView: true}, false, "scoped-key", "answered"},
+	{"scoped key with CollectionsRead, followed, enforce", ownListPath + "&followed=yes", "k-read", 0, "enforce", 200, "", &v1models.ListViewer{ID: 62, Username: "read-b", NoOwnerView: true}, false, "scoped-key", "answered"},
 	{"scoped key, hidden=false: signed out, own keys read", ownListPath + "&hidden=false", "k-read", 0, "enforce", 200, "", nil, true, "scoped-key", "answered"},
-	{"a moderator's scoped key: the user, rights withheld", ownListPath + "&hidden=true", "k-mod", 0, "enforce", 200, "", &v1models.ListViewer{ID: 64, Username: "mod-d"}, false, "scoped-key", "answered"},
+	{"a moderator's scoped key: the user, rights withheld", ownListPath + "&hidden=true", "k-mod", 0, "enforce", 200, "", &v1models.ListViewer{ID: 64, Username: "mod-d", NoOwnerView: true}, false, "scoped-key", "answered"},
 	// A scoped key with ModelsRead but no CollectionsRead.
 	{"no CollectionsRead, favorites, enforce: 401", ownListPath + "&favorites=true", "k-models", 0, "enforce", 401, "v1-models-own-list-key-scope", nil, false, "scoped-key", "unauthorized"},
 	{"no CollectionsRead, hidden=false, enforce: 401 (the key is named)", ownListPath + "&hidden=false", "k-models", 0, "enforce", 401, "v1-models-own-list-key-scope", nil, false, "scoped-key", "unauthorized"},
-	{"no CollectionsRead, favorites, report: the user", ownListPath + "&favorites=true", "k-models", 0, "report", 200, "", &v1models.ListViewer{ID: 66, Username: "models-g"}, false, "scoped-key", "answered"},
-	{"no CollectionsRead, favorites, off: the user", ownListPath + "&favorites=true", "k-models", 0, "off", 200, "", &v1models.ListViewer{ID: 66, Username: "models-g"}, false, "scoped-key", "answered"},
-	{"no CollectionsRead, followed, enforce: no 401 for followed", ownListPath + "&followed=true", "k-models", 0, "enforce", 200, "", &v1models.ListViewer{ID: 66, Username: "models-g"}, false, "scoped-key", "answered"},
+	{"no CollectionsRead, favorites, report: the user", ownListPath + "&favorites=true", "k-models", 0, "report", 200, "", &v1models.ListViewer{ID: 66, Username: "models-g", NoOwnerView: true}, false, "scoped-key", "answered"},
+	{"no CollectionsRead, favorites, off: the user", ownListPath + "&favorites=true", "k-models", 0, "off", 200, "", &v1models.ListViewer{ID: 66, Username: "models-g", NoOwnerView: true}, false, "scoped-key", "answered"},
+	{"no CollectionsRead, followed, enforce: no 401 for followed", ownListPath + "&followed=true", "k-models", 0, "enforce", 200, "", &v1models.ListViewer{ID: 66, Username: "models-g", NoOwnerView: true}, false, "scoped-key", "answered"},
 	// A key with AIServicesRead and CollectionsRead (MODEL_VIEW_SCOPE's other bit).
-	{"AIServicesRead and CollectionsRead, hidden, enforce", ownListPath + "&hidden=true", "k-ai", 0, "enforce", 200, "", &v1models.ListViewer{ID: 67, Username: "ai-h"}, false, "scoped-key", "answered"},
+	{"AIServicesRead and CollectionsRead, hidden, enforce", ownListPath + "&hidden=true", "k-ai", 0, "enforce", 200, "", &v1models.ListViewer{ID: 67, Username: "ai-h", NoOwnerView: true}, false, "scoped-key", "answered"},
 	// A key short of MODEL_VIEW_SCOPE: no session under enforce.
 	{"MediaRead only, hidden, enforce: no session, 401", ownListPath + "&hidden=true", "k-images", 0, "enforce", 401, "v1-models-own-list-key-no-session", nil, false, "scoped-key", "unauthorized"},
-	{"MediaRead only, hidden, off: the user", ownListPath + "&hidden=true", "k-images", 0, "off", 200, "", &v1models.ListViewer{ID: 63, Username: "images-c"}, false, "scoped-key", "answered"},
+	{"MediaRead only, hidden, off: the user", ownListPath + "&hidden=true", "k-images", 0, "off", 200, "", &v1models.ListViewer{ID: 63, Username: "images-c", NoOwnerView: true}, false, "scoped-key", "answered"},
 	{"MediaRead only, followed, enforce: signed-out followed, handed back", ownListPath + "&followed=true", "k-images", 0, "enforce", 418, "v1-models-own-list-signed-out", nil, false, "scoped-key", "handed-back"},
 	// A banned user's scoped key stands for no session, whatever REST_SCOPE_ENFORCE says.
 	{"a banned user's scoped key, favorites, off: 401", ownListPath + "&favorites=true", "k-banned-read", 0, "off", 401, "v1-models-own-list-key-no-session", nil, false, "scoped-key", "unauthorized"},
@@ -183,7 +219,7 @@ func TestServeV1ModelsOwnList(t *testing.T) {
 			decisions := recordOwnListDecisions(s)
 			w := httptest.NewRecorder()
 			s.ServeV1ModelsHTTP(w, req)
-			assertOwnListCounts(t, reg, tc.caller, tc.outcome)
+			assertOwnListCounts(t, reg, tc.caller, tc.outcome, tc.reason)
 			switch tc.status {
 			case http.StatusTeapot:
 				if w.Code != http.StatusTeapot || up.count() != 1 || *computes != 0 {
@@ -249,7 +285,7 @@ func TestServeV1ModelsOwnListOff(t *testing.T) {
 		if up.count() != 1 || *computes != 0 || v1Count(t, reg, EndpointV1Models, "feed_go_fallback_total", map[string]string{"reason": tc.reason}) != 1 {
 			t.Fatalf("%s %s: proxied=%d computes=%d, want handed back %s", tc.target, tc.key, up.count(), *computes, tc.reason)
 		}
-		assertOwnListCounts(t, reg, "", "")
+		assertOwnListCounts(t, reg, "", "", "")
 	}
 }
 
@@ -305,7 +341,7 @@ func TestServeV1ModelsOwnListReachesThePort(t *testing.T) {
 			if tc.outcome != "" {
 				caller = "session"
 			}
-			assertOwnListCounts(t, reg, caller, tc.outcome)
+			assertOwnListCounts(t, reg, caller, tc.outcome, tc.reason)
 		})
 	}
 }

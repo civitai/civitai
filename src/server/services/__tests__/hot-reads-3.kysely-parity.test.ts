@@ -128,13 +128,14 @@ describe.skipIf(!parityUrl)('hot reads 3: Kysely returns exactly what Prisma ret
         (7304, ${MODEL_MANY}, ${MODEL}, 'Suggested')
     `);
     // Ids out of insertion order, another user's post on an owner version, a post on no version.
+    // publishedAt: 8305 and 8302 in the past, 8303 scheduled in the future, 8301 never published.
     await prisma.$executeRawUnsafe(`
-      INSERT INTO ${t('Post')} (id, "userId", "modelVersionId") VALUES
-        (8305, ${OWNER}, ${V_PUBLISHED}),
-        (8301, ${OWNER}, ${V_TRAINING}),
-        (8303, ${OWNER}, ${V_PUBLISHED}),
-        (8302, ${OTHER_USER}, ${V_PUBLISHED}),
-        (8304, ${OWNER}, NULL)
+      INSERT INTO ${t('Post')} (id, "userId", "modelVersionId", "publishedAt") VALUES
+        (8305, ${OWNER}, ${V_PUBLISHED}, '2026-04-02 00:00:00.001'),
+        (8301, ${OWNER}, ${V_TRAINING}, NULL),
+        (8303, ${OWNER}, ${V_PUBLISHED}, '2099-02-01 00:00:00.002'),
+        (8302, ${OTHER_USER}, ${V_PUBLISHED}, '2026-04-03 00:00:00.003'),
+        (8304, ${OWNER}, NULL, '2026-04-04 00:00:00.004')
     `);
     // createdAt out of id order. Excluded rows: approved, someone else's, another target, another
     // surface, another target type.
@@ -271,6 +272,35 @@ describe.skipIf(!parityUrl)('hot reads 3: Kysely returns exactly what Prisma ret
         { id: 8305, modelVersionId: V_PUBLISHED },
       ]);
     });
+
+    // Not a Prisma-parity case: `publishedOnly` is the read other viewers get. Literal values.
+    it('publishedOnly: only posts published in the past, in id order', async () => {
+      const posts = await readModelPagePostsViaKysely(kysely, {
+        modelVersionIds: [V_PUBLISHED, V_TRAINING],
+        userId: OWNER,
+        publishedOnly: true,
+      });
+      // Not 8301 (never published), not 8303 (scheduled for later).
+      expect(posts).toStrictEqual([{ id: 8305, modelVersionId: V_PUBLISHED }]);
+    });
+
+    it('publishedOnly: another user, whose one post is published', async () => {
+      const posts = await readModelPagePostsViaKysely(kysely, {
+        modelVersionIds: [V_PUBLISHED, V_TRAINING],
+        userId: OTHER_USER,
+        publishedOnly: true,
+      });
+      expect(posts).toStrictEqual([{ id: 8302, modelVersionId: V_PUBLISHED }]);
+    });
+
+    it('publishedOnly false: every post, as without it', async () => {
+      const posts = await readModelPagePostsViaKysely(kysely, {
+        modelVersionIds: [V_PUBLISHED, V_TRAINING],
+        userId: OWNER,
+        publishedOnly: false,
+      });
+      expect(posts.map((p) => p.id)).toEqual([8301, 8303, 8305]);
+    });
   });
 
   describe("the viewer's pending remix submissions", () => {
@@ -351,6 +381,12 @@ describe('hot reads 3: no statement reads a view', () => {
     [
       "the owner's posts",
       (db) => readModelPagePostsViaKysely(db, { modelVersionIds: [1], userId: 2 }),
+      [['Post']],
+    ],
+    [
+      "the owner's published posts",
+      (db) =>
+        readModelPagePostsViaKysely(db, { modelVersionIds: [1], userId: 2, publishedOnly: true }),
       [['Post']],
     ],
     [

@@ -32,6 +32,7 @@ import {
   upsertBuzzTip,
 } from '~/server/services/buzz.service';
 import { chargeWasDeclined, paymentOutcomeUnknown } from '~/server/services/buzz-keyed-charge';
+import { isBoughtBuzzBankable } from '~/server/services/creator-program.service';
 import { getEntityCollaborators } from '~/server/services/entity-collaborator.service';
 import { logToAxiom } from '~/server/logging/client';
 import { claimTipIdempotency } from '~/server/utils/block-tip-rate-limit';
@@ -101,6 +102,7 @@ export async function getUserTransactionsMultiHandler({
       ...input,
       limit: input.limit ?? DEFAULT_PAGE_SIZE,
       accountId: ctx.user.id,
+      boughtBankable: isBoughtBuzzBankable(),
     });
   } catch (error) {
     throw getTRPCErrorFromUnknown(error);

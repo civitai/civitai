@@ -95,11 +95,11 @@ Every write through `tagsOnImageNew.service.ts` (or its moderator-app twin, `tag
 
 All go through `updateImageNsfwLevel` (main app) or its moderator-app twin.
 
-| Who                | Effect                                                                                                                          |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
-| Moderator          | Sets `nsfwLevel`, **locks it**, records the reason and ModActivity. Does not change `ingestion` or `needsReview`.               |
-| Knights consensus  | Written by the Knights app through `POST /api/mod/image/kono-set-nsfw-level` (activity `setNsfwLevelKono`, reason `KNIGHTS_VOTE_NSFW_LEVEL_REASON`). Same effect as a moderator, but only onto an image that exists, has no block marker, and is unlocked or Knights-locked; never sets Blocked. A large down-rating or a Blocked consensus goes to moderators instead of writing. See `apps/knights/CLAUDE.md`. |
-| Owner / other user | Only on unlocked images: records an `ImageRatingRequest` vote (owner votes weigh more). Does not change the level directly.     |
+| Who                | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Moderator          | Sets `nsfwLevel`, **locks it**, records the reason and ModActivity. Does not change `ingestion` or `needsReview`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Knights consensus  | Written by the Knights app through `POST /api/mod/image/kono-set-nsfw-level` (activity `setNsfwLevelKono`, reason `KNIGHTS_VOTE_NSFW_LEVEL_REASON`). Same effect as a moderator, but only onto an image that exists, has no block marker, and is unlocked or Knights-locked; never sets Blocked. A large down-rating, a Blocked consensus, or a lift of a restricted image that another hold also covers goes to moderators instead of writing. The activity row is written in the same statement as the level, with `details {from,to,itemId,stage,tally,lifted}`. See `apps/knights/CLAUDE.md`. |
+| Owner / other user | Only on unlocked images: records an `ImageRatingRequest` vote (owner votes weigh more). Does not change the level directly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 ### 6. Leaving a review queue
 
@@ -151,6 +151,18 @@ Owners always see their own images, including unrated and in-review ones, and th
 reads. Moderators see everything in the main site's pending views except restricted images, which they reach
 by the image's id, on an article's or crucible's page and edit form, and in the labelled moderator tools;
 the moderator app's queues still list them.
+
+A read that returns an image row returns the review and block fields as stored only to moderators. For
+everyone else, `imageForViewer` (`src/shared/utils/image-blocked.ts`) cuts them down:
+
+- `needsReview` becomes the generic `review`, or `appeal` when the owner filed one.
+- `blockedFor` keeps only a reason the owner can act on (`OWNER_MEDIA_EXEMPT_BLOCKS`), and is `null` otherwise.
+- Server-owned block metadata keys are removed.
+
+`withReviewForViewer` (`src/server/common/image-visibility.ts`) then drops `needsReview` for anyone who is
+neither the uploader nor a moderator.
+`image-reader-viewer.call-site-ledger.test.ts` lists every read that selects either field, and fails on one
+with no decision recorded.
 
 When adding a new image read path, use `imageReviewedSql()` and `imageNotRestrictedSql({ viewerId })` (or
 `isImageReviewed` / `isImageNotRestricted` for rows already fetched) — do not re-derive visibility from

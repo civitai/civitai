@@ -40,6 +40,34 @@ export const vectorSyncMetrics = {
     labelNames: ['domain'],
     registers: [register],
   }),
+  /** The review vector set's process (review-set/). Times are unix seconds, 0 before the first. */
+  reviewSet: {
+    proofTime: new Gauge({
+      name: 'review_vector_set_proof_timestamp_seconds',
+      help: 'When the review vector set last wrote a passing daily proof',
+      registers: [register],
+    }),
+    proofFailures: new Gauge({
+      name: 'review_vector_set_proof_failures',
+      help: 'Asserts that failed in the newest daily proof',
+      registers: [register],
+    }),
+    sweepTime: new Gauge({
+      name: 'review_vector_set_sweep_timestamp_seconds',
+      help: 'When the review vector set last completed a full sweep',
+      registers: [register],
+    }),
+    lastEventTime: new Gauge({
+      name: 'review_vector_set_last_event_timestamp_seconds',
+      help: 'When the review vector set last consumed an Image CDC event',
+      registers: [register],
+    }),
+    oldestPendingKeyAge: new Gauge({
+      name: 'review_vector_set_oldest_pending_blob_seconds',
+      help: 'Age of the oldest orchestrator blob key still queued for deletion; 0 when none is',
+      registers: [register],
+    }),
+  },
   embedSeconds: new Histogram({
     name: 'vector_sync_embed_duration_seconds',
     help: 'Wall time of one embed call for a flush batch, including rate-limit waits',

@@ -3,7 +3,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 const {
   mockDeleteImages,
   mockQueueSearchIndex,
-  mockInvalidateExistence,
   mockBustCachesForPosts,
   mockLogToAxiom,
   mockSafeError,
@@ -12,7 +11,6 @@ const {
 } = vi.hoisted(() => ({
   mockDeleteImages: vi.fn(),
   mockQueueSearchIndex: vi.fn(async () => undefined),
-  mockInvalidateExistence: vi.fn(async () => undefined),
   mockBustCachesForPosts: vi.fn(async () => undefined),
   mockLogToAxiom: vi.fn(async () => undefined),
   mockSafeError: vi.fn((e: unknown) => ({
@@ -26,7 +24,6 @@ const {
 vi.mock('~/server/services/image.service', () => ({
   deleteImages: mockDeleteImages,
   queueImageSearchIndexUpdate: mockQueueSearchIndex,
-  invalidateManyImageExistence: mockInvalidateExistence,
 }));
 vi.mock('~/server/services/post.service', () => ({
   bustCachesForPosts: mockBustCachesForPosts,
@@ -1155,7 +1152,6 @@ describe('grace mode search index and caches', () => {
       ids: ids(10),
       action: SearchIndexUpdateQueueAction.Delete,
     });
-    expect(mockInvalidateExistence).toHaveBeenCalledWith(ids(10));
   });
 
   it('busts the caches of the posts that held them', async () => {

@@ -3,6 +3,7 @@ import type { SourcesSettings } from '$lib/server/knights/sources-config.service
 import {
   changeCount,
   changeSummary,
+  dripError,
   fieldError,
   gameFormData,
   killSwitchChanged,
@@ -60,6 +61,7 @@ describe('seedDraft and changeCount', () => {
       nsfw: '25',
       yesNo: 'on',
       maxOpen: '',
+      restrictedReviewDrip: '',
     });
     expect(draft.numbers.hiddenCheckRate).toEqual({ text: '5', reset: false });
     expect(draft.numbers.yesNoStretch).toEqual({ text: '', reset: false });
@@ -138,6 +140,27 @@ describe('form data', () => {
       nsfwPercent: '25',
       maxOpen: '60000',
     });
+  });
+
+  it('posts the restricted-review drip only when it changed, and counts it as a change', () => {
+    const seed = settings({ restrictedReviewDrip: 150 });
+    const draft = seedDraft(seed);
+    expect(draft.sources.restrictedReviewDrip).toBe('150');
+    draft.sources.restrictedReviewDrip = ' 150 ';
+    expect(sourcesFormData(seed, draft)).toBeNull();
+    draft.sources.restrictedReviewDrip = '0';
+    expect(changeCount(seed, draft)).toBe(1);
+    expect(entries(sourcesFormData(seed, draft))).toEqual({
+      enabled: 'true',
+      sfwPercent: '50',
+      nsfwPercent: '25',
+      restrictedReviewDrip: '0',
+    });
+  });
+
+  it('accepts a blank or whole-number drip up to the limit, and flags anything else', () => {
+    for (const ok of ['', '0', '150', '2,000']) expect(dripError(ok)).toBeNull();
+    for (const bad of ['-1', '1.5', '2001', 'ten']) expect(dripError(bad)).toMatch(/2,000/);
   });
 
   it('posts only changed game settings: percents as 0-1 rates, resets, toggles as stored booleans', () => {
@@ -237,6 +260,21 @@ describe('harvest rows', () => {
 });
 
 describe('changeSummary', () => {
+  it('names a change of the restricted-review drip', () => {
+    expect(
+      changeSummary(
+        { enabled: true, sfwRate: 1, nsfwRate: 0.3 },
+        { enabled: true, sfwRate: 1, nsfwRate: 0.3, restrictedReviewDrip: 150 }
+      )
+    ).toBe('Restricted backlog: Off to 150 open');
+    expect(
+      changeSummary(
+        { enabled: true, sfwRate: 1, nsfwRate: 0.3, restrictedReviewDrip: 150 },
+        { enabled: true, sfwRate: 1, nsfwRate: 0.3, restrictedReviewDrip: 0 }
+      )
+    ).toBe('Restricted backlog: 150 open to Off');
+  });
+
   it('names a change of the open-item cap', () => {
     expect(
       changeSummary(

@@ -1,3 +1,5 @@
+import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
+import { nextUtcDay, throwUsageLimited } from '~/server/utils/rate-limit-error';
 import type {
   AudioCaptioningStepTemplate,
   MediaCaptioningStepTemplate,
@@ -21,11 +23,7 @@ import {
   assertSafeMediaUrls,
   toOrchestratorError,
 } from '~/server/services/training.service';
-import {
-  throwBadRequestError,
-  throwNotFoundError,
-  throwRateLimitError,
-} from '~/server/utils/errorHandling';
+import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
 
 /**
  * The Training Studio's auto-label, run on the system token: it is free to the user, and a workflow
@@ -38,9 +36,9 @@ import {
 const WD_THRESHOLD = 0.35;
 const CAPTION_MAX_TOKENS = 300;
 const CAPTION_TEMPERATURE = 0.7;
-/** Items one user may auto-label per UTC day: p99 of per-user-day auto-label items over 14 days
- *  (1,133 on 2026-10-26), rounded up. */
-export const STUDIO_AUTO_LABEL_DAILY_ITEMS = 1200;
+/** Items one user may auto-label per UTC day: the usage limit `auto-label.daily-items`. */
+const dailyItemsLimit = async () =>
+  (await resolveUsageLimit('auto-label.daily-items', undefined)).limit;
 /** Per-minute limits on `training.studioAutoLabelSubmit` / `studioAutoLabelPoll` and the standalone
  *  Studio's REST endpoint, from the usage-limit registry. `key` names the bucket (each procedure's
  *  tRPC path with `:`), so both surfaces share one quota per user. */
@@ -148,19 +146,24 @@ async function reserveDailyItems(userId: number, count: number) {
   const key = dailyKey(userId, day);
   // SET NX EX + INCRBY in one MULTI, so the count always carries its TTL. A failure or a reply
   // that is not a number refuses the submit.
-  const total = await takeClusterWindowCount('reserveDailyItems', key, QUOTA_TTL_SECONDS, {
-    by: count,
-  });
+  const [total, limit] = await Promise.all([
+    takeClusterWindowCount('reserveDailyItems', key, QUOTA_TTL_SECONDS, { by: count }),
+    dailyItemsLimit(),
+  ]);
   if (!Number.isFinite(total)) throw new Error('auto-label daily quota unreadable');
   const release = async () => {
     await takeClusterWindowCount('reserveDailyItems.release', key, QUOTA_TTL_SECONDS, {
       by: -count,
     }).catch(() => undefined);
   };
-  if (total > STUDIO_AUTO_LABEL_DAILY_ITEMS) {
+  if (total > limit) {
     await release();
-    throw throwRateLimitError(
-      `You've reached today's auto-label limit (${STUDIO_AUTO_LABEL_DAILY_ITEMS} items). It resets at midnight UTC.`
+    const { retryAfterSeconds, resetAt } = nextUtcDay();
+    throwUsageLimited(
+      'auto-label.daily-items',
+      retryAfterSeconds,
+      `You've reached today's auto-label limit (${limit} items). It resets at midnight UTC.`,
+      { limit, used: total - count, resetAt }
     );
   }
   return { release, day };
@@ -190,7 +193,7 @@ async function releaseFailedItems(workflowId: string, userId: number, failedStep
     if (added > 0) {
       await redis.expire(releasedKey, QUOTA_TTL_SECONDS);
       // Backstop: past it, failed items stay counted.
-      const limit = STUDIO_AUTO_LABEL_DAILY_ITEMS * SENDS_PER_FAILED_ITEM;
+      const limit = (await dailyItemsLimit()) * SENDS_PER_FAILED_ITEM;
       const releasedDailyKey =
         `${REDIS_KEYS.TRAINING.STUDIO_AUTO_LABEL_RELEASED_DAILY}:${userId}:${record.day}` as const;
       const released = await redis.incrBy(releasedDailyKey, added);

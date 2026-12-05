@@ -4,6 +4,7 @@ import type { MysteryBoxView } from '~/components/MysteryBox/mystery-box.utils';
 import {
   afterOpen,
   boxActions,
+  boxNoun,
   collectedCount,
   formatChance,
   revealChance,
@@ -33,7 +34,7 @@ const view = (overrides: Partial<MysteryBoxView> = {}): MysteryBoxView => ({
   description: null,
   version: 3,
   art: null,
-  listing: { shopItemId: 42, title: 'Box', unitAmount: 500, availableTo: null },
+  listing: { shopItemId: 42, title: 'Box', unitAmount: 500, availableTo: null, dailyBlue: null },
   packListing: null,
   tiers: [
     { id: COMMON, key: 'common', name: 'Common', color: null, weight: 3, sortOrder: 0 },
@@ -42,6 +43,15 @@ const view = (overrides: Partial<MysteryBoxView> = {}): MysteryBoxView => ({
   contents: [content(1, COMMON), content(2, COMMON), content(3, RARE)],
   heldBoxItemIds: [],
   ...overrides,
+});
+
+describe('boxNoun', () => {
+  it("names a box's rewards by who sells it and which event it belongs to", () => {
+    expect(boxNoun({ seller: { id: 1, username: 'maker' } }, undefined)).toBe('item');
+    expect(boxNoun({}, 'treefarm2026')).toBe('ornament');
+    expect(boxNoun({}, 'birthday2026')).toBe('hat');
+    expect(boxNoun({}, undefined)).toBe('hat');
+  });
 });
 
 describe('tierSummaries', () => {

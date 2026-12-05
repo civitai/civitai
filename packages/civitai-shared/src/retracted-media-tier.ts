@@ -229,9 +229,31 @@ export function moderatorWithheldSql(
   image: string,
   { csamReview }: { csamReview: boolean }
 ): string {
+  assertModeratorWithheldAlias(image);
+  return csamReview ? 'false' : buildModeratorWithheldSql(image);
+}
+
+/**
+ * The first leg of `moderatorWithheldSql` that withholds the row aliased `image`, as text (a
+ * `ModeratorWithheldLeg`), or NULL when it is not withheld. A NULL leg reads as that leg, as in
+ * the rule itself, so this is non-NULL exactly when `moderatorWithheldSql` is true.
+ */
+export function moderatorWithheldLegSql(
+  image: string,
+  { csamReview }: { csamReview: boolean }
+): string {
+  assertModeratorWithheldAlias(image);
+  if (csamReview) return 'NULL::text';
+  return `CASE ${moderatorWithheldLegs(image)
+    .map(([leg, sql]) => `WHEN COALESCE(${sql}, true) THEN '${leg}'`)
+    .join(' ')} END`;
+}
+
+export type ModeratorWithheldLeg = 'on-row' | 'url-sibling' | 'CsamReport' | 'held-url';
+
+function assertModeratorWithheldAlias(image: string) {
   if (!/^[a-z_][a-z0-9_]*$/i.test(image) || MODERATOR_WITHHELD_ALIASES.has(image.toLowerCase()))
     throw new Error(`Bad table alias: ${image}`);
-  return csamReview ? 'false' : buildModeratorWithheldSql(image);
 }
 
 /**
@@ -243,26 +265,58 @@ export function notWithheldTargetSql({ csamReview }: { csamReview: boolean }): s
   return `NOT (SELECT ${moderatorWithheldSql('i', { csamReview })} FROM (SELECT "Image".*) i)`;
 }
 
+/**
+ * `NOT moderatorWithheldSql` for the image `imageId` names (a column or an id), for the WHERE of a
+ * loosening write to another table: read in the write itself, so an image withheld after the
+ * caller's check is left as it is.
+ */
+export function notWithheldImageSql(
+  imageId: string | number,
+  { csamReview }: { csamReview: boolean }
+): string {
+  if (
+    typeof imageId === 'number'
+      ? !Number.isInteger(imageId)
+      : !/^(?:(?:\w+|"\w+")\.)?"\w+"$/.test(imageId)
+  )
+    throw new Error(`Bad image id: ${imageId}`);
+  return `NOT EXISTS (SELECT 1 FROM "Image" wi WHERE wi.id = ${imageId} AND ${moderatorWithheldSql(
+    'wi',
+    { csamReview }
+  )})`;
+}
+
 /** Whether `row."blockedFor"`, a comma list of block reasons, names CSAM anywhere in it. NULL reads false. */
 export function csamBlockedForSql(row: string): string {
   return csamInBlockedForSql(`${row}."blockedFor"`);
 }
 
-function buildModeratorWithheldSql(image: string): string {
+function moderatorWithheldLegs(image: string): [ModeratorWithheldLeg, string][] {
   const marked = (row: string) => `(
     COALESCE(${heldItemImageSql(row)}, false)
     OR ${csamBlockedForSql(row)}
     OR ${csamSignalImageSql(row, { scanFlag: false, hold: false })}
   )`;
-  return `COALESCE((
-    ${marked(image)}
-    OR EXISTS (
+  return [
+    ['on-row', marked(image)],
+    [
+      'url-sibling',
+      `EXISTS (
       SELECT 1 FROM "Image" mw WHERE mw.url = ${image}."url" AND mw.id <> ${image}.id AND ${marked(
-    'mw'
-  )}
-    )
-    OR ${reportListedUrlSql(`${image}."url"`)}
-    OR ${heldUrlSql(`${image}."url"`, { owners: false })}
+        'mw'
+      )}
+    )`,
+    ],
+    ['CsamReport', reportListedUrlSql(`${image}."url"`)],
+    ['held-url', heldUrlSql(`${image}."url"`, { owners: false })],
+  ];
+}
+
+function buildModeratorWithheldSql(image: string): string {
+  return `COALESCE((
+    ${moderatorWithheldLegs(image)
+      .map(([, sql]) => sql)
+      .join('\n    OR ')}
   ), true)`;
 }
 

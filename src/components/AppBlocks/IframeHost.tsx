@@ -28,6 +28,7 @@ import {
 import type { ChromeSurfaceControl } from './ChromeSurface';
 import { ChromeReviewMenuItem } from './ChromeReviewEntry';
 import { ChromeForkMenuItem } from './ChromeForkEntry';
+import { ChromeWorkMenuItem } from './ChromeWorkEntry';
 import { ChromeRecentAppIcon } from './ChromeRecentAppIcon';
 import type { AppFeedbackModalTarget } from './ChromeFeedbackEntry';
 import { AppFeedbackModal, ChromeFeedbackButton } from './ChromeFeedbackEntry';
@@ -840,8 +841,9 @@ export function AppBlockChrome({
           dropdown AND in the sheet, since Mantine unmounts a closed `Drawer`'s
           children exactly as it unmounts a closed `Menu.Dropdown`'s. */}
       <ChromeReviewMenuItem slug={slug} onOpenReview={setReviewListingId} />
-      {/* FORKABLE APPS — "Fork": same lazy listing read and same render-its-own-gates shape as
-          the review item above; hidden on the dev tunnel and the review preview. */}
+      {/* "Work on this app" (the app's team) and Fork (everyone else): each renders its own
+          gates and is hidden on the hosts `WORK_HOST_SURFACES` / `FORK_HOST_SURFACES` say. */}
+      <ChromeWorkMenuItem slug={slug} hostSurface={hostSurface} />
       <ChromeForkMenuItem slug={slug} hostSurface={hostSurface} />
       {appBlockId && (
         <ChromeSurfaceItem
@@ -1434,8 +1436,8 @@ export function IframeHost({
   // it must skip the full tRPC middleware chain; mirrors the #2680 addView ->
   // beacon move). The client passes only the three identifiers; `isAnon`/`userId`
   // are derived/stamped server-side in the route. This host only mounts via the
-  // `appBlocks`-flag-gated BlockSlot → BlockSlotClient → BlockHost path, so the
-  // event is dark behind the same flag as the rest of App Blocks.
+  // `canMountModelSlot`-gated BlockSlot → BlockSlotClient → BlockHost path, so the
+  // event is dark behind the same flags as the model-page slot.
   // Slot the block rendered in (e.g. 'model.sidebar_top'). Mirrors the default
   // used everywhere else modelCtx.slotId is read in this component.
   const slotId = modelCtx.slotId ?? 'model.sidebar_top';

@@ -33,7 +33,7 @@ addition to) the `ModelType`. This doc enumerates both vocabularies and the bloc
 | File scanning | [`model-file-scan-air.ts`](../../src/shared/utils/model-file-scan-air.ts) | passes `type: modelType`, no file kind, pinned `@<version>+<fileId>`; the scan submit and the failed-scan bust both build it here so the busted string matches the cached one |
 | Public API | `src/pages/api/v1/model-versions/[id].ts`, `.../mini/[id].ts` | emit AIR in responses |
 | Display | [`ModelURN.tsx`](../../src/components/Model/ModelURN/ModelURN.tsx) | user-facing URN on model pages |
-| **Consumed** | [`comfy.utils.ts`](../../src/server/services/orchestrator/comfy/comfy.utils.ts) | branches on `parsedAir.type === 'checkpoint' \| 'vae' \| 'embedding'` and `LORA_TYPES.includes(...)` |
+| **Consumed** | _(nothing routes on it since the comfy template loader was removed; typed inputs take named slots. `generation.utils.ts` reads it only to label a posted resource's type)_ | — |
 | Reverse map | [`urnToModelType`](../../src/shared/utils/air.ts) | URN type string → `ModelType` (used by resource matching, dedup, metadata hydration) |
 
 **Key point:** the `type` segment is a **routing key**, not a label. The orchestrator uses it
@@ -80,7 +80,7 @@ The `→ URN?` column is **proposed** — there is **no** file-type→URN map to
 |---|---|---|
 | `Model` | ❌ **ambiguous** | Generic weights. Used as the primary file for Checkpoint, LORA, DoRA, LoCon, Hypernetwork, Controlnet, Upscaler, VAE, … (see `primaryFileTypesByModelType`). Tells you *nothing* about routing. |
 | `Pruned Model` | ❌ **ambiguous** | Same as `Model` — a quant/precision variant, not a category. |
-| `Diffusion Model` | ⚠️ none | No entry in `typeUrnMap` and not understood by the comfy router. Used by Flux/Wan/ZImage/etc. checkpoints. Would emit an unknown URN type. |
+| `Diffusion Model` | ⚠️ none | No entry in `typeUrnMap`. Used by Flux/Wan/ZImage/etc. checkpoints. Would emit an unknown URN type. |
 | `UNet` | ✅ `unet` | Matches `UNet` model type. |
 | `VAE` | ✅ `vae` | |
 | `Text Encoder` | ✅ `textencoder` | **The motivating case.** |
@@ -224,8 +224,8 @@ expose explicit slots, and a resource object carries **only `air` (+ `strength`)
 
 | Input type | Slots that take an AIR |
 | --- | --- |
-| `ComfySd1/SdxlCreateImageGenInput` (comfy) and `Sd1/SdxlCreateImageGenInput` (sdcpp) | `model`, `vaeModel`, `loras: { [air]: strength }`, `embeddings: string[]`. Only the comfy pair carries `controlNets`, so a ControlNet request forces comfy |
-| `ComfyKrea2Raw/TurboCreateImageGenInput` | `model`, `loras: { [air]: strength }`, `diffusionModel: string \| null` |
+| `ComfySd1/SdxlCreateImageGenInput` (comfy) and `Sd1/SdxlCreateImageGenInput` (sdcpp) | `checkpointModel`, `vaeModel`, `loras: { [air]: strength }`, `embeddings: string[]`. Only the comfy pair carries `controlNets`, so a ControlNet request forces comfy |
+| `ComfyKrea2Raw/TurboCreateImageGenInput` | `loras: { [air]: strength }`, `diffusionModel: string \| null` |
 | `ImageGenInputLora` / `VideoGenInputLora` | `{ air, strength }` |
 
 **Which slot a resource lands in is chosen by *our* code, not by the AIR's type segment:**
@@ -235,21 +235,14 @@ expose explicit slots, and a resource object carries **only `air` (+ `strength`)
   the resources node selects `LORA`/`LoCon`/`DoRA`/`TextualInversion`, etc.
 - The **handler** then drops each node's AIR into the matching named slot — e.g.
   [`stable-diffusion.handler.ts`](../../src/server/services/orchestrator/form-graph/stable-diffusion.handler.ts)
-  puts `data.model` into `model`, LoRAs into `loras`, the VAE into `vaeModel` and
-  textual inversions into `embeddings`.
+  puts `data.model` into `checkpointModel`, LoRAs into `loras`, the VAE into `vaeModel` and
+  textual inversions into `embeddings`, in every SD step (createImage, createVariant and
+  imageFaceFix).
 
-### 3. The one place the AIR `type` segment *is* read on our side
+### 3. The AIR `type` segment no longer routes anything on our side
 
-The **comfy path** ([`applyResources` in `comfy.utils.ts`](../../src/server/services/orchestrator/comfy/comfy.utils.ts),
-invoked by [`createComfyInput`](../../src/server/services/orchestrator/handlers/comfy-input.ts))
-branches on `parsedAir.type` — but only handles **`checkpoint`**, **`vae`**, **`embedding`**, and
-`LORA_TYPES = ['lora', 'dora', 'lycoris']`. Two consequences:
-
-- A wrong segment (`checkpoint` for a Text Encoder file) genuinely mis-routes here.
-- `textencoder` / `unet` / `diffusionmodel` / `clipvision` / `controlnet` are **not handled by
-  this loader at all** — a resource with one of those types is **silently dropped** from the comfy
-  workflow. So emitting the correct segment is necessary but still insufficient until the loader
-  learns those types (and a comfy node exists to receive them).
+Nothing on our side branches on `parsedAir.type`; each resource goes into a named slot the
+handler chooses.
 
 ### What this means for the fix
 
@@ -260,10 +253,10 @@ is the smaller half:**
    (a) the graph routes the *component file* to a slot based on the **file's** role rather
    than the parent `model.type`, and (b) the ecosystem input **exposes a slot** for that role.
    Most current inputs don't — the SD family's `Comfy/Sd1|Sdxl CreateImageGenInput` exposes
-   `model`, `loras`, `vaeModel` and `embeddings` and no text-encoder/clip slot at all, so a
+   `checkpointModel`, `loras`, `vaeModel` and `embeddings` and no text-encoder/clip slot at all, so a
    text encoder has nowhere to land.
-2. **AIR-string layer (secondary).** Needed for the comfy path (`applyResources`) and for any
-   server-side resolution that reads the segment, plus public API / URN display correctness.
+2. **AIR-string layer (secondary).** Needed for any server-side resolution that reads the
+   segment, plus public API / URN display correctness.
 
 So fixing `stringifyAIR` is **necessary but not sufficient**. The bigger work is teaching the
 generation graphs + handlers about per-file "Additional Component" roles and giving the
@@ -291,9 +284,8 @@ only override it for *specific* component file types.**
 
 ### 2. No file-type→URN map exists, and it has holes
 A new map is required. Several file types have **no** clean URN target:
-- `Diffusion Model` — not in `typeUrnMap` at all, and the comfy router only understands
-  `checkpoint` / `vae` / `embedding` / lora-types. Emitting `diffusion model` or `unknown`
-  breaks routing.
+- `Diffusion Model` — not in `typeUrnMap` at all, so there is no URN type to emit. Emitting
+  `diffusion model` or `unknown` breaks routing.
 - `Negative`, `Enhancement LoRA` — no 1:1 `ModelType`; semantics need a product decision.
 - `Training Data` / `Config` / `Archive` / `Workflow` / `Other` — not generation resources.
 
@@ -331,9 +323,8 @@ shape need invalidation.
 `stringifyAIR` has ~10 callers, including the **public** `/api/v1/model-versions/*` responses
 and the user-facing URN on model pages — those must stay coherent. Per "How the orchestrator
 actually routes" above, the external orchestrator does **not** appear to branch on the segment;
-the real routing is the **named slot our code chooses** (graph defs + handlers) plus the **comfy
-loader** (`applyResources`), which *does* read the segment but only handles
-`checkpoint`/`vae`/`embedding`/lora-types. So the cross-service risk is smaller than it looks —
+the real routing is the **named slot our code chooses** (graph defs + handlers). So the
+cross-service risk is smaller than it looks —
 the heavier lift is on our side (see Blocker 7).
 
 ### 7. The real fix is two-layer — the AIR string is the smaller half
@@ -345,7 +336,6 @@ Routing a component file correctly requires changes the AIR segment alone can't 
 - **Ecosystem inputs/handlers** must expose a **slot** for that role. No image input has a
   text-encoder/clip slot today; the SD family's `Create*ImageGenInput`s carry
   `vaeModel`/`embeddings` and Krea2 carries `diffusionModel`, but coverage is uneven.
-- **The comfy loader** must learn the new types or the resource is silently dropped.
 
 ---
 
@@ -371,14 +361,12 @@ A **targeted override** of the AIR segment, paired with the graph/handler routin
 
 1. Make the generation graphs bucket component files by `ModelFile.type`, not the parent `model.type`.
 2. Give the ecosystem inputs/handlers named slots for the component roles we want to support
-   (e.g. a text-encoder slot), and teach the comfy loader (`applyResources`) the new types so
-   they aren't silently dropped.
+   (e.g. a text-encoder slot).
 
 ### Open questions
 
 - **(Largely answered — see "How the orchestrator actually routes")** The external orchestrator
-  shows no evidence of branching on the segment; routing is the named slot we choose + the comfy
-  loader. Remaining: confirm with the orchestrator team whether server-side AIR resolution ever
+  shows no evidence of branching on the segment; routing is the named slot we choose. Remaining: confirm with the orchestrator team whether server-side AIR resolution ever
   reads the segment.
 - `@ai:` **Which file the AIR refers to is resolved** — one AIR per file (primary +
   Additional Components), `fileId` always set. Folded into Blocker 3 and step 1 above.

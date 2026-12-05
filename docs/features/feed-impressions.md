@@ -66,7 +66,8 @@ placeholder records an impression like any other. Every shell behaves this way.
 card became visible, not when its second elapsed: the image-detail dialog rewrites
 the URL to `/images/<id>` while the feed beneath it stays mounted, so reading it
 at the end credited hub and model-page cards to `images`. Paths whose first
-segment is not in `IMPRESSION_SURFACES` record `other`.
+segment is not in `IMPRESSION_SURFACES` (`src/shared/constants/track.constants.ts`)
+record `other`.
 
 **A card can present more than one entity.** A model card shows a model *and*
 whichever cover image the viewer's browsing level selected — two different

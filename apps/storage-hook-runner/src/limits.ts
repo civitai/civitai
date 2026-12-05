@@ -144,9 +144,8 @@ export const MAX_READ_RESPONSE_BYTES = 8 * 1024 * 1024;
 /** The runner's per-document allowance: a fixed share per document... */
 export const READ_HOST_MS_PER_DOC = 0.25;
 /**
- * ...plus this per KiB of the request. Measured at about 0.04 ms per KiB on a dev box for 62.7 KiB
- * documents of ~1,350 small keys (the costliest shape: one long string costs far less); 0.1 is
- * that with 2.5x headroom for a slower or busier CPU.
+ * ...plus this per KiB of the request: several times the measured cost of the costliest shape
+ * (many small keys; one long string costs far less), for a slower or busier CPU.
  */
 export const READ_HOST_MS_PER_KIB = 0.1;
 
@@ -157,10 +156,8 @@ export const READ_HOST_MS_PER_KIB = 0.1;
  * the credit, it never earns it). NOT the measured serialisation time: an output can be slow to
  * serialise without author code and without producing anything (200,000 `undefined` keys
  * serialise to `{}`), so only its size earns credit. The author's call itself is never credited.
- * Measured on a dev box for the realistic shape (62.7 KiB of ~1,350 small keys: serialising,
- * copying out, parsing, validating, disposing) at 0.019-0.022 ms per KiB (identity, key-loop
- * redact, deep clone; the worst single document 4.4 ms); 0.1 is ~5x that for a slower or busier
- * CPU. The cost of that headroom:
+ * 0.1 is several times the measured cost of a realistic page (serialising, copying out, parsing,
+ * validating, disposing many small keys), for a slower or busier CPU. The cost of that headroom:
  * a hook whose output is cheap to serialise (one long string) earns up to 6.4 ms per document it
  * did not spend, bounded with the input credit by `readHostAllowanceMs` for the page.
  */
@@ -173,7 +170,7 @@ export function readHostAllowanceMs(docs: number, requestBytes: number): number 
 
 /**
  * The backstop's share for copying the page into the worker and the answer out of it, per KiB of
- * the request. Measured at 0.012-0.06 ms per KiB (warm vs a cold process) for the largest page.
+ * the request.
  */
 export const READ_TRANSFER_MS_PER_KIB = 0.1;
 

@@ -89,6 +89,12 @@
  *                                  is served on REGISTRY_ADAPTER_METRICS_PORT (default 7132).
  *                                  REGISTRY_ADAPTER_POLICY_TIMEOUT_MS bounds one comparison
  *                                  (default 250). Unset: no comparison and no metrics port
+ *   REGISTRY_ADAPTER_SIGNING_KEY   a base64url 32-byte Ed25519 seed; when set, the `service`
+ *                                  stream's entities are signed (`signing.ts`) and the keys are
+ *                                  served at /.well-known/jwks.json, named by the protected
+ *                                  resource metadata when that is served. Unset: nothing is signed.
+ *                                  A malformed key, or a seq store that cannot be reached, sends
+ *                                  entities unsigned and is logged; it never stops the adapter
  *   REGISTRY_ADAPTER_POLICY_ENFORCE "1" (with REGISTRY_ADAPTER_POLICY_URL): a signed-in user's
  *                                  subscription streams the service's audience instead, waiting
  *                                  at most the timeout above, and this source's own on any
@@ -115,6 +121,7 @@ import { createDocFeed } from '~/server/registry-adapter/doc-feed';
 import { createGrpcServer, listenGrpc } from '~/server/registry-adapter/grpc';
 import { liveLevelDocSource, liveSharedDocSource } from '~/server/registry-adapter/doc-source.live';
 import { composeAdapter, docStreamResolvers } from '~/server/registry-adapter/doc-streams';
+import { createReadHookedMetrics } from '~/server/registry-adapter/read-hooked';
 import {
   createLevelFeed,
   createLevelStreamFill,
@@ -148,10 +155,8 @@ import {
   APP_DATA_URN,
   APP_SEARCH_URN,
   BLOCK_TOKEN_EXCHANGE_URN,
-  blockTokenExchangeEndpoint,
   buildEntitiesPerRead,
-  parseAppDataUrl,
-  parseAppSearchUrl,
+  entityOptionsFromEnv,
   servedSchemas,
 } from '~/server/registry-adapter/entities';
 import {
@@ -180,6 +185,12 @@ import { DEFAULT_METRICS_PORT, createMetricsServer } from '~/server/registry-ada
 import { createRegistryServer, keepAliveTimeoutFromEnv } from '~/server/registry-adapter/serve';
 import { describeRegionConfig } from '~/server/registry-adapter/request-origin';
 import { createRedisSnapshotStore } from '~/server/registry-adapter/snapshot-store.redis';
+import {
+  createEntitySigner,
+  parseSigningConfig,
+  signingPublication,
+} from '~/server/registry-adapter/signing';
+import { createRedisSigningSeqStore } from '~/server/registry-adapter/signing-seq.redis';
 import { REGISTRY_NAMESPACE } from '~/server/registry-adapter/urn';
 
 function positiveNumber(name: string, fallback: number): number {
@@ -194,15 +205,14 @@ function main() {
   const port = positiveNumber('REGISTRY_ADAPTER_PORT', 7130);
   const grpcPort = positiveNumber('REGISTRY_ADAPTER_GRPC_PORT', 7131);
   const pollMs = positiveNumber('REGISTRY_ADAPTER_POLL_SECONDS', 60) * 1000;
-  const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || 'https://civitai.com').replace(/\/$/, '');
   const onError = (err: unknown) => console.error('registry-adapter:', err);
-  const appSearchUrl = parseAppSearchUrl(process.env.REGISTRY_ADAPTER_APP_SEARCH_URL);
+  const entityOptions = entityOptionsFromEnv(process.env);
+  const { appSearchUrl, appDataUrl, blockTokenExchangeUrl } = entityOptions;
   console.log(
     appSearchUrl
       ? `registry-adapter: service ${APP_SEARCH_URN} at ${appSearchUrl}`
       : 'registry-adapter: app search not published (REGISTRY_ADAPTER_APP_SEARCH_URL unset)'
   );
-  const appDataUrl = parseAppDataUrl(process.env.REGISTRY_ADAPTER_APP_DATA_URL);
   console.log(
     appDataUrl
       ? `registry-adapter: service ${APP_DATA_URN} at ${appDataUrl}`
@@ -210,9 +220,8 @@ function main() {
   );
   const resourceUrl = process.env.REGISTRY_ADAPTER_RESOURCE_URL;
   const issuer = process.env.AUTH_JWT_ISSUER;
-  // The hub's block token exchange is advertised at the hub's token endpoint, from the issuer the
-  // verifier already reads; never a reason not to start.
-  const blockTokenExchangeUrl = blockTokenExchangeEndpoint(issuer);
+  // An unusable issuer skips the entity instead of refusing to start (unlike the *_URL vars); unset
+  // publishes nothing even though the verifier defaults the issuer.
   console.log(
     blockTokenExchangeUrl
       ? `registry-adapter: service ${BLOCK_TOKEN_EXCHANGE_URN} at ${blockTokenExchangeUrl}`
@@ -222,6 +231,23 @@ function main() {
     resourceUrl && issuer
       ? { resource: resourceUrl, issuers: [issuer.replace(/\/+$/, '')] }
       : undefined;
+  // Signing never stops the adapter: an unset or malformed key signs nothing (`signing.ts`).
+  const signingConfig = parseSigningConfig(process.env);
+  for (const line of signingConfig.warnings) console.warn('registry-adapter: WARNING:', line);
+  const signingKey = signingConfig.key;
+  const signing = signingKey ? signingPublication(signingKey) : undefined;
+  console.log(
+    signingKey
+      ? `registry-adapter: signing ON, key ${signingKey.kid}`
+      : 'registry-adapter: signing off (no usable REGISTRY_ADAPTER_SIGNING_KEY)'
+  );
+  const signer = signingKey
+    ? createEntitySigner({
+        key: signingKey,
+        store: createRedisSigningSeqStore(),
+        log: (line) => console.warn('registry-adapter: WARNING:', line),
+      })
+    : undefined;
   // The region lists in force, so a missing configuration shows in the log; never fatal.
   const regions = describeRegionConfig();
   for (const line of regions.info) console.log('registry-adapter:', line);
@@ -291,6 +317,9 @@ function main() {
     counter: createNeverServedMetrics(metricsRegistry).neverServed,
     log: (line) => console.log('registry-adapter:', line),
   });
+  // Streams ended `read_hooked` (`read-hooked.ts`), per feed: on the same /metrics, served once any
+  // feed that can end one is on.
+  const { onReadHooked } = createReadHookedMetrics(metricsRegistry);
   let metricsServed = !!policyRegistry;
   const serveMetrics = (what: string) => {
     if (metricsServed) return;
@@ -334,14 +363,15 @@ function main() {
   const polling = createPollingAdapter({
     namespace: REGISTRY_NAMESPACE,
     serves: served,
-    read: buildEntitiesPerRead(readApps, {
-      baseUrl,
-      appSearchUrl,
-      appDataUrl,
-      blockTokenExchangeUrl,
-      listings,
-      onSkip: (reason) => console.warn('registry-adapter:', reason),
-    }),
+    read: buildEntitiesPerRead(
+      readApps,
+      {
+        ...entityOptions,
+        listings,
+        onSkip: (reason) => console.warn('registry-adapter:', reason),
+      },
+      signer?.signSets
+    ),
     store,
     pollMs,
     sleep: abortableSleep,
@@ -389,6 +419,7 @@ function main() {
           sleep: abortableSleep,
           onError,
           timing: privateTiming,
+          onReadHooked,
         })
       : undefined;
   // The bound is read only while the allowlist names a client: a bad value cannot stop the
@@ -419,6 +450,7 @@ function main() {
       maxRecords: levelConfig.maxRecords,
       fill,
       onError,
+      onReadHooked,
     });
   }
   const viewerOn = viewerStreamsOn(process.env.REGISTRY_ADAPTER_VIEWER_STREAMS);
@@ -449,6 +481,7 @@ function main() {
           pollMs,
           sleep: abortableSleep,
           onError,
+          onReadHooked,
         })
       : undefined;
   const adapter = composeAdapter(entities, docs, privateDocs, levelDocs, viewerDocs);
@@ -457,6 +490,7 @@ function main() {
     onError,
     ...auth,
     onNeverServed,
+    signing,
     keepAliveTimeoutMs: keepAliveTimeoutFromEnv(process.env),
   });
   server.listen(port, () =>

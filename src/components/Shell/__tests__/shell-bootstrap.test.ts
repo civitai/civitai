@@ -59,7 +59,7 @@ vi.mock('~/utils/device-helpers', async (importOriginal) => ({
   ...(await importOriginal<typeof DeviceHelpersModule>()),
   isBraveBrowser: async () => false,
 }));
-// Its real module opens the signals worker; only the ad-impression tracker reads it.
+// Its real module opens the signals worker.
 vi.mock('~/components/Signals/SignalsProvider', () => ({
   useSignalContext: () => ({ worker: null }),
 }));
@@ -780,26 +780,10 @@ describe('consent on a shell boot fails closed until the region is known', () =>
 // ── Ads ─────────────────────────────────────────────────────────────────────────────────────────
 
 describe('ads on a shell boot', () => {
-  let googletagPush: ReturnType<typeof vi.fn>;
-  beforeEach(() => {
-    googletagPush = vi.fn();
-    // The inline ad script reads it both as `window.googletag` and as a bare global.
-    const googletag = { cmd: { push: googletagPush } };
-    (window as unknown as { googletag: unknown }).googletag = googletag;
-    (globalThis as unknown as { googletag: unknown }).googletag = googletag;
-    // The Sparteo tag waits for the CMP; outside GDPR its answer is "doesn't apply".
-    window.__tcfapi = (_c: string, _v: number, cb: (data: unknown, ok: boolean) => void) =>
-      cb({ eventStatus: 'tcloaded', gdprApplies: false, listenerId: 1 }, true);
-  });
-  afterEach(() => {
-    delete (window as { __tcfapi?: unknown }).__tcfapi;
-  });
-
-  it('an R-rated image: no ad script and no googletag call before the verdict, and never a slot', async () => {
+  it('an R-rated image: no ad script before the verdict, never the tag, and never a slot', async () => {
     const resolve = deferredShell();
     await render(shellPageProps(), { withAds: true });
     expect(adScripts).toEqual([]);
-    expect(googletagPush).not.toHaveBeenCalled();
     expect(adsEnabledCommits.length).toBeGreaterThan(0);
     expect(adsEnabledCommits).not.toContain(true);
 
@@ -808,10 +792,7 @@ describe('ads on a shell boot', () => {
 
     expect(last()).toMatchObject({ shellReady: true, adsGated: true });
     expect(adsEnabledCommits).not.toContain(true);
-    // After the verdict the loader mounts without a slot, as on a full render of a gated page —
-    // which is also what shows the googletag spy can see a call.
-    expect(adScripts).toContain('ad-cleanup');
-    expect(googletagPush).toHaveBeenCalled();
+    expect(adScripts).toContain('google-cmp');
     expect(adScripts).not.toContain('sparteo-tag');
   });
 
@@ -826,7 +807,21 @@ describe('ads on a shell boot', () => {
 
     expect(last()).toMatchObject({ shellReady: true, adsGated: false });
     expect(adsEnabledCommits[adsEnabledCommits.length - 1]).toBe(true);
-    expect(adScripts).toEqual(expect.arrayContaining(['ad-cleanup', 'sparteo-tag']));
+    expect(adScripts).toEqual(expect.arrayContaining(['google-cmp', 'sparteo-tag']));
+  });
+
+  it('a consent-required region after a rejection: the slots, and neither tag', async () => {
+    document.cookie = 'civitai-consent=rejected; Path=/';
+    const resolve = deferredShell();
+    await render(shellPageProps(), { withAds: true });
+
+    resolve(json(payload({ adsGated: false, region: CALIFORNIA })));
+    await settle();
+
+    expect(last().consent).toMatchObject({ required: true, allowed: false, consent: 'rejected' });
+    expect(adsEnabledCommits[adsEnabledCommits.length - 1]).toBe(true);
+    expect(adScripts).not.toContain('google-cmp');
+    expect(adScripts).not.toContain('sparteo-tag');
   });
 });
 
@@ -954,5 +949,14 @@ describe('without pageProps.shell nothing of the shell runs', () => {
       region: CALIFORNIA,
     });
     expect(commits[0].consent).toEqual({ required: true, allowed: false, consent: 'rejected' });
+  });
+});
+
+describe('"Apply my filters" for a signed-in viewer', () => {
+  // Policy pin: matches the server's absent-cookie default (resolveHiddenPreferenceExclusions).
+  it('is on until the viewer turns it off, so the tags they hid are hidden', async () => {
+    const { disableHidden: _, ...settings } = SETTINGS;
+    await render(fullRenderPageProps(payload({ settings })));
+    expect(last().disableHidden).toBe(false);
   });
 });

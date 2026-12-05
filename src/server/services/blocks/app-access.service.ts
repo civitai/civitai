@@ -1120,7 +1120,7 @@ async function hydrateMyAppListings(
       appBlockId: true,
       updatedAt: true,
       icon: { select: { url: true } },
-      cover: { select: { url: true } },
+      cover: { select: { url: true, type: true } },
       iconId: true,
       coverId: true,
       description: true,
@@ -1221,7 +1221,7 @@ async function hydrateMyAppListings(
       appBlockId: string | null;
       updatedAt?: Date | null;
       icon?: { url: string | null } | null;
-      cover?: { url: string | null } | null;
+      cover?: { url: string | null; type: string } | null;
       iconId?: number | null;
       coverId?: number | null;
       description?: string | null;

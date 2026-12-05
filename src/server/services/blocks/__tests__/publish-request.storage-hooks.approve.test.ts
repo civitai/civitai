@@ -98,6 +98,7 @@ vi.mock('~/utils/bundle-s3', () => ({
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as AppDeveloperTermsService from '~/server/services/blocks/app-developer-terms.service';
+import { VERIFIED_REVIEW_BUILD } from './review-build-gate.fixture';
 // Publish paths here run as a developer who accepted the App Developer Terms.
 vi.mock('~/server/services/blocks/app-developer-terms.service', async (importOriginal) => ({
   ...(await importOriginal<typeof AppDeveloperTermsService>()),
@@ -276,6 +277,7 @@ function pendingRequest(args: {
     appBlockId: null,
     fileSummary: { files: args.files, added: [], removed: [], changed: [] },
     deployState: null,
+    ...VERIFIED_REVIEW_BUILD,
   });
 }
 
@@ -320,7 +322,13 @@ beforeEach(() => {
 /** The refusal came before anything was written or committed. */
 function expectNothingShipped() {
   expect(dbMock.dbWrite.appBlock.create).not.toHaveBeenCalled();
-  expect(dbMock.dbWrite.appBlockPublishRequest.update).not.toHaveBeenCalled();
+  // The request's approved flip is a compare-and-set `updateMany`: none was made.
+  expect(
+    dbMock.dbWrite.appBlockPublishRequest.updateMany.mock.calls.filter(
+      (c: unknown[]) =>
+        (c[0] as { data?: { status?: string } } | undefined)?.data?.status === 'approved'
+    )
+  ).toEqual([]);
   expect(commitFiles).not.toHaveBeenCalled();
   expect(sourceInserts()).toEqual([]);
 }
@@ -344,6 +352,7 @@ describe('approveRequest — App Storage permission hooks', () => {
       {
         collection: 'cards',
         file: HOOK_FILE,
+        kind: 'write',
         reason: 'summary_mismatch',
         expected: OTHER_SHA,
         actual: HOOK_SHA,
@@ -364,6 +373,7 @@ describe('approveRequest — App Storage permission hooks', () => {
       {
         collection: 'cards',
         file: HOOK_FILE,
+        kind: 'write',
         reason: 'sha_mismatch',
         expected: HOOK_SHA,
         actual: sha256(shipped),
@@ -378,7 +388,7 @@ describe('approveRequest — App Storage permission hooks', () => {
     h.isFlipt.mockResolvedValue(false);
     const err = await rejection(approve());
     expect(err?.problems).toEqual([
-      { collection: 'cards', file: HOOK_FILE, reason: 'not_in_cohort' },
+      { collection: 'cards', file: HOOK_FILE, kind: 'write', reason: 'not_in_cohort' },
     ]);
     // The SUBMITTER is evaluated, not the approving moderator.
     expect(h.getSessionUserById).toHaveBeenCalledWith(SUBMITTER);
@@ -395,6 +405,7 @@ describe('approveRequest — App Storage permission hooks', () => {
       {
         collection: 'cards',
         file: HOOK_FILE,
+        kind: 'write',
         reason: 'sha_mismatch',
         expected: HOOK_SHA,
         actual: sha256(pushed),
@@ -443,7 +454,7 @@ describe('approveRequest — App Storage permission hooks', () => {
       h.isFlipt.mockResolvedValue(false);
       const err = await rejection(approve());
       expect(err?.problems).toEqual([
-        { collection: 'cards', file: HOOK_FILE, reason: 'not_in_cohort' },
+        { collection: 'cards', file: HOOK_FILE, kind: 'write', reason: 'not_in_cohort' },
       ]);
       expect(h.getSessionUserById).toHaveBeenCalledWith(SUBMITTER);
       expectNothingShipped();

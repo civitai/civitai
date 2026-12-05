@@ -532,7 +532,7 @@ describe('the detail read falls back to the pre-feature predicate, not to `priva
   it('[NEW] an APPROVED listing is HIDDEN once its level is set below the viewer', async () => {
     // 🔴 THE RESTRICT CAPABILITY, at the service layer. A set level binds on an approved
     // listing, so an owner can pull a live listing back to a cohort or out of the store
-    // entirely. DISCOVERY-ONLY — the run route never reads this column.
+    // entirely. The on-site run route applies the level separately (`pageAppRunVisibleTo`).
     seededVisibility = 'private';
     await expect(
       getListingDetail({ slug: 'and-app' }, { scope: 'full', floor: 'public' })

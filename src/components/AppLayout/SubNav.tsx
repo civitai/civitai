@@ -22,7 +22,7 @@ const PHONE_FILTER_ROW = [
 
 /**
  * The site tabs and settings gear, plus the feed filters a page passes in through the `subNav` page
- * option, so a page's filter bar ships with that page and not with every page (as the layout default).
+ * option. Filters stay out of this module so each bar ships only with its page.
  */
 export function SubNav2({ filters }: { filters?: React.ReactNode }) {
   const router = useRouter();

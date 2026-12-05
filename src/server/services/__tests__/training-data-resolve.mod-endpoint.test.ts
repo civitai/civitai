@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
+import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 
 /** A Training Studio publish leaves a `Training Data` row whose URL is the trained model;
  *  resolving it would serve weights labelled as training data. */
@@ -124,6 +126,49 @@ describe('trainingData.resolve', () => {
     ]);
 
     await expect(resolve.handler({ modelVersionId: 124 }, actor)).resolves.toMatchObject({
+      url: 'https://signed/url',
+    });
+  });
+
+  it('refuses any row on a weights-locked version, and signs nothing', async () => {
+    findMany.mockResolvedValue([
+      row({
+        url: ZIP_URL,
+        metadata: {},
+        modelVersion: { meta: null, flags: ModelVersionFlag.WeightsLocked, model: { meta: null } },
+      }),
+    ]);
+
+    await expect(resolve.handler({ modelVersionId: 3407557 }, actor)).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    expect(resolveDownloadUrl).not.toHaveBeenCalled();
+  });
+});
+
+// resolve is a moderator read and must still see owner-deleted files; Postgres, so an added
+// `deletedAt` filter fails here.
+describe('trainingData.resolve on a file its owner deleted', () => {
+  let h: Awaited<ReturnType<typeof startPglitePrisma>>;
+  beforeAll(async () => {
+    h = await startPglitePrisma(`
+      CREATE TABLE "Model" (id int PRIMARY KEY, meta jsonb DEFAULT '{}');
+      CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int, meta jsonb DEFAULT '{}', flags int DEFAULT 0);
+      CREATE TABLE "ModelFile" (
+        id int PRIMARY KEY, "modelVersionId" int, url text, name text, type text, metadata jsonb,
+        "dataPurged" bool DEFAULT false, "deletedAt" timestamp(3)
+      );
+      INSERT INTO "Model" (id) VALUES (1);
+      INSERT INTO "ModelVersion" (id, "modelId") VALUES (125, 1);
+      INSERT INTO "ModelFile" VALUES
+        (1, 125, '${ZIP_URL}', 'v_training_data.zip', 'Training Data', NULL, false, now());
+    `);
+  });
+  afterAll(() => h.stop());
+
+  it('still resolves it for a moderator until it is purged', async () => {
+    findMany.mockImplementation((args) => h.prisma.modelFile.findMany(args));
+    await expect(resolve.handler({ modelVersionId: 125 }, actor)).resolves.toMatchObject({
       url: 'https://signed/url',
     });
   });

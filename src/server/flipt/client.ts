@@ -3,6 +3,9 @@ import { env } from '~/env/server';
 import { logToAxiom } from '../logging/client';
 
 export enum FLIPT_FEATURE_FLAGS {
+  // Creator Program: Buzz bought from Civitai (purchases, membership Buzz, redeemed Buzz codes)
+  // counts as bankable for the buyer. Off, missing or unreadable: it does not, the earlier rule.
+  CREATOR_PROGRAM_BOUGHT_BUZZ_BANKABLE = 'creator-program-bought-buzz-bankable',
   // The Crucible starting-image check job. Off, or Flipt unreadable: the job pauses and entries
   // wait unchecked; an enforce crucible's entries are then not accepted until it resumes.
   CRUCIBLE_STARTING_IMAGES_JOB = 'crucible-starting-images-job',
@@ -259,6 +262,12 @@ export enum FLIPT_FEATURE_FLAGS {
   // inline at post time and from the mirror jobs. Read with no user everywhere, so a segment rollout
   // never matches: on is `enabled` true, the brake is `enabled` false.
   FEATURE_PAGES_MIRROR = 'feature-pages-mirror',
+  // The data platform's signed author erasures (/api/webhooks/feature-pages-author-erase). Read with
+  // no user: on is `enabled` true. Off, or missing: the endpoint answers 503.
+  FEATURE_PAGES_AUTHOR_ERASE = 'feature-pages-author-erase',
+  // The recipe runner loop job and its reconciler mirror (shadow recipe runs on data.civitai.com).
+  // Read with no user, so on is `enabled` true; unknown or unreachable reads as off.
+  RECIPE_RUNNER_LOOP = 'recipe-runner-loop',
   // The weekly missed-notification digest email (`missed-notification-digest` job), evaluated per user.
   MISSED_NOTIFICATION_DIGEST = 'missed-notification-digest',
   // The "see it on civitai.red" pointer for a training dataset .com refuses for its rating
@@ -295,6 +304,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // Buzz cap, whichever grant minted the token (orchestrator/offline-spend-cap.ts). Global boolean,
   // DEFAULT-OFF: a missing key or an unreachable Flipt reads false, today's behaviour.
   OAUTH_OFFLINE_GRANT = 'oauth-offline-grant',
+  // Delegated agent access to one App Block, per user. DEFAULT-OFF: a missing key or an unreachable
+  // Flipt refuses.
+  BLOCK_DELEGATE_MINT = 'block-delegate-mint',
   // A personal API key with a Buzz limit, used by its own user, is sent to the orchestrator as itself
   // instead of the user's System token, so its limit also applies to generation through civitai.com
   // (orchestrator/offline-spend-cap.ts). Global boolean, DEFAULT-OFF: a missing key or an unreachable
@@ -344,6 +356,15 @@ export enum FLIPT_FEATURE_FLAGS {
   // rollout splits traffic; the only serving gate (also needs FEED_GO_SHADOW_URL on the pool).
   // See `src/server/trpc/feed-go-ssr-prefetch.ts`.
   FEED_GO_SSR_PREFETCH_INFINITE = 'feed-go-ssr-prefetch-infinite',
+  // Boolean, default off: a page's `user.getCreator` prefetch (the model page's creator card) asks
+  // feed-go's internal SSR serve endpoint first, per request entity (the user id or an anonymous
+  // bucket). Also needs FEED_GO_SHADOW_URL on the pool and FEED_GO_USER_CREATOR_SERVE_SSR on feed-go
+  // (off there, every call is handed back). See `src/server/trpc/feed-go-ssr-prefetch.ts`.
+  FEED_GO_SSR_PREFETCH_USER_CREATOR = 'feed-go-ssr-prefetch-user-creator',
+  // Boolean, default off: a page's `hiddenPreferences.getHidden` prefetch asks feed-go's internal SSR
+  // serve endpoint first, per request entity. Also needs FEED_GO_SHADOW_URL on the pool and
+  // FEED_GO_HIDDEN_PREFS_SERVE_SSR on feed-go. See `src/server/trpc/feed-go-ssr-prefetch.ts`.
+  FEED_GO_SSR_PREFETCH_HIDDEN_PREFS = 'feed-go-ssr-prefetch-hidden-prefs',
   // The store grid's and the public REST list's reads of the app store's listings read model
   // (app-index-go `GET /listings`). Variant: `shadow` (serve the database, compare off the response
   // path) | `serve` (serve the read model where it can answer, the database otherwise); any other
@@ -553,7 +574,8 @@ export enum FLIPT_FEATURE_FLAGS {
   // (app block id = SOURCE app through an import, context { collection }) per migration target.
   // Absent or unreachable reads as closed.
   APP_BLOCKS_STORAGE_VIEWER_KEYED_OPEN = 'app-blocks-storage-viewer-keyed-open',
-  // Who may DECLARE an App Storage permission hook (`storage.collections.<c>.hook`): checked at
+  // Who may DECLARE an App Storage permission hook (`storage.collections.<c>.hook`) or read hook
+  // (`.readHook`, once the `readHooks` storage switch is on): checked at
   // submit, on the git-push path and at approve, for a hook that is new or changed against the
   // approved manifest, on the actor who introduced it (the submitter, or the pusher on the git-push
   // path). EVALUATED PER AUTHOR — entityId = the user id, context = `buildFliptContext(user)` — so
@@ -728,10 +750,7 @@ export enum FLIPT_FEATURE_FLAGS {
   // Evaluated with the imageId, so ramp by percentage or boolean. Never changes the visual verdict.
   VIDEO_AUDIO_SCAN = 'video-audio-scan',
 
-  // Adds a second frame extraction to each ingested video, spread across its whole length, on top
-  // of the unchanged first one. DEFAULT-OFF: an unknown flag or unreachable Flipt sends only the
-  // first. Evaluated with the imageId and no context, so ramp by percentage or boolean; a segment
-  // matches nothing, and a boolean enabled with a segment rollout is on for everyone.
+  // No longer read: every ingested video gets the spread extraction. Remove with its Flipt key.
   VIDEO_SCAN_SPREAD_FRAMES = 'video-scan-spread-frames',
 
   // Records image-scan flags in the moderator label queue. DEFAULT-OFF: leave it off until the queue's
@@ -875,6 +894,42 @@ export enum FLIPT_FEATURE_FLAGS {
   // (`createCachedFlagGate`, `~/server/services/image-metrics-clickhouse`). The key must exist in
   // flag state (enabled: false) before this code serves traffic.
   IMAGE_METRICS_DEDICATED_CLICKHOUSE = 'image-metrics-dedicated-clickhouse',
+
+  // On: the image page's metric read goes through `~/server/services/image-metrics-guard`. Its
+  // server render gives ClickHouse CLICKHOUSE_IMAGE_METRICS_SSR_TIMEOUT_MS, then renders with stats
+  // unknown and the browser fills them in (`image.getStats`); every guarded read is capped per
+  // process (no queueing), cancelled on timeout, and stopped by a circuit breaker while ClickHouse
+  // fails. Off (and unknown, or a client that has not initialised): the read is unguarded with the
+  // CLICKHOUSE_IMAGE_METRICS_TIMEOUT_MS budget, as before. Kill: disable.
+  //
+  // 🔴 BOOLEAN ONLY, global: evaluated with no entityId, at most once per 5s per process
+  // (`createCachedFlagGate`). The key must exist in flag state (enabled: false) before this code
+  // serves traffic.
+  IMAGE_METRICS_SSR_GUARD = 'image-metrics-ssr-guard',
+
+  // On, with `image-metrics-ssr-guard` also on: a signed-out client read of one image (`image.get`
+  // outside a server render) answers its counts from the metrics cache only and never reads
+  // ClickHouse; an id the cache cannot answer comes back with stats unknown, which the browser
+  // fills in through `image.getStats` as it does after a server render. Signed-in reads, server
+  // renders and the fill-in itself are unchanged. Off (and unknown, a client that has not
+  // initialised, or `image-metrics-ssr-guard` off): unchanged. Kill: disable.
+  //
+  // 🔴 BOOLEAN ONLY, global: evaluated with no entityId, at most once per 5s per process
+  // (`createCachedFlagGate`). The key must exist in flag state (enabled: false) before this code
+  // serves traffic.
+  IMAGE_METRICS_ANON_GUARD = 'image-metrics-anon-guard',
+
+  // On, with `image-metrics-ssr-guard` also on: every ClickHouse query of a guarded `fill` image
+  // metrics read (the client's own image reads and the browser's fill-in, `image.getStats`) sends
+  // max_concurrent_queries_for_user=24, so ClickHouse refuses it once the login already runs 24
+  // queries on that server. Server renders and every other reader keep the login's profile cap.
+  // A refused read is served from the metrics cache, as any failed guarded read is. Off (and
+  // unknown, or a client that has not initialised): no setting is sent. Kill: disable.
+  //
+  // 🔴 BOOLEAN ONLY, global: evaluated with no entityId, at most once per 5s per process
+  // (`createCachedFlagGate`). The key must exist in flag state (enabled: false) before this code
+  // serves traffic.
+  IMAGE_METRICS_FILL_QUERY_CAP = 'image-metrics-fill-query-cap',
 
   // On, with CLICKHOUSE_DOWNLOADS_HOST and CLICKHOUSE_DOWNLOADS_USERNAME set: the user-downloads
   // cache lookup reads the dedicated downloads replica (`~/server/services/downloads-clickhouse`).

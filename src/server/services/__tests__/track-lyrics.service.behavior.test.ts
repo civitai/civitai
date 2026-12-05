@@ -1,3 +1,4 @@
+import { WITHHELD_RULE_TABLES_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -71,6 +72,7 @@ let db: PGlite;
 beforeAll(async () => {
   db = new PGlite();
   await db.exec(SCHEMA);
+  await db.exec(WITHHELD_RULE_TABLES_SQL);
   await db.exec(`
     INSERT INTO "Post" (id, "userId", "publishedAt") VALUES (1, ${OWNER}, now() - interval '1 day');
     INSERT INTO "Image" (id, "userId", "postId", type, ingestion, "blockedFor", "needsReview") VALUES

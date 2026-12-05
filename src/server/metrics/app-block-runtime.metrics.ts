@@ -126,6 +126,9 @@ export type AppBlockEndpoint =
   | 'workflows_estimate'
   | 'workflows_poll'
   | 'workflows_cancel'
+  // A delegate agent keeping a finished output as a private generation source
+  // (`/api/v1/blocks/generation-sources/persist`).
+  | 'generation_source_persist'
   // The app-generator SUBQUEUE read (`/api/v1/blocks/workflows/query`) — the REST
   // twin of QUERY_APP_WORKFLOWS. Its own label for the same reason the four above
   // are split: it is a paged orchestrator LIST returning up to 50 projections per
@@ -757,6 +760,10 @@ type Bundle = {
   docStoreEnabled: Gauge<string>;
   storageHookCallsTotal: Counter<string>;
   storageHookCallDurationSeconds: Histogram<string>;
+  storageReadHookCallsTotal: Counter<string>;
+  storageReadHookDocsTotal: Counter<string>;
+  storageReadHookCallDurationSeconds: Histogram<string>;
+  storageReadHookRunnerConfigured: Gauge<string>;
   postSubjectRefusalsTotal: Counter<string>;
   rateLimitRefusalsTotal: Counter<string>;
   docStoreUnchangedWritesTotal: Counter<string>;
@@ -1378,6 +1385,48 @@ export function ensureRegisterAppBlockRuntimeMetrics(reg: Registry = client.regi
     [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2]
   );
 
+  // One increment per READ-hook page the document-store read path asked for
+  // (services/apps/doc-store-read-hook.ts), by outcome. A get is a page of one document, a list or batch get
+  // one page. `ok` is a page the hook answered document by document; `timeout`, `oom`,
+  // `stack_overflow` and `load` (the module did not load) are page faults, the whole page hidden;
+  // `unavailable` and `offline` are the fail-closed outcomes (the read was refused 503).
+  const storageReadHookCallsTotal = getOrCreateCounter(
+    reg,
+    'civitai_app_block_storage_read_hook_calls_total',
+    'App Storage read-hook pages on the read path, by outcome: ok (the hook answered per document), timeout|oom|stack_overflow|load (a page fault; every document of the page hidden), unavailable (the runner could not be reached, is not configured, or answered unverifiably; refused 503, retryable), offline (the per-app runner-offline flag is on; refused 503 without a call)',
+    ['outcome']
+  );
+  // The documents of those pages, by what the viewer got: served (as stored or transformed),
+  // hidden_by_hook (the hook returned hide), hidden_fault (a per-document throw or invalid result,
+  // or a page fault), hidden_invalid_output (the site refused the output: over the document size
+  // cap or not matching the collection's schema).
+  const storageReadHookDocsTotal = getOrCreateCounter(
+    reg,
+    'civitai_app_block_storage_read_hook_docs_total',
+    'Documents of App Storage read-hook pages, by outcome: served, hidden_by_hook, hidden_fault (the hook threw or answered invalidly on it, or the page faulted), hidden_invalid_output (the output was over the document size cap or did not match the collection schema)',
+    ['outcome']
+  );
+  // Wall time of one read-runner round trip, by the call outcome (no observation for `offline`, or
+  // for an `unavailable` decided before any call).
+  const storageReadHookCallDurationSeconds = getOrCreateHistogram(
+    reg,
+    'civitai_app_block_storage_read_hook_call_duration_seconds',
+    'Wall time of one read-hook runner call from the document-store read path, by outcome',
+    ['outcome'],
+    [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5]
+  );
+  // 1 when this process has a read runner configured (`STORAGE_HOOK_READ_RUNNER_URL` and a
+  // `STORAGE_HOOK_READ_RUNNER_SECRET` of at least 32 characters), 0 otherwise. Labelless, evaluated
+  // on every scrape by /api/metrics (services/apps/doc-store-read-hook.ts `refreshReadHookRunnerConfigured`).
+  // The precondition for switching `readHooks` on: while it reads 0, every read of a read-hooked
+  // collection answers 503 (fail closed), so that switch must wait for 1 on every site pod.
+  const storageReadHookRunnerConfigured = getOrCreateGauge(
+    reg,
+    'civitai_app_block_storage_read_hook_runner_configured',
+    'Whether this process has an App Storage read-hook runner configured: 1 = URL and secret set; 0 = not configured (every read of a collection with a readHook is refused 503 hook_unavailable). Evaluated on every scrape',
+    []
+  );
+
   // ── PER-APP RATE-LIMIT REFUSALS, EVERY APP BLOCKS LIMITER ────────────────────
   // The one series that answers "which limit is THIS app hitting" without its author telling us.
   //
@@ -1677,6 +1726,10 @@ export function ensureRegisterAppBlockRuntimeMetrics(reg: Registry = client.regi
     docStoreEnabled,
     storageHookCallsTotal,
     storageHookCallDurationSeconds,
+    storageReadHookCallsTotal,
+    storageReadHookDocsTotal,
+    storageReadHookCallDurationSeconds,
+    storageReadHookRunnerConfigured,
     postSubjectRefusalsTotal,
     rateLimitRefusalsTotal,
     docStoreUnchangedWritesTotal,
@@ -2189,10 +2242,12 @@ const DOC_STORE_SEEDED_ERROR_CODES: Partial<Record<StorageApiCode, readonly DocS
   service_unavailable: DOC_STORE_ENDPOINTS,
   internal_error: DOC_STORE_ENDPOINTS,
   moderation_unavailable: ['storage_write'],
-  // Raised only by the permission-hook gate, on a document write.
-  hook_unavailable: ['storage_write'],
-  // Raised only on the signed internal route (an import, which it refuses), which serves the
-  // writes and info, never a read.
+  // Raised by the permission-hook gate, on a document write, and by the read-hook path
+  // (`doc-store-read-hook.ts`), on a read of a collection with a `readHook`.
+  hook_unavailable: ['storage_write', 'storage_read'],
+  // As a 501, raised only on the signed internal route (an import, which it refuses), which serves
+  // the writes and info, never a read. (A read of a `readHook` collection that filters or sorts on
+  // an index answers it as a 400, a 4xx, so not seeded.)
   not_supported_here: ['storage_info', 'storage_write'],
 };
 
@@ -2209,6 +2264,54 @@ export const STORAGE_HOOK_CALL_OUTCOMES = [
   'offline',
 ] as const;
 export type StorageHookCallOutcome = (typeof STORAGE_HOOK_CALL_OUTCOMES)[number];
+
+/** Every outcome of `civitai_app_block_storage_read_hook_calls_total`, published at 0. */
+export const STORAGE_READ_HOOK_CALL_OUTCOMES = [
+  'ok',
+  'timeout',
+  'oom',
+  'stack_overflow',
+  'load',
+  'unavailable',
+  'offline',
+] as const;
+export type StorageReadHookCallOutcome = (typeof STORAGE_READ_HOOK_CALL_OUTCOMES)[number];
+
+/** Every outcome of `civitai_app_block_storage_read_hook_docs_total`, published at 0. */
+export const STORAGE_READ_HOOK_DOC_OUTCOMES = [
+  'served',
+  'hidden_by_hook',
+  'hidden_fault',
+  'hidden_invalid_output',
+] as const;
+export type StorageReadHookDocOutcome = (typeof STORAGE_READ_HOOK_DOC_OUTCOMES)[number];
+
+/**
+ * One read-hook page on the read path. `seconds` is the runner round trip (omitted when no call
+ * was made). Total.
+ */
+export function recordStorageReadHookCall(
+  outcome: StorageReadHookCallOutcome,
+  seconds?: number
+): void {
+  try {
+    const m = ensureRegisterAppBlockRuntimeMetrics();
+    m.storageReadHookCallsTotal.inc({ outcome });
+    if (seconds !== undefined) m.storageReadHookCallDurationSeconds.observe({ outcome }, seconds);
+  } catch {
+    /* instrument-only — a metrics error must never change what a viewer is served */
+  }
+}
+
+/** `count` documents of a read-hook page with one outcome. Total. */
+export function recordStorageReadHookDocs(outcome: StorageReadHookDocOutcome, count = 1): void {
+  if (count <= 0) return;
+  try {
+    ensureRegisterAppBlockRuntimeMetrics().storageReadHookDocsTotal.inc({ outcome }, count);
+  } catch {
+    /* instrument-only */
+  }
+}
 
 /**
  * One permission-hook decision on the write path. `seconds` is the runner round trip (omitted
@@ -2276,6 +2379,20 @@ export function recordAppStorageRequest(labels: {
   }
 }
 
+/** Set the per-process read-hook-runner-configured gauge. Total. */
+export function setStorageReadHookRunnerConfigured(
+  configured: boolean,
+  reg: Registry = client.register
+): void {
+  try {
+    ensureRegisterAppBlockRuntimeMetrics(reg).storageReadHookRunnerConfigured.set(
+      configured ? 1 : 0
+    );
+  } catch {
+    /* instrument-only */
+  }
+}
+
 /** Set the per-process document-store enabled gauge. Total. */
 export function setDocStoreEnabled(enabled: boolean, reg: Registry = client.register): void {
   try {
@@ -2305,6 +2422,12 @@ export function seedAppBlockDocStoreMetrics(reg: Registry = client.register): vo
     }
     const { storageHookCallsTotal } = ensureRegisterAppBlockRuntimeMetrics(reg);
     for (const outcome of STORAGE_HOOK_CALL_OUTCOMES) storageHookCallsTotal.inc({ outcome }, 0);
+    const { storageReadHookCallsTotal, storageReadHookDocsTotal } =
+      ensureRegisterAppBlockRuntimeMetrics(reg);
+    for (const outcome of STORAGE_READ_HOOK_CALL_OUTCOMES)
+      storageReadHookCallsTotal.inc({ outcome }, 0);
+    for (const outcome of STORAGE_READ_HOOK_DOC_OUTCOMES)
+      storageReadHookDocsTotal.inc({ outcome }, 0);
   } catch {
     // Seeding is a readability nicety; losing it must not cost the scrape.
   }

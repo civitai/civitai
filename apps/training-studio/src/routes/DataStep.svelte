@@ -246,13 +246,11 @@
   }
 
   const uploadedCount = $derived(images.filter(isTrainable).length);
-  // The estimate at the Review step's default step budget (fixed per base model — dataset size no
-  // longer moves it). Null (unpriced) hides the badge.
+  // Priced at each base model's full default step budget, the ceiling of Review's seed, so the badge says
+  // "up to". Null (unpriced) hides the badge.
   const estTotal = $derived(selectionFromTotal(prices, selection.runs));
-  const stepBudgets = $derived(selection.runs.map(defaultStepsForRun));
+  const stepBudgets = $derived(selection.runs.map((r) => defaultStepsForRun(r)));
   const estSteps = $derived(Math.max(...stepBudgets));
-  // A multi-run sweep can mix budgets (anima 1500 + LTX 3000) — "up to" keeps the badge honest.
-  const mixedStepBudgets = $derived(new Set(stepBudgets).size > 1);
   const busy = $derived(images.some((i) => i.status === 'uploading'));
   const blockedCount = $derived(images.filter((i) => i.status === 'blocked').length);
   const errorCount = $derived(images.filter((i) => i.status === 'error').length);
@@ -525,7 +523,7 @@
       }
       patch(t.id, { previewUrl: url, blobUrl: url, ...(nsfwLevel ? { nsfwLevel } : {}) });
     });
-    // A directly fetchable (https) item only becomes labelable once `blobUrl` exists — the add-time
+    // A directly fetchable (dev-preview) item only becomes labelable once `blobUrl` exists — the add-time
     // drain saw nothing to do, so run it again now.
     void maybeAutoLabel();
   }
@@ -964,6 +962,7 @@
   // This dataset's tags, casings folded and frequency-ranked — feeds the editor's autocomplete and the
   // Manage-tags panel.
   const tagGroups = $derived(groupTags(images));
+  const hasCaptions = $derived(images.some((i) => i.caption.trim().length > 0));
   const tagVocab = $derived(tagGroups.map((g) => g.tag));
 
   let manageOpen = $state(false);
@@ -1098,6 +1097,8 @@
     Added to every image's {labelMode === 'tag' ? 'tags' : 'caption'} when missing, and
     <span class="text-buzz">highlighted</span> where it already appears. Leave blank to skip.
     To change an image's {labelMode === 'tag' ? 'tags' : 'caption'}, use its pencil button.
+    Several outfits or variants? Keep one trigger word, upload each separately (a zip counts as one
+    upload), and give each upload its own word with Manage {labelMode === 'tag' ? 'tags' : 'captions'}.
   </p>
 {/snippet}
 
@@ -1188,9 +1189,7 @@
           <IconBoltFilled size={15} stroke={2} class="mb-0.5 inline" />{estTotal.toLocaleString()}
         </div>
         <div class="mt-0.5 font-mono text-xs text-dark-2">
-          {mediaCount(uploadedCount, media)} · {mixedStepBudgets
-            ? 'up to '
-            : ''}~{estSteps.toLocaleString()} steps · adjust at Review
+          {mediaCount(uploadedCount, media)} · up to ~{estSteps.toLocaleString()} steps · adjust at Review
         </div>
       </div>
     {/if}
@@ -1401,6 +1400,10 @@
             <IconTag size={13} stroke={2} class="mr-1 inline" />Manage tags
           </Button>
         {/if}
+      {:else if hasCaptions}
+        <Button variant="outline" size="xs" class="ml-auto" onclick={() => (manageOpen = true)}>
+          <IconFileText size={13} stroke={2} class="mr-1 inline" />Manage captions
+        </Button>
       {/if}
     </div>
     {#if canAutoLabel && uploadedCount > 0 && handOnly === uploadedCount}
@@ -1962,9 +1965,9 @@
   {/if}
 
   <!-- Below lg the actions float over a long image grid instead of waiting at its end. Embedded, they
-       clear the host's sticky footer (`--footer-height`); standalone the var is unset and adds 0. -->
+       clear the host's bottom chrome (`--training-studio-bottom-inset`); standalone it is unset and adds 0. -->
   <div
-    class="flex items-center justify-between gap-3 border-t border-dark-4 pt-5 max-lg:sticky max-lg:bottom-[calc(0.75rem+var(--footer-height,0px)+var(--safe-area-inset-bottom-unpaid,0px))] max-lg:z-20 max-lg:rounded-xl max-lg:border max-lg:bg-dark-6 max-lg:p-3 max-lg:shadow-lg"
+    class="flex items-center justify-between gap-3 border-t border-dark-4 pt-5 max-lg:sticky max-lg:bottom-[calc(0.75rem+var(--training-studio-bottom-inset,0px))] max-lg:z-20 max-lg:rounded-xl max-lg:border max-lg:bg-dark-6 max-lg:p-3 max-lg:shadow-lg"
   >
     <Button variant="outline" onclick={onBack}>
       <IconArrowLeft size={15} stroke={2} class="mr-1.5 inline" />Back
@@ -2015,6 +2018,7 @@
 
 <ManageTagsModal
   bind:open={manageOpen}
+  {labelMode}
   {tagGroups}
   {images}
   {media}

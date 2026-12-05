@@ -24,6 +24,11 @@
       data.headerStats?.status ??
       undefined
   );
+  // The page's own daily (play, home) is fresher than the layout's, as for the status.
+  type Shields = { shields: number; maxShields: number };
+  let daily = $derived(
+    (page.data.daily as Shields | null | undefined) ?? data.headerStats?.daily ?? null
+  );
   // /play reads the votes it has in flight from this context.
   provideVotesSent();
   // /play keeps its own live status for the header while it is open, so the layout's copy is as old as the visit. Leaving
@@ -75,6 +80,7 @@
       ladder={data.ladder}
       badges={data.badges}
       inquisitor={data.inquisitor}
+      shields={daily && { held: daily.shields, cap: daily.maxShields }}
     />
     <main>
       {@render children()}

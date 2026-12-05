@@ -5,9 +5,11 @@ import type { ModelFileType } from '~/server/common/constants';
 import { purgeCache } from '~/server/cloudflare/client';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { dbKV } from '~/server/db/db-helpers';
-import { logToAxiom } from '~/server/logging/client';
+import { logToAxiom, safeError } from '~/server/logging/client';
 import { REDIS_KEYS } from '~/server/redis/client';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
+import { queueTensorSummaryReads } from '~/server/services/tensor-metadata.service';
+import { fillTensorSummary } from '~/server/services/tensor-summary-fill.service';
 import type { GetByIdInput } from '~/server/schema/base.schema';
 import type { ColorDomain } from '~/shared/constants/domain.constants';
 import type {
@@ -54,6 +56,11 @@ import {
 } from '~/server/utils/model-file-replace';
 import { assertClientFileUrlAllowed } from '~/server/utils/model-file-url-bound';
 import {
+  ModelVersionFlag,
+  isWeightsLocked,
+} from '~/shared/constants/model-version-flags.constants';
+import { bustWeightsLockedStorageKeysForVersion } from '~/server/services/weights-lock.service';
+import {
   cappedStudioDatasetVisibility,
   isStudioDataset,
   versionHasStudioDataset,
@@ -70,7 +77,7 @@ export type ModelFileCached = AsyncReturnType<typeof fetchModelFilesForCache>[nu
 export async function fetchModelFilesForCache(ids: number[]) {
   return await dbRead.modelFile
     .findMany({
-      where: { modelVersionId: { in: ids }, replacedAt: null },
+      where: { modelVersionId: { in: ids }, replacedAt: null, deletedAt: null },
       select: modelFileSelect,
     })
     .then((data) =>
@@ -171,6 +178,8 @@ export async function getFilesForModelVersionCache(modelVersionIds: number[]) {
 }
 export async function deleteFilesForModelVersionCache(modelVersionId: number) {
   await filesForModelVersionCache.bust(modelVersionId);
+  // Every write that sets a file url must come through here, so a locked version's new key is locked at once.
+  await bustWeightsLockedStorageKeysForVersion(modelVersionId);
 }
 
 /** A new Training Data zip starts unrated, so it is not served before its scan rates it. */
@@ -245,7 +254,11 @@ export async function updateFile({
   urlFromClient?: boolean;
 }) {
   const modelFile = await dbWrite.modelFile.findUnique({
-    where: { id, modelVersion: { model: !isModerator ? { userId } : undefined } },
+    where: {
+      id,
+      deletedAt: isModerator ? undefined : null,
+      modelVersion: { model: !isModerator ? { userId } : undefined },
+    },
     select: replaceableFileSelect,
   });
   if (!modelFile) throw throwNotFoundError();
@@ -267,7 +280,7 @@ export async function updateFile({
   if (changedNames.length)
     await throwOnBlockedUserContent(changedNames, { isModerator, surface: 'model-file' });
 
-  assertFileTypeChangeAllowed(modelFile, inputData.type);
+  assertFileTypeChangeAllowed(modelFile, inputData.type, !!isModerator);
   const change = { type: inputData.type, name: inputData.name, format: metadata?.format };
   assertFormatChangeAllowed(modelFile, change, !!isModerator);
   if (isModerator && formatMismatch(modelFile, change))
@@ -360,6 +373,9 @@ export async function updateFile({
     throw throwNotFoundError();
   }
   await deleteFilesForModelVersionCache(modelFile.modelVersionId);
+  // A relabel that keeps the scan can bring the file into the ones pricing reads precision from.
+  if (typeChanged && !Object.keys(scanReset).length)
+    await queueTensorSummaryReads({ fileIds: [id] });
   // GenerationCoverage decides by file type and scan, so the version's cached coverage is stale.
   if (typeChanged || Object.keys(scanReset).length)
     await Promise.all([
@@ -385,6 +401,11 @@ export async function updateFile({
     replacedFileId: undefined as number | undefined,
   };
 }
+
+const weightsLockedFileError = () =>
+  throwBadRequestError(
+    "This version's weights are locked, so its files can't be deleted or replaced until a moderator unlocks them."
+  );
 
 const replaceableFileSelect = {
   id: true,
@@ -465,13 +486,14 @@ async function replaceFileContent({
     // Lock the version so a training submit or a publish cannot interleave with the swap: both
     // write this row, so they either finish first (and the re-check refuses) or wait for us.
     const [version] = await tx.$queryRaw<
-      { status: ModelStatus; trainingStatus: TrainingStatus | null }[]
+      { status: ModelStatus; trainingStatus: TrainingStatus | null; flags: number }[]
     >`
-      SELECT status, "trainingStatus" FROM "ModelVersion"
+      SELECT status, "trainingStatus", flags FROM "ModelVersion"
       WHERE id = ${file.modelVersionId}::int
       FOR UPDATE
     `;
     if (!version) throw throwNotFoundError();
+    if (isWeightsLocked(version.flags)) throw weightsLockedFileError();
     assertVersionAcceptsNewUpload(version, file.type);
 
     const removed = await tx.$executeRaw`
@@ -590,12 +612,17 @@ export async function deleteFile({
   // below if a concurrent updateFile lands. We RETURN the url from DELETE
   // instead, so the S3 cleanup always targets the URL that actually got removed.
   const file = await dbWrite.modelFile.findFirst({
-    where: { id, modelVersion: { model: !isModerator ? { userId } : undefined } },
+    where: {
+      id,
+      deletedAt: isModerator ? undefined : null,
+      modelVersion: { model: !isModerator ? { userId } : undefined },
+    },
     select: {
       type: true,
       modelVersion: {
         select: {
           trainingStatus: true,
+          flags: true,
           model: {
             select: { status: true },
           },
@@ -605,6 +632,8 @@ export async function deleteFile({
   });
 
   if (!file) throw throwNotFoundError();
+  // The lock stops the owner pulling the weights; it never blocks a moderator's removal.
+  if (!isModerator && isWeightsLocked(file.modelVersion.flags)) throw weightsLockedFileError();
 
   // A dataset under review, or denied, stays on record for moderators; only they may remove it.
   if (
@@ -640,13 +669,25 @@ export async function deleteFile({
     );
   }
 
+  // Soft for an owner's Training Data so moderators can still audit it; purge-replaced-files
+  // removes it later.
+  const softDelete = isTrainingFile && !isModerator;
   const rows = await dbWrite.$queryRaw<{ modelVersionId: number; modelId: number; url: string }[]>`
-    DELETE FROM "ModelFile" mf
-    USING "ModelVersion" mv, "Model" m
+    ${
+      softDelete
+        ? Prisma.sql`UPDATE "ModelFile" mf SET "deletedAt" = now() FROM "ModelVersion" mv, "Model" m`
+        : Prisma.sql`DELETE FROM "ModelFile" mf USING "ModelVersion" mv, "Model" m`
+    }
     WHERE mf."modelVersionId" = mv.id
+    ${softDelete ? Prisma.sql`AND mf."deletedAt" IS NULL` : Prisma.empty}
     AND mv."modelId" = m.id
     AND mf.id = ${id}
     ${isModerator ? Prisma.empty : Prisma.raw(`AND m."userId" = ${userId}`)}
+    ${
+      isModerator
+        ? Prisma.empty
+        : Prisma.sql`AND (mv.flags & ${ModelVersionFlag.WeightsLocked}) = 0`
+    }
     ${
       // Repeats the checks above at delete time, in case the run moved on in between.
       isModerator
@@ -672,7 +713,7 @@ export async function deleteFile({
   // that actually got removed.
   // Terminal .catch on the chain so an Axiom-side rejection can't leak as
   // an unhandled rejection in this fire-and-forget path.
-  if (row?.url) {
+  if (row?.url && !softDelete) {
     deleteModelFileObject(row.url)
       .catch((error) =>
         logToAxiom({
@@ -694,7 +735,7 @@ export async function deleteFile({
   // with a terminal .catch so an Axiom-side rejection can't leak as an unhandled
   // rejection. The helper is best-effort and never throws, but the wrapper keeps
   // a future change from turning a registry blip into a failed delete.
-  if (row) {
+  if (row && !softDelete) {
     deregisterFileLocationsByFile([id])
       .catch((error) =>
         logToAxiom({
@@ -756,7 +797,19 @@ export async function markFileReplaced({
 export async function restoreReplacedFile({ id }: { id: number }) {
   const file = await dbWrite.modelFile.findUnique({
     where: { id },
-    select: { id: true, replacedAt: true, dataPurged: true, metadata: true, modelVersionId: true },
+    select: {
+      id: true,
+      url: true,
+      name: true,
+      type: true,
+      sizeKB: true,
+      scannedAt: true,
+      replacedAt: true,
+      dataPurged: true,
+      metadata: true,
+      modelVersionId: true,
+      modelVersion: { select: { model: { select: { type: true } } } },
+    },
   });
   if (!file) throw throwNotFoundError();
   if (file.replacedAt == null) throw throwBadRequestError('File is not replaced');
@@ -774,8 +827,24 @@ export async function restoreReplacedFile({ id }: { id: number }) {
       replacedAt: null,
       visibility: priorVisibility,
       metadata: restMetadata as Prisma.InputJsonValue,
+      // A fill that ran while replaced stored a 'file no longer stored' error; clear it so the file
+      // is read again below.
+      tensorSummary: Prisma.DbNull,
     },
   });
+  void fillTensorSummary({
+    ...file,
+    metadata: restMetadata,
+    replacedAt: null,
+    modelType: file.modelVersion.model.type,
+  }).catch((error) =>
+    logToAxiom({
+      type: 'warning',
+      ...safeError(error),
+      name: 'tensor-summary-after-restore',
+      fileId: id,
+    })
+  );
 
   await deleteFilesForModelVersionCache(file.modelVersionId);
   return { modelVersionId: file.modelVersionId };
@@ -791,6 +860,7 @@ export const getRecentTrainingData = async ({
   const where: Prisma.ModelFileWhereInput[] = [
     { type: 'Training Data' },
     { dataPurged: false },
+    { deletedAt: null },
     { modelVersion: { uploadType: ModelUploadType.Trained, model: { userId, deletedAt: null } } },
   ];
 
@@ -839,6 +909,7 @@ export const getRecentTrainingData = async ({
             name: true,
             trainingStatus: true,
             trainingDetails: true,
+            flags: true,
             model: {
               select: {
                 id: true,
@@ -862,10 +933,12 @@ export const getRecentTrainingData = async ({
     }
 
     return {
-      items: data.map((file) => {
-        const item = { ...file, metadata: withoutServerOnlyKeys(file.metadata) };
-        // A deleted or taken-down model's epoch urls are withheld from everyone but moderators.
-        return !isModerator && isModelDeletedOrTakenDown(file.modelVersion.model)
+      items: data.map(({ modelVersion: { flags, ...modelVersion }, ...file }) => {
+        const item = { ...file, modelVersion, metadata: withoutServerOnlyKeys(file.metadata) };
+        // A deleted or taken-down model's epoch urls are withheld from everyone but moderators, and
+        // a weights-locked version's from everyone.
+        return isWeightsLocked(flags) ||
+          (!isModerator && isModelDeletedOrTakenDown(modelVersion.model))
           ? withoutEpochUrls([item])[0]
           : item;
       }),

@@ -30,6 +30,7 @@ import { ListingHistoryPanel } from '~/components/Apps/ListingHistoryPanel';
 import { ListingPublishingPanel } from '~/components/Apps/ListingPublishingPanel';
 import { AppsListingDetailsEditor } from '~/components/Apps/AppsSubmitEditView';
 import { goBackOrFallback } from '~/components/Apps/listingEditNav';
+import { AppSourcePublishPanel } from '~/components/Apps/AppSourcePublishPanel';
 import { ListingMediaEditor } from '~/components/Apps/ListingMediaEditor';
 import { ManifestEditForm } from '~/components/Apps/ManifestEditForm';
 import { Meta } from '~/components/Meta/Meta';
@@ -293,7 +294,12 @@ export default function AppListingEditPage() {
 
             {tabs.includes('manifest') && context.appBlockId ? (
               <Tabs.Panel value="manifest" pt="md" data-testid="apps-edit-panel-manifest">
-                <ManifestTabPanel appBlockId={context.appBlockId} />
+                <Stack gap="md">
+                  <ManifestTabPanel appBlockId={context.appBlockId} />
+                  {context.kind === 'onsite' && context.role !== 'editor' ? (
+                    <AppSourcePublishPanel appListingId={appListingId} />
+                  ) : null}
+                </Stack>
               </Tabs.Panel>
             ) : null}
 

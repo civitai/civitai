@@ -3,6 +3,7 @@ import { Air } from '@civitai/orchestration-client';
 import { MODERATOR_WORKFLOW_FILTER_MAX } from '@civitai/shared/moderator-paths';
 import { logToAxiom } from './axiom';
 import { mapBounded } from './bounded';
+import { orchestratorBase, orchestratorFetch } from './orchestrator';
 import { parseWorkflowId } from './workflow-id';
 
 /**
@@ -305,20 +306,18 @@ function readWorkflow(raw: unknown): GeneratedWorkflow | null {
 export const ORCHESTRATOR_TIMEOUT_MS = 90_000;
 const SLOW_CALL_MS = 30_000;
 
-function managerBase(): { base: string; token: string } {
-  const endpoint = env.ORCHESTRATOR_ENDPOINT;
-  const token = env.ORCHESTRATOR_ACCESS_TOKEN;
-  if (!endpoint || !token) throw new Error('Orchestrator is not configured.');
-  return { base: endpoint.endsWith('/') ? endpoint.slice(0, -1) : endpoint, token };
+function managerBase(): string {
+  const base = orchestratorBase();
+  if (!base) throw new Error('Orchestrator is not configured.');
+  return base;
 }
 
 async function queryManagerWorkflows(
   query: URLSearchParams,
   timeoutMs: number
 ): Promise<{ items: unknown[] | null; next: string | null }> {
-  const { base, token } = managerBase();
-  const res = await fetch(`${base}/v1/manager/workflows?${query}`, {
-    headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
+  const res = await orchestratorFetch(`${managerBase()}/v1/manager/workflows?${query}`, {
+    headers: { accept: 'application/json' },
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) throw new Error(`The orchestrator refused the query (${res.status}).`);

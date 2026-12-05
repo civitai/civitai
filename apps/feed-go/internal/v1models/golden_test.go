@@ -38,7 +38,7 @@ import (
 const (
 	goldenDir = "../../testdata/golden/v1-models"
 	// The fixture count gen-v1-models.mjs writes: fewer found means the glob matched the wrong place.
-	goldenMin = 42
+	goldenMin = 49
 )
 
 type goldenEntry struct {
@@ -272,7 +272,7 @@ func filterRows(maps []map[string]any, col string, ids map[int]bool) []map[strin
 var modelColumns = []string{
 	"id", "name", "sfwName", "coverImageId", "sfwCoverImageId", "description", "sfwDescription",
 	"allowNoCredit", "allowCommercialUse", "allowDerivatives", "allowDifferentLicense", "type", "minor",
-	"sfwOnly", "poi", "nsfw", "nsfwLevel", "status", "createdAt", "lastVersionAt", "publishedAt", "locked",
+	"sfwOnly", "poi", "nsfw", "nsfwLevel", "modelNsfwLevel", "status", "createdAt", "lastVersionAt", "publishedAt", "locked",
 	"meta", "mode", "availability", "rank", "userId", "cursorId",
 }
 
@@ -328,6 +328,10 @@ func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 	models := fx.rows(t, "models")
 	var gates []int
 	fx.world(t, "paidAccessGates", &gates)
+	var gateVersions map[string][]int
+	if _, ok := fx.World["paidAccessGateVersions"]; ok {
+		fx.world(t, "paidAccessGateVersions", &gateVersions)
+	}
 	var stats map[string][]any
 	fx.world(t, "stats", &stats)
 	statRows := func(k string) []map[string]any {
@@ -387,10 +391,14 @@ func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 			var rows []map[string]any
 			for _, id := range gates {
 				if ids[id] {
-					rows = append(rows, map[string]any{"modelId": float64(id), "deadline": nil})
+					versions := []any{}
+					for _, v := range gateVersions[strconv.Itoa(id)] {
+						versions = append(versions, float64(v))
+					}
+					rows = append(rows, map[string]any{"modelId": float64(id), "deadline": nil, "versionIds": versions})
 				}
 			}
-			return toRows([]string{"modelId", "deadline"}, rows), nil
+			return toRows([]string{"modelId", "deadline", "versionIds"}, rows), nil
 		}},
 		{Match: `FROM "RecommendedResource"`, Rows: func(args []any) (*testkit.Rows, error) {
 			return toRows([]string{"sourceId", "resourceId", "settings"}, filterRows(statRows("vaeLinked"), "sourceId", argIDs(args))), nil
@@ -467,8 +475,7 @@ func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 			BaseModelFeedMetrics: fx.Config.BaseModelFeedMetrics,
 			ServeDataMiss:        fx.Config.ServeDataMiss,
 			// ServeDataMiss needs ComputeMisses (ValidateMisses).
-			ComputeMisses:    fx.Config.ServeDataMiss,
-			ResponseCacheTTL: 180 * time.Second,
+			ComputeMisses: fx.Config.ServeDataMiss,
 			// The Node golden test runs the non-production build (isProd false): localhost origins.
 			Production: false,
 			// isRedCapableHost's list from the env the Node golden test sets (config.Hosts["red"] order).

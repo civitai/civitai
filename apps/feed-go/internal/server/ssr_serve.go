@@ -39,6 +39,9 @@ const ModeSSR = "ssr"
 // maxSSRServeBody bounds an SSR serve body: an input and a few headers, never a response.
 const maxSSRServeBody = 1 << 20
 
+// ssrComputeFn answers one SSR serve request's body, or returns why it does not.
+type ssrComputeFn func(ctx context.Context, req ShadowRequest) (*computed, error)
+
 // SSRServeInfiniteHandler is `POST /internal/serve/image.getInfinite`. A served answer is a 200
 // carrying ServedByGo and the superjson envelope (`{json, meta}`) of the procedure's result, as the
 // shadow comparison computes it; anything else this service does not answer (a fallback, a compute error, a full pod) is a 204 carrying ServedByNode and the fallback reason in
@@ -46,13 +49,20 @@ const maxSSRServeBody = 1 << 20
 // method but POST a 405. Nothing is proxied.
 func (s *Server) SSRServeInfiniteHandler(w http.ResponseWriter, r *http.Request) {
 	withProfileLabels(r.Context(), EndpointInfinite, ModeSSR, func(ctx context.Context) {
-		s.ssrServe(w, r.WithContext(ctx))
+		s.ssrServe(w, r.WithContext(ctx), EndpointInfinite, s.ssrCompute)
 	})
 }
 
-// ssrServe is SSRServeInfiniteHandler under its profile labels.
-func (s *Server) ssrServe(w http.ResponseWriter, r *http.Request) {
-	const endpoint = EndpointInfinite
+// SSRServeUserCreatorHandler is `POST /internal/serve/user.getCreator` (DESIGN.md §26.5): the same
+// request, answers and status codes as SSRServeInfiniteHandler, computed by ssrComputeUserCreator.
+func (s *Server) SSRServeUserCreatorHandler(w http.ResponseWriter, r *http.Request) {
+	withProfileLabels(r.Context(), EndpointUserCreator, ModeSSR, func(ctx context.Context) {
+		s.ssrServe(w, r.WithContext(ctx), EndpointUserCreator, s.ssrComputeUserCreator)
+	})
+}
+
+// ssrServe is an SSR serve handler under its profile labels: endpoint's request, answered by compute.
+func (s *Server) ssrServe(w http.ResponseWriter, r *http.Request, endpoint string, compute ssrComputeFn) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -76,7 +86,7 @@ func (s *Server) ssrServe(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	c, err := s.ssrCompute(ctx, req)
+	c, err := compute(ctx, req)
 	if err == nil {
 		served := "served"
 		if c.trivial {
@@ -131,4 +141,29 @@ func (s *Server) ssrCompute(ctx context.Context, req ShadowRequest) (*computed, 
 	// The request budget, never NodeParityBudget: the caller bounds its own wait well below it, and a
 	// computation it stopped waiting for is cancelled with its request.
 	return s.computeInSlot(r, EndpointInfinite, ModeSSR, s.budget(), fn)
+}
+
+// errUserCreatorSSROff is the `user-creator-ssr-off` hand-back: the SSR serve endpoint with
+// FEED_GO_USER_CREATOR_SERVE_SSR off.
+var errUserCreatorSSROff = fallback.New("user-creator-ssr-off")
+
+// ssrComputeUserCreator answers a page's `user.getCreator` prefetch: the shadow-shaped body rebuilt
+// into the tRPC request (syntheticTRPCRequest) and computed by computeUserCreatorFor in SSR mode, in a
+// serve slot under the request budget. Off (UserCreatorServeSSR), the `user-creator-ssr-off` hand-back
+// before anything is read or a slot taken.
+func (s *Server) ssrComputeUserCreator(ctx context.Context, req ShadowRequest) (*computed, error) {
+	if !s.UserCreatorServeSSR {
+		return nil, errUserCreatorSSROff
+	}
+	r, err := syntheticTRPCRequest(ctx, ShadowRequest{Input: req.Input, Headers: req.Headers}, ProcedureUserCreator)
+	if err != nil {
+		return nil, err
+	}
+	fn := func(ctx context.Context, r *http.Request) (*computed, error) {
+		return s.computeUserCreatorFor(ctx, r, true)
+	}
+	if s.computeUserCreatorFn != nil {
+		fn = s.computeUserCreatorFn
+	}
+	return s.computeInSlot(r, EndpointUserCreator, ModeSSR, s.budget(), fn)
 }

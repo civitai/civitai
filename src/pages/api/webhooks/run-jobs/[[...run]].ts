@@ -4,7 +4,9 @@ import { env } from '~/env/server';
 import { acquireJobLock, NOOP_LOCK, type JobLock } from '~/server/jobs/job-lock';
 import { addOnDemandRunStrategiesJob } from '~/server/jobs/add-on-demand-run-strategies';
 import { announcementDismissalCleanupJob } from '~/server/jobs/announcement-dismissal-cleanup';
+import { fillModelFileTensorSummaryJob } from '~/server/jobs/fill-model-file-tensor-summary';
 import { voidOrphanedAppealsJob } from '~/server/jobs/void-orphaned-appeals';
+import { reviewVectorPurgeJob } from '~/server/jobs/review-vector-purge';
 import {
   appealDecisionRecordsJob,
   appealTrainingCopyJob,
@@ -35,6 +37,7 @@ import { applyVotedTags } from '~/server/jobs/apply-voted-tags';
 import { cacheCleanup } from '~/server/jobs/cache-cleanup';
 import { modelFeedCacheWritersJob } from '~/server/jobs/model-feed-cache-writers';
 import { profanityBlocklistCacheWriterJob } from '~/server/jobs/profanity-blocklist-cache-writer';
+import { trainingDataRulesLiveWriterJob } from '~/server/jobs/training-data-rules-live-writer';
 import { checkProcessingResourceTrainingV2 } from '~/server/jobs/check-processing-resource-training-v2';
 import { trainingCanaryJob } from '~/server/jobs/training-canary';
 import { cleanImageResources } from '~/server/jobs/clean-image-resources';
@@ -94,8 +97,13 @@ import { updateCreatorResourceCompensation } from '~/server/jobs/deliver-creator
 import { settleBlockAuthorFeesJob } from '~/server/jobs/settle-block-author-fees';
 import {
   reconcileRunnerAttemptsJob,
+  recipeRunnerLoopJob,
   sweepRunnerAttemptsJob,
 } from '~/server/jobs/recipe-runner-ledger';
+import {
+  reconcileDelegateAttemptsJob,
+  sweepDelegateAttemptsJob,
+} from '~/server/jobs/block-delegate-ledger';
 import { deliverLeaderboardCosmetics } from '~/server/jobs/deliver-leaderboard-cosmetics';
 import { deliverPurchasedCosmetics } from '~/server/jobs/deliver-purchased-cosmetics';
 import { dummyJob } from '~/server/jobs/dummy-job';
@@ -151,6 +159,7 @@ import { storageUsageMediaJob, storageUsageNightlyJob } from '~/server/jobs/stor
 import { processRewards, rewardsDailyReset } from '~/server/jobs/process-rewards';
 import { processScheduledPublishing } from '~/server/jobs/process-scheduled-publishing';
 import { knightsPublishSampling } from '~/server/jobs/knights-publish-sampling';
+import { knightsRestrictedReviewDrip } from '~/server/jobs/knights-restricted-review-drip';
 import { processVaultItems } from '~/server/jobs/process-vault-items';
 import { auditWildcardSetCategoriesJob } from '~/server/jobs/audit-wildcard-set-categories';
 import { clickhouseRefreshJobs } from '~/server/jobs/clickhouse-refresh-monitor';
@@ -174,7 +183,6 @@ import { minorHashSweep } from '~/server/jobs/minor-hash-sweep';
 import { csamBlocklistSelfHeal } from '~/server/jobs/csam-blocklist-self-heal';
 import { poiHashSweep } from '~/server/jobs/poi-hash-sweep';
 import { retroactiveHashBlocking } from '~/server/jobs/retroactive-hash-blocking';
-import { rewardsAdImpressions } from '~/server/jobs/rewards-ad-impressions';
 import { scanFilesFallbackJob } from '~/server/jobs/scan-files';
 import { trainingDataScanHealJob } from '~/server/jobs/training-data-scan-heal';
 import { searchIndexCleanupJob } from '~/server/jobs/search-index-cleanup';
@@ -266,6 +274,7 @@ export const jobs: Job[] = [
   pendingDeletes,
   processScheduledPublishing,
   knightsPublishSampling,
+  knightsRestrictedReviewDrip,
   // refreshImageGenerationCoverage,
   cleanImageResources,
   deleteOldTrainingData,
@@ -299,6 +308,7 @@ export const jobs: Job[] = [
   cacheCleanup,
   modelFeedCacheWritersJob,
   profanityBlocklistCacheWriterJob,
+  trainingDataRulesLiveWriterJob,
   nextauthCleanup,
   syncEmailBlocklist,
   applyTagRules,
@@ -334,6 +344,9 @@ export const jobs: Job[] = [
   settleBlockAuthorFeesJob,
   reconcileRunnerAttemptsJob,
   sweepRunnerAttemptsJob,
+  reconcileDelegateAttemptsJob,
+  sweepDelegateAttemptsJob,
+  recipeRunnerLoopJob,
   confirmMutes,
   botAccountDetection,
   linkedAccountReview,
@@ -362,7 +375,6 @@ export const jobs: Job[] = [
   sweepHibernationObjectsJob,
   sweepAppAssistantTracesJob,
   checkImageExistence,
-  rewardsAdImpressions,
   collectionAiReview,
   collectionGameProcessing,
   sendCollectionNotifications,
@@ -419,7 +431,9 @@ export const jobs: Job[] = [
   auditRemixSourcesJob,
   dedupeOfficialUploadsJob,
   announcementDismissalCleanupJob,
+  fillModelFileTensorSummaryJob,
   voidOrphanedAppealsJob,
+  reviewVectorPurgeJob,
   appealDecisionRecordsJob,
   appealTrainingCopyJob,
   scanLabelCopyJob,

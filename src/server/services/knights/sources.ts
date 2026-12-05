@@ -13,6 +13,10 @@ import {
   type EnqueueOptions,
 } from '~/server/services/knights/enqueue.service';
 import {
+  enqueueRestrictedReviewArrivals,
+  RESTRICTED_REVIEW_FLAG_ARRIVALS,
+} from '~/server/services/knights/restricted-review';
+import {
   KNIGHTS_OWNER_RATING_ENQUEUE_OPTIONS,
   KNIGHTS_SAMPLE_ENQUEUE_OPTIONS,
   KNIGHTS_SOURCE_OWNER_RATING,
@@ -176,13 +180,42 @@ async function enqueueFromSource(
 }
 
 /**
- * Samples a scanned image whose post is already live; one on a draft or scheduled post is refused (`unpublished`) and
- * left to the publish sweep (`sampleNewlyLivePostsForKnights`), which samples it when the post goes live.
+ * Restricted review (`restrictedReviewCandidates`) for images that just became eligible: queues the newest
+ * `RESTRICTED_REVIEW_FLAG_ARRIVALS` the selector takes at priority 0, whatever the sample rates and the intake cap, while
+ * the sources switch is on. Never throws: a failure is logged and the images are left to the backlog mode.
  */
-export function queueScanSampleForKnights(
-  { imageId, nsfw }: { imageId: number; nsfw: boolean },
+export async function queueRestrictedReviewForKnights(imageIds: number[]): Promise<void> {
+  if (imageIds.length === 0) return;
+  try {
+    const config = await getKnightsSourcesConfig();
+    if (!config.enabled) return;
+    await enqueueRestrictedReviewArrivals(kyselyWrite, {
+      imageIds,
+      now: new Date(),
+      limit: RESTRICTED_REVIEW_FLAG_ARRIVALS,
+    });
+  } catch (error) {
+    logToAxiom(
+      {
+        type: 'knights-v2-restricted-review-error',
+        ids: imageIds.slice(0, 20),
+        error: safeError(error),
+      },
+      'knights-v2-sources'
+    );
+  }
+}
+
+/**
+ * Samples a scanned image whose post is already live; one on a draft or scheduled post is refused (`unpublished`) and
+ * left to the publish sweep (`sampleNewlyLivePostsForKnights`), which samples it when the post goes live. A restricted
+ * image is first offered to restricted review, which, when it takes the image, leaves the sample a duplicate.
+ */
+export async function queueScanSampleForKnights(
+  { imageId, nsfw, modelRestricted }: { imageId: number; nsfw: boolean; modelRestricted?: boolean },
   draw: (imageId: number) => number = knightsSampleDraw
 ): Promise<void> {
+  if (modelRestricted) await queueRestrictedReviewForKnights([imageId]);
   return enqueueFromSource(
     'knights-v2-scan-sample-error',
     KNIGHTS_SOURCE_SCAN_SAMPLE,

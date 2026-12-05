@@ -41,6 +41,11 @@ import {
 import { CollectionType } from '~/shared/utils/prisma/enums';
 import { ReportEntity } from '~/shared/utils/report-helpers';
 import { RemoveSongCoverMenuItem } from '~/components/Music/RemoveSongCoverMenuItem';
+import {
+  SaveSongToggle,
+  saveSongLabel,
+  SongHeartIcon,
+} from '~/components/MusicPlayer/SaveSongToggle';
 import { storedSongDurationSec } from '~/shared/utils/song-play';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 
@@ -96,7 +101,7 @@ export function canDisputeSongRating({
 }
 
 /**
- * A song's ⋯ menu (Pencil `rUDmm`): play, save to a playlist, share, open and report, with the
+ * A song's ⋯ menu (Pencil `rUDmm`): play, save to a playlist or Liked Songs, share, open and report, with the
  * owner's rating dispute and delete, and the moderator tools that apply to a song. Image-only actions (showcase,
  * decorations, minor/POI flags, storylines, More like this) are not offered.
  */
@@ -139,6 +144,16 @@ function SongMenuItems({ image, leadingMenuItems, additionalMenuItems }: SongCon
           </Menu.Item>
         </LoginRedirect>
       )}
+      <SaveSongToggle songId={imageId} notify>
+        {({ saved, toggle }) => (
+          <Menu.Item
+            leftSection={<SongHeartIcon saved={saved} size={16} stroke={1.5} />}
+            onClick={toggle}
+          >
+            {saveSongLabel(saved)}
+          </Menu.Item>
+        )}
+      </SaveSongToggle>
       <Menu.Item
         leftSection={<IconShare3 size={16} stroke={1.5} />}
         onClick={() => shareSong(imageId, (url) => trackShare({ platform: 'clipboard', url }))}

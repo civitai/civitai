@@ -10,16 +10,10 @@ import {
   MAX_SEED,
   DEFAULT_STRENGTH_RANGE,
   generationSamplers,
+  sdCppSampleMethods,
 } from '~/shared/constants/generation.constants';
-import { flux2KleinSampleMethods } from '~/shared/orchestrator/ImageGen/flux2-klein.config';
-import { zImageSampleMethods } from '~/shared/orchestrator/ImageGen/zImage.config';
 
-// All valid samplers: UI samplers + the ZImageBase and Flux2Klein sampler names
-const allValidSamplers = [
-  ...generationSamplers,
-  ...zImageSampleMethods,
-  ...flux2KleinSampleMethods,
-] as const;
+const allValidSamplers = [...generationSamplers, ...sdCppSampleMethods] as const;
 import { Availability, ModelType } from '~/shared/utils/prisma/enums';
 import { booleanString } from '~/utils/zod-helpers';
 import { getByIdSchema } from '~/server/schema/base.schema';
@@ -387,6 +381,9 @@ export const resolveResourceFileSchema = z.object({
 
 export const setEvictableSchema = getByIdSchema.extend({ evictable: z.boolean() });
 export type SetEvictableInput = z.infer<typeof setEvictableSchema>;
+
+export const setWeightsLockedSchema = getByIdSchema.extend({ locked: z.boolean() });
+export type SetWeightsLockedInput = z.infer<typeof setWeightsLockedSchema>;
 
 export const setPartnerDisclosureSchema = getByIdSchema
   .extend({ partnerService: z.boolean(), partnerTrains: z.boolean() })

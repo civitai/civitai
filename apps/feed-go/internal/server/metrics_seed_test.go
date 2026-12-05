@@ -25,30 +25,38 @@ import (
 
 // Every request outcome a path can reach is a 0 series per endpoint, and only those: served_cached
 // on the single-model route alone (the only cached answer), on both modes; no served_empty on
-// as-posts (its compute marks no trivial answer) nor on the single-model public route (its trivial
+// as-posts or home-block (their computes mark no trivial answer) nor on the single-model public route (its trivial
 // answer, the not-found body, is not_found or a fallback there); region_blocked (the app's 451 written
 // here) on every public route, serve mode only; feed_unavailable (the app's 503 for a failed feed
 // call, written here) on the public image.getInfinite route only; not_found (Node's 404 written here)
 // on the public single-model route only; fixed_answer (a Node answer written here without computing
-// one) on every public route, serve mode only.
+// one) on every public route, serve mode only. home-block, resource-select, remix-gallery-cards and
+// comment-section have
+// a public route and no shadow, so no shadow series.
 func TestRequestOutcomesAreSeeded(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := NewMetrics(reg)
-	// serve: 7 public routes x served, served_empty, fallback, error, + v1-models-id served_cached,
-	// - served_empty on as-posts, v1-models-id and site-search; shadow: 8 endpoints x the same 4,
-	// + v1-models-id served_cached, - served_empty on as-posts and site-search; + region_blocked on the
-	// 6 public routes that answer it (serve only; site-search hands it back); + feed_unavailable on
-	// infinite (serve only); + not_found on v1-models-id (serve only); + fixed_answer on the 7 public
+	// serve: 22 public routes x served, served_empty, fallback, error, + v1-models-id served_cached,
+	// - served_empty on as-posts, v1-models-id, site-search, home-block, resource-select,
+	// remix-gallery-cards, comment-section, remix-gallery-visibility, user-creator, active-sales,
+	// storyline-posts, sticker-placements, votable-tags, engaged-models, donation-goal, placement-space, check-notifications and generation-data; shadow: 8 endpoints x the same 4, +
+	// v1-models-id served_cached, - served_empty on as-posts and site-search; + region_blocked on the 21
+	// public routes that answer it (serve only; site-search hands it back); + feed_unavailable on
+	// infinite (serve only); + not_found on v1-models-id (serve only); + fixed_answer on the 22 public
 	// routes (serve only; site-search's is the profanity refusal).
-	if n := testutil.CollectAndCount(m.Requests); n != 7*4+1-3+8*4+1-2+6+1+1+7 {
-		t.Fatalf("feed_go_requests_total has %d series at construction, want 72", n)
+	if n := testutil.CollectAndCount(m.Requests); n != 22*4+1-18+8*4+1-2+21+1+1+22 {
+		t.Fatalf("feed_go_requests_total has %d series at construction, want 147", n)
 	}
-	served := []string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search"}
-	all := append([]string{"model-associated"}, served...)
+	served := []string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "check-notifications", "generation-data"}
+	// The shadow's endpoints: model-associated (shadow only) and every public route but home-block,
+	// resource-select, remix-gallery-cards, comment-section, remix-gallery-visibility, user-creator,
+	// active-sales, storyline-posts, sticker-placements, votable-tags, engaged-models, donation-goal, placement-space,
+	// check-notifications and generation-data.
+	all := append([]string{"model-associated"}, served[:len(served)-15]...)
 	for mode, endpoints := range map[string][]string{"serve": served, "shadow": all} {
 		for _, e := range endpoints {
 			outcomes := []string{"served", "fallback", "error"}
-			if e != "as-posts" && e != "site-search" && (e != "v1-models-id" || mode == "shadow") {
+			if e != "as-posts" && e != "site-search" && e != "home-block" && e != "resource-select" && e != "remix-gallery-cards" && e != "comment-section" && e != "remix-gallery-visibility" && e != "user-creator" && e != "active-sales" && e != "storyline-posts" && e != "sticker-placements" && e != "votable-tags" && e != "engaged-models" && e != "donation-goal" && e != "placement-space" && e != "check-notifications" && e != "generation-data" && (e != "v1-models-id" || mode == "shadow") {
 				outcomes = append(outcomes, "served_empty")
 			}
 			for _, o := range outcomes {
@@ -73,6 +81,51 @@ func TestRequestOutcomesAreSeeded(t *testing.T) {
 		{"feed_endpoint": "v1-models-id", "mode": "serve", "outcome": "served_empty"},
 		{"feed_endpoint": "site-search", "mode": "serve", "outcome": "served_empty"},
 		{"feed_endpoint": "site-search", "mode": "shadow", "outcome": "served_empty"},
+		{"feed_endpoint": "home-block", "mode": "serve", "outcome": "served_empty"},
+		{"feed_endpoint": "home-block", "mode": "shadow", "outcome": "served"},
+		{"feed_endpoint": "home-block", "mode": "shadow", "outcome": "fallback"},
+		{"feed_endpoint": "remix-gallery-cards", "mode": "serve", "outcome": "served_empty"},
+		{"feed_endpoint": "remix-gallery-cards", "mode": "shadow", "outcome": "served"},
+		{"feed_endpoint": "remix-gallery-cards", "mode": "shadow", "outcome": "fallback"},
+		{"feed_endpoint": "remix-gallery-visibility", "mode": "serve", "outcome": "served_empty"},
+		{"feed_endpoint": "remix-gallery-visibility", "mode": "shadow", "outcome": "served"},
+		{"feed_endpoint": "remix-gallery-visibility", "mode": "shadow", "outcome": "fallback"},
+		{"feed_endpoint": "resource-select", "mode": "serve", "outcome": "served_empty"},
+		{"feed_endpoint": "resource-select", "mode": "shadow", "outcome": "served"},
+		{"feed_endpoint": "resource-select", "mode": "shadow", "outcome": "fallback"},
+		{"feed_endpoint": "comment-section", "mode": "serve", "outcome": "served_empty"},
+		{"feed_endpoint": "comment-section", "mode": "shadow", "outcome": "served"},
+		{"feed_endpoint": "comment-section", "mode": "shadow", "outcome": "fallback"},
+		{"feed_endpoint": "user-creator", "mode": "serve", "outcome": "served_empty"},
+		{"feed_endpoint": "user-creator", "mode": "shadow", "outcome": "served"},
+		{"feed_endpoint": "user-creator", "mode": "shadow", "outcome": "fallback"},
+		{"feed_endpoint": "active-sales", "mode": "serve", "outcome": "served_empty"},
+		{"feed_endpoint": "active-sales", "mode": "shadow", "outcome": "served"},
+		{"feed_endpoint": "active-sales", "mode": "shadow", "outcome": "fallback"},
+		{"feed_endpoint": "storyline-posts", "mode": "serve", "outcome": "served_empty"},
+		{"feed_endpoint": "storyline-posts", "mode": "shadow", "outcome": "served"},
+		{"feed_endpoint": "storyline-posts", "mode": "shadow", "outcome": "fallback"},
+		{"feed_endpoint": "sticker-placements", "mode": "serve", "outcome": "served_empty"},
+		{"feed_endpoint": "sticker-placements", "mode": "shadow", "outcome": "served"},
+		{"feed_endpoint": "sticker-placements", "mode": "shadow", "outcome": "fallback"},
+		{"feed_endpoint": "votable-tags", "mode": "serve", "outcome": "served_empty"},
+		{"feed_endpoint": "votable-tags", "mode": "shadow", "outcome": "served"},
+		{"feed_endpoint": "votable-tags", "mode": "shadow", "outcome": "fallback"},
+		{"feed_endpoint": "engaged-models", "mode": "serve", "outcome": "served_empty"},
+		{"feed_endpoint": "engaged-models", "mode": "shadow", "outcome": "served"},
+		{"feed_endpoint": "engaged-models", "mode": "shadow", "outcome": "fallback"},
+		{"feed_endpoint": "donation-goal", "mode": "serve", "outcome": "served_empty"},
+		{"feed_endpoint": "donation-goal", "mode": "shadow", "outcome": "served"},
+		{"feed_endpoint": "donation-goal", "mode": "shadow", "outcome": "fallback"},
+		{"feed_endpoint": "placement-space", "mode": "serve", "outcome": "served_empty"},
+		{"feed_endpoint": "placement-space", "mode": "shadow", "outcome": "served"},
+		{"feed_endpoint": "placement-space", "mode": "shadow", "outcome": "fallback"},
+		{"feed_endpoint": "check-notifications", "mode": "serve", "outcome": "served_empty"},
+		{"feed_endpoint": "check-notifications", "mode": "shadow", "outcome": "served"},
+		{"feed_endpoint": "check-notifications", "mode": "shadow", "outcome": "fallback"},
+		{"feed_endpoint": "generation-data", "mode": "serve", "outcome": "served_empty"},
+		{"feed_endpoint": "generation-data", "mode": "shadow", "outcome": "served"},
+		{"feed_endpoint": "generation-data", "mode": "shadow", "outcome": "fallback"},
 	} {
 		if _, found := metricValue(t, reg, "feed_go_requests_total", l); found {
 			t.Errorf("requests%v exists, but its path cannot count it", l)
@@ -155,12 +208,12 @@ func TestShadowResultsAreSeeded(t *testing.T) {
 	// order on v1-models-id (one model: ClassifyV1ModelID has no order) and site-search
 	// (ClassifySearch has none), and match_empty on as-posts and site-search. source="serve-parity" (the
 	// same family, seedServeParity): the 3 replayed tRPC endpoints x 6 results, less match_empty on
-	// as-posts; the 2 replayed model routes x 6 (v1-models: no match_cached; v1-models-id: no order);
-	// the replayed images route x 6 (no match_cached); replayed site-search x 6 (match, fields, order,
-	// membership, facet_counts, bad_request: no match_empty, no match_cached). A curried vector collects
-	// the whole family.
-	if n := testutil.CollectAndCount(m.ShadowResults); n != 8*10-7-2-2+3*6-1+2*6+6+6 {
-		t.Fatalf("feed_go_shadow_compare_total has %d series at construction, want 69 + 17 + 12 + 6 + 6", n)
+	// as-posts; the replayed model list x 6 (no match_cached), not v1-models-id (its Node
+	// implementation is deleted, so it is not replayed); the replayed images route x 6 (no
+	// match_cached); replayed site-search x 6 (match, fields, order, membership, facet_counts,
+	// bad_request: no match_empty, no match_cached). A curried vector collects the whole family.
+	if n := testutil.CollectAndCount(m.ShadowResults); n != 8*10-7-2-2+3*6-1+6+6+6 {
+		t.Fatalf("feed_go_shadow_compare_total has %d series at construction, want 69 + 17 + 6 + 6 + 6", n)
 	}
 	common := []string{"match", "fields", "membership", "unsupported", "deadline", "go_error", "bad_request"}
 	for _, e := range []string{"as-posts", "v1-images", "infinite", "model-getall", "v1-models", "v1-models-id", "model-associated", "site-search"} {
@@ -196,15 +249,18 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	m := NewMetrics(reg)
 	// The sum, in order: each serve route x (bulkhead, error, deadline, canceled, panic); each
 	// shadow endpoint x (deadline, canceled, panic); each probe endpoint x the same three; and the
-	// request-determined serve series (TestRequestFallbackReasonsAreSeeded).
-	const want = 7*5 + 8*3 + 4*3 + 228
+	// request-determined serve series (TestRequestFallbackReasonsAreSeeded); the key-state serve
+	// series (TestKeyStateFallbackReasonsAreSeeded); and the viewer-state serve series
+	// (TestViewerStateFallbackReasonsAreSeeded); and the generationDataRequiresLogin serve series
+	// (TestFlagStateFallbackReasonsAreSeeded).
+	const want = 22*5 + 8*3 + 4*3 + 402 + 2 + 1 + 7
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
 	cases := map[string]struct {
 		endpoints, reasons []string
 	}{
-		"serve":  {[]string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search"}, []string{"bulkhead", "error", "deadline", "canceled", "panic"}},
+		"serve":  {[]string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "check-notifications", "generation-data"}, []string{"bulkhead", "error", "deadline", "canceled", "panic"}},
 		"shadow": {[]string{"as-posts", "v1-images", "infinite", "model-getall", "v1-models", "v1-models-id", "model-associated", "site-search"}, []string{"deadline", "canceled", "panic"}},
 		"probe":  {[]string{"as-posts", "infinite", "model-getall", "v1-images"}, []string{"deadline", "canceled", "panic"}},
 	}
@@ -280,7 +336,11 @@ var wantRequestFallbackReasons = map[string][]string{
 		"input-query", "input-hidden", "input-followed", "input-newCreators", "input-modelVersionIds",
 		"input-status", "input-needsReview", "input-pending", "input-supportsGeneration",
 		"input-isFeatured", "input-availability", "input-publishedFrom", "input-publishedTo",
-		"input-poiOnly", "input-minorOnly", "input-page",
+		"input-poiOnly", "input-minorOnly", "input-page", "input-priceMin", "input-priceMax",
+		"input-downloadable",
+		// The price port's leftovers (FEED_GO_GETALL_SERVE_PRICE on): a value the schema refuses, and a
+		// string JS Number may read otherwise.
+		"input-price-invalid", "input-price-unread",
 	},
 	EndpointV1Models: {
 		"method", "region-blocked", "crawler-user-agent", "bearer-token",
@@ -289,7 +349,7 @@ var wantRequestFallbackReasons = map[string][]string{
 		"v1-models-input-number", "v1-models-sort", "v1-models-input-enum", "v1-models-input-duplicate",
 		"v1-models-input-bool", "v1-models-ids", "v1-models-page-limit", "v1-models-cursor",
 		"v1-models-input-enum-array", "v1-models-ids-number", "v1-models-query-cursor",
-		"v1-models-sort-recently-added-query",
+		"v1-models-sort-recently-added-query", "v1-models-ids-db-error", "v1-models-query-utf8",
 		"v1-models-tagname", "v1-models-user", "v1-models-rating", "v1-models-checkpointType",
 		"v1-models-needsReview", "v1-models-paidAccess", "v1-models-hidePaid", "v1-models-onSale",
 		"v1-models-modelVersionIds", "v1-models-supportsGeneration", "v1-models-fromPlatform",
@@ -298,12 +358,13 @@ var wantRequestFallbackReasons = map[string][]string{
 		"v1-models-collectionTagId", "v1-models-availability", "v1-models-disablePoi",
 		"v1-models-disableMinor", "v1-models-isFeatured", "v1-models-poiOnly", "v1-models-minorOnly",
 		"v1-models-allowNoCredit", "v1-models-allowCommercialUse", "v1-models-allowDerivatives",
-		"v1-models-allowDifferentLicense", "v1-models-browsingLevel", "v1-models-excludedModelIds",
+		"v1-models-allowDifferentLicense", "v1-models-priceMin", "v1-models-priceMax", "v1-models-downloadable", "v1-models-browsingLevel", "v1-models-excludedModelIds",
 		"v1-models-excludedUserIds", "v1-models-excludedTagIds", "v1-models-excludedImageIds",
 	},
 	EndpointV1ModelsID: {
 		"method", "region-blocked", "crawler-user-agent", "bearer-token",
 		"v1-models-conditional", "v1-models-host", "v1-models-origin", "v1-models-path", "v1-models-id",
+		"v1-models-id-unread",
 	},
 	EndpointV1Images: {
 		"method", "region-blocked", "crawler-user-agent", "bearer-token",
@@ -319,6 +380,82 @@ var wantRequestFallbackReasons = map[string][]string{
 		"input-unknown-key", "search-index", "search-rate-limit-ip", "search-profanity",
 		// FEED_GO_SEARCH_ANSWER_METHOD's hand-backs (searchMethod).
 		"search-method-method", "search-method-path", "search-method-body", "search-method-conditional",
+	},
+	EndpointHomeBlock: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
+	EndpointRemixCards: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
+	EndpointRemixVisibility: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
+	EndpointResourceSelect: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
+	EndpointCommentSection: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
+	EndpointUserCreator: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
+	EndpointActiveSales: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
+	EndpointStorylinePosts: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
+	EndpointStickerPlacements: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
+	EndpointVotableTags: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
+	EndpointEngagedModels: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
+	EndpointDonationGoal: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
+	EndpointPlacementSpace: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
+	// No input schema: nothing is input-invalid or an unknown key.
+	EndpointCheckNotifications: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope",
+	},
+	EndpointGenerationData: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
 	},
 }
 
@@ -338,8 +475,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		}
 		total += len(want)
 	}
-	if total != 228 {
-		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 228", total)
+	if total != 402 {
+		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 402", total)
 	}
 
 	reg := prometheus.NewRegistry()
@@ -360,23 +497,150 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 	}
 	// Reachable nowhere, or not on that route: no phantom series.
 	for _, c := range [][2]string{
-		{EndpointV1Models, "v1-models-favorites"}, // authed-only wins (a 401)
-		{EndpointV1Models, "v1-models-hidden"},    // authed-only wins (a 401)
-		{EndpointV1Models, "v1-models-path"},      // the route's pattern is the list path itself
-		{EndpointV1Models, "v1-models-origin"},    // the single-model route's check
-		{EndpointV1ModelsID, "v1-models-etag"},    // the list's check
-		{EndpointAsPosts, "bearer-token"},         // the tRPC routes: API keys not configured
-		{EndpointInfinite, "verified-bot"},        // getInfinite reads a verified crawler
-		{EndpointInfinite, "input-collectionId"},  // getInfinite answers a collection
-		{EndpointV1Models, "bearer-malformed"},    // preflight refuses every credential first (switch-gated: §16.12)
-		{EndpointAsPosts, "v1-host"},              // GET /api/v1/images's reason, not the gallery's
-		{EndpointV1Images, "v1-path"},             // the route's pattern is the images path itself
-		{EndpointV1Images, "v1-models-host"},      // the model routes' check
-		{EndpointV1Images, "v1-images-session"},   // a resolved session: not the request alone
+		{EndpointV1Models, "v1-models-favorites"},     // authed-only wins (a 401)
+		{EndpointV1Models, "v1-models-hidden"},        // authed-only wins (a 401)
+		{EndpointV1Models, "v1-models-path"},          // the route's pattern is the list path itself
+		{EndpointV1Models, "v1-models-origin"},        // the single-model route's check
+		{EndpointV1ModelsID, "v1-models-etag"},        // the list's check
+		{EndpointAsPosts, "bearer-token"},             // the tRPC routes: API keys not configured
+		{EndpointInfinite, "verified-bot"},            // getInfinite reads a verified crawler
+		{EndpointInfinite, "input-collectionId"},      // getInfinite answers a collection
+		{EndpointV1Models, "bearer-malformed"},        // preflight refuses every credential first (switch-gated: §16.12)
+		{EndpointAsPosts, "v1-host"},                  // GET /api/v1/images's reason, not the gallery's
+		{EndpointV1Images, "v1-path"},                 // the route's pattern is the images path itself
+		{EndpointV1Images, "v1-models-host"},          // the model routes' check
+		{EndpointV1Images, "v1-images-session"},       // a resolved session: not the request alone
+		{EndpointHomeBlock, "bearer-token"},           // the tRPC routes: API keys not configured
+		{EndpointHomeBlock, "input-ids"},              // model.getAll's input, not this one's
+		{EndpointRemixCards, "bearer-token"},          // the tRPC routes: API keys not configured
+		{EndpointRemixCards, "input-ids"},             // model.getAll's input, not this one's
+		{EndpointRemixVisibility, "bearer-token"},     // the tRPC routes: API keys not configured
+		{EndpointRemixVisibility, "input-ids"},        // model.getAll's input, not this one's
+		{EndpointResourceSelect, "bearer-token"},      // the tRPC routes: API keys not configured
+		{EndpointCommentSection, "bearer-token"},      // the tRPC routes: API keys not configured
+		{EndpointCommentSection, "input-ids"},         // model.getAll's input, not this one's
+		{EndpointUserCreator, "bearer-token"},         // the tRPC routes: API keys not configured
+		{EndpointUserCreator, "input-ids"},            // model.getAll's input, not this one's
+		{EndpointActiveSales, "bearer-token"},         // the tRPC routes: API keys not configured
+		{EndpointActiveSales, "input-ids"},            // model.getAll's input, not this one's
+		{EndpointStorylinePosts, "bearer-token"},      // the tRPC routes: API keys not configured
+		{EndpointStorylinePosts, "input-ids"},         // model.getAll's input, not this one's
+		{EndpointStickerPlacements, "bearer-token"},   // the tRPC routes: API keys not configured
+		{EndpointStickerPlacements, "input-ids"},      // model.getAll's input, not this one's
+		{EndpointVotableTags, "bearer-token"},         // the tRPC routes: API keys not configured
+		{EndpointVotableTags, "input-ids"},            // model.getAll's input, not this one's
+		{EndpointEngagedModels, "bearer-token"},       // the tRPC routes: API keys not configured
+		{EndpointEngagedModels, "input-ids"},          // model.getAll's input, not this one's
+		{EndpointDonationGoal, "bearer-token"},        // the tRPC routes: API keys not configured
+		{EndpointDonationGoal, "input-ids"},           // model.getAll's input, not this one's
+		{EndpointPlacementSpace, "bearer-token"},      // the tRPC routes: API keys not configured
+		{EndpointPlacementSpace, "input-ids"},         // model.getAll's input, not this one's
+		{EndpointCheckNotifications, "bearer-token"},  // the tRPC routes: API keys not configured
+		{EndpointCheckNotifications, "input-invalid"}, // no input schema
+		{EndpointGenerationData, "bearer-token"},      // the tRPC routes: API keys not configured
+		{EndpointGenerationData, "input-ids"},         // model.getAll's input, not this one's
 	} {
 		l := map[string]string{"feed_endpoint": c[0], "mode": "serve", "reason": c[1]}
 		if _, found := metricValue(t, reg, "feed_go_fallback_total", l); found {
 			t.Errorf("fallback%v exists, but that route cannot produce it", l)
+		}
+	}
+}
+
+// wantKeyStateFallbackReasons is keyStateFallbackReasons as a literal: the hand-back reasons an API
+// key's scope decides (key state, not the request alone), seeded for mode serve on their route only.
+var wantKeyStateFallbackReasons = map[string][]string{
+	EndpointInfinite:    {"infinite-key-scope-envelope"},
+	EndpointModelGetAll: {"getall-key-scope-envelope"},
+}
+
+// wantViewerStateFallbackReasons is viewerStateFallbackReasons as a literal: on model.getAll, the
+// hand-back of a `pending` page whose image read the review-hold rule changes
+// (modelfeed.ReasonPendingHeld, FEED_GO_GETALL_HANDBACK_PENDING_HELD): the session's viewer (signed in,
+// moderator, key user) decides it with the input, so it is not request-determined.
+var wantViewerStateFallbackReasons = map[string][]string{
+	EndpointModelGetAll: {"model-getall-pending-held"},
+}
+
+// The viewer-state reasons exist at 0 for mode serve on their own route only, are modelfeed's own
+// reason, and are outside the request-determined class (requestDeterminedRe, RequestFallbackReasons).
+func TestViewerStateFallbackReasonsAreSeeded(t *testing.T) {
+	if !maps.EqualFunc(viewerStateFallbackReasons, wantViewerStateFallbackReasons, slices.Equal[[]string]) {
+		t.Fatalf("viewerStateFallbackReasons = %v, want %v", viewerStateFallbackReasons, wantViewerStateFallbackReasons)
+	}
+	if modelfeed.ReasonPendingHeld != "model-getall-pending-held" {
+		t.Fatalf("modelfeed.ReasonPendingHeld = %q", modelfeed.ReasonPendingHeld)
+	}
+	reg := prometheus.NewRegistry()
+	NewMetrics(reg)
+	request := RequestFallbackReasons()
+	for e, reasons := range wantViewerStateFallbackReasons {
+		for _, r := range reasons {
+			if requestDeterminedRe.MatchString(r) {
+				t.Errorf("%q matches requestDeterminedRe, but the session's viewer decides it", r)
+			}
+			for re, rs := range request {
+				if slices.Contains(rs, r) {
+					t.Errorf("RequestFallbackReasons()[%s] holds %q, a viewer-state reason", re, r)
+				}
+			}
+			for _, ep := range ServedEndpoints {
+				for _, mode := range []string{"serve", "shadow", "probe"} {
+					l := map[string]string{"feed_endpoint": ep, "mode": mode, "reason": r}
+					v, found := metricValue(t, reg, "feed_go_fallback_total", l)
+					if ep == e && mode == "serve" {
+						if !found || v != 0 {
+							t.Errorf("fallback%v = %v found=%v, want a 0 series", l, v, found)
+						}
+					} else if found {
+						t.Errorf("fallback%v exists: only %s serve is seeded with it", l, e)
+					}
+				}
+			}
+		}
+	}
+}
+
+// The key-state reasons exist at 0 for mode serve on their own route only, are emitted by the code,
+// and are outside the request-determined class (requestDeterminedRe, RequestFallbackReasons): a key's
+// scope is key state, so a consumer subtracting request-determined reasons must not subtract them.
+func TestKeyStateFallbackReasonsAreSeeded(t *testing.T) {
+	if !maps.EqualFunc(keyStateFallbackReasons, wantKeyStateFallbackReasons, slices.Equal[[]string]) {
+		t.Fatalf("keyStateFallbackReasons = %v, want %v", keyStateFallbackReasons, wantKeyStateFallbackReasons)
+	}
+	src, err := os.ReadFile("infinite_credential.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := prometheus.NewRegistry()
+	NewMetrics(reg)
+	request := RequestFallbackReasons()
+	for e, reasons := range wantKeyStateFallbackReasons {
+		for _, r := range reasons {
+			if requestDeterminedRe.MatchString(r) {
+				t.Errorf("%q matches requestDeterminedRe, but a key's scope decides it", r)
+			}
+			for re, rs := range request {
+				if slices.Contains(rs, r) {
+					t.Errorf("RequestFallbackReasons()[%s] holds %q, a key-state reason", re, r)
+				}
+			}
+			if !strings.Contains(string(src), `fallback.New("`+r+`")`) {
+				t.Errorf("no fallback.New(%q) in infinite_credential.go", r)
+			}
+			for _, ep := range ServedEndpoints {
+				for _, mode := range []string{"serve", "shadow", "probe"} {
+					l := map[string]string{"feed_endpoint": ep, "mode": mode, "reason": r}
+					v, found := metricValue(t, reg, "feed_go_fallback_total", l)
+					if ep == e && mode == "serve" {
+						if !found || v != 0 {
+							t.Errorf("fallback%v = %v found=%v, want a 0 series", l, v, found)
+						}
+					} else if found {
+						t.Errorf("fallback%v exists: only %s serve can produce it", l, e)
+					}
+				}
+			}
 		}
 	}
 }
@@ -386,7 +650,7 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 // It mirrors the reason set an external consumer of feed_go_fallback_total subtracts as
 // request-determined (plus `bearer-token`, seeded here on the REST model routes): a change to either
 // list must be made to both, and to unservedRequestReasons below.
-var requestDeterminedRe = regexp.MustCompile(`^(?:input-.+|method|region-blocked|crawler-user-agent|crawler-unreadable|verified-bot|bearer-token|bearer-malformed|bearer-multiple-headers|bearer-query-token|model-cursor|model-sort-recently-added|model-collection-id|model-ids|collection-id|collection-tag-id|collection-random-cursor|collection-random-post-id|ids-not-int4|infinite-user-zero|prioritized-cursor|v1-images-(?:conditional|session-cookie)|search-(?:method-(?:method|path|body|conditional)|path|etag|content-type|body-size|input|input-invalid|input-duplicate|index|rate-limit-ip|profanity)|v1-models-(?:origin|session-cookie|conditional|etag|host|path|id|ids|ids-number|query|query-encoding|query-cursor|authed-only|sort|sort-recently-added-query|limit|page-limit|cursor|input-enum|input-enum-array|input-number|input-bool|input-duplicate|tagname|user|rating|favorites|hidden|checkpointType|needsReview|paidAccess|hidePaid|onSale|modelVersionIds|supportsGeneration|fromPlatform|followed|newCreators|collectionId|collectionItemStatus|fileFormats|pending|collectionTagId|availability|disablePoi|disableMinor|isFeatured|poiOnly|minorOnly|allowNoCredit|allowCommercialUse|allowDerivatives|allowDifferentLicense|browsingLevel|excludedModelIds|excludedUserIds|excludedTagIds|excludedImageIds)|v1-(?:host|path|query-encoding|input-duplicate|input-number|input-username|input-period|input-type|input-ids|input-bool|image-id|tags|base-models|user-zero|model-only|sort|with-tags|cursor|legacy-cursor|page-limit))$`)
+var requestDeterminedRe = regexp.MustCompile(`^(?:input-.+|method|region-blocked|crawler-user-agent|crawler-unreadable|verified-bot|bearer-token|bearer-malformed|bearer-multiple-headers|bearer-query-token|model-cursor|model-sort-recently-added|model-collection-id|model-ids|collection-id|collection-tag-id|collection-random-cursor|collection-random-post-id|ids-not-int4|infinite-user-zero|prioritized-cursor|v1-images-(?:conditional|session-cookie)|search-(?:method-(?:method|path|body|conditional)|path|etag|content-type|body-size|input|input-invalid|input-duplicate|index|rate-limit-ip|profanity)|v1-models-(?:origin|session-cookie|conditional|etag|host|path|id|id-unread|ids|ids-number|ids-db-error|query|query-encoding|query-utf8|query-cursor|authed-only|sort|sort-recently-added-query|limit|page-limit|cursor|input-enum|input-enum-array|input-number|input-bool|input-duplicate|tagname|user|rating|favorites|hidden|checkpointType|needsReview|paidAccess|hidePaid|onSale|modelVersionIds|supportsGeneration|fromPlatform|followed|newCreators|collectionId|collectionItemStatus|fileFormats|pending|collectionTagId|availability|disablePoi|disableMinor|isFeatured|poiOnly|minorOnly|allowNoCredit|allowCommercialUse|allowDerivatives|allowDifferentLicense|priceMin|priceMax|downloadable|browsingLevel|excludedModelIds|excludedUserIds|excludedTagIds|excludedImageIds)|v1-(?:host|path|query-encoding|input-duplicate|input-number|input-username|input-period|input-type|input-ids|input-bool|image-id|tags|base-models|user-zero|model-only|sort|with-tags|cursor|legacy-cursor|page-limit))$`)
 
 // unservedRequestReasons are the request-determined reasons no public route produces: `v1-path`
 // (feed.ServeV1's nextPage on a path other than the images route's, which a shadow sample can carry
@@ -403,6 +667,8 @@ var prefixedReasonSites = map[string]int{
 	"internal/v1models/query.go":  1, // ParseList's unported keys
 	"internal/feed/infinite.go":   1, // feed-<refusal>: the feed service's query mapper refused it, not seeded
 	"internal/feed/pager.go":      1, // feed-<refusal>: the same, on the posts gallery
+	// comment-mask-<profanity reason>: the masking filter's state (its flag and lists), not the request's
+	"internal/server/commentv3.go": 1,
 }
 
 var (

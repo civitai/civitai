@@ -238,7 +238,7 @@ func TestBearerNoSessionMarked(t *testing.T) {
 		{"a Referer Go reads otherwise", allowed, "/api/trpc/" + Procedure + "?input=%7B%7D", "https://x.example/100%", false},
 	} {
 		s := &Server{Resolver: resolver, AllowedOrigins: c.allowed}
-		fn := s.bearerOrigin(func(context.Context, *http.Request) (*computed, error) { return &computed{}, nil })
+		fn := s.bearerOrigin(EndpointAsPosts, func(context.Context, *http.Request) (*computed, error) { return &computed{}, nil })
 		r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, c.target, nil)
 		r.Header.Set("Authorization", "Bearer github:secret") // a download token: no session
 		if c.referer != "" {

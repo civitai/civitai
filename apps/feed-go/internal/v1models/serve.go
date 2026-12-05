@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
@@ -21,30 +20,23 @@ type Answer struct {
 	// Trivial: no model was loaded (an empty page, a not-found id); kept apart in the CPU and match
 	// series (DESIGN.md §13.6).
 	Trivial bool
-	// Cached: the `[id]` body came from the origin response cache, as Node's did (no build).
-	Cached bool
 	// NotFound: the `[id]` body is the not-found answer, which Node sends with a 404.
 	NotFound bool
 	// Absent: a NotFound answer the public route may write as Node's 404 (Config.AnswerNotFound): the
 	// request is a public one (DetailRequest.Serving), the model statement returned no row, and the
-	// model's lag flag read clean (absentConfirmed). Every other NotFound answer (a statement row that
+	// model's lag flag read clean (absentWhy). Every other NotFound answer (a statement row that
 	// getModelsWithVersions then dropped, a set or unreadable lag flag, the switch off, a shadow
 	// sample) leaves it false, and the public route falls back.
 	Absent bool
+	// NotFoundWhy is why a NotFound answer is not Absent, a fixed word logged as the
+	// `v1-models-not-found` hand-back's detail: `rows-dropped` (the statement returned a row the
+	// transform dropped), `lag-flagged` / `lag-unread` (the model's lag flag set, or not read),
+	// `not-serving` (a shadow sample, or the switch off). "" for an Absent answer.
+	NotFoundWhy string
 	// OwnUsername: a list answer for a viewer whose `username` filter is their own
 	// (Config.ServeOwnUsername), the addons' excluded tags left out (counted by the server).
 	OwnUsername bool
 }
-
-// NodeBuiltWindow is how recent an origin cache entry must be to count as the one Node built for the
-// sampled request itself. Node builds on a miss and awaits the write before it answers; the sample
-// is posted after the answer, its POST is cut at FEED_GO_SHADOW_TIMEOUT_MS (at most 10 s), and the
-// comparison then runs from a bounded queue. So an entry Node wrote for this request is at most a
-// few seconds old when it is read here, and 15 s covers the longest sample timeout with margin. Read
-// as a hit, such an entry would be Node's own answer compared with itself (always `match_cached`);
-// it is built instead, so the comparison measures the port. An entry older than this was served by
-// Node from the cache as well, and is read (DESIGN.md §16.5).
-const NodeBuiltWindow = 15 * time.Second
 
 // DetailRequest is one `GET /api/v1/models/[id]`.
 type DetailRequest struct {
@@ -52,23 +44,28 @@ type DetailRequest struct {
 	ID string
 	// RegionRestricted: the caller's region holds the level to PG/PG-13 (apiBrowsingLevel).
 	RegionRestricted bool
-	// Serving: a public request, not a shadow sample. Every fresh origin cache entry is read, as Node
-	// reads it; a sample ignores one younger than NodeBuiltWindow.
+	// Serving: a public request, not a shadow sample. Every request is built: the Node app's `[id]`
+	// origin response cache is not read (its only writer, the deleted `[id]` handler, is gone;
+	// DESIGN.md §20.7).
 	Serving bool
 	// Host is the request's Host header (isRedCapableHost, for the Training Data listing).
 	Host string
 	// TrainingDataSQL is the Node Training Data rule-set id a sample carried (TrainingDataSQLHeader);
 	// "" = none (always so on a public request, whose header is never read).
 	TrainingDataSQL string
-	// Rules, on a public request, vouches for this build's rules when the Node builds now answering
-	// published exactly them; read only when the body has a Training Data candidate. With neither
+	// Rules, on a public request, vouches for this build's rules when the Node app published exactly
+	// them; read only when the body has a Training Data candidate. With neither
 	// vouching, a Training Data candidate falls back as drift.
 	Rules *TrainingDataRules
 }
 
 // ServeDetail answers `GET /api/v1/models/[id]` (the PublicEndpoint path: no session is read).
 func ServeDetail(ctx context.Context, d *Deps, req DetailRequest) (*Answer, error) {
-	id, err := ParseID(req.ID)
+	parse := ParseID
+	if d.Config.AnswerID {
+		parse = ParseIDAnswered
+	}
+	id, err := parse(req.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -80,21 +77,12 @@ func ServeDetail(ctx context.Context, d *Deps, req DetailRequest) (*Answer, erro
 	if req.RegionRestricted {
 		level = browsing.SFWLevels
 	}
-	if d.Config.ResponseCacheTTL > 0 {
-		if body, age, ok := d.cachedDetail(ctx, id, level); ok && (req.Serving || age >= NodeBuiltWindow) {
-			// withListableTrainingData runs after the cache, which keys on neither the host nor a
-			// restriction placed since the entry was written.
-			out, err := d.withListableTrainingData(ctx, body, listingRequest{host: req.Host, sqlHash: req.TrainingDataSQL, rules: req.Rules})
-			if err != nil {
-				return nil, err
-			}
-			return &Answer{Body: out, Cached: true}, nil
-		}
-	}
 	res, err := d.getModelsWithVersions(ctx, withVersionsInput{
 		raw: RawInput{
-			IDs: []int{id}, Sort: SortHighestRated, Archived: true, Period: "AllTime", PeriodMode: "published",
+			IDs: []int{id}, Sort: SortHighestRated, Archived: true, IncludeWithheld: true, Period: "AllTime", PeriodMode: "published",
 			BrowsingLevel: level, misses: d.misses(req.Serving),
+			// Files are named under the response's face, as the frozen `[id]` record names them.
+			FileShowSfwFace: req.RegionRestricted,
 		},
 		ignoreAddons: true,
 	})
@@ -103,8 +91,13 @@ func ServeDetail(ctx context.Context, d *Deps, req DetailRequest) (*Answer, erro
 	}
 	if len(res.items) == 0 {
 		ans := &Answer{Body: superjson.Object{{Key: "error", Val: "No model with id " + strconv.Itoa(id)}}, Trivial: true, NotFound: true}
-		if req.Serving && d.Config.AnswerNotFound && res.statementRows == 0 {
-			ans.Absent = d.absentConfirmed(ctx, id)
+		switch {
+		case !req.Serving || !d.Config.AnswerNotFound:
+			ans.NotFoundWhy = "not-serving"
+		case res.statementRows != 0:
+			ans.NotFoundWhy = "rows-dropped"
+		default:
+			ans.Absent, ans.NotFoundWhy = d.absentWhy(ctx, id)
 		}
 		return ans, nil
 	}
@@ -124,44 +117,25 @@ func ServeDetail(ctx context.Context, d *Deps, req DetailRequest) (*Answer, erro
 	return &Answer{Body: out}, nil
 }
 
-// absentConfirmed reports whether a model the statement found no row for may be answered not found
+// absentWhy reports whether a model the statement found no row for may be answered not found
 // here: its lag flag (`lag-helper:model:<id>`, hydrate.Sources.ModelLagFlagged) reads clean. Node's
 // statement reads the replica without consulting the flag, so this is stricter than Node: a model a
-// recent write flagged (a replica that may not show it yet) is handed to Node, as is one whose flag
-// cannot be read (no cache client, a failed read).
-func (d *Deps) absentConfirmed(ctx context.Context, id int) bool {
+// recent write flagged (a replica that may not show it yet) is handed to Node, unless
+// Config.IDAnswerLagFlagged answers it as Node does (operator 2026-12-02, "Go answers 404 too"), and
+// so is one whose flag cannot be read (no cache client, a failed read). A refusal carries its word
+// (Answer.NotFoundWhy): `lag-unread` when the flag was not read, `lag-flagged` when it is set.
+func (d *Deps) absentWhy(ctx context.Context, id int) (bool, string) {
 	if d.Sources == nil || d.Sources.Packed == nil || d.Sources.Packed.Redis == nil {
-		return false
+		return false, "lag-unread"
 	}
 	flagged, err := d.Sources.ModelLagFlagged(ctx, []int{id})
-	return err == nil && !flagged
-}
-
-// cachedDetail is fetchModelResponseCached's read: the packed `{ data, cachedAt }` entry, served when
-// it is within the logical TTL, with its age. A miss, a stale or malformed entry, or a read failure
-// builds.
-func (d *Deps) cachedDetail(ctx context.Context, id, level int) (superjson.Object, time.Duration, bool) {
-	if d.Packed == nil {
-		return nil, 0, false
+	switch {
+	case err != nil:
+		return false, "lag-unread"
+	case flagged && !d.Config.IDAnswerLagFlagged:
+		return false, "lag-flagged"
 	}
-	key := KeyPublicModelResponse + ":v2:" + strconv.Itoa(id) + ":" + strconv.Itoa(level)
-	entry, ok := d.Packed.GetOrdered(ctx, key)
-	if !ok {
-		return nil, 0, false
-	}
-	data, ok := getVal(entry, "data").(superjson.Object)
-	if !ok {
-		return nil, 0, false
-	}
-	at, ok := numberOf(getVal(entry, "cachedAt"))
-	if !ok {
-		return nil, 0, false
-	}
-	ageMS := float64(d.now().UnixMilli()) - at
-	if ageMS > float64(d.Config.ResponseCacheTTL/time.Millisecond) {
-		return nil, 0, false
-	}
-	return data, time.Duration(ageMS) * time.Millisecond, true
+	return true, ""
 }
 
 // ListRequest is one `GET /api/v1/models`.
@@ -170,6 +144,8 @@ type ListRequest struct {
 	Query, Path, Host string
 	// RegionRestricted: the caller's region holds the level to PG/PG-13.
 	RegionRestricted bool
+	// RedHost: the request's board color (getRequestBoardDomainColor) is red (fileShowSfwFace).
+	RedHost bool
 	// TrainingDataSQL and Rules vouch for the listing, as on DetailRequest.
 	TrainingDataSQL string
 	Rules           *TrainingDataRules
@@ -219,6 +195,13 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 	if err != nil {
 		return nil, err
 	}
+	if in.Availability == "Private" && in.ownList() {
+		// searchViewer's privateListing: a narrower credential's own list with availability Private is
+		// searched as signed out (src/pages/api/v1/models/index.ts): not ported. `user` needs no such
+		// carve-out: applyAddonExclusions own-scopes on `username` alone, and the Private check below
+		// compares the listed user's id with the viewer's, as getModelsRaw does.
+		return nil, fallback.New("v1-models-availability-own-list")
+	}
 	if ownScoped(req.Viewer, in.Username) {
 		if !d.Config.ServeOwnUsername {
 			return nil, errSignedInOwnUsername()
@@ -256,9 +239,10 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 	if err != nil {
 		return nil, err
 	}
-	if in.Sort == SortRecentlyAdded {
+	if in.Sort == SortRecentlyAdded && own.collectionID == 0 {
 		// getModelsRaw's first statement, ahead of every lookup (ParseList read it only with
-		// AnswerSortRecentlyAdded, and only without a text query).
+		// AnswerSortRecentlyAdded, and only without a text query): `sort === RecentlyAdded &&
+		// !collectionId`. A favorites list read here (Config.ServeOwnListRecent) has its collection.
 		return nil, ErrSortRecentlyAdded()
 	}
 	level := browsing.PublicLevels
@@ -296,11 +280,11 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 		return listAnswer(in, nil, "", origin, path), nil
 	}
 	target, userMissing := 0, false
-	if in.Username != "" {
+	if listed := listedUsername(in); listed != "" {
 		if users == nil {
 			return nil, fallback.New("v1-models-username-miss")
 		}
-		id, ok, err := users.UserIDByUsername(ctx, in.Username)
+		id, ok, err := users.UserIDByUsername(ctx, listed)
 		if err != nil {
 			return nil, err
 		}
@@ -310,7 +294,7 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 			if !d.Config.ServeUsernameMiss || d.Primary == nil {
 				return nil, fallback.New("v1-models-username-miss")
 			}
-			if id, ok, err = hydrate.UserIDByUsername(ctx, d.Primary, in.Username); err != nil {
+			if id, ok, err = hydrate.UserIDByUsername(ctx, d.Primary, listed); err != nil {
 				return nil, err
 			}
 			if !ok {
@@ -341,15 +325,24 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 		// getModelsRaw's throwNotFoundError, after its tag lookup.
 		return nil, ErrUserNotFound()
 	}
+	if in.Availability == "Private" && (req.Viewer == nil || target != req.Viewer.ID) {
+		// getModelsRaw's throwAuthorizationError: Private models are listed only to their owner (the
+		// listed user is the viewer) and moderators (never answered here). After its user lookup.
+		return nil, ErrAvailabilityPrivate()
+	}
 	raw := RawInput{
 		Take: in.Limit, Cursor: in.Cursor, Archived: in.Archived, DisablePoi: true, TargetUserID: target, TagID: tagID,
 		Types: in.Types, BaseModels: in.BaseModels, Sort: in.Sort, Period: in.Period, PeriodMode: in.PeriodMode,
 		IDs: in.IDs, EarlyAccess: in.EarlyAccess, BrowsingLevel: level,
 		AllowCommercialUse: in.AllowCommercialUse, PaidAccess: in.PaidAccess, SupportsGeneration: in.SupportsGeneration,
-		misses: d.misses(req.Serving),
+		HidePaid: in.HidePaid, OnSale: in.OnSale, CheckpointType: in.CheckpointType, FileFormats: in.FileFormats,
+		ModelVersionIDs: in.ModelVersionIDs, Availability: in.Availability,
+		misses:          d.misses(req.Serving),
+		FileShowSfwFace: fileShowSfwFace(req.RegionRestricted, req.RedHost),
 	}
 	if req.Viewer != nil {
 		raw.ViewerID = req.Viewer.ID
+		raw.NoOwnerView = req.Viewer.NoOwnerView
 	}
 	own.apply(&raw)
 	if text == nil {
@@ -432,10 +425,10 @@ func (d *Deps) listPage(ctx context.Context, req ListRequest, in *ListInput, raw
 }
 
 // hidePrivateModels is getModelsRaw's `!ids && !username && !user && !followed && !collectionId`
-// (model.service.ts:849): the search's ids are an array, even empty; `user` is an unported key; followed
-// is the parsed value, collectionId the favorites list's collection.
+// (model.service.ts): the search's ids are an array, even empty; followed is the parsed value,
+// collectionId the favorites list's collection.
 func hidePrivateModels(in *ListInput, raw *RawInput) bool {
-	return raw.IDs == nil && in.Username == "" && !in.Followed && raw.CollectionID == 0
+	return raw.IDs == nil && in.Username == "" && in.User == "" && !in.Followed && raw.CollectionID == 0
 }
 
 // textSearchRounds is the most searches one text-search page makes: the handler's TEXT_SEARCH_ROUNDS.
@@ -507,14 +500,16 @@ func inSearchOrder(ids []int, items []*item) []*item {
 }
 
 // listAnswer is the handler's body: `{ items, metadata: { nextCursor, nextPage, currentPage?,
-// pageSize? } }`, the undefined members left out. cursor is the next cursor ("" = none).
+// pageSize? } }`, the undefined members left out. cursor is the next cursor ("" = none): a string, the
+// statement's CONCAT, except for Recently Added, whose cursor is the bare int column `ci."id"`, which
+// node-postgres reads as a number (nextCursorValue).
 func listAnswer(in *ListInput, items []any, cursor, origin, path string) *Answer {
 	if items == nil {
 		items = []any{}
 	}
 	meta := superjson.Object{}
 	if cursor != "" {
-		meta = append(meta, superjson.Field{Key: "nextCursor", Val: cursor})
+		meta = append(meta, superjson.Field{Key: "nextCursor", Val: nextCursorValue(in.Sort, cursor)})
 		params := feed.WithParam(in.Query, "cursor", cursor)
 		meta = append(meta, superjson.Field{Key: "nextPage", Val: origin + path + "?" + feed.QSStringify(params)})
 	}
@@ -527,15 +522,40 @@ func listAnswer(in *ListInput, items []any, cursor, origin, path string) *Answer
 	}
 }
 
+// nextCursorValue is metadata.nextCursor as Node writes it: getModelsRaw's `cursorId` column, the
+// lookahead row's. For Recently Added that is `ci."id"` (an int4 node-postgres hands over as a number,
+// so res.json writes it bare); every other sort's is a CONCAT, a string. cursor is that value's decimal
+// text (modelRowFrom), so it reads back as the same integer.
+func nextCursorValue(sort, cursor string) any {
+	if sort == SortRecentlyAdded {
+		if n, err := strconv.ParseInt(cursor, 10, 64); err == nil {
+			return n
+		}
+	}
+	return cursor
+}
+
 // tagBlocked is isBlockedTagName(tagname ?? tag, blocked names lowercased): the name, lowercased, is
-// one of the blocked tags' names. An empty name is never blocked. The name is ASCII (ParseList); a
-// blocked name that is not falls back, since Go's lowercasing of it is not always JS's.
+// one of the blocked tags' names. An empty name is never blocked. With Config.ServeTagUnicode the test
+// is JS's own lowercasing (feed.BlockedTags.BlockedNameMatch), any name it does not decide falling
+// back; otherwise the name is ASCII (ParseList), and a blocked name that is not falls back, since Go's
+// lowercasing of it is not always JS's.
 func (d *Deps) tagBlocked(ctx context.Context, tag string) (bool, error) {
 	if tag == "" {
 		return false, nil
 	}
 	if d.Blocked == nil {
 		return false, fallback.New("blocked-tags-unconfigured")
+	}
+	if d.Config.ServeTagUnicode {
+		blocked, decided, err := d.Blocked.BlockedNameMatch(ctx, tag)
+		if err != nil {
+			return false, err
+		}
+		if !decided {
+			return false, fallback.New("v1-models-tag")
+		}
+		return blocked, nil
 	}
 	names, ascii, err := d.Blocked.NamesASCII(ctx)
 	if err != nil {

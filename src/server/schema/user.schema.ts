@@ -426,7 +426,8 @@ export const userSettingsSchema = z.object({
   // SHOW_PRE_LAUNCH_REACTIONS_KEY; hideFromReactionLists still wins.
   showPreLaunchReactions: z.boolean().optional(),
   // Opt-in, per event name: list me on my team's roster (events/points/roster.ts). The durable record
-  // the Redis roster is rebuilt from; absent means hidden. Written only by event.setRosterOptIn.
+  // the Redis roster is rebuilt from; absent means hidden. Written only by event.setRosterOptIn and,
+  // for the Tree Farm Cheer Board, treeFarm.setRosterOptIn.
   eventRosterOptIn: z.record(z.string(), z.boolean()).optional(),
   // Opt-in, per event name: take part in Hat Turf (events/turf). Placing needs it. Written only by
   // hatTurf.setOptIn.
@@ -736,3 +737,9 @@ export const getUserSearchHydrationSchema = z.object({
   ids: z.array(z.number()).min(1).max(200),
 });
 export type GetUserSearchHydrationInput = z.infer<typeof getUserSearchHydrationSchema>;
+
+/** `setTo` sets the saved state rather than flipping it, so a heart showing stale state cannot undo a save. */
+export const toggleBookmarkedSongSchema = z.object({
+  id: z.number(),
+  setTo: z.boolean().optional(),
+});

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -59,6 +60,9 @@ type fakeRegistry struct {
 	// regions are the region headers each of a token's subscriptions carried, in order, as
 	// "cf-ipcountry,cf-region-code,x-isuk".
 	regions map[string][]string
+	// endWith, when set for a token, ends its stream after its records with an `end` naming that
+	// reason, in place of Live (as the adapter ends a read-hooked collection's stream).
+	endWith map[string]string
 }
 
 func newFakeRegistry(t *testing.T) *fakeRegistry {
@@ -66,7 +70,7 @@ func newFakeRegistry(t *testing.T) *fakeRegistry {
 	f := &fakeRegistry{records: map[string][]registry.Entity{}, stall: map[string]bool{},
 		revokes: map[string][]chan string{}, notPrivate: map[string]bool{}, heads: map[string]int64{},
 		regions: map[string][]string{}, current: map[string]int{}, noCurrent: map[string]bool{},
-		recordsAt: map[string]string{}}
+		recordsAt: map[string]string{}, endWith: map[string]string{}}
 	t.Cleanup(func() {
 		if n := f.raw.Load(); n != 0 {
 			t.Errorf("🔴 the adapter was shown %d tokens the hub did not issue", n)
@@ -117,12 +121,18 @@ func newFakeRegistry(t *testing.T) *fakeRegistry {
 		}
 		f.revokes[tok] = append(f.revokes[tok], ch)
 		f.regions[tok] = append(f.regions[tok], r.Header.Get("cf-ipcountry")+","+r.Header.Get("cf-region-code")+","+r.Header.Get("x-isuk"))
+		endWith, ends := f.endWith[tok]
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
 		fl := w.(http.Flusher)
 		for _, e := range recs {
 			raw, _ := json.Marshal(map[string]any{"entity": e, "cursor": ""})
 			_, _ = fmt.Fprintf(w, "event: upsert\ndata: %s\n\n", raw)
+		}
+		if ends {
+			_, _ = fmt.Fprintf(w, "event: end\ndata: {\"meta\":{\"reason\":%q}}\n\n", endWith)
+			fl.Flush()
+			return
 		}
 		switch {
 		case stall:
@@ -892,6 +902,11 @@ func TestEveryStreamErrorHasAFallbackReason(t *testing.T) {
 		session.ErrBlockSpent:    "block_spent",
 		session.ErrBlockFull:     "block_cache_full",
 		session.ErrCursorExpired: "cursor_expired",
+		// The adapter's read-hooked end; any other reason is a plain end, as before.
+		&session.EndedError{Reason: "read_hooked"}:                                      "read_hooked",
+		&session.EndedError{Reason: "levels_on"}:                                        "ended",
+		&session.EndedError{Reason: "some_future_reason"}:                               "ended",
+		errors.Join(session.ErrCoolingDown, &session.EndedError{Reason: "read_hooked"}): "read_hooked",
 	} {
 		got := fallbackReason(err)
 		if got != want {
@@ -1269,5 +1284,75 @@ func TestWithWritesOnTheWriteRoutesAreServed(t *testing.T) {
 	if rec := s.call(t, "OPTIONS", notesPath, "", ""); rec.Code != 204 || !strings.Contains(rec.Header().Get("Access-Control-Allow-Methods"), "POST") ||
 		!strings.Contains(rec.Header().Get("Access-Control-Allow-Headers"), "Content-Type") {
 		t.Fatalf("the collection path's preflight: %d %v", rec.Code, rec.Header())
+	}
+}
+
+// READ-HOOKED: the adapter ends a read-hooked collection's private stream `read_hooked` (only the site
+// runs a read hook). A list goes to the site's REST read, with writes off AND cut over, and never
+// serves a record the stream sent before its end; the shadow gets its `source: none`; the keyed get,
+// which has no REST path, is refused 503 read_hooked.
+func TestAReadHookedEndIsTheSitesRESTRead(t *testing.T) {
+	const tok = "civitai_hooked"
+	restBody := `{"items":[{"key":"h-1","data":{"text":"REST-HOOKED-VIEW"},"version":4}],"nextCursor":null}`
+	for _, cutover := range []bool{false, true} {
+		s := newStack(t, true, session.Options{})
+		if cutover {
+			base, _ := url.Parse(newFakeWriteSite(t, 0).srv.URL)
+			s.srv.Writes = &writes.Forwarder{Site: base, Key: []byte("api-test-signing-key-0123456789-abc"), Timeout: 2 * time.Second, Metrics: s.m}
+			s.h = s.srv.Handler()
+		}
+		// What the stream sent before it ended must never be answered.
+		s.reg.records[tok] = []registry.Entity{ent("urn:apps.civitai.com:todo-app/notes/r-h", "UNHOOKED-RAW")}
+		s.reg.endWith[tok] = "read_hooked"
+		s.store.by[tok] = restAnswer{200, restBody}
+		for i := range 2 {
+			g := s.get(t, notesPath, tok)
+			if g.status != 200 || g.ans.Source != "rest" || !strings.Contains(g.body, "REST-HOOKED-VIEW") || strings.Contains(g.body, "UNHOOKED-RAW") {
+				t.Fatalf("cutover=%v read %d: %d %s, want the site's REST answer", cutover, i, g.status, g.body)
+			}
+		}
+		// Both reads: the end itself, then its cooldown, which still names read_hooked.
+		if n := fallbacks(s, "read_hooked"); n != 2 {
+			t.Fatalf("cutover=%v: %v read_hooked fallbacks, want 2", cutover, n)
+		}
+		if n := fallbacks(s, "ended") + fallbacks(s, "cooling_down"); n != 0 {
+			t.Fatalf("cutover=%v: %v counted as ended or cooling_down", cutover, n)
+		}
+		g := s.getRegistryOnly(t, notesPath, tok, "1")
+		if g.status != 200 || g.ans.Source != "none" || g.ans.Reason != "read_hooked" || len(g.ans.Items) != 0 {
+			t.Fatalf("cutover=%v shadow: %d %s, want source none, reason read_hooked", cutover, g.status, g.body)
+		}
+		if cutover {
+			k := s.get(t, notesPath+"/r-h", tok)
+			if k.status != 503 || !strings.Contains(k.body, `"read_hooked"`) || strings.Contains(k.body, "UNHOOKED-RAW") {
+				t.Fatalf("keyed get: %d %s, want 503 read_hooked", k.status, k.body)
+			}
+		}
+	}
+}
+
+// Control: an end naming any other reason is what it was before this reason existed: a plain
+// `ended`, which goes to REST with writes off and is refused 503 cut over.
+func TestAnUnknownEndReasonIsStillEnded(t *testing.T) {
+	const tok = "civitai_otherend"
+	for _, cutover := range []bool{false, true} {
+		s := newStack(t, true, session.Options{})
+		if cutover {
+			base, _ := url.Parse(newFakeWriteSite(t, 0).srv.URL)
+			s.srv.Writes = &writes.Forwarder{Site: base, Key: []byte("api-test-signing-key-0123456789-abc"), Timeout: 2 * time.Second, Metrics: s.m}
+			s.h = s.srv.Handler()
+		}
+		s.reg.endWith[tok] = "read_hooked_v2"
+		s.store.by[tok] = restAnswer{200, `{"items":[],"nextCursor":null}`}
+		g := s.get(t, notesPath, tok)
+		switch {
+		case cutover && (g.status != 503 || !strings.Contains(g.body, `"ended"`)):
+			t.Fatalf("cut over: %d %s, want 503 ended", g.status, g.body)
+		case !cutover && (g.status != 200 || g.ans.Source != "rest" || fallbacks(s, "ended") != 1):
+			t.Fatalf("writes off: %d %s, ended %v; want REST, counted ended", g.status, g.body, fallbacks(s, "ended"))
+		}
+		if fallbacks(s, "read_hooked") != 0 {
+			t.Fatal("another end reason counted as read_hooked")
+		}
 	}
 }

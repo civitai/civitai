@@ -1,8 +1,11 @@
 package config
 
 import (
+	"io/fs"
 	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -250,6 +253,461 @@ func TestLoadServeModelGetAllDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS is off unless set to a true value (DESIGN.md §21.5).
+func TestLoadHomeBlockUserCollectionsDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.HomeBlockServeUserCollections != want {
+			t.Errorf("%q -> %v, want %v", in, c.HomeBlockServeUserCollections, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_HOME_BLOCK is off unless set to a true value (homeBlock.getHomeBlock, DESIGN.md §21).
+func TestLoadServeHomeBlockDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_HOME_BLOCK", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeHomeBlock != want {
+			t.Errorf("FEED_GO_SERVE_HOME_BLOCK=%q -> %v, want %v", in, c.ServeHomeBlock, want)
+		}
+	}
+}
+
+// FEED_GO_REMIX_GALLERY_SERVE_CARDS is off unless set to a true value (DESIGN.md §22).
+func TestLoadRemixGalleryServeCardsDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_REMIX_GALLERY_SERVE_CARDS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.RemixGalleryServeCards != want {
+			t.Errorf("FEED_GO_REMIX_GALLERY_SERVE_CARDS=%q -> %v, want %v", in, c.RemixGalleryServeCards, want)
+		}
+	}
+}
+
+// FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY is off unless set to a true value; on, it reads DATABASE_URL
+// (the primary) and refuses to start without it; off, DATABASE_URL is not read for it (DESIGN.md §25).
+func TestLoadRemixGalleryServeVisibility(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_CACHE_WRITEBACK", "")
+	t.Setenv("DATABASE_URL", "x://primary")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.RemixGalleryServeVisibility != want {
+			t.Errorf("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY=%q -> %v, want %v", in, c.RemixGalleryServeVisibility, want)
+		}
+		if primary := c.PrimaryDatabaseURL == "x://primary"; primary != want {
+			t.Errorf("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY=%q: primary URL %q read %v, want %v", in, c.PrimaryDatabaseURL, primary, want)
+		}
+	}
+	t.Setenv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", "true")
+	t.Setenv("DATABASE_URL", "")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY needs DATABASE_URL") {
+		t.Errorf("on without DATABASE_URL: %v, want the refusal", err)
+	}
+}
+
+// FEED_GO_SERVE_PLACEMENT_SPACE is off unless set to a true value; on, it reads DATABASE_URL (the
+// primary) and refuses to start without it; off, DATABASE_URL is not read for it (DESIGN.md §32).
+func TestLoadServePlacementSpace(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_CACHE_WRITEBACK", "")
+	t.Setenv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", "")
+	t.Setenv("DATABASE_URL", "x://primary")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_PLACEMENT_SPACE", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServePlacementSpace != want {
+			t.Errorf("FEED_GO_SERVE_PLACEMENT_SPACE=%q -> %v, want %v", in, c.ServePlacementSpace, want)
+		}
+		if primary := c.PrimaryDatabaseURL == "x://primary"; primary != want {
+			t.Errorf("FEED_GO_SERVE_PLACEMENT_SPACE=%q: primary URL %q read %v, want %v", in, c.PrimaryDatabaseURL, primary, want)
+		}
+	}
+	t.Setenv("FEED_GO_SERVE_PLACEMENT_SPACE", "true")
+	t.Setenv("DATABASE_URL", "")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_SERVE_PLACEMENT_SPACE needs DATABASE_URL") {
+		t.Errorf("on without DATABASE_URL: %v, want the refusal", err)
+	}
+}
+
+// FEED_GO_PRIMARY_MAX_CONNS is the primary pool's ceiling: unset, zero, negative or junk is 4 (the
+// ceiling before it was configurable); a positive value is used as given (dbpool caps it at 1000).
+func TestLoadPrimaryMaxConns(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for _, tc := range []struct {
+		in   string
+		want int
+	}{{"", 4}, {"0", 4}, {"-3", 4}, {"junk", 4}, {" 9 ", 9}, {"11", 11}, {"1", 1}} {
+		t.Setenv("FEED_GO_PRIMARY_MAX_CONNS", tc.in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.PrimaryMaxConns != tc.want {
+			t.Errorf("FEED_GO_PRIMARY_MAX_CONNS=%q -> %d, want %d", tc.in, c.PrimaryMaxConns, tc.want)
+		}
+	}
+}
+
+// FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK is off unless set to a true value (DESIGN.md §22.5).
+func TestLoadRemixGalleryHostsWriteBackDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.RemixGalleryHostsWriteBack != want {
+			t.Errorf("FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK=%q -> %v, want %v", in, c.RemixGalleryHostsWriteBack, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_COMMENT_SECTION is off unless set to a true value (DESIGN.md §24).
+func TestLoadServeCommentSectionDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_COMMENT_SECTION", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeCommentSection != want {
+			t.Errorf("FEED_GO_SERVE_COMMENT_SECTION=%q -> %v, want %v", in, c.ServeCommentSection, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_USER_CREATOR is off unless set to a true value (DESIGN.md §26).
+func TestLoadServeUserCreatorDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_USER_CREATOR", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeUserCreator != want {
+			t.Errorf("FEED_GO_SERVE_USER_CREATOR=%q -> %v, want %v", in, c.ServeUserCreator, want)
+		}
+	}
+}
+
+// FEED_GO_USER_CREATOR_SERVE_SSR is off unless set to a true value, and apart from the public route's
+// FEED_GO_SERVE_USER_CREATOR (DESIGN.md §26.5).
+func TestLoadUserCreatorServeSSRDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_SERVE_USER_CREATOR", "true")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_USER_CREATOR_SERVE_SSR", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.UserCreatorServeSSR != want {
+			t.Errorf("FEED_GO_USER_CREATOR_SERVE_SSR=%q -> %v, want %v", in, c.UserCreatorServeSSR, want)
+		}
+	}
+}
+
+// FEED_GO_HIDDEN_PREFS_SERVE_SSR is off unless set to a true value (DESIGN.md §27).
+func TestLoadHiddenPrefsServeSSRDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_HIDDEN_PREFS_SERVE_SSR", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.HiddenPrefsServeSSR != want {
+			t.Errorf("FEED_GO_HIDDEN_PREFS_SERVE_SSR=%q -> %v, want %v", in, c.HiddenPrefsServeSSR, want)
+		}
+	}
+}
+
+// FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN is off unless set to a true value, and apart from
+// FEED_GO_RESOURCE_SELECT_SERVE (DESIGN.md §23.6).
+func TestLoadResourceSelectServeOfficialPinDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_RESOURCE_SELECT_SERVE", "true")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ResourceSelectServeOfficialPin != want || !c.ResourceSelectServe {
+			t.Errorf("FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN=%q -> %v (route %v), want %v", in, c.ResourceSelectServeOfficialPin, c.ResourceSelectServe, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_STORYLINE_POSTS is off unless set to a true value (DESIGN.md §29).
+func TestLoadServeStorylinePostsDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_STORYLINE_POSTS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeStorylinePosts != want {
+			t.Errorf("FEED_GO_SERVE_STORYLINE_POSTS=%q -> %v, want %v", in, c.ServeStorylinePosts, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_ENGAGED_MODELS is off unless set to a true value (DESIGN.md §33).
+func TestLoadServeEngagedModelsDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_ENGAGED_MODELS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeEngagedModels != want {
+			t.Errorf("FEED_GO_SERVE_ENGAGED_MODELS=%q -> %v, want %v", in, c.ServeEngagedModels, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_DONATION_GOAL is off unless set to a true value (DESIGN.md §34).
+func TestLoadServeDonationGoalDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_DONATION_GOAL", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeDonationGoal != want {
+			t.Errorf("FEED_GO_SERVE_DONATION_GOAL=%q -> %v, want %v", in, c.ServeDonationGoal, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_GENERATION_DATA is off unless set to a true value (DESIGN.md §36).
+func TestLoadServeGenerationDataDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_GENERATION_DATA", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeGenerationData != want {
+			t.Errorf("FEED_GO_SERVE_GENERATION_DATA=%q -> %v, want %v", in, c.ServeGenerationData, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_ACTIVE_SALES is off unless set to a true value (DESIGN.md §28).
+func TestLoadServeActiveSalesDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_ACTIVE_SALES", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeActiveSales != want {
+			t.Errorf("FEED_GO_SERVE_ACTIVE_SALES=%q -> %v, want %v", in, c.ServeActiveSales, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_CHECK_NOTIFICATIONS is off unless set to a true value (DESIGN.md §35).
+func TestLoadServeCheckNotificationsDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_CHECK_NOTIFICATIONS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeCheckNotifications != want {
+			t.Errorf("FEED_GO_SERVE_CHECK_NOTIFICATIONS=%q -> %v, want %v", in, c.ServeCheckNotifications, want)
+		}
+	}
+}
+
+// NOTIFICATIONS_ENDPOINT and NOTIFICATIONS_TOKEN are read under the Node app's names, as they are; unset
+// they are empty (the route is then unconfigured, never a default endpoint).
+func TestLoadNotificationsEndpointAndToken(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("NOTIFICATIONS_ENDPOINT", "")
+	t.Setenv("NOTIFICATIONS_TOKEN", "")
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.NotificationsEndpoint != "" || c.NotificationsToken != "" {
+		t.Errorf("unset: endpoint %q, token set %v; want both empty", c.NotificationsEndpoint, c.NotificationsToken != "")
+	}
+	t.Setenv("NOTIFICATIONS_ENDPOINT", "http://notifications.test/")
+	t.Setenv("NOTIFICATIONS_TOKEN", "tok-1")
+	if c, err = Load(); err != nil {
+		t.Fatal(err)
+	}
+	if c.NotificationsEndpoint != "http://notifications.test/" || c.NotificationsToken != "tok-1" {
+		t.Errorf("set: endpoint %q, token %q; want them as they are", c.NotificationsEndpoint, c.NotificationsToken)
+	}
+}
+
+// NOTIFICATIONS_TOKEN (the notification service's shared producer token, which can write) has one
+// reader: main.go hands it to checknotifications.NewCountClient, whose client only ever sends the
+// count. A new reader of Config.NotificationsToken anywhere in the module, or the wiring moved, fails
+// here: decide it may hold the token first, then list it.
+func TestNotificationsTokenReadersLedger(t *testing.T) {
+	root := filepath.Join("..", "..") // the feed-go module
+	reader := regexp.MustCompile(`\.NotificationsToken\b`)
+	got := map[string]int{}
+	files := 0
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && (d.Name() == "testdata" || d.Name() == "vendor") {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		b, err := os.ReadFile(path) //nolint:gosec // G304: a Go source file of this module, from WalkDir
+		if err != nil {
+			return err
+		}
+		files++
+		if n := len(reader.FindAll(b, -1)); n > 0 {
+			rel, _ := filepath.Rel(root, path)
+			got[filepath.ToSlash(rel)] = n
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Positive control: the walk saw the module.
+	if files < 50 {
+		t.Fatalf("walked %d Go files under %s, want the module", files, root)
+	}
+	if want := map[string]int{"cmd/feed-go/main.go": 1}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Config.NotificationsToken readers %v, want %v (the count client's wiring only)", got, want)
+	}
+}
+
+// FEED_GO_SERVE_VOTABLE_TAGS is off unless set to a true value (DESIGN.md §31).
+func TestLoadServeVotableTagsDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_VOTABLE_TAGS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeVotableTags != want {
+			t.Errorf("FEED_GO_SERVE_VOTABLE_TAGS=%q -> %v, want %v", in, c.ServeVotableTags, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_STICKER_PLACEMENTS is off unless set to a true value (DESIGN.md §30).
+func TestLoadServeStickerPlacementsDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_STICKER_PLACEMENTS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeStickerPlacements != want {
+			t.Errorf("FEED_GO_SERVE_STICKER_PLACEMENTS=%q -> %v, want %v", in, c.ServeStickerPlacements, want)
+		}
+	}
+}
+
+// FEED_GO_RESOURCE_SELECT_SERVE is off unless set to a true value (DESIGN.md §23).
+func TestLoadResourceSelectServeDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_RESOURCE_SELECT_SERVE", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ResourceSelectServe != want {
+			t.Errorf("FEED_GO_RESOURCE_SELECT_SERVE=%q -> %v, want %v", in, c.ResourceSelectServe, want)
+		}
+	}
+}
+
 func TestLoadGetAllServeHidePaidDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
 		t.Setenv(k, "x://"+k)
@@ -301,6 +759,9 @@ func TestLoadGetAllServeNewCreatorsPublishedRangeDefaultsOff(t *testing.T) {
 		// TestPersonalLeadHiddenMissNeedsThePrimaryPool.
 		{"FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED", func(c *Config) bool { return c.GetAllServePersonalLeadFailed }},
 		{"FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", func(c *Config) bool { return c.GetAllServeInputPoiMinorOnly }},
+		{"FEED_GO_GETALL_SERVE_PRICE", func(c *Config) bool { return c.GetAllServePrice }},
+		{"FEED_GO_GETALL_SERVE_PENDING_HELD", func(c *Config) bool { return c.GetAllServePendingHeld }},
+		{"FEED_GO_GETALL_HANDBACK_PENDING_HELD", func(c *Config) bool { return c.GetAllHandBackPendingHeld }},
 		{"FEED_GO_GETALL_SERVE_LEVEL_ABSENT", func(c *Config) bool { return c.GetAllServeLevelAbsent }},
 		{"FEED_GO_GETALL_NULL_PARITY", func(c *Config) bool { return c.GetAllNullParity }},
 	}
@@ -645,11 +1106,15 @@ func TestLoadHandBackSwitchesDefaultOff(t *testing.T) {
 		"FEED_GO_INFINITE_SERVE_USERNAME_MISS",
 		"FEED_GO_INFINITE_ANSWER_INPUT_SORT",
 		"FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT",
+		"FEED_GO_INFINITE_SERVE_CREDENTIAL",
+		"FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS",
+		"FEED_GO_GETALL_SERVE_CREDENTIAL",
 	}
 	read := func(c *Config) []bool {
 		return []bool{c.InfiniteAnswerFeedUnavailableNoTime, c.InfiniteServeCollectionContributor, c.V1ImagesIgnoreUnknownKeys,
 			c.InfiniteAnswerFeedRefused, c.InfiniteServeUsernameMiss, c.InfiniteAnswerInputSort,
-			c.InfiniteServeIncludeMetaSelect}
+			c.InfiniteServeIncludeMetaSelect, c.InfiniteServeCredential, c.InfiniteServeCredentialPaths,
+			c.GetAllServeCredential}
 	}
 	for _, n := range names {
 		t.Setenv(n, "")
@@ -808,9 +1273,13 @@ func TestLoadInfiniteInputPortsDefaultOff(t *testing.T) {
 		"FEED_GO_INFINITE_SERVE_INPUT_HIDDEN":             func(c *Config) bool { return c.InfiniteServeInputHidden },
 		"FEED_GO_INFINITE_SERVE_INPUT_IMAGE_ID":           func(c *Config) bool { return c.InfiniteServeInputImageID },
 		"FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY":        func(c *Config) bool { return c.InfiniteServeInputUnknownKey },
+		"FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR":        func(c *Config) bool { return c.InfiniteServeInputNextCursor },
+		"FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS":          func(c *Config) bool { return c.InfiniteServeInputWithTags },
+		"FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS":        func(c *Config) bool { return c.InfiniteServeInputClientKeys },
+		"FEED_GO_INFINITE_NULL_PARITY":                    func(c *Config) bool { return c.InfiniteNullParity },
 	}
-	if len(ports) != 7 {
-		t.Fatalf("%d ports, want 7", len(ports))
+	if len(ports) != 11 {
+		t.Fatalf("%d ports, want 11", len(ports))
 	}
 	for name, get := range ports {
 		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {

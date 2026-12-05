@@ -21,6 +21,7 @@ import type {
   UpsertCosmeticShopSectionInput,
 } from '~/server/schema/cosmetic-shop.schema';
 import { showErrorNotification } from '~/utils/notifications';
+import { refreshHeldCosmetics } from '~/components/Cosmetics/cosmetics.util';
 import { trpc } from '~/utils/trpc';
 import { useMutateUserSettings } from '~/components/UserSettings/hooks';
 
@@ -190,12 +191,8 @@ export const useMutateCosmeticShop = () => {
     // A pack's amount due depends on what the buyer owns, so a purchase changes it.
     await queryUtils.creatorShop.getPack.invalidate();
     await queryUtils.userProfile.get.invalidate();
-    await queryUtils.user.getCosmetics.invalidate();
+    await refreshHeldCosmetics(queryUtils);
     await queryUtils.cosmetic.getStickerBalances.invalidate();
-    // An event hat bought from its event page shows up in "Your hats" there.
-    await queryUtils.event.getMyHats.invalidate();
-    // A bought event hat is a sticker to place, and may settle the buyer's team.
-    void queryUtils.hatTurf.getMyStickerHats.invalidate();
     if (currentUser?.id) {
       await queryUtils.user.getCreator.invalidate({
         id: currentUser.id,
@@ -267,8 +264,11 @@ export const useMutateCosmeticShop = () => {
   // hold and report it, so the caller never offers to sell it again.
   const handlePurchaseShopItemMutation = async (data: PurchaseCosmeticShopItemInput) => {
     try {
-      return await withPurchaseIntentKey(data.shopItemId, data.idempotencyKey, (idempotencyKey) =>
-        purchaseShopItemMutation.mutateAsync({ ...data, idempotencyKey })
+      return await withPurchaseIntentKey(
+        data.shopItemId,
+        data.idempotencyKey,
+        (idempotencyKey) => purchaseShopItemMutation.mutateAsync({ ...data, idempotencyKey }),
+        data.payWith
       );
     } catch (error) {
       if (!isPurchaseAlreadyCompleted(error)) throw error;

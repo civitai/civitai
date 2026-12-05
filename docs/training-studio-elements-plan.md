@@ -12,9 +12,12 @@ app's Mantine theme.
 Decisions (Luis, 2026-11-18):
 
 - Convert as much of the UI as possible to Elements. There is no retheme-first stage.
-- Where the kit has no element, build our own on the kit's authoring base (`CivitaiElement` and the
-  `--civitai-*` tokens). These live in a Studio-owned module, not inside `@civitai/components`: the kit
-  keeps app-specific elements out of its size-budgeted bundles.
+- Where the kit has no element, a **generic** one goes into the kit by PR (Koen, 2026-11-25; this
+  replaces the 11-18 rule that kept them in a Studio-owned module). Only app-specific elements, such as
+  the loss graph, stay Studio-owned, because the kit keeps those out of its size-budgeted bundles. Until a
+  kit release ships the contributed ones, the Studio uses its own copies in `src/lib/elements/`
+  (`studio-chip-group`, `studio-icon-button`, `studio-popover`), proposed to the kit as
+  `civitai-chip-group`, `civitai-icon-button` and `civitai-popover`.
 - Reference look: the main app's Mantine UI, the generator and model pages in particular.
 
 ## Existing systems
@@ -104,7 +107,7 @@ Measured on the Select step (Media, Type and Engine rows, Continue button):
 | tooltip | 3 | `civitai-tooltip` |
 | toggle | 2 | `civitai-switch` |
 | select | 2 | `civitai-select` |
-| popover | 2 | **Studio-owned element** (no kit equivalent) |
+| popover | 2 | `civitai-popover` once the kit ships it; `studio-popover` until then |
 | table | 1 | `civitai-table` |
 | slider | 1 | `civitai-slider` |
 | dropdown-menu | 1 | `civitai-menu`, `civitai-menu-item` |
@@ -123,11 +126,14 @@ the embed as well as the standalone app.
 
 0. This plan and the Select-step spike: the Media, Type and Engine rows and the Continue button.
 1. The rest of the Select step and the shared shell: page header, stepper, summary panel, alerts.
-2. Data step (uploads, label editor, tag management), with the first Studio-owned popover
-   (`studio-popover`, a native `popover` panel) for "Set repeats".
+2. Data step (uploads, label editor, tag management), with a popover (`studio-popover`, a native
+   `popover` panel, interim until `civitai-popover` ships) for "Set repeats".
 3. Review step (parameter form, prices, confirm dialogs).
 4. Run detail and My trainings (loss graph as the first Studio-owned element, epoch media cards).
 5. Drop the remaining `@civitai/ui` imports from the Studio.
+6. Once a kit release ships `civitai-chip-group`, `civitai-icon-button` and `civitai-popover`: bump
+   `@civitai/components`, swap each `studio-*` tag for its `civitai-*` element (both screen copies), and
+   delete those three files from `src/lib/elements/`.
 
 ### The flag
 
@@ -159,15 +165,26 @@ Still to convert:
 | Component | Used by (Elements path) | Today | Kit / Studio target |
 |---|---|---|---|
 | `routes/TrainingFlow.svelte` (unfinished-draft banner) | the flow shell, step 1 | `@civitai/ui` `Button` for Discard/Resume, unflagged (the Exit button beside it is already flagged) | `civitai-button` |
-| `lib/components/BlueFirstToggle.svelte` | `ReviewStepElements`, and `BlueFirstNote` on every flagged spend screen when the host locks the paid account | `@civitai/ui` `Checkbox` | `civitai-checkbox`, as `AppHeaderElements` does; its string `label` drops the blue-coloured "Blue" |
 | `routes/TagEditor.svelte` | `DataStepElements`, `LabelEditorModalElements` | `@civitai/ui` `Textarea` + `Button`, hand-written tag chips with a native remove button | `civitai-textarea`, `civitai-button`; chips onto `civitai-badge` or a Studio chip element. The keydown commit, Firefox auto-height (`bind:ref`) and blur-commit need re-checking against the shadow-root field. |
 | `lib/components/ReviewStatusPanel.svelte` | `RunDetailElements` | `@civitai/ui` `Button` (support link, new tab), hand-written panel | `civitai-card`; the link stays an `<a>` styled like a kit button (no `target` on `civitai-button`). |
 | `routes/RepeatsStepper.svelte` | `DataStepElements`, `LabelEditorModalElements` | hand-written −/number/+ stepper | `civitai-number-input` (integers only, so its keystroke write-back is harmless) |
-| `lib/components/RunStateBadge.svelte` | `MyTrainingsElements`, `RunDetailElements` | hand-written pill with per-state Tailwind (`RUN_STATE_BADGE`) | `civitai-badge` (`light`, `color` from `info`/`success`/`warning`/`error`); the badge has no dot, so the pulsing training dot stays in the default slot or goes |
-| `lib/components/RatingBadge.svelte` | `RunDetailElements`, `EditPairCardElements`, `LabelEditorModalElements` | hand-written pill | `civitai-badge` |
 | `lib/components/SampleViewer.svelte` | `RunDetailElements` | native close / zoom / copy-prompt buttons (the loader is already flagged) | `studio-icon-button` |
 | `lib/components/TrainingTrace.svelte`, `SampleImage.svelte` | `RunDetailElements` | hand-written panel and tile chrome | `civitai-card` / `civitai-media-card`, decided with the run page's remaining chrome |
-| `lib/components/BlueFirstNote.svelte` | Select, Review, run page, Create dialog | plain text | no kit equivalent needed; it is copy (its toggle is listed above) |
+| `lib/components/BlueFirstNote.svelte` | Select, Review, run page, Create dialog | plain text | no kit equivalent needed; it is copy (its toggle is converted, below) |
+
+Converted since (a flagged branch inside the shared file; flag-off keeps the old markup):
+
+- `RunStateBadge` renders `civitai-badge`, filled because the kit's light success text is unreadable on
+  the dark theme. My trainings' grid cards use it too, in place of their own translucent pill.
+- `RatingBadge` renders the kit's `civitai-rating-badge`, so ratings are coloured as on the site
+  (PG-13 warning, R and X error).
+- `BlueFirstToggle` renders `civitai-checkbox`, so its label loses the blue-coloured "Blue".
+
+Kit gaps these expose, to raise in `civitai/civitai-app-starters` alongside the `studio-*` elements:
+
+- `civitai-rating-badge` has no `xxx` rating; it shows an unknown value verbatim and unstyled. The Studio
+  passes the label `XXX` and colours it like `x` inline until the kit adds it.
+- `civitai-badge` has no neutral intent, so "Not reviewed in time" recolours the badge's primary to grey.
 
 `GradientTile` and `SampleGrid` have no kit equivalent and only draw placeholders. `HelpTip` is used by
 the old copies only. The `studio-*` elements (`studio-chip-group`, `studio-icon-button`,

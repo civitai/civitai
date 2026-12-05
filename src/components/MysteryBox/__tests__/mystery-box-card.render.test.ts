@@ -73,7 +73,7 @@ vi.mock('~/components/Events/events.utils', async (importOriginal) => ({
   useTeamColor: () => () => '#339af0',
 }));
 
-import { MysteryBoxCard } from '../MysteryBoxCard';
+import { MysteryBoxCard, MysteryBoxPackCard } from '../MysteryBoxCard';
 import { TeamHatShelf } from '~/components/Events/ScoredEvent/TeamHatShelf';
 import { MyEventHats } from '~/components/Events/ScoredEvent/MyEventHats';
 import type { MysteryBoxView } from '../mystery-box.utils';
@@ -94,7 +94,13 @@ const box = (overrides: Partial<MysteryBoxView> = {}): MysteryBoxView => ({
   version: 3,
   team: 'Blue',
   art: null,
-  listing: { shopItemId: 42, title: 'Birthday Box', unitAmount: 500, availableTo: null },
+  listing: {
+    shopItemId: 42,
+    title: 'Birthday Box',
+    unitAmount: 500,
+    availableTo: null,
+    dailyBlue: null,
+  },
   packListing: null,
   tiers: [{ id: 7, key: 'common', name: 'Common', color: null, weight: 1, sortOrder: 0 }],
   contents: [content(1), content(2)],
@@ -136,6 +142,39 @@ describe('MysteryBoxCard', () => {
     expect(triggeredStart()).toBe('buy');
   });
 
+  describe('the daily Blue box', () => {
+    const blueBox = (usedToday: boolean) =>
+      box({ listing: { ...box().listing!, dailyBlue: { usedToday } } });
+    const card = (view: MysteryBoxView) =>
+      render(React.createElement(MysteryBoxCard, { source: { event: 'e' }, view, color: '#000' }));
+
+    it('offers Buy with Blue (1/day) beside Buy and open, ready to buy in Blue', async () => {
+      await card(blueBox(false));
+
+      expect(byTestId('box-card-buy')).not.toBeNull();
+      expect(byTestId('box-card-blue-used')).toBeNull();
+      const blue = byTestId('box-card-buy-blue') as HTMLButtonElement;
+      expect(blue.textContent).toBe('Buy with Blue (1/day)');
+      await act(async () => blue.click());
+      expect(triggeredStart()).toBe('buyBlue');
+    });
+
+    it("says Come back tomorrow once today's is used", async () => {
+      await card(blueBox(true));
+
+      expect(byTestId('box-card-buy-blue')).toBeNull();
+      expect(byTestId('box-card-blue-used')?.textContent).toBe('Come back tomorrow');
+      expect(byTestId('box-card-buy')).not.toBeNull();
+    });
+
+    it('offers no Blue on a listing that does not sell the daily Blue box', async () => {
+      await card(box());
+
+      expect(byTestId('box-card-buy-blue')).toBeNull();
+      expect(byTestId('box-card-blue-used')).toBeNull();
+    });
+  });
+
   it('offers Open your box first when one is held', async () => {
     await render(
       React.createElement(MysteryBoxCard, {
@@ -173,6 +212,35 @@ describe('MysteryBoxCard', () => {
     expect(container.textContent).toContain('2 / 2 collected');
     expect(byTestId('box-card-buy')).toBeNull();
     expect(byTestId('box-card-open')).toBeNull();
+  });
+});
+
+describe('MysteryBoxPackCard', () => {
+  const pack = {
+    shopItemId: 43,
+    title: 'Birthday Box 10-pack',
+    unitAmount: 4500,
+    availableTo: null,
+    size: 10,
+    guaranteedTierIds: [7],
+  };
+  const artSrc = () =>
+    byTestId('mystery-box-pack-card')?.querySelector('img')?.getAttribute('data-src') ?? '';
+
+  it("draws the pack pile, and the box's own art when there is none", async () => {
+    const art = { closed: 'box-closed-id' };
+    const view = (packArt?: { closed: string }) =>
+      React.createElement(MysteryBoxPackCard, {
+        source: { event: 'e' },
+        view: box({ art, packListing: pack, packArt }),
+        color: '#000',
+      });
+
+    await render(view({ closed: 'pile-closed-id' }));
+    expect(artSrc()).toContain('pile-closed-id');
+
+    await render(view());
+    expect(artSrc()).toContain('box-closed-id');
   });
 });
 

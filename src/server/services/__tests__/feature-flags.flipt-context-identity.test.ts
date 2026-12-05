@@ -46,7 +46,7 @@ describe('the full feature-flag compute and its Flipt context', () => {
     expect(evals.length).toBeGreaterThan(20);
     const [first] = evals;
     expect(Object.isFrozen(first.context)).toBe(true);
-    expect(first.context).toEqual(buildFliptContext(u));
+    expect(first.context).toEqual(buildFliptContext(u, 'civitai.com'));
     for (const e of evals) {
       expect(e.context).toBe(first.context);
       expect(e.entityId).toBe(id);

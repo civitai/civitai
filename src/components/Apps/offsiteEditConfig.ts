@@ -21,7 +21,12 @@ import type { OffsiteContentRating } from '~/server/schema/blocks/offsite-listin
  */
 
 /** One prefill asset (icon/cover) — its imageId + an edge-resolved preview URL. */
-export type EditAsset = { imageId: number | null; url: string | null };
+export type EditAsset = {
+  imageId: number | null;
+  url: string | null;
+  /** A video cover's playable rendition (`url` is its still); absent/null otherwise. */
+  videoUrl?: string | null;
+};
 
 /**
  * The civitai.red icon / cover overrides as the editor reads them; `available: false` while the

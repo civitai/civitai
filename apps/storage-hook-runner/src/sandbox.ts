@@ -106,6 +106,23 @@ export type SandboxOutput = EvaluateOutput & {
 export class SandboxDisposeError extends Error {}
 
 /**
+ * Disposes every live handle, newest first, trying each even after one throws. Returns false when
+ * any dispose threw: the caller reports that as a SandboxDisposeError (a runner fault).
+ */
+export function disposeAll(handles: QuickJSHandle[]): boolean {
+  let ok = true;
+  for (let i = handles.length - 1; i >= 0; i--) {
+    const h = handles[i];
+    try {
+      if (h.alive) h.dispose();
+    } catch {
+      ok = false;
+    }
+  }
+  return ok;
+}
+
+/**
  * The trusted setup that runs before any author code (the engine checker, the prelude) failed.
  * A RUNNER fault, like SandboxDisposeError: never classified as the author's `error`.
  */
@@ -259,13 +276,7 @@ export function evaluateOn<R>(
   } finally {
     // A disposal failure (for example an assertion on leaked objects) also leaves the instance
     // in an unknown state.
-    for (const h of handles.reverse()) {
-      try {
-        if (h.alive) h.dispose();
-      } catch {
-        disposeFailed = true;
-      }
-    }
+    if (!disposeAll(handles)) disposeFailed = true;
     try {
       ctx.dispose();
       rt.dispose();

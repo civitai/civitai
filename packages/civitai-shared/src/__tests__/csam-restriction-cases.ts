@@ -38,6 +38,62 @@ CREATE TABLE "ImageCdnAccess" (url text PRIMARY KEY, state text NOT NULL, "denie
 CREATE TABLE "ImageCdnShopTakedown" (url text, "shopItemId" int, "userId" int);
 `;
 
+/** The same tables for a suite that brings its own schema: each created where it is missing, and
+ *  the columns the rule reads added where the suite's own table lacks them. */
+export const WITHHELD_RULE_TABLES_SQL = `
+CREATE TABLE IF NOT EXISTS "PostText" (id INTEGER PRIMARY KEY, "postId" INTEGER NOT NULL, "csamHeld" BOOLEAN NOT NULL DEFAULT false);
+ALTER TABLE "PostText" ADD COLUMN IF NOT EXISTS "postId" INTEGER NOT NULL, ADD COLUMN IF NOT EXISTS "csamHeld" BOOLEAN NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS "Article" (id INTEGER PRIMARY KEY, "coverId" INTEGER, "bannerId" INTEGER);
+ALTER TABLE "Article" ADD COLUMN IF NOT EXISTS "coverId" INTEGER, ADD COLUMN IF NOT EXISTS "bannerId" INTEGER;
+CREATE TABLE IF NOT EXISTS "ImageConnection" ("imageId" INTEGER NOT NULL, "entityId" INTEGER NOT NULL, "entityType" TEXT NOT NULL);
+ALTER TABLE "ImageConnection" ADD COLUMN IF NOT EXISTS "imageId" INTEGER NOT NULL, ADD COLUMN IF NOT EXISTS "entityId" INTEGER NOT NULL, ADD COLUMN IF NOT EXISTS "entityType" TEXT NOT NULL;
+CREATE TABLE IF NOT EXISTS "ServiceOffering" (id INTEGER PRIMARY KEY, "coverImageId" INTEGER);
+ALTER TABLE "ServiceOffering" ADD COLUMN IF NOT EXISTS "coverImageId" INTEGER;
+CREATE TABLE IF NOT EXISTS "UserProfile" ("userId" INTEGER PRIMARY KEY, "coverImageId" INTEGER, "sfwCoverImageId" INTEGER);
+ALTER TABLE "UserProfile" ADD COLUMN IF NOT EXISTS "userId" INTEGER, ADD COLUMN IF NOT EXISTS "coverImageId" INTEGER, ADD COLUMN IF NOT EXISTS "sfwCoverImageId" INTEGER;
+CREATE TABLE IF NOT EXISTS "EntityModeration" ("entityType" TEXT NOT NULL, "entityId" INTEGER NOT NULL, status TEXT NOT NULL, "triggeredLabels" TEXT[] NOT NULL DEFAULT '{}', result JSONB);
+ALTER TABLE "EntityModeration" ADD COLUMN IF NOT EXISTS "entityType" TEXT NOT NULL, ADD COLUMN IF NOT EXISTS "entityId" INTEGER NOT NULL, ADD COLUMN IF NOT EXISTS status TEXT NOT NULL, ADD COLUMN IF NOT EXISTS "triggeredLabels" TEXT[] NOT NULL DEFAULT '{}', ADD COLUMN IF NOT EXISTS result JSONB;
+CREATE TABLE IF NOT EXISTS "Post" (id int PRIMARY KEY, metadata jsonb, "modelVersionId" int, "userId" int, "publishedAt" timestamp);
+ALTER TABLE "Post" ADD COLUMN IF NOT EXISTS metadata jsonb, ADD COLUMN IF NOT EXISTS "modelVersionId" int, ADD COLUMN IF NOT EXISTS "userId" int, ADD COLUMN IF NOT EXISTS "publishedAt" timestamp;
+CREATE TABLE IF NOT EXISTS "ModelVersion" (id int PRIMARY KEY, meta jsonb, "modelId" int);
+ALTER TABLE "ModelVersion" ADD COLUMN IF NOT EXISTS meta jsonb, ADD COLUMN IF NOT EXISTS "modelId" int;
+CREATE TABLE IF NOT EXISTS "Model" (id int PRIMARY KEY, meta jsonb);
+ALTER TABLE "Model" ADD COLUMN IF NOT EXISTS meta jsonb;
+CREATE TABLE IF NOT EXISTS "User" (id int PRIMARY KEY, meta jsonb);
+ALTER TABLE "User" ADD COLUMN IF NOT EXISTS meta jsonb;
+CREATE TABLE IF NOT EXISTS "ImageCdnModeratorDelete" ("imageId" int PRIMARY KEY, url text, "userId" int, "csamReview" boolean);
+ALTER TABLE "ImageCdnModeratorDelete" ADD COLUMN IF NOT EXISTS "imageId" int, ADD COLUMN IF NOT EXISTS url text, ADD COLUMN IF NOT EXISTS "userId" int, ADD COLUMN IF NOT EXISTS "csamReview" boolean;
+CREATE TABLE IF NOT EXISTS "BlockedImage" (hash bigint, reason text);
+ALTER TABLE "BlockedImage" ADD COLUMN IF NOT EXISTS hash bigint, ADD COLUMN IF NOT EXISTS reason text;
+CREATE TABLE IF NOT EXISTS "ScanLabelItem" (id int PRIMARY KEY, "imageId" int, "voidReason" text);
+ALTER TABLE "ScanLabelItem" ADD COLUMN IF NOT EXISTS "imageId" int, ADD COLUMN IF NOT EXISTS "voidReason" text;
+CREATE TABLE IF NOT EXISTS "ScanLabelFlag" ("itemId" int, snapshot jsonb);
+ALTER TABLE "ScanLabelFlag" ADD COLUMN IF NOT EXISTS "itemId" int, ADD COLUMN IF NOT EXISTS snapshot jsonb;
+CREATE TABLE IF NOT EXISTS "ScanLabelVote" ("itemId" int, reason text);
+ALTER TABLE "ScanLabelVote" ADD COLUMN IF NOT EXISTS "itemId" int, ADD COLUMN IF NOT EXISTS reason text;
+CREATE TABLE IF NOT EXISTS "CsamReport" (id serial PRIMARY KEY, "userId" int, details jsonb, images jsonb, "reportSentAt" timestamp);
+ALTER TABLE "CsamReport" ADD COLUMN IF NOT EXISTS "userId" int, ADD COLUMN IF NOT EXISTS details jsonb, ADD COLUMN IF NOT EXISTS images jsonb, ADD COLUMN IF NOT EXISTS "reportSentAt" timestamp;
+CREATE TABLE IF NOT EXISTS "TextScanHold" (id SERIAL PRIMARY KEY, "entityType" TEXT NOT NULL, "entityId" INTEGER NOT NULL, label TEXT NOT NULL, status TEXT NOT NULL, "textHash" TEXT, meta JSONB);
+ALTER TABLE "TextScanHold" ADD COLUMN IF NOT EXISTS "entityType" TEXT NOT NULL, ADD COLUMN IF NOT EXISTS "entityId" INTEGER NOT NULL, ADD COLUMN IF NOT EXISTS label TEXT NOT NULL, ADD COLUMN IF NOT EXISTS status TEXT NOT NULL, ADD COLUMN IF NOT EXISTS "textHash" TEXT, ADD COLUMN IF NOT EXISTS meta JSONB;
+CREATE TABLE IF NOT EXISTS "TagsOnImageDetails" ("imageId" int, "tagId" int, disabled boolean NOT NULL DEFAULT false);
+ALTER TABLE "TagsOnImageDetails" ADD COLUMN IF NOT EXISTS "imageId" int, ADD COLUMN IF NOT EXISTS "tagId" int, ADD COLUMN IF NOT EXISTS disabled boolean NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS "ImageCdnAccess" (url text PRIMARY KEY, state text NOT NULL, "deniedAt" timestamptz NOT NULL DEFAULT now(), "retractedAt" timestamptz DEFAULT now());
+ALTER TABLE "ImageCdnAccess" ADD COLUMN IF NOT EXISTS url text, ADD COLUMN IF NOT EXISTS state text NOT NULL, ADD COLUMN IF NOT EXISTS "deniedAt" timestamptz NOT NULL DEFAULT now(), ADD COLUMN IF NOT EXISTS "retractedAt" timestamptz DEFAULT now();
+CREATE TABLE IF NOT EXISTS "ImageCdnShopTakedown" (url text, "shopItemId" int, "userId" int);
+ALTER TABLE "ImageCdnShopTakedown" ADD COLUMN IF NOT EXISTS url text, ADD COLUMN IF NOT EXISTS "shopItemId" int, ADD COLUMN IF NOT EXISTS "userId" int;
+ALTER TABLE IF EXISTS "Image" ADD COLUMN IF NOT EXISTS url text, ADD COLUMN IF NOT EXISTS "pHash" bigint;
+`;
+
+/** `WITHHELD_RULE_TABLES_SQL` for a suite whose "Image" exists already, with one url per row unless
+ *  a test sets one, so no row is another's url sibling. */
+export const WITHHELD_RULE_ON_IMAGE_SQL = `
+${WITHHELD_RULE_TABLES_SQL}
+CREATE FUNCTION image_default_url() RETURNS trigger LANGUAGE plpgsql AS $$
+  BEGIN NEW.url := COALESCE(NEW.url, 'img-' || NEW.id); RETURN NEW; END $$;
+CREATE TRIGGER image_default_url BEFORE INSERT ON "Image"
+  FOR EACH ROW EXECUTE FUNCTION image_default_url();
+`;
+
 /** The whole withheld rule over an empty "Image", for a suite that only needs nothing withheld. */
 export const NOTHING_WITHHELD_SQL = `
 ${CSAM_LINK_TABLES_SQL}

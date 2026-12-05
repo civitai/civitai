@@ -358,6 +358,7 @@ const NOT_A_USE: Record<string, string> = {
   caption: 'its storyline caption',
   trackLyrics: 'its lyrics, when it is a song',
   track: 'its cover and genre, when it is a song',
+  generatedOutput: 'the generator output it was posted from',
 };
 
 describe('IMAGE_USES', () => {

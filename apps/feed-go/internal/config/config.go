@@ -72,6 +72,10 @@ type Config struct {
 	EvalCaptureServeRate, EvalCaptureShadowRate float64
 	// Eval is eval mode (FEED_GO_EVAL_MODE, FEED_GO_EVAL_NOW; LoadEval, DESIGN.md §19.7). Off by default.
 	Eval Eval
+	// EvalForcedOff is the environment names of the switches eval mode turned off because each needs the
+	// primary database or the key-miss fill, which eval mode never opens or wires (Load; evalforce.go).
+	// Empty outside eval mode. run() adds V1Models' (ForceEvalOffV1Models) when it logs them.
+	EvalForcedOff []string
 	// PrioritizedVersionCache is FEED_GO_PRIORITIZED_VERSION_CACHE (default off, as in production):
 	// mirrors `use-model-version-cache-for-images`. On, image.getInfinite's prioritizedUserIds requests
 	// on the Postgres path fall back (the cache-ordered branch is not ported).
@@ -100,6 +104,95 @@ type Config struct {
 	// route (`/api/trpc/model.getAll`). Off, every request there is the `model-getall-off` fallback,
 	// proxied to the Node app unchanged.
 	ServeModelGetAll bool
+	// ServeHomeBlock is FEED_GO_SERVE_HOME_BLOCK (default off): compute `homeBlock.getHomeBlock` on the
+	// public route (`/api/trpc/homeBlock.getHomeBlock`; DESIGN.md §21). Off, every request there is the
+	// `home-block-off` fallback, proxied to the Node app unchanged.
+	ServeHomeBlock bool
+	// HomeBlockServeUserCollections is FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS (default off; inert
+	// without FEED_GO_SERVE_HOME_BLOCK): a user's own Collection block whose collection every viewer may
+	// read is answered from the shared entry (DESIGN.md §21.5). Off, it is the
+	// `home-block-collection-audience` hand-back, as before.
+	HomeBlockServeUserCollections bool
+	// RemixGalleryServeCards is FEED_GO_REMIX_GALLERY_SERVE_CARDS (default off): compute
+	// `placement.getRemixGalleryCardSummaries` on the public route (DESIGN.md §22). Off, every request
+	// there is the `remix-gallery-cards-off` fallback, proxied to the Node app unchanged.
+	RemixGalleryServeCards bool
+	// RemixGalleryServeVisibility is FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY (default off): compute
+	// `placement.getRemixGalleryVisibility` on the public route (DESIGN.md §25). Off, every request there
+	// is the `remix-gallery-visibility-off` fallback, proxied to the Node app unchanged; on, the primary
+	// pool (DATABASE_URL) is opened for the reads Node sends to the primary.
+	RemixGalleryServeVisibility bool
+	// RemixGalleryHostsWriteBack is FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK (default off): write a
+	// looked-up hosts-cache miss back as Node's fetch writes it (DESIGN.md §22.5). Off, a miss is
+	// answered from the replica and nothing is written.
+	RemixGalleryHostsWriteBack bool
+	// ResourceSelectServe is FEED_GO_RESOURCE_SELECT_SERVE (default off): compute
+	// `model.getResourceSelect` on the public route (DESIGN.md §23). Off, every request there is the
+	// `resource-select-off` fallback, proxied to the Node app unchanged.
+	ResourceSelectServe bool
+	// ResourceSelectServeOfficialPin is FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN (default off): with
+	// ResourceSelectServe on, also serve the default browse's pinned first page, its official models
+	// read from Node's 60 s record cache (resourceselect.KeyOfficialPin; a miss is handed back). Off,
+	// that page is the `resource-select-official-pin` fallback.
+	ResourceSelectServeOfficialPin bool
+	// ServeCommentSection is FEED_GO_SERVE_COMMENT_SECTION (default off): compute `commentv3.getSection`
+	// on the public route (DESIGN.md §24). Off, every request there is the `comment-section-off`
+	// fallback, proxied to the Node app unchanged.
+	ServeCommentSection bool
+	// ServeUserCreator is FEED_GO_SERVE_USER_CREATOR (default off): compute `user.getCreator` on the
+	// public route (DESIGN.md §26). Off, every request there is the `user-creator-off` fallback, proxied
+	// to the Node app unchanged.
+	ServeUserCreator bool
+	// ServeActiveSales is FEED_GO_SERVE_ACTIVE_SALES (default off): compute `model.getActiveSales` on the
+	// public route (DESIGN.md §28). Off, every request there is the `active-sales-off` fallback, proxied
+	// to the Node app unchanged.
+	ServeActiveSales bool
+	// ServeStorylinePosts is FEED_GO_SERVE_STORYLINE_POSTS (default off): compute `storyline.getForPosts`
+	// on the public route (DESIGN.md §29). Off, every request there is the `storyline-posts-off`
+	// fallback, proxied to the Node app unchanged.
+	ServeStorylinePosts bool
+	// ServeStickerPlacements is FEED_GO_SERVE_STICKER_PLACEMENTS (default off): compute
+	// `placement.getStickerPlacementsAndCounts` on the public route (DESIGN.md §30). Off, every request
+	// there is the `sticker-placements-off` fallback, proxied to the Node app unchanged.
+	ServeStickerPlacements bool
+	// ServeVotableTags is FEED_GO_SERVE_VOTABLE_TAGS (default off): compute `tag.getVotableTags` on the
+	// public route (DESIGN.md §31). Off, every request there is the `votable-tags-off` fallback, proxied
+	// to the Node app unchanged.
+	ServeVotableTags bool
+	// ServeEngagedModels is FEED_GO_SERVE_ENGAGED_MODELS (default off): compute
+	// `user.getEngagedModelsByIds` on the public route (DESIGN.md §33). Off, every request there is the
+	// `engaged-models-off` fallback, proxied to the Node app unchanged.
+	ServeEngagedModels bool
+	// ServeDonationGoal is FEED_GO_SERVE_DONATION_GOAL (default off): compute `modelVersion.donationGoal` on
+	// the public route (DESIGN.md §34). Off, every request there is the `donation-goal-off` fallback,
+	// proxied to the Node app unchanged.
+	ServeDonationGoal bool
+	// ServeGenerationData is FEED_GO_SERVE_GENERATION_DATA (default off): compute
+	// `image.getGenerationData` on the public route (DESIGN.md §36). Off, every request there is the
+	// `generation-data-off` fallback, proxied to the Node app unchanged.
+	ServeGenerationData bool
+	// ServePlacementSpace is FEED_GO_SERVE_PLACEMENT_SPACE (default off): compute `placement.getSpace` on
+	// the public route (DESIGN.md §32). Off, every request there is the `placement-space-off` fallback,
+	// proxied to the Node app unchanged.
+	ServePlacementSpace bool
+	// ServeCheckNotifications is FEED_GO_SERVE_CHECK_NOTIFICATIONS (default off): compute
+	// `user.checkNotifications` on the public route (DESIGN.md §35). Off, every request there is the
+	// `check-notifications-off` fallback, proxied to the Node app unchanged.
+	ServeCheckNotifications bool
+	// NotificationsEndpoint and NotificationsToken are NOTIFICATIONS_ENDPOINT and NOTIFICATIONS_TOKEN
+	// (the same vars as the Node app): the notification service user.checkNotifications reads its
+	// unread counts from, and its shared producer token. Only the count is ever called with them
+	// (checknotifications.CountClient). Either unset, that route is unconfigured. Never logged.
+	NotificationsEndpoint string
+	NotificationsToken    string
+	// UserCreatorServeSSR is FEED_GO_USER_CREATOR_SERVE_SSR (default off): answer a page's in-process
+	// `user.getCreator` prefetch on the internal SSR serve endpoint (DESIGN.md §26.5). Off, every
+	// request there is the `user-creator-ssr-off` hand-back and the page runs Node's resolver.
+	UserCreatorServeSSR bool
+	// HiddenPrefsServeSSR is FEED_GO_HIDDEN_PREFS_SERVE_SSR (default off): answer a page's in-process
+	// `hiddenPreferences.getHidden` prefetch on the internal SSR serve endpoint (DESIGN.md §27). Off,
+	// every request there is the `hidden-prefs-ssr-off` hand-back and the page runs Node's resolver.
+	HiddenPrefsServeSSR bool
 	// GetAllServeInputIDs / GetAllServeInputFollowed are FEED_GO_GETALL_SERVE_INPUT_IDS and
 	// FEED_GO_GETALL_SERVE_INPUT_FOLLOWED (each default off): compute a model.getAll request with
 	// `ids` / `followed` (DESIGN.md §15.2.4). Off, it is the `input-ids` / `input-followed` fallback, as
@@ -190,6 +283,22 @@ type Config struct {
 	// model.getAll request with `poiOnly` or `minorOnly` (a moderator's POI / minor filter; nothing for
 	// anyone else). Off, a truthy one is the `input-poiOnly` / `input-minorOnly` fallback.
 	GetAllServeInputPoiMinorOnly bool
+	// GetAllServePrice is FEED_GO_GETALL_SERVE_PRICE (default off): compute a model.getAll request with
+	// `priceMin` / `priceMax` (the price range). Off, a bound getModelsRaw filters on is the
+	// `input-priceMin` / `input-priceMax` fallback.
+	GetAllServePrice bool
+	// GetAllServePendingHeld is FEED_GO_GETALL_SERVE_PENDING_HELD (default off): a model.getAll
+	// `pending` request reads its showcase images with the review-hold rule getImagesForModelVersion
+	// applies (civitai#11443): a signed-in viewer on a session or a full-scope key sees their own
+	// images under an owner-hidden hold, and a moderator's read keeps every hold but csam (and their
+	// own). Off, the read keeps the hold for everyone and has no moderator hold clause.
+	GetAllServePendingHeld bool
+	// GetAllHandBackPendingHeld is FEED_GO_GETALL_HANDBACK_PENDING_HELD (default off): with
+	// FEED_GO_GETALL_SERVE_PENDING_HELD off, hand back (`model-getall-pending-held`) a `pending` request
+	// whose image read that rule changes (a moderator, or a signed-in viewer on a session or a
+	// full-scope key, at a selectable level) instead of computing it without the rule. Inert with
+	// FEED_GO_GETALL_SERVE_PENDING_HELD on, which computes it.
+	GetAllHandBackPendingHeld bool
 	// GetAllServeLevelAbsent is FEED_GO_GETALL_SERVE_LEVEL_ABSENT (default off): compute a signed-in
 	// model.getAll request with no `browsingLevel` at the viewer's saved level (getRequestBrowsingLevel),
 	// as resolveRequestBrowsingLevels fills it. Off, it is the `model-level-absent` fallback.
@@ -260,6 +369,29 @@ type Config struct {
 	// (deleted, id, imageIds, includeMeta, nsfw), read as absent as zod strips it (any other unknown key still falls back) (feed.InfinitePorts.UnknownKey). Off, such a request is the
 	// `input-unknown-key` fallback, as before the port.
 	InfiniteServeInputUnknownKey bool
+	// InfiniteServeInputNextCursor is FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR (default off): compute an
+	// `image.getInfinite` request carrying `nextCursor` (outside getInfiniteImagesSchema), read as absent
+	// as zod strips it, whatever its value (feed.InfinitePorts.NextCursor). Off, such a request is the
+	// `input-unknown-key` fallback, as before the port.
+	InfiniteServeInputNextCursor bool
+	// InfiniteServeInputWithTags is FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS (default off): compute an
+	// `image.getInfinite` request with `withTags` (true: 'tags' added to `include`, the schema's
+	// transform; a non-boolean the schema's 400, handed back as `input-invalid`)
+	// (feed.InfinitePorts.WithTags). Off, a truthy one is the `input-withTags` fallback, as before the port.
+	InfiniteServeInputWithTags bool
+	// InfiniteServeInputClientKeys is FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS (default off): compute an
+	// `image.getInfinite` request carrying `accept_types` or `deletedUser` (outside
+	// getInfiniteImagesSchema, sent by a client outside this repo), each read as absent as zod strips it,
+	// whatever its value (feed.InfinitePorts.ClientKeys). Off, such a request is the
+	// `input-unknown-key` fallback, as before the port.
+	InfiniteServeInputClientKeys bool
+	// InfiniteNullParity is FEED_GO_INFINITE_NULL_PARITY (default off): read an `image.getInfinite`
+	// input's JSON nulls as getInfiniteImagesSchema does (feed.InfiniteNullRefused): a null the
+	// schema refuses is the app's 400 BAD_REQUEST, answered here with this service's message once the
+	// viewer resolves, or the `input-invalid` hand-back (a batch included); a level null only where
+	// nothing is capped (server.Server.InfiniteNullParity). Off, a null reads as an absent key and the
+	// request is computed, as before.
+	InfiniteNullParity bool
 	// InfiniteServeSortRandom is FEED_GO_INFINITE_SERVE_SORT_RANDOM (default off): compute an
 	// image.getInfinite request for a collection's `sort: 'Random'` (feed.InfinitePorts.SortRandom). Off,
 	// it is the `input-sort` fallback, as before the port. It changes nothing while ServeInfinite is
@@ -373,6 +505,20 @@ type Config struct {
 	V1ImagesAnswerInputIDs      bool
 	V1ImagesAnswerTags          bool
 	V1ImagesAnswerDateCursor    bool
+	// V1ImagesAnswerInputFraction and V1ImagesAnswerInputSpelling are
+	// FEED_GO_V1_IMAGES_ANSWER_INPUT_FRACTION and _ANSWER_INPUT_SPELLING (each default off): they widen
+	// _ANSWER_INPUT_NUMBER and _ANSWER_INPUT_IDS (each for its own keys, only while on) to a value
+	// spelled as a decimal fraction (`1.5`) and to `Infinity`, an exponent or a 0x / 0o / 0b literal,
+	// answering the issue the schema reports for the number Number() reads (feed.V1Ports). Each needs
+	// one of the two (ValidateV1ImagesInput).
+	V1ImagesAnswerInputFraction bool
+	V1ImagesAnswerInputSpelling bool
+	// V1ImagesAnswerInputRouting is FEED_GO_V1_IMAGES_ANSWER_INPUT_ROUTING (default off): a query that
+	// earns the schema's 400 is answered even when it also takes a routing check this service hands
+	// back (a `userId` or `imageId` reading as 0, NaN included; a `modelId` without a version; a true
+	// `withTags`), as the app's handler writes the 400 before it routes. Alone it answers nothing: the
+	// issues are still each answered only with their own switch (feed.V1Ports.AnswerInputRouting).
+	V1ImagesAnswerInputRouting bool
 	// V1ImagesServeOtherMethods is FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS (default off; needs
 	// FEED_GO_V1_IMAGES_SERVE_METHODS): a bodyless PUT, PATCH or DELETE on `/api/v1/images` is computed as
 	// a GET, as PublicEndpoint (no method gate) runs the handler for it, instead of `method`; a request
@@ -447,6 +593,25 @@ type Config struct {
 	// ImageSort gets the input schema's 400 BAD_REQUEST, this service's message, once the viewer resolves
 	// (server.Server.InfiniteAnswerInputSort). Off, the `input-sort` fallback.
 	InfiniteAnswerInputSort bool
+	// InfiniteServeCredential is FEED_GO_INFINITE_SERVE_CREDENTIAL (default off): on image.getInfinite,
+	// an API key that is not a full-scope personal key is decided as createContext and enforceTokenScope
+	// decide it (server.Server.InfiniteServeCredential) instead of the `bearer-scoped-key` hand-back: a
+	// key holding MediaRead is answered as its user with neither the owner's nor the moderator's view,
+	// a key without it gets the app's 403 FORBIDDEN. Inert without FEED_GO_BEARER_AUTH (no key is read).
+	InfiniteServeCredential bool
+	// InfiniteServeCredentialPaths is FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS (default off): the same
+	// decision on image.getInfinite's paths that read the key outside it (server.Server.InfiniteServeCredentialPaths):
+	// a key from an Origin the app admits only for a key standing for a session, and the no-input and
+	// sort answers. Inert without FEED_GO_INFINITE_SERVE_CREDENTIAL. Off, the refused-Origin path's
+	// `bearer-scoped-key` hand-back carries the safe detail `origin`.
+	InfiniteServeCredentialPaths bool
+	// GetAllServeCredential is FEED_GO_GETALL_SERVE_CREDENTIAL (default off): on model.getAll, an API
+	// key that is not a full-scope personal key is decided as createContext and enforceTokenScope decide
+	// it (server.Server.GetAllServeCredential) instead of the `bearer-scoped-key` hand-back, on every path
+	// that reads the key (the compute, the refused-Origin path, the no-input, `page` and null answers):
+	// a key holding ModelsRead is answered as its user without the owner's or the moderator's view, a
+	// key without it gets the app's 403 FORBIDDEN. Inert without FEED_GO_BEARER_AUTH (no key is read).
+	GetAllServeCredential bool
 	// InfiniteServeIncludeMetaSelect is FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT (default off): an
 	// image.getInfinite `include` holding 'metaSelect' is answered with each image's imageMetaCache
 	// value as its `meta` (feed.InfinitePorts.MetaSelect). Off, it is the `input-include` fallback.
@@ -467,6 +632,10 @@ type Config struct {
 	// an empty POST computed as a GET, and OPTIONS without an Origin or Authorization answered with the
 	// CORS preflight's 200.
 	V1ModelsIDServeMethods bool
+	// V1ModelsIDServeBearerSpace is FEED_GO_V1_MODELS_ID_SERVE_BEARER_SPACE (default off): an `[id]`
+	// bearer with a space or tab inside it looked up as any bearer, as withBlockScope's lookup does,
+	// instead of handed back (`bearer-malformed`). Read with FEED_GO_V1_BEARER_AUTH only.
+	V1ModelsIDServeBearerSpace bool
 	// V1ImagesServeMethods is FEED_GO_V1_IMAGES_SERVE_METHODS: the same on `/api/v1/images`, every
 	// OPTIONS included.
 	V1ImagesServeMethods bool
@@ -509,10 +678,21 @@ type Config struct {
 	// FEED_GO_TRPC_ANSWER_ORIGIN, only in front of a production build of the app (its origin 401s; any
 	// other build accepts every origin).
 	TRPCAnswerMalformed bool
+	// TRPCHandBackNestedUndefined is FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED (default off): every tRPC
+	// route hands back an input whose nested superjson `undefined` annotation (`tags.1`, `a.b`) lies
+	// over a value that is not null (the app reads undefined there), as the `input-envelope` fallback
+	// (branch `annotation`). Off, a nested annotation is not applied: the value is read as it is.
+	TRPCHandBackNestedUndefined bool
 	// InfiniteServeInputEnvelope is FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE (default off): the public
 	// image.getInfinite route's 400 (the app's ZodError) to an unbatched GET with no `input` and no
 	// credential. Off, it is the `input-envelope` fallback, as before.
 	InfiniteServeInputEnvelope bool
+	// InfiniteServeBatch is FEED_GO_INFINITE_SERVE_BATCH (default off): the public image.getInfinite
+	// route computes a tRPC batch of one call (`?batch=1`, its `input` holding only `"0"`; not streamed)
+	// as that call and, served, writes the app's batch answer (a one-element array, never edge-cached);
+	// anything else about it is handed back as it came. Off, every batch is the `input-envelope`
+	// fallback, as before.
+	InfiniteServeBatch bool
 	// WriteDevalue is TRPC_WRITE_DEVALUE, the main app's own switch, read as the app reads it (exactly
 	// "true" is on; default off): write a public tRPC answer as devalue where the app would
 	// (server.Server.WriteDevalue). Off, every answer is superjson.
@@ -668,8 +848,14 @@ type Config struct {
 	FrameCacheNegative bool
 	// PrimaryDatabaseURL is DATABASE_URL, the primary (Node's dbWrite), read only when CacheWriteBack
 	// holds a cache whose lookup reads it (hydrate.PrimaryCaches: the frame, event-decoration,
-	// version-images and model-data lookups then read it as Node's do; DESIGN.md §3.1).
+	// version-images and model-data lookups then read it as Node's do; DESIGN.md §3.1), or when
+	// RemixGalleryServeVisibility or ServePlacementSpace is on (the target, space and subscription reads
+	// Node sends there).
 	PrimaryDatabaseURL string
+	// PrimaryMaxConns is FEED_GO_PRIMARY_MAX_CONNS: the primary pool's connection ceiling, per pod.
+	// Unset, zero, negative or junk is DefaultPrimaryMaxConns. A pool_max_conns in DATABASE_URL wins
+	// (internal/dbpool).
+	PrimaryMaxConns int
 
 	// The ClickHouse reader the image metric-hash misses are computed with (DESIGN.md §3.1), from this
 	// service's OWN variables only: FEED_GO_CLICKHOUSE_HOST (the HTTP(S) endpoint),
@@ -789,6 +975,28 @@ func Load() (*Config, error) {
 		Pprof:                            boolEnv("FEED_GO_PPROF", false),
 		HeapDump:                         boolEnv("FEED_GO_HEAP_DUMP", false),
 		ServeModelGetAll:                 boolEnv("FEED_GO_SERVE_MODEL_GETALL", false),
+		ServeHomeBlock:                   boolEnv("FEED_GO_SERVE_HOME_BLOCK", false),
+		HomeBlockServeUserCollections:    boolEnv("FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS", false),
+		RemixGalleryServeCards:           boolEnv("FEED_GO_REMIX_GALLERY_SERVE_CARDS", false),
+		RemixGalleryServeVisibility:      boolEnv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", false),
+		RemixGalleryHostsWriteBack:       boolEnv("FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", false),
+		ResourceSelectServe:              boolEnv("FEED_GO_RESOURCE_SELECT_SERVE", false),
+		ResourceSelectServeOfficialPin:   boolEnv("FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", false),
+		ServeCommentSection:              boolEnv("FEED_GO_SERVE_COMMENT_SECTION", false),
+		ServeUserCreator:                 boolEnv("FEED_GO_SERVE_USER_CREATOR", false),
+		ServeActiveSales:                 boolEnv("FEED_GO_SERVE_ACTIVE_SALES", false),
+		ServeStorylinePosts:              boolEnv("FEED_GO_SERVE_STORYLINE_POSTS", false),
+		ServeStickerPlacements:           boolEnv("FEED_GO_SERVE_STICKER_PLACEMENTS", false),
+		ServeVotableTags:                 boolEnv("FEED_GO_SERVE_VOTABLE_TAGS", false),
+		ServeEngagedModels:               boolEnv("FEED_GO_SERVE_ENGAGED_MODELS", false),
+		ServeDonationGoal:                boolEnv("FEED_GO_SERVE_DONATION_GOAL", false),
+		ServeGenerationData:              boolEnv("FEED_GO_SERVE_GENERATION_DATA", false),
+		ServePlacementSpace:              boolEnv("FEED_GO_SERVE_PLACEMENT_SPACE", false),
+		ServeCheckNotifications:          boolEnv("FEED_GO_SERVE_CHECK_NOTIFICATIONS", false),
+		NotificationsEndpoint:            os.Getenv("NOTIFICATIONS_ENDPOINT"),
+		NotificationsToken:               os.Getenv("NOTIFICATIONS_TOKEN"),
+		UserCreatorServeSSR:              boolEnv("FEED_GO_USER_CREATOR_SERVE_SSR", false),
+		HiddenPrefsServeSSR:              boolEnv("FEED_GO_HIDDEN_PREFS_SERVE_SSR", false),
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),
 		HandBackOff:                      setEnv("FEED_GO_HANDBACK_OFF"),
 		InfiniteServeSortRandom:          boolEnv("FEED_GO_INFINITE_SERVE_SORT_RANDOM", false),
@@ -804,6 +1012,10 @@ func Load() (*Config, error) {
 		InfiniteServeInputHidden:           boolEnv("FEED_GO_INFINITE_SERVE_INPUT_HIDDEN", false),
 		InfiniteServeInputImageID:          boolEnv("FEED_GO_INFINITE_SERVE_INPUT_IMAGE_ID", false),
 		InfiniteServeInputUnknownKey:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY", false),
+		InfiniteServeInputNextCursor:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR", false),
+		InfiniteServeInputWithTags:         boolEnv("FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS", false),
+		InfiniteServeInputClientKeys:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS", false),
+		InfiniteNullParity:                 boolEnv("FEED_GO_INFINITE_NULL_PARITY", false),
 
 		InfiniteServeJudgeScore:     boolEnv("FEED_GO_INFINITE_SERVE_JUDGE_SCORE", false),
 		InfiniteServeHatTurfIgnored: boolEnv("FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", false),
@@ -829,6 +1041,9 @@ func Load() (*Config, error) {
 		V1ImagesAnswerInputIDs:       boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_IDS", false),
 		V1ImagesAnswerTags:           boolEnv("FEED_GO_V1_IMAGES_ANSWER_TAGS", false),
 		V1ImagesAnswerDateCursor:     boolEnv("FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR", false),
+		V1ImagesAnswerInputFraction:  boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_FRACTION", false),
+		V1ImagesAnswerInputSpelling:  boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_SPELLING", false),
+		V1ImagesAnswerInputRouting:   boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_ROUTING", false),
 		V1ImagesServeOtherMethods:    boolEnv("FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS", false),
 		V1ImagesServeCrawlers:        boolEnv("FEED_GO_V1_IMAGES_SERVE_CRAWLERS", false),
 
@@ -842,6 +1057,9 @@ func Load() (*Config, error) {
 		InfiniteAnswerFeedRefused:           boolEnv("FEED_GO_INFINITE_ANSWER_FEED_REFUSED", false),
 		InfiniteServeUsernameMiss:           boolEnv("FEED_GO_INFINITE_SERVE_USERNAME_MISS", false),
 		InfiniteAnswerInputSort:             boolEnv("FEED_GO_INFINITE_ANSWER_INPUT_SORT", false),
+		InfiniteServeCredential:             boolEnv("FEED_GO_INFINITE_SERVE_CREDENTIAL", false),
+		InfiniteServeCredentialPaths:        boolEnv("FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS", false),
+		GetAllServeCredential:               boolEnv("FEED_GO_GETALL_SERVE_CREDENTIAL", false),
 		InfiniteServeIncludeMetaSelect:      boolEnv("FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT", false),
 		V1ImagesIgnoreUnknownKeys:           boolEnv("FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", false),
 
@@ -849,6 +1067,7 @@ func Load() (*Config, error) {
 
 		V1ModelsAnswerMethod:          boolEnv("FEED_GO_V1_MODELS_ANSWER_METHOD", false),
 		V1ModelsIDServeMethods:        boolEnv("FEED_GO_V1_MODELS_ID_SERVE_METHODS", false),
+		V1ModelsIDServeBearerSpace:    boolEnv("FEED_GO_V1_MODELS_ID_SERVE_BEARER_SPACE", false),
 		V1ImagesServeMethods:          boolEnv("FEED_GO_V1_IMAGES_SERVE_METHODS", false),
 		V1ModelsAnswerAuthOnly:        boolEnv("FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY", false),
 		V1ModelsAnswerPageLimit:       boolEnv("FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT", false),
@@ -860,7 +1079,9 @@ func Load() (*Config, error) {
 		InfiniteServeFeedHydrateEmpty: boolEnv("FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY", false),
 		TRPCAnswerOrigin:              boolEnv("FEED_GO_TRPC_ANSWER_ORIGIN", false),
 		TRPCAnswerMalformed:           boolEnv("FEED_GO_TRPC_ANSWER_MALFORMED", false),
+		TRPCHandBackNestedUndefined:   boolEnv("FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED", false),
 		InfiniteServeInputEnvelope:    boolEnv("FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", false),
+		InfiniteServeBatch:            boolEnv("FEED_GO_INFINITE_SERVE_BATCH", false),
 		WriteDevalue:                  trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
 		ImageLocation:                 os.Getenv("NEXT_PUBLIC_IMAGE_LOCATION"),
 
@@ -885,6 +1106,9 @@ func Load() (*Config, error) {
 		GetAllServePersonalLeadHiddenMiss:     boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS", false),
 		GetAllServePersonalLeadFailed:         boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED", false),
 		GetAllServeInputPoiMinorOnly:          boolEnv("FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", false),
+		GetAllServePrice:                      boolEnv("FEED_GO_GETALL_SERVE_PRICE", false),
+		GetAllServePendingHeld:                boolEnv("FEED_GO_GETALL_SERVE_PENDING_HELD", false),
+		GetAllHandBackPendingHeld:             boolEnv("FEED_GO_GETALL_HANDBACK_PENDING_HELD", false),
 		GetAllServeLevelAbsent:                boolEnv("FEED_GO_GETALL_SERVE_LEVEL_ABSENT", false),
 		GetAllNullParity:                      boolEnv("FEED_GO_GETALL_NULL_PARITY", false),
 		GetAllServeSortRecentlyAdded:          boolEnv("FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", false),
@@ -958,8 +1182,12 @@ func Load() (*Config, error) {
 	c.CacheWriteBack = writeBack
 	c.CacheWriteLogPerMinute = max(intEnv("FEED_GO_CACHE_WRITE_LOG_PER_MIN", 0), 0)
 	c.FrameCacheNegative = boolEnv("FEED_GO_FRAME_CACHE_NEGATIVE", false)
-	if c.CacheWriteBack.NeedsPrimary() {
+	if c.CacheWriteBack.NeedsPrimary() || c.RemixGalleryServeVisibility || c.ServePlacementSpace {
 		c.PrimaryDatabaseURL = os.Getenv("DATABASE_URL")
+	}
+	c.PrimaryMaxConns = DefaultPrimaryMaxConns
+	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("FEED_GO_PRIMARY_MAX_CONNS"))); err == nil && n > 0 {
+		c.PrimaryMaxConns = n
 	}
 	if c.ComputeMisses && os.Getenv("FEED_GO_CLICKHOUSE_HOST") != "" && os.Getenv("FEED_GO_CLICKHOUSE_USERNAME") != "" {
 		c.ClickHouseURL = os.Getenv("FEED_GO_CLICKHOUSE_HOST")
@@ -992,6 +1220,11 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	c.Eval = eval
+	// Eval mode opens no primary and wires no key-miss fill: a switch that needs either is forced off
+	// here, before the validators below would refuse it (evalforce.go).
+	if c.EvalForcedOff, err = c.forceEvalOff(nil); err != nil {
+		return nil, err
+	}
 	rules, err := ParseRegionRules(os.Getenv("REGION_RESTRICTION_CONFIG"))
 	if err != nil {
 		return nil, err
@@ -1018,17 +1251,17 @@ func Load() (*Config, error) {
 		return nil, errors.New("FEED_GO_CACHE_WRITEBACK needs DATABASE_URL for " + strings.Join(primaryWrites(c.CacheWriteBack), ",") +
 			" (the primary those lookups read)")
 	}
-	if c.GetAllServePersonalLeadHiddenMiss && !c.OpensPrimary() {
-		// The block lists' fill reads the primary (Node's dbWrite) through the pool feed-go opens only
-		// for the primary-reading write-back lookups: DATABASE_URL, feed-go's own read-only primary
-		// login (never the API-key write login, FEED_GO_API_KEY_WRITE_DATABASE_URL, which reads only
-		// "ApiKey"). Without that pool every block-list miss would hand back, so refuse instead.
-		return nil, errors.New("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS needs the primary pool: FEED_GO_COMPUTE_MISSES on" +
-			" and FEED_GO_CACHE_WRITEBACK naming a primary-reading cache (" + strings.Join(hydrate.PrimaryCaches, ",") + "), with DATABASE_URL")
+	if c.RemixGalleryServeVisibility && c.PrimaryDatabaseURL == "" {
+		return nil, errors.New("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY needs DATABASE_URL (the primary its target, space and subscription reads use)")
 	}
-	if c.V1ImagesServeGallerySettingsMiss && !c.CacheWriteBack[hydrate.MissGallerySettings] {
-		return nil, errors.New("FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS needs gallery-settings in FEED_GO_CACHE_WRITEBACK" +
-			" (Node's fallback writes the key; serving without writing would leave it cold for every reader)")
+	if c.ServePlacementSpace && c.PrimaryDatabaseURL == "" {
+		return nil, errors.New("FEED_GO_SERVE_PLACEMENT_SPACE needs DATABASE_URL (the primary its target, space and subscription reads use)")
+	}
+	if err := c.ValidateGetAllPersonalLeadHiddenMiss(); err != nil {
+		return nil, err
+	}
+	if err := c.ValidateV1ImagesGallerySettingsMiss(); err != nil {
+		return nil, err
 	}
 	if err := c.ValidateBearerKeyMissFill(); err != nil {
 		return nil, err
@@ -1046,6 +1279,30 @@ func Load() (*Config, error) {
 		return nil, errors.New("FEED_GO_BEARER_LAST_USED_WRITE is on without FEED_GO_API_KEY_WRITE_DATABASE_URL")
 	}
 	return c, nil
+}
+
+// ValidateGetAllPersonalLeadHiddenMiss refuses FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS without
+// the primary pool open (OpensPrimary).
+func (c *Config) ValidateGetAllPersonalLeadHiddenMiss() error {
+	if c.GetAllServePersonalLeadHiddenMiss && !c.OpensPrimary() {
+		// The block lists' fill reads the primary (Node's dbWrite) through the pool feed-go opens only
+		// for the primary-reading write-back lookups: DATABASE_URL, feed-go's own read-only primary
+		// login (never the API-key write login, FEED_GO_API_KEY_WRITE_DATABASE_URL, which reads only
+		// "ApiKey"). Without that pool every block-list miss would hand back, so refuse instead.
+		return errors.New("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS needs the primary pool: FEED_GO_COMPUTE_MISSES on" +
+			" and FEED_GO_CACHE_WRITEBACK naming a primary-reading cache (" + strings.Join(hydrate.PrimaryCaches, ",") + "), with DATABASE_URL")
+	}
+	return nil
+}
+
+// ValidateV1ImagesGallerySettingsMiss refuses FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS without
+// gallery-settings in FEED_GO_CACHE_WRITEBACK.
+func (c *Config) ValidateV1ImagesGallerySettingsMiss() error {
+	if c.V1ImagesServeGallerySettingsMiss && !c.CacheWriteBack[hydrate.MissGallerySettings] {
+		return errors.New("FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS needs gallery-settings in FEED_GO_CACHE_WRITEBACK" +
+			" (Node's fallback writes the key; serving without writing would leave it cold for every reader)")
+	}
+	return nil
 }
 
 // ValidateBearerKeyMissFill refuses FEED_GO_BEARER_KEY_MISS_FILL without the key resolver
@@ -1311,6 +1568,10 @@ func envSwitchOn(v string) bool {
 	return true
 }
 
+// DefaultPrimaryMaxConns is the primary pool's ceiling when FEED_GO_PRIMARY_MAX_CONNS is unset: the
+// value it had as a constant, so leaving the variable unset changes nothing.
+const DefaultPrimaryMaxConns = 4
+
 func intEnv(k string, def int) int {
 	if n, err := strconv.Atoi(os.Getenv(k)); err == nil {
 		return n
@@ -1384,8 +1645,11 @@ func (c *Config) ValidateInfiniteUsernameMiss(primaryOpen bool) error {
 // ValidateV1ImagesInput refuses an images input switch whose answer needs another switch that is off:
 // FEED_GO_V1_IMAGES_ANSWER_TAGS without FEED_GO_V1_IMAGES_SERVE_TAGS (`tags` is the v1-tags fallback
 // before it is read), FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR without FEED_GO_V1_IMAGES_ANSWER_CURSOR (the
-// cursor answer it widens), and FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS without
-// FEED_GO_V1_IMAGES_SERVE_METHODS (the method decision it widens): each would claim what it cannot do.
+// cursor answer it widens), FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS without
+// FEED_GO_V1_IMAGES_SERVE_METHODS (the method decision it widens), and
+// FEED_GO_V1_IMAGES_ANSWER_INPUT_FRACTION or _ANSWER_INPUT_SPELLING with neither
+// FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER nor _ANSWER_INPUT_IDS (the answers they widen): each would claim
+// what it cannot do.
 func (c *Config) ValidateV1ImagesInput() error {
 	switch {
 	case c.V1ImagesAnswerTags && !c.V1ImagesServeTags:
@@ -1394,6 +1658,10 @@ func (c *Config) ValidateV1ImagesInput() error {
 		return errors.New("FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR is on without FEED_GO_V1_IMAGES_ANSWER_CURSOR: the date cursor's 400 is written with the cursor answer that switch turns on")
 	case c.V1ImagesServeOtherMethods && !c.V1ImagesServeMethods:
 		return errors.New("FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS is on without FEED_GO_V1_IMAGES_SERVE_METHODS: the images route decides a method other than GET only with that switch")
+	case c.V1ImagesAnswerInputFraction && !c.V1ImagesAnswerInputNumber && !c.V1ImagesAnswerInputIDs:
+		return errors.New("FEED_GO_V1_IMAGES_ANSWER_INPUT_FRACTION is on without FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER or FEED_GO_V1_IMAGES_ANSWER_INPUT_IDS: it widens their answers, so alone it would answer none")
+	case c.V1ImagesAnswerInputSpelling && !c.V1ImagesAnswerInputNumber && !c.V1ImagesAnswerInputIDs:
+		return errors.New("FEED_GO_V1_IMAGES_ANSWER_INPUT_SPELLING is on without FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER or FEED_GO_V1_IMAGES_ANSWER_INPUT_IDS: it widens their answers, so alone it would answer none")
 	}
 	return nil
 }

@@ -1,6 +1,7 @@
 import { Stack } from '@mantine/core';
 import { startCase } from 'lodash-es';
 import { useRouter } from 'next/router';
+import { Announcements } from '~/components/Announcements/Announcements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { Page } from '~/components/AppLayout/Page';
@@ -100,6 +101,6 @@ function ToolFeedPage() {
 
 export default Page(ToolFeedPage, {
   InnerLayout: FeedLayout,
-  announcements: true,
+  announcements: <Announcements className="mb-3" />,
   subNav: <SubNav2 filters={<ToolImageFeedFilters ml="auto" />} />,
 });

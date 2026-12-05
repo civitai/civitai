@@ -24,7 +24,7 @@ vi.mock('~/server/redis/caches', () => ({
 
 const { entityAvailabilityUpdate } = await import('~/server/services/common.service');
 
-const tx = { $executeRawUnsafe: vi.fn(async () => 1) };
+const tx = { $executeRawUnsafe: vi.fn(async () => 1), $queryRaw: vi.fn(async () => []) };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -58,7 +58,8 @@ describe('entityAvailabilityUpdate', () => {
     ['ModelVersion', 'Public'],
   ] as const)('applies nothing for %s set %s (control)', async (entityType, availability) => {
     await entityAvailabilityUpdate({ entityType, entityIds: [1], availability });
-    expect(dbMock.dbWrite.$executeRawUnsafe).toHaveBeenCalledTimes(1);
+    const writes = entityType === 'Model' ? tx.$executeRawUnsafe : dbMock.dbWrite.$executeRawUnsafe;
+    expect(writes).toHaveBeenCalledTimes(1);
     expect(mockLeavingPrivate).not.toHaveBeenCalled();
   });
 });

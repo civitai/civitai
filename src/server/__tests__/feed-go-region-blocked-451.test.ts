@@ -116,7 +116,29 @@ const answer = (g: GoldenRoute) =>
 describe('feed-go region-blocked golden: the app answer on every route feed-go answers', () => {
   it('covers each public feed-go route once', () => {
     expect(golden.map((g) => g.endpoint).sort()).toEqual(
-      ['as-posts', 'infinite', 'model-getall', 'v1-images', 'v1-models', 'v1-models-id'].sort()
+      [
+        'active-sales',
+        'as-posts',
+        'check-notifications',
+        'comment-section',
+        'engaged-models',
+        'donation-goal',
+        'generation-data',
+        'home-block',
+        'infinite',
+        'model-getall',
+        'placement-space',
+        'remix-gallery-cards',
+        'remix-gallery-visibility',
+        'resource-select',
+        'sticker-placements',
+        'storyline-posts',
+        'user-creator',
+        'v1-images',
+        'v1-models',
+        'v1-models-id',
+        'votable-tags',
+      ].sort()
     );
   });
 

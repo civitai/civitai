@@ -389,9 +389,10 @@ describe('MediaDropzone — a dropped url', () => {
     mocks.getDropData.mockReset();
   });
 
-  test('is handed on marked as held in memory', async () => {
+  test('is handed on marked as held in memory, with the generator output it came from', async () => {
     const fetched = new File(['bytes'], 'image.jpeg', { type: 'image/jpeg' });
-    mocks.getDropData.mockResolvedValue({ file: fetched, data: { prompt: 'x' } });
+    const generatedOutput = { workflowId: 'wf-1', blobId: 'blob-1' };
+    mocks.getDropData.mockResolvedValue({ file: fetched, data: { prompt: 'x' }, generatedOutput });
     renderWithProviders(
       <div data-testid="media">
         <MediaDropzone onDrop={onDrop} accept={IMAGE_MIME_TYPE} />
@@ -409,9 +410,12 @@ describe('MediaDropzone — a dropped url', () => {
     zone.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true }));
 
     await vi.waitFor(() => expect(onDrop).toHaveBeenCalledTimes(1));
-    const [{ file, meta }] = onDrop.mock.calls[0][0] as { file: File; meta: unknown }[];
-    expect(file).toBe(fetched);
-    expect(meta).toEqual({ prompt: 'x' });
-    expect(isPickSnapshot(file)).toBe(true);
+    const [dropped] = onDrop.mock.calls[0][0] as Record<string, unknown>[];
+    expect(dropped.file).toBe(fetched);
+    expect(dropped.meta).toEqual({ prompt: 'x' });
+    expect(isPickSnapshot(dropped.file as File)).toBe(true);
+    expect(dropped.generatedOutput).toEqual(generatedOutput);
+    // Only the Post action claims provenance; a drag must not start remix attribution.
+    expect(dropped).not.toHaveProperty('generationWorkflowId');
   });
 });

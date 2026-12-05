@@ -1,0 +1,84 @@
+{
+  "name": "hidden-for-member",
+  "now": "2026-12-04T10:00:00.000Z",
+  "viewer": {
+    "id": 7001
+  },
+  "request": {
+    "input": "{\"json\":{\"id\":505,\"authed\":true}}"
+  },
+  "redis": {
+    "packed:caches:model-version-public-donation-goals:505": {
+      "value": {
+        "modelVersionId": 505,
+        "goal": {
+          "id": 805,
+          "goalAmount": 3000,
+          "title": "Hidden goal",
+          "active": true,
+          "userId": 9115,
+          "createdAt": {
+            "$date": "2026-11-22T00:00:00.000Z"
+          },
+          "description": "x",
+          "total": 75
+        },
+        "cachedAt": {
+          "$date": "2026-12-04T09:30:00.000Z"
+        }
+      },
+      "packed": "3gADrm1vZGVsVmVyc2lvbklkzQH5pGdvYWzeAAiiaWTNAyWqZ29hbEFtb3VudM0LuKV0aXRsZatIaWRkZW4gZ29hbKZhY3RpdmXDpnVzZXJJZM0jm6ljcmVhdGVkQXTW/2sCMICrZGVzY3JpcHRpb26heKV0b3RhbEuoY2FjaGVkQXTW/2sSiBg="
+    },
+    "packed:caches:paid-access:ModelVersion:505": {
+      "value": {
+        "entityId": 505,
+        "ownerId": 9105,
+        "endsAtMs": 1797033600000,
+        "timeframeDays": 21,
+        "terms": {
+          "download": {
+            "price": 500
+          }
+        },
+        "sales": [],
+        "cachedAt": {
+          "$date": "2026-12-04T09:30:00.000Z"
+        }
+      },
+      "packed": "3gAHqGVudGl0eUlkzQH5p293bmVySWTNI5GoZW5kc0F0TXPLQnomeMpAAACtdGltZWZyYW1lRGF5cxWldGVybXPeAAGoZG93bmxvYWTeAAGlcHJpY2XNAfSlc2FsZXOQqGNhY2hlZEF01v9rEogY"
+    },
+    "packed:caches:creator-membership-valid:9115": {
+      "value": true,
+      "packed": "ww=="
+    }
+  },
+  "rows": {
+    "visibility": {
+      "id": 505,
+      "status": "Published",
+      "publishedAt": "2026-11-20T00:00:00.000Z",
+      "availability": "Public",
+      "model": {
+        "userId": 9105,
+        "status": "Published",
+        "availability": "Public",
+        "poi": false
+      }
+    },
+    "paidAccess": [],
+    "users": [
+      {
+        "id": 9115,
+        "settings": {
+          "hideDonationGoals": "yes",
+          "theme": "dark"
+        }
+      }
+    ]
+  },
+  "expect": {
+    "statements": [],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":null}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[null]\"}}"
+  }
+}

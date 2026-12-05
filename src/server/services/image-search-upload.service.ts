@@ -1,3 +1,5 @@
+import { SEARCH_UPLOAD_CAPACITY_MESSAGE } from '~/shared/constants/site-usage-limits';
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { TRPCError } from '@trpc/server';
 import { createHash, randomUUID } from 'crypto';
@@ -28,7 +30,7 @@ import type { SessionUser } from '~/types/session';
 export const SEARCH_UPLOAD_REFUSED_MESSAGE = "This image can't be used for search.";
 export const SEARCH_UPLOAD_BUSY_MESSAGE =
   'Your last image is still being checked. Try again shortly.';
-export const SEARCH_UPLOAD_CAPACITY_MESSAGE = 'Search by image is busy right now. Try again later.';
+export { SEARCH_UPLOAD_CAPACITY_MESSAGE };
 
 /** An upload can be searched from this long after it was prepared; the orchestrator expires the blob. */
 export const SEARCH_UPLOAD_TTL_MS = 60 * 60 * 1000;
@@ -38,7 +40,11 @@ export const SEARCH_UPLOAD_GLOBAL_DAILY_CAP = 5000;
 /** Site-wide upload search pages per day: each is an embed and a vector query. */
 export const SEARCH_UPLOAD_GLOBAL_DAILY_SEARCH_CAP = 10_000;
 /** Per user per day, moderators included: generous for case work, a ceiling on scan and embed spend. */
-export const SEARCH_UPLOAD_USER_DAILY_LIMITS = { prepare: 100, search: 1000 } as const;
+/** Each viewer's daily uploads and search pages, by action. */
+export const SEARCH_UPLOAD_USER_DAILY_LIMITS = {
+  prepare: usageLimits('search.image-uploads-user-daily'),
+  search: usageLimits('search.image-searches-user-daily'),
+} as const;
 // Every viewer draws from one bucket: the rate-limit engine keys a bucket by user id.
 const GLOBAL_BUCKET_USER = { id: 0 } as SessionUser;
 
@@ -139,13 +145,7 @@ export async function claimSearchUploadUserDay({
   req: NextApiRequest;
 }) {
   const record = await claimRateLimitAttempt({
-    rules: [
-      {
-        limit: SEARCH_UPLOAD_USER_DAILY_LIMITS[action],
-        period: 24 * 60 * 60,
-        errorMessage: SEARCH_UPLOAD_CAPACITY_MESSAGE,
-      },
-    ],
+    rules: SEARCH_UPLOAD_USER_DAILY_LIMITS[action],
     keyName: `imageSearchUpload:user-${action}`,
     scope: `imageSearchUpload.${action}`,
     // Only the id: the moderator exemption must not apply here.
@@ -377,5 +377,5 @@ export async function resolveSearchUploadAnchor({
           ? 'The image is still being checked.'
           : SEARCH_UPLOAD_REFUSED_MESSAGE,
     });
-  return { nsfwLevel: scan.nsfwLevel, imageUrl: url };
+  return { nsfwLevel: scan.nsfwLevel, imageUrl: url, pgOnly: scan.noHuman && !isModerator };
 }

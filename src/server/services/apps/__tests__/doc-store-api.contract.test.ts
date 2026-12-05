@@ -815,7 +815,7 @@ describe('the contract file', () => {
       hook_unavailable:
         'needs a hook source and a runner, which the request table cannot express yet; doc-store-api.hooks.test.ts',
       not_supported_here:
-        'raised only on the signed internal route, never the public one; doc-store-api.unchanged-writes.test.ts',
+        'the signed internal route (doc-store-api.unchanged-writes.test.ts), and an index query on a collection with a readHook (doc-store-api.hooks.test.ts, "read hooks on the read path"), which the request table cannot express',
       stale_major:
         'raised only on the signed internal route, never the public one; doc-store-api.unchanged-writes.test.ts',
       removed:
@@ -2091,6 +2091,7 @@ describe('review findings: refusal detail, usage, budget refunds, review gates, 
       approval_unavailable: 503,
       insufficient_scope: 403,
       context_binding: 403,
+      delegate_refused: 403,
     };
     for (const [kind, status] of Object.entries(STATUS_SENT) as [BlockScopeRefusalKind, number][]) {
       const body = storageRefusalBody({ kind, status, error: `e-${kind}` }, {
@@ -5260,8 +5261,8 @@ describe('the app-data shadow read: handed each list after the response, never a
     };
   };
 
-  async function twoPrivateDocs() {
-    const { A } = freshApps();
+  async function twoPrivateDocs(manifest: unknown = MANIFEST) {
+    const { A } = freshApps('approved', manifest);
     const token = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
     for (const [key, n] of [
       ['k1', 'shadow-doc-3a1'],
@@ -5326,6 +5327,55 @@ describe('the app-data shadow read: handed each list after the response, never a
     const doc = await call({ token, claims, deps, method: 'GET', path: '/prefs/k1' });
     expect(doc.status).toBe(200);
     expect(seen).toHaveLength(3);
+  });
+
+  /** The contract manifest with a `readHook` declared on `collection`. */
+  const readHookedOn = (collection: string) => ({
+    ...MANIFEST,
+    storage: {
+      ...contract.storage,
+      collections: {
+        ...contract.storage.collections,
+        [collection]: {
+          ...(contract.storage.collections[collection] as Record<string, unknown>),
+          readHook: { file: 'hooks/prefs-view.js', sha256: '7d'.repeat(32) },
+        },
+      },
+    },
+  });
+
+  // A SERVED (200) list of a read-hooked collection never reaching the shadow needs a read runner,
+  // which this file has none of: that case is `doc-store-api.hooks.test.ts` ("the app-data
+  // shadow is skipped for a read-hooked list"). Here the hook cannot run, so the read fails closed.
+  it('a list of a read-hooked collection with no read runner fails closed, and the shadow is handed nothing', async () => {
+    const { token, claims } = await twoPrivateDocs(readHookedOn('prefs'));
+    const seen: AppDataShadowInput[] = [];
+    const list = await call({
+      token,
+      claims,
+      deps: { store: () => h.store, shadow: (input) => seen.push(input) },
+      method: 'GET',
+      path: '/prefs',
+    });
+    expect(list.status).toBe(503);
+    expect((list.body as { code: string }).code).toBe('hook_unavailable');
+    expect(seen).toHaveLength(0);
+  });
+
+  it('control: a readHook on ANOTHER collection still hands this list to the shadow', async () => {
+    const other = Object.keys(contract.storage.collections).find((c) => c !== 'prefs') as string;
+    const { token, claims } = await twoPrivateDocs(readHookedOn(other));
+    const seen: AppDataShadowInput[] = [];
+    const list = await call({
+      token,
+      claims,
+      deps: { store: () => h.store, shadow: (input) => seen.push(input) },
+      method: 'GET',
+      path: '/prefs',
+    });
+    expect(list.status).toBe(200);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ collection: 'prefs' });
   });
 
   it('🔴 a shadow that throws, or never settles, leaves the list exactly as it is without one', async () => {

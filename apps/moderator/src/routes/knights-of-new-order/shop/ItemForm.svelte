@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { enhance } from '$app/forms';
-  import { IconBolt, IconCrown, IconPalette } from '@tabler/icons-svelte';
+  import { IconBolt, IconCrown, IconPalette, IconShield } from '@tabler/icons-svelte';
   import { SHOP_TIERS, dealPrice } from '@civitai/shared/knights-shop';
   import { Alert, AlertDescription } from '@civitai/ui/components/ui/alert/index.js';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
@@ -50,10 +50,16 @@
 
   const KIND_BLURB: Record<Kind, string> = {
     buzz_pack: 'Sells an amount of Buzz for gold.',
+    shield: 'One shield: keeps a streak or blocks a skill-check smite. One a week, up to the rank cap.',
     membership: 'One perks-only week of a Civitai membership.',
     cosmetic: 'A badge, nameplate, decoration or other cosmetic.',
   };
-  const KIND_ICON = { buzz_pack: IconBolt, membership: IconCrown, cosmetic: IconPalette } as const;
+  const KIND_ICON = {
+    buzz_pack: IconBolt,
+    shield: IconShield,
+    membership: IconCrown,
+    cosmetic: IconPalette,
+  } as const;
 
   const seed = untrack(() => item);
   const editing = seed !== null;
@@ -119,7 +125,7 @@
   {#if !seed && kind === null}
     <div>
       <p class="mb-2 text-sm font-medium text-white">What are you adding?</p>
-      <div class="grid gap-2 sm:grid-cols-3">
+      <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
         {#each KIND_ORDER as option (option)}
           {@const Icon = KIND_ICON[option]}
           <button
@@ -197,7 +203,7 @@
               <input type="hidden" name="days" value="7" />
               <p class="text-xs text-dark-2">1 week. The shop sells memberships one week at a time.</p>
             </div>
-          {:else}
+          {:else if kind === 'cosmetic'}
             <div class="grid gap-1.5">
               <Label>Cosmetic</Label>
               <CosmeticPicker

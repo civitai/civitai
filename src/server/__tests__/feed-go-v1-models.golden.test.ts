@@ -1,11 +1,16 @@
 /**
- * The REAL Node answer for each feed-go `/api/v1/models*` golden fixture
+ * The REAL Node answer for each feed-go `/api/v1/models` (list) golden fixture
  * (apps/feed-go/testdata/golden/v1-models, written by gen-v1-models.mjs).
  *
+ * Only the list's fixtures (path `/api/v1/models`) are run here. The `[id]` route's Node
+ * implementation (src/pages/api/v1/models/[id].ts) is deleted: the route now forwards to the Go feed
+ * service, so the `[id]` fixtures, and the header cases built on them, are a frozen record of the Node
+ * answers they hold. feed-go's golden harness still runs every one of them.
+ *
  * Each fixture names a request and the synthetic world it reads: the model statement's rows, every
- * cache value, every replica row. This file runs the real route handlers
- * (src/pages/api/v1/models/index.ts and [id].ts) over that world — getModelsRaw, getModelsWithVersions,
- * runModelSearch's and buildPublicModelResponse's shaping, the file naming, the primary-file pick, the
+ * cache value, every replica row. This file runs the real route handler
+ * (src/pages/api/v1/models/index.ts; `[id]`'s ran too until its deletion) over that world —
+ * getModelsRaw, getModelsWithVersions, runModelSearch's shaping, the file naming, the primary-file pick, the
  * edge URLs, the metric privacy, the showcase hold and filter all run as they do in production — with
  * only the I/O answered from the fixture: the model statement (`pgDbRead.cancellableQuery`, whose SQL
  * is captured), the per-id caches' `fetch`, and the small replica reads.
@@ -267,7 +272,15 @@ vi.mock('~/server/services/paid-access.service', async (importOriginal) => ({
       new Map(
         (state.world.paidAccessGates as number[])
           .filter((id) => ids.includes(id))
-          .map((id) => [id, { earlyAccessDeadline: null, gated: true }])
+          .map((id) => [
+            id,
+            {
+              earlyAccessDeadline: null,
+              gated: true,
+              // getModelPaidAccessGates' gated versions (Hide Paid drops them from the card).
+              versionIds: (state.world.paidAccessGateVersions?.[id] ?? []) as number[],
+            },
+          ])
       )
   ),
   bustPaidAccessCache: vi.fn(),
@@ -310,8 +323,6 @@ vi.mock('~/server/services/cosmetic.service', async (importOriginal) => ({
 
 vi.mock('~/server/services/model-version.service', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  publicModelResponseKey: (id: number, browsingLevel: number) =>
-    `packed:caches:public-model-response:v2:${id}:${browsingLevel}`,
 }));
 // The origin cache's write is not under test: a miss builds and returns the body.
 vi.mock('~/server/utils/cache-helpers', async (importOriginal) => ({
@@ -428,25 +439,32 @@ function jsonValue(v: unknown): unknown {
 const normalizeSql = (s: string) => s.split(/\s+/).filter(Boolean).join(' ');
 
 let listHandler: (req: NextApiRequest, res: NextApiResponse) => Promise<unknown>;
-let detailHandler: (req: NextApiRequest, res: NextApiResponse) => Promise<unknown>;
 
 beforeAll(async () => {
-  // Read at module scope by [id].ts (the origin cache's TTL, getBaseUrl()): set before its import.
   setEnv({ IS_DATAPACKET: true, NEXTAUTH_URL: BASE_URL });
   listHandler = (await import('~/pages/api/v1/models/index')).default as any;
-  detailHandler = (await import('~/pages/api/v1/models/[id]')).default as any;
 }, 180_000);
 
-const fixtures = loadFixtures();
+/** A list fixture: its request names no model. The `[id]` ones (`/api/v1/models/<id>`) are not run here. */
+const isList = (fx: Fixture) => !fx.request.path.startsWith('/api/v1/models/');
 
-describe('feed-go /api/v1/models golden fixtures: the real Node answer', () => {
+const allFixtures = loadFixtures();
+const fixtures = allFixtures.filter(({ fx }) => isList(fx));
+
+describe('feed-go /api/v1/models (list) golden fixtures: the real Node answer', () => {
   it('finds the fixtures (a glob that matched nothing would pass every case below)', () => {
-    expect(fixtures.length).toBeGreaterThanOrEqual(38);
-    expect(fixtures.filter(({ fx }) => !fx.expect.fallback).length).toBeGreaterThanOrEqual(29);
+    expect(fixtures.length).toBeGreaterThanOrEqual(31);
+    expect(fixtures.filter(({ fx }) => !fx.expect.fallback).length).toBeGreaterThanOrEqual(23);
     // The text search is reached: fixtures whose search call Node makes.
     expect(fixtures.filter(({ fx }) => fx.expect.search).length).toBeGreaterThanOrEqual(4);
     // The Training Data listing is reached: fixtures whose statement Node sends.
-    expect(fixtures.filter(({ fx }) => fx.expect.trainingDataSql).length).toBeGreaterThanOrEqual(5);
+    expect(fixtures.filter(({ fx }) => fx.expect.trainingDataSql).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("leaves the [id] fixtures out: that route's Node implementation is deleted", () => {
+    // Positive control: the directory still holds [id] fixtures, which the filter must drop.
+    expect(allFixtures.filter(({ fx }) => !isList(fx)).length).toBeGreaterThanOrEqual(10);
+    expect(fixtures.every(({ fx }) => !fx.request.path.startsWith('/api/v1/models/'))).toBe(true);
   });
 
   it.each(fixtures.filter(({ fx }) => !fx.expect.fallback).map(({ file, fx }) => [file, fx]))(
@@ -534,15 +552,47 @@ async function runFixture(f: Fixture, extraHeaders: Record<string, string>, real
   vi.setSystemTime(new Date(f.now));
   try {
     dbMock.dbRead.modelFile.findMany.mockImplementation(async () => revive(f.world.vaeFiles));
+    // getServedModelNames' model read (the files' face) over the statement's rows, and
+    // runModelSearch's stored-name read over the cached versions.
+    dbMock.dbRead.model.findMany.mockImplementation((async (args: any) => {
+      const ids: number[] = args.where.id.in;
+      if (args?.select?.modelVersions)
+        return revive(f.world.models ?? [])
+          .filter((m: any) => ids.includes(m.id))
+          .map(({ id, name }: any) => ({
+            id,
+            name,
+            modelVersions: (f.world.modelData?.[id]?.versions ?? []).map(
+              ({ id, name, trainedWords }: any) => ({ id, name, trainedWords })
+            ),
+          }));
+      if (!args?.select?.sfwCoverImageId) throw new Error('golden: an unrecorded model read');
+      return revive(f.world.models ?? [])
+        .filter((m: any) => ids.includes(m.id) && (m.sfwName != null || m.nsfw))
+        .map(({ id, name, type, nsfw, modelNsfwLevel, sfwName, sfwCoverImageId, meta }: any) => ({
+          id,
+          name,
+          type,
+          nsfw,
+          // The Model table's own level: a world row's nsfwLevel is the metric copy.
+          nsfwLevel: modelNsfwLevel,
+          sfwName,
+          sfwCoverImageId,
+          meta,
+        }));
+    }) as any);
+    dbMock.dbRead.modelVersion.findMany.mockImplementation((async () => []) as any);
     dbMock.dbRead.user.findUnique.mockImplementation(async (args: any) => {
       const id = f.world.usernames?.[args?.where?.username];
       return id ? { id } : null;
     });
-    // getModelsRaw's `tag` lookup: the replica's Tag row by its (unique, exact) name.
-    dbMock.dbRead.tag.findUnique.mockImplementation(async (args: any) => {
-      const id = f.world.tagIdsByName?.[args?.where?.name];
-      return id ? { id } : null;
-    });
+    // getModelsRaw's `tag` lookup: the replica's Tag rows by their (unique, exact) names.
+    dbMock.dbRead.tag.findMany.mockImplementation(async (args: any) =>
+      ((args?.where?.name?.in ?? []) as string[]).flatMap((name) => {
+        const id = f.world.tagIdsByName?.[name];
+        return id ? [{ id }] : [];
+      })
+    );
     // trainingDataListing's statement: captured, and answered with the fixture's rows of the
     // candidate versions (`ANY($1::int[])`). The versions' curated showcase read is answered empty:
     // no fixture curates a showcase, so each version keeps its own images.
@@ -578,10 +628,12 @@ async function runFixture(f: Fixture, extraHeaders: Record<string, string>, real
       headers: { ...f.request.headers, ...extraHeaders },
       query: nextQuery(query),
     };
-    const id = path.startsWith('/api/v1/models/') ? path.slice('/api/v1/models/'.length) : '';
-    if (id) req.query = { ...req.query, id };
+    if (path.startsWith('/api/v1/models/'))
+      throw new Error(
+        `${path}: the [id] route's Node implementation is deleted; only the list runs`
+      );
     const res = fakeRes();
-    await (id ? detailHandler : listHandler)(req, res);
+    await listHandler(req, res);
     return { res };
   } finally {
     state.realWrappers = false;
@@ -597,14 +649,20 @@ type HeaderCase = {
   expect: { status?: number; headers: Record<string, string> };
 };
 
-const headerCases: { file: string; hc: HeaderCase }[] = readdirSync(HEADER_DIR)
+const allHeaderCases: { file: string; hc: HeaderCase }[] = readdirSync(HEADER_DIR)
   .filter((f) => f.endsWith('.json'))
   .sort()
   .map((file) => ({ file, hc: JSON.parse(readFileSync(join(HEADER_DIR, file), 'utf8')) }));
+/** The list's header cases: those whose body fixture is a list one (the `[id]` ones are frozen). */
+const headerCases = allHeaderCases.filter(({ hc }) =>
+  fixtures.some(({ file }) => file === hc.fixture)
+);
 
-describe('feed-go /api/v1/models header cases: the real Node response headers', () => {
+describe('feed-go /api/v1/models (list) header cases: the real Node response headers', () => {
   it('finds the cases (a glob that matched nothing would pass every case below)', () => {
-    expect(headerCases.length).toBeGreaterThanOrEqual(9);
+    expect(headerCases.length).toBeGreaterThanOrEqual(5);
+    // Positive control: the [id] cases exist and are left out.
+    expect(allHeaderCases.length - headerCases.length).toBeGreaterThanOrEqual(4);
   });
 
   it.each(headerCases.map(({ file, hc }) => [file, hc]))(
@@ -662,5 +720,14 @@ describe('feed-go v1models constants', () => {
         .map((n) => n.toLowerCase())
         .sort()
     );
+  });
+
+  it('lists exactly nonCommercialBaseModels, in order', async () => {
+    const { nonCommercialBaseModels } = await import('~/server/common/constants');
+    const src = readFileSync(GO_CONSTANTS, 'utf8');
+    const start = src.indexOf('var nonCommercialBaseModels');
+    const block = src.slice(start, src.indexOf('\n}\n', start));
+    const goNames = [...block.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    expect(goNames).toEqual([...nonCommercialBaseModels]);
   });
 });

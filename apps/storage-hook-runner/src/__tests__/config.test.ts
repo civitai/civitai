@@ -40,13 +40,10 @@ describe('loadConfig', () => {
       ['16', 8],
       ['40', 20],
     ] as const) {
-      expect(loadConfig({ ...read, POOL_SIZE: pool })).toMatchObject({
-        mode: 'read',
-        poolSize: Number(pool),
-        maxPerApp: cap,
-      });
+      const config = loadConfig({ ...read, POOL_SIZE: pool });
+      expect(config).toMatchObject({ mode: 'read', poolSize: Number(pool), maxPerApp: cap });
       // One app can never hold every worker of a pool larger than 1.
-      if (Number(pool) > 1) expect(cap).toBeLessThan(Number(pool));
+      if (config.poolSize > 1) expect(config.maxPerApp).toBeLessThan(config.poolSize);
     }
     // POSITIVE CONTROL: the same queue in check mode keeps a quarter of it, whatever the pool.
     expect(loadConfig({ ...read, POOL_SIZE: '7', RUNNER_MODE: 'check' }).maxPerApp).toBe(25);

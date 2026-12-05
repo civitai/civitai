@@ -1,4 +1,7 @@
-import type { ChatCompletionStepTemplate } from '@civitai/orchestration-client';
+import type {
+  ChatCompletionMessage,
+  ChatCompletionStepTemplate,
+} from '@civitai/orchestration-client';
 import { DEFAULT_CHAT_COMPLETION_MODEL } from './chatCompletion';
 
 const SIMPLE_CHAT_TEMPERATURE = 0.9;
@@ -34,7 +37,7 @@ export function createMusicConceptStep(
   duration: number,
   instrumental = false
 ): ChatCompletionStepTemplate {
-  const messages = [
+  const messages: ChatCompletionMessage[] = [
     {
       role: 'system',
       content:

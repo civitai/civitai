@@ -32,11 +32,11 @@ const post = (body: unknown) =>
 
 describe('POST /api/train', () => {
   it('answers 409 with the mature count when a Green-paid run must be repriced as mature', async () => {
-    const refusal = new MatureRepriceError(3);
+    const refusal = new MatureRepriceError(3, { verdicts: { a: true }, levels: { b: 'r' } });
     submitTrainingBatch.mockRejectedValueOnce(refusal);
     await expect(post({ runs: [] })).rejects.toMatchObject({
       status: 409,
-      body: { message: refusal.message, matureCount: 3 },
+      body: { message: refusal.message, matureCount: 3, verdicts: { a: true }, levels: { b: 'r' } },
     });
   });
 

@@ -307,7 +307,7 @@
               <TableCell class="whitespace-nowrap px-4 py-2.5">
                 <span class="font-mono text-xs text-dark-2">{r.base}</span>
               </TableCell>
-              <TableCell class="px-4 py-2.5"><RunStateBadge state={r.state} queued={r.queued} /></TableCell>
+              <TableCell class="px-4 py-2.5"><RunStateBadge state={r.state} waiting={r.waiting} /></TableCell>
               <TableCell class="max-w-[32ch] whitespace-normal px-4 py-2.5 font-mono text-xs text-dark-2">
                 {#if r.state === 'training'}
                   {r.progressPct > 0 ? `${r.progressPct}% · ` : ''}{r.progress}
@@ -348,7 +348,7 @@
               >
                 {r.name}
               </div>
-              <RunStateBadge state={r.state} queued={r.queued} />
+              <RunStateBadge state={r.state} waiting={r.waiting} />
             </div>
             <div class="mt-0.5 break-words font-mono text-xs text-dark-2">
               <span class="font-bold text-dark-0">{r.base}</span>{r.sub ? ` · ${r.sub}` : ''}
@@ -357,7 +357,7 @@
 
           <div class="p-3.5">
             {#if r.state === 'training'}
-              {#if !r.queued}
+              {#if !r.waiting}
                 <div
                   class="h-1.5 overflow-hidden rounded-full bg-dark-7"
                   role="progressbar"

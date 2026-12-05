@@ -39,6 +39,7 @@ import {
   ecosystemTakesSampleImages,
   versionStepDefault,
   versionSuffix,
+  seenFor,
   type ExtraParamField,
   type LabelType,
   type Media,
@@ -242,6 +243,10 @@ export function versionOptions(
   ];
 }
 
+/** Custom appears for this card only under Kohya: AI Toolkit trains it on the official base alone. */
+export const customOnlyOnKohya = (card: ModelCard): boolean =>
+  !allowsCustomBase(card) && cardSupportsKohya(card);
+
 /** A run on the card's first version the viewer can see (`enabledFlags` omitted → `versions[0]`),
  *  skipping a version that is down when `status` is given and another one is up. */
 export function newRun(
@@ -353,13 +358,27 @@ export function setVerdicts(images: Img[], verdicts: Record<string, boolean> | u
   return changed;
 }
 
-/** Apply a v2 rating answer: set its verdicts on `images` in place, and return Review's count unless
- *  the answer says Review should keep its own (null). */
+/** Set each upload rating the server read (X-NSFW-Level) on the image it names, in place like
+ *  `setVerdicts`, so the Data step counts the images the server's mature count did. */
+export function setLevels(images: Img[], levels: Record<string, string> | undefined) {
+  for (const img of images) {
+    const level = img.blobId !== undefined ? levels?.[img.blobId] : undefined;
+    if (typeof level === 'string') img.nsfwLevel = level;
+  }
+}
+
+/** Apply a v2 rating answer: set its verdicts and upload ratings on `images` in place, and return
+ *  Review's count unless the answer says Review should keep its own (null). */
 export function applyRatingAnswer(
   images: Img[],
-  answer: { matureCount: number | null; verdicts?: Record<string, boolean> }
+  answer: {
+    matureCount: number | null;
+    verdicts?: Record<string, boolean>;
+    levels?: Record<string, string>;
+  }
 ): number | undefined {
   setVerdicts(images, answer.verdicts);
+  setLevels(images, answer.levels);
   return answer.matureCount ?? undefined;
 }
 
@@ -792,8 +811,10 @@ function cardBaseQuote(prices: Record<string, number>, cardType: string): number
 export function cardFromPrice(
   prices: Record<string, number>,
   cardType: string,
-  enabledFlags?: ReadonlySet<string>
+  enabledFlags?: ReadonlySet<string>,
+  engine?: string
 ): number | null {
+  if (engine === 'kohya') return prices[`kohya:${cardType}`] ?? null;
   const card = cardByType(cardType);
   const first = card && visibleVersions(card, enabledFlags)[0];
   if (card && first && first !== card.versions[0])
@@ -803,7 +824,7 @@ export function cardFromPrice(
 
 /** One run's "from" quote: its own version's, where the sweep quoted it, else the card's. */
 export function runFromPrice(prices: Record<string, number>, run: Run): number | null {
-  if (runEngine(run) === 'kohya') return prices[`kohya:${run.cardType}`] ?? null;
+  if (runEngine(run) === 'kohya') return cardFromPrice(prices, run.cardType, undefined, 'kohya');
   const card = cardByType(run.cardType);
   const own =
     card && run.versionKey !== card.versions[0]?.key
@@ -827,15 +848,74 @@ export function selectionFromTotal(prices: Record<string, number>, runs: Run[]):
   return sum;
 }
 
-/** The default step budget for a run — the main app's fixed per-base default (`aiToolkitStepDefault`
- *  parity). Dataset size does NOT scale it: repeats absorb the image count, so a big dataset lowers
- *  per-image "seen" rather than inflating steps (and price). */
-export function defaultStepsForRun(run: Run): number {
-  return versionStepDefault(runVersion(run).key);
+/** Seeded steps target this multiple of the type's exposure target (`seenFor`). */
+export const SEED_EXPOSURE_FACTOR = 2;
+
+/** What the seed needs beyond the run: the trainable item count (repeat copies included, as the exposure
+ *  check counts) and the media the type's target is read for. */
+export interface StepSeed {
+  imageCount: number;
+  media: Media;
+}
+
+/** The default step budget for a run: `SEED_EXPOSURE_FACTOR` x the type's exposure target x items / batch,
+ *  capped at the model's fixed per-base default (`aiToolkitStepDefault` parity). Without a `seed` (the
+ *  pre-Review price estimates, where no dataset exists yet) it is that fixed default. */
+export function defaultStepsForRun(run: Run, loraType = '', seed?: StepSeed): number {
+  const cap = versionStepDefault(runVersion(run).key);
+  if (!seed || seed.imageCount <= 0) return cap;
+  const batch = runEngine(run) === 'kohya' ? kohyaDefaults(runVersion(run)).batchSize : 1;
+  const want = Math.round(
+    (SEED_EXPOSURE_FACTOR * seenFor(loraType, seed.media) * seed.imageCount) / batch
+  );
+  return Math.min(cap, Math.max(1, want));
+}
+
+export interface ParamsSeed {
+  trigger: string;
+  loraType: string;
+  seed?: StepSeed;
+}
+
+/** A run's params on entering Review again. Params still entirely at the previous seed's defaults follow
+ *  the new seed. Otherwise hand edits are kept, except Steps still at the previous seed's value, which follow
+ *  the new image count; edited Steps stay (the exposure check flags drift). */
+export function reseedRunParams(
+  run: Run,
+  existing: RunParams | undefined,
+  prev: ParamsSeed,
+  next: ParamsSeed
+): RunParams {
+  const fresh = defaultRunParams(run, next.trigger, next.loraType, next.seed);
+  if (!existing) return fresh;
+  const before = defaultRunParams(run, prev.trigger, prev.loraType, prev.seed);
+  if (JSON.stringify(existing) === JSON.stringify(before)) return fresh;
+  return {
+    ...fresh,
+    ...existing,
+    steps: existing.steps === before.steps ? fresh.steps : existing.steps,
+  };
+}
+
+/** Exposure (times each item is seen) against the type's target: below 0.6x is low, 3x and up is high
+ *  (amber: may overtrain), 6x and up very high (red). */
+export const HIGH_EXPOSURE_FACTOR = 3;
+export const VERY_HIGH_EXPOSURE_FACTOR = 6;
+export type ExposureLevel = 'low' | 'ok' | 'high' | 'very-high';
+export function exposureLevel(seen: number, target: number): ExposureLevel {
+  if (seen < Math.round(target * 0.6)) return 'low';
+  if (seen >= target * VERY_HIGH_EXPOSURE_FACTOR) return 'very-high';
+  if (seen >= target * HIGH_EXPOSURE_FACTOR) return 'high';
+  return 'ok';
 }
 
 /** A run's Review-step params from its chosen model's defaults — per run, since a sweep can mix models. */
-export function defaultRunParams(run: Run, trigger = '', loraType = ''): RunParams {
+export function defaultRunParams(
+  run: Run,
+  trigger = '',
+  loraType = '',
+  seed?: StepSeed
+): RunParams {
   const kohya = runEngine(run) === 'kohya';
   const version = runVersion(run);
   const d = kohya
@@ -857,7 +937,7 @@ export function defaultRunParams(run: Run, trigger = '', loraType = ''): RunPara
     captionDropoutRate: '',
     rankDropout: '',
     trainConv: false,
-    steps: defaultStepsForRun(run),
+    steps: defaultStepsForRun(run, loraType, seed),
     epochs: d.epochs,
     unetLr: String(d.unetLr),
     textEncoderLr: String(d.textEncoderLr),
@@ -978,9 +1058,10 @@ export function paramDeviations(
   params: RunParams,
   labelMode: LabelType,
   trigger = '',
-  loraType = ''
+  loraType = '',
+  seed?: StepSeed
 ): ParamDeviation[] {
-  const defaults = defaultRunParams(run, trigger, loraType);
+  const defaults = defaultRunParams(run, trigger, loraType, seed);
   const caps = runExtraCapabilities(run, labelMode, params);
   const out: ParamDeviation[] = [];
   for (const field of Object.keys(defaults) as (keyof RunParams)[]) {

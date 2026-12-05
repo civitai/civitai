@@ -1,4 +1,5 @@
 import { Stack, Title } from '@mantine/core';
+import { Announcements } from '~/components/Announcements/Announcements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
 import { useArticleQueryParams } from '~/components/Article/article.utils';
@@ -47,6 +48,6 @@ function ArticlesPage() {
 
 export default Page(ArticlesPage, {
   InnerLayout: FeedLayout,
-  announcements: true,
+  announcements: <Announcements className="mb-3" />,
   subNav: <SubNav2 filters={<ArticleFeedFilters ml="auto" />} />,
 });

@@ -1143,67 +1143,20 @@ div[data-youtube-video] > iframe {
   text-shadow: 1px 1px 1px black;
 }
 
-/* SNIGEL CMP CONSENT OVERRIDES */
-#snigel-cmp-framework .sn-b-def.sn-blue {
-  color: #ffffff !important;
-  background-color: #1971c2 !important;
-  border-color: #1971c2 !important;
-}
-
-#snigel-cmp-framework .sn-b-def {
-  border-color: #1971c2 !important;
-  color: #1971c2 !important;
-}
-
-#snigel-cmp-framework .sn-selector ul li {
-  color: #1971c2 !important;
-}
-
-#snigel-cmp-framework .sn-selector ul li:after {
-  background-color: #1971c2 !important;
-}
-
-#snigel-cmp-framework .sn-footer-tab .sn-privacy a {
-  color: #1971c2 !important;
-}
-
-#snigel-cmp-framework .sn-arrow:after,
-#snigel-cmp-framework .sn-arrow:before {
-  background-color: #1971c2 !important;
-}
-
-#snigel-cmp-framework .sn-switch input:checked + span::before {
-  background-color: #1971c2 !important;
-}
-
-#adconsent-usp-link {
-  border: 1px solid #1971c2 !important;
-  color: #1971c2 !important;
-}
-
-/* Admiral's injected "Do Not Sell" footer link (the only <a> directly inside our <footer>) and its
-   floating button, hidden until detectPrivacyUi sets `data-privacy-ui="visible"`. */
-html:not([data-privacy-ui='visible']) footer[data-app-footer] > a,
-html:not([data-privacy-ui='visible']) body > div:has(> #whisper-anchor) {
-  display: none !important;
-}
-
-#adconsent-usp-banner-optout input:checked + .adconsent-usp-slider {
-  background-color: #1971c2 !important;
-}
-
-#adconsent-usp-banner-btn {
-  color: #ffffff;
-  border: solid 1px #1971c2 !important;
-  background-color: #1971c2 !important;
-}
-
-/* SNIGEL ADS REMOVE EMPTY 1X1 PIXEL IFRAME */
-div[id*='google_ads_iframe'][id$='outstream_0__container__'] {
-  height: 0;
-  width: 0;
-}
-
 .kontext-a {
   @apply text-blue-600 dark:text-blue-500 hover:underline;
+}
+
+/* Sparteo styles the wrapper it injects into a `.civ-p` placement (min-height, margin, padding)
+   as if nothing reserved the space; the placement already does. Inside a layer, an `!important`
+   declaration outranks every unlayered `!important` one whatever its specificity, and Sparteo's
+   stylesheet is unlayered, so these always win. `overflow: visible` lets its brand label hang
+   below the ad instead of needing the padding. */
+@layer theme {
+  .civ-p > div {
+    margin: 0 !important;
+    padding: 0 !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
 }

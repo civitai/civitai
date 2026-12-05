@@ -3,6 +3,7 @@ import type { CatalogApp } from '~/server/registry-adapter/entities';
 import {
   blockTokenExchangeEndpoint,
   buildEntities,
+  entityOptionsFromEnv,
   parseAppDataUrl,
   parseAppSearchUrl,
   parseServiceUrl,
@@ -312,6 +313,12 @@ describe('buildEntities', () => {
         limit: 'List only: apps per page, 1 to 50. 20 unless given.',
         cursor: "List only: the previous page's metadata.nextCursor.",
       },
+      auth: {
+        required: false,
+        scheme: 'bearer',
+        tokens: ['api-key', 'oauth'],
+      },
+      api: { version: 'v1' },
     });
   });
 
@@ -334,6 +341,13 @@ describe('buildEntities', () => {
         author: "List only: me, for the viewer's own documents only.",
         'where[field]': 'List only: only the documents whose declared index field equals this.',
       },
+      auth: {
+        required: true,
+        scheme: 'bearer',
+        tokens: ['app-block', 'oauth'],
+        scopes: ['apps:storage'],
+      },
+      api: { version: 'v1' },
     });
   });
 
@@ -353,6 +367,13 @@ describe('buildEntities', () => {
         cursor: "query only: the previous page's cursor.",
         limit: 'query only: workflows per page, 1 to 50. 20 unless given.',
       },
+      auth: {
+        required: true,
+        scheme: 'bearer',
+        tokens: ['app-block'],
+        scopes: ['ai:write:budgeted'],
+      },
+      api: { version: 'v1' },
     });
   });
 
@@ -372,6 +393,13 @@ describe('buildEntities', () => {
         id: 'GET /submissions: one submission, by its publishRequestId.',
         blockId: "GET /submissions: only this app's submissions, by its slug.",
       },
+      auth: {
+        required: true,
+        scheme: 'bearer',
+        tokens: ['api-key', 'oauth'],
+        scopes: ['AppBlocksSubmit'],
+      },
+      api: { version: 'v1' },
     });
   });
 
@@ -418,6 +446,7 @@ describe('buildEntities', () => {
         requested_token_type:
           'urn:ietf:params:oauth:token-type:access_token if given; nothing else.',
       },
+      health: { url: 'https://hub.invalid/api/health' },
     });
   });
 
@@ -441,6 +470,7 @@ describe('buildEntities', () => {
         category: 'Only apps of this category.',
         limit: 'How many results at most, 1 to 50. 20 unless given.',
       },
+      auth: { required: false },
     });
     // The endpoint is the one given, not derived from the site's base URL.
     const other = buildEntities([], { ...ON, appSearchUrl: 'https://elsewhere.invalid/s' });
@@ -491,6 +521,8 @@ describe('buildEntities', () => {
         sort: "Shared collection's list only: key or -key. key unless given.",
         author: "Shared collection's list only: me, for the viewer's own records only.",
       },
+      auth: { required: true, scheme: 'bearer', tokens: ['app-block', 'oauth'] },
+      api: { version: 'v1' },
     });
     // No `reads`: its records are of each app's own collection schemas, not one schema's.
     expect(Object.keys(data.body as object)).not.toContain('reads');
@@ -547,6 +579,151 @@ describe('buildEntities', () => {
       'token-exchange',
     ]);
     for (const e of services) expect(e.schemas).toEqual([SERVICE]);
+  });
+
+  // The ledger of the machine-readable fields, every service at once: literals read off each
+  // route's auth code (its wrapper, its scope gate), never off this builder or the descriptions.
+  // A service gaining, losing or changing a token kind, scope, version or health route fails here.
+  it('🔴 auth, api, health and app of every service', () => {
+    const out = buildEntities([], {
+      baseUrl: 'https://site.example',
+      appSearchUrl: 'https://search.invalid/search',
+      appDataUrl: 'https://data.invalid/data/v1',
+      blockTokenExchangeUrl: 'https://hub.invalid/api/auth/oauth/token',
+    });
+    const fields = Object.fromEntries(
+      (out.get(SERVICE) ?? []).map((e) => {
+        const { auth, api, health, app } = e.body as Record<string, unknown>;
+        return [e.urn, { auth, api, health, app }];
+      })
+    );
+    const SITE_HEALTH = { url: 'https://site.example/api/readyz' };
+    expect(fields).toEqual({
+      [RUNTIME_URN]: { auth: undefined, api: undefined, health: SITE_HEALTH, app: undefined },
+      [CATALOG_URN]: {
+        auth: {
+          required: false,
+          scheme: 'bearer',
+          tokens: ['api-key', 'oauth'],
+        },
+        api: { version: 'v1' },
+        health: undefined,
+        app: undefined,
+      },
+      [STORAGE_URN]: {
+        auth: {
+          required: true,
+          scheme: 'bearer',
+          tokens: ['app-block', 'oauth'],
+          scopes: ['apps:storage'],
+        },
+        api: { version: 'v1' },
+        health: undefined,
+        app: undefined,
+      },
+      [WORKFLOWS_URN]: {
+        auth: {
+          required: true,
+          scheme: 'bearer',
+          tokens: ['app-block'],
+          scopes: ['ai:write:budgeted'],
+        },
+        api: { version: 'v1' },
+        health: undefined,
+        app: undefined,
+      },
+      [SUBMIT_URN]: {
+        auth: {
+          required: true,
+          scheme: 'bearer',
+          tokens: ['api-key', 'oauth'],
+          scopes: ['AppBlocksSubmit'],
+        },
+        api: { version: 'v1' },
+        health: undefined,
+        app: undefined,
+      },
+      [SEARCH_URN]: {
+        auth: { required: false },
+        api: undefined,
+        health: undefined,
+        app: undefined,
+      },
+      [DATA_URN]: {
+        auth: { required: true, scheme: 'bearer', tokens: ['app-block', 'oauth'] },
+        api: { version: 'v1' },
+        health: undefined,
+        app: undefined,
+      },
+      [EXCHANGE_URN]: {
+        auth: undefined,
+        api: undefined,
+        health: { url: 'https://hub.invalid/api/health' },
+        app: undefined,
+      },
+    });
+    // An omitted field is absent from the body, never present as undefined or null.
+    for (const e of out.get(SERVICE) ?? []) {
+      const undefinedKeys = Object.entries(e.body as object)
+        .filter(([, v]) => v === undefined)
+        .map(([k]) => k);
+      expect(undefinedKeys, e.urn).toEqual([]);
+    }
+  });
+
+  // api.version repeats the version the endpoint's path names; this keeps the two from drifting.
+  it('api.version is the version segment of the endpoint path', () => {
+    const out = buildEntities([], {
+      baseUrl: 'https://site.example',
+      appSearchUrl: 'https://search.invalid/search',
+      appDataUrl: 'https://data.invalid/data/v1',
+      blockTokenExchangeUrl: 'https://hub.invalid/api/auth/oauth/token',
+    });
+    const versioned = (out.get(SERVICE) ?? []).flatMap((e) => {
+      const body = e.body as { endpoint: string; api?: { version: string } };
+      return body.api ? [[e.urn, body.api.version, new URL(body.endpoint).pathname] as const] : [];
+    });
+    expect(versioned.length).toBe(5);
+    for (const [urn, version, path] of versioned) {
+      expect({ urn, segments: path.split('/') }).toEqual({
+        urn,
+        segments: expect.arrayContaining([version]),
+      });
+    }
+  });
+
+  it('app data takes api.version from its endpoint path, and has none without a version segment', () => {
+    const v2 = buildEntities([], {
+      baseUrl: 'https://site.example',
+      appDataUrl: 'https://data.invalid/data/v2',
+    });
+    const bare = buildEntities([], {
+      baseUrl: 'https://site.example',
+      appDataUrl: 'https://data.invalid/data',
+    });
+    const api = (sets: typeof v2) =>
+      (
+        (sets.get(SERVICE) ?? []).find((e) => e.urn === 'urn:apps.civitai.com:service/app-data@1')!
+          .body as {
+          api?: unknown;
+        }
+      ).api;
+    expect(api(v2)).toEqual({ version: 'v2' });
+    expect(api(bare)).toBeUndefined();
+  });
+
+  it('the hub health URL sits beside the token endpoint under the issuer path, and only there', () => {
+    const at = (url: string) =>
+      (
+        serviceOf(buildEntities([], { ...ON, blockTokenExchangeUrl: url }), EXCHANGE_URN).body as {
+          health?: unknown;
+        }
+      ).health;
+    expect(at('https://hub.invalid/auth/api/auth/oauth/token')).toEqual({
+      url: 'https://hub.invalid/auth/api/health',
+    });
+    // Not the hub's token endpoint: no health URL is guessed for it.
+    expect(at('https://hub.invalid/oauth/token')).toBeUndefined();
   });
 
   it('rev changes with the body and only with it', () => {
@@ -700,5 +877,46 @@ describe('blockTokenExchangeEndpoint (from AUTH_JWT_ISSUER)', () => {
     ['fragment', 'https://hub.invalid#x'],
   ])('%s: nothing is published, and nothing throws', (_name, issuer) => {
     expect(blockTokenExchangeEndpoint(issuer)).toBeUndefined();
+  });
+});
+
+// main() passes exactly these options to buildEntitiesPerRead.
+describe('entityOptionsFromEnv (the adapter environment to buildEntities options)', () => {
+  it('every endpoint set: each is passed on', () => {
+    expect(
+      entityOptionsFromEnv({
+        NEXT_PUBLIC_BASE_URL: 'https://site.example/',
+        REGISTRY_ADAPTER_APP_SEARCH_URL: 'https://search.example/s',
+        REGISTRY_ADAPTER_APP_DATA_URL: 'https://data.example/v1',
+        AUTH_JWT_ISSUER: 'https://auth.example',
+      })
+    ).toEqual({
+      baseUrl: 'https://site.example',
+      appSearchUrl: 'https://search.example/s',
+      appDataUrl: 'https://data.example/v1',
+      blockTokenExchangeUrl: 'https://auth.example/api/auth/oauth/token',
+    });
+  });
+
+  it('the exchange is published from AUTH_JWT_ISSUER and builds its service entity', () => {
+    const opts = entityOptionsFromEnv({ AUTH_JWT_ISSUER: 'https://auth.example' });
+    expect(opts.blockTokenExchangeUrl).toBe('https://auth.example/api/auth/oauth/token');
+    expect(urns(buildEntities([], opts), SERVICE)).toContain(EXCHANGE_URN);
+  });
+
+  // The verifier defaults an unset issuer to the hub's own; the exchange is still not published.
+  it('nothing set: the default site origin, and no optional service', () => {
+    const opts = entityOptionsFromEnv({});
+    expect(opts).toEqual({ baseUrl: 'https://civitai.com' });
+    expect(urns(buildEntities([], opts), SERVICE)).not.toContain(EXCHANGE_URN);
+  });
+
+  it('an unusable issuer publishes nothing and never throws; an unusable *_URL throws', () => {
+    expect(entityOptionsFromEnv({ AUTH_JWT_ISSUER: 'http://auth.example' })).toEqual({
+      baseUrl: 'https://civitai.com',
+    });
+    expect(() =>
+      entityOptionsFromEnv({ REGISTRY_ADAPTER_APP_DATA_URL: 'http://data.example/v1' })
+    ).toThrow(new Error('REGISTRY_ADAPTER_APP_DATA_URL must be an https: URL, got http:'));
   });
 });

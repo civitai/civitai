@@ -23,6 +23,8 @@ const { spies } = vi.hoisted(() => ({
     invalidateBoxes: vi.fn(),
     invalidateHats: vi.fn(),
     invalidateStickerHats: vi.fn(),
+    invalidateOrnaments: vi.fn(),
+    invalidateCosmetics: vi.fn(),
     setHeld: vi.fn(),
     invalidateHeld: vi.fn(),
     invalidateOpenings: vi.fn(),
@@ -45,7 +47,11 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
         },
         event: { getMyHats: { invalidate: spies.invalidateHats } },
         hatTurf: { getMyStickerHats: { invalidate: spies.invalidateStickerHats } },
-        user: { checkNotifications: { setData: spies.setCounts } },
+        treeFarm: { getMine: { invalidate: spies.invalidateOrnaments } },
+        user: {
+          checkNotifications: { setData: spies.setCounts },
+          getCosmetics: { invalidate: spies.invalidateCosmetics },
+        },
       }),
     }
   ),
@@ -73,7 +79,7 @@ const view = (overrides: Partial<MysteryBoxView> = {}): MysteryBoxView => ({
   version: 3,
   team: 'Pink',
   art: null,
-  listing: { shopItemId: 42, title: 'Box', unitAmount: 500, availableTo: null },
+  listing: { shopItemId: 42, title: 'Box', unitAmount: 500, availableTo: null, dailyBlue: null },
   packListing: {
     shopItemId: 43,
     title: 'Box 3-pack',
@@ -167,8 +173,10 @@ describe('useMysteryBoxOpen', () => {
     expect(after.heldBoxItemIds).toEqual([]);
     expect(spies.invalidateBoxes).not.toHaveBeenCalled();
     for (const [key] of spies.setData.mock.calls) expect(key).toEqual({ event: 'birthday2026' });
+    expect(spies.invalidateOrnaments).toHaveBeenCalled();
+    expect(spies.invalidateCosmetics).toHaveBeenCalled();
+    // A held birthday box still opens after that event: its hat must show in the Inventory's Hats tab.
     expect(spies.invalidateHats).toHaveBeenCalledWith({ event: 'birthday2026' });
-    // A won hat must show in the Hat Turf sticker list without a reload.
     expect(spies.invalidateStickerHats).toHaveBeenCalledWith({ event: 'birthday2026' });
     // Bought and opened: the menu badge ends where it began, and the Inventory reloads when shown.
     expect(unopenedAfterUpdates(2)).toBe(2);
@@ -207,6 +215,55 @@ describe('useMysteryBoxOpen', () => {
     expect(viewAfterUpdates(view()).heldBoxItemIds).toEqual(['502', '503']);
     // Three bought, one opened.
     expect(unopenedAfterUpdates(0)).toBe(2);
+  });
+
+  it("buys in Blue from the Blue button, and marks today's Blue box used on every box", async () => {
+    spies.purchase.mockResolvedValue({
+      kind: 'box',
+      boxItemId: '501',
+      boxItemIds: ['501'],
+      boxDefinitionId: 9,
+    });
+    spies.open.mockResolvedValue(opened());
+    const blueView = (boxDefinitionId: number) =>
+      view({ boxDefinitionId, listing: { ...view().listing!, dailyBlue: { usedToday: false } } });
+
+    await act(async () => {
+      await hook.buyAndOpen(blueView(9), { blue: true });
+    });
+
+    expect(spies.purchase).toHaveBeenCalledWith({
+      shopItemId: 42,
+      expectedUnitAmount: 500,
+      expectedVersion: 3,
+      payWith: 'blue',
+    });
+    // The allowance is the buyer's for the day, so another box's Blue button goes too.
+    const after = spies.setData.mock.calls.reduce(
+      (views: MysteryBoxView[], [, update]) => update(views),
+      [blueView(9), blueView(10)]
+    );
+    expect(after.map((v: MysteryBoxView) => v.listing?.dailyBlue)).toEqual([
+      { usedToday: true },
+      { usedToday: true },
+    ]);
+  });
+
+  it('leaves the Blue button alone after a paid-Buzz buy', async () => {
+    spies.purchase.mockResolvedValue({
+      kind: 'box',
+      boxItemId: '501',
+      boxItemIds: ['501'],
+      boxDefinitionId: 9,
+    });
+    spies.open.mockResolvedValue(opened());
+    const blue = view({ listing: { ...view().listing!, dailyBlue: { usedToday: false } } });
+
+    await act(async () => {
+      await hook.buyAndOpen(blue);
+    });
+
+    expect(viewAfterUpdates(blue).listing?.dailyBlue).toEqual({ usedToday: false });
   });
 
   it('goes straight to the reveal with reduced motion', async () => {
@@ -402,7 +459,10 @@ describe('useMysteryBoxOpen from the Inventory', () => {
     expect(spies.invalidateHeld).not.toHaveBeenCalled();
     expect(spies.setData).not.toHaveBeenCalled();
     expect(spies.invalidateBoxes).toHaveBeenCalledWith({ event: 'birthday2026' });
+    expect(spies.invalidateOrnaments).toHaveBeenCalled();
+    // A held birthday box still opens after that event: its hat must show in the Hats tab.
     expect(spies.invalidateHats).toHaveBeenCalledWith({ event: 'birthday2026' });
+    expect(spies.invalidateStickerHats).toHaveBeenCalledWith({ event: 'birthday2026' });
     expect(unopenedAfterUpdates(2)).toBe(1);
   });
 
@@ -414,6 +474,18 @@ describe('useMysteryBoxOpen from the Inventory', () => {
     });
 
     expect(unopenedAfterUpdates(0)).toBe(0);
+  });
+
+  it('refreshes ornaments, not hats, for a Tree Farm box', async () => {
+    spies.open.mockResolvedValue(opened('501'));
+
+    await act(async () => {
+      await hook.openHeld(heldView({ event: 'treefarm2026' }));
+    });
+
+    expect(spies.invalidateOrnaments).toHaveBeenCalled();
+    expect(spies.invalidateHats).not.toHaveBeenCalled();
+    expect(spies.invalidateStickerHats).not.toHaveBeenCalled();
   });
 
   it('touches no event read for a box with no event', async () => {

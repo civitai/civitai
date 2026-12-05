@@ -12,7 +12,7 @@ import { SMITES } from '../smites/config';
 import { activeSmiteCount } from '../smites/smites.service';
 import { DEFAULT_HIDDEN_CHECKS } from './config';
 import { answerHiddenCheck, readHiddenNotices } from './hidden.service';
-import { closeNotice, SMITE_NOTICE, SMITE_REASON, warningNotice } from './notices';
+import { closeNotice, SHIELD_NOTICE, SMITE_NOTICE, SMITE_REASON, warningNotice } from './notices';
 
 const WARNING = { title: warningNotice(null, '').title };
 import { gradeHiddenVotes, settleHiddenChecks } from './settle';
@@ -81,6 +81,13 @@ const smites = async (id: number) =>
       [id]
     )
   ).rows;
+
+/** A player with no keeper row starts with a shield, which would block the smites these tests expect. */
+const holdShields = (id: number, n: number) =>
+  pg.query(
+    `INSERT INTO "KnightsPlayer" ("playerId", shields, "shieldWeek") VALUES ($1, $2, '2026-12-14')`,
+    [id, n]
+  );
 
 describe('grading hidden checks', () => {
   it('leaves a check pending until its delay has passed', async () => {
@@ -186,6 +193,7 @@ describe('grading hidden checks', () => {
 
   it('smites on a repeat failure inside the window, with the original sizing and a neutral reason', async () => {
     await seedPlayer(pg, 1);
+    await holdShields(1, 0);
     await answer(1, await reference(10, '4'), '16');
     await answer(1, await reference(11, '4'), '16', minutes(1));
     await settle(minutes(40));
@@ -199,6 +207,7 @@ describe('grading hidden checks', () => {
 
   it('smites at once for rating far below the known answer', async () => {
     await seedPlayer(pg, 1);
+    await holdShields(1, 0);
     await answer(1, await reference(10, '16'), '2');
     const before = await counterValue('knights_smites_total');
     await settle(minutes(31));
@@ -237,6 +246,7 @@ describe('grading hidden checks', () => {
   it('resets the career at the third active smite, and leaves it for the tick when that fails', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await seedPlayer(pg, 1);
+    await holdShields(1, 0);
     await pg.query(`INSERT INTO "NewOrderSmite" ("targetPlayerId") VALUES (1),(1)`);
     await answer(1, await reference(10, '16'), '2');
     const before = await counterValue('knights_career_resets_total', { trigger: 'smites' });
@@ -247,6 +257,7 @@ describe('grading hidden checks', () => {
     );
 
     await seedPlayer(pg, 2);
+    await holdShields(2, 0);
     await pg.query(`INSERT INTO "NewOrderSmite" ("targetPlayerId") VALUES (2),(2)`);
     resetPlayer.mockRejectedValue(new Error('main app down'));
     await answer(2, await reference(11, '16'), '2', minutes(40));
@@ -510,6 +521,7 @@ describe('grading a hidden check as it is answered', () => {
 
   it('warns at once on a first wrong answer and smites the next one, one answer at a time', async () => {
     await seedPlayer(pg, 1);
+    await holdShields(1, 0);
     expect(await answerNow(1, await reference(10, '4'), '16')).toEqual({
       status: 'recorded',
       check: { verdict: 'failed', consequence: 'warning', smites: 0, reset: false },
@@ -524,6 +536,7 @@ describe('grading a hidden check as it is answered', () => {
 
   it('resets the career in the request that lands the third smite', async () => {
     await seedPlayer(pg, 1);
+    await holdShields(1, 0);
     await pg.query(`INSERT INTO "NewOrderSmite" ("targetPlayerId") VALUES (1),(1)`);
     const result = await answerNow(1, await reference(10, '16'), '2');
     expect(result).toMatchObject({ check: { consequence: 'smite', smites: 3, reset: true } });
@@ -609,6 +622,132 @@ describe('an answer one level off the reference', () => {
         { now: () => NOW, mirrorXp: mirror as never, grade: { settings, resetPlayer } }
       )
     ).toMatchObject({ check: { verdict: 'failed' } });
+  });
+});
+
+describe('a held shield', () => {
+  const shields = async (id: number) =>
+    (
+      await pg.query<{ shields: number }>(
+        `SELECT shields FROM "KnightsPlayer" WHERE "playerId"=$1`,
+        [id]
+      )
+    ).rows[0]?.shields;
+
+  it('blocks the smite of a failed check and is used up', async () => {
+    await seedPlayer(pg, 1, 'Templar');
+    await holdShields(1, 2);
+    await answer(1, await reference(10, '16'), '2');
+    const before = await counterValue('knights_smites_total');
+
+    await settle(minutes(31));
+
+    expect(await smites(1)).toEqual([]);
+    expect(await counterValue('knights_smites_total')).toBe(before);
+    expect(await shields(1)).toBe(1);
+    expect((await vote(1))[0]).toMatchObject({ verdict: 'failed', consequence: 'shielded' });
+    expect(await readHiddenNotices(db, 1)).toMatchObject([SHIELD_NOTICE]);
+  });
+
+  it('counts a blocked smite as an earlier failure, so the next miss smites', async () => {
+    await seedPlayer(pg, 1);
+    await holdShields(1, 1);
+    await answer(1, await reference(10, '16'), '2');
+    await answer(1, await reference(11, '4'), '16', minutes(1));
+
+    await settle(minutes(40));
+
+    expect((await vote(1)).map((v) => v.consequence)).toEqual(['shielded', 'smite']);
+    expect(await smites(1)).toHaveLength(1);
+    expect(await shields(1)).toBe(0);
+  });
+
+  it('is spent once for a paced player: the answer refused by the pace leaves no row to grade', async () => {
+    await seedPlayer(pg, 1, 'Templar');
+    await holdShields(1, 2);
+    const limits = [{ windowSeconds: 60, max: 1 }];
+    const paced = (referenceId: number) =>
+      answerHiddenCheck(
+        db,
+        { userId: 1, referenceId, answer: '2' },
+        { now: () => NOW, voteLimits: limits }
+      );
+    expect(await paced(await reference(10, '16'))).toEqual({ status: 'recorded' });
+    expect(await paced(await reference(11, '16'))).toMatchObject({ status: 'limited' });
+
+    await settle(minutes(31));
+
+    expect((await vote(1)).map((v) => v.consequence)).toEqual(['shielded']);
+    expect(await shields(1)).toBe(1);
+    expect(await smites(1)).toEqual([]);
+  });
+
+  it('smites as before when no shield is held', async () => {
+    await seedPlayer(pg, 1);
+    await holdShields(1, 0);
+    await answer(1, await reference(10, '16'), '2');
+
+    await settle(minutes(31));
+
+    expect(await smites(1)).toHaveLength(1);
+    expect((await vote(1))[0].consequence).toBe('smite');
+  });
+
+  it("counts the new week's shield, up to the rank's cap", async () => {
+    await seedPlayer(pg, 1);
+    await pg.query(
+      `INSERT INTO "KnightsPlayer" ("playerId", shields, "shieldWeek") VALUES (1, 0, '2026-12-07')`
+    );
+    await answer(1, await reference(10, '16'), '2');
+
+    await settle(minutes(31));
+
+    expect(await smites(1)).toEqual([]);
+    expect(await shields(1)).toBe(0);
+  });
+
+  it('is not used by a warning', async () => {
+    await seedPlayer(pg, 1);
+    await holdShields(1, 1);
+    await answer(1, await reference(10, '4'), '16');
+
+    await settle(minutes(31));
+
+    expect((await vote(1))[0].consequence).toBe('warning');
+    expect(await shields(1)).toBe(1);
+  });
+
+  // What the main app's `smitePlayer` writes: a moderator's id as the giver, straight into the shared table.
+  const moderatorSmite = () =>
+    pg.query(
+      `INSERT INTO "NewOrderSmite" ("targetPlayerId", "givenById", reason, size, remaining) VALUES (1, 99, 'Moderator smite', 10, 10)`
+    );
+
+  it("spends a shield only on the game's smite: a moderator's smite stays active beside it", async () => {
+    await seedPlayer(pg, 1, 'Templar');
+    await holdShields(1, 2);
+    await moderatorSmite();
+    await answer(1, await reference(10, '16'), '2');
+
+    await settle(minutes(31));
+
+    expect(await shields(1)).toBe(1);
+    expect(await smites(1)).toMatchObject([{ givenById: 99 }]);
+    expect((await vote(1))[0].consequence).toBe('shielded');
+  });
+
+  it("lands both the moderator's smite and the game's when no shield is held", async () => {
+    await seedPlayer(pg, 1);
+    await holdShields(1, 0);
+    await moderatorSmite();
+    await answer(1, await reference(10, '16'), '2');
+
+    await settle(minutes(31));
+
+    expect((await smites(1)).map((smite) => smite.givenById).sort()).toEqual([
+      SMITES.systemGiverId,
+      99,
+    ]);
   });
 });
 

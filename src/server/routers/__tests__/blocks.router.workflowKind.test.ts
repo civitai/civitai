@@ -461,12 +461,21 @@ describe("kind:'workflow' ESTIMATE", () => {
     expect(snapshot).toEqual({
       workflowId: 'wf_estimate',
       status: 'pending',
-      cost: { total: QUOTE + FEE, authorFee: FEE },
+      cost: { total: QUOTE + FEE, authorFee: FEE, quoted: QUOTE },
     });
     expect(whatifs()).toHaveLength(1);
     expect(realSubmits()).toHaveLength(0);
     expect(counter(USER_CAP)).toBe(0);
     expect(h.reserveAppSpend).not.toHaveBeenCalled();
+  });
+
+  it('🔴 `cost.quoted` is the generation quote, without the fee', async () => {
+    // 5% of base 140 = 7. No floor on this kind, so quoted = total - authorFee; an
+    // unquoted workflow is a failed snapshot with no `cost` at all (the QUOTE_FAILURES
+    // cases below pin that whole shape).
+    whatifCost = { total: 73, base: 140 };
+    const { snapshot } = await estimate();
+    expect(snapshot.cost).toEqual({ total: 80, authorFee: 7, quoted: 73 });
   });
 
   it('sends every step named, with its input UNMODIFIED, plus arguments and constant tags', async () => {
@@ -519,7 +528,7 @@ describe("kind:'workflow' ESTIMATE", () => {
     expect(snapshot).toEqual({
       workflowId: 'wf_estimate',
       status: 'pending',
-      cost: { total: 200 + FEE, authorFee: FEE },
+      cost: { total: 200 + FEE, authorFee: FEE, quoted: 200 },
       overBudget: true,
       budget: CEILING,
     });
@@ -531,7 +540,7 @@ describe("kind:'workflow' ESTIMATE", () => {
     expect(snapshot).toEqual({
       workflowId: 'wf_estimate',
       status: 'pending',
-      cost: { total: 0, authorFee: 0 },
+      cost: { total: 0, authorFee: 0, quoted: 0 },
     });
   });
 
@@ -694,10 +703,10 @@ describe("kind:'workflow' ESTIMATE", () => {
 
   it('prices no fee on a cap-priced quote, and none when the fee flag is off', async () => {
     whatifCost = { total: 64, base: 60, variable: true };
-    expect((await estimate()).snapshot.cost).toEqual({ total: 64, authorFee: 0 });
+    expect((await estimate()).snapshot.cost).toEqual({ total: 64, authorFee: 0, quoted: 64 });
     whatifCost = { total: 64, base: 60 };
     h.authorFeeFlag.mockImplementation(async () => false);
-    expect((await estimate()).snapshot.cost).toEqual({ total: 64, authorFee: 0 });
+    expect((await estimate()).snapshot.cost).toEqual({ total: 64, authorFee: 0, quoted: 64 });
   });
 });
 
@@ -1267,7 +1276,7 @@ describe("kind:'workflow' SUBMIT — the money path", () => {
     realizedCost = { total: 251, base: 240 };
 
     // 1. The estimate discloses the fee on the QUOTED base.
-    expect((await estimate()).snapshot.cost).toEqual({ total: 90, authorFee: 4 });
+    expect((await estimate()).snapshot.cost).toEqual({ total: 90, authorFee: 4, quoted: 86 });
 
     await submit();
     // 2. The reservation holds the quote plus that same fee.
@@ -1294,7 +1303,7 @@ describe("kind:'workflow' SUBMIT — the money path", () => {
     dbMock.dbRead.oauthClient.findUnique.mockResolvedValue({ id: 'app_test', userId: VIEWER });
     whatifCost = { total: 86, base: 80 };
     realizedCost = { total: 86, base: 80 };
-    expect((await estimate()).snapshot.cost).toEqual({ total: 86, authorFee: 0 });
+    expect((await estimate()).snapshot.cost).toEqual({ total: 86, authorFee: 0, quoted: 86 });
     await submit();
     expect(counter(USER_CAP)).toBe(86);
     expect(h.chargeAuthorFee).toHaveBeenCalledWith(
@@ -1324,7 +1333,7 @@ describe("kind:'workflow' SUBMIT — the money path", () => {
     // total 12 and base 100 disagree: a fee on `total` would be the flat 1.
     whatifCost = { total: 12, base: 100 };
     realizedCost = { total: 12, base: 100 };
-    expect((await estimate()).snapshot.cost).toEqual({ total: 17, authorFee: 5 });
+    expect((await estimate()).snapshot.cost).toEqual({ total: 17, authorFee: 5, quoted: 12 });
     await submit();
     expect(counter(USER_CAP)).toBe(17);
     expect(h.chargeAuthorFee).toHaveBeenCalledWith(
@@ -2016,7 +2025,7 @@ describe("kind:'workflow' in a BATCH estimate", () => {
     expect(result.snapshots[0]).toEqual({
       workflowId: 'wf_estimate',
       status: 'pending',
-      cost: { total: QUOTE + FEE, authorFee: FEE },
+      cost: { total: QUOTE + FEE, authorFee: FEE, quoted: QUOTE },
     });
     expect(result.snapshots[1]).toMatchObject({
       status: 'failed',
@@ -2051,7 +2060,7 @@ describe("kind:'workflow' in a BATCH estimate", () => {
     expect(result.snapshots[1]).toEqual({
       workflowId: 'wf_estimate',
       status: 'pending',
-      cost: { total: QUOTE + FEE, authorFee: FEE },
+      cost: { total: QUOTE + FEE, authorFee: FEE, quoted: QUOTE },
     });
     expect(result.aggregate).toEqual({ total: QUOTE + FEE, pricedCells: 1, cellCount: 2 });
     expect(whatifs()).toHaveLength(2);

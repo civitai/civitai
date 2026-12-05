@@ -1,4 +1,6 @@
 import { bustUserCreator } from '~/server/services/user-creator.service';
+import { withoutProfileCoverMeta } from '~/server/utils/generation-data-access';
+import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
 import {
   getProfileAbout,
   getProfileCustomization,
@@ -131,7 +133,9 @@ export const getUserProfileHandler = async ({
       }
     }
 
-    return { ...user, showcaseHat: await getShowcaseHatForUser(user.id) };
+    const withheld = generationDataSignInRequired({ signedIn: !!ctx.user, features: ctx.features });
+    const profile = withheld && user.profile ? withoutProfileCoverMeta(user.profile) : user.profile;
+    return { ...user, profile, showcaseHat: await getShowcaseHatForUser(user.id) };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);
@@ -295,7 +299,7 @@ export const addEntityToShowcaseHandler = async ({
 /** Nothing for a viewer the owner blocked, as the profile itself is a stub for them. */
 const blockedViewer = async (ctx: Context, userId: number) =>
   !!ctx.user &&
-  !ctx.user.isModerator &&
+  !actsAsModerator(ctx) &&
   ctx.user.id !== userId &&
   (await amIBlockedByUser({ userId: ctx.user.id, targetUserId: userId }));
 
@@ -316,7 +320,7 @@ export const getProfileCustomizationHandler = async ({
     return await getProfileCustomization({
       userId: input.userId,
       viewerId: ctx.user?.id,
-      isModerator: ctx.user?.isModerator,
+      isModerator: actsAsModerator(ctx),
       domain: ctx.domain,
       browsingLevel: input.browsingLevel,
     });
@@ -335,7 +339,11 @@ export const getProfileAboutHandler = async ({
 }) => {
   try {
     if (await blockedViewer(ctx, input.userId)) return { about: null, pinnedItems: [] };
-    return await getProfileAbout({ userId: input.userId, viewerId: ctx.user?.id });
+    return await getProfileAbout({
+      userId: input.userId,
+      viewerId: ctx.user?.id,
+      isModerator: actsAsModerator(ctx),
+    });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);

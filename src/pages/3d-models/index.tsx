@@ -2,6 +2,7 @@ import { Center, Loader, LoadingOverlay, Stack } from '@mantine/core';
 import { keepPreviousData } from '@tanstack/react-query';
 import { useRouter } from 'next/router';
 import { useMemo } from 'react';
+import { Announcements } from '~/components/Announcements/Announcements';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
@@ -173,6 +174,6 @@ function Model3DsPage() {
 
 export default Page(Model3DsPage, {
   InnerLayout: FeedLayout,
-  announcements: true,
+  announcements: <Announcements className="mb-3" />,
   subNav: <SubNav2 filters={<Model3DFeedFilters ml="auto" />} />,
 });
