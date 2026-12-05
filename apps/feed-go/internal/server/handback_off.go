@@ -54,6 +54,7 @@ var trpcProcedures = map[string]string{
 	EndpointRemixVisibility:   ProcedureRemixVisibility,
 	EndpointUserCreator:       ProcedureUserCreator,
 	EndpointActiveSales:       ProcedureActiveSales,
+	EndpointStorylinePosts:    ProcedureStorylinePosts,
 	EndpointStickerPlacements: ProcedureStickerPlacements,
 }
 
@@ -225,6 +226,7 @@ var HandBackOffFallbackEnv = map[string]string{
 	EndpointRemixVisibility:   "FEED_GO_FALLBACK_URL",
 	EndpointUserCreator:       "FEED_GO_FALLBACK_URL",
 	EndpointActiveSales:       "FEED_GO_FALLBACK_URL",
+	EndpointStorylinePosts:    "FEED_GO_FALLBACK_URL",
 	EndpointStickerPlacements: "FEED_GO_FALLBACK_URL",
 }
 

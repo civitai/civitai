@@ -18,9 +18,10 @@ import (
 // (FEED_GO_REMIX_GALLERY_SERVE_CARDS; ServeRemixCardsHTTP), and `commentv3.getSection`, the same behind
 // ServeCommentSection (FEED_GO_SERVE_COMMENT_SECTION; ServeCommentSectionHTTP), and `user.getCreator`,
 // the same behind ServeUserCreator (FEED_GO_SERVE_USER_CREATOR; ServeUserCreatorHTTP), and
-// `model.getActiveSales`, the same behind ServeActiveSales (FEED_GO_SERVE_ACTIVE_SALES; ServeActiveSalesHTTP), and
-// `placement.getStickerPlacementsAndCounts`, the same behind ServeStickerPlacements
-// (FEED_GO_SERVE_STICKER_PLACEMENTS; ServeStickerPlacementsHTTP). With V1Fallback set (FEED_GO_V1_FALLBACK_URL), also
+// `model.getActiveSales`, the same behind ServeActiveSales (FEED_GO_SERVE_ACTIVE_SALES; ServeActiveSalesHTTP),
+// and `storyline.getForPosts`, the same behind ServeStorylinePosts (FEED_GO_SERVE_STORYLINE_POSTS;
+// ServeStorylinePostsHTTP), and `placement.getStickerPlacementsAndCounts`, the same behind
+// ServeStickerPlacements (FEED_GO_SERVE_STICKER_PLACEMENTS; ServeStickerPlacementsHTTP). With V1Fallback set (FEED_GO_V1_FALLBACK_URL), also
 // `GET /api/v1/models` and everything under `/api/v1/models/`, computed only with ServeV1Models
 // (FEED_GO_SERVE_V1_MODELS), else proxied to V1Fallback; without it those paths are not routed here.
 // With V1ImagesFallback set (FEED_GO_V1_IMAGES_FALLBACK_URL; V1Fallback alone does not mount it),
@@ -78,6 +79,7 @@ func publicRoutes(s *Server) []publicRoute {
 		{"/api/trpc/" + ProcedureCommentSection, s.countTRPCEntry(EndpointCommentSection, http.HandlerFunc(s.ServeCommentSectionHTTP))},
 		{"/api/trpc/" + ProcedureUserCreator, s.countTRPCEntry(EndpointUserCreator, http.HandlerFunc(s.ServeUserCreatorHTTP))},
 		{"/api/trpc/" + ProcedureActiveSales, s.countTRPCEntry(EndpointActiveSales, http.HandlerFunc(s.ServeActiveSalesHTTP))},
+		{"/api/trpc/" + ProcedureStorylinePosts, s.countTRPCEntry(EndpointStorylinePosts, http.HandlerFunc(s.ServeStorylinePostsHTTP))},
 		{"/api/trpc/" + ProcedureStickerPlacements, s.countTRPCEntry(EndpointStickerPlacements, http.HandlerFunc(s.ServeStickerPlacementsHTTP))},
 	}
 	// In eval mode every route is mounted, its upstream or not: the stub never dials one (handBack), and

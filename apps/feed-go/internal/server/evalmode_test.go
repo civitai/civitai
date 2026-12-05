@@ -91,6 +91,7 @@ func testEvalModeStubsEveryPublicRoute(t *testing.T, upstreams bool) {
 		"/api/trpc/" + ProcedureRemixVisibility:   "remix-gallery-visibility-off",
 		"/api/trpc/" + ProcedureUserCreator:       "user-creator-off",
 		"/api/trpc/" + ProcedureActiveSales:       "active-sales-off",
+		"/api/trpc/" + ProcedureStorylinePosts:    "storyline-posts-off",
 		"/api/trpc/" + ProcedureStickerPlacements: "sticker-placements-off",
 	}
 	got := make([]string, 0, len(want))

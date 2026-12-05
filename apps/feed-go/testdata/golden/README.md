@@ -454,6 +454,24 @@ fixtures.
 TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-sticker-placements.mjs   # from the repo root
 ```
 
+## storyline-posts
+
+`storyline-posts/*.json` hold `storyline.getForPosts` (DESIGN.md §29), written by `gen-storyline-posts.mjs`:
+per fixture the instant, the host, the input and the viewer's session levels, the level Node calls the
+service with, the viewer's hidden-preferences hash (`packed:user:<id>:hidden-prefs`, each field
+msgpackr-packed as base64, and as lists), the statements Node sends with `kysely-hot-reads-8` on (the
+four Kysely chapter reads, then the participation statement; text, arguments and the rows the replica
+answers with), and Node's answer as superjson and devalue. The statements, the level, the row assembly
+and the visibility rules are transcriptions;
+`src/server/services/__tests__/storyline-for-posts.feed-go-golden.test.ts` runs the real middleware level
+steps, `storylineReaderLevel` and `getStorylinesForPosts` over the same rows and hash at the same instant
+and requires the same level, statements and bytes. `internal/server/storylineposts_golden_test.go` holds
+feed-go's public route to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-storyline-posts.mjs   # from the repo root
+```
+
 ## user-creator
 
 `user-creator/cases.json` holds `user.getCreator` (DESIGN.md §26), written by `gen-user-creator.mjs`

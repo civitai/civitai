@@ -35,7 +35,6 @@ import {
   getAllImagesIndex,
   getImagesForModelVersionCache,
   getPostDetailByImageId,
-  invalidateManyImageExistence,
   queueImageSearchIndexUpdate,
   setVideoThumbnail,
   updateImageAcceptableMinor,
@@ -107,6 +106,7 @@ import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import {
   actsAsModerator,
   canViewImageMedia,
+  credentialViewer,
   keepCrawlerAnswerOutOfEdgeCache,
   viewerCanSeeImageMedia,
   withoutMedia,
@@ -179,9 +179,9 @@ export const moderateImageHandler = async ({
 }) => {
   try {
     // Delegated to the moderator spoke, which owns image moderation now: block/unblock + every side effect
-    // (pHash blocklist, DeleteTOS analytics, tos-violation notification, feed-existence/gallery/comic
-    // invalidation). We stay the thin authed proxy because the client callers (NeedsReviewBadge,
-    // UnblockImage) can't hold the internal token. `violationType`/`violationDetails` aren't forwarded — no
+    // (pHash blocklist, DeleteTOS analytics, tos-violation notification, gallery/comic invalidation).
+    // We stay the thin authed proxy because the client callers (NeedsReviewBadge, UnblockImage)
+    // can't hold the internal token. `violationType`/`violationDetails` aren't forwarded — no
     // live caller sets them, and the spoke derives the same values via mapToViolationType + report details.
     await moderatorApp.imageModerate({
       ids: input.ids,
@@ -362,7 +362,6 @@ export const setTosViolationHandler = async ({
 
     await clearReviewFlagsOnBlock([id]);
     await keepPendingAppealFlags([id]);
-    await invalidateManyImageExistence([id]);
     await refreshProfilePicturesForImages([id]);
 
     // A moderator block outranks an account-deletion grace block; leaving the grace breadcrumbs on
@@ -1398,7 +1397,7 @@ export const getImageStatsHandler = async ({
   try {
     const { stats, visibleSignedOut } = await getImageStats({
       ...input,
-      viewer: ctx.user,
+      viewer: credentialViewer(ctx) ?? undefined,
       ownerView: credentialViews(ctx).asOwner,
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
       features: ctx.features,
@@ -1424,7 +1423,7 @@ export const getImageResourcesHandler = async ({
   try {
     const { resources, visibleSignedOut, variesBySignIn } = await getImageResources({
       ...input,
-      viewer: ctx.user,
+      viewer: credentialViewer(ctx) ?? undefined,
       ownerView: credentialViews(ctx).asOwner,
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
       features: ctx.features,
@@ -1495,7 +1494,7 @@ export const getImageContestCollectionDetailsHandler = async ({
   try {
     // A scoped key is no owner here: no rejection reasons, own scores or permission bypass.
     const userId = ownerOrModeratorViewer(ctx)?.id;
-    const isModerator = ctx.user?.isModerator;
+    const isModerator = actsAsModerator(ctx);
     // An image the viewer may not open gets the same answer as an id with no contest entries.
     const image = await assertImageVisibleToViewer({
       id: input.id,
