@@ -478,7 +478,7 @@ type ModelRaw = {
   sfwOnly?: boolean;
   nsfw: boolean;
   nsfwLevel: number;
-  // The model's own level; \`nsfwLevel\` is the metric table's copy, per base model on one path.
+  // The model's own level; `nsfwLevel` is the metric table's copy, per base model on one path.
   modelNsfwLevel: number;
   allowNoCredit?: boolean;
   allowCommercialUse?: CommercialUse[];
