@@ -292,7 +292,7 @@ END $$;
 -- column here is a new disclosure to that role; `cases-schema.pglite.test.ts` pins both lists.
 CREATE OR REPLACE VIEW case_feed_v AS
   SELECT id, public_ref, process_key, state, is_test, source, (import_batch_id IS NOT NULL) AS imported,
-         minor_flag, received_at, warn_at, due_at, decided_at, decision, restore_earliest_at,
+         minor_flag, received_at, warn_at, due_at, decided_at, restore_earliest_at,
          restore_latest_at, updated_at
   FROM case_record;
 

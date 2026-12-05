@@ -297,7 +297,6 @@ describe('cases/schema.sql', () => {
         'warn_at',
         'due_at',
         'decided_at',
-        'decision',
         'restore_earliest_at',
         'restore_latest_at',
         'updated_at',
