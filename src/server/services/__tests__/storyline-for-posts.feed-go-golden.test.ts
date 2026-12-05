@@ -18,7 +18,7 @@ import {
 import { storylineReaderLevel } from '~/server/utils/storyline-reader-level';
 
 /**
- * The feed-go port of `storyline.getForPosts` (apps/feed-go, DESIGN.md §28) is held to the fixtures in
+ * The feed-go port of `storyline.getForPosts` (apps/feed-go, DESIGN.md §29) is held to the fixtures in
  * apps/feed-go/testdata/golden/storyline-posts: the level the service is called with, the statements it
  * sends with `kysely-hot-reads-8` on (the four Kysely chapter reads, then the participation statement),
  * and the answer it gives for the rows each fixture's replica holds. Those fixtures are written by

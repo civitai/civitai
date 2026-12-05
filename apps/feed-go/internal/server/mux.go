@@ -18,7 +18,8 @@ import (
 // (FEED_GO_REMIX_GALLERY_SERVE_CARDS; ServeRemixCardsHTTP), and `commentv3.getSection`, the same behind
 // ServeCommentSection (FEED_GO_SERVE_COMMENT_SECTION; ServeCommentSectionHTTP), and `user.getCreator`,
 // the same behind ServeUserCreator (FEED_GO_SERVE_USER_CREATOR; ServeUserCreatorHTTP), and
-// `storyline.getForPosts`, the same behind ServeStorylinePosts (FEED_GO_SERVE_STORYLINE_POSTS;
+// `model.getActiveSales`, the same behind ServeActiveSales (FEED_GO_SERVE_ACTIVE_SALES; ServeActiveSalesHTTP),
+// and `storyline.getForPosts`, the same behind ServeStorylinePosts (FEED_GO_SERVE_STORYLINE_POSTS;
 // ServeStorylinePostsHTTP). With V1Fallback set (FEED_GO_V1_FALLBACK_URL), also
 // `GET /api/v1/models` and everything under `/api/v1/models/`, computed only with ServeV1Models
 // (FEED_GO_SERVE_V1_MODELS), else proxied to V1Fallback; without it those paths are not routed here.
@@ -76,6 +77,7 @@ func publicRoutes(s *Server) []publicRoute {
 		{"/api/trpc/" + ProcedureResourceSelect, s.countTRPCEntry(EndpointResourceSelect, http.HandlerFunc(s.ServeResourceSelectHTTP))},
 		{"/api/trpc/" + ProcedureCommentSection, s.countTRPCEntry(EndpointCommentSection, http.HandlerFunc(s.ServeCommentSectionHTTP))},
 		{"/api/trpc/" + ProcedureUserCreator, s.countTRPCEntry(EndpointUserCreator, http.HandlerFunc(s.ServeUserCreatorHTTP))},
+		{"/api/trpc/" + ProcedureActiveSales, s.countTRPCEntry(EndpointActiveSales, http.HandlerFunc(s.ServeActiveSalesHTTP))},
 		{"/api/trpc/" + ProcedureStorylinePosts, s.countTRPCEntry(EndpointStorylinePosts, http.HandlerFunc(s.ServeStorylinePostsHTTP))},
 	}
 	// In eval mode every route is mounted, its upstream or not: the stub never dials one (handBack), and
@@ -99,7 +101,8 @@ func publicRoutes(s *Server) []publicRoute {
 // InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints (every
 // mirrored route but GET /api/v1/models/[id]), the Go-first
 // probe endpoint (`/internal/probe/<procedure>`), the SSR serve endpoint
-// (`/internal/serve/image.getInfinite`, ssr_serve.go), the heap-threshold dump's
+// (`/internal/serve/image.getInfinite`, `/internal/serve/user.getCreator` and
+// `/internal/serve/hiddenPreferences.getHidden`, ssr_serve.go), the heap-threshold dump's
 // `/debug/heapdump/latest[/goroutine]` when Server.HeapDump is set (FEED_GO_HEAP_DUMP), and — only when
 // withPprof (FEED_GO_PPROF) — the net/http/pprof handlers under /debug/pprof/, so a CPU profile can be
 // pulled through a port-forward (`/debug/pprof/profile?seconds=30`).
@@ -135,6 +138,10 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 	// The SSR serve endpoint (ssr_serve.go). No switch of its own: nothing calls it unless the Node app
 	// opts in, and the app's flag is the kill switch.
 	mux.HandleFunc(SSRServePathPrefix+ProcedureInfinite, s.SSRServeInfiniteHandler)
+	// user.getCreator's: behind its own switch (FEED_GO_USER_CREATOR_SERVE_SSR) as well as the app's flag.
+	mux.HandleFunc(SSRServePathPrefix+ProcedureUserCreator, s.SSRServeUserCreatorHandler)
+	// hiddenPreferences.getHidden's: behind FEED_GO_HIDDEN_PREFS_SERVE_SSR as well as the app's flag.
+	mux.HandleFunc(SSRServePathPrefix+ProcedureHiddenPrefs, s.SSRServeHiddenPrefsHandler)
 	return withPprofRoutes(mux, withPprof)
 }
 

@@ -2,7 +2,7 @@
 // src/server/services/storyline.service.ts) for a signed-in viewer who is not a moderator, the level it
 // is called with, the statements it sends with `kysely-hot-reads-8` on (the four Kysely reads of
 // readStorylineChaptersForPostsViaKysely, then getParticipatingStorylineIds' statement), and the
-// viewer's hidden-preferences hash it reads (DESIGN.md §28).
+// viewer's hidden-preferences hash it reads (DESIGN.md §29).
 //
 // What is real Node code and what is transcribed:
 //   - real: msgpackr's module-level `pack` (the hash fields, as packages/civitai-redis/src/client.ts

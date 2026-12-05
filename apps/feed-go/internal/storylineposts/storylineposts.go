@@ -3,7 +3,7 @@
 // for the storyline pill on cards, leaving out a post whose storyline is hidden from the viewer or that
 // is outside their browsing level. It reads the replica with Node's own statements (the Kysely reads of
 // hot-reads-8, and the participation statement) and the viewer's hidden-preferences hash; it writes
-// nothing. DESIGN.md §28.
+// nothing. DESIGN.md §29.
 package storylineposts
 
 import (

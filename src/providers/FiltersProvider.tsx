@@ -64,6 +64,7 @@ const modelFilterSchema = z.object({
   allowDerivatives: z.boolean().optional(),
   allowNoCredit: z.boolean().optional(),
   supportsGeneration: z.boolean().optional(),
+  downloadable: z.boolean().optional(),
   fromPlatform: z.boolean().optional(),
   followed: z.boolean().optional(),
   newCreators: z.boolean().optional(),

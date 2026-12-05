@@ -92,7 +92,7 @@ export function TreeFarmEventPage() {
           {ownsOrnament && (
             <div className="flex flex-col gap-4">
               <TreeFarmHangHint />
-              <TreeFarmLineSection trees={line.trees} />
+              <TreeFarmLineSection trees={line.trees} ornamentScale={line.ornamentScale} />
             </div>
           )}
           <TreeFarmGoalSection

@@ -46,6 +46,7 @@ import { RecommendedRangeInputs } from '~/components/Resource/Forms/RecommendedR
 import { scopeRecommendedSettings } from '~/components/Resource/Forms/model-version-settings';
 import { ResourceSelect } from '~/components/ImageGeneration/GenerationForm/ResourceSelect';
 import type { GenerationResource } from '~/shared/types/generation.types';
+import { defaultStrength } from '~/shared/utils/resource.utils';
 import {
   getMetricVisibilityChoices,
   type HiddenModelMetrics,
@@ -359,18 +360,23 @@ export function ModelVersionUpsertForm({
   const showTurboSection =
     !!ecosystemTurboSettings && TURBO_VARIANT_MODEL_TYPES.includes(model?.type as ModelType);
   const showTurboLoraPicker = isCheckpointVersion && !!ecosystemTurboSettings;
-  // The form keeps only the id; the card needs the resource, picked here or fetched for a stored id.
-  const turboLoraId = form.watch('settings.generation.turboLora')?.id;
+  // The form keeps the id and strength; the card needs the resource, picked here or fetched for a stored id.
+  const turboLoraSetting = form.watch('settings.generation.turboLora');
+  const turboLoraId = turboLoraSetting?.id;
   const [pickedTurboLora, setPickedTurboLora] = useState<GenerationResource | null>(null);
   const { data: storedTurboLora } = trpc.generation.getResourceDataByIds.useQuery(
     { ids: [turboLoraId ?? 0] },
     { enabled: isCheckpointVersion && !!turboLoraId && pickedTurboLora?.id !== turboLoraId }
   );
-  const turboLora = !turboLoraId
+  const turboLoraResource = !turboLoraId
     ? null
     : pickedTurboLora?.id === turboLoraId
     ? pickedTurboLora
     : storedTurboLora?.find((r) => r.id === turboLoraId) ?? null;
+  const turboLora = turboLoraResource && {
+    ...turboLoraResource,
+    strength: turboLoraSetting?.strength ?? undefined,
+  };
   const { isDirty } = form.formState;
   const paidAccessConfig = form.watch('paidAccessConfig');
   // The three generation grants the terms model supports. Seeded from the stored config so an existing
@@ -1279,9 +1285,18 @@ export function ModelVersionUpsertForm({
                           value={turboLora}
                           onChange={(resource) => {
                             setPickedTurboLora(resource);
+                            // The card hands back its slider value; at the LoRA's default, store none.
+                            const strength =
+                              resource &&
+                              resource.id === turboLoraId &&
+                              'strength' in resource &&
+                              typeof resource.strength === 'number' &&
+                              resource.strength !== defaultStrength(resource)
+                                ? resource.strength
+                                : undefined;
                             form.setValue(
                               'settings.generation.turboLora',
-                              resource ? { id: resource.id } : null,
+                              resource ? { id: resource.id, strength } : null,
                               { shouldDirty: true }
                             );
                           }}
@@ -1294,17 +1309,6 @@ export function ModelVersionUpsertForm({
                             turboOnly: true,
                           }}
                         />
-                        {turboLora && (
-                          <InputNumber
-                            name="settings.generation.turboLora.strength"
-                            label="Turbo LoRA strength"
-                            description={`Leave empty for the LoRA's own default (${turboLora.settings.strength.default}).`}
-                            min={turboLora.settings.strength.min}
-                            max={turboLora.settings.strength.max}
-                            decimalScale={2}
-                            step={0.05}
-                          />
-                        )}
                         {turboLora && (turboLora.isPrivate || !turboLora.canGenerate) && (
                           <Text size="xs" c="yellow.6">
                             This LoRA is not published or not generatable right now. The generator

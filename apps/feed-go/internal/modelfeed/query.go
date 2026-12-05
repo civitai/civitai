@@ -36,8 +36,8 @@ type PageQuery struct {
 	DisableMinor bool
 	// ExcludedTagIDs is the resolved list (the request's plus the browsing-settings addons').
 	ExcludedTagIDs []int
-	// TagID is the `tag`/`tagname` filter's tag (0 = none, also when the name found no tag).
-	TagID        int
+	// TagIDs are the `tag`/`tagname` filter's tags, all required (none when no name found a tag).
+	TagIDs       []int
 	FromPlatform bool
 	// TargetUserID is the `username || user` filter's user (0 = none).
 	TargetUserID          int
@@ -489,10 +489,10 @@ func (q *PageQuery) Build() (SQL, error) {
 			and = append(and, p+`."minor" = true`)
 		}
 	}
-	if q.TagID != 0 {
+	for _, tagID := range q.TagIDs {
 		and = append(and, `EXISTS (
             SELECT 1 FROM "TagsOnModels" tom
-            WHERE tom."modelId" = m."id" AND tom."tagId" = `+b.arg(q.TagID)+`
+            WHERE tom."modelId" = m."id" AND tom."tagId" = `+b.arg(tagID)+`
           )`)
 	}
 	if q.FromPlatform {

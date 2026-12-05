@@ -23,6 +23,7 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/activesales"
 	"github.com/civitai/civitai/apps/feed-go/internal/apipolicy"
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
@@ -34,6 +35,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
+	"github.com/civitai/civitai/apps/feed-go/internal/hiddenprefs"
 	"github.com/civitai/civitai/apps/feed-go/internal/homeblock"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
@@ -444,6 +446,13 @@ type Server struct {
 	// public route. Off, every request there is the `user-creator-off` fallback (proxied to the Node app)
 	// before anything is computed or a serve slot taken.
 	ServeUserCreator bool
+	// ActiveSales serves the public `model.getActiveSales` route with ServeActiveSales (activesales.go);
+	// nil (or no Cache or Replica) = every request there is the `active-sales-unconfigured` fallback.
+	ActiveSales *activesales.Deps
+	// ServeActiveSales is FEED_GO_SERVE_ACTIVE_SALES (default off): compute `model.getActiveSales` on the
+	// public route. Off, every request there is the `active-sales-off` fallback (proxied to the Node app)
+	// before anything is computed or a serve slot taken.
+	ServeActiveSales bool
 	// StorylinePosts serves the public `storyline.getForPosts` route with ServeStorylinePosts
 	// (storylineposts.go); nil (or no Replica, or no resolver) = every request there is the
 	// `storyline-posts-unconfigured` fallback. It reads the `storylines` flag through StorylinesReader.
@@ -452,6 +461,17 @@ type Server struct {
 	// on the public route. Off, every request there is the `storyline-posts-off` fallback (proxied to the
 	// Node app) before anything is computed or a serve slot taken.
 	ServeStorylinePosts bool
+	// HiddenPrefs answers `hiddenPreferences.getHidden` on the SSR serve endpoint with HiddenPrefsServeSSR
+	// (hiddenprefs.go); nil (or no Cache) = every request there is `hidden-prefs-unconfigured`.
+	HiddenPrefs *hiddenprefs.Deps
+	// HiddenPrefsServeSSR is FEED_GO_HIDDEN_PREFS_SERVE_SSR (default off): answer the SSR serve endpoint
+	// `/internal/serve/hiddenPreferences.getHidden`. Off, every request there is the
+	// `hidden-prefs-ssr-off` hand-back before anything is read or a serve slot taken.
+	HiddenPrefsServeSSR bool
+	// UserCreatorServeSSR is FEED_GO_USER_CREATOR_SERVE_SSR (default off): answer the SSR serve endpoint
+	// `/internal/serve/user.getCreator` (ssr_serve.go). Off, every request there is the
+	// `user-creator-ssr-off` hand-back before anything is read or a serve slot taken.
+	UserCreatorServeSSR bool
 	// CommentSection serves the public `commentv3.getSection` route with ServeCommentSection
 	// (commentv3.go); nil = every request there is the `comment-section-unconfigured` fallback.
 	CommentSection *commentv3.Deps
@@ -821,8 +841,12 @@ type Server struct {
 	computeCommentSectionFn func(context.Context, *http.Request) (*computed, error)
 	// computeUserCreatorFn replaces computeUserCreator (tests only).
 	computeUserCreatorFn func(context.Context, *http.Request) (*computed, error)
+	// computeActiveSalesFn replaces computeActiveSales (tests only).
+	computeActiveSalesFn func(context.Context, *http.Request) (*computed, error)
 	// computeStorylinePostsFn replaces computeStorylinePosts (tests only).
 	computeStorylinePostsFn func(context.Context, *http.Request) (*computed, error)
+	// computeHiddenPrefsFn replaces computeHiddenPrefs (tests only).
+	computeHiddenPrefsFn func(context.Context, *http.Request) (*computed, error)
 	// computeRemixVisibilityFn replaces computeRemixVisibility (tests only).
 	computeRemixVisibilityFn func(context.Context, *http.Request) (*computed, error)
 	// computeResourceSelectFn replaces computeResourceSelect (tests only).

@@ -41,7 +41,8 @@ const SCHEMA = `
     "placerId" int NOT NULL, status text NOT NULL, data jsonb NOT NULL, "createdAt" timestamp(3) NOT NULL
   );
   CREATE TABLE "Cosmetic" (
-    id int PRIMARY KEY, name text NOT NULL, source text NOT NULL, data jsonb NOT NULL DEFAULT '{}',
+    id int PRIMARY KEY, name text NOT NULL, type text NOT NULL DEFAULT 'Badge',
+    source text NOT NULL, data jsonb NOT NULL DEFAULT '{}',
     "availableStart" timestamp(3), "availableEnd" timestamp(3), "availableQuery" text
   );
   CREATE TABLE "UserCosmetic" (

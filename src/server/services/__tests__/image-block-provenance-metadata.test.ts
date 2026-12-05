@@ -7,6 +7,7 @@ vi.mock('~/server/utils/created-image-media-probe', () => ({
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { imageSchema } from '~/server/schema/image.schema';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { profilePictureSchema } from '~/server/schema/user.schema';
 import {
   createEntityImages,
@@ -265,6 +266,27 @@ describe('createImage', () => {
       metadata: { ...CLIENT_METADATA, ...forged },
     } as never);
     expect(createdMetadata()).toEqual(UNRELATED);
+  });
+
+  it('drops a client song csam-hold marker, which a release reads', async () => {
+    const forged = { csamHold: { lyrics: 5, prior: 'minor' } };
+    const parsed = imageSchema.parse({ url: KEY, metadata: { size: 1, ...forged } });
+    expect(parsed.metadata).toEqual({ size: 1 });
+
+    await createImage({
+      url: KEY,
+      userId: 1,
+      type: 'image',
+      skipIngestion: true,
+      metadata: { ...CLIENT_METADATA, ...forged },
+    } as never);
+    expect(createdMetadata()).toEqual(UNRELATED);
+  });
+
+  it("keeps a song's csam-hold marker from a non-moderator reader and gives it to a moderator", () => {
+    const song = { metadata: { duration: 3, csamHold: { cover: 9, prior: 'minor' } } };
+    expect(imageForViewer(song, false).metadata).toEqual({ duration: 3 });
+    expect(imageForViewer(song, true).metadata).toEqual(song.metadata);
   });
 
   it('leaves metadata absent when neither is given', async () => {

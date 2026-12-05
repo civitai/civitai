@@ -14,7 +14,7 @@ import (
 )
 
 // ProcedureStorylinePosts is the tRPC procedure served on the public route only with
-// Server.ServeStorylinePosts (FEED_GO_SERVE_STORYLINE_POSTS, default off; DESIGN.md §28). It has no
+// Server.ServeStorylinePosts (FEED_GO_SERVE_STORYLINE_POSTS, default off; DESIGN.md §29). It has no
 // shadow.
 const ProcedureStorylinePosts = "storyline.getForPosts"
 

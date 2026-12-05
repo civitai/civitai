@@ -48,6 +48,7 @@ var handBackCases = map[string]handBackCase{
 	"/api/trpc/" + ProcedureCommentSection:  {http.MethodGet, "/api/trpc/" + ProcedureCommentSection + "?input=%7B%22json%22%3A%7B%22entityType%22%3A%22image%22%2C%22entityId%22%3A1%7D%7D", EndpointCommentSection, "comment-section-off", true},
 	"/api/trpc/" + ProcedureRemixVisibility: {http.MethodGet, "/api/trpc/" + ProcedureRemixVisibility + "?input=%7B%22json%22%3A%7B%22imageId%22%3A1%7D%7D", EndpointRemixVisibility, "remix-gallery-visibility-off", true},
 	"/api/trpc/" + ProcedureUserCreator:     {http.MethodGet, "/api/trpc/" + ProcedureUserCreator + "?input=%7B%22json%22%3A%7B%22id%22%3A1%7D%7D", EndpointUserCreator, "user-creator-off", true},
+	"/api/trpc/" + ProcedureActiveSales:     {http.MethodGet, "/api/trpc/" + ProcedureActiveSales + "?input=%7B%22json%22%3A%7B%22ids%22%3A%5B1%5D%7D%7D", EndpointActiveSales, "active-sales-off", true},
 	"/api/trpc/" + ProcedureStorylinePosts:  {http.MethodGet, "/api/trpc/" + ProcedureStorylinePosts + "?input=%7B%22json%22%3A%7B%22postIds%22%3A%5B1%5D%7D%7D", EndpointStorylinePosts, "storyline-posts-off", true},
 }
 
@@ -144,8 +145,8 @@ func TestHandBackOffCoversEveryPublicRoute(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	s, up := handBackServer(reg)
 	routes := publicRoutes(s)
-	if len(routes) != 14 {
-		t.Fatalf("%d public routes, want 14 (update handBackCases)", len(routes))
+	if len(routes) != 15 {
+		t.Fatalf("%d public routes, want 15 (update handBackCases)", len(routes))
 	}
 	s.HandBackOff = map[string]bool{}
 	for _, e := range ServedEndpoints {
@@ -276,13 +277,13 @@ func TestCheckHandBackOff(t *testing.T) {
 		wantErr  string // "" = accepted
 	}{
 		{"empty", nil, without("FEED_GO_FALLBACK_URL"), ""},
-		{"every label, every URL", []string{"as-posts", "model-getall", "infinite", "v1-images", "v1-models", "v1-models-id", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "storyline-posts"}, all, ""},
+		{"every label, every URL", []string{"as-posts", "model-getall", "infinite", "v1-images", "v1-models", "v1-models-id", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts"}, all, ""},
 		{"a procedure name", []string{"infinite", "image.getInfinite"}, all,
-			"FEED_GO_HANDBACK_OFF names image.getInfinite, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,storyline-posts"},
+			"FEED_GO_HANDBACK_OFF names image.getInfinite, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts"},
 		{"search is not a label", []string{"search"}, all,
-			"FEED_GO_HANDBACK_OFF names search, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,storyline-posts"},
+			"FEED_GO_HANDBACK_OFF names search, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts"},
 		{"model-associated has no public route", []string{"model-associated"}, all,
-			"FEED_GO_HANDBACK_OFF names model-associated, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,storyline-posts"},
+			"FEED_GO_HANDBACK_OFF names model-associated, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts"},
 		{"home-block without FEED_GO_FALLBACK_URL", []string{"home-block"}, without("FEED_GO_FALLBACK_URL"),
 			"FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted, and the Node app's kept routes under it are still proxied there): home-block needs FEED_GO_FALLBACK_URL"},
 		{"tRPC without FEED_GO_FALLBACK_URL", []string{"model-getall"}, without("FEED_GO_FALLBACK_URL"),

@@ -59,6 +59,7 @@ func TestPublicMuxCountsTRPCEntry(t *testing.T) {
 	get("/api/trpc/model.getResourceSelect", map[string]string{"X-Replaced-Path": "/api/trpc-go/model.getResourceSelect", "Cookie": "__Secure-civ-token=t"})
 	get("/api/trpc/commentv3.getSection", map[string]string{"X-Replaced-Path": "/api/trpc-go/commentv3.getSection", "Cookie": "__Secure-civ-token=t"})
 	get("/api/trpc/user.getCreator", map[string]string{"X-Replaced-Path": "/api/trpc-go/user.getCreator", "Cookie": "__Secure-civ-token=t"})
+	get("/api/trpc/model.getActiveSales", map[string]string{"X-Replaced-Path": "/api/trpc-go/model.getActiveSales", "Cookie": "__Secure-civ-token=t"})
 	get("/api/trpc/storyline.getForPosts", map[string]string{"X-Replaced-Path": "/api/trpc-go/storyline.getForPosts", "Cookie": "__Secure-civ-token=t"})
 	get("/api/trpc/model.getById", nil) // unrouted: never counted
 
@@ -75,6 +76,7 @@ func TestPublicMuxCountsTRPCEntry(t *testing.T) {
 		{EndpointResourceSelect, "trpc-go", "cookie", 1},
 		{EndpointCommentSection, "trpc-go", "cookie", 1},
 		{EndpointUserCreator, "trpc-go", "cookie", 1},
+		{EndpointActiveSales, "trpc-go", "cookie", 1},
 		{EndpointStorylinePosts, "trpc-go", "cookie", 1},
 	}
 	for _, w := range want {
@@ -89,7 +91,7 @@ func TestPublicMuxCountsTRPCEntry(t *testing.T) {
 		seen[w.endpoint+"/"+w.entry+"/"+w.session] = true
 	}
 	total := 0.0
-	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointStorylinePosts} {
+	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts} {
 		for _, entry := range []string{"trpc-go", "node-path"} {
 			for _, sess := range []string{"cookie", "none"} {
 				v, ok := metricValue(t, reg, "feed_go_trpc_entry_total", map[string]string{"feed_endpoint": e, "entry": entry, "session": sess})
@@ -103,7 +105,7 @@ func TestPublicMuxCountsTRPCEntry(t *testing.T) {
 			}
 		}
 	}
-	if total != 10 {
-		t.Errorf("feed_go_trpc_entry_total sums to %v over every series, want 10 (the ten routed requests)", total)
+	if total != 11 {
+		t.Errorf("feed_go_trpc_entry_total sums to %v over every series, want 11 (the eleven routed requests)", total)
 	}
 }
