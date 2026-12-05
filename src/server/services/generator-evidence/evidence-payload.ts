@@ -183,6 +183,8 @@ export function evidenceReportInfo(details: GeneratorEvidenceDetails) {
   for (const job of details.generatedImages)
     for (const blob of job.blobs) {
       if (seen.has(blob.blobId) || blob.status === 'preserved') continue;
+      // Known only from a preserve run's manifest and holding no copy: the report states nothing of it.
+      if (blob.fromManifest && !blob.evidenceKey) continue;
       seen.add(blob.blobId);
       counts[blob.status] += 1;
     }

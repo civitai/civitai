@@ -19,6 +19,9 @@ export const EVIDENCE_MEDIA_TYPES = new Set([
   'video/quicktime',
 ]);
 
+/** A file in this state has its own copy in the evidence store (an exclusion keeps the copy). */
+export const holdsCopyStatus = (status: unknown) => status === 'preserved' || status === 'excluded';
+
 /** Report-level state of a report filed with preserved generator evidence, in `details.generatorEvidence`. */
 export type GeneratorEvidenceMeta = {
   version: typeof GENERATOR_EVIDENCE_VERSION;
@@ -41,8 +44,8 @@ export type StoredEvidenceJob = Omit<EvidenceJob, 'refs'> & {
 };
 
 /**
- * `not-confirmed-no-run-counts`: the manifest carries no counts row, so nothing says its run read the
- * stored workflow; any inputs it declares are still filed.
+ * `not-confirmed-no-run-counts`: the manifest has no counts row with an unrecognised-shape count, so
+ * nothing says its run read the stored workflow; any inputs it declares are still filed.
  */
 export type StoredInputs =
   | 'from-manifest'

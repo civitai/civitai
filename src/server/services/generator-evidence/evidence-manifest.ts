@@ -1,7 +1,11 @@
 import { TRPCError } from '@trpc/server';
 import type { TriggerRef } from '~/server/services/generator-evidence/evidence-meta';
 import { EVIDENCE_MEDIA_TYPES } from '~/server/services/generator-evidence/evidence-meta';
-import { isBlobKey, workflowOwnerId } from '~/server/services/generator-evidence/evidence-refs';
+import {
+  isBlobKey,
+  isRecord,
+  workflowOwnerId,
+} from '~/server/services/generator-evidence/evidence-refs';
 import type {
   EvidenceStore,
   StoredEvidenceBlob,
@@ -23,8 +27,6 @@ const RESERVED_PREFIXES = new Set(['external-reports', 'generator-evidence']);
 
 const str = (value: unknown) => (typeof value === 'string' && value ? value : undefined);
 const int = (value: unknown) => (Number.isInteger(value) ? (value as number) : undefined);
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  !!value && typeof value === 'object' && !Array.isArray(value);
 
 /** The user a manifest key is filed under, or null when the key is not a manifest's. */
 export function manifestUserId(key: string) {

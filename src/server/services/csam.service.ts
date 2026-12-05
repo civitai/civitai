@@ -8,7 +8,10 @@ import type {
   CsamReportFormOutput,
 } from '~/server/schema/csam.schema';
 import type { GeneratorEvidenceDetails } from '~/server/services/generator-evidence/evidence-meta';
-import { isGeneratorEvidenceDetails } from '~/server/services/generator-evidence/evidence-meta';
+import {
+  holdsCopyStatus,
+  isGeneratorEvidenceDetails,
+} from '~/server/services/generator-evidence/evidence-meta';
 import { clickhouse } from '~/server/clickhouse/client';
 import { getImageUploadIpEvents } from '~/server/services/image-upload-action.service';
 import { getEdgeUrl } from '~/client-utils/edge-url';
@@ -107,7 +110,13 @@ function foldImages(stored: unknown, added: { id: number }[]) {
 
 type GeneratedImagesEntry = NonNullable<CsamReportFormOutput['generatedImages']>[number];
 
-type FoldBlob = { url?: string; blobId?: string; status?: string; orchestratorJobId?: string };
+type FoldBlob = {
+  url?: string;
+  blobId?: string;
+  status?: string;
+  orchestratorJobId?: string;
+  fromManifest?: true;
+};
 
 /** A preserved file is one blob however many filings name it; a legacy file is its URL. A copy that
  *  was preserved replaces one that could not be, but never a moderator's exclusion. A kept blob
@@ -132,6 +141,12 @@ function foldBlobs(stored: unknown, added: unknown) {
       );
     else if (!kept.orchestratorJobId && blob?.orchestratorJobId)
       byKey.set(key, { ...kept, orchestratorJobId: blob.orchestratorJobId });
+    // A file stays manifest-only only while no filing's generator read names it.
+    const folded = byKey.get(key);
+    if (kept && folded?.fromManifest && !(kept.fromManifest && blob?.fromManifest)) {
+      const { fromManifest: _manifest, ...named } = folded;
+      byKey.set(key, named);
+    }
   }
   return [...byKey.values()];
 }
@@ -171,9 +186,7 @@ function foldStoredInputs(kept: Record<string, unknown>, entry: Record<string, u
     Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
   const held = new Set(
     (Array.isArray(kept.blobs) ? kept.blobs : []).flatMap((blob) =>
-      isRecord(blob) &&
-      typeof blob.blobId === 'string' &&
-      (blob.status === 'preserved' || blob.status === 'excluded')
+      isRecord(blob) && typeof blob.blobId === 'string' && holdsCopyStatus(blob.status)
         ? [blob.blobId]
         : []
     )

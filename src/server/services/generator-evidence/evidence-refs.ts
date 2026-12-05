@@ -91,7 +91,7 @@ export function refForSource(
   return { kind: 'external', role, stepName, host: url.host, url: `${url.origin}${url.pathname}` };
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 
 function walk(value: unknown, visit: (node: unknown) => void, depth = 0) {

@@ -43,6 +43,7 @@ import {
   evidenceVersion,
   GENERATOR_EVIDENCE_VERSION,
   generatorEvidenceReportWhere,
+  holdsCopyStatus,
   isGeneratorEvidenceDetails,
 } from '~/server/services/generator-evidence/evidence-meta';
 
@@ -195,8 +196,11 @@ async function loadJobs(deps: PreserveDeps, input: PreserveInput) {
  */
 function addDeclaredInputs(jobs: EvidenceJob[], declared: DeclaredInput[]) {
   const byWorkflow = new Map<string, DeclaredInput[]>();
-  for (const d of declared)
-    byWorkflow.set(d.workflowId, [...(byWorkflow.get(d.workflowId) ?? []), d]);
+  for (const d of declared) {
+    const inputs = byWorkflow.get(d.workflowId);
+    if (inputs) inputs.push(d);
+    else byWorkflow.set(d.workflowId, [d]);
+  }
   const added = new Map<EvidenceRef, DeclaredInput>();
   const read = new Set(jobs.flatMap((job) => (job.source === 'workflow' ? [job.jobId] : [])));
   let unread = 0;
@@ -220,9 +224,6 @@ function addDeclaredInputs(jobs: EvidenceJob[], declared: DeclaredInput[]) {
   }
   return { added, unread };
 }
-
-const holdsCopy = (blob: StoredEvidenceBlob | null) =>
-  blob?.status === 'preserved' || blob?.status === 'excluded';
 
 const DECLARED_COUNTS = {
   unread: 'declared inputs of workflows not read',
@@ -293,7 +294,7 @@ export async function preserveGeneratorEvidence(
   if (isGeneratorEvidenceDetails(pending?.details))
     for (const job of pending.details.generatedImages ?? [])
       for (const blob of job.blobs ?? [])
-        if (blob.status === 'preserved' || blob.status === 'excluded') kept.set(blob.blobId, blob);
+        if (holdsCopyStatus(blob.status)) kept.set(blob.blobId, blob);
 
   const limit = plimit(3);
   const stored: StoredEvidenceJob[] = [];
@@ -306,7 +307,9 @@ export async function preserveGeneratorEvidence(
     const blobs = read.filter((blob): blob is StoredEvidenceBlob => !!blob);
     // A declared input the report holds no copy of: not adopted, or filed as blocked.
     const missing = job.refs.flatMap((ref, i) =>
-      ref.kind === 'blob' && declaredRefs.has(ref) && !holdsCopy(read[i]) ? [ref.blobId] : []
+      ref.kind === 'blob' && declaredRefs.has(ref) && !holdsCopyStatus(read[i]?.status)
+        ? [ref.blobId]
+        : []
     );
     notAdopted += missing.length;
     const { refs: _refs, ...rest } = job;
@@ -356,9 +359,7 @@ export async function preserveGeneratorEvidence(
           ...(ref.stepName && { stepName: ref.stepName }),
         };
       else if (declaredRefs.has(ref)) {
-        // A copy the report already holds, or the run's own copy read back as recorded: a declared
-        // input is never fetched. A use stays manifest-only unless the report already held the file
-        // from the generator's own read.
+        // A declared input is never fetched from the generator.
         const declaredInput = declaredRefs.get(ref)!;
         const held = keptAs(ref);
         const adopted = held ? null : await adoptFromManifest(ref);

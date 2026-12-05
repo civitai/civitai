@@ -629,6 +629,51 @@ describe('a second report folded into an unsent one', () => {
     expect(details.generatorEvidence.approvedAt).toBeNull();
   });
 
+  it.each<[string, boolean, boolean, boolean]>([
+    ['a later generator read names the file', true, false, false],
+    ['an earlier generator read named the file', false, true, false],
+    ['only manifests name the file', true, true, true],
+  ])(
+    'a file of one workflow stays manifest-only only while no generator read names it: %s',
+    async (_, earlierMarked, laterMarked, expected) => {
+      const use = (marked: boolean) => ({
+        blobId: 'X',
+        role: 'input' as const,
+        status: 'preserved' as const,
+        sha256: 'x',
+        ...(marked && { fromManifest: true as const }),
+      });
+      const first = seed({
+        userId: 101,
+        type: 'GeneratedImage',
+        details: {
+          generatorEvidence: { version: 1 },
+          generatedImages: [{ jobId: 'wf-a', source: 'workflow', blobs: [use(earlierMarked)] }],
+        },
+      });
+
+      await createCsamReport({
+        userId: 101,
+        reportedById: MOD,
+        type: 'GeneratedImage',
+        details: {
+          generatorEvidence: { version: 1 },
+          generatedImages: [
+            { jobId: 'wf-a', source: 'workflow' as const, blobs: [use(laterMarked)] },
+          ],
+        },
+      });
+
+      const blobs = (
+        rows.find((r) => r.id === first.id)?.details as {
+          generatedImages: { blobs: { blobId: string; fromManifest?: true }[] }[];
+        }
+      ).generatedImages[0].blobs;
+      expect(blobs).toHaveLength(1);
+      expect(blobs[0].fromManifest === true).toBe(expected);
+    }
+  );
+
   describe('the record of a workflow’s stored inputs', () => {
     type Entry = { storedInputs?: string; missingInputs?: string[]; held?: string[] };
     const entry = ({ storedInputs, missingInputs, held = [] }: Entry) => ({

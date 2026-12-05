@@ -1,6 +1,8 @@
 import { createHash } from 'crypto';
 import { describe, expect, it } from 'vitest';
 import {
+  EXCLUDED_FILES_NOTICE,
+  evidenceReportInfo,
   promptFileDetails,
   readVerifiedEvidence,
   trimEdgeSymbols,
@@ -140,5 +142,47 @@ describe('the EXIF trim', () => {
 
     expect(Date.now() - started).toBeLessThan(2_000);
     expect(details?.[0].valuePair[0].value).toBe(long);
+  });
+});
+
+describe('the report lines for files a report cannot carry', () => {
+  const WITHHELD_LINE = (n: number) =>
+    `${n} generated file(s) were withheld by the generator's own screening and could not be read for this report; they are being retained.`;
+  const details = (blobs: StoredEvidenceBlob[]) => ({
+    generatorEvidence: { version: 1 as const },
+    generatedImages: [{ jobId: 'wf', source: 'workflow' as const, blobs }],
+  });
+  const withheld = (blobId: string): StoredEvidenceBlob => ({
+    blobId,
+    role: 'output',
+    status: 'blocked-unreadable',
+  });
+  // An input a preserve run's manifest names, which the run found blocked: no copy exists.
+  const manifestStub = (
+    blobId: string,
+    over: Partial<StoredEvidenceBlob> = {}
+  ): StoredEvidenceBlob => ({
+    blobId,
+    role: 'input',
+    status: 'blocked-unreadable',
+    fromManifest: true,
+    ...over,
+  });
+
+  it('counts the generated files the generator withheld, and no input known only from a manifest', () => {
+    const lines = evidenceReportInfo(
+      details([withheld('W1'), withheld('W2'), manifestStub('S1'), manifestStub('S2')])
+    );
+
+    expect(lines).toEqual([WITHHELD_LINE(2)]);
+  });
+
+  it('adds no preserved-content notice for a manifest-only input a moderator excluded', () => {
+    const lines = evidenceReportInfo(
+      details([withheld('W1'), manifestStub('S1', { status: 'excluded' })])
+    );
+
+    expect(lines).toEqual([WITHHELD_LINE(1)]);
+    expect(lines).not.toContain(EXCLUDED_FILES_NOTICE);
   });
 });
