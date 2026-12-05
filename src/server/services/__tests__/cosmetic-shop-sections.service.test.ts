@@ -116,29 +116,28 @@ describe('getShopSectionsWithItems viewer gating', () => {
     expect(sections[0].items[0].shopItem.title).toBe('Official badge');
   });
 
-  it.each(['csam', 'minor'])(
-    'withholds a section image held for %s; a clean one is kept',
-    async (hold) => {
-      const image = (needsReview: string | null) => ({
-        id: 41,
-        userId: 7,
-        nsfwLevel: 1,
-        modelRestricted: false,
-        needsReview,
-        meta: null,
-        metadata: null,
-      });
-      mocks.sectionFindMany.mockResolvedValue([
-        { ...sectionRow, image: image(hold) },
-        { ...sectionRow, id: 6, image: image(null) },
-      ]);
-      const sections = await getShopSectionsWithItems({});
-      expect(sections.map((s) => [s.id, s.image?.id ?? null])).toEqual([
-        [5, null],
-        [6, 41],
-      ]);
-    }
-  );
+  // Which images pass is the database's answer (stranger-cover-picker.pglite.test.ts).
+  it('withholds a section image the servable rule refuses; a servable one is kept', async () => {
+    const image = (id: number) => ({
+      id,
+      userId: 7,
+      nsfwLevel: 1,
+      modelRestricted: false,
+      needsReview: null,
+      meta: null,
+      metadata: null,
+    });
+    dbMock.dbRead.$queryRaw.mockImplementation(soldCountsFake({}, () => [{ id: 42 }]));
+    mocks.sectionFindMany.mockResolvedValue([
+      { ...sectionRow, image: image(41) },
+      { ...sectionRow, id: 6, image: image(42) },
+    ]);
+    const sections = await getShopSectionsWithItems({});
+    expect(sections.map((s) => [s.id, s.image?.id ?? null])).toEqual([
+      [5, null],
+      [6, 42],
+    ]);
+  });
 
   it('serves the purchase rows as the sold count, not the meta counter', async () => {
     // Several items across two sections with distinct counts: one item alone

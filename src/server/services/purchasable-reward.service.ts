@@ -8,7 +8,8 @@ import { dbReadFallbackCounter } from '~/server/prom/client';
 import type { GetByIdInput } from '~/server/schema/base.schema';
 import { TransactionType, type BuzzSpendType } from '~/shared/constants/buzz.constants';
 import type { ImageMetaProps } from '~/server/schema/image.schema';
-import { strangerCoverImage } from '~/server/common/image-visibility';
+import { moderatorEditorCover } from '~/server/common/image-visibility';
+import { strangerCoverPicker } from '~/server/services/collection-cover-visibility';
 import type {
   GetPaginatedPurchasableRewardsModeratorSchema,
   GetPaginatedPurchasableRewardsSchema,
@@ -67,10 +68,11 @@ export const getPaginatedPurchasableRewards = async (
   });
 
   const count = await dbRead.purchasableReward.count({ where });
+  const strangerCover = await strangerCoverPicker(items.map((item) => item.coverImage));
   const itemsWithImageMeta = items.map((item) => ({
     ...item,
     coverImage: item.coverImage
-      ? strangerCoverImage({
+      ? strangerCover({
           ...item.coverImage,
           meta: item.coverImage.meta as ImageMetaProps,
           metadata: item.coverImage.metadata as MixedObject,
@@ -346,11 +348,12 @@ export const purchasableRewardPurchase = async ({
   }
 
   const purchased = record.purchasableReward;
+  const strangerCover = await strangerCoverPicker([purchased?.coverImage]);
   return {
     ...record,
     purchasableReward: purchased && {
       ...purchased,
-      coverImage: strangerCoverImage(purchased.coverImage),
+      coverImage: strangerCover(purchased.coverImage),
     },
   };
 };
@@ -368,14 +371,15 @@ export const getPurchasableReward = async ({ id }: GetByIdInput) => {
     return dbWrite.purchasableReward.findUniqueOrThrow(rewardDetailFindArgs);
   });
 
+  const coverImage = moderatorEditorCover(data.coverImage);
   return {
     ...data,
-    coverImage: data.coverImage
+    coverImage: coverImage
       ? {
-          ...data.coverImage,
-          meta: data.coverImage.meta as ImageMetaProps,
-          metadata: data.coverImage.metadata as MixedObject,
+          ...coverImage,
+          meta: coverImage.meta as ImageMetaProps,
+          metadata: coverImage.metadata as MixedObject,
         }
-      : data.coverImage,
+      : coverImage,
   };
 };

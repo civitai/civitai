@@ -218,11 +218,8 @@ import {
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
 import { imageRemovalMode, PRIOR_INGESTION_KEY } from '~/server/utils/image-removal-mode';
-import {
-  csamBlockedSql,
-  strangerCoverImage,
-  withoutGraceMarkersSql,
-} from '~/server/common/image-visibility';
+import { csamBlockedSql, withoutGraceMarkersSql } from '~/server/common/image-visibility';
+import { strangerCoverPicker } from '~/server/services/collection-cover-visibility';
 import { generateKey, generateSecretHash } from '~/server/utils/key-generator';
 import { DEFAULT_PAGE_SIZE, getPagination, getPagingData } from '~/server/utils/pagination-helpers';
 import { invalidateSession, refreshSession } from '~/server/auth/session-invalidation';
@@ -4264,11 +4261,14 @@ export const getUserPurchasedRewards = async ({ userId }: { userId: number }) =>
       },
     },
   });
+  const strangerCover = await strangerCoverPicker(
+    purchases.map((purchase) => purchase.purchasableReward?.coverImage)
+  );
   return purchases.map(({ purchasableReward: reward, ...purchase }) => ({
     ...purchase,
     purchasableReward: reward && {
       ...reward,
-      coverImage: strangerCoverImage(reward.coverImage),
+      coverImage: strangerCover(reward.coverImage),
     },
   }));
 };

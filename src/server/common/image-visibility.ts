@@ -16,7 +16,7 @@ import {
 import { Flags } from '~/shared/utils/flags';
 import { Availability, ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
-import { imageForViewer, ownerVisibleNeedsReview } from '~/shared/utils/image-blocked';
+import { ownerVisibleNeedsReview } from '~/shared/utils/image-blocked';
 import { KNIGHTS_VOTE_NSFW_LEVEL_REASON } from '@civitai/shared/new-order';
 import { IMAGE_REVIEW_PRECEDENCE, CSAM_REVIEW_FLAG } from '@civitai/shared/image-review-types';
 import { LIFT_WHILE_OWNER_DELETED } from '@civitai/shared/account-deletion-grace';
@@ -618,11 +618,15 @@ export function withServableImage<
 }
 
 /**
- * A cover every viewer is sent alike (no owner or moderator exception): null unless a stranger may
- * see it (`isImageServable`), else stripped as `imageForViewer` strips it for a non-moderator.
+ * A cover in a moderator-only editor read: kept under any review hold but `CSAM_REVIEW_FLAG`. A
+ * dropped cover is `undefined`, not null, so saving the editor leaves it set instead of clearing it.
  */
-export const strangerCoverImage = <T extends RestrictableImage>(image: T | null | undefined) =>
-  image && isImageServable(image) ? imageForViewer(image, false) : null;
+export const moderatorEditorCover = <T extends Pick<RestrictableImage, 'userId' | 'needsReview'>>(
+  image: T | null
+) =>
+  image && !isClearOfReviewHold(image, null, servableView({ asOwner: false, asModerator: true }))
+    ? undefined
+    : image;
 
 /** The exact complement of `imageNotRestrictedSql`: a NULL flag on a mature image counts as restricted. */
 export const imageRestrictedSql = (options: RestrictedImageOptions = {}) =>
