@@ -20,7 +20,8 @@ import { testerFlag } from '~/test-utils/testerFlagFake';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
-// The line's own switch, which findEventTreeByImage reads, is on; every other Flipt key is unknown.
+// The line's switch (findEventTreeByImage reads it) and the notes switch are on; every other
+// Flipt key is unknown.
 const FLIPT_ON = new Set(['tree-farm-2026-line', 'tree-farm-2026-notes']);
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<object>()),

@@ -135,8 +135,11 @@ import type { Context } from '~/server/createContext';
  * that filters is not a mutation that refuses; v1 shipped that mistake five
  * times.
  */
+const placementEnabled = (ctx: Context) =>
+  !!ctx.features.stickers && !!ctx.features.stickerPlacement;
+
 function assertPlacementEnabled(ctx: Context) {
-  if (!ctx.features.stickers || !ctx.features.stickerPlacement)
+  if (!placementEnabled(ctx))
     throw throwAuthorizationError('placement: sticker placement is not available yet');
 }
 
@@ -339,8 +342,8 @@ export const placementRouter = router({
     .mutation(async ({ input, ctx }) => {
       // A tree on the Tree Farm line is not behind the sticker flags: placeOrnament takes only an
       // owned ornament from a viewer who can play the event, so the event's own flag gates it.
-      const flagsOn = ctx.features.stickers && ctx.features.stickerPlacement;
-      if (!flagsOn && !(await findEventTreeByImage(input.imageId))) assertPlacementEnabled(ctx);
+      if (!placementEnabled(ctx) && !(await findEventTreeByImage(input.imageId)))
+        assertPlacementEnabled(ctx);
       if (input.track && !ctx.features.stickerVideoTracks)
         throw throwAuthorizationError('placement: moving stickers are not available yet');
       return createStickerPlacement({
