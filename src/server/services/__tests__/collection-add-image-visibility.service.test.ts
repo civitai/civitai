@@ -614,6 +614,18 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
       expect((await entries()).map((e) => e.status)).toEqual(['ACCEPTED', 'REVIEW']);
     });
 
+    it('does not name the withheld entry to an owner who is not a moderator', async () => {
+      race = { before: /UPDATE "CollectionItem"/, run: withholdTarget };
+      await expect(
+        updateCollectionItemsStatus({
+          input: { collectionId: COLLECTION_ID, collectionItemIds: [11, 12], status: 'ACCEPTED' },
+          userId: OWNER_ID,
+          isModerator: false,
+        } as never)
+      ).resolves.toMatchObject({ withheldItemIds: [] });
+      expect((await entries()).map((e) => e.status)).toEqual(['ACCEPTED', 'REVIEW']);
+    });
+
     it('accepts it for a moderator with the grant', async () => {
       race = { before: /UPDATE "CollectionItem"/, run: withholdTarget };
       await expect(accept(true)).resolves.toMatchObject({ withheldItemIds: [] });

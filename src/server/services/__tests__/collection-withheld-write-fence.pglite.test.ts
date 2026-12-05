@@ -24,6 +24,7 @@ const COLLECTION = 10;
 const MOD = 5;
 const CLEAN = 1;
 const WITHHELD = 2;
+const TAG = 7;
 
 let harness: Awaited<ReturnType<typeof startPglitePrisma>>;
 
@@ -50,7 +51,9 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await harness.pg.exec(`
+    DROP TRIGGER IF EXISTS delete_on_insert ON "CollectionItem";
     DELETE FROM "CollectionItem";
+    DELETE FROM "TagsOnCollection";
     DELETE FROM "Image";
     INSERT INTO "Image" (id, url) VALUES (${CLEAN}, 'key-clean'), (${WITHHELD}, 'key-withheld');
     ${withholdImageSql(WITHHELD)}
@@ -89,7 +92,11 @@ describe('bulkSaveItems, a moderator adding ACCEPTED images', () => {
 });
 
 describe('saveItemInCollections, a moderator saving an image', () => {
-  const upsert = (status: 'ACCEPTED' | 'REVIEW', csamReview: boolean) =>
+  const upsert = (
+    status: 'ACCEPTED' | 'REVIEW',
+    csamReview: boolean,
+    tagId: number | null = null
+  ) =>
     upsertCollectionItemsQuery(
       {
         itemKey: 'imageId',
@@ -98,7 +105,7 @@ describe('saveItemInCollections, a moderator saving an image', () => {
           addedById: MOD,
           status,
           imageId,
-          tagId: null,
+          tagId,
         })),
         managedCollectionIds: [],
         withheld: { csamReview },
@@ -122,6 +129,48 @@ describe('saveItemInCollections, a moderator saving an image', () => {
     );
     expect(await upsert('ACCEPTED', false)).toEqual([]);
     expect(await entries()).toHaveLength(2);
+  });
+
+  it('re-tags an entry already in the collection without counting it as left out', async () => {
+    await harness.pg.exec(`
+      INSERT INTO "TagsOnCollection" ("collectionId", "tagId") VALUES (${COLLECTION}, ${TAG});
+      INSERT INTO "CollectionItem" ("collectionId", "addedById", status, "imageId")
+        VALUES (${COLLECTION}, ${MOD}, 'REVIEW', ${WITHHELD});
+    `);
+    expect(await upsert('ACCEPTED', false, TAG)).toEqual([]);
+    expect(
+      (
+        await harness.pg.query(
+          `SELECT status::text, "tagId" FROM "CollectionItem" WHERE "imageId" = ${WITHHELD}`
+        )
+      ).rows
+    ).toEqual([{ status: 'REVIEW', tagId: TAG }]);
+  });
+
+  it('inserts nothing for the withheld image when its entry is gone by the time the write runs', async () => {
+    const seeded = await harness.pg.query<{ id: number }>(
+      `INSERT INTO "CollectionItem" ("collectionId", "addedById", status, "imageId")
+         VALUES (${COLLECTION}, ${MOD}, 'REVIEW', ${WITHHELD}) RETURNING id`
+    );
+    // Stands in for a delete committed after the statement's snapshot: the snapshot still sees the
+    // entry, but nothing is there for an INSERT to conflict with.
+    await harness.pg.exec(`
+      CREATE OR REPLACE FUNCTION delete_on_insert() RETURNS trigger AS $$
+      BEGIN
+        DELETE FROM "CollectionItem" WHERE "collectionId" = NEW."collectionId" AND "imageId" = NEW."imageId";
+        RETURN NEW;
+      END $$ LANGUAGE plpgsql;
+      CREATE TRIGGER delete_on_insert BEFORE INSERT ON "CollectionItem"
+        FOR EACH ROW EXECUTE FUNCTION delete_on_insert();
+    `);
+    await upsert('ACCEPTED', false);
+    expect(
+      (
+        await harness.pg.query(
+          `SELECT id, status::text FROM "CollectionItem" WHERE "imageId" = ${WITHHELD}`
+        )
+      ).rows
+    ).toEqual([{ id: seeded.rows[0].id, status: 'REVIEW' }]);
   });
 
   it('writes a REVIEW entry, which shows nothing', async () => {

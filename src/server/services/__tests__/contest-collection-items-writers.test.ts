@@ -34,10 +34,11 @@ const BUST_PATTERN = /\bbustContestCollectionItemsCache(ForItems)?\s*\(/g;
 const TTL = 'bounded by the cache TTL (CONTEST_COLLECTION_ITEMS_TTL)';
 const LEDGER: Record<string, { writes: number; busts: number; why: string }> = {
   'src/server/services/collection.service.ts': {
-    writes: 15,
+    writes: 16,
     busts: 10,
     why:
-      'every write busts: saveItemInCollections (insert, auto-feature tombstone, delete: one bust ' +
+      'every write busts: saveItemInCollections (insert, the re-tag of an entry whose image is ' +
+      'withheld, auto-feature tombstone, delete: one bust ' +
       'for the image after the transaction), upsertCollection (nested initial item), ' +
       'updateCollectionItemsStatus (by item id), bulkSaveItems (insert, or its withheld-fenced moderator insert, one bust after either; the ' +
       'unpaid-entry ' +

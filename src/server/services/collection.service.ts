@@ -1175,9 +1175,9 @@ async function notifyCollectionSubmissionReceived({
 }
 
 /**
- * Adds or re-tags collection entries. With `withheld`, an ACCEPTED image entry is written only if
- * the image is not withheld from that moderator, read in the write itself. Returns the collections
- * whose entry that check left out.
+ * Adds or re-tags collection entries. With `withheld`, an ACCEPTED image entry is inserted only if
+ * the image is not withheld from that moderator, read in the write itself; an entry already there
+ * for such an image is only re-tagged. Returns the collections whose entry that check left out.
  */
 export function upsertCollectionItemsQuery(
   {
@@ -1193,16 +1193,37 @@ export function upsertCollectionItemsQuery(
   },
   db: typeof dbWrite = dbWrite
 ) {
+  const key = Prisma.raw(`"${itemKey}"`);
+  const isCategoryTag = (collectionId: Prisma.Sql, tagId: Prisma.Sql) => Prisma.sql`EXISTS (
+    SELECT 1 FROM "TagsOnCollection" tc
+    WHERE tc."collectionId" = ${collectionId} AND tc."tagId" = ${tagId} AND NOT tc."filterableOnly"
+  )`;
+  // Who may change an existing entry's tag, and only off no tag or a category tag.
+  const mayRetag = (item: string, row: string) => {
+    const [i, r] = [Prisma.raw(item), Prisma.raw(row)];
+    return Prisma.sql`(
+      ${i}."addedById" = ${r}."addedById"
+      OR ${i}."collectionId" = ANY(${managedCollectionIds}::int[])
+    ) AND (${i}."tagId" IS NULL OR ${isCategoryTag(
+      Prisma.sql`${i}."collectionId"`,
+      Prisma.sql`${i}."tagId"`
+    )})`;
+  };
+  // Only no tag or one of the collection's category tags is written from here. Any other tag (a
+  // system tag, on the collection as filterableOnly or not on it at all) only reaches this as an
+  // entry's stored tag sent back, which the re-tag keeps anyway, so dropping the row writes the
+  // same; on a stale read it stops that tag landing on a new or since-cleared entry.
+  const writableTag = Prisma.sql`(v."tagId" IS NULL OR ${isCategoryTag(
+    Prisma.sql`v."collectionId"`,
+    Prisma.sql`v."tagId"`
+  )})`;
+
   return db.$queryRaw<{ collectionId: number }[]>`
     WITH v AS MATERIALIZED (
       SELECT r.*, ${
         withheld
           ? Prisma.raw(
-              // An entry already there keeps its status on conflict, so only a new one loosens.
-              `(r."status" <> 'ACCEPTED' OR EXISTS (
-                SELECT 1 FROM "CollectionItem" ci
-                WHERE ci."collectionId" = r."collectionId" AND ci."imageId" = r."imageId"
-              ) OR ${notWithheldImageSql('r."imageId"', withheld)})`
+              `(r."status" <> 'ACCEPTED' OR ${notWithheldImageSql('r."imageId"', withheld)})`
             )
           : Prisma.raw('true')
       } AS "allowed"
@@ -1210,47 +1231,32 @@ export function upsertCollectionItemsQuery(
         "collectionId" INTEGER,
         "addedById" INTEGER,
         "status" "CollectionItemStatus",
-        "${Prisma.raw(itemKey)}" INTEGER,
+        ${key} INTEGER,
         "tagId" INTEGER
       )
     ), written AS (
-      INSERT INTO "CollectionItem" ("collectionId", "addedById", "status", "${Prisma.raw(
-        itemKey
-      )}", "tagId")
-      SELECT
-        v."collectionId",
-        v."addedById",
-        v."status",
-        v."${Prisma.raw(itemKey)}",
-        v."tagId"
+      INSERT INTO "CollectionItem" ("collectionId", "addedById", "status", ${key}, "tagId")
+      SELECT v."collectionId", v."addedById", v."status", v.${key}, v."tagId"
       FROM v
-      -- Only no tag or one of the collection's category tags is written from here. Any other tag (a
-      -- system tag, on the collection as filterableOnly or not on it at all) only reaches this as an
-      -- entry's stored tag sent back, which the update below keeps anyway, so dropping the row writes
-      -- the same; on a stale read it stops that tag landing on a new or since-cleared entry.
-      WHERE v."allowed" AND (v."tagId" IS NULL OR EXISTS (
-        SELECT 1 FROM "TagsOnCollection" tc
-        WHERE tc."collectionId" = v."collectionId"
-          AND tc."tagId" = v."tagId"
-          AND NOT tc."filterableOnly"
-      ))
-      ON CONFLICT ("collectionId", "${Prisma.raw(itemKey)}")
-        WHERE "${Prisma.raw(itemKey)}" IS NOT NULL
+      WHERE v."allowed" AND ${writableTag}
+      ON CONFLICT ("collectionId", ${key})
+        WHERE ${key} IS NOT NULL
         DO UPDATE SET "tagId" = EXCLUDED."tagId"
-        WHERE (
-          "CollectionItem"."addedById" = EXCLUDED."addedById"
-          OR "CollectionItem"."collectionId" = ANY(${managedCollectionIds}::int[])
-        ) AND (
-          "CollectionItem"."tagId" IS NULL
-          OR EXISTS (
-            SELECT 1 FROM "TagsOnCollection" tc
-            WHERE tc."collectionId" = "CollectionItem"."collectionId"
-              AND tc."tagId" = "CollectionItem"."tagId"
-              AND NOT tc."filterableOnly"
-          )
-        )
+        WHERE ${mayRetag('"CollectionItem"', 'EXCLUDED')}
+    ), retagged AS (
+      -- An UPDATE, never an INSERT: an entry gone since the snapshot is not written back.
+      UPDATE "CollectionItem" ci SET "tagId" = v."tagId"
+      FROM v
+      WHERE NOT v."allowed"
+        AND ci."collectionId" = v."collectionId" AND ci.${key} = v.${key}
+        AND ${writableTag}
+        AND ${mayRetag('ci', 'v')}
     )
-    SELECT v."collectionId" FROM v WHERE NOT v."allowed";
+    SELECT v."collectionId" FROM v
+    WHERE NOT v."allowed" AND NOT EXISTS (
+      SELECT 1 FROM "CollectionItem" ci
+      WHERE ci."collectionId" = v."collectionId" AND ci.${key} = v.${key}
+    );
   `;
 }
 
@@ -3562,7 +3568,7 @@ export const updateCollectionItemsStatus = async ({
     `;
     const updatedIds = new Set(updated.map((r) => r.id));
     written = priorItems.filter((item) => updatedIds.has(item.id));
-    // An image entry in this collection that the UPDATE skipped can only be the fence's.
+    // An image entry the UPDATE skipped was withheld meanwhile or deleted meanwhile.
     withheldItemIds = imageItemIds.filter(
       (id) => collectionItemIds.includes(id) && !updatedIds.has(id)
     );
@@ -3609,9 +3615,9 @@ export const updateCollectionItemsStatus = async ({
     );
   }
 
-  // Send back the collection to update/invalidate state accordingly, and the entries left in place
-  // because their image was withheld after the check above.
-  return { ...collection, withheldItemIds };
+  // Send back the collection to update/invalidate state accordingly, and, to a moderator or the AI
+  // review only, the entries left in place. A manager is not told which entries are withheld.
+  return { ...collection, withheldItemIds: isModerator || isSystem ? withheldItemIds : [] };
 };
 
 /**
