@@ -21,10 +21,10 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as SecretHash from '@civitai/auth/secret-hash';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import type { SiteSearchRouteDeps } from '~/pages/api/search/[...path]';
 import type * as FeedGoShadowModule from '~/server/trpc/feed-go-shadow';
-import type * as KeyGenerator from '~/server/utils/key-generator';
 
 const FIXTURE_DIR = join(process.cwd(), 'apps/feed-go/testdata/golden/site-search');
 const SEARCH_HOST = 'https://search.example.test';
@@ -104,8 +104,8 @@ vi.mock('@civitai/next-axiom', () => ({ withAxiom: (handler: unknown) => handler
 // The unknown-key cases below: the key's hash is the lookup's input, and its value is irrelevant (the
 // faked lookup finds no row for any key). The real one needs NEXTAUTH_SECRET in @civitai/auth's env,
 // which that package caches on first read, possibly before this file runs.
-vi.mock('~/server/utils/key-generator', async (importOriginal) => ({
-  ...(await importOriginal<typeof KeyGenerator>()),
+vi.mock('@civitai/auth/secret-hash', async (importOriginal) => ({
+  ...(await importOriginal<typeof SecretHash>()),
   generateSecretHash: (key: string) => `hash:${key}`,
 }));
 
@@ -389,7 +389,7 @@ describe('feed-go site-search: the profanity refusal', () => {
  * apps/feed-go/internal/server/sitesearch_unknown_key_test.go). The route as its default export
  * composes it, MixedAuthEndpoint(createSiteSearchHandler(...), ['POST']), with the real session layer
  * below the wrapper: readRequestBearerToken, getSessionFromBearerToken and getApiAuthSession. Only the
- * key's hash (see the key-generator mock above) and its primary lookup (`dbWrite.apiKey.findFirst`,
+ * key's hash (see the secret-hash mock above) and its primary lookup (`dbWrite.apiKey.findFirst`,
  * the faked boundary) are answered, the lookup with no row; the
  * handler's outside reads are the fixtures' (`deps` above). Each case runs the signed-out request of the
  * named site-search fixture with the case's headers: a `signed-out` case must make exactly that
