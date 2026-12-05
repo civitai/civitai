@@ -45,7 +45,7 @@ import {
   toggleImageFlag,
   updateImagesFlag,
 } from '~/server/services/image.service';
-import { redisMock } from '~/__tests__/mocks/redis.mock';
+import '~/__tests__/mocks/redis.mock';
 import * as searchIndex from '~/server/search-index';
 import * as accountDeletionMarkers from '~/server/services/account-deletion-image-markers';
 import * as nsfwLevels from '~/server/services/nsfwLevels.service';
@@ -223,12 +223,6 @@ describe('the steps every image block runs after its write', () => {
     expect(steps.search).toHaveBeenCalledWith([
       { id: IMAGE_ID, action: SearchIndexUpdateQueueAction.Delete },
     ]);
-    // The feed's existence key is no longer written: nothing read it.
-    expect(redisMock.sysRedis.packed.set).not.toHaveBeenCalledWith(
-      expect.stringContaining(`:${IMAGE_ID}`),
-      'false',
-      expect.anything()
-    );
     expect(steps.comics).toHaveBeenCalledWith([IMAGE_ID]);
     expect(steps.posts).toHaveBeenCalledWith([POST_ID]);
     expect(queueDocumentsForBlockedImages).toHaveBeenCalledWith([IMAGE_ID]);

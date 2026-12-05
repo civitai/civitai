@@ -242,7 +242,6 @@ describe('/api/download/models/[modelVersionId] — IP blocklist', () => {
 
 describe('/api/download/models/[modelVersionId] — anonymous download quota bucket', () => {
   it('keeps the download count on the cache client', () => {
-    // The count is recomputed from ClickHouse on a miss, so it is a cache, not system state.
     expect(limiterConfigs).toEqual([expect.objectContaining({ counterStore: 'cache' })]);
   });
 

@@ -16,7 +16,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // vi.mock factories are hoisted above the imports, so any value they reference must
 // be created with vi.hoisted (also hoisted) — not a plain top-level const.
-const { failOpenSpy, sysRedis, redis } = vi.hoisted(() => {
+const { failOpenSpy, guardCall, sysRedis, redis } = vi.hoisted(() => {
   // The client surface the limiter uses, once for the sys client and once for the cache client.
   const clientSurface = () => ({
     get: vi.fn(),
@@ -28,7 +28,12 @@ const { failOpenSpy, sysRedis, redis } = vi.hoisted(() => {
     del: vi.fn(),
     multi: vi.fn(),
   });
-  return { failOpenSpy: vi.fn(), sysRedis: clientSurface(), redis: clientSurface() };
+  return {
+    failOpenSpy: vi.fn(),
+    guardCall: vi.fn((_fn: string, op: () => Promise<unknown>) => op()),
+    sysRedis: clientSurface(),
+    redis: clientSurface(),
+  };
 });
 
 vi.mock('~/server/redis/fail-open-log', () => ({
@@ -41,9 +46,10 @@ vi.mock('~/server/redis/sys-read-deadline', () => ({
   withSysReadDeadline: <T>(p: Promise<T>) => p,
 }));
 
-// The cluster guard (deadline + breaker) is transparent here: a rejecting mock propagates.
+// The cluster guard (deadline + breaker) runs the op as-is, so a rejecting mock propagates;
+// it is a spy so the deadline each cache command is given can be asserted.
 vi.mock('~/server/redis/cluster-cache-guard', () => ({
-  clusterCacheGuard: { call: (_fn: string, op: () => Promise<unknown>) => op() },
+  clusterCacheGuard: { call: guardCall },
 }));
 
 vi.mock('~/server/redis/client', () => ({
@@ -366,6 +372,37 @@ describe('createLimiter — a cache counter (counterStore: cache)', () => {
     expect(redis.del).toHaveBeenCalledWith('download:count:42');
     expect(sysRedis.del).toHaveBeenCalledTimes(1);
     expect(sysRedis.del).toHaveBeenCalledWith('download:limits:42');
+  });
+});
+
+describe('createLimiter — every cache counter command runs under the cluster guard', () => {
+  it('gives each one a 1s deadline', async () => {
+    redis.multi.mockReturnValueOnce(makeMulti(['7', -1]));
+    redis.exists.mockResolvedValueOnce(0);
+    redis.incrBy.mockResolvedValueOnce(1);
+    sysRedis.hmGet.mockResolvedValueOnce([null, null]);
+
+    const { limiter } = buildCacheLimiter(vi.fn().mockResolvedValue(5));
+    await limiter.getCount('42');
+    await limiter.increment('42');
+    await limiter.reset('42');
+
+    expect(guardCall.mock.calls.map(([name]) => name)).toEqual([
+      'createLimiter.counter.readWithTtl',
+      'createLimiter.counter.write',
+      'createLimiter.counter.exists',
+      'createLimiter.counter.write',
+      'createLimiter.counter.incrBy',
+      'createLimiter.counter.del',
+    ]);
+    for (const [, , opts] of guardCall.mock.calls) expect(opts).toEqual({ deadlineMs: 1000 });
+  });
+
+  it('a sys counter never goes through it', async () => {
+    sysRedis.multi.mockReturnValueOnce(makeMulti(['7', 3600]));
+    const { limiter } = buildLimiter();
+    await limiter.getCount('42');
+    expect(guardCall).not.toHaveBeenCalled();
   });
 });
 

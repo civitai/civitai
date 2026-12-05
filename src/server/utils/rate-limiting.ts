@@ -118,8 +118,6 @@ export function createLimiter({
   // use this directly so the error is logged under their fn name; the PUBLIC
   // getCount wraps this in its own fail-open below.
   async function getCountCore(userKey: string) {
-    // The count and its TTL in one MULTI round-trip (GET + TTL on the one counter
-    // key), so a wedged client stacks ~1x the read latency, not 2x.
     const results = assertMultiArity(await counter.readWithTtl(userKey), 2);
 
     const countStr = results[0] as unknown as string | null;
@@ -200,8 +198,6 @@ export function createLimiter({
       const exists = await counter.exists(userKey);
       if (!exists) await populateCount(userKey);
 
-      // The counter and the limit hash can live on different clients, so INCRBY
-      // and the limit HMGET are two commands, sent concurrently.
       const [newCount, cachedLimit] = await Promise.all([
         counter.incrBy(userKey, by),
         withSysReadDeadline(sysRedis.hmGet(limitKey, [userKey, 'default'])),

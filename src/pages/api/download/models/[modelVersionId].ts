@@ -48,7 +48,6 @@ const schema = z.object({
 });
 
 const downloadLimiter = createLimiter({
-  // The count is recomputed from fetchCount on a miss, so it is a cache.
   counterStore: 'cache',
   counterKey: REDIS_KEYS.DOWNLOAD.COUNT,
   limitKey: REDIS_SYS_KEYS.DOWNLOAD.LIMITS,
