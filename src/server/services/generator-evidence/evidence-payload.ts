@@ -204,8 +204,8 @@ export function evidenceReportInfo(details: GeneratorEvidenceDetails) {
 }
 
 /**
- * One line per generation workflow whose input files were not all retrieved. The wording is fixed:
- * facts only, no reason.
+ * One line per generation workflow on its input files, unless its manifest confirms the read and the
+ * report holds every input it knows of. The wording is fixed: facts only, no reason.
  */
 function unretrievedInputsLines(jobs: StoredEvidenceJob[]) {
   const held = new Set(
