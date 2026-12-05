@@ -49,10 +49,12 @@ describe("crucible handlers on the system account's scoped key", () => {
     await expect(set({})).resolves.toEqual({ imageIds: [], mode: null });
   });
 
-  it("refuses editing another creator's crucible", async () => {
-    await expect(
-      updateCrucibleHandler({ input: { id: 7, name: 'Renamed' }, ctx: ctx(scopedKey) } as never)
-    ).rejects.toThrow('your own crucible');
+  it("refuses editing another creator's crucible; a session may", async () => {
+    const update = (credential: object) =>
+      updateCrucibleHandler({ input: { id: 7, name: 'Renamed' }, ctx: ctx(credential) } as never);
+    await expect(update(scopedKey)).rejects.toThrow('your own crucible');
+    dbMock.dbWrite.crucible.update.mockResolvedValue({ ...someoneElsesCrucible, name: 'Renamed' });
+    await expect(update({})).resolves.toMatchObject({ name: 'Renamed' });
   });
 
   it("refuses cancelling another creator's crucible; a session may", async () => {
