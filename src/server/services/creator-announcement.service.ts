@@ -36,6 +36,7 @@ import {
 } from '~/server/common/image-visibility';
 import { imageForViewer } from '~/shared/utils/image-blocked';
 import { blockLeavesMedia } from '~/server/common/image-block-marker';
+import { seesBannedUserText } from '~/shared/utils/banned-profile';
 
 // Two-arg classed form, as free-placement uses: the one-arg form shares an int4 keyspace
 // with `article.service.ts`, which locks on a bare articleId, so a hashed key could collide
@@ -214,7 +215,9 @@ export async function getCreatorAnnouncements({
       // other one. Without this the profile shows both, which is a browsing-boundary
       // leak rather than a double-render.
       ...(domain ? { domain: { hasSome: [DomainColor.all, domain] } } : {}),
-      ...(asModerator || viewerId === userId ? {} : { user: { bannedAt: null } }),
+      ...(seesBannedUserText({ isOwner: viewerId === userId, isModerator: asModerator })
+        ? {}
+        : { user: { bannedAt: null } }),
       AND: includeHidden ? [] : [activeAnnouncementWhere(now)],
     },
     select: creatorAnnouncementSelect,

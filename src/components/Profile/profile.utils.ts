@@ -140,17 +140,6 @@ export const shouldDisplayUserNullState = ({
   );
 };
 
-/** Matches the server, which still sends a banned user's banner to them and to moderators. */
-export const bannerHiddenForBan = ({
-  bannedAt,
-  isOwner,
-  isModerator,
-}: {
-  bannedAt?: Date | null;
-  isOwner: boolean;
-  isModerator?: boolean;
-}) => !!bannedAt && !isOwner && !isModerator;
-
 /**
  * The legacy `UserProfile.message` banner is superseded by a live announcement, not replaced
  * by the feature flag: the `message` columns stay populated until the migration retires them,

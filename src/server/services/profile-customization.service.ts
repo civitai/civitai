@@ -27,6 +27,7 @@ import {
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
 import { imageForViewer } from '~/shared/utils/image-blocked';
+import { hideForBannedOwner } from '~/shared/utils/banned-profile';
 
 const MEMBERS_ONLY = 'Page backgrounds and card colours are for members';
 
@@ -242,9 +243,12 @@ export async function getProfileAbout({
     where: { userId },
     select: { about: true, pinnedItems: true, user: { select: { bannedAt: true } } },
   });
-  // As getUserWithProfile: a ban hides the user's own text from all but them and moderators.
-  // Pinned items are their media, which a ban leaves up.
-  const hideAbout = !!profile?.user.bannedAt && !sameUser && !isModerator;
+  // Pinned items are the user's media, which a ban leaves up.
+  const hideAbout = hideForBannedOwner({
+    bannedAt: profile?.user.bannedAt,
+    isOwner: sameUser,
+    isModerator,
+  });
   return {
     about: hideAbout ? null : profile?.about ?? null,
     pinnedItems: parsePinnedItems(profile?.pinnedItems),
