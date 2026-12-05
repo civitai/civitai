@@ -73,7 +73,7 @@
   }
 }
 
-// --spot-x/--spot-y are set by the card's onMouseMove (TreeFarmLineSection).
+// --spot-x/--spot-y come from the card's mouse handler.
 .spotlight::after {
   content: '';
   position: absolute;

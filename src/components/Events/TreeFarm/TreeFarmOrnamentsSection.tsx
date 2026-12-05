@@ -50,6 +50,7 @@ const dataOf = (s: TreeFarmStarter) => s.data as { shape: string; color: string;
 
 export function TreeFarmOrnamentsSection({ signedIn }: { signedIn: boolean }) {
   const { data: mine } = useTreeFarmMine();
+  const { canPlay } = useTreeFarmAccess();
   const needsStarter = signedIn && mine.starterCosmeticId == null;
 
   const cards = signedIn && !needsStarter;

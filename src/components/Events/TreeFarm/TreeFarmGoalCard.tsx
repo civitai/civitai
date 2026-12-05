@@ -8,9 +8,9 @@ import type { TreeFarmGoal } from './tree-farm.types';
 import { goalProgress } from './tree-farm.utils';
 
 /**
- * The next community-goal reward and how close the farm is to it. The hero behind it can be bright
- * sky, so the reward slot has its own dark backing (a glowing nameplate is unreadable on blue), and
- * a fixed height so a square badge, a wide background and a text nameplate fit without a crop.
+ * The next community-goal reward and how close the farm is to it. The reward slot has a dark backing
+ * because a glowing nameplate is unreadable on the bright hero sky, and a fixed height so a badge, a
+ * background and a nameplate all fit uncropped.
  */
 export function TreeFarmGoalCard({ goal, className }: { goal: TreeFarmGoal; className?: string }) {
   const { next, fraction } = goalProgress(goal.treesShipped, goal.milestones);

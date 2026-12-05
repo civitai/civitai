@@ -27,7 +27,7 @@ export function TreeFarmLineSection({ trees }: { trees: TreeFarmTree[] }) {
     <section id="the-line" className="flex scroll-mt-20 flex-col gap-4" aria-label="The line">
       <EventSectionHeading
         icon={IconTreeFarmPine}
-        color="green"
+        color="yellow"
         title="The line"
         subtitle="Three trees, 20 ornaments each. A full tree ships to the feed."
       />
