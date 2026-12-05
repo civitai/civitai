@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -182,6 +183,89 @@ func TestGenerationDataLevelPrefsUnread(t *testing.T) {
 	PublicMux(s).ServeHTTP(w, generationDataRequest(nf.Host, nf.Request.Input, user, nil))
 	if body, _ := io.ReadAll(w.Body); w.Code != http.StatusOK || up.calls != 0 || string(body) != nf.Expect.SuperjsonBody {
 		t.Errorf("no resources: status %d, proxied %d, body %s; want Node's answer", w.Code, up.calls, body)
+	}
+}
+
+// generationDataMediaURL is the media reference generationDataRatedFixture puts in the meta: a source
+// image entry, which Node's withoutMediaReferences withholds from a viewer who may not see the media.
+const generationDataMediaURL = "https://media.example/init-5310001.png"
+
+// generationDataRatedFixture is `offsite-a1111-cached` (an image user 9101 owns, viewed by 7101) with
+// the image rated nsfwLevel and its meta carrying generationDataMediaURL.
+func generationDataRatedFixture(t *testing.T, nsfwLevel int) generationDataFixture {
+	t.Helper()
+	fx := generationDataCase(t, "offsite-a1111-cached")
+	var vis, fields bool
+	for i, st := range fx.Statements {
+		switch st.Name {
+		case "visibility":
+			if len(st.Rows) != 1 || st.Columns[2] != "nsfwLevel" || st.Rows[0][1] != float64(9101) || fx.Viewer.ID != 7101 {
+				t.Fatalf("visibility rows %v (columns %v), viewer %d; want one row of user 9101's image, viewed by 7101", st.Rows, st.Columns, fx.Viewer.ID)
+			}
+			row := append([]any(nil), st.Rows[0]...)
+			row[2] = float64(nsfwLevel)
+			fx.Statements[i].Rows = [][]any{row}
+			vis = true
+		case "fields":
+			meta, ok := st.Rows[0][2].(string)
+			end := strings.LastIndex(meta, "}")
+			if st.Columns[2] != "meta" || !ok || end < 0 || strings.Contains(meta, "media.example") {
+				t.Fatalf("fields meta %T (columns %v); want a JSON object without the media reference", st.Rows[0][2], st.Columns)
+			}
+			row := append([]any(nil), st.Rows[0]...)
+			row[2] = meta[:end] + `,"Init image":{"url":"` + generationDataMediaURL + `"}` + meta[end:]
+			fx.Statements[i].Rows = [][]any{row}
+			fields = true
+		}
+	}
+	if !vis || !fields {
+		t.Fatalf("the fixture holds visibility %v, fields %v; want both", vis, fields)
+	}
+	return fx
+}
+
+// The domain cap is the request's: another user's image rated above it is handed back as
+// generation-data-media-capped (Node withholds the meta's media references there) before its fields
+// are read, never served with them. On the green host (SFW cap PG|PG13) an X image is capped; with no
+// Host the request is held to PG, so even a PG13 image the green host serves is capped; on the blue
+// host (no cap) the X image is served with its media reference. Ratings 8 (X) and 2 (PG13) and caps 3
+// (green), 1 (no Host) and 0 (blue) are pairwise distinct, so each case decides on its own bound.
+func TestGenerationDataMediaCappedByDomain(t *testing.T) {
+	for _, k := range []struct {
+		name      string
+		host      string
+		nsfwLevel int
+		capped    bool
+	}{
+		{"green host, X image", "green.example", 8, true},
+		{"no Host, X image", "", 8, true},
+		{"no Host, PG13 image", "", 2, true},
+		{"green host, PG13 image (control for no Host)", "green.example", 2, false},
+		{"blue host, X image (control)", "blue.example", 8, false},
+	} {
+		fx := generationDataRatedFixture(t, k.nsfwLevel)
+		reg := prometheus.NewRegistry()
+		s, _, up, db := generationDataServer(t, reg, fx)
+		w := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(w, generationDataRequest(k.host, fx.Request.Input, generationDataViewer(fx), nil))
+		body, _ := io.ReadAll(w.Body)
+		l := map[string]string{"feed_endpoint": EndpointGenerationData, "mode": "serve", "reason": generationdata.ReasonMediaCapped}
+		capped, _ := metricValue(t, reg, "feed_go_fallback_total", l)
+		leaked := strings.Contains(string(body), generationDataMediaURL)
+		if k.capped {
+			if capped != 1 || up.calls != 1 || w.Header().Get(ServedByHeader) == ServedByGo || leaked {
+				t.Errorf("%s: fallback%v = %v, proxied %d, served by %q, media reference in body %v; want 1, 1, not go, false (reasons %v)",
+					k.name, l, capped, up.calls, w.Header().Get(ServedByHeader), leaked, endpointFallbackReasons(t, reg, EndpointGenerationData))
+			}
+			if db.used["visibility"] != 1 || db.used["fields"] != 0 || db.used["faces"] != 0 {
+				t.Errorf("%s: statements %v; want the visibility statement once and nothing else", k.name, db.used)
+			}
+			continue
+		}
+		if w.Code != http.StatusOK || capped != 0 || up.calls != 0 || w.Header().Get(ServedByHeader) != ServedByGo || !leaked {
+			t.Errorf("%s: status %d, fallback%v = %v, proxied %d, served by %q, media reference in body %v; want 200, 0, 0, go, true (reasons %v)",
+				k.name, w.Code, l, capped, up.calls, w.Header().Get(ServedByHeader), leaked, endpointFallbackReasons(t, reg, EndpointGenerationData))
+		}
 	}
 }
 

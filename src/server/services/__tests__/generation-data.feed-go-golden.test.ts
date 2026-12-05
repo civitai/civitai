@@ -4,12 +4,15 @@
  * visibility, its generation fields, the models' faces), the cache entries and blocked-by list it reads,
  * and the answer it gives (or the NOT_FOUND it throws) for a signed-in session that is not a moderator.
  * Those fixtures are written by gen-generation-data.mjs from TRANSCRIPTIONS of this procedure; this test
- * runs the real procedure body (image.router's getGenerationData query: the input schema,
- * assertGenerationDataAccess, then getImageGenerationData with assertImageVisibleToViewer,
- * amIBlockedByUser, viewerCanSeeImageMedia, imageResourcesCache, getImageGenerationFields and
- * getServedModelNames) over the same entries and rows, so a transcription that drifts from the code
- * fails here, and feed-go's own golden test (internal/server/generationdata_golden_test.go) holds the
- * port to the same fixtures.
+ * calls the real procedure, `image.getGenerationData` on imageRouter through a tRPC caller, so the
+ * publicProcedure middleware chain (origin, domain cap, token scope), the input schema and the query
+ * body all run as the router has them: assertGenerationDataAccess, then getImageGenerationData with
+ * assertImageVisibleToViewer, amIBlockedByUser, viewerCanSeeImageMedia, imageResourcesCache,
+ * getImageGenerationFields and getServedModelNames. It runs over the same entries and rows, so a
+ * transcription that drifts from the code fails here, as does a gate added to the procedure that the
+ * port does not hold, and feed-go's own golden test (internal/server/generationdata_golden_test.go)
+ * holds the port to the same fixtures. The caller's context is the fixture's session: its user, a
+ * session credential (no API key), the fixture's host and canViewNsfw.
  *
  * What is faked: the process boundaries only. The database (every Kysely statement, eager and lazy,
  * answered from the fixture's rows after its text and arguments are checked; a json or jsonb column
@@ -109,9 +112,7 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
   };
 });
 
-const { getByIdSchema } = await import('~/server/schema/base.schema');
-const { assertGenerationDataAccess } = await import('~/server/utils/generation-data-access');
-const { getImageGenerationData } = await import('~/server/services/image.service');
+const { imageRouter } = await import('~/server/routers/image.router');
 const { TokenScope } = await import('~/shared/constants/token-scope.constants');
 
 /** A fixture value with its `{ "$date": iso }` markers made Dates, as msgpackr unpacks them. */
@@ -125,24 +126,25 @@ const revive = (v: unknown): unknown => {
   return v;
 };
 
-/** The router's query body (image.router.ts getGenerationData) for the fixture's session. */
+/** `image.getGenerationData` called through the router, for the fixture's session. */
 async function procedure(fixture: Fixture) {
-  const input = getByIdSchema.parse(JSON.parse(fixture.request.input).json);
-  const ctx = {
+  const caller = imageRouter.createCaller({
     user: {
       id: fixture.viewer.id,
       isModerator: false,
       showNsfw: fixture.viewer.showNsfw,
       browsingLevel: fixture.viewer.browsingLevel,
     },
+    acceptableOrigin: true,
     tokenScope: TokenScope.Full,
     apiKeyId: null,
     req: { headers: { host: fixture.host } },
+    res: { setHeader: () => undefined },
     cache: { edgeTTL: 0 },
     features: { canViewNsfw: fixture.canViewNsfw },
-  };
-  assertGenerationDataAccess(ctx as never);
-  return getImageGenerationData({ id: input.id, viewer: ctx as never });
+    track: { action: vi.fn(() => Promise.resolve(true)) },
+  } as never);
+  return caller.getGenerationData(JSON.parse(fixture.request.input).json);
 }
 
 beforeAll(() => {
