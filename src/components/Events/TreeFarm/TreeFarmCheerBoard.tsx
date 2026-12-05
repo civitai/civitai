@@ -10,6 +10,7 @@ import {
 } from '~/components/Events/Leaderboard/EventLeaderboard';
 import { HatArt } from '~/components/Events/ScoredEvent/HatArt';
 import { slotPlan } from '~/components/Events/ScoredEvent/roster/roster-cards.utils';
+import { Stat } from '~/components/Events/ScoredEvent/roster/RosterStat';
 import { EVENT_CARD_SURFACE } from '~/components/Events/ScoredEvent/scored-event.utils';
 import { ShowcaseHatButton } from '~/components/Events/ScoredEvent/ShowcaseHatPicker';
 import { InViewLoader } from '~/components/InView/InViewLoader';
@@ -19,7 +20,7 @@ import type { RouterOutput } from '~/types/router';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
-import { TREE_FARM_EVENT } from './tree-farm.types';
+import { TREE_FARM_EVENT, TREE_FARM_FALLBACK_NAME } from './tree-farm.types';
 
 type CheerItem = RouterOutput['treeFarm']['getRoster']['items'][number];
 type CheerSort = 'owned' | 'ornaments' | 'trees';
@@ -33,7 +34,6 @@ const PAGE_SIZE = 24;
 const SHELF_SLOTS = 6;
 const COLOR = 'var(--mantine-color-green-6)';
 const GLOW = 'var(--mantine-color-yellow-5)';
-const FALLBACK_NAME = 'A tree farmer';
 
 export function useSetCheerOptIn() {
   const utils = trpc.useUtils();
@@ -52,7 +52,7 @@ export function useSetCheerOptIn() {
 }
 
 function CheerOptIn() {
-  const { data: status } = trpc.treeFarm.getMyRosterOptIn.useQuery();
+  const { data: status, isError } = trpc.treeFarm.getMyRosterOptIn.useQuery();
   const { mutate, isPending } = useSetCheerOptIn();
   return (
     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -61,7 +61,7 @@ function CheerOptIn() {
           label="Show me on the Cheer Board"
           description="Your avatar, username, ornaments and counts. Off by default."
           checked={status?.optedIn ?? false}
-          disabled={!status || isPending}
+          disabled={(!status && !isError) || isPending}
           onChange={(e) => mutate({ optIn: e.currentTarget.checked })}
           data-testid="cheer-opt-in"
         />
@@ -78,42 +78,25 @@ function CheerOptIn() {
 
 function openShelf(item: CheerItem) {
   openDialog(() => import('~/components/Events/ScoredEvent/roster/RosterHatsModal'), {
-    username: item.user?.username ?? FALLBACK_NAME,
+    username: item.user?.username ?? TREE_FARM_FALLBACK_NAME,
     hats: item.shelf.map((o) => ({ ...o, worn: false })),
     glow: GLOW,
     noun: 'ornaments',
   });
 }
 
-function Stat({ label, active, value }: { label: string; active: boolean; value: number }) {
-  return (
-    <div
-      className="flex min-w-0 flex-col items-center gap-0.5 py-1.5"
-      data-active={active || undefined}
-    >
-      <span
-        className="text-base font-extrabold tabular-nums leading-5"
-        style={active ? { boxShadow: `inset 0 -2px 0 ${COLOR}` } : undefined}
-      >
-        {numberWithCommas(value)}
-      </span>
-      <Text size="10px" c="dimmed" tt="uppercase" fw={700} lts={0.4}>
-        {label}
-      </Text>
-    </div>
-  );
-}
-
 function Stats({ item, sort }: { item: CheerItem; sort: CheerSort }) {
   return (
     <div className="grid grid-cols-3 rounded-md bg-gray-1 dark:bg-dark-8" data-testid="cheer-stats">
-      <Stat label="owned" active={sort === 'owned'} value={item.owned} />
-      <Stat label="placed" active={sort === 'ornaments'} value={item.ornaments} />
-      <Stat
-        label={item.trees === 1 ? 'tree' : 'trees'}
-        active={sort === 'trees'}
-        value={item.trees}
-      />
+      <Stat label="owned" active={sort === 'owned'} color={COLOR}>
+        {numberWithCommas(item.owned)}
+      </Stat>
+      <Stat label="placed" active={sort === 'ornaments'} color={COLOR}>
+        {numberWithCommas(item.ornaments)}
+      </Stat>
+      <Stat label={item.trees === 1 ? 'tree' : 'trees'} active={sort === 'trees'} color={COLOR}>
+        {numberWithCommas(item.trees)}
+      </Stat>
     </div>
   );
 }
@@ -155,7 +138,7 @@ function Who({ item, badge, centered }: { item: CheerItem; badge: boolean; cente
         </div>
       )}
       <Text fw={800} truncate>
-        {item.user?.username ?? FALLBACK_NAME}
+        {item.user?.username ?? TREE_FARM_FALLBACK_NAME}
       </Text>
     </div>
   );
@@ -201,7 +184,7 @@ function CheerCard({
 
 export function TreeFarmCheerBoard({ header }: { header?: ReactNode }) {
   const currentUser = useCurrentUser();
-  const { data: status } = trpc.treeFarm.getMyRosterOptIn.useQuery(undefined, {
+  const { data: status, isError } = trpc.treeFarm.getMyRosterOptIn.useQuery(undefined, {
     enabled: !!currentUser,
   });
 
@@ -213,7 +196,7 @@ export function TreeFarmCheerBoard({ header }: { header?: ReactNode }) {
         <Text c="dimmed">Players who chose to show their ornaments.</Text>
       </div>
       {currentUser && <CheerOptIn />}
-      {currentUser && !status ? (
+      {currentUser && !status && !isError ? (
         <EventLeaderboardSkeleton podiumHeight={320} restHeight={200} testId="cheer" />
       ) : status?.optedIn ? (
         <CheerList />
@@ -228,7 +211,6 @@ export function TreeFarmCheerBoard({ header }: { header?: ReactNode }) {
   );
 }
 
-/** `preview`: the top three only, for the event page's celebration board. */
 export function CheerList({ preview }: { preview?: boolean }) {
   const [sort, setSort] = useState<CheerSort>('owned');
   const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } =

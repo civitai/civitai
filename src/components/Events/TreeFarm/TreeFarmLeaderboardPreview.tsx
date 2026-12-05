@@ -19,7 +19,7 @@ const BOARDS_COPY =
  * the card is only an invitation, with no names or ranks.
  */
 export function TreeFarmLeaderboardPreview({ signedIn }: { signedIn: boolean }) {
-  const { data: status } = trpc.treeFarm.getMyRosterOptIn.useQuery(undefined, {
+  const { data: status, isError } = trpc.treeFarm.getMyRosterOptIn.useQuery(undefined, {
     enabled: signedIn,
   });
   const optedIn = !!status?.optedIn;
@@ -44,7 +44,7 @@ export function TreeFarmLeaderboardPreview({ signedIn }: { signedIn: boolean }) 
           'flex flex-col gap-3 overflow-hidden rounded-2xl p-4 @container'
         )}
       >
-        {signedIn && !status ? (
+        {signedIn && !status && !isError ? (
           <Skeleton h={240} radius="md" />
         ) : optedIn ? (
           <>

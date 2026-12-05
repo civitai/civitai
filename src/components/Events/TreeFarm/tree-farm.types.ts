@@ -116,10 +116,9 @@ export const TREE_FARM_ART = {
   shippedEmpty: 'bc963d6b-cefb-406e-8636-527c7fa4057b',
 } as const;
 
-/**
- * The celebration board's invitation banner on the image CDN. shortcut: null until the art is
- * uploaded; the card renders without a banner meanwhile.
- */
+export const TREE_FARM_FALLBACK_NAME = 'A tree farmer';
+
+/** Invitation banner image id; null until the art is uploaded (the card renders without it). */
 export const TREE_FARM_CELEBRATION_ART: string | null = null;
 
 /** The music video the hero's Watch button opens; `duration` is the file's own length in seconds. */

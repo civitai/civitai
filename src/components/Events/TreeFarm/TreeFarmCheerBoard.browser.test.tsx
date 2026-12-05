@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
 import { installTrpcWire, renderWithTrpcWire } from '../../../../test/trpcWireHarness';
+import { TreeFarmCelebrationBoard } from '~/components/Events/TreeFarm/TreeFarmCelebrationBoard';
 import { TreeFarmCheerBoard } from '~/components/Events/TreeFarm/TreeFarmCheerBoard';
 import { TreeFarmLeaderboardPreview } from '~/components/Events/TreeFarm/TreeFarmLeaderboardPreview';
 import type { RouterOutput } from '~/types/router';
@@ -56,9 +57,9 @@ async function renderBoard(initial: boolean) {
 }
 
 describe('the Cheer Board', () => {
-  // A product decision for the Tree Farm launch, not a default: the competitive part is optional.
-  // Change it only with the event owner's say-so. The board stays hidden, and is not even fetched,
-  // until the viewer opts in themselves.
+  // A product decision for the Tree Farm launch (civitai/civitai#11740), not a default: the
+  // competitive part is optional. Change it only with the event owner's say-so. The board stays
+  // hidden, and is not even fetched, until the viewer opts in themselves.
   test('stays hidden until you opt in, shows everyone, and hides again when you opt out', async () => {
     await renderBoard(false);
     await expect.element(page.getByTestId('cheer-locked')).toBeVisible();
@@ -102,6 +103,16 @@ describe('the Cheer Board', () => {
 
   // A failed opt-in read on the server serves empty pages that still carry a next cursor; paging on
   // would fetch up to the cursor cap from every open tab.
+  test('shows the locked prompt and an enabled switch when the opt-in status cannot be read', async () => {
+    // getMyRosterOptIn is left unscripted, so the wire answers it with a 500.
+    wire = installTrpcWire({ 'treeFarm.getRoster': () => roster });
+    mounted = await renderWithTrpcWire(<TreeFarmCheerBoard />, { viewer: VIEWER, flags: {} });
+    await expect.element(page.getByTestId('cheer-locked')).toBeVisible();
+    await expect
+      .element(page.getByRole('switch', { name: 'Show me on the Cheer Board' }))
+      .toBeEnabled();
+  });
+
   test('stops paging at an empty page', async () => {
     wire = installTrpcWire({
       'treeFarm.getRoster': () => ({ ...roster, total: 50, nextCursor: 24, items: [] }),
@@ -109,7 +120,6 @@ describe('the Cheer Board', () => {
     });
     mounted = await renderWithTrpcWire(<TreeFarmCheerBoard />, { viewer: VIEWER, flags: {} });
     await expect.element(page.getByText('50 players', { exact: true })).toBeVisible();
-    // No next page, so no loader to scroll into view.
     expect(document.querySelector('.mantine-Loader-root')).toBeNull();
     expect(wire?.callsTo('treeFarm.getRoster')).toHaveLength(1);
   });
@@ -137,5 +147,58 @@ describe('the event page celebration board', () => {
     await page.getByRole('switch', { name: 'Show me the celebration board' }).click();
     await expect.element(page.getByText('snowmaker')).toBeVisible();
     await expect.element(page.getByRole('link', { name: 'View all' })).toBeVisible();
+
+    await page.getByRole('switch', { name: 'Show me the celebration board' }).click();
+    await expect.element(page.getByText('Want a spot on the celebration board?')).toBeVisible();
+    expect(optedIn).toBe(false);
+    expect(page.getByText('snowmaker').all()).toHaveLength(0);
+    expect(page.getByRole('link', { name: 'View all' }).all()).toHaveLength(0);
+  });
+
+  // The server gates getLeaderboard, getMyRanks and getRoster to opted-in viewers, so a board
+  // already on screen must refetch when the switch flips, or it keeps showing the old answer.
+  test('refetches the boards when the switch flips', async () => {
+    let optedIn = false;
+    wire = installTrpcWire({
+      'treeFarm.getRoster': () => roster,
+      'treeFarm.getMyRosterOptIn': () => ({ optedIn }),
+      'treeFarm.setRosterOptIn': (input) => {
+        optedIn = (input as { optIn: boolean }).optIn;
+        return { optedIn };
+      },
+      'treeFarm.getLeaderboard': () => ({ rows: [], updatedAt: null }),
+      'treeFarm.getMyRanks': () => ({
+        ornaments: { rank: null, count: 0 },
+        trees: { rank: null, count: 0 },
+      }),
+    });
+    mounted = await renderWithTrpcWire(
+      <>
+        <TreeFarmLeaderboardPreview signedIn />
+        <TreeFarmCelebrationBoard board="ornaments" limit={10} signedIn />
+      </>,
+      { viewer: VIEWER, flags: {} }
+    );
+    await expect.element(page.getByText('Want a spot on the celebration board?')).toBeVisible();
+    await expect.poll(() => wire?.callsTo('treeFarm.getMyRanks').length).toBe(1);
+    expect(wire?.callsTo('treeFarm.getLeaderboard')).toHaveLength(1);
+
+    await page.getByRole('switch', { name: 'Show me the celebration board' }).click();
+    await expect.element(page.getByText('snowmaker')).toBeVisible();
+    await expect.poll(() => wire?.callsTo('treeFarm.getLeaderboard').length).toBe(2);
+    await expect.poll(() => wire?.callsTo('treeFarm.getMyRanks').length).toBe(2);
+  });
+
+  test('falls back to the invitation when the opt-in status cannot be read', async () => {
+    // getMyRosterOptIn is left unscripted, so the wire answers it with a 500.
+    wire = installTrpcWire({ 'treeFarm.getRoster': () => roster });
+    mounted = await renderWithTrpcWire(<TreeFarmLeaderboardPreview signedIn />, {
+      viewer: VIEWER,
+      flags: {},
+    });
+    await expect.element(page.getByText('Want a spot on the celebration board?')).toBeVisible();
+    await expect
+      .element(page.getByRole('switch', { name: 'Show me the celebration board' }))
+      .toBeEnabled();
   });
 });
