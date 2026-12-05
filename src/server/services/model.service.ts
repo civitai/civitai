@@ -748,9 +748,9 @@ export const getModelsRaw = async ({
     minorOnly,
   } = input;
 
-  // A creator's own list matches the name in SQL (below), not in the index: the index answers the
-  // site-wide top `take` hits, which rarely include that creator's models.
-  const nameQuery = query && (username || user) && !ids ? query : undefined;
+  // A creator's own list or a collection matches the name in SQL (below), not in the index: the index
+  // answers the site-wide top `take` hits, which rarely include that list's models.
+  const nameQuery = query && (username || user || collectionId) && !ids ? query : undefined;
 
   // TODO yes, this will not work with pagination. dont have time to adjust the cursor for both dbs.
   let searchModelIds: number[] = [];
