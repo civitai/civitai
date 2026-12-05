@@ -17,13 +17,17 @@
 -- they run with their owner's rights, so the role reads those columns and no others. PUBLIC gets nothing
 -- on any of them. Created the role after this file? Re-run the whole file.
 --
+-- The Legal desk's role, `internal_tools_legal`, gets SELECT on one view, `case_legal_dmca_notice_v`: a
+-- DMCA notice's claimant, statements, fields and targets. Nothing else, and the read-only role gets
+-- nothing on that view. No role yet means the view has no reader; create it, then re-run the file.
+--
 -- Read back after applying (one row). Expected: 7 | 7 | 2 | t | 84
 --   SELECT count(*) FILTER (WHERE c.relkind = 'r') AS tables,
 --          count(*) FILTER (WHERE c.relkind = 'r' AND pg_get_userbyid(c.relowner) = 'internal_tools') AS owned,
 --          (SELECT count(*) FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid
 --            WHERE i.indisunique AND ic.relname IN ('case_notice_idem_key', 'case_record_public_ref_key')) AS unique_keys,
 --          (SELECT bool_and(
---             (t IN ('case_feed_v', 'case_target_feed_v') AND to_regclass(t) IS NULL) OR (
+--             (t IN ('case_feed_v', 'case_target_feed_v', 'case_legal_dmca_notice_v') AND to_regclass(t) IS NULL) OR (
 --             CASE WHEN t IN ('process_definition', 'process_definition_version')
 --               THEN COALESCE(has_table_privilege(r.oid, to_regclass(t), 'SELECT'), false)
 --               WHEN t IN ('case_feed_v', 'case_target_feed_v') THEN true
@@ -35,7 +39,8 @@
 --               AND (COALESCE(has_any_column_privilege(g.oid, to_regclass(t), 'INSERT, UPDATE, REFERENCES'), true)
 --                 OR COALESCE(has_table_privilege(g.oid, to_regclass(t), 'DELETE, TRUNCATE, TRIGGER'), true)))))
 --             FROM pg_roles r, unnest(ARRAY['process_definition', 'process_definition_version', 'case_record',
---               'case_target', 'case_event', 'case_notice', 'case_party', 'case_feed_v', 'case_target_feed_v']) t
+--               'case_target', 'case_event', 'case_notice', 'case_party', 'case_feed_v', 'case_target_feed_v',
+--               'case_legal_dmca_notice_v']) t
 --            WHERE r.rolname = 'internal_tools_ro') AS ro_ok,
 --          (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name IN
 --            ('process_definition', 'process_definition_version', 'case_record', 'case_target',
@@ -44,8 +49,8 @@
 --   WHERE n.nspname = 'public' AND c.relname IN ('process_definition', 'process_definition_version',
 --     'case_record', 'case_target', 'case_event', 'case_notice', 'case_party');
 -- Before the apply it prints 0 | 0 | 0 | f | 0. `ro_ok` is t only when the read-only role can read the
--- two definition tables, can't read any of the other five, and can't write any of the seven or either
--- feed view: not directly, through PUBLIC, or through a role it can SET ROLE to. Null means the role doesn't exist yet.
+-- two definition tables, can't read any of the other five or the Legal view, and can't write any of the
+-- seven or any view: not directly, through PUBLIC, or through a role it can SET ROLE to. Null means the role doesn't exist yet.
 -- f after a re-run means a grant this file can't revoke (a role membership, PUBLIC from another owner,
 -- or pg_read_all_data): find it with `\dp case_record` and `\du internal_tools_ro`, and ask an infra
 -- owner to remove it. `src/lib/server/cases/pii-lockdown.ts` is the same check for the app to run.
@@ -59,6 +64,22 @@
 --   WHERE r.rolname = 'internal_tools_ro';
 -- `readable` is the role's grant; that it can't write them is part of `ro_ok` above. `owned` below 2
 -- means another login created a view; a re-run then stops, naming it, before the grants.
+--
+-- Read back the Legal view (one row; none before the role exists). Expected: t | t | 1
+--   SELECT COALESCE(has_table_privilege(r.oid, to_regclass('case_legal_dmca_notice_v'), 'SELECT'), false) AS reads,
+--          NOT EXISTS (SELECT 1 FROM pg_roles g, unnest(ARRAY['process_definition', 'process_definition_version',
+--              'case_record', 'case_target', 'case_event', 'case_notice', 'case_party', 'case_feed_v',
+--              'case_target_feed_v', 'case_legal_dmca_notice_v']) t
+--            WHERE pg_has_role(r.oid, g.oid, 'MEMBER') AND to_regclass(t) IS NOT NULL
+--              AND (has_any_column_privilege(g.oid, to_regclass(t), 'INSERT, UPDATE, REFERENCES')
+--                OR has_table_privilege(g.oid, to_regclass(t), 'DELETE, TRUNCATE, TRIGGER')
+--                OR (t <> 'case_legal_dmca_notice_v' AND has_any_column_privilege(g.oid, to_regclass(t), 'SELECT')))) AS closed,
+--          (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+--            WHERE n.nspname = 'public' AND c.relname = 'case_legal_dmca_notice_v'
+--              AND pg_get_userbyid(c.relowner) = 'internal_tools') AS owned
+--   FROM pg_roles r WHERE r.rolname = 'internal_tools_legal';
+-- `closed` is t when the role can't write the view and can't touch any case table or feed view: not
+-- directly, through PUBLIC, or through a role it can SET ROLE to. `pii-lockdown.ts` checks the same.
 --
 -- Idempotent: safe to re-run.
 
@@ -270,7 +291,7 @@ BEGIN
     FOREIGN KEY (current_version_id) REFERENCES process_definition_version (id);
 END $$;
 
--- A feed view created by another login can't be replaced by this one, and the grants below would never
+-- A view created by another login can't be replaced by this one, and the grants below would never
 -- run. Stop here and say so.
 DO $$
 DECLARE
@@ -278,7 +299,7 @@ DECLARE
 BEGIN
   SELECT string_agg(c.relname || ' (' || pg_get_userbyid(c.relowner) || ')', ', ') INTO foreign_owner
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-  WHERE n.nspname = 'public' AND c.relname IN ('case_feed_v', 'case_target_feed_v')
+  WHERE n.nspname = 'public' AND c.relname IN ('case_feed_v', 'case_target_feed_v', 'case_legal_dmca_notice_v')
     AND c.relowner <> (SELECT oid FROM pg_roles WHERE rolname = current_user);
   IF foreign_owner IS NOT NULL THEN
     RAISE EXCEPTION 'owned by another role: %; run this file as that owner, or have an infra owner ALTER VIEW ... OWNER TO %',
@@ -301,8 +322,31 @@ CREATE OR REPLACE VIEW case_target_feed_v AS
   SELECT id, case_id, entity_type, entity_id, state, acted_at
   FROM case_target;
 
+-- What the Legal desk reads to check a DMCA notice: the claimant's identity and contact, the signed
+-- statements, the notice's other fields (the works identified, the free text) and each target's url and
+-- item. Notices only: a counter-notice's submitter is the uploader. No test cases, uploader, content hash,
+-- parties or messages, and of a statement only its id, label and value. Of `details`, only the keys that
+-- are fields of the form the case was filed on: an imported case has no form, and an import's details can
+-- carry anything, so it shows none. security_barrier, so a function in a query on it runs after the
+-- filter and never sees another case. Not auto-updatable (a join).
+CREATE OR REPLACE VIEW case_legal_dmca_notice_v WITH (security_barrier) AS
+  SELECT r.id AS case_id, r.public_ref, r.process_key, r.state, r.received_at, r.due_at, r.submitter,
+         (SELECT COALESCE(jsonb_agg(jsonb_build_object('id', s -> 'id', 'label', s -> 'label',
+                    'value', s -> 'value') ORDER BY o), '[]'::jsonb)
+            FROM jsonb_array_elements(r.statements) WITH ORDINALITY AS e(s, o)) AS statements,
+         (SELECT COALESCE(jsonb_object_agg(d.k, d.v), '{}'::jsonb)
+            FROM jsonb_each(r.details) AS d(k, v)
+            WHERE d.k IN (SELECT f ->> 'id'
+                            FROM process_definition_version pv,
+                                 jsonb_array_elements(pv.definition -> 'fields') AS f
+                            WHERE pv.id = r.definition_version_id)) AS details,
+         t.id AS target_id, t.url AS target_url, t.entity_type, t.entity_id
+  FROM case_record r
+  LEFT JOIN case_target t ON t.case_id = r.id
+  WHERE r.process_key = 'dmca-notice' AND NOT r.is_test;
+
 REVOKE ALL ON process_definition, process_definition_version, case_record, case_target, case_event,
-  case_notice, case_party, case_feed_v, case_target_feed_v FROM PUBLIC;
+  case_notice, case_party, case_feed_v, case_target_feed_v, case_legal_dmca_notice_v FROM PUBLIC;
 REVOKE ALL ON SEQUENCE process_definition_id_seq, process_definition_version_id_seq, case_record_id_seq,
   case_target_id_seq, case_event_id_seq, case_notice_id_seq, case_party_id_seq FROM PUBLIC;
 
@@ -311,7 +355,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'internal_tools_ro') THEN
     -- Everything first, so a write or a broad grant made earlier doesn't survive the re-run.
     REVOKE ALL ON process_definition, process_definition_version, case_record, case_target, case_event,
-      case_notice, case_party, case_feed_v, case_target_feed_v FROM internal_tools_ro;
+      case_notice, case_party, case_feed_v, case_target_feed_v, case_legal_dmca_notice_v FROM internal_tools_ro;
     REVOKE ALL ON SEQUENCE process_definition_id_seq, process_definition_version_id_seq, case_record_id_seq,
       case_target_id_seq, case_event_id_seq, case_notice_id_seq, case_party_id_seq FROM internal_tools_ro;
     GRANT SELECT ON process_definition, process_definition_version TO internal_tools_ro;
@@ -319,5 +363,18 @@ BEGIN
     GRANT SELECT ON case_feed_v, case_target_feed_v TO internal_tools_ro;
   ELSE
     RAISE WARNING 'role internal_tools_ro does not exist: grants skipped; create it, then re-run this file';
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'internal_tools_legal') THEN
+    REVOKE ALL ON process_definition, process_definition_version, case_record, case_target, case_event,
+      case_notice, case_party, case_feed_v, case_target_feed_v, case_legal_dmca_notice_v FROM internal_tools_legal;
+    REVOKE ALL ON SEQUENCE process_definition_id_seq, process_definition_version_id_seq, case_record_id_seq,
+      case_target_id_seq, case_event_id_seq, case_notice_id_seq, case_party_id_seq FROM internal_tools_legal;
+    GRANT SELECT ON case_legal_dmca_notice_v TO internal_tools_legal;
+  ELSE
+    RAISE WARNING 'role internal_tools_legal does not exist: the Legal view has no reader; create it, then re-run this file';
   END IF;
 END $$;
