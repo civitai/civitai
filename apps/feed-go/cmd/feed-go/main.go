@@ -1222,8 +1222,9 @@ func run(log *slog.Logger) error {
 		// Node's statement; it writes nothing.
 		ActiveSales:      &activesales.Deps{Cache: packed, Replica: pool},
 		ServeActiveSales: cfg.ServeActiveSales,
-		// user.getEngagedModelsByIds reads the replica with Node's two statements; it writes nothing.
-		EngagedModels:      &engagedmodels.Deps{Replica: pool},
+		// user.getEngagedModelsByIds reads the replica with Node's two statements, unnamed (one text
+		// per id count would crowd the statement cache); it writes nothing.
+		EngagedModels:      &engagedmodels.Deps{Replica: engagedmodels.Unprepared(pool)},
 		ServeEngagedModels: cfg.ServeEngagedModels,
 		// FEED_GO_USER_CREATOR_SERVE_SSR: a page's user.getCreator prefetch, from the same entry.
 		UserCreatorServeSSR: cfg.UserCreatorServeSSR,

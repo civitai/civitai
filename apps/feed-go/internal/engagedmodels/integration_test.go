@@ -34,7 +34,7 @@ func TestIntegrationServe(t *testing.T) {
 	`)
 	ctx := integtest.Ctx(t)
 	ids := []int{4133003, 4133001, 4133002, 4133005, 4133001, 0, -7}
-	got, err := Serve(ctx, &Deps{Replica: pool}, 4133901, ids)
+	got, err := Serve(ctx, &Deps{Replica: Unprepared(pool)}, 4133901, ids)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestIntegrationServe(t *testing.T) {
 	}
 
 	// Nothing engaged: Recommended alone, empty.
-	got, err = Serve(ctx, &Deps{Replica: pool}, 4133903, []int{4133001})
+	got, err = Serve(ctx, &Deps{Replica: Unprepared(pool)}, 4133903, []int{4133001})
 	if err != nil {
 		t.Fatal(err)
 	}

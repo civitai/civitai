@@ -43,6 +43,18 @@ type Querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
+// Unprepared runs every statement q is given as an unnamed statement (pgx.QueryExecModeExec), which the
+// driver does not keep. Each id count is its own statement text (one placeholder per id, up to 200 per
+// statement), and kept in the per-connection statement cache those texts would push out the statements
+// of every other route sharing the pool.
+func Unprepared(q Querier) Querier { return unprepared{q} }
+
+type unprepared struct{ q Querier }
+
+func (u unprepared) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return u.q.Query(ctx, sql, append([]any{pgx.QueryExecModeExec}, args...)...)
+}
+
 // Deps are what Serve reads.
 type Deps struct {
 	// Replica answers the two statements.

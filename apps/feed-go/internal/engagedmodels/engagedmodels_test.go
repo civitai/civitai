@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
@@ -179,5 +181,24 @@ func TestServeHandBacksAndErrors(t *testing.T) {
 func TestTypes(t *testing.T) {
 	if len(Types) != 4 || !Types["Favorite"] || !Types["Hide"] || !Types["Mute"] || !Types["Notify"] {
 		t.Errorf("Types %v", Types)
+	}
+}
+
+// Unprepared sends each statement unnamed: pgx's QueryExecModeExec first, then the statement's own
+// arguments in order, so no id count's text is kept in the per-connection statement cache.
+func TestUnpreparedRunsEachStatementUnnamed(t *testing.T) {
+	var got [][]any
+	db := &testkit.DB{Routes: []testkit.Route{{Match: "", Rows: func(args []any) (*testkit.Rows, error) {
+		got = append(got, args)
+		return testkit.NewRows([]string{"modelId", "type"}), nil
+	}}}}
+	rows, err := Unprepared(db).Query(context.Background(), "select 1", 9, true, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	want := [][]any{{pgx.QueryExecModeExec, 9, true, 4}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("args %v, want %v", got, want)
 	}
 }

@@ -7398,6 +7398,8 @@ Known divergences, each accepted:
   the same rows give the same bytes, but two executions of the statement (Node's and this one's) are
   not guaranteed one order. The client reads the lists as sets;
 - each distinct id count is a distinct statement text (Kysely spells one placeholder per id), up to 200
-  shapes per statement, in the driver's prepared-statement cache, as in Node;
+  shapes per statement. Node's driver sends them unnamed and keeps none; here both run unnamed too
+  (`engagedmodels.Unprepared`, pgx's `QueryExecModeExec`), so they never enter pgx's per-connection
+  statement cache and push out other routes' statements;
 - superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
   (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
