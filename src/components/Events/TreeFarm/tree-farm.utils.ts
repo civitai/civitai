@@ -104,3 +104,22 @@ export function groupByOrnamentTier<
       items: [...list].sort((a, b) => a.unitAmount - b.unitAmount || a.id - b.id),
     }));
 }
+
+const REWARD_KINDS: Record<string, string> = {
+  Badge: 'badge',
+  ProfileDecoration: 'avatar frame',
+  ProfileBackground: 'profile background',
+  NamePlate: 'nameplate',
+};
+const ANIMATED_SUFFIX = /\s*\(animated\)\s*$/i;
+
+/** A milestone reward's title without "(Animated)", and its kind on its own line: "Animated badge". */
+export function rewardLabel(name: string, type: string | null) {
+  const kind = [ANIMATED_SUFFIX.test(name) && 'animated', type && REWARD_KINDS[type]]
+    .filter(Boolean)
+    .join(' ');
+  return {
+    title: name.replace(ANIMATED_SUFFIX, ''),
+    kind: kind ? kind[0].toUpperCase() + kind.slice(1) : null,
+  };
+}
