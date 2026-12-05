@@ -36,6 +36,7 @@ import { GetStartedBody } from '~/components/Apps/GetStartedBody';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import {
   box,
+  longhand,
   NARROW_PHONE_VIEWPORT,
   PHONE_VIEWPORT,
   renderAtViewport,
@@ -122,5 +123,41 @@ describe('the pitch call to action', () => {
     const content = cardContent();
     expect(button.width).toBeCloseTo(content.width, 0);
     expect(button.left).toBeCloseTo(content.left, 0);
+  });
+
+  /**
+   * "Styled like the 'What you get' card": the request card's border, corner radius and padding
+   * resolve to the SAME values as that card's. A relation, not literals, so restyling both
+   * together stays green; a padded box without the border, or another radius, goes red.
+   */
+  test('🔴 the request card is styled like the "What you get" card (border, radius, padding)', async () => {
+    const { observed } = await render(LAPTOP_VIEWPORT);
+    expect(observed).toEqual({ width: 1280, height: 800 });
+    await expect.element(cta()).toBeVisible();
+
+    const reference = page.getByTestId('get-started-assistant-feature').element();
+    const PROPERTIES = [
+      'border-top-width',
+      'border-right-width',
+      'border-bottom-width',
+      'border-left-width',
+      'border-top-style',
+      'border-top-color',
+      'border-top-left-radius',
+      'border-top-right-radius',
+      'border-bottom-right-radius',
+      'border-bottom-left-radius',
+      'padding-top',
+      'padding-right',
+      'padding-bottom',
+      'padding-left',
+    ];
+    const read = (el: Element) => Object.fromEntries(PROPERTIES.map((p) => [p, longhand(el, p)]));
+    // The reference really has a border, radius and padding, so equality is not two zeros.
+    expect(parseFloat(longhand(reference, 'border-top-width'))).toBeGreaterThan(0);
+    expect(longhand(reference, 'border-top-style')).toBe('solid');
+    expect(parseFloat(longhand(reference, 'border-top-left-radius'))).toBeGreaterThan(0);
+    expect(parseFloat(longhand(reference, 'padding-top'))).toBeGreaterThan(0);
+    expect(read(card())).toEqual(read(reference));
   });
 });

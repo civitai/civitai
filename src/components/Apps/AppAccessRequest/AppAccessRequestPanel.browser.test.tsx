@@ -1,6 +1,11 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-// `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
+// The real Mantine cascade, in the app's layer order, for the card's width checks at the end
+// (the `component` tier loads no stylesheet). Those checks assert it loaded before measuring.
+// `test/` lives outside `src`, so the `~` alias doesn't reach it — relative imports.
+import '../../../../test/cascade-layer-order.css';
+import '@mantine/core/styles.layer.css';
+import '~/styles/globals.css';
 import { renderWithProviders } from '../../../../test/component-setup';
 import { makeTrpcProxy } from '../../../../test/trpcProxyStub';
 import type * as TrpcMod from '~/utils/trpc';
@@ -526,5 +531,115 @@ describe('AppAccessRequestPanel — the card around the request area', () => {
     expect(inCard(form().element())).toBe(true);
     const again = page.getByRole('button', { name: 'Request access again' });
     expect(inCard(again.element())).toBe(true);
+  });
+});
+
+/**
+ * The card on a narrow phone (360x780) in the states whose content can be wide: the open form,
+ * a submit error, approved and declined. The button state is measured in
+ * `GetStartedBody.geometry.test.tsx`; these states need this file's tRPC stubs, so they are
+ * measured here, with the stylesheet imported at the top of this file. Also the approved link's
+ * width: full width on a phone, natural width on a laptop, like the big Request access button.
+ */
+describe('AppAccessRequestPanel — the card at phone and laptop widths', () => {
+  const NARROW_PHONE = { width: 360, height: 780 } as const;
+  const LAPTOP = { width: 1280, height: 800 } as const;
+  let before = { width: 0, height: 0 };
+
+  beforeEach(() => {
+    before = { width: window.innerWidth, height: window.innerHeight };
+  });
+  afterEach(async () => {
+    await page.viewport(before.width, before.height);
+  });
+
+  const card = () => page.getByTestId('app-access-request-card').element() as HTMLElement;
+
+  async function renderAt(viewport: { width: number; height: number }) {
+    await page.viewport(viewport.width, viewport.height);
+    expect({ width: window.innerWidth, height: window.innerHeight }).toEqual(viewport);
+    render();
+    await expect.element(page.getByTestId('app-access-request-card')).toBeInTheDocument();
+    // The stylesheet is really applied: without it the card has no border and no padding, and
+    // every width below would be about a different layout.
+    const s = getComputedStyle(card());
+    expect(s.borderTopStyle).toBe('solid');
+    expect(parseFloat(s.paddingLeft)).toBeGreaterThan(0);
+  }
+
+  /** The card's content box (inside its border and padding): what a full-width child fills. */
+  function cardContent() {
+    const el = card();
+    const s = getComputedStyle(el);
+    const left = el.getBoundingClientRect().left + el.clientLeft + parseFloat(s.paddingLeft);
+    const width = el.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight);
+    return { left, width };
+  }
+
+  function expectNoSidewaysOverflow() {
+    const el = card();
+    expect(el.clientWidth).toBeGreaterThan(200);
+    expect(el.scrollWidth).toBeLessThanOrEqual(el.clientWidth);
+    expect(el.getBoundingClientRect().right).toBeLessThanOrEqual(NARROW_PHONE.width);
+    const doc = document.documentElement;
+    expect(doc.scrollWidth).toBeLessThanOrEqual(doc.clientWidth);
+  }
+
+  test('🔴 360px, the open form: the text box and Submit fit inside the card', async () => {
+    await renderAt(NARROW_PHONE);
+    await openForm();
+    await userEvent.fill(whatToBuild().element() as HTMLElement, IDEA);
+    expectNoSidewaysOverflow();
+    const box = whatToBuild().element().getBoundingClientRect();
+    expect(box.right).toBeLessThanOrEqual(card().getBoundingClientRect().right);
+  });
+
+  test('360px, a submit error: the alert fits inside the card', async () => {
+    mocks.submitError = {
+      message:
+        'Your request is waiting for review. A moderator will look at it soon, so please check back.',
+    };
+    await renderAt(NARROW_PHONE);
+    await openForm();
+    await expect.element(page.getByTestId('app-access-submit-error')).toBeVisible();
+    expectNoSidewaysOverflow();
+  });
+
+  test('🔴 360px, declined: the status and the re-request form fit inside the card', async () => {
+    mocks.request = {
+      ...PENDING,
+      status: 'declined',
+      reviewedAt: new Date('2026-10-22T10:00:00Z'),
+    };
+    await renderAt(NARROW_PHONE);
+    await expect.element(whatToBuild()).toBeVisible();
+    expectNoSidewaysOverflow();
+  });
+
+  const APPROVED: Request = {
+    ...PENDING,
+    status: 'approved',
+    reviewedAt: new Date('2026-10-22T10:00:00Z'),
+  };
+  const openAssistant = () => page.getByTestId('app-access-request-open-assistant');
+
+  test('🔴 360px, approved: fits, and the App Assistant link fills the card', async () => {
+    mocks.request = APPROVED;
+    await renderAt(NARROW_PHONE);
+    await expect.element(openAssistant()).toBeVisible();
+    expectNoSidewaysOverflow();
+    const link = openAssistant().element().getBoundingClientRect();
+    const content = cardContent();
+    expect(link.width).toBeCloseTo(content.width, 0);
+    expect(link.left).toBeCloseTo(content.left, 0);
+  });
+
+  test('🔴 1280px, approved: the App Assistant link keeps its natural width', async () => {
+    mocks.request = APPROVED;
+    await renderAt(LAPTOP);
+    await expect.element(openAssistant()).toBeVisible();
+    const link = openAssistant().element().getBoundingClientRect();
+    expect(link.width).toBeGreaterThan(0);
+    expect(link.width).toBeLessThan(cardContent().width / 2);
   });
 });

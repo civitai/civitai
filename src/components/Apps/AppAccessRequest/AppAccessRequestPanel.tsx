@@ -361,7 +361,15 @@ function AppAccessRequestState({
       </Text>
       {request.status === 'approved' && (
         // A full page load, not a client navigation: the assistant view is chosen server-side.
-        <Button component="a" href="/apps/build" data-testid="app-access-request-open-assistant">
+        // Sized like `RequestAccessCta`: full width on a phone, its natural width from `sm` up
+        // (`alignSelf`, or this stack's default stretch would widen it anyway).
+        <Button
+          component="a"
+          href="/apps/build"
+          w={{ base: '100%', sm: 'auto' }}
+          style={{ alignSelf: 'flex-start' }}
+          data-testid="app-access-request-open-assistant"
+        >
           Open the App Assistant
         </Button>
       )}
