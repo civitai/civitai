@@ -440,8 +440,13 @@ describe('the roster', () => {
     }
     return ids;
   };
-  const roster = async (sort: 'owned' | 'ornaments' | 'trees', cursor?: number, limit?: number) => {
-    const page = await getTreeFarmRoster({ sort, cursor, limit });
+  const roster = async (
+    sort: 'owned' | 'ornaments' | 'trees',
+    cursor?: number,
+    limit?: number,
+    viewerId: number | null = 1
+  ) => {
+    const page = await getTreeFarmRoster({ sort, cursor, limit, viewerId: viewerId ?? undefined });
     return {
       ...page,
       items: page.items.map(({ rank, userId, owned, ornaments, trees }) => ({
@@ -584,6 +589,17 @@ describe('the roster', () => {
     expect(await boardCounts()).toEqual({ ornaments: [[1, 3]], trees: [[1, 1]] });
   });
 
+  it('shows no roster rows to a signed-out viewer or one who has not opted in', async () => {
+    await refreshTreeFarmBoards(AFTER_START, gates(false));
+    await h.pg.exec(`UPDATE "User" SET settings = '{}' WHERE id = 3`);
+    const hidden = { updatedAt: null, total: 0, nextCursor: null, items: [] };
+    expect(await roster('owned', 0, 24, null)).toEqual(hidden);
+    expect(await roster('owned', 0, 24, 3)).toEqual(hidden);
+    await h.recover();
+    // The control: an opted-in viewer at the same moment sees the roster.
+    expect((await roster('owned', 0, 24, 1)).items.map((i) => i.userId)).toEqual([2, 1]);
+  });
+
   // The stored roster sets, not the read: getTreeFarmRoster re-checks opt-in per page, so a read
   // alone still passes when the removal or the refresh's opt-in filter is broken.
   const storedHas = (userId: number) => {
@@ -674,8 +690,13 @@ describe('the roster', () => {
   // Empty on failure: an unread opt-in lists nobody, not everybody.
   it('lists nobody when the opt-in check fails', async () => {
     dbMock.dbWrite.$queryRaw.mockRejectedValueOnce(new Error('primary down'));
-    const page = await roster('owned');
-    expect([page.total, page.items]).toEqual([3, []]);
+    // Hidden whole, the total too: the viewer's own opt-in is unread.
+    expect(await roster('owned')).toEqual({
+      updatedAt: null,
+      total: 0,
+      nextCursor: null,
+      items: [],
+    });
   });
 
   it('ranks a later page from the players above it', async () => {

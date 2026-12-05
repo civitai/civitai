@@ -600,13 +600,16 @@ export async function getTreeFarmLeaderboard({
   };
 }
 
-/** One page of the roster, best first, from the job's Redis boards. */
+/** One page of the roster, best first, from the job's Redis boards. No rows unless the viewer is opted in. */
 export async function getTreeFarmRoster({
   sort,
   cursor = 0,
   limit = 24,
+  viewerId,
   onDegraded,
-}: { sort: TreeFarmRosterSort; cursor?: number; limit?: number } & Degraded) {
+}: { sort: TreeFarmRosterSort; cursor?: number; limit?: number; viewerId?: number } & Degraded) {
+  const hidden = { updatedAt: null, total: 0, nextCursor: null, items: [] };
+  if (!viewerId) return hidden;
   const keys = rosterKeys();
   const take = Math.min(Math.max(limit, 1), ROSTER_PAGE_MAX);
   const page = await readOrEmpty(
@@ -647,10 +650,11 @@ export async function getTreeFarmRoster({
   const listed = await readOrEmpty(
     'tree-farm-roster-listed',
     new Set<number>(),
-    () => listedOnRoster(page.entries.map((entry) => Number(entry.value))),
+    () => listedOnRoster([viewerId, ...page.entries.map((entry) => Number(entry.value))]),
     { onDegraded }
   );
-  const userIds = [...listed];
+  if (!listed.has(viewerId)) return hidden;
+  const userIds = page.entries.map((entry) => Number(entry.value)).filter((id) => listed.has(id));
   const [userMap, showcase, shelves] = await Promise.all([
     readOrEmpty(
       'tree-farm-roster-users',
