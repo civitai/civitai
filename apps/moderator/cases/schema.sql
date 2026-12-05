@@ -12,8 +12,10 @@
 -- Access: the definition tables hold no personal data. The other five do, or point at people who are
 -- party to a claim: names, emails, phone numbers, postal addresses, organisations, the accounts a claim
 -- names, and the messages sent to them. `internal_tools_ro`, the read-only login agents use, gets SELECT
--- on the two definition tables and nothing on the other five. PUBLIC gets nothing on any of them. Created
--- the role after this file? Re-run the whole file.
+-- on the two definition tables and nothing on the other five. It reads case state through two views,
+-- `case_feed_v` and `case_target_feed_v`, that carry only state, dates and the item a target points at;
+-- they run with their owner's rights, so the role reads those columns and no others. PUBLIC gets nothing
+-- on any of them. Created the role after this file? Re-run the whole file.
 --
 -- Read back after applying (one row). Expected: 7 | 7 | 2 | t | 84
 --   SELECT count(*) FILTER (WHERE c.relkind = 'r') AS tables,
@@ -45,6 +47,13 @@
 -- f after a re-run means a grant this file can't revoke (a role membership, PUBLIC from another owner,
 -- or pg_read_all_data): find it with `\dp case_record` and `\du internal_tools_ro`, and ask an infra
 -- owner to remove it. `src/lib/server/cases/pii-lockdown.ts` is the same check for the app to run.
+--
+-- Read back the views (one row). Expected: t
+--   SELECT bool_and(has_table_privilege(r.oid, to_regclass(v), 'SELECT')
+--          AND NOT has_any_column_privilege(r.oid, to_regclass(v), 'INSERT, UPDATE, REFERENCES')
+--          AND NOT has_table_privilege(r.oid, to_regclass(v), 'DELETE, TRUNCATE, TRIGGER')) AS views_ok
+--   FROM pg_roles r, unnest(ARRAY['case_feed_v', 'case_target_feed_v']) v
+--   WHERE r.rolname = 'internal_tools_ro';
 --
 -- Idempotent: safe to re-run.
 
@@ -256,8 +265,22 @@ BEGIN
     FOREIGN KEY (current_version_id) REFERENCES process_definition_version (id);
 END $$;
 
+-- What internal tools may read of a case. Nothing personal: no submitter, statements, details, people
+-- or messages, and of a target not who uploaded it or its content hash. Not security_invoker: the views
+-- read the closed tables with their owner's rights, which is the point. A new column here is a new
+-- disclosure to that role; `cases-schema.pglite.test.ts` pins both lists.
+CREATE OR REPLACE VIEW case_feed_v AS
+  SELECT id, public_ref, process_key, state, is_test, source, (import_batch_id IS NOT NULL) AS imported,
+         minor_flag, received_at, warn_at, due_at, decided_at, decision, restore_earliest_at,
+         restore_latest_at, updated_at
+  FROM case_record;
+
+CREATE OR REPLACE VIEW case_target_feed_v AS
+  SELECT id, case_id, entity_type, entity_id, url, state, acted_at
+  FROM case_target;
+
 REVOKE ALL ON process_definition, process_definition_version, case_record, case_target, case_event,
-  case_notice, case_party FROM PUBLIC;
+  case_notice, case_party, case_feed_v, case_target_feed_v FROM PUBLIC;
 REVOKE ALL ON SEQUENCE process_definition_id_seq, process_definition_version_id_seq, case_record_id_seq,
   case_target_id_seq, case_event_id_seq, case_notice_id_seq, case_party_id_seq FROM PUBLIC;
 
@@ -266,10 +289,12 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'internal_tools_ro') THEN
     -- Everything first, so a write or a broad grant made earlier doesn't survive the re-run.
     REVOKE ALL ON process_definition, process_definition_version, case_record, case_target, case_event,
-      case_notice, case_party FROM internal_tools_ro;
+      case_notice, case_party, case_feed_v, case_target_feed_v FROM internal_tools_ro;
     REVOKE ALL ON SEQUENCE process_definition_id_seq, process_definition_version_id_seq, case_record_id_seq,
       case_target_id_seq, case_event_id_seq, case_notice_id_seq, case_party_id_seq FROM internal_tools_ro;
     GRANT SELECT ON process_definition, process_definition_version TO internal_tools_ro;
+    -- SELECT only: both views are auto-updatable, so a write grant on one writes the closed table.
+    GRANT SELECT ON case_feed_v, case_target_feed_v TO internal_tools_ro;
   ELSE
     RAISE WARNING 'role internal_tools_ro does not exist: grants skipped; create it, then re-run this file';
   END IF;
