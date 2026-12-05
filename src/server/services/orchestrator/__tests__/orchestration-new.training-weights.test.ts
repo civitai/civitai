@@ -114,6 +114,18 @@ describe('formatGenerationResponse2 — a training run’s weights', () => {
     const formatted = await formatGenerationResponse2([workflow()], { id: 1, isModerator: true });
     expect(JSON.stringify(formatted)).not.toContain(MARKER);
   });
+
+  it('strips only the locked run in a mixed batch for a moderator', async () => {
+    const open = { ...(workflow() as object), id: 'wf-2' } as never;
+    mockQueryRaw.mockResolvedValue(LOCKED);
+    const formatted = (await formatGenerationResponse2([workflow(), open], {
+      id: 1,
+      isModerator: true,
+    })) as { id: string }[];
+    const byId = Object.fromEntries(formatted.map((w) => [w.id, JSON.stringify(w)]));
+    expect(byId['wf-1']).not.toContain(MARKER);
+    expect(byId['wf-2']).toContain(MARKER);
+  });
 });
 
 describe('getWorkflowStatusUpdate — a training run’s weights', () => {
@@ -139,6 +151,15 @@ describe('getWorkflowStatusUpdate — a training run’s weights', () => {
       isModerator: true,
     });
     expect(JSON.stringify(update)).toContain(MARKER);
+  });
+
+  it('names none of them to a moderator whose id is missing', async () => {
+    const update = await getWorkflowStatusUpdate({
+      token: 't',
+      workflowId: 'wf-1',
+      isModerator: true,
+    });
+    expect(JSON.stringify(update)).not.toContain(MARKER);
   });
 
   it("names none of them to a moderator when the run's version is weights-locked", async () => {

@@ -24,6 +24,7 @@ vi.mock('~/server/services/user.service', async (importOriginal) => ({
 }));
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { getDownloadCommandHandler } from '~/server/controllers/model.controller';
 import { hasEntityAccess } from '~/server/services/common.service';
 import { EntityAccessPermission } from '~/server/common/enums';
@@ -93,8 +94,15 @@ function givenModel(
   } as never);
 }
 
+// The storage urls of every weights-locked version's files, as the locked-key read returns them.
+let lockedUrls: string[] = [];
+
 beforeEach(() => {
   vi.clearAllMocks();
+  installFakeCacheRedis();
+  lockedUrls = [];
+  dbMock.dbRead.$queryRaw.mockImplementation((async () =>
+    lockedUrls.map((url) => ({ url }))) as never);
   vi.mocked(hasEntityAccess).mockResolvedValue([
     {
       entityId: 123,
@@ -311,6 +319,21 @@ describe('model.getDownloadCommand on a weights-locked version', () => {
     await expect(call(user)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     expect(resolveDownloadUrl).not.toHaveBeenCalled();
   });
+
+  // docs/features/weights-lock.md: the lock protects the bytes, not the row.
+  it.each([
+    ['a moderator', MODERATOR],
+    ['its owner', OWNER],
+  ])(
+    "refuses %s an unlocked version's file that shares a locked version's url",
+    async (_who, user) => {
+      givenModel({}, 'Download');
+      lockedUrls = [MODEL_FILE.url];
+
+      await expect(call(user)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      expect(resolveDownloadUrl).not.toHaveBeenCalled();
+    }
+  );
 
   it('control: a moderator still gets an unlocked Generation-Only version', async () => {
     givenModel({}, 'Generation');

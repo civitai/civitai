@@ -22,6 +22,7 @@ vi.mock('~/server/services/user.service', async (importOriginal) => ({
 }));
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { constants } from '~/server/common/constants';
 import { getDownloadCommandHandler } from '~/server/controllers/model.controller';
 import { hasEntityAccess } from '~/server/services/common.service';
@@ -42,6 +43,8 @@ function call(userId: number) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  installFakeCacheRedis();
+  dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
   dbMock.dbRead.modelVersion.findFirst.mockResolvedValue({
     id: 123,
     status: 'Published',

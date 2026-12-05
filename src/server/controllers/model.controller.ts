@@ -140,6 +140,7 @@ import {
   isVersionDownloadableFor,
 } from '~/shared/utils/model-version-download';
 import { getDownloadFilename, getFilesByEntity } from '~/server/services/file.service';
+import { isWeightsLockedStorageKey } from '~/server/services/weights-lock.service';
 import { getImagesForModelVersion } from '~/server/services/image.service';
 import {
   bustMvCache,
@@ -1505,6 +1506,16 @@ export const getDownloadCommandHandler = async ({
       (isMod || isVersionPublished(modelVersion) || modelVersion.model.userId === userId);
 
     if (!canDownload) throw throwNotFoundError();
+    // The lock protects the bytes, not the row: a file sharing a locked version's url is refused here
+    // too, the additional files included.
+    const sentUrls = [
+      file,
+      ...Object.keys(additionalFiles).map((t) => files.find((f) => f.type === t)),
+    ]
+      .filter((f) => !!f)
+      .map((f) => f.url);
+    if (await isWeightsLockedStorageKey(...sentUrls))
+      throw throwAuthorizationError('Downloads are locked for this version');
 
     const now = new Date();
 

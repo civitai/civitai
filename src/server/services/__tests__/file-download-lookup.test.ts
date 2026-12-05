@@ -1351,6 +1351,8 @@ describe('getFileForModelVersion — a weights-locked version', () => {
   });
 
   it("serves the CSAM report archiver's fetch, and refuses the same moderator without it", async () => {
+    // A locked version's own files are in the locked-key set, so the url check must exempt it too.
+    lockedUrls = [aFile.url];
     versionRead.mockResolvedValue(
       publishedModelVersion({ usageControl: 'Download', flags: ModelVersionFlag.WeightsLocked })
     );
