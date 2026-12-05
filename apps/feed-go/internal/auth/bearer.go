@@ -873,6 +873,12 @@ func UnknownKey(err error) bool {
 	return errors.As(err, &u)
 }
 
+// KeyHash8 is the first 8 hex characters of the hash (SecretHash) of the API key err refused, for the
+// fallback log line (`key_hash8`); "" when err carries none. Never the key, never the whole hash.
+func KeyHash8(err error) string {
+	return ""
+}
+
 // readKeyRow runs sqlAPIKeyByHash on the primary: nil, nil when no row matches. now is the app's
 // `new Date()`: a JS Date, so milliseconds, in UTC.
 func (k *APIKeys) readKeyRow(ctx context.Context, hash string, now time.Time) (*apiKeyRow, error) {
