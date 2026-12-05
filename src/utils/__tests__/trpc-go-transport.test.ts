@@ -23,6 +23,7 @@ import {
   setFeedGoTransportStorylinePostsEnabled,
   setFeedGoTransportStickerPlacementsEnabled,
   setFeedGoTransportVotableTagsEnabled,
+  setFeedGoTransportCheckNotificationsEnabled,
 } from '~/utils/trpc-go-transport';
 
 /**
@@ -63,11 +64,14 @@ const STICKERS = 'placement.getStickerPlacementsAndCounts';
 const STICKERS_INPUT = { imageIds: [7, 8, 9] };
 const VOTABLE_TAGS = 'tag.getVotableTags';
 const VOTABLE_TAGS_INPUT = { id: 42, type: 'image' };
+// No input: the procedure takes none, and authedCacheBypassLink sends a signed-in browser's as
+// `{ authed: true }`.
+const CHECK_NOTIFICATIONS = 'user.checkNotifications';
 /**
  * The Go-transport procedures outside NEVER_BATCH_PROCEDURES: their callers decide batching while the
  * flag is off (the card summaries, the gallery visibility, the comment section, the sale badges, the
- * storyline pills, the sticker overlays and the image tags batch in the cohort; the resource picker's
- * callers pass skipBatch).
+ * storyline pills, the sticker overlays, the image tags and the notification counts batch in the
+ * cohort; the resource picker's callers pass skipBatch).
  */
 const CALLER_BATCHED = new Set([
   REMIX_CARDS,
@@ -78,6 +82,7 @@ const CALLER_BATCHED = new Set([
   STORYLINE_POSTS,
   STICKERS,
   VOTABLE_TAGS,
+  CHECK_NOTIFICATIONS,
 ]);
 
 const allTransport = (enabled: boolean) => {
@@ -94,6 +99,7 @@ const allTransport = (enabled: boolean) => {
   setFeedGoTransportStorylinePostsEnabled(enabled);
   setFeedGoTransportStickerPlacementsEnabled(enabled);
   setFeedGoTransportVotableTagsEnabled(enabled);
+  setFeedGoTransportCheckNotificationsEnabled(enabled);
 };
 
 beforeEach(() => {
@@ -112,6 +118,7 @@ beforeEach(() => {
   setFeedGoTransportStorylinePostsEnabled(false);
   setFeedGoTransportStickerPlacementsEnabled(false);
   setFeedGoTransportVotableTagsEnabled(false);
+  setFeedGoTransportCheckNotificationsEnabled(false);
   delete (globalThis as { window?: unknown }).window;
   vi.stubGlobal(
     'fetch',
@@ -140,11 +147,12 @@ afterEach(() => {
   setFeedGoTransportStorylinePostsEnabled(false);
   setFeedGoTransportStickerPlacementsEnabled(false);
   setFeedGoTransportVotableTagsEnabled(false);
+  setFeedGoTransportCheckNotificationsEnabled(false);
   delete (globalThis as { window?: unknown }).window;
   vi.unstubAllGlobals();
 });
 
-async function callQuery(path: string, input: Record<string, unknown>): Promise<void> {
+async function callQuery(path: string, input?: Record<string, unknown>): Promise<void> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let node: any = trpcVanilla;
   for (const segment of path.split('.')) node = node[segment];
@@ -167,7 +175,7 @@ it('GO_TRANSPORT_URL is the edge route prefix /api/trpc-go', () => {
 
 // Literal: each of these has its own flag and its own exact edge route; a procedure added or dropped
 // here without its route (or route without it) must be a visible change.
-it('the Go-transport procedures are exactly these thirteen', () => {
+it('the Go-transport procedures are exactly these fourteen', () => {
   expect([...GO_TRANSPORT_PROCEDURES].sort()).toEqual([
     'commentv3.getSection',
     'homeBlock.getHomeBlock',
@@ -181,6 +189,7 @@ it('the Go-transport procedures are exactly these thirteen', () => {
     'placement.getStickerPlacementsAndCounts',
     'storyline.getForPosts',
     'tag.getVotableTags',
+    'user.checkNotifications',
     'user.getCreator',
   ]);
 });
@@ -302,6 +311,18 @@ describe('the /api/trpc-go rewrite', () => {
     expect(rewriteFor(rewrites, '/api/trpc-go/user.getCreatorShopFees')).toBeUndefined();
     expect(rewriteFor(rewrites, '/api/trpc-go/user.getById')).toBeUndefined();
     expect(rewriteFor(rewrites, `/api/trpc-go/user.getCreator,${ORDINARY}`)).toBeUndefined();
+  });
+
+  it('sends the notification counts back to /api/trpc (literal paths), and aliases nothing near it', async () => {
+    const rewrites = await loadRewrites();
+    expect(rewriteFor(rewrites, '/api/trpc-go/user.checkNotifications')?.destination).toBe(
+      '/api/trpc/user.checkNotifications'
+    );
+    expect(rewriteFor(rewrites, '/api/trpc-go/user.checkNotificationsX')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/user.getNotificationSettings')).toBeUndefined();
+    expect(
+      rewriteFor(rewrites, `/api/trpc-go/user.checkNotifications,${ORDINARY}`)
+    ).toBeUndefined();
   });
 
   it('sends the image tags back to /api/trpc (literal paths), and aliases nothing near it', async () => {
@@ -1205,6 +1226,7 @@ describe('feedGoTransportActiveSales', () => {
     setFeedGoTransportStorylinePostsEnabled(true);
     setFeedGoTransportStickerPlacementsEnabled(true);
     setFeedGoTransportVotableTagsEnabled(true);
+    setFeedGoTransportCheckNotificationsEnabled(true);
     await callQuery(ACTIVE_SALES, ACTIVE_SALES_INPUT);
 
     expect(sent).toHaveLength(3);
@@ -1283,6 +1305,7 @@ describe('feedGoTransportStorylinePosts', () => {
     setFeedGoTransportActiveSalesEnabled(true);
     setFeedGoTransportStickerPlacementsEnabled(true);
     setFeedGoTransportVotableTagsEnabled(true);
+    setFeedGoTransportCheckNotificationsEnabled(true);
     await callQuery(STORYLINE_POSTS, STORYLINE_POSTS_INPUT);
 
     expect(sent).toHaveLength(3);
@@ -1361,6 +1384,7 @@ describe('feedGoTransportStickerPlacements', () => {
     setFeedGoTransportActiveSalesEnabled(true);
     setFeedGoTransportStorylinePostsEnabled(true);
     setFeedGoTransportVotableTagsEnabled(true);
+    setFeedGoTransportCheckNotificationsEnabled(true);
     await callQuery(STICKERS, STICKERS_INPUT);
 
     expect(sent).toHaveLength(3);
@@ -1439,12 +1463,100 @@ describe('feedGoTransportVotableTags', () => {
     setFeedGoTransportActiveSalesEnabled(true);
     setFeedGoTransportStorylinePostsEnabled(true);
     setFeedGoTransportStickerPlacementsEnabled(true);
+    setFeedGoTransportCheckNotificationsEnabled(true);
     await callQuery(VOTABLE_TAGS, VOTABLE_TAGS_INPUT);
 
     expect(sent).toHaveLength(3);
     expect(sent[0].url).toContain('/api/trpc/model.getById?');
     expect(sent[1].url).toContain('/api/trpc-go/tag.getVotableTags?'); // positive control
     expect(sent[2].url).toContain('/api/trpc/tag.getVotableTags?');
+    expect(sent[2].url).not.toContain('/api/trpc-go');
+  });
+});
+
+/** The `input` query parameter a request carried, decoded (null when it carried none). */
+const inputOf = (url: string) => {
+  const raw = new URL(url, 'http://localhost').searchParams.get('input');
+  return raw === null ? null : JSON.parse(raw);
+};
+
+/**
+ * `feedGoTransportCheckNotifications`: the same transport for `user.checkNotifications` (the bell,
+ * menu and placement badges), behind its OWN flag. The procedure takes no input; a signed-in browser
+ * still sends `{ authed: true }` (authedCacheBypassLink), so the Go path is a GET carrying exactly
+ * that. Its callers batch it in the cohort while the flag is off; on the Go path it is a single
+ * unbatched GET. Literal paths.
+ */
+describe('feedGoTransportCheckNotifications', () => {
+  it('OFF (the default): the counts go to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(CHECK_NOTIFICATIONS);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/user.checkNotifications?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: it goes to /api/trpc-go/user.checkNotifications as a GET with the authed input', async () => {
+    signIn();
+    setFeedGoTransportCheckNotificationsEnabled(true);
+    await callQuery(CHECK_NOTIFICATIONS);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/user.checkNotifications?');
+    expect(inputOf(sent[0].url)).toEqual({ json: { authed: true } });
+  });
+
+  it('in the batch cohort: batched while OFF, unbatched on the Go path while ON', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    await callQuery(CHECK_NOTIFICATIONS);
+    setFeedGoTransportCheckNotificationsEnabled(true);
+    await callQuery(CHECK_NOTIFICATIONS);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0].url).toContain('/api/trpc/user.checkNotifications?');
+    expect(sent[0].url).toContain('batch=1'); // positive control: the cohort does batch it
+    expect(sent[1].url).toContain('/api/trpc-go/user.checkNotifications?');
+    expect(sent[1].url).not.toContain('batch=1');
+  });
+
+  it('ON, signed out: it stays on /api/trpc', async () => {
+    setFeedGoTransportCheckNotificationsEnabled(true);
+    await callQuery(CHECK_NOTIFICATIONS);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/user.checkNotifications');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: other procedures are not moved, and their flags do not move the counts', async () => {
+    signIn();
+    setFeedGoTransportCheckNotificationsEnabled(true);
+    await callQuery(ORDINARY, ORDINARY_INPUT);
+    await callQuery(CHECK_NOTIFICATIONS);
+    setFeedGoTransportCheckNotificationsEnabled(false);
+    setFeedGoTransportEnabled(true);
+    setFeedGoTransportModelGetAllEnabled(true);
+    setFeedGoTransportInfiniteEnabled(true);
+    setFeedGoTransportRemixCardsEnabled(true);
+    setFeedGoTransportResourceSelectEnabled(true);
+    setFeedGoTransportHomeBlockEnabled(true);
+    setFeedGoTransportCommentSectionEnabled(true);
+    setFeedGoTransportRemixVisibilityEnabled(true);
+    setFeedGoTransportUserCreatorEnabled(true);
+    setFeedGoTransportActiveSalesEnabled(true);
+    setFeedGoTransportStorylinePostsEnabled(true);
+    setFeedGoTransportStickerPlacementsEnabled(true);
+    setFeedGoTransportVotableTagsEnabled(true);
+    await callQuery(CHECK_NOTIFICATIONS);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/model.getById?');
+    expect(sent[1].url).toContain('/api/trpc-go/user.checkNotifications?'); // positive control
+    expect(sent[2].url).toContain('/api/trpc/user.checkNotifications?');
     expect(sent[2].url).not.toContain('/api/trpc-go');
   });
 });

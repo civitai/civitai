@@ -31,6 +31,7 @@ let feedGoTransportActiveSalesEnabled = false;
 let feedGoTransportStorylinePostsEnabled = false;
 let feedGoTransportStickerPlacementsEnabled = false;
 let feedGoTransportVotableTagsEnabled = false;
+let feedGoTransportCheckNotificationsEnabled = false;
 
 /**
  * Procedure → whether its flag is on. Each procedure has its OWN flag, so one can be turned on (or
@@ -140,4 +141,9 @@ export function setFeedGoTransportStickerPlacementsEnabled(enabled: boolean) {
 /** `feedGoTransportVotableTags`: `tag.getVotableTags`. */
 export function setFeedGoTransportVotableTagsEnabled(enabled: boolean) {
   feedGoTransportVotableTagsEnabled = enabled;
+}
+
+/** `feedGoTransportCheckNotifications`: `user.checkNotifications`. */
+export function setFeedGoTransportCheckNotificationsEnabled(enabled: boolean) {
+  feedGoTransportCheckNotificationsEnabled = enabled;
 }
