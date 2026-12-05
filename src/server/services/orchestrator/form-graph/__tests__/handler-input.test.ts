@@ -49,7 +49,7 @@ const BASE: GenerationCtx = {
 
 const ctx = {
   airs: { getOrThrow: (id: number) => `urn:air:test:${id}` },
-  user: { id: 1, isModerator: false },
+  user: { id: 1, isModerator: false, isMember: false },
   baseStepIndex: 0,
 } as unknown as GenerationHandlerCtx;
 
@@ -69,6 +69,7 @@ async function dispatch({
   expectWorkflow,
   expectFlags,
   gateRules,
+  isMember = false,
   ...input
 }: Record<string, unknown>) {
   const ext = {
@@ -95,7 +96,10 @@ async function dispatch({
       )} — a migrated or retired workflow key, not testing the named workflow`
     );
 
-  return createFormGraphStepInput(parsed.data as GenerationData, ctx);
+  return createFormGraphStepInput(parsed.data as GenerationData, {
+    ...ctx,
+    user: { ...ctx.user, isMember: isMember as boolean },
+  });
 }
 
 const firstInput = (steps: unknown[]) => (steps[0] as { input: unknown }).input;
@@ -1523,6 +1527,34 @@ describe('the imageGen handlers pin their payloads, not just their engine', () =
         seed: 43,
         quantity: 1,
       });
+    });
+
+    it.each([
+      ['txt2img:hires-fix', { aspectRatio: '1:1' }],
+      ['txt2img:face-fix', { aspectRatio: '1:1' }],
+      ['img2img:hires-fix', { images: [SOURCE] }],
+    ])(
+      '%s sends a non-member the chosen format only on the steps not marked suppressOutput',
+      async (workflow, input) => {
+        const steps = await sdDispatch({ workflow, ...input, quantity: 2, outputFormat: 'png' });
+        const isHidden = (step: Step) =>
+          (step.metadata as { suppressOutput?: boolean })?.suppressOutput === true;
+        for (const step of steps)
+          expect(step.input.outputFormat).toBe(isHidden(step) ? 'jpeg' : 'png');
+        expect(steps.some(isHidden)).toBe(true);
+        expect(steps.some((s) => s.input.outputFormat === 'png')).toBe(true);
+      }
+    );
+
+    it('a member keeps the chosen format on every hires step, hidden ones included', async () => {
+      const steps = await sdDispatch({
+        workflow: 'txt2img:hires-fix',
+        aspectRatio: '1:1',
+        quantity: 2,
+        outputFormat: 'png',
+        isMember: true,
+      });
+      expect(steps.map((s) => s.input.outputFormat)).toEqual(['png', 'png', 'png', 'png', 'png']);
     });
 
     // The orchestrator refuses a createVariant size that is not a multiple of 16.
