@@ -96,6 +96,7 @@ export async function findHashCandidates({
       JOIN "Model" m ON m.id = mv."modelId"
       LEFT JOIN "PaidAccess" pa ON pa."entityType" = 'ModelVersion' AND pa."entityId" = mv.id
       WHERE mfh.hash = ${hash} AND mfh.type = ${DOWNLOAD_HASH_TYPES[kind]}
+        AND mf."deletedAt" IS NULL
     ),
     viewed AS (
       SELECT c.*, COALESCE(c."ownerId" = ${userId}::int, false) AS owner FROM copies c
