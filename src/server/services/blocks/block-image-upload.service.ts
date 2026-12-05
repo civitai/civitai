@@ -23,7 +23,7 @@ import { measureUploadedImageWithBytes } from '~/server/services/blocks/measure-
 import { BLOCK_IMAGE_MAX_BYTES } from '~/shared/constants/block-image-upload.constants';
 import {
   sniffImageFormat,
-  UPLOAD_MEDIA_FORMAT_MIME,
+  sniffVideoMimeType,
   type ImageMagicFormat,
 } from '~/shared/utils/image-magic-bytes';
 import type { SessionUser } from '~/types/session';
@@ -174,12 +174,6 @@ export function sniffSupportedImage(b: Buffer): string | null {
   return format ? SUPPORTED_IMAGE_CONTENT_TYPE[format] : null;
 }
 
-/** A generation output that declared itself a video: MP4 or WebM by its bytes, or null. */
-export function sniffSupportedVideo(b: Buffer): string | null {
-  const format = sniffImageFormat(b, { formats: ['mp4', 'webm'], pngSignature: 'full' });
-  return format ? UPLOAD_MEDIA_FORMAT_MIME[format] : null;
-}
-
 const SUPPORTED_IMAGE_CONTENT_TYPE: Record<ImageMagicFormat, string> = {
   jpeg: 'image/jpeg',
   png: 'image/png',
@@ -293,7 +287,7 @@ export async function fetchGenerationOutputImage(
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'generation output is too large' });
   }
   // Validate by MAGIC BYTES (not the spoofable content-type header / url ext).
-  const contentType = video ? sniffSupportedVideo(bytes) : sniffSupportedImage(bytes);
+  const contentType = video ? sniffVideoMimeType(bytes) : sniffSupportedImage(bytes);
   if (!contentType) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
