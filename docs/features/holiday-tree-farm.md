@@ -60,8 +60,9 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 ## Community goal milestones
 
 A ladder of claimable cosmetics (`TREE_FARM_MILESTONES` in `boards.service.ts`), unlocked in order as
-trees ship. Players see only the opened rungs and the next one. Later rungs, including their targets
-and rewards, never leave the server. Each target after the first is picked when the rung before it
+trees ship. Players see the opened rungs and the next one in full. Later rungs reach the page as
+`lockedMilestones` on `treeFarm.getGoal`: name and cosmetic type only, for a placeholder shaped like
+the reward. Their targets and reward art never leave the server. Each target after the first is picked when the rung before it
 unlocks, and lives in the `KeyValue` row `treefarm2026:milestone-targets`. The first rung defaults
 to 50. The `tree-farm-boards` job opens a reached rung every 2 minutes once `treeFarm2026` is public.
 

@@ -25,7 +25,7 @@ export function useMusicPlayerCovers(songIds: number[]) {
   return useMemo(() => shownCovers(data ?? [], browsingLevel), [data, browsingLevel]);
 }
 
-function shownCovers(covers: PlayerSongCover[], browsingLevel: number) {
+export function shownCovers(covers: PlayerSongCover[], browsingLevel: number) {
   const shown = new Map<number, PlayerSongCover>();
   for (const cover of covers)
     if (Flags.intersects(browsingLevel, cover.nsfwLevel)) shown.set(cover.songId, cover);

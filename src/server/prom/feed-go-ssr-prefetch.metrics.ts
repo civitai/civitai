@@ -36,7 +36,7 @@ export const FEED_GO_SSR_PREFETCH_OUTCOMES = [
   // The call failed, or its answer did not decode: Node's resolver ran.
   'error',
   // The request's entity is outside the procedure's rollout (`feed-go-ssr-prefetch-infinite`,
-  // `feed-go-ssr-prefetch-user-creator`): Node's resolver.
+  // `feed-go-ssr-prefetch-user-creator`, `feed-go-ssr-prefetch-hidden-prefs`): Node's resolver.
   'flag_off',
   // The request carries an API credential (feed-go is sent only its presence and hands it back):
   // Node's resolver, without asking.
@@ -44,6 +44,9 @@ export const FEED_GO_SSR_PREFETCH_OUTCOMES = [
   // A bot-cache candidate (its render may be stored and served to others): Node's resolver, without
   // asking, until the crawler class's SSR parity is clean.
   'skipped_bot_cache',
+  // The page knows feed-go would not write Node's answer (hiddenPreferences.getHidden with the
+  // compact shape on): Node's resolver, without asking.
+  'skipped_shape',
   // FEED_GO_SSR_PREFETCH_MAX_IN_FLIGHT calls were already open in this process: Node's resolver,
   // without asking.
   'overload',
@@ -66,7 +69,11 @@ export const FEED_GO_SSR_CALL_OUTCOMES = [
 export type FeedGoSsrCallOutcome = (typeof FEED_GO_SSR_CALL_OUTCOMES)[number];
 
 /** The procedures this prefetch covers (`procedure`). */
-export const FEED_GO_SSR_PREFETCH_PROCEDURES = ['image.getInfinite', 'user.getCreator'] as const;
+export const FEED_GO_SSR_PREFETCH_PROCEDURES = [
+  'image.getInfinite',
+  'user.getCreator',
+  'hiddenPreferences.getHidden',
+] as const;
 export type FeedGoSsrPrefetchProcedure = (typeof FEED_GO_SSR_PREFETCH_PROCEDURES)[number];
 
 /** A feed-go fallback reason as it may appear on a label. */
@@ -89,7 +96,7 @@ const outcomeCounter = registerInstrumentationMetric(
       help:
         'Page prefetches (getServerSideProps) the SSR prefetch via feed-go applies to, by procedure, ' +
         'outcome (served, fallback, not_found, rejected, timeout, error, flag_off, skipped_credential, ' +
-        'skipped_bot_cache, overload, ' +
+        'skipped_bot_cache, skipped_shape, overload, ' +
         "parity) and, for a fallback, feed-go's hand-back reason (other when unreadable; none otherwise), " +
         'request (document, next_data, api, none) and bot_class (googlebot, bingbot, none). Counted ' +
         'only with FEED_GO_SHADOW_URL set.',

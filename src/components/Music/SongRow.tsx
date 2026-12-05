@@ -10,7 +10,8 @@ import {
   useFeedSongGenre,
   useFeedSongPlays,
 } from '~/components/Music/FeedSongList';
-import { SongStat, UNTITLED_SONG } from '~/components/Music/SongCard';
+import { SongStat } from '~/components/Music/SongCard';
+import { UNTITLED_SONG } from '~/components/Music/song-card.constants';
 import { songTextBright, songTextDimmed } from '~/components/Music/song-styles';
 import { Equalizer, SongArt, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
 import { songTrack } from '~/components/MusicPlayer/PostSong';

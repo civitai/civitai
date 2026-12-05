@@ -40,6 +40,7 @@ import {
   countSuggestedResourcesViaKysely,
   readModelPagePostsViaKysely,
   readOwnerSettingsViaKysely,
+  type ModelPagePostsInput,
 } from '~/server/services/hot-reads-3.reads';
 import { getDbWithoutLag, getKyselyWithoutLag } from '~/server/db/db-lag-helpers';
 import { readModelMetaViaKysely } from '~/server/services/hot-reads-5.reads';
@@ -363,7 +364,10 @@ export const getModelHandler = async ({
     );
     const modelVersionIds = filteredVersions.map((version) => version.id);
     const { kyselyRead } = await loadKyselyDb();
-    const postsInput = { modelVersionIds, userId: model.user.id };
+    // Owners and moderators see every owner post on the versions; anyone else only published ones.
+    const postsInput: ModelPagePostsInput = isOwner
+      ? { modelVersionIds, userId: model.user.id }
+      : { modelVersionIds, userId: model.user.id, publishedOnly: true };
     // `model-getbyid-skip-owner-posts` on: a viewer who is neither the owner nor a moderator gets
     // `posts: []` on every version without the read — every reader of the field is owner/mod-only.
     const skipOwnerPosts =
