@@ -26,11 +26,11 @@ export function songListInput(
 
 export function useSongList(filters: SongListFilters, { enabled = true } = {}) {
   const addonFilters = useFeedAddonFilters(filters);
-  const { data, isLoading } = trpc.image.getInfinite.useQuery(
+  const { data, isLoading, isError } = trpc.image.getInfinite.useQuery(
     songListInput(filters, addonFilters),
     { enabled, trpc: { context: { skipBatch: true } } }
   );
   const pages = useMemo(() => (data ? [data] : undefined), [data]);
   const { items } = useFeedImageItems(pages, {});
-  return { songs: items, isLoading };
+  return { songs: items, isLoading, isError };
 }

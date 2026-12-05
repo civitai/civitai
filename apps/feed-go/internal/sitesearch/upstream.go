@@ -147,18 +147,17 @@ var (
 // is the `search upstream` phase (the time to the first response byte, the connection's reuse, the
 // protocol and encoding on its span), with the body's transfer and decode its `search read body` child.
 func (c *Client) Post(ctx context.Context, path string, body []byte) (*Response, error) {
-	key := c.keys.Key()
-	res, err := c.post(ctx, path, body, key)
+	status, raw, err := c.keys.Send(func(key string) (int, []byte, error) {
+		res, err := c.post(ctx, path, body, key)
+		if err != nil {
+			return 0, nil, err
+		}
+		return res.Status, res.Body, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if retry, ok := c.keys.RetryKey(key, res.Status, res.Body); ok {
-		if res, err = c.post(ctx, path, body, retry); err != nil {
-			return nil, err
-		}
-		c.keys.Resent(retry, res.Status, res.Body)
-	}
-	return res, nil
+	return &Response{Status: status, Body: raw}, nil
 }
 
 // post is one call of Post's, with apiKey as its bearer key.
@@ -218,16 +217,11 @@ const maxIndexInfoBody = 64 << 10
 // with a non-empty string `updatedAt`, or a failed call is an error. No Accept-Encoding is asked, so
 // the body comes as it is.
 func (c *Client) IndexUpdatedAt(ctx context.Context, uid string) (string, error) {
-	key := c.keys.Key()
-	status, raw, err := c.indexInfo(ctx, uid, key)
+	status, raw, err := c.keys.Send(func(key string) (int, []byte, error) {
+		return c.indexInfo(ctx, uid, key)
+	})
 	if err != nil {
 		return "", err
-	}
-	if retry, ok := c.keys.RetryKey(key, status, raw); ok {
-		if status, raw, err = c.indexInfo(ctx, uid, retry); err != nil {
-			return "", err
-		}
-		c.keys.Resent(retry, status, raw)
 	}
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		return "", fmt.Errorf("%w (status %d)", ErrIndexForbidden, status)
