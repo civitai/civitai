@@ -8,7 +8,7 @@ import type * as MeiliUtil from '~/server/meilisearch/util';
 
 /**
  * The bounties index has no viewer, so each document carries only the images a signed-out
- * visitor is served on the bounty page, and no generation data the uploader chose to hide.
+ * visitor is served on the bounty page, and no generation data.
  * Runs the processor's own pull query against an in-process Postgres.
  */
 
@@ -153,10 +153,14 @@ describe('bounties search index owner', () => {
 });
 
 describe('bounties search index images', () => {
-  it('indexes a scanned, rated, unblocked image with its generation data (control)', async () => {
+  // A search hit is served to anyone, so no image carries its generation data, shown or hidden by
+  // its uploader: `generationDataRequiresLogin` withholds it from signed-out viewers. Access policy:
+  // generationDataRequiresLogin (civitai/civitai#11617).
+  it('indexes a scanned, rated, unblocked image without its generation data (control)', async () => {
     const images = await indexed(CLEAN);
     expect(images.map((i) => i.id)).toEqual([CLEAN]);
-    expect(images[0].meta).toEqual({ prompt: 'p' });
+    expect(images[0].url).toBe('u');
+    expect(images[0].meta).toBeNull();
   });
 
   it('keeps the document of a bounty with a servable image (control)', async () => {

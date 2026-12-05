@@ -286,6 +286,43 @@ function entity(urn: string, schema: string, body: unknown): Entity {
   return { urn, schemas, rev: sha256Hex(sortedKeyJson({ schemas, body })).slice(0, 16), body };
 }
 
+/*
+ * The machine-readable fields of a service body (`auth`, `api`, `health`), read from the route
+ * code each describes, not from its prose. None names an owning `app`: these are the platform's
+ * own services. A field is left out where the code does not settle it.
+ */
+
+/**
+ * The site's unauthenticated health route: `src/pages/api/readyz.ts`, 200 once the server is
+ * warm. (`/api/live`, `/api/ready` and `/api/health` need the probe token.)
+ */
+// The site's readiness route says whether a web server is warm; it is the runtime's health. The
+// /api/v1 services carry no health URL: that route is not served by the servers they run on.
+const siteHealth = (baseUrl: string) => ({ url: `${baseUrl}/api/readyz` });
+
+// The version segment of an endpoint path (…/data/v1 → v1), so api.version cannot disagree with
+// an endpoint set from the environment. No segment, no api field.
+function pathApi(endpoint: string): { api?: { version: string } } {
+  const version = new URL(endpoint).pathname.split('/').find((s) => /^v\d+$/.test(s));
+  return version ? { api: { version } } : {};
+}
+
+/** The hub's token endpoint path, under its issuer ({@link blockTokenExchangeEndpoint}). */
+const HUB_TOKEN_PATH = '/api/auth/oauth/token';
+
+/**
+ * The hub's unauthenticated health route (`apps/auth/src/routes/api/health/+server.ts`), beside
+ * its token endpoint under the issuer; none when `endpoint` is not the hub's token endpoint.
+ */
+function hubHealth(endpoint: string): { url: string } | undefined {
+  if (!endpoint.endsWith(HUB_TOKEN_PATH)) return undefined;
+  return { url: `${endpoint.slice(0, -HUB_TOKEN_PATH.length)}/api/health` };
+}
+
+/**
+ * The runtime record has no `auth` or `api`: its endpoint is the site's app pages, not an API a
+ * client calls with a token.
+ */
 export function runtimeEntity(baseUrl: string): Entity {
   return entity(RUNTIME_URN, SERVICE_SCHEMA, {
     name: 'Civitai app runtime',
@@ -299,6 +336,7 @@ export function runtimeEntity(baseUrl: string): Entity {
       launch: `${baseUrl}/apps/run/{slug}`,
       submit: `${baseUrl}/apps/submit`,
     },
+    health: siteHealth(baseUrl),
   });
 }
 
@@ -321,6 +359,9 @@ export function appSearchEntity(endpoint: string): Entity {
       category: 'Only apps of this category.',
       limit: 'How many results at most, 1 to 50. 20 unless given.',
     },
+    // `GET /search` reads no credential (apps/app-index-go/internal/api). No `api`: its path names
+    // no version. No `health`: its health routes are not part of its public API.
+    auth: { required: false },
   });
 }
 
@@ -354,10 +395,16 @@ export function appDataEntity(endpoint: string): Entity {
       sort: "Shared collection's list only: key or -key. key unless given.",
       author: "Shared collection's list only: me, for the viewer's own records only.",
     },
+    // No `scopes`: none holds for every call and token kind (an OAuth token's reads need
+    // AppDataRead; its writes, and a block token's calls, the app's storage scope). No `health`:
+    // its health routes are not part of its public API.
+    auth: { required: true, scheme: 'bearer', tokens: ['app-block', 'oauth'] },
+    ...pathApi(endpoint),
   });
 }
 
-// The site's app APIs at {baseUrl}/api/v1; entities.routes.test.ts pins every route a body names to a route file.
+// The site's app APIs at {baseUrl}/api/v1; entities.routes.test.ts pins every route a body names,
+// and every health URL, to a route file.
 
 /**
  * The store catalog: `src/pages/api/v1/apps/index.ts` (list) and `[slug].ts` (detail), the public
@@ -379,6 +426,14 @@ export function appCatalogEntity(baseUrl: string): Entity {
       limit: 'List only: apps per page, 1 to 50. 20 unless given.',
       cursor: "List only: the previous page's metadata.nextCursor.",
     },
+    // `MixedAuthEndpoint`: a bearer API key or OAuth token, or the site's session cookie, and
+    // without one the caller reads anonymously. No scope is required to call it.
+    auth: {
+      required: false,
+      scheme: 'bearer',
+      tokens: ['api-key', 'oauth'],
+    },
+    api: { version: 'v1' },
   });
 }
 
@@ -406,6 +461,15 @@ export function appStorageEntity(baseUrl: string): Entity {
       author: "List only: me, for the viewer's own documents only.",
       'where[field]': 'List only: only the documents whose declared index field equals this.',
     },
+    // `withBlockScope` with `requiredScope: 'apps:storage'`: a block JWT, or a hub OAuth token of
+    // an app's own client; the store refuses a call with no block claims.
+    auth: {
+      required: true,
+      scheme: 'bearer',
+      tokens: ['app-block', 'oauth'],
+      scopes: ['apps:storage'],
+    },
+    api: { version: 'v1' },
   });
 }
 
@@ -429,6 +493,15 @@ export function appWorkflowsEntity(baseUrl: string): Entity {
       cursor: "query only: the previous page's cursor.",
       limit: 'query only: workflows per page, 1 to 50. 20 unless given.',
     },
+    // `withBlockScope` with `requiredScope: 'ai:write:budgeted'`; the procedures then verify the
+    // bearer as a block JWT (`authorizeBlockBridgeToken`), so an OAuth token is refused.
+    auth: {
+      required: true,
+      scheme: 'bearer',
+      tokens: ['app-block'],
+      scopes: ['ai:write:budgeted'],
+    },
+    api: { version: 'v1' },
   });
 }
 
@@ -452,6 +525,15 @@ export function appSubmitEntity(baseUrl: string): Entity {
       id: 'GET /submissions: one submission, by its publishRequestId.',
       blockId: "GET /submissions: only this app's submissions, by its slug.",
     },
+    // `getSessionFromBearerToken` then `checkAppBlocksCliCredential`: a personal API key, or an
+    // OAuth token only with AppBlocksSubmit (a Full Access key passes without it).
+    auth: {
+      required: true,
+      scheme: 'bearer',
+      tokens: ['api-key', 'oauth'],
+      scopes: ['AppBlocksSubmit'],
+    },
+    api: { version: 'v1' },
   });
 }
 
@@ -462,6 +544,7 @@ export function appSubmitEntity(baseUrl: string): Entity {
  * adapter's private feed reads with (`auth.jwt.ts`).
  */
 export function blockTokenExchangeEntity(endpoint: string): Entity {
+  const health = hubHealth(endpoint);
   return entity(BLOCK_TOKEN_EXCHANGE_URN, SERVICE_SCHEMA, {
     name: 'Block token exchange',
     kind: 'token-exchange',
@@ -476,6 +559,9 @@ export function blockTokenExchangeEntity(endpoint: string): Entity {
       scope: 'AppDataRead, the only scope minted. AppDataRead unless given.',
       requested_token_type: 'urn:ietf:params:oauth:token-type:access_token if given; nothing else.',
     },
+    // No `auth`: its caller authenticates as a confidential OAuth client, which no bearer token
+    // kind describes. No `api`: an OAuth token endpoint, its path names no version.
+    ...(health === undefined ? {} : { health }),
   });
 }
 
@@ -492,7 +578,7 @@ export function blockTokenExchangeEndpoint(issuer: string | undefined): string |
   const checked = checkServiceUrl(issuer.trim());
   if (!checked.ok) return undefined;
   const { url } = checked;
-  return `${url.origin}${url.pathname.replace(/\/+$/, '')}/api/auth/oauth/token`;
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}${HUB_TOKEN_PATH}`;
 }
 
 /**
