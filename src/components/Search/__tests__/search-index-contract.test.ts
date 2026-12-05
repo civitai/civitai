@@ -18,10 +18,10 @@ import {
   sortableAttributesByIndex,
 } from '~/server/search-index/sortable-attributes';
 
-// Image search answers from the semantic search, not a Meilisearch index, so it declares no
-// attributes for these contracts to check.
+// Image search answers from the semantic search and song search from `image.searchSongsAsYouType`,
+// neither from the browser's Meilisearch, so neither declares attributes for these contracts.
 const meiliIndexKeys: SearchIndexKey[] = (Object.keys(searchIndexMap) as SearchIndexKey[]).filter(
-  (key) => key !== 'images'
+  (key) => key !== 'images' && key !== 'songs'
 );
 const declaredFilterable: Record<string, readonly string[]> = filterableAttributesByIndex;
 

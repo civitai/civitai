@@ -73,7 +73,7 @@ export const failedScanPublishMessage =
 /** Refuses the publish when any file of the versions `versions` selects failed its scan. */
 export async function assertNoFailedScanFiles(versions: Prisma.ModelVersionWhereInput) {
   const failed = await dbWrite.modelFile.count({
-    where: { modelVersion: versions, ...failedScanFileWhere },
+    where: { modelVersion: versions, deletedAt: null, ...failedScanFileWhere },
   });
   if (failed) throw throwBadRequestError(failedScanPublishMessage);
 }

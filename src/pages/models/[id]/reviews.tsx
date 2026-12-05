@@ -55,6 +55,7 @@ import { getDefaultModelVersion } from '~/server/services/model-version.service'
 import { getServerBrowsingLevel } from '~/server/utils/browsing-level';
 import { nullIfNotFound } from '~/server/utils/ssr-not-found';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { prefetchHiddenPreferencesForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
 import { withSsrServiceSpan } from '~/server/utils/ssr-prefetch-spans';
 import { removeEmpty } from '~/utils/object-helpers';
 import { getRatingSummary } from '~/utils/rating-label';
@@ -122,7 +123,7 @@ export const getServerSideProps = createServerSideProps({
       ssg?.model.getSimple.prefetch({ id: modelId }),
       ssg?.model.getVersions.prefetch({ id: modelId, excludeUnpublished: true }),
       ssg?.resourceReview.getRatingTotals.prefetch({ modelId, modelVersionId }),
-      ssg?.hiddenPreferences.getHidden.prefetch(),
+      prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features }),
     ]);
   },
 });

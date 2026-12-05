@@ -3757,14 +3757,16 @@ the `input-newCreators` fallback, as before. On:
 
 - **Input.** `query: z.string().optional()`: a string is the query (`""` is no search); null or any
   other type is the schema's 400 (`input-invalid`). A query holding U+FFFD falls back (`input-query`):
-  the JSON decoder writes it for a lone surrogate Node would send as it came.
-- **Search.** `getModelsRaw`, for a truthy query and no non-empty `ids`, calls
+  the JSON decoder writes it for a lone surrogate Node would send as it came. A query with a creator
+  (`username || user`) and no `ids` key falls back too (`input-query`): Node matches it against
+  `m."name"` in SQL instead of searching the index.
+- **Search.** `getModelsRaw`, for a truthy query and no non-empty `ids` (with a creator, only when `ids` is present), calls
   `searchClient.index(MODELS_SEARCH_INDEX).search(query, { limit: take ?? 100, filter })` with one
   filter, `nsfwLevel IN [<the level's bits>]`, only for a truthy level; no offset, no sort. The same
   index and guarded client as GET /api/v1/models' text search (`v1models.MeiliClient`, SEARCH_HOST),
   with this route's own request (`modelfeed.searchRequest`). It runs on every page of the loop, after
   the blocked-tag check and before the tag and creator lookups; no hit is the empty page (no page
-  query, no 404 for an unknown creator). No search host is `input-query`; a call the guard refused,
+  query). No search host is `input-query`; a call the guard refused,
   `input-query`; any other failure, `model-query-search-failed` (Node makes its own call).
 - **SQL.** The hits as the first clause, `mm."modelId" = ANY($n::int4[])`. The page keeps the sort's
   ORDER BY, not the index's order.
@@ -7128,3 +7130,182 @@ read by the page as no answer and runs Node's resolver.
 
 Known divergences: none in the body. An entry Node would read as a miss is handed back, so a served
 answer is never older than Node's own read of the same entry (60 s, no stale-while-revalidate).
+
+## 27. `hiddenPreferences.getHidden` (tRPC; the SSR serve endpoint only, behind `FEED_GO_HIDDEN_PREFS_SERVE_SSR`, default off)
+
+A viewer's hidden tags, images, models, 3D models and users and the users blocked either way, which
+nine pages' getServerSideProps prefetch in-process (`ssg.hiddenPreferences.getHidden.prefetch()`: the
+model page in both trial arms, its reviews page, the image, post, article, bounty, bounty entry, review
+and collection pages, plus the image page-data endpoint): about 80 calls/s on the SSR pool at the 2026-12-04 peak, about one per page
+render. There is no public route: the web client's own calls stay on Node.
+
+### 27.1 What the Node path does
+
+Router `src/server/routers/hidden-preferences.router.ts` (`getHidden`: `publicProcedure`, no input,
+`noEdgeCache`), `getAllHiddenForUser({ userId: ctx.user?.id, compact: !!ctx.features?.hiddenPrefsCompact })`
+(`src/server/services/user-preferences.service.ts`): `getAllHiddenForUsersCached` reads, guarded and in
+parallel, the viewer's hidden-preferences hash (`packed:user:<id>:hidden-prefs`, one field per
+preference cache; `-1`, the civitai account's, signed out) with HGETALL and the moderated-tags list
+(`packed:system:moderated_tags`) with GET. A field the hash does not hold (or that does not unpack) is
+read from the database and written back; an unreadable hash reads every preference from the database; a
+missing moderated list is rebuilt (`getModeratedTags`). Then the answer is assembled:
+`hiddenImages` (explicit ids as `{ id, hidden: true }`, then the implicit `{ id, tagId }` entries),
+`hiddenModels`, `hiddenModel3Ds` (ids as `{ id, hidden: true }`), `hiddenUsers` (`{ ...u, hidden: true }`),
+`hiddenTags` (`{ ...t, hidden: true }`, then the moderated tags as they are), `blockedUsers`,
+`blockedByUsers` (`{ ...u, hidden: true }`); with the `hidden-prefs-compact` flag on, the compact shape.
+No moderator branch.
+
+### 27.2 What is served, and what is handed back
+
+Served (`internal/hiddenprefs`, `computeHiddenPrefs`): a page's prefetch with no input, for a signed-out
+viewer (the `-1` hash; a verified crawler likewise: the answer depends on the user id alone) or a
+signed-in session that is not an API key's user or banned, moderators included, when the hash holds
+all eight fields and the moderated list is there, in the legacy shape. It writes nothing and reads no
+flag: the compact shape (`hidden-prefs-compact` on) is never asked for, because the app evaluates that
+feature for the request (the same `features` object the procedure's context reads) and, when it is on,
+runs Node's resolver without calling here (`skipped_shape` on the app's prefetch counter).
+
+The answer is the viewer's own lists, so the viewer is decided twice and must agree: the app sends its
+page's viewer beside the forwarded headers (`x-feed-go-ssr-viewer`, written by the app, never forwarded
+from the page request), and a request whose session this service resolves to anyone else, signed out
+included, is handed back (`hidden-prefs-viewer`). A session Node accepts and this service does not
+therefore never receives the signed-out (`-1`) lists.
+
+| Reason | Why |
+|---|---|
+| `hidden-prefs-ssr-off`, `hidden-prefs-unconfigured` | the switch is off (nothing read); no cache wired |
+| `method`, `hidden-prefs-input` | not the synthetic GET; an input or a batch (the procedure takes none) |
+| `hidden-prefs-banned`, `hidden-prefs-api-key` | viewers not answered here |
+| `hidden-prefs-viewer` | the page's own viewer (`x-feed-go-ssr-viewer`: its session's user id, or `anon`) is absent or is not the viewer resolved here from the forwarded session |
+| `hidden-prefs-hash-failed` | the HGETALL failed (Node reads the database) |
+| `hidden-prefs-field-miss` | a field absent, empty, null or not unpacking (Node reads the database and writes it back) |
+| `hidden-prefs-moderated-miss` | the moderated list absent, unreadable or not unpacking (Node rebuilds it) |
+| `hidden-prefs-shape` | a field or the list that is not an array, or a user or tag entry that is not an object |
+| `hidden-prefs-value` | a value superjson writes otherwise than the writer here (`jspack.Wire`) |
+
+### 27.3 Flags and settings
+
+Two gates, both default off: the app's Flipt flag `feed-go-ssr-prefetch-hidden-prefs` (per request
+entity) and this service's `FEED_GO_HIDDEN_PREFS_SERVE_SSR`. Every env name of this route starts
+`FEED_GO_HIDDEN_PREFS_`. The endpoint takes a serve slot from the
+shared pool (`feed_go_serve_in_flight{feed_endpoint="hidden-prefs"}`) and runs under the request budget.
+The app counts each prefetch on `civitai_app_feed_go_ssr_prefetch_total{procedure="hiddenPreferences.getHidden"}`;
+this service under `mode="ssr"` on `feed_go_requests_total` and `feed_go_fallback_total`. Rollback: the
+app's flag off, or this switch.
+
+### 27.4 Parity evidence and known divergences
+
+`testdata/golden/hidden-prefs/cases.json` (written by `gen-hidden-prefs.mjs`) runs the REAL
+`getAllHiddenForUser`, with the cache cluster and the database replaced by in-memory stores of the
+case's bytes, for seven cases: signed out, a full signed-in viewer, a moderator, nothing hidden, an
+entry already holding `hidden`, the compact flag on and a field missing (the last handed back here;
+the miss case records Node's database read and write-back; the compact case is the app's to answer, and
+`feed-go-ssr-prefetch-query.test.ts` pins that the app does not ask then). `TestHiddenPrefsSSRGolden`
+requires the envelope inside Node's superjson body, byte for byte, from the same bytes, with and
+without the crawler header; `TestHiddenPrefsSSRGoldenHandBacks` and
+`TestHiddenPrefsSSRHandBacks` the named hand-backs.
+
+Known divergences: none in the body. Node's cache-health counters and spans count only the calls it
+still answers. The answer is as fresh as the hash Node itself reads: every write path drops the field it
+changes (`refreshCache`), and a dropped field is a hand-back here, so a page never sees an answer Node
+would have rebuilt.
+
+
+## 28. `model.getActiveSales` (tRPC; served only behind `FEED_GO_SERVE_ACTIVE_SALES`, default off)
+
+The sale badge on model cards: one batched call per page of cards, keyed by the model ids on screen. Its
+Node CPU is the per-id cache read (one packed GET and unpack per id) and the answer's serialization,
+plus the lookup for the ids the cache does not answer (on 2026-12-03 about 1.9% of the tRPC pool's CPU,
+~65 calls/s, ~0.8 ms CPU per call). About one id in six is a cache miss (`civitai_app_cache_miss_total`
+against `civitai_app_cache_hit_total` for the cache, 2026-12-04), so a port that handed every call with a
+miss back would serve almost none: this one looks the misses up itself. It writes nothing. No shadow:
+parity is pinned by fixtures the running Node service is checked against (§28.4).
+
+### 28.1 What the Node path does
+
+Router `model.getActiveSales` (`publicProcedure`, `.meta({ requiredScope: ModelsRead })`, input
+`getActiveSalesSchema`, `{ ids: number[] }` of at most `MODEL_SALE_IDS_PER_QUERY` = 500 finite numbers) →
+`getActiveSalesForModels(ids)` (`src/server/services/paid-access.service.ts`):
+
+1. no ids is `{}`, before anything is read;
+2. `modelSaleCache().fetch(ids)`: a createCachedObject over `packed:caches:paid-access:ModelSales:v2:<id>`
+   (idKey `modelId`, ttl 60 s, notFound markers for 600 s, no stale-while-revalidate, no L1, no
+   compression). Each distinct id's entry is read; a `{ notFound: true }` marker is a model without
+   sales; no key, or a `{ debounce: true }` marker, is a miss, looked up with `querySalesForModels` (one
+   `$queryRaw` on the replica: the sale rows of the misses' published versions under a permanent
+   PaidAccess gate, the sale's author owning the model, not ended and not cancelled at the statement's
+   `new Date()`, ordered by model and end) and written back (outside a bust's window). The rows become
+   per model the list of sale windows `{ saleId, startsAtMs, endsAtMs, discountType, discountAmount,
+   anchorPrice }`, a sale met again (one row per covered version) keeping the dearest
+   `saleAnchorPrice(terms)` (gatePrices' download and generation prices, the larger). Entries are keyed
+   by their own `modelId`;
+3. per model, every window started by now and not yet ended, the deepest by `saleDiscountFor` at its
+   anchor price (a percent floored, held within [0, price]); a sale taking nothing off badges nothing;
+   the first of equals wins. The answer is `{ [modelId]: { endsAt: Date, discountType, discountAmount } }`,
+   model ids ascending (JS integer-key order).
+
+Nothing reads the viewer. createContext's cache policy applies (nothing in the chain changes it).
+
+### 28.2 What is served, and what is handed back
+
+Served (`internal/activesales`, `computeActiveSales`): an unbatched GET with `{ ids }` (the client's
+`authed` accepted and ignored), each id a positive int4, from a signed-in session that is not an API
+key's user or banned; a moderator gets the answer everyone gets. The entries are read in one pipeline;
+the misses (no key, a debounce marker, an unreadable value, a failed read: Node's degraded fetch looks
+those up too) are looked up with Node's statement text and arguments on the replica, in the ids' order,
+and **not written back**. The answer is computed at the request's instant (`clock.Now`), which is also
+the statement's `now`.
+
+| Reason | Why |
+|---|---|
+| `active-sales-off` | the switch is off (nothing is read) |
+| `active-sales-unconfigured` | no cache reader, replica or resolver wired |
+| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | not a GET, a batch or an envelope the app reads differently; the schema's 400 (no `ids`, not an array, more than 500, an element that is not a finite number); a key zod strips other than `authed` |
+| `active-sales-id` | an id that is not a positive int4 (Node spells a key and binds a parameter from any finite number; not modelled) |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
+| `active-sales-signed-out` | createContext gives Node's signed-out answer the public TTL, and the client sends signed-out browsers to `/api/trpc` |
+| `active-sales-banned`, `active-sales-api-key` | a banned session's context and an API key's scope check are not modelled |
+| `active-sales-cache-id` | an entry whose `modelId` is not the id it is filed under (Node keys entries by `modelId`) |
+| `active-sales-cache-value` | an entry's `sales` not a list of windows with finite numbers and a string `discountType` |
+| `active-sales-terms` | a looked-up row's terms gatePrices reads otherwise: a truthy `generation` that is not an object (Node's `in` throws), a `price` present and neither null nor a finite number (Math.max coerces it) |
+| `active-sales-value` | an end that is not an integer millisecond, a `discountType` superjson writes otherwise than the writer here |
+
+A failed lookup is an error (`error` hand-back), as Node's is a 500.
+
+### 28.3 Flags and settings
+
+`FEED_GO_SERVE_ACTIVE_SALES` (default off). Every env name of this route starts `FEED_GO_ACTIVE_SALES_`
+or is that switch (the deletion clock's `active-sales` label). The route shares the serve slots,
+`FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and `active-sales` is a
+`FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web client's Go transport (Flipt
+`feed-go-transport-active-sales`) and an exact-path edge route send `/api/trpc-go/model.getActiveSales`
+here; nothing in this change does.
+
+### 28.4 Parity evidence and known divergences
+
+`testdata/golden/active-sales/` (written by `gen-active-sales.mjs`) holds per fixture the instant, the
+cache entries (packed as Node writes them), the lookup statement (text, arguments, rows) and Node's
+answer as superjson and devalue: every id cached (a duplicate, ids out of order, a notFound marker, a
+window not started, one ending exactly now, a percent and a fixed sale compared at the price), misses
+looked up (a debounce marker, two versions under one sale), gatePrices' shapes (a free generation
+grant, a generation price alone, no price, a fixed amount above the price, a floored percent, a null
+download price), equal discounts, and no ids.
+`src/server/services/__tests__/active-sales.feed-go-golden.test.ts` runs the real service over the same
+entries and rows at the same instant and requires the same statement and bytes; `TestActiveSalesGolden`
+requires the same of this route (for a viewer and a moderator); `TestIntegrationLookup` runs the
+statement on Postgres.
+
+Known divergences, each accepted:
+
+- **No write-back.** A miss served here is looked up and not cached, so with Node answering none of
+  these calls the cache would empty within ten minutes and every call would send the lookup (one
+  statement per call over its misses; its execution time is flat in the id count, src/server/schema/
+  model-sale.schema.ts). While Node still answers part of the traffic its fills keep the shared entries
+  warm. Read the replica's statement rate before the switch serves most of the traffic; a write-back
+  (Node's `{ ...entry, cachedAt }` EX 60 and the notFound marker EX 600 NX) is its own switch when needed;
+- an id with an unreadable entry, or every id after a failed read, is looked up alone here, where Node's
+  degraded fetch looks up every id of the call (the same rows either way, unless the cache is stale);
+- a sale's edge: the answer is computed at this service's instant, Node's at its own, so a request within
+  clock skew of a sale's start or end can differ;
+- superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
+  (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.

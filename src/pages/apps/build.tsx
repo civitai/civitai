@@ -3,7 +3,7 @@ import { IconSparkles } from '@tabler/icons-react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
-import { AppLayout } from '~/components/AppLayout/AppLayout';
+import { AppLayout, useCollapseSubnavWhenHidden } from '~/components/AppLayout/AppLayout';
 import { Page } from '~/components/AppLayout/Page';
 import { AppAssistantWorkspaceSkeleton } from '~/components/Apps/AppAssistant/AppAssistantWorkspaceSkeleton';
 import { AppsPageLayout } from '~/components/Apps/AppsPageLayout';
@@ -129,6 +129,12 @@ export default function AppsBuildPage(props: AppsBuildPageProps) {
   const isAuthor = currentUser
     ? isAppDeveloper(currentUser, { appBlocksAuthor: features.appBlocksAuthor })
     : false;
+  // The author's app list, in place of the assistant view's workspace.
+  const showApps = isAuthor && router.query.view === APPS_BUILD_APPS_VIEW;
+  // The workspace is sized to fill the screen, so the page never scrolls, and a subnav hidden by a
+  // scroll inside it would never come back: it collapses instead, and the workspace grows into its
+  // space. Not the app list, which scrolls and would jump.
+  useCollapseSubnavWhenHidden(props.mode === 'assistant' && !showApps);
 
   if (props.mode === 'request') {
     // The shared layout, like every /apps page. Its rail follows the viewer's own flags: an
@@ -149,7 +155,6 @@ export default function AppsBuildPage(props: AppsBuildPageProps) {
     // The author's app list has no other route since `/apps/mine` redirects here, so the
     // assistant view must not hide it from them: the workspace's app switcher links it
     // ("All builds"), and the list view links back.
-    const showApps = isAuthor && router.query.view === APPS_BUILD_APPS_VIEW;
     const backToAssistant = showApps ? (
       <Button
         component={Link}

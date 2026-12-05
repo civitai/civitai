@@ -48,10 +48,14 @@ import type { Session } from '~/types/session';
  * (this file is imported by pages). A served prefetch is not a Node resolver call, so it is absent
  * from `civitai_app_ssr_prefetch_calls_total`.
  *
- * A plain query's prefetch (`prefetchQuery`: today `user.getCreator`, DESIGN.md §26.5) takes the same
+ * A plain query's prefetch (`prefetchQuery`: `user.getCreator`, DESIGN.md §26.5, and
+ * `hiddenPreferences.getHidden`, §27) takes the same
  * serving path to `/internal/serve/<procedure>`, each procedure behind a default-off Flipt flag of its
- * own (SSR_QUERY_PROCEDURES), with no parity sample and no bot-cache skip: feed-go serves only answers
- * that are the same for every viewer it serves.
+ * own (SSR_QUERY_PROCEDURES), with no parity sample and no bot-cache skip. A bot-cache candidate is
+ * signed out, and feed-go answers it exactly what Node's resolver would put into that render: the same
+ * answer for every non-moderator (`user.getCreator`), or the signed-out viewer's
+ * (`hiddenPreferences.getHidden`, which also sends the page's viewer so feed-go hands back when it reads
+ * the session differently: `assertViewer`).
  *
  * 🔴 The forwarded session cookie is a bearer credential: `FEED_GO_SHADOW_URL` must be feed-go's
  * in-cluster internal listener, never a public hostname.
@@ -70,6 +74,7 @@ export const FEED_GO_SSR_SERVE_INFINITE_PATH = `${FEED_GO_SSR_SERVE_PATH_PREFIX}
  */
 export const SSR_QUERY_PROCEDURES = {
   'user.getCreator': FLIPT_FEATURE_FLAGS.FEED_GO_SSR_PREFETCH_USER_CREATOR,
+  'hiddenPreferences.getHidden': FLIPT_FEATURE_FLAGS.FEED_GO_SSR_PREFETCH_HIDDEN_PREFS,
 } as const;
 export type SsrQueryProcedure = keyof typeof SSR_QUERY_PROCEDURES;
 
@@ -79,6 +84,11 @@ export function ssrServeUrl(infiniteUrl: string, procedure: string): string {
 }
 /** feed-go's answer header naming who answered (`go`: served; `node`: handed back). */
 export const FEED_GO_SERVED_BY_HEADER = 'x-feed-go-served';
+/**
+ * The page's own viewer, sent beside the forwarded headers on a procedure whose answer is the viewer's
+ * (`assertViewer`): the session's user id, or `anon`. Never read from the page request.
+ */
+export const FEED_GO_SSR_VIEWER_HEADER = 'x-feed-go-ssr-viewer';
 /** feed-go's hand-back reason header. */
 export const FEED_GO_HANDBACK_REASON_HEADER = 'x-feed-go-handback-reason';
 
@@ -182,6 +192,16 @@ export type SsrQueryHelper = {
 
 export type PrefetchQueryArgs<TInput> = {
   procedure: SsrQueryProcedure;
+  /**
+   * Set when the page itself knows feed-go would not write Node's answer for this request (an answer
+   * shape feed-go does not model): Node's resolver, without asking, counted as `skipped_shape`.
+   */
+  skipShape?: boolean;
+  /**
+   * Send the page's viewer (FEED_GO_SSR_VIEWER_HEADER: the session's user id, or `anon`): for a
+   * procedure whose answer is the viewer's own, feed-go hands back when it reads the session otherwise.
+   */
+  assertViewer?: boolean;
   /** The page's helpers' query client, where `dehydrateSsgState` reads the query. */
   queryClient: { prefetchQuery(options: never): Promise<void> };
   helper: SsrQueryHelper;
@@ -393,18 +413,26 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
    * `queryOptions` for the same input and fetched by the same `queryClient.prefetchQuery`, so the key,
    * the cached value and the dehydrate step are the helper's; only its `queryFn` asks feed-go first.
    * Every way out that is not a served answer runs Node's resolver (see the module doc). No parity
-   * sample and no bot-cache skip: feed-go serves only answers that are the same for every viewer it
-   * serves. Resolves when the query has settled; never rejects for a feed-go failure.
+   * sample and no bot-cache skip (see the module doc). With `assertViewer`, the page's own viewer (its
+   * user id, or `anon`) is sent as FEED_GO_SSR_VIEWER_HEADER, so a procedure whose answer is the
+   * viewer's own is handed back when feed-go resolves the session differently. Resolves when the query
+   * has settled; never rejects for a feed-go failure.
    */
   async function prefetchQuery<TInput>({
     procedure,
+    skipShape,
+    assertViewer,
     queryClient,
     helper,
     req,
     session,
     input,
   }: PrefetchQueryArgs<TInput>): Promise<void> {
-    const plain = () => helper.prefetch(input as never);
+    // An undefined input is not passed at all, exactly as the page's `prefetch()` call.
+    const plain = () =>
+      input === undefined
+        ? (helper.prefetch as () => Promise<void>)()
+        : helper.prefetch(input as never);
     if (!config.url) return plain();
     const note = (outcome: FeedGoSsrPrefetchOutcome, reason?: string) =>
       record(outcome, req, reason, procedure);
@@ -419,14 +447,19 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
         note('skipped_credential');
         return plain();
       }
+      if (skipShape) {
+        note('skipped_shape');
+        return plain();
+      }
       if (!queryEnabled(procedure, ssrRolloutEntityId(session, random))) {
         note('flag_off');
         return plain();
       }
       options = helper.queryOptions(input as never);
       url = ssrServeUrl(config.url, procedure);
-      // The raw tRPC `input` as the web client sends it (feed-go's trpc.ParseInput reads this).
-      rawInput = JSON.stringify(superjson.serialize(input));
+      // The raw tRPC `input` as the web client sends it (feed-go's trpc.ParseInput reads this); none
+      // for a procedure called without one (an empty `input`, as tRPC reads an absent one).
+      rawInput = input === undefined ? '' : JSON.stringify(superjson.serialize(input));
     } catch {
       return plain();
     }
@@ -442,12 +475,12 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
       inFlight++;
       let answer: FeedGoSsrAnswer;
       try {
-        answer = await ask(
-          JSON.stringify({ input: rawInput, headers: pickShadowHeaders(forwarded) }),
-          req,
-          url,
-          procedure
-        );
+        const headers = pickShadowHeaders(forwarded);
+        if (assertViewer) {
+          const id = session?.user?.id;
+          headers[FEED_GO_SSR_VIEWER_HEADER] = id != null ? String(id) : 'anon';
+        }
+        answer = await ask(JSON.stringify({ input: rawInput, headers }), req, url, procedure);
       } finally {
         inFlight--;
       }
@@ -465,7 +498,31 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
     );
   }
 
-  return { prefetchImageInfinite, prefetchQuery, ask, inFlight: () => inFlight };
+  /**
+   * `hiddenPreferences.getHidden` (prefetchHiddenPreferencesForSsr): the compact shape gated on the
+   * request's own `features` (`skipped_shape`), and the page's viewer always sent (`assertViewer`).
+   */
+  function prefetchHiddenPreferences(args: PrefetchHiddenPreferencesArgs): Promise<void> {
+    if (!args.ssg) return Promise.resolve();
+    return prefetchQuery({
+      procedure: 'hiddenPreferences.getHidden',
+      skipShape: !!args.features?.hiddenPrefsCompact,
+      assertViewer: true,
+      queryClient: args.ssg.queryClient,
+      helper: args.ssg.hiddenPreferences.getHidden,
+      req: args.req,
+      session: args.session,
+      input: undefined,
+    });
+  }
+
+  return {
+    prefetchImageInfinite,
+    prefetchQuery,
+    prefetchHiddenPreferences,
+    ask,
+    inFlight: () => inFlight,
+  };
 }
 
 export type FeedGoSsrPrefetch = ReturnType<typeof createFeedGoSsrPrefetch>;
@@ -518,6 +575,36 @@ export function prefetchImageInfiniteForSsr<TInput>(
   args: PrefetchImageInfiniteArgs<TInput>
 ): Promise<void> {
   return getInstance().prefetchImageInfinite(args);
+}
+
+/** The page helpers a `hiddenPreferences.getHidden` prefetch uses: the helper and its query client. */
+export type SsrHiddenPreferencesHelpers = {
+  queryClient: PrefetchQueryArgs<unknown>['queryClient'];
+  hiddenPreferences: { getHidden: SsrQueryHelper };
+};
+
+/** A page's `hiddenPreferences.getHidden` prefetch (prefetchHiddenPreferencesForSsr). */
+export type PrefetchHiddenPreferencesArgs = {
+  ssg: SsrHiddenPreferencesHelpers | undefined | null;
+  req: SsrPrefetchRequest;
+  session?: Pick<Session, 'user'> | null;
+  /** The request's evaluated flags (the object the procedure's context reads). */
+  features: { hiddenPrefsCompact?: boolean } | null | undefined;
+};
+
+/**
+ * A page's `hiddenPreferences.getHidden` prefetch: `ssg.hiddenPreferences.getHidden.prefetch()`, or the
+ * same query answered by feed-go behind `feed-go-ssr-prefetch-hidden-prefs` (default off: exactly
+ * `prefetch`). No `ssg` (a page whose helpers are not built): nothing, as `ssg?.…prefetch()` does.
+ *
+ * `features` are the request's evaluated flags, the same object the procedure's own context reads: with
+ * `hiddenPrefsCompact` on, Node answers the compact shape, which feed-go does not write, so the page
+ * runs Node's resolver without asking (`skipped_shape`). feed-go reads no flag of its own for this.
+ */
+export function prefetchHiddenPreferencesForSsr(
+  args: PrefetchHiddenPreferencesArgs
+): Promise<void> {
+  return getInstance().prefetchHiddenPreferences(args);
 }
 
 /** The page helpers a `user.getCreator` prefetch uses: the helper and its query client. */
