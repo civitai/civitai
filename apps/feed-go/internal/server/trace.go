@@ -145,6 +145,8 @@ func PublicEndpoint(path string) string {
 		return EndpointDonationGoal
 	case ProcedurePlacementSpace:
 		return EndpointPlacementSpace
+	case ProcedureCheckNotifications:
+		return EndpointCheckNotifications
 	case ProcedureGenerationData:
 		return EndpointGenerationData
 	}

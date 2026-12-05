@@ -13,7 +13,7 @@ import (
 )
 
 // ProcedureGenerationData is the tRPC procedure served on the public route only with
-// Server.ServeGenerationData (FEED_GO_SERVE_GENERATION_DATA, default off; DESIGN.md §35). It has no
+// Server.ServeGenerationData (FEED_GO_SERVE_GENERATION_DATA, default off; DESIGN.md §36). It has no
 // shadow. It is in the web client's NEVER_BATCH_PROCEDURES, so it arrives as an unbatched GET.
 const ProcedureGenerationData = "image.getGenerationData"
 

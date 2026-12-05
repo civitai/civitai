@@ -1,8 +1,11 @@
 package config
 
 import (
+	"io/fs"
 	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -536,7 +539,7 @@ func TestLoadServeDonationGoalDefaultsOff(t *testing.T) {
 	}
 }
 
-// FEED_GO_SERVE_GENERATION_DATA is off unless set to a true value (DESIGN.md §35).
+// FEED_GO_SERVE_GENERATION_DATA is off unless set to a true value (DESIGN.md §36).
 func TestLoadServeGenerationDataDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
 		t.Setenv(k, "x://"+k)
@@ -567,6 +570,90 @@ func TestLoadServeActiveSalesDefaultsOff(t *testing.T) {
 		if c.ServeActiveSales != want {
 			t.Errorf("FEED_GO_SERVE_ACTIVE_SALES=%q -> %v, want %v", in, c.ServeActiveSales, want)
 		}
+	}
+}
+
+// FEED_GO_SERVE_CHECK_NOTIFICATIONS is off unless set to a true value (DESIGN.md §35).
+func TestLoadServeCheckNotificationsDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_CHECK_NOTIFICATIONS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeCheckNotifications != want {
+			t.Errorf("FEED_GO_SERVE_CHECK_NOTIFICATIONS=%q -> %v, want %v", in, c.ServeCheckNotifications, want)
+		}
+	}
+}
+
+// NOTIFICATIONS_ENDPOINT and NOTIFICATIONS_TOKEN are read under the Node app's names, as they are; unset
+// they are empty (the route is then unconfigured, never a default endpoint).
+func TestLoadNotificationsEndpointAndToken(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("NOTIFICATIONS_ENDPOINT", "")
+	t.Setenv("NOTIFICATIONS_TOKEN", "")
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.NotificationsEndpoint != "" || c.NotificationsToken != "" {
+		t.Errorf("unset: endpoint %q, token set %v; want both empty", c.NotificationsEndpoint, c.NotificationsToken != "")
+	}
+	t.Setenv("NOTIFICATIONS_ENDPOINT", "http://notifications.test/")
+	t.Setenv("NOTIFICATIONS_TOKEN", "tok-1")
+	if c, err = Load(); err != nil {
+		t.Fatal(err)
+	}
+	if c.NotificationsEndpoint != "http://notifications.test/" || c.NotificationsToken != "tok-1" {
+		t.Errorf("set: endpoint %q, token %q; want them as they are", c.NotificationsEndpoint, c.NotificationsToken)
+	}
+}
+
+// NOTIFICATIONS_TOKEN (the notification service's shared producer token, which can write) has one
+// reader: main.go hands it to checknotifications.NewCountClient, whose client only ever sends the
+// count. A new reader of Config.NotificationsToken anywhere in the module, or the wiring moved, fails
+// here: decide it may hold the token first, then list it.
+func TestNotificationsTokenReadersLedger(t *testing.T) {
+	root := filepath.Join("..", "..") // the feed-go module
+	reader := regexp.MustCompile(`\.NotificationsToken\b`)
+	got := map[string]int{}
+	files := 0
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && (d.Name() == "testdata" || d.Name() == "vendor") {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		b, err := os.ReadFile(path) //nolint:gosec // G304: a Go source file of this module, from WalkDir
+		if err != nil {
+			return err
+		}
+		files++
+		if n := len(reader.FindAll(b, -1)); n > 0 {
+			rel, _ := filepath.Rel(root, path)
+			got[filepath.ToSlash(rel)] = n
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Positive control: the walk saw the module.
+	if files < 50 {
+		t.Fatalf("walked %d Go files under %s, want the module", files, root)
+	}
+	if want := map[string]int{"cmd/feed-go/main.go": 1}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Config.NotificationsToken readers %v, want %v (the count client's wiring only)", got, want)
 	}
 }
 

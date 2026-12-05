@@ -6,7 +6,7 @@
 // (viewerCanSeeImageMedia) from that row, reads the image-resources cache Node reads
 // (imageResourcesCache), the image's generation fields with Node's own statement
 // (getImageGenerationFields) and, where the viewer is served a model's other face, the models' faces
-// with Node's statement (listModelFaces). It writes nothing. DESIGN.md §35.
+// with Node's statement (listModelFaces). It writes nothing. DESIGN.md §36.
 //
 // Every shape it does not model is handed back by name, so Node answers it: the on-site generations
 // (their displayKeys run the generation graph), ComfyUI meta, an external source, recorded source

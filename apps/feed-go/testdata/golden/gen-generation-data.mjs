@@ -1,6 +1,6 @@
 // Generates generation-data/: Node's answer to `image.getGenerationData` (assertGenerationDataAccess, then
 // getImageGenerationData, src/server/services/image.service.ts) for a signed-in session that is not a
-// moderator, the statements it sends and the cache entries it reads, per fixture (DESIGN.md §35).
+// moderator, the statements it sends and the cache entries it reads, per fixture (DESIGN.md §36).
 //
 // What is real Node code and what is transcribed:
 //   - real: msgpackr's module-level `pack` (the image-resources entry and the hidden-preferences field, as

@@ -27,6 +27,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/apipolicy"
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
+	"github.com/civitai/civitai/apps/feed-go/internal/checknotifications"
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/commentv3"
 	"github.com/civitai/civitai/apps/feed-go/internal/config"
@@ -519,6 +520,19 @@ type Server struct {
 	// the public route. Off, every request there is the `placement-space-off` fallback (proxied to the
 	// Node app) before anything is computed or a serve slot taken.
 	ServePlacementSpace bool
+	// CheckNotifications serves the public `user.checkNotifications` route with ServeCheckNotifications
+	// (checknotifications.go); nil (or no Notifications client or Replica) = every request there is the
+	// `check-notifications-unconfigured` fallback.
+	CheckNotifications *checknotifications.Deps
+	// ServeCheckNotifications is FEED_GO_SERVE_CHECK_NOTIFICATIONS (default off): compute
+	// `user.checkNotifications` on the public route. Off, every request there is the
+	// `check-notifications-off` fallback (proxied to the Node app) before anything is computed or a serve
+	// slot taken.
+	ServeCheckNotifications bool
+	// MysteryBoxReader and UserMenuV2Reader read the `mystery-box` and `user-menu-v2` flags per viewer
+	// (user.checkNotifications' box and prize counts); nil = every request there is handed back.
+	MysteryBoxReader UserFlagReader
+	UserMenuV2Reader UserFlagReader
 	// GenerationDataRoute serves the public `image.getGenerationData` route with ServeGenerationData
 	// (generationdata.go); nil (or no Cache, Replica or Prefs) = every request there is the
 	// `generation-data-unconfigured` fallback. Not GenerationData: that is the login flag's gate
@@ -923,6 +937,8 @@ type Server struct {
 	computeDonationGoalFn func(context.Context, *http.Request) (*computed, error)
 	// computePlacementSpaceFn replaces computePlacementSpace (tests only).
 	computePlacementSpaceFn func(context.Context, *http.Request) (*computed, error)
+	// computeCheckNotificationsFn replaces computeCheckNotifications (tests only).
+	computeCheckNotificationsFn func(context.Context, *http.Request) (*computed, error)
 	// computeGenerationDataFn replaces computeGenerationData (tests only).
 	computeGenerationDataFn func(context.Context, *http.Request) (*computed, error)
 	// computeHiddenPrefsFn replaces computeHiddenPrefs (tests only).

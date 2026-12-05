@@ -1,5 +1,5 @@
 /**
- * The feed-go port of `image.getGenerationData` (apps/feed-go, DESIGN.md §35) is held to the fixtures in
+ * The feed-go port of `image.getGenerationData` (apps/feed-go, DESIGN.md §36) is held to the fixtures in
  * apps/feed-go/testdata/golden/generation-data: the statements the procedure sends (the image's
  * visibility, its generation fields, the models' faces), the cache entries and blocked-by list it reads,
  * and the answer it gives (or the NOT_FOUND it throws) for a signed-in session that is not a moderator.

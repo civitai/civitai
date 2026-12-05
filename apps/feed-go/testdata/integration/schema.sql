@@ -453,7 +453,10 @@ CREATE TABLE "CollectionItem" (
   note           text,
   "addedById"    integer,
   status         "CollectionItemStatus" NOT NULL DEFAULT 'ACCEPTED',
-  "tagId"        integer
+  "tagId"        integer,
+  -- source: user.checkNotifications' pending review count (internal/checknotifications/sql.go).
+  "postId"       integer,
+  "articleId"    integer
 );
 
 CREATE TABLE "CollectionContributor" (
@@ -604,7 +607,9 @@ CREATE TABLE "Article" (
   ingestion     "ArticleIngestionStatus" NOT NULL DEFAULT 'Pending',
   "userId"      integer NOT NULL,
   availability  "Availability" NOT NULL DEFAULT 'Public',
-  status        "ArticleStatus" NOT NULL DEFAULT 'Draft'
+  status        "ArticleStatus" NOT NULL DEFAULT 'Draft',
+  -- source: user.checkNotifications' pending review count (internal/checknotifications/sql.go).
+  "nsfwLevel"   integer NOT NULL DEFAULT 0
 );
 
 CREATE TABLE "ImageConnection" (
@@ -671,4 +676,27 @@ CREATE TABLE "Donation" (
   "buzzTransactionId" text NOT NULL DEFAULT '',
   notes               text,
   "createdAt"         timestamp(3) NOT NULL DEFAULT now()
+);
+
+-- source: user.checkNotifications (internal/checknotifications): the held mystery boxes (HeldCountsSQL,
+-- DefinitionsSQL) and the unclaimed prizes (PrizesSQL). The app's other columns are not read.
+CREATE TABLE "ItemDefinition" (
+  id     integer PRIMARY KEY,
+  type   text NOT NULL,
+  status text NOT NULL DEFAULT 'draft',
+  params jsonb NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE "Item" (
+  id                 bigint PRIMARY KEY,
+  "itemDefinitionId" integer NOT NULL,
+  "holderType"       text NOT NULL,
+  "holderId"         integer NOT NULL
+);
+
+CREATE TABLE "Prize" (
+  id          integer PRIMARY KEY,
+  "userId"    integer NOT NULL,
+  "claimedAt" timestamp(3),
+  "voidedAt"  timestamp(3)
 );
