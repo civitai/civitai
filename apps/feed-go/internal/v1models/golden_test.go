@@ -272,7 +272,7 @@ func filterRows(maps []map[string]any, col string, ids map[int]bool) []map[strin
 var modelColumns = []string{
 	"id", "name", "sfwName", "coverImageId", "sfwCoverImageId", "description", "sfwDescription",
 	"allowNoCredit", "allowCommercialUse", "allowDerivatives", "allowDifferentLicense", "type", "minor",
-	"sfwOnly", "poi", "nsfw", "nsfwLevel", "status", "createdAt", "lastVersionAt", "publishedAt", "locked",
+	"sfwOnly", "poi", "nsfw", "nsfwLevel", "modelNsfwLevel", "status", "createdAt", "lastVersionAt", "publishedAt", "locked",
 	"meta", "mode", "availability", "rank", "userId", "cursorId",
 }
 
