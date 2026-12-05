@@ -99,12 +99,14 @@ const answer = z.union([
 ]);
 
 function callerOf(ctx: Context & { user: SessionUser }): Omit<RemixAppCaller, 'token'> {
+  const views = credentialViews(ctx);
   return {
     user: ctx.user,
     features: ctx.features,
     isGreenDomain: ctx.domain === 'green',
     isApiCaller: ctx.apiKeyId != null,
-    ownerView: credentialViews(ctx).asOwner,
+    ownerView: views.asOwner,
+    moderatorView: views.asModerator,
     track: ctx.track,
   };
 }

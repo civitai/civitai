@@ -1,16 +1,25 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type { BareNotification } from '~/server/notifications/base.notifications';
-import { populateNotificationDetails } from '~/server/notifications/detail-fetchers';
+import {
+  OFF_SITE_READER,
+  populateNotificationDetails,
+} from '~/server/notifications/detail-fetchers';
 import { getNotificationMessage } from '~/server/notifications/utils.notifications';
 
 const findMany = dbMock.dbRead.model.findMany;
 
-// What `Model` holds: model 7 has a .com face, model 8 does not.
+const stored = { name: 'Red title', type: 'LORA', sfwCoverImageId: null, meta: null };
+// What `Model` holds: model 7 has a .com face, model 8 does not, model 9 is mature with no face.
 const models = [
-  { id: 7, sfwName: 'Com title' },
-  { id: 8, sfwName: null },
+  { ...stored, id: 7, nsfw: false, nsfwLevel: 1, sfwName: 'Com title' },
+  { ...stored, id: 8, nsfw: false, nsfwLevel: 1, sfwName: null },
+  { ...stored, id: 9, nsfw: true, nsfwLevel: 28, sfwName: null },
+  // Mature, with a .com title but no .com cover, so not listed on .com.
+  { ...stored, id: 10, nsfw: true, nsfwLevel: 28, sfwName: 'Com title' },
 ];
+const COM = { site: 'com', showSfwFace: true } as const;
+const RED_MATURE = { site: 'red', showSfwFace: false } as const;
 
 function notification(type: string, details: Record<string, unknown>): BareNotification {
   return { id: 1, type, details };
@@ -19,26 +28,61 @@ function notification(type: string, details: Record<string, unknown>): BareNotif
 describe('model face on notifications', () => {
   beforeEach(() => {
     findMany.mockClear();
-    findMany.mockImplementation(
-      async ({ where }: { where: { id: { in: number[] }; sfwName?: { not: null } } }) => {
-        // As Prisma does: an int filter refuses a value that is not a number.
-        if (where.id.in.some((id) => typeof id !== 'number')) throw new Error('Invalid id');
-        return models.filter(
-          (model) => where.id.in.includes(model.id) && (!where.sfwName || model.sfwName !== null)
-        );
-      }
-    );
+    findMany.mockImplementation(async ({ where }: { where: { id: { in: number[] } } }) => {
+      // As Prisma does: an int filter refuses a value that is not a number.
+      if (where.id.in.some((id) => typeof id !== 'number')) throw new Error('Invalid id');
+      return models.filter(
+        (model) => where.id.in.includes(model.id) && (model.nsfw || model.sfwName !== null)
+      );
+    });
+    // Model 9's listed versions, newest first.
+    dbMock.dbRead.modelVersion.findMany.mockResolvedValue([
+      { id: 92, modelId: 9 },
+      { id: 91, modelId: 9 },
+    ] as never);
+  });
+
+  it.each([
+    ['new-model-version', { modelVersionId: 92, versionName: 'Red v2' }, 'V2'],
+    ['model-hash-fix', { versionId: 91, versionName: 'Red v1' }, 'LoRA on Civitai: V1'],
+    [
+      'model-version-unpublished',
+      { modelVersionId: 91, modelVersionName: 'Red v1', reason: 'other' },
+      'LoRA on Civitai - V1',
+    ],
+  ])(
+    'civitai.com names a mature model not listed there, and its version, neutrally in %s',
+    async (type, details, shown) => {
+      const n = notification(type, { modelId: 9, modelName: 'Red title', ...details });
+      await populateNotificationDetails([n], COM);
+
+      expect(getNotificationMessage(n)?.message).toContain(shown);
+      expect(getNotificationMessage(n)?.message).not.toContain('Red');
+    }
+  );
+
+  it('control: civitai.red keeps the stored names for a reader browsing mature content', async () => {
+    const n = notification('new-model-version', {
+      modelId: 9,
+      modelName: 'Red title',
+      modelVersionId: 92,
+      versionName: 'Red v2',
+    });
+    await populateNotificationDetails([n], RED_MATURE);
+
+    expect(n.details).toMatchObject({ modelName: 'Red title', versionName: 'Red v2' });
   });
 
   it.each([
     ['new-model-version', { modelId: 7, modelName: 'Red title', versionName: 'v2' }],
     ['featured-model', { modelId: 7, modelName: 'Red title' }],
     ['new-mention', { mentionedIn: 'model', modelId: 7, modelName: 'Red title', username: 'u' }],
+    ['model-text-scan-flagged', { modelId: 7, modelName: 'Red title', label: 'poi' }],
   ])(
     'renders the .com title in a %s notification for a reader who gets the face',
     async (type, details) => {
       const n = notification(type, details);
-      await populateNotificationDetails([n], { showSfwFace: true });
+      await populateNotificationDetails([n], COM);
 
       expect(getNotificationMessage(n)?.message).toContain('Com title');
       expect(getNotificationMessage(n)?.message).not.toContain('Red title');
@@ -51,25 +95,32 @@ describe('model face on notifications', () => {
       modelName: 'Plain',
       versionName: 'v1',
     });
-    await populateNotificationDetails([n], { showSfwFace: true });
+    await populateNotificationDetails([n], COM);
 
     expect(n.details.modelName).toBe('Plain');
   });
 
-  it('keeps the stored name for a reader who sees mature content', async () => {
+  it('keeps the stored name for a civitai.red reader who sees mature content', async () => {
     const n = notification('new-model-version', {
       modelId: 7,
       modelName: 'Red title',
       versionName: 'v2',
     });
-    await populateNotificationDetails([n], { showSfwFace: false });
+    await populateNotificationDetails([n], RED_MATURE);
 
     expect(n.details.modelName).toBe('Red title');
   });
 
+  // Email, push and the digest are read off-site, so they get .com's answer, owners included.
+  it('off-site, a mature model with a .com title it is not listed by is named neutrally', async () => {
+    const n = notification('featured-model', { modelId: 10, modelName: 'Red title' });
+    await populateNotificationDetails([n], OFF_SITE_READER);
+    expect(n.details.modelName).toBe('LoRA on Civitai');
+  });
+
   it('skips a modelId that is not a number instead of failing the page', async () => {
     const n = notification('featured-model', { modelId: '7', modelName: 'Red title' });
-    await populateNotificationDetails([n], { showSfwFace: true });
+    await populateNotificationDetails([n], COM);
 
     expect(n.details.modelName).toBe('Red title');
   });

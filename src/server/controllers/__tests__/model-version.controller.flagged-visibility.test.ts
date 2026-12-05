@@ -277,8 +277,12 @@ describe('the public sibling reads of a version', () => {
   // Every read of these rows goes through `dbRead.modelVersion.findMany` with an id list.
   const serveRows = (rows: ReturnType<typeof row>[]) => {
     dbMock.dbRead.modelVersion.findMany.mockImplementation(async (args: any) =>
-      rows.filter((r) => args.where.id.in.includes(r.id))
+      args.where.id
+        ? rows.filter((r) => args.where.id.in.includes(r.id))
+        : // The served-name read: a neutral model's listed versions, in display order.
+          rows.map((r) => ({ id: r.id, modelId: r.model.id }))
     );
+    dbMock.dbRead.model.findMany.mockResolvedValue([]);
     mockExistingIds.mockImplementation(async (_db: unknown, ids: number[]) =>
       rows.filter((r) => ids.includes(r.id)).map((r) => ({ id: r.id }))
     );
@@ -311,6 +315,30 @@ describe('the public sibling reads of a version', () => {
     (
       await getVersionsByIdsHandler({ input: { ids: [100, 101] }, ctx: ctxFor(viewer, credential) })
     ).map((v) => v.id);
+
+  it('modelVersion.getVersionsByIds names a mature model not listed on civitai.com neutrally', async () => {
+    serveRows([row(100), row(101)]);
+    dbMock.dbRead.model.findMany.mockResolvedValue([
+      {
+        id: 1,
+        name: 'm',
+        type: 'LORA',
+        nsfw: true,
+        nsfwLevel: 28,
+        sfwName: null,
+        sfwCoverImageId: null,
+        meta: null,
+      },
+    ] as never);
+    const versions = await getVersionsByIdsHandler({
+      input: { ids: [100, 101] },
+      ctx: ctxFor('anon'),
+    });
+    expect(versions.map((v) => [v.modelName, v.name])).toEqual([
+      ['LoRA on Civitai', 'V2'],
+      ['LoRA on Civitai', 'V1'],
+    ]);
+  });
 
   const STRATEGIES = [{ partnerId: 3 }];
   const PROMPTS = [{ name: 'p', prompt: 'a cat', index: 0, modelVersionId: 100 }];

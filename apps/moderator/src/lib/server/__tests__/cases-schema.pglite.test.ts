@@ -280,6 +280,161 @@ describe('cases/schema.sql', () => {
     await expect(seedCase()).resolves.toBeDefined(); // source 'import' is admitted again
   });
 
+  describe('case feed views', () => {
+    // The disclosure to the read-only role, as the case owners agreed it. Never the submitter, the
+    // parties, a target's url, an uploader or the content's hash.
+    const FEED_COLUMNS = {
+      case_feed_v: [
+        'id',
+        'public_ref',
+        'process_key',
+        'state',
+        'is_test',
+        'source',
+        'imported',
+        'minor_flag',
+        'received_at',
+        'warn_at',
+        'due_at',
+        'decided_at',
+        'restore_earliest_at',
+        'restore_latest_at',
+        'updated_at',
+      ],
+      case_target_feed_v: ['id', 'case_id', 'entity_type', 'entity_id', 'state', 'acted_at'],
+    };
+    const VIEWS = Object.keys(FEED_COLUMNS);
+
+    const VIEWS_QUERY = (() => {
+      const block = RAW.match(/-- Read back the feed views[^\n]*\n((?:-- {3}.*\n)+)/);
+      return block![1]
+        .split('\n')
+        .map((l) => l.replace(/^-- {3}/, ''))
+        .join('\n');
+    })();
+    const viewsReadBack = async () =>
+      (await db.query<unknown[]>(VIEWS_QUERY, [], { rowMode: 'array' })).rows[0].map((v) =>
+        typeof v === 'bigint' ? Number(v) : v
+      );
+
+    /** Run `sql` as the read-only role, as an agent on that login would. */
+    const asRo = async <T>(sql: string) => {
+      await db.exec('SET ROLE internal_tools_ro');
+      try {
+        return (await db.query<T>(sql)).rows;
+      } finally {
+        await db.exec('RESET ROLE');
+      }
+    };
+
+    beforeEach(async () => {
+      await db.exec(`CREATE ROLE internal_tools_ro`);
+      await db.exec(DDL);
+    });
+
+    it('expose exactly the agreed columns', async () => {
+      const { rows } = await db.query<{ table_name: string; column_name: string }>(
+        `SELECT table_name, column_name FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = ANY($1)`,
+        [VIEWS]
+      );
+      const actual = Object.fromEntries(
+        VIEWS.map((v) => [
+          v,
+          rows
+            .filter((r) => r.table_name === v)
+            .map((r) => r.column_name)
+            .sort(),
+        ])
+      );
+      expect(actual).toEqual(
+        Object.fromEntries(Object.entries(FEED_COLUMNS).map(([v, c]) => [v, [...c].sort()]))
+      );
+    });
+
+    it('let the read-only role read case state, and not the tables behind it', async () => {
+      const caseId = await seedCase('TD-26-FEEDAA');
+      await db.query(
+        `INSERT INTO case_target (case_id, url, entity_type, entity_id, uploader_user_id, p_hash)
+         VALUES ($1, 'https://example.test/i/1', 'Image', 1, 2, 'ph')`,
+        [caseId]
+      );
+      expect(await asRo(`SELECT public_ref, state, imported FROM case_feed_v`)).toEqual([
+        { public_ref: 'TD-26-FEEDAA', state: 'Open', imported: false },
+      ]);
+      expect(await asRo(`SELECT entity_type, entity_id FROM case_target_feed_v`)).toEqual([
+        { entity_type: 'Image', entity_id: 1 },
+      ]);
+      await expect(asRo(`SELECT 1 FROM case_record`)).rejects.toThrow(/permission denied/);
+      await expect(asRo(`SELECT 1 FROM case_target`)).rejects.toThrow(/permission denied/);
+      expect(await lockdown()).toBe('ok');
+      // PGlite connects as postgres, so `owned` reads 0 here and 2 under internal_tools.
+      expect(await viewsReadBack()).toEqual([true, 0]);
+    });
+
+    it('do not let the read-only role write through them', async () => {
+      await seedCase();
+      await expect(asRo(`UPDATE case_feed_v SET state = 'Closed'`)).rejects.toThrow(
+        /permission denied/
+      );
+      await expect(asRo(`DELETE FROM case_target_feed_v`)).rejects.toThrow(/permission denied/);
+    });
+
+    it('keep their grant on a re-run, and a re-run removes a write grant on one', async () => {
+      await db.exec(`GRANT UPDATE ON case_feed_v TO internal_tools_ro`);
+      expect((await headerReadBack())[3]).toBe(false);
+      await db.exec(DDL);
+      expect((await headerReadBack())[3]).toBe(true);
+      expect((await viewsReadBack())[0]).toBe(true);
+      await expect(asRo(`SELECT count(*) FROM case_feed_v`)).resolves.toHaveLength(1);
+    });
+
+    // Both views are auto-updatable: a write grant on one writes the closed table behind it.
+    it.each([
+      ['to the role', `GRANT UPDATE ON case_feed_v TO internal_tools_ro`],
+      ['to PUBLIC', `GRANT DELETE ON case_target_feed_v TO PUBLIC`],
+      [
+        'through SET ROLE',
+        `CREATE ROLE writers; GRANT INSERT ON case_target_feed_v TO writers;
+         GRANT writers TO internal_tools_ro WITH INHERIT FALSE`,
+      ],
+    ])('report a write grant on one made %s as open', async (_, grant) => {
+      expect(await lockdown()).toBe('ok');
+      await db.exec(grant);
+      expect(await lockdown()).toBe('open');
+      expect((await headerReadBack())[3]).toBe(false);
+    });
+
+    it('the views read-back reports a missing grant', async () => {
+      await db.exec(`REVOKE SELECT ON case_target_feed_v FROM internal_tools_ro`);
+      expect(await viewsReadBack()).toEqual([false, 0]);
+    });
+
+    it('stop a re-run, naming the view, when another role owns one', async () => {
+      await db.exec(
+        `CREATE ROLE someone_else; ALTER VIEW case_target_feed_v OWNER TO someone_else`
+      );
+      await expect(db.exec(DDL)).rejects.toThrow(/case_target_feed_v \(someone_else\)/);
+    });
+
+    it('do not open the lockdown before the re-run creates them', async () => {
+      await db.exec(`DROP VIEW case_feed_v, case_target_feed_v`);
+      expect(await lockdown()).toBe('ok');
+      expect((await headerReadBack())[3]).toBe(true);
+    });
+
+    it('give PUBLIC nothing, and a re-run takes back a grant made since', async () => {
+      await db.exec(`GRANT SELECT ON case_feed_v, case_target_feed_v TO PUBLIC`);
+      await db.exec(DDL);
+      const { rows } = await db.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM unnest($1::text[]) v
+         WHERE has_table_privilege('public', v, 'SELECT')`,
+        [VIEWS]
+      );
+      expect(rows[0].n).toBe(0);
+    });
+  });
+
   // The read-back in the header is what an applier runs in production; run it here, as written.
   it("the header's read-back tells an unapplied database from an applied one", async () => {
     await db.exec(`CREATE ROLE internal_tools_ro`);

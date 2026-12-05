@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { ModelStatus } from '~/shared/utils/prisma/enums';
 
 type Viewer = { id: number; isModerator?: boolean | null } | null | undefined;
@@ -27,3 +28,11 @@ export const canViewModelVersionStatus = ({
   (modelStatus === ModelStatus.Published &&
     versionStatus === ModelStatus.Published &&
     (!publishedAt || publishedAt <= now));
+
+/** `canViewModelVersionStatus` for a viewer who is neither owner nor moderator, as a query. */
+export const publicModelVersionWhere = (now = new Date()) =>
+  ({
+    status: ModelStatus.Published,
+    model: { status: ModelStatus.Published },
+    OR: [{ publishedAt: null }, { publishedAt: { lte: now } }],
+  } satisfies Prisma.ModelVersionWhereInput);

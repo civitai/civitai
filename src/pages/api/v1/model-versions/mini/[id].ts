@@ -35,7 +35,8 @@ import { getConsumerBlobId, shouldRefreshBlobUrl } from '~/shared/orchestrator/b
 import { getEpochJobAndFileName, getPrimaryFile } from '~/server/utils/model-helpers';
 import { getGenerationFile } from '~/server/utils/resource-air';
 import { getBaseUrl } from '~/server/utils/url-helpers';
-import { getDownloadFilename } from '~/server/services/file.service';
+import { resolveModelFileName, servedModelFileName } from '~/utils/model-file-naming';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 import { safeDecodeURIComponent } from '~/utils/string-helpers';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import type {
@@ -59,12 +60,12 @@ import {
 } from '~/server/utils/mini-moderation-state';
 import { stringifyAIR } from '~/shared/utils/air';
 import { Flags } from '~/shared/utils/flags';
-import { apiBrowsingLevel } from '~/server/utils/browsing-level';
+import { apiBrowsingLevel, downloadNameShowsSfwFace } from '~/server/utils/browsing-level';
 import {
   allBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
-import { resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import { apiModelFaceSite, servedVersionName, showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { UserFlag } from '~/shared/constants/user-flags.constants';
 import { isCreatorTipEligible } from '~/shared/utils/creator-tip';
 import { isEvictable } from '~/shared/constants/model-version-flags.constants';
@@ -155,6 +156,7 @@ type VersionRow = {
   ownerBannedAt: Date | null;
   nsfwLevel: number;
   sfwName: string | null;
+  modelNsfw: boolean;
   modelDeletedAt: Date | null;
 };
 type FileRow = {
@@ -236,6 +238,7 @@ async function handler(
       m."deletedAt" AS "modelDeletedAt",
       mv."nsfwLevel",
       m."sfwName",
+      m.nsfw AS "modelNsfw",
       pa."endsAt" AS "earlyAccessEndsAt",
       mv."requireAuth",
       mv."usageControl",
@@ -353,11 +356,11 @@ async function handler(
     }
   }
 
-  // Above SFW, unrated, or with a civitai.com name, the answer depends on the caller's region, which
-  // the shared cache does not key on.
+  // Above SFW, unrated, with a civitai.com name or on a mature model, the answer depends on the
+  // caller's region, which the shared cache does not key on.
   const withinSfw =
     !!modelVersion.nsfwLevel && Flags.hasFlag(sfwBrowsingLevelsFlag, modelVersion.nsfwLevel);
-  if (!withinSfw || modelVersion.sfwName != null)
+  if (!withinSfw || modelVersion.sfwName != null || modelVersion.modelNsfw)
     res.setHeader('Cache-Control', 'private, no-store');
   // A restricted region is served the levels /api/v1/model-versions/[id] serves it (unrated fails
   // closed), with the civitai.com name. The orchestrator, on its verified service token, is exempt:
@@ -368,10 +371,23 @@ async function handler(
     !Flags.intersects(modelVersion.nsfwLevel, servedLevel)
   )
     return modelNotFound(res);
-  const modelName = resolveModelFace(
-    { name: modelVersion.modelName, sfwName: modelVersion.sfwName },
-    showsSfwFace(servedLevel)
-  ).name;
+  const showSfwFace = showsSfwFace(servedLevel);
+  const served = await getServedModelNames(
+    [modelVersion.modelId],
+    apiModelFaceSite(showSfwFace),
+    showSfwFace
+  );
+  const modelName = served.models.get(modelVersion.modelId) ?? modelVersion.modelName;
+  // Named as the download route names it for this request.
+  const fileShowSfwFace = downloadNameShowsSfwFace(req);
+  const fileServed =
+    fileShowSfwFace === showSfwFace
+      ? served
+      : await getServedModelNames(
+          [modelVersion.modelId],
+          apiModelFaceSite(fileShowSfwFace),
+          fileShowSfwFace
+        );
 
   const files = await dbWrite.$queryRaw<FileRow[]>`
     SELECT 
@@ -850,10 +866,22 @@ async function handler(
       : undefined;
 
   const includeModeration = receivesMiniModeration(req, user);
+  const fileNaming = {
+    modelId: modelVersion.modelId,
+    model: { name: modelVersion.modelName, type: modelVersion.type },
+    modelVersion: { name: modelVersion.versionName, trainedWords: modelVersion.trainedWords },
+    file: targetFile,
+    versionFiles: files,
+  };
   const data = {
     air,
     defaultFileId: getGenerationFile(files)?.id ?? null,
-    versionName: modelVersion.versionName,
+    versionName: servedVersionName(
+      served,
+      modelVersion.modelId,
+      modelVersion.id,
+      modelVersion.versionName
+    ),
     modelName,
     userId: modelVersion.modelUserId,
     baseModel: modelVersion.baseModel,
@@ -861,14 +889,10 @@ async function handler(
     publishedAt: modelVersion.publishedAt,
     size: targetFile.sizeKB, // nullable
     fileType: targetFile.type,
-    // Same name the download route serves, not the stored targetFile.name.
+    // A viewer gets the name the download route serves under its face. The orchestrator is not a
+    // viewer, and neutral names repeat across models, so it keeps the stored-name download name.
     fileName: safeDecodeURIComponent(
-      getDownloadFilename({
-        model: { name: modelVersion.modelName, type: modelVersion.type },
-        modelVersion: { name: modelVersion.versionName, trainedWords: modelVersion.trainedWords },
-        file: targetFile,
-        versionFiles: files,
-      })
+      orchestrator ? resolveModelFileName(fileNaming) : servedModelFileName(fileNaming, fileServed)
     ),
     // nullable - hashes (all available hash types)
     hashes: targetFile.hashes,
