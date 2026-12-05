@@ -236,6 +236,22 @@ describe.skipIf(process.platform === 'win32')('minor-embed end to end', () => {
     expect(h.calls).toHaveLength(0);
   }, 60_000);
 
+  it('stops a re-send that would pass --max-steps with exit 5, the ids left pending', async () => {
+    let posts = 0;
+    const h = await harness((req, res) => {
+      if (req.method === 'GET') return json(res, 404, {});
+      posts++;
+      json(res, 200, { id: `wf-${posts}`, status: 'processing' });
+    });
+    const out = join(h.dir, 'vectors');
+    const [status, stderr] = await h.run(out, '11', PROD_IMAGE_BASE, ['--max-steps', '1']);
+    expect(stderr).toContain('cap reached: re-send would pass 1. STOPPED: 1 ids left pending');
+    expect(status).toBe(5);
+    expect(posts).toBe(1);
+    expect(JSON.parse(readFileSync(join(out, 'sent.json'), 'utf8'))).toEqual({ sent: 1 });
+    expect(readFileSync(join(out, 'failed.csv'), 'utf8')).toBe('imageId,status\n11,pending\n');
+  }, 60_000);
+
   // Desk, 2026-12-04: every diag step failed because the base had no path segment, so the url skipped the
   // orchestrator's media cache and the worker's raw fetch 404'd. Such a base must send nothing.
   it('refuses an image base without its path segment before sending or counting anything', async () => {

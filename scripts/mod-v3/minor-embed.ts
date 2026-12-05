@@ -8,16 +8,20 @@
  *   pnpm exec tsx scripts/mod-v3/minor-embed.ts --sets <dir>/sets.csv --out <dir>/vectors \
  *     (--token-env <NAME> | --client-env <ID_NAME>,<SECRET_NAME> --token-url <url> --resource <uri>) \
  *     --max-steps N [--steps 32] [--sleep-ms 1000] [--wait-s 60] [--dry-run] [--only-sets eval,train --expect-ids N] [--only-ids a,b]
+ *     [--resend-pending]
  *
  * --client-env mints client_credentials tokens itself and re-mints before expiry; the secret is read from the env.
  * A failed mint before a batch stops the run (exit 1) with nothing marked; a failed re-mint while polling, or any
- * 401, stops it with that batch's ids left `pending` (never re-sent).
+ * 401, stops it with that batch's ids left `pending`.
  *
  * --only-sets embeds only the rows of those sets; --expect-ids refuses to start unless the list holds exactly N ids.
  * --only-ids a,b sends only those ids (each must be on the list), for a probe on chosen images.
  *
- * --max-steps is the cost cap over every run (sent.json): reaching it stops with exit 5. A later run resumes from
- * ids.i32 and never re-sends an id it marked pending, so a batch lost to a crash is not paid for twice.
+ * --max-steps is the cost cap over every run (sent.json): reaching it, re-sends included, stops with exit 5. A later
+ * run resumes from ids.i32 and skips every id with a failed.csv row. A batch lost between polls is re-sent once in
+ * the run; a second loss stops with exit 7, its ids left pending.
+ * --resend-pending re-sends every id whose rows are all `pending`, whatever lost it: a batch lost to a crash, a 401
+ * or a re-mint failure may already have been paid for, and is then paid for twice.
  * The first workflow's currencies, transactions and callbacks are printed; any non-empty one stops (exit 4).
  * Any non-2xx stops (exit 1). Writes ids.i32 + vectors.f32 (float32, 256 per id, same order), failed.csv
  * (imageId, status; every id is written `pending` before its submit, so one pending and absent from ids.i32 was
@@ -440,9 +444,15 @@ async function main() {
         return;
       }
       let wf: Workflow | undefined;
-      // A lost batch (see below) is re-sent at most once, as vector-sync does: identical inputs come back from the
-      // orchestrator cache. Each send is counted against the caps.
+      // A lost batch (see below) is re-sent at most once, as vector-sync does. Each send is counted as paid.
       for (let send = 1; !wf; send++) {
+        if (send > 1 && sent + items.length > maxSteps) {
+          console.error(
+            `cap reached: re-send would pass ${maxSteps}. STOPPED: ${items.length} ids left pending`
+          );
+          process.exitCode = 5;
+          return;
+        }
         // Minted before the batch is counted, so a mint failure leaves no id pending.
         const token = await bearer();
         reserveDiagSteps(items.length);
@@ -516,7 +526,7 @@ async function main() {
       appendFileSync(vecPath, Buffer.from(Float32Array.from(vecs).buffer));
       if (failed) appendFileSync(failPath, failed);
       // Each id now has its outcome on disk, so its `pending` row goes; a crash before this line leaves it
-      // pending, which a resume treats as done and never re-sends.
+      // pending, which a resume skips unless --resend-pending (which would pay for it twice).
       const tmp = `${failPath}.tmp`;
       writeFileSync(
         tmp,
