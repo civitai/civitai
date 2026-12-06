@@ -490,7 +490,11 @@ describe('an unblock out of the minor queue, end to end', () => {
     `)
   );
   // As /api/mod/restore-images calls it: the moderator for the minor ruling only.
-  const unblock = async (ids: number[], removeMinorFlag?: boolean) => {
+  const unblock = async (
+    ids: number[],
+    removeMinorFlag?: boolean,
+    executes = /INSERT INTO "(ModActivity|JobQueue)"/
+  ) => {
     const raw = pgliteRaw(holder.db);
     const sql = (strings: TemplateStringsArray) => strings.join('');
     dbMock.dbWrite.$queryRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>
@@ -498,9 +502,7 @@ describe('an unblock out of the minor queue, end to end', () => {
         ? raw.queryRaw(s, ...v)
         : Promise.resolve([])) as never);
     dbMock.dbWrite.$executeRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>
-      /INSERT INTO "(ModActivity|JobQueue)"/.test(sql(s))
-        ? raw.executeRaw(s, ...v)
-        : Promise.resolve(0)) as never);
+      executes.test(sql(s)) ? raw.executeRaw(s, ...v) : Promise.resolve(0)) as never);
     try {
       await handleUnblockImages({
         ids,
@@ -647,6 +649,46 @@ describe('an unblock out of the minor queue, end to end', () => {
     expect(
       (await holder.db.query(`SELECT type FROM "JobQueue" WHERE "entityId" = ${IMAGE}`)).rows
     ).toEqual([]);
+  });
+
+  // The in-statement drop is keyed on the review rows, which only restored rows get. Keyed on the
+  // input ids or on every written row, it would drop the purge-queue row of an image the restore
+  // keeps blocked. Only ModActivity inserts reach the database here, so the follow-up that re-queues
+  // a kept row cannot put it back and hide that.
+  it('keeps the purge-queue row of an image the restore leaves blocked', async () => {
+    const KEPT_IMAGE = 3;
+    const DELETED_OWNER = 101;
+    await holder.db.exec(`
+      DELETE FROM "Image"; DELETE FROM "ModActivity"; DELETE FROM "JobQueue";
+      INSERT INTO "User" (id, "deletedAt") VALUES (${DELETED_OWNER}, now()) ON CONFLICT (id) DO NOTHING;
+      INSERT INTO "Image" (id, url, "userId", "nsfwLevel", minor, "needsReview")
+      VALUES (${IMAGE}, 'https://example.com/a.jpeg', ${OWNER}, 1, true, 'minor'),
+        (${KEPT_IMAGE}, 'https://example.com/c.jpeg', ${DELETED_OWNER}, 1, true, 'minor');
+      INSERT INTO "JobQueue" (type, "entityType", "entityId")
+      VALUES ('BlockedImageDelete', 'Image', ${IMAGE}), ('BlockedImageDelete', 'Image', ${KEPT_IMAGE});
+    `);
+    dbMock.dbRead.image.findMany.mockResolvedValue(
+      (
+        [
+          [IMAGE, OWNER],
+          [KEPT_IMAGE, DELETED_OWNER],
+        ] as const
+      ).map(([id, userId]) => ({
+        id,
+        userId,
+        pHash: null,
+        postId: null,
+        nsfwLevel: 1,
+        blockedFor: null,
+        needsReview: 'minor',
+      })) as never
+    );
+
+    await unblock([IMAGE, KEPT_IMAGE], undefined, /INSERT INTO "ModActivity"/);
+
+    expect(
+      (await holder.db.query(`SELECT "entityId" FROM "JobQueue" ORDER BY "entityId"`)).rows
+    ).toEqual([{ entityId: KEPT_IMAGE }]);
   });
 
   it('does not rescan an untagged image a moderator reviewed before (control)', async () => {
