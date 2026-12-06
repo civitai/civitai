@@ -4,11 +4,10 @@ import { page, userEvent } from 'vitest/browser';
 import { renderWithProviders } from '../../../../test/component-setup';
 import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
 import { AdsContext } from '~/components/Ads/AdsProvider';
-import {
-  ImageSearchUpload,
-  UploadResultsGrid,
-} from '~/components/Search/ImageSearchUpload/ImageSearchUpload';
+import { ImageSearchUpload } from '~/components/Search/ImageSearchUpload/ImageSearchUpload';
 import { ScrollArea } from '~/components/ScrollArea/ScrollArea';
+import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
 
 const PRESIGN_PATH = '/api/orchestrator/getConsumerBlobUploadUrl';
 const HINT = 'Enter the item you started from to search with your image.';
@@ -95,31 +94,84 @@ describe('ImageSearchUpload — a file dropped before the source is entered', ()
   });
 });
 
-describe('UploadResultsGrid', () => {
-  /** A result card that needs none of the feed's providers: the grid around it is under test. */
+describe('ImageSearchUpload — results', () => {
+  const BLOB_URL = 'https://orchestration.civitai.com/v2/consumer/blobs/blob-1?sig=s';
+  const hit = (id: number) => ({ id, width: 512, height: 512, nsfwLevel: 1 });
+
+  /** Stub card: ImagesCardMemoized needs feed providers this test does not mount. */
   function Card({ data }: { data: { id: number } }) {
     return <div data-testid="result-card">{data.id}</div>;
   }
 
-  test('lays out a card for each hit without a feed layout around it', async () => {
-    renderWithProviders(
-      <AdsContext.Provider value={{ adsEnabled: false, adTagAllowed: false, useDirectAds: false }}>
-        <ScrollArea style={{ height: 800, width: 1200, overflowY: 'auto' }}>
-          <UploadResultsGrid
-            items={[11, 12].map((id) => ({ id, width: 512, height: 512 }))}
-            renderItem={Card}
-          />
-        </ScrollArea>
-      </AdsContext.Provider>
-    );
+  /** The blob store's side of the upload: it answers with the stored blob. */
+  class BlobStoreXhr extends EventTarget {
+    status = 0;
+    responseText = '';
+    readonly upload = new EventTarget();
+    open = () => undefined;
+    setRequestHeader = () => undefined;
+    getResponseHeader() {
+      return null;
+    }
+    abort = () => undefined;
+    send() {
+      setTimeout(() => {
+        this.status = 200;
+        this.responseText = JSON.stringify({ id: 'blob-1', url: BLOB_URL });
+        this.upload.dispatchEvent(new Event('load'));
+        this.dispatchEvent(new Event('loadend'));
+      });
+    }
+  }
 
-    await vi.waitFor(() =>
-      expect(
-        page
-          .getByTestId('result-card')
-          .elements()
-          .map((el) => el.textContent)
-      ).toEqual(['11', '12'])
+  beforeEach(() => {
+    const realFetch = window.fetch.bind(window);
+    vi.spyOn(window, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes(PRESIGN_PATH))
+        return Promise.resolve(Response.json({ uploadUrl: 'https://blobs.test/upload' }));
+      return realFetch(input, init);
+    });
+    vi.stubGlobal('XMLHttpRequest', BlobStoreXhr);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  test('shows a card for each hit once the search answers, with no feed layout around it', async () => {
+    renderWithProviders(
+      <ScriptedTrpcNetwork
+        answer={(path) => {
+          if (path === 'imageSearchUpload.prepare') return { uploadId: 'up-1' };
+          if (path === 'imageSearchUpload.status') return { status: 'ready' };
+          if (path === 'imageSearchUpload.search') return { items: [hit(11), hit(12)] };
+          return undefined;
+        }}
+      >
+        <FeatureFlagsProvider flags={{} as FeatureAccess}>
+          <AdsContext.Provider
+            value={{ adsEnabled: false, adTagAllowed: false, useDirectAds: false }}
+          >
+            <ScrollArea style={{ height: 800, width: 1200, overflowY: 'auto' }}>
+              <ImageSearchUpload renderItem={Card} />
+            </ScrollArea>
+          </AdsContext.Provider>
+        </FeatureFlagsProvider>
+      </ScriptedTrpcNetwork>
+    );
+    await page.getByLabelText('ID').fill('123');
+    await dropFile(pngFile('cat.png'));
+
+    await vi.waitFor(
+      () =>
+        expect(
+          page
+            .getByTestId('result-card')
+            .elements()
+            .map((el) => el.textContent)
+        ).toEqual(['11', '12']),
+      { timeout: 5000 }
     );
   });
 });

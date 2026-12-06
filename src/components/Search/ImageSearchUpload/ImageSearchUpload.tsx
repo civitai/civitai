@@ -51,7 +51,12 @@ function parseSource(kind: string | null, id: string): SearchUploadSource | unde
   return parsed.success ? parsed.data : undefined;
 }
 
-export function ImageSearchUpload() {
+type UploadResultItem = { id: number; width?: number | null; height?: number | null };
+
+type RenderResult = React.ComponentType<MasonryRenderItemProps<UploadResultItem>>;
+
+/** `renderItem` draws each result (ImagesCard by default). */
+export function ImageSearchUpload({ renderItem }: { renderItem?: RenderResult } = {}) {
   const upload = useImageSearchUpload();
   const { start } = upload;
   const [sourceKind, setSourceKind] = useState<string | null>('image');
@@ -147,7 +152,11 @@ export function ImageSearchUpload() {
         </Group>
       )}
       {upload.ready ? (
-        <UploadResults uploadId={upload.ready.uploadId} url={upload.ready.url} />
+        <UploadResults
+          uploadId={upload.ready.uploadId}
+          url={upload.ready.url}
+          renderItem={renderItem}
+        />
       ) : (
         !busy &&
         !upload.error && (
@@ -177,18 +186,20 @@ function Status({ text }: { text: string }) {
   );
 }
 
-type UploadResultItem = { id: number; width?: number | null; height?: number | null };
-
 /** The images feed's grid (FeedLayout's); by-image has no feed layout around it to provide one. */
-export function UploadResultsGrid({
+function UploadResultsGrid({
   items,
   renderItem = ImagesCardMemoized as never,
 }: {
   items: UploadResultItem[];
-  renderItem?: React.ComponentType<MasonryRenderItemProps<UploadResultItem>>;
+  renderItem?: RenderResult;
 }) {
   return (
-    <MasonryProvider columnWidth={constants.cardSizes.model} maxSingleColumnWidth={450}>
+    <MasonryProvider
+      columnWidth={constants.cardSizes.model}
+      maxSingleColumnWidth={450}
+      className="z-10 m-0 flex-1"
+    >
       <MasonryColumnsVirtual
         data={items}
         imageDimensions={(item: UploadResultItem) => ({
@@ -204,7 +215,15 @@ export function UploadResultsGrid({
   );
 }
 
-function UploadResults({ uploadId, url }: { uploadId: string; url: string }) {
+function UploadResults({
+  uploadId,
+  url,
+  renderItem,
+}: {
+  uploadId: string;
+  url: string;
+  renderItem?: RenderResult;
+}) {
   const browsingLevel = useBrowsingLevelDebounced();
   const { data, isLoading, isFetching, hasNextPage, fetchNextPage, error } =
     trpc.imageSearchUpload.search.useInfiniteQuery(
@@ -224,7 +243,7 @@ function UploadResults({ uploadId, url }: { uploadId: string; url: string }) {
   return (
     <Stack>
       <ImagesProvider images={items as never}>
-        <UploadResultsGrid items={items} />
+        <UploadResultsGrid items={items} renderItem={renderItem} />
       </ImagesProvider>
       {hasNextPage ? (
         <InViewLoader loadFn={fetchNextPage} loadCondition={!isFetching}>
