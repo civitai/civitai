@@ -50,7 +50,7 @@ describe('POST /api/v1/creator-program/join', () => {
     const { status, body } = await call(1);
 
     expect(status).toBe(403);
-    expect(body).toMatchObject({ message: ACTION_UNAVAILABLE_WHILE_IMPERSONATING });
+    expect(body).toEqual({ error: ACTION_UNAVAILABLE_WHILE_IMPERSONATING });
     expect(m.join).not.toHaveBeenCalled();
   });
 

@@ -73,7 +73,6 @@ import {
   protectedProcedure,
   publicProcedure,
   router,
-  refuseImpersonatedMoney,
 } from '~/server/trpc';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import { getYoutubeAuthUrl } from '~/server/youtube/client';

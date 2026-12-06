@@ -1,8 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import {
-  ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
-  refuseWhileImpersonating,
-} from '~/server/auth/refuse-while-impersonating';
+import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 import { joinCreatorsProgram } from '~/server/services/creator-program.service';
 import { AuthedEndpoint } from '~/server/utils/endpoint-helpers';
 import type { Session, SessionUser } from '~/types/session';
@@ -18,8 +15,10 @@ export default AuthedEndpoint(
     user: SessionUser,
     session: Session
   ) {
-    // Same refusal as the tRPC creatorProgram.joinCreatorsProgram.
-    if (refuseWhileImpersonating(session, res, ACTION_UNAVAILABLE_WHILE_IMPERSONATING)) return;
+    // Same refusal as the tRPC creatorProgram.joinCreatorsProgram. The sentence goes in `error`, the
+    // field the Creator Studio join page shows.
+    if (session.impersonatedBy != null)
+      return res.status(403).json({ error: ACTION_UNAVAILABLE_WHILE_IMPERSONATING });
     try {
       await joinCreatorsProgram(user.id);
       return res.status(200).json({ success: true });
