@@ -15,7 +15,12 @@ import {
 } from '~/server/schema/nowpayments.schema';
 import { edgeCacheIt, rateLimit } from '~/server/middleware.trpc';
 import { CacheTTL } from '~/server/common/constants';
-import { moderatorProcedure, protectedProcedure, router } from '~/server/trpc';
+import {
+  moderatorProcedure,
+  protectedProcedure,
+  router,
+  refuseImpersonatedMoney,
+} from '~/server/trpc';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import * as z from 'zod';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -48,6 +53,7 @@ export const nowPaymentsRouter = router({
     .use(edgeCacheIt({ ttl: CacheTTL.hour }))
     .query(getBuzzConversionRateHandler),
   reconcileMyDeposits: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full })
     .use(rateLimit(usageLimits('account.crypto-deposit-checks')))
     .mutation(reconcileUserDepositsHandler),

@@ -1,11 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
+import { auctionRouter } from '~/server/routers/auction.router';
 import { bountyRouter } from '~/server/routers/bounty.router';
 import { bountyEntryRouter } from '~/server/routers/bountyEntry.router';
 import { buzzRouter } from '~/server/routers/buzz.router';
 import { buzzWithdrawalRequestRouter } from '~/server/routers/buzz-withdrawal-request.router';
+import { coinbaseRouter } from '~/server/routers/coinbase.router';
+import { cosmeticShopRouter } from '~/server/routers/cosmetic-shop.router';
+import { cosmeticRouter } from '~/server/routers/cosmetic.router';
 import { creatorProgramRouter } from '~/server/routers/creator-program.router';
 import { donationGoalRouter } from '~/server/routers/donation-goal.router';
+import { modelVersionRouter } from '~/server/routers/model-version.router';
+import { paddleRouter } from '~/server/routers/paddle.router';
+import { redeemableCodeRouter } from '~/server/routers/redeemableCode.router';
+import { stripeRouter } from '~/server/routers/stripe.router';
+import { subscriptionsRouter } from '~/server/routers/subscriptions.router';
 import { userPaymentConfigurationRouter } from '~/server/routers/user-payment-configuration.router';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
@@ -27,7 +36,12 @@ const ctx = (impersonatedBy: number | null) =>
     req: { headers: {} },
     res: { setHeader: () => undefined },
     cache: { edgeTTL: 0 },
-    features: { buzz: true, bounties: true, creatorsProgram: true },
+    features: {
+      buzz: true,
+      bounties: true,
+      creatorsProgram: true,
+      auctions: true,
+    },
     track: undefined,
   } as never);
 
@@ -77,6 +91,49 @@ const sites: [string, Call, boolean][] = [
   [
     'bounty.addBenefactorUnitAmount',
     (c) => bountyRouter.createCaller(c).addBenefactorUnitAmount({} as never),
+    true,
+  ],
+  ,
+  // One per router that gained refuseImpersonatedMoney; the ratchet lists the rest.
+  ['auction.createBid', (c) => auctionRouter.createCaller(c).createBid({} as never), true],
+  [
+    'cosmeticShop.purchaseShopItem',
+    (c) => cosmeticShopRouter.createCaller(c).purchaseShopItem({} as never),
+    true,
+  ],
+  [
+    'cosmetic.purchaseStickerUses',
+    (c) => cosmeticRouter.createCaller(c).purchaseStickerUses({} as never),
+    true,
+  ],
+  [
+    'modelVersion.earlyAccessPurchase',
+    (c) => modelVersionRouter.createCaller(c).earlyAccessPurchase({} as never),
+    true,
+  ],
+  [
+    'redeemableCode.consume',
+    (c) => redeemableCodeRouter.createCaller(c).consume({} as never),
+    true,
+  ],
+  [
+    'subscriptions.claimPrepaidToken',
+    (c) => subscriptionsRouter.createCaller(c).claimPrepaidToken({} as never),
+    true,
+  ],
+  [
+    'stripe.createSubscriptionSession',
+    (c) => stripeRouter.createCaller(c).createSubscriptionSession({} as never),
+    true,
+  ],
+  [
+    'paddle.createBuzzPurchaseTransaction',
+    (c) => paddleRouter.createCaller(c).createBuzzPurchaseTransaction({} as never),
+    true,
+  ],
+  [
+    'coinbase.createBuzzOrder',
+    (c) => coinbaseRouter.createCaller(c).createBuzzOrder({} as never),
     true,
   ],
 ];

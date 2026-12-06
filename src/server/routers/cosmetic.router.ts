@@ -48,6 +48,7 @@ import {
   publicProcedure,
   router,
   verifiedProcedure,
+  refuseImpersonatedMoney,
 } from '~/server/trpc';
 import { eventViewerOf } from '~/server/events/event-viewer';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -128,6 +129,7 @@ export const cosmeticRouter = router({
   // Money moves, so it matches the shop purchase's procedure: verified account,
   // no API keys.
   purchaseStickerUses: verifiedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.CollectionsWrite, blockApiKeys: true })
     .input(purchaseStickerUsesSchema)
     .mutation(({ input, ctx }) => {

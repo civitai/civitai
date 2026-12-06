@@ -12,6 +12,7 @@ import {
   moderatorProcedure,
   middleware,
   isFlagProtected,
+  refuseImpersonatedMoney,
 } from '~/server/trpc';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
@@ -3740,6 +3741,7 @@ export const comicsRouter = router({
   // the difference in yellow Buzz, then reset the panel to `Generating` so
   // the existing poll loop downloads the now-unblocked image.
   unlockPanelGeneration: comicGenerationProcedure
+    .use(refuseImpersonatedMoney)
     .input(z.object({ panelId: z.number().int() }))
     .mutation(async ({ ctx, input }) => {
       // primary: the stored candidates route the unlock; a lagging replica can miss them.
@@ -4868,6 +4870,7 @@ export const comicsRouter = router({
     }),
 
   purchaseChapterAccess: comicProtectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.MediaWrite, blockApiKeys: true })
     .input(
       z.object({

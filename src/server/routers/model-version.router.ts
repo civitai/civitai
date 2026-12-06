@@ -73,6 +73,7 @@ import {
   protectedProcedure,
   publicProcedure,
   router,
+  refuseImpersonatedMoney,
 } from '~/server/trpc';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import { dbRead } from '~/server/db/client';
@@ -301,6 +302,7 @@ export const modelVersionRouter = router({
     .input(getByIdSchema)
     .query(getVersionLicenseHandler),
   earlyAccessPurchase: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.ModelsWrite, blockApiKeys: true })
     .input(modelVersionEarlyAccessPurchase)
     .mutation(modelVersionEarlyAccessPurchaseHandler),
