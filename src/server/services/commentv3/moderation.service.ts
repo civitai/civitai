@@ -80,7 +80,6 @@ export async function bulkSetCommentV3TosViolation({
     return { flagged, already, reports };
   });
   if (!flagged.length && !already.length) return { count: 0, notified: 0, rewardedReports: 0 };
-  await queueCountRefresh(flagged, 'comment-tos-remove', processors);
   // Loaded on use: both modules import back into the comment services.
   const { reportAcceptedReward } = await import('~/server/rewards');
   const { createNotification } = await import('~/server/services/notification.service');
@@ -101,6 +100,7 @@ export async function bulkSetCommentV3TosViolation({
       .then(() => (notified += 1))
       .catch(() => undefined);
   }
+  await queueCountRefresh(flagged, 'comment-tos-remove', processors);
   return { count: flagged.length + already.length, notified, rewardedReports: reports.length };
 }
 
@@ -208,8 +208,10 @@ export async function setUserCommentsV3Tos(userId: number, processors?: CountPro
       SELECT id FROM "CommentV3"
       WHERE "userId" = ${userId} AND "deletedAt" IS NULL AND NOT "tosViolation"`
   ).map((r) => r.id);
-  const flagged = await setFlagsInBatches(ids, { tosViolation: true });
-  await queueCountRefresh(flagged, 'comment-tos-ban', processors);
+  // Per batch: a later batch failing leaves the earlier ones committed.
+  await setFlagsInBatches(ids, { tosViolation: true }, (flagged) =>
+    queueCountRefresh(flagged, 'comment-tos-ban', processors)
+  );
 }
 
 const FLAG_BATCH = 1_000;
@@ -220,14 +222,17 @@ const FLAG_BATCH = 1_000;
  */
 export async function setFlagsInBatches(
   ids: number[],
-  flags: Parameters<typeof setCommentFlags>[2]
+  flags: Parameters<typeof setCommentFlags>[2],
+  afterBatch?: (changed: Awaited<ReturnType<typeof setCommentFlags>>) => Promise<unknown>
 ) {
   const changed: Awaited<ReturnType<typeof setCommentFlags>> = [];
   for (let i = 0; i < ids.length; i += FLAG_BATCH) {
     const batch = ids.slice(i, i + FLAG_BATCH);
-    changed.push(
-      ...(await dbWrite.$transaction((tx) => setCommentFlags(prismaRunner(tx), batch, flags)))
+    const rows = await dbWrite.$transaction((tx) =>
+      setCommentFlags(prismaRunner(tx), batch, flags)
     );
+    await afterBatch?.(rows);
+    changed.push(...rows);
   }
   return changed;
 }

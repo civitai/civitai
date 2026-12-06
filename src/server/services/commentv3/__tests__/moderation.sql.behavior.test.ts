@@ -206,9 +206,15 @@ describe('removing CommentV3 comments as ToS violations', () => {
   });
 
   it('queues the comment count of each section whose comments it restored', async () => {
+    // 48 is asked for but was never removed, so its section is not queued.
+    await pg.exec(`
+      INSERT INTO "CommentTopic"("entityType", "entityId") VALUES ('article', 2) ON CONFLICT DO NOTHING;
+      INSERT INTO "CommentV3"(id, "entityType", "entityId", "userId", content) VALUES
+        (48, 'article', 2, 5, 'never removed');
+    `);
     await bulkSetCommentV3TosViolation({ ids: [41], actor: { id: 1 }, processors: {} });
     const article = { queueUpdate: vi.fn(async () => undefined) };
-    await bulkClearCommentV3TosViolation({ ids: [41, 42], processors: { article } });
+    await bulkClearCommentV3TosViolation({ ids: [41, 48], processors: { article } });
     expect(article.queueUpdate.mock.calls).toEqual([[[1]]]);
   });
 
