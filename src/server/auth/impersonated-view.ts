@@ -15,6 +15,7 @@ export const KEPT_WHILE_IMPERSONATING: ReadonlySet<string> = new Set([
   'storylines', // Storylines authoring
   'storylineText', // Storylines text items
   'buzzSpendPop', // the header Buzz spend pop
+  'thirtyDayEarlyAccess', // a creator's longer early-access window
 ]);
 
 export function withoutModeratorPowers<
