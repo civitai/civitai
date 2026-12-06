@@ -11,8 +11,8 @@ import { REDIS_SYS_KEYS, sysRedis, withSysReadDeadline } from '~/server/redis/cl
  * registered URNs. NO key carries a TTL: a lease's expiry is a time field the adapter judges by the
  * freeze rule, so neither a key expiring nor a store outage can drop a live tenant.
  *
- * Every write is one Lua script, a compare-and-set on the record's `leaseId`, that writes the hash
- * and the index together. Every call runs under the system Redis read deadline
+ * Every write is one Lua script that writes the hash and the index together: `put` and `remove` a
+ * compare-and-set on the record's lease id AND last heartbeat, `heartbeat` on its lease id. Every call runs under the system Redis read deadline
  * (`withSysReadDeadline`), so a hung store FAILS a call rather than parking it, and a failure
  * THROWS: `list` never answers an empty list for a store it could not read.
  */
@@ -24,16 +24,19 @@ export const registrationIndexKey = `${PREFIX}:index` as const;
 const FIELDS = ['urn', 'clientId', 'body', 'leaseId', 'registeredAt', 'lastHeartbeat'] as const;
 
 /**
- * KEYS[1] the record, KEYS[2] the index; ARGV[1] the expected lease id ('' for no record), then
- * the record's fields in {@link FIELDS} order. 1 when written, 0 when the lease id differed.
+ * KEYS[1] the record, KEYS[2] the index; ARGV[1] and ARGV[2] the expected lease id and last
+ * heartbeat ('' and '' for no record), then the record's fields in {@link FIELDS} order. 1 when
+ * written, 0 when the stored version differed.
  */
 export const PUT_SCRIPT = `
-local current = redis.call('HGET', KEYS[1], 'leaseId')
-if current == false then current = '' end
-if current ~= ARGV[1] then return 0 end
+local lease = redis.call('HGET', KEYS[1], 'leaseId')
+if lease == false then lease = '' end
+local beat = redis.call('HGET', KEYS[1], 'lastHeartbeat')
+if beat == false then beat = '' end
+if lease ~= ARGV[1] or beat ~= ARGV[2] then return 0 end
 redis.call('DEL', KEYS[1])
-redis.call('HSET', KEYS[1], 'urn', ARGV[2], 'clientId', ARGV[3], 'body', ARGV[4], 'leaseId', ARGV[5], 'registeredAt', ARGV[6], 'lastHeartbeat', ARGV[7])
-redis.call('SADD', KEYS[2], ARGV[2])
+redis.call('HSET', KEYS[1], 'urn', ARGV[3], 'clientId', ARGV[4], 'body', ARGV[5], 'leaseId', ARGV[6], 'registeredAt', ARGV[7], 'lastHeartbeat', ARGV[8])
+redis.call('SADD', KEYS[2], ARGV[3])
 return 1
 `;
 
@@ -44,11 +47,15 @@ redis.call('HSET', KEYS[1], 'lastHeartbeat', ARGV[2])
 return 1
 `;
 
-/** KEYS[1] the record, KEYS[2] the index; ARGV[1] the lease id, ARGV[2] the URN. 1 when removed. */
+/**
+ * KEYS[1] the record, KEYS[2] the index; ARGV[1] and ARGV[2] the expected lease id and last
+ * heartbeat, ARGV[3] the URN. 1 when removed, 0 when the stored version differed.
+ */
 export const REMOVE_SCRIPT = `
 if redis.call('HGET', KEYS[1], 'leaseId') ~= ARGV[1] then return 0 end
+if redis.call('HGET', KEYS[1], 'lastHeartbeat') ~= ARGV[2] then return 0 end
 redis.call('DEL', KEYS[1])
-redis.call('SREM', KEYS[2], ARGV[2])
+redis.call('SREM', KEYS[2], ARGV[3])
 return 1
 `;
 
@@ -95,13 +102,14 @@ export function createRedisRegistrationStore(
       return records.filter((r): r is RegistrationRecord => r !== null);
     },
     get,
-    async put(record, expectedLeaseId) {
+    async put(record, expected) {
       return ok(
         await deadline(
           client.eval(PUT_SCRIPT, {
             keys: [registrationKey(record.urn), registrationIndexKey],
             arguments: [
-              expectedLeaseId ?? '',
+              expected?.leaseId ?? '',
+              expected ? String(expected.lastHeartbeat) : '',
               record.urn,
               record.clientId,
               record.body,
@@ -123,12 +131,12 @@ export function createRedisRegistrationStore(
         )
       );
     },
-    async remove(urn, leaseId) {
+    async remove(urn, expected) {
       return ok(
         await deadline(
           client.eval(REMOVE_SCRIPT, {
             keys: [registrationKey(urn), registrationIndexKey],
-            arguments: [leaseId, urn],
+            arguments: [expected.leaseId, String(expected.lastHeartbeat), urn],
           })
         )
       );

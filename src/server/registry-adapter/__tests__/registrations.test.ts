@@ -24,6 +24,7 @@ import {
   LEASE_TTL_SECONDS,
   MAX_BODY_BYTES,
   MAX_REGISTRATIONS_TOTAL,
+  bodyRefusal,
   createRegistrationRoutes,
   createRegistrations,
   isReservedUrn,
@@ -99,7 +100,7 @@ const wideBody = (over: Record<string, unknown> = {}) => ({
 function fakeSysRedis() {
   const hashes = new Map<string, Map<string, string>>();
   const sets = new Map<string, Set<string>>();
-  const state = { fail: false, ttlCalls: 0 };
+  const state = { fail: false, failWrites: false };
   const down = () => {
     if (state.fail) throw new Error('sys redis down');
   };
@@ -114,11 +115,16 @@ function fakeSysRedis() {
     },
     async eval(script, { keys, arguments: argv }) {
       down();
+      if (state.failWrites) throw new Error('sys redis write failed');
       const h = hashes.get(keys[0]);
       const lease = h?.get('leaseId') ?? '';
+      const beat = h?.get('lastHeartbeat') ?? '';
+      // Each version check runs only while the script still makes it, so a mutant that drops one
+      // from the Lua drops it here too (the Lua itself is checked against a real Redis by hand).
       if (script === PUT_SCRIPT) {
         if (lease !== argv[0]) return 0;
-        const [, urn, clientId, body, leaseId, registeredAt, lastHeartbeat] = argv;
+        if (script.includes('beat ~= ARGV[2]') && beat !== argv[1]) return 0;
+        const [, , urn, clientId, body, leaseId, registeredAt, lastHeartbeat] = argv;
         hashes.set(
           keys[0],
           new Map(Object.entries({ urn, clientId, body, leaseId, registeredAt, lastHeartbeat }))
@@ -134,8 +140,9 @@ function fakeSysRedis() {
       }
       if (script === REMOVE_SCRIPT) {
         if (!h || lease !== argv[0]) return 0;
+        if (script.includes("'lastHeartbeat') ~= ARGV[2]") && beat !== argv[1]) return 0;
         hashes.delete(keys[0]);
-        sets.get(keys[1])?.delete(argv[1]);
+        sets.get(keys[1])?.delete(argv[2]);
         return 1;
       }
       throw new Error('unknown script');
@@ -1011,6 +1018,180 @@ describe('publication', () => {
     expect(await read()).toBe(a);
     await s.registrations.register(WIDE_CLIENT, OTHER_URN, wideBody());
     expect(await read()).not.toBe(a);
+  });
+});
+
+describe('a registered body is closed at every level (the registry signs it)', () => {
+  it.each([
+    ['top level', { verified: true }],
+    ['auth', { auth: { required: false, evil: 'x' } }],
+    ['api', { api: { version: 'v1', payload: { a: 1 } } }],
+    [
+      'health',
+      { health: { url: `https://${SEARCH_HOST}/healthz`, redirect: 'https://x.example' } },
+    ],
+  ])('🔴 an undefined field in %s: 422, nothing stored', async (_where, extra) => {
+    const s = setup();
+    const r = await s.registrations.register(SEARCH_CLIENT, APP_SEARCH_URN, searchBody(extra));
+    expect(r.status).toBe(422);
+    expect(s.redis.hashes.size).toBe(0);
+  });
+
+  it('parameters stays an open map of strings: any name is fine, a non-string value is not', async () => {
+    const s = setup();
+    const ok = searchBody({ parameters: { anything: 'a', 'other-name': 'b' } });
+    expect((await s.registrations.register(SEARCH_CLIENT, APP_SEARCH_URN, ok)).status).toBe(201);
+    const bad = searchBody({ parameters: { n: 1 } });
+    expect((await s.registrations.register(SEARCH_CLIENT, APP_SEARCH_URN, bad)).status).toBe(422);
+  });
+
+  it('a stored record with a nested undefined field is not published', async () => {
+    const s = setup();
+    await s.store.put(
+      {
+        urn: OTHER_URN,
+        clientId: WIDE_CLIENT,
+        body: JSON.stringify(wideBody({ auth: { required: true, evil: 1 } })),
+        leaseId: 'l-9',
+        registeredAt: T0,
+        lastHeartbeat: T0,
+      },
+      null
+    );
+    expect((await s.registrations.published()).entities).toEqual([]);
+  });
+
+  it('the env-built platform entities all pass the closed schema (invariant guard)', () => {
+    const grant = { urnPrefixes: [], endpointHosts: ['site.example', SEARCH_HOST] };
+    for (const e of buildEntities(NO_APPS, {
+      ...ENV,
+      appSearchUrl: `https://${SEARCH_HOST}/q`,
+    }).get(SERVICE_SCHEMA)!) {
+      expect([e.urn, bodyRefusal(e.body, grant)]).toEqual([e.urn, null]);
+    }
+  });
+});
+
+describe('expired leases stay expired, and are collected', () => {
+  it('🔴 a lease expired before a restart stays absent after it, and its record is deleted', async () => {
+    const s = setup();
+    await s.registrations.register(WIDE_CLIENT, OTHER_URN, wideBody());
+    s.time.advance(LEASE_TTL_SECONDS * 1000 + 1);
+    expect((await s.registrations.published()).entities).toEqual([]);
+    // Collected on observation.
+    expect(s.redis.hashes.size).toBe(0);
+    expect(s.redis.sets.get(registrationIndexKey)?.size ?? 0).toBe(0);
+    const restarted = createRegistrations({
+      store: s.store,
+      registrants: REGISTRANTS,
+      now: s.time.now,
+    });
+    expect((await restarted.published()).entities).toEqual([]);
+  });
+
+  it('🔴 a lease seen expired stays expired across a store blip, even when its delete failed', async () => {
+    const s = setup();
+    await s.registrations.register(WIDE_CLIENT, OTHER_URN, wideBody());
+    s.time.advance(LEASE_TTL_SECONDS * 1000 + 1);
+    s.redis.state.failWrites = true; // the delete fails; the record stays
+    expect((await s.registrations.published()).entities).toEqual([]);
+    expect(s.redis.hashes.size).toBe(1);
+    s.redis.state.failWrites = false;
+    // A blip: the store's recovery moves the freeze anchor to now.
+    s.redis.state.fail = true;
+    await expect(s.registrations.published()).rejects.toThrow();
+    s.redis.state.fail = false;
+    s.time.advance(1000);
+    expect((await s.registrations.published()).entities).toEqual([]);
+    // And the retried delete collected it.
+    expect(s.redis.hashes.size).toBe(0);
+  });
+
+  it('a lease live at an outage stays frozen through it (the positive control)', async () => {
+    const s = setup();
+    await s.registrations.register(WIDE_CLIENT, OTHER_URN, wideBody());
+    s.time.advance(60_000);
+    s.redis.state.fail = true;
+    await expect(s.registrations.published()).rejects.toThrow();
+    s.time.advance(10 * 60_000);
+    s.redis.state.fail = false;
+    expect((await s.registrations.published()).entities.map((e) => e.urn)).toEqual([OTHER_URN]);
+    expect(s.redis.hashes.size).toBe(1);
+  });
+
+  it('sweep collects expired records with no subscriber reading them', async () => {
+    const s = setup();
+    await s.registrations.register(WIDE_CLIENT, OTHER_URN, wideBody());
+    await s.registrations.sweep();
+    expect(s.redis.hashes.size).toBe(1);
+    s.time.advance(LEASE_TTL_SECONDS * 1000 + 1);
+    await s.registrations.sweep();
+    expect(s.redis.hashes.size).toBe(0);
+  });
+
+  it('a "not published" line is logged once per record, not every poll', async () => {
+    const s = setup();
+    const lines: string[] = [];
+    await s.registrations.register(WIDE_CLIENT, OTHER_URN, wideBody());
+    const narrowed = createRegistrations({
+      store: s.store,
+      registrants: new Map([[SEARCH_CLIENT, REGISTRANTS.get(SEARCH_CLIENT)!]]),
+      now: s.time.now,
+      log: (l) => lines.push(l),
+    });
+    await narrowed.published();
+    await narrowed.published();
+    await narrowed.published();
+    expect(lines).toHaveLength(1);
+    // A changed record logs again.
+    await s.registrations.register(WIDE_CLIENT, OTHER_URN, wideBody({ name: 'changed' }));
+    await narrowed.published();
+    expect(lines).toHaveLength(2);
+  });
+});
+
+describe('takeover vs a concurrent heartbeat', () => {
+  it('🔴 a heartbeat landing between the takeover read and its write wins; the takeover is 409', async () => {
+    const shared = fakeSysRedis();
+    const store = createRedisRegistrationStore(shared.client, (p) => p);
+    const time = clock();
+    const early = createRegistrations({ store, registrants: REGISTRANTS, now: time.now });
+    // The taking-over process started at the same time, so it judges the lease expired below.
+    let late: ReturnType<typeof createRegistrations> | undefined;
+    let leaseId = '';
+    let beat: { status: number } | undefined;
+    const racing: RegistrationStore = {
+      ...store,
+      remove: async (urn, expected) => {
+        beat ??= await late!.heartbeat(SEARCH_CLIENT, APP_SEARCH_URN, { leaseId });
+        return store.remove(urn, expected);
+      },
+    };
+    const takeover = createRegistrations({
+      store: racing,
+      registrants: REGISTRANTS,
+      now: time.now,
+    });
+    const first = await early.register(SEARCH_CLIENT, APP_SEARCH_URN, searchBody());
+    leaseId = (first.body as { leaseId: string }).leaseId;
+    time.advance(LEASE_TTL_SECONDS * 1000 + 1);
+    // A process started just now still holds the lease frozen-live, and takes the owner's heartbeat.
+    late = createRegistrations({ store, registrants: REGISTRANTS, now: time.now });
+    const r = await takeover.register(WIDE_CLIENT, APP_SEARCH_URN, wideBody());
+    expect(beat?.status).toBe(200);
+    expect(r.status).toBe(409);
+    expect((r.body as { message: string }).message).toMatch(/concurrently/);
+    const kept = await store.get(APP_SEARCH_URN);
+    expect([kept?.clientId, kept?.leaseId]).toEqual([SEARCH_CLIENT, leaseId]);
+  });
+
+  it('with no heartbeat in between, the same takeover succeeds (the positive control)', async () => {
+    const s = setup();
+    await s.registrations.register(SEARCH_CLIENT, APP_SEARCH_URN, searchBody());
+    s.time.advance(LEASE_TTL_SECONDS * 1000 + 1);
+    expect((await s.registrations.register(WIDE_CLIENT, APP_SEARCH_URN, wideBody())).status).toBe(
+      201
+    );
   });
 });
 

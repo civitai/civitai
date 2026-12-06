@@ -397,6 +397,12 @@ function main() {
         log: (line) => console.warn('registry-adapter:', line),
       })
     : undefined;
+  // Expired registrations are collected on every read of them, and on this timer while nobody reads.
+  if (registrations) {
+    setInterval(() => {
+      registrations.sweep().catch(onError);
+    }, pollMs).unref();
+  }
   const registrationUrl = registrants
     ? parseRegistrationUrl(process.env.REGISTRY_ADAPTER_REGISTRATION_URL)
     : undefined;

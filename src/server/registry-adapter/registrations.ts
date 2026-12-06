@@ -183,25 +183,37 @@ export type RegistrationRecord = {
 };
 
 /**
- * Where registrations are kept (`registrations.redis.ts`). Every write is a compare-and-set on the
- * record's current `leaseId`, so two writers never lose each other's change silently. Every
- * method THROWS when the store cannot answer: a failed `list` must never read as no registrations.
+ * The version of a stored record a write expects to replace: its lease AND its last heartbeat, so
+ * a heartbeat that lands between a read and a write makes the write fail rather than be lost.
+ */
+export type RecordVersion = Pick<RegistrationRecord, 'leaseId' | 'lastHeartbeat'>;
+
+/**
+ * Where registrations are kept (`registrations.redis.ts`). `put` and `remove` are compare-and-set
+ * on the record's {@link RecordVersion}, so two writers never lose each other's change silently.
+ * Every method THROWS when the store cannot answer: a failed `list` must never read as no
+ * registrations.
  */
 export interface RegistrationStore {
   list(): Promise<RegistrationRecord[]>;
   get(urn: string): Promise<RegistrationRecord | null>;
-  /** Writes `record` when the current lease id is `expectedLeaseId` (null: no record). */
-  put(record: RegistrationRecord, expectedLeaseId: string | null): Promise<boolean>;
+  /** Writes `record` when the stored version is `expected` (null: no record). */
+  put(record: RegistrationRecord, expected: RecordVersion | null): Promise<boolean>;
   /** Sets `lastHeartbeat` when the current lease id is `leaseId`. */
   heartbeat(urn: string, leaseId: string, at: number): Promise<boolean>;
-  /** Removes the record when the current lease id is `leaseId`. */
-  remove(urn: string, leaseId: string): Promise<boolean>;
+  /** Removes the record when the stored version is `expected`. */
+  remove(urn: string, expected: RecordVersion): Promise<boolean>;
 }
 
 /**
  * The FREEZE rule: a lease is expired only when more than the TTL has passed since the LATEST of
  * its last heartbeat, this process's start and the store's recovery from its last failure. Neither
  * an adapter restart nor a store outage then expires a tenant that kept beating (or would have).
+ *
+ * The rule alone would also revive a lease that had ALREADY expired when the anchor moved, so the
+ * service remembers each lease it has seen expire and deletes its record ({@link createRegistrations},
+ * `observe`): an expired lease is never judged again. What the rule can still revive, for at most
+ * one TTL after a restart, is a lease that expired while no process was watching it.
  */
 export function leaseExpired(
   lastHeartbeat: number,
@@ -212,21 +224,46 @@ export function leaseExpired(
   return now - since > LEASE_TTL_SECONDS * 1000;
 }
 
+const SERVICE_SCHEMA_DOCUMENT = ENTITY_SCHEMA_DOCUMENTS.find(
+  (d) => d.$id === SERVICE_SCHEMA
+) as Record<string, unknown>;
+
 /**
- * The service@v1 schema's top-level fields: a registered body carries no other ({@link bodyRefusal}
- * also refuses `app`). The registry signs what it publishes, so a registrant gets no claim signed
- * that the schema does not define, and no claim to speak for an app it need not own.
+ * `schema` with every object that lists its `properties` and says nothing of others CLOSED
+ * (`additionalProperties: false`), at every level. An object that declares its other properties
+ * (`parameters`: any name, a string each) keeps that. A copy; `schema` is never changed.
  */
-const SERVICE_SCHEMA_DOCUMENT = ENTITY_SCHEMA_DOCUMENTS.find((d) => d.$id === SERVICE_SCHEMA) as {
-  properties: Record<string, unknown>;
-};
-export const SCHEMA_FIELDS: ReadonlySet<string> = new Set(
-  Object.keys(SERVICE_SCHEMA_DOCUMENT.properties)
-);
+export function closedSchema(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(closedSchema);
+  if (typeof schema !== 'object' || schema === null) return schema;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(schema)) {
+    // `properties` maps NAMES to schemas: close each schema, never treat the map as one.
+    out[k] =
+      k === 'properties' && typeof v === 'object' && v !== null
+        ? Object.fromEntries(Object.entries(v).map(([name, sub]) => [name, closedSchema(sub)]))
+        : k === 'examples' || k === 'enum' || k === 'const'
+        ? v
+        : closedSchema(v);
+  }
+  if ('properties' in out && !('additionalProperties' in out)) out.additionalProperties = false;
+  return out;
+}
+
+/**
+ * The schema a REGISTERED body is held to: the service@v1 schema, closed at every level
+ * ({@link closedSchema}). The registry signs what it publishes, so a registrant gets no claim
+ * signed that the schema does not define, at the top level or inside `auth`, `api` or `health`.
+ * ({@link bodyRefusal} also refuses `app`: no claim to speak for an app it need not own.)
+ */
+export const REGISTERED_BODY_SCHEMA = closedSchema(SERVICE_SCHEMA_DOCUMENT) as Record<
+  string,
+  unknown
+>;
 
 let serviceValidator: ValidateFunction | undefined;
 const validateServiceBody = (body: unknown): boolean => {
-  serviceValidator ??= newValidator().compile(SERVICE_SCHEMA_DOCUMENT);
+  serviceValidator ??= newValidator().compile(REGISTERED_BODY_SCHEMA);
   return serviceValidator(body) === true;
 };
 
@@ -256,15 +293,12 @@ export function bodyRefusal(
   if (Object.hasOwn(body, 'app')) {
     return { status: 422, message: 'a registered body may not name an app' };
   }
-  const unknown = Object.keys(body).filter((k) => !SCHEMA_FIELDS.has(k));
-  if (unknown.length > 0) {
+  if (!validateServiceBody(body)) {
     return {
       status: 422,
-      message: `fields the service@v1 schema does not define: ${unknown.join(', ')}`,
+      message:
+        'the body is not a valid service@v1 body, or carries a field the schema does not define',
     };
-  }
-  if (!validateServiceBody(body)) {
-    return { status: 422, message: 'the body is not a valid service@v1 body' };
   }
   const b = body as { endpoint?: unknown; health?: { url?: unknown } };
   return (
@@ -325,6 +359,11 @@ export type Registrations = {
   register(clientId: string, urn: string, body: unknown): Promise<RegistrationResult>;
   heartbeat(clientId: string, urn: string, body: unknown): Promise<RegistrationResult>;
   remove(clientId: string, urn: string): Promise<RegistrationResult>;
+  /**
+   * Reads the store and deletes the records whose lease has expired, as every full read does. Run
+   * on a timer too, so expired records are collected even while nobody subscribes to the stream.
+   */
+  sweep(): Promise<void>;
 };
 
 export function createRegistrations(opts: {
@@ -355,7 +394,34 @@ export function createRegistrations(opts: {
     return out;
   }
 
-  const expired = (r: RegistrationRecord) => leaseExpired(r.lastHeartbeat, now(), freeze);
+  /** The leases seen expired (`urn`, lease, heartbeat): never judged again by the freeze rule. */
+  const seenExpired = new Set<string>();
+  const versionKey = (r: RegistrationRecord) => `${r.urn}\n${r.leaseId}\n${r.lastHeartbeat}`;
+  const expired = (r: RegistrationRecord) =>
+    seenExpired.has(versionKey(r)) || leaseExpired(r.lastHeartbeat, now(), freeze);
+  const version = (r: RegistrationRecord): RecordVersion => ({
+    leaseId: r.leaseId,
+    lastHeartbeat: r.lastHeartbeat,
+  });
+
+  /**
+   * Every read of the whole store passes here: each lease that has expired is remembered as
+   * expired, and its record deleted (compare-and-set on its version, so a heartbeat or register
+   * that lands first wins and the record stays). A delete that fails is retried on the next read;
+   * the lease stays expired meanwhile.
+   */
+  async function observe(records: readonly RegistrationRecord[]): Promise<void> {
+    const present = new Set(records.map(versionKey));
+    for (const key of seenExpired) if (!present.has(key)) seenExpired.delete(key);
+    for (const r of records) {
+      if (!expired(r)) continue;
+      seenExpired.add(versionKey(r));
+      await call(() => store.remove(r.urn, version(r))).catch(() => false);
+    }
+  }
+
+  /** The last "not published" line per URN, so it is logged once per record, not every poll. */
+  const loggedUnpublishable = new Map<string, string>();
   const expiresAt = (r: Pick<RegistrationRecord, 'lastHeartbeat'>) =>
     new Date(r.lastHeartbeat + LEASE_TTL_SECONDS * 1000).toISOString();
 
@@ -392,16 +458,32 @@ export function createRegistrations(opts: {
   return {
     async published() {
       const records = await call(() => store.list());
+      await observe(records);
       const entities: Entity[] = [];
+      const unpublishable = new Set<string>();
       for (const r of records) {
         if (expired(r)) continue;
         const e = publishable(r);
-        if (e) entities.push(e);
-        else
+        if (e) {
+          entities.push(e);
+          continue;
+        }
+        unpublishable.add(r.urn);
+        const what = `${r.clientId}\n${r.leaseId}\n${r.body}`;
+        if (loggedUnpublishable.get(r.urn) !== what) {
+          loggedUnpublishable.set(r.urn, what);
           log(`registration ${r.urn} of ${r.clientId} not published: no longer allowed or valid`);
+        }
+      }
+      for (const urn of loggedUnpublishable.keys()) {
+        if (!unpublishable.has(urn)) loggedUnpublishable.delete(urn);
       }
       entities.sort((a, b) => compareCodeUnits(a.urn, b.urn));
       return { entities, key: entities.map((e) => `${e.urn}\t${e.rev}`).join('\n') };
+    },
+
+    async sweep() {
+      await observe(await call(() => store.list()));
     },
 
     async register(clientId, urn, body) {
@@ -412,6 +494,7 @@ export function createRegistrations(opts: {
       if (bodyWhy) return refused(bodyWhy);
 
       const records = await call(() => store.list());
+      await observe(records);
       const at = now();
       const live = records.filter((r) => !expired(r));
       const current = records.find((r) => r.urn === urn) ?? null;
@@ -437,14 +520,12 @@ export function createRegistrations(opts: {
         registeredAt: currentLive ? current.registeredAt : at,
         lastHeartbeat: at,
       };
-      const written = await call(() => store.put(record, current?.leaseId ?? null));
+      // Compare-and-set against what was read. An update expects the live record's version. A new
+      // registration, or a takeover, expects NO record: `observe` above deleted an expired one by
+      // its version, so if its owner's heartbeat (on a process that still judges it live) landed
+      // after the read, that delete failed, the record is still there, and this write fails too.
+      const written = await call(() => store.put(record, currentLive ? version(current) : null));
       if (!written) return fail(409, 'conflict', 'the registration changed concurrently; retry');
-      // Expired registrations are dropped here, never on a poll: a read stays a read.
-      for (const r of records) {
-        if (r.urn !== urn && expired(r)) {
-          await call(() => store.remove(r.urn, r.leaseId)).catch(() => false);
-        }
-      }
       return {
         status: currentLive ? 200 : 201,
         body: {
@@ -481,7 +562,7 @@ export function createRegistrations(opts: {
       if (current.clientId !== clientId) {
         return fail(409, 'conflict', 'this URN is registered by another client');
       }
-      if (!(await call(() => store.remove(urn, current.leaseId)))) {
+      if (!(await call(() => store.remove(urn, version(current))))) {
         return fail(409, 'conflict', 'the registration changed concurrently; retry');
       }
       return { status: 204 };
