@@ -869,13 +869,22 @@ function boundCursor(cursor) {
  *  binds too; likewise a non-empty `ids` (`mm."modelId" IN (…)`), a signed-in `followed`'s follow
  *  list (`mm."userId" IN (…)`, or `1 = 0` for none), the `newCreators` board (`mm."userId" IN (…)`,
  *  or `1 = 0` for an empty board), a published range's bounds (`m."publishedAt" >= gte AND
- *  m."publishedAt" < lt`, and the `ranged` CTE over the same bounds) and a price range's (`price >=
- *  min`, `price <= max`, the free-version arm and the Public hold). */
+ *  m."publishedAt" < lt`, and the `ranged` CTE over the same bounds), a price range's (`price >=
+ *  min`, `price <= max`, the free-version arm and the Public hold) and the Download Available
+ *  filter's Public hold. */
 function pageQuery(
   input,
   take,
   viewerId,
-  { onlyModelIds, excludeModelIds, followedUserIds, newCreatorUserIds, published, price } = {}
+  {
+    onlyModelIds,
+    excludeModelIds,
+    followedUserIds,
+    newCreatorUserIds,
+    published,
+    price,
+    downloadable,
+  } = {}
 ) {
   const listed = T.pages.shift();
   if (!listed) throw new Error(`${T.name}: Node asks for a page the fixture does not list`);
@@ -916,6 +925,8 @@ function pageQuery(
   }
   // The price range's binds and arms (getModelsRaw's `if (priceMin || priceMax != null)`).
   if (price) page.price = price;
+  // The Download Available filter (getModelsRaw's `if (downloadable)`): its Public hold.
+  if (downloadable) page.downloadable = downloadable;
   if (input.collectionId)
     page.collection = {
       collectionId: input.collectionId,
@@ -1038,6 +1049,10 @@ function getModelsRaw({
           publicOnly: hidePrivateModels,
         }
       : undefined;
+  // Download Available (civitai#11689): `if (downloadable)`, an EXISTS over the model's Published
+  // versions with usageControl Download, held to Public versions with `hidePrivateModels ||
+  // publicVersionsOnly` (model.getAll never sets publicVersionsOnly).
+  const downloadable = input.downloadable ? { publicOnly: hidePrivateModels } : undefined;
   const models = pageQuery(input, take ?? 100, sessionUser?.id, {
     onlyModelIds,
     excludeModelIds,
@@ -1045,6 +1060,7 @@ function getModelsRaw({
     newCreatorUserIds,
     published,
     price,
+    downloadable,
   });
   const userIds = [...new Set(models.map((m) => m.userId))];
   const modelIds = models.map((m) => m.id);
@@ -1625,6 +1641,8 @@ function runModels(spec) {
   if ('followed' in raw) input.followed = booleanString().optional().parse(raw.followed);
   if ('hidePaid' in raw) input.hidePaid = booleanString().optional().parse(raw.hidePaid);
   if ('newCreators' in raw) input.newCreators = booleanString().optional().parse(raw.newCreators);
+  if ('downloadable' in raw)
+    input.downloadable = booleanString().optional().parse(raw.downloadable);
   for (const key of ['publishedFrom', 'publishedTo'])
     if (key in raw) input[key] = publishedDateSchema.optional().parse(raw[key]);
   for (const key of ['priceMin', 'priceMax'])
@@ -2227,6 +2245,62 @@ const SPECS = [
     input: { browsingLevel: 1, priceMin: -1 },
     node400: () => !priceBoundSchema.safeParse(-1).success,
     fallback: 'input-price-invalid',
+  },
+  // Download Available (civitai#11689), served only behind FEED_GO_GETALL_SERVE_INPUT_DOWNLOADABLE;
+  // off, a truthy one is the input-downloadable fallback. The page query's rows are the fixture's (the
+  // clause's effect on them is pinned by TestIntegrationModelDownloadable); these pin the clause and
+  // its Public hold.
+  {
+    name: 'fallback-downloadable-off',
+    description:
+      '`downloadable: true` with its switch off: handed back to Node (input-downloadable).',
+    host: HOST.green,
+    input: { sort: 'Highest Rated', limit: 10, browsingLevel: 1, downloadable: true },
+    fallback: 'input-downloadable',
+  },
+  {
+    name: 'downloadable-signed-out',
+    description:
+      'Download Available signed out: the page query holds the models with a Published Download version, that version held to Public; the cards are as without the filter (it filters rows only).',
+    host: HOST.green,
+    config: { serveInputDownloadable: true },
+    input: { sort: 'Highest Rated', limit: 10, browsingLevel: 1, downloadable: true },
+    pages: [{ cursor: null, ids: [5021, 5023] }],
+  },
+  {
+    name: 'downloadable-creator',
+    description:
+      'Download Available as the string "true" on a creator’s page, signed in: the clause without the Public hold (private versions are shown there).',
+    host: HOST.blue,
+    viewer: 1003,
+    config: { serveInputDownloadable: true },
+    input: {
+      sort: 'Highest Rated',
+      limit: 10,
+      browsingLevel: 1,
+      username: 'artist_two',
+      downloadable: 'true',
+    },
+    pages: [{ cursor: null, ids: [5022, 5023, 5024] }],
+  },
+  {
+    name: 'downloadable-false-string',
+    description:
+      '`downloadable: "false"` with its switch on: booleanString reads false, so no clause (off, the string is truthy and handed back).',
+    host: HOST.green,
+    config: { serveInputDownloadable: true },
+    input: { sort: 'Highest Rated', limit: 10, browsingLevel: 1, downloadable: 'false' },
+    pages: [{ cursor: null, ids: [5021, 5022, 5023] }],
+  },
+  {
+    name: 'fallback-downloadable-invalid',
+    description:
+      '`downloadable: "maybe"`: booleanString refuses it, Node’s BAD_REQUEST, handed back (input-invalid).',
+    host: HOST.green,
+    config: { serveInputDownloadable: true },
+    input: { browsingLevel: 1, downloadable: 'maybe' },
+    node400: () => !booleanString().optional().safeParse('maybe').success,
+    fallback: 'input-invalid',
   },
   // `newCreators` (behind FEED_GO_GETALL_SERVE_INPUT_NEW_CREATORS): the "new & upcoming" models board of
   // the request's board color (new_creators: [1002]; new_creators-red: [1001, 1002]), and the addons

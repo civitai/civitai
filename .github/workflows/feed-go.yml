@@ -297,7 +297,7 @@ jobs:
           [ "$failed" -eq 0 ]
           [ "$hydrate" -ge 49 ]
           [ "$feed" -ge 23 ]
-          [ "$models" -ge 17 ]
+          [ "$models" -ge 18 ]
           [ "$comments" -ge 2 ]
           [ "$pools" -ge 1 ]
 
