@@ -94,7 +94,7 @@ async function pendingUsers() {
 
 /** The row as the worker's claim would return it now. */
 async function claimed() {
-  return { ...row, users: await pendingUsers() };
+  return { ...row, users: await pendingUsers() } as never;
 }
 
 async function userNotifications() {
