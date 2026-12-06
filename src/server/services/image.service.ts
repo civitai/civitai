@@ -1516,8 +1516,8 @@ export async function handleUnblockImages({
       const settled = await Promise.allSettled(
         Object.entries(grouped).map(([needsReview, groupedIds]) => {
           // A restore out of the minor queue is a ruling on the flag, which the owner minor cooldown
-          // and a model lift read. Logged in the statement that writes the flag, so an owner's flag
-          // that waited on the row lock is stamped after it.
+          // and a model lift read. Logged in the statement that writes the flag, stamped after the
+          // row lock, so it orders against an owner's flag by when each was written.
           const logsMinorRuling = !!moderatorId && needsReview === MINOR_REVIEW_QUEUE;
           return dbWrite.$queryRaw<
             { id: number; keptBlocked: boolean; ruleBlocked: boolean; ruleReason: string | null }[]
@@ -1547,13 +1547,17 @@ export async function handleUnblockImages({
                 : Prisma.sql``
             }
           RETURNING id, ${liftKeptBlockedSql} AS "keptBlocked",
-            ${liftAppliedRuleBlockSql} AS "ruleBlocked", "metadata"->>'ruleReason' AS "ruleReason"
+            ${liftAppliedRuleBlockSql} AS "ruleBlocked", "metadata"->>'ruleReason' AS "ruleReason",
+            minor
           )${
             logsMinorRuling
               ? Prisma.sql`, logged AS (
-            INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details)
+            INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details, "createdAt")
             SELECT ${moderatorId}, 'image', 'review', id,
-              ${JSON.stringify(MINOR_QUEUE_REVIEW_DETAILS)}::jsonb
+              ${JSON.stringify(
+                MINOR_QUEUE_REVIEW_DETAILS
+              )}::jsonb || jsonb_build_object('minor', minor),
+              clock_timestamp()
             FROM written WHERE NOT "keptBlocked"
             ON CONFLICT DO NOTHING
           )`
@@ -9634,16 +9638,16 @@ export const updateImagesFlag = async ({
           .with('logged', (db) =>
             db
               .insertInto('ModActivity')
-              .columns(['userId', 'entityType', 'entityId', 'activity'])
+              .columns(['userId', 'entityType', 'entityId', 'activity', 'createdAt'])
               .expression((eb) =>
-                eb
-                  .selectFrom('written')
-                  .select([
-                    sql<number>`${moderatorId}::int`.as('userId'),
-                    sql<string>`'image'`.as('entityType'),
-                    'written.id as entityId',
-                    sql<string>`${`${flag}:${value}`}`.as('activity'),
-                  ])
+                eb.selectFrom('written').select([
+                  sql<number>`${moderatorId}::int`.as('userId'),
+                  sql<string>`'image'`.as('entityType'),
+                  'written.id as entityId',
+                  sql<string>`${`${flag}:${value}`}`.as('activity'),
+                  // After the row lock, not at statement start: it orders against an owner's flag.
+                  sql<Date>`clock_timestamp()`.as('createdAt'),
+                ])
               )
               .onConflict((oc) => oc.doNothing())
           )

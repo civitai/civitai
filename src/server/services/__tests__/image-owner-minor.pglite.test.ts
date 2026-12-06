@@ -530,7 +530,7 @@ describe('an unblock out of the minor queue, end to end', () => {
       `SELECT "entityId", activity, details FROM "ModActivity" WHERE "userId" = 5 ORDER BY "entityId"`
     );
     expect(rows).toEqual([
-      { entityId: IMAGE, activity: 'review', details: { queue: 'minor' } },
+      { entityId: IMAGE, activity: 'review', details: { queue: 'minor', minor: true } },
       { entityId: OTHER_QUEUE_IMAGE, activity: 'review', details: null },
     ]);
     expect(await image()).toEqual({ minor: true, needsReview: null });
@@ -563,6 +563,11 @@ describe('an unblock out of the minor queue, end to end', () => {
     expect(await image()).toEqual({ minor: true, needsReview: 'minor' });
     await unblock([IMAGE], true);
     expect(await image()).toEqual({ minor: false, needsReview: null });
+    // The ruling records that it cleared the flag, so a later model lift does not read it as kept.
+    expect((await log()).find((row) => row.activity === 'review')?.details).toEqual({
+      queue: 'minor',
+      minor: false,
+    });
   });
 
   // Decision: the restore and its minor-queue ruling row commit together, like the toggle below. A

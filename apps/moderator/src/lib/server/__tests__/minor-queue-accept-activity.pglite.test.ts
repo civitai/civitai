@@ -128,6 +128,14 @@ const activitiesFor = async (imageId: number) =>
     )
   ).rows;
 
+const rulingDetails = async (imageId: number) =>
+  (
+    await db.query<{ details: unknown }>(
+      `SELECT "details" FROM "ModActivity" WHERE "entityId" = $1 AND "activity" = 'minorQueueAccept'`,
+      [imageId]
+    )
+  ).rows[0]?.details;
+
 const minorOf = async (imageId: number) =>
   (await db.query<{ minor: boolean }>(`SELECT "minor" FROM "Image" WHERE "id" = $1`, [imageId]))
     .rows[0].minor;
@@ -172,6 +180,13 @@ describe('acceptImage: minor-queue activity', () => {
       'minorQueueAccept',
       'review',
     ]);
+    // The flag is off after it, so a model lift does not read this accept as a kept flag.
+    expect(await rulingDetails(MINOR_UNFLAGGED)).toEqual({ minor: false });
+  });
+
+  it('records that a plain accept left the flag on', async () => {
+    await acceptImage({ csamReview: true, imageId: MINOR_PG, userId: MOD });
+    expect(await rulingDetails(MINOR_PG)).toEqual({ minor: true });
   });
 
   // Decision: the accept and its minor ruling row commit together, so an owner's flag that waited on

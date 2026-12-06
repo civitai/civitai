@@ -549,14 +549,17 @@ async function acceptImageUnder(
       ])
       .executeTakeFirst();
     // Every accept out of the minor queue logs exactly one of these beside `review`, so the log shows
-    // which queue it came from and whether it lifted the flag. Written with the flag, so an owner's
-    // flag that waited on this row lock is stamped after it and is not read as released.
+    // which queue it came from and whether it lifted the flag. Written with the flag and stamped after
+    // the row lock, so it orders against an owner's flag by when each was written.
     if (row && nr === 'minor')
       await insertModActivityBatch(trx, {
         userId,
         entityType: 'image',
         entityIds: [imageId],
         activity: row.wasMinor && !row.minor ? MINOR_CLEARED_ACTIVITY : MINOR_KEPT_ACTIVITY,
+        // Whether the flag is on after it: a model lift keeps only a flag a moderator left on.
+        details: { minor: !!row.minor },
+        stampOnWrite: true,
       });
     return row;
   });

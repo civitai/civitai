@@ -11,7 +11,8 @@ export const MINOR_CLEARED_ACTIVITY = 'clearMinor';
 export const MINOR_RULED_ACTIVITIES = [MINOR_KEPT_ACTIVITY, MINOR_CLEARED_ACTIVITY] as const;
 /** The minor queue's `needsReview` key. */
 export const MINOR_REVIEW_QUEUE = 'minor';
-/** `details` on the `review` row the main app's unblock writes for an image restored out of the minor queue. */
+/** `details` on the `review` row the main app's unblock writes for an image restored out of the minor
+ *  queue, with `minor`: whether the flag is still on after it. */
 export const MINOR_QUEUE_REVIEW_DETAILS = { queue: MINOR_REVIEW_QUEUE };
 /** An image's owner flagged their own image as showing a minor. */
 export const OWNER_MINOR_FLAG_ACTIVITY = 'minor:true';
@@ -47,14 +48,17 @@ export const minorRuledSql = (alias: string) => `(
 )`;
 
 /**
- * SQL: the ModActivity row aliased `alias` is a moderator's ruling that kept the minor flag: the minor
- * queue's kept accept, a moderator's own `minor:true`, or the main app's unblock out of the minor queue
- * (whose row does not say whether it cleared, so it is read as kept: a lift then leaves the flag on).
+ * SQL: the ModActivity row aliased `alias` is a moderator's ruling that left the minor flag on: a
+ * moderator's own `minor:true`, or a minor-queue accept or unblock whose `details.minor` is not false.
+ * A row with no `details.minor` (written before it was recorded) is read as kept.
  */
 const minorKeptSql = (alias: string) => `(
-  ${alias}.activity = '${MINOR_KEPT_ACTIVITY}'
-  OR (${alias}.activity = '${OWNER_MINOR_FLAG_ACTIVITY}' AND ${notOwnerWrittenSql(alias)})
-  OR (${alias}.activity = 'review' AND ${alias}.details->>'queue' = '${MINOR_REVIEW_QUEUE}')
+  (${alias}.activity = '${OWNER_MINOR_FLAG_ACTIVITY}' AND ${notOwnerWrittenSql(alias)})
+  OR (
+    (${alias}.activity = '${MINOR_KEPT_ACTIVITY}'
+      OR (${alias}.activity = 'review' AND ${alias}.details->>'queue' = '${MINOR_REVIEW_QUEUE}'))
+    AND ${alias}.details->>'minor' IS DISTINCT FROM 'false'
+  )
 )`;
 
 /** SQL: the image aliased `imageAlias` is flagged minor, and a ModActivity row `held` on it matching
