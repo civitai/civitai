@@ -35,6 +35,7 @@ beforeAll(async () => {
       "userId" int NOT NULL DEFAULT ${OWNER}, "tosViolation" boolean NOT NULL DEFAULT false,
       minor boolean NOT NULL DEFAULT false, poi boolean NOT NULL DEFAULT false
     );
+    CREATE TABLE "CsamQueueSetAside" ("imageId" int PRIMARY KEY, outcome text NOT NULL);
     CREATE TABLE "CsamReport" (
       id serial PRIMARY KEY, "userId" int, images jsonb NOT NULL DEFAULT '[]', details jsonb NOT NULL DEFAULT '{}'
     );
@@ -112,4 +113,21 @@ describe('pruneArticleOrphanConnectionsInTx', () => {
     expect(outcome?.pruned).toEqual([REMOVED_X]);
     expect(outcome?.after.ingestion).toBe('Blocked');
   });
+
+  it.each([
+    ['held for csam review', `"needsReview" = 'csam'`],
+    ['blocked for csam', `"blockedFor" = 'moderated, CSAM'`],
+  ])(
+    'keeps the connection of a removed image %s, and the article stays Blocked',
+    async (_, held) => {
+      await h.pg.exec(`UPDATE "Image" SET ${held} WHERE id = ${REMOVED_BLOCKED}`);
+      const outcome = await h.prisma.$transaction((tx) =>
+        pruneArticleOrphanConnectionsInTx(tx, ARTICLE)
+      );
+
+      expect(outcome?.pruned).toEqual([REMOVED_X]);
+      expect(await connected()).toEqual([KEPT, REMOVED_BLOCKED]);
+      expect(outcome?.after.ingestion).toBe('Blocked');
+    }
+  );
 });
