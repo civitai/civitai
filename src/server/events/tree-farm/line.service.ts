@@ -570,15 +570,18 @@ type LineTreeRow = {
  * Tree N for the line tree aliased `t`: its place among every tree ever staged, so a replacement
  * continues the count. Stable by the event lead's call: a tree that fails after it was shown (pulled,
  * gate at ship or publish) keeps its number and leaves a gap; a tree never staged takes none. From the
- * start the preview's ships leave the count, so launch day reads Tree 1 to 3 (plus one per tree pulled
- * off the line during the preview).
+ * start a preview tree counts only if it was still on the line then, so launch day reads Tree 1 to 3
+ * however many the preview shipped or pulled. Shortcut: a pull stores no time, so a launch tree pulled
+ * before it ships also leaves the count and the trees after it shift down one (accepted by the event
+ * lead over a failedAt migration this close to launch).
  */
 export const treeNumberSql = (now = new Date()) => Prisma.sql`(
   SELECT COUNT(*)::int FROM "EventTree" s
   WHERE s.event = t.event
     ${
       now >= TREE_FARM_2026_STARTS_AT
-        ? Prisma.sql`AND (s."shippedAt" IS NULL OR s."shippedAt" >= ${TREE_FARM_2026_STARTS_AT})`
+        ? Prisma.sql`AND (s."stagedAt" >= ${TREE_FARM_2026_STARTS_AT}
+            OR s.status IN ('line', 'full') OR s."shippedAt" >= ${TREE_FARM_2026_STARTS_AT})`
         : Prisma.empty
     }
     AND (s."stagedAt", s.id) <= (t."stagedAt", t.id)

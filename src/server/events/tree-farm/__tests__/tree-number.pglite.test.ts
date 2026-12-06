@@ -23,13 +23,15 @@ const SCHEMA = `
 `;
 
 const at = (hours: number) => new Date(START.getTime() + hours * 60 * 60 * 1000);
-// Launch day: 10 shipped in the preview; 11-13 staged in the preview and on the line at START;
+// Launch day: 10 shipped and 14 was pulled off the line in the preview; 11-13 staged in the preview
+// and on the line at START;
 // 11 ships after START; 15 replaces it and is pulled off the line, 16 replaces 15; 17 failed before
 // it was ever staged; 20 is another event's.
 const TREES = [
   { id: 10, status: 'shipped', stagedAt: at(-30), shippedAt: at(-29) },
   { id: 11, status: 'shipped', stagedAt: at(-20), shippedAt: at(1) },
   { id: 12, status: 'line', stagedAt: at(-19) },
+  { id: 14, status: 'failed', stagedAt: at(-18.5) },
   { id: 13, status: 'line', stagedAt: at(-18) },
   { id: 15, status: 'failed', stagedAt: at(1) },
   { id: 16, status: 'line', stagedAt: at(1.5) },
@@ -50,17 +52,22 @@ beforeAll(async () => {
 });
 afterAll(() => h?.stop());
 
-const numbers = async (now: Date) =>
+const numbers = async (now: Date, ids = [12, 13, 16]) =>
   Object.fromEntries(
     (
       await h.prisma.$queryRaw<{ id: number; number: number }[]>`
         SELECT t.id, ${treeNumberSql(now)} AS number FROM "EventTree" t
-        WHERE t.status = 'line' AND t.event = ${EVENT} ORDER BY t.id
+        WHERE t.id = ANY(${ids}) ORDER BY t.id
       `
     ).map((r) => [r.id, r.number])
   );
 
 describe('Tree N on the line', () => {
+  it('launch day reads Trees 1 to 3 however many trees the preview shipped or pulled', async () => {
+    // The event lead's call. Counting the preview pull (14) would read 2 to 4.
+    expect(await numbers(at(2), [11, 12, 13])).toEqual({ 11: 1, 12: 2, 13: 3 });
+  });
+
   it('after launch a pulled tree keeps its number: its replacement reads Tree 5, leaving a gap', async () => {
     // Do not go back to numbering by slot: that showed a replacement as Tree 1 again. The event lead chose stable numbers with gaps over renumbering (Tree 7 must not become Tree 6).
     // Counting only live and shipped trees would read 16 as Tree 4 here.
@@ -68,6 +75,6 @@ describe('Tree N on the line', () => {
   });
 
   it('before launch the preview ships still count, so a preview replacement continues the count', async () => {
-    expect(await numbers(at(-1))).toEqual({ 12: 3, 13: 4, 16: 6 });
+    expect(await numbers(at(-1))).toEqual({ 12: 3, 13: 5, 16: 7 });
   });
 });
