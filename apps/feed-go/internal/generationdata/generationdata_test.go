@@ -495,3 +495,114 @@ func TestServeHandBacks(t *testing.T) {
 		t.Errorf("a failed statement: %v, want an error", err)
 	}
 }
+
+// ---- an image-resources miss looked up (Deps.Resources) ---------------------------------------------
+
+// lookup is a ResourcesLookup answering from literal records, recording each call.
+type lookup struct {
+	records []superjson.Object
+	ok      bool
+	err     error
+	calls   []bool // each call's writable
+}
+
+func (l *lookup) Records(_ context.Context, id int, writable bool) ([]superjson.Object, bool, error) {
+	if id != image {
+		return nil, false, errors.New("another image")
+	}
+	l.calls = append(l.calls, writable)
+	return l.records, l.ok, l.err
+}
+
+func record(mv int64, strength any, modelID int64, name, typ string) superjson.Object {
+	return superjson.Object{{Key: "imageId", Val: int64(image)}, {Key: "modelVersionId", Val: mv},
+		{Key: "strength", Val: strength}, {Key: "detected", Val: false}, {Key: "modelId", Val: modelID},
+		{Key: "modelName", Val: name}, {Key: "modelType", Val: typ}, {Key: "versionName", Val: "v1"},
+		{Key: "baseModel", Val: "Pony"}, {Key: "poi", Val: false}, {Key: "minor", Val: false}}
+}
+
+// With a lookup, a miss (no key: writable) is answered from its records once nothing else hands the
+// call back, after the generation fields, and counted as a lookup; no records is no resources.
+func TestServeMissLookedUp(t *testing.T) {
+	e := newEnv()
+	e.entry = nil
+	e.faces = [][]any{{int32(51002), "Base", "Checkpoint", false, int32(1), "Base .com", nil, nil}}
+	l := &lookup{ok: true, records: []superjson.Object{
+		record(61001, int64(45), 51001, "Glow", "LORA"),
+		record(61002, nil, 51002, "Base", "Checkpoint"),
+	}}
+	d := e.deps()
+	d.Resources = l
+	v, err := Serve(context.Background(), d, e.req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `"resources":[{"imageId":5310001,"modelVersionId":61001,"strength":0.45,"modelId":51001,"modelName":"Glow","modelType":"LORA","versionId":61001,"versionName":"v1","baseModel":"Pony"},{"imageId":5310001,"modelVersionId":61002,"modelId":51002,"modelName":"Base .com","modelType":"Checkpoint","versionId":61002,"versionName":"v1","baseModel":"Pony"}]`
+	if got := plain(t, v); !strings.Contains(got, want) {
+		t.Errorf("answer:\n got %s\nwant it to hold %s", got, want)
+	}
+	if !reflect.DeepEqual(l.calls, []bool{true}) || !reflect.DeepEqual(e.observed, []string{CacheLookup}) {
+		t.Errorf("lookups %v, observed %v; want one writable lookup and [lookup]", l.calls, e.observed)
+	}
+
+	e = newEnv()
+	e.entry = nil
+	l = &lookup{ok: true}
+	d = e.deps()
+	d.Resources = l
+	v, err = Serve(context.Background(), d, e.req)
+	if err != nil || e.sent(`from "Model"`) != 0 || !strings.Contains(plain(t, v), `"resources":[]`) {
+		t.Errorf("no records: %v, %v; want no resources and no faces read", err, v)
+	}
+	// A hit is never looked up.
+	e = newEnv()
+	l = &lookup{ok: true}
+	d = e.deps()
+	d.Resources = l
+	e.faces = [][]any{}
+	if _, err := Serve(context.Background(), d, e.req); err != nil || len(l.calls) != 0 || !reflect.DeepEqual(e.observed, []string{CacheHit}) {
+		t.Errorf("a hit: %v, lookups %v, observed %v; want none and [hit]", err, l.calls, e.observed)
+	}
+}
+
+// A miss the lookup refuses is ReasonResourcesMiss, a failed lookup ReasonResourcesLookupFailed, both
+// counted as a miss; a record it cannot read is ReasonCacheValue. A debounce marker is a miss Node
+// would not write back: the lookup is asked with writable false. A call handed back before the lookup
+// (a song, comfy, on-site, the image gone) never looks it up and counts nothing.
+func TestServeMissLookupHandBacks(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		l        *lookup
+		mutate   func(*env)
+		reason   string
+		calls    []bool
+		observed []string
+	}{
+		{"refused", &lookup{}, nil, ReasonResourcesMiss, []bool{true}, []string{CacheMiss}},
+		{"failed", &lookup{ok: true, err: errors.New("replica down")}, nil, ReasonResourcesLookupFailed, []bool{true}, []string{CacheMiss}},
+		{"a record unread", &lookup{ok: true, records: []superjson.Object{record(1, "80", 2, "m", "LORA")}}, nil, ReasonCacheValue, []bool{true}, nil},
+		{"a debounce marker", &lookup{}, func(e *env) { e.entry = jspack.O("debounce", true) }, ReasonResourcesMiss, []bool{false}, []string{CacheMiss}},
+		{"a song", &lookup{ok: true}, func(e *env) { e.fields[3] = "audio" }, ReasonAudio, nil, nil},
+		{"comfy", &lookup{ok: true}, func(e *env) { e.fields[2] = `{"comfy": "{}"}` }, ReasonComfy, nil, nil},
+		{"on site", &lookup{ok: true}, func(e *env) { e.fields[2] = `{"civitaiResources": [{"modelVersionId": 1}]}` }, ReasonOnSite, nil, nil},
+		{"the image gone", &lookup{ok: true}, func(e *env) { e.fields = nil }, ReasonImageGone, nil, nil},
+	} {
+		e := newEnv()
+		e.entry = nil
+		if c.mutate != nil {
+			c.mutate(e)
+		}
+		d := e.deps()
+		d.Resources = c.l
+		_, err := Serve(context.Background(), d, e.req)
+		if got := fallback.Reason(err); got != c.reason {
+			t.Errorf("%s: %q (%v), want %q", c.name, got, err, c.reason)
+		}
+		if !reflect.DeepEqual(c.l.calls, c.calls) || !reflect.DeepEqual(e.observed, c.observed) {
+			t.Errorf("%s: lookups %v, observed %v; want %v and %v", c.name, c.l.calls, e.observed, c.calls, c.observed)
+		}
+		if n := e.sent(`from "Model"`); n != 0 {
+			t.Errorf("%s: %d faces reads, want none", c.name, n)
+		}
+	}
+}

@@ -246,6 +246,7 @@ func generationDataServer(t *testing.T, reg *prometheus.Registry, fx generationD
 		rdb.SetHash(fx.Redis.HiddenPrefs.Key, fields)
 	}
 	db := &generationDataDB{t: t, fx: fx, used: map[string]int{}}
+	replica := &testkit.DB{Routes: []testkit.Route{db.route()}}
 	up := &proxyRecorder{}
 	m := NewMetrics(reg)
 	s := &Server{
@@ -260,8 +261,13 @@ func generationDataServer(t *testing.T, reg *prometheus.Registry, fx generationD
 		WriteDevalue:        true,
 		GenerationDataRoute: &generationdata.Deps{
 			Cache:   &hydrate.PackedReader{Redis: rdb},
-			Replica: &testkit.DB{Routes: []testkit.Route{db.route()}},
+			Replica: replica,
 			Prefs:   &modelfeed.PackedHiddenPrefs{Redis: rdb},
+			// FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP on, image-resource-use-write known off.
+			Resources: &hydrate.ImageResourceLookup{
+				Sources:     &hydrate.Sources{Packed: &hydrate.PackedReader{Redis: rdb}, Replica: replica},
+				FromReplica: func() bool { return true },
+			},
 			Observe: m.ObserveGenerationDataResourcesCache,
 		},
 	}
@@ -406,6 +412,7 @@ func TestGenerationDataResourcesMissHandedBackWithLookupOff(t *testing.T) {
 		t.Run(fx.Name, func(t *testing.T) {
 			reg := prometheus.NewRegistry()
 			s, _, up, db := generationDataServer(t, reg, fx)
+			s.GenerationDataRoute.Resources = nil
 			user := &auth.SessionUser{ID: fx.Viewer.ID, Username: "viewer", ShowNsfw: fx.Viewer.ShowNsfw, BrowsingLevel: fx.Viewer.BrowsingLevel}
 			w := httptest.NewRecorder()
 			PublicMux(s).ServeHTTP(w, generationDataRequest(fx.Host, fx.Request.Input, user, nil))
