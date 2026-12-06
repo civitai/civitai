@@ -1,3 +1,4 @@
+import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 import { rateLimit } from '~/server/middleware.trpc';
 import {
   createAppFeedbackSchema,
@@ -57,6 +58,7 @@ export const appFeedbackRouter = router({
     .query(({ ctx, input }) => getAppFeedbackEligibility(ctx.user, input.target)),
 
   create: guardedProcedureAllowUnverifiedEmail
+    .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))
     .use(rateLimit(usageLimits('apps.feedback')))
     .input(createAppFeedbackSchema)
     .mutation(({ ctx, input }) => createAppFeedback({ user: ctx.user, input })),

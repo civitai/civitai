@@ -89,6 +89,7 @@ import {
   withdrawMyCatalogSubListingSchema,
 } from '~/server/schema/blocks/app-sub-listing.schema';
 import { rateLimit } from '~/server/middleware.trpc';
+import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 import {
   recordStoreScopeApplied,
   type StoreScopeEntrypoint,
@@ -1392,6 +1393,7 @@ export const appListingsRouter = router({
 
   /** MODERATOR: lift a source takedown, so the app's owner may publish its source again. */
   liftSourceTakedown: protectedProcedure
+    .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))
     .use(enforceAppBlocksAuthorFlag)
     .input(appListingAuthoringContextSchema)
     .mutation(async ({ ctx, input }) => {
@@ -1636,6 +1638,7 @@ export const appListingsRouter = router({
    * NOT_REPORTABLE(BAD_REQUEST) / NOT_FOUND. Unexpected infra → INTERNAL (no leak).
    */
   reportListing: protectedProcedure
+    .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))
     .use(
       rateLimit(
         // Report-spam guard (mirrors the submit rate-limit idiom). The DB
@@ -2738,6 +2741,7 @@ export const appListingsRouter = router({
    * refusal (the listing is not merely un-writable to them, it is invisible).
    */
   upsertReview: protectedProcedure
+    .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))
     .use(enforceAppListingsWriteFlag)
     .use(rateLimit(usageLimits('apps.review-submits')))
     .input(upsertAppListingReviewSchema)

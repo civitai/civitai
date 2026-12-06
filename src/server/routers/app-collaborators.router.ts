@@ -1,6 +1,9 @@
 import { TRPCError } from '@trpc/server';
 
-import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
+import {
+  ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
+  assertNotImpersonating,
+} from '~/server/auth/refuse-while-impersonating';
 import {
   getAppEarningsSchema,
   getPendingAppTransferSchema,
@@ -410,7 +413,7 @@ export const appCollaboratorsRouter = router({
     .use(enforceAppBlocksAuthorFlag)
     .input(transferIdSchema)
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, TRANSFER_REFUSED);
+      assertNotImpersonating(ctx, ACTION_UNAVAILABLE_WHILE_IMPERSONATING);
       const { cancelTransfer } = await import(
         '~/server/services/blocks/app-ownership-transfer.service'
       );

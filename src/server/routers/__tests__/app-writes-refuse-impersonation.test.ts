@@ -12,11 +12,13 @@ import { describe, expect, it } from 'vitest';
  */
 
 const FILES = [
+  'app-access-request.router.ts',
   'app-collaborators.router.ts',
   'app-feedback.router.ts',
   'app-hibernation.router.ts',
   'app-listings.router.ts',
   'app-platform-updates.router.ts',
+  'app-storage.router.ts',
 ];
 
 // Comments go first: app-listings mentions `rateLimit()` in two JSDoc blocks.
@@ -51,6 +53,7 @@ describe('app writes refuse impersonation ahead of their rate limit', () => {
       [
         'app-collaborators.router.ts initiateTransfer',
         'app-collaborators.router.ts invite',
+        'app-feedback.router.ts create',
         'app-hibernation.router.ts deleteMine',
         'app-hibernation.router.ts getWakeSeed',
         'app-listings.router.ts ingestAssetFromDataUri',
@@ -65,6 +68,9 @@ describe('app writes refuse impersonation ahead of their rate limit', () => {
         'app-listings.router.ts unpublishOwnListing',
         'app-listings.router.ts updateListing',
         'app-listings.router.ts updateRevisionDraft',
+        'app-listings.router.ts reportListing',
+        'app-listings.router.ts upsertReview',
+        'app-storage.router.ts emptyMine',
       ].sort()
     );
   });

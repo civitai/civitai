@@ -1,7 +1,18 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { appAccessRequestRouter } from '../app-access-request.router';
 import { appFeedbackRouter } from '../app-feedback.router';
+import { appListingsRouter } from '../app-listings.router';
 import { appPlatformUpdatesRouter } from '../app-platform-updates.router';
+import { appStorageRouter } from '../app-storage.router';
+import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING as UNAVAILABLE } from '~/server/auth/refuse-while-impersonating';
+import type * as FliptClient from '~/server/flipt/client';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+
+// appStorage's base procedure checks the Apps flag before any refusal can run; open the flags.
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
+  isFlipt: async () => true,
+}));
 
 const ctx = (impersonatedBy: number | null) =>
   ({
@@ -37,6 +48,38 @@ const CASES: { name: string; message: string; call: Call }[] = [
     name: 'appPlatformUpdates.resolve',
     message: RESOLVE,
     call: (i) => appPlatformUpdatesRouter.createCaller(ctx(i)).resolve({} as never),
+  },
+  // Writes other people see as the user's, the takedown lift (its log names the session user), the
+  // user's stored app data, and an access request filed as the user.
+  {
+    name: 'appFeedback.create',
+    message: UNAVAILABLE,
+    call: (i) => appFeedbackRouter.createCaller(ctx(i)).create({} as never),
+  },
+  {
+    name: 'appListings.reportListing',
+    message: UNAVAILABLE,
+    call: (i) => appListingsRouter.createCaller(ctx(i)).reportListing({} as never),
+  },
+  {
+    name: 'appListings.upsertReview',
+    message: UNAVAILABLE,
+    call: (i) => appListingsRouter.createCaller(ctx(i)).upsertReview({} as never),
+  },
+  {
+    name: 'appListings.liftSourceTakedown',
+    message: UNAVAILABLE,
+    call: (i) => appListingsRouter.createCaller(ctx(i)).liftSourceTakedown({} as never),
+  },
+  {
+    name: 'appStorage.emptyMine',
+    message: UNAVAILABLE,
+    call: (i) => appStorageRouter.createCaller(ctx(i)).emptyMine({} as never),
+  },
+  {
+    name: 'appAccessRequest.submit',
+    message: UNAVAILABLE,
+    call: (i) => appAccessRequestRouter.createCaller(ctx(i)).submit({} as never),
   },
 ];
 

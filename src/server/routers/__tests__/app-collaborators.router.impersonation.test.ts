@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { appCollaboratorsRouter } from '../app-collaborators.router';
 
@@ -61,8 +62,9 @@ describe.each([
     firstRead: () => dbMock.dbRead.appListing.findUnique,
   },
   {
+    // Neutral wording: the recipient declines through this proc too, where "transferred" misleads.
     name: 'cancelTransfer',
-    message: TRANSFER,
+    message: ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
     call: (c: ReturnType<typeof caller>) => c.cancelTransfer({ transferId: 'tr_1' }),
     firstRead: () => dbMock.dbWrite.appOwnershipTransfer.findUnique,
   },

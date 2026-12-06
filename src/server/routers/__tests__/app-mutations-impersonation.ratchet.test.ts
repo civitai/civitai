@@ -1,16 +1,19 @@
 import { readFileSync } from 'fs';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
+import { appAccessRequestRouter } from '../app-access-request.router';
 import { appCollaboratorsRouter } from '../app-collaborators.router';
 import { appFeedbackRouter } from '../app-feedback.router';
 import { appHibernationRouter } from '../app-hibernation.router';
 import { appListingsRouter } from '../app-listings.router';
 import { appPlatformUpdatesRouter } from '../app-platform-updates.router';
+import { appStorageRouter } from '../app-storage.router';
 
 /**
- * Every mutation on these five app routers either refuses an impersonated session or is listed
+ * Every mutation on these seven app routers either refuses an impersonated session or is listed
  * here as moderator-only or exempt with its reason. A new mutation fails this file until someone
- * decides which it is: an author write added without a refusal is the gap this guards against.
+ * decides which it is. The rule: refuse any write other people would see as the user's, or that
+ * changes the user's apps or data; exempt only what the user alone sees and public reads.
  *
  * REFUSED entries are read off the source, with comments stripped: the refusal must be
  * middleware or the resolver's first statement. Callers drive the refusals in
@@ -47,11 +50,9 @@ const SPECS: Spec[] = [
   {
     file: 'app-feedback.router.ts',
     router: appFeedbackRouter,
-    refused: ['setOwnerStatus', 'flagAbusive'],
+    refused: ['create', 'setOwnerStatus', 'flagAbusive'],
     modOnly: ['modSetHidden'],
-    exempt: {
-      create: 'viewer write: feedback a user sends to an app, not an author write',
-    },
+    exempt: {},
   },
   {
     file: 'app-hibernation.router.ts',
@@ -89,6 +90,9 @@ const SPECS: Spec[] = [
       'setListingVisibility',
       'startFork',
       'startWork',
+      'reportListing',
+      'upsertReview',
+      'liftSourceTakedown',
     ],
     modOnly: [
       'backfillAssets',
@@ -110,12 +114,9 @@ const SPECS: Spec[] = [
       'setReviewExclude',
     ],
     exempt: {
-      reportListing: 'viewer write: a report filed against an app, not an author write',
-      upsertReview: 'viewer write: a review of an app, not an author write',
-      hideMyApp: "own preference: hides an app from the viewer's own launcher",
-      unhideMyApp: "own preference: undoes hideMyApp on the viewer's own launcher",
-      getPublishedSourceDownload: 'public ticket: mints a download link for published source',
-      liftSourceTakedown: 'moderator action: refuses anyone who does not act as a moderator',
+      hideMyApp: "only the user sees it: hides an app from the user's own launcher",
+      unhideMyApp: "only the user sees it: undoes hideMyApp on the user's own launcher",
+      getPublishedSourceDownload: 'public read: a download link for published source, no author',
     },
   },
   {
@@ -123,6 +124,20 @@ const SPECS: Spec[] = [
     router: appPlatformUpdatesRouter,
     refused: ['resolve'],
     modOnly: ['push', 'supersede', 'submitOnBehalf'],
+    exempt: {},
+  },
+  {
+    file: 'app-storage.router.ts',
+    router: appStorageRouter,
+    refused: ['emptyMine'],
+    modOnly: [],
+    exempt: {},
+  },
+  {
+    file: 'app-access-request.router.ts',
+    router: appAccessRequestRouter,
+    refused: ['submit'],
+    modOnly: ['decide'],
     exempt: {},
   },
 ];
