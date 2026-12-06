@@ -670,6 +670,6 @@ describe('moving a thread to another section (PR #11796)', () => {
     expect(queueUpdate).not.toHaveBeenCalled();
 
     await expect(run(false)).resolves.toMatchObject({ moved: 2 });
-    expect(queueUpdate.mock.calls).toEqual([[[104]], [[105]]]);
+    expect(queueUpdate.mock.calls).toEqual([[[104, 105]]]);
   });
 });
