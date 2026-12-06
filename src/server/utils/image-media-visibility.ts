@@ -208,6 +208,50 @@ export async function assertImageMediaVisible(
 }
 
 /**
+ * `assertImageMediaVisible` over several images, in two halves: select this column and
+ * `imageMediaVisibleFields` over `"Image" i LEFT JOIN "Post" p`, then pass the rows to
+ * `mediaVisibleImageIds`.
+ */
+export const imageMediaVisibleColumn = (ctx: MediaViewer) =>
+  Prisma.sql`(${Prisma.join(
+    imageVisibilityConditions({
+      userId: ownerOrModeratorViewer(ctx)?.id,
+      isModerator: actsAsModerator(ctx),
+      music: canSeeSongs(ctx.user ?? undefined),
+      ownerKeepsBlockedRow: true,
+    }),
+    ' AND '
+  )}) IS TRUE`;
+
+export const imageMediaVisibleFields = Prisma.sql`i."userId", i."nsfwLevel", i."postId",
+  i.ingestion::text AS ingestion, i."blockedFor"`;
+
+type MediaVisibleRow = Parameters<typeof viewerCanSeeImageMedia>[1] & {
+  id: number;
+  /** `imageMediaVisibleColumn`. */
+  visible: boolean;
+};
+
+/** The ids among `rows` that `assertImageMediaVisible` would admit. */
+export async function mediaVisibleImageIds(ctx: MediaViewer, rows: MediaVisibleRow[]) {
+  const viewerId = ownerOrModeratorViewer(ctx)?.id;
+  const open = rows.filter((row) => row.visible);
+  let blockedBy = new Set<number>();
+  if (viewerId && !actsAsModerator(ctx) && open.length) {
+    // As `assertImageVisibleToViewer` imports it: the cycle guards count dynamic imports.
+    const { amIBlockedByUser } = await import('~/server/services/user.service');
+    const owners = [...new Set(open.map((row) => row.userId))];
+    const blocked = await Promise.all(
+      owners.map((targetUserId) => amIBlockedByUser({ userId: viewerId, targetUserId }))
+    );
+    blockedBy = new Set(owners.filter((_, index) => blocked[index]));
+  }
+  const unblocked = open.filter((row) => !blockedBy.has(row.userId));
+  const canSee = await Promise.all(unblocked.map((row) => viewerCanSeeImageMedia(ctx, row)));
+  return new Set(unblocked.filter((_, index) => canSee[index]).map((row) => row.id));
+}
+
+/**
  * Whether the viewer may see the media an image was generated from, judged by each recorded
  * source on its own (`meta.extra.sourceImageIds`): an edit can be rated below its source. A
  * source the viewer could not open (`image.get`'s rules), that is gone, or that is rated Blocked

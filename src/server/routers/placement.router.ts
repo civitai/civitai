@@ -534,10 +534,13 @@ export const placementRouter = router({
   // Whether to draw the card at all, and at what price. Its own query because
   // the answer is needed on every image detail view while the gallery contents
   // are needed only where one exists.
+  // A host the viewer could not open answers NOT_FOUND, checked first so a hidden image and a
+  // missing one answer alike.
   getRemixGalleryVisibility: publicProcedure
     .input(getRemixGalleryVisibilitySchema)
-    .query(({ input, ctx }) =>
-      getRemixGalleryVisibility({
+    .query(async ({ input, ctx }) => {
+      await assertImageMediaVisible(ctx, input.imageId);
+      return getRemixGalleryVisibility({
         hostImageId: input.imageId,
         browsingLevel: viewerBrowsingLevel(ctx, input.browsingLevel),
         domainLevels: domainServableLevels(ctx),
@@ -545,8 +548,8 @@ export const placementRouter = router({
         // space owner, so a signed-out or unrelated viewer never learns how
         // many someone has waiting.
         viewerId: ctx.user?.id,
-      })
-    ),
+      });
+    }),
 
   /** `guardedProcedure` for the same reason `createSticker` is. */
   submitToRemixGallery: guardedProcedure
@@ -589,6 +592,7 @@ export const placementRouter = router({
         // allowed to be sent.
         domainLevels: domainServableLevels(ctx),
         viewerLevels: viewerBrowsingLevel(ctx, input.browsingLevel),
+        viewer: ctx,
       })
     ),
 
