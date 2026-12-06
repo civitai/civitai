@@ -5,6 +5,10 @@ import {
   getBlockCheckOwnerIds,
   throwIfBlockedByOwners,
 } from '~/server/services/block-check.service';
+import {
+  type CountProcessors,
+  refreshCommentCounts,
+} from '~/server/services/commentv3/comment-counts';
 import { commentSurface, type CommentReadContext } from '~/server/services/commentv3/surfaces';
 import {
   moveCommentThread,
@@ -85,26 +89,6 @@ export async function assertMoveAllowed(
       checks.assertNotBlocked(userId, ownerId)
     );
   }
-}
-
-type CountProcessors = Partial<Record<string, { queueUpdate(ids: number[]): Promise<unknown> }>>;
-
-const countProcessors = async (): Promise<CountProcessors> => {
-  const metrics = await import('~/server/metrics');
-  return {
-    article: metrics.articleMetrics,
-    post: metrics.postMetrics,
-    model: metrics.modelMetrics,
-    bounty: metrics.bountyMetrics,
-    model3d: metrics.model3dMetrics,
-  };
-};
-
-/** Queues each section's comment count for its next metric run, on the kinds that keep one. */
-export async function refreshCommentCounts(sections: Section[], processors?: CountProcessors) {
-  const byKind = processors ?? (await countProcessors());
-  for (const { entityType, entityId } of sections)
-    await byKind[entityType]?.queueUpdate([entityId]);
 }
 
 export type MoveDeps = {

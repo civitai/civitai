@@ -5,13 +5,18 @@ import { dbWrite } from '~/server/db/client';
 import { onTopicCommentsRemoved } from '~/server/events/points/hooks';
 import {
   type CommentGoneCause,
+  type RemovedCommentV3,
   deleteComments,
   getStoredComment,
   prismaRunner,
   setCommentFlags,
 } from '~/server/services/commentv3/write.service';
 import { trackModActivity } from '~/server/services/moderator.service';
-import { logToAxiom } from '~/server/logging/client';
+import { logToAxiom, safeError } from '~/server/logging/client';
+import {
+  type CountProcessors,
+  refreshCommentCounts,
+} from '~/server/services/commentv3/comment-counts';
 import { TRPCError } from '@trpc/server';
 import { commentV3CsamHold, hasOpenCommentReport } from '~/server/services/commentv3/review-hold';
 import { lockCsamHold } from '~/server/services/text-scan/actions/csam-hold';
@@ -156,8 +161,24 @@ export function deleteCommentsV3(
   return deleteComments(prismaRunner(tx), ids, cause);
 }
 
-export function afterCommentsV3Deleted(deleted: Awaited<ReturnType<typeof deleteCommentsV3>>) {
+/** Never rejects; callers need not await it. */
+export function afterCommentsV3Deleted(deleted: RemovedCommentV3[], processors?: CountProcessors) {
   void onTopicCommentsRemoved(deleted);
+  const sections = new Map(
+    deleted.map(({ entityType, entityId }) => [
+      `${entityType}:${entityId}`,
+      { entityType, entityId },
+    ])
+  );
+  return refreshCommentCounts([...sections.values()], processors).catch((e) =>
+    logToAxiom({
+      type: 'error',
+      name: 'comment-delete',
+      message: 'Deleted, but queueing the comment count refresh failed',
+      details: { error: safeError(e) },
+      payload: { sections: [...sections.keys()] },
+    })
+  );
 }
 
 /** The moderator bulk delete, in one transaction. */
