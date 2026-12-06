@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ImageVisibility from '~/server/services/image-visibility.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 const mockDbRead = dbMock.dbRead;
@@ -12,6 +12,12 @@ const { mockCreateNotification, mockHomeBlockCacheBust, mockQueueUpdate } = vi.h
   mockHomeBlockCacheBust: vi.fn(),
   mockQueueUpdate: vi.fn(),
 }));
+
+type BuzzTransaction = { externalTransactionId: string; amount: number };
+const submitBuzzBatch = vi.fn<(transactions: BuzzTransaction[]) => Response>();
+const paidBuzzBatch = () => Response.json({ transactions: [1], conflicts: [] });
+
+afterEach(() => vi.unstubAllGlobals());
 
 vi.mock('~/server/services/notification.service', () => ({
   createNotification: mockCreateNotification,
@@ -29,7 +35,9 @@ vi.mock('~/server/services/image-visibility.service', async (importOriginal) => 
   assertImagesVisibleToViewer: vi.fn(async () => undefined),
 }));
 
-const { bulkSaveItems } = await import('~/server/services/collection.service');
+const { bulkSaveItems, saveItemInCollections } = await import(
+  '~/server/services/collection.service'
+);
 
 const COLLECTION_ID = 10;
 const OWNER_ID = 999;
@@ -86,6 +94,46 @@ function submit(permissions = reviewPermissions()) {
   });
 }
 
+function mixedSave(contestIds: number[], itemKey: 'imageId' | 'postId' = 'imageId') {
+  const targets = [
+    { id: COLLECTION_ID, mode: null, metadata: { maxItemsPerUser: 2 } },
+    ...contestIds.map((id) => ({ id, mode: 'Contest', metadata: {} })),
+  ].map((c) => ({
+    ...c,
+    userId: SUBMITTER_ID,
+    name: 'Collection',
+    type: itemKey === 'imageId' ? 'Image' : 'Post',
+    tags: [],
+    read: 'Public',
+    write: 'Private',
+  }));
+  mockDbRead.collection.findMany.mockResolvedValue(targets);
+  mockDbRead.user.findUnique.mockResolvedValue({ id: SUBMITTER_ID, meta: {} });
+  mockDbRead.$queryRaw.mockResolvedValue(targets);
+  mockDbWrite.challenge.findFirst.mockImplementation(
+    async ({ where }: { where: { collectionId: number; source?: string } }) =>
+      where.source === 'User'
+        ? {
+            id: where.collectionId + 100,
+            createdById: OWNER_ID,
+            status: 'Active',
+            entryFee: 10,
+            buzzType: 'yellow',
+          }
+        : null
+  );
+  return saveItemInCollections({
+    input: {
+      [itemKey]: 42,
+      userId: SUBMITTER_ID,
+      ownerView: true,
+      canAccessUserChallenges: true,
+      collections: targets.map((c) => ({ collectionId: c.id })),
+      removeFromCollectionIds: [],
+    },
+  });
+}
+
 describe('bulkSaveItems — submission notification', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -94,6 +142,122 @@ describe('bulkSaveItems — submission notification', () => {
     mockDbWrite.collectionItem.createMany.mockResolvedValue({ count: IMAGE_IDS.length });
     mockDbRead.collectionContributor.findMany.mockResolvedValue([]);
     mockDbRead.challengeJudge.findMany.mockResolvedValue([]);
+    mockDbWrite.collectionItem.findMany.mockResolvedValue([]);
+    mockDbWrite.collectionItem.count.mockResolvedValue(0);
+    mockDbWrite.collectionItem.deleteMany.mockResolvedValue({ count: 1 });
+    mockDbWrite.challenge.findFirst.mockResolvedValue(null);
+    submitBuzzBatch.mockReset().mockImplementation(paidBuzzBatch);
+    vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
+      const { hostname, pathname } = new URL(url);
+      if (hostname === 'mock-buzz-endpoint') {
+        if ((!init?.method || init.method === 'GET') && pathname.startsWith('/transactions/'))
+          return new Response(null, { status: 404 });
+        if (init?.method === 'POST' && pathname === '/transactions')
+          return submitBuzzBatch(JSON.parse(String(init.body)));
+      }
+      throw new Error(`Unexpected HTTP request: ${init?.method ?? 'GET'} ${pathname}`);
+    });
+  });
+
+  it('charges the contest fee only after the mixed-save transaction commits', async () => {
+    const writesFinished = Promise.withResolvers<void>();
+    const allowCommit = Promise.withResolvers<void>();
+    let committed = false;
+    let committedAtCharge: boolean | undefined;
+
+    mockDbWrite.$transaction.mockImplementationOnce(
+      async (run: (tx: typeof mockDbWrite) => Promise<unknown>) => {
+        const result = await run(mockDbWrite);
+        writesFinished.resolve();
+        await allowCommit.promise;
+        committed = true;
+        return result;
+      }
+    );
+    submitBuzzBatch.mockImplementationOnce(() => {
+      committedAtCharge = committed;
+      return paidBuzzBatch();
+    });
+
+    const save = mixedSave([20]);
+    try {
+      const first = await Promise.race([
+        writesFinished.promise.then(() => 'writes finished'),
+        save.then(() => 'save finished'),
+      ]);
+      expect(first).toBe('writes finished');
+      expect(submitBuzzBatch).not.toHaveBeenCalled();
+    } finally {
+      allowCommit.resolve();
+      await Promise.allSettled([save]);
+    }
+
+    await expect(save).resolves.toBe('added');
+    expect(committedAtCharge).toBe(true);
+    expect(submitBuzzBatch).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({
+        externalTransactionId: 'challenge-entry-house-120-42',
+        amount: 10,
+      }),
+    ]);
+  });
+
+  it('does not charge an image entry fee for a mixed post save', async () => {
+    mockDbWrite.$queryRaw.mockResolvedValueOnce([{ id: 42, userId: SUBMITTER_ID }]);
+    await expect(mixedSave([20], 'postId')).resolves.toBe('added');
+    expect(submitBuzzBatch).not.toHaveBeenCalled();
+  });
+
+  it('settles every contest when one deferred fee fails and rolls back its unpaid entry', async () => {
+    submitBuzzBatch.mockImplementationOnce(() =>
+      Response.json({ transactions: [], conflicts: [] })
+    );
+    await expect(mixedSave([20, 30])).rejects.toThrow('enough Buzz');
+    expect(
+      submitBuzzBatch.mock.calls.flatMap(([batch]) => batch.map((tx) => tx.externalTransactionId))
+    ).toEqual(['challenge-entry-house-120-42', 'challenge-entry-house-130-42']);
+    expect(mockDbWrite.collectionItem.deleteMany).toHaveBeenCalledWith({
+      where: { collectionId: 20, addedById: SUBMITTER_ID, imageId: { in: [42] } },
+    });
+  });
+
+  it('refuses a third pending entry in a normal collection without writing it', async () => {
+    arrangeCollection({ metadata: { maxItemsPerUser: 2 } });
+    mockDbWrite.collectionItem.count.mockResolvedValue(2);
+    await expect(
+      bulkSaveItems({
+        input: {
+          collectionId: COLLECTION_ID,
+          imageIds: [42],
+          userId: SUBMITTER_ID,
+          ownerView: true,
+        },
+        permissions: reviewPermissions(),
+      })
+    ).rejects.toThrow('maximum number');
+    expect(mockDbWrite.collectionItem.createMany).not.toHaveBeenCalled();
+  });
+
+  it('does not charge a contest fee when a mixed save exceeds a normal collection quota', async () => {
+    mockDbWrite.collectionItem.count.mockResolvedValue(2);
+    await expect(mixedSave([20])).rejects.toThrow('maximum number');
+    expect(submitBuzzBatch).not.toHaveBeenCalled();
+  });
+
+  it('accepts two distinct entries when a bulk request repeats an image', async () => {
+    arrangeCollection({ metadata: { maxItemsPerUser: 2 } });
+    await bulkSaveItems({
+      input: {
+        collectionId: COLLECTION_ID,
+        imageIds: [42, 42, 43],
+        userId: SUBMITTER_ID,
+        ownerView: true,
+      },
+      permissions: reviewPermissions(),
+    });
+    expect(mockDbWrite.collectionItem.createMany).toHaveBeenCalledWith({
+      data: [expect.objectContaining({ imageId: 42 }), expect.objectContaining({ imageId: 43 })],
+    });
   });
 
   it('notifies the owner and MANAGE holders once for the whole batch', async () => {
