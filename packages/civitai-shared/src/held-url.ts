@@ -1,4 +1,9 @@
-import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL, LISTED_IMAGE_IDS_SQL, sqlRef } from './held-media';
+import {
+  CSAM_REPORT_LISTED_IMAGE_IDS_SQL,
+  csamReportListsImageSql,
+  LISTED_IMAGE_IDS_SQL,
+  sqlRef,
+} from './held-media';
 import { liveLyricsHoldSql } from './song-csam-hold';
 
 /**
@@ -239,9 +244,31 @@ export function heldUrlSql(
  */
 export function reportListedUrlSql(
   url: string,
-  { exceptImageId }: { exceptImageId?: string } = {}
+  { exceptImageId, probe = false }: { exceptImageId?: string; probe?: boolean } = {}
 ): string {
   const u = sqlRef(url);
+  if (probe) {
+    if (exceptImageId != null) throw new Error('reportListedUrlSql: probe takes no exceptImageId');
+    if (/^rl_/.test(u)) throw new Error(`Alias taken inside reportListedUrlSql: ${u}`);
+    // Per url: its rows and their pHash twins are probed through "Image_url_covered_idx" and "Image_pHash_idx".
+    return `(
+    EXISTS (SELECT 1 FROM "Image" rl_i WHERE rl_i.url = ${u} AND ${csamReportListsImageSql(
+      'rl_i.id'
+    )})
+    OR EXISTS (
+      SELECT 1 FROM "ImageCdnModeratorDelete" rl_d
+      WHERE rl_d.url = ${u} AND ${csamReportListsImageSql('rl_d."imageId"')}
+    )
+    OR EXISTS (
+      SELECT 1 FROM "Image" rl_p
+      WHERE rl_p.url = ${u} AND rl_p."pHash" IS NOT NULL AND EXISTS (
+        SELECT 1 FROM "Image" rl_x
+        WHERE rl_x."pHash" = rl_p."pHash" AND ${csamReportListsImageSql('rl_x.id')}
+        OFFSET 0
+      )
+    )
+  )`;
+  }
   if (/^rl_/.test(u)) throw new Error(`Alias taken inside reportListedUrlSql: ${u}`);
   const except = exceptImageId == null ? null : sqlRef(exceptImageId);
   if (except != null && /^rl_/.test(except))

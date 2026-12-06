@@ -81,21 +81,21 @@ export function ownerHeldImageSql(image: string): string {
  * not be served through a second row. Item-level only, never the owner's, which is why it is not
  * `heldUrlSql` (held-url.ts), whose legs also read the owner, post and model. Never NULL.
  */
-export function sharedFileHeldImageSql(image: string): string {
+export function sharedFileHeldImageSql(image: string, { probe = false } = {}): string {
   if (!/^[a-z_][a-z0-9_]*$/i.test(image) || image === 'sf_i' || image === 'sf_d')
     throw new Error(`Bad table alias: ${image}`);
+  const listed = (id: string) =>
+    probe ? csamReportListsImageSql(id) : `(${id})::text IN (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL})`;
   return `(
     EXISTS (
       SELECT 1 FROM "Image" sf_i
       WHERE sf_i.url = ${image}.url AND sf_i.id <> ${image}.id
-        AND (${heldItemImageSql(
-          'sf_i'
-        )} OR (sf_i.id)::text IN (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL}))
+        AND (${heldItemImageSql('sf_i')} OR ${listed('sf_i.id')})
     )
     OR EXISTS (
       SELECT 1 FROM "ImageCdnModeratorDelete" sf_d
       WHERE sf_d.url = ${image}.url AND sf_d."imageId" <> ${image}.id
-        AND (sf_d."csamReview" OR (sf_d."imageId")::text IN (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL}))
+        AND (sf_d."csamReview" OR ${listed('sf_d."imageId"')})
     )
   )`;
 }
@@ -232,8 +232,21 @@ export const CSAM_REPORT_LISTED_IMAGE_IDS_SQL = csamReportListedImageIdsSql();
  * The "Image" row aliased `image` is not listed on any CsamReport. Never NULL: the list holds no NULL. Views pin this
  * text in their migrations, so a rewrite needs a migration even when it is equivalent.
  */
-export function notCsamReportListedImageSql(image: string): string {
+export function notCsamReportListedImageSql(image: string, { probe = false } = {}): string {
+  if (probe) return `NOT ${csamReportListsImageSql(`${sqlRef(image)}.id`)}`;
   return `(${sqlRef(image)}.id)::text NOT IN (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL})`;
+}
+
+/**
+ * Whether a CsamReport lists the image id `id` (an SQL expression), probed through "CsamReport_listed_ids_idx" for this
+ * one id instead of expanding every report's listing per statement. Reads an entry as `LISTED_IMAGE_IDS_SQL` does, so
+ * a zero-padded string id ("007") lists 7; the text-compare legs it stands in for do not, which only holds more.
+ * Never NULL for a non-NULL id.
+ */
+export function csamReportListsImageSql(id: string): string {
+  return `EXISTS (
+    SELECT 1 FROM "CsamReport" lp_r WHERE csam_report_listed_ids(lp_r.images) @> ARRAY[(${id})::bigint]
+  )`;
 }
 
 /** The ids `CSAM_REPORT_LISTED_IMAGE_IDS_SQL` lists, as bigints, so a join on "Image".id can use its
@@ -275,6 +288,39 @@ export function heldPHashTwinSql(image: string): string {
     SELECT ht_l."pHash" FROM "Image" ht_l
     WHERE ht_l.id = ANY(ARRAY(${LISTED_IMAGE_IDS_SQL})) AND ht_l."pHash" IS NOT NULL
   ), false)`;
+}
+
+/**
+ * `heldPHashTwinSql` for a statement over one image or a page of them: the images sharing this pHash are probed
+ * through "Image_pHash_idx" and each is checked for a hold, instead of every held pHash being collected and hashed per
+ * statement. A statement over many images wants `heldPHashTwinSql`. Never NULL.
+ */
+export function heldPHashTwinProbeSql(image: string): string {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(image) || /^ht_/i.test(image))
+    throw new Error(`Bad table alias: ${image}`);
+  // OFFSET 0 keeps the EXISTS a subplan run per outer image: hashed, it would read the whole of "Image".
+  return `(${image}."pHash" IS NOT NULL AND (
+    EXISTS (SELECT 1 FROM "BlockedImage" ht_h WHERE ht_h.hash = ${image}."pHash" AND ht_h.reason = 'CSAM')
+    OR EXISTS (
+      SELECT 1 FROM "Image" ht_t
+      WHERE ht_t."pHash" = ${image}."pHash" AND (
+        ht_t."needsReview" = 'csam'
+        OR (ht_t."blockedFor" ILIKE '%csam%' AND ${csamInBlockedForSql('ht_t."blockedFor"')})
+        OR (ht_t."userId" <> ${PLACEHOLDER_OWNER_ID} AND ht_t."userId" = ANY(ARRAY(
+          SELECT CASE WHEN ht_n."userId" ~ '^[0-9]{1,18}$' THEN (ht_n."userId")::bigint END
+          FROM (${csamReportNamedUserIdsSql(() => 'true')}) ht_n
+        )))
+        OR ${csamReportListsImageSql('ht_t.id')}
+        OR EXISTS (
+          SELECT 1 FROM "ScanLabelItem" ht_si
+          WHERE ht_si."imageId" = ht_t.id AND (
+            ${csamLabelItemSql('ht_si')}
+          )
+        )
+      )
+      OFFSET 0
+    )
+  ))`;
 }
 
 /**

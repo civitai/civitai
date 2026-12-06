@@ -6,6 +6,7 @@ import {
   CSAM_REPORT_LISTED_IMAGE_IDS_SQL,
   csamSignalImageSql,
   heldImageSql,
+  heldPHashTwinProbeSql,
   heldPHashTwinSql,
 } from '@civitai/shared/held-media';
 
@@ -31,6 +32,16 @@ beforeAll(async () => {
     CREATE TABLE "ScanLabelFlag" ("itemId" integer NOT NULL, snapshot jsonb);
     CREATE TABLE "ScanLabelVote" ("itemId" integer NOT NULL, reason text);
   `);
+  // heldPHashTwinProbeSql reads the listings through this function.
+  await db.pg.exec(
+    readFileSync(
+      join(
+        __dirname,
+        '../../../../packages/civitai-db-schema/prisma/migrations/20280108120000_csam_report_listed_ids_idx/migration.sql'
+      ),
+      'utf8'
+    ).replaceAll(' CONCURRENTLY', '')
+  );
 });
 
 afterAll(async () => {
@@ -45,10 +56,13 @@ beforeEach(async () => {
   await db.pg.exec(`INSERT INTO "Image" (id, url, "pHash") VALUES (1, 'copy', 77)`);
 });
 
+/** The form under test; the probe form must read every row below as the hashed form does. */
+let twinSql = heldPHashTwinSql;
+
 const isTwin = async (id = 1) =>
   (
     await db.pg.query<{ twin: boolean }>(
-      `SELECT ${heldPHashTwinSql('img')} AS twin FROM "Image" img WHERE img.id = $1`,
+      `SELECT ${twinSql('img')} AS twin FROM "Image" img WHERE img.id = $1`,
       [id]
     )
   ).rows[0].twin;
@@ -58,7 +72,14 @@ const held = (set: string) =>
     `INSERT INTO "Image" (id, url, "pHash") VALUES (2, 'held', 77); UPDATE "Image" SET ${set} WHERE id = 2;`
   );
 
-describe('heldPHashTwinSql', () => {
+describe.each([
+  ['heldPHashTwinSql', heldPHashTwinSql],
+  ['heldPHashTwinProbeSql', heldPHashTwinProbeSql],
+])('%s', (name, form) => {
+  beforeAll(() => {
+    twinSql = form;
+  });
+
   it('is false for an image whose pHash no held image has (the control)', async () => {
     await held(`"needsReview" = 'csam', "pHash" = 88`);
     expect(await isTwin()).toBe(false);
@@ -218,24 +239,27 @@ describe('heldPHashTwinSql', () => {
   });
 
   it('refuses an alias it uses itself', () => {
-    expect(() => heldPHashTwinSql('ht_q')).toThrow();
+    expect(() => form('ht_q')).toThrow();
   });
 
   // Rewording the leg's predicate (lower() LIKE, ~*) still passes every row test above, but stops Postgres matching
   // the partial index, and the leg reads the whole of "Image". Change the index migration with it.
-  it('keeps the block leg on the predicate of "Image_csam_blockedFor_pHash_idx"', () => {
-    const migration = readFileSync(
-      join(
-        __dirname,
-        '../../../../packages/civitai-db-schema/prisma/migrations/20271231210000_image_csam_blocked_for_phash_idx/migration.sql'
-      ),
-      'utf8'
-    );
-    const predicate = migration.match(/WHERE (.+);/)![1];
-    expect(heldPHashTwinSql('img')).toContain(
-      `WHERE ${predicate.replace(/"(blockedFor|pHash)"/g, 'ht_b."$1"')}`
-    );
-  });
+  it.runIf(name === 'heldPHashTwinSql')(
+    'keeps the block leg on the predicate of "Image_csam_blockedFor_pHash_idx"',
+    () => {
+      const migration = readFileSync(
+        join(
+          __dirname,
+          '../../../../packages/civitai-db-schema/prisma/migrations/20271231210000_image_csam_blocked_for_phash_idx/migration.sql'
+        ),
+        'utf8'
+      );
+      const predicate = migration.match(/WHERE (.+);/)![1];
+      expect(heldPHashTwinSql('img')).toContain(
+        `WHERE ${predicate.replace(/"(blockedFor|pHash)"/g, 'ht_b."$1"')}`
+      );
+    }
+  );
 });
 
 // The view also reads these per-image legs, which overlap the twin and each other there; each is pinned on its own

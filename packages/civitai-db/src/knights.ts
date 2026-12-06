@@ -94,11 +94,11 @@ export const imageNotPersonFlagged = (eb: ExpressionBuilder<Joined, 'img' | 'p'>
  * row on the same file held or listed (`sharedFileHeldImageSql`). Never NULL. Also read by
  * `label_store.training_examples`, through `labelStoreHeldSql` (apps/knights).
  */
-export const imageNotCsamHeld = () => [
+export const imageNotCsamHeld = (options: { probe?: boolean } = {}) => [
   // A clean image's nullable columns make the held check NULL, not false.
   sql<SqlBool>`NOT ${sql.raw(heldImageKnownSql('img'))}`,
-  sql.raw<SqlBool>(notCsamReportListedImageSql('img')),
-  sql<SqlBool>`NOT ${sql.raw(sharedFileHeldImageSql('img'))}`,
+  sql.raw<SqlBool>(notCsamReportListedImageSql('img', options)),
+  sql<SqlBool>`NOT ${sql.raw(sharedFileHeldImageSql('img', options))}`,
 ];
 
 /**
@@ -486,7 +486,12 @@ export function tallyByAnswer(
 }
 
 /** Closes items with no outcome: no label and nothing written back. Their pending votes are set aside (`setVotesAside`). */
-export async function closeItems(trx: Transaction<DB>, itemIds: number[], now: Date, reason?: string) {
+export async function closeItems(
+  trx: Transaction<DB>,
+  itemIds: number[],
+  now: Date,
+  reason?: string
+) {
   await trx
     .updateTable('KnightsQueueItem')
     .set({ status: 'Closed', updatedAt: utc(now), ...(reason ? { reason } : {}) })
