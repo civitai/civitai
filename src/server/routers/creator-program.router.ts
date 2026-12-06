@@ -15,7 +15,8 @@ import {
   joinCreatorsProgram,
   withdrawCash,
 } from '~/server/services/creator-program.service';
-import { protectedProcedure, router } from '~/server/trpc';
+import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
+import { protectedProcedure, rejectImpersonation, router } from '~/server/trpc';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 export const creatorProgramRouter = router({
@@ -24,6 +25,7 @@ export const creatorProgramRouter = router({
     .query(({ ctx }) => getCreatorRequirements(ctx.user.id)),
   joinCreatorsProgram: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite })
+    .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))
     .mutation(({ ctx }) => {
       return joinCreatorsProgram(ctx.user.id);
     }),
@@ -43,17 +45,20 @@ export const creatorProgramRouter = router({
 
   bankBuzz: protectedProcedure
     .meta({ requiredScope: TokenScope.Full, blockApiKeys: true })
+    .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))
     .input(bankBuzzSchema)
     .mutation(({ ctx, input }) => {
       return bankBuzz(ctx.user.id, input.amount, input.accountType, input.idempotencyKey);
     }),
   extractBuzz: protectedProcedure
     .meta({ requiredScope: TokenScope.Full, blockApiKeys: true })
+    .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))
     .mutation(({ ctx }) => {
       return extractBuzz(ctx.user.id);
     }),
   withdrawCash: protectedProcedure
     .meta({ requiredScope: TokenScope.Full, blockApiKeys: true })
+    .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))
     .input(withdrawCashSchema)
     .mutation(({ ctx, input }) => {
       return withdrawCash(ctx.user.id, input.amount, input.idempotencyKey);
