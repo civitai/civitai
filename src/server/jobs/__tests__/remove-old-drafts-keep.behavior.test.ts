@@ -1,6 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /** remove-old-drafts against a Postgres stand-in, so the keep predicate inside its DELETE decides. */
 
@@ -75,6 +76,7 @@ beforeAll(async () => {
       images jsonb NOT NULL DEFAULT '[]', details jsonb NOT NULL DEFAULT '{}'
     );
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
 });
 afterAll(() => db.close());
 

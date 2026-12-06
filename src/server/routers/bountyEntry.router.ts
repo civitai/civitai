@@ -5,8 +5,10 @@ import {
   middleware,
   protectedProcedure,
   publicProcedure,
+  rejectImpersonation,
   router,
 } from '../trpc';
+import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 import {
   awardBountyEntryHandler,
   deleteBountyEntryHandler,
@@ -71,6 +73,7 @@ export const bountyEntryRouter = router({
     .mutation(submitBountyEntryHandler),
   award: protectedProcedure
     .meta({ requiredScope: TokenScope.BountiesWrite })
+    .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))
     .input(getByIdSchema)
     .use(isFlagProtected('bounties'))
     .mutation(awardBountyEntryHandler),

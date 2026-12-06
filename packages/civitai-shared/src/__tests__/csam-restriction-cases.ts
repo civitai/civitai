@@ -7,6 +7,7 @@
  */
 
 import { CSAM_HOLD_POST_UNPUBLISH_REASON } from '../held-url';
+import { csamReportListingSql } from '../csam-report-listing-harness';
 
 /** The tables these cases write that the older suite schemas lack. */
 export const CSAM_LINK_TABLES_SQL = `
@@ -36,6 +37,7 @@ CREATE TABLE "TagsOnImageDetails" ("imageId" int, "tagId" int, disabled boolean 
 -- An outright retraction by default; an upgraded deny sets "deniedAt" earlier.
 CREATE TABLE "ImageCdnAccess" (url text PRIMARY KEY, state text NOT NULL, "deniedAt" timestamptz NOT NULL DEFAULT now(), "retractedAt" timestamptz DEFAULT now());
 CREATE TABLE "ImageCdnShopTakedown" (url text, "shopItemId" int, "userId" int);
+${csamReportListingSql()}
 `;
 
 /** The same tables for a suite that brings its own schema: each created where it is missing, and
@@ -82,6 +84,7 @@ ALTER TABLE "ImageCdnAccess" ADD COLUMN IF NOT EXISTS url text, ADD COLUMN IF NO
 CREATE TABLE IF NOT EXISTS "ImageCdnShopTakedown" (url text, "shopItemId" int, "userId" int);
 ALTER TABLE "ImageCdnShopTakedown" ADD COLUMN IF NOT EXISTS url text, ADD COLUMN IF NOT EXISTS "shopItemId" int, ADD COLUMN IF NOT EXISTS "userId" int;
 ALTER TABLE IF EXISTS "Image" ADD COLUMN IF NOT EXISTS url text, ADD COLUMN IF NOT EXISTS "pHash" bigint;
+${csamReportListingSql()}
 `;
 
 /** `WITHHELD_RULE_TABLES_SQL` for a suite whose "Image" exists already, with one url per row unless

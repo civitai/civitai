@@ -1,11 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { save, saveGame, saveTagReview, requireAccess } = vi.hoisted(() => ({
-  save: vi.fn(),
-  saveGame: vi.fn(),
-  saveTagReview: vi.fn(),
-  requireAccess: vi.fn(),
-}));
+const { save, saveGame, saveTagReview, saveVoteLimits, getVoteLimits, requireAccess } = vi.hoisted(
+  () => ({
+    save: vi.fn(),
+    saveGame: vi.fn(),
+    saveTagReview: vi.fn(),
+    saveVoteLimits: vi.fn(),
+    getVoteLimits: vi.fn(),
+    requireAccess: vi.fn(),
+  })
+);
 
 vi.mock('$lib/server/knights/sources-config.service', () => ({
   getLastSourcesChange: vi.fn(),
@@ -15,11 +19,16 @@ vi.mock('$lib/server/knights/sources-config.service', () => ({
   saveGameSettings: saveGame,
   saveModTagReview: saveTagReview,
 }));
+vi.mock('$lib/server/knights/vote-limits-config.service', () => ({
+  getVoteLimitsSettings: getVoteLimits,
+  getLastVoteLimitsChange: vi.fn(),
+  saveVoteLimitsConfig: saveVoteLimits,
+}));
 vi.mock('$lib/server/access', () => ({ requireAccess }));
 vi.mock('$lib/server/db', () => ({ dbRead: {}, dbWrite: {} }));
 
 import { actions, load } from '../+page.server';
-import { toggleChoice, toggleSubmission } from '../game-form';
+import { chooseToggle, toggleSubmission } from '../game-form';
 import { percentToRate, rateToPercent } from '../rates';
 
 const formEvent = (fields: Record<string, string>) => {
@@ -118,28 +127,24 @@ describe('Knights of New Order sources config action', () => {
     ['on', 1],
     ['off', 0],
     ['default', null],
-  ] as const)('saves yes/no questions %s as a share of %s', async (choice, share) => {
+  ])('stores yes/no %s as a share of %j', async (yesNo, yesNoShare) => {
     save.mockResolvedValueOnce({ ok: true, changed: true });
-    await actions.save(
-      formEvent({ enabled: 'true', sfwPercent: '5', nsfwPercent: '5', yesNo: choice })
-    );
+    await actions.save(formEvent({ enabled: 'true', sfwPercent: '5', nsfwPercent: '5', yesNo }));
     expect(save).toHaveBeenCalledWith(
-      { enabled: true, sfwRate: 0.05, nsfwRate: 0.05, yesNoShare: share },
+      { enabled: true, sfwRate: 0.05, nsfwRate: 0.05, yesNoShare },
       77
     );
   });
 
-  it('leaves the yes/no switch out when it is not posted, so the stored one is kept', async () => {
+  it('leaves the yes/no share out when it is not posted, so the stored one is kept', async () => {
     save.mockResolvedValueOnce({ ok: true, changed: true });
     await actions.save(formEvent({ enabled: 'true', sfwPercent: '5', nsfwPercent: '5' }));
     expect(save).toHaveBeenCalledWith({ enabled: true, sfwRate: 0.05, nsfwRate: 0.05 }, 77);
   });
 
-  it('refuses a yes/no value other than on, off or default without saving', async () => {
+  it.each(['35', 'yes', ''])('refuses a yes/no value of %j without saving', async (yesNo) => {
     expect(
-      await actions.save(
-        formEvent({ enabled: 'true', sfwPercent: '5', nsfwPercent: '5', yesNo: '40' })
-      )
+      await actions.save(formEvent({ enabled: 'true', sfwPercent: '5', nsfwPercent: '5', yesNo }))
     ).toMatchObject({ status: 400 });
     expect(save).not.toHaveBeenCalled();
   });
@@ -169,8 +174,7 @@ describe('Knights of New Order game settings action', () => {
       await actions.game(
         formEvent({
           hiddenCheckRate: '0',
-          hiddenCheckSettleDelayMinutes: ' 12.5 ',
-          yesNoStretch: '3',
+          hiddenCheckProbationShare: ' 0.125 ',
           apprenticeSmites: 'false',
         })
       )
@@ -178,8 +182,7 @@ describe('Knights of New Order game settings action', () => {
     expect(saveGame).toHaveBeenCalledWith(
       {
         hiddenCheckRate: 0,
-        hiddenCheckSettleDelayMinutes: 12.5,
-        yesNoStretch: 3,
+        hiddenCheckProbationShare: 0.125,
         apprenticeSmites: false,
       },
       77,
@@ -191,12 +194,12 @@ describe('Knights of New Order game settings action', () => {
     saveGame.mockResolvedValueOnce({ ok: true, changed: true });
     await actions.game(
       formEvent({
-        yesNoMaxAgeDays: '9',
-        'default.yesNoMaxAgeDays': 'true',
+        hiddenCheckRate: '0.09',
+        'default.hiddenCheckRate': 'true',
         'default.shopDisabled': 'true',
       })
     );
-    expect(saveGame).toHaveBeenCalledWith({ yesNoMaxAgeDays: null, shopDisabled: null }, 77, {
+    expect(saveGame).toHaveBeenCalledWith({ hiddenCheckRate: null, shopDisabled: null }, 77, {
       killSwitchesConfirmed: false,
     });
   });
@@ -210,9 +213,9 @@ describe('Knights of New Order game settings action', () => {
   });
 
   it.each([
-    ['a word for a number', { yesNoStretch: 'four' }],
-    ['a blank number', { yesNoStretch: '' }],
-    ['an exponent', { hiddenCheckFailureWindowHours: '1e3' }],
+    ['a word for a number', { hiddenCheckRate: 'four' }],
+    ['a blank number', { hiddenCheckRate: '' }],
+    ['an exponent', { hiddenCheckProbationShare: '1e-1' }],
     ['a toggle that is not true or false', { shopDisabled: 'on' }],
     ['nothing to change', {}],
   ])('refuses %s without saving', async (_label, fields) => {
@@ -231,43 +234,43 @@ describe('Knights of New Order game settings action', () => {
   it('fails the action, not the page, when the store is unreachable', async () => {
     saveGame.mockRejectedValueOnce(new Error('redis down'));
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    expect(await actions.game(formEvent({ yesNoStretch: '3' }))).toMatchObject({ status: 500 });
+    expect(await actions.game(formEvent({ hiddenCheckRate: '0.1' }))).toMatchObject({
+      status: 500,
+    });
   });
 
   it('refuses without access before anything is written', async () => {
     requireAccess.mockImplementationOnce(() => {
       throw new Error('forbidden');
     });
-    await expect(actions.game(formEvent({ yesNoStretch: '3' }))).rejects.toThrow('forbidden');
+    await expect(actions.game(formEvent({ hiddenCheckRate: '0.1' }))).rejects.toThrow('forbidden');
     expect(saveGame).not.toHaveBeenCalled();
   });
 });
 
-describe('toggle choices', () => {
-  it('starts on the Knights default when nothing is saved, and posts nothing while it stays there', () => {
-    expect(toggleChoice(undefined)).toBe('default');
-    expect(toggleSubmission(undefined, 'default')).toBeNull();
+describe('toggle drafts', () => {
+  it('posts nothing for an unset toggle left unset', () => {
+    expect(toggleSubmission(undefined, undefined)).toBeNull();
   });
 
-  it('starts on the saved value when one is saved', () => {
-    expect(toggleChoice(true)).toBe('on');
-    expect(toggleChoice(false)).toBe('off');
+  it('stores the flipped value when an unset toggle is switched away from the default', () => {
+    expect(chooseToggle(undefined, true, false)).toBe(true);
+    expect(toggleSubmission(undefined, chooseToggle(undefined, true, false))).toEqual({
+      set: true,
+    });
+    expect(toggleSubmission(undefined, chooseToggle(undefined, false, true))).toEqual({
+      set: false,
+    });
   });
 
-  it('saves an explicit off over a Knights default the environment may have on, in one step', () => {
-    expect(toggleSubmission(undefined, 'off')).toEqual({ set: false });
-    expect(toggleSubmission(undefined, 'on')).toEqual({ set: true });
-    expect(toggleSubmission(true, 'off')).toEqual({ set: false });
+  it('stays unset when an unset toggle is switched to the default value', () => {
+    expect(chooseToggle(undefined, false, false)).toBeUndefined();
   });
 
-  it('clears a saved value when the Knights default is chosen', () => {
-    expect(toggleSubmission(true, 'default')).toBe('clear');
-    expect(toggleSubmission(false, 'default')).toBe('clear');
-  });
-
-  it('posts nothing when the saved value is chosen again', () => {
-    expect(toggleSubmission(false, 'off')).toBeNull();
-    expect(toggleSubmission(true, 'on')).toBeNull();
+  it('clears a stored value on reset, and posts nothing when the stored value is chosen again', () => {
+    expect(toggleSubmission(true, undefined)).toBe('clear');
+    expect(toggleSubmission(false, chooseToggle(false, false, true))).toBeNull();
+    expect(toggleSubmission(true, chooseToggle(true, false, true))).toEqual({ set: false });
   });
 });
 
@@ -311,5 +314,69 @@ describe('the tagReview action', () => {
     const result = await actions.tagReview(formEvent({ modTagReview: 'true' }));
     expect(result).toMatchObject({ status: 400 });
     expect(saveTagReview).not.toHaveBeenCalled();
+  });
+});
+
+describe('the voteLimits action', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    saveVoteLimits.mockResolvedValue({ ok: true, changed: true });
+  });
+
+  const limits = { perMinute: '40', perHour: '600', perDay: '3,000' };
+
+  it('sends the limits as numbers to the service, as the acting moderator', async () => {
+    expect(await actions.voteLimits(formEvent(limits))).toEqual({ success: true, changed: true });
+    expect(saveVoteLimits).toHaveBeenCalledWith(
+      { limits: { perMinute: 40, perHour: 600, perDay: 3000 } },
+      77
+    );
+  });
+
+  it.each([
+    ['a blank limit', { ...limits, perHour: '' }],
+    ['a missing limit', { perMinute: '40', perDay: '3000' }],
+    ['a fractional limit', { ...limits, perMinute: '1.5' }],
+    ['a zero limit', { ...limits, perDay: '0' }],
+  ])('refuses %s before the service is called', async (_label, fields) => {
+    expect(await actions.voteLimits(formEvent(fields))).toMatchObject({ status: 400 });
+    expect(saveVoteLimits).not.toHaveBeenCalled();
+  });
+
+  it('shows the service refusing as a 400', async () => {
+    saveVoteLimits.mockResolvedValueOnce({
+      ok: false,
+      error: 'Votes per day must be a whole number',
+    });
+    expect(await actions.voteLimits(formEvent(limits))).toMatchObject({
+      status: 400,
+      data: { error: 'Votes per day must be a whole number' },
+    });
+  });
+
+  it('fails the action, not the page, when the store is unreachable', async () => {
+    saveVoteLimits.mockRejectedValueOnce(new Error('redis down'));
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(await actions.voteLimits(formEvent(limits))).toMatchObject({ status: 500 });
+  });
+
+  it('refuses a user without the Config grant before anything is written', async () => {
+    requireAccess.mockImplementationOnce(() => {
+      throw new Error('forbidden');
+    });
+    await expect(actions.voteLimits(formEvent(limits))).rejects.toThrow('forbidden');
+    expect(requireAccess).toHaveBeenCalledWith({ id: 77 }, '/knights-of-new-order/config');
+    expect(saveVoteLimits).not.toHaveBeenCalled();
+  });
+});
+
+describe('the page load', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('still loads, with the vote limits marked unreadable, when the system store read fails', async () => {
+    getVoteLimits.mockRejectedValueOnce(new Error('sys redis down'));
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const data = (await load(formEvent({}) as never)) as { voteLimits: { settings: unknown } };
+    expect(data.voteLimits.settings).toBeNull();
   });
 });

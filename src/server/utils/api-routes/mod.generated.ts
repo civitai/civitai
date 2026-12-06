@@ -64,6 +64,7 @@ export const routes: ApiRoutes = {
   'delete-user-images': () => import('~/server/api-routes/mod/delete-user-images'),
   'enable-stripe-connect': () => import('~/server/api-routes/mod/enable-stripe-connect'),
   'enable-tipalti': () => import('~/server/api-routes/mod/enable-tipalti'),
+  'feature-pages/live-read': () => import('~/server/api-routes/mod/feature-pages/live-read'),
   'feedback/ticket-bug': () => import('~/server/api-routes/mod/feedback/ticket-bug'),
   'feedback/triage': () => import('~/server/api-routes/mod/feedback/triage'),
   'flip-phases': () => import('~/server/api-routes/mod/flip-phases'),

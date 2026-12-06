@@ -7690,6 +7690,16 @@ model CsamReport {
   // modelVersionIds  Int[]     @default([])
 }
 
+/// What each CsamReport lists, kept by triggers on CsamReport (migration 20280108130000). Never written by app code.
+model CsamReportListedImage {
+  reportId   Int
+  imageId    String
+  imageIdNum    BigInt?
+  imageIdDigits BigInt?
+
+  @@ignore
+}
+
 enum CsamQueueSetAsideOutcome {
   AfterReport
   Dismissed

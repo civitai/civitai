@@ -264,6 +264,11 @@ jobs:
           set -euo pipefail
           docker exec -i "${{ job.services.postgres.id }}" \
             psql -v ON_ERROR_STOP=1 -U feedgo -d feedgo_integ < testdata/integration/schema.sql
+          # "CsamReportListedImage" comes only from its migration, over schema.sql's "CsamReport", which
+          # has none of the append-only triggers the migration's existing-triggers block enables.
+          sed '/^-- begin: existing CsamReport triggers$/,/^-- end: existing CsamReport triggers$/d' \
+            ../../packages/civitai-db-schema/prisma/migrations/20280108130000_csam_report_listed_image/migration.sql \
+            | docker exec -i "${{ job.services.postgres.id }}" psql -v ON_ERROR_STOP=1 -U feedgo -d feedgo_integ
 
       # -run 'Integration' keeps the unit tests (already run above) out of this step.
       - name: go test (integration)
