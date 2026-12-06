@@ -8,13 +8,14 @@ import { appListingsRouter } from '../app-listings.router';
 import { appPlatformUpdatesRouter } from '../app-platform-updates.router';
 
 /**
- * Every mutation on the app routers either refuses an impersonated session or is listed here as
- * exempt with its reason. A new mutation fails this file until someone decides which it is: an
- * author write added without a refusal is the gap this guards against.
+ * Every mutation on these five app routers either refuses an impersonated session or is listed
+ * here as moderator-only or exempt with its reason. A new mutation fails this file until someone
+ * decides which it is: an author write added without a refusal is the gap this guards against.
  *
- * REFUSED entries are checked against the source for a refusal call; the refusal itself is driven
- * through a caller in the per-router impersonation suites. MOD_ONLY entries must be built on
- * `moderatorProcedure`.
+ * REFUSED entries are read off the source, with comments stripped: the refusal must be
+ * middleware or the resolver's first statement. Callers drive the refusals in
+ * app-collaborators.router.impersonation.test.ts and app-owner-writes.impersonation.test.ts.
+ * MOD_ONLY entries must be built on `moderatorProcedure`.
  */
 
 type Exempt = Record<string, string>;
@@ -136,18 +137,33 @@ function mutationsOf(router: unknown) {
     .sort();
 }
 
+// Comments go first, so a refusal named in a comment (or in the next procedure's JSDoc, which
+// the block split attributes to this one) does not count.
+function stripComments(source: string) {
+  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+}
+
 function blocksOf(file: string) {
-  const text = readFileSync(path.join(__dirname, '..', file), 'utf8').replace(/\r\n/g, '\n');
+  const text = stripComments(
+    readFileSync(path.join(__dirname, '..', file), 'utf8').replace(/\r\n/g, '\n')
+  );
   return (name: string) => {
     const start = text.indexOf(`\n  ${name}: `);
-    expect(start, `${file}: ${name} not found at router indent`).toBeGreaterThan(-1);
+    expect(
+      start,
+      `${file}: ${name} is not a top-level procedure; a nested or spread router needs its own entry in SPECS, not an exemption`
+    ).toBeGreaterThan(-1);
     const rest = text.slice(start + 1);
     const next = rest.slice(1).search(/\n {2}[A-Za-z]\w*: /);
     return next === -1 ? rest : rest.slice(0, next + 1);
   };
 }
 
-const REFUSAL = /rejectImpersonation\(|assertNotImpersonating\(/;
+// A refusal counts only where it runs before the procedure does anything: as middleware, or as
+// the first statement of the resolver.
+const REFUSES =
+  /\.use\(\s*rejectImpersonation\(|\.mutation\(\s*async\s*\([^)]*\)\s*=>\s*\{\s*assertNotImpersonating\(/;
+const MENTIONS_REFUSAL = /rejectImpersonation\(|assertNotImpersonating\(/;
 
 describe.each(SPECS)('$file', ({ file, router, refused, modOnly, exempt }) => {
   const block = blocksOf(file);
@@ -169,8 +185,8 @@ describe.each(SPECS)('$file', ({ file, router, refused, modOnly, exempt }) => {
 
   it('every refused mutation carries a refusal', () => {
     expect(
-      refused.filter((n) => !REFUSAL.test(block(n))),
-      'listed refused, no refusal'
+      refused.filter((n) => !REFUSES.test(block(n))),
+      'listed refused, but no refusal as middleware or as the first statement'
     ).toEqual([]);
   });
 
@@ -185,7 +201,7 @@ describe.each(SPECS)('$file', ({ file, router, refused, modOnly, exempt }) => {
 
   it('no exempt mutation carries a refusal', () => {
     expect(
-      Object.keys(exempt).filter((n) => REFUSAL.test(block(n))),
+      Object.keys(exempt).filter((n) => MENTIONS_REFUSAL.test(block(n))),
       'refuses now; move to refused'
     ).toEqual([]);
   });

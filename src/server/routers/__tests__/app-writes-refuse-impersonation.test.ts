@@ -19,8 +19,12 @@ const FILES = [
   'app-platform-updates.router.ts',
 ];
 
+// Comments go first: app-listings mentions `rateLimit()` in two JSDoc blocks.
 function procedureBlocks(file: string) {
-  const text = readFileSync(path.join(__dirname, '..', file), 'utf8').replace(/\r\n/g, '\n');
+  const text = readFileSync(path.join(__dirname, '..', file), 'utf8')
+    .replace(/\r\n/g, '\n')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '');
   const starts = [...text.matchAll(/\n {2}([A-Za-z]\w*): /g)];
   return starts.map((m, i) => ({
     name: m[1],
@@ -40,9 +44,9 @@ const rows = FILES.flatMap((file) =>
 
 describe('app writes refuse impersonation ahead of their rate limit', () => {
   it('finds the refused, rate-limited procedures', () => {
-    // invite, initiateTransfer, getWakeSeed, deleteMine, updateListing and more: a drop to a
-    // handful means the block split stopped matching, not that the procedures went away.
-    expect(rows.length).toBeGreaterThanOrEqual(15);
+    // An exact count, so a row that silently stops matching shows up. Adding a refused,
+    // rate-limited procedure raises it; a drop means the block split broke.
+    expect(rows.length).toBe(16);
   });
 
   it.each(rows)('$id', ({ id, block }) => {
