@@ -32,7 +32,9 @@ const SCHEMA = `
     id int PRIMARY KEY,
     "modelVersionId" int NOT NULL REFERENCES "ModelVersion"(id) ON DELETE CASCADE,
     url text NOT NULL,
-    type text NOT NULL DEFAULT 'Model'
+    type text NOT NULL DEFAULT 'Model',
+    "dataPurged" boolean NOT NULL DEFAULT false,
+    "deletedAt" timestamp(3)
   );
   CREATE TABLE "ResourceReview" (
     id int PRIMARY KEY, "userId" int NOT NULL, "modelId" int,
@@ -53,6 +55,9 @@ const SCHEMA = `
   -- Polymorphic, so no foreign key: the services remove these themselves.
   CREATE TABLE "EntityAccess" ("accessToId" int NOT NULL, "accessToType" text NOT NULL);
   CREATE TABLE "PaidAccess" ("entityType" text NOT NULL, "entityId" int NOT NULL);
+  CREATE TABLE "CsamReport" (
+    id serial PRIMARY KEY, "reportSentAt" timestamp(3), "archivedAt" timestamp(3), details jsonb
+  );
 `;
 
 export async function createModelDb() {
@@ -66,7 +71,7 @@ export async function seedModelDb(db: PGlite) {
   await db.exec(`
     DROP TRIGGER IF EXISTS fail_delete ON "ModelVersion";
     DROP TRIGGER IF EXISTS fail_delete ON "ModelFile";
-    TRUNCATE "Model", "EntityAccess", "PaidAccess", "Thread" CASCADE;
+    TRUNCATE "Model", "EntityAccess", "PaidAccess", "Thread", "CsamReport" CASCADE;
     INSERT INTO "Model" SELECT o * 10, o FROM unnest(ARRAY[${OWNER}, ${OTHER}]) o;
     INSERT INTO "ModelVersion" (id, "modelId")
       SELECT o * 100 + n, o * 10 FROM unnest(ARRAY[${OWNER}, ${OTHER}]) o, generate_series(1, 3) n;
@@ -94,7 +99,7 @@ export const fileIds = async (db: PGlite) =>
 
 // The statements that decide what is deleted, run as written. Anything else the services issue
 // touches tables this stand-in does not have, and gets the db mock's empty answer.
-const ON_DB = /DELETE FROM "(Model(Version|File)|ResourceReview)"|FOR UPDATE/;
+const ON_DB = /DELETE FROM "(Model(Version|File)|ResourceReview)"|UPDATE "ModelFile"|FOR UPDATE/;
 
 const toSql = (first: TemplateStringsArray | Prisma.Sql, values: unknown[]) =>
   Array.isArray(first)
