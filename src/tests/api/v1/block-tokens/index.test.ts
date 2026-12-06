@@ -61,11 +61,11 @@ vi.mock('~/server/redis/client', () => ({
   REDIS_KEYS: { BLOCKS: { TOKEN_RATE_LIMIT: 'rl' } },
 }));
 vi.mock('~/server/utils/server-domain', () => ({
-  getAllServerHosts: () => ['civitai.com', 'civitai.red'],
+  getAllServerHosts: () => ['civitai.com', 'civitai.red', 'civitai.green'],
   // #2670 (color-domain maturity) added a getRequestDomainColor(req) call to the
   // mint. The test reqs carry no `host` header, so the real impl returns
   // undefined → SFW ceiling; mirror that here so the module mock stays complete.
-  getRequestDomainColor: () => undefined,
+  getRequestDomainColor: vi.fn(() => undefined),
   // NSFW-APP-RED-ONLY: the mint now reads the request host's RED capability to
   // pick the maturity ceiling and to refuse a mature app off .red. Mirror the
   // real isHostForColor(host, 'red') semantics for the test hosts.
@@ -1031,6 +1031,73 @@ describe('POST /api/v1/block-tokens', () => {
       expect((res._body as { maxBrowsingLevel: number }).maxBrowsingLevel).toBe(
         allBrowsingLevelsFlag
       );
+    });
+
+    it('civitai.red signs domain "red" though getRequestDomainColor reads it as blue', async () => {
+      // civitai.red is configured as both blue and red, and the real resolver
+      // first-matches blue for it.
+      const serverDomain = await import('~/server/utils/server-domain');
+      vi.mocked(serverDomain.getRequestDomainColor).mockReturnValueOnce('blue');
+      mockSession.value = { user: { id: 42, bannedAt: null, isModerator: true } } as never;
+      const { default: handler } = await import('~/pages/api/v1/block-tokens/index');
+      const res = makeRes();
+      await handler(
+        makeReq({
+          origin: 'https://civitai.red',
+          headers: { host: 'civitai.red' },
+          body: validBody(),
+        }),
+        res
+      );
+      expect(res._status).toBe(200);
+      const signArgs = mockTokenService.sign.mock.calls.at(-1)?.[0] as { domain: string | null };
+      expect(signArgs.domain).toBe('red');
+      expect((res._body as { domain: string | null }).domain).toBe('red');
+    });
+
+    it('civitai.com keeps domain "blue"', async () => {
+      const serverDomain = await import('~/server/utils/server-domain');
+      vi.mocked(serverDomain.getRequestDomainColor).mockReturnValueOnce('blue');
+      mockSession.value = { user: { id: 42, bannedAt: null, isModerator: true } } as never;
+      const { default: handler } = await import('~/pages/api/v1/block-tokens/index');
+      const res = makeRes();
+      await handler(
+        makeReq({
+          origin: 'https://civitai.com',
+          headers: { host: 'civitai.com' },
+          body: validBody(),
+        }),
+        res
+      );
+      expect(res._status).toBe(200);
+      const signArgs = mockTokenService.sign.mock.calls.at(-1)?.[0] as { domain: string | null };
+      expect(signArgs.domain).toBe('blue');
+      expect((res._body as { domain: string | null }).domain).toBe('blue');
+    });
+
+    it('civitai.green keeps domain "green" and the SFW ceiling', async () => {
+      const serverDomain = await import('~/server/utils/server-domain');
+      vi.mocked(serverDomain.getRequestDomainColor).mockReturnValueOnce('green');
+      mockSession.value = { user: { id: 42, bannedAt: null, isModerator: true } } as never;
+      const { sfwBrowsingLevelsFlag } = await import('~/shared/constants/browsingLevel.constants');
+      const { default: handler } = await import('~/pages/api/v1/block-tokens/index');
+      const res = makeRes();
+      await handler(
+        makeReq({
+          origin: 'https://civitai.green',
+          headers: { host: 'civitai.green' },
+          body: validBody(),
+        }),
+        res
+      );
+      expect(res._status).toBe(200);
+      const signArgs = mockTokenService.sign.mock.calls.at(-1)?.[0] as {
+        domain: string | null;
+        maxBrowsingLevel: number;
+      };
+      expect(signArgs.domain).toBe('green');
+      expect(signArgs.maxBrowsingLevel).toBe(sfwBrowsingLevelsFlag);
+      expect((res._body as { domain: string | null }).domain).toBe('green');
     });
 
     it('civitai.com (non-red host) keeps the SFW ceiling (not the mature flag)', async () => {
