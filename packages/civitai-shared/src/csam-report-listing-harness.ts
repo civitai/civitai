@@ -45,7 +45,7 @@ function migrationAsHarnessSql(): string {
     ALTER TABLE public."CsamReport" ${statement}
   END IF;`
   );
-  return migration
+  const harness = migration
     .replace(
       EXISTING_TRIGGERS,
       `DO $harness$ BEGIN\n  ${statements.join('\n  ')}\nEND $harness$;\n`
@@ -64,7 +64,14 @@ function migrationAsHarnessSql(): string {
   END IF;
 END $harness$;`
     );
+  // A harness on a real database may run in its own schema (search_path set to it), so every `public.` and the pinned
+  // search_paths name a placeholder that `csamReportListingSql` fills with current_schema(). Role PUBLIC is upper case.
+  if (harness.includes(SCHEMA))
+    throw new Error(`csam_report_listed_image migration: holds ${SCHEMA}`);
+  return harness.replace(/\bpublic(?=[.,])/g, SCHEMA);
 }
+
+const SCHEMA = '__harness_schema__';
 
 /**
  * The migration run only where the listing table is missing, so a shared schema (`WITHHELD_TABLES_SQL`,
@@ -75,8 +82,8 @@ export function csamReportListingSql(): string {
   if (sql.includes('$listing_do$') || sql.includes('$listing_sql$'))
     throw new Error('csam_report_listed_image migration: holds a harness dollar-quote tag');
   return `DO $listing_do$ BEGIN
-  IF to_regclass('public."CsamReportListedImage"') IS NULL THEN
-    EXECUTE $listing_sql$${sql}$listing_sql$;
+  IF to_regclass(format('%I."CsamReportListedImage"', current_schema())) IS NULL THEN
+    EXECUTE replace($listing_sql$${sql}$listing_sql$, '${SCHEMA}', quote_ident(current_schema()));
   END IF;
 END $listing_do$;`;
 }

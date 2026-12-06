@@ -417,6 +417,30 @@ describe('applyCsamReportListing', () => {
       await other.close();
     }
   });
+
+  // Suites on a real database run in their own schema with search_path set to it.
+  it('applies in the schema on the search_path, not public', async () => {
+    const other = await PGlite.create();
+    try {
+      await other.exec(`CREATE SCHEMA suite; SET search_path = suite;
+        CREATE TABLE "CsamReport" ("id" serial PRIMARY KEY, "images" jsonb NOT NULL DEFAULT '[]')`);
+      await other.exec(`INSERT INTO "CsamReport" (images) VALUES ('[1]')`);
+      await applyCsamReportListing((sql) => other.exec(sql));
+      await applyCsamReportListing((sql) => other.exec(sql));
+      await other.exec(`INSERT INTO "CsamReport" (images) VALUES ('["007"]')`);
+      expect(
+        (await other.query(`SELECT "imageId" FROM suite."CsamReportListedImage" ORDER BY 1`)).rows
+      ).toEqual([{ imageId: '007' }, { imageId: '1' }]);
+      await expect(other.exec(`DELETE FROM suite."CsamReportListedImage"`)).rejects.toThrow();
+      const { rows } = await other.query(
+        `SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE c.relname = 'CsamReportListedImage'`
+      );
+      expect(rows).toEqual([{ nspname: 'suite' }]);
+    } finally {
+      await other.close();
+    }
+  });
 });
 
 const LISTED_IDS_MIGRATION = fileURLToPath(
