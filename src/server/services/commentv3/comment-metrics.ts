@@ -9,7 +9,7 @@ export type CommentMetricChange = {
   delta: number;
 };
 
-type Emit = (input: {
+export type CommentMetricEmit = (input: {
   entityType: 'Image';
   entityId: number;
   metricType: 'Comment';
@@ -26,7 +26,7 @@ type Emit = (input: {
  */
 export async function emitCommentMetricDeltas(
   changes: CommentMetricChange[],
-  emit: Emit = updateEntityMetricDetached
+  emit: CommentMetricEmit = updateEntityMetricDetached
 ) {
   const sums = new Map<string, { entityId: number; userId: number; amount: number }>();
   for (const { entityType, entityId, userId, delta } of changes) {

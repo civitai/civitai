@@ -17,7 +17,10 @@ import {
   type CountProcessors,
   refreshCommentCounts,
 } from '~/server/services/commentv3/comment-counts';
-import { emitCommentMetricDeltas } from '~/server/services/commentv3/comment-metrics';
+import {
+  type CommentMetricEmit,
+  emitCommentMetricDeltas,
+} from '~/server/services/commentv3/comment-metrics';
 import { TRPCError } from '@trpc/server';
 import { commentV3CsamHold, hasOpenCommentReport } from '~/server/services/commentv3/review-hold';
 import { lockCsamHold } from '~/server/services/text-scan/actions/csam-hold';
@@ -190,10 +193,15 @@ function queueCountRefresh(
 }
 
 /** Never rejects; callers need not await it. */
-export function afterCommentsV3Deleted(deleted: RemovedCommentV3[], processors?: CountProcessors) {
+export function afterCommentsV3Deleted(
+  deleted: RemovedCommentV3[],
+  processors?: CountProcessors,
+  emit?: CommentMetricEmit
+) {
   void onTopicCommentsRemoved(deleted);
   void emitCommentMetricDeltas(
-    deleted.filter((c) => !c.parentId).map((c) => ({ ...c, delta: -1 }))
+    deleted.filter((c) => !c.parentId).map((c) => ({ ...c, delta: -1 })),
+    emit
   );
   return queueCountRefresh(deleted, 'comment-delete', processors);
 }

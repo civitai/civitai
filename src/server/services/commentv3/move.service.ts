@@ -9,7 +9,10 @@ import {
   type CountProcessors,
   refreshCommentCounts,
 } from '~/server/services/commentv3/comment-counts';
-import { emitCommentMetricDeltas } from '~/server/services/commentv3/comment-metrics';
+import {
+  type CommentMetricEmit,
+  emitCommentMetricDeltas,
+} from '~/server/services/commentv3/comment-metrics';
 import { commentSurface, type CommentReadContext } from '~/server/services/commentv3/surfaces';
 import {
   moveCommentThread,
@@ -96,6 +99,7 @@ export type MoveDeps = {
   inTransaction: <T>(fn: (db: SqlRunner) => Promise<T>) => Promise<T>;
   checks?: MoveChecks;
   processors?: CountProcessors;
+  emit?: CommentMetricEmit;
 };
 
 const moveDeps: MoveDeps = {
@@ -112,7 +116,7 @@ export async function moveCommentV3Thread(
     to,
     signedOutFeatures,
   }: { commentId: number; to: Section; signedOutFeatures: FeatureAccess },
-  { inTransaction, checks, processors }: MoveDeps = moveDeps
+  { inTransaction, checks, processors, emit }: MoveDeps = moveDeps
 ) {
   const moved = await inTransaction(async (db) => {
     const result = await moveCommentThread(db, { id: commentId, ...to });
@@ -121,10 +125,13 @@ export async function moveCommentV3Thread(
   });
   const root = moved.rows.find((r) => r.id === commentId);
   if (root && !root.deletedAt)
-    void emitCommentMetricDeltas([
-      { ...moved.from, userId: root.userId, delta: -1 },
-      { ...moved.to, userId: root.userId, delta: 1 },
-    ]);
+    void emitCommentMetricDeltas(
+      [
+        { ...moved.from, userId: root.userId, delta: -1 },
+        { ...moved.to, userId: root.userId, delta: 1 },
+      ],
+      emit
+    );
   try {
     await refreshCommentCounts([moved.from, moved.to], processors);
   } catch (e) {
