@@ -24,7 +24,7 @@ const { createStickerPlacement, createRemixGallerySubmission } = vi.hoisted(() =
 vi.mock('~/server/services/sticker-placement.service', async (importOriginal) => ({
   ...(await importOriginal<typeof StickerPlacementService>()),
   // Image visibility for a sticker target is pinned in placement.router.sticker-track.test.ts.
-  assertStickerTargetVisible: vi.fn(async () => undefined),
+  assertImageMediaVisible: vi.fn(async () => undefined),
   createStickerPlacement,
 }));
 vi.mock('~/server/services/remix-gallery.service', async (importOriginal) => ({
@@ -68,7 +68,12 @@ describe('placement router — the charged currency is the domain’s', () => {
     } as never);
 
     expect(createRemixGallerySubmission).toHaveBeenCalledWith(
-      expect.objectContaining({ spendType: expected, placerId: PLACER })
+      expect.objectContaining({
+        spendType: expected,
+        placerId: PLACER,
+        // The request itself, so the host is checked against what this session may see.
+        viewer: expect.objectContaining({ user: expect.objectContaining({ id: PLACER }) }),
+      })
     );
   });
 

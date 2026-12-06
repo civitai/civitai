@@ -66,7 +66,7 @@ import {
 } from '~/server/services/placement-moderation.service';
 import {
   actOnStickerPlacements,
-  assertStickerTargetVisible,
+  assertImageMediaVisible,
   createStickerPlacement,
   getMyStickerPlacements,
   getPendingStickerPlacements,
@@ -316,7 +316,7 @@ export const placementRouter = router({
     .input(startStickerAutoTrackSchema)
     .mutation(async ({ input, ctx }) => {
       assertAutoTrackEnabled(ctx);
-      await assertStickerTargetVisible(ctx, input.imageId);
+      await assertImageMediaVisible(ctx, input.imageId);
       return startStickerAutoTrack({ ...input, user: ctx.user });
     }),
 
@@ -348,7 +348,7 @@ export const placementRouter = router({
       if (!placementEnabled(ctx) && !tree) assertPlacementEnabled(ctx);
       if (input.track && !ctx.features.stickerVideoTracks)
         throw throwAuthorizationError('placement: moving stickers are not available yet');
-      if (!tree) await assertStickerTargetVisible(ctx, input.imageId);
+      if (!tree) await assertImageMediaVisible(ctx, input.imageId);
       return createStickerPlacement({
         ...input,
         // After the spread, and the schema has no `placerId` to strip anyway —
@@ -562,6 +562,7 @@ export const placementRouter = router({
         // submit under their account with nothing raising. `...input` spreads
         // first, so no client value can survive this line.
         placerId: ctx.user.id,
+        viewer: ctx,
         spendType: domainSpendType(ctx.features),
       });
     }),

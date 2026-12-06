@@ -2,16 +2,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as StickerPlacementService from '~/server/services/sticker-placement.service';
 import { encodeStickerTrack } from '~/shared/utils/sticker-track';
 
-const { assertStickerTargetVisible, createStickerPlacement, getStickerPlacementTracks } =
-  vi.hoisted(() => ({
-    assertStickerTargetVisible: vi.fn(async (..._a: unknown[]): Promise<void> => undefined),
+const { assertImageMediaVisible, createStickerPlacement, getStickerPlacementTracks } = vi.hoisted(
+  () => ({
+    assertImageMediaVisible: vi.fn(async (..._a: unknown[]): Promise<void> => undefined),
     createStickerPlacement: vi.fn(async () => ({ id: 1 })),
     getStickerPlacementTracks: vi.fn(async () => [{ id: 1, track: {} }]),
-  }));
+  })
+);
 
 vi.mock('~/server/services/sticker-placement.service', async (importOriginal) => ({
   ...(await importOriginal<typeof StickerPlacementService>()),
-  assertStickerTargetVisible,
+  assertImageMediaVisible,
   createStickerPlacement,
   getStickerPlacementTracks,
 }));
@@ -113,9 +114,9 @@ describe('placement router — the placer must be able to see the image', () => 
   it.each(routes)(
     '$name refuses an image the placer cannot see, before any placement work',
     async (route) => {
-      assertStickerTargetVisible.mockRejectedValueOnce(new TRPCError({ code: 'NOT_FOUND' }));
+      assertImageMediaVisible.mockRejectedValueOnce(new TRPCError({ code: 'NOT_FOUND' }));
       await expect(route.call()).rejects.toMatchObject({ code: 'NOT_FOUND' });
-      expect(assertStickerTargetVisible).toHaveBeenCalledWith(
+      expect(assertImageMediaVisible).toHaveBeenCalledWith(
         expect.objectContaining({ user: expect.objectContaining({ id: PLACER }) }),
         99
       );

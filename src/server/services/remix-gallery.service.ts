@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { TRPCError } from '@trpc/server';
 import type { MediaType } from '~/shared/utils/prisma/enums';
 import { Availability, MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { ImageSort, NsfwLevel } from '~/server/common/enums';
@@ -53,7 +54,10 @@ import {
   isPrismaUniqueViolation,
   throwAuthorizationError,
   throwBadRequestError,
+  throwNotFoundError,
 } from '~/server/utils/errorHandling';
+import type { MediaViewer } from '~/server/utils/image-media-visibility';
+import { assertImageMediaVisible } from '~/server/utils/image-media-visibility';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { onlySelectableLevels } from '~/shared/constants/browsingLevel.constants';
 import {
@@ -216,6 +220,8 @@ async function loadHostImage(hostImageId: number) {
 
 export type CreateRemixGallerySubmission = {
   placerId: number;
+  /** The request `placerId` comes from: the host must be an image it may open and see. */
+  viewer: MediaViewer;
   /** The image whose gallery is being submitted to. */
   hostImageId: number;
   /** The image being submitted into it. */
@@ -276,17 +282,29 @@ const TEAM_WAIVER_REFUSAL =
  * placed is content the submitter already owns. That is also why the free path
  * below has no unwind: there is no second write to fail after the row exists.
  */
-export async function createRemixGallerySubmission({
-  placerId,
-  hostImageId,
-  imageId,
-  expectedPrice,
-  free = false,
-  teamWaiver = false,
-  spendType,
-}: CreateRemixGallerySubmission) {
+export async function createRemixGallerySubmission(
+  {
+    placerId,
+    viewer,
+    hostImageId,
+    imageId,
+    expectedPrice,
+    free = false,
+    teamWaiver = false,
+    spendType,
+  }: CreateRemixGallerySubmission,
+  { assertHostVisible = assertImageMediaVisible } = {}
+) {
   if (hostImageId === imageId)
     throw throwBadRequestError('remix gallery: an image cannot be submitted to its own gallery');
+
+  // Before the space is read, so a host the submitter cannot open answers as a missing image
+  // rather than with its gallery settings. Its owner is refused below either way.
+  await assertHostVisible(viewer, hostImageId).catch((error: unknown) => {
+    if (error instanceof TRPCError && error.code === 'NOT_FOUND')
+      throw throwNotFoundError('remix gallery: that image no longer exists');
+    throw error;
+  });
 
   const space = await resolvePlacementSpaceFor({
     surface: SURFACE,
