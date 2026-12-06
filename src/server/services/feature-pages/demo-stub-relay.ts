@@ -34,9 +34,12 @@ const kid = createHash('sha256')
   .update(`{"crv":"Ed25519","kty":"OKP","x":"${FP_DEMO_TEST_ONLY_PUBLIC_X}"}`)
   .digest('base64url');
 
-/** The in-app relay base URL: the server calls itself, so the preview sign-in never sees it. */
+/**
+ * The in-app relay base URL: the server calls itself, so the preview sign-in never sees it.
+ * Next standalone binds $HOSTNAME (the pod), not loopback.
+ */
 export const fpDemoStubUrl = () =>
-  `http://127.0.0.1:${process.env.PORT ?? 3000}/api/dev/fp-stub-relay`;
+  `http://${process.env.HOSTNAME || '127.0.0.1'}:${process.env.PORT ?? 3000}/api/dev/fp-stub-relay`;
 
 const SUBJECT = 'urn:data.civitai.com:feature-pages/features/demo-live-read';
 // CommentV3 rows from scripts/demo/fp-live-read-seed.sql. 4055387 is hidden on civitai, so the read
@@ -139,23 +142,21 @@ export function fpDemoStubAnswer(query: URLSearchParams) {
     ];
   } else {
     const start = args.after ? mine.findIndex((c) => String(c.id) === args.after) + 1 : 0;
-    entities = mine
-      .slice(start, start + (args.limit ?? 20))
-      .map((c) =>
-        signed(
-          `urn:conn.data.civitai.com:comments/${c.id}`,
-          CONN_SCHEMAS.comment,
-          {
-            subject: c.subject,
-            author: { h1: `h1-${c.id}` },
-            authorName: c.authorName,
-            text: c.text,
-            at: c.at,
-          },
-          seq,
-          { after: String(c.id) }
-        )
-      );
+    entities = mine.slice(start, start + (args.limit ?? 20)).map((c) =>
+      signed(
+        `urn:conn.data.civitai.com:comments/${c.id}`,
+        CONN_SCHEMAS.comment,
+        {
+          subject: c.subject,
+          author: { h1: `h1-${c.id}` },
+          authorName: c.authorName,
+          text: c.text,
+          at: c.at,
+        },
+        seq,
+        { after: String(c.id) }
+      )
+    );
   }
   const first = entities[0]?.body as Record<string, unknown> | undefined;
   if (tamper && first && typeof first.count === 'number') first.count += 1;
