@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { Prisma } from '@prisma/client';
+import { TRPCError } from '@trpc/server';
 import { NsfwLevel } from '~/server/common/enums';
 import { Availability } from '~/shared/utils/prisma/enums';
 import {
@@ -328,6 +329,7 @@ beforeEach(() => {
   // refusal landing above an insert is enough to leave one unconsumed.
   placementCreate.mockReset();
   placementUpdate.mockReset();
+  hostVisible.mockReset().mockResolvedValue(undefined);
   viewerPendingRows.mockReset().mockResolvedValue([]);
   primePlacementUpdate();
   placementFindFirst.mockReset();
@@ -354,14 +356,22 @@ beforeEach(() => {
   primeQueries();
 });
 
+/** The placer's request. Whether it may open the host is `assertImageMediaVisible`'s to decide. */
+const VIEWER = { user: { id: PLACER }, features: {}, req: { headers: {} } } as never;
+const hostVisible = vi.fn(async (..._a: unknown[]): Promise<void> => undefined);
+
 const submit = (over: Partial<Parameters<typeof createRemixGallerySubmission>[0]> = {}) =>
-  createRemixGallerySubmission({
-    spendType: 'yellow',
-    placerId: PLACER,
-    hostImageId: HOST_IMAGE,
-    imageId: REMIX_IMAGE,
-    ...over,
-  });
+  createRemixGallerySubmission(
+    {
+      spendType: 'yellow',
+      placerId: PLACER,
+      viewer: VIEWER,
+      hostImageId: HOST_IMAGE,
+      imageId: REMIX_IMAGE,
+      ...over,
+    },
+    { assertHostVisible: hostVisible }
+  );
 
 /**
  * The SQL a raw query actually carries, as one string.
@@ -665,6 +675,24 @@ describe('the ceiling is applied on read, not only on the mutation', () => {
 describe('submission refusals', () => {
   it('refuses submitting an image to its own gallery', async () => {
     await expect(submit({ imageId: HOST_IMAGE })).rejects.toThrow(/its own gallery/i);
+  });
+
+  it('refuses a host the submitter cannot open as a missing image, before the gallery is read or Buzz moves', async () => {
+    hostVisible.mockRejectedValueOnce(new TRPCError({ code: 'NOT_FOUND' }));
+    await expect(submit()).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'remix gallery: that image no longer exists',
+    });
+    expect(hostVisible).toHaveBeenCalledWith(VIEWER, HOST_IMAGE);
+    expect(resolvePlacementSpaceFor).not.toHaveBeenCalled();
+    expect(holdPlacementEscrow).not.toHaveBeenCalled();
+    expect(placementCreate).not.toHaveBeenCalled();
+  });
+
+  it('checks the host for the submitting request on an accepted submission (control)', async () => {
+    await expect(submit()).resolves.toBeDefined();
+    expect(hostVisible).toHaveBeenCalledWith(VIEWER, HOST_IMAGE);
+    expect(placementCreate).toHaveBeenCalled();
   });
 
   it('refuses when the gallery is off', async () => {

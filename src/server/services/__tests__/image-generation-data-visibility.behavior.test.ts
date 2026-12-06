@@ -38,6 +38,7 @@ import {
   imageVisibilityConditions,
 } from '~/server/services/image-visibility.service';
 import type { MediaViewer } from '~/server/utils/image-media-visibility';
+import { assertImageMediaVisible } from '~/server/utils/image-media-visibility';
 import { amIBlockedByUser } from '~/server/services/user.service';
 import { getImageGenerationFields } from '@civitai/db-queries/image';
 import { kyselyRead } from '~/server/db/kyselyDb';
@@ -490,6 +491,32 @@ describe('getImageGenerationData visibility', () => {
     expect(await sees(MOD)).toBe(true);
     expect(await sees(ANON)).toBe(true);
     expect(amIBlockedByUser).not.toHaveBeenCalled();
+  });
+});
+
+// What a sticker or a remix gallery submission may be put on: the same rows image.get would open.
+describe('assertImageMediaVisible', () => {
+  const opens = (viewer: Viewer) =>
+    assertImageMediaVisible(ctxFor(viewer), 1).then(
+      () => true,
+      (e: { code?: string }) => {
+        if (e.code === 'NOT_FOUND') return false;
+        throw e;
+      }
+    );
+
+  it('admits an image in a published public post', async () => {
+    await seed({});
+    expect(await opens(OTHER)).toBe(true);
+  });
+
+  it.each([
+    ['in an unpublished post', { post: { '"publishedAt"': 'NULL' } }],
+    ['in a Private post', { post: { availability: `'Private'` } }],
+  ] as const)('refuses an image %s to anyone but its owner', async (_, state) => {
+    await seed(state);
+    expect(await opens(OTHER)).toBe(false);
+    expect(await opens(SELF)).toBe(true);
   });
 });
 

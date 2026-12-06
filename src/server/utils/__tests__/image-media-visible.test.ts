@@ -1,6 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { describe, expect, it, vi } from 'vitest';
-import { assertStickerTargetVisible } from '~/server/services/sticker-placement.service';
+import { assertImageMediaVisible } from '~/server/utils/image-media-visibility';
 
 const PLACER = 42;
 const IMAGE_ID = 99;
@@ -26,10 +26,10 @@ const deps = ({ visible = true, media = true } = {}) => ({
   canSeeMedia: vi.fn(async (..._a: unknown[]) => media),
 });
 
-describe('assertStickerTargetVisible', () => {
+describe('assertImageMediaVisible', () => {
   it('refuses an image the placer cannot open (unpublished, unscanned, blocked)', async () => {
     const d = deps({ visible: false });
-    await expect(assertStickerTargetVisible(ctx, IMAGE_ID, d as never)).rejects.toMatchObject({
+    await expect(assertImageMediaVisible(ctx, IMAGE_ID, d as never)).rejects.toMatchObject({
       code: 'NOT_FOUND',
     });
     expect(d.assertVisible).toHaveBeenCalledWith(
@@ -39,15 +39,13 @@ describe('assertStickerTargetVisible', () => {
 
   it('refuses when the media check says no (rating above the domain cap, blocked media)', async () => {
     const d = deps({ media: false });
-    await expect(assertStickerTargetVisible(ctx, IMAGE_ID, d as never)).rejects.toMatchObject({
+    await expect(assertImageMediaVisible(ctx, IMAGE_ID, d as never)).rejects.toMatchObject({
       code: 'NOT_FOUND',
     });
     expect(d.canSeeMedia).toHaveBeenCalledWith(ctx, ROW);
   });
 
   it('lets the placer through when they can open the image and see its media', async () => {
-    await expect(
-      assertStickerTargetVisible(ctx, IMAGE_ID, deps() as never)
-    ).resolves.toBeUndefined();
+    await expect(assertImageMediaVisible(ctx, IMAGE_ID, deps() as never)).resolves.toBeUndefined();
   });
 });

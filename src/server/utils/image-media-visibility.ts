@@ -10,9 +10,14 @@ import {
 } from '~/server/utils/browsing-level';
 import { storedSourceImageIds } from '~/server/utils/source-image-ids';
 import { imageForViewer } from '~/shared/utils/image-blocked';
-import { imageVisibilityConditions } from '~/server/services/image-visibility.service';
+import {
+  assertImageVisibleToViewer,
+  canSeeSongs,
+  imageVisibilityConditions,
+} from '~/server/services/image-visibility.service';
 import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { isRatingWithinCap } from '~/shared/utils/rating-cap';
+import { throwNotFoundError } from '~/server/utils/errorHandling';
 import {
   credentialViews,
   isSessionOrFullUserKey,
@@ -180,6 +185,26 @@ export async function viewerCanSeeImageMedia(
       })));
   if (canSee) keepCrawlerAnswerOutOfEdgeCache(ctx);
   return canSee;
+}
+
+/**
+ * NOT_FOUND unless the viewer may open the image and see its media: the image page's rule
+ * (published, scanned, not blocked, not hidden from them) plus the domain's rating cap. For any
+ * action that puts something on someone else's image (a sticker, an auto-track, a remix gallery
+ * submission), called before anything else so a hidden image answers as a missing one.
+ */
+export async function assertImageMediaVisible(
+  ctx: MediaViewer,
+  imageId: number,
+  { assertVisible = assertImageVisibleToViewer, canSeeMedia = viewerCanSeeImageMedia } = {}
+) {
+  const visible = await assertVisible({
+    id: imageId,
+    userId: ownerOrModeratorViewer(ctx)?.id,
+    isModerator: actsAsModerator(ctx),
+    music: canSeeSongs(ctx.user ?? undefined),
+  });
+  if (!(await canSeeMedia(ctx, visible))) throw throwNotFoundError();
 }
 
 /**
