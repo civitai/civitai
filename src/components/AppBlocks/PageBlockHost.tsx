@@ -54,6 +54,7 @@ import {
   resolveNavigateRequest,
   resolvePersistGenerationSourceRequest,
   resolvePublishGenerationOutputsRequest,
+  describePublishSelection,
   resolveResourcePickerMultiple,
   resolveResourcePickerRequest,
   resolveReviewConsentNotice,
@@ -3066,7 +3067,12 @@ export function PageBlockHost({
       (raw) => {
         const req = resolvePublishGenerationOutputsRequest(raw);
         if (!req) return; // missing requestId / workflowId — drop, nothing to publish
-        const { requestId, workflowId, imageIndexes } = req;
+        const { requestId } = req;
+        if ('error' in req) {
+          send('PUBLISH_RESULT', { requestId, error: req.error });
+          return;
+        }
+        const items = 'items' in req ? req.items : [req];
         if (!token) {
           reportNoToken('PUBLISH_GENERATION_OUTPUTS');
           send('PUBLISH_RESULT', { requestId, error: 'no block token' });
@@ -3078,8 +3084,7 @@ export function PageBlockHost({
           settled = true;
           send('PUBLISH_RESULT', { requestId, ...payload });
         };
-        const count = imageIndexes?.length;
-        const noun = count == null ? 'these results' : `${count} result${count === 1 ? '' : 's'}`;
+        const noun = describePublishSelection(items);
         openConfirm({
           title: 'Publish to the shared grid?',
           message: `Publish ${noun} to ${
@@ -3089,11 +3094,15 @@ export function PageBlockHost({
           confirmProps: { color: 'blue' },
           onConfirm: async () => {
             try {
-              const result = await publishGenerationOutputsMutation.mutateAsync({
-                blockToken: token,
-                workflowId,
-                ...(imageIndexes ? { imageIndexes } : {}),
-              });
+              const result = await publishGenerationOutputsMutation.mutateAsync(
+                'items' in req
+                  ? { blockToken: token, items }
+                  : {
+                      blockToken: token,
+                      workflowId: req.workflowId,
+                      ...(req.imageIndexes ? { imageIndexes: req.imageIndexes } : {}),
+                    }
+              );
               reply({ result });
             } catch (err) {
               reply({

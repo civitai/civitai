@@ -513,21 +513,54 @@ export function resolveImageUploadRequest(raw: unknown): ImageUploadRequest | nu
 // authority (ownership guard + app-tag + it resolves the urls itself). Pure +
 // unit-tested like the sibling resolvers.
 
-export type PublishGenerationOutputsRequest = {
-  requestId: string;
+/** One workflow of a batch publish. */
+export type PublishGenerationOutputsItem = {
   workflowId: string;
   /** Sanitized to a list of non-negative integers; absent when the block omitted it. */
   imageIndexes?: number[];
+};
+
+/** Most workflows one batch publish names (the server also caps the outputs at 20). */
+export const PUBLISH_BATCH_MAX_ITEMS = 20;
+
+export type PublishGenerationOutputsRequest = {
+  requestId: string;
   /** Optional advisory title (trimmed of non-string). */
   title?: string;
-};
+} & (
+  | PublishGenerationOutputsItem
+  /** `publishBatch:v1`: several of the app's workflows under one confirm. */
+  | { items: PublishGenerationOutputsItem[] }
+  /** A batch the host refuses itself, with the reason to reply. */
+  | { error: string }
+);
+
+/** An index list kept only when NON-EMPTY: empty (or all garbage) means "publish all". */
+function sanitizeImageIndexes(raw: unknown): number[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const indexes = raw.filter(
+    (n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0
+  );
+  return indexes.length > 0 ? indexes : undefined;
+}
+
+function resolvePublishItem(raw: unknown): PublishGenerationOutputsItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.workflowId !== 'string' || obj.workflowId.length === 0) return null;
+  const imageIndexes = sanitizeImageIndexes(obj.imageIndexes);
+  return imageIndexes
+    ? { workflowId: obj.workflowId, imageIndexes }
+    : { workflowId: obj.workflowId };
+}
 
 /**
  * Validate a raw PUBLISH_GENERATION_OUTPUTS payload from an untrusted iframe.
  * Returns the sanitized request, or `null` when it must be DROPPED (missing
- * requestId or a missing/empty workflowId — nothing legitimate to publish). Note
- * the block sends INDEXES, never urls: the host resolves urls server-side, so the
- * iframe can't inject an arbitrary blob.
+ * requestId, or a single publish with a missing/empty workflowId — nothing
+ * legitimate to publish). A malformed batch is not dropped: it has a requestId, so it
+ * gets an `error` to reply. Note the block sends INDEXES, never urls: the host
+ * resolves urls server-side, so the iframe can't inject an arbitrary blob.
  */
 export function resolvePublishGenerationOutputsRequest(
   raw: unknown
@@ -535,21 +568,41 @@ export function resolvePublishGenerationOutputsRequest(
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
   if (typeof obj.requestId !== 'string' || obj.requestId.length === 0) return null;
-  if (typeof obj.workflowId !== 'string' || obj.workflowId.length === 0) return null;
-  const req: PublishGenerationOutputsRequest = {
-    requestId: obj.requestId,
-    workflowId: obj.workflowId,
-  };
-  if (Array.isArray(obj.imageIndexes)) {
-    const indexes = obj.imageIndexes.filter(
-      (n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0
-    );
-    // Only carry a NON-EMPTY selection — an empty (or all-garbage) array means
-    // "publish all", identical to omitting the field (never a BAD_REQUEST).
-    if (indexes.length > 0) req.imageIndexes = indexes;
+  const requestId = obj.requestId;
+  const title = typeof obj.title === 'string' ? { title: obj.title } : {};
+  if (obj.items !== undefined) {
+    if (obj.workflowId !== undefined || obj.imageIndexes !== undefined) {
+      return { requestId, error: 'send either workflowId or items' };
+    }
+    if (
+      !Array.isArray(obj.items) ||
+      obj.items.length === 0 ||
+      obj.items.length > PUBLISH_BATCH_MAX_ITEMS
+    ) {
+      return { requestId, error: `items must name 1 to ${PUBLISH_BATCH_MAX_ITEMS} workflows` };
+    }
+    const items: PublishGenerationOutputsItem[] = [];
+    for (const raw of obj.items) {
+      const item = resolvePublishItem(raw);
+      if (!item) return { requestId, error: 'each item needs a workflowId' };
+      items.push(item);
+    }
+    if (new Set(items.map((item) => item.workflowId)).size !== items.length) {
+      return { requestId, error: 'items name the same workflow twice' };
+    }
+    return { requestId, items, ...title };
   }
-  if (typeof obj.title === 'string') req.title = obj.title;
-  return req;
+  const item = resolvePublishItem(obj);
+  return item ? { requestId, ...item, ...title } : null;
+}
+
+/** The confirm's "Publish …" phrase: the output count when every item names its outputs. */
+export function describePublishSelection(items: PublishGenerationOutputsItem[]): string {
+  const known = items.every((item) => item.imageIndexes !== undefined);
+  const count = items.reduce((sum, item) => sum + (item.imageIndexes?.length ?? 0), 0);
+  const results = known ? `${count} result${count === 1 ? '' : 's'}` : 'these results';
+  if (items.length === 1) return results;
+  return `${results} from ${items.length} generations`;
 }
 
 // ── PERSIST_GENERATION_SOURCE ────────────────────────────────────────────────
