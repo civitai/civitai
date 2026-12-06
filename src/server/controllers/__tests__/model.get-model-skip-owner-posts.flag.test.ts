@@ -87,8 +87,9 @@ const { getModelHandler } = await import('~/server/controllers/model.controller'
  * `model.getById` reads the model owner's posts on the visible versions to fill
  * `modelVersions[].posts`, which only owner/moderator UI reads. Behind
  * `model-getbyid-skip-owner-posts`, a viewer who is neither gets `posts: []` (what an owner with no
- * posts gets) without the read (one Kysely read on the replica). Owners, moderators, and everyone
- * while the flag is off: the read runs as before.
+ * posts gets) without the read (one Kysely read on the replica). Owners and moderators: the read
+ * runs as before, over all of the owner's posts. Anyone else while the flag is off: the read runs
+ * over the owner's published posts only (`publishedOnly`).
  */
 
 const flag = vi.mocked(isFlipt);
@@ -121,6 +122,11 @@ const POST_ROWS = [
   { id: ELSEWHERE_POST, modelVersionId: ELSEWHERE_VERSION },
 ];
 const POSTS_CALL = [kyselyRead, { modelVersionIds: [VERSION], userId: OWNER }];
+// A viewer who is neither the owner nor a moderator reads only the owner's published posts.
+const PUBLISHED_POSTS_CALL = [
+  kyselyRead,
+  { modelVersionIds: [VERSION], userId: OWNER, publishedOnly: true },
+];
 
 const flagsOn = (...keys: string[]) =>
   flag.mockImplementation(async (key) => keys.includes(key as string));
@@ -178,10 +184,21 @@ const OWNER_OR_MOD: Viewer[] = ['owner', 'moderator'];
 describe('getModelHandler owner posts behind model-getbyid-skip-owner-posts', () => {
   it.each(ALL)('OFF, %s: the read runs and the version carries its post', async (viewer) => {
     const model = await modelPage(viewer);
-    expect(q.listModelPagePosts.mock.calls).toEqual([POSTS_CALL]);
+    expect(q.listModelPagePosts).toHaveBeenCalledTimes(1);
     // By identity: `toEqual` compares the two Kysely clients structurally.
     expect(q.listModelPagePosts.mock.calls[0][0]).toBe(kyselyRead);
     expect(model.modelVersions.map((v) => v.posts)).toStrictEqual([[{ id: POST }]]);
+  });
+
+  it.each(OWNER_OR_MOD)('OFF, %s: reads every one of the owner`s posts', async (viewer) => {
+    await modelPage(viewer);
+    // Exact: no `publishedOnly` key at all, so the owner read is the one it always was.
+    expect(q.listModelPagePosts.mock.calls).toStrictEqual([POSTS_CALL]);
+  });
+
+  it.each(NEITHER)('OFF, %s: reads only the owner`s published posts', async (viewer) => {
+    await modelPage(viewer);
+    expect(q.listModelPagePosts.mock.calls).toStrictEqual([PUBLISHED_POSTS_CALL]);
   });
 
   it.each(NEITHER)('ON, %s: no read, and posts is []', async (viewer) => {
@@ -195,7 +212,7 @@ describe('getModelHandler owner posts behind model-getbyid-skip-owner-posts', ()
   it.each(OWNER_OR_MOD)('ON, %s: the read runs as before', async (viewer) => {
     flagsOn(SKIP);
     const model = await modelPage(viewer);
-    expect(q.listModelPagePosts.mock.calls).toEqual([POSTS_CALL]);
+    expect(q.listModelPagePosts.mock.calls).toStrictEqual([POSTS_CALL]);
     expect(model.modelVersions.map((v) => v.posts)).toStrictEqual([[{ id: POST }]]);
   });
 

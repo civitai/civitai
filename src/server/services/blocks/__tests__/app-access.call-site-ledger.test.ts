@@ -105,6 +105,13 @@ const GATE_LEDGER: Record<string, string> = {
     "repo's owner never had is NOT bound, so a squatter's block owner cannot reach it. " +
     'creationGate uses the same assertAppEditAccess before a repo may be created for a ' +
     'slug that has a block. Pinned in app-source-repo.service.test.ts.',
+  'src/server/services/blocks/app-work-target.service.ts':
+    'resolveWorkTarget is THE gate on "Work on this app" (getWorkTarget, and the work seed ' +
+    'and drift read that go through it): owner | ACCEPTED collaborator via resolveListingAccess, ' +
+    'the people who can already submit a version (mayShipAppVersion). NO mod bypass. Anyone ' +
+    'else, an off-site listing and a missing one all answer the same null, so a pending ' +
+    "version's existence never reaches them; a first version in review (no block yet) opens " +
+    'for its submitter only. Pinned in app-work-target.service.pglite.test.ts.',
   'src/server/services/blocks/app-source-publish.service.ts':
     "resolveTarget gates publishing an app's source view on the app block's OWNER " +
     '(`app.userId`, not banned) ONLY: no collaborator, by the operator decision that only ' +

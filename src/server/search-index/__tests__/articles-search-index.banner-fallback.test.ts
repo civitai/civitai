@@ -331,3 +331,18 @@ describe('the images the articles index withholds', () => {
     expect([...ids]).toEqual([12]);
   });
 });
+
+// A search hit is served to anyone, so the document carries no generation data (prompt, settings):
+// `generationDataRequiresLogin` withholds it from signed-out viewers. Access policy:
+// generationDataRequiresLogin (civitai/civitai#11617).
+describe('articles search index and generation data', () => {
+  const META = { prompt: 'a lighthouse at dusk', seed: 42 };
+  it.each([
+    ['cover', { coverImage: { ...image(10, 1), meta: META }, bannerImage: null }, 10],
+    ['banner fallback', { coverImage: null, bannerImage: { ...image(11, 1), meta: META } }, 11],
+  ])('indexes the card image (%s) without its meta', async (_l, images, id) => {
+    const [record] = await recordsOf({ articles: [article(images)], cosmetics: {} });
+    expect(record?.coverImage).toMatchObject({ id, url: `key-${id}` });
+    expect(record?.coverImage).toHaveProperty('meta', null);
+  });
+});

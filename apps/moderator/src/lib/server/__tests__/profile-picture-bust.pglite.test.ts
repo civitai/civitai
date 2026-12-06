@@ -71,6 +71,8 @@ const deleteImages = (ids: number[]) => deleteModeratorImages(ids, MODERATOR);
 
 const SCHEMA = `
 CREATE DOMAIN "ImageIngestionStatus" AS TEXT;
+CREATE TABLE IF NOT EXISTS "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
+CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id SERIAL PRIMARY KEY, "ruleId" INTEGER NOT NULL, action TEXT NOT NULL);
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY,
   "url" TEXT,
@@ -223,6 +225,19 @@ describe('moderator writes to an image that is a profile picture', () => {
 
     expect((await ownerRow()).image).toBe('https://cdn.example/avatar-key/width=96');
     expect(bustedKeys()).toContain(`${REDIS_KEYS.USER.SESSION}:${AVATAR_OWNER}`);
+  });
+
+  // 🔴 An app still on the previous key version reads it until it is released
+  // (REDIS_KEYS.CACHES.PROFILE_PICTURES_PREVIOUS).
+  it('🔴 a re-rate evicts the cached profile picture under both key versions', async () => {
+    await updateImageNsfwLevel({ csamReview: true, id: AVATAR_ID, nsfwLevel: 16, userId: 1 });
+
+    expect(bustedKeys()).toEqual(
+      expect.arrayContaining([
+        avatarKey,
+        `${REDIS_KEYS.CACHES.PROFILE_PICTURES_PREVIOUS}:${AVATAR_OWNER}`,
+      ])
+    );
   });
 
   it('a re-rate of an image that is nobody’s picture evicts no session', async () => {

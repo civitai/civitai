@@ -85,6 +85,8 @@ CREATE TABLE "Post" ("id" INTEGER PRIMARY KEY, "publishedAt" TIMESTAMP(3), "meta
 CREATE TABLE "ModActivity" (
   "id" SERIAL PRIMARY KEY, "activity" TEXT, "entityType" TEXT, "entityId" INTEGER
 );
+CREATE TABLE IF NOT EXISTS "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
+CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id SERIAL PRIMARY KEY, "ruleId" INTEGER NOT NULL, action TEXT NOT NULL);
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY,
   "type" TEXT NOT NULL DEFAULT 'image',

@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as FliptClient from '~/server/flipt/client';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { ApiKeyType } from '~/shared/utils/prisma/enums';
 import {
   TREE_FARM_2026_PREVIEW_FROM,
   TREE_FARM_2026_STARTS_AT,
@@ -22,6 +24,7 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
 
 const { createCallerFactory, router } = await import('~/server/trpc');
 const { treeFarmBoardProcedures } = await import('~/server/routers/tree-farm-board.procedures');
+const { treeFarmRouter } = await import('~/server/routers/tree-farm.router');
 const createCaller = createCallerFactory(router(treeFarmBoardProcedures));
 
 const TESTER = 7;
@@ -106,5 +109,99 @@ describe('claimStarter', () => {
     await expect(ctxFor(TESTER).caller.claimStarter({ cosmeticId: 1 })).rejects.toThrow(
       'reached the claim'
     );
+  });
+});
+
+/**
+ * Every moderator is in the preview's audience, but only on a session or a full-access personal
+ * key (eventViewerOf). A moderator on a scoped or OAuth token reads as a plain user, here one who is
+ * not a tester. Removing eventViewerOf from these gates lets the token in again.
+ */
+describe('a moderator on a scoped token', () => {
+  const MODERATOR = 9;
+  const scopedKey = {
+    apiKeyId: 9,
+    apiKeyType: ApiKeyType.User,
+    subject: { type: 'apiKey', id: 9 },
+    tokenScope: TokenScope.MediaRead,
+  };
+  const oauth = { subject: { type: 'oauth', id: 'client' }, tokenScope: TokenScope.MediaRead };
+  const moderatorCtx = (credential: Record<string, unknown>) => ({
+    user: {
+      id: MODERATOR,
+      isModerator: true,
+      onboarding: 15,
+      emailVerified: new Date('2026-01-01T00:00:00Z'),
+      meta: {},
+    },
+    acceptableOrigin: true,
+    tokenScope: TokenScope.Full,
+    apiKeyId: null,
+    features: { trpcFlagGuardPerRequest: true },
+    track: {},
+    ip: '127.0.0.1',
+    cache: {},
+    req: undefined,
+    res: undefined,
+    ...credential,
+  });
+  const boards = (credential: Record<string, unknown>) =>
+    createCaller(moderatorCtx(credential) as never);
+  const line = (credential: Record<string, unknown>) =>
+    createCallerFactory(treeFarmRouter)(moderatorCtx(credential) as never);
+
+  it('reads the preview on a session', async () => {
+    await expect(boards({}).getStarters()).resolves.toEqual([]);
+    // No Fresh Trees collection in the mocked db.
+    await expect(line({}).getShipped()).resolves.toEqual({ collectionId: null });
+  });
+
+  // A moderator who is also a tester reads the line on any token, but the line health is
+  // moderator-only: null (asked, no heartbeat stored) on a session, undefined (never asked) on a token.
+  it.each([
+    ['a session', {}, null],
+    ['a scoped key', scopedKey, undefined],
+    ['an OAuth token', oauth, undefined],
+  ])('gets the line health only on a session (%s)', async (_label, credential, health) => {
+    const ctx = moderatorCtx(credential);
+    const caller = createCallerFactory(treeFarmRouter)({
+      ...ctx,
+      user: { ...ctx.user, id: TESTER },
+    } as never);
+    const result = await caller.getLine({ browsingLevel: 1 });
+    expect(result).toHaveProperty('health', health);
+  });
+
+  it.each([
+    ['a scoped key', scopedKey],
+    ['an OAuth token', oauth],
+  ])('is not found on %s', async (_label, credential) => {
+    await expect(boards(credential).getStarters()).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(line(credential).getShipped()).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  // Full scope, so only the event gate can refuse it.
+  it('cannot claim a starter on an OAuth token', async () => {
+    dbMock.dbWrite.$transaction.mockClear();
+    await expect(
+      boards({ ...oauth, tokenScope: TokenScope.Full }).claimStarter({ cosmeticId: 1 })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
+  });
+});
+
+describe('the top-10 boards and the roster', () => {
+  // By product ruling, the top-10 boards and the roster show rows only to a viewer who opted in, so
+  // one URL answers differently per viewer. Do not add edgeCacheIt back to either.
+  it('are not edge-cached, since their rows depend on the viewer', () => {
+    const src = readFileSync(new URL('../tree-farm-board.procedures.ts', import.meta.url), 'utf8');
+    const block = (name: string, next: string) => {
+      const [from, to] = [src.indexOf(`  ${name}:`), src.indexOf(`  ${next}:`)];
+      expect({ name, found: from >= 0 && to > from }).toEqual({ name, found: true });
+      return src.slice(from, to);
+    };
+    expect(block('getGoal', 'getMyMilestones')).toContain('edgeCacheIt');
+    expect(block('getLeaderboard', 'getRoster')).not.toContain('edgeCacheIt');
+    expect(block('getRoster', 'getMyRosterOptIn')).not.toContain('edgeCacheIt');
   });
 });

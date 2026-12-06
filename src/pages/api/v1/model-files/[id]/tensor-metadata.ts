@@ -7,7 +7,11 @@ import { logToAxiom } from '~/server/logging/client';
 import { REDIS_KEYS } from '~/server/redis/client';
 import { getFileForModelVersion } from '~/server/services/file.service';
 import { resolveActorFor } from '~/utils/resolve-attribution';
-import { getFullTensorAnalysisCached } from '~/server/services/tensor-metadata.service';
+import {
+  getFullTensorAnalysisCached,
+  isUnreadableTensorSummary,
+  readStoredTensorSummary,
+} from '~/server/services/tensor-metadata.service';
 import { fetchThroughCache } from '~/server/utils/cache-helpers';
 import { MixedAuthEndpoint } from '~/server/utils/endpoint-helpers';
 import { downloadCredentialGate } from '~/server/utils/download-credential-gate';
@@ -80,6 +84,7 @@ async function handler(
       type: true,
       sizeKB: true,
       metadata: true,
+      tensorSummary: true,
       modelVersion: { select: { model: { select: { type: true } } } },
     },
   });
@@ -121,30 +126,16 @@ async function handler(
   // (`download/models` runs its identical preprocess INSIDE its try; the asymmetry
   // is real and recorded rather than silently equalised.)
   try {
+    // The fill job already found this file's header unreadable, so a fresh read on every view
+    // would fail the same way.
+    if (isUnreadableTensorSummary(file.tensorSummary))
+      return res.status(422).json({ error: 'Unable to read tensor metadata for this file' });
+
     const estimateVram = supportsTensorVramEstimate({
       modelType: file.modelVersion.model.type,
       fileType: file.type,
     });
 
-    // Tensor metadata is derived purely from immutable file content, so cache the parsed
-    // analysis by file id. Auth is still re-checked per request above via getFileForModelVersion.
-    //
-    // Two separate caches, by access pattern:
-    //  - FULL: the whole `analysis` incl. the ~335 KB `tensors[]` array. Highly
-    //    compressible repetitive tensor-name strings, so stored brotli-compressed at rest
-    //    (~65x). Only touched on accordion expand (!summaryOnly), or on a summary MISS.
-    //  - SUMMARY: the tiny summary fields (~256 B) with `tensors` dropped. Fired on EVERY
-    //    model-version view (the badge). A summary cache HIT must never read/decompress the
-    //    big blob — it only falls through to the full fetch on a summary MISS.
-    //
-    // HOT-PATH DECODE GUARD: even with the summary/full split, a panel-open viewer hits
-    // the FULL path on every model-page view, and the redis blob is brotli-compressed
-    // (#2649) so each full read pays an async brotli-decompress + a SYNCHRONOUS ~335 KB
-    // msgpack `unpack()` on the shared event loop. For a popular file that repeats per
-    // request and concentrates into the api-primary 504 waves. `getFullTensorAnalysisCached`
-    // wraps the redis-backed fetch in a bounded in-process LRU of the DECODED object, so a
-    // hot model is decoded at most once per pod (the redis memory win is preserved — the
-    // blob stays compressed+split in redis; we only remove the repeated hot-path decode).
     const fetchFull = () =>
       getFullTensorAnalysisCached(id, () =>
         fetchThroughCache(
@@ -163,15 +154,19 @@ async function handler(
       );
 
     if (summaryOnly) {
-      const summary = await fetchThroughCache(
-        `${REDIS_KEYS.CACHES.TENSOR_METADATA_SUMMARY}:${id}`,
-        async () => {
-          const analysis = await fetchFull();
-          const { tensors, ...rest } = analysis;
-          return rest;
-        },
-        { ttl: CacheTTL.month }
-      );
+      let summary =
+        readStoredTensorSummary(file.tensorSummary) ??
+        (await fetchThroughCache(
+          `${REDIS_KEYS.CACHES.TENSOR_METADATA_SUMMARY}:${id}`,
+          async () => {
+            const { tensors, ...rest } = await fetchFull();
+            return rest;
+          },
+          { ttl: CacheTTL.month }
+        ));
+      // The fill stores an estimate for every file, since the model's type can change later;
+      // serve it only where it applies today.
+      if (!estimateVram) summary = { ...summary, vramEstimate: null };
       res.setHeader('Cache-Control', TENSOR_METADATA_CACHE_CONTROL);
       return res.status(200).json(summary);
     }

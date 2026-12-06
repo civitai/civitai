@@ -1,3 +1,4 @@
+import { isAceStepEcosystem } from '@civitai/shared/training-audio';
 import {
   parseAiToolkitOptions,
   trainingIgnoredWarnings,
@@ -293,7 +294,7 @@ export const buildAiToolkitTrainingStep = (
   if (
     samplesOverrides &&
     samplesOverrides.length > 0 &&
-    (aiToolkitParams.ecosystem === 'ace_step_15' || aiToolkitParams.ecosystem === 'ace_step_15_xl')
+    isAceStepEcosystem(aiToolkitParams.ecosystem)
   ) {
     (
       trainingInput as AiToolkitTrainingInput & {
@@ -405,6 +406,7 @@ export const createTrainingWorkflow = async ({
     FROM "ModelVersion" mv
            JOIN "Model" m ON m.id = mv."modelId"
            JOIN "ModelFile" mf ON mf."modelVersionId" = mv.id AND mf.type = 'Training Data'
+             AND mf."deletedAt" IS NULL
     WHERE mv.id = ${modelVersionId}
       AND m."deletedAt" is null
     ORDER BY mf."sizeKB" DESC, mf.id DESC

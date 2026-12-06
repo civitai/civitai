@@ -53,6 +53,7 @@ async function repo(path) {
 }
 const images = await repo('src/server/utils/model-getall-images.ts');
 const face = await repo('src/shared/utils/model-sfw-face.ts');
+const { getDisplayName } = await repo('src/utils/string-helpers.ts');
 const privacy = await repo('src/server/utils/model-metric-privacy.ts');
 const { isGenerationEligible } = await repo(
   'packages/civitai-shared/src/generation-eligibility.ts'
@@ -81,13 +82,67 @@ const { commaDelimitedNumberArray, booleanString } = await repo('src/utils/zod-h
 const { publishedDateSchema, publishedRangeBounds, publishedRangeError } = await repo(
   'src/shared/utils/published-range.ts'
 );
-const { subscriptionProductMetadataSchema } = await repo('src/server/schema/subscriptions.schema.ts');
+// getAllModelsSchema's `priceMin` / `priceMax` (src/server/schema/model.schema.ts, civitai#11385):
+// numericString over a bounded int. The member is rebuilt here from the real numericString and zod,
+// with MAX_PRICE_FILTER (10_000_000) copied: the schema module's import graph reaches workspace
+// package subpaths a worktree's linked node_modules may not export. modelfeed's
+// TestPriceNodeSourcePinned fails if the schema's lines change.
+const { numericString } = await repo('src/utils/zod-helpers.ts');
+const { z } = await importDep('zod');
+const priceBoundSchema = numericString(z.number().int().min(0).max(10_000_000)).optional();
+const { subscriptionProductMetadataSchema } = await repo(
+  'src/server/schema/subscriptions.schema.ts'
+);
 const { constants } = await repo('src/server/common/constants.ts');
 
 // ---------------------------------------------------------------------------------------------
 // The synthetic world
 // ---------------------------------------------------------------------------------------------
 const NOW = new Date('2026-06-15T12:00:00.000Z');
+
+/** getModelsRaw's served face (servedNamesForModels + servedModelText): the model's name and
+ *  description, and a neutral model's version names, numbered among its listed versions
+ *  (publicModelVersionWhere at NOW). */
+function servedFace(rawModel, meta, versions, site, showSfwFace, modelNsfwLevel) {
+  const model = { ...rawModel, meta };
+  // The face reads the model's own level (modelNsfwLevel), not the metric copy (nsfwLevel).
+  const served = face.servedModelFace({ ...model, nsfwLevel: modelNsfwLevel }, site, {
+    kind: 'viewer',
+    showSfwFace,
+  });
+  const text = face.servedModelText(model, served, getDisplayName(model.type));
+  const listed =
+    served === 'neutral'
+      ? versions
+          .filter(
+            (v) =>
+              v.status === 'Published' &&
+              model.status === 'Published' &&
+              (v.publishedAt == null || new Date(v.publishedAt) <= NOW)
+          )
+          .map((v) => v.id)
+      : [];
+  const { sfwName: _n, sfwDescription: _d, ...rest } = rawModel;
+  return {
+    served,
+    model: {
+      ...rest,
+      name: text.name,
+      ...('description' in rawModel ? { description: text.description } : {}),
+    },
+    versions: (vs) =>
+      served === 'own'
+        ? vs
+        : vs.map((v) => ({
+            ...v,
+            description: '',
+            ...(served === 'neutral' && {
+              name: face.neutralVersionName(listed, v.id),
+              trainedWords: [],
+            }),
+          })),
+  };
+}
 const CACHED_AT = new Date('2026-06-15T11:55:00.000Z');
 const HOST = { green: 'green.example.test', blue: 'blue.example.test', red: 'red.example.test' };
 const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -496,7 +551,7 @@ const K = {
   basic: 'packed:caches:basic-users',
   userCosmetics: 'packed:caches:user-cosmetics',
   cosmetics: 'packed:caches:cosmetics2',
-  profile: 'packed:caches:profile-pictures:v4',
+  profile: 'packed:caches:profile-pictures:v5',
   data: 'packed:caches:data-for-model-2',
   modelTags: 'packed:caches:model-tags',
   basicTags: 'packed:caches:basic-tags',
@@ -813,13 +868,14 @@ function boundCursor(cursor) {
  *  viewer its in-review items are kept for, the collection tag), which the harness checks feed-go
  *  binds too; likewise a non-empty `ids` (`mm."modelId" IN (…)`), a signed-in `followed`'s follow
  *  list (`mm."userId" IN (…)`, or `1 = 0` for none), the `newCreators` board (`mm."userId" IN (…)`,
- *  or `1 = 0` for an empty board) and a published range's bounds (`m."publishedAt" >= gte AND
- *  m."publishedAt" < lt`, and the `ranged` CTE over the same bounds). */
+ *  or `1 = 0` for an empty board), a published range's bounds (`m."publishedAt" >= gte AND
+ *  m."publishedAt" < lt`, and the `ranged` CTE over the same bounds) and a price range's (`price >=
+ *  min`, `price <= max`, the free-version arm and the Public hold). */
 function pageQuery(
   input,
   take,
   viewerId,
-  { onlyModelIds, excludeModelIds, followedUserIds, newCreatorUserIds, published } = {}
+  { onlyModelIds, excludeModelIds, followedUserIds, newCreatorUserIds, published, price } = {}
 ) {
   const listed = T.pages.shift();
   if (!listed) throw new Error(`${T.name}: Node asks for a page the fixture does not list`);
@@ -834,6 +890,7 @@ function pageQuery(
     const m = MODELS[id];
     return {
       ...structuredClone(m.row),
+      modelNsfwLevel: m.row.modelNsfwLevel ?? m.row.nsfwLevel,
       cursorId: SORT_FIELDS[input.sort](m).map(pgText).join('|'),
     };
   });
@@ -857,6 +914,8 @@ function pageQuery(
     if (!published.gte || !published.lt) throw new Error(`${T.name}: one published bound`);
     page.published = mark({ gte: published.gte, lt: published.lt });
   }
+  // The price range's binds and arms (getModelsRaw's `if (priceMin || priceMax != null)`).
+  if (price) page.price = price;
   if (input.collectionId)
     page.collection = {
       collectionId: input.collectionId,
@@ -965,12 +1024,27 @@ function getModelsRaw({
     isPrivate = !permissions.publicCollection;
   }
   const hidePrivateModels = !ids && !username && !user && !followed && !input.collectionId;
+  // The price range (civitai#11385): `if (priceMin || priceMax != null)`, each bound bound only when
+  // set (`priceMin ?`, `priceMax != null`), the free-version arm only without a minimum, and both arms
+  // held to Public versions with `publicOnly` (hidePrivateModels; model.getAll never sets
+  // publicVersionsOnly).
+  const { priceMin, priceMax } = input;
+  const price =
+    priceMin || priceMax != null
+      ? {
+          min: priceMin ? priceMin : null,
+          max: priceMax != null ? priceMax : null,
+          freeArm: !priceMin,
+          publicOnly: hidePrivateModels,
+        }
+      : undefined;
   const models = pageQuery(input, take ?? 100, sessionUser?.id, {
     onlyModelIds,
     excludeModelIds,
     followedUserIds,
     newCreatorUserIds,
     published,
+    price,
   });
   const userIds = [...new Set(models.map((m) => m.userId))];
   const modelIds = models.map((m) => m.id);
@@ -1018,22 +1092,29 @@ function getModelsRaw({
     models.pop();
   }
   const showSfwFace = face.showsSfwFace(input.browsingLevel);
+  // getModelsRaw's site: modelFaceSite(domain), or apiModelFaceSite without one.
+  const site = domain ? face.modelFaceSite(domain) : face.apiModelFaceSite(showSfwFace);
   const items = models
-    .map(({ rank: r, cursorId: _c, meta, ...rawModel }) => {
+    .map(({ rank: r, cursorId: _c, meta, modelNsfwLevel, ...rawModel }) => {
+      const data = modelData[rawModel.id.toString()];
+      const shown = servedFace(
+        rawModel,
+        meta,
+        data?.versions ?? [],
+        site,
+        showSfwFace,
+        modelNsfwLevel
+      );
       const model = {
-        ...face.resolveModelFace(rawModel, showSfwFace),
-        hasSfwFace: face.hasCompleteSfwFace(rawModel),
+        ...shown.model,
+        hasSfwFace: face.hasCompleteSfwFace({ ...rawModel, nsfwLevel: modelNsfwLevel }),
       };
-      const data = modelData[model.id.toString()];
       if (!data) return null;
       const publicVersions = data.versions.map((v) => ({
         ...v,
         flags: toPublicApiVersionFlags(v.flags),
       }));
-      let modelVersions =
-        showSfwFace && rawModel.sfwName != null
-          ? publicVersions.map((v) => ({ ...v, description: '' }))
-          : publicVersions;
+      let modelVersions = shown.versions(publicVersions);
       if (!sessionUser?.isModerator || !status?.length)
         modelVersions = modelVersions.filter((mv) => mv.status === 'Published');
       modelVersions = modelVersions.filter(
@@ -1157,7 +1238,8 @@ const isMinorMatureImage = (image) =>
 function getImagesForModelVersionCache(versionIds) {
   return cacheFetch(K.versionImages, versionIds, {
     appendFn: (records) => {
-      for (const r of Object.values(records)) r.images = r.images.filter((i) => !isMinorMatureImage(i));
+      for (const r of Object.values(records))
+        r.images = r.images.filter((i) => !isMinorMatureImage(i));
       const tagIds = cacheFetch(
         K.tagIds,
         Object.values(records).flatMap((r) => r.images.map((i) => i.id))
@@ -1545,6 +1627,8 @@ function runModels(spec) {
   if ('newCreators' in raw) input.newCreators = booleanString().optional().parse(raw.newCreators);
   for (const key of ['publishedFrom', 'publishedTo'])
     if (key in raw) input[key] = publishedDateSchema.optional().parse(raw[key]);
+  for (const key of ['priceMin', 'priceMax'])
+    if (key in raw) input[key] = priceBoundSchema.parse(raw[key]);
   const features = {
     getAllModelImagesSlim: spec.config.modelImagesSlim,
     coverageNext: spec.config.coverageNext,
@@ -1896,7 +1980,13 @@ const SPECS = [
     host: HOST.blue,
     viewer: 1003,
     config: { serveInputIds: true },
-    input: { ids: '5005, 5002', username: 'artist_two', period: 'AllTime', limit: 2, browsingLevel: 31 },
+    input: {
+      ids: '5005, 5002',
+      username: 'artist_two',
+      period: 'AllTime',
+      limit: 2,
+      browsingLevel: 31,
+    },
     pages: [{ cursor: null, ids: [5002, 5005] }],
   },
   {
@@ -1943,7 +2033,8 @@ const SPECS = [
   },
   {
     name: 'followed-no-follows',
-    description: 'Followed creators only, for a viewer who follows no one: `1 = 0`, an empty answer.',
+    description:
+      'Followed creators only, for a viewer who follows no one: `1 = 0`, an empty answer.',
     host: HOST.blue,
     viewer: 1001,
     config: { serveInputFollowed: true },
@@ -2006,7 +2097,8 @@ const SPECS = [
   },
   {
     name: 'fallback-membership-miss',
-    description: 'The same membership entries absent with the switch off (the default): not served.',
+    description:
+      'The same membership entries absent with the switch off (the default): not served.',
     host: HOST.blue,
     viewer: 1003,
     input: { sort: 'Highest Rated', limit: 3, browsingLevel: 31 },
@@ -2035,7 +2127,11 @@ const SPECS = [
   ...[
     [1001, 'owner', 'its owner'],
     [1004, 'moderator', 'a moderator'],
-    [1003, 'stranger', 'another signed-in viewer (whose addons also hide every minor-flagged image)'],
+    [
+      1003,
+      'stranger',
+      'another signed-in viewer (whose addons also hide every minor-flagged image)',
+    ],
   ].map(([viewer, who, what]) => ({
     name: `minor-mature-cover-${who}`,
     alsoCached: [`${K.tagIds}:8150`],
@@ -2078,8 +2174,59 @@ const SPECS = [
     host: HOST.blue,
     viewer: 1003,
     config: { serveHidePaid: true },
-    input: { sort: 'Highest Rated', limit: 10, browsingLevel: 1, username: 'artist_two', hidePaid: 'true' },
+    input: {
+      sort: 'Highest Rated',
+      limit: 10,
+      browsingLevel: 1,
+      username: 'artist_two',
+      hidePaid: 'true',
+    },
     pages: [{ cursor: null, ids: [5022, 5023, 5024] }],
+  },
+  // The price range (civitai#11385), served only behind FEED_GO_GETALL_SERVE_PRICE; off, the
+  // input-priceMin / input-priceMax fallback. The page query's rows are the fixture's (the clause's
+  // effect on them is pinned by TestIntegrationModelPriceRange); these pin the binds and the arms.
+  {
+    name: 'fallback-price-off',
+    description: 'A price range with its switch off: handed back to Node (input-priceMin).',
+    host: HOST.green,
+    input: { sort: 'Highest Rated', limit: 10, browsingLevel: 1, priceMin: 100, priceMax: 500 },
+    fallback: 'input-priceMin',
+  },
+  {
+    name: 'price-range-signed-out',
+    description:
+      'A price range signed out: both bounds bound, no free-version arm, the gated versions held to Public; the cards are as without a price (the range filters rows only).',
+    host: HOST.green,
+    config: { servePrice: true },
+    input: { sort: 'Highest Rated', limit: 10, browsingLevel: 1, priceMin: 100, priceMax: 500 },
+    pages: [{ cursor: null, ids: [5021, 5022] }],
+  },
+  {
+    name: 'price-max-zero-creator',
+    description:
+      'A maximum of "" (numericString reads 0: free models only) on a creator’s page, signed in: the free-version arm beside the gated one, neither held to Public (private models are shown there).',
+    host: HOST.blue,
+    viewer: 1003,
+    config: { servePrice: true },
+    input: {
+      sort: 'Highest Rated',
+      limit: 10,
+      browsingLevel: 1,
+      username: 'artist_two',
+      priceMax: '',
+    },
+    pages: [{ cursor: null, ids: [5023, 5024] }],
+  },
+  {
+    name: 'fallback-price-invalid',
+    description:
+      'A negative minimum: the schema’s min(0) refuses it, Node’s BAD_REQUEST, handed back.',
+    host: HOST.green,
+    config: { servePrice: true },
+    input: { browsingLevel: 1, priceMin: -1 },
+    node400: () => !priceBoundSchema.safeParse(-1).success,
+    fallback: 'input-price-invalid',
   },
   // `newCreators` (behind FEED_GO_GETALL_SERVE_INPUT_NEW_CREATORS): the "new & upcoming" models board of
   // the request's board color (new_creators: [1002]; new_creators-red: [1001, 1002]), and the addons
@@ -2213,7 +2360,11 @@ const SPECS = [
   },
   ...[
     ['one-end', { publishedFrom: '2026-06-01' }, 'only one end'],
-    ['reversed', { publishedFrom: '2026-06-02', publishedTo: '2026-06-01' }, 'the end before the start'],
+    [
+      'reversed',
+      { publishedFrom: '2026-06-02', publishedTo: '2026-06-01' },
+      'the end before the start',
+    ],
     ['too-wide', { publishedFrom: '2026-05-14', publishedTo: '2026-06-15' }, '32 days'],
   ].map(([what, range, desc]) => ({
     name: `fallback-published-range-${what}`,

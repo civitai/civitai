@@ -307,6 +307,7 @@ export type EventBannerCopy = {
   joinedCta?: string;
   image?: string;
   background?: string;
+  imageFade?: 'both';
   dismissible?: boolean;
   priority?: number;
 };

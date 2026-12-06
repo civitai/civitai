@@ -1,9 +1,7 @@
-/** OpenAI handler for the form-graph lane — gpt-image 2/2.5, create/edit. */
+/** OpenAI handler for the form-graph lane — gpt-image 2.5, create/edit. */
 
 import type {
   ImageGenStepTemplate,
-  OpenAiGpt2CreateImageInput,
-  OpenAiGpt2EditImageInput,
   OpenAiGpt25FlareCreateImageInput,
   OpenAiGpt25FlareEditImageInput,
   OpenAiGpt25SunburstCreateImageInput,
@@ -14,9 +12,8 @@ import { openaiVersionIds } from '~/shared/form-graph/generation/image/openai.gr
 import { defineHandler } from '../handlers/handler-factory';
 import type { EcosystemData } from './types';
 
-type OpenAIModel = 'gpt-image-2' | 'gpt-image-2.5-flare' | 'gpt-image-2.5-sunburst';
+type OpenAIModel = 'gpt-image-2.5-flare' | 'gpt-image-2.5-sunburst';
 const versionIdToModel = new Map<number, OpenAIModel>([
-  [openaiVersionIds.v2, 'gpt-image-2'],
   [openaiVersionIds['v2.5-flare'], 'gpt-image-2.5-flare'],
   [openaiVersionIds['v2.5-sunburst'], 'gpt-image-2.5-sunburst'],
 ]);
@@ -24,7 +21,8 @@ const versionIdToModel = new Map<number, OpenAIModel>([
 export const createOpenAIInput = defineHandler<EcosystemData<'OpenAI'>, [ImageGenStepTemplate]>(
   (data) => {
     const model: OpenAIModel =
-      (data.model?.id != null ? versionIdToModel.get(data.model.id) : undefined) ?? 'gpt-image-2';
+      (data.model?.id != null ? versionIdToModel.get(data.model.id) : undefined) ??
+      'gpt-image-2.5-flare';
     const { width, height } = data.aspectRatio ?? { width: 1024, height: 1024 };
 
     const base = {
@@ -45,8 +43,6 @@ export const createOpenAIInput = defineHandler<EcosystemData<'OpenAI'>, [ImageGe
             ? { ...base, operation: 'editImage', images: data.images.map((x) => x.url) }
             : { ...base, operation: 'createImage' }
         ) as
-          | OpenAiGpt2CreateImageInput
-          | OpenAiGpt2EditImageInput
           | OpenAiGpt25FlareCreateImageInput
           | OpenAiGpt25FlareEditImageInput
           | OpenAiGpt25SunburstCreateImageInput

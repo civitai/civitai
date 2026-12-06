@@ -4,7 +4,7 @@
  * $refs (or carries) them.
  */
 
-import type { MiniMaxMusic3Input, MiniMaxMusic3StepTemplate } from '@civitai/orchestration-client';
+import type { MiniMaxMusic3InputWritable } from '@civitai/orchestration-client';
 import { createMusicConceptStep } from '../music-concept';
 import { maxRandomSeed } from '~/server/common/constants';
 import { removeEmpty } from '~/utils/object-helpers';
@@ -40,9 +40,6 @@ export const createMiniMaxMusicInput = defineHandler<MiniMaxMusicData, StepInput
         }),
   });
 
-  steps.push({
-    $type: 'miniMaxMusic3',
-    input: musicInput as unknown as MiniMaxMusic3Input,
-  } as MiniMaxMusic3StepTemplate as unknown as StepInput);
+  steps.push({ $type: 'miniMaxMusic3', input: musicInput as MiniMaxMusic3InputWritable });
   return steps;
 });

@@ -46,18 +46,21 @@ func credentialResolver(t *testing.T) *auth.Resolver {
 			"buzzLimit": nil, "clientId": clientID, "type": typ, "expiresAt": nil,
 		}})
 	}
-	key("k-full-user", 1, 42, 33554431, "User", nil)     // TokenScope.Full: the one key with a session's views
-	key("k-media-read", 2, 42, 32, "User", nil)          // MediaRead alone
-	key("k-read-only", 3, 42, 10701093, "User", nil)     // TokenScopePresets.ReadOnly (holds MediaRead)
-	key("k-system-full", 4, 42, 33554431, "System", nil) // a System key holding Full
-	key("k-full-plus", 5, 42, 67108863, "User", nil)     // Full | AppBlocksSubmit: not exactly Full
-	key("k-models-read", 6, 42, 4, "User", nil)          // ModelsRead alone: no MediaRead
-	key("k-ai-services", 7, 42, 16384, "User", nil)      // AIServicesRead alone (the REST images route's other scope)
-	key("k-read-no-media", 8, 42, 261, "User", nil)      // UserRead | ModelsRead | ArticlesRead
-	key("k-mod-media", 9, 77, 32, "User", nil)           // a moderator's MediaRead key
-	key("k-mod-models", 10, 77, 4, "User", nil)          // a moderator's key without MediaRead
-	key("k-banned-models", 11, 66, 4, "User", nil)       // a banned user's key without MediaRead
-	key("k-oauth", 12, 42, 32, "User", "client-1")       // an OAuth client's key (never cached by the app)
+	key("k-full-user", 1, 42, 33554431, "User", nil)      // TokenScope.Full: the one key with a session's views
+	key("k-media-read", 2, 42, 32, "User", nil)           // MediaRead alone
+	key("k-read-only", 3, 42, 10701093, "User", nil)      // TokenScopePresets.ReadOnly (holds MediaRead)
+	key("k-system-full", 4, 42, 33554431, "System", nil)  // a System key holding Full
+	key("k-full-plus", 5, 42, 67108863, "User", nil)      // Full | AppBlocksSubmit: not exactly Full
+	key("k-models-read", 6, 42, 4, "User", nil)           // ModelsRead alone: no MediaRead
+	key("k-ai-services", 7, 42, 16384, "User", nil)       // AIServicesRead alone (the REST images route's other scope)
+	key("k-read-no-media", 8, 42, 261, "User", nil)       // UserRead | ModelsRead | ArticlesRead
+	key("k-mod-media", 9, 77, 32, "User", nil)            // a moderator's MediaRead key
+	key("k-mod-models", 10, 77, 4, "User", nil)           // a moderator's key without MediaRead
+	key("k-banned-models", 11, 66, 4, "User", nil)        // a banned user's key without MediaRead
+	key("k-oauth", 12, 42, 32, "User", "client-1")        // an OAuth client's key (never cached by the app)
+	key("k-client-creds", 13, 42, 268435488, "User", nil) // a client-credentials bit (1<<28) | MediaRead: no session
+	key("k-runner", 14, 42, 8589934624, "User", nil)      // RUNNER_ONLY_SCOPES (1<<33) | MediaRead: no session
+	key("k-mod-full", 15, 77, 33554431, "User", nil)      // a moderator's full-scope personal key: the session's views
 	put("session:data2:42", map[string]any{"id": 42, "username": "viewer-a"})
 	put("session:data2:77", map[string]any{"id": 77, "username": "mod-b", "isModerator": true})
 	put("session:data2:66", map[string]any{"id": 66, "username": "banned-c", "bannedAt": "2026-01-01T00:00:00.000Z"})

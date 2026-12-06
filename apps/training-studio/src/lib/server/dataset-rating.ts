@@ -16,6 +16,7 @@ import {
 } from '$lib/dataset-rating';
 import { extOfAir, mediaOfExt } from '$lib/media';
 import type { OrchestratorClient } from '$lib/orchestrator-core';
+import type { MatureCount } from '$lib/train-core';
 
 /** Variant flag: off, or no variant this code knows, means datasets are counted from the upload rating. */
 export const DATASET_RATING_FLAG = 'trainingStudioDatasetRatingV2';
@@ -50,9 +51,15 @@ const SENT_KEY = REDIS_KEYS.TRAINING.STUDIO_DATASET_RATING_SENT;
  */
 export const DATASET_RATING_SYS_FALLBACK_UNTIL = new Date('2027-01-15T00:00:00Z');
 const SYS_KEY = REDIS_SYS_KEYS.TRAINING.STUDIO_DATASET_RATING;
-/** How long a blob sent to the rater is not sent again, whatever came back. The marker is on the cache
- *  cluster: one evicted early sends that blob once more, within the daily allowance. */
+/** How long a blob sent to the rater is not sent again. The marker is on the cache cluster: one
+ *  evicted early sends that blob once more, within the daily allowance. */
 const SENT_TTL_SECONDS = 7 * 24 * 60 * 60;
+/** A send that got no verdict is retried after this, doubling with each try up to SENT_TTL_SECONDS:
+ *  the rater's answer to it is never stored, so only another send can rate the image. */
+const NO_VERDICT_RETRY_SECONDS = 10 * 60;
+/** The longest one pod stops sending for everyone after the all-users limit refuses: past it, one job
+ *  asks again, so the pod resumes soon after the limit is reset or raised. */
+const GLOBAL_PAUSE_MAX_MS = 5 * 60 * 1000;
 // By rater and mature level: a verdict at one level is not a verdict at another. Blob ids are
 // case-insensitive.
 const cacheKey = (level: number, blobId: string) =>
@@ -62,6 +69,7 @@ const sysCacheKey = (level: number, blobId: string) =>
 
 const sentKey = (level: number, blobId: string) =>
   `${SENT_KEY}:${RATER_MODEL}:m${level}:${blobId.trim().toLowerCase()}` as const;
+const sendTriesKey = (level: number, blobId: string) => `${sentKey(level, blobId)}:tries` as const;
 
 const dailyKey = (kind: DailyKind, userId: number) =>
   `${DAILY_KEY}:${kind}:${userId}:${new Date().toISOString().slice(0, 10)}` as const;
@@ -178,7 +186,7 @@ async function writeRating(level: number, blobKey: string, rating: StoredRating)
 type RateResult =
   | { rating: StoredRating }
   /** `notSent`: nothing reached the rater, so the blob may be sent again. */
-  | { rating: null; retryAfterMs?: number; limited?: boolean; notSent?: true };
+  | { rating: null; retryAfterMs?: number; limited?: boolean; global?: true; notSent?: true };
 
 /** Blob ids are base32 keys, optionally with a file extension; anything else is never sent. */
 const BLOB_ID = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9]+)?$/;
@@ -218,15 +226,21 @@ export async function rateImage(
     if (!answer) return { rating: null };
     if ('refused' in answer) return { rating: null, notSent: true };
     if ('limited' in answer)
-      return { rating: null, limited: true, retryAfterMs: answer.retryAfterMs, notSent: true };
+      return {
+        rating: null,
+        limited: true,
+        retryAfterMs: answer.retryAfterMs,
+        ...(answer.global && { global: true as const }),
+        notSent: true,
+      };
     return answer.mature === null ? { rating: null } : { rating: { mature: answer.mature } };
   } catch {
     return { rating: null };
   }
 }
 
-/** Claim a blob's one send per SENT_TTL_SECONDS, so a call that failed after reaching the rater, or never
- *  answered, is not sent again by every view, poll and pod. A Redis failure claims nothing. */
+/** Claim a blob's send, so a call that failed after reaching the rater, or never answered, is not sent
+ *  again by every view, poll and pod until its marker expires. A Redis failure claims nothing. */
 async function claimSend(level: number, blobKey: string): Promise<boolean> {
   try {
     const set = await getCacheRedis().set(sentKey(level, blobKey), '1', {
@@ -258,13 +272,40 @@ async function releaseSend(level: number, blobKey: string): Promise<void> {
   }
 }
 
+/** After a send that got no verdict: shorten the marker to this try's backoff. */
+async function retrySendLater(level: number, blobKey: string): Promise<void> {
+  try {
+    const redis = getCacheRedis();
+    const triesKey = sendTriesKey(level, blobKey);
+    const reply = await redis
+      .multi()
+      .set(triesKey, '0', { NX: true, EX: SENT_TTL_SECONDS })
+      .incrBy(triesKey, 1)
+      .exec();
+    const tries = Number((reply as unknown[] | null)?.[1]);
+    if (!Number.isFinite(tries) || tries < 1) return;
+    const seconds = Math.min(
+      NO_VERDICT_RETRY_SECONDS * 2 ** Math.min(tries - 1, 30),
+      SENT_TTL_SECONDS
+    );
+    await redis.set(sentKey(level, blobKey), '1', { EX: seconds });
+  } catch {
+    // best-effort: the blob waits out the full marker on its upload rating
+  }
+}
+
+/** Per pod: until when nothing is sent for any user, after the all-users limit refused a call. */
+let globalPauseUntil = 0;
+
 export interface RatingJobSummary {
   images: number;
   /** Keys never sent because they aren't images (see isRateableKey); not in `calls` or `fallbacks`. */
   skipped: number;
-  /** Images sent within SENT_TTL_SECONDS by an earlier job: not sent again, and not in `calls`. */
+  /** Images whose sent marker an earlier job left: not sent again, and not in `calls`. */
   alreadySent: number;
   calls: number;
+  /** Of `calls`, those that reached nothing (refused, rate-limited, unsigned): not counted as sends. */
+  notSent: number;
   rated: number;
   fallbacks: number;
   rateLimited: number;
@@ -287,6 +328,7 @@ export async function runRatingJob(
   const timer = setTimeout(() => abort.abort(), deadlineMs);
   let next = 0;
   let calls = 0;
+  let notSent = 0;
   let alreadySent = 0;
   let rated = 0;
   let rateLimited = 0;
@@ -304,13 +346,26 @@ export async function runRatingJob(
       }
       calls++;
       const result = await rate(caller, key, abort.signal);
-      if (!result.rating && result.notSent) await releaseSend(caller.matureLevel, key);
       if (result.rating) {
         rated++;
         await writeRating(caller.matureLevel, key, result.rating);
-      } else if (result.limited) {
+        continue;
+      }
+      if (result.notSent) {
+        notSent++;
+        await releaseSend(caller.matureLevel, key);
+      } else {
+        await retrySendLater(caller.matureLevel, key);
+      }
+      if (result.limited) {
         rateLimited++;
-        pausedUntil = Math.max(pausedUntil, Date.now() + (result.retryAfterMs ?? 1000));
+        const retryAfterMs = result.retryAfterMs ?? 1000;
+        pausedUntil = Math.max(pausedUntil, Date.now() + retryAfterMs);
+        if (result.global)
+          globalPauseUntil = Math.max(
+            globalPauseUntil,
+            Date.now() + Math.min(retryAfterMs, GLOBAL_PAUSE_MAX_MS)
+          );
       }
     }
   };
@@ -326,6 +381,7 @@ export async function runRatingJob(
     skipped: blobKeys.length - images.length,
     alreadySent,
     calls,
+    notSent,
     rated,
     fallbacks: images.length - rated,
     rateLimited,
@@ -360,6 +416,7 @@ export function warmDatasetRating(
 ): void {
   // No session to call the main app with (the dev-login preview): nothing is rated.
   if (cookie === null || !blobKeys.some(isRateableKey)) return;
+  if (Date.now() < globalPauseUntil) return;
   const request = { token, matureLevel, blobKeys, cookie, deadlineMs };
   const active = activeJobs.get(userId);
   if (active) {
@@ -384,20 +441,28 @@ function startJob(userId: number, request: WarmRequest, rerun: boolean): void {
         rateImage,
         deadlineMs
       );
-      // Images the job didn't reach go back to today's allowance, for the next look.
-      await returnDaily(key, granted - summary.calls);
-      // alreadySent and rerun are not Axiom fields on this dataset, so they ride in payload.
-      const { alreadySent, ...counts } = summary;
+      // Images the job didn't reach, or whose call reached nothing, go back to today's allowance.
+      await returnDaily(key, granted - summary.calls + summary.notSent);
       void logToAxiom({
         name: 'training-studio-dataset-rating',
         type: 'info',
         message: 'dataset rating job',
         userId,
-        ...counts,
         images: blobKeys.length,
         skipped: blobKeys.length - images.length,
-        overDailyCap: unsent.length - granted,
-        payload: { alreadySent: alreadySent + images.length - unsent.length, rerun },
+        calls: summary.calls,
+        ms: summary.ms,
+        // Not Axiom fields on this dataset, so they ride in payload.
+        payload: {
+          alreadySent: summary.alreadySent + images.length - unsent.length,
+          rerun,
+          notSent: summary.notSent,
+          rated: summary.rated,
+          fallbacks: summary.fallbacks,
+          rateLimited: summary.rateLimited,
+          deadlineHit: summary.deadlineHit,
+          overDailyCap: unsent.length - granted,
+        },
       });
     })
     .catch((err) => {
@@ -413,4 +478,24 @@ function startJob(userId: number, request: WarmRequest, rerun: boolean): void {
       activeJobs.delete(userId);
       if (entry.next) startJob(userId, entry.next, true);
     });
+}
+
+/** The submit's count under the v2 rating: counts only. */
+export function logSubmitMatureCount(userId: number, count: MatureCount): void {
+  void logToAxiom({
+    name: 'training-studio-dataset-rating',
+    type: 'info',
+    message: 'submit mature count',
+    userId,
+    images: count.images,
+    failed: count.failed,
+    // Not Axiom fields on this dataset, so they ride in payload.
+    payload: {
+      mature: count.mature,
+      rated: count.rated,
+      unrated: count.unratedKeys.length,
+      v2NotMatureUploadMature: count.v2NotMatureUploadMature,
+      v2MatureUploadNotMature: count.v2MatureUploadNotMature,
+    },
+  });
 }

@@ -96,7 +96,10 @@ export function NavBannerStrip({
             hiDpi
             alt=""
             className={clsx(
-              'absolute right-8 top-1/2 h-[260%] w-auto max-w-none translate-y-[-54%] [mask-image:linear-gradient(to_right,transparent,black_70%)] sm:[mask-image:linear-gradient(to_right,transparent,black_45%)]',
+              'absolute right-8 top-1/2 h-[260%] w-auto max-w-none translate-y-[-54%] [mask-image:linear-gradient(to_right,transparent,black_70%)]',
+              banner.imageFade === 'both'
+                ? 'sm:[mask-image:linear-gradient(to_right,transparent,black_28%,black_72%,transparent)]'
+                : 'sm:[mask-image:linear-gradient(to_right,transparent,black_45%)]',
               banner.cta && 'sm:right-36'
             )}
           />

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { constants } from '~/server/common/constants';
 import { createStickerPlacementSchema } from '~/server/schema/placement.schema';
 import type {
   StickerTrackEase,
@@ -157,7 +158,7 @@ describe('stickerTrackRefusal on keys', () => {
     ['times out of order', [key(500), key(0)], /times must increase/],
     ['a repeated time', [key(500), key(500)], /times must increase/],
     ['a fractional time', [key(0.5)], /time out of range/],
-    ['a time past the longest video', [key(300_001)], /time out of range/],
+    ['a time past the longest video', [key(960_001)], /time out of range/],
     ['opacity above 1', [key(0, { o: 1.2 })], /o out of bounds/],
     ['a shown key fainter than a still sticker may be', [key(0, { o: 0.1 })], /o too faint/],
     ['a position off the media', [key(0, { x: -0.1 })], /x out of bounds/],
@@ -219,5 +220,13 @@ describe('stickerTrackRefusal on keys', () => {
     expect(faint.error?.issues[0].message).toMatch(/^track: keys: too much fading/);
     const long = parse({ v: 2, keys: [key(0, { o: 0, ease: 'smooth' }), key(10_000)] });
     expect(long.error?.issues[0].message).toMatch(/^track: keys: fade too long/);
+  });
+});
+
+describe('sticker track length against the video cap', () => {
+  // The track limit is typed by hand; this fails if it falls below the longest accepted video.
+  it('accepts keys out to the end of the longest accepted video', () => {
+    const endMs = constants.mediaUpload.maxVideoDurationSeconds * 1000;
+    expect(stickerTrackRefusal({ v: 2, keys: [key(0), key(endMs)] })).toBeNull();
   });
 });

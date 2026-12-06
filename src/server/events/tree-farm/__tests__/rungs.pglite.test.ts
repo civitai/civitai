@@ -47,7 +47,8 @@ const SCHEMA = `
     "placerId" int NOT NULL, status text NOT NULL, data jsonb NOT NULL, "createdAt" timestamp(3) NOT NULL
   );
   CREATE TABLE "Cosmetic" (
-    id int PRIMARY KEY, name text NOT NULL, source text NOT NULL, data jsonb NOT NULL DEFAULT '{}',
+    id int PRIMARY KEY, name text NOT NULL, type text NOT NULL DEFAULT 'Badge',
+    source text NOT NULL, data jsonb NOT NULL DEFAULT '{}',
     "availableStart" timestamp(3), "availableEnd" timestamp(3), "availableQuery" text
   );
   CREATE TABLE "UserCosmetic" (
@@ -132,8 +133,9 @@ beforeEach(async () => {
     root.$queryRawUnsafe.mockImplementation(((...args: never[]) =>
       (h.prisma.$queryRawUnsafe as (...a: never[]) => unknown)(...args)) as never);
   }
-  dbMock.dbRead.userCosmetic.findMany.mockImplementation(((args: never) =>
-    h.prisma.userCosmetic.findMany(args)) as never);
+  for (const root of [dbMock.dbRead, dbMock.dbWrite])
+    root.userCosmetic.findMany.mockImplementation(((args: never) =>
+      h.prisma.userCosmetic.findMany(args)) as never);
   dbMock.dbRead.cosmetic.findUnique.mockImplementation(((args: never) =>
     h.prisma.cosmetic.findUnique(args)) as never);
 
@@ -245,15 +247,22 @@ describe('openReachedRungs', () => {
   });
 });
 
-// Decision (2026-12-01, civitai/civitai#11208; docs/features/holiday-tree-farm.md "Community goal
-// milestones"): players see only the next milestone. A later rung's target, id or reward
-// in a response is the failure, not a cosmetic one; do not widen these reads back to every rung.
-describe('only the next milestone leaves the server', () => {
+// Decision (2026-12-01, civitai/civitai#11208; widened 2026-12-04, docs/features/holiday-tree-farm.md
+// "Community goal milestones"): players see the next milestone in full, and later rungs by id, name
+// and cosmetic type only. A later rung's target or cosmetic id (which its claim link carries) in a
+// response is the failure, not a cosmetic one; do not widen these reads further.
+describe('only the next milestone leaves the server in full', () => {
   const hidden = TREE_FARM_MILESTONES.slice(2);
   const hiddenTargets = AT.slice(2, TREE_FARM_MILESTONES.length);
 
-  it('getGoal and getMyMilestones carry the opened rung and the next one, nothing later', async () => {
+  it('getGoal and getMyMilestones carry the opened rung and the next one; later rungs by name only', async () => {
     await setTargets(TARGETS);
+    const [third, fourth, retyped, missing] = hidden;
+    await h.pg.query(`UPDATE "Cosmetic" SET type = 'ProfileBackground' WHERE name = $1`, [
+      retyped.cosmeticName,
+    ]);
+    // A rung whose cosmetic row is missing still shows by name, with no type.
+    await h.pg.query(`DELETE FROM "Cosmetic" WHERE name = $1`, [missing.cosmeticName]);
     shipped(60);
     await openReachedRungs(60, AFTER_START);
 
@@ -262,15 +271,23 @@ describe('only the next milestone leaves the server', () => {
       [FIRST.id, AT[0], true],
       [SECOND.id, AT[1], false],
     ]);
+    expect(goal.lockedMilestones).toEqual([
+      { id: third.id, name: third.cosmeticName, type: 'Badge' },
+      { id: fourth.id, name: fourth.cosmeticName, type: 'Badge' },
+      { id: retyped.id, name: retyped.cosmeticName, type: 'ProfileBackground' },
+      { id: missing.id, name: missing.cosmeticName, type: null },
+    ]);
     const mine = await getMyTreeFarmMilestones(PARTICIPANT);
     expect(mine.map((m) => m.id)).toEqual([FIRST.id, SECOND.id]);
 
-    const payload = JSON.stringify({ goal, mine });
+    const full = JSON.stringify({ milestones: goal.milestones, mine });
     for (const rung of hidden) {
-      expect(payload).not.toContain(`"${rung.id}"`);
-      expect(payload).not.toContain(rung.cosmeticName);
+      expect(full).not.toContain(`"${rung.id}"`);
+      expect(full).not.toContain(rung.cosmeticName);
     }
+    const payload = JSON.stringify({ goal, mine });
     for (const at of hiddenTargets) expect(payload).not.toContain(String(at));
+    for (const index of hidden.keys()) expect(payload).not.toContain(String(idOf(index + 2)));
   });
 
   // A start set by hand for later is not an unlock: the rung after it stays hidden.
@@ -360,6 +377,18 @@ describe('setTreeFarmMilestoneTarget', () => {
 });
 
 describe('getMyTreeFarmMilestones', () => {
+  it('reads ownership from the primary: a claim the replica has not seen still says claimed', async () => {
+    await openReachedRungs(50, AFTER_START);
+    await h.pg.query(`INSERT INTO "UserCosmetic" ("userId", "cosmeticId") VALUES ($1, $2)`, [
+      PARTICIPANT,
+      idOf(0),
+    ]);
+    dbMock.dbRead.userCosmetic.findMany.mockResolvedValue([] as never);
+
+    const mine = await getMyTreeFarmMilestones(PARTICIPANT);
+    expect(mine[0].reason).toBe('claimed');
+  });
+
   it('says claimable only for an open rung and a participant, and claimed once owned', async () => {
     await openReachedRungs(50, AFTER_START);
     await h.pg.query(`INSERT INTO "UserCosmetic" ("userId", "cosmeticId") VALUES ($1, $2)`, [
@@ -368,12 +397,19 @@ describe('getMyTreeFarmMilestones', () => {
     ]);
 
     const mine = await getMyTreeFarmMilestones(PARTICIPANT);
-    expect(mine[0]).toEqual({ id: FIRST.id, cosmeticId: idOf(0), claimed: false, claimable: true });
+    expect(mine[0]).toEqual({
+      id: FIRST.id,
+      cosmeticId: idOf(0),
+      claimed: false,
+      claimable: true,
+      reason: 'claimable',
+    });
     expect(mine[1]).toEqual({
       id: SECOND.id,
       cosmeticId: idOf(1),
       claimed: false,
       claimable: false,
+      reason: 'locked',
     });
 
     const theirs = await getMyTreeFarmMilestones(BYSTANDER);
@@ -382,7 +418,24 @@ describe('getMyTreeFarmMilestones', () => {
       cosmeticId: idOf(0),
       claimed: true,
       claimable: false,
+      reason: 'claimed',
     });
+  });
+
+  it('says locked for every rung while none has opened', async () => {
+    await openReachedRungs(0, AFTER_START);
+    const mine = await getMyTreeFarmMilestones(PARTICIPANT);
+    expect(mine.length).toBeGreaterThan(0);
+    expect(mine.map((m) => m.reason)).toEqual(mine.map(() => 'locked'));
+  });
+
+  it('says closed once the claim window has passed', async () => {
+    await openReachedRungs(50, AFTER_START);
+    await h.pg.query(
+      `UPDATE "Cosmetic" SET "availableEnd" = now() - interval '1 minute' WHERE id = $1`,
+      [idOf(0)]
+    );
+    expect((await getMyTreeFarmMilestones(PARTICIPANT))[0].reason).toBe('closed');
   });
 
   // The claim runs the text stored on the cosmetic, not today's code: the page must answer the same.
@@ -392,7 +445,9 @@ describe('getMyTreeFarmMilestones', () => {
       `UPDATE "Cosmetic" SET "availableQuery" = 'SELECT false AS available' WHERE id = $1`,
       [idOf(0)]
     );
-    expect((await getMyTreeFarmMilestones(PARTICIPANT))[0].claimable).toBe(false);
+    const [rung] = await getMyTreeFarmMilestones(PARTICIPANT);
+    expect(rung.claimable).toBe(false);
+    expect(rung.reason).toBe('not-eligible');
   });
 });
 

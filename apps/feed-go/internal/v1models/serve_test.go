@@ -244,7 +244,7 @@ func (w *testWorld) deps(t *testing.T) *Deps {
 		Blocked: &feed.BlockedTags{Cache: w.cache, TTL: -1},
 		Config: Config{
 			ImageLocation: "https://image.example.test", BaseURL: "https://site.example.test",
-			CoverageNext: false, BaseModelFeedMetrics: true, ResponseCacheTTL: 180 * time.Second, Production: true,
+			CoverageNext: false, BaseModelFeedMetrics: true, Production: true,
 		},
 		Now: func() time.Time { return testNow },
 	}
@@ -261,8 +261,14 @@ func TestServeDetailBuilds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("serve: %v (%s)", err, reason(err))
 	}
-	if ans.Trivial || ans.Cached {
+	if ans.Trivial {
 		t.Fatalf("answer flags: %+v", ans)
+	}
+	// The by-id route serves a taken-down model, as Node's does: no taken-down clause.
+	if stmt := w.modelStatement(t); stmt == "" {
+		t.Fatal("no model statement recorded")
+	} else if strings.Contains(stmt, "IS DISTINCT FROM") {
+		t.Errorf("by-id statement withholds taken-down models:\n%s", stmt)
 	}
 	body, err := superjson.Plain(ans.Body)
 	if err != nil {
@@ -532,73 +538,26 @@ func TestServeDetailHeldAndNotFound(t *testing.T) {
 	}
 }
 
-func TestServeDetailOriginCache(t *testing.T) {
-	key := KeyPublicModelResponse + ":v2:5001:31"
-	entry := func(age time.Duration) superjson.Object {
-		return meta("data", meta("id", int64(5001), "name", "cached"), "cachedAt", float64(testNow.Add(-age).UnixMilli()))
-	}
-	w := newTestWorld()
-	w.entries[key] = entry(time.Minute)
-	ans, err := detailOf(t, w)
-	if err != nil || !ans.Cached {
-		t.Fatalf("fresh entry: %+v %v", ans, err)
-	}
-	// `{ ...body, modelVersions: (body.modelVersions ?? []).map(…) }`: a body without versions
-	// gains an empty list at its end.
-	if body, _ := superjson.Plain(ans.Body); string(body) != `{"id":5001,"name":"cached","modelVersions":[]}` {
-		t.Errorf("cached body %s", body)
-	}
-	// An entry younger than NodeBuiltWindow is the one Node built for the sampled request: it is
-	// built here too (a comparison of the port, not of Node's answer with itself). At the window's
-	// edge and past it, the entry is read.
-	for _, c := range []struct {
-		age    time.Duration
-		cached bool
-	}{{0, false}, {time.Second, false}, {NodeBuiltWindow - time.Millisecond, false}, {NodeBuiltWindow, true}, {NodeBuiltWindow + 5*time.Second, true}} {
-		w = newTestWorld()
-		w.entries[key] = entry(c.age)
-		ans, err := detailOf(t, w)
-		if err != nil || ans.Cached != c.cached {
-			t.Fatalf("entry %v old: cached %v, want %v (%v)", c.age, ans != nil && ans.Cached, c.cached, err)
+// The origin response cache (`packed:caches:public-model-response:*`) is never read: its only writer,
+// the Node app's `[id]` handler, is deleted (operator 2026-12-02, "Drop the read"), so every request is
+// built, a fresh entry under the old key included, serving or sampled.
+func TestServeDetailNeverReadsTheOriginCache(t *testing.T) {
+	for _, serving := range []bool{true, false} {
+		w := newTestWorld()
+		w.entries["packed:caches:public-model-response:v2:5001:31"] = meta("data", meta("id", int64(5001), "name", "cached"),
+			"cachedAt", float64(testNow.Add(-time.Minute).UnixMilli()))
+		ans, err := ServeDetail(context.Background(), w.deps(t), DetailRequest{ID: "5001", Serving: serving, TrainingDataSQL: TrainingDataSQLHash})
+		if err != nil {
+			t.Fatalf("serving %v: %v", serving, err)
 		}
 		body, _ := superjson.Plain(ans.Body)
-		if built := !strings.Contains(string(body), `"name":"cached"`); built == c.cached {
-			t.Errorf("entry %v old: body %s", c.age, body)
+		// Positive control: the built model (its id and its versions) came back.
+		if !strings.Contains(string(body), `"id":5001`) || !strings.Contains(string(body), `"modelVersions"`) {
+			t.Fatalf("serving %v: body %s, want the built model", serving, body)
 		}
-	}
-	// Past the logical TTL (physically present for 2x), and malformed entries, are built.
-	for _, v := range []any{entry(4 * time.Minute), meta("cachedAt", float64(1)), meta("data", meta("id", int64(1))), "x"} {
-		w = newTestWorld()
-		w.entries[key] = v
-		ans, err := detailOf(t, w)
-		if err != nil || ans.Cached {
-			t.Errorf("entry %v: %+v %v", v, ans, err)
+		if strings.Contains(string(body), `"name":"cached"`) {
+			t.Errorf("serving %v: body %s holds the cache entry", serving, body)
 		}
-	}
-	// A cached body's Training Data files go through the listing like a built body's: the cache keys on
-	// neither the host nor a restriction placed since it was written.
-	w = newTestWorld()
-	w.entries[key] = meta("data", meta("modelVersions", []any{meta("id", int64(6001), "files", []any{
-		meta("id", int64(7002), "type", "Training Data"), meta("id", int64(7001), "type", "Model"),
-	})}), "cachedAt", float64(testNow.Add(-time.Minute).UnixMilli()))
-	w.tdRows = []map[string]any{tdRow(7002, true)}
-	ans, err = detailOf(t, w)
-	if err != nil || !ans.Cached {
-		t.Fatalf("cached training data: %+v %v", ans, err)
-	}
-	if body, _ := superjson.Plain(ans.Body); string(body) != `{"modelVersions":[{"id":6001,"files":[{"id":7001,"type":"Model"}]}]}` {
-		t.Errorf("cached training data: %s", body)
-	}
-	if len(w.tdCandidates) != 1 || len(w.tdCandidates[0]) != 1 || w.tdCandidates[0][0] != 6001 {
-		t.Errorf("candidates %v", w.tdCandidates)
-	}
-	// Without the mirror (Node off DataPacket) the key is not read.
-	w = newTestWorld()
-	w.entries[key] = entry(time.Minute)
-	d := w.deps(t)
-	d.Config.ResponseCacheTTL = 0
-	if ans, err := ServeDetail(context.Background(), d, DetailRequest{ID: "5001"}); err != nil || ans.Cached {
-		t.Errorf("cache off: %+v %v", ans, err)
 	}
 }
 

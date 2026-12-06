@@ -41,9 +41,10 @@ export function assertVersionAcceptsNewUpload(version: UploadTarget, fileType: s
  * stamp, so on every version a file only becomes training data by being uploaded as it.
  *
  * On a trained version the dataset rules key on a file being training data, so there it never stops
- * being training data either. An uploaded model's training data is an ordinary attachment its owner
- * may relabel as something else. A training status counts as trained too: the owner can rewrite
- * `uploadType`, but cannot clear a status a moderator set (Paused, Denied), which is what the
+ * being training data either. An uploaded model's training data can be relabelled as something else,
+ * but only by a moderator: an owner's delete of training data is soft and kept for moderators, and a
+ * relabel would turn it into a hard delete. A training status counts as trained too: the owner can
+ * rewrite `uploadType`, but cannot clear a status a moderator set (Paused, Denied), which is what the
  * dataset delete lock relies on.
  */
 export function assertFileTypeChangeAllowed(
@@ -52,7 +53,8 @@ export function assertFileTypeChangeAllowed(
     virusScanResult: ScanResultCode;
     modelVersion: { uploadType: ModelUploadType; trainingStatus: TrainingStatus | null };
   },
-  nextType: string | undefined
+  nextType: string | undefined,
+  isModerator: boolean
 ) {
   if (!nextType || nextType === file.type) return;
   if (nextType === 'Training Data')
@@ -65,9 +67,14 @@ export function assertFileTypeChangeAllowed(
       file.modelVersion.trainingStatus != null)
   )
     throw throwBadRequestError("A file can't be changed to or from training data.");
+  if (file.type === 'Training Data' && !isModerator)
+    throw throwBadRequestError(TRAINING_DATA_RELABEL_MESSAGE);
   if (file.type === 'Training Data' && file.virusScanResult !== ScanResultCode.Success)
     throw throwBadRequestError(TRAINING_DATA_SCAN_PENDING_MESSAGE);
 }
+
+export const TRAINING_DATA_RELABEL_MESSAGE =
+  "Training data can't be changed to another type. Delete it and upload the file again instead.";
 
 export const TRAINING_DATA_SCAN_PENDING_MESSAGE =
   "Training data can't be changed to another type until its security scan completes.";
@@ -129,8 +136,11 @@ function resetsScan(file: ScanResetFile, change: FileChange) {
 
 /** The scan fields to write with a file change. */
 export function scanResetForFileChange(file: ScanResetFile, change: FileChange) {
-  // A Json column takes Prisma.JsonNull, never a bare null.
-  return resetsScan(file, change) ? { ...unscannedFile, rawScanResult: Prisma.JsonNull } : {};
+  // A Json column takes Prisma.JsonNull, never a bare null. The tensor summary goes back to SQL
+  // NULL (DbNull) so the fill job reads the file again once it is rescanned.
+  return resetsScan(file, change)
+    ? { ...unscannedFile, rawScanResult: Prisma.JsonNull, tensorSummary: Prisma.DbNull }
+    : {};
 }
 
 /**

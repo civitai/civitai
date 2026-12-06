@@ -366,17 +366,23 @@ describe('toggleImageFlag', () => {
   it('refuses clearing minor on a withheld image', async () => {
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: true } as never);
     await holder.db.exec(`UPDATE "Image" SET minor = true WHERE id = ${WITHHELD}`);
-    await forbidden(toggleImageFlag({ id: WITHHELD, flag: 'minor', csamReview: false }));
+    await forbidden(
+      toggleImageFlag({ id: WITHHELD, flag: 'minor', csamReview: false, moderatorId: 1 })
+    );
     expect((await row(WITHHELD)).minor).toBe(true);
   });
 
   it('sets it on a withheld image, and clears it with the grant', async () => {
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: false } as never);
-    expect(await toggleImageFlag({ id: WITHHELD, flag: 'minor', csamReview: false })).toBe(true);
+    expect(
+      await toggleImageFlag({ id: WITHHELD, flag: 'minor', csamReview: false, moderatorId: 1 })
+    ).toBe(true);
     expect((await row(WITHHELD)).minor).toBe(true);
     await holder.db.exec(`UPDATE "Image" SET minor = true WHERE id = ${WITHHELD}`);
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: true } as never);
-    await settle(toggleImageFlag({ id: WITHHELD, flag: 'minor', csamReview: true }));
+    await settle(
+      toggleImageFlag({ id: WITHHELD, flag: 'minor', csamReview: true, moderatorId: 1 })
+    );
     expect((await row(WITHHELD)).minor).toBe(false);
   });
 });
@@ -667,17 +673,21 @@ describe('updateCollectionItemsStatus accepting contest entries', () => {
       userId: MANAGER,
       ...who,
     });
+  const updateCall = () =>
+    dbMock.dbWrite.$queryRaw.mock.calls.find((call) =>
+      (call[0] as unknown as string[]).join('?').includes('UPDATE "CollectionItem"')
+    );
   // The UPDATE's one bound list: the item ids it accepts.
   const acceptedItemIds = () =>
     (
-      dbMock.dbWrite.$executeRaw.mock.calls[0]?.find((arg) =>
-        Array.isArray((arg as { values?: unknown })?.values)
-      ) as { values: number[] } | undefined
+      updateCall()?.find((arg) => Array.isArray((arg as { values?: unknown })?.values)) as
+        | { values: number[] }
+        | undefined
     )?.values;
 
   it('refuses a moderator without the grant, and writes nothing', async () => {
     await forbidden(accept([CLEAN, WITHHELD], { isModerator: true }));
-    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+    expect(updateCall()).toBeUndefined();
   });
 
   it('accepts it for a moderator with the grant, and a clean entry for any moderator', async () => {
@@ -692,7 +702,7 @@ describe('updateCollectionItemsStatus accepting contest entries', () => {
     judgeRatedCollection();
     await forbidden(accept([CLEAN, WITHHELD], { isModerator: true }));
     expect(ranJudgeRatingCheck()).toBe(false);
-    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+    expect(updateCall()).toBeUndefined();
     vi.clearAllMocks();
     judgeRatedCollection();
     await settle(accept([CLEAN], { isModerator: true }));
@@ -702,7 +712,7 @@ describe('updateCollectionItemsStatus accepting contest entries', () => {
   it('refuses a contest manager with the generic refusal', async () => {
     const refused = await settle(accept([WITHHELD], {}));
     expect(refused).toMatchObject({ code: 'UNAUTHORIZED' });
-    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+    expect(updateCall()).toBeUndefined();
   });
 
   it('lets the AI review accept the clean entries and leave the withheld one', async () => {

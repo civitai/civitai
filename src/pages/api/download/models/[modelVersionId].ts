@@ -8,8 +8,9 @@ import {
   notCommerciallyAvailableMessage,
 } from '~/server/common/constants';
 import { logToAxiom } from '~/server/logging/client';
-import { REDIS_SYS_KEYS } from '~/server/redis/client';
+import { REDIS_KEYS, REDIS_SYS_KEYS } from '~/server/redis/client';
 import { getFileForModelVersion } from '~/server/services/file.service';
+import { downloadNameShowsSfwFace } from '~/server/utils/browsing-level';
 import { bustUserDownloadsCache } from '~/server/services/user.service';
 import { PublicEndpoint } from '~/server/utils/endpoint-helpers';
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
@@ -48,7 +49,8 @@ const schema = z.object({
 });
 
 const downloadLimiter = createLimiter({
-  counterKey: REDIS_SYS_KEYS.DOWNLOAD.COUNT,
+  counterStore: 'cache',
+  counterKey: REDIS_KEYS.DOWNLOAD.COUNT,
   limitKey: REDIS_SYS_KEYS.DOWNLOAD.LIMITS,
   // Extracted to ~/server/utils/download-count so the key-shape validation that
   // makes this query safe to build has a test of its own.
@@ -86,7 +88,7 @@ function logSchemaRejection(error: z.ZodError, repaired: boolean) {
 
 type GateArgs = Omit<
   Parameters<typeof getFileForModelVersion>[0],
-  'user' | 'direct' | 'attribution' | 'redCapable'
+  'user' | 'direct' | 'attribution' | 'redCapable' | 'showSfwFace'
 >;
 type FileResult = Awaited<ReturnType<typeof getFileForModelVersion>>;
 /** `getFileForModelVersion` with this request's caller and host already applied. */
@@ -298,6 +300,7 @@ export function createModelDownloadHandler(
             direct,
             attribution: { caller: 'download-route', actor: resolveActorFor(user) },
             redCapable: isRedCapableHost(req.headers.host),
+            showSfwFace: downloadNameShowsSfwFace(req),
           });
         const { fileResult, modelVersionId } = await request.pick(gate, user);
 
@@ -369,7 +372,7 @@ export function createModelDownloadHandler(
 
         // Track download
         try {
-          if (!fileResult.isDownloadable) {
+          if (!fileResult.isDownloadable && !fileResult.grantedDownload) {
             throw new Error(
               'File not downloadable. Either a moderator or the resource owner disabled downloads for this version'
             );

@@ -1,4 +1,5 @@
 import type { Logger } from '@civitai/next-axiom';
+import { replacedByOf } from '~/shared/utils/publish-request-replaced';
 import { withAxiom } from '@civitai/next-axiom';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import type { SessionUser } from '~/types/session';
@@ -25,6 +26,7 @@ import {
 } from '~/server/utils/app-rate-limit';
 import { resolveUserAppLimit } from '~/server/services/blocks/user-app-caps.service';
 import { redactDeployDetailForAuthor } from '~/shared/utils/review-boot-check';
+import { reviewBuildAuthorView } from '~/shared/utils/review-build-author-view';
 
 type AxiomAPIRequest = NextApiRequest & { log: Logger };
 
@@ -128,6 +130,8 @@ type SubmissionRow = {
   submittedAt: Date;
   reviewedAt: Date | null;
   updatedAt: Date;
+  /** Read for its replaced marker only (`replacedByOf`); never returned. */
+  fileSummary: unknown;
 };
 
 /**
@@ -177,6 +181,9 @@ function shapeRow(
     appBlockId: row.appBlockId,
     version: row.version,
     status: row.status, // 'pending' | 'approved' | 'rejected' | 'withdrawn'
+    // A `withdrawn` version its author replaced by submitting a newer one while it waited for
+    // review: `{ publishRequestId, version }` of that newer one. Null otherwise.
+    replacedBy: row.status === 'withdrawn' ? replacedByOf(row.fileSummary) : null,
     rejectionReason: row.rejectionReason,
     approvalNotes: row.approvalNotes,
     // Approved rows: null | 'building' | 'deploying' | 'live' | 'failed'. A PENDING row carries its
@@ -188,6 +195,10 @@ function shapeRow(
     deployState: row.deployState,
     deployDetail: redactDeployDetailForAuthor(row.deployDetail),
     deployUpdatedAt: row.deployUpdatedAt ? row.deployUpdatedAt.toISOString() : null,
+    // A PENDING row's build check (the build gate), as the author is told it everywhere:
+    // `state` checking | passed | failed, a headline and guidance, and — only when the app's own
+    // build failed — the failed step and the redacted build-log excerpt. Null when not pending.
+    reviewBuild: reviewBuildAuthorView(row),
     // #4059 build provenance — the submitting CLIENT'S OWN CLAIM about the tree
     // the bundle was built from, echoed back unverified. The server never
     // confirmed the bundle was built from `sourceCommit`, so a consumer must not
@@ -241,6 +252,8 @@ const SELECT = {
   submittedAt: true,
   reviewedAt: true,
   updatedAt: true,
+  // Only its replaced marker is projected (`replacedBy`), never the file list.
+  fileSummary: true,
 } as const;
 
 export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {

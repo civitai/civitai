@@ -78,13 +78,14 @@ var (
 		"as-posts": EndpointAsPosts, "infinite": EndpointInfinite, "model-getall": EndpointModelGetAll,
 		"v1-models": EndpointV1ModelsID, "v1-models-headers": EndpointV1ModelsID,
 	}
-	otherDirs = []string{"devalue", "metrics", "model-assoc", "model-getall-zod", "profanity-unicode", "region-blocked", "site-search", "site-search-refusal", "v1-filenames", "v1-images", "v1-images-input", "v1-models-input", "v1-models-malformed", "zod-errors"}
+	otherDirs = []string{"active-sales", "check-notifications", "comment-section", "comment-section-route", "devalue", "donation-goal", "engaged-models", "generation-data", "hidden-prefs", "home-block", "home-block-viewer", "metrics", "model-assoc", "model-getall-zod", "placement-space", "profanity-mask", "profanity-unicode", "region-blocked", "resource-select", "remix-gallery", "remix-visibility", "site-search", "site-search-refusal", "sticker-placements", "storyline-posts", "user-creator", "v1-filenames", "v1-images", "v1-images-input", "v1-models-input", "v1-models-malformed", "votable-tags", "zod-errors"}
 )
 
 // goldenMinSigned is, per directory, how many fixtures at least must get a signature (the counts on
-// the day this test was written: a fixture removed by mistake shows up here).
+// the day this test was written: a fixture removed by mistake shows up here). v1-models lost the three
+// origin-cache fixtures and their header case on purpose (the cache is removed; DESIGN.md §20.7).
 var goldenMinSigned = map[string]int{
-	"as-posts": 35, "infinite": 150, "model-getall": 70, "v1-models": 13, "v1-models-headers": 5,
+	"as-posts": 35, "infinite": 150, "model-getall": 70, "v1-models": 10, "v1-models-headers": 4,
 }
 
 var sigRE = regexp.MustCompile(`^[0-9a-f]{16}$`)
@@ -214,9 +215,9 @@ func TestEveryGoldenFixtureHasASignature(t *testing.T) {
 	if seenPinned != len(pinned) {
 		t.Errorf("%d pinned fixtures found, want %d (one was renamed or removed)", seenPinned, len(pinned))
 	}
-	// 35 list fixtures in v1-models/, 5 in v1-models-headers/.
-	if unsupported != 40 {
-		t.Errorf("%d v1-models list fixtures, want 40", unsupported)
+	// v1-models list fixtures span v1-models/ and v1-models-headers/.
+	if unsupported != 44 {
+		t.Errorf("%d v1-models list fixtures, want 44", unsupported)
 	}
 	// Positive control on the count of distinct shapes: the fixtures exist to cover different shapes,
 	// so far more than one distinct signature must come out (a constant signature would pass every

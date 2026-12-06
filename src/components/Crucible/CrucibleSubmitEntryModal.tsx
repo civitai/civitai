@@ -58,7 +58,7 @@ import type { VideoMetadata } from '~/server/schema/media.schema';
 import { formatDuration, numberWithCommas } from '~/utils/number-helpers';
 import { Currency, ImageIngestionStatus, MediaType } from '~/shared/utils/prisma/enums';
 import { addPostImageSchema } from '~/server/schema/post.schema';
-import { downloadGeneratorImages } from '~/utils/generator-import';
+import { downloadGeneratorImages, notifyGeneratorImportFailures } from '~/utils/generator-import';
 import { WORKFLOW_TAGS } from '~/shared/constants/generation.constants';
 import { getMimeTypesFromMediaTypes } from '~/shared/constants/mime-types';
 import { trpc } from '~/utils/trpc';
@@ -510,8 +510,11 @@ export default function CrucibleSubmitEntryModal({
   const handleGeneratorSubmit = async () => {
     setIsImporting(true);
     try {
-      const files = await downloadGeneratorImages(generatorSelected.slice(0, remainingEntries));
+      const { files, failedCount } = await downloadGeneratorImages(
+        generatorSelected.slice(0, remainingEntries)
+      );
       if (!files.length) throw new Error('Failed to download generator media. Please try again.');
+      notifyGeneratorImportFailures(failedCount);
       deselectAllGenerator();
       setAutoSubmit({ expected: files.length, valid: [], failed: 0 });
       const started = await addToLibrary(files);
@@ -666,6 +669,7 @@ export default function CrucibleSubmitEntryModal({
     const levelAllowedByModels = !ineligibleReasons?.includes('required-model-level');
     const levelAllowedByLicense = !ineligibleReasons?.includes('restricted-model');
     const hasNoResources = !!ineligibleReasons?.includes('no-resources');
+    const sharesDraftPost = !!ineligibleReasons?.includes('shares-draft-post');
     const usesRequiredModel =
       !hasNoResources && !ineligibleReasons?.includes('missing-required-resource');
     const usesAllowedBaseModel =
@@ -735,6 +739,15 @@ export default function CrucibleSubmitEntryModal({
           ? `${imageNsfwLabel} content (${RESTRICTED_IMAGE_REASON})`
           : `${imageNsfwLabel} content (a required model allows only PG and PG-13)`,
       },
+      ...(sharesDraftPost
+        ? [
+            {
+              label: 'Alone in its draft post',
+              passes: false,
+              failReason: 'Its post holds other media, which entering would publish too',
+            },
+          ]
+        : []),
       ...(maxClipSeconds
         ? [
             {

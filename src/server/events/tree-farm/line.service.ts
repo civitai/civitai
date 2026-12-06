@@ -22,7 +22,10 @@ import {
   TREE_LOAD_IN_MS,
 } from '~/shared/constants/treefarm2026.constants';
 import { areOrnamentNotesOn, countOrnaments, isTreeLineOn, shipsAt } from './tree-farm.service';
+import { treeFarmLineTopic } from '~/shared/utils/tree-farm-live';
+import { lineTopicId, sendLineChanged } from './live';
 import { ornamentOnImageSql, utcDayStartSql } from './ornament-row';
+import { getOrnamentScale } from './ornament-scale';
 import { ACTIVE_TREE_RECIPE, recipeLabel } from './recipes';
 import type { SkyBand } from '~/shared/utils/north-pole-time';
 import {
@@ -54,6 +57,12 @@ const STUCK_AFTER_MS = 60 * 60 * 1000;
 const TERMINAL_WORKFLOW = new Set(['succeeded', 'failed', 'expired', 'canceled']);
 /** Advisory-lock class for one tree's publish, so the job's repair and a ship cannot both add it. */
 const TREE_PUBLISH_LOCK = 0x74ee0011;
+
+/** Takes one tree's publish lock for the rest of `tx`: the line's publish and the preview reset. */
+export const lockTreePublish = (
+  tx: Pick<Prisma.TransactionClient, '$executeRaw'>,
+  treeId: number
+) => tx.$executeRaw`SELECT pg_advisory_xact_lock(${TREE_PUBLISH_LOCK}::int, ${treeId}::int)`;
 
 const keys = {
   breaker: `${EVENT}:line:breaker`,
@@ -381,7 +390,7 @@ async function publishTree(treeId: number) {
   const postId = await dbWrite
     .$transaction(
       async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${TREE_PUBLISH_LOCK}::int, ${treeId}::int)`;
+        await lockTreePublish(tx, treeId);
         const [tree] = await tx.$queryRaw<{ postId: number; imageId: number }[]>`
         SELECT "postId", "imageId" FROM "EventTree"
         WHERE id = ${treeId} AND status = 'shipped' AND "shipDoneAt" IS NULL
@@ -577,8 +586,18 @@ async function readLine() {
   return { trees: trees.filter((_, i) => passing[i]), treesShipped: shipped?.n ?? 0 };
 }
 
+/** After the line's set of trees changes: the shared read is dropped and viewers are told to re-read. */
 export async function bustLineCache() {
   await bustFetchThroughCache(LINE_CACHE_KEY).catch(() => null);
+  sendLineChanged();
+}
+
+async function liveLineTopic() {
+  try {
+    return treeFarmLineTopic(EVENT, await lineTopicId());
+  } catch {
+    return null; // No server secret to key the preview topic: the line still polls.
+  }
 }
 
 /** Fleet-wide, so ship-on-read costs the primary one pass per window, not one per poll. */
@@ -611,7 +630,9 @@ export async function getLine() {
     : { trees: [], treesShipped: 0 };
   return {
     capacity: TREE_CAPACITY,
+    liveTopic: await liveLineTopic(),
     notesEnabled: areOrnamentNotesOn(),
+    ornamentScale: await getOrnamentScale(),
     northPole: { ...northPoleClock(), band: skyBandAt(), timeZone: NORTH_POLE_TIME_ZONE },
     treesShipped: line.treesShipped,
     trees: line.trees.map((t) => ({

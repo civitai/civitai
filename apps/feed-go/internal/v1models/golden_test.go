@@ -38,7 +38,7 @@ import (
 const (
 	goldenDir = "../../testdata/golden/v1-models"
 	// The fixture count gen-v1-models.mjs writes: fewer found means the glob matched the wrong place.
-	goldenMin = 42
+	goldenMin = 49
 )
 
 type goldenEntry struct {
@@ -272,7 +272,7 @@ func filterRows(maps []map[string]any, col string, ids map[int]bool) []map[strin
 var modelColumns = []string{
 	"id", "name", "sfwName", "coverImageId", "sfwCoverImageId", "description", "sfwDescription",
 	"allowNoCredit", "allowCommercialUse", "allowDerivatives", "allowDifferentLicense", "type", "minor",
-	"sfwOnly", "poi", "nsfw", "nsfwLevel", "status", "createdAt", "lastVersionAt", "publishedAt", "locked",
+	"sfwOnly", "poi", "nsfw", "nsfwLevel", "modelNsfwLevel", "status", "createdAt", "lastVersionAt", "publishedAt", "locked",
 	"meta", "mode", "availability", "rank", "userId", "cursorId",
 }
 
@@ -475,8 +475,7 @@ func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 			BaseModelFeedMetrics: fx.Config.BaseModelFeedMetrics,
 			ServeDataMiss:        fx.Config.ServeDataMiss,
 			// ServeDataMiss needs ComputeMisses (ValidateMisses).
-			ComputeMisses:    fx.Config.ServeDataMiss,
-			ResponseCacheTTL: 180 * time.Second,
+			ComputeMisses: fx.Config.ServeDataMiss,
 			// The Node golden test runs the non-production build (isProd false): localhost origins.
 			Production: false,
 			// isRedCapableHost's list from the env the Node golden test sets (config.Hosts["red"] order).

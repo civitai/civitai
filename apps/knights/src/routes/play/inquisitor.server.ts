@@ -114,7 +114,6 @@ export const inquisitorActions = {
     if (reviewId === null || typeof answer !== 'string') {
       return fail(400, { message: 'This page is out of date. Reload it to keep reviewing.' });
     }
-    const cookie = request.headers.get('cookie');
     const result = await castReviewVote(
       db,
       { reviewId, moderatorId: locals.user.id, answer },
@@ -123,8 +122,8 @@ export const inquisitorActions = {
         poolCap: (await skillChecks()).poolCap,
         setImageLevel: async (imageId, level) => {
           const written = await setImageLevelAsModerator({
-            cookie,
-            slot: locals.sessionSlot,
+            sessionToken: locals.sessionToken,
+            moderatorId: locals.user.id,
             imageId,
             level,
           });

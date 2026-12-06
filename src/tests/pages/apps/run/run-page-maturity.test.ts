@@ -278,6 +278,76 @@ describe("run-page SSR — the listing's visibility level", () => {
     });
   });
 
+  /**
+   * 🔴 STORE ACCESS vs THE APP'S AUDIENCE. The request-access redirect is for a viewer with no
+   * store access at all; a viewer WITH store access whom this listing's level excludes still gets
+   * the bare 404 a missing slug gets (invariant guard: green before the redirect too; the
+   * missing-slug side is 'still 404s a missing app' above).
+   */
+  it('🔴 a viewer WITH store access whom a restricted listing excludes still gets the bare 404', async () => {
+    const resolver = await loadResolver();
+    for (const level of ['moderators', 'private']) {
+      listingLevel(level);
+      expect(await resolver(makeCtx('civitai.com', 'cool-app', STRANGER))).toEqual({
+        notFound: true,
+      });
+    }
+  });
+
+  /**
+   * 🔴 NO EXISTENCE ORACLE for a viewer WITHOUT store access: a public app, a moderators-only app
+   * and a slug that does not exist give the same redirect, which differs only in the returnTo
+   * echoing the URL asked for — and nothing about the slug is even read.
+   */
+  describe('a viewer without store access', () => {
+    const NO_STORE = { canViewNsfw: true };
+    const ctxWithout = (slug: string, user: Record<string, unknown> | null) => ({
+      features: NO_STORE,
+      ctx: {
+        params: { slug },
+        resolvedUrl: `/apps/run/${slug}?from=share`,
+        req: { headers: { host: 'civitai.com' } },
+      },
+      session: user ? { user } : null,
+    });
+    const requestAccess = (slug: string) => ({
+      redirect: {
+        destination: `/apps/build?request-access=1&returnTo=%2Fapps%2Frun%2F${slug}%3Ffrom%3Dshare`,
+        permanent: false,
+      },
+    });
+
+    it('🔴 public, restricted and missing slugs all redirect identically to Request access', async () => {
+      const resolver = await loadResolver();
+      listingLevel('public');
+      expect(await resolver(ctxWithout('cool-app', STRANGER))).toEqual(requestAccess('cool-app'));
+      listingLevel('moderators');
+      expect(await resolver(ctxWithout('mods-app', STRANGER))).toEqual(requestAccess('mods-app'));
+      mockResolvePageBlockBySlug.mockResolvedValue(null);
+      expect(await resolver(ctxWithout('no-such-app', STRANGER))).toEqual(
+        requestAccess('no-such-app')
+      );
+      expect(mockResolvePageBlockBySlug).not.toHaveBeenCalled();
+      expect(dbMock.dbRead.$queryRaw).not.toHaveBeenCalled();
+    });
+
+    it('signed out: sign-in, back to the same URL; banned: the 404 as before', async () => {
+      const resolver = await loadResolver();
+      expect(await resolver(ctxWithout('cool-app', null))).toEqual({
+        redirect: {
+          destination:
+            '/login?returnUrl=%2Fapps%2Frun%2Fcool-app%3Ffrom%3Dshare&reason=perform-action',
+          permanent: false,
+        },
+      });
+      expect(
+        await resolver(
+          ctxWithout('cool-app', { ...STRANGER, bannedAt: new Date('2026-09-01T00:00:00Z') })
+        )
+      ).toEqual({ notFound: true });
+    });
+  });
+
   it('a public or unset level, or no listing row, runs for a signed-out viewer as before', async () => {
     const resolver = await loadResolver();
     for (const visibility of ['public', null]) {

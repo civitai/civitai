@@ -1,5 +1,6 @@
 import type { BoxOdds } from '@civitai/shared/box-odds';
 import { computeBoxOdds } from '@civitai/shared/box-odds';
+import { TREE_FARM_2026_EVENT } from '~/shared/constants/treefarm2026.constants';
 import type { RouterOutput } from '~/types/router';
 
 export type MysteryBoxView = RouterOutput['mysteryBox']['getForEvent'][number];
@@ -146,7 +147,9 @@ export function afterHeldOpen(view: HeldMysteryBox, result: MysteryBoxOpenResult
   };
 }
 
-export const boxNoun = (view: Pick<MysteryBoxView, 'seller'>) => (view.seller ? 'item' : 'hat');
+/** What a box holds, in words: a creator's pack sells items; an event box, that event's rewards. */
+export const boxNoun = (view: Pick<MysteryBoxView, 'seller'>, event: string | undefined) =>
+  view.seller ? 'item' : event === TREE_FARM_2026_EVENT ? 'ornament' : 'hat';
 
 export function boxEventOf(source: MysteryBoxSource, view?: MysteryBoxView | HeldMysteryBox) {
   if ('event' in source) return source.event;

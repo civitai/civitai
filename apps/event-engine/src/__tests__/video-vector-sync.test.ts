@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'vitest';
-import { backfillDomain } from '@/vector-sync/domain/backfill';
+import {
+  backfillDomain,
+  backfillEmbedder,
+  parseBackfillArgs,
+  runBackfill,
+} from '@/vector-sync/domain/backfill';
 import { nextRefreshIds } from '@/vector-sync/domain/refresh';
 import { syncIds, type RejectedMemo } from '@/vector-sync/domain/sync';
 import type { EmbedInput } from '@/vector-sync/embedder';
@@ -14,7 +19,7 @@ const SCHEMA = `
   CREATE TABLE "Image" (id int PRIMARY KEY, url text, type text, "nsfwLevel" int DEFAULT 1,
     "userId" int DEFAULT 7, "postId" int DEFAULT 1, "sortAt" timestamp DEFAULT '2026-11-01',
     ingestion text DEFAULT 'Scanned', "tosViolation" boolean DEFAULT false, "blockedFor" text,
-    "needsReview" text, minor boolean DEFAULT false, poi boolean DEFAULT false, "sizeKB" int,
+    "needsReview" text, minor boolean DEFAULT false, "acceptableMinor" boolean DEFAULT false, poi boolean DEFAULT false, "sizeKB" int,
     width int, height int, metadata jsonb DEFAULT '{}');
   CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, details jsonb NOT NULL DEFAULT '{}',
     images jsonb NOT NULL DEFAULT '[]');
@@ -418,6 +423,133 @@ describe('walks over the videos of Image', () => {
       await pg.close();
     }
   }, 60_000);
+});
+
+describe('backfill --no-embed', () => {
+  test('deletes an ineligible point and sends nothing to embed, even with embedding on', async () => {
+    const pg = await pglite(
+      `${video(1)} ${video(2, `UPDATE "Image" SET "tosViolation" = true WHERE id = 2;`)}`
+    );
+    const { config } = await import('@/config');
+    const global = config.vectorSync.embedEnabled;
+    const own = process.env.VECTOR_VIDEO_EMBED_ENABLED;
+    try {
+      // Embedding on, so only the flag keeps the run from embedding video 1.
+      config.vectorSync.embedEnabled = true;
+      process.env.VECTOR_VIDEO_EMBED_ENABLED = 'true';
+      const { points, sent, store, embedder } = fakes(pg);
+      points.set(2, {} as VideoPayload);
+      const args = parseBackfillArgs(['--to', '10', '--confirm', '--no-embed']);
+      const { stats } = await backfillDomain(videoDomain, args, {
+        pg: pg as unknown as Pg,
+        store,
+        embedder: backfillEmbedder(videoDomain, args, () => embedder),
+      });
+      expect(sent).toEqual([]);
+      expect([...points.keys()]).toEqual([]);
+      expect(stats).toMatchObject({ deleted: 1, embedded: 0, embedOff: 1 });
+    } finally {
+      config.vectorSync.embedEnabled = global;
+      if (own === undefined) delete process.env.VECTOR_VIDEO_EMBED_ENABLED;
+      else process.env.VECTOR_VIDEO_EMBED_ENABLED = own;
+      await pg.close();
+    }
+  }, 60_000);
+
+  test('a run that embeds nothing cannot stamp the catalog', () => {
+    expect(() =>
+      parseBackfillArgs(['--to', '10', '--confirm', '--no-embed', '--stamp-catalog'])
+    ).toThrow(/--stamp-catalog cannot be combined with --no-embed/);
+  });
+
+  test.each([['--no-embd'], ['--to=10'], ['10']])('refuses an unknown argument (%s)', (arg) => {
+    expect(() => parseBackfillArgs(['--to', '10', '--confirm', arg])).toThrow(
+      `Unknown argument: ${arg}`
+    );
+  });
+
+  test('takes a value that looks like a flag only after its own flag', () => {
+    expect(parseBackfillArgs(['--domain', 'confirm', '--to', '10', '--dry-run'])).toMatchObject({
+      domain: 'confirm',
+      to: 10,
+      dryRun: true,
+      confirm: false,
+    });
+  });
+
+  test('accepts the separator pnpm run passes through', () => {
+    expect(parseBackfillArgs(['--', '--to', '10', '--confirm'])).toMatchObject({ to: 10 });
+  });
+
+  test('refuses a flag where a value belongs', () => {
+    expect(() => parseBackfillArgs(['--domain', '--no-embed', '--to', '10'])).toThrow(
+      '--domain needs a value'
+    );
+  });
+
+  test('a --no-embed write refuses a collection that does not exist, before creating it', async () => {
+    const { config } = await import('@/config');
+    const url = config.postgres.connectionString;
+    let bootstrapped = false;
+    const vs = { ...config.vectorSync };
+    const own = process.env.VECTOR_VIDEO_EMBED_ENABLED;
+    const run = (exists: boolean, flags = ['--confirm', '--no-embed']) =>
+      runBackfill(
+        {
+          ...videoDomain,
+          store: () => ({
+            ...Object.fromEntries(
+              ['payloadFields', 'idsInRange', 'delete', 'setPayloads', 'upsert', 'assertModel'].map(
+                (m) => [m, async () => undefined]
+              )
+            ),
+            exists: async () => exists,
+            // The collection is created here: record it and stop the run.
+            bootstrap: async () => {
+              bootstrapped = true;
+              throw new Error('past the guard');
+            },
+          }),
+          rejected: async () => undefined,
+        } as unknown as Parameters<typeof runBackfill>[0],
+        parseBackfillArgs(['--to', '10', ...flags])
+      );
+    try {
+      config.postgres.connectionString = 'postgres://test@127.0.0.1:1/none';
+      await expect(run(false)).rejects.toThrow('this one does not exist');
+      expect(bootstrapped).toBe(false);
+      // Control: an existing collection passes the guard.
+      await expect(run(true)).rejects.toThrow('past the guard');
+      // Controls: the guard is for --no-embed writes only. A dry run reads past it to the pool.
+      await expect(run(false, ['--dry-run', '--no-embed'])).rejects.toThrow('ECONNREFUSED');
+      // An embedding run may create a missing collection. The embedder is built, never called.
+      Object.assign(config.vectorSync, {
+        embedEnabled: true,
+        orchestratorEndpoint: 'http://orchestrator.test',
+        embedToken: 'test',
+        imageLocation: 'http://images.test',
+      });
+      process.env.VECTOR_VIDEO_EMBED_ENABLED = 'true';
+      await expect(run(false, ['--confirm'])).rejects.toThrow('past the guard');
+    } finally {
+      config.postgres.connectionString = url;
+      Object.assign(config.vectorSync, vs);
+      if (own === undefined) delete process.env.VECTOR_VIDEO_EMBED_ENABLED;
+      else process.env.VECTOR_VIDEO_EMBED_ENABLED = own;
+    }
+  });
+
+  test('without the flag, a write run still needs embedding on', async () => {
+    const { config } = await import('@/config');
+    const global = config.vectorSync.embedEnabled;
+    try {
+      config.vectorSync.embedEnabled = false;
+      const args = parseBackfillArgs(['--to', '10', '--confirm']);
+      expect(() => backfillEmbedder(videoDomain, args, () => null)).toThrow(/is off/);
+    } finally {
+      config.vectorSync.embedEnabled = global;
+    }
+  });
 });
 
 describe('video collection stamp', () => {

@@ -41,6 +41,7 @@ const rememberedKeys: Record<CollectionFeedType, readonly string[]> = {
     'fileFormats',
     'availability',
     'supportsGeneration',
+    'downloadable',
     'earlyAccess',
     'paidAccess',
     'hidePaid',

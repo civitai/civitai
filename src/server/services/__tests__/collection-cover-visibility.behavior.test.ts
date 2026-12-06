@@ -1,4 +1,5 @@
 import { PGlite } from '@electric-sql/pglite';
+import { WITHHELD_RULE_TABLES_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import { assertCollectionItemsVisibleToViewer } from '~/server/services/collection-item-visibility';
 import { Prisma } from '@prisma/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -227,8 +228,8 @@ beforeAll(async () => {
   `;
   holder.db = new PGlite();
   holder.replica = new PGlite();
-  await holder.db.exec(schema + rows);
-  await holder.replica.exec(schema);
+  await holder.db.exec(schema + WITHHELD_RULE_TABLES_SQL + rows);
+  await holder.replica.exec(schema + WITHHELD_RULE_TABLES_SQL);
 });
 
 const servable = async (imageId: number, viewer?: { id?: number; isModerator?: boolean }) =>
@@ -509,6 +510,18 @@ describe('updateCollectionCoverImage', () => {
       code: 'BAD_REQUEST',
     });
     expect(dbMock.dbWrite.collection.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["another user's image awaiting review", NEEDS_REVIEW],
+    ["another user's image on a Private post", PRIVATE_POST],
+  ])('shows %s to a moderator on a session, and not on a scoped key', async (_, imageId) => {
+    await expect(setCover(imageId, true, OWNER, false)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect(dbMock.dbWrite.collection.update).not.toHaveBeenCalled();
+    await setCover(imageId, true);
+    expect(dbMock.dbWrite.collection.update).toHaveBeenCalledTimes(1);
   });
 
   it('sets a cover the owner could see (control)', async () => {

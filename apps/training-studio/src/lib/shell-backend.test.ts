@@ -49,6 +49,25 @@ describe('a submit refused because the server rated the dataset mature', () => {
     expect((err as MatureRepriceError).matureCount).toBe(3);
   });
 
+  it('hands back the ratings the server counted by, dropping malformed entries', async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json(
+        {
+          message: 'Reprice',
+          matureCount: 2,
+          verdicts: { a: true, bad: 'yes' },
+          levels: { b: 'r', bad: 3 },
+        },
+        { status: 409 }
+      )
+    );
+    const err = await shellBackend.submitTraining([]).catch((e: unknown) => e);
+    expect((err as MatureRepriceError).ratings).toEqual({
+      verdicts: { a: true },
+      levels: { b: 'r' },
+    });
+  });
+
   it('keeps any other failure a plain error with the server message', async () => {
     fetchMock.mockResolvedValueOnce(Response.json({ message: 'busy' }, { status: 502 }));
     const err = await shellBackend.continueRun('wf-1', 10, 5, ['blue'], 0).catch((e) => e);

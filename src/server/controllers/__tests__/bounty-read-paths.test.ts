@@ -1395,10 +1395,9 @@ describe("bounty entry images and the owner's view, against the real image query
       expect(image?.metadata).toEqual({ size: 10 });
       expect(JSON.stringify(await images(session))).not.toMatch(/csam/i);
     });
-    it('gives a moderator the hold and the rule that matched', async () => {
-      const image = await held(moderatorSession);
-      expect(image?.needsReview).toBe('csam');
-      expect(image?.metadata).toMatchObject({ ruleId: 12, ruleReason: 'CSAM hash match' });
+    it('never lists a csam-held image to a moderator on a session', async () => {
+      expect(await held(moderatorSession)).toBeUndefined();
+      expect(await imageIds(moderatorSession)).toEqual([CLEAN, UNSCANNED, IN_REVIEW]);
     });
     it('lists a moderator on a MediaRead-scoped key only what another signed-in user sees', async () => {
       const scopedModerator = {
@@ -1797,4 +1796,47 @@ describe("bounty image reads give a scoped key no owner's view", () => {
       expect(askedAs(mock)).toBe(OWNER);
     }
   );
+});
+
+// `generationDataRequiresLogin`: while it is on, a signed-out viewer gets the bounty's images
+// without `meta` (prompt, settings), so the carousel shows no prompt popover. Off, or signed in,
+// unchanged.
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
+describe('bounty images and generationDataRequiresLogin', () => {
+  const META = { prompt: 'a lighthouse at dusk', seed: 42 };
+  const publicBounty = {
+    id: 9,
+    name: 'B',
+    availability: 'Public',
+    poi: false,
+    user: { id: 5 },
+    details: null,
+    tags: [],
+    meta: {},
+  };
+  const metaOf = async (user: object | undefined, flagOn: boolean) => {
+    dbMock.dbRead.bounty.findUnique.mockResolvedValue(publicBounty);
+    mockAssert.mockResolvedValue(undefined);
+    mockBountyImages.mockResolvedValue([
+      { id: 10, entityId: 0, nsfwLevel: NsfwLevel.PG, tags: [], meta: { ...META } },
+    ]);
+    const ctx = {
+      user,
+      features: { canViewNsfw: true, ...(flagOn ? { generationDataRequiresLogin: true } : {}) },
+      req: { headers: { host: 'example.test' } },
+    };
+    const { images } = await getBountyHandler({ input: { id: 9 }, ctx: ctx as never });
+    return images.map((image) => image.meta);
+  };
+
+  it('ON, signed out: no meta', async () => {
+    expect(await metaOf(undefined, true)).toEqual([null]);
+  });
+
+  it.each([
+    ['OFF, signed out', undefined, false],
+    ['ON, signed in', { id: 6 }, true],
+  ] as const)('%s: unchanged', async (_l, user, flagOn) => {
+    expect(await metaOf(user, flagOn)).toEqual([META]);
+  });
 });

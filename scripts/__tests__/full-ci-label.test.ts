@@ -16,7 +16,15 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { classifyUnitJobs } from '../ci/full-ci-unit-shards.mjs';
+import {
+  CONTEXT,
+  FAST_CHECKS,
+  clearPending,
+  decideChecks,
+  gate,
+  main,
+} from '../ci/full-ci-gate.mjs';
+import { fullCiStatus } from '../ci/full-ci-status.mjs';
 import { SUITES } from '../ci/lint-dispatch-passed.mjs';
 import { BATCH_WORKFLOWS, dispatchArgs } from '../ci/unit-batched.mjs';
 
@@ -26,8 +34,9 @@ import { BATCH_WORKFLOWS, dispatchArgs } from '../ci/unit-batched.mjs';
 // INVARIANT GUARD, not a regression test. It pins the shape of the change that added the label;
 // the behaviour behind that shape was proven on a live throwaway PR when it shipped (see the PR
 // that added this file): another label started only the dispatcher's one skipped check and no
-// Lint or App suites run; `full-ci` dispatched both, with all four unit shards; a later push ran
-// the shards in the PR run; removing the label went back to ESLint only on a draft.
+// Lint or App suites run; `full-ci` dispatched both, with all four unit shards. A PR run never
+// runs the unit or component shards, labelled or not: the label's dispatch is the one full run
+// (pinned below).
 //
 // The shape matters because the obvious alternative was built first and was wrong: `labeled` in
 // lint.yml / apps.yml makes EVERY label start a run whose skipped jobs carry the same names as
@@ -44,8 +53,6 @@ const WORKFLOW_DIR = path.resolve(HERE, '../../.github/workflows');
 const FULL = "contains(github.event.pull_request.labels.*.name, 'full-ci')";
 const DRAFT_GATE = `(github.event_name != 'pull_request' || !github.event.pull_request.draft || ${FULL})`;
 const UNIT_PR_GATE = `(github.event_name != 'pull_request' || ${FULL})`;
-// `unit` takes its private ghcr images on civitai-dc, so a fork PR never runs it, labelled or not.
-const SAME_REPO_UNIT_PR_GATE = `(github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && ${FULL}))`;
 const DISPATCH_IF =
   "github.event.label.name == 'full-ci' && github.event.pull_request.head.repo.full_name == github.repository";
 
@@ -62,15 +69,17 @@ type Job = {
   name?: string;
   if?: string;
   'continue-on-error'?: boolean | string;
+  'timeout-minutes'?: number;
   needs?: string | string[];
   permissions?: Record<string, string>;
   outputs?: Record<string, string>;
   env?: Record<string, string>;
-  strategy?: { matrix?: Record<string, unknown> };
+  strategy?: { matrix?: Record<string, unknown>; 'max-parallel'?: string | number };
   steps?: (Step & { id?: string })[];
 };
 type Workflow = {
   on?: Record<string, { types?: string[] } | null>;
+  concurrency?: { group?: string; 'cancel-in-progress'?: boolean | string };
   jobs?: Record<string, Job>;
 };
 
@@ -143,19 +152,24 @@ describe('the full-ci label', () => {
     }
   );
 
-  it('lint.yml runs the unit job on a same-repo PR only when it has the label', () => {
-    expect(conjuncts(load('lint.yml').jobs?.unit?.if ?? '')).toContain(SAME_REPO_UNIT_PR_GATE);
-  });
+  // lint.yml's batched suites never run on a pull_request event, labelled or not: a labelled PR
+  // run would re-run all nine shards on every push (lint.yml header). The label's one full run is
+  // full-ci.yml's dispatch. Both event conjuncts at the top level of the `if`, so neither can sit
+  // inside an `||`, and no clause may read the label (a label clause would bring PR runs back).
+  it.each(['unit', 'component', 'component-ledger'])(
+    'lint.yml:%s is a batch suite: no push, no pull_request, labelled or not',
+    (id) => {
+      const ifExpr = load('lint.yml').jobs?.[id]?.if ?? '';
+      const c = conjuncts(ifExpr);
+      expect(c).toContain("github.event_name != 'push'");
+      expect(c).toContain("github.event_name != 'pull_request'");
+      expect(norm(ifExpr)).not.toContain(FULL);
+    }
+  );
 
-  // The batched suites (unit above; component, its ledger and the app suites here) take the unit
-  // job's gate: never on a push (the batch covers `main`), on a PR only with the label, draft or
-  // not. Both conjuncts, at the top level of the `if`, so neither can sit inside an `||`.
-  it.each([
-    ['lint.yml', 'component'],
-    ['lint.yml', 'component-ledger'],
-    ['apps.yml', 'apps'],
-  ])('%s:%s is a batch suite: no push, PR only with the label', (file, id) => {
-    const c = conjuncts(load(file).jobs?.[id]?.if ?? '');
+  // apps.yml's app suites still read the label on their PR runs, behind apps.yml's `paths:`.
+  it('apps.yml:apps is a batch suite: no push, PR only with the label', () => {
+    const c = conjuncts(load('apps.yml').jobs?.apps?.if ?? '');
     expect(c).toContain("github.event_name != 'push'");
     expect(c).toContain(UNIT_PR_GATE);
     expect(c).not.toContain(DRAFT_GATE);
@@ -175,10 +189,11 @@ describe('the full-ci label', () => {
     }
   );
 
-  // Or on a dispatch that asks for it by name; never on a push.
-  it('lint.yml runs related-tests on a ready PR without the label, and nowhere else', () => {
+  // Or on a dispatch that asks for it by name; never on a push. Labelled PRs too: the label's
+  // full run is one dispatch on one commit, so every later push still needs this tier.
+  it('lint.yml runs related-tests on every ready PR, and nowhere else', () => {
     expect(norm(load('lint.yml').jobs?.['related-tests']?.if ?? '')).toBe(
-      `(github.event_name == 'pull_request' && !github.event.pull_request.draft && !${FULL}) || (github.event_name == 'workflow_dispatch' && inputs.only == 'related')`
+      "(github.event_name == 'pull_request' && !github.event.pull_request.draft) || (github.event_name == 'workflow_dispatch' && inputs.only == 'related')"
     );
   });
 
@@ -210,7 +225,7 @@ describe('the full-ci label', () => {
   });
 
   // The label lifts the draft gate on every job that has one. `eslint` has none (it runs on
-  // drafts already) and `unit` is gated by SAME_REPO_UNIT_PR_GATE, which implies it.
+  // drafts already), and `unit` / `component` never run on a pull_request event.
   it.each([
     ['lint.yml', 'typecheck'],
     ['lint.yml', 'typecheck-tests'],
@@ -250,7 +265,8 @@ describe('the full-ci label', () => {
         'component-ledger',
         'component-verify',
         'eslint',
-        'full-ci-done',
+        'full-ci-status',
+        'full-ci-status-pending',
         'packages',
         'passed',
         'related-cache',
@@ -300,13 +316,12 @@ describe('the full-ci label', () => {
       ]);
     });
 
-    it('is exactly the suites the PR run also runs', () => {
-      expect(needsPassed.map(([id]) => id).sort()).toEqual([
-        'component',
-        'component-ledger',
-        'packages',
-        'typecheck-tests',
-      ]);
+    // No PR run runs the component shards, so no PR verdict exists for a dispatch to reuse; a
+    // `passed` read there could only wait on jobs that never appear.
+    it("is exactly the suites a full-ci dispatch may skip on the PR run's verdict", () => {
+      expect(needsPassed.map(([id]) => id).sort()).toEqual(['packages', 'typecheck-tests']);
+      for (const id of ['component', 'component-ledger'])
+        expect(JSON.stringify(jobs[id] ?? {}), `${id} reads \`passed\``).not.toMatch(/needs\.passed/);
     });
 
     it.each(needsPassed.map(([id]) => id))('%s still runs when `passed` is skipped', (id) => {
@@ -318,32 +333,14 @@ describe('the full-ci label', () => {
     it.each([
       ['typecheck-tests', "needs.passed.outputs.typecheck_tests != 'true'"],
       ['packages', "needs.passed.outputs.packages != 'true'"],
-      ['component-ledger', "needs.passed.outputs.component != 'true'"],
-      // The shard job still runs shard 1 for geometry; it skips only when that is all it had.
-      ['component', "(inputs.only != 'component' || needs.passed.outputs.component != 'true')"],
     ])('%s skips on its `passed` output', (id, clause) => {
       expect(conjuncts(jobs[id]?.if ?? ''), `${id}: missing conjunct ${clause}`).toContain(clause);
     });
 
-    // A passed component suite collapses the shard matrix to shard 1, which runs geometry alone:
-    // the component step is off (SUITE_COMPONENT) and geometry is not (SUITE_GEOMETRY).
-    it('component collapses to shard 1, geometry only, when the component suite passed', () => {
-      const comp = jobs.component ?? {};
-      const expr = norm(String(comp.strategy?.matrix?.shard ?? ''));
-      const [collapse, full] = splitTop(expr, '||').length === 2 ? splitTop(expr, '||') : [];
-      const [cond, value] = splitTop(collapse ?? '', '&&');
-      expect(value, 'the collapsed matrix must be [1]').toBe("fromJSON('[1]')");
-      expect(full, 'the full matrix must be [1, 2, 3]').toBe("fromJSON('[1, 2, 3]')");
-      expect(
-        splitTop(unwrap(cond ?? ''), '||'),
-        'the matrix must collapse when the component suite passed'
-      ).toContain("needs.passed.outputs.component == 'true'");
-      expect(
-        conjuncts(comp.env?.SUITE_COMPONENT ?? ''),
-        'SUITE_COMPONENT must be off when the component suite passed'
-      ).toContain("needs.passed.outputs.component != 'true'");
-      expect(comp.env?.SUITE_GEOMETRY ?? '', 'geometry must not depend on `passed`').not.toMatch(
-        /needs\.passed/
+    // The shard matrix narrows only for `only: geometry` (geometry lives on shard 1).
+    it('component narrows to shard 1 only for only: geometry', () => {
+      expect(norm(String(jobs.component?.strategy?.matrix?.shard ?? ''))).toBe(
+        "inputs.only == 'geometry' && fromJSON('[1]') || fromJSON('[1, 2, 3]')"
       );
     });
 
@@ -394,7 +391,7 @@ describe('the full-ci label', () => {
   });
 
   // A person removing the label by hand fires `unlabeled` with their own token, which starts
-  // runs (the `full-ci-done` job's removal uses GITHUB_TOKEN, whose events start none). A
+  // runs (full-ci.yml's own removal uses GITHUB_TOKEN, whose events start none). A
   // workflow on `unlabeled` would then start a run whose skipped jobs overlay the PR's real
   // checks under the same names, the hazard full-ci.yml's header measured for `labeled`. Every
   // workflow file, not just the ones that read the label.
@@ -409,39 +406,47 @@ describe('the full-ci label', () => {
     expect(listeners).toEqual([]);
   });
 
-  // The label stays on until the full unit suite has passed once on the PR. lint.yml's
-  // `full-ci-done` removes it after a run whose six shards all passed: a PR run carrying the
-  // label from this repo, or a dispatch that names the PR (`pr`, which only full-ci.yml passes).
-  describe('lint.yml, `full-ci-done` removes the label after a passing full unit run', () => {
+  // THE LABEL IS A TRIGGER: full-ci.yml removes it as soon as its run starts, so lint.yml keeps no
+  // label state: no job edits pull requests or labels, and the `pr` input only names the PR the
+  // `full-ci / unit` status is posted for.
+  describe('lint.yml holds no label state', () => {
     const doc = load('lint.yml');
-    const job = doc.jobs?.['full-ci-done'] ?? {};
-    const c = conjuncts(job.if ?? '');
-    const SUCCESS = "needs.unit.result == 'success'";
-    const FULL_RUN =
-      "(github.event_name == 'pull_request' || inputs.only == 'all' || inputs.only == 'unit')";
-    const PR_ALT = `(github.event_name == 'pull_request' && ${FULL} && github.event.pull_request.head.repo.full_name == github.repository)`;
-    const DISPATCH_ALT = "(github.event_name == 'workflow_dispatch' && inputs.pr != '')";
-    const who = splitTop(unwrap(c[2] ?? ''), '||');
+    const inputs = (
+      (doc.on as Record<string, unknown> | undefined)?.workflow_dispatch as
+        | { inputs?: Record<string, unknown> }
+        | undefined
+    )?.inputs;
 
-    it('needs unit and runs only when it succeeded', () => {
-      expect(([] as string[]).concat(job.needs ?? [])).toEqual(['unit']);
-      expect(c[0], 'the first conjunct must require a unit success').toBe(SUCCESS);
-      expect(norm(job.if ?? ''), 'no status function may widen it past success').not.toMatch(
-        /always\(\)|cancelled\(\)|failure\(\)/
+    it('has no job that edits pull requests or labels', () => {
+      const writers = Object.entries(doc.jobs ?? {})
+        .filter(([, j]) => j.permissions?.['pull-requests'] !== undefined)
+        .map(([id]) => id);
+      expect(writers).toEqual([]);
+      expect(Object.keys(inputs ?? {}).sort()).toEqual(['only', 'pr', 'runner', 'skip_passed']);
+      expect(readFileSync(path.join(WORKFLOW_DIR, 'lint.yml'), 'utf8')).not.toMatch(
+        /labels\/full-ci|--remove-label/
       );
     });
 
-    // `needs.unit.result == 'success'` means "the suite passed" only while `unit` is fail-closed:
-    // a `continue-on-error` job or test step would read success over a red suite, and a matrix
-    // that runs fewer than six shards on a full run would be a partial pass. These pin that.
-    it('relies on a fail-closed `unit`: no continue-on-error on the job', () => {
+    // `inputs.pr` is read only by the two status jobs: nothing else may key on it again.
+    it('reads `inputs.pr` only in the full-ci / unit status jobs', () => {
+      const readers = Object.entries(doc.jobs ?? {})
+        .filter(([, j]) => /inputs\.pr\b/.test(JSON.stringify(j)))
+        .map(([id]) => id)
+        .sort();
+      expect(readers).toEqual(['full-ci-status', 'full-ci-status-pending']);
+    });
+
+    // unit-verify reads `needs.unit.result`, so `unit` must stay fail-closed: a
+    // `continue-on-error` job or test step would read success over a red suite.
+    it('keeps `unit` fail-closed: no continue-on-error on the job', () => {
       expect(doc.jobs?.unit?.['continue-on-error']).toBeUndefined();
     });
 
     // `Upload test timings` is telemetry for an external reader, and `Upload memory samples` a
     // diagnostic artifact: their failure says nothing about the suite, and must not red a passing
     // shard (unit-verify would post a false `failure`).
-    it('relies on a fail-closed `unit`: continue-on-error only on the named cache-save and telemetry steps', () => {
+    it('keeps `unit` fail-closed: continue-on-error only on the named cache-save and telemetry steps', () => {
       const lenient = (doc.jobs?.unit?.steps ?? [])
         .filter((st) => st['continue-on-error'] !== undefined && st['continue-on-error'] !== false)
         .map((st) => st.name ?? st.uses ?? '(unnamed)');
@@ -453,7 +458,7 @@ describe('the full-ci label', () => {
     });
 
     // Evaluate the matrix expression for every `only` a full run can have.
-    it('relies on a full `unit` matrix: [1, 2, 3, 4, 5, 6] when only is unset, all or unit', () => {
+    it('runs a full `unit` matrix: [1, 2, 3, 4, 5, 6] when only is unset, all or unit', () => {
       const expr = norm(String(doc.jobs?.unit?.strategy?.matrix?.shard ?? ''));
       const m =
         /^fromJSON\('(\{.*\})'\)\[inputs\.only \|\| 'all'\] \|\| fromJSON\('(\[.*\])'\)$/.exec(
@@ -466,69 +471,220 @@ describe('the full-ci label', () => {
       for (const only of [undefined, '', 'all', 'unit'])
         expect(shards(only), `only=${only}`).toEqual([1, 2, 3, 4, 5, 6]);
     });
+  });
 
-    // `only: unit-<n>` runs one shard; its success says nothing about the other three.
-    it('only after a full run of all six shards', () => {
-      expect(c[1], 'the second conjunct must exclude single-shard dispatches').toBe(FULL_RUN);
+  // A full-ci dispatch posts `full-ci / unit` on the commit it tests: `pending` at start, the
+  // verdict at the end. It is the PR's only visible full-ci verdict (the label is removed right
+  // after the dispatch, and the dispatched run's check-runs are not in the PR's checks). Only a
+  // dispatch carrying `pr` (the main batch never passes it), only `statuses: write`, and SHA/PR
+  // reach the shell through env.
+  describe('lint.yml, the `full-ci / unit` status', () => {
+    const jobs = load('lint.yml').jobs ?? {};
+    const pending = jobs['full-ci-status-pending'] ?? {};
+    const verdict = jobs['full-ci-status'] ?? {};
+    const ON_PR_DISPATCH = "github.event_name == 'workflow_dispatch' && inputs.pr != ''";
+    const URL =
+      '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}';
+
+    it('pending: on a dispatch carrying pr, nothing else', () => {
+      expect(norm(pending.if ?? '')).toBe(ON_PR_DISPATCH);
+      expect(pending.needs).toBeUndefined();
     });
 
-    it('on a PR, only with the label and from a branch in this repo', () => {
-      expect(who[0], 'the pull_request alternative').toBe(PR_ALT);
+    it('verdict: after pending, unit and component, also when cancelled or failed', () => {
+      expect(norm(verdict.if ?? '')).toBe(`always() && ${ON_PR_DISPATCH}`);
+      // After `pending` too: otherwise a late pending job could overwrite the verdict.
+      expect(([] as string[]).concat(verdict.needs ?? [])).toEqual([
+        'full-ci-status-pending',
+        'unit',
+        'component',
+        'component-ledger',
+      ]);
     });
 
-    // The batch verification on `main` and a hand dispatch pass no `pr`, so they remove nothing.
-    it('on a dispatch, only when `pr` names the PR', () => {
-      expect(who[1], 'the workflow_dispatch alternative').toBe(DISPATCH_ALT);
-      expect(who).toHaveLength(2);
-      expect(c).toHaveLength(3);
+    it('the main batch never passes `pr`', () => {
       expect(dispatchArgs('main', 'o/r').some((a) => a.startsWith('pr='))).toBe(false);
     });
 
-    it('`pr` is an optional dispatch input outside the concurrency group', () => {
-      const inputs = (
-        (doc.on as Record<string, unknown> | undefined)?.workflow_dispatch as
-          | { inputs?: Record<string, { required?: boolean; default?: unknown }> }
-          | undefined
-      )?.inputs;
-      expect(inputs?.pr?.required).toBe(false);
-      expect(inputs?.pr?.default).toBe('');
-      const raw = parse(readFileSync(path.join(WORKFLOW_DIR, 'lint.yml'), 'utf8')) as {
-        concurrency?: { group?: string };
-      };
-      expect(raw.concurrency?.group ?? '').not.toMatch(/inputs\.pr\b/);
+    it.each([
+      ['pending', pending, { statuses: 'write' }],
+      // `actions: read`: a cancelled run reads its own start time (the newer-status rule below).
+      ['verdict', verdict, { actions: 'read', statuses: 'write' }],
+    ])('%s: least permissions, SHA and PR through env, nothing interpolated', (_n, job, perms) => {
+      expect(job.permissions).toEqual(perms);
+      expect(job['continue-on-error']).toBeUndefined();
+      const step = (job.steps ?? []).find((st) => typeof st.run === 'string');
+      expect(step?.run).not.toContain('${{');
+      expect(step?.env?.SHA).toBe('${{ github.sha }}');
+      expect(step?.env?.PR).toBe('${{ inputs.pr }}');
+      expect(step?.env?.RUN_URL).toBe(URL);
     });
 
-    it('is the only job in lint.yml that may edit pull requests', () => {
-      expect(job.permissions).toEqual({ 'pull-requests': 'write' });
-      const writers = Object.entries(doc.jobs ?? {})
-        .filter(([, j]) => j.permissions?.['pull-requests'] === 'write')
-        .map(([id]) => id);
-      expect(writers).toEqual(['full-ci-done']);
-    });
-
-    it('warns instead of failing, treats 404 as already gone, and says how to re-ask', () => {
-      const step = (job.steps ?? []).find((st) => (st.run ?? '').includes('labels/full-ci'));
-      const run = step?.run ?? '';
-      expect(run).toContain(
-        'if out=$(gh api -X DELETE "repos/$REPO/issues/$PR/labels/full-ci" 2>&1); then'
+    // Runs both steps with a stand-in gh that logs each call and answers the statuses read with
+    // the case's newest `full-ci / unit` target_url.
+    describe('run with a stand-in gh', () => {
+      const tmp = mkdtempSync(path.join(tmpdir(), 'full-ci-status-'));
+      afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+      const bin = path.join(tmp, 'bin');
+      mkdirSync(bin);
+      const log = path.join(tmp, 'gh.log');
+      writeFileSync(
+        path.join(bin, 'gh'),
+        [
+          '#!/usr/bin/env bash',
+          `printf '%s\\n' "$*" >> '${log}'`,
+          'case "$*" in',
+          '  *"/commits/"*"/statuses"*) printf "%s" "$LATEST" ;;',
+          '  *"/actions/runs/"*) printf "%s" "$STARTED" ;;',
+          'esac',
+          '',
+        ].join('\n')
       );
-      expect(run).toContain('elif grep -q \'HTTP 404\' <<< "$out"; then');
-      expect(run).toContain('::warning title=full-ci label not removed::');
-      expect(run).toMatch(/--add-label full-ci/);
-      expect(step?.['continue-on-error']).toBeUndefined();
-      expect(run).not.toContain('${{');
-      expect(step?.env?.PR).toBe('${{ github.event.pull_request.number || inputs.pr }}');
+      chmodSync(path.join(bin, 'gh'), 0o755);
+      const SHA = 'b'.repeat(40);
+      const RUN = 'https://github.com/o/r/actions/runs/77';
+      const runStep = (job: Job, env: Record<string, string>) => {
+        const script = path.join(tmp, 'step.sh');
+        writeFileSync(script, (job.steps ?? []).find((st) => typeof st.run === 'string')?.run ?? '');
+        writeFileSync(log, '');
+        execFileSync('bash', ['-e', script], {
+          cwd: path.resolve(HERE, '../..'),
+          env: {
+            PATH: `${bin}:${process.env.PATH}`,
+            GH_TOKEN: 'x',
+            REPO: 'o/r',
+            SHA,
+            PR: '305',
+            RUN_URL: RUN,
+            LATEST: RUN,
+            STARTED: '',
+            ...env,
+          },
+          stdio: ['ignore', 'ignore', 'pipe'],
+        });
+        return readFileSync(log, 'utf8')
+          .split('\n')
+          .filter((l) => l.startsWith('api -X POST'));
+      };
+      const post = (state: string, description: string) =>
+        `api -X POST repos/o/r/statuses/${SHA} -f state=${state} -f context=full-ci / unit -f description=${description} (full-ci for #305) -f target_url=${RUN}`;
+
+      it('pending posts pending on the commit, linking the run', () => {
+        expect(runStep(pending, {})).toEqual([post('pending', 'Full unit suite running')]);
+      });
+
+      it.each([
+        ['success', 'success', 'success', 'success', 'Full unit suite passed'],
+        [
+          'failure',
+          'failure',
+          'success',
+          'success',
+          'Full unit suite failed: unit failure, component success, ledger success',
+        ],
+        ['error', 'cancelled', 'skipped', 'skipped', 'Full unit suite cancelled'],
+      ])('verdict posts %s', (state, UNIT, COMPONENT, COMPONENT_LEDGER, description) => {
+        expect(runStep(verdict, { UNIT, COMPONENT, COMPONENT_LEDGER })).toEqual([
+          post(state, description),
+        ]);
+      });
+
+      // A cancelled run replaced by a newer dispatch must not overwrite the newer `pending`.
+      it('a cancelled run posts nothing once a newer run owns the status', () => {
+        const env = { UNIT: 'cancelled', COMPONENT: 'skipped', COMPONENT_LEDGER: 'skipped' };
+        expect(
+          runStep(verdict, { ...env, LATEST: 'https://github.com/o/r/actions/runs/78' })
+        ).toEqual([]);
+      });
+
+      // REGRESSION (red at 684ffb6341, which compared target_urls only): full-ci.yml's gate posts
+      // a "waiting for the PR checks" pending, linking ITS run, before it dispatches this one.
+      // When this run is cancelled before its own `pending` job posts, that older pending is the
+      // newest status, and it is not a newer run's: replace it with error, or it stays for good.
+      it('a cancelled run replaces a status posted before it started (the gate pending)', () => {
+        const env = { UNIT: 'cancelled', COMPONENT: 'skipped', COMPONENT_LEDGER: 'skipped' };
+        expect(
+          runStep(verdict, {
+            ...env,
+            LATEST: 'https://github.com/o/r/actions/runs/66 2026-12-05T18:37:54Z',
+            STARTED: '2026-12-05T18:50:00Z',
+          })
+        ).toEqual([post('error', 'Full unit suite cancelled')]);
+      });
+
+      it('a cancelled run posts nothing over a status posted after it started', () => {
+        const env = { UNIT: 'cancelled', COMPONENT: 'skipped', COMPONENT_LEDGER: 'skipped' };
+        for (const at of ['2026-12-05T18:50:01Z', '2026-12-05T18:50:00Z'])
+          expect(
+            runStep(verdict, {
+              ...env,
+              LATEST: `https://github.com/o/r/actions/runs/78 ${at}`,
+              STARTED: '2026-12-05T18:50:00Z',
+            })
+          ).toEqual([]);
+        // Either time unreadable: the old rule, post nothing.
+        expect(
+          runStep(verdict, {
+            ...env,
+            LATEST: 'https://github.com/o/r/actions/runs/66 2026-12-05T18:37:54Z',
+            STARTED: '',
+          })
+        ).toEqual([]);
+      });
+
+      it('posts nothing for a pr that is not a number', () => {
+        expect(runStep(pending, { PR: '1; rm -rf /' })).toEqual([]);
+      });
+    });
+  });
+
+  // The `full-ci / unit` verdict a full-ci dispatch posts (lint.yml, `full-ci-status`). Strict:
+  // a full-ci dispatch runs all three jobs, so a skip means a suite never ran.
+  describe('fullCiStatus', () => {
+    it.each([
+      ['every job passed', 'success', 'success', 'success', 'success'],
+      ['the component suite skipped', 'success', 'skipped', 'skipped', 'failure'],
+      ['the component ledger skipped', 'success', 'success', 'skipped', 'failure'],
+      ['a unit shard failed', 'failure', 'success', 'success', 'failure'],
+      ['a component shard failed', 'success', 'failure', 'skipped', 'failure'],
+      ['the component ledger failed', 'success', 'success', 'failure', 'failure'],
+      ['unit skipped', 'skipped', 'success', 'success', 'failure'],
+      ['no unit result', '', 'success', 'success', 'failure'],
+      ['unit cancelled', 'cancelled', 'skipped', 'skipped', 'error'],
+      ['component cancelled after unit failed', 'failure', 'cancelled', 'skipped', 'error'],
+      ['the ledger cancelled', 'success', 'success', 'cancelled', 'error'],
+    ])('%s', (_label, unit, component, componentLedger, state) => {
+      expect(fullCiStatus({ unit, component, componentLedger }).state).toBe(state);
     });
 
-    // On a dispatch `pr` is free text: it must be a number naming an open PR whose head is the
-    // dispatched branch in this repo, checked before the DELETE.
-    it("checks a dispatch's `pr` against the branch before removing anything", () => {
-      const run =
-        (job.steps ?? []).find((st) => (st.run ?? '').includes('labels/full-ci'))?.run ?? '';
-      const check = 'if [ "$head" != "open $REPO $GITHUB_REF_NAME" ]; then';
-      expect(run).toContain('if ! [[ "$PR" =~ ^[0-9]+$ ]]; then');
-      expect(run).toContain(check);
-      expect(run.indexOf(check)).toBeLessThan(run.indexOf('gh api -X DELETE'));
+    it('prints `<state> <description>` from the CLI', () => {
+      const cli = path.resolve(HERE, '../ci/full-ci-status.mjs');
+      const out = (...a: string[]) => execFileSync('node', [cli, ...a], { encoding: 'utf8' });
+      expect(out('success', 'success', 'success')).toBe('success Full unit suite passed\n');
+      expect(out('cancelled', 'skipped', 'skipped')).toBe('error Full unit suite cancelled\n');
+      expect(out('failure', 'success', 'success')).toBe(
+        'failure Full unit suite failed: unit failure, component success, ledger success\n'
+      );
+    });
+  });
+
+  // BURST: a dispatched run starts at most half its shards at once, except the bot's batch on
+  // `main`, whose wall time is the batch contract. Pinned whole: dropping the batch exemption,
+  // the cap, or widening it to the full matrix each fails here. self-hosted-runner-gate.test.ts
+  // evaluates the expression for dispatch contexts; this pin also holds what no case there
+  // isolates (the `event_name` and `inputs.only` conjuncts, and a pull_request context).
+  describe('lint.yml, `max-parallel` on the shard matrices', () => {
+    const doc = load('lint.yml');
+    const BATCH =
+      "(github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && inputs.only == 'unit' && github.ref == 'refs/heads/main')";
+    const maxParallel = (id: string) =>
+      norm(String(doc.jobs?.[id]?.strategy?.['max-parallel'] ?? ''));
+
+    it.each([
+      ['unit', 6, 3],
+      ['component', 3, 2],
+    ] as const)('%s: all %i in the main batch, %i otherwise', (id, all, capped) => {
+      expect(maxParallel(id)).toBe(`${BATCH} && ${all} || ${capped}`);
     });
   });
 
@@ -541,13 +697,21 @@ describe('the full-ci label', () => {
       expect(doc.on?.pull_request?.types).toEqual(['labeled']);
     });
 
-    // One job, named so that its skipped check-run (every other label) overlays nothing.
-    it('has one job, gated on the label name and on a same-repo PR', () => {
-      expect(jobs).toHaveLength(1);
+    // Two jobs, named so that their skipped check-runs (every other label) overlay nothing: the
+    // dispatcher, and the label removal (its own job so the PR-controlled scripts never run with
+    // PR-write).
+    it('has the dispatch job and the remove-label job, gated on the label name and a same-repo PR', () => {
+      expect(Object.keys(doc.jobs ?? {})).toEqual(['dispatch', 'remove-label']);
       expect(jobs[0].name).toBe('Start full CI on label');
       expect(norm(jobs[0].if ?? '')).toBe(DISPATCH_IF);
-      // No `pull-requests: write`: this job no longer removes the label (lint.yml does).
-      expect(jobs[0].permissions).toEqual({ actions: 'write', contents: 'read' });
+      // `pull-requests: read` and `statuses: write` are the gate's (it reads the PR's head and
+      // posts `full-ci / unit` while it waits); the label stays `remove-label`'s.
+      expect(jobs[0].permissions).toEqual({
+        actions: 'write',
+        contents: 'read',
+        'pull-requests': 'read',
+        statuses: 'write',
+      });
     });
 
     // Script injection: the branch name is attacker-chosen text. It must reach the shell as an
@@ -561,7 +725,7 @@ describe('the full-ci label', () => {
       expect(dispatching).toHaveLength(1);
       const step = dispatching[0];
       expect(step.env?.HEAD_REF).toBe('${{ github.event.pull_request.head.ref }}');
-      // `pr`: lint.yml's `full-ci-done` removes this PR's label once the dispatch's shards pass.
+      // `pr`: the dispatched run posts `full-ci / unit` for this PR (lint.yml, `full-ci-status`).
       expect(step.run).toContain(
         'gh workflow run lint.yml -R "$REPO" --ref "$HEAD_REF" -f only=all -f skip_passed=true -f pr="$PR"'
       );
@@ -588,9 +752,8 @@ describe('the full-ci label', () => {
         for (const i of dispatches) expect(i).toBeGreaterThan(at);
       });
 
-      // Runs the step itself, with a stand-in `gh` that records each call (and answers the
-      // unit-shard poll with a decided, skipped `Unit tests`, so it dispatches; and the PR files
-      // list with the case's fixture, or a failure), a stand-in `yq` that answers the one query
+      // Runs the step itself, with a stand-in `gh` that records each call (and answers the PR
+      // files list with the case's fixture, or a failure), a stand-in `yq` that answers the one query
       // the step makes (`-o=json '.on' <file>`, from the real workflow files via the `yaml`
       // package, since a runner of this suite need not have yq) and a no-op `sleep`, and reads
       // which workflows it dispatched.
@@ -607,8 +770,6 @@ describe('the full-ci label', () => {
             '#!/usr/bin/env bash',
             `echo "$*" >> '${log}'`,
             'case "$*" in',
-            '  *"/actions/workflows/lint.yml/runs"*) echo 1 ;;',
-            '  *"/actions/runs/1/jobs"*) echo \'{"jobs":[{"name":"Unit tests","conclusion":"skipped"}]}\' ;;',
             `  *"repos/o/r/pulls/1/files"*) [ "$FILES_FAIL" = 1 ] && exit 1; cat '${files}' ;;`,
             'esac',
             '',
@@ -644,7 +805,6 @@ describe('the full-ci label', () => {
               RUNNER_TEMP: tmp,
               GH_TOKEN: 'x',
               HEAD_REF: 'some-branch',
-              HEAD_SHA: 'a'.repeat(40),
               DRAFT: draft,
               PR: '1',
               REPO: 'o/r',
@@ -767,7 +927,7 @@ describe('the full-ci label', () => {
 
     // A branch cut before `pr` existed rejects it with this text (measured: gh prints
     // "HTTP 422: Unexpected inputs provided: [...]"). Only then is Lint dispatched without `pr`;
-    // any other failure fails the step, and the summary says when the dispatch carries no `pr`.
+    // any other failure fails the step, and the summary says no status will be posted.
     it('drops `pr` only on the unknown-input rejection, and says so', () => {
       const run =
         (jobs[0].steps ?? []).find((st) => /gh workflow run lint\.yml/.test(st.run ?? ''))?.run ??
@@ -783,92 +943,670 @@ describe('the full-ci label', () => {
       expect(run.indexOf(gate)).toBeLessThan(run.indexOf(retry));
       expect(run.slice(run.indexOf(gate), run.indexOf(retry))).toContain('exit 1');
       expect(run).toContain('if [ -n "$nopr" ]; then');
-      expect(run).toMatch(/carries none: the label stays on until a PR run's unit shards pass/);
+      expect(run).toMatch(/no \\`full-ci \/ unit\\` status will be posted/);
     });
 
-    // A PR opened with the label gets `opened` and `labeled` at once, and the `opened` Lint run
-    // already starts the shards, so dispatching as well ran the suite twice on one commit. The
-    // check must key on the head commit and come BEFORE the first dispatch; WHAT it counts is
-    // the classifier's job, tested by behaviour below.
-    it("classifies the head commit's PR runs before the first dispatch", () => {
-      const steps = jobs[0].steps ?? [];
-      const idx = steps.findIndex((s) => /gh workflow run lint\.yml/.test(s.run ?? ''));
-      expect(idx, 'no step dispatches lint.yml').toBeGreaterThan(-1);
-      const run = steps[idx]?.run ?? '';
-      expect(steps[idx]?.env?.HEAD_SHA).toBe('${{ github.event.pull_request.head.sha }}');
+    // The green `Start full CI on label` check only says it dispatched: the summary must point at
+    // the status as the verdict.
+    it('says in its summary that the `full-ci / unit` status is the verdict', () => {
+      const run =
+        (jobs[0].steps ?? []).find((st) => /gh workflow run lint\.yml/.test(st.run ?? ''))?.run ??
+        '';
       expect(run).toContain(
-        'repos/$REPO/actions/workflows/lint.yml/runs?event=pull_request&head_sha=$HEAD_SHA'
+        "The verdict is the \\`full-ci / unit\\` commit status in the PR's checks (pending until the run finishes), not this check:"
       );
-      const classify = '| node scripts/ci/full-ci-unit-shards.mjs';
-      expect(run).toContain(classify);
-      expect(run.indexOf(classify)).toBeLessThan(run.indexOf('gh workflow run lint.yml'));
-      // The classifier must be on disk when the step runs, and the checkout must not leave the
-      // dispatching token in the git config.
-      const checkout = steps.slice(0, idx).find((s) => s.uses?.startsWith('actions/checkout@'));
+    });
+
+    // The PR run evaluates lint.yml from the merge ref, so it never runs the shards: a poll of
+    // it for expanded `Unit tests (<n>)` jobs could only ever answer "dispatch". The dispatcher
+    // reads the PR run only through the gate script, for the fast checks, and its checkout
+    // fetches only what its steps read.
+    it("reads the PR's own Lint run only through the gate, never for shards", () => {
+      const steps = jobs[0].steps ?? [];
+      const run = steps.map((st) => st.run ?? '').join('\n');
+      expect(run).not.toContain('actions/workflows/lint.yml/runs');
+      expect(run).not.toContain('full-ci-unit-shards');
+      const checkout = steps.find((st) => st.uses?.startsWith('actions/checkout@'));
       expect(checkout?.with?.['sparse-checkout']).toBe(
-        'scripts/ci/full-ci-unit-shards.mjs\nscripts/ci/full-ci-paths.mjs\nscripts/ci/unit-batched.mjs\n.github/workflows/\n'
+        'scripts/ci/full-ci-gate.mjs\nscripts/ci/full-ci-paths.mjs\nscripts/ci/unit-batched.mjs\n.github/workflows/\n'
       );
       expect(checkout?.with?.['persist-credentials']).toBe(false);
     });
 
-    // The label comes off in lint.yml (`full-ci-done`), only after its unit shards PASSED. Removing
-    // it here, as soon as the full run started, lost the full run whenever the next push cancelled
-    // the PR's own run (PR runs share a cancel-in-progress group).
-    it('does not remove the label itself', () => {
-      for (const j of jobs) {
-        for (const st of j.steps ?? []) {
-          expect(st.run ?? '', `step "${st.name}" removes a label`).not.toMatch(
-            /labels\/full-ci|--remove-label/
-          );
-        }
-      }
+    // REGRESSION (red on the dispatcher before the gate, which dispatched in its first step):
+    // the full run starts only after the PR's fast checks on the head passed. The step order is
+    // checkout, gate, dispatch (only on the gate's `dispatch` output), then the step that clears
+    // this run's pending status when the run is cancelled or failed.
+    it('dispatches only after the gate step says so, and clears its own pending otherwise', () => {
+      const steps = jobs[0].steps ?? [];
+      expect(steps.map((st) => st.id ?? st.uses ?? st.name)).toEqual([
+        'actions/checkout@v7',
+        'gate',
+        'Dispatch Lint (only=all) and the batch suites the PR reaches, on the PR branch',
+        "Replace this run's pending status if it never dispatched",
+      ]);
+      const gateStep = steps[1] ?? {};
+      const dispatchStep = steps[2] ?? {};
+      const clear = steps[3] ?? {};
+      expect(gateStep.run).toBe('node scripts/ci/full-ci-gate.mjs');
+      expect(gateStep.if).toBeUndefined();
+      expect(gateStep['continue-on-error']).toBeUndefined();
+      expect(gateStep.env).toEqual({
+        GH_TOKEN: '${{ github.token }}',
+        PR: '${{ github.event.pull_request.number }}',
+        SHA: '${{ github.event.pull_request.head.sha }}',
+        RUN_URL:
+          '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}',
+        STATE_FILE: '${{ runner.temp }}/full-ci-gate-sha',
+      });
+      expect(norm(dispatchStep.if ?? '')).toBe("steps.gate.outputs.dispatch == 'true'");
+      expect(dispatchStep.env?.SHA).toBe('${{ steps.gate.outputs.sha }}');
+      expect(norm(clear.if ?? '')).toBe('cancelled() || failure()');
+      expect(clear.run).toBe('node scripts/ci/full-ci-gate.mjs clear-pending');
+      expect(clear.env?.STATE_FILE).toBe(gateStep.env?.STATE_FILE);
+      expect(clear.env?.RUN_URL).toBe(gateStep.env?.RUN_URL);
+      // The gate waits up to 25 minutes (MAX_WAIT_S default); the job must outlast it.
+      expect(doc.jobs?.dispatch?.['timeout-minutes']).toBe(35);
+    });
+
+    // One waiting run per PR, replaced by the next `full-ci` label; any other label gets a group
+    // of its own (its run_id), so it can never cancel a waiting run.
+    it('runs one full-ci request per PR, the newest replacing a waiting one', () => {
+      expect(doc.concurrency).toEqual({
+        group:
+          "full-ci-${{ github.event.pull_request.number }}-${{ github.event.label.name == 'full-ci' && 'label' || github.run_id }}",
+        'cancel-in-progress': true,
+      });
+    });
+
+    // THE LABEL IS A TRIGGER: removed by its own job as soon as the run starts, beside the
+    // waiting dispatch job rather than after it, so a re-add while the gate waits fires
+    // `labeled` (and replaces the waiting run), and no failed, cancelled or timed-out dispatch
+    // job can leave the label on. Behind the same label and same-repo gate. Only
+    // `pull-requests: write`, no checkout and no `uses:`, so no PR-controlled code runs with
+    // PR-write. A failed removal warns and never fails the job; 404 means it is already gone.
+    it('removes the label in its own job at the start, and never fails on it', () => {
+      const job = doc.jobs?.['remove-label'] ?? {};
+      expect(job.needs).toBeUndefined();
+      expect(norm(job.if ?? '')).toBe(DISPATCH_IF);
+      expect(job.permissions).toEqual({ 'pull-requests': 'write' });
+      const steps = job.steps ?? [];
+      expect(steps).toHaveLength(1);
+      expect(steps.some((st) => st.uses !== undefined)).toBe(false);
+      const step: Step = steps[0] ?? {};
+      const run = step.run ?? '';
+      expect(run).toContain(
+        'if out=$(gh api -X DELETE "repos/$REPO/issues/$PR/labels/full-ci" 2>&1); then'
+      );
+      expect(run).toContain('elif grep -q \'HTTP 404\' <<< "$out"; then');
+      expect(run).toContain('::warning title=full-ci label not removed::');
+      expect(run).not.toMatch(/exit [1-9]/);
+      expect(run).not.toContain('${{');
+      expect(step['continue-on-error']).toBeUndefined();
+      expect(step.env?.PR).toBe('${{ github.event.pull_request.number }}');
+      // The dispatch job touches no label.
+      for (const st of jobs[0].steps ?? [])
+        expect(st.run ?? '', `dispatch step "${st.name}" edits a label`).not.toMatch(
+          /labels\/full-ci|--remove-label/
+        );
     });
   });
+});
 
-  // The classifier full-ci.yml pipes each PR Lint run's job list through. `expanded` > 0 means
-  // skip the dispatch; `skipped` > 0 means stop polling and dispatch. A skipped matrix job has
-  // no `(<n>)` suffix, so counting the plain name as "running" would skip the dispatch on exactly
-  // the PRs that need it.
-  describe('classifyUnitJobs', () => {
-    const job = (name: string, conclusion: string | null) => ({ name, conclusion });
+// scripts/ci/full-ci-gate.mjs: full-ci.yml's dispatch job waits for the PR's fast checks on the
+// head commit and dispatches the full run only once they passed on a commit that is still the
+// head. Driven here with a fake GitHub API and a virtual clock. Every expectation is a literal:
+// job names as lint.yml spells them, states and descriptions as a reader of the PR sees them.
+describe('full-ci-gate.mjs', () => {
+  const A = 'a'.repeat(40);
+  const B = 'b'.repeat(40);
+  const ESL = 'ESLint + Prettier (changed files)';
+  const TT = 'Typecheck test files (ratchet)';
+  const PKG = 'Package unit tests';
+  const REL = 'Related unit tests + smoke (PR)';
+
+  type FakeJob = { name: string; status: string; conclusion?: string | null };
+  type FakeRun = { id: number; head_sha: string; status: string; jobs: FakeJob[] };
+  type Poll = { head?: string; state?: string; runs?: FakeRun[]; error?: boolean };
+
+  const done = (name: string, conclusion = 'success'): FakeJob => ({
+    name,
+    status: 'completed',
+    conclusion,
+  });
+  const going = (name: string): FakeJob => ({ name, status: 'in_progress', conclusion: null });
+  // A ready PR's run: the four fast checks, the related shards, and a job that is not one of
+  // them (the fork-only typecheck) failing, which must not stop the dispatch.
+  const greenJobs = (): FakeJob[] => [
+    done(ESL),
+    done(TT),
+    done(PKG),
+    done(`${REL} (1/2)`),
+    done(`${REL} (2/2)`),
+    done(REL),
+    done('Typecheck (main pushes / fork PRs / non-main base)', 'failure'),
+  ];
+  const run = (id: number, head_sha: string, jobs: FakeJob[], status = 'completed'): FakeRun => ({
+    id,
+    head_sha,
+    status,
+    jobs,
+  });
+
+  /**
+   * Each poll starts with the run listing, which takes the next entry (the last one repeats);
+   * the PR and jobs reads in that poll answer from the same entry.
+   */
+  async function drive(polls: Poll[], over: Partial<Parameters<typeof gate>[0]> = {}) {
+    let clock = 1_000_000;
+    let i = -1;
+    const statuses: Array<[string, string, string]> = [];
+    const paths: string[] = [];
+    const cur = () => polls[Math.min(i, polls.length - 1)];
+    const result = await gate({
+      repo: 'o/r',
+      pr: '7',
+      sha: A,
+      maxWaitMs: 1500_000,
+      pollMs: 60_000,
+      noRunGraceMs: 300_000,
+      now: () => clock,
+      sleep: async (ms: number) => {
+        clock += ms;
+      },
+      postStatus: async (sha: string, state: string, description: string) => {
+        statuses.push([sha, state, description]);
+      },
+      fetchJson: async (p: string) => {
+        paths.push(p);
+        const listed =
+          /^repos\/o\/r\/actions\/workflows\/lint\.yml\/runs\?event=pull_request&head_sha=([0-9a-f]{40})&per_page=20$/.exec(
+            p
+          );
+        if (listed) {
+          i++;
+          if (cur().error) throw new Error('HTTP 502');
+          return { workflow_runs: (cur().runs ?? []).filter((r) => r.head_sha === listed[1]) };
+        }
+        if (p === 'repos/o/r/pulls/7')
+          return { state: cur().state ?? 'open', head: { sha: cur().head ?? A } };
+        const jobs = /^repos\/o\/r\/actions\/runs\/(\d+)\/jobs\?filter=latest&per_page=100$/.exec(
+          p
+        );
+        if (jobs) return { jobs: (cur().runs ?? []).find((r) => r.id === Number(jobs[1]))?.jobs };
+        throw new Error(`unexpected path ${p}`);
+      },
+      ...over,
+    });
+    return { result, statuses, polls: i + 1, paths, waitedMs: clock - 1_000_000 };
+  }
+
+  const WAITING = 'Waiting for the PR checks on this commit to pass before the full suite starts';
+  const LIST_A = `repos/o/r/actions/workflows/lint.yml/runs?event=pull_request&head_sha=${A}&per_page=20`;
+  const PULL = 'repos/o/r/pulls/7';
+
+  it('names exactly the four fast checks, each a lint.yml job that runs on pull requests', () => {
+    expect(FAST_CHECKS).toEqual([ESL, TT, PKG, REL]);
+    expect(CONTEXT).toBe('full-ci / unit');
+    const lint = load('lint.yml');
+    for (const name of FAST_CHECKS) {
+      const found = Object.values(lint.jobs ?? {}).filter((j) => j.name === name);
+      expect(found, `no lint.yml job named "${name}"`).toHaveLength(1);
+      expect(conjuncts(found[0]?.if ?? ''), `${name} never runs on a PR`).not.toContain(
+        "github.event_name != 'pull_request'"
+      );
+    }
+  });
+
+  it('dispatches once the PR run on the head completed with the fast checks passed', async () => {
+    const { result, statuses, polls, paths } = await drive([
+      { runs: [run(1, A, [done(ESL), going(TT), going(PKG)], 'in_progress')] },
+      {
+        runs: [run(1, A, [done(ESL), done(TT), going(PKG), going(`${REL} (1/2)`)], 'in_progress')],
+      },
+      { runs: [run(1, A, greenJobs())] },
+    ]);
+    expect(result).toEqual({
+      dispatch: true,
+      sha: A,
+      reason: 'the PR checks on this commit passed',
+    });
+    expect(polls).toBe(3);
+    expect(statuses).toEqual([[A, 'pending', WAITING]]);
+    expect(paths).toEqual([
+      LIST_A,
+      PULL,
+      LIST_A,
+      LIST_A,
+      PULL,
+      'repos/o/r/actions/runs/1/jobs?filter=latest&per_page=100',
+    ]);
+  });
+
+  it('treats checks a draft run skipped as passed', async () => {
+    const draft = [done(ESL), done(TT, 'skipped'), done(PKG, 'skipped'), done(REL, 'skipped')];
+    const { result } = await drive([{ runs: [run(1, A, draft)] }]);
+    expect(result.dispatch).toBe(true);
+  });
+
+  // The GITHUB_TOKEN budget is shared by every workflow in the repository: while the PR run is
+  // going, ONE call a poll (the run listing), the PR every 5th poll, never the jobs. 26 polls
+  // in 25 minutes: 26 listings + 6 PR reads, so ~72 counted requests an hour at a 60 s poll.
+  it('reads only the run listing while the run is going, and the PR every 5th poll', async () => {
+    const { paths, polls } = await drive([{ runs: [run(1, A, [going(ESL)], 'in_progress')] }]);
+    expect(polls).toBe(26);
+    expect(paths.filter((p) => p === LIST_A)).toHaveLength(26);
+    expect(paths.filter((p) => p === PULL)).toHaveLength(6);
+    expect(paths).toHaveLength(32);
+    expect(paths.slice(0, 8)).toEqual([LIST_A, PULL, LIST_A, LIST_A, LIST_A, LIST_A, LIST_A, PULL]);
+  });
+
+  it.each([
+    [PKG, 'failure'],
+    [ESL, 'timed_out'],
+    [`${REL} (2/2)`, 'failure'],
+  ])('does not dispatch when "%s" ends %s, and posts failure naming it', async (name, c) => {
+    const jobs = greenJobs().map((j) => (j.name === name ? done(name, c) : j));
+    const { result, statuses } = await drive([{ runs: [run(1, A, jobs)] }]);
+    expect(result).toEqual({ dispatch: false, sha: A, reason: `PR check "${name}" ${c}` });
+    expect(statuses).toEqual([
+      [A, 'pending', WAITING],
+      [A, 'failure', `Not run: PR check "${name}" ${c}. Fix it, then add the full-ci label again`],
+    ]);
+  });
+
+  it('reads the jobs once the run completed, a failure included', async () => {
+    const { result, polls, paths } = await drive([
+      { runs: [run(1, A, [done(ESL, 'failure'), going(TT), going(PKG)], 'in_progress')] },
+      { runs: [run(1, A, [done(ESL, 'failure'), done(TT), done(PKG)])] },
+    ]);
+    expect(result.dispatch).toBe(false);
+    expect(polls).toBe(2);
+    expect(paths.filter((p) => p.includes('/jobs'))).toHaveLength(1);
+  });
+
+  it('reads only the newest PR run on the commit', async () => {
+    const older = run(1, A, [done(ESL), done(TT, 'cancelled'), done(PKG, 'failure')]);
+    const { result } = await drive([{ runs: [older, run(2, A, greenJobs())] }]);
+    expect(result.dispatch).toBe(true);
+  });
+
+  it('posts error after a cancelled check seen on two polls in a row, not on one', async () => {
+    const cancelled = greenJobs().map((j) => (j.name === TT ? done(TT, 'cancelled') : j));
+    const once = await drive([
+      { runs: [run(1, A, cancelled)] },
+      { runs: [run(1, A, cancelled), run(2, A, greenJobs())] },
+    ]);
+    expect(once.result.dispatch).toBe(true);
+    const twice = await drive([{ runs: [run(1, A, cancelled)] }]);
+    expect(twice.result).toEqual({
+      dispatch: false,
+      sha: A,
+      reason: `PR check "${TT}" was cancelled`,
+    });
+    expect(twice.polls).toBe(2);
+    expect(twice.statuses[twice.statuses.length - 1]).toEqual([
+      A,
+      'error',
+      `Not run: PR check "${TT}" was cancelled. Add the full-ci label again`,
+    ]);
+  });
+
+  // REGRESSION for the measured waste: a dispatch on a commit the next push replaced.
+  it('never dispatches a superseded commit: marks it, and follows the new head', async () => {
+    const { result, statuses } = await drive([
+      { head: A, runs: [run(1, A, [going(ESL)], 'in_progress')] },
+      { head: B, runs: [run(1, A, greenJobs()), run(2, B, [going(ESL)], 'in_progress')] },
+      { head: B, runs: [run(1, A, greenJobs()), run(2, B, greenJobs())] },
+    ]);
+    expect(result).toEqual({
+      dispatch: true,
+      sha: B,
+      reason: 'the PR checks on this commit passed',
+    });
+    expect(statuses).toEqual([
+      [A, 'pending', WAITING],
+      [A, 'error', 'Not run: superseded by bbbbbbbbbb before the PR checks finished'],
+      [B, 'pending', WAITING],
+    ]);
+  });
+
+  it('sees a moved head at the periodic PR read while the old run still shows running', async () => {
+    const going1 = { head: A, runs: [run(1, A, [going(ESL)], 'in_progress')] };
+    const { result, polls } = await drive([
+      going1,
+      going1,
+      going1,
+      going1,
+      going1,
+      { head: B, runs: [run(1, A, [going(ESL)], 'in_progress'), run(2, B, greenJobs())] },
+    ]);
+    expect(result).toEqual({
+      dispatch: true,
+      sha: B,
+      reason: 'the PR checks on this commit passed',
+    });
+    expect(polls).toBe(7);
+  });
+
+  it('does not dispatch the old commit even when its checks passed after the head moved', async () => {
+    const { result, statuses } = await drive([
+      { head: B, runs: [run(1, A, greenJobs()), run(2, B, [done(ESL, 'failure')])] },
+    ]);
+    expect(result.dispatch).toBe(false);
+    expect(result.sha).toBe(B);
+    expect(statuses.map(([sha, state]) => `${sha[0]} ${state}`)).toEqual([
+      'a pending',
+      'a error',
+      'b pending',
+      'b failure',
+    ]);
+  });
+
+  it('times out after 25 minutes of unfinished checks: no dispatch, error', async () => {
+    const { result, statuses, polls, waitedMs } = await drive([
+      { runs: [run(1, A, [going(ESL)], 'in_progress')] },
+    ]);
+    expect(result).toEqual({
+      dispatch: false,
+      sha: A,
+      reason: 'the PR checks did not finish within 25 min',
+    });
+    expect(waitedMs).toBe(1500_000);
+    expect(polls).toBe(26);
+    expect(statuses[statuses.length - 1]).toEqual([
+      A,
+      'error',
+      'Not run: the PR checks did not finish within 25 min. Add the full-ci label again',
+    ]);
+  });
+
+  it('keeps one deadline across a moved head', async () => {
+    const polls: Poll[] = [
+      ...Array.from({ length: 15 }, () => ({
+        head: A,
+        runs: [run(1, A, [going(ESL)], 'in_progress')],
+      })),
+      { head: B, runs: [run(2, B, [going(ESL)], 'in_progress')] },
+    ];
+    const { result, waitedMs } = await drive(polls);
+    expect(result.dispatch).toBe(false);
+    expect(result.sha).toBe(B);
+    expect(waitedMs).toBe(1500_000);
+  });
+
+  it('dispatches as before when no PR Lint run appears within 5 minutes, not sooner', async () => {
+    const { result, polls, statuses } = await drive([{ runs: [] }]);
+    expect(result).toEqual({
+      dispatch: true,
+      sha: A,
+      reason: 'no pull_request Lint run on this commit after 300 s: nothing to wait for',
+    });
+    expect(polls).toBe(6);
+    expect(statuses).toEqual([[A, 'pending', WAITING]]);
+    // A run listed for another commit is no run for this one.
+    const other = await drive([{ runs: [run(9, B, greenJobs())] }]);
+    expect(other.polls).toBe(6);
+  });
+
+  it('fails open on the third API error in a row, and retries before that', async () => {
+    const third = await drive([{ error: true }]);
+    expect(third.result.dispatch).toBe(true);
+    expect(third.result.reason).toBe(
+      'reading the PR checks failed 3 times in a row: dispatching as before'
+    );
+    expect(third.polls).toBe(3);
+    const recovered = await drive([
+      { error: true },
+      { error: true },
+      { runs: [run(1, A, [going(ESL)], 'in_progress')] },
+      { error: true },
+      { error: true },
+      { runs: [run(1, A, [done(ESL, 'failure')])] },
+    ]);
+    expect(recovered.result.dispatch).toBe(false);
+  });
+
+  // REGRESSION (red at 684ffb6341, which returned without a status): a PR closed while the gate
+  // waits gets `error`, so a reopened PR shows no `pending` that nothing will ever replace.
+  it('posts error and does not dispatch when the PR is closed while waiting', async () => {
+    const { result, statuses } = await drive([{ state: 'closed' }]);
+    expect(result).toEqual({ dispatch: false, sha: A, reason: 'the PR was closed while waiting' });
+    expect(statuses).toEqual([
+      [A, 'pending', WAITING],
+      [A, 'error', 'Not run: the PR was closed while waiting. Add the full-ci label again'],
+    ]);
+  });
+
+  it('asks for the pull_request Lint runs on the commit and the latest attempt of the newest', async () => {
+    const { paths } = await drive([{ runs: [run(41, A, greenJobs())] }]);
+    expect(paths).toEqual([
+      LIST_A,
+      PULL,
+      'repos/o/r/actions/runs/41/jobs?filter=latest&per_page=100',
+    ]);
+  });
+
+  it('decides on the checks alone', () => {
+    expect(decideChecks({ status: 'completed', jobs: greenJobs() })).toEqual({ verdict: 'pass' });
+    expect(
+      decideChecks({ status: 'completed', jobs: [done('Package unit tests extra', 'failure')] })
+    ).toEqual({ verdict: 'pass' });
+    expect(decideChecks({ status: 'in_progress', jobs: [] })).toEqual({ verdict: 'wait' });
+  });
+
+  describe('clearPending', () => {
+    const URL = 'https://github.com/o/r/actions/runs/5';
+    const drive2 = async (statuses: unknown, sha = A) => {
+      const posted: Array<[string, string, string]> = [];
+      const did = await clearPending({
+        repo: 'o/r',
+        sha,
+        runUrl: URL,
+        fetchJson: async (p: string) => {
+          expect(p).toBe(`repos/o/r/commits/${A}/statuses?per_page=100`);
+          return statuses;
+        },
+        postStatus: async (s: string, state: string, d: string) => {
+          posted.push([s, state, d]);
+        },
+      });
+      return { did, posted };
+    };
+
+    it("replaces this run's own pending with error", async () => {
+      const { did, posted } = await drive2([
+        { context: 'tekton / typecheck', state: 'pending', target_url: 'x' },
+        { context: 'full-ci / unit', state: 'pending', target_url: URL },
+      ]);
+      expect(did).toBe(true);
+      expect(posted).toEqual([
+        [
+          A,
+          'error',
+          'Not run: this full-ci request was cancelled or failed before the full suite started. Add the full-ci label again',
+        ],
+      ]);
+    });
 
     it.each([
       [
-        'an expanded shard still queued',
-        [job('Unit tests (1)', null)],
-        { expanded: 1, skipped: 0 },
+        'a newer run owns it',
+        [{ context: 'full-ci / unit', state: 'pending', target_url: 'other' }],
       ],
       [
-        'four expanded shards, one cancelled',
+        'it is no longer pending',
+        [{ context: 'full-ci / unit', state: 'failure', target_url: URL }],
+      ],
+      [
+        'the newest is not ours though an older one is',
         [
-          job('Unit tests (1)', 'success'),
-          job('Unit tests (2)', 'failure'),
-          job('Unit tests (3)', 'cancelled'),
-          job('Unit tests (4)', 'in_progress'),
+          { context: 'full-ci / unit', state: 'pending', target_url: 'other' },
+          { context: 'full-ci / unit', state: 'pending', target_url: URL },
         ],
-        { expanded: 3, skipped: 0 },
       ],
-      ['the unexpanded job, skipped', [job('Unit tests', 'skipped')], { expanded: 0, skipped: 1 }],
-      [
-        'the unexpanded job, not yet decided',
-        [job('Unit tests', null)],
-        { expanded: 0, skipped: 0 },
-      ],
-      ['only cancelled shards', [job('Unit tests (2)', 'cancelled')], { expanded: 0, skipped: 0 }],
-      [
-        'other jobs with similar names',
+      ['there is none', []],
+    ])('posts nothing when %s', async (_l, statuses) => {
+      expect((await drive2(statuses)).posted).toEqual([]);
+    });
+
+    it('posts nothing without a commit to clear', async () => {
+      expect((await drive2([], '')).did).toBe(false);
+    });
+  });
+  // The CLI itself (full-ci.yml runs `node scripts/ci/full-ci-gate.mjs [clear-pending]`): its
+  // $GITHUB_OUTPUT lines are what the dispatch step's `if` reads, so they are pinned exactly.
+  describe('main', () => {
+    const RUN_URL = 'https://github.com/o/r/actions/runs/99';
+    type Call = { method: string; path: string; headers: Record<string, string>; body?: string };
+    type Answer = { status?: number; body?: unknown; etag?: string };
+
+    /** A fake `fetch`: `answer` picks the reply for each call; every call is recorded. */
+    const fakeFetch = (answer: (c: Call, n: number) => Answer) => {
+      const calls: Call[] = [];
+      const impl = async (url: string | URL | Request, init?: RequestInit) => {
+        const c: Call = {
+          method: init?.method ?? 'GET',
+          path: String(url).replace('https://api.example/', ''),
+          headers: (init?.headers ?? {}) as Record<string, string>,
+          body: typeof init?.body === 'string' ? init.body : undefined,
+        };
+        calls.push(c);
+        const a = answer(c, calls.filter((x) => x.path === c.path).length);
+        const headers: Record<string, string> = { 'x-ratelimit-remaining': '4321' };
+        if (a.etag) headers.etag = a.etag;
+        const status = a.status ?? 200;
+        return new Response(status === 304 ? null : JSON.stringify(a.body ?? {}), {
+          status,
+          headers,
+        });
+      };
+      return { calls, impl: impl as typeof fetch };
+    };
+
+    const tmp = mkdtempSync(path.join(tmpdir(), 'full-ci-gate-main-'));
+    afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+    let n = 0;
+    const files = () => {
+      n++;
+      const output = path.join(tmp, `out-${n}`);
+      const state = path.join(tmp, `state-${n}`);
+      writeFileSync(output, '');
+      return { output, state };
+    };
+    const envFor = (output: string, state: string, extra: Record<string, string> = {}) => ({
+      GITHUB_REPOSITORY: 'o/r',
+      GITHUB_API_URL: 'https://api.example',
+      GH_TOKEN: 't',
+      PR: '7',
+      SHA: A,
+      RUN_URL,
+      STATE_FILE: state,
+      GITHUB_OUTPUT: output,
+      POLL_S: '0',
+      ...extra,
+    });
+    const gateApi =
+      (jobs: FakeJob[]) =>
+      (c: Call): Answer => {
+        if (c.method === 'POST') return { status: 201 };
+        if (c.path.startsWith('repos/o/r/actions/workflows/lint.yml/runs'))
+          return { body: { workflow_runs: [run(3, A, [])] } };
+        if (c.path === 'repos/o/r/pulls/7') return { body: { state: 'open', head: { sha: A } } };
+        if (c.path === 'repos/o/r/actions/runs/3/jobs?filter=latest&per_page=100')
+          return { body: { jobs } };
+        return { status: 404 };
+      };
+    const quiet = () => {};
+    const noSleep = async () => {};
+
+    it('writes dispatch=true and the sha when the checks passed, and the state file', async () => {
+      const { output, state } = files();
+      const api = fakeFetch(gateApi(greenJobs()));
+      await main('gate', envFor(output, state), api.impl, noSleep, quiet);
+      expect(readFileSync(output, 'utf8')).toBe(`dispatch=true\nsha=${A}\n`);
+      expect(readFileSync(state, 'utf8')).toBe(`${A}\n`);
+      const posts = api.calls.filter((c) => c.method === 'POST');
+      expect(posts.map((c) => [c.path, JSON.parse(c.body ?? '{}')])).toEqual([
         [
-          job('Unit tests (x)', 'success'),
-          job('Package unit tests', 'skipped'),
-          job('Slow Unit tests', 'skipped'),
-          job('Unit tests (1) extra', 'success'),
-          job('Typecheck', 'success'),
+          `repos/o/r/statuses/${A}`,
+          {
+            state: 'pending',
+            context: 'full-ci / unit',
+            description: `${WAITING} (full-ci for #7)`,
+            target_url: RUN_URL,
+          },
         ],
-        { expanded: 0, skipped: 0 },
-      ],
-      ['no jobs listed yet', [], { expanded: 0, skipped: 0 }],
-    ])('%s', (_label, jobs, want) => {
-      expect(classifyUnitJobs(jobs)).toEqual(want);
+      ]);
+    });
+
+    it('writes dispatch=false and the sha when a check failed', async () => {
+      const { output, state } = files();
+      const jobs = greenJobs().map((j) => (j.name === PKG ? done(PKG, 'failure') : j));
+      await main('gate', envFor(output, state), fakeFetch(gateApi(jobs)).impl, noSleep, quiet);
+      expect(readFileSync(output, 'utf8')).toBe(`dispatch=false\nsha=${A}\n`);
+    });
+
+    it('writes dispatch=true alone for a malformed SHA, calling nothing', async () => {
+      const { output, state } = files();
+      const api = fakeFetch(() => ({ status: 500 }));
+      await main('gate', envFor(output, state, { SHA: 'nope' }), api.impl, noSleep, quiet);
+      expect(readFileSync(output, 'utf8')).toBe('dispatch=true\n');
+      expect(api.calls).toEqual([]);
+    });
+
+    // Conditional requests: a 304 does not count against the shared GITHUB_TOKEN budget.
+    it('sends the last ETag, reuses the cached body on a 304, and logs the rate limit', async () => {
+      const { output, state } = files();
+      const lines: string[] = [];
+      const list = 'repos/o/r/actions/workflows/lint.yml/runs';
+      const api = fakeFetch((c, nth) => {
+        if (c.path.startsWith(list)) {
+          if (nth === 1)
+            return { etag: '"e1"', body: { workflow_runs: [run(3, A, [], 'in_progress')] } };
+          if (nth === 2) return { status: 304 };
+          return { etag: '"e2"', body: { workflow_runs: [run(3, A, [])] } };
+        }
+        return gateApi(greenJobs())(c);
+      });
+      await main('gate', envFor(output, state), api.impl, noSleep, (l) => lines.push(l));
+      const listCalls = api.calls.filter((c) => c.path.startsWith(list));
+      expect(listCalls.map((c) => c.headers['if-none-match'])).toEqual([undefined, '"e1"', '"e1"']);
+      expect(readFileSync(output, 'utf8')).toBe(`dispatch=true\nsha=${A}\n`);
+      expect(lines.filter((l) => /^poll \d+ on /.test(l))).toHaveLength(2);
+      expect(lines).toContain(
+        'poll 2 on aaaaaaaaaa: 4 API calls so far (1 answered 304), x-ratelimit-remaining=4321'
+      );
+    });
+
+    it('clear-pending replaces the pending of the commit in STATE_FILE', async () => {
+      const { output, state } = files();
+      writeFileSync(state, `${A}\n`);
+      const api = fakeFetch((c) => {
+        if (c.method === 'POST') return { status: 201 };
+        if (c.path === `repos/o/r/commits/${A}/statuses?per_page=100`)
+          return { body: [{ context: 'full-ci / unit', state: 'pending', target_url: RUN_URL }] };
+        return { status: 404 };
+      });
+      await main('clear-pending', envFor(output, state), api.impl, noSleep, quiet);
+      const posts = api.calls.filter((c) => c.method === 'POST');
+      expect(posts.map((c) => [c.path, JSON.parse(c.body ?? '{}').state])).toEqual([
+        [`repos/o/r/statuses/${A}`, 'error'],
+      ]);
+      expect(readFileSync(output, 'utf8')).toBe('');
+    });
+
+    it('clear-pending calls nothing without a STATE_FILE', async () => {
+      const { output } = files();
+      const api = fakeFetch(() => ({ status: 500 }));
+      await main(
+        'clear-pending',
+        envFor(output, path.join(tmp, 'missing')),
+        api.impl,
+        noSleep,
+        quiet
+      );
+      expect(api.calls).toEqual([]);
     });
   });
 });

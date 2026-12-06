@@ -123,6 +123,10 @@ const (
 	ScopeClientCredentialsOnly int64 = 1<<28 | 1<<30
 	// ScopeRunnerOnly is RUNNER_ONLY_SCOPES: RunnerMint.
 	ScopeRunnerOnly int64 = 1 << 33
+	// ScopeDelegateOnly is DELEGATE_ONLY_SCOPES: BlockDelegate.
+	ScopeDelegateOnly int64 = 1 << 35
+	// scopeMintOnly: the bits whose token Node resolves only at a mint that opts in; here, nowhere.
+	scopeMintOnly = ScopeClientCredentialsOnly | ScopeRunnerOnly | ScopeDelegateOnly
 )
 
 // ApiKeyType values (packages/civitai-db-schema/src/enums.ts) this service tells apart.
@@ -414,8 +418,9 @@ type cachedAPIKey struct {
 
 // resolveBearer is getSessionFromBearerToken for an API key, followed by the parts of createContext and
 // enforceTokenScope that decide the viewer. (nil, nil) is signed out: the app's session is null, and
-// its cookies are not read.
-func (r *Resolver) resolveBearer(ctx context.Context, key string) (*SessionUser, error) {
+// its cookies are not read. With uncacheable (ResolveOptions.Uncacheable) a key the app never caches is
+// read from its primary row (readPrincipalWith) and handed back as a scoped key marked Uncacheable.
+func (r *Resolver) resolveBearer(ctx context.Context, key string, uncacheable bool) (*SessionUser, error) {
 	k := r.APIKeys
 	if strings.TrimSpace(k.Secret) == "" {
 		return nil, fallback.New("bearer-unconfigured")
@@ -431,12 +436,12 @@ func (r *Resolver) resolveBearer(ctx context.Context, key string) (*SessionUser,
 		return nil, nil
 	}
 	now := k.now()
-	apiKey, err := k.readPrincipal(ctx, SecretHash(key, k.Secret), now)
+	apiKey, err := k.readPrincipalWith(ctx, SecretHash(key, k.Secret), now, uncacheable)
 	if err != nil {
 		return nil, err
 	}
-	// Unlike the Node app, nothing here opts in to a client-credentials or runner token.
-	if apiKey.scope&(ScopeClientCredentialsOnly|ScopeRunnerOnly) != 0 {
+	// Unlike the Node app, nothing here opts in to a client-credentials, runner or delegate token.
+	if apiKey.scope&scopeMintOnly != 0 {
 		return nil, nil
 	}
 	u, err := r.keyUser(ctx, apiKey)
@@ -448,7 +453,7 @@ func (r *Resolver) resolveBearer(ctx context.Context, key string) (*SessionUser,
 	// and owner views (withModeratorRightsFor, credentialViews) and is held to each procedure's scope:
 	// handed back, carrying the key for a procedure that decides it (ScopedKeyOf).
 	if !apiKey.fullUserKey() {
-		return nil, scopedKeyError{error: fallback.New("bearer-scoped-key"), key: ScopedKey{User: u, Scope: apiKey.scope}}
+		return nil, scopedKeyError{error: fallback.New("bearer-scoped-key"), key: ScopedKey{User: u, Scope: apiKey.scope, Uncacheable: apiKey.uncacheable}}
 	}
 	return u, nil
 }
@@ -619,7 +624,7 @@ func (k *APIKeys) decidePrincipal(ctx context.Context, b []byte, now time.Time, 
 		return nil, fallback.New("bearer-key-cache-shape")
 	}
 	out := &cachedAPIKey{userID: userID, scope: scope, typ: typ, uncacheable: uncacheableRow}
-	if scope&(ScopeClientCredentialsOnly|ScopeRunnerOnly) != 0 {
+	if scope&scopeMintOnly != 0 {
 		return out, nil // refused before the lastUsedAt write
 	}
 	// claimLastUsedWrite: no write while the cached lastUsedAt is within the hour; otherwise the app

@@ -11,6 +11,7 @@ import {
   USERS_SEARCH_INDEX,
 } from '~/server/common/constants';
 import { logToAxiom } from '~/server/logging/client';
+import { siteSearchKeys } from '~/server/meilisearch/search-key-pair';
 import { fetchTimeoutsDisabled } from '~/server/utils/fetch-timeout';
 import type { SiteSearchBackend } from '~/server/prom/site-search.metrics';
 import { searchBackendOutcome, siteSearchBackendCalls } from '~/server/prom/site-search.metrics';
@@ -532,38 +533,58 @@ async function postToSearch(
 ): Promise<SiteSearchResponse> {
   const internalHost = env.SEARCH_INTERNAL_HOST;
   const publicHost = env.NEXT_PUBLIC_SEARCH_HOST;
-  const apiKey = env.SEARCH_TOKEN_API_KEY ?? env.SEARCH_API_KEY;
+  const keys = siteSearchKeys();
   if (!internalHost && !publicHost)
     throw new SiteSearchError(503, 'search_unavailable', 'Search is not configured');
 
   const request = JSON.stringify(body);
-  const call = (host: string, backend: SiteSearchBackend, headersTimeoutMs?: number) =>
-    fetchSearchBackend(`${host}${path}`, request, apiKey, backend, headersTimeoutMs);
-  let res: Response;
-  try {
-    if (!internalHost) res = await call(publicHost as string, 'public');
-    else if (!publicHost) res = await call(internalHost, 'internal');
-    else {
+  const send = async (apiKey: string | undefined): Promise<Response> => {
+    const call = (host: string, backend: SiteSearchBackend, headersTimeoutMs?: number) =>
+      fetchSearchBackend(`${host}${path}`, request, apiKey, backend, headersTimeoutMs);
+    try {
+      if (!internalHost) return await call(publicHost as string, 'public');
+      if (!publicHost) return await call(internalHost, 'internal');
       // SEARCH_INTERNAL_HOST is the same backend by a server-only address (browsers keep the public
       // one). With no response from it inside INTERNAL_HEADERS_TIMEOUT_MS, or any error before one,
       // the call is retried once on the public host. A response of any status is final: both
       // addresses reach the same backend, so the public one would answer the same.
       try {
-        res = await call(internalHost, 'internal', INTERNAL_HEADERS_TIMEOUT_MS);
+        return await call(internalHost, 'internal', INTERNAL_HEADERS_TIMEOUT_MS);
       } catch {
-        res = await call(publicHost, 'public');
+        return await call(publicHost, 'public');
       }
+    } catch (error) {
+      // The cause can name the search host, so it is logged, never sent.
+      logToAxiom({
+        type: 'error',
+        name: 'site-search',
+        message: 'Search backend unreachable',
+        cause: (error as Error).message,
+        path,
+      });
+      throw searchUnavailable();
     }
-  } catch (error) {
-    // The cause can name the search host, so it is logged, never sent.
-    logToAxiom({
-      type: 'error',
-      name: 'site-search',
-      message: 'Search backend unreachable',
-      cause: (error as Error).message,
-      path,
-    });
-    throw searchUnavailable();
+  };
+
+  const apiKey = keys.key;
+  let res = await send(apiKey);
+  // A 401/403 does not re-arm the both-refused log, whatever its code: that would need the body.
+  if (res.status < 500 && res.status !== 401 && res.status !== 403) keys.accepted(apiKey);
+  if (keys.rotating && (res.status === 401 || res.status === 403)) {
+    // A key the backend no longer knows: resent once with the other one (search-key-pair.ts).
+    const refusalCode = (r: Response) =>
+      r
+        .clone()
+        .json()
+        .then((refusal: { code?: unknown } | undefined) => refusal?.code)
+        .catch(() => undefined);
+    const retry = keys.retryKey(apiKey, res.status, await refusalCode(res));
+    if (retry !== undefined) {
+      res = await send(retry);
+      // Only a refusal's code matters, so a 2xx body is not parsed twice.
+      const code = res.status === 401 || res.status === 403 ? await refusalCode(res) : undefined;
+      keys.resent(retry, res.status, code);
+    }
   }
 
   let responseBody: unknown;

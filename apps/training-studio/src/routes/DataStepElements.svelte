@@ -954,6 +954,7 @@
   // This dataset's tags, casings folded and frequency-ranked — feeds the editor's autocomplete and the
   // Manage-tags panel.
   const tagGroups = $derived(groupTags(images));
+  const hasCaptions = $derived(images.some((i) => i.caption.trim().length > 0));
   const tagVocab = $derived(tagGroups.map((g) => g.tag));
 
   let manageOpen = $state(false);
@@ -1058,6 +1059,8 @@
     Added to every image's {labelMode === 'tag' ? 'tags' : 'caption'} when missing, and
     <span class="text-buzz">highlighted</span> where it already appears. Leave blank to skip.
     To change an image's {labelMode === 'tag' ? 'tags' : 'caption'}, use its pencil button.
+    Several outfits or variants? Keep one trigger word, upload each separately (a zip counts as one
+    upload), and give each upload its own word with Manage {labelMode === 'tag' ? 'tags' : 'captions'}.
   </p>
 {/snippet}
 
@@ -1344,6 +1347,10 @@
             <span slot="left"><IconTag size={13} stroke={2} /></span>Manage tags
           </civitai-button>
         {/if}
+      {:else if hasCaptions}
+        <civitai-button variant="outline" size="sm" class="ml-auto" onclick={() => (manageOpen = true)}>
+          <span slot="left"><IconFileText size={13} stroke={2} /></span>Manage captions
+        </civitai-button>
       {/if}
     </div>
     {#if canAutoLabel && uploadedCount > 0 && handOnly === uploadedCount}
@@ -1875,9 +1882,9 @@
   {/if}
 
   <!-- Below lg the actions float over a long image grid instead of waiting at its end. Embedded, they
-       clear the host's sticky footer (`--footer-height`); standalone the var is unset and adds 0. -->
+       clear the host's bottom chrome (`--training-studio-bottom-inset`); standalone it is unset and adds 0. -->
   <div
-    class="flex items-center justify-between gap-3 border-t border-dark-4 pt-5 max-lg:sticky max-lg:bottom-[calc(0.75rem+var(--footer-height,0px)+var(--safe-area-inset-bottom-unpaid,0px))] max-lg:z-20 max-lg:rounded-xl max-lg:border max-lg:bg-dark-6 max-lg:p-3 max-lg:shadow-lg"
+    class="flex items-center justify-between gap-3 border-t border-dark-4 pt-5 max-lg:sticky max-lg:bottom-[calc(0.75rem+var(--training-studio-bottom-inset,0px))] max-lg:z-20 max-lg:rounded-xl max-lg:border max-lg:bg-dark-6 max-lg:p-3 max-lg:shadow-lg"
   >
     <civitai-button variant="outline" onclick={onBack}>
       <span slot="left"><IconArrowLeft size={15} stroke={2} /></span>Back
@@ -1925,6 +1932,7 @@
 
 <ManageTagsModal
   bind:open={manageOpen}
+  {labelMode}
   {tagGroups}
   {images}
   {media}

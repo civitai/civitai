@@ -1902,7 +1902,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
     },
     overview: [
       'MOSS Image is a 5B-parameter diffusion transformer from OpenMOSS, the open-source lab at Fudan University. It pairs a Qwen3.5 9B text encoder with the FLUX.2 VAE, which is where its two headline abilities come from: the large language encoder reads prompts of up to 4K tokens in natural language, booru-style tags or a JSON layout, and the model was trained to place text and elements where the prompt says. It renders from 512px up to 2K at any aspect ratio and is text-to-image only; image editing and reference images are not part of this release.',
-      'Two versions are published. SFT is the supervised fine-tune of Base on curated data and the one to generate with: OpenMOSS’s own comparison shows cleaner text grouping and more organised layouts. Base is the undistilled base model with no post-training, the one to fine-tune and train LoRAs on. On Civitai the two share one ecosystem, so a LoRA trained on either loads on both. OpenMOSS recommends 50 steps with CFG 3 (raise it for short prompts), flow-matching Euler and shift 5; Civitai’s generator starts at 25 steps and goes up to 60. The weights and inference code are Apache-2.0: commercial use, derivatives and LoRAs are allowed, with the licence notice kept on redistribution.',
+      'Two versions are published. SFT is the supervised fine-tune of Base on curated data and the one to generate with: OpenMOSS’s own comparison shows cleaner text grouping and more organised layouts. Base is the undistilled base model with no post-training, the one to fine-tune and train LoRAs on. On Civitai the two share one ecosystem, so a LoRA trained on either loads on both. OpenMOSS recommends 50 steps with CFG 3 (raise it for short prompts), flow-matching Euler and shift 5; Civitai’s generator starts at 40 steps and goes up to 60. The weights and inference code are Apache-2.0: commercial use, derivatives and LoRAs are allowed, with the licence notice kept on redistribution.',
       'Choose MOSS Image when the picture has to carry words, such as a poster, a label, a sign or a comic panel, or when a long, specific caption is easier to write than a tag soup. For anime with a deep tag vocabulary, Anima and Illustrious are the better-trodden paths; for photoreal editing, Krea 2 or FLUX.2. On Civitai both MOSS versions sit in the generator with steps, CFG and a negative prompt exposed, and a growing LoRA library trained on Base.',
     ],
     promptTips: [
@@ -3655,9 +3655,9 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
       badges: ['Text-to-Image', 'Image Editing', 'By OpenAI'],
     },
     overview: [
-      "GPT Image is OpenAI's line of image models, delivered through ChatGPT and the OpenAI API and hosted here for on-site generation. Unlike the open diffusion ecosystems, it takes ordinary descriptive language rather than weighted tag lists, and it treats image editing as a first-class operation: hand it one or more reference images with an instruction and it works from them. Civitai hosts ChatGPT Images 2.0 and the 2.5 Flare and Sunburst builds for on-site generation; switch between them from the version picker.",
+      "GPT Image is OpenAI's line of image models, delivered through ChatGPT and the OpenAI API and hosted here for on-site generation. Unlike the open diffusion ecosystems, it takes ordinary descriptive language rather than weighted tag lists, and it treats image editing as a first-class operation: hand it one or more reference images with an instruction and it works from them. Civitai hosts the ChatGPT Images 2.5 Flare and Sunburst builds for on-site generation; switch between them from the version picker.",
       'The current generation is ChatGPT Images 2.5, released in September 2026, which OpenAI ships as two API builds. Flare is the default pick: OpenAI describes it as producing higher-quality images than 2.0 at roughly half the latency, which suits social and product work and anything you iterate on repeatedly. Sunburst is aimed at premium visual workflows that benefit from tighter control across edits, so it is the one to reach for on polished product imagery or campaign creative that you refine over several passes. Both take the same controls on Civitai, so switching is just a version change, and OpenAI describes the generation as producing more natural lighting and richer textures and as better at preserving the subjects in your reference photos.',
-      'The previous version, ChatGPT Images 2.0, is still available and remains strong on detailed instruction following, placing and relating objects accurately, and rendering dense text including non-Latin scripts. Choose GPT Image when your prompt reads like a sentence rather than a tag list, when the image needs legible text, or when you are editing a picture you already have. For deep LoRA libraries, custom checkpoints, or a fully local workflow, an open ecosystem such as FLUX.1 or SDXL is the better fit — GPT Image is API-only, with no weights to download and no LoRA support.',
+      'Choose GPT Image when your prompt reads like a sentence rather than a tag list, when the image needs legible text, or when you are editing a picture you already have. For deep LoRA libraries, custom checkpoints, or a fully local workflow, an open ecosystem such as FLUX.1 or SDXL is the better fit — GPT Image is API-only, with no weights to download and no LoRA support.',
     ],
     promptTips: [
       'Write plain descriptive prose, not tags. The models expect natural language, and spatial arrangements are well understood — a good default shape is "[subject and action]. [setting with spatial detail]." Describe the scene the way you would to a person.',
@@ -3666,7 +3666,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
       'Put any text that must appear in the image inside quotation marks. Short strings are the most reliable; 2.0 and 2.5 improved markedly on dense and non-Latin text, but a headline still lands more often than a paragraph.',
       'For edits, attach the reference image and describe only the change. The 2.5 models are tuned to keep the subject of a reference photo recognizable, so re-describing the person or product usually works against you.',
     ],
-    generatorVersionId: 2880272,
+    generatorVersionId: 3311434,
     featuredModels: [
       {
         modelId: 2563220,
@@ -3681,13 +3681,6 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
         imageId: 141711064,
         displayName: 'ChatGPT Images 2.5 Flare',
         note: 'Civitai-hosted · default, faster',
-      },
-      {
-        modelId: 2563220,
-        versionId: 2880272,
-        imageId: 138493687,
-        displayName: 'ChatGPT Images 2.0',
-        note: 'Civitai-hosted · previous generation',
       },
     ],
     featuredExamples: [
@@ -3811,12 +3804,12 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
       {
         field: 'featuredModels',
         claim: 'Card images for the two 2.5 builds',
-        note: 'The 2.5 versions were still Draft with no posted images when this page was written, so both cards borrow images from ChatGPT Images 2.0 on the same model page (2563220). Swap in real 2.5 images once the versions are published and have galleries.',
+        note: 'Both card images are ChatGPT Images 2.0 generations from the same model page (2563220). Swap in real 2.5 images once the 2.5 versions have galleries.',
       },
       {
         field: 'featuredExamples',
         claim: 'All six examples are ChatGPT Images 2.0 generations',
-        note: 'No 2.5 generations existed yet when the page was written. Refresh the gallery with 2.5 output after launch.',
+        note: 'ChatGPT Images 2.0 is no longer in the generator. Replace these with 2.5 output once the 2.5 versions have galleries.',
       },
     ],
   },

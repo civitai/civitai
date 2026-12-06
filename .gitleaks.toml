@@ -33,6 +33,19 @@ regexes = [
   '''^7a1d5e02-4c3b-4f9e-8d61-0b2e9c7f4a18$''',
 ]
 
+[[allowlists]]
+description = "Ecosystem keys in the base model catalogue, which generic-api-key reads as keys"
+condition = "AND"
+paths = ['''^packages/civitai-shared/src/catalogue/explicit/data\.ts$''']
+regexTarget = "line"
+regexes = ['''^\s*legacyEcosystemKey: '[A-Za-z0-9_]+',$''']
+
+# Pencil design files: JSON layouts whose file id (a UUID under "fileToken") reads as a
+# key to generic-api-key. They hold no code, so they are not scanned at all.
+[[allowlists]]
+description = "Pencil design files"
+paths = ['''\.pen$''']
+
 # Credentials passed as a URL query parameter, e.g. example request URLs in
 # comments, docs, scripts or JSON samples. The default rules do not cover a
 # bare `token=` query value.

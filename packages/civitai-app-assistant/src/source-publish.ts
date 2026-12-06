@@ -9,6 +9,15 @@ import type { AssistantTool, ToolResult } from './tool';
 export const PUBLISH_APP_SOURCE = 'publish_app_source' as const;
 
 export const NO_APP_FOR_SOURCE = 'No app is open, so there is no source to publish.';
+/**
+ * `public: true` for an app whose listing is not approved (a draft, one waiting for its first review,
+ * or none yet). civitai refuses that publish too; this says so before the user sees a card.
+ */
+export const SOURCE_PUBLISH_AFTER_APPROVAL =
+  'Making the source public becomes available once the app is approved. Do not offer it until then.';
+
+/** Whether a listing in `status` may have its source made public: only an approved, live one. */
+export const sourcePublishAllowed = (status: string | null): boolean => status === 'approved';
 
 /** What a `publish_app_source` call returns; the page shows the card for it. */
 export interface SourcePublishOffer {
@@ -41,11 +50,18 @@ export function sourcePublishOfferOf({
 export function createSourcePublishTools({
   current,
   nextId,
+  listingStatus,
 }: {
   /** The open app's key, or null. */
   current: () => string | null;
   /** Ids the offers are named by; per page or run, so an offer from elsewhere never matches. */
   nextId: () => string;
+  /**
+   * The status of the user's store listing for `app` (`get_review_feedback`'s read), or null when it
+   * has none. `public: true` is offered only for an approved one. A failed read offers anyway:
+   * civitai's own check on the press still refuses an app that is not live.
+   */
+  listingStatus: (app: string) => Promise<string | null>;
 }): Record<string, AssistantTool> {
   const publish_app_source: AssistantTool = {
     description:
@@ -60,10 +76,20 @@ export function createSourcePublishTools({
       },
       required: ['public'],
     },
-    execute(input) {
+    async execute(input) {
       const app = current();
       if (!app) throw new Error(NO_APP_FOR_SOURCE);
       if (typeof input.public !== 'boolean') throw new Error('public must be true or false.');
+      if (input.public) {
+        let status: string | null | undefined;
+        try {
+          status = await listingStatus(app);
+        } catch {
+          status = undefined;
+        }
+        if (status !== undefined && !sourcePublishAllowed(status))
+          throw new Error(SOURCE_PUBLISH_AFTER_APPROVAL);
+      }
       const offer: SourcePublishOffer = {
         awaitsUser: true,
         sourcePublish: nextId(),

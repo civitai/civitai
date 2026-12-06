@@ -483,6 +483,7 @@ const MIDDLEWARE_REFUSAL: Record<BlockScopeRefusalKind, { code: StorageApiCode; 
     approval_unavailable: { code: 'service_unavailable' },
     insufficient_scope: { code: 'insufficient_scope' },
     context_binding: { code: 'not_eligible', reason: 'context_binding' },
+    delegate_refused: { code: 'not_eligible', reason: 'delegate_refused' },
   };
 
 export function storageRefusalBody(

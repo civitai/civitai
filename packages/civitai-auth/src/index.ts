@@ -83,12 +83,17 @@ export {
 } from './first-party-bridge'; // framework-agnostic first-party login bridge (spoke side)
 export type { AuthorizeRedirect, FirstPartyCallbackResult } from './first-party-bridge';
 export { createSessionSigner, maybeCreateSessionSigner } from './sign';
-export { ACCESS_TOKEN_JWT_TYP, BLOCK_EXCHANGE_TOKEN_KIND } from './sign';
+export {
+  ACCESS_TOKEN_JWT_TYP,
+  BLOCK_EXCHANGE_TOKEN_KIND,
+  BUZZ_PAYMENT_AUTHORIZATION_TYPE,
+} from './sign';
 export type {
   SessionSigner,
   SessionSignerConfig,
   AccessTokenJwtClaims,
   BlockExchangeBinding,
+  BuzzPaymentAuthorization,
 } from './sign';
 export { createAuthMiddleware } from './middleware';
 export type { AuthMiddlewareConfig } from './middleware';
@@ -162,6 +167,8 @@ export { appRole, appRoles, hasAppRole, APP_ROLE_SEPARATOR } from './roles'; // 
 export type { SessionUser, SessionClaims } from './types';
 export * from './app-token';
 export * from './service-token';
+export * from './session-exchange-client';
+export * from './token-claims';
 export {
   allowsModeratorWriteKeys,
   isSystemAccountMeta,

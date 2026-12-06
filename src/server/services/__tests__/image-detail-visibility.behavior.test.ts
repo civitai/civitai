@@ -1,4 +1,5 @@
 import { serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
+import { WITHHELD_RULE_TABLES_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import { PGlite } from '@electric-sql/pglite';
 import type { Prisma } from '@prisma/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -92,6 +93,7 @@ beforeAll(async () => {
     CREATE TABLE "CsamReport" (id serial PRIMARY KEY, images jsonb);
     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
+  await db.exec(WITHHELD_RULE_TABLES_SQL);
   const raw = pgliteRaw(db);
   (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(
     async (first: TemplateStringsArray | Prisma.Sql, ...values: unknown[]) =>
@@ -251,11 +253,12 @@ describe('image.getDetail visibility', () => {
   );
 
   it.each(['csam', 'minor'])(
-    'an image held for %s review answers to its owner and a moderator, and to nobody else',
+    'an image held for %s review answers to its owner, to a moderator unless csam, and to nobody else',
     async (hold) => {
       await seed({ image: { '"needsReview"': `'${hold}'` } });
       expect(await sees(SELF)).toBe(true);
-      expect(await sees(MOD)).toBe(true);
+      // A csam hold is the CSAM review's, withheld from moderators too (`moderatorWithheldSql`).
+      expect(await sees(MOD)).toBe(hold !== 'csam');
       expect(await sees(STRANGER)).toBe(false);
       expect(await sees(ANON)).toBe(false);
       // The owner's view needs a session or a full-access key: a scoped key gets the hold.
@@ -377,11 +380,11 @@ describe('tag.getVotableTags on an image', () => {
   );
 
   it.each(['csam', 'minor'])(
-    'an image held for %s review returns tags to its owner and a moderator, and to nobody else',
+    'an image held for %s review returns tags to its owner, to a moderator unless csam, and to nobody else',
     async (hold) => {
       await seed({ image: { '"needsReview"': `'${hold}'` } });
       expect(await seesTags(SELF)).toBe(true);
-      expect(await seesTags(MOD)).toBe(true);
+      expect(await seesTags(MOD)).toBe(hold !== 'csam');
       expect(await seesTags(STRANGER)).toBe(false);
       expect(await seesTags(ANON)).toBe(false);
       // The owner's view needs a session or a full-access key: a scoped key gets the hold.

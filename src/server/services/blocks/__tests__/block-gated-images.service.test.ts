@@ -24,6 +24,7 @@ import {
   getBlockGatedImagesByIds,
   resolveViewerBrowsingLevel,
 } from '~/server/services/blocks/block-gated-images.service';
+import { hiddenTagsExclusionSql } from '~/server/services/blocks/block-gated-images.logic';
 import {
   allBrowsingLevelsFlag,
   publicBrowsingLevelsFlag,
@@ -284,6 +285,21 @@ describe('getBlockGatedImagesByIds', () => {
       userId: VIEWER,
     });
     expect(images).toEqual([{ imageId: 1, status: 'hidden' }]);
+  });
+
+  it("exempts the viewer's own rows from their hidden tags, keyed on the viewer", async () => {
+    getAllHiddenForUser.mockResolvedValue({
+      hiddenUsers: [],
+      blockedUsers: [],
+      blockedByUsers: [],
+      hiddenTags: [{ id: 100, hidden: true }],
+    });
+    queryRaw.mockResolvedValue([]);
+    await getBlockGatedImagesByIds({ imageIds: [1], browsingLevel: SFW, appId: APP, userId: 42 });
+    const expected = hiddenTagsExclusionSql([100], 42);
+    expect(rawSubstitutions()).toContainEqual(
+      expect.objectContaining({ sql: expected.sql, values: expected.values })
+    );
   });
 
   it('OMITS ids that resolve to no in-scope row (wrong app / blocked / nonexistent)', async () => {

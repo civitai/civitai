@@ -8,7 +8,6 @@ import type {
   RestrictedNsfwVerdictRulingRecord,
 } from '~/server/schema/model.schema';
 import { bustModelGallerySettings } from '~/server/services/creator-gallery-hidden-users.service';
-import { bustPublicModelResponseCache } from '~/server/services/model-version.service';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { updateModelNsfwLevels } from '~/server/services/nsfwLevels.service';
 import { diffEntityChanges } from '~/server/utils/entity-change-helpers';
@@ -328,7 +327,6 @@ export async function resolveRestrictedNsfwVerdict({
       });
     }
     await preventReplicationLag('model', modelId).catch(() => null);
-    await bustPublicModelResponseCache(modelId).catch(() => null);
     // The cached gallery hold carries sfwOnly.
     if (prior.sfwOnly !== next.sfwOnly) await bustModelGallerySettings([modelId]).catch(() => null);
     await new Tracker()

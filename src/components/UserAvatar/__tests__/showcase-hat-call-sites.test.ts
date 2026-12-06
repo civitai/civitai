@@ -15,7 +15,8 @@ const ALLOWED = [
   'src/components/CommentsV3/CommentItem.tsx',
   'src/components/CreatorCard/CreatorCard.tsx',
   'src/components/CreatorCard/CreatorCardSimple.tsx',
-  'src/components/Profile/ProfileSidebar.tsx',
+  // The profile sidebar's avatar (also drawn by its previews in profile edit and the shop).
+  'src/components/Profile/ProfileSidebarHead.tsx',
 ].sort();
 
 describe('showcase hat call sites', () => {

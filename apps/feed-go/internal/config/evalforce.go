@@ -89,6 +89,11 @@ var evalNeeds = []evalNeed{
 			return v1Switch(mc, func(m *V1Models) *bool { return &m.ImagesServeOAuthKey })
 		},
 		func(_ *Config, mc *V1Models, a bool) error { return mc.ValidateImagesOAuthKey(a) }},
+	{"FEED_GO_SEARCH_SERVE_OAUTH_KEY", "ValidateSearchOAuthKey",
+		func(_ *Config, mc *V1Models) *bool {
+			return v1Switch(mc, func(m *V1Models) *bool { return &m.SearchServeOAuthKey })
+		},
+		func(_ *Config, mc *V1Models, a bool) error { return mc.ValidateSearchOAuthKey(a) }},
 }
 
 // evalIndependent are the exported Validate* methods whose refusal does not come from a closed primary

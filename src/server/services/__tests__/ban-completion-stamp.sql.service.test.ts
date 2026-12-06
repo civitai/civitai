@@ -1,5 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { dbMock } from '~/__tests__/mocks/db.mock';
+import { describe, it, expect } from 'vitest';
 
 /**
  * `toggleBan` writes `bannedAt` FIRST and then fans out — model unpublish, media block, comment
@@ -12,34 +11,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
  * So these assert its position among the emitted statements, not its presence.
  */
 
-const statements: string[] = [];
-
-const record = (first: unknown, rest: unknown[]) => {
-  if (Array.isArray(first) && Array.isArray((first as unknown as TemplateStringsArray).raw)) {
-    statements.push(
-      (first as string[]).reduce((acc, chunk, i) => acc + (i ? `$${i}` : '') + chunk, '')
-    );
-  } else if (
-    first &&
-    typeof first === 'object' &&
-    typeof (first as { sql?: unknown }).sql === 'string'
-  ) {
-    statements.push((first as { sql: string }).sql);
-  } else {
-    statements.push(String(first));
-  }
-  return 1;
-};
-
-dbMock.dbWrite.$executeRaw.mockImplementation(async (first: unknown, ...rest: unknown[]) =>
-  record(first, rest)
-);
-
 describe('ban completion stamp', () => {
-  beforeEach(() => {
-    statements.length = 0;
-  });
-
   it('is the last statement the ban branch emits', async () => {
     // Read from the source rather than executed: `toggleBan` reaches a dozen services and an email
     // sender, and standing all of that up would test the mocks. The ORDER is a property of the file.

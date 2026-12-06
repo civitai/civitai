@@ -16,7 +16,10 @@ const m = vi.hoisted(() => ({
 }));
 
 vi.mock('~/server/services/bounty-visibility', () => ({ assertBountyVisible: m.bountyVisible }));
-vi.mock('~/server/services/crucible.service', () => ({ assertCrucibleVisible: m.crucibleVisible }));
+vi.mock('~/server/services/crucible.service', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  assertCrucibleVisible: m.crucibleVisible,
+}));
 vi.mock('~/server/services/storyline.service', () => ({
   assertStorylineVisible: m.storylineVisible,
 }));
@@ -380,6 +383,15 @@ describe('a model', () => {
     await expect(visible(moderator)).resolves.toBeUndefined();
   });
 
+  it("hides the owner's own poi model and own draft from their scoped key, as the model page does", async () => {
+    const scopedOwner = { ...owner, apiKeyId: 9, tokenScope: 1n };
+    dbMock.dbRead.model.findUnique.mockResolvedValue(model({ poi: true }) as never);
+    await expect(visible(scopedOwner)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    dbMock.dbRead.model.findUnique.mockResolvedValue(model({ status: 'Draft' }) as never);
+    await expect(visible(scopedOwner)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(visible(owner)).resolves.toBeUndefined();
+  });
+
   it('keeps a locked model readable', async () => {
     dbMock.dbRead.model.findUnique.mockResolvedValue(model({ locked: true }) as never);
     await expect(visible(member)).resolves.toBeUndefined();
@@ -444,7 +456,17 @@ describe('a model', () => {
         entityIds: [70],
         userId: 2,
         isModerator: false,
+        ignorePermanentPaidAccess: true,
       })
     );
+  });
+
+  // Don't swap in ignorePaidAccess: an open Early Access window must keep non-buyers out of comments.
+  it('keeps a timed Early Access window gating comments on a lone published version', async () => {
+    dbMock.dbRead.model.findUnique.mockResolvedValue(
+      model({ modelVersions: [{ id: 70 }] }) as never
+    );
+    await writable(member);
+    expect(m.access.mock.lastCall?.[0]).not.toHaveProperty('ignorePaidAccess');
   });
 });
