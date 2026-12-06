@@ -80,6 +80,13 @@ function normalizeTag(raw: string): { tag: string; cut: boolean } {
   return { tag: short.text.trim(), cut: read.over || short.cut };
 }
 
+/** Display text: unsafe characters stripped, cut to `max` code points, reading at most `keyRead` of them. */
+export function cleanText(raw: string, max: number): { text: string; cut: boolean } {
+  const read = head(raw, Math.max(max, TRAINING_TAG_LIMITS.keyRead));
+  const short = cut(strip(read.text), max);
+  return { text: short.text, cut: read.over || short.cut };
+}
+
 function datasetName(raw: string): string {
   let end = raw.length;
   while (end > 0 && (raw[end - 1] === '/' || raw[end - 1] === '\\')) end--;
