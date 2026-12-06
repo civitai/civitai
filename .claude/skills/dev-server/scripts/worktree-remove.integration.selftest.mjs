@@ -12,9 +12,8 @@
  * the tree already gutted. Both defects found in review on 868kzk7pf were in exactly this logic, and
  * both were found by reading rather than by a test.
  *
- * The three refusal cases never reach a delete — the daemon check is the first thing `cmdRemove`
- * does after confirming the target is a registered worktree. The two proceeding cases do delete,
- * which is the point: a scratch worktree, and the assertion is that it is gone.
+ * Refusal cases assert that the target survives. The status-unknown case also proves `cmdRemove`
+ * refuses before stopping a server, while the proceeding cases delete only scratch worktrees.
  */
 
 import { execFileSync, spawnSync } from 'child_process';
@@ -32,13 +31,32 @@ const skillOf = (root) => `${root}/.claude/skills/dev-server`;
 if (TREE_IN_CHILD) {
   const { cmdRemove } = await import('./worktree.mjs');
   const daemonRoot = JSON.parse(process.env.WT_RM_DAEMON);
-  const daemonRequest = async (path) =>
-    path === '/' ? daemonRoot : { ok: true, status: 200, data: { sessions: [], apps: [] } };
+  const stopMarker = process.env.WT_RM_STOP_MARKER;
+  const daemonRequest = async (path) => {
+    if (path === '/') return daemonRoot;
+    if (path === '/sessions' && process.env.WT_RM_RUNNING_SESSION === '1') {
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          sessions: [{ id: 'session-1', worktree: TREE_IN_CHILD, status: 'running', port: 3000 }],
+          apps: [],
+        },
+      };
+    }
+    if (path === '/sessions/session-1' && stopMarker) writeFileSync(stopMarker, 'stopped');
+    return { ok: true, status: 200, data: { sessions: [], apps: [] } };
+  };
+  const dirtyCheck = process.env.WT_RM_STATUS_UNKNOWN === '1' ? () => null : undefined;
   await cmdRemove(
     process.env.WT_RM_PRIMARY,
     TREE_IN_CHILD,
-    { stopServer: false, force: process.env.WT_RM_FORCE === '1' },
-    daemonRequest
+    {
+      stopServer: process.env.WT_RM_STOP_SERVER === '1',
+      force: process.env.WT_RM_FORCE === '1',
+    },
+    daemonRequest,
+    dirtyCheck
   );
   process.exit(0);
 }
@@ -77,7 +95,14 @@ try {
 
   // `run` returns what the operator sees: the exit code, and the two streams joined, since a
   // refusal goes to stderr and a proceed-anyway notice goes to stdout.
-  const run = (target, daemon, force) => {
+  const run = (
+    target,
+    daemon,
+    force,
+    statusUnknown = false,
+    runningSession = false,
+    stopMarker = ''
+  ) => {
     const r = spawnSync(process.execPath, [SELF], {
       encoding: 'utf8',
       env: {
@@ -86,6 +111,10 @@ try {
         WT_RM_PRIMARY: primary,
         WT_RM_DAEMON: JSON.stringify(daemon),
         WT_RM_FORCE: force ? '1' : '0',
+        WT_RM_STATUS_UNKNOWN: statusUnknown ? '1' : '0',
+        WT_RM_RUNNING_SESSION: runningSession ? '1' : '0',
+        WT_RM_STOP_SERVER: runningSession ? '1' : '0',
+        WT_RM_STOP_MARKER: stopMarker,
       },
     });
     return { code: r.status, out: `${r.stdout}${r.stderr}` };
@@ -136,7 +165,11 @@ try {
     const tree = freshTree();
     const r = run(tree, tooOld, true);
     check('--force overrides an unanswered daemon', r.code, 0);
-    check('  and says that is why it proceeded', r.out.includes('proceeding because --force'), true);
+    check(
+      '  and says that is why it proceeded',
+      r.out.includes('proceeding because --force'),
+      true
+    );
     check('  and the tree is gone', existsSync(tree), false);
   }
 
@@ -148,6 +181,42 @@ try {
     check('a daemon at the primary blocks nothing', r.code, 0);
     check('  and says nothing about the daemon', r.out.includes('dev-server daemon'), false);
     check('  and the tree is gone', existsSync(tree), false);
+  }
+
+  // A status command that cannot answer is not evidence of a clean worktree; refuse before deleting,
+  // even with --force, which cannot turn unknown state into known disposable state.
+  for (const force of [false, true]) {
+    const tree = freshTree();
+    const stopMarker = join(scratch, `unexpected-stop-${force}`);
+    const label = force ? 'with --force' : 'without --force';
+    const r = run(tree, atPrimary, force, true, true, stopMarker);
+    check(`unknown git status refuses removal ${label}`, r.code, 1);
+    check(
+      `  and names the unverifiable status ${label}`,
+      r.out.includes('git status unavailable'),
+      true
+    );
+    check(`  and leaves the tree intact ${label}`, existsSync(tree), true);
+    check(`  and does not stop its server ${label}`, existsSync(stopMarker), false);
+  }
+
+  // A Git lock is an explicit keep decision. Neither a hand-entered `wt rm` nor --force may bypass it.
+  for (const force of [false, true]) {
+    const tree = freshTree();
+    git(['worktree', 'lock', '--reason', 'keep for review', tree], primary);
+    const r = run(tree, atPrimary, force);
+    check(`a locked tree refuses${force ? ' with --force' : ''}`, r.code, 1);
+    check(
+      `  and names its lock${force ? ' with --force' : ''}`,
+      r.out.includes('worktree locked'),
+      true
+    );
+    check(
+      `  and says --force does not override the lock${force ? ' with --force' : ''}`,
+      r.out.includes('--force does not override a lock'),
+      true
+    );
+    check(`  and stays intact${force ? ' with --force' : ''}`, existsSync(tree), true);
   }
 } finally {
   // `git worktree remove` would refuse the trees already deleted above, so the directory goes
