@@ -15,6 +15,7 @@ import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-tok
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
 import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
+import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 import {
   applySessionScope,
   INSUFFICIENT_SCOPE_MESSAGE,
@@ -925,6 +926,9 @@ export function ModEndpoint(
     // `defer`: the moderator flag as the credential's user holds it, so a moderator's scoped key gets
     // the full-session 403 below rather than a 401. Only a full credential gets past it.
     const session = await getServerAuthSession({ req, res, scope: 'defer' });
+    // An impersonated session's user is the impersonated account: it acts as them, never as a moderator.
+    if (session?.impersonatedBy != null)
+      return res.status(403).json({ error: ACTION_UNAVAILABLE_WHILE_IMPERSONATING });
     if (!session || !session.user?.isModerator || !!session.user.bannedAt)
       return res.status(401).json({ error: 'Unauthorized' });
     if (!requireFullScopeSession(req, res)) return;

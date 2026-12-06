@@ -86,6 +86,54 @@ describe('createSpokeGuard', () => {
     expect(await guard.check('civ-token=t', RETURN)).toMatchObject({ status: 'ok', user: mod });
   });
 
+  it('hands `require` the impersonator of an impersonation session, so a moderator target is refused', async () => {
+    // resolveSessionUser (mocked) verifies the token; the guard only reads the claim off it.
+    const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const token = (claims: object) =>
+      `${b64({ alg: 'EdDSA' })}.${b64({ sub: '1', ...claims })}.sig`;
+    h.resolveSessionUser.mockResolvedValue({ user: mod });
+    const seen: unknown[] = [];
+    const guard = guardOf({
+      require: (u, session) => {
+        seen.push(session.impersonatedBy);
+        return !!u.isModerator && session.impersonatedBy == null;
+      },
+    });
+    expect(await guard.check(`civ-token=${token({ impersonatedBy: 5 })}`, RETURN)).toEqual({
+      status: 'forbidden',
+      user: { id: 1, isModerator: false },
+    });
+    expect(await guard.check(`civ-token=${token({})}`, RETURN)).toMatchObject({ status: 'ok' });
+    expect(seen).toEqual([5, undefined]);
+  });
+
+  // Creator Studio and Training Studio admit any signed-in user and read isModerator / roles themselves, so
+  // the guard hands every app the user's view: an impersonated moderator or studio admin arrives without them.
+  it('an impersonation reaches an app that admits anyone as the user, without staff flag, roles or grants', async () => {
+    const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const token = (claims: object) =>
+      `${b64({ alg: 'EdDSA' })}.${b64({ sub: '1', ...claims })}.sig`;
+    const staff = {
+      id: 1,
+      isModerator: true,
+      roles: ['creator-studio:admin', 'moderator:admin'],
+      permissions: ['csamReports', 'crucible'],
+    } as unknown as SessionUser;
+    h.resolveSessionUser.mockResolvedValue({ user: staff });
+    const guard = guardOf({ require: (u) => !!u });
+    const impersonated = await guard.check(`civ-token=${token({ impersonatedBy: 5 })}`, RETURN);
+    expect(impersonated).toMatchObject({ status: 'ok' });
+    expect(impersonated.status === 'ok' && impersonated.user).toEqual({
+      id: 1,
+      isModerator: false,
+      roles: [],
+      permissions: ['crucible'],
+    });
+    // Control: the same account signed in directly keeps its flag, roles and grants.
+    const direct = await guard.check(`civ-token=${token({})}`, RETURN);
+    expect(direct.status === 'ok' && direct.user).toEqual(staff);
+  });
+
   it('extracts the right cookie from a multi-cookie header', async () => {
     h.resolveSessionUser.mockResolvedValue({ user: normie });
     await guardOf().check('foo=1; civ-token=the-token; bar=2', RETURN);

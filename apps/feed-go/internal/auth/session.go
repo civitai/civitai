@@ -235,6 +235,12 @@ func (r *Resolver) resolve(ctx context.Context, req *http.Request, opts ResolveO
 	if readFailed && (u.IsModerator || claims.ImpersonatedBy != nil) {
 		return nil, fallback.New("revocation-unconfirmed")
 	}
+	// getHubSession: an impersonation carries the user's view, never a moderator's (@civitai/auth
+	// withoutModeratorPowers). After the check above, which judges the unstripped user as Node's
+	// resolveSessionUser does.
+	if claims.ImpersonatedBy != nil {
+		u.IsModerator = false
+	}
 	if r.OnSlot != nil {
 		r.OnSlot(CookieSlot(tokenCookie))
 	}

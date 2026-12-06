@@ -1306,6 +1306,13 @@ const featureFlags = createFeatureFlags({
     fliptKey: 'feature-pages-discussion',
     fliptKeyRequired: true,
   },
+  // Feature Pages comments read live from the data platform's connector (featurePages.comments).
+  // Same launch rule as featurePages.
+  featurePagesLiveRead: {
+    availability: [],
+    fliptKey: 'feature-pages-live-read',
+    fliptKeyRequired: true,
+  },
   // The header Buzz spend pop (rolling counter + "-N" pop-out) in place of the Buzz update toast,
   // with the phone header change it needs (support pill and Civitai Link move into the account
   // menu). Off = the toast and the old header. `['mod', 'granted']` is the Flipt-down fallback.

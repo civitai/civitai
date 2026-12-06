@@ -45,6 +45,11 @@ describe('admitsModerator', () => {
     }
   });
 
+  it('refuses an impersonation session even when its user is a moderator; the same moderator signed in directly is admitted', () => {
+    expect(admitsModerator({ id: 7, isModerator: true }, { impersonatedBy: 5 })).toBe(false);
+    expect(admitsModerator({ id: 7, isModerator: true }, {})).toBe(true);
+  });
+
   it('refuses non-moderators', () => {
     expect(admitsModerator({ id: 7, isModerator: false })).toBe(false);
   });
