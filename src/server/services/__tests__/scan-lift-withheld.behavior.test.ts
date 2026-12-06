@@ -1,4 +1,5 @@
 import { PGlite } from '@electric-sql/pglite';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 import { Prisma } from '@prisma/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -72,6 +73,7 @@ beforeAll(async () => {
     CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
     CREATE TABLE "Appeal" ("entityType" "EntityType", "entityId" int, status "AppealStatus");
   `);
+  await applyCsamReportListing((sql) => holder.db.exec(sql));
 });
 
 const runOnPglite = async (strings: TemplateStringsArray, values: unknown[]) => {
@@ -123,7 +125,7 @@ beforeEach(async () => {
   }) as never);
   await holder.db.exec(`
     ${csamCaseCleanupSql({ id: IMAGE, url: URL })}
-    TRUNCATE "Image", "CsamReport", "ImageCdnModeratorDelete", "BlockedImage";
+    TRUNCATE "Image", "CsamReport", "CsamReportListedImage", "ImageCdnModeratorDelete", "BlockedImage";
   `);
 });
 

@@ -18,6 +18,7 @@ import type * as CreatorShop from '~/server/services/creator-shop.service';
 import type * as ImageService from '~/server/services/image.service';
 import type * as VideoPreview from '~/server/services/creator-service-deal-video-preview';
 import { childSafetyCaseTablesSql } from '~/server/services/__tests__/child-safety-case-tables';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -283,6 +284,7 @@ beforeAll(async () => {
   await holder.db.exec(`
     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS "userId" int, ADD COLUMN IF NOT EXISTS "blockedFor" text;
     ALTER TABLE "CsamReport" ADD COLUMN IF NOT EXISTS images jsonb NOT NULL DEFAULT '[]';`);
+  await applyCsamReportListing((sql) => holder.db.exec(sql));
   // What the image page's by-id read (getImage) touches beyond the deal tables.
   await holder.db.exec(`
     ALTER TABLE "User" ADD COLUMN IF NOT EXISTS image text, ADD COLUMN IF NOT EXISTS "profilePictureId" int,

@@ -429,7 +429,8 @@ describe('the article cover and banner on save', () => {
         _strings: TemplateStringsArray,
         ...values: unknown[]
       ) =>
-        listed && values.some((v) => (v as { sql?: string })?.sql?.includes('"CsamReport"'))
+        listed &&
+        values.some((v) => /"CsamReport(ListedImage)?"/.test((v as { sql?: string })?.sql ?? ''))
           ? [{ id: OLD_BANNER }]
           : []) as never);
       await save({ coverImage: OLD_COVER, bannerImage: null }, MODERATOR, reportListedViewer);
@@ -480,7 +481,7 @@ describe('a save from the edit form with a body image listed on a report', () =>
       strings: TemplateStringsArray,
       ...values: unknown[]
     ) =>
-      Prisma.sql(strings, ...(values as never[])).sql.includes('"CsamReport"')
+      /"CsamReport(ListedImage)?"/.test(Prisma.sql(strings, ...(values as never[])).sql)
         ? [{ id: LISTED.id }]
         : []) as never);
   });

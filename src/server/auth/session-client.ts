@@ -5,6 +5,7 @@ import {
   readSessionToken,
   type CookieSlot,
   type RefreshFailure,
+  withoutModeratorPowers,
 } from '@civitai/auth';
 import { setSessionCookie, type CookieWritable } from './civ-cookie';
 import { confirmElevatedRevocation, isRevoked } from './session-verifier';
@@ -73,7 +74,10 @@ export async function getHubSession(req: {
   const impersonatedBy = decodeTokenClaim(token, 'impersonatedBy');
   // The hub's @civitai/auth SessionUser is structurally the ExtendedUser the app expects, but loosely typed
   // (tier/meta/banDetails/subscriptions are widened in the package contract), so cast at this boundary.
-  return { user, ...(impersonatedBy ? { impersonatedBy } : {}) } as Session;
+  // An impersonation carries the user's view, never a moderator's (@civitai/auth impersonated-view.ts).
+  return (
+    impersonatedBy != null ? { user: withoutModeratorPowers(user), impersonatedBy } : { user }
+  ) as Session;
 }
 
 // --- Rolling session (cutover doc section C) ---------------------------------------------------------------

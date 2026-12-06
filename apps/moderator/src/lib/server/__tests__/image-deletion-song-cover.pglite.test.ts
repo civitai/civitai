@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Axiom from '../axiom';
 import { freshPglite } from '../../../test/pglite';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * A moderator's song delete deletes the song's cover, which the `Track` cascade would otherwise leave
@@ -46,7 +47,8 @@ vi.mock('../axiom', async (importOriginal) => ({
 const { deleteImages } = await import('../image-deletion');
 const { syncSearchIndexBulk } = await import('../search-index');
 
-const SCHEMA = `
+const SCHEMA =
+  `
 CREATE TABLE "User" ("id" INTEGER PRIMARY KEY, "profilePictureId" INTEGER, "image" TEXT);
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY,
@@ -84,7 +86,7 @@ CREATE TABLE "JobQueue" (
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now(),
   PRIMARY KEY ("entityType", "entityId", "type")
 );
-`;
+` + csamReportListingSql();
 
 const OWNER = 10;
 const SONG = 1;
