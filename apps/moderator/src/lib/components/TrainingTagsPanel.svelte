@@ -3,6 +3,7 @@
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import { Input } from '@civitai/ui/components/ui/input/index.js';
   import { num, plural } from '$lib/format';
+  import { keepLast } from '$lib/keep-last.svelte';
   import { fileScanFlag } from '$lib/model-preview-file';
   import type { ModelFile } from '$lib/server/model-files.service';
   import { TRAINING_TAGS_VIEW, type TrainingTagsView } from '$lib/training-tags-view';
@@ -49,9 +50,9 @@
     );
 
   // Derived, not fetched into $state: an $effect assignment can land an older answer after a newer one.
-  // The search is its own promise so a new query re-renders only the tag list, not the search box.
   const view = $derived(open ? read('') : null);
-  const search = $derived(open && debounced ? read(debounced) : null);
+  // A search narrows a list already on screen, so it keeps the last answer while the next one loads.
+  const search = keepLast(() => (open && debounced ? read(debounced) : null));
 </script>
 
 {#snippet tagList(t: TrainingTagsView)}
@@ -106,14 +107,13 @@
             class="h-7 w-64 text-xs"
             aria-label="Find a training tag"
           />
-          {#if search}
-            {#await search}
-              <p class="text-xs text-dark-2">Searching…</p>
-            {:then s}
-              {@render tagList(s)}
-            {:catch}
+          {#if debounced}
+            {#if search.failed}
               <p class="text-xs text-dark-2">Could not search this file's tags.</p>
-            {/await}
+            {:else if search.loading}
+              <p class="text-xs text-dark-2">Searching…</p>
+            {/if}
+            {#if search.value}{@render tagList(search.value)}{/if}
           {:else}
             {@render tagList(v)}
           {/if}
