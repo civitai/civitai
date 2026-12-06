@@ -23,6 +23,8 @@ const { createStickerPlacement, createRemixGallerySubmission } = vi.hoisted(() =
 // would couple this test to every export the router happens to import today.
 vi.mock('~/server/services/sticker-placement.service', async (importOriginal) => ({
   ...(await importOriginal<typeof StickerPlacementService>()),
+  // Image visibility for a sticker target is pinned in placement.router.sticker-track.test.ts.
+  assertStickerTargetVisible: vi.fn(async () => undefined),
   createStickerPlacement,
 }));
 vi.mock('~/server/services/remix-gallery.service', async (importOriginal) => ({

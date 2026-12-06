@@ -74,9 +74,33 @@ import {
   stickerTrackMaxScale,
   stickerTrackRefusal,
 } from '~/shared/utils/sticker-track';
+import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
+import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
+import { canSeeSongs } from '~/server/services/song-visibility-sql';
+import type { MediaViewer } from '~/server/utils/image-media-visibility';
+import { actsAsModerator, viewerCanSeeImageMedia } from '~/server/utils/image-media-visibility';
 
 const SURFACE = 'sticker' as const;
 const TARGET_TYPE = 'image' as const;
+
+/**
+ * NOT_FOUND unless the placer may open the image and see its media: the image page's rule
+ * (published, scanned, not blocked, not hidden from them) plus their browsing level. Placing a
+ * sticker and starting an auto-track both act on the media, so both routes call this first.
+ */
+export async function assertStickerTargetVisible(
+  ctx: MediaViewer,
+  imageId: number,
+  { assertVisible = assertImageVisibleToViewer, canSeeMedia = viewerCanSeeImageMedia } = {}
+) {
+  const visible = await assertVisible({
+    id: imageId,
+    userId: ownerOrModeratorViewer(ctx)?.id,
+    isModerator: actsAsModerator(ctx),
+    music: canSeeSongs(ctx.user ?? undefined),
+  });
+  if (!(await canSeeMedia(ctx, visible))) throw throwNotFoundError();
+}
 
 /**
  * Records that nobody reviewed this placement, on the row, at the moment the
