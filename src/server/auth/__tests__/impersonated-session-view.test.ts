@@ -33,15 +33,15 @@ describe('getHubSession: an impersonation never carries moderator powers', () =>
     h.resolveSessionUser.mockResolvedValue({ user: MOD });
     const session = await read({ impersonatedBy: 5 });
     expect(session?.impersonatedBy).toBe(5);
-    expect(session?.user.isModerator).toBe(false);
-    expect(session?.user.permissions).toEqual(['crucible', 'storylines']);
+    expect(session?.user?.isModerator).toBe(false);
+    expect(session?.user?.permissions).toEqual(['crucible', 'storylines']);
   });
 
   it('keeps an ordinary target’s feature grants', async () => {
     h.resolveSessionUser.mockResolvedValue({ user: MEMBER });
     const session = await read({ impersonatedBy: 5 });
-    expect(session?.user.permissions).toEqual(['crucible', 'creatorsProgram']);
-    expect(session?.user.isModerator).toBe(false);
+    expect(session?.user?.permissions).toEqual(['crucible', 'creatorsProgram']);
+    expect(session?.user?.isModerator).toBe(false);
   });
 
   // A route that reads the session's moderator flag itself (pages/api/v1/model-versions/bust-cache.ts):
@@ -138,7 +138,10 @@ describe('getHubSession: an impersonation never carries moderator powers', () =>
       const error = await changeModelModifierHandler({
         input: { id: 7, mode: ModelModifier.TakenDown },
         ctx: { user: session?.user } as never,
-      }).catch((e: unknown) => e as { code?: string });
+      }).then(
+        () => undefined,
+        (e: unknown) => e as { code?: string }
+      );
       return {
         code: error?.code,
         modelReads: findFirst.mock.calls.length + findFirstRead.mock.calls.length,
