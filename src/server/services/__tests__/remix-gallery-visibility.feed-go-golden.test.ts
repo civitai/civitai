@@ -4,8 +4,8 @@ import { Prisma } from '@prisma/client';
 import * as devalue from 'devalue';
 import superjson from 'superjson';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
-import type * as DbClient from '~/server/db/client';
 
 /**
  * The feed-go port of `placement.getRemixGalleryVisibility` (apps/feed-go, DESIGN.md §25) is held to the
@@ -107,26 +107,6 @@ const kysely = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn() }));
 vi.mock('~/server/db/kyselyDb.lazy', async () =>
   (await import('~/test-utils/kysely-raw-fake')).fakeKyselyDbLazy(kysely.read, kysely.write)
 );
-// The Prisma reads (the owner's pending count) answer from the same fixture; every other Prisma use is
-// the real client's, which nothing here reaches.
-const prisma = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn() }));
-vi.mock('~/server/db/client', async (importOriginal) => {
-  const actual = await importOriginal<typeof DbClient>();
-  const withRaw = <T extends object>(client: T, raw: unknown) =>
-    new Proxy(client, {
-      get: (target, key) => {
-        if (key === '$queryRaw') return raw;
-        const value = Reflect.get(target, key);
-        return typeof value === 'function' ? value.bind(target) : value;
-      },
-    });
-  return {
-    ...actual,
-    dbRead: withRaw(actual.dbRead, prisma.read),
-    dbWrite: withRaw(actual.dbWrite, prisma.write),
-  };
-});
-
 const { placementRouter } = await import('~/server/routers/placement.router');
 const { TokenScope } = await import('~/shared/constants/token-scope.constants');
 
@@ -179,8 +159,10 @@ beforeEach(() => {
   });
   kysely.read.mockReset().mockImplementation(kyselyAnswer('replica'));
   kysely.write.mockReset().mockImplementation(kyselyAnswer('primary'));
-  prisma.read.mockReset().mockImplementation(prismaAnswer('replica'));
-  prisma.write.mockReset().mockImplementation(prismaAnswer('primary'));
+  // The Prisma reads (the owner's pending count) answer from the same fixture, through the shared
+  // `~/server/db/client` mock.
+  dbMock.dbRead.$queryRaw.mockImplementation(prismaAnswer('replica'));
+  dbMock.dbWrite.$queryRaw.mockImplementation(prismaAnswer('primary'));
 });
 
 describe('feed-go remix-gallery visibility golden: the procedure over each fixture', () => {
