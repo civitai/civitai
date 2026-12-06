@@ -1,0 +1,151 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { envMock } from '~/__tests__/mocks/env.mock';
+import type * as LiveRead from '~/server/services/feature-pages/live-read';
+import {
+  connKey,
+  sendStream,
+  signedComment,
+  startRelay,
+  viewAnswer,
+} from '~/server/services/feature-pages/__tests__/conn-relay';
+import {
+  AUTHOR,
+  bootFpDatabase,
+  FEATURE,
+  q,
+} from '~/server/services/feature-pages/__tests__/fp-harness';
+
+// The live comment list against a local relay, with civitai's own moderation state on real Postgres
+// (PGlite): the connector's comment id is the CommentV3 id, looked up through the mirror.
+vi.setConfig({ hookTimeout: 120_000, testTimeout: 30_000 });
+
+const holder = vi.hoisted(() => ({ kysely: null as unknown }));
+vi.mock('~/server/db/kyselyDb', () => ({
+  get kyselyRead() {
+    return holder.kysely;
+  },
+  get kyselyWrite() {
+    return holder.kysely;
+  },
+}));
+
+const key = connKey();
+let live: typeof LiveRead;
+let relay: Awaited<ReturnType<typeof startRelay>>;
+let answer: object[] = [];
+
+beforeAll(async () => {
+  await bootFpDatabase(holder);
+  live = await import('~/server/services/feature-pages/live-read');
+  relay = await startRelay((_, res) => sendStream(res, viewAnswer(answer)));
+});
+afterAll(() => relay.close());
+beforeEach(() => {
+  envMock.set({ FEATURE_PAGES_CONN_URL: relay.url, FEATURE_PAGES_CONN_KEYS: [key.x] });
+  answer = [];
+  relay.seen.length = 0;
+});
+afterEach(async () => {
+  await q(`DELETE FROM "FeaturePageCommentMirror"`);
+  await q(`DELETE FROM "CommentV3"`);
+});
+
+let seeded = 0;
+/** A comment with its mirror row, visible by civitai's own state. */
+async function seedComment() {
+  const [{ id: topicId }] = await q<{ id: number }>(
+    `INSERT INTO "FeaturePageTopic" (urn, kind) VALUES ($1, 'feature')
+     ON CONFLICT (urn) DO UPDATE SET urn = EXCLUDED.urn RETURNING id`,
+    [FEATURE]
+  );
+  await q(
+    `INSERT INTO "CommentTopic"("entityType", "entityId") VALUES ('featurePage', $1) ON CONFLICT DO NOTHING`,
+    [topicId]
+  );
+  const [{ id }] = await q<{ id: number }>(
+    `INSERT INTO "CommentV3"("entityType", "entityId", "userId", content)
+     VALUES ('featurePage', $1, $2, '<p>x</p>') RETURNING id`,
+    [topicId, AUTHOR]
+  );
+  await q(
+    `INSERT INTO "FeaturePageCommentMirror"("commentId", "userId", "requestId") VALUES ($1, $2, $3)`,
+    [id, AUTHOR, `live-${++seeded}`]
+  );
+  return id;
+}
+
+const list = (after?: string) => live.listLiveComments({ subject: FEATURE, limit: 20, after });
+
+describe('listLiveComments', () => {
+  it('returns verified comments in answer order, plain text unchanged, with the cursor', async () => {
+    const [a, b] = [await seedComment(), await seedComment()];
+    const text = '<b>x</b> & a < b';
+    answer = [
+      signedComment(key, b, { subject: FEATURE, text }),
+      signedComment(key, a, { subject: FEATURE }, { after: 'cursor-a' }),
+    ];
+    const page = await list();
+    expect(page.items.map((c) => c.id)).toEqual([b, a]);
+    expect(page.items[0]).toMatchObject({ text, authorName: `user-${b}`, authorH1: `h1-${b}` });
+    expect(page.nextCursor).toBe('cursor-a');
+
+    await list('cursor-a');
+    expect(JSON.parse(relay.seen[1].get('view_args')!)).toEqual({
+      subject: FEATURE,
+      limit: 20,
+      after: 'cursor-a',
+    });
+  });
+
+  it('drops a comment civitai has hidden since, and keeps it while visible', async () => {
+    const [a, b] = [await seedComment(), await seedComment()];
+    answer = [
+      signedComment(key, a, { subject: FEATURE }),
+      signedComment(key, b, { subject: FEATURE }),
+    ];
+    expect((await list()).items.map((c) => c.id)).toEqual([a, b]);
+    await q(`UPDATE "CommentV3" SET hidden = true WHERE id = $1`, [a]);
+    expect((await list()).items.map((c) => c.id)).toEqual([b]);
+  });
+
+  it('drops a comment with no mirror row and keeps the rest', async () => {
+    const a = await seedComment();
+    answer = [
+      signedComment(key, a + 1000, { subject: FEATURE }),
+      signedComment(key, a, { subject: FEATURE }),
+    ];
+    expect((await list()).items.map((c) => c.id)).toEqual([a]);
+  });
+
+  it('refuses the whole answer when one entity among valid ones is tampered', async () => {
+    const [a, b] = [await seedComment(), await seedComment()];
+    const bad = signedComment(key, b, { subject: FEATURE });
+    bad.body.text = 'changed';
+    answer = [signedComment(key, a, { subject: FEATURE }), bad];
+    await expect(list()).rejects.toMatchObject({
+      code: 'refused',
+      reason: 'signature bad_signature',
+    });
+  });
+
+  it('refuses a verified comment of another subject, and an id beyond int4', async () => {
+    const a = await seedComment();
+    answer = [
+      signedComment(key, a, { subject: 'urn:data.civitai.com:feature-pages/features/other' }),
+    ];
+    await expect(list()).rejects.toMatchObject({ reason: 'subject' });
+    answer = [signedComment(key, 2_147_483_648, { subject: FEATURE })];
+    await expect(list()).rejects.toMatchObject({ reason: 'comment_urn' });
+  });
+
+  it('refuses more entities than the limit asked for', async () => {
+    const [a, b] = [await seedComment(), await seedComment()];
+    answer = [
+      signedComment(key, a, { subject: FEATURE }),
+      signedComment(key, b, { subject: FEATURE }),
+    ];
+    await expect(live.listLiveComments({ subject: FEATURE, limit: 1 })).rejects.toMatchObject({
+      reason: 'too_many_entities',
+    });
+  });
+});

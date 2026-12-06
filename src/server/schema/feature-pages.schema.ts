@@ -1,7 +1,9 @@
 import * as z from 'zod';
 import { constants } from '~/server/common/constants';
 import {
+  FEATURE_PAGES_LIVE_READ_LIMIT_MAX,
   FEATURE_PAGES_MINE_MAX_REQUESTS,
+  featurePageLiveCursorRegex,
   FEATURE_PAGES_TEXT_MAX_LENGTH,
   featurePageCommentUrnRegex,
   featurePageRequestUrnRegex,
@@ -55,3 +57,11 @@ export const featurePageCommentReportSchema = z.object({
   details: z.record(z.string(), z.unknown()).optional(),
 });
 export type FeaturePageCommentReportInput = z.infer<typeof featurePageCommentReportSchema>;
+
+const subject = z.string().regex(featurePageSubjectUrnRegex);
+export const featurePageLiveCommentsSchema = z.object({
+  subject,
+  limit: z.number().int().min(1).max(FEATURE_PAGES_LIVE_READ_LIMIT_MAX).default(20),
+  after: z.string().regex(featurePageLiveCursorRegex).optional(),
+});
+export const featurePageLiveCountSchema = z.object({ subject });
