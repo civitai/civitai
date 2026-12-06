@@ -15,6 +15,7 @@ const MIGRATIONS = path.resolve(
 );
 const sql = (dir: string) => readFileSync(path.join(MIGRATIONS, dir, 'migration.sql'), 'utf8');
 
+const TABLE = '20280108130000_csam_report_listed_image';
 const GATE = '20280108130100_knights_image_gate_listed_image_table';
 const LABEL_VIEWS = '20280108130200_label_store_listed_image_table';
 const LABEL_FUNCTIONS = '20280108130250_label_store_listed_image_functions';
@@ -61,6 +62,14 @@ async function listingTable() {
   );
   await applyCsamReportListing((sql) => pg.exec(sql));
 }
+
+describe('migration A without "CsamReport"', () => {
+  it('refuses and changes nothing', async () => {
+    const before = await objects();
+    expect(await refusal(TABLE)).toMatch(/relation "public.CsamReport" does not exist/);
+    expect(await objects()).toEqual(before);
+  });
+});
 
 describe('without "CsamReportListedImage"', () => {
   it.each([GATE, LABEL_VIEWS, APPEAL, NSFW])('%s refuses and changes nothing', async (dir) => {
@@ -111,8 +120,8 @@ describe('the label_store functions', () => {
   });
 });
 
-describe('every reader migration', () => {
-  it.each([GATE, LABEL_VIEWS, LABEL_FUNCTIONS, APPEAL, NSFW])(
+describe('every migration', () => {
+  it.each([TABLE, GATE, LABEL_VIEWS, LABEL_FUNCTIONS, APPEAL, NSFW])(
     '%s runs in one transaction with a lock_timeout',
     (dir) => {
       const text = sql(dir);
