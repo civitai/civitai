@@ -6,6 +6,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { resetUsageLimitConfigCache } from '~/server/services/usage-limit-config.service';
+import type { OwnRetractedMediaDeps } from '~/server/utils/own-retracted-media';
 
 /**
  * `/api/retracted-media/own/[imageId]` around `getOwnRetractedMedia` (which images it serves is
@@ -23,7 +24,11 @@ vi.mock('~/utils/s3-utils', () => ({
   getGetUrlByKey,
 }));
 
-const rateLimit = vi.fn(async (_max: number) => ({ allowed, retryAfterSeconds: 3, count: 601 }));
+const rateLimit = vi.fn<OwnRetractedMediaDeps['rateLimit']>(async () => ({
+  allowed,
+  retryAfterSeconds: 3,
+  count: 601,
+}));
 
 const { ownRetractedMediaRateLimit, ownRetractedMediaViewer, serveOwnRetractedMedia } =
   await import('~/server/utils/own-retracted-media');
