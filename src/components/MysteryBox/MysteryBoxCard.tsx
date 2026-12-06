@@ -193,7 +193,7 @@ export function MysteryBoxPackCard({
       </Stack>
       <Stack gap="xs">
         <Button variant="light" onClick={() => show()} data-testid="box-pack-odds">
-          See the odds
+          Look inside
         </Button>
         {actions.canBuyPack ? (
           <BuzzTransactionButton

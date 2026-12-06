@@ -78,6 +78,14 @@ const LEDGER: Record<string, { locks: number; decision: Decision }> = {
       why: 'a WHERE condition (a transcription, never run against a database)',
     },
   },
+  // feed-go's golden generator transcribes imageReviewedSql (the pending review count's image branch).
+  'apps/feed-go/testdata/golden/gen-check-notifications.mjs': {
+    locks: 1,
+    decision: {
+      kind: 'reads',
+      why: 'a WHERE condition (a transcription, never run against a database)',
+    },
+  },
 };
 
 function sourceFiles(): string[] {

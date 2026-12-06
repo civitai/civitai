@@ -1567,7 +1567,7 @@ so the rate is that share of extra backend queries too (§18.6). Pick it so each
 
 ## 8. Flags the Node path reads, and what this service does with them
 
-This service evaluates one Flipt flag, `image-metrics-dedicated-clickhouse`, itself (`internal/flipt`,
+This service evaluates Flipt flags itself, among them `image-metrics-dedicated-clickhouse` and `generation-data-requires-login` (`internal/flipt`,
 §3.1; a general Go Flipt client is a follow-up). Every other flag below is either irrelevant to the
 DB path, mirrored by an env var, or makes the affected requests fall back while on.
 The mirrors default to the fail-safe value (fall back) and must be set to the flag's real value.
@@ -1585,6 +1585,7 @@ The mirrors default to the fail-safe value (fall back) and must be set to the fl
 | `use-model-version-cache-for-images` | `image.getInfinite` only: a `prioritizedUserIds` request on the Postgres path takes its ids from `imagesForModelVersionsCache` and is re-sorted into that cache's order; off in production (enabled: false, no rollout) | `FEED_GO_PRIORITIZED_VERSION_CACHE` (default off): on, those requests fall back (`prioritized-version-cache`); off, the SQL branch is ported (§14.2) |
 | `frame-cache-negative` | whether the image frame cache's notFound markers are live (read as "no frame", written for an hour on a miss) | `FEED_GO_FRAME_CACHE_NEGATIVE` (default off, as Node reads a flag it cannot evaluate): off, a marker is a miss (looked up, §3.1) and none is written, as in Node |
 | `image-metrics-dedicated-clickhouse` | the image MetricService reads a dedicated ClickHouse for entity metrics instead of the shared one | read from Flipt (not mirrored): every 5 s in the background; on with `CLICKHOUSE_METRICS_*` set, the metric-hash populate reads the dedicated reader (§3.1) |
+| `generation-data-requires-login` | `generationDataRequiresLogin`: a signed-out viewer is refused an image's generation data. `image.getInfinite` drops `include: 'metaSelect'` for a signed-out viewer (`imageFeedInputForViewer`); `/api/v1/images?withMeta=true` keeps `meta` and is counted against `checkPublicApiRateLimit`'s `images-meta` family (30 a minute per address signed out, 120 per user) | read from Flipt (not mirrored): every 5 s in the background, once per host color, as Node evaluates it signed out (entity `anonymous`, `isLoggedIn` false, `domain` = `getRequestBoardDomainColor` of the Host, none for a host with a port, `deploymentId`; `server.GenerationDataContext`). On for the request's color: a signed-out `image.getInfinite` is computed without `metaSelect`; a served signed-out `withMeta=true` has its window read before the page (no usable `cf-connecting-ip`: `v1-images-meta-rate-ip`; already full: `v1-images-meta-rate-limited`, nothing computed) and is counted on Node's own window keys on the cache cluster once its answer is written (`chargeV1Meta`); past the ceiling the charge is taken back and the request handed back (Node counts it and answers the 429). Node evaluates the flag as the user for a signed-in or keyed caller (and a banned session on the tRPC route): while the anonymous answer is on or unknown, those requests are handed back (`generation-data-viewer`). Never read, or its last good read older than `flipt.DefaultMaxStale`: a signed-out request is handed back (`generation-data-flag`). Every such reason is seeded at 0 (`flagStateFallbackReasons`). Known off, or no `FLIPT_URL`: unchanged |
 | `kysely-image-reactions`, `image-metrics-swr`, cache L1 switches | same results by another route | nothing to do |
 
 ## 9. Not at parity (yet)
@@ -5135,6 +5136,30 @@ list), `cookie` (handed back `v1-unknown-key-cookie`), `off` (the switch off: ha
 `bearer-key-unknown` or `v1-images-query-token-miss`). The list's key class stays `miss` and the images
 `?token=` class stays `miss` either way.
 
+**Site search too (`FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY`, default off).** `POST /api/search/[...path]` is
+`MixedAuthEndpoint(handler, ['POST'])` with no `scope`. Its `getApiAuthSession({ whenBanned: 'refuse' })`
+returns the bearer's `null` as is (`resolveSession` reads no cookie once it has a bearer; nothing is
+banned), so the handler searches as a signed-out visitor: rate window by IP, the signed-out viewer and
+browsing level, then its own `Cache-Control: private, no-store`, after the wrapper's credentialed
+`Vary: Authorization, Cookie`. A blocked region's request gets the handler's 451 with the wrapper's
+`Cache-Control: max-age=0, private, no-cache`. With the switch on (`Server.SearchAnswerUnknownKey`,
+`searchUnknownKey`) feed-go gives both answers; the 451 also needs `FEED_GO_SEARCH_ANSWER_REGION_BLOCKED`.
+It needs `FEED_GO_BEARER_AUTH` and `FEED_GO_SEARCH_SERVE_CREDENTIAL` (startup refuses it without them:
+`SiteSearch.ValidateUnknownKey`), and does anything only with `FEED_GO_BEARER_KEY_MISS_FILL`. A `?token=`
+never reaches it: site search hands every `?token=` back unread (`bearer-query-token`), with or without a
+session cookie, so the v1 routes' webhook-token case (`v1-unknown-key-cookie`) has no site-search
+counterpart. A blocked region's request with a verified-crawler header stays the `region-blocked`
+(`crawler`) hand-back, as for any credential. The golden
+(`testdata/golden/site-search-unknown-key/answers.json`) is checked against the real Node wrapper and
+session layer by `src/server/__tests__/feed-go-site-search.golden.test.ts`. Counted in
+`feed_go_v1_unknown_key_total{feed_endpoint="site-search"}` (`signed-out`, `off`).
+
+**The key's hash prefix in the log.** A fallback log line on a `bearer-*` reason, for a key that reached
+the principal read, carries `key_hash8`: the first 8 hex characters of the key's `SecretHash`, the hash the
+principal cache and the primary are read by (`auth.KeyHash8`). This tells repeated hand-backs apart by
+key. It is never the key and never the whole hash (32 bits of a SHA-512 over the key and the app's
+secret). It applies on every route, the v1 routes included.
+
 ### 16.16 Own lists on the list: `hidden`, `followed`, `favorites` (`FEED_GO_V1_MODELS_SERVE_OWN_LIST`, default off)
 
 Off, a query naming one of the caller's own lists is handed back whatever its value
@@ -5686,6 +5711,7 @@ written in `JSON.stringify`'s form, so there the bytes are equal.
 | `FEED_GO_SEARCH_ANSWER_RATE_LIMITED` | answer a public `/api/search/*` request past its window with Node's 429 (`too_many_requests`) and `Retry-After` as `checkFixedWindowWith` computes it (the key's TTL in whole seconds when positive, else 60); the request stays counted. A TTL that cannot be read, where Node fails open, stays `search-rate-limited` (default off: the `search-rate-limited` hand-back, refunded) |
 | `FEED_GO_SEARCH_ANSWER_BODY_PARSER` | answer a public `/api/search/*` POST whose body Next's API body parser refuses before the route runs (`parseBody`, `sendError`): past the 1 MB limit its 413 `Body exceeded 1mb limit`, a non-empty JSON body JSON.parse refuses its 400 `Invalid JSON` (text, no Content-Type, next.config's headers only, no ETag; Next's reason phrase is not written). Only on a path Next routes to the handler as it came (`searchRouted`) and a charset raw-body decodes as UTF-8; a body with a byte-order mark, invalid UTF-8 or more than 1000 brackets stays handed back (default off: the `search-body-size` and `search-input` hand-backs) |
 | `FEED_GO_SEARCH_STRIP_UNKNOWN_KEYS` | drop a site-search body key outside the route's schema unread, as zod strips it, at every level (`sitesearch.ParseBodyWith`); a schema key this reader does not read, and a `queries` list on the index or facet route (siteSearchQueries reads it for civitai.com's profanity check), stay `input-unknown-key` (default off) |
+| `FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY` | with `FEED_GO_SEARCH_SERVE_CREDENTIAL`, search a public `/api/search/*` request whose API key has no ApiKey row (the key-miss fill's primary read found none: `bearer-key-unknown`) signed out, with the wrapper's credentialed `Vary: Authorization, Cookie` and the handler's `Cache-Control: private, no-store`, as Node answers it; with `FEED_GO_SEARCH_ANSWER_REGION_BLOCKED` a blocked region's such request gets the 451 with `Cache-Control: max-age=0, private, no-cache` (default off: the `bearer-key-unknown` / `region-blocked` hand-back). Startup refuses it without `FEED_GO_BEARER_AUTH` or `FEED_GO_SEARCH_SERVE_CREDENTIAL`; inert without `FEED_GO_BEARER_KEY_MISS_FILL`. §16.15 |
 | `FEED_GO_SEARCH_ANSWER_BANNED` | answer a banned session's `/api/search/*` request with MixedAuthEndpoint's 403 (`getApiAuthSession`, whenBanned 'refuse': `{"error": BANNED_ACCOUNT_MESSAGE}`), with the wrapper's credentialed headers and PRIVATE_CACHE_CONTROL and Next's ETag, before the handler (nothing charged); a conditional request Next's fresh may read otherwise stays handed back (default off: the `search-banned` hand-back) |
 | `FEED_GO_SEARCH_PARITY_FACET_COUNTS` | a serve-parity replay with the same hits in the same order whose every difference is a churnable count over the matched set is `facet_counts`, not `membership`, when every index the request read moved between a read before the served call and one after Node's answer (18.6, the churn check; default off; with `FEED_GO_SERVE_PARITY_SAMPLE_RATE` above 0) |
 
@@ -7691,6 +7717,110 @@ Known divergences, each accepted:
 - superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
   (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
 
+## 32. `placement.getSpace` (tRPC; served only behind `FEED_GO_SERVE_PLACEMENT_SPACE`, default off)
+
+The sticker space of an image: what placing a sticker on it costs, who is paid, how many free slots are
+left. The image page asks for it once per image viewed (`useImagePlacementSpace`, 60 s stale time). On
+2026-12-04 it was 1.25% of the tRPC pool's active JS CPU (Pyroscope), ~34 calls/s at about 0.48 ms CPU
+each. Every call the client sends is `{ surface: 'sticker', targetType: 'image', targetId }`
+(`src/components/Sticker/placement.util.ts`, the only caller), and 97% of them carry a session
+(`civitai_app_trpc_caller_calls_total{path="placement.getSpace"}` by caller over 24 h to 2026-12-05
+03:39Z: 2.57M session, 78k anonymous browser; 26.4 of 27.2 calls/s at 03:39Z and 34.8 of 35.9 at 15–16Z
+on 12-04). It writes nothing. No shadow: parity is pinned by fixtures the running Node procedure is
+checked against (§32.4).
+
+### 32.1 What the Node path does
+
+Router `placement.getSpace` (`publicProcedure`, input `getPlacementSpaceSchema`: `surface` one of
+`placementSurfaces`, `targetType` `image` or `model`, `targetId` a positive integer):
+
+1. `assertPromotionSurfaceReadable`: a `storyline` surface is refused (403); a promotion surface needs the
+   viewer's `creatorPromotions` feature; a sticker space reads nothing of the viewer;
+2. `isFliptSync('placement-space-read-cache')` (a global boolean, no entity): on, the space rows are read
+   through a Redis display cache (`resolvePlacementSpaceForDisplay`); off, unknown or unreadable,
+   `resolvePlacementSpaceFor`. In production it reads off: no `civitai_app_cache_hit_total` or
+   `civitai_app_cache_miss_total` series names its cache over the 24 h to 2026-12-05, against 506 and 253
+   for the remix-gallery caches, the positive control;
+3. `resolvePlacementSpaceFor` (`placement-space.service.ts`): `surfaceAcceptsTarget` (a sticker on a
+   model is refused, 400); the target from the **primary** (`getImagePlacementTarget`: owner, post,
+   type, owner's username; no row is a 400); the space rows from the **primary**
+   (`listPlacementSpacesFor`: the image, its post when it has one, the owner's account); the account's
+   `mediaTypes` setting (`stickerMediaTypes`) closing the account level for a medium it leaves out;
+   `resolvePlacementSpace` (image, then post, then account, for mode, price and free slots independently,
+   the sticker defaults `review`, 100 and 1; settings merged account < post < image by `Object.assign`);
+   `getPlacementConfig` (the `placement:config` KeyValue row, replica) and `placementPriceRange` (the
+   owner's score from the replica, the owner's subscriptions from the primary through
+   `getCapTierViaKysely`, the tier read under `TIER_METADATA_KEY`); and, when the space has free slots,
+   `displayedReservedFreeSlots` (replica: the held free placements net of team- and event-waived ones).
+
+The answer is `{ ownerId, mediaType, ownerUsername, mode, setPrice, price, cap, ownerShare, declineFee,
+declineFeeRate, hostDeclineFeePercent: null, setFreeSlots, freeSlots, freeSlotCap, freeSlotsRemaining,
+settings }`. createContext's cache policy applies: private for a session, the public TTL signed out.
+
+### 32.2 What is served, and what is handed back
+
+Served (`internal/placementspace`, `computePlacementSpace`): an unbatched GET for a sticker space on an
+image, signed out or from a session that is not an API key's user or banned (a moderator gets the answer
+everyone gets), while the read-cache flag is known off (`flipt.Switch.Off`: read off, or absent, within
+the staleness bound). The reads are Node's statements on Node's pools; the config, the score and the
+subscriptions are read concurrently. The space resolution's rules and reads are `internal/placement`'s,
+shared with §25 (`placement.getRemixGalleryVisibility`), which still reads no tier (its own hand-back).
+
+| Reason | Why |
+|---|---|
+| `placement-space-off` | the switch is off (nothing is read) |
+| `placement-space-unconfigured` | no primary, replica or resolver wired |
+| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | not a GET, a batch or an envelope the app reads differently; the schema's 400 (a surface or target type outside the enums, an id that is not a positive integer), and an id past int4 (Node's primary read then fails); a key zod strips |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
+| `placement-space-banned`, `placement-space-api-key` | a banned session's context and a bearer credential's scope are not modelled |
+| `placement-space-surface` | any surface but `sticker`: `storyline` (Node's 403), the promotion surfaces (gated per viewer by `creatorPromotions`), `remixGallery` (no client asks this procedure for it) |
+| `placement-space-target` | a model target (Node's 400) |
+| `placement-space-read-cache` | the read-cache flag on, or not known off (Node would read the display cache, which this port does not read) |
+| `placement-space-no-image` | an image the primary does not hold (Node's 400) |
+| `placement-space-settings` | a space's settings that are not a JSON object (null aside), or hold at any depth a `__proto__` key (Object.assign sets a prototype), an array-index key (which a JS object orders first), a number past float64 or a negative zero |
+| `placement-space-product-metadata` | an owner's subscription whose product metadata the conservative schema check cannot say Node's parse accepts (Node's parse throws) |
+| `placement-space-tier` | an owner in good standing on a subscription, where the caps differ by tier and `TIER_METADATA_KEY` is not `tier` (the tier is then not read here) |
+| `placement-space-value` | a username, mode or settings string the writers here would not write as Node's (invalid UTF-8, U+2028, U+2029) |
+
+A failed read is an error (`error` hand-back), where Node's failed config read falls back to the
+defaults and its other failed reads are a 500.
+
+### 32.3 Flags and settings
+
+`FEED_GO_SERVE_PLACEMENT_SPACE` (default off); on, it reads `DATABASE_URL` (the primary) and refuses to
+start without it, and opens the primary pool (`FEED_GO_PRIMARY_MAX_CONNS`, shared with §3.1 and §25):
+three primary statements per served call, the same three Node sends per call today, so the move adds no
+primary load but does put them on this pool, which must be sized before the switch serves real traffic.
+`placement-space-read-cache` is read from Flipt (`FLIPT_URL`) only with the switch on. Every other env
+name of this route starts `FEED_GO_PLACEMENT_SPACE_` or is that switch (the deletion clock's
+`placement-space` label); `TIER_METADATA_KEY` is the app's own variable, read as §15 reads it. The route
+shares the serve slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and
+`placement-space` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web client's Go
+transport (Flipt `feed-go-transport-placement-space`) and an exact-path edge route send
+`/api/trpc-go/placement.getSpace` here; nothing in this change does.
+
+### 32.4 Parity evidence and known divergences
+
+`testdata/golden/placement-space/` (written by `gen-placement-space.mjs`) holds per fixture the input,
+the statements (text, arguments, pool, rows) and Node's answer as superjson and devalue: every default
+(no space row, config, score or subscription); every level set (mode and price from the image, free
+slots from the post, settings merged with a key keeping its first place, nested values, a gold owner,
+a config's decline fee and platform share, held and waived free placements; signed out); a video whose
+account takes stickers on images only (the account level off; an incomplete and a renewal-sent gold
+dropped for a silver); and no free slots (no reserved count; a refused config row; a negative score; a
+founder pricing as free; a price over the cap). `src/server/services/__tests__/placement-space.feed-go-golden.test.ts`
+runs the real router procedure over the same rows and requires the same statements and bytes;
+`TestServeGolden` and `TestPlacementSpaceGolden` require the same of `placementspace.Serve` and of the
+public route (signed out, signed in, a moderator); `TestIntegrationServe` runs the statements on Postgres.
+
+Known divergences, each accepted:
+
+- a failed placement-config read is handed back as an error, where Node prices with the defaults;
+- the reads run against the pools at this service's instant, so a space written between Node's reads
+  and these can differ for that request (as between two Node requests);
+- superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
+  (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
+
 ## 33. `user.getEngagedModelsByIds` (tRPC; served only behind `FEED_GO_SERVE_ENGAGED_MODELS`, default off)
 
 The engaged-model membership behind model cards, category cards and image resources: which of the
@@ -7782,5 +7912,393 @@ Known divergences, each accepted:
   shapes per statement. Node's driver sends them unnamed and keeps none; here both run unnamed too
   (`engagedmodels.Unprepared`, pgx's `QueryExecModeExec`), so they never enter pgx's per-connection
   statement cache and push out other routes' statements;
+- superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
+  (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
+
+
+## 34. `modelVersion.donationGoal` (tRPC; served only behind `FEED_GO_SERVE_DONATION_GOAL`, default off)
+
+The donation goal on a model page: one call per version on screen. Its Node CPU is the visibility read
+and the owner read the handler and the service each make, the public goal entry and the paid-access
+entry, and the answer's serialization (on 2026-12-04 about 0.86% of the tRPC pool's active-JS CPU,
+~26 calls/s, ~0.43 ms CPU per call). About nine calls in ten come from a session
+(`civitai_app_trpc_caller_calls_total{path="modelVersion.donationGoal"}` by `caller`, 24 h on 2026-12-04:
+24.3/s `session`, 3.0/s `anon_browser`, under 0.01/s `api_key`), and about four public goal entries in ten
+are a miss (`civitai_app_cache_{hit,miss}_total` for the cache, the same day: 15.4/s hits, 11.6/s
+misses), so a port that handed every miss back would serve barely half: this one looks the misses up
+itself. It writes nothing. No shadow: parity is pinned by fixtures the running Node path is checked
+against (§34.4).
+
+### 34.1 What the Node path does
+
+Router `modelVersion.donationGoal` (`publicProcedure`, `.meta({ requiredScope: ModelsRead })`, input
+`getByIdSchema`, `{ id: number }`) → `modelVersionDonationGoalHandler`:
+
+1. `canViewVersion(id, ctx)`: `getViewableModelVersionIds([id], ownerOrModeratorViewer(ctx))`, one
+   `modelVersion.findMany` on `getDbWithoutLag('modelVersion', id)` (the primary while the version's lag
+   flag is set) of the version's status, release time and availability and its model's owner, status,
+   availability and `poi`. The viewer sees it when they own the model or moderate, or when both are
+   Published, it is released by now, the model is not `poi`, and neither is Private (a Private one needs
+   an access grant, `hasEntityAccess`). Not seen: NOT_FOUND;
+2. `modelVersionDonationGoal({ id, userId, isModerator })`: with no viewer, the public variant. With
+   one, the version's owner is read again (Kysely or Prisma on the replica as `kysely-hot-reads-8`
+   says, evaluated with no entity; the primary on a replica miss); an owner or a moderator gets every
+   goal, active or not, with no display filter (`getOwnerDonationGoals`, two uncached reads); anyone else
+   the public variant;
+3. the public variant (`getDonationGoals`): `modelVersionPublicDonationGoalsCache`
+   (`packed:caches:model-version-public-donation-goals:<id>`, a createCachedObject: idKey
+   `modelVersionId`, ttl an hour, no stale-while-revalidate, cacheNotFound off, no L1) holds
+   `{ modelVersionId, goal }`, `goal` the version's one active goal plus its summed donations, or null.
+   A miss is looked up (`publicDonationGoalsLookupFn`: the version's existence and its active goals
+   through Kysely on the replica, the SUM through Prisma, the primary for a version the replica lacks)
+   and written back. Then `getPaidAccess` (the version's PaidAccess row, cached at
+   `packed:caches:paid-access:ModelVersion:<id>`) and the goal owner's opt-out (their `User.settings`
+   `hideDonationGoals`, effective only while `getValidCreatorMembershipMap` says their creator membership
+   is valid, itself cached per user at `packed:caches:creator-membership-valid:<id>`). The goal shows only
+   while the gate's timed window is open (`isTimedGateActive`: an end, after now) and its owner has not
+   hidden it; otherwise null.
+
+The answer is the goal object (`id, goalAmount, title, active, userId, createdAt, description, total`)
+or null. createContext's cache policy applies (nothing in the chain changes it).
+
+### 34.2 What is served, and what is handed back
+
+Served (`internal/donationgoal`, `computeDonationGoal`): an unbatched GET with `{ id }` (the client's
+`authed` accepted and ignored), the id a positive int4, from a signed-in session that is not an API
+key's user, banned or a moderator, and that does not own the version's model. The lag flag, the goal
+entry and the paid-access entry are read in one pipeline; the visibility row on the replica; a goal
+entry's miss (no key, a debounce marker, an unreadable value, a failed read: Node's degraded fetch looks
+those up too) is looked up with the cache's own statements (the two Kysely ones byte for byte) and **not
+written back**; only behind a goal are the gate (its entry, else its row), the goal owner's settings and,
+for an owner who opted out, their membership entry read. The release time and the gate's window are
+read at the request's instant (`clock.Now`).
+
+| Reason | Why |
+|---|---|
+| `donation-goal-off` | the switch is off (nothing is read) |
+| `donation-goal-unconfigured` | no cache, replica or resolver wired |
+| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | not a GET, a batch or an envelope the app reads differently; the schema's 400 (no `id`, not a finite number); a key zod strips other than `authed` |
+| `donation-goal-id` | an id that is not a positive int4 (not modelled) |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
+| `donation-goal-signed-out` | createContext gives Node's signed-out answer the public TTL, and the client sends signed-out browsers to `/api/trpc` |
+| `donation-goal-banned`, `donation-goal-api-key` | a banned session's context and an API key's scope and owner-view rules are not modelled |
+| `donation-goal-moderator`, `donation-goal-owner` | Node answers them every goal, unfiltered (`getOwnerDonationGoals`), not modelled |
+| `donation-goal-lag` | the version's lag flag is set: Node's gate reads the primary, this port only the replica (a failed flag read is no flag, as Node's guard fails open) |
+| `donation-goal-not-found` | no such version, or not visible to this viewer: Node's NOT_FOUND |
+| `donation-goal-private` | a Private model or version, admitted only on an access grant (not modelled) |
+| `donation-goal-cache-id` | an entry whose idKey member is not the id it is filed under (Node keys entries by it) |
+| `donation-goal-cache-value` | a goal-cache notFound marker (Node: NOT_FOUND), a goal not of the lookup's shape, a paid-access `endsAtMs` neither null nor a finite number |
+| `donation-goal-replica-miss` | the lookup finds no version on the replica: Node reads the primary next |
+| `donation-goal-many-goals` | more than one active goal: Node keeps the first row of an unordered read (nothing in the schema makes a goal per version unique) |
+| `donation-goal-membership-miss` | the goal's owner opted out and their membership entry is absent, not a boolean or failed to read: Node reads their subscriptions (not modelled) |
+| `donation-goal-value` | an answer value superjson writes otherwise than the writer here |
+
+A failed statement is an error (`error` hand-back), as Node's is a 500.
+
+### 34.3 Flags and settings
+
+`FEED_GO_SERVE_DONATION_GOAL` (default off). Every env name of this route starts `FEED_GO_DONATION_GOAL_`
+or is that switch (the deletion clock's `donation-goal` label). No Flipt flag decides the answer:
+`kysely-hot-reads-8` (evaluated with no entity) picks only which client reads the owner row, which this
+port takes from the visibility row. The route shares the serve slots, `FEED_GO_FALLBACK_URL` and the
+request budget with the other public routes, and `donation-goal` is a `FEED_GO_HANDBACK_OFF` label.
+Traffic reaches it only once the web client's Go transport (Flipt `feed-go-transport-donation-goal`) and
+an exact-path edge route send `/api/trpc-go/modelVersion.donationGoal` here; nothing in this change does.
+
+### 34.4 Parity evidence and known divergences
+
+`testdata/golden/donation-goal/` (written by `gen-donation-goal.mjs`) holds per fixture the instant, the
+viewer, the cache entries (packed as Node writes them), the rows each read answers with, the lookup
+statements (text, arguments, rows) and Node's answer as superjson and devalue: a cached goal shown (an
+early access version, settings null), no goal, a miss looked up (a null description, an opted-out owner
+who is not a member, the gate read from its row), a debounce marker looked up with no donation and a
+window ending exactly now, a goal hidden by its own user's opt-out (a truthy non-boolean) while a member,
+a miss with no active goal (no SUM sent), and a permanent gate.
+`src/server/services/__tests__/donation-goal.feed-go-golden.test.ts` runs the real gate and service over
+the same entries and rows at the same instant and requires the same statements and bytes;
+`TestDonationGoalGolden` requires the same of this route; `TestIntegrationServe` runs the reads on
+Postgres.
+
+Known divergences, each accepted:
+
+- **No write-back.** A goal-cache miss served here is looked up and not cached, so with Node answering
+  none of these calls the entries would expire within the hour and every call would send the lookup
+  (three statements on one version). While Node still answers part of the traffic its fills keep the
+  shared entries warm. Read the replica's statement rate before the switch serves most of the traffic;
+  a write-back (Node's `{ ...entry, cachedAt }` EX an hour) is its own switch when needed;
+- **One read of the version, not two.** Node reads the owner again after the gate; this port takes it
+  from the gate's row. They differ only if the model changes owner between the two reads;
+- **Fewer reads behind no goal.** Node reads the paid-access entry (and, behind a goal, the owner's
+  settings) whatever the gate says; this port reads only what decides the answer. The answer is the same;
+- a gate's edge and a release time: the answer is computed at this service's instant, Node's at its own,
+  so a request within clock skew of either can differ;
+- superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
+  (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
+
+## 35. `user.checkNotifications` (tRPC; served only behind `FEED_GO_SERVE_CHECK_NOTIFICATIONS`, default off)
+
+The user menu's badges: the unread notification counts per category, and the counts of unopened mystery
+boxes, unclaimed prizes, pending sticker and remix placements and submissions waiting on the viewer's
+review. Fetched once per page load for every signed-in user. Its Node CPU is the count call's client, the
+four replica reads and the answer's serialization (in the 12-04 tRPC re-rank about 1.63% of the tRPC
+pool's active-JS CPU, plus about 0.35% as its share of batches, at ~35 calls/s). It writes nothing. No
+shadow: parity is pinned by fixtures the running Node handler is checked against (§35.4).
+
+What decides the served share (read-only, 2026-12-05): by caller over an hour, sessions ~37.3 calls/s, API
+keys ~0.03, signed-out callers under 0.004 (`civitai_app_trpc_caller_calls_total{path="user.checkNotifications"}`),
+so sessions are over 99.9%. The `mystery-box` and `user-menu-v2` flags are on for every viewer (no rule
+but the default), so every session call runs every part: the port has to serve them all. The held-box
+count hands back an event's box (below); how many sessions hold one was not measured.
+
+### 35.1 What the Node path does
+
+Router `user.checkNotifications` (`protectedProcedure`, `.meta({ requiredScope: NotificationsRead })`, no
+input) → `checkUserNotificationsHandler` (`src/server/controllers/user.controller.ts`), which runs
+together:
+
+1. `getUserNotificationCount({ userId, unread: true })` (`notification.service.ts`):
+   `notifications.countNotifications` (`packages/civitai-notifications/src/client.ts`), `POST
+   /notifications/count` with `{"userId":…,"unread":true}` and the shared token as a Bearer, its own
+   `countConfig`: 1.5 s per attempt, one retry of a transport error, a timed-out attempt, an answer that
+   is not JSON, a 429 or a 5xx, after `min(200 * 2^attempt, 2000) + random * 200` ms; a 4xx is final. A
+   `NotificationsClientError` degrades to no rows; any other throw is a 500. The rows are mapped to
+   `{ category, count: Number(count), floor? }` and summarized (`summarizeUnreadCounts`): `all` first,
+   each category lower-cased, then `unreadCountsAreFloors` (1 when any row's `floor` is truthy);
+2. `countHeldMysteryBoxes(mysteryBoxViewer(ctx))`, degraded to 0: with the `mysteryBox` flag off, 0;
+   else `mysteryBoxesHiddenIn(countryCode)` (the `mysteryBox:blockedRegions` KeyValue row, read through a
+   60 s per-process memo; a failed or malformed read hides the boxes; with a list, a country that is
+   absent, not two letters or XX is blocked); then the held rows per box kind
+   (`readHeldItemCountsViaKysely` with `kysely-hot-reads-7` on), and for any, the kinds' definitions
+   (`itemDefinition.findMany`); a kind of an event passes only the event's gate (`getEventBoxViewer`);
+3. `countUnclaimedPrizes(id)` only with the `userMenuV2` flag on, degraded to 0;
+4. `getPendingPlacementCounts({ ownerId: id })`, degraded to zeros: pending placements per surface;
+5. `getPendingCollectionReviewCounts({ userId, levels: requestServableLevels(ctx), views:
+   credentialViews(ctx) })`, degraded to zeros: the exclusions `resolveImageFeedAddonExclusions` resolves
+   at the levels (the browsing-settings addons), then one Prisma.sql statement over the viewer's
+   collections and MANAGE contributions (`reviewQueueVisibleTargetSql`).
+
+The answer is `{ ...summarizeUnreadCounts(rows), pendingPlacements, pendingStickerPlacements,
+pendingRemixSubmissions, pendingCollectionReviews, unopenedBoxes, unclaimedPrizes }`. createContext's
+cache policy applies (nothing in the chain changes it).
+
+### 35.2 What is served, and what is handed back
+
+Served (`internal/checknotifications`, `computeCheckNotifications`): an unbatched GET with no input or
+any envelope the shared decoder reads (the procedure has no input schema; the client's `authed` is
+read past), from a signed-in session that is not a moderator, an API key's user or banned, the
+`mysteryBox` and `userMenuV2` flags read per viewer from Flipt. The five parts run together, each with
+Node's statements and Node's degrade-to-zero; the notification service is called through
+`checknotifications.CountClient`, whose only method is `Count` and only path `POST /notifications/count`
+(redirects are not followed). The property holds by construction: the client's transport is wrapped in a
+guard that refuses, before sending, any request that is not a POST to exactly the configured count URL
+(`check-notifications-count-refused`, an error naming no URL), and `Config.NotificationsToken` has one
+reader, the client's wiring in `main.go` (`TestNotificationsTokenReadersLedger`). The transport is a
+clone of the default keeping 16 idle connections per host, as feed-go's other upstreams do (the count
+runs once per page load; the default's 2 would re-dial inside the 1.5 s attempt). The endpoint and token are `NOTIFICATIONS_ENDPOINT` and
+`NOTIFICATIONS_TOKEN`, read at startup and never logged; either unset, the route is unconfigured. Each
+part that degrades is counted in `feed_go_check_notifications_degraded_total{part}` (§35.4).
+
+| Reason | Why |
+|---|---|
+| `check-notifications-off` | the switch is off (nothing is read) |
+| `check-notifications-unconfigured` | no count client (`NOTIFICATIONS_ENDPOINT` or `NOTIFICATIONS_TOKEN` unset), replica or resolver wired |
+| `method`, `input-envelope` | not a GET; a batch or an envelope the app reads differently |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
+| `check-notifications-signed-out` | the procedure is protected (Node's 401) |
+| `check-notifications-banned`, `check-notifications-api-key` | a banned session's context and an API key's NotificationsRead scope check and credential views are not modelled |
+| `check-notifications-moderator` | the moderator's box viewer (event gates) and review exclusions are not modelled |
+| `check-notifications-mystery-box-flag-unknown`, `check-notifications-user-menu-flag-unknown` | the viewer's flag could not be read (the box or prize count depends on it) |
+| `check-notifications-region-header` | `cf-ipcountry` or `x-isuk` sent more than once (Node joins the values) or not ASCII (Node upper-cases with the Unicode rules) |
+| `check-notifications-event-box` | a held box kind of an event: Node counts it only through the event's gate (registry, access, team), which is not ported |
+| `check-notifications-blocked-regions` | a blocked-regions entry that is not ASCII (Node's Unicode trim and upper-case) |
+| `check-notifications-count-redirect` | the count answered a 3xx (fetch follows it; this client calls no other path) |
+| `check-notifications-count-refused` | the client's transport guard refused a request that was not a POST to exactly the count URL (only a defect builds one; nothing is sent) |
+| `check-notifications-count-answer` | an answer Node's client throws a TypeError on (a 500): an empty body, not an array, an element not an object; or past 1 MiB |
+| `check-notifications-count-category` | a category not keyed as this port keys it: not a string, not printable ASCII, `all`, `__proto__`, an array index |
+| `check-notifications-count-value` | a count `Number()` reads otherwise than as a safe non-negative integer (null, a boolean, a fraction, a spaced or empty string), or a total past 2^53 - 1 |
+
+The request's own budget ending is the `deadline` fallback, never a degraded zero. Each part's own
+failure degrades as Node's does: the count after its attempts, any replica read of a part.
+
+### 35.3 Flags and settings
+
+`FEED_GO_SERVE_CHECK_NOTIFICATIONS` (default off). Every other env name of this route starts
+`FEED_GO_CHECK_NOTIFICATIONS_` (none yet; the deletion clock's `check-notifications` label); the
+service's `NOTIFICATIONS_ENDPOINT` and `NOTIFICATIONS_TOKEN` are read under the Node app's names, which
+the deployment already provides. The route shares the serve slots, `FEED_GO_FALLBACK_URL` and the request
+budget with the other public routes, and `check-notifications` is a `FEED_GO_HANDBACK_OFF` label. Traffic
+reaches it only once the web client's Go transport (Flipt `feed-go-transport-check-notifications`, web
+flag `feedGoTransportCheckNotifications`) and an exact-path edge route send
+`/api/trpc-go/user.checkNotifications` here; nothing in this change does.
+
+### 35.4 Parity evidence and known divergences
+
+`testdata/golden/check-notifications/` (written by `gen-check-notifications.mjs`) holds per fixture the
+viewer's flags and host, the count's attempts, the Prisma reads, the statements (text, arguments, rows or
+a failure), the parts degraded and Node's answer as superjson and devalue: every part answered with the
+boxes counted through their definitions; a count retried after a 503 with both flags off on the SFW host;
+a count degraded after two 5xx in a blocked country; a count degraded on a 401 with no country; repeated
+categories and a UK request in a blocked list; every replica read failing; no held boxes with a lowercase
+country; an answer that is not JSON twice.
+`src/server/services/__tests__/check-notifications.feed-go-golden.test.ts` runs the real handler over the
+same answers and rows (the service faked at fetch) and requires the same calls and bytes;
+`TestCheckNotificationsGolden` requires the same of this route, the count's path, body and token included;
+`TestCountClientCallsOnlyCountPath` pins the only path the client ever requests, and
+`TestCountTransportRefusesAllButCount` the transport guard that makes it hold;
+`TestIntegrationServe` runs every statement on Postgres.
+
+Known divergences, each accepted:
+
+- **The Prisma reads are this port's own text.** The blocked-regions KeyValue read and the box
+  definitions read are Prisma model calls; this port sends its own statement for the same rows
+  (`BlockedRegionsSQL`, `DefinitionsSQL`), and the golden holds their arguments, not the engine's text;
+- `kysely-hot-reads-7` is not read: the held-box statement is the Kysely one (the flag is on everywhere);
+  off, Node's Prisma groupBy counts the same rows;
+- the blocked-regions memo is this process's, as Node's is each pod's: a list edited in the last minute
+  can be read differently here and there;
+- the count's backoff jitter and the replica's instant differ between the two runtimes;
+- **degraded zeros are counted here.** Node logs a failed count once (`notifications-request-failed`)
+  and swallows the rest; this route counts each degraded part in
+  `feed_go_check_notifications_degraded_total{feed_endpoint="check-notifications", part}` (seeded at 0).
+  A part degrading here more than Node's does (a statement this port cannot scan) zeroes badges without
+  an error: **at the 10% transport step the release owner reads
+  `sum by (part) (rate(feed_go_check_notifications_degraded_total[5m]))` against the route's served
+  rate, and stops the ramp on any part degrading above Node's own failure rate**;
+
+## 36. `image.getGenerationData` (tRPC; served only behind `FEED_GO_SERVE_GENERATION_DATA`, default off)
+
+An image's generation data (its prompt and settings, the resources it used, its tools and techniques):
+one call per image opened in the image detail view. On the 2026-12-03 ranking it was about 1.97% of the
+tRPC pool's active-JS CPU at ~33.8 calls/s, ~1.6 ms CPU per call. Measured 2026-12-05 17:11-18:11Z
+(`civitai_app_trpc_caller_calls_total{path="image.getGenerationData"}` by `caller`): 24.2/s `session`,
+9.4/s `api_key`, 1.6/s anonymous. It is in the web client's `NEVER_BATCH_PROCEDURES`, so it arrives as
+an unbatched GET. It writes nothing. No shadow: parity is pinned by fixtures the running Node procedure
+is checked against (§36.4).
+
+### 36.1 What the Node path does
+
+Router `image.getGenerationData` (`publicProcedure`, `.meta({ requiredScope: MediaRead })`, input
+`getByIdSchema`, `{ id: number }`, no cache middleware) → `assertGenerationDataAccess(ctx)` (UNAUTHORIZED
+for a signed-out viewer while `generationDataRequiresLogin` is on) → `getImageGenerationData({ id,
+viewer: ctx })`:
+
+1. `assertImageVisibleToViewer` with the owner-or-moderator viewer, the credential's moderator view, the
+   viewer's `music` flag (`canSeeSongs(ctx.user)`) and `ownerSeesHeld` for a session: the visibility
+   statement (the one `commentv3` and `tag.getVotableTags` run), then `amIBlockedByUser` from the
+   viewer's cached blocked-by list. No row or a block: NOT_FOUND;
+2. `viewerCanSeeImageMedia`: a block marker (`blockedFor`, a Blocked scan) refuses the media to everyone
+   but a moderator and, on an exempt block, the owner; otherwise the owner sees it, and anyone else when
+   the domain caps nothing or the rating is within the cap, else when they manage the post's collection
+   (a read);
+3. `getImageGenerationFields` (Kysely on the replica): `hideMeta`, `generationProcess`, `meta` (jsonb),
+   `type`, the tools (a json aggregate ordered by priority) and the techniques;
+4. `imageResourcesCache` (`packed:caches:image-resources:<id>`, a createCachedObject: ttl 8 h with
+   stale-while-revalidate, a 30 s per-pod L1): the resources; a miss is looked up (on the primary while
+   the image's lag flag is set or `image-resource-use-write` is on) and written back;
+5. `getServedModelNames` (unless no resource, or the red site for a viewer not shown the SFW face): the
+   models' faces (`listModelFaces` through Kysely with `kysely-hot-reads-7` on, else Prisma's read of the
+   same columns); a model served its .com face is named by its `sfwName`, one served neutral by its type
+   and its listed versions (a Prisma read);
+6. `imageMetaOutput.safeParse(meta)` (any failure: no meta), `Clip skip` folded into `clipSkip`, then,
+   unless `hideMeta`, `removeEmpty`; the media references are withheld (`withoutMediaReferences`) when
+   the viewer may not see the media or a recorded source image (`viewerCanSeeSourceMedia`, reads per
+   source);
+7. the process (`meta.process ?? meta.type` behind an `engine`, else the column with ` + ControlNet`),
+   the on-site `displayKeys` (`getGenerationDisplayKeys`: the generation graph), a song's remix rule
+   (`imageMetadataCache`), and the answer `{ type, onSite, process, meta, displayKeys, resources, tools,
+   techniques, external, canRemix, remixOfId, remixOfIds }`.
+
+createContext's cache policy applies; nothing in the chain changes it for a session.
+
+### 36.2 What is served, and what is handed back
+
+Served (`internal/generationdata`, `computeGenerationData`): an unbatched GET with `{ id }` (the
+client's `authed` accepted and ignored), the id a positive int4, from a signed-in session that is not an
+API key's user, banned or a moderator, its `music` flag read from Flipt per viewer (`fliptuser`). The
+visibility statement, the blocked-by list and the resources entry are read together; then the media
+rule, the fields statement and, where a resource's model may be served another face, the faces
+statement. Only shapes the port reproduces exactly are answered:
+
+| Reason | Why |
+|---|---|
+| `generation-data-off` | the switch is off (nothing is read) |
+| `generation-data-unconfigured` | no cache, replica, blocked-by reader or resolver wired |
+| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | not a GET, a batch or an envelope the app reads differently; the schema's 400; a key zod strips other than `authed` |
+| `generation-data-id` | an id that is not a positive int4 (not modelled) |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
+| `generation-data-signed-out` | Node refuses it while `generationDataRequiresLogin` is on and otherwise gives it the public TTL; the client sends signed-out browsers to `/api/trpc` |
+| `generation-data-api-key`, `generation-data-banned` | a key's MediaRead scope, owner view and media rule, and a banned session's context, are not modelled |
+| `generation-data-moderator` | another visibility statement and every image's media |
+| `generation-data-music-flag-unknown` | the `music` flag could not be read; the visibility statement depends on it |
+| `generation-data-image-not-visible`, `generation-data-owner-blocked` | Node's NOT_FOUND |
+| `generation-data-prefs-miss`, `generation-data-prefs-unread` | another user's image and the viewer's blocked-by list not cached or not readable (Node reads the database and fills it) |
+| `generation-data-media-blocked` | a block marker: Node withholds the media references, or for an exempt block the owner keeps them; neither is modelled |
+| `generation-data-media-capped` | another user's image rated outside the domain cap: Node asks the post's collection managers, else withholds the media references |
+| `generation-data-resources-miss` | the image-resources cache does not answer: Node looks it up (on the primary under a lag flag) and writes it back |
+| `generation-data-cache-id`, `generation-data-cache-value` | an entry filed under another id, or a record Node reads with a coercion |
+| `generation-data-image-gone` | the fields statement found no row after the visibility statement did (Node's NOT_FOUND) |
+| `generation-data-audio` | a song: the remix rule reads its metadata cache |
+| `generation-data-level-prefs-unread` | a face is read and the viewer's saved browsing level holds a value JS reads otherwise |
+| `generation-data-model-neutral` | a resource's model served neutral: Node names its versions from a Prisma read |
+| `generation-data-comfy` | ComfyUI meta: zod rewrites and parses its string, and the answer carries the graph |
+| `generation-data-external` | an external source, whose URLs zod validates |
+| `generation-data-source-images` | recorded source images: Node reads each source's visibility to decide the media references |
+| `generation-data-on-site` | an on-site generation: its `displayKeys` run the generation graph (not ported) |
+| `generation-data-meta-value` | a meta value the parse reads with a coercion, a default or a failure (a number as a string, a null where a string or number is read, a malformed nested record), a non-ASCII key where the ControlNet rule lower-cases keys, `__proto__` |
+| `generation-data-value` | an answer value superjson writes otherwise than the writer here |
+
+A failed statement is an error (`error` hand-back), as Node's is a 500. Content safety: every branch in
+which Node would answer a viewer less than the stored meta (a block, a capped rating, unseen source
+images, a hidden meta's prompt) is either reproduced (`hideMeta`, the visibility statement, the owner
+block) or handed back; nothing is answered with more than Node's answer.
+
+What that leaves served, measured read-only on 2026-12-05: of 20,000 recent posted images, 40.9% carry
+on-site meta, 21.8% ComfyUI meta, 6.6% `hideMeta`, 4.0% recorded source images, none an external source;
+36.6% are off-site meta that is neither ComfyUI nor hidden (the served shape, with the hidden ones). The
+image-resources cache answered 39.7% of the reads all its callers made over the hour to 18:11Z (34.4/s
+hits and 7.1/s notFound markers against 63.0/s misses, `civitai_app_cache_{hit,miss}_total`); this
+procedure's own share is read from `feed_go_generation_data_resources_cache_total` once it serves.
+
+### 36.3 Flags and settings
+
+`FEED_GO_SERVE_GENERATION_DATA` (default off). Every other env name of this route starts
+`FEED_GO_GENERATION_DATA_` (the deletion clock's `generation-data` label; `FEED_GO_GENERATION_` alone is
+other knobs'). Flipt: the viewer's `music` flag decides the visibility statement. `kysely-hot-reads-7`
+picks only which client reads the faces; this port always sends the Kysely statement (Prisma's reads the
+same columns and rows). `image-resource-use-write` matters only to a cache miss, which is handed back.
+`generationDataRequiresLogin` refuses only signed-out viewers, who are handed back. The route shares the
+serve slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and
+`generation-data` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web client's Go
+transport (Flipt `feed-go-transport-generation-data`) and an exact-path edge route send
+`/api/trpc-go/image.getGenerationData` here; nothing in this change does.
+
+### 36.4 Parity evidence and known divergences
+
+`testdata/golden/generation-data/` (written by `gen-generation-data.mjs`) holds per fixture the instant,
+the viewer, the host, the image-resources entry and the blocked-by field (packed as Node writes them),
+the statements (text, arguments, rows; the fields and faces statements compiled by kysely itself, the
+jsonb as Postgres prints it) and Node's answer as superjson and devalue: off-site A1111 meta with
+`Clip skip`, a ControlNet key and the Hi-Res process, faces read for a mature viewer; the viewer's own
+image with three faces (renamed, a complete mature face renamed, an empty .com name kept) and an
+`engine`'s process; a hidden meta with a notFound marker on the green domain; a NULL meta; a meta that is
+not an object; an `engine` with only a `type`, falsy strings dropped and array-index keys first; and the
+two NOT_FOUNDs. `src/server/services/__tests__/generation-data.feed-go-golden.test.ts` runs the real
+procedure body over the same entries and rows at the same instant and requires the same statements and
+bytes; `TestGenerationDataGolden` requires the same of this route; `TestIntegrationFieldsVisibilityAndFaces`
+runs the statements on Postgres. Every fixture's viewer holds no `music` flag (the app test cannot set
+it without mocking a module of its own); the statement with it on is held by the comment-section-route
+and votable-tags goldens.
+
+Known divergences, each accepted:
+
+- **A miss is handed back, not looked up.** Node fills the image-resources entry on its miss; this
+  route serves only entries Node filled. Read `feed_go_generation_data_resources_cache_total{outcome}`
+  at the first transport step: a high `miss` share is the next lever (a replica lookup with Node's
+  statement, behind the lag flag and `image-resource-use-write`);
+- **Reads in parallel.** The visibility statement, the blocked-by list and the cache entry are read
+  together; Node reads the cache after the visibility check. On a NOT_FOUND this port has read one cache
+  entry Node would not have; nothing is answered from it;
+- a stale entry: Node serves it and refreshes it behind the answer; this port serves it without the
+  refresh;
 - superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
   (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.

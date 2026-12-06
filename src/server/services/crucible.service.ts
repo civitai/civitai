@@ -1109,16 +1109,13 @@ export const getAllBlockedCreatorIds = async (
 export async function getJudgingCrucibleIdsForImage({
   imageId,
   viewerId,
-  isModerator,
-  asModerator = false,
+  isModerator = false,
   isGreen,
 }: {
   imageId: number;
   viewerId: number;
-  /** The account's role: a moderator may judge whatever their creator score. */
+  /** `actsAsModerator(ctx)`: judges whatever their creator score, past the visibility gates. */
   isModerator?: boolean;
-  /** `actsAsModerator(ctx)`: the crucible's visibility gates are lifted. */
-  asModerator?: boolean;
   isGreen?: boolean;
 }): Promise<number[]> {
   // From the active crucibles: CrucibleEntry has no imageId index.
@@ -1138,9 +1135,9 @@ export async function getJudgingCrucibleIdsForImage({
   if (!canJudge) return [];
   const viewer = {
     viewerId,
-    isModerator: asModerator,
+    isModerator,
     isGreen,
-    blockedCreatorIds: await getAllBlockedCreatorIds({ id: viewerId, isModerator: asModerator }),
+    blockedCreatorIds: await getAllBlockedCreatorIds({ id: viewerId, isModerator }),
   };
   const visible = await Promise.all(
     entries.map(({ crucibleId }) =>
