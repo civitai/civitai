@@ -748,7 +748,9 @@ jobs:
     # waiting run was replaced shows `cancelled`; the error shows on the next finished one.
     needs: passed
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')) && (!inputs.only || inputs.only == 'all' || inputs.only == 'typecheck-tests') && needs.passed.outputs.typecheck_tests != 'true' }}
-    timeout-minutes: 30
+    # Runs 2-4 min. A hosted runner that dies mid-run is only ended by this timeout, and the
+    # full-ci gate waits on this job until then.
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
         with:
