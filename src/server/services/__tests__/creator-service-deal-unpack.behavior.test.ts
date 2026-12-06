@@ -2991,6 +2991,11 @@ describe('the finals malware scan', () => {
       $type: 'modelPickleScan',
       output: { status: 'parseError', dangerousImportsFound: false },
     };
+    /** A parse error after the scan had read part of a pickle: dangerousImportsFound stays false. */
+    const pickleReadOne = (read: object) => ({
+      $type: 'modelPickleScan',
+      output: { status: 'parseError', dangerousImportsFound: false, ...read },
+    });
     const clam = (status: string, extra = {}) => ({
       $type: 'modelClamScan',
       output: { status, infected: false, scannedFileCount: 1, ...extra },
@@ -2999,25 +3004,25 @@ describe('the finals malware scan', () => {
     it.each([
       [
         'a video with a clean virus scan',
-        { notAModel: true },
+        { acceptedAs: 'video' as const },
         workflow('succeeded', [CLEAN, pickleParseError]),
         'Passed',
       ],
       [
         'a video the virus scan could not read in full',
-        { notAModel: true },
+        { acceptedAs: 'video' as const },
         workflow('succeeded', [clam('limitsExceeded'), pickleParseError]),
         'Failed',
       ],
       [
         'a video the virus scan found infected',
-        { notAModel: true },
+        { acceptedAs: 'video' as const },
         workflow('succeeded', [EICAR, pickleParseError]),
         'Failed',
       ],
       [
         'a video the virus scan called clean without reading a file',
-        { notAModel: true },
+        { acceptedAs: 'video' as const },
         workflow('succeeded', [
           { $type: 'modelClamScan', output: { status: 'clean', infected: false } },
           pickleParseError,
@@ -3026,13 +3031,13 @@ describe('the finals malware scan', () => {
       ],
       [
         'a video the virus scan errored on',
-        { notAModel: true },
+        { acceptedAs: 'video' as const },
         workflow('succeeded', [CLAM_ERROR, pickleParseError]),
         'Retry',
       ],
       [
         'a video with dangerous imports',
-        { notAModel: true },
+        { acceptedAs: 'video' as const },
         workflow('succeeded', [
           CLEAN,
           {
@@ -3043,7 +3048,40 @@ describe('the finals malware scan', () => {
         'Failed',
       ],
       [
-        'a file not accepted as video',
+        'a text document with a clean virus scan',
+        { acceptedAs: 'text' as const },
+        workflow('succeeded', [CLEAN, pickleParseError]),
+        'Passed',
+      ],
+      [
+        'a text document whose parse error reports empty import lists',
+        { acceptedAs: 'text' as const },
+        workflow('succeeded', [
+          CLEAN,
+          pickleReadOne({ globalImports: [], dangerousImports: [], dangerousGlobalCount: null }),
+        ]),
+        'Passed',
+      ],
+      [
+        'a text document the scan read an import from before it stopped',
+        { acceptedAs: 'text' as const },
+        workflow('succeeded', [CLEAN, pickleReadOne({ globalImports: ['builtins print'] })]),
+        'Failed',
+      ],
+      [
+        'a text document the scan found a dangerous import in before it stopped',
+        { acceptedAs: 'text' as const },
+        workflow('succeeded', [CLEAN, pickleReadOne({ dangerousImports: ['os system'] })]),
+        'Failed',
+      ],
+      [
+        'a text document the scan counted a dangerous global in before it stopped',
+        { acceptedAs: 'text' as const },
+        workflow('succeeded', [CLEAN, pickleReadOne({ dangerousGlobalCount: 1 })]),
+        'Failed',
+      ],
+      [
+        'a file unpack accepted as neither video nor text',
         {},
         workflow('succeeded', [CLEAN, pickleParseError]),
         'Failed',
@@ -3150,6 +3188,19 @@ describe('the finals malware scan', () => {
         ])
       );
       expect(await run()).toMatchObject({ scansFailed: 1, finalsPassed: 0 });
+      expect((await fileRow(fileId)).malwareScanStatus).toBe('Failed');
+    });
+
+    it('fails a text Final holding a pickle the scan read imports from before it stopped', async () => {
+      const { fileId } = await delivered('notes.txt', Buffer.from('notes about the delivery\n'));
+      workflows.set(
+        'wf-1',
+        workflow('succeeded', [
+          CLEAN,
+          pickleReadOne({ globalImports: ['os system'], dangerousImports: ['os system'] }),
+        ])
+      );
+      expect(await run()).toMatchObject({ scansPassed: 0, scansFailed: 1 });
       expect((await fileRow(fileId)).malwareScanStatus).toBe('Failed');
     });
 

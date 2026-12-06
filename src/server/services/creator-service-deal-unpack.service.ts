@@ -462,7 +462,8 @@ async function isTheDocumentItsNamed(name: string, { open }: DocumentBytes) {
 /**
  * Whether unpack accepted this Final as a text document. A Final with a text name and no entries (an
  * image under a text name has one) was unpacked only by passing `isTheDocumentItsNamed`, which read
- * every byte.
+ * every byte. Any other way for a text-named Final to be unpacked without an entry widens what this
+ * lets through.
  */
 export const acceptedAsText = (file: { fileName: string; hasEntries: boolean }) =>
   TEXT_EXTENSIONS.has(fileExtension(file.fileName)) && !file.hasEntries;
@@ -737,7 +738,7 @@ export async function settleMalwareScans({
     const { id, workflowId, stale } = file;
     if (shouldStop()) return counts;
     const reading = await getFinalScanReading(workflowId, {
-      notAModel: acceptedAsVideo(file) || acceptedAsText(file),
+      acceptedAs: acceptedAsVideo(file) ? 'video' : acceptedAsText(file) ? 'text' : undefined,
     }).catch((error) => {
       logUnpack(
         'malware scan read failed',
