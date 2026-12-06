@@ -68,7 +68,12 @@ describe('placement router — the charged currency is the domain’s', () => {
     } as never);
 
     expect(createRemixGallerySubmission).toHaveBeenCalledWith(
-      expect.objectContaining({ spendType: expected, placerId: PLACER })
+      expect.objectContaining({
+        spendType: expected,
+        placerId: PLACER,
+        // The request itself, so the host is checked against what this session may see.
+        viewer: expect.objectContaining({ user: expect.objectContaining({ id: PLACER }) }),
+      })
     );
   });
 

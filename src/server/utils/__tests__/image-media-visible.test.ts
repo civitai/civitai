@@ -45,6 +45,15 @@ describe('assertImageMediaVisible', () => {
     expect(d.canSeeMedia).toHaveBeenCalledWith(ctx, ROW);
   });
 
+  it('asks as a moderator, songs included, for a moderator', async () => {
+    const d = deps();
+    const mod = { ...(ctx as object), user: { id: PLACER, isModerator: true } } as never;
+    await assertImageMediaVisible(mod, IMAGE_ID, d as never);
+    expect(d.assertVisible).toHaveBeenCalledWith(
+      expect.objectContaining({ id: IMAGE_ID, isModerator: true, music: true })
+    );
+  });
+
   it('lets the placer through when they can open the image and see its media', async () => {
     await expect(assertImageMediaVisible(ctx, IMAGE_ID, deps() as never)).resolves.toBeUndefined();
   });

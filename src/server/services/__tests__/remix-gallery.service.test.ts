@@ -689,6 +689,29 @@ describe('submission refusals', () => {
     expect(placementCreate).not.toHaveBeenCalled();
   });
 
+  it('passes any other failure of the host check through unchanged', async () => {
+    hostVisible.mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN', message: 'nope' }));
+    await expect(submit()).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'nope' });
+    expect(placementCreate).not.toHaveBeenCalled();
+  });
+
+  it('runs the real image visibility check when none is passed in', async () => {
+    // No row for the host: the visibility read answers NOT_FOUND. Were the default a no-op, the
+    // first read would be the submission's and the space would be resolved.
+    queryRaw.mockResolvedValue([]);
+    await expect(
+      createRemixGallerySubmission({
+        spendType: 'yellow',
+        placerId: PLACER,
+        viewer: VIEWER,
+        hostImageId: HOST_IMAGE,
+        imageId: REMIX_IMAGE,
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(resolvePlacementSpaceFor).not.toHaveBeenCalled();
+    expect(placementCreate).not.toHaveBeenCalled();
+  });
+
   it('checks the host for the submitting request on an accepted submission (control)', async () => {
     await expect(submit()).resolves.toBeDefined();
     expect(hostVisible).toHaveBeenCalledWith(VIEWER, HOST_IMAGE);
