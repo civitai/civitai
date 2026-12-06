@@ -220,8 +220,12 @@ export function SignalProvider({ children }: { children: React.ReactNode }) {
         // useGenerationSignalUpdate.ts), so it keeps the 10s disconnect-duration
         // gate — skip the heavier refetch for short blips. Fail-safe: an
         // unknown/null disconnect duration (Infinity) still invalidates.
+        //
+        // The footer status dot has no poll for signed-in tabs either, and a dropped
+        // connection is most likely during the outage it reports, so it is always refreshed.
         debounce(() => {
           queryUtils.buzz.getBuzzAccount.invalidate();
+          queryUtils.system.getSiteStatus.invalidate();
           if (longDisconnect) {
             queryUtils.orchestrator.queryGeneratedImages.invalidate();
           }

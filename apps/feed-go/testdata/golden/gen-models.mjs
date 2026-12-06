@@ -94,6 +94,8 @@ const { subscriptionProductMetadataSchema } = await repo(
   'src/server/schema/subscriptions.schema.ts'
 );
 const { constants } = await repo('src/server/common/constants.ts');
+// getModelsRaw's creator name match (`m."name" ILIKE ${ilikeContains(nameQuery)}`): the real escaper.
+const { ilikeContains } = await repo('src/server/utils/ilike.ts');
 
 // ---------------------------------------------------------------------------------------------
 // The synthetic world
@@ -153,6 +155,11 @@ const USERS = {
   1002: { id: 1002, username: 'artist_two', image: null, deletedAt: null },
   1003: { id: 1003, username: 'viewer_three', image: null, deletedAt: null },
   1004: { id: 1004, username: 'mod_four', image: null, deletedAt: null },
+};
+// Users only the primary has (a creator just created: the replica has not caught up), read by
+// getModelsRaw's `?? (await dbWrite.user.findUnique(userFindArgs))` after a replica miss.
+const PRIMARY_USERS = {
+  1009: { id: 1009, username: 'fresh_artist' },
 };
 const SESSIONS = {
   1001: { id: 1001, username: 'artist_one', isModerator: false, bannedAt: null, tier: null },
@@ -635,6 +642,7 @@ class Trace {
       coverImages: new Map(),
       tags: new Map(),
       usernames: new Map(),
+      primaryUsernames: new Map(),
       privacy: new Map(),
       collections: new Map(),
       userFollows: new Map(),
@@ -884,6 +892,8 @@ function pageQuery(
     published,
     price,
     downloadable,
+    creatorUserId,
+    nameQuery,
   } = {}
 ) {
   const listed = T.pages.shift();
@@ -927,6 +937,10 @@ function pageQuery(
   if (price) page.price = price;
   // The Download Available filter (getModelsRaw's `if (downloadable)`): its Public hold.
   if (downloadable) page.downloadable = downloadable;
+  // The creator filter's user (`mm."userId" = ${id}`) and the name match's pattern
+  // (`m."name" ILIKE ${ilikeContains(nameQuery)}`), as Node binds them.
+  if (creatorUserId != null) page.creatorUserId = creatorUserId;
+  if (nameQuery != null) page.nameQuery = nameQuery;
   if (input.collectionId)
     page.collection = {
       collectionId: input.collectionId,
@@ -994,7 +1008,11 @@ function getModelsRaw({
     isModerator: sessionUser?.isModerator,
   });
   if (enforcement.emptyResult) return { items: [], isPrivate: false };
-  const { take, username, user, baseModels, modelVersionIds, status, ids, followed } = input;
+  const { take, username, user, baseModels, modelVersionIds, status, ids, followed, query } = input;
+  // A creator's own list matches the name in SQL, not in the index (civitai#11695).
+  const nameQuery = query && (username || user) && !ids ? query : undefined;
+  if (query && !nameQuery && (!ids || ids.length === 0))
+    throw new Error('the search index call is not modelled');
   const includeDetails = !!include?.includes('details');
   const tagName = input.tagname ?? input.tag;
   if (tagName)
@@ -1002,13 +1020,22 @@ function getModelsRaw({
       tagName,
       Object.values(TAGS).find((t) => t.name.toLowerCase() === tagName.toLowerCase())?.id ?? null
     );
+  // `(await dbRead.user.findUnique(userFindArgs)) ?? (await dbWrite.user.findUnique(userFindArgs))`,
+  // then throwNotFoundError('User not found') when both miss.
+  let creatorUserId;
   if (username || user) {
     const name = username || user;
-    const target = Object.values(USERS).find(
-      (u) => u.username.toLowerCase() === name.toLowerCase()
-    );
-    if (!target) throw new Error('a username Node would look up on the primary is not modelled');
-    T.db.usernames.set(name, target.id);
+    const byName = (u) => u.username.toLowerCase() === name.toLowerCase();
+    const target = Object.values(USERS).find(byName);
+    if (target) {
+      T.db.usernames.set(name, target.id);
+      creatorUserId = target.id;
+    } else {
+      const primary = Object.values(PRIMARY_USERS).find(byName);
+      T.db.primaryUsernames.set(name, primary?.id ?? null);
+      if (!primary) throw new Error('User not found');
+      creatorUserId = primary.id;
+    }
   }
   let isPrivate = false;
   // `followed && sessionUser?.id`: the viewer's Follow rows on dbRead, on every getModelsRaw call.
@@ -1061,6 +1088,8 @@ function getModelsRaw({
     published,
     price,
     downloadable,
+    creatorUserId,
+    nameQuery: nameQuery ? ilikeContains(nameQuery) : undefined,
   });
   const userIds = [...new Set(models.map((m) => m.userId))];
   const modelIds = models.map((m) => m.id);
@@ -2302,6 +2331,78 @@ const SPECS = [
     node400: () => !booleanString().optional().safeParse('maybe').success,
     fallback: 'input-invalid',
   },
+  // A creator name only the primary has (behind FEED_GO_GETALL_SERVE_USERNAME_MISS): getModelsRaw reads
+  // dbWrite after a dbRead miss; a user there is the creator filter, none is its 404 `User not found`.
+  {
+    name: 'fallback-username-miss-off',
+    description:
+      'A creator name the replica misses, with the switch off: handed back to Node (model-username-miss).',
+    host: HOST.green,
+    input: { sort: 'Highest Rated', limit: 10, browsingLevel: 1, username: 'fresh_artist' },
+    fallback: 'model-username-miss',
+  },
+  {
+    name: 'username-primary-only',
+    description:
+      'A creator name only the primary has: the replica misses, the primary finds user 1009, and the page is filtered to that creator (`mm."userId"` bound to 1009).',
+    host: HOST.green,
+    config: { serveUsernameMiss: true },
+    input: { sort: 'Highest Rated', limit: 10, browsingLevel: 1, username: 'Fresh Artist' },
+    pages: [{ cursor: null, ids: [5023] }],
+  },
+  {
+    name: 'fallback-username-not-found',
+    description:
+      'A creator name neither database has: Node’s 404 `User not found` (written by the server behind the switch; the compute hands back model-username-miss, marked with it).',
+    host: HOST.green,
+    config: { serveUsernameMiss: true },
+    input: { sort: 'Highest Rated', limit: 10, browsingLevel: 1, username: 'nobody_here' },
+    pages: [],
+    nodeThrows: /^User not found$/,
+    fallback: 'model-username-miss',
+  },
+  // A text `query` beside a creator name and no `ids` (behind FEED_GO_GETALL_SERVE_INPUT_CREATOR_QUERY,
+  // with FEED_GO_GETALL_SERVE_INPUT_QUERY): getModelsRaw's nameQuery, `m."name" ILIKE` after the
+  // creator filter, no search index call.
+  {
+    name: 'fallback-creator-query-off',
+    description:
+      'A creator query with the creator-query switch off (the query switch on): handed back to Node (input-query).',
+    host: HOST.green,
+    config: { serveInputQuery: true },
+    input: {
+      sort: 'Highest Rated',
+      limit: 10,
+      browsingLevel: 1,
+      username: 'artist_two',
+      query: 'Model',
+    },
+    fallback: 'input-query',
+  },
+  {
+    name: 'creator-query-signed-out',
+    description:
+      'A creator query signed out: no search call, the name pattern bound as ilikeContains escapes it (`%`, `_`), after the creator filter; the cards are as without the query (it filters rows only).',
+    host: HOST.green,
+    config: { serveInputQuery: true, serveInputCreatorQuery: true },
+    input: {
+      sort: 'Highest Rated',
+      limit: 10,
+      browsingLevel: 1,
+      user: 'artist_two',
+      query: 'Model 5%_x',
+    },
+    pages: [{ cursor: null, ids: [5022, 5023] }],
+  },
+  {
+    name: 'fallback-query-replacement-char',
+    description:
+      'A creator query holding U+FFFD (a lone surrogate the JSON decoder replaced may stand behind it): still handed back (input-query).',
+    host: HOST.green,
+    config: { serveInputQuery: true, serveInputCreatorQuery: true },
+    input: { browsingLevel: 1, username: 'artist_two', query: 'ca\uFFFDt' },
+    fallback: 'input-query',
+  },
   // `newCreators` (behind FEED_GO_GETALL_SERVE_INPUT_NEW_CREATORS): the "new & upcoming" models board of
   // the request's board color (new_creators: [1002]; new_creators-red: [1001, 1002]), and the addons
   // under the `newCreators` scope (701, on model 5001 only).
@@ -2515,6 +2616,11 @@ function dbTables() {
     tables.userCosmetics = T.db.userCosmetics;
   // Only a fixture with a cold membership key lists the subscription rows its origin read.
   if (T.db.subscriptions.length) tables.subscriptions = T.db.subscriptions;
+  // Only a fixture whose creator the replica missed lists the primary's users it found.
+  const primaryCreators = m2o(T.db.primaryUsernames, ([username, id]) => ({ username, id })).filter(
+    (c) => c.id != null
+  );
+  if (primaryCreators.length) tables.primaryCreators = primaryCreators;
   // Only a fixture that reads a collection lists the table (a missing collection is no row).
   if (T.db.collections.size)
     tables.collections = m2o(T.db.collections, ([, c]) => c)
