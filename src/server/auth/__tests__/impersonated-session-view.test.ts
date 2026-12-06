@@ -122,6 +122,36 @@ describe('getHubSession: an impersonation never carries moderator powers', () =>
     expect(direct.ownerRead).toBe(0);
   });
 
+  // A controller's own moderator branch (model.controller changeModelModifierHandler): impersonating a
+  // moderator, a takedown is refused before the model is read, as it would be for the user.
+  it('a controller moderator branch behaves as the user', async () => {
+    const { changeModelModifierHandler } = await import('~/server/controllers/model.controller');
+    const { ModelModifier } = await import('~/shared/utils/prisma/enums');
+    const findFirst = dbMock.dbWrite.model.findFirst as unknown as ReturnType<typeof vi.fn>;
+    const findFirstRead = dbMock.dbRead.model.findFirst as unknown as ReturnType<typeof vi.fn>;
+    findFirst.mockResolvedValue(null);
+    findFirstRead.mockResolvedValue(null);
+    const takeDownAs = async (claims: object) => {
+      findFirst.mockClear();
+      findFirstRead.mockClear();
+      const session = await read(claims);
+      const error = await changeModelModifierHandler({
+        input: { id: 7, mode: ModelModifier.TakenDown },
+        ctx: { user: session?.user } as never,
+      }).catch((e: unknown) => e as { code?: string });
+      return {
+        code: error?.code,
+        modelReads: findFirst.mock.calls.length + findFirstRead.mock.calls.length,
+      };
+    };
+    h.resolveSessionUser.mockResolvedValue({ user: MOD });
+    const impersonated = await takeDownAs({ impersonatedBy: 5 });
+    expect(impersonated).toEqual({ code: 'UNAUTHORIZED', modelReads: 0 });
+    // Control: the moderator signed in directly passes the branch and reads the (absent) model.
+    const direct = await takeDownAs({});
+    expect(direct).toEqual({ code: 'NOT_FOUND', modelReads: 1 });
+  });
+
   it('control: the same moderator signed in directly is unchanged', async () => {
     h.resolveSessionUser.mockResolvedValue({ user: MOD });
     const session = await read({});
