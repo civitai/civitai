@@ -42,7 +42,8 @@ beforeEach(async () => {
       "meta" JSONB
     );
     CREATE TABLE "ModelFile" (
-      "id" INTEGER PRIMARY KEY, "modelVersionId" INTEGER, "type" TEXT, "metadata" JSONB
+      "id" INTEGER PRIMARY KEY, "modelVersionId" INTEGER, "type" TEXT, "metadata" JSONB,
+      "deletedAt" TIMESTAMP
     );
     INSERT INTO "User" VALUES (1, 'u');
     INSERT INTO "Model" VALUES (1, 'm', 1, NULL);

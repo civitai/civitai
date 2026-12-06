@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import {
-  assertMoveAllowed,
-  refreshCommentCounts,
-  type MoveChecks,
-} from '~/server/services/commentv3/move.service';
+import { refreshCommentCounts } from '~/server/services/commentv3/comment-counts';
+import { assertMoveAllowed, type MoveChecks } from '~/server/services/commentv3/move.service';
 import type { ProtectedContext } from '~/server/createContext';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 

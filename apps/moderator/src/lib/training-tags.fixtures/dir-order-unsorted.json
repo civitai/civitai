@@ -1,0 +1,43 @@
+{
+  "description": "directories are read in code-unit key order, not file order",
+  "input": {
+    "ss_tag_frequency": "{\"5_a\": {\"x\": 1}, \"10_longname\": {\"y\": 1}, \"7\": {\"z\": 1}}"
+  },
+  "expected": {
+    "status": "ok",
+    "imageCount": null,
+    "datasets": [
+      {
+        "name": "10_longname",
+        "imageCount": null,
+        "tagCount": 1
+      },
+      {
+        "name": "5_a",
+        "imageCount": null,
+        "tagCount": 1
+      },
+      {
+        "name": "7",
+        "imageCount": null,
+        "tagCount": 1
+      }
+    ],
+    "tags": [
+      {
+        "tag": "x",
+        "count": 1
+      },
+      {
+        "tag": "y",
+        "count": 1
+      },
+      {
+        "tag": "z",
+        "count": 1
+      }
+    ],
+    "distinctTags": 3,
+    "truncated": false
+  }
+}
