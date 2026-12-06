@@ -3,7 +3,6 @@ package hydrate
 import (
 	"context"
 	"fmt"
-	"math"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
@@ -42,10 +41,8 @@ type ImageResourceLookup struct {
 // (Node caches a notFound marker). ok is false when a gate above refuses the lookup: the caller hands
 // the miss back. A failed query is an error.
 func (l *ImageResourceLookup) Records(ctx context.Context, id int, writable bool) (records []superjson.Object, ok bool, err error) {
-	if l == nil || l.Sources == nil || l.Sources.Replica == nil || l.FromReplica == nil || !l.FromReplica() || !writable {
-		return nil, false, nil
-	}
-	if flagged, err := l.Sources.lagFlagged(ctx, "imageResource", []int{id}); flagged || err != nil {
+	if l == nil || l.Sources == nil || l.Sources.Replica == nil || l.FromReplica == nil || !l.FromReplica() ||
+		!allWritable([]int{id}, map[int]bool{id: writable}) || !l.Sources.imageResourcesLagFree(ctx, []int{id}) {
 		return nil, false, nil
 	}
 	rows, err := l.Sources.Replica.Query(ctx, sqlImageResources, []int{id})
@@ -87,13 +84,6 @@ func imageResourceValue(v any) (any, error) {
 	case int64:
 		return t, nil
 	case int:
-		return int64(t), nil
-	case float64:
-		// A JSON-decoded integer (test rows); a fractional or out-of-range value is not one a column
-		// of this query holds.
-		if t != math.Trunc(t) || math.Abs(t) > 1<<53 {
-			return nil, fmt.Errorf("non-integer %v", t)
-		}
 		return int64(t), nil
 	}
 	return nil, fmt.Errorf("unexpected %T", v)

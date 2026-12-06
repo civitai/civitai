@@ -8364,10 +8364,11 @@ and votable-tags goldens.
 
 Known divergences, each accepted:
 
-- **A miss is looked up, not written back** (`FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP`). Measured at
-  the 1% transport step, 44-54% of the calls reaching the cache missed it, flat over the hour, and
-  resources-miss was the largest hand-back. Node's write-back fills only the image it answered, so the
-  miss share does not fall on its own. With the switch on, a miss Node would write back (no key, an
+- **A miss is looked up, not written back** (`FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP`). Measured over
+  the first two hours at the 1% transport step, 39-54% of the calls reaching the cache missed it
+  (10-minute and hourly windows), and resources-miss was the largest hand-back. Node's write-back
+  fills only the image it answered, so the miss share is not expected to fall on its own; two hours
+  cannot show a trend either way. With the switch on, a miss Node would write back (no key, an
   undecodable value) for an image with no `imageResource` lag flag, while `image-resource-use-write`
   reads off, is read on the replica with hydrate's text of `imageResourcesQuery` (the public images
   endpoint's, held to Node's rows and order by `image-resources.sql.behavior.test.ts`), its rows in row

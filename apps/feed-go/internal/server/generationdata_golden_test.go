@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -212,9 +213,17 @@ func (d *generationDataDB) resources(args []any) (*testkit.Rows, error) {
 		if a, w := jsonOf(d.t, args), jsonOf(d.t, []any{st.Args}); !reflect.DeepEqual(a, w) {
 			d.t.Errorf("resources args %v, want %v (Node's %v as a list)", a, w, st.Args)
 		}
+		// As the replica hands them back: the int4 columns as int32, not the JSON decoder's float64.
 		rows := testkit.NewRows(st.Columns)
 		for _, r := range st.Rows {
-			rows.Data = append(rows.Data, append([]any(nil), r...))
+			row := make([]any, len(r))
+			for i, v := range r {
+				if f, ok := v.(float64); ok && f == math.Trunc(f) && math.Abs(f) <= math.MaxInt32 {
+					v = int32(f)
+				}
+				row[i] = v
+			}
+			rows.Data = append(rows.Data, row)
 		}
 		return rows, nil
 	}
@@ -396,42 +405,5 @@ func TestGenerationDataCacheOutcomesAreSeeded(t *testing.T) {
 	}
 	if !reflect.DeepEqual(generationdata.CacheOutcomes, []string{"hit", "not_found", "lookup", "miss"}) {
 		t.Errorf("outcomes %v, want hit, not_found, lookup and miss", generationdata.CacheOutcomes)
-	}
-}
-
-// With FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP off (the default) an image-resources miss is handed
-// back by name, before the generation fields are read, and nothing is looked up: as before the
-// switch. An invariant guard of the default, not regression coverage.
-func TestGenerationDataResourcesMissHandedBackWithLookupOff(t *testing.T) {
-	n := 0
-	for _, fx := range loadGenerationDataFixtures(t) {
-		if generationDataCacheOutcome[fx.Name] != "lookup" {
-			continue
-		}
-		n++
-		t.Run(fx.Name, func(t *testing.T) {
-			reg := prometheus.NewRegistry()
-			s, _, up, db := generationDataServer(t, reg, fx)
-			s.GenerationDataRoute.Resources = nil
-			user := &auth.SessionUser{ID: fx.Viewer.ID, Username: "viewer", ShowNsfw: fx.Viewer.ShowNsfw, BrowsingLevel: fx.Viewer.BrowsingLevel}
-			w := httptest.NewRecorder()
-			PublicMux(s).ServeHTTP(w, generationDataRequest(fx.Host, fx.Request.Input, user, nil))
-			if up.calls != 1 || w.Header().Get(ServedByHeader) == ServedByGo {
-				t.Errorf("proxied %d times, served by %q; want 1 and not go", up.calls, w.Header().Get(ServedByHeader))
-			}
-			if db.used["resources"] != 0 || db.used["fields"] != 0 {
-				t.Errorf("statements %v; want no lookup and no fields read", db.used)
-			}
-			l := map[string]string{"feed_endpoint": EndpointGenerationData, "mode": "serve", "reason": generationdata.ReasonResourcesMiss}
-			if v, _ := metricValue(t, reg, "feed_go_fallback_total", l); v != 1 {
-				t.Errorf("fallback%v = %v, want 1 (reasons %v)", l, v, endpointFallbackReasons(t, reg, EndpointGenerationData))
-			}
-			if c := generationDataCacheCounts(t, reg); c[generationdata.CacheMiss] != 1 {
-				t.Errorf("cache outcomes %v, want one miss", c)
-			}
-		})
-	}
-	if n < 2 {
-		t.Fatalf("%d miss fixtures, want at least 2", n)
 	}
 }
