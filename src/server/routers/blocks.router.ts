@@ -7001,12 +7001,12 @@ export const blocksRouter = router({
       // Dedupe + cap so a block can't drive an unbounded fetch/upload fan-out.
       const PUBLISH_MAX_IMAGES = 20;
       const rawIndexes = input.imageIndexes ?? publishable;
-      const selected: Array<(typeof positions)[number]['image']> = [];
+      const selected: Array<(typeof positions)[number]> = [];
       const seenIdx = new Set<number>();
       for (const idx of rawIndexes) {
         if (idx < 0 || idx >= positions.length || seenIdx.has(idx)) continue;
         seenIdx.add(idx);
-        selected.push(positions[idx].image);
+        selected.push(positions[idx]);
         if (selected.length >= PUBLISH_MAX_IMAGES) break;
       }
       if (selected.length === 0) {
@@ -7041,12 +7041,13 @@ export const blocksRouter = router({
       // never blanks the whole grid. Only throw when EVERY selected output failed.
       const imageIds: number[] = [];
       let lastError: unknown;
-      for (const out of selected) {
+      for (const { image: out, mediaType } of selected) {
         try {
           const { imageId } = await persistBlockWorkflowOutputImage({
             imageUrl: out.url,
             width: out.width,
             height: out.height,
+            mediaType,
             userId,
             appId: claims.appId,
           });
