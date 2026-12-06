@@ -71,7 +71,7 @@ function CheerOptIn() {
           </Text>
         )}
       </div>
-      <ShowcaseHatButton event={TREE_FARM_EVENT} color="red" />
+      <ShowcaseHatButton event={TREE_FARM_EVENT} />
     </div>
   );
 }
