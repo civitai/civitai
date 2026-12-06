@@ -17,7 +17,9 @@
  * whose client is listed in `REGISTRY_ADAPTER_REGISTRANTS` ({@link parseRegistrants}) with the URN
  * prefixes and endpoint hosts it may register. That list is separate from the service clients that
  * may READ (`REGISTRY_ADAPTER_SERVICE_CLIENTS`): registering grants no reads. The platform's own
- * URNs ({@link isReservedUrn}) are never registrable, whatever a prefix says.
+ * URNs ({@link isReservedUrn}) are never registrable, whatever a prefix says. A registered body
+ * carries only the service@v1 schema's own top-level fields ({@link SCHEMA_FIELDS}), and never `app`:
+ * the registry signs what it publishes.
  *
  * Leases: {@link LEASE_TTL_SECONDS}, renewed by a heartbeat every {@link HEARTBEAT_SECONDS} (a
  * client adds up to ±20% jitter, so the clients of one deploy do not beat in step). A lease is
@@ -63,9 +65,6 @@ const HEARTBEAT_SUFFIX = '/heartbeat';
 
 export const LEASE_TTL_SECONDS = 300;
 export const HEARTBEAT_SECONDS = 60;
-/** At most one heartbeat per URN in this many seconds; more answer 429. */
-export const MIN_HEARTBEAT_INTERVAL_SECONDS = 10;
-export const MAX_REGISTRATIONS_PER_CLIENT = 20;
 export const MAX_REGISTRATIONS_TOTAL = 200;
 /** A request body larger than this answers 413. */
 export const MAX_BODY_BYTES = 8 * 1024;
@@ -213,11 +212,21 @@ export function leaseExpired(
   return now - since > LEASE_TTL_SECONDS * 1000;
 }
 
+/**
+ * The service@v1 schema's top-level fields: a registered body carries no other ({@link bodyRefusal}
+ * also refuses `app`). The registry signs what it publishes, so a registrant gets no claim signed
+ * that the schema does not define, and no claim to speak for an app it need not own.
+ */
+const SERVICE_SCHEMA_DOCUMENT = ENTITY_SCHEMA_DOCUMENTS.find((d) => d.$id === SERVICE_SCHEMA) as {
+  properties: Record<string, unknown>;
+};
+export const SCHEMA_FIELDS: ReadonlySet<string> = new Set(
+  Object.keys(SERVICE_SCHEMA_DOCUMENT.properties)
+);
+
 let serviceValidator: ValidateFunction | undefined;
 const validateServiceBody = (body: unknown): boolean => {
-  serviceValidator ??= newValidator().compile(
-    ENTITY_SCHEMA_DOCUMENTS.find((d) => d.$id === SERVICE_SCHEMA) as Record<string, unknown>
-  );
+  serviceValidator ??= newValidator().compile(SERVICE_SCHEMA_DOCUMENT);
   return serviceValidator(body) === true;
 };
 
@@ -243,6 +252,16 @@ export function bodyRefusal(
 ): { status: 403 | 422; message: string } | null {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
     return { status: 422, message: 'the body must be a JSON object' };
+  }
+  if (Object.hasOwn(body, 'app')) {
+    return { status: 422, message: 'a registered body may not name an app' };
+  }
+  const unknown = Object.keys(body).filter((k) => !SCHEMA_FIELDS.has(k));
+  if (unknown.length > 0) {
+    return {
+      status: 422,
+      message: `fields the service@v1 schema does not define: ${unknown.join(', ')}`,
+    };
   }
   if (!validateServiceBody(body)) {
     return { status: 422, message: 'the body is not a valid service@v1 body' };
@@ -295,7 +314,7 @@ const ERROR_OF: Record<number, string> = {
   409: 'conflict',
   413: 'payload_too_large',
   422: 'invalid_body',
-  429: 'rate_limited',
+  429: 'too_many_registrations',
 };
 const refused = (r: { status: number; message: string }) =>
   fail(r.status, ERROR_OF[r.status] ?? 'error', r.message);
@@ -401,18 +420,10 @@ export function createRegistrations(opts: {
         return fail(409, 'conflict', 'this URN is registered by another client');
       }
       if (!currentLive) {
-        const mine = live.filter((r) => r.clientId === clientId).length;
-        if (mine >= MAX_REGISTRATIONS_PER_CLIENT) {
-          return fail(
-            429,
-            'rate_limited',
-            `at most ${MAX_REGISTRATIONS_PER_CLIENT} registrations per client`
-          );
-        }
         if (live.length >= MAX_REGISTRATIONS_TOTAL) {
           return fail(
             429,
-            'rate_limited',
+            'too_many_registrations',
             `at most ${MAX_REGISTRATIONS_TOTAL} registrations in all`
           );
         }
@@ -458,12 +469,6 @@ export function createRegistrations(opts: {
       if (!current || current.clientId !== clientId || current.leaseId !== leaseId) return gone();
       if (expired(current)) return gone();
       const at = now();
-      const waitMs = current.lastHeartbeat + MIN_HEARTBEAT_INTERVAL_SECONDS * 1000 - at;
-      if (waitMs > 0) {
-        return fail(429, 'rate_limited', 'heartbeat sent too soon', {
-          'retry-after': String(Math.ceil(waitMs / 1000)),
-        });
-      }
       if (!(await call(() => store.heartbeat(urn, leaseId, at)))) return gone();
       return { status: 200, body: { leaseExpiresAt: expiresAt({ lastHeartbeat: at }) } };
     },

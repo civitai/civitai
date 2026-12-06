@@ -184,7 +184,7 @@ const SYS_KEY_LEDGER = [
   'system:pending-image-restores',
   'system:permissions',
   'system:pricing:fee-allowance-boost',
-  // Service self-registrations of the registry adapter, signed off 2026-12-05: leases with no TTL,
+  // Service self-registrations of the registry adapter, decided by the operator 2026-12-05: leases with no TTL,
   // capped at 200 registrations.
   'system:registry-adapter:registrations',
   'system:scanner-policy:run-cancel',

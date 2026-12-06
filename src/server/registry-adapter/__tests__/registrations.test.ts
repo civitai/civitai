@@ -23,7 +23,6 @@ import type { RegistrationStore, Registrants } from '~/server/registry-adapter/r
 import {
   LEASE_TTL_SECONDS,
   MAX_BODY_BYTES,
-  MAX_REGISTRATIONS_PER_CLIENT,
   MAX_REGISTRATIONS_TOTAL,
   createRegistrationRoutes,
   createRegistrations,
@@ -41,6 +40,7 @@ import {
   registrationIndexKey,
   registrationKey,
 } from '~/server/registry-adapter/registrations.redis';
+import type { ServeOptions } from '~/server/registry-adapter/serve';
 import { createRegistryServer } from '~/server/registry-adapter/serve';
 import type { SeqRecord } from '~/server/registry-adapter/signing';
 import {
@@ -236,8 +236,12 @@ afterEach(
     })
 );
 
-async function serve(on: { registrations: ReturnType<typeof createRegistrations> } | null) {
+async function serve(
+  on: { registrations: ReturnType<typeof createRegistrations> } | null,
+  extra: ServeOptions = {}
+) {
   server = createRegistryServer(noAdapter, {
+    ...extra,
     registrations: on
       ? createRegistrationRoutes({ registrations: on.registrations, verify: verifier() })
       : undefined,
@@ -267,6 +271,18 @@ async function serve(on: { registrations: ReturnType<typeof createRegistrations>
     };
   };
 }
+
+/** The read routes that need configuring to be served: the resource metadata and the JWKS. */
+const READ_ROUTES_ON: ServeOptions = {
+  resource: { resource: RESOURCE, issuers: [ISSUER] },
+  signing: signingPublication(
+    parseSigningConfig({
+      REGISTRY_ADAPTER_SIGNING_KEY: generateKeyPairSync('ed25519').privateKey.export({
+        format: 'jwk',
+      }).d as string,
+    }).key!
+  ),
+};
 
 const svcPath = (urn: string) => `/registrations/v1/services/${encodeURIComponent(urn)}`;
 
@@ -594,70 +610,73 @@ describe('register, update, heartbeat, delete (HTTP)', () => {
     );
   });
 
-  it('🔴 one heartbeat per 10 s: a second sooner is 429 with Retry-After', async () => {
+  it('🔴 the total cap: 200 live registrations in all (429); no per-client cap', async () => {
     const s = setup();
-    const call = await serve(s);
-    const token = await mint();
-    const reg = await call('PUT', svcPath(APP_SEARCH_URN), { token, body: searchBody() });
-    const path = `${svcPath(APP_SEARCH_URN)}/heartbeat`;
-    const body = { leaseId: reg.json!.leaseId };
-    s.time.advance(12_000);
-    expect((await call('POST', path, { token, body })).status).toBe(200);
-    s.time.advance(3_500);
-    const soon = await call('POST', path, { token, body });
-    expect(soon.status).toBe(429);
-    expect(soon.headers.get('retry-after')).toBe('7');
-    s.time.advance(6_500);
-    expect((await call('POST', path, { token, body })).status).toBe(200);
-  });
-
-  it('🔴 caps: 20 per client, 200 in all (429); an update of an own live URN is not capped', async () => {
-    const many: Registrants = new Map([
-      ...REGISTRANTS,
-      ...Array.from(
-        { length: 10 },
-        (_, i) =>
-          [
-            `svc-bulk-${i}`,
-            {
-              urnPrefixes: Array.from(
-                { length: 30 },
-                (_, n) => `urn:apps.civitai.com:service/b${i}n${n}@`
-              ),
-              endpointHosts: [WIDE_HOST],
-            },
-          ] as const
-      ),
-    ]);
-    const s = setup(many);
-    const urn = (c: number, n: number) => `urn:apps.civitai.com:service/b${c}n${n}@1`;
-    for (let n = 0; n < MAX_REGISTRATIONS_PER_CLIENT; n++) {
-      expect((await s.registrations.register('svc-bulk-0', urn(0, n), wideBody())).status).toBe(
-        201
-      );
-    }
-    const over = await s.registrations.register('svc-bulk-0', urn(0, 29), wideBody());
-    expect(over.status).toBe(429);
-    expect(
-      (await s.registrations.register('svc-bulk-0', urn(0, 3), wideBody({ name: 'x' }))).status
-    ).toBe(200);
-    // Fill to the total cap with the other clients.
-    for (let c = 1; c < MAX_REGISTRATIONS_TOTAL / MAX_REGISTRATIONS_PER_CLIENT; c++) {
-      for (let n = 0; n < MAX_REGISTRATIONS_PER_CLIENT; n++) {
-        expect(
-          (await s.registrations.register(`svc-bulk-${c}`, urn(c, n), wideBody())).status
-        ).toBe(201);
-      }
+    const urn = (n: number) => `urn:apps.civitai.com:service/bulk${n}@1`;
+    // One client alone may hold all of them: there is no per-client cap below the total.
+    for (let n = 0; n < MAX_REGISTRATIONS_TOTAL; n++) {
+      const r = await s.registrations.register(WIDE_CLIENT, urn(n), wideBody());
+      expect([n, r.status]).toEqual([n, 201]);
     }
     const total = await s.registrations.register(SEARCH_CLIENT, APP_SEARCH_URN, searchBody());
     expect(total.status).toBe(429);
     expect((total.body as { message: string }).message).toMatch(/in all/);
+    expect((await s.registrations.register(WIDE_CLIENT, urn(999), wideBody())).status).toBe(429);
+    // An update of an own live registration is not a new one, so it is not capped.
+    expect(
+      (await s.registrations.register(WIDE_CLIENT, urn(3), wideBody({ name: 'x' }))).status
+    ).toBe(200);
     // Expired leases free their place (and are dropped from the store by the next register).
     s.time.advance(LEASE_TTL_SECONDS * 1000 + 1);
     expect(
       (await s.registrations.register(SEARCH_CLIENT, APP_SEARCH_URN, searchBody())).status
     ).toBe(201);
     expect(s.redis.sets.get(registrationIndexKey)?.size).toBe(1);
+  });
+
+  it('🔴 heartbeats are not rate limited: two in the same second both renew', async () => {
+    const s = setup();
+    const reg = await s.registrations.register(SEARCH_CLIENT, APP_SEARCH_URN, searchBody());
+    const leaseId = (reg.body as { leaseId: string }).leaseId;
+    expect(
+      (await s.registrations.heartbeat(SEARCH_CLIENT, APP_SEARCH_URN, { leaseId })).status
+    ).toBe(200);
+    s.time.advance(500);
+    const again = await s.registrations.heartbeat(SEARCH_CLIENT, APP_SEARCH_URN, { leaseId });
+    expect(again).toEqual({
+      status: 200,
+      body: { leaseExpiresAt: new Date(T0 + 500 + LEASE_TTL_SECONDS * 1000).toISOString() },
+    });
+  });
+
+  it('🔴 a body naming an app: 422, and nothing is stored', async () => {
+    const s = setup();
+    const call = await serve(s);
+    const res = await call('PUT', svcPath(APP_SEARCH_URN), {
+      token: await mint(),
+      body: searchBody({ app: 'urn:apps.civitai.com:app/orbit-notes' }),
+    });
+    expect(res.status).toBe(422);
+    expect(res.json?.message).toMatch(/app/);
+    expect(s.redis.hashes.size).toBe(0);
+  });
+
+  it('🔴 a body with a top-level field the schema does not define: 422', async () => {
+    const s = setup();
+    for (const extra of [{ verified: true }, { owner: 'civitai' }, { meta: { x: 1 } }]) {
+      const r = await s.registrations.register(SEARCH_CLIENT, APP_SEARCH_URN, searchBody(extra));
+      expect([extra, r.status]).toEqual([extra, 422]);
+    }
+    // The positive control: every field the schema defines (but app) is accepted.
+    const full = searchBody({
+      description: 'd',
+      reads: 'urn:schema:apps.civitai.com:app@v1',
+      parameters: { q: 'words' },
+      api: { version: 'v1' },
+      health: { url: `https://${SEARCH_HOST}/healthz` },
+    });
+    expect((await s.registrations.register(SEARCH_CLIENT, APP_SEARCH_URN, full)).status).toBe(201);
+    expect(s.redis.hashes.size).toBe(1);
   });
 
   it('🔴 a body over 8 KiB: 413; not JSON: 422; not a service@v1 body: 422; http endpoint: 422', async () => {
@@ -704,18 +723,48 @@ describe('register, update, heartbeat, delete (HTTP)', () => {
 });
 
 describe('methods and routes', () => {
-  it('🔴 a non-GET never reaches a read route: 405 with Allow: GET', async () => {
-    const call = await serve(setup());
-    for (const path of ['/subscribe?schema=x', '/healthz', '/.well-known/jwks.json']) {
-      for (const method of ['POST', 'PUT', 'DELETE', 'HEAD']) {
+  it('🔴 a write method never reaches a read route: 405 with Allow: GET, HEAD', async () => {
+    const call = await serve(setup(), READ_ROUTES_ON);
+    for (const path of [
+      '/healthz',
+      '/.well-known/jwks.json',
+      '/.well-known/oauth-protected-resource',
+      '/nowhere',
+    ]) {
+      for (const method of ['POST', 'PUT', 'DELETE', 'PATCH']) {
         const res = await call(method, path);
         expect([method, path, res.status, res.headers.get('allow')]).toEqual([
           method,
           path,
           405,
-          'GET',
+          'GET, HEAD',
         ]);
       }
+    }
+  });
+
+  it('🔴 HEAD on a read route answers as GET does, with no body', async () => {
+    const call = await serve(setup(), READ_ROUTES_ON);
+    for (const path of [
+      '/.well-known/jwks.json',
+      '/.well-known/oauth-protected-resource',
+      '/healthz',
+    ]) {
+      const get = await call('GET', path);
+      const head = await call('HEAD', path);
+      expect([path, head.status, head.text]).toEqual([path, 200, '']);
+      expect(get.text).not.toBe('');
+      for (const h of ['content-type', 'access-control-allow-origin', 'cache-control']) {
+        expect([path, h, head.headers.get(h)]).toEqual([path, h, get.headers.get(h)]);
+      }
+    }
+  });
+
+  it('/subscribe takes GET only: HEAD and writes answer 405 with Allow: GET (a stream never ends, so there is no head to send)', async () => {
+    const call = await serve(setup());
+    for (const method of ['HEAD', 'POST', 'PUT', 'DELETE']) {
+      const res = await call(method, '/subscribe?schema=x');
+      expect([method, res.status, res.headers.get('allow')]).toEqual([method, 405, 'GET']);
     }
   });
 
@@ -798,7 +847,9 @@ describe('publication', () => {
     await s.registrations.register(WIDE_CLIENT, OTHER_URN, wideBody());
     const p = poller(readWith(s));
     const snap = await p.snapshot();
-    expect(snap.entities.map((e) => e.urn)).toContain(OTHER_URN);
+    const urns: string[] = [];
+    for await (const e of snap.entities) urns.push(e.urn);
+    expect(urns).toContain(OTHER_URN);
 
     s.time.advance(LEASE_TTL_SECONDS * 1000); // exactly the TTL: still live
     expect(await p.changes(snap.cursor)).toEqual([]);

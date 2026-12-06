@@ -584,11 +584,10 @@ export function registrationEntity(endpoint: string): Entity {
     name: 'Service registration',
     kind: 'registration',
     description:
-      "Registers a platform service's own service@v1 entity on this registry, under a lease the service keeps alive. Only Civitai's own allowlisted platform services may call it, each for the URNs and endpoint hosts it is allowed; the platform's own services cannot be claimed. Authorization: Bearer, a Civitai OAuth access token the service holds as itself (no user) for this registry, with the ServiceRegistrant role. PUT /services/{urn}, body a service@v1 entity body (JSON, at most 8 KiB; its endpoint and health URL https, with no credentials, query or fragment), registers or updates it: 201 for a new registration, 200 for an update, answering JSON { urn, leaseId, leaseExpiresAt, heartbeatSeconds, ttlSeconds }. POST /services/{urn}/heartbeat, body { leaseId }, renews the lease, answering { leaseExpiresAt }; send one every heartbeatSeconds, with up to 20% jitter, and at most one per 10 seconds; 404 means the registration or lease is gone, and the service must register again. DELETE /services/{urn} removes it (204); it leaves the stream on the next poll. A registration whose lease is not renewed within ttlSeconds leaves the stream. Errors answer JSON { error, message }: 401 without a valid token, 403 for a client, URN or endpoint host not allowed, 409 for a URN another client holds, 413 for a body over the limit, 422 for an invalid body, 429 over a rate limit or registration cap (Retry-After when waiting helps).",
+      "Where Civitai's own allowlisted platform services register their service@v1 entity on this registry, under a lease they renew. Bearer: a Civitai OAuth access token the service holds as itself, with the ServiceRegistrant role. Routes are under the endpoint: PUT, POST .../heartbeat and DELETE /services/{urn}.",
     endpoint,
     parameters: {
-      urn: 'Path: the URN of the service entity, urn:apps.civitai.com:service/{name}@{major}; percent-encoded or not.',
-      leaseId: 'Heartbeat body: the leaseId the registration answered.',
+      urn: 'Path: the URN of the service entity, urn:apps.civitai.com:service/{name}@{major}.',
     },
     auth: { required: true, scheme: 'bearer', tokens: ['oauth'] },
     ...pathApi(endpoint),

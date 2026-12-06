@@ -26,7 +26,8 @@
  *     whether or not a resource is configured, and the metadata, where it is served, names it
  *     (`jwks_uri`). Every JSON route answers with `Access-Control-Allow-Origin: *`.
  *
- *   - Every route above is a GET: any other method answers 405 before reaching one. The one
+ *   - Every route above is a read: GET, and HEAD (the head of the GET answer) except on
+ *     `/subscribe`; any other method answers 405 before reaching one. The one
  *     exception is the service registration API (`registrations.ts`) under `/registrations`, served
  *     here while it is on and 404 while it is off.
  *
@@ -267,13 +268,16 @@ export type ServeOptions = {
   registrations?: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<void>;
 };
 
-/** Every route of the registry protocol is a GET; any other method answers this. */
-function sendMethodNotAllowed(res: ServerResponse, method: string) {
+/**
+ * Every route of the registry protocol is a read: GET, and HEAD where a GET answers at once (Node
+ * sends a HEAD response's head without its body). Any other method answers this.
+ */
+function sendMethodNotAllowed(res: ServerResponse, method: string, allow: string) {
   sendJson(
     res,
     405,
     { error: 'method_not_allowed', message: `${method} is not allowed here` },
-    { allow: 'GET' }
+    { allow }
   );
 }
 
@@ -292,10 +296,17 @@ export function handleRequest(
       if (opts.registrations) return opts.registrations(req, res, url);
       return sendJson(res, 404, { error: 'not_found', message: `no route ${url.pathname}` });
     }
-    // Below, only GET: a write never reaches a read route. A request handed to `handleRequest`
-    // directly need not carry a method; it is a GET.
+    // Below, only GET and HEAD: a write never reaches a read route. A request handed to
+    // `handleRequest` directly need not carry a method; it is a GET.
     const method = req.method ?? 'GET';
-    if (method !== 'GET') return sendMethodNotAllowed(res, method);
+    // A subscription is a stream that does not end: a HEAD of one would hold its socket (and a
+    // subscription slot) with nothing to send, so only GET opens one.
+    if (url.pathname === '/subscribe' && method !== 'GET') {
+      return sendMethodNotAllowed(res, method, 'GET');
+    }
+    if (method !== 'GET' && method !== 'HEAD') {
+      return sendMethodNotAllowed(res, method, 'GET, HEAD');
+    }
     if (url.pathname === '/healthz') return sendJson(res, 200, { ok: true });
     if (url.pathname === PROTECTED_RESOURCE_PATH && opts.resource) {
       return sendJson(res, 200, protectedResourceMetadata(opts.resource, !!opts.signing));
