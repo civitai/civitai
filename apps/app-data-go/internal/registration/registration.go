@@ -60,7 +60,7 @@ const (
 	// OutcomeUnauthorized: 401, the token refused; it is dropped and a new one minted for the retry.
 	OutcomeUnauthorized = "unauthorized"
 	// OutcomeForbidden: 403, the client or the endpoint host is not allowed (the adapter's registrant
-	// list, the token's role).
+	// list, the token's role); the token is dropped too, so a role granted since is on the retry's.
 	OutcomeForbidden = "forbidden"
 	// OutcomeInvalid: 422 (or another 4xx): the adapter refused the body or the request itself.
 	OutcomeInvalid = "invalid"
@@ -99,7 +99,7 @@ type Registrar struct {
 	// URN is the entity registered, and Body its service@v1 body (see Body).
 	URN  string
 	Body []byte
-	// Token is this service's hub service token; Invalidate drops it after a 401, so the next Token
+	// Token is this service's hub service token; Invalidate drops it after a 401 or 403, so the next Token
 	// mints a new one (token.Source).
 	Token      func(context.Context) (string, error)
 	Invalidate func()
@@ -167,7 +167,9 @@ func (r *Registrar) Run(ctx context.Context) {
 			wait = 0
 		default:
 			failures++
-			if outcome == OutcomeUnauthorized && r.Invalidate != nil {
+			// A 401's token is refused; a 403's may predate a role granted since (ServiceRegistrant): both
+			// are dropped, so the retry carries a newly minted one.
+			if (outcome == OutcomeUnauthorized || outcome == OutcomeForbidden) && r.Invalidate != nil {
 				r.Invalidate()
 			}
 			wait = r.backoff(failures, lease != "", interval)

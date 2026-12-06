@@ -783,3 +783,24 @@ func TestALongRefusalIsLoggedBounded(t *testing.T) {
 		t.Fatalf("the message is not cut at 300: %d bytes logged", len(logged))
 	}
 }
+
+// A 403 drops the token too: a ServiceRegistrant role granted after the start is on the next mint, so
+// the retry succeeds without a restart.
+func TestA403DropsTheToken(t *testing.T) {
+	f := newFake(t)
+	f.clients["NO-ROLE-TOKEN-3f1a"] = ourClient                                   //nolint:gosec // G101: a synthetic test fixture, not a credential
+	f.forbid["NO-ROLE-TOKEN-3f1a"] = "the token lacks the ServiceRegistrant role" //nolint:gosec // G101: a synthetic test fixture, not a credential
+	rep := newReplica(f, "NO-ROLE-TOKEN-3f1a", ourToken)
+	rep.run(t, func() bool { return rep.count(registration.OutcomeRegistered) == 1 })
+	if got := rep.seen(); !slices.Equal(got, []string{"forbidden", "registered"}) {
+		t.Fatalf("outcomes %v", got)
+	}
+	if w := rep.waited()[0]; w != time.Second {
+		t.Fatalf("waited %v after the 403; want the unchanged backoff, 1s", w)
+	}
+	rep.mu.Lock()
+	defer rep.mu.Unlock()
+	if rep.invalidated != 1 || !slices.Equal(rep.tokens, []string{"NO-ROLE-TOKEN-3f1a", ourToken}) {
+		t.Fatalf("invalidated %d, tokens %v; want the token dropped after the 403 and a new one used", rep.invalidated, rep.tokens)
+	}
+}
