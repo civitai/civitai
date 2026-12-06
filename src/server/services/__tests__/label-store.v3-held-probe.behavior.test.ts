@@ -5,9 +5,11 @@ import path from 'path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   bootLabelStore,
+  CSAM_REPORT_USER_IDX_MIGRATION,
   IMAGE_PHASH_MIGRATION,
   LISTED_IDS_MIGRATION,
   V3_HELD_PROBE_MIGRATION,
+  V3_HELD_TWIN_PROBE_MIGRATION,
   V3_SHADOW_MIGRATION,
 } from './label-store.fixture';
 
@@ -152,6 +154,152 @@ describe('label_store.v3_image_held, probing per image', () => {
   });
 });
 
+/** The view a migration defines, renamed so it can be read beside the live one. */
+function viewAs(migration: string, name: string, edit = (sql: string) => sql) {
+  const sql = readFileSync(migration, 'utf8');
+  const from = sql.indexOf('SET search_path = pg_catalog, public, pg_temp;');
+  const body = sql.slice(from, sql.indexOf('RESET search_path;', from));
+  const renamed = edit(body).replace(
+    'VIEW label_store.v3_image_held AS',
+    `VIEW label_store.${name} AS`
+  );
+  expect(renamed).not.toBe(body);
+  return db.pg.exec(renamed + 'RESET search_path;');
+}
+
+/** A tiny seeded PRNG, so a fuzz failure reproduces from the seed it names. */
+function mulberry32(seed: number) {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// 20280108120300 probes the twin owner's reports through "CsamReport_userId_idx" and "CsamReport_secondaryUserId_idx"
+// instead of collecting every named user. Each row below is a twin pair: the candidate is clean, its twin's owner is
+// named (or nearly named) by one report.
+describe('label_store.v3_image_held, probing the twin owner per twin', () => {
+  // [candidate id, twin owner, the report's "userId", the report's details]
+  const PAIRS: [number, number, number | null, string][] = [
+    [1001, 990000001, null, '{"secondaryUserId": 990000001}'], // a secondary user, canonical
+    [1002, 7, null, '{"secondaryUserId": "007"}'], // zero-padded
+    [1003, 8, null, '{"secondaryUserId": "000000000000000008"}'], // padded to 18 digits
+    [1004, 9, null, '{"secondaryUserId": "0000000000000000009"}'], // 19 digits: names no one
+    [1005, 0, null, '{"secondaryUserId": "00"}'], // user 0, padded
+    [1006, 990000006, null, '{"secondaryUserId": "-990000006"}'], // negative: names no one
+    [1007, 990000007, null, '{"secondaryUserId": "990000007.0"}'], // not a digit string: names no one
+    [1008, 990000008, null, '{"secondaryUserId": " 990000008"}'], // not a digit string: names no one
+    [1009, 990000009, 990000009, '{}'], // the report's subject
+    [1010, 990000010, 990000011, '{"secondaryUserId": 990000012}'], // control: the report names other users
+  ];
+  const TWIN_HELD = [1001, 1002, 1003, 1005, 1009];
+
+  beforeAll(async () => {
+    await viewAs(V3_HELD_PROBE_MIGRATION, 'v3_image_held_120200');
+    for (const [id, owner, reportUser, details] of PAIRS) {
+      await db.pg.query(
+        `INSERT INTO "Image" (id, url, "pHash", "userId") VALUES ($1, $2, $3, 5), ($4, $5, $3, $6)`,
+        [id, `c${id}`, 900000 + id, id + 50000, `t${id}`, owner]
+      );
+      await db.pg.query(`INSERT INTO "CsamReport" ("userId", details) VALUES ($1, $2)`, [
+        reportUser,
+        details,
+      ]);
+    }
+  });
+
+  const readPairs = async (view: string) =>
+    (await read(view)).filter((r) => r.imageId > 1000 && r.imageId < 2000);
+
+  it('holds exactly the images 20280108120200 holds', async () => {
+    const [before, after] = [
+      await readPairs('v3_image_held_120200'),
+      await readPairs('v3_image_held'),
+    ];
+    expect(after).toHaveLength(PAIRS.length);
+    expect(heldIds(before)).toEqual(TWIN_HELD);
+    expect(after).toEqual(before);
+  });
+
+  // Decision: the leg compares every zero-padded form of the owner's id, not heldUserSql's plain text equality, because
+  // the bulk form it replaces reads "007" as user 7. Probing only the canonical text would release the twins of an
+  // owner a report names that way. Do not swap this leg for heldUserSql.
+  it('still holds the twin of an owner a report names zero-padded, as the bulk form does', async () => {
+    await viewAs(V3_HELD_TWIN_PROBE_MIGRATION, 'v3_image_held_unpadded', (sql) => {
+      const unpadded = sql.replace(
+        `generate_series(length(ht_t."userId"::text), 18)`,
+        `generate_series(length(ht_t."userId"::text), length(ht_t."userId"::text))`
+      );
+      expect(unpadded).not.toBe(sql);
+      return unpadded;
+    });
+    const unpadded = heldIds(await readPairs('v3_image_held_unpadded'));
+    const missed = TWIN_HELD.filter((id) => !unpadded.includes(id));
+    expect(missed).toEqual([1002, 1003, 1005]);
+    expect(heldIds(await readPairs('v3_image_held'))).toEqual(TWIN_HELD);
+  });
+
+  it('holds what 20280108120200 holds over random owners and paddings', async () => {
+    const seed = 42;
+    const rand = mulberry32(seed);
+    const pick = <T>(xs: T[]) => xs[Math.floor(rand() * xs.length)];
+    // Synthetic owners, clear of every user the fixed rows name, so only these reports decide them.
+    const owner = () =>
+      pick([
+        () => 0,
+        () => 100 + Math.floor(rand() * 900),
+        () => 990000000 + Math.floor(rand() * 1000000),
+        () => 2147483647,
+      ])();
+    const named = (id: number) => {
+      const text = String(id);
+      return pick([
+        () => JSON.stringify({ secondaryUserId: id }),
+        () => JSON.stringify({ secondaryUserId: text }),
+        () =>
+          JSON.stringify({
+            secondaryUserId: text.padStart(
+              text.length + Math.floor(rand() * (21 - text.length)),
+              '0'
+            ),
+          }),
+        () => JSON.stringify({ secondaryUserId: `-${text}` }),
+        () => JSON.stringify({ secondaryUserId: `${text}.0` }),
+        () => JSON.stringify({ secondaryUserId: id + 1 }),
+        () => '{}',
+      ])();
+    };
+    const owners: number[] = [];
+    for (let i = 0; i < 300; i++) {
+      const id = 3000 + i;
+      const o = owner();
+      owners.push(o);
+      await db.pg.query(
+        `INSERT INTO "Image" (id, url, "pHash", "userId") VALUES ($1, $2, $3, 5), ($4, $5, $3, $6)`,
+        [id, `c${id}`, 8000000 + id, id + 50000, `t${id}`, o]
+      );
+    }
+    for (let i = 0; i < 200; i++) {
+      const o = pick(owners);
+      await db.pg.query(`INSERT INTO "CsamReport" ("userId", details) VALUES ($1, $2)`, [
+        pick([null, null, o, -o, o === 2147483647 ? o - 1 : o + 1]),
+        named(o),
+      ]);
+    }
+    const fuzzed = async (view: string) =>
+      (await read(view)).filter((r) => r.imageId >= 3000 && r.imageId < 3300);
+    const [before, after] = [await fuzzed('v3_image_held_120200'), await fuzzed('v3_image_held')];
+    expect(after).toHaveLength(300);
+    // Both outcomes occur, so the parity below is not two views agreeing on nothing.
+    const held = heldIds(before).length;
+    expect(held, `seed ${seed}`).toBeGreaterThan(30);
+    expect(held, `seed ${seed}`).toBeLessThan(270);
+    expect(after, `seed ${seed}`).toEqual(before);
+  });
+});
+
 // Without a valid "Image_pHash_idx" the probing view reads the whole of "Image" per call, slower than the view it
 // replaces: the migration must refuse to apply and leave the view as it was.
 describe('20280108120200 without a valid "Image_pHash_idx"', () => {
@@ -205,6 +353,59 @@ describe('20280108120200 without a valid "Image_pHash_idx"', () => {
       await db.pg.exec(readFileSync(LISTED_IDS_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
       await db.pg.exec(readFileSync(IMAGE_PHASH_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
       await db.pg.exec(probe);
+    }
+  });
+});
+
+// The twin leg 20280108120300 writes probes "CsamReport" through two more indexes: without one, it reads the whole of
+// "CsamReport" per twin.
+describe('20280108120300 without a valid index it probes', () => {
+  const twinProbe = readFileSync(V3_HELD_TWIN_PROBE_MIGRATION, 'utf8');
+  const definition = async () =>
+    (
+      await db.pg.query<{ def: string }>(
+        `SELECT pg_get_viewdef('label_store.v3_image_held'::regclass) AS def`
+      )
+    ).rows[0].def;
+
+  it('applies once every index is valid (the control)', async () => {
+    await expect(db.pg.exec(twinProbe)).resolves.toBeDefined();
+    expect(await definition()).toContain('generate_series');
+  });
+
+  it.each([
+    ['CsamReport_userId_idx', 'DROP INDEX "CsamReport_userId_idx"'],
+    ['CsamReport_secondaryUserId_idx', 'DROP INDEX "CsamReport_secondaryUserId_idx"'],
+    [
+      'CsamReport_secondaryUserId_idx, invalid',
+      `UPDATE pg_index SET indisvalid = false WHERE indexrelid = '"CsamReport_secondaryUserId_idx"'::regclass`,
+    ],
+    ['Image_pHash_idx', 'DROP INDEX "Image_pHash_idx"'],
+    ['CsamReport_listed_ids_idx', 'DROP INDEX "CsamReport_listed_ids_idx"'],
+  ])('refuses without %s, and keeps the view it had', async (_label, breakIndex) => {
+    await db.pg.exec(readFileSync(V3_HELD_PROBE_MIGRATION, 'utf8'));
+    const before = await definition();
+    expect(before).not.toContain('generate_series');
+    await db.pg.exec(breakIndex);
+    try {
+      const rest = twinProbe.indexOf('SET search_path');
+      await expect(db.pg.exec(twinProbe.slice(0, rest))).rejects.toThrow(/is missing or not valid/);
+      await expect(db.pg.exec(twinProbe.slice(rest))).rejects.toThrow(
+        /current transaction is aborted/
+      );
+      await db.pg.exec('ROLLBACK');
+      expect(await definition()).toBe(before);
+    } finally {
+      for (const idx of [
+        'CsamReport_userId_idx',
+        'CsamReport_secondaryUserId_idx',
+        'Image_pHash_idx',
+        'CsamReport_listed_ids_idx',
+      ])
+        await db.pg.exec(`DROP INDEX IF EXISTS "${idx}"`);
+      for (const m of [CSAM_REPORT_USER_IDX_MIGRATION, LISTED_IDS_MIGRATION, IMAGE_PHASH_MIGRATION])
+        await db.pg.exec(readFileSync(m, 'utf8').replaceAll(' CONCURRENTLY', ''));
+      await db.pg.exec(twinProbe);
     }
   });
 });

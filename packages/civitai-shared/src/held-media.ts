@@ -305,10 +305,21 @@ export function heldPHashTwinProbeSql(image: string): string {
       WHERE ht_t."pHash" = ${image}."pHash" AND (
         ht_t."needsReview" = 'csam'
         OR (ht_t."blockedFor" ILIKE '%csam%' AND ${csamInBlockedForSql('ht_t."blockedFor"')})
-        OR (ht_t."userId" <> ${PLACEHOLDER_OWNER_ID} AND ht_t."userId" = ANY(ARRAY(
-          SELECT CASE WHEN ht_n."userId" ~ '^[0-9]{1,18}$' THEN (ht_n."userId")::bigint END
-          FROM (${csamReportNamedUserIdsSql(() => 'true')}) ht_n
-        )))
+        -- The bulk form's named-user set, probed per twin through "CsamReport_userId_idx" and
+        -- "CsamReport_secondaryUserId_idx". A secondaryUserId names u when it is a digit string of at most 18
+        -- characters equal to u as a bigint: for u >= 0 that is u zero-padded to each length up to 18, so
+        -- "007" still names user 7. heldUserSql's plain text equality would drop that match.
+        OR (ht_t."userId" <> ${PLACEHOLDER_OWNER_ID} AND ht_t."userId" >= 0 AND (
+          EXISTS (SELECT 1 FROM "CsamReport" ht_r WHERE ht_r."userId" = ht_t."userId")
+          OR EXISTS (
+            SELECT 1 FROM "CsamReport" ht_c
+            WHERE ht_c.details ->> 'secondaryUserId' IS NOT NULL
+              AND ht_c.details ->> 'secondaryUserId' = ANY(ARRAY(
+                SELECT lpad(ht_t."userId"::text, ht_p.n, '0')
+                FROM generate_series(length(ht_t."userId"::text), 18) ht_p(n)
+              ))
+          )
+        ))
         OR ${csamReportListsImageSql('ht_t.id')}
         OR EXISTS (
           SELECT 1 FROM "ScanLabelItem" ht_si

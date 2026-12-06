@@ -164,6 +164,41 @@ describe.each([
     }
   );
 
+  // Both forms read a secondaryUserId as a user when it is a digit string of at most 18 characters, compared as a
+  // bigint. The probe form gets there by listing the owner's zero-padded forms. Decision: it must not use
+  // heldUserSql, whose plain text equality reads "009" as no one; the zero-padded rows here go red if it does.
+  it.each([
+    ['a JSON number', '9', true],
+    ['a string', '"9"', true],
+    ['zero-padded', '"009"', true],
+    ['zero-padded to 18 digits', '"000000000000000009"', true],
+    ['zero-padded to 19 digits', '"0000000000000000009"', false],
+    ['negative', '"-9"', false],
+    ['a decimal', '"9.0"', false],
+    ['with a space', '" 9"', false],
+    ['another user', '90', false],
+  ])('reads a secondaryUserId written as %s the same way', async (_label, secondary, expected) => {
+    await held(`"userId" = 9`);
+    await db.pg.exec(
+      `INSERT INTO "CsamReport" (details) VALUES ('{"secondaryUserId": ${secondary}}')`
+    );
+    expect(await isTwin()).toBe(expected);
+  });
+
+  it('is true for a copy of an image of user 0, named as "00"', async () => {
+    await held(`"userId" = 0`);
+    await db.pg.exec(`INSERT INTO "CsamReport" (details) VALUES ('{"secondaryUserId": "00"}')`);
+    expect(await isTwin()).toBe(true);
+  });
+
+  it('is false for a copy of an image of a negative owner a report names as its subject', async () => {
+    await held(`"userId" = -9`);
+    await db.pg.exec(
+      `INSERT INTO "CsamReport" ("userId", details) VALUES (-9, '{"secondaryUserId": "-9"}')`
+    );
+    expect(await isTwin()).toBe(false);
+  });
+
   it('is true for a copy of an image of a named owner, even under an AiNotVerified block', async () => {
     await held(`"userId" = 9, "blockedFor" = 'AiNotVerified'`);
     await db.pg.exec(`INSERT INTO "CsamReport" ("userId") VALUES (9)`);
