@@ -1,5 +1,5 @@
 import { Parser } from 'htmlparser2';
-import { namesBodyMedia, siteMediumKeys } from '~/server/utils/article-body-media';
+import { namesBodyMedia, servedMediumKey } from '~/server/utils/article-body-media';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import {
   WITHHELD_HREF_ATTRIBUTE,
@@ -209,8 +209,8 @@ export function keepWithheldMedia(
 
 /**
  * The saved body with each stored medium (`img` or `edge-media`) `put` picks put back at the end,
- * unless the saved body already holds one of the same tag naming the same site uuids, or with the
- * same source when it names none.
+ * unless the saved body already holds one of the same tag showing the same image
+ * (`servedMediumKey`), or with the same source when that names none.
  */
 export function appendStoredMedia(
   html: string,
@@ -219,8 +219,8 @@ export function appendStoredMedia(
 ) {
   if (!storedHtml) return html;
   const identity = ({ tag, src }: MediaSlice) => {
-    const keys = siteMediumKeys(tag, src);
-    return `${tag} ${keys.length ? [...keys].sort().join(' ') : `src:${src}`}`;
+    const key = servedMediumKey(tag, src);
+    return `${tag} ${key ?? `src:${src}`}`;
   };
   const present = new Set(mediaSlices(html).map(identity));
   const missing = mediaSlices(storedHtml).filter(

@@ -3,7 +3,7 @@ import type { Selectable } from 'kysely';
 import sanitize from 'sanitize-html';
 import { env as clientEnv } from '~/env/client';
 import { isMinorMatureImage } from '~/server/common/image-visibility';
-import { isCivitaiImageHost } from '~/server/schema/blocks/civitai-image-url';
+import { CIVITAI_IMAGE_HOSTS, isCivitaiImageHost } from '~/server/schema/blocks/civitai-image-url';
 import { keysIn, uuidsIn } from '~/server/services/image-url-ownership';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { isRatingWithinCap } from '~/shared/utils/rating-cap';
@@ -272,12 +272,21 @@ function siteMediumKeptIn(siteKeep: ReadonlySet<string> | undefined) {
   };
 }
 
-/** The site uuids, lower-cased, one `img` or `edge-media` names, as `siteMediumKept` reads them. */
-export function siteMediumKeys(tag: string, src: string) {
-  if (tag === 'img') return siteImageUuids(src);
-  if (tag !== 'edge-media') return [];
-  const uuid = extractCloudflareUuid(src);
-  return uuid ? [uuid.toLowerCase()] : [];
+/**
+ * The uuid, lower-cased, that alone says which image one `img` or `edge-media` shows: an
+ * `edge-media`'s uuid, or the plain `servedUuid` of an `img` on an image CDN host. Undefined for
+ * any other source, which only its exact spelling identifies.
+ */
+export function servedMediumKey(tag: string, src: string) {
+  if (tag === 'edge-media') return extractCloudflareUuid(src)?.toLowerCase();
+  if (tag !== 'img') return undefined;
+  const url = siteImageUrl(src);
+  if (!url || !isImageCdnHost(url.hostname.toLowerCase())) return undefined;
+  return servedUuid(url);
+}
+
+function isImageCdnHost(host: string) {
+  return CIVITAI_IMAGE_HOSTS.some((h) => host === `image.${h}`) || host === configuredImageHost();
 }
 
 /** The uuid-shaped keys a url names, lower-cased, read as `keysIn` reads them. */

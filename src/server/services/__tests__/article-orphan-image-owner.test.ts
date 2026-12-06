@@ -634,6 +634,14 @@ describe('a save from the edit form with a body image listed on a report', () =>
     expect(savedContent()).toContain(img(LISTED.url));
   });
 
+  it.each([
+    ['another host', `https://elsewhere.example/x.png?${LISTED.url}`],
+    ['a storage bucket', `https://any.s3.wasabisys.com/a/${LISTED.url}`],
+  ])('🔴 puts the listed image back when the save names it only on %s', async (_, src) => {
+    await upsert(`${stripped}<img src="${src}" />`);
+    expect(savedContent()).toContain(img(LISTED.url));
+  });
+
   it('does not repeat the listed image when the save holds a variant of it (control)', async () => {
     const variant = `<img src="https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${LISTED.url}/width=450" />`;
     await upsert(`${stripped}${variant}`);
@@ -763,6 +771,15 @@ describe('a save that leaves out a stored site image', () => {
   it("🔴 puts back a stored site image that the moderator's body names only as an edge-media", async () => {
     const asEdgeMedia = `<edge-media url="https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${UNLINKED}/w" type="image"></edge-media>`;
     await saveAs(MODERATOR, true, `<p>edited</p>${img(LINKED.url)}${asEdgeMedia}`);
+    expect(savedContent()).toContain(img(UNLINKED));
+  });
+
+  it.each([
+    ['an app path', `/x/${UNLINKED}`],
+    ['a storage bucket', `https://any.s3.wasabisys.com/a/${UNLINKED}`],
+    ['an encoded path', `https://image.civitai.com/a/${UNLINKED}%2F..%2F/w`],
+  ])("🔴 puts back a stored site image the moderator's body names only in %s", async (_, src) => {
+    await saveAs(MODERATOR, true, `<p>edited</p>${img(LINKED.url)}<img src="${src}" />`);
     expect(savedContent()).toContain(img(UNLINKED));
   });
 
