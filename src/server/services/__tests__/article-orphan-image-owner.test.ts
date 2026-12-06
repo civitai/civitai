@@ -749,6 +749,18 @@ describe('a save that leaves out a stored site image', () => {
     expect(savedContent()?.split(UNLINKED)).toHaveLength(2);
   });
 
+  it("🔴 puts back a stored site image that the moderator's body names only as an edge-media", async () => {
+    const asEdgeMedia = `<edge-media url="https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${UNLINKED}/w" type="image"></edge-media>`;
+    await saveAs(MODERATOR, true, `<p>edited</p>${img(LINKED.url)}${asEdgeMedia}`);
+    expect(savedContent()).toContain(img(UNLINKED));
+  });
+
+  it("🔴 does not repeat a stored site image the moderator's body holds as a variant of it", async () => {
+    const variant = `<img src="https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${UNLINKED}/width=450" />`;
+    await saveAs(MODERATOR, true, `<p>edited</p>${img(LINKED.url)}${variant}`);
+    expect(savedContent()?.split(UNLINKED)).toHaveLength(2);
+  });
+
   it("🔴 keeps a table on a moderator's save that puts an image back", async () => {
     const table = '<table><tbody><tr><td><p>cell</p></td></tr></tbody></table>';
     dbMock.dbWrite.article.findUnique.mockResolvedValue({

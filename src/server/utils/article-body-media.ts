@@ -272,6 +272,14 @@ function siteMediumKeptIn(siteKeep: ReadonlySet<string> | undefined) {
   };
 }
 
+/** The site uuids, lower-cased, one `img` or `edge-media` names, as `siteMediumKept` reads them. */
+export function siteMediumKeys(tag: string, src: string) {
+  if (tag === 'img') return siteImageUuids(src);
+  if (tag !== 'edge-media') return [];
+  const uuid = extractCloudflareUuid(src);
+  return uuid ? [uuid.toLowerCase()] : [];
+}
+
 /** The uuid-shaped keys a url names, lower-cased, read as `keysIn` reads them. */
 function uuidKeysIn(url: string) {
   const keys = [...uuidsIn(url.toLowerCase()), ...keysIn(url)].filter(isUUID);
