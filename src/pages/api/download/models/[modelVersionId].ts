@@ -278,7 +278,6 @@ export function createModelDownloadHandler(
           const downloads = await resolveUsageLimit('downloads.daily', user);
           const count = downloads.applies ? await downloadLimiter.getCount(userKey) : undefined;
           if (count !== undefined && count > downloads.limit) {
-            const message = `We've noticed an unusual amount of downloading from your account. Contact support@civitai.com or come back later.`;
             // The whole window: the counter is re-seeded from the last 24 hours' downloads each
             // hour, so its own expiry would send the caller back into another refusal.
             const rateLimit = usageLimitMeta('downloads.daily', DOWNLOAD_WINDOW_SECONDS, {
@@ -286,9 +285,17 @@ export function createModelDownloadHandler(
               used: count,
               windowSeconds: DOWNLOAD_WINDOW_SECONDS,
             });
-            if (!isBrowser) return sendRestRateLimited(res, message, rateLimit);
+            if (!isBrowser)
+              return sendRestRateLimited(
+                res,
+                `We've noticed an unusual amount of downloading from your account. Contact support@civitai.com or come back later.`,
+                rateLimit
+              );
             res.setHeader('Retry-After', String(rateLimit.retryAfterSeconds));
-            return errorResponse(429, message);
+            return errorResponse(
+              429,
+              `We've noticed an unusual amount of downloading from your account. Contact support@civitai.com or come back later.`
+            );
           }
         }
 
