@@ -228,10 +228,11 @@ type Metrics struct {
 	// (FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE), oauth-key (FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY). Seeded on the
 	// images route for every port and outcome.
 	V1ImagesKeyPort *prometheus.CounterVec
-	// V1UnknownKey counts the public v1 requests whose API key the primary has no ApiKey row for
-	// (auth.UnknownKey), by outcome (feed_go_v1_unknown_key_total: endpoint, outcome:
-	// V1UnknownKeyOutcomes): answered signed out, handed back for a session cookie, or handed back with
-	// FEED_GO_V1_ANSWER_UNKNOWN_KEY off. Seeded on the three v1 routes for every outcome.
+	// V1UnknownKey counts the public v1 and site-search requests whose API key the primary has no ApiKey
+	// row for (auth.UnknownKey), by outcome (feed_go_v1_unknown_key_total: endpoint, outcome:
+	// V1UnknownKeyOutcomes): answered signed out, handed back for a session cookie (v1 only), or handed
+	// back with the route's switch off (FEED_GO_V1_ANSWER_UNKNOWN_KEY, FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY).
+	// Seeded on the three v1 routes for every outcome, and on site-search for signed-out and off.
 	V1UnknownKey *prometheus.CounterVec
 	// V1ModelsListSession counts the public `GET /api/v1/models` requests whose session cookie
 	// V1ListAnonSessions read, by what the cookie resolved to (feed_go_v1_models_list_session_total:
@@ -543,7 +544,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, []string{EndpointLabel, "port", "outcome"}),
 		V1UnknownKey: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_unknown_key_total",
-			Help: "Public GET /api/v1/images, /api/v1/models and /api/v1/models/{id} requests whose API key (Authorization header or token query value) has no ApiKey row on the primary (a principal-cache miss filled with FEED_GO_BEARER_KEY_MISS_FILL that found none), by outcome: signed-out (FEED_GO_V1_ANSWER_UNKNOWN_KEY on: decided as signed out, as Node answers it), cookie (on: a token query value sent with a session cookie, which may be the webhook token: handed back v1-unknown-key-cookie), off (the switch off: handed back under its usual reason). Counted whatever the outcome.",
+			Help: "Public GET /api/v1/images, /api/v1/models and /api/v1/models/{id} requests, and public POST /api/search/* requests (feed_endpoint site-search), whose API key (Authorization header, or on the v1 routes a token query value) has no ApiKey row on the primary (a principal-cache miss filled with FEED_GO_BEARER_KEY_MISS_FILL that found none), by outcome: signed-out (the route's switch on, FEED_GO_V1_ANSWER_UNKNOWN_KEY or FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY: decided as signed out, as Node answers it), cookie (v1 only, on: a token query value sent with a session cookie, which may be the webhook token: handed back v1-unknown-key-cookie), off (the switch off: handed back under its usual reason). Counted whatever the outcome.",
 		}, []string{EndpointLabel, "outcome"}),
 		V1ModelsListSession: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_models_list_session_total",
@@ -752,6 +753,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		for _, o := range V1UnknownKeyOutcomes {
 			m.V1UnknownKey.WithLabelValues(e, o)
 		}
+	}
+	// Site search hands back every `?token=` unread, so its unknown key is never a cookie case.
+	for _, o := range []string{V1UnknownKeySignedOut, V1UnknownKeyOff} {
+		m.V1UnknownKey.WithLabelValues(EndpointSearch, o)
 	}
 	for _, c := range V1ModelsListSessionClasses {
 		m.V1ModelsListSession.WithLabelValues(EndpointV1Models, c)

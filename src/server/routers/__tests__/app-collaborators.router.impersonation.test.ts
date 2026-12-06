@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { appCollaboratorsRouter } from '../app-collaborators.router';
 
@@ -40,6 +41,32 @@ describe.each([
     call: (c: ReturnType<typeof caller>) =>
       c.respondToInvite({ appListingId: LISTING, accept: false }),
     firstRead: () => dbMock.dbRead.appListing.findUnique,
+  },
+  {
+    name: 'remove',
+    message: COLLABORATORS,
+    call: (c: ReturnType<typeof caller>) => c.remove({ appListingId: LISTING, targetUserId: 7 }),
+    firstRead: () => dbMock.dbRead.appListing.findUnique,
+  },
+  {
+    name: 'leave',
+    message: COLLABORATORS,
+    call: (c: ReturnType<typeof caller>) => c.leave({ appListingId: LISTING }),
+    firstRead: () => dbMock.dbRead.appListing.findUnique,
+  },
+  {
+    name: 'setDisplayed',
+    message: COLLABORATORS,
+    call: (c: ReturnType<typeof caller>) =>
+      c.setDisplayed({ appListingId: LISTING, displayed: false }),
+    firstRead: () => dbMock.dbRead.appListing.findUnique,
+  },
+  {
+    // Neutral wording: the recipient declines through this proc too, where "transferred" misleads.
+    name: 'cancelTransfer',
+    message: ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
+    call: (c: ReturnType<typeof caller>) => c.cancelTransfer({ transferId: 'tr_1' }),
+    firstRead: () => dbMock.dbWrite.appOwnershipTransfer.findUnique,
   },
   {
     name: 'initiateTransfer',

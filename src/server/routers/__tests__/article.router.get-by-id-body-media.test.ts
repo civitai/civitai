@@ -10,7 +10,8 @@ import type * as FileService from '~/server/services/file.service';
 /**
  * article.getById body media: whoever is not the owner or a moderator gets no uuid of a body image
  * that is unscanned, blocked, awaiting review or a violation, nor of a video with no linked row; csam-held media is withheld from its
- * owner too. A servable image above the viewer's level still comes back, for the page to blur.
+ * owner too, and media with no row linked to the article from the owner and moderators as well. A
+ * servable image above the viewer's level still comes back, for the page to blur.
  */
 
 vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => ({
@@ -184,21 +185,21 @@ describe('article.getById body media', () => {
     async (_, user) => {
       const sent = await getById(user);
 
-      for (const id of [OTHERS_ROW, OTHERS_LINKED, OTHERS_SPLIT.slice(20)])
+      // Changed in civitai/civitai#11366.
+      for (const id of [OTHERS_ROW, OTHERS_LINKED, OTHERS_SPLIT.slice(20), ROWLESS])
         expect(sent(id)).toBe(false);
-      // Content with no row at all is served as before.
-      expect(sent(ROWLESS)).toBe(true);
     }
   );
 
-  it('🔴 the owner gets their own unscanned and violation media, but not blocked or csam-held', async () => {
+  it('🔴 the owner gets their own unscanned and violation media, but not blocked, csam-held or unlinked', async () => {
     const sent = await getById(owner);
 
-    for (const id of [SERVABLE, ABOVE_LEVEL, PENDING, VIOLATION, UNLINKED, OTHERS_ROW, ROWLESS])
-      expect(sent(id)).toBe(true);
+    for (const id of [SERVABLE, ABOVE_LEVEL, PENDING, VIOLATION]) expect(sent(id)).toBe(true);
     // A block refuses its owner the media (`ownerMediaAllowed`).
     expect(sent(BLOCKED)).toBe(false);
     expect(sent(CSAM_HELD)).toBe(false);
+    // Changed in civitai/civitai#11366.
+    for (const id of [UNLINKED, OTHERS_ROW, ROWLESS]) expect(sent(id)).toBe(false);
   });
 
   it('🔴 the owner gets only that a body image is held for review, not why', async () => {
@@ -215,9 +216,11 @@ describe('article.getById body media', () => {
     expect(held?.needsReview).toBe('poi');
   });
 
-  it('a moderator gets all of it', async () => {
+  it('a moderator gets every linked medium, and nothing unlinked', async () => {
     const sent = await getById(moderator);
 
-    for (const id of [...ALL, UNLINKED, 'legacy-key']) expect(sent(id)).toBe(true);
+    for (const id of ALL) expect(sent(id)).toBe(true);
+    // Changed in civitai/civitai#11366.
+    for (const id of [UNLINKED, 'legacy-key', OTHERS_ROW, ROWLESS]) expect(sent(id)).toBe(false);
   });
 });

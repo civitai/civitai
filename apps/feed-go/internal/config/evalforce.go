@@ -105,6 +105,7 @@ var evalIndependent = []string{
 	"ValidateOwnList",       // sibling serve switches
 	"ValidateMisses",        // FEED_GO_COMPUTE_MISSES, which eval mode leaves as set (replica reads)
 	"ValidateV1ImagesInput", // images input switch pairs (tags, date cursor, other methods)
+	"ValidateUnknownKey",    // SiteSearch: bearer auth and the route's credential switch (the miss fill only makes it act)
 }
 
 func v1Switch(mc *V1Models, f func(*V1Models) *bool) *bool {

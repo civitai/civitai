@@ -1,11 +1,13 @@
 import type { DB } from '@civitai/db-schema/kysely';
 import type { Selectable } from 'kysely';
 import sanitize from 'sanitize-html';
+import { env as clientEnv } from '~/env/client';
 import { isMinorMatureImage } from '~/server/common/image-visibility';
+import { isCivitaiImageHost } from '~/server/schema/blocks/civitai-image-url';
 import { keysIn, uuidsIn } from '~/server/services/image-url-ownership';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { isRatingWithinCap } from '~/shared/utils/rating-cap';
-import { extractCloudflareUuid } from '~/utils/article-helpers';
+import { extractCloudflareUuid, isValidCivitaiImageUrl } from '~/utils/article-helpers';
 import { isUUID } from '~/utils/string-helpers';
 
 export type ArticleBodyImageState = Pick<
@@ -79,27 +81,30 @@ function bodyMediaMatcher(uuids: readonly string[]) {
 
 /**
  * Drops every `img` and `edge-media` whose source names a `withheld` uuid and, given `keep`, every
- * one whose uuid is not in it, including one with no uuid. `keepEdgeMedia` does the same for
- * `edge-media` alone, which only ever holds site media; one with no uuid is always dropped. A link
- * naming a withheld uuid loses its href.
+ * one whose uuid is not in it, including one with no uuid. `keepSiteMedia` drops site media naming
+ * a uuid not in it: an `img` whose source is on a site host (`siteImageUuids`), and any
+ * `edge-media`, which only ever holds site media (one with no uuid is always dropped). An `img` from
+ * another host is left. A link naming a withheld uuid loses its href.
  */
 export function removeBodyMedia(
   html: string,
   {
     keep,
-    keepEdgeMedia = keep,
+    keepSiteMedia = keep,
     withheld,
   }: {
     keep?: ReadonlySet<string>;
-    keepEdgeMedia?: ReadonlySet<string>;
+    keepSiteMedia?: ReadonlySet<string>;
     withheld: readonly string[];
   }
 ) {
   const held = withheld.filter(Boolean).map((uuid) => uuid.toLowerCase());
   if (!html || !/<(img|edge-media|a)\b/i.test(html)) return html;
-  if (!keep && !held.length && edgeMediaAllKept(html, keepEdgeMedia)) return html;
+  const siteKeep = keepSiteMedia && siteKeepSet(keepSiteMedia);
+  if (!keep && !held.length && siteMediaAllKept(html, siteKeep)) return html;
   const namesWithheld = bodyMediaMatcher(held);
   const kept = (uuid: string | null | undefined, set = keep) => !set || set.has(uuid ?? '');
+  const siteMediumShown = siteMediumKeptIn(siteKeep);
   return sanitize(html, {
     allowedTags: false,
     allowedAttributes: false,
@@ -112,12 +117,13 @@ export function removeBodyMedia(
     exclusiveFilter: (frame) => {
       if (frame.tag === 'img') {
         const src = frame.attribs.src ?? '';
-        return !kept(extractCloudflareUuid(src)) || namesWithheld(src);
+        return (
+          !kept(extractCloudflareUuid(src)) || !siteMediumShown('img', src) || namesWithheld(src)
+        );
       }
       if (frame.tag === 'edge-media') {
         const url = frame.attribs.url ?? '';
-        const uuid = extractCloudflareUuid(url);
-        return !uuid || !kept(uuid, keepEdgeMedia) || namesWithheld(url);
+        return !siteMediumShown('edge-media', url) || namesWithheld(url);
       }
       return false;
     },
@@ -134,26 +140,150 @@ export function removeBodyMedia(
 const EDGE_MEDIA_TAG = /<edge-media\b[^>]*>/gi;
 const URL_ATTRIBUTE = /\burl\s*=/gi;
 const BARE_UUID_URL = /\surl="([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/i;
+const IMG_TAG = /<img\b[^>]*>/gi;
+const SRC_ATTRIBUTE = /\bsrc\s*=/gi;
+const PLAIN_SRC = /\ssrc="([^"<>&]*)"/i;
 
 /**
- * Whether every `edge-media` plainly names one bare uuid that `keepEdgeMedia` (if given) holds, so
+ * Whether every `edge-media` plainly names one bare uuid that `siteKeep` (lower-case, if given)
+ * holds, and, given `siteKeep`, every `img` plainly names one source whose site uuids it holds, so
  * the parse can be skipped. Anything it cannot read that way answers false and gets the full parse.
  */
-function edgeMediaAllKept(html: string, keepEdgeMedia: ReadonlySet<string> | undefined) {
+function siteMediaAllKept(html: string, siteKeep: ReadonlySet<string> | undefined) {
   for (const [tag] of html.matchAll(EDGE_MEDIA_TAG)) {
     const uuid = BARE_UUID_URL.exec(tag)?.[1];
     if (!uuid || tag.match(URL_ATTRIBUTE)?.length !== 1) return false;
-    if (keepEdgeMedia && !keepEdgeMedia.has(uuid)) return false;
+    if (siteKeep && !siteKeep.has(uuid.toLowerCase())) return false;
+  }
+  if (!siteKeep) return true;
+  for (const [tag] of html.matchAll(IMG_TAG)) {
+    const src = PLAIN_SRC.exec(tag)?.[1];
+    if (src === undefined || tag.match(SRC_ATTRIBUTE)?.length !== 1) return false;
+    if (!siteImageUuids(src).every((uuid) => siteKeep.has(uuid))) return false;
   }
   return true;
+}
+
+/** The hosts serving site images: those `isValidCivitaiImageUrl` names, and each site domain's. */
+function isSiteImageHost(url: URL) {
+  const host = url.hostname;
+  return (
+    isValidCivitaiImageUrl(url.href) || isCivitaiImageHost(host) || host === configuredImageHost()
+  );
+}
+
+function configuredImageHost() {
+  try {
+    return new URL(clientEnv.NEXT_PUBLIC_IMAGE_LOCATION).hostname.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The url's path, then each percent-decoding of it that reads differently (a bounded number);
+ * undefined when a decoding fails, as a lenient decoder could read the rest another way.
+ */
+function pathForms(url: URL) {
+  const forms = [url.pathname];
+  for (let pass = 0; pass < 8; pass++) {
+    let next: string;
+    try {
+      next = decodeURIComponent(forms[forms.length - 1]);
+    } catch {
+      return undefined;
+    }
+    if (next === forms[forms.length - 1]) break;
+    forms.push(next);
+  }
+  return forms;
+}
+
+/** A separator a decoding hop could read: an encoded slash, or a backslash in any form. */
+const SEPARATOR_HIDDEN = /%2f|%5c|\\/i;
+const DOT_SEGMENT = /(^|\/)\.{1,2}(\/|$)/;
+/** The second segment of an absolute path, as the request names it: empty segments count. */
+const secondSegment = (path: string) => {
+  const [, first, second] = path.split('/');
+  return first ? second : undefined;
+};
+
+/**
+ * The uuid the CDN serves for `url` (`/<account>/<uuid>/...`), lower-cased: only when its path reads
+ * the same raw and decoded, and no form of it hides a separator or gains a dot segment by decoding,
+ * so no decoding hop can name another.
+ */
+function servedUuid(url: URL) {
+  const forms = pathForms(url);
+  if (!forms) return undefined;
+  if (forms.some((form) => SEPARATOR_HIDDEN.test(form) || DOT_SEGMENT.test(form))) return undefined;
+  const raw = secondSegment(forms[0]);
+  if (!raw || !isUUID(raw) || secondSegment(forms[forms.length - 1]) !== raw) return undefined;
+  return raw.toLowerCase();
+}
+
+/**
+ * The uuids, lower-cased, an `img` source names when the browser would fetch it from a site host,
+ * resolved against the site as a relative source is: the uuid served (`servedUuid`) alone when it
+ * is plain, otherwise every uuid the source names, read as `keysIn` reads a key, however the url
+ * spells it. None for another host.
+ */
+export function siteImageUuids(src: string) {
+  const url = siteImageUrl(src);
+  if (!url) return [];
+  const served = servedUuid(url);
+  return served ? [served] : uuidKeysIn(src);
+}
+
+/** `src` resolved as the browser resolves it, when that is on a site image host. */
+function siteImageUrl(src: string) {
+  let url: URL;
+  try {
+    url = new URL(src, 'https://civitai.com');
+  } catch {
+    return undefined;
+  }
+  // A host with a trailing dot names the same host.
+  url.hostname = url.hostname.replace(/\.+$/, '');
+  return isSiteImageHost(url) ? url : undefined;
+}
+
+/** `keepSiteMedia` as `removeBodyMedia` matches it: each url, and the uuids it names, lower-cased. */
+function siteKeepSet(keepSiteMedia: ReadonlySet<string>) {
+  return new Set([...keepSiteMedia].flatMap((url) => [url.toLowerCase(), ...uuidKeysIn(url)]));
+}
+
+/**
+ * Whether `removeBodyMedia` keeps one `img` or `edge-media` for a viewer whose kept site media is
+ * `keepSiteMedia` (urls): an `img` on another host, or whose site uuids are all kept; an
+ * `edge-media` whose uuid is kept. Anything else is left.
+ */
+export function siteMediumKept(keepSiteMedia: ReadonlySet<string>) {
+  return siteMediumKeptIn(siteKeepSet(keepSiteMedia));
+}
+
+function siteMediumKeptIn(siteKeep: ReadonlySet<string> | undefined) {
+  const siteKept = (uuid: string) => !siteKeep || siteKeep.has(uuid.toLowerCase());
+  return (tag: string, src: string) => {
+    if (tag === 'img') return !siteKeep || siteImageUuids(src).every(siteKept);
+    if (tag !== 'edge-media') return true;
+    const uuid = extractCloudflareUuid(src);
+    return !!uuid && siteKept(uuid);
+  };
+}
+
+/** The uuid-shaped keys a url names, lower-cased, read as `keysIn` reads them. */
+function uuidKeysIn(url: string) {
+  const keys = [...uuidsIn(url.toLowerCase()), ...keysIn(url)].filter(isUUID);
+  return [...new Set(keys.map((key) => key.toLowerCase()))];
 }
 
 /**
  * The body a reader who is neither its owner nor a moderator is served, and the body images it
  * keeps: servable ones not in `hiddenIds` (the report-listed images this reader may not see).
- * Media naming a uuid in `rowUrls` (urls that have an `Image` row) that is not one of `bodyImages`
- * leaves the body too, and so does a body image not owned by `ownerId`; media whose uuid has no row
- * at all is left as stored.
+ * Site media whose uuid is not a kept body image leaves the body, and so does media naming a uuid
+ * in `rowUrls` (urls that have an `Image` row) that is not one of `bodyImages` however its source
+ * spells it, and a body image not owned by `ownerId`.
  */
 export function readerArticleBody<
   T extends ArticleBodyImageState & { id: number; userId?: number; minor: boolean | null }
@@ -178,7 +308,7 @@ export function readerArticleBody<
     kept,
     content: removeBodyMedia(content, {
       withheld,
-      keepEdgeMedia: new Set(kept.map((image) => image.url)),
+      keepSiteMedia: new Set(kept.map((image) => image.url)),
     }),
   };
 }
