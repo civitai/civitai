@@ -7,7 +7,10 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { IMAGE_WRITE_TABLES_SQL, withholdImageSql } from '~/__tests__/pglite-image-writes';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
-import { ownerSelfFlagHeldSql } from '@civitai/shared/minor-review-activity';
+import {
+  minorFlagHeldOnLiftSql,
+  ownerSelfFlagHeldSql,
+} from '@civitai/shared/minor-review-activity';
 import { getUsageLimitDef } from '~/shared/constants/usage-limits';
 
 // Policy: an owner may flag their own image as showing a minor and ask a moderator to review the
@@ -527,10 +530,11 @@ describe('an unblock out of the minor queue, end to end', () => {
       activity: string;
       details: unknown;
     }>(
-      `SELECT "entityId", activity, details FROM "ModActivity" WHERE "userId" = 5 ORDER BY "entityId"`
+      `SELECT "entityId", activity, details FROM "ModActivity" WHERE "userId" = 5 ORDER BY "entityId", activity`
     );
     expect(rows).toEqual([
-      { entityId: IMAGE, activity: 'review', details: { queue: 'minor', minor: true } },
+      { entityId: IMAGE, activity: 'minorQueueAccept', details: { minor: true } },
+      { entityId: IMAGE, activity: 'review', details: { queue: 'minor' } },
       { entityId: OTHER_QUEUE_IMAGE, activity: 'review', details: null },
     ]);
     expect(await image()).toEqual({ minor: true, needsReview: null });
@@ -563,11 +567,18 @@ describe('an unblock out of the minor queue, end to end', () => {
     expect(await image()).toEqual({ minor: true, needsReview: 'minor' });
     await unblock([IMAGE], true);
     expect(await image()).toEqual({ minor: false, needsReview: null });
-    // The ruling records that it cleared the flag, so a later model lift does not read it as kept.
-    expect((await log()).find((row) => row.activity === 'review')?.details).toEqual({
-      queue: 'minor',
-      minor: false,
+    // The clear releases the owner's flag, as Mod Studio's does: once a model sync sets `minor`
+    // again, neither a model lift nor a plain unblock reads the owner's flag as standing.
+    expect((await log()).find((row) => row.activity === 'clearMinor')).toMatchObject({
+      userId: 5,
+      details: { minor: false },
     });
+    await holder.db.exec(`UPDATE "Image" SET minor = TRUE WHERE id = ${IMAGE}`);
+    const { rows } = await holder.db.query<{ owner: boolean; lift: boolean }>(
+      `SELECT ${ownerSelfFlagHeldSql('i')} AS owner, ${minorFlagHeldOnLiftSql('i')} AS lift
+       FROM "Image" i WHERE id = ${IMAGE}`
+    );
+    expect(rows[0]).toEqual({ owner: false, lift: false });
   });
 
   // Decision: the restore and its minor-queue ruling row commit together, like the toggle below. A

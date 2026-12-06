@@ -207,8 +207,8 @@ const OWNER_RESTORED = 911; // its owner's own minor:true, then an unblock out o
 // No owner flag: a scan or the model sync set these, and a moderator then ruled on the image.
 const MOD_KEPT = 912; // the minor queue's accept that kept it
 const MOD_SET = 913; // a moderator's own minor:true
-const MOD_RESTORED = 914; // an unblock out of the minor queue, from before it recorded the outcome
-const MOD_RESTORE_CLEARED = 917; // an unblock out of the minor queue that cleared the flag
+const MOD_RESTORED = 914; // the main app's unblock out of the minor queue that kept it
+const MOD_KEPT_THEN_RESTORE_CLEARED = 917; // a kept accept, then an unblock that cleared the flag
 const MOD_ACCEPT_CLEARED = 918; // a minor-queue accept that left the flag off
 const MOD_KEPT_THEN_CLEARED = 915; // a kept accept, then a moderator's minor:false
 const MOD_CLEARED_THEN_KEPT = 916; // the minor queue's clear, then a kept accept
@@ -241,7 +241,7 @@ async function galleryAfterUpdate(minor: boolean) {
         (${OWNER_CLEARED}, 'key-j', NULL, $1, 1), (${OWNER_RESTORED}, 'key-l', NULL, $1, 1),
         (${MOD_KEPT}, 'key-m', NULL, $1, 1), (${MOD_SET}, 'key-n', NULL, $1, 1),
         (${MOD_RESTORED}, 'key-o', NULL, $1, 3), (${MOD_KEPT_THEN_CLEARED}, 'key-p', NULL, $1, 1),
-        (${MOD_CLEARED_THEN_KEPT}, 'key-q', NULL, $1, 1), (${MOD_RESTORE_CLEARED}, 'key-r', NULL, $1, 1),
+        (${MOD_CLEARED_THEN_KEPT}, 'key-q', NULL, $1, 1), (${MOD_KEPT_THEN_RESTORE_CLEARED}, 'key-r', NULL, $1, 1),
         (${MOD_ACCEPT_CLEARED}, 'key-s', NULL, $1, 1)`,
       [minor]
     );
@@ -269,11 +269,14 @@ async function galleryAfterUpdate(minor: boolean) {
         ('image', ${MOD_KEPT}, 'minorQueueAccept', NULL, '2026-01-02'),
         ('image', ${MOD_SET}, 'minor:true', NULL, '2026-01-02'),
         ('image', ${MOD_RESTORED}, 'review', '{"queue":"minor"}', '2026-01-02'),
+        ('image', ${MOD_RESTORED}, 'minorQueueAccept', '{"minor":true}', '2026-01-02'),
         ('image', ${MOD_KEPT_THEN_CLEARED}, 'minorQueueAccept', NULL, '2026-01-01'),
         ('image', ${MOD_KEPT_THEN_CLEARED}, 'minor:false', NULL, '2026-01-02'),
         ('image', ${MOD_CLEARED_THEN_KEPT}, 'clearMinor', NULL, '2026-01-01'),
         ('image', ${MOD_CLEARED_THEN_KEPT}, 'minorQueueAccept', NULL, '2026-01-02'),
-        ('image', ${MOD_RESTORE_CLEARED}, 'review', '{"queue":"minor","minor":false}', '2026-01-02'),
+        ('image', ${MOD_KEPT_THEN_RESTORE_CLEARED}, 'minorQueueAccept', '{"minor":true}', '2026-01-01'),
+        ('image', ${MOD_KEPT_THEN_RESTORE_CLEARED}, 'review', '{"queue":"minor"}', '2026-01-02'),
+        ('image', ${MOD_KEPT_THEN_RESTORE_CLEARED}, 'clearMinor', '{"minor":false}', '2026-01-02'),
         ('image', ${MOD_ACCEPT_CLEARED}, 'minorQueueAccept', '{"minor":false}', '2026-01-02');
     `);
     // Off the gallery, on another post.
@@ -487,7 +490,7 @@ describe('applyModelFlagSideEffects — a gallery image withheld from moderators
       [MOD_RESTORED]: true,
       [MOD_KEPT_THEN_CLEARED]: false,
       [MOD_CLEARED_THEN_KEPT]: true,
-      [MOD_RESTORE_CLEARED]: false,
+      [MOD_KEPT_THEN_RESTORE_CLEARED]: false,
       [MOD_ACCEPT_CLEARED]: false,
     });
   });
@@ -512,7 +515,7 @@ describe('applyModelFlagSideEffects — a gallery image withheld from moderators
       [MOD_RESTORED]: true,
       [MOD_KEPT_THEN_CLEARED]: true,
       [MOD_CLEARED_THEN_KEPT]: true,
-      [MOD_RESTORE_CLEARED]: true,
+      [MOD_KEPT_THEN_RESTORE_CLEARED]: true,
       [MOD_ACCEPT_CLEARED]: true,
     });
   });

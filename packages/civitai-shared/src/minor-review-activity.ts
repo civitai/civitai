@@ -11,8 +11,7 @@ export const MINOR_CLEARED_ACTIVITY = 'clearMinor';
 export const MINOR_RULED_ACTIVITIES = [MINOR_KEPT_ACTIVITY, MINOR_CLEARED_ACTIVITY] as const;
 /** The minor queue's `needsReview` key. */
 export const MINOR_REVIEW_QUEUE = 'minor';
-/** `details` on the `review` row the main app's unblock writes for an image restored out of the minor
- *  queue, with `minor`: whether the flag is still on after it. */
+/** `details` on the `review` row the main app's unblock writes for an image restored out of the minor queue. */
 export const MINOR_QUEUE_REVIEW_DETAILS = { queue: MINOR_REVIEW_QUEUE };
 /** An image's owner flagged their own image as showing a minor. */
 export const OWNER_MINOR_FLAG_ACTIVITY = 'minor:true';
@@ -26,9 +25,8 @@ export const notOwnerWrittenSql = (alias: string) =>
 
 /**
  * SQL: the ModActivity row aliased `alias` is a moderator's ruling that let the image's minor flag go:
- * the minor queue's clear or a moderator's own `minor:false`. A ruling that kept the flag (a kept
- * accept, a moderator's `minor:true`, an unblock out of the minor queue, whose row does not say
- * whether it cleared) releases nothing: the moderator clears the flag explicitly.
+ * the minor queue's clear (Mod Studio's accept or the main app's unblock) or a moderator's own
+ * `minor:false`. A ruling that kept the flag releases nothing: the moderator clears it explicitly.
  */
 const minorReleasedSql = (alias: string) => `(
   ${alias}.activity = '${MINOR_CLEARED_ACTIVITY}'
@@ -49,16 +47,13 @@ export const minorRuledSql = (alias: string) => `(
 
 /**
  * SQL: the ModActivity row aliased `alias` is a moderator's ruling that left the minor flag on: a
- * moderator's own `minor:true`, or a minor-queue accept or unblock whose `details.minor` is not false.
- * A row with no `details.minor` (written before it was recorded) is read as kept.
+ * moderator's own `minor:true`, or a minor-queue accept (Mod Studio's, or the main app's unblock) whose
+ * `details.minor` is not false. One with no `details.minor` (written before it was recorded) is read
+ * as kept.
  */
 const minorKeptSql = (alias: string) => `(
   (${alias}.activity = '${OWNER_MINOR_FLAG_ACTIVITY}' AND ${notOwnerWrittenSql(alias)})
-  OR (
-    (${alias}.activity = '${MINOR_KEPT_ACTIVITY}'
-      OR (${alias}.activity = 'review' AND ${alias}.details->>'queue' = '${MINOR_REVIEW_QUEUE}'))
-    AND ${alias}.details->>'minor' IS DISTINCT FROM 'false'
-  )
+  OR (${alias}.activity = '${MINOR_KEPT_ACTIVITY}' AND ${alias}.details->>'minor' IS DISTINCT FROM 'false')
 )`;
 
 /** SQL: the image aliased `imageAlias` is flagged minor, and a ModActivity row `held` on it matching

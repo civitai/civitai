@@ -49,6 +49,8 @@ import { mirrorBlockedHashesSql, NEWEST_BLOCKLIST_ROW_SQL } from '@civitai/share
 import { randomUUID } from 'crypto';
 import { chunk, isEqual, uniq, uniqBy } from 'lodash-es';
 import {
+  MINOR_CLEARED_ACTIVITY,
+  MINOR_KEPT_ACTIVITY,
   MINOR_QUEUE_REVIEW_DETAILS,
   MINOR_REVIEW_QUEUE,
   ownerSelfFlagUnruledSql,
@@ -1516,8 +1518,9 @@ export async function handleUnblockImages({
       const settled = await Promise.allSettled(
         Object.entries(grouped).map(([needsReview, groupedIds]) => {
           // A restore out of the minor queue is a ruling on the flag, which the owner minor cooldown
-          // and a model lift read. Logged in the statement that writes the flag, stamped after the
-          // row lock, so it orders against an owner's flag by when each was written.
+          // and a model lift read: logged, like Mod Studio's accept, as `review` (restored rows only)
+          // and as clearMinor or minorQueueAccept by what it did to the flag. In the statement that
+          // writes the flag, stamped after the row lock, so it orders against an owner's flag.
           const logsMinorRuling = !!moderatorId && needsReview === MINOR_REVIEW_QUEUE;
           return dbWrite.$queryRaw<
             { id: number; keptBlocked: boolean; ruleBlocked: boolean; ruleReason: string | null }[]
@@ -1548,17 +1551,24 @@ export async function handleUnblockImages({
             }
           RETURNING id, ${liftKeptBlockedSql} AS "keptBlocked",
             ${liftAppliedRuleBlockSql} AS "ruleBlocked", "metadata"->>'ruleReason' AS "ruleReason",
-            minor
+            minor,
+            -- A subquery in RETURNING reads the statement's snapshot: the value this update replaced.
+            (SELECT pre.minor FROM "Image" pre WHERE pre.id = "Image".id) AS "wasMinor"
           )${
             logsMinorRuling
-              ? Prisma.sql`, logged AS (
+              ? Prisma.sql`, reviewed AS (
             INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details, "createdAt")
             SELECT ${moderatorId}, 'image', 'review', id,
-              ${JSON.stringify(
-                MINOR_QUEUE_REVIEW_DETAILS
-              )}::jsonb || jsonb_build_object('minor', minor),
-              clock_timestamp()
+              ${JSON.stringify(MINOR_QUEUE_REVIEW_DETAILS)}::jsonb, clock_timestamp()
             FROM written WHERE NOT "keptBlocked"
+            ON CONFLICT DO NOTHING
+          ), ruled AS (
+            INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details, "createdAt")
+            SELECT ${moderatorId}, 'image',
+              CASE WHEN "wasMinor" AND NOT minor THEN ${MINOR_CLEARED_ACTIVITY}::text
+                ELSE ${MINOR_KEPT_ACTIVITY}::text END,
+              id, jsonb_build_object('minor', minor), clock_timestamp()
+            FROM written
             ON CONFLICT DO NOTHING
           )`
               : Prisma.empty
