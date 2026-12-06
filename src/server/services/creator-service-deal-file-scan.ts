@@ -145,7 +145,7 @@ const TERMINAL = new Set(['succeeded', 'failed', 'expired', 'canceled']);
  */
 export function readFinalScan(
   workflow: { status?: string | null; steps?: unknown[] | null },
-  { video = false }: { video?: boolean } = {}
+  { notAModel = false }: { notAModel?: boolean } = {}
 ) {
   const steps = (workflow.steps ?? []) as ScanStep[];
   const clam = steps.find((step) => step.$type === 'modelClamScan')?.output;
@@ -157,15 +157,16 @@ export function readFinalScan(
   // A file a scanner could not fully read is not cleared, and scanning it again reads no more.
   const clamStatus = clam?.status?.toLowerCase();
   if (clamStatus === 'encrypted' || clamStatus === 'limitsexceeded') return 'Failed';
-  // A pickle scan reads a model's code; a video has none, so its parse error says nothing about it.
+  // A pickle scan reads a model's code; a video or a text document has none, so its parse error
+  // says nothing about it.
   const pickleParseError = pickle?.status?.toLowerCase() === 'parseerror';
-  if (pickleParseError && !video) return 'Failed';
+  if (pickleParseError && !notAModel) return 'Failed';
   if (!TERMINAL.has(workflow.status ?? '')) return 'Running';
   if (workflow.status !== 'succeeded') return 'Retry';
   const pickleClean =
     pickle?.status === 'clean' ||
     !!pickle?.status?.startsWith('skipped') ||
-    (video && pickleParseError);
+    (notAModel && pickleParseError);
   // A virus scan that does not say it read the file has not cleared it.
   const clamClean = clam?.status === 'clean' && clamFilesScanned(clam) > 0;
   return clamClean && pickleClean ? 'Passed' : 'Retry';
@@ -174,7 +175,7 @@ export function readFinalScan(
 /** Fetches and reads a scan workflow; null when the orchestrator did not answer. */
 export async function getFinalScanReading(
   workflowId: string,
-  options: { video?: boolean } = {}
+  options: { notAModel?: boolean } = {}
 ): Promise<FinalScanReading | null> {
   const { data } = await getWorkflow({
     client: internalOrchestratorClient,

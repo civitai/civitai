@@ -459,6 +459,14 @@ async function isTheDocumentItsNamed(name: string, { open }: DocumentBytes) {
   return true;
 }
 
+/**
+ * Whether unpack accepted this Final as a text document. A Final with a text name and no entries (an
+ * image under a text name has one) was unpacked only by passing `isTheDocumentItsNamed`, which read
+ * every byte.
+ */
+export const acceptedAsText = (file: { fileName: string; hasEntries: boolean }) =>
+  TEXT_EXTENSIONS.has(fileExtension(file.fileName)) && !file.hasEntries;
+
 async function finalBytes(file: ClaimedFinal): Promise<DocumentBytes> {
   const source = s3ZipSource(getS3Client(), await getBucket(), file.s3Key, file.size);
   return { open: () => source.readRange(0, file.size) };
@@ -710,17 +718,26 @@ export async function settleMalwareScans({
   };
 
   const waiting = await dbWrite.$queryRaw<
-    { id: number; workflowId: string; stale: boolean; scannedEtag: string | null }[]
+    {
+      id: number;
+      workflowId: string;
+      stale: boolean;
+      scannedEtag: string | null;
+      fileName: string;
+      hasEntries: boolean;
+    }[]
   >`
-    SELECT "id", "malwareScanWorkflowId" AS "workflowId", "scannedEtag",
+    SELECT "id", "malwareScanWorkflowId" AS "workflowId", "scannedEtag", "fileName",
+      EXISTS (SELECT 1 FROM "ServiceDealFileEntry" e WHERE e."fileId" = f."id") AS "hasEntries",
       "malwareScanSubmittedAt" < now() - (${SERVICE_FINAL_SCAN_STALE_MS}::int * interval '1 millisecond') AS "stale"
-    FROM "ServiceDealFile"
+    FROM "ServiceDealFile" f
     WHERE ${WAITING_FOR_MALWARE_SCAN} AND "malwareScanWorkflowId" IS NOT NULL
     ORDER BY "id" LIMIT 50`;
-  for (const { id, workflowId, stale, scannedEtag } of waiting) {
+  for (const file of waiting) {
+    const { id, workflowId, stale } = file;
     if (shouldStop()) return counts;
     const reading = await getFinalScanReading(workflowId, {
-      video: acceptedAsVideo({ scannedEtag }),
+      notAModel: acceptedAsVideo(file) || acceptedAsText(file),
     }).catch((error) => {
       logUnpack(
         'malware scan read failed',
