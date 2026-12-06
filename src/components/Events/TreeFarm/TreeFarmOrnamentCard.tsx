@@ -1,12 +1,14 @@
 import { Text } from '@mantine/core';
 import { Tooltip } from '~/components/MantineOverlays';
-import { IconCheck, IconGift, IconSparkles } from '@tabler/icons-react';
+import { IconCheck, IconClock, IconGift } from '@tabler/icons-react';
 import clsx from 'clsx';
-import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
-import { TIERED, tierStyle } from '~/components/Events/ScoredEvent/EventHatTile';
+import { HatArt } from '~/components/Events/ScoredEvent/HatArt';
+import { TIERED } from '~/components/Events/ScoredEvent/EventHatTile';
+import { EVENT_CARD_SURFACE } from '~/components/Events/ScoredEvent/scored-event.utils';
 import { TREE_FARM_TIER_COLOR, type TreeFarmMyOrnament } from './tree-farm.types';
-import { ornamentTierRank } from './tree-farm.utils';
+import { ornamentFrameStyle, ornamentTierRank } from './tree-farm.utils';
 
+/** An owned ornament, dressed as its shop tile without the price. */
 export function TreeFarmOrnamentCard({
   ornament,
   resetLabel,
@@ -21,46 +23,38 @@ export function TreeFarmOrnamentCard({
     <div
       data-testid="my-ornament"
       className={clsx(
-        'flex flex-col gap-1.5 rounded-lg border-2 border-solid border-gray-3 p-1.5 [--tile-bg:white]',
+        'relative flex flex-col gap-2 rounded-lg border-2 border-solid border-gray-3 p-2 [--tile-bg:white]',
         'dark:border-dark-4 dark:[--tile-bg:var(--mantine-color-dark-6)]',
-        'bg-[var(--tile-bg)]',
+        EVENT_CARD_SURFACE,
         tier > 0 && TIERED
       )}
-      style={tierStyle(tier, TREE_FARM_TIER_COLOR)}
+      style={ornamentFrameStyle(tier)}
     >
-      <div className="relative grid aspect-square w-full place-items-center rounded-md bg-gray-1 dark:bg-dark-7">
-        {ornament.url ? (
-          <EdgeImage
-            src={ornament.url}
-            alt={ornament.name}
-            options={{ height: 192, optimized: true }}
-            className={clsx('h-[62%] w-auto', hungToday && 'opacity-40 grayscale')}
-          />
-        ) : (
+      {ornament.url ? (
+        <HatArt
+          url={ornament.url}
+          color={TREE_FARM_TIER_COLOR}
+          width={192}
+          className={clsx(hungToday && 'opacity-40 grayscale')}
+        />
+      ) : (
+        <div className="grid aspect-square w-full place-items-center rounded-md bg-gray-1 dark:bg-dark-7">
           <IconGift size={32} className="text-dimmed" />
-        )}
-        <Tooltip
-          label={hungToday ? `Hung today, ready again ${resetLabel}` : 'Ready to hang today'}
+        </div>
+      )}
+      <Tooltip label={hungToday ? `Hung today, ready again ${resetLabel}` : 'Ready to hang today'}>
+        <span
+          data-testid="my-ornament-status"
+          aria-label={hungToday ? 'Hung today' : 'Ready'}
+          className={clsx(
+            'absolute right-2 top-2 z-[1] grid size-5 place-items-center rounded-full text-white',
+            hungToday ? 'bg-gray-6' : 'bg-green-7'
+          )}
         >
-          <span
-            data-testid="my-ornament-status"
-            aria-label={hungToday ? 'Hung today' : 'Ready'}
-            className={clsx(
-              'absolute right-1 top-1 flex size-5 items-center justify-center rounded-full',
-              hungToday
-                ? 'bg-gray-6 text-white'
-                : 'bg-yellow-4 text-yellow-9 shadow-[0_0_8px_var(--mantine-color-yellow-4)]'
-            )}
-          >
-            {hungToday ? (
-              <IconCheck size={12} stroke={3} />
-            ) : (
-              <IconSparkles size={12} stroke={2.5} />
-            )}
-          </span>
-        </Tooltip>
-      </div>
-      <Text fw={700} size="xs" truncate title={ornament.name}>
+          {hungToday ? <IconClock size={14} stroke={2.5} /> : <IconCheck size={14} stroke={3} />}
+        </span>
+      </Tooltip>
+      <Text fw={700} size="sm" truncate px={2} title={ornament.name}>
         {ornament.name}
       </Text>
     </div>

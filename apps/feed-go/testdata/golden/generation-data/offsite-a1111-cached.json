@@ -1,0 +1,193 @@
+{
+  "name": "offsite-a1111-cached",
+  "now": "2026-12-05T12:00:00.000Z",
+  "viewer": {
+    "id": 7101,
+    "showNsfw": true,
+    "browsingLevel": 31
+  },
+  "host": "blue.example",
+  "canViewNsfw": true,
+  "music": false,
+  "request": {
+    "input": "{\"json\":{\"id\":5310001,\"authed\":true}}"
+  },
+  "redis": {
+    "packed": {
+      "packed:caches:image-resources:5310001": {
+        "value": {
+          "imageId": 5310001,
+          "resources": [
+            {
+              "imageId": 5310001,
+              "modelVersionId": 61001,
+              "strength": null,
+              "detected": false,
+              "modelId": 51001,
+              "modelName": "SDXL Base",
+              "modelType": "Checkpoint",
+              "versionName": "v1.0",
+              "baseModel": "SDXL 1.0",
+              "poi": false,
+              "minor": false
+            },
+            {
+              "imageId": 5310001,
+              "modelVersionId": 61002,
+              "strength": 80,
+              "detected": false,
+              "modelId": 51002,
+              "modelName": "Sunset Glow",
+              "modelType": "LORA",
+              "versionName": "v2",
+              "baseModel": "SDXL 1.0",
+              "poi": false,
+              "minor": false
+            }
+          ],
+          "cachedAt": {
+            "$date": "2026-12-05T11:30:00.000Z"
+          }
+        },
+        "packed": "3gADp2ltYWdlSWTOAFEGMalyZXNvdXJjZXOS3gALp2ltYWdlSWTOAFEGMa5tb2RlbFZlcnNpb25JZM3uSahzdHJlbmd0aMCoZGV0ZWN0ZWTCp21vZGVsSWTNxzmpbW9kZWxOYW1lqVNEWEwgQmFzZaltb2RlbFR5cGWqQ2hlY2twb2ludKt2ZXJzaW9uTmFtZaR2MS4wqWJhc2VNb2RlbKhTRFhMIDEuMKNwb2nCpW1pbm9ywt4AC6dpbWFnZUlkzgBRBjGubW9kZWxWZXJzaW9uSWTN7kqoc3RyZW5ndGhQqGRldGVjdGVkwqdtb2RlbElkzcc6qW1vZGVsTmFtZatTdW5zZXQgR2xvd6ltb2RlbFR5cGWkTE9SQat2ZXJzaW9uTmFtZaJ2MqliYXNlTW9kZWyoU0RYTCAxLjCjcG9pwqVtaW5vcsKoY2FjaGVkQXTW/2sT9bg="
+      }
+    },
+    "hiddenPrefs": {
+      "key": "packed:user:7101:hidden-prefs",
+      "fields": {
+        "blocked-by-users-2": "kd4AAqJpZM0jjqh1c2VybmFtZah1c2VyOTEwMg=="
+      }
+    }
+  },
+  "blockedBy": [
+    9102
+  ],
+  "statements": [
+    {
+      "name": "visibility",
+      "sql": "\n    SELECT i.id, i.\"userId\", i.\"nsfwLevel\", i.\"postId\", i.ingestion::text AS ingestion,\n      i.\"blockedFor\", NULL::boolean AS \"visibleSignedOut\"\n    FROM \"Image\" i\n    LEFT JOIN \"Post\" p ON p.id = i.\"postId\"\n    WHERE i.id = $1 AND ((i.id)::text NOT IN (SELECT listed.id FROM (\n    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id\n    FROM \"CsamReport\" lr\n    CROSS JOIN LATERAL jsonb_array_elements(\n      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END\n    ) le\n  ) listed\n  WHERE listed.id IS NOT NULL) OR i.\"userId\" = $2) AND (i.\"needsReview\" IS NULL AND (\n    \"i\".\"ingestion\" = $3::\"ImageIngestionStatus\"\n    OR (\n      \"i\".\"nsfwLevelLocked\" = TRUE\n      AND \"i\".\"ingestion\" NOT IN ($4::\"ImageIngestionStatus\",$5::\"ImageIngestionStatus\")\n      AND NOT (\n        \"i\".\"ingestion\" = $6::\"ImageIngestionStatus\"\n        AND (\n          COALESCE(\"i\".\"metadata\"->>'nsfwLevelReason', '') = $7\n          OR (\n  COALESCE(\"i\".\"scanJobs\"->'error'->>'failureClass', '') = $8\n  OR COALESCE(\"i\".\"scanJobs\"->'lastFailure'->>'failureClass', '') = $9\n  OR COALESCE(\"i\".\"scanJobs\"->'permanentFailure' = 'true'::jsonb, FALSE)\n)\n        )\n      )\n    )\n  ) OR i.\"userId\" = $10) AND (\n      p.\"publishedAt\" < now()\n      OR p.\"userId\" = $11\n      \n      OR (i.\"postId\" IS NULL AND i.\"userId\" = $12)\n      OR (i.\"postId\" IS NULL AND EXISTS (\n        SELECT 1 FROM \"Article\" a\n        WHERE (a.\"coverId\" = i.id OR a.\"bannerId\" = i.id)\n          AND a.status = 'Published'\n          AND a.\"publishedAt\" IS NOT NULL\n          AND a.ingestion = 'Scanned'\n          AND (a.availability != 'Private' OR a.\"userId\" = $13)\n      ))\n      OR (i.\"postId\" IS NULL AND (\n        EXISTS (\n          SELECT 1 FROM \"ImageConnection\" ic\n          JOIN \"Bounty\" b ON b.id = ic.\"entityId\"\n          WHERE ic.\"imageId\" = i.id\n            AND ic.\"entityType\" = 'Bounty'\n            AND (b.availability != 'Private' OR b.\"userId\" = $14)\n        )\n        OR EXISTS (\n          SELECT 1 FROM \"ImageConnection\" ic\n          JOIN \"BountyEntry\" be ON be.id = ic.\"entityId\"\n          JOIN \"Bounty\" b ON b.id = be.\"bountyId\"\n          WHERE ic.\"imageId\" = i.id\n            AND ic.\"entityType\" = 'BountyEntry'\n            AND (b.availability != 'Private' OR b.\"userId\" = $15)\n        )\n      ))\n      \n    ) AND (i.\"postId\" IS NULL OR p.\"availability\" != 'Private' OR p.\"userId\" = $16) AND (\"p\".\"userId\" = $17 OR NOT EXISTS (\n    SELECT 1 FROM \"ModelVersion\" pmv\n    JOIN \"Model\" pm ON pm.id = pmv.\"modelId\"\n    WHERE pmv.id = \"p\".\"modelVersionId\" AND NOT (\"pm\".poi IS NOT TRUE OR \"pm\".\"userId\" = $18)\n  )) AND (i.\"nsfwLevel\" != $19 OR i.\"userId\" = $20) AND (i.\"nsfwLevel\" != 0 OR i.\"userId\" = $21) AND (i.\"acceptableMinor\" = FALSE OR i.\"userId\" = $22) AND (i.\"needsReview\" IS NULL OR i.\"needsReview\" NOT IN ($23,$24) OR i.\"userId\" = $25) AND (NOT ((COALESCE(i.\"minor\", FALSE)) AND (i.\"nsfwLevel\" IS NULL OR i.\"nsfwLevel\" = 0 OR i.\"nsfwLevel\" >= $26)) OR i.\"userId\" = $27) AND (i.\"blockedFor\" IS NULL OR i.\"userId\" = $28) AND ((i.\"nsfwLevel\" & $29) = 0 OR NOT i.\"modelRestricted\" OR i.\"userId\" = $30) AND NOT ((EXISTS (SELECT 1 FROM \"ServiceDealFileEntry\" d WHERE d.\"imageId\" = \"i\".\"id\") OR EXISTS (SELECT 1 FROM \"ServiceDealFile\" d WHERE d.\"imageId\" = \"i\".\"id\") OR EXISTS (SELECT 1 FROM \"Image\" si WHERE si.id = \"i\".\"id\" AND (EXISTS (SELECT 1 FROM \"ServiceDealFileEntry\" d WHERE d.\"scanKey\" = si.url) OR EXISTS (SELECT 1 FROM \"ServiceDealFile\" d WHERE d.\"scanKey\" = si.url)))) OR EXISTS (SELECT 1 FROM \"ServiceDealReviewImage\" ri WHERE ri.\"imageId\" = \"i\".\"id\")) AND (i.\"type\" != 'audio' OR i.\"userId\" = $31)\n  ",
+      "args": [
+        5310001,
+        7101,
+        "Scanned",
+        "Blocked",
+        "NotFound",
+        "Error",
+        "Knights Vote",
+        "permanent",
+        "permanent",
+        7101,
+        7101,
+        7101,
+        7101,
+        7101,
+        7101,
+        7101,
+        7101,
+        7101,
+        32,
+        7101,
+        7101,
+        7101,
+        "csam",
+        "minor",
+        7101,
+        4,
+        7101,
+        7101,
+        60,
+        7101,
+        7101
+      ],
+      "columns": [
+        "id",
+        "userId",
+        "nsfwLevel",
+        "postId",
+        "ingestion",
+        "blockedFor",
+        "visibleSignedOut"
+      ],
+      "json": [],
+      "rows": [
+        [
+          5310001,
+          9101,
+          4,
+          5319000,
+          "Scanned",
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "name": "fields",
+      "sql": "select \"Image\".\"hideMeta\", \"Image\".\"generationProcess\", \"Image\".\"meta\", \"Image\".\"type\", (select coalesce(json_agg(json_build_object('notes', \"ImageTool\".\"notes\", 'tool', json_build_object('id', \"Tool\".\"id\", 'name', \"Tool\".\"name\", 'icon', \"Tool\".\"icon\", 'domain', \"Tool\".\"domain\", 'priority', \"Tool\".\"priority\")) order by \"Tool\".\"priority\" asc), '[]') as \"tools\" from \"ImageTool\" inner join \"Tool\" on \"Tool\".\"id\" = \"ImageTool\".\"toolId\" where \"ImageTool\".\"imageId\" = \"Image\".\"id\") as \"tools\", (select coalesce(json_agg(agg), '[]') from (select \"ImageTechnique\".\"notes\", json_build_object('id', \"Technique\".\"id\", 'name', \"Technique\".\"name\") as \"technique\" from \"ImageTechnique\" inner join \"Technique\" on \"Technique\".\"id\" = \"ImageTechnique\".\"techniqueId\" where \"ImageTechnique\".\"imageId\" = \"Image\".\"id\") as agg) as \"techniques\" from \"Image\" where \"Image\".\"id\" = $1",
+      "args": [
+        5310001
+      ],
+      "columns": [
+        "hideMeta",
+        "generationProcess",
+        "meta",
+        "type",
+        "tools",
+        "techniques"
+      ],
+      "json": [
+        "meta",
+        "tools",
+        "techniques"
+      ],
+      "rows": [
+        [
+          false,
+          "txt2imgHiRes",
+          "{\"Size\": \"832x1216\", \"seed\": 1234567890123, \"Model\": \"sdxl_base\", \"steps\": 30, \"hashes\": {\"model\": \"abc123\", \"lora:sunset\": \"def456\"}, \"prompt\": \"a lighthouse at dusk, oil painting\", \"Version\": \"v1.9.4\", \"sampler\": \"DPM++ 2M Karras\", \"cfgScale\": 7, \"Clip skip\": 2, \"resources\": [{\"hash\": \"abc123\", \"name\": \"sdxl_base\", \"type\": \"model\", \"extra\": \"stripped\"}, {\"name\": \"sunset\", \"type\": \"lora\", \"weight\": 0.8}], \"ControlNet 0\": \"Module: canny, Weight: 1\", \"negativePrompt\": \"blurry, lowres\"}",
+          "image",
+          "[{\"notes\":\"final pass\",\"tool\":{\"id\":301,\"name\":\"Photoshop\",\"icon\":\"photoshop.png\",\"domain\":\"photoshop.example\",\"priority\":1}},{\"notes\":null,\"tool\":{\"id\":302,\"name\":\"Krita\",\"icon\":\"krita.png\",\"domain\":\"krita.example\",\"priority\":null}}]",
+          "[{\"notes\":\"hands\",\"technique\":{\"id\":401,\"name\":\"Inpainting\"}}]"
+        ]
+      ]
+    },
+    {
+      "name": "faces",
+      "sql": "select \"Model\".\"id\", \"Model\".\"name\", \"Model\".\"type\", \"Model\".\"nsfw\", \"Model\".\"nsfwLevel\", \"Model\".\"sfwName\", \"Model\".\"sfwCoverImageId\", \"Model\".\"meta\" from \"Model\" where \"Model\".\"id\" in ($1, $2) and (\"Model\".\"sfwName\" is not null or \"Model\".\"nsfw\" = $3)",
+      "args": [
+        51001,
+        51002,
+        true
+      ],
+      "columns": [
+        "id",
+        "name",
+        "type",
+        "nsfw",
+        "nsfwLevel",
+        "sfwName",
+        "sfwCoverImageId",
+        "meta"
+      ],
+      "json": [
+        "meta"
+      ],
+      "rows": [
+        [
+          51002,
+          "Sunset Glow",
+          "LORA",
+          false,
+          1,
+          "Sunset Glow (SFW)",
+          null,
+          null
+        ]
+      ]
+    }
+  ],
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"type\":\"image\",\"onSite\":false,\"process\":\"txt2img + Hi-Res + ControlNet\",\"meta\":{\"prompt\":\"a lighthouse at dusk, oil painting\",\"negativePrompt\":\"blurry, lowres\",\"cfgScale\":7,\"steps\":30,\"sampler\":\"DPM++ 2M Karras\",\"seed\":1234567890123,\"hashes\":{\"model\":\"abc123\",\"lora:sunset\":\"def456\"},\"resources\":[{\"type\":\"model\",\"name\":\"sdxl_base\",\"hash\":\"abc123\"},{\"type\":\"lora\",\"name\":\"sunset\",\"weight\":0.8}],\"Size\":\"832x1216\",\"Model\":\"sdxl_base\",\"Version\":\"v1.9.4\",\"ControlNet 0\":\"Module: canny, Weight: 1\",\"clipSkip\":2},\"displayKeys\":null,\"resources\":[{\"imageId\":5310001,\"modelVersionId\":61001,\"strength\":null,\"modelId\":51001,\"modelName\":\"SDXL Base\",\"modelType\":\"Checkpoint\",\"versionId\":61001,\"versionName\":\"v1.0\",\"baseModel\":\"SDXL 1.0\"},{\"imageId\":5310001,\"modelVersionId\":61002,\"strength\":0.8,\"modelId\":51002,\"modelName\":\"Sunset Glow\",\"modelType\":\"LORA\",\"versionId\":61002,\"versionName\":\"v2\",\"baseModel\":\"SDXL 1.0\"}],\"tools\":[{\"id\":301,\"name\":\"Photoshop\",\"icon\":\"photoshop.png\",\"domain\":\"photoshop.example\",\"priority\":1,\"notes\":\"final pass\"},{\"id\":302,\"name\":\"Krita\",\"icon\":\"krita.png\",\"domain\":\"krita.example\",\"priority\":null,\"notes\":null}],\"techniques\":[{\"id\":401,\"name\":\"Inpainting\",\"notes\":\"hands\"}],\"external\":null,\"canRemix\":true,\"remixOfId\":null,\"remixOfIds\":[]},\"meta\":{\"values\":{\"displayKeys\":[\"undefined\"],\"resources.0.strength\":[\"undefined\"],\"external\":[\"undefined\"],\"remixOfId\":[\"undefined\"]},\"v\":1}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"type\\\":1,\\\"onSite\\\":2,\\\"process\\\":3,\\\"meta\\\":4,\\\"displayKeys\\\":-1,\\\"resources\\\":26,\\\"tools\\\":41,\\\"techniques\\\":55,\\\"external\\\":-1,\\\"canRemix\\\":60,\\\"remixOfId\\\":-1,\\\"remixOfIds\\\":61},\\\"image\\\",false,\\\"txt2img + Hi-Res + ControlNet\\\",{\\\"prompt\\\":5,\\\"negativePrompt\\\":6,\\\"cfgScale\\\":7,\\\"steps\\\":8,\\\"sampler\\\":9,\\\"seed\\\":10,\\\"hashes\\\":11,\\\"resources\\\":14,\\\"Size\\\":22,\\\"Model\\\":17,\\\"Version\\\":23,\\\"ControlNet 0\\\":24,\\\"clipSkip\\\":25},\\\"a lighthouse at dusk, oil painting\\\",\\\"blurry, lowres\\\",7,30,\\\"DPM++ 2M Karras\\\",1234567890123,{\\\"model\\\":12,\\\"lora:sunset\\\":13},\\\"abc123\\\",\\\"def456\\\",[15,18],{\\\"type\\\":16,\\\"name\\\":17,\\\"hash\\\":12},\\\"model\\\",\\\"sdxl_base\\\",{\\\"type\\\":19,\\\"name\\\":20,\\\"weight\\\":21},\\\"lora\\\",\\\"sunset\\\",0.8,\\\"832x1216\\\",\\\"v1.9.4\\\",\\\"Module: canny, Weight: 1\\\",2,[27,35],{\\\"imageId\\\":28,\\\"modelVersionId\\\":29,\\\"strength\\\":-1,\\\"modelId\\\":30,\\\"modelName\\\":31,\\\"modelType\\\":32,\\\"versionId\\\":29,\\\"versionName\\\":33,\\\"baseModel\\\":34},5310001,61001,51001,\\\"SDXL Base\\\",\\\"Checkpoint\\\",\\\"v1.0\\\",\\\"SDXL 1.0\\\",{\\\"imageId\\\":28,\\\"modelVersionId\\\":36,\\\"strength\\\":21,\\\"modelId\\\":37,\\\"modelName\\\":38,\\\"modelType\\\":39,\\\"versionId\\\":36,\\\"versionName\\\":40,\\\"baseModel\\\":34},61002,51002,\\\"Sunset Glow\\\",\\\"LORA\\\",\\\"v2\\\",[42,49],{\\\"id\\\":43,\\\"name\\\":44,\\\"icon\\\":45,\\\"domain\\\":46,\\\"priority\\\":47,\\\"notes\\\":48},301,\\\"Photoshop\\\",\\\"photoshop.png\\\",\\\"photoshop.example\\\",1,\\\"final pass\\\",{\\\"id\\\":50,\\\"name\\\":51,\\\"icon\\\":52,\\\"domain\\\":53,\\\"priority\\\":54,\\\"notes\\\":54},302,\\\"Krita\\\",\\\"krita.png\\\",\\\"krita.example\\\",null,[56],{\\\"id\\\":57,\\\"name\\\":58,\\\"notes\\\":59},401,\\\"Inpainting\\\",\\\"hands\\\",true,[]]\"}}"
+  }
+}

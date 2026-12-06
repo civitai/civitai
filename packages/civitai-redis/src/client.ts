@@ -3821,6 +3821,11 @@ const REDIS_KEYS_UNPREFIXED = {
     // `system:registry-adapter:stream-states:${truncated sha256 of the stream schema}`. Digests
     // that fall off it are deleted, which bounds what one stream keeps; same TTL as the snapshots.
     STREAM_STATES: 'system:registry-adapter:stream-states',
+    // The last signing seq issued for one signed entity, with a hash of the content it was issued
+    // for — JSON `{ contentHash, seq }` at
+    // `system:registry-adapter:signing-seq:${truncated sha256 of the entity URN}`. Long TTL,
+    // refreshed on every write. A lost one only moves that entity's next seq to the current time.
+    SIGNING_SEQ: 'system:registry-adapter:signing-seq',
   },
   CRUCIBLE: {
     USER_BUZZ_WON: 'packed:caches:crucible:user-buzz-won',
