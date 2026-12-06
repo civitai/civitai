@@ -1,6 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import * as z from 'zod';
-import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { exportUserBuzzTransactionsSchema } from '~/server/schema/buzz.schema';
 import {
   assertValidTransactionRange,
@@ -9,9 +8,8 @@ import {
   streamUserBuzzTransactionsCsv,
 } from '~/server/services/buzz.service';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
-import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
 import { AuthedEndpoint, sendRestRateLimited } from '~/server/utils/endpoint-helpers';
-import { usageLimitMeta } from '~/server/utils/rate-limit-error';
+import { takeExportBudget } from '~/server/utils/transaction-export-budget';
 import { logToAxiom } from '~/server/logging/client';
 import { TransactionType, buzzSpendTypes } from '~/shared/constants/buzz.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -24,9 +22,7 @@ export const config = {
 // the wrong direction: one month of the densest account is 575K rows while an
 // all-time export of a normal one is 288K, so charging per month would bill the
 // cheaper request 34x more and leave the expensive one effectively unlimited.
-// The hourly budget is `account.transaction-exports` in the usage-limit registry.
 const ROWS_PER_BUDGET_UNIT = 25_000;
-const RATE_LIMIT_WINDOW_SECONDS = 3600;
 
 const querySchema = z.object({
   accountTypes: z
@@ -39,62 +35,6 @@ const querySchema = z.object({
   // and Number(' ') is 0 — silently narrowing the export to Tips.
   type: z.string().regex(/^\d+$/).transform(Number).pipe(z.enum(TransactionType)).optional(),
 });
-
-// Fixed-window per-user limiter. Fails OPEN: a redis blip shouldn't block a
-// read-only export of the caller's own data. Shares the trpc limit namespace
-// rather than minting a key in the redis package for one endpoint.
-const budgetKey = (userId: number) => `${REDIS_KEYS.TRPC.LIMIT.BASE}:buzz:export:${userId}`;
-
-// Read-only: lets the probe predict a 429 without spending anything.
-async function exportBudgetSpent(userId: number) {
-  try {
-    return Number(await redis.get(budgetKey(userId) as never)) || 0;
-  } catch {
-    return 0;
-  }
-}
-
-async function chargeExportBudget(userId: number, cost: number, budget: number) {
-  const key = budgetKey(userId);
-  try {
-    // Checked before charging: incrementing first would bill a refused request
-    // its full cost, so a user could be locked out having downloaded nothing.
-    if ((Number(await redis.get(key as never)) || 0) + cost > budget) return false;
-
-    const count = await redis.incrBy(key as never, cost);
-    // The window must stay fixed: refreshing the TTL on every request would let
-    // a user who retries through their 429s hold the counter open forever.
-    // Repairing a missing TTL still covers a pod dying between INCR and EXPIRE.
-    if (count === 1) await redis.expire(key as never, RATE_LIMIT_WINDOW_SECONDS);
-    else if ((await redis.ttl(key as never)) < 0)
-      await redis.expire(key as never, RATE_LIMIT_WINDOW_SECONDS);
-
-    return count <= budget;
-  } catch {
-    return true;
-  }
-}
-
-async function sendOverBudget(
-  res: NextApiResponse,
-  userId: number,
-  budget: number,
-  message: string
-) {
-  const [spent, ttl] = await Promise.all([
-    exportBudgetSpent(userId),
-    redis.ttl(budgetKey(userId) as never).catch(() => -1),
-  ]);
-  return sendRestRateLimited(
-    res,
-    message,
-    usageLimitMeta('account.transaction-exports', ttl > 0 ? ttl : RATE_LIMIT_WINDOW_SECONDS, {
-      limit: budget,
-      used: spent,
-      windowSeconds: RATE_LIMIT_WINDOW_SECONDS,
-    })
-  );
-}
 
 export default AuthedEndpoint(
   async function downloadUserTransactions(req: NextApiRequest, res: NextApiResponse, user) {
@@ -135,16 +75,10 @@ export default AuthedEndpoint(
 
     // A browser-driven download can't show the user a server error, so the UI
     // probes first. The probe spends nothing and only predicts.
-    const { limit: budget } = await resolveUsageLimit('account.transaction-exports', undefined);
-    if (req.query.probe) {
-      if ((await exportBudgetSpent(user.id)) + cost > budget)
-        return sendOverBudget(res, user.id, budget, overBudget);
-
-      return res.status(200).json({ ok: true, rows });
-    }
-
-    if (!(await chargeExportBudget(user.id, cost, budget)))
-      return sendOverBudget(res, user.id, budget, overBudget);
+    const probe = !!req.query.probe;
+    const refusal = await takeExportBudget(user.id, cost, { probe });
+    if (refusal) return sendRestRateLimited(res, overBudget, refusal);
+    if (probe) return res.status(200).json({ ok: true, rows });
 
     const filename = getTransactionExportFilename(input.data);
 

@@ -9,6 +9,8 @@ import type * as FliptClient from '~/server/flipt/client';
 
 const h = vi.hoisted(() => ({
   signals: [] as { url: string; body: string }[],
+  // What the hourly message counter reads after each send.
+  messageCount: 1,
 }));
 vi.mock('~/server/flipt/client', async (importOriginal) => {
   const original = await importOriginal<typeof FliptClient>();
@@ -40,11 +42,13 @@ vi.mock('~/server/services/user-preferences.service', () => ({
   BlockedByUsers: { getCached: vi.fn(async () => []) },
 }));
 vi.mock('~/server/utils/rate-limiting', () => ({
-  createLimiter: () => ({ increment: async () => 1 }),
+  createLimiter: () => ({ increment: async () => h.messageCount }),
 }));
 
 const { createMessage } = await import('~/server/services/chat.service');
 const { setProfanityListReaderForTests } = await import('~/server/services/profanity-list.service');
+const { resetUsageLimitConfigCache } = await import('~/server/services/usage-limit-config.service');
+const { rateLimitMetaOf } = await import('~/server/utils/rate-limit-error');
 
 // A synthetic token on no real list, enforced as the managed list: this repository is public.
 const TOKEN = 'zqvoxmaskedtoken';
@@ -65,6 +69,9 @@ let messages: Message[];
 beforeEach(() => {
   vi.clearAllMocks();
   h.signals.length = 0;
+  h.messageCount = 1;
+  resetUsageLimitConfigCache();
+  dbMock.dbRead.keyValue.findUnique.mockResolvedValue(null);
   setEnv({ SIGNALS_ENDPOINT: SIGNALS });
   vi.stubGlobal(
     'fetch',
@@ -263,4 +270,59 @@ describe('createMessage does not join anyone else', () => {
       expect(messages).toEqual([]);
     }
   );
+});
+
+describe('createMessage hourly limit', () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const signedUp = (msAgo: number) =>
+    dbMock.dbRead.user.findUnique.mockResolvedValue({
+      createdAt: new Date(Date.now() - msAgo),
+    } as never);
+  const attempt = () => send(OWNER).catch((e: unknown) => e);
+
+  it('refuses an established account past 100 an hour with a 429 naming the limit', async () => {
+    signedUp(30 * DAY_MS);
+    h.messageCount = 101;
+    const error = await attempt();
+    expect(error).toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+    expect(rateLimitMetaOf(error)).toMatchObject({
+      id: 'chat.messages-hourly',
+      limit: 100,
+      used: 100,
+      windowSeconds: 3600,
+      retryAfterSeconds: 3600,
+    });
+    expect(messages).toHaveLength(0);
+  });
+
+  it('refuses an account in its first week past 20 an hour', async () => {
+    signedUp(6 * DAY_MS);
+    h.messageCount = 21;
+    expect(rateLimitMetaOf(await attempt())).toMatchObject({
+      id: 'chat.messages-hourly-new-account',
+      limit: 20,
+    });
+    // Control: a week and a day old, the same count is under the established limit.
+    signedUp(8 * DAY_MS);
+    await attempt();
+    expect(messages).toHaveLength(1);
+  });
+
+  it('refuses at the limit the usage-limits row sets', async () => {
+    signedUp(30 * DAY_MS);
+    h.messageCount = 51;
+    await attempt();
+    expect(messages).toHaveLength(1);
+
+    resetUsageLimitConfigCache();
+    dbMock.dbRead.keyValue.findUnique.mockResolvedValue({
+      value: { version: 1, limits: { 'chat.messages-hourly': { base: 50 } } },
+    } as never);
+    expect(rateLimitMetaOf(await attempt())).toMatchObject({
+      id: 'chat.messages-hourly',
+      limit: 50,
+      used: 50,
+    });
+    expect(messages).toHaveLength(1);
+  });
 });
