@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 const article = await import('~/server/metrics/article.metrics');
 const post = await import('~/server/metrics/post.metrics');
 const model3d = await import('~/server/metrics/model3d.metrics');
+const bounty = await import('~/server/metrics/bounty.metrics');
 
 let pg: PGlite;
 
@@ -19,7 +20,18 @@ beforeAll(async () => {
     INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId") VALUES
       (1, 'article', 10, NULL), (2, 'article', 10, 1), (3, 'article', 10, NULL),
       (4, 'post', 10, NULL),
-      (5, 'model3d', 10, NULL);
+      (5, 'model3d', 10, NULL),
+      (6, 'bounty', 10, NULL), (7, 'bounty', 10, 6), (8, 'bounty', 20, NULL), (9, 'bounty', 30, NULL);
+    UPDATE "CommentV3" SET "deletedAt" = '2026-11-02' WHERE id = 8;
+    UPDATE "CommentV3" SET "tosViolation" = true WHERE id = 9;
+    CREATE TABLE "Bounty" (id int PRIMARY KEY);
+    INSERT INTO "Bounty"(id) VALUES (10), (20), (30);
+    CREATE TABLE "BountyMetric" (
+      "bountyId" int NOT NULL, timeframe "MetricTimeframe" NOT NULL,
+      "commentCount" int NOT NULL DEFAULT 0, "updatedAt" timestamp(3) NOT NULL DEFAULT now(),
+      PRIMARY KEY ("bountyId", timeframe)
+    );
+    INSERT INTO "BountyMetric"("bountyId", timeframe, "commentCount") VALUES (20, 'AllTime', 1);
   `);
 });
 afterAll(async () => {
@@ -59,4 +71,26 @@ describe('comment counts of a queued entity', () => {
       });
     }
   );
+});
+
+describe('bounty comment counts of a queued bounty', () => {
+  it('writes 0 in every timeframe for a bounty with no live comment (deleted, or a ToS violation)', async () => {
+    const tasks = await bounty.getCommentTasks({
+      ...ctxFor('bountyId'),
+      queue: [10, 20, 30],
+    } as never);
+    for (const task of tasks) await task();
+    const { rows } = await pg.query<{ bountyId: number; timeframe: string; commentCount: number }>(
+      `SELECT "bountyId", timeframe::text, "commentCount" FROM "BountyMetric"
+       WHERE timeframe IN ('AllTime', 'Day') ORDER BY 1, 2`
+    );
+    expect(rows).toEqual([
+      { bountyId: 10, timeframe: 'AllTime', commentCount: 1 },
+      { bountyId: 10, timeframe: 'Day', commentCount: 0 },
+      { bountyId: 20, timeframe: 'AllTime', commentCount: 0 },
+      { bountyId: 20, timeframe: 'Day', commentCount: 0 },
+      { bountyId: 30, timeframe: 'AllTime', commentCount: 0 },
+      { bountyId: 30, timeframe: 'Day', commentCount: 0 },
+    ]);
+  });
 });

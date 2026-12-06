@@ -349,7 +349,7 @@ export async function setCommentFlags(
   const hides = flags.hidden === true || flags.tosViolation === true;
   // Compared as text, so it runs before the featurePage label exists.
   const { rows } = await db.query<{
-    changed: { id: number; userId: number }[];
+    changed: { id: number; userId: number; entityType: string; entityId: number }[];
     fp: number[] | null;
   }>(
     `WITH changed AS (
@@ -357,9 +357,10 @@ export async function setCommentFlags(
        WHERE id = ANY(string_to_array($1, ',')::int[]) AND "deletedAt" IS NULL AND (${changed.join(
          ' OR '
        )})${lifts ? ` AND "entityType"::text <> 'featurePage'` : ''}
-       RETURNING id, "userId")
+       RETURNING id, "userId", "entityType"::text AS "entityType", "entityId")
      SELECT
-       (SELECT coalesce(json_agg(json_build_object('id', id, 'userId', "userId")), '[]'::json)
+       (SELECT coalesce(json_agg(json_build_object('id', id, 'userId', "userId",
+          'entityType', "entityType", 'entityId', "entityId")), '[]'::json)
         FROM changed) AS changed,
        ${
          hides
