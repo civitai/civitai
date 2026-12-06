@@ -172,6 +172,14 @@ describe('removeBodyMedia', () => {
       `https://${HOST}/h/${KEPT}/..%255C${HELD}/w`,
     ],
     ['a kept uuid after an empty segment', `https://${HOST}//${HELD}/${KEPT}/w`],
+    [
+      'a kept uuid as the filename after a served uuid with an encoded character',
+      `https://${HOST}/h/${HELD.replace('-4', '-%34')}/${KEPT}.jpeg`,
+    ],
+    [
+      'a kept uuid as the filename after a double-encoded served uuid',
+      `https://${HOST}/h/${HELD.replace('-', '%252D')}/${KEPT}.jpeg`,
+    ],
   ])('🔴 given keepSiteMedia, drops a site image spelled %s', (_, src) => {
     expect(
       removeBodyMedia(`<p>a</p><img src="${src}">`, {

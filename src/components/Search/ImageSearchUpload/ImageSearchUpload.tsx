@@ -21,7 +21,6 @@ import { ImagesProvider } from '~/components/Image/Providers/ImagesProvider';
 import { InViewLoader } from '~/components/InView/InViewLoader';
 import { MasonryColumnsVirtual } from '~/components/MasonryColumns/MasonryColumnsVirtual';
 import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
-import type { MasonryRenderItemProps } from '~/components/MasonryColumns/masonry.types';
 import { constants } from '~/server/common/constants';
 import {
   SEARCH_UPLOAD_ACCEPT,
@@ -53,9 +52,9 @@ function parseSource(kind: string | null, id: string): SearchUploadSource | unde
 
 type UploadResultItem = { id: number; width?: number | null; height?: number | null };
 
-type RenderResult = React.ComponentType<MasonryRenderItemProps<UploadResultItem>>;
+type RenderResult = typeof ImagesCardMemoized;
 
-/** `renderItem` draws each result (ImagesCard by default). */
+/** Test seam: the browser test swaps the card for a stub. */
 export function ImageSearchUpload({ renderItem }: { renderItem?: RenderResult } = {}) {
   const upload = useImageSearchUpload();
   const { start } = upload;
@@ -189,7 +188,7 @@ function Status({ text }: { text: string }) {
 /** The images feed's grid (FeedLayout's); by-image has no feed layout around it to provide one. */
 function UploadResultsGrid({
   items,
-  renderItem = ImagesCardMemoized as never,
+  renderItem: ResultCard,
 }: {
   items: UploadResultItem[];
   renderItem?: RenderResult;
@@ -201,14 +200,14 @@ function UploadResultsGrid({
       className="z-10 m-0 flex-1"
     >
       <MasonryColumnsVirtual
-        data={items}
+        data={items as never[]}
         imageDimensions={(item: UploadResultItem) => ({
           width: item?.width ?? 450,
           height: item?.height ?? 450,
         })}
         adjustHeight={(args) => adjustImagesCardHeight(args)}
         maxItemHeight={600}
-        render={renderItem}
+        render={ResultCard ?? ImagesCardMemoized}
         itemId={(item: UploadResultItem) => item.id}
       />
     </MasonryProvider>
