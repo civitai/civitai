@@ -159,12 +159,12 @@ describe('comment v3 writes', () => {
       ).rows.map((r) => r.commentId);
 
     expect(await deleteComments(db, [lone.id])).toEqual([
-      { id: lone.id, userId: 3, entityType: 'article', entityId: 30 },
+      { id: lone.id, userId: 3, entityType: 'article', entityId: 30, parentId: null },
     ]);
     expect(await getStoredComment(db, lone.id)).toBeUndefined();
 
     expect(await deleteComments(db, [root.id])).toEqual([
-      { id: root.id, userId: 1, entityType: 'article', entityId: 30 },
+      { id: root.id, userId: 1, entityType: 'article', entityId: 30, parentId: null },
     ]);
     const tombstone = await getStoredComment(db, root.id);
     expect(tombstone).toMatchObject({ content: '', userId: 1 });
@@ -178,7 +178,7 @@ describe('comment v3 writes', () => {
     expect(await deleteComments(db, [root.id])).toEqual([]);
 
     expect(await deleteComments(db, [reply.id])).toEqual([
-      { id: reply.id, userId: 2, entityType: 'article', entityId: 30 },
+      { id: reply.id, userId: 2, entityType: 'article', entityId: 30, parentId: root.id },
     ]);
     expect(await getStoredComment(db, root.id)).toBeUndefined();
     expect(await commentCount(30)).toBe(0);
@@ -671,5 +671,50 @@ describe('moving a thread to another section (PR #11796)', () => {
 
     await expect(run(false)).resolves.toMatchObject({ moved: 2 });
     expect(queueUpdate.mock.calls).toEqual([[[104, 105]]]);
+  });
+
+  it("moves the image comment metric with the thread, credited to the root's author, unless the root is deleted", async () => {
+    const onImage = (entityId: number, userId: number, parentId?: number) =>
+      insertComment(db, { userId, entityType: 'image', entityId, parentId, content: 'hi' });
+    const inTransaction: MoveDeps['inTransaction'] = (fn) =>
+      pg.transaction((tx) =>
+        fn({
+          query: async <R extends Record<string, unknown>>(sql: string, params?: unknown[]) =>
+            (await tx.query<R>(sql, params)) as { rows: R[] },
+        })
+      );
+    const moveImageThread = async (commentId: number, entityId: number) => {
+      const emit = vi.fn(async () => undefined);
+      await moveCommentV3Thread(
+        {
+          commentId,
+          to: { entityType: 'image', entityId },
+          signedOutFeatures: {} as FeatureAccess,
+        },
+        {
+          inTransaction,
+          checks: {
+            surface: () => ({}),
+            ownerOf: async () => 99,
+            assertNotBlocked: async () => {},
+          },
+          processors: {},
+          emit,
+        }
+      );
+      return emit.mock.calls;
+    };
+    const metric = { entityType: 'Image', metricType: 'Comment' };
+
+    const root = await onImage(11, 1);
+    await onImage(11, 2, root.id);
+    expect(await moveImageThread(root.id, 12)).toEqual([
+      [{ ...metric, entityId: 11, userId: 1, amount: -1 }],
+      [{ ...metric, entityId: 12, userId: 1, amount: 1 }],
+    ]);
+
+    // A deleted root kept for its replies was taken off the count when it was deleted.
+    await deleteComments(db, [root.id]);
+    expect(await moveImageThread(root.id, 13)).toEqual([]);
   });
 });

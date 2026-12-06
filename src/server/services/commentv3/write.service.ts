@@ -188,7 +188,13 @@ export async function updateCommentContent(
   return row;
 }
 
-export type RemovedCommentV3 = { id: number; userId: number; entityType: string; entityId: number };
+export type RemovedCommentV3 = {
+  id: number;
+  userId: number;
+  entityType: string;
+  entityId: number;
+  parentId: number | null;
+};
 
 /** Who took a comment away, which the Feature Pages mirror pushes as a retraction or a removal. */
 export type CommentGoneCause = 'author' | 'moderator' | 'refused';
@@ -215,7 +221,13 @@ export async function deleteComments(
   const live = (rows: (RemovedCommentV3 & { deletedAt: Date | null })[]) =>
     rows
       .filter((r) => !r.deletedAt)
-      .map(({ id, userId, entityType, entityId }) => ({ id, userId, entityType, entityId }));
+      .map(({ id, userId, entityType, entityId, parentId }) => ({
+        id,
+        userId,
+        entityType,
+        entityId,
+        parentId,
+      }));
 
   const locked = await db.query<{ id: number }>(
     `SELECT id FROM "CommentV3" WHERE id = ANY(${IDS}) ORDER BY id FOR UPDATE`,
@@ -228,7 +240,6 @@ export async function deleteComments(
     const { rows } = await db.query<
       RemovedCommentV3 & {
         deletedAt: Date | null;
-        parentId: number | null;
         replyToId: number | null;
       }
     >(
@@ -259,7 +270,8 @@ export async function deleteComments(
     const { rows } = await db.query<RemovedCommentV3 & { deletedAt: Date | null }>(
       `UPDATE "CommentV3" SET "deletedAt" = now(), content = '', "pinnedAt" = NULL, "updatedAt" = now()
        WHERE id = ANY(${IDS}) AND "deletedAt" IS NULL
-       RETURNING id, "userId", "entityType"::text AS "entityType", "entityId", NULL::timestamptz AS "deletedAt"`,
+       RETURNING id, "userId", "entityType"::text AS "entityType", "entityId", "parentId",
+                 NULL::timestamptz AS "deletedAt"`,
       [list(kept)]
     );
     removed.push(...live(rows));
