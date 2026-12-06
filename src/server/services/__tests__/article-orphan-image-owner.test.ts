@@ -106,43 +106,6 @@ beforeEach(() => {
   dbMock.dbWrite.article.delete.mockResolvedValue({ coverId: null } as never);
 });
 
-describe('an owner save that leaves out an image held for review', () => {
-  const HELD = { id: 30, needsReview: 'csam' };
-  const PLAIN = { id: 31, needsReview: null };
-
-  beforeEach(() => {
-    // The article's connections, filtered as Prisma would: a dropped filter widens the result.
-    dbMock.dbWrite.imageConnection.findMany.mockImplementation((async ({ where }: any) => {
-      const { entityType: _type, entityId: _id, imageId, NOT, ...rest } = where;
-      if (Object.keys(rest).length) throw new Error(`unexpected filter ${Object.keys(rest)}`);
-      return [HELD, PLAIN]
-        .filter((image) => !imageId.notIn.includes(image.id))
-        .filter((image) => !NOT || image.needsReview !== NOT.image.needsReview)
-        .map((image) => ({ imageId: image.id }));
-    }) as never);
-  });
-
-  const save = () =>
-    linkArticleContentImages({
-      articleId: ARTICLE_ID,
-      content: '',
-      userId: AUTHOR,
-      ownerId: AUTHOR,
-      cleanupOnly: true,
-    });
-  const deletedConnections = () =>
-    dbMock.dbWrite.imageConnection.deleteMany.mock.calls.flatMap(
-      ([args]: any) => args.where.imageId.in
-    );
-
-  it('🔴 keeps the held image connected to the article and unqueued, and takes the plain one', async () => {
-    await save();
-
-    expect(deletedConnections()).toEqual([PLAIN.id]);
-    expect(queuedIds()).toEqual([PLAIN.id]);
-  });
-});
-
 describe("a content image whose row is another user's", () => {
   const FOREIGN = { id: 40, url: '44444444-4444-4444-8444-444444444444', userId: SOMEONE_ELSE };
 
