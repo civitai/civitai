@@ -13,6 +13,11 @@ import {
 import { getCommentExcludedUserIds } from '~/server/services/comment-exclusions.service';
 import { fpRowState } from '~/server/services/feature-pages/comment-state';
 import {
+  FP_DEMO_TEST_ONLY_PUBLIC_X,
+  fpDemoStubUrl,
+  isFpDemoStubEnabled,
+} from '~/server/services/feature-pages/demo-stub-relay';
+import {
   FEATURE_PAGES_TEXT_MAX_LENGTH,
   featurePageLiveCursorRegex,
 } from '~/shared/constants/feature-pages.constants';
@@ -73,6 +78,9 @@ export function pinnedKeySet(xs: readonly string[]): KeySet {
 
 type ConnConfig = { url: string; keys: KeySet };
 function connConfig(): ConnConfig {
+  // DO NOT MERGE: the preview demo reads the in-app stub relay under its test-only key.
+  if (isFpDemoStubEnabled())
+    return { url: fpDemoStubUrl(), keys: pinnedKeySet([FP_DEMO_TEST_ONLY_PUBLIC_X]) };
   const url = env.FEATURE_PAGES_CONN_URL;
   const xs = env.FEATURE_PAGES_CONN_KEYS;
   if (!url || !xs?.length) throw new FpLiveReadError('not_configured', 'env');

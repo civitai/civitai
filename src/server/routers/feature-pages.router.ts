@@ -27,6 +27,7 @@ import {
   listLiveComments,
 } from '~/server/services/feature-pages/live-read';
 import { TRPCError } from '@trpc/server';
+import { isFpDemoStubEnabled } from '~/server/services/feature-pages/demo-stub-relay';
 import {
   guardedProcedure,
   guardedProcedureAllowUnverifiedEmail,
@@ -47,10 +48,13 @@ async function liveRead<T>(read: () => Promise<T>) {
 }
 
 // Two `isFlagProtected` calls: one call with two flags passes when either is on.
-const liveReadProcedure = protectedProcedure
-  .meta({ blockApiKeys: true })
-  .use(isFlagProtected('featurePages'))
-  .use(isFlagProtected('featurePagesLiveRead'));
+// DO NOT MERGE: the preview demo skips both flags (a production build ignores local overrides).
+const liveReadProcedure = isFpDemoStubEnabled()
+  ? protectedProcedure.meta({ blockApiKeys: true })
+  : protectedProcedure
+      .meta({ blockApiKeys: true })
+      .use(isFlagProtected('featurePages'))
+      .use(isFlagProtected('featurePagesLiveRead'));
 
 // Votes rank the feature-request queue, so only verified-email accounts cast them (guardedProcedure).
 // Comments and edits likewise, sharing the site's comment budget; reporting never needs it.
