@@ -1552,7 +1552,8 @@ export async function handleUnblockImages({
           RETURNING id, ${liftKeptBlockedSql} AS "keptBlocked",
             ${liftAppliedRuleBlockSql} AS "ruleBlocked", "metadata"->>'ruleReason' AS "ruleReason",
             minor,
-            -- A subquery in RETURNING reads the statement's snapshot: the value this update replaced.
+            -- A subquery in RETURNING reads the statement's snapshot: the value before this update,
+            -- unless a write that committed while it waited on the row lock changed it.
             (SELECT pre.minor FROM "Image" pre WHERE pre.id = "Image".id) AS "wasMinor"
           )${
             logsMinorRuling

@@ -210,6 +210,7 @@ const MOD_SET = 913; // a moderator's own minor:true
 const MOD_RESTORED = 914; // the main app's unblock out of the minor queue that kept it
 const MOD_KEPT_THEN_RESTORE_CLEARED = 917; // a kept accept, then an unblock that cleared the flag
 const MOD_ACCEPT_CLEARED = 918; // a minor-queue accept that left the flag off
+const REVIEW_ONLY = 919; // a minor-queue `review` row alone: the cooldown's, not a kept ruling
 const MOD_KEPT_THEN_CLEARED = 915; // a kept accept, then a moderator's minor:false
 const MOD_CLEARED_THEN_KEPT = 916; // the minor queue's clear, then a kept accept
 
@@ -242,7 +243,7 @@ async function galleryAfterUpdate(minor: boolean) {
         (${MOD_KEPT}, 'key-m', NULL, $1, 1), (${MOD_SET}, 'key-n', NULL, $1, 1),
         (${MOD_RESTORED}, 'key-o', NULL, $1, 3), (${MOD_KEPT_THEN_CLEARED}, 'key-p', NULL, $1, 1),
         (${MOD_CLEARED_THEN_KEPT}, 'key-q', NULL, $1, 1), (${MOD_KEPT_THEN_RESTORE_CLEARED}, 'key-r', NULL, $1, 1),
-        (${MOD_ACCEPT_CLEARED}, 'key-s', NULL, $1, 1)`,
+        (${MOD_ACCEPT_CLEARED}, 'key-s', NULL, $1, 1), (${REVIEW_ONLY}, 'key-t', NULL, $1, 1)`,
       [minor]
     );
     await db.exec(`UPDATE "Image" SET "userId" = 8 WHERE "postId" = 3`);
@@ -277,7 +278,8 @@ async function galleryAfterUpdate(minor: boolean) {
         ('image', ${MOD_KEPT_THEN_RESTORE_CLEARED}, 'minorQueueAccept', '{"minor":true}', '2026-01-01'),
         ('image', ${MOD_KEPT_THEN_RESTORE_CLEARED}, 'review', '{"queue":"minor"}', '2026-01-02'),
         ('image', ${MOD_KEPT_THEN_RESTORE_CLEARED}, 'clearMinor', '{"minor":false}', '2026-01-02'),
-        ('image', ${MOD_ACCEPT_CLEARED}, 'minorQueueAccept', '{"minor":false}', '2026-01-02');
+        ('image', ${MOD_ACCEPT_CLEARED}, 'minorQueueAccept', '{"minor":false}', '2026-01-02'),
+        ('image', ${REVIEW_ONLY}, 'review', '{"queue":"minor"}', '2026-01-02');
     `);
     // Off the gallery, on another post.
     await db.exec(
@@ -492,6 +494,7 @@ describe('applyModelFlagSideEffects — a gallery image withheld from moderators
       [MOD_CLEARED_THEN_KEPT]: true,
       [MOD_KEPT_THEN_RESTORE_CLEARED]: false,
       [MOD_ACCEPT_CLEARED]: false,
+      [REVIEW_ONLY]: false,
     });
   });
 
@@ -517,6 +520,7 @@ describe('applyModelFlagSideEffects — a gallery image withheld from moderators
       [MOD_CLEARED_THEN_KEPT]: true,
       [MOD_KEPT_THEN_RESTORE_CLEARED]: true,
       [MOD_ACCEPT_CLEARED]: true,
+      [REVIEW_ONLY]: true,
     });
   });
 });
