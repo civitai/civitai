@@ -102,11 +102,10 @@ export function removeBodyMedia(
   }
 ) {
   const held = withheld.filter(Boolean).map((uuid) => uuid.toLowerCase());
-  if (!html || !/<(img|edge-media|a)\b/i.test(html)) return html;
+  // The only shortcut: what is kept is decided by the parse alone, never by a scan of the HTML.
+  if (!html || !/<(img|edge-media|a)/i.test(html)) return html;
   const siteKeep = keepSiteMedia && siteKeepSet(keepSiteMedia);
   const linkKeep = keepSiteLinks && siteKeepSet(keepSiteLinks);
-  const linksKept = !linkKeep || siteLinksAllKept(html, linkKeep);
-  if (!keep && !held.length && linksKept && siteMediaAllKept(html, siteKeep)) return html;
   const namesWithheld = bodyMediaMatcher(held);
   const kept = (uuid: string | null | undefined, set = keep) => !set || set.has(uuid ?? '');
   const siteMediumShown = siteMediumKeptIn(siteKeep);
@@ -142,58 +141,6 @@ export function removeBodyMedia(
       },
     },
   });
-}
-
-const EDGE_MEDIA_TAG = /<edge-media\b[^>]*>/gi;
-const URL_ATTRIBUTE = /\burl\s*=/gi;
-const BARE_UUID_URL = /\surl="([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/i;
-const IMG_TAG = /<img\b[^>]*>/gi;
-const SRC_ATTRIBUTE = /\bsrc\s*=/gi;
-const PLAIN_SRC = /\ssrc="([^"<>&]*)"/i;
-const A_TAG = /<a\b[^>]*>/gi;
-const HREF_ATTRIBUTE = /\bhref\s*=/gi;
-const PLAIN_HREF = /\shref="([^"<>&]*)"/i;
-
-/**
- * Whether the parser's tag can end where the scan's does: no single quote, and balanced double
- * quotes, so no `>` sits inside an attribute value with more attributes after it.
- */
-const tagEndsPlainly = (tag: string) => !tag.includes("'") && tag.split('"').length % 2 === 1;
-
-/**
- * Whether every link plainly names one href whose site uuids `linkKeep` holds, so the parse can be
- * skipped. Anything it cannot read that way, a link with no href included, answers false and gets
- * the full parse.
- */
-function siteLinksAllKept(html: string, linkKeep: ReadonlySet<string>) {
-  for (const [tag] of html.matchAll(A_TAG)) {
-    const href = PLAIN_HREF.exec(tag)?.[1];
-    if (href === undefined || !tagEndsPlainly(tag) || tag.match(HREF_ATTRIBUTE)?.length !== 1)
-      return false;
-    if (!siteImageUuids(href).every((uuid) => linkKeep.has(uuid))) return false;
-  }
-  return true;
-}
-
-/**
- * Whether every `edge-media` plainly names one bare uuid that `siteKeep` (lower-case, if given)
- * holds, and, given `siteKeep`, every `img` plainly names one source whose site uuids it holds, so
- * the parse can be skipped. Anything it cannot read that way answers false and gets the full parse.
- */
-function siteMediaAllKept(html: string, siteKeep: ReadonlySet<string> | undefined) {
-  for (const [tag] of html.matchAll(EDGE_MEDIA_TAG)) {
-    const uuid = BARE_UUID_URL.exec(tag)?.[1];
-    if (!uuid || !tagEndsPlainly(tag) || tag.match(URL_ATTRIBUTE)?.length !== 1) return false;
-    if (siteKeep && !siteKeep.has(uuid.toLowerCase())) return false;
-  }
-  if (!siteKeep) return true;
-  for (const [tag] of html.matchAll(IMG_TAG)) {
-    const src = PLAIN_SRC.exec(tag)?.[1];
-    if (src === undefined || !tagEndsPlainly(tag) || tag.match(SRC_ATTRIBUTE)?.length !== 1)
-      return false;
-    if (!siteImageUuids(src).every((uuid) => siteKeep.has(uuid))) return false;
-  }
-  return true;
 }
 
 /** The hosts serving site images: those `isValidCivitaiImageUrl` names, and each site domain's. */
@@ -321,7 +268,7 @@ export function servedMediumKey(tag: string, src: string) {
 /** The `siteImageUuids` of every link in `html`, read as `removeBodyMedia` reads a link. */
 export function siteLinkUuidsIn(html: string) {
   const uuids = new Set<string>();
-  if (!html || !/<a\b/i.test(html)) return [];
+  if (!html || !/<a/i.test(html)) return [];
   sanitize(html, {
     allowedTags: false,
     allowedAttributes: false,

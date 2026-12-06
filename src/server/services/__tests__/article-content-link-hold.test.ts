@@ -588,6 +588,20 @@ describe('content linking to a site image', () => {
       );
   });
 
+  it('🔴 refuses a link the parser reads past a kept-looking spelling', async () => {
+    await q(`INSERT INTO "Image" (url, "userId") VALUES ($1, $2)`, [KEY, AUTHOR]);
+    const kept = `https://image.civitai.com/x/${KEY}/a.jpeg`;
+    const bad = `https://image.civitai.com/x/${KEY2}/a.jpeg`;
+    for (const tag of [
+      `<a title=" href="${kept}" title=">x" href="${bad}">`,
+      `<a x=a"b\vhref="${kept}" y=">" href="${bad}">`,
+      `<a title=' href="${kept}">' href="${bad}">`,
+    ])
+      expect(await save(`<p>${tag}see</a></p>`, null)).toBe(
+        ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE
+      );
+  });
+
   it('🔴 accepts a link to a row stored with an upper-case key', async () => {
     await q(`INSERT INTO "Image" (url, "userId") VALUES ($1, $2)`, [KEY2.toUpperCase(), OTHER]);
     expect(await save(href(KEY2.toUpperCase()), null)).toBe('accepted');
