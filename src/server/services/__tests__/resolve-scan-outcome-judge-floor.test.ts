@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import type * as Audit from '~/utils/metadata/audit';
 import type * as Blocklist from '~/server/services/blocklist.service';
 import type * as ImageService from '~/server/services/image.service';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 const holder = vi.hoisted(() => ({
   holdRule: false,
@@ -116,6 +117,7 @@ beforeAll(async () => {
     CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
     CREATE TABLE "Appeal" ("entityType" "EntityType", "entityId" int, status "AppealStatus");
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
   await db.exec(WITHHELD_RULE_ON_IMAGE_SQL);
 });
 afterAll(() => db.close());

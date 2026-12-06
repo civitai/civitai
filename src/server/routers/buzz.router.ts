@@ -34,7 +34,14 @@ import {
   getUserBuzzAccountsForDisplay,
 } from '~/server/services/buzz.service';
 import { rateLimit } from '~/server/middleware.trpc';
-import { guardedProcedure, isFlagProtected, protectedProcedure, router } from '~/server/trpc';
+import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
+import {
+  guardedProcedure,
+  isFlagProtected,
+  protectedProcedure,
+  rejectImpersonation,
+  router,
+} from '~/server/trpc';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 const buzzProcedure = protectedProcedure.use(isFlagProtected('buzz'));
@@ -61,6 +68,7 @@ export const buzzRouter = router({
     .query(getUserTransactionsMultiHandler),
   tipUser: guardedProcedure
     .meta({ requiredScope: TokenScope.SocialTip, blockApiKeys: true })
+    .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))
     .use(isFlagProtected('buzz'))
     .input(userBuzzTransactionInputSchema)
     .mutation(createBuzzTipTransactionHandler),

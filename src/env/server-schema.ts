@@ -1242,6 +1242,33 @@ export const serverSchema = z
       .optional(),
     FEATURE_PAGES_ERASE_KIDS: commaDelimitedStringArray().default([]),
     FEATURE_PAGES_ERASE_HOURLY_CAP: z.coerce.number().int().positive().default(20),
+    // Live comment reads from the data platform's connector, through its relay: the relay's base URL,
+    // and the connector's public signing keys as a JSON list of Ed25519 JWKs (more than one during a
+    // key rotation; each kid is recomputed from x). Either unset or malformed: the reads answer
+    // not_configured.
+    FEATURE_PAGES_CONN_URL: z.url().optional().catch(undefined),
+    FEATURE_PAGES_CONN_KEYS: z
+      .preprocess(
+        (raw) => {
+          try {
+            return typeof raw === 'string' ? JSON.parse(raw) : raw;
+          } catch {
+            return null;
+          }
+        },
+        z
+          .array(
+            z.object({
+              kty: z.literal('OKP'),
+              crv: z.literal('Ed25519'),
+              x: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+            })
+          )
+          .min(1)
+          .transform((keys) => keys.map((k) => k.x))
+      )
+      .optional()
+      .catch(undefined),
     // The recipe runner's writes to data.civitai.com's recipe-runs app (runs, verdicts): the internal
     // route's URL and the runner's own service client, whose token the hub at AUTH_JWT_ISSUER mints.
     // Any of the four unset: the runner makes no data calls.

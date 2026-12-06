@@ -6,6 +6,7 @@ import { NsfwLevel } from '~/server/common/enums';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import { getChallengeConfig } from '~/server/games/daily-challenge/daily-challenge.utils';
 import { dailyChallengeWebhooks } from '~/server/webhooks/daily-challenge.webhooks';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 describe('daily challenge webhooks', () => {
   it.each(['daily-challenge-complete', 'daily-challenge-start', 'new-daily-challenge'] as const)(
@@ -58,6 +59,7 @@ describe('daily challenge webhooks on Postgres — the cover', () => {
       CREATE TABLE "CollectionItem" (id serial PRIMARY KEY, "collectionId" int, "articleId" int);
       CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, images jsonb);
     `);
+    await applyCsamReportListing((sql) => db.exec(sql));
   });
   afterAll(() => db?.close());
 

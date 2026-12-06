@@ -13,6 +13,7 @@ import {
   trainingDataListingSql,
   trainingDataListingSqlSha256,
 } from '~/server/services/training-data-restricted.service';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * feed-go answers `/api/v1/models` and `/api/v1/models/[id]` with Training Data files listed only
@@ -44,7 +45,8 @@ const GO_SQL = readFileSync(
 );
 
 // The tables the statement reads, as training-data-share.behavior.test.ts declares them.
-const SCHEMA = `
+const SCHEMA =
+  `
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'Rescan');
   CREATE TABLE "Image" (
     id int PRIMARY KEY,
@@ -105,7 +107,7 @@ const SCHEMA = `
     "aiNsfwLevel" int,
     "trainingCopyState" text
   );
-`;
+` + csamReportListingSql();
 
 /**
  * One owner, model, version, post, post image and Training Data file per case (ids offset by the

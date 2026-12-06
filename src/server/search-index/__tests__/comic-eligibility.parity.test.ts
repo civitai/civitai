@@ -7,8 +7,10 @@ import {
 } from '~/__tests__/eligibility-parity';
 import { COMIC_ELIGIBLE_SQL } from '../../../../apps/event-engine/src/vector-sync/comics/source';
 import { comicSearchEligibleWhere } from '~/server/search-index/comics.search-index';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
-const SCHEMA = `
+const SCHEMA =
+  `
   CREATE TYPE "ComicProjectStatus" AS ENUM ('Active', 'Deleted');
   CREATE TYPE "ComicChapterStatus" AS ENUM ('Draft', 'Published', 'Scheduled');
   CREATE TYPE "ComicPanelStatus" AS ENUM ('Pending', 'Enqueued', 'Generating', 'AwaitingSelection', 'RequireUnlock', 'Ready', 'Failed');
@@ -40,7 +42,7 @@ const SCHEMA = `
     id serial PRIMARY KEY, "projectId" int NOT NULL, "chapterPosition" int NOT NULL,
     "imageId" int, "imageUrl" text, status "ComicPanelStatus" NOT NULL
   );
-`;
+` + csamReportListingSql();
 
 /** An image row: (ingestion, needsReview, tosViolation[, userId, blockedFor, minor, poi, nsfwLevel]). */
 type Panel = { status?: string; imageUrl?: string; image?: false | string };

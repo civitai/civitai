@@ -11,6 +11,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import type * as ThumbnailCache from '../thumbnail-cache';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
 import { imageVersion } from '../csam-queue-set-aside';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * A block of an image under the review flag puts off its owner notice and report actioning until the
@@ -82,7 +83,8 @@ const {
 const { clearUserCsamFlags } = await import('../csam-flag-clear');
 const { DEFERRED_NOTICE_LOG } = await import('../deferred-block-effects');
 
-const SCHEMA = `
+const SCHEMA =
+  `
 ${TEXT_SCAN_HOLD_TABLE_SQL}
 CREATE TYPE "EntityType" AS ENUM ('Image', 'Post', 'Model');
 CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
@@ -134,7 +136,7 @@ CREATE TABLE "ModActivity" (
 CREATE TABLE "CsamReport" ("id" SERIAL PRIMARY KEY, "userId" INTEGER, "details" JSONB NOT NULL DEFAULT '{}', "images" JSONB NOT NULL DEFAULT '[]', "reportSentAt" TIMESTAMP(3));
 CREATE TABLE "User" ("id" INTEGER PRIMARY KEY, "deletedAt" TIMESTAMP(3), "bannedAt" TIMESTAMP(3), "meta" JSONB);
 CREATE FUNCTION update_nsfw_levels_new(ids INTEGER[]) RETURNS VOID LANGUAGE SQL AS $$ SELECT $$;
-`;
+` + csamReportListingSql();
 
 const OWNER = 8;
 const FLAGGED = 71; // under review, not removed yet
@@ -152,7 +154,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   vi.clearAllMocks();
   await db.exec(`TRUNCATE "Image", "CsamQueueSetAside", "ImageDeferredBlockEffect", "Report",
-    "ImageReport", "Appeal", "ModActivity", "CsamReport"`);
+    "ImageReport", "Appeal", "ModActivity", "CsamReport", "CsamReportListedImage"`);
   await db.query(
     `INSERT INTO "Image" ("id", "userId", "needsReview", "blockedFor", "ingestion", "nsfwLevel", "postId") VALUES
       ($1, ${OWNER}, 'csam', NULL, 'Scanned', 4, 5), ($2, ${OWNER}, 'csam', NULL, 'Scanned', 4, 5)`,
@@ -483,11 +485,15 @@ describe('an image listed in a CSAM report', () => {
 
   it('fires nothing when the check itself fails', async () => {
     await block(FLAGGED);
-    await db.exec(`ALTER TABLE "CsamReport" RENAME COLUMN "images" TO "images_gone"`);
+    await db.exec(
+      `ALTER TABLE "CsamReport" RENAME COLUMN "images" TO "images_gone"; ALTER TABLE "CsamReportListedImage" RENAME TO "CsamReportListedImageGone"`
+    );
     try {
       await dismiss(FLAGGED);
     } finally {
-      await db.exec(`ALTER TABLE "CsamReport" RENAME COLUMN "images_gone" TO "images"`);
+      await db.exec(
+        `ALTER TABLE "CsamReport" RENAME COLUMN "images_gone" TO "images"; ALTER TABLE "CsamReportListedImageGone" RENAME TO "CsamReportListedImage"`
+      );
     }
 
     expect(notices()).toEqual([]);

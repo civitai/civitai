@@ -261,7 +261,7 @@ describe('what counts toward a unanimous verdict', () => {
 });
 
 describe('the harvest job', () => {
-  it('takes agreement verdicts and reviews probation while running, and only reviews while paused', async () => {
+  it('always reviews probation, and takes agreement verdicts in only while the probation share is above 0', async () => {
     await verdict(1);
     // A probation check whose image has since moved level is retired like any other fresh reference.
     await pg.query(`INSERT INTO "Post" ("id","publishedAt") VALUES (60,'2020-01-01')`);
@@ -272,15 +272,13 @@ describe('the harvest job', () => {
       `INSERT INTO "KnightsReferenceImage" ("imageId","pool","answer","source","questionKey","status","harvestedAt") VALUES (60,'hiddenCheck','4','agreement',$1,'probation',$2)`,
       [Q, NOW.toISOString()]
     );
-    const paused = await runHarvestJob(db, {
-      now: NOW,
-      settings: { paused: true, hiddenCheckShare: 0 },
-      probationShare: 0.5,
+    expect(await runHarvestJob(db, { now: NOW })).toEqual({
+      retired: 1,
+      probation: { promoted: 0, retired: 0 },
+      agreementAdded: 0,
     });
-    expect(paused).toEqual({ paused: true, retired: 1, probation: { promoted: 0, retired: 0 } });
     expect((await references()).map((r) => [r.imageId, r.status])).toEqual([[60, 'retired']]);
 
-    // A probation check 5 players answered exactly is promoted even while paused.
     await pg.query(`INSERT INTO "Post" ("id","publishedAt") VALUES (50,'2020-01-01')`);
     await pg.query(
       `INSERT INTO "Image" ("id","url","nsfwLevel","nsfwLevelLocked","postId") VALUES (50,'k',4,true,50)`
@@ -295,23 +293,15 @@ describe('the harvest job', () => {
         [-rows[0].id, p, NOW.toISOString(), Q]
       );
     }
-    expect(
-      await runHarvestJob(db, { now: NOW, settings: { paused: true, hiddenCheckShare: 0 } })
-    ).toMatchObject({ paused: true, probation: { promoted: 1, retired: 0 } });
-
-    // Running with no probation share: no agreement verdict is taken in.
-    expect(
-      await runHarvestJob(db, { now: NOW, settings: { paused: false, hiddenCheckShare: 0 } })
-    ).toMatchObject({ agreementAdded: 0 });
+    expect(await runHarvestJob(db, { now: NOW })).toMatchObject({
+      probation: { promoted: 1, retired: 0 },
+      agreementAdded: 0,
+    });
     expect((await references()).some((r) => r.imageId === 1)).toBe(false);
 
-    expect(
-      await runHarvestJob(db, {
-        now: NOW,
-        settings: { paused: false, hiddenCheckShare: 0 },
-        probationShare: 0.5,
-      })
-    ).toMatchObject({ agreementAdded: 1 });
+    expect(await runHarvestJob(db, { now: NOW, probationShare: 0.5 })).toMatchObject({
+      agreementAdded: 1,
+    });
     expect((await references()).map((r) => [r.imageId, r.status])).toEqual([
       [1, 'probation'],
       [50, 'active'],
