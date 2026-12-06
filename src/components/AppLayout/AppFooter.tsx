@@ -123,8 +123,9 @@ export function AppFooter() {
     staleTime: 1000 * 60,
   });
   const showBugDot = !!latestBugUpdate && latestBugUpdate > lastSeenBug;
-  // Signed-in tabs fetch once and then follow pushes from `useSiteStatusSignal`; their
-  // requests bypass the edge cache, so only signed-out tabs poll.
+  // Signed-in requests bypass the edge cache, so signed-in tabs fetch on mount and then follow
+  // pushes from `useSiteStatusSignal`, refetching on a signals reconnect (SignalsProvider).
+  // Only signed-out tabs poll.
   const { data: siteStatus } = trpc.system.getSiteStatus.useQuery(undefined, {
     refetchInterval: currentUser ? false : SITE_STATUS_REFETCH_MS,
     staleTime: SITE_STATUS_REFETCH_MS,

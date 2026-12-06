@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { getSiteStatus, pollSiteStatus } from '~/server/services/site-status.service';
+import { SITE_STATUS_STALE_MS } from '~/shared/utils/site-status';
 
 const store = new Map<string, unknown>();
 let statusResponse: () => Response;
@@ -53,16 +54,16 @@ describe('pollSiteStatus', () => {
   it('stores state with an expiry', async () => {
     await poll('down');
 
-    expect(redisMock.redis.packed.set).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({ dot: 'red' }),
-      { EX: expect.any(Number) }
-    );
+    const [, value, options] = redisMock.redis.packed.set.mock.lastCall!;
+    expect(value).toMatchObject({ dot: 'red' });
+    // Must outlive the stale window, or a stopped poller reads as missing rather than stale.
+    expect(options.EX).toBeGreaterThan(SITE_STATUS_STALE_MS / 1000);
     expect(await getSiteStatus()).toEqual({ dot: 'red' });
   });
 
   it.each([
-    ['a non-200 response', () => new Response('nope', { status: 500 })],
+    // A parseable body, so only the status check stands between it and a stored read.
+    ['a non-200 response', () => new Response(JSON.stringify({ overall: 'up' }), { status: 500 })],
     [
       'an unrecognised overall',
       () => new Response(JSON.stringify({ overall: 'on-fire' }), { status: 200 }),
