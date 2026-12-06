@@ -37,6 +37,7 @@ const IMAGES: [number, string, number | null, number, string | null, string | nu
   [12, 'u12', null, 5, null, null], // listed as a string
   [13, 'u13', null, 5, null, null], // listed zero-padded, "013"
   [14, 'u14', null, 5, null, null], // listed as 14.0: not a digit string, so not listed
+  [33, 'u33', null, 5, null, null], // a moderator delete on its url is listed zero-padded: only rl_d reads it
   [20, 'u20', null, 5, null, null], // a listed image shares its url
   [21, 'u20', null, 5, null, null],
   [30, 'u30', null, 5, null, null], // a listed moderator delete shares its url
@@ -74,8 +75,8 @@ const IMAGES: [number, string, number | null, number, string | null, string | nu
 
 /** What each image must read, so a parity of two broken views cannot pass. */
 const HELD = [
-  10, 11, 12, 13, 20, 21, 30, 40, 41, 42, 50, 51, 52, 53, 56, 57, 58, 59, 62, 63, 64, 65, 66, 67,
-  70, 71, 72,
+  10, 11, 12, 13, 20, 21, 30, 33, 40, 41, 42, 50, 51, 52, 53, 56, 57, 58, 59, 62, 63, 64, 65, 66,
+  67, 70, 71, 72,
 ];
 
 beforeAll(async () => {
@@ -91,10 +92,10 @@ beforeAll(async () => {
     );
   await db.pg.exec(`
     INSERT INTO "CsamReport" ("userId", images, details) VALUES
-      (NULL, '[{"id": 10}, 11, "12", "013", 14.0, {"id": 21}, {"id": 31}, {"id": 42}, {"id": 71}, "abc", {"id": null}]', '{}'),
+      (NULL, '[{"id": 10}, 11, "12", "013", 14.0, {"id": 21}, {"id": 31}, {"id": 42}, {"id": 71}, "034", "abc", {"id": null}]', '{}'),
       (31, '[]', '{"secondaryUserId": 32}'),
       (-1, '[]', '{}');
-    INSERT INTO "ImageCdnModeratorDelete" ("imageId", url) VALUES (31, 'u30');
+    INSERT INTO "ImageCdnModeratorDelete" ("imageId", url) VALUES (31, 'u30'), (34, 'u33');
     INSERT INTO "ScanLabelItem" (id, "imageId", "voidReason") VALUES (1, 63, 'csam-hold'), (2, 65, NULL), (3, 67, NULL), (4, 69, NULL);
     INSERT INTO "ScanLabelFlag" ("itemId", source, "flaggerVersion", "workflowId", "flaggedAt", snapshot)
       VALUES (2, 's', 'v', 'w2', now(), '{"csam": "true"}');
@@ -124,6 +125,16 @@ describe('label_store.v3_image_held, probing per image', () => {
     expect(heldIds(before)).toEqual(HELD);
     expect(heldIds(after)).toEqual(HELD);
     expect(after).toEqual(before);
+  });
+
+  it('reads the listings through the index function, never by expanding them', async () => {
+    const { def } = (
+      await db.pg.query<{ def: string }>(
+        `SELECT pg_get_viewdef('label_store.v3_image_held'::regclass) AS def`
+      )
+    ).rows[0];
+    expect(def).toContain('csam_report_listed_ids');
+    expect(def).not.toContain('jsonb_array_elements');
   });
 
   // The red control: a listing index that misses the {"id": n} form. The parity above must see it.
