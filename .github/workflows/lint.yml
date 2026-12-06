@@ -793,8 +793,11 @@ jobs:
       - name: Typecheck test files
         # Live [mem] line every 5 s, same sampler as the `unit` job: the step log streams, so a
         # runner killed for memory still shows the last samples, which "Memory after" never can.
+        # The trap stops the sampler when the step's shell exits, so it cannot hold the step's
+        # stdout open after the gate's PASS (one run hung 8 min after PASS until the 12-min limit).
         run: |
           nohup bash -c 'while true; do echo "[mem] $(date -u +%H:%M:%S) $(free -m | awk '"'"'/^Mem:/{print "used=" $3 " avail=" $7} /^Swap:/{print "swap=" $3}'"'"' | tr "\n" " ")"; sleep 5; done' &
+          MEM_SAMPLER=$!; trap 'kill "$MEM_SAMPLER" 2>/dev/null || true' EXIT
           pnpm run typecheck:tests
 
       # Evidence for the swap step: how much was paged out during the run.
@@ -1123,6 +1126,7 @@ jobs:
         # every line up to the kill.
         run: |
           nohup bash -c 'while true; do echo "[mem] $(date -u +%H:%M:%S) $(free -m | awk '"'"'/^Mem:/{print "used=" $3 " avail=" $7} /^Swap:/{print "swap=" $3}'"'"' | tr "\n" " ")"; sleep 5; done' &
+          MEM_SAMPLER=$!; trap 'kill "$MEM_SAMPLER" 2>/dev/null || true' EXIT
           pnpm run test:unit:run --shard=${{ matrix.shard }}/6 --reporter=default --reporter=json --reporter=github-actions --outputFile=unit-report.json
 
       - name: Upload memory samples
