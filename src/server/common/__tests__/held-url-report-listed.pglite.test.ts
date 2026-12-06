@@ -1,6 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { reportListedUrlSql } from '@civitai/shared/held-url';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -41,6 +42,7 @@ beforeAll(async () => {
       ('u-clean', NULL), ('u-deleted', NULL), ('u-deleted-unlisted', NULL), ('u-none', NULL),
       ('u-self', 7), ('u-other-self', 8);
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
 });
 afterAll(() => db?.close());
 

@@ -6,6 +6,7 @@ import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { NsfwLevel } from '~/server/common/enums';
 import type { CandidateFilter, CandidateSource } from '~/server/services/semantic-search-client';
 import type { SessionUser } from '~/types/session';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 import { describeSemanticAuditContract } from './semantic-audit.harness';
@@ -69,7 +70,8 @@ const { searchSemanticStorylines, MAX_HITS_PER_USER } = await import(
   '~/server/services/semantic-storyline-search.service'
 );
 
-const SCHEMA = `
+const SCHEMA =
+  `
   CREATE TABLE "User" (id int PRIMARY KEY, "bannedAt" timestamp, "deletedAt" timestamp);
   CREATE TABLE "Storyline" (id int PRIMARY KEY, "userId" int, "tosViolation" boolean DEFAULT false,
     "maxNsfwLevel" int DEFAULT 16, "nsfwLevel" int DEFAULT 0, "moderatorNsfwLevel" int,
@@ -88,7 +90,7 @@ const SCHEMA = `
   CREATE TABLE "PostText" (id serial PRIMARY KEY, "postId" int, "csamHeld" boolean NOT NULL);
   CREATE TABLE "TextScanHold" (id serial PRIMARY KEY, "entityType" text, "entityId" int,
     label text, status text);
-`;
+` + csamReportListingSql();
 
 const { PG, R } = NsfwLevel;
 

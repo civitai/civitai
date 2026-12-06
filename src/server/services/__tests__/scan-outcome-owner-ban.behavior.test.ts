@@ -6,6 +6,7 @@ import type * as Blocklist from '~/server/services/blocklist.service';
 import type * as ImageService from '~/server/services/image.service';
 import type * as ModRules from '~/server/utils/mod-rules';
 import type * as NotificationService from '~/server/services/notification.service';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * A block on a banned owner's image is the ban's decision, so a clean scan result that lands
@@ -100,6 +101,7 @@ beforeAll(async () => {
     CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
     CREATE TABLE "Appeal" ("entityType" "EntityType", "entityId" int, status "AppealStatus");
   `);
+  await applyCsamReportListing((sql) => holder.db.exec(sql));
   await holder.db.exec(WITHHELD_RULE_ON_IMAGE_SQL);
 });
 
@@ -144,7 +146,7 @@ beforeEach(async () => {
   holder.newUser = false;
   holder.newUserAsked = [];
   await holder.db.exec(`
-    TRUNCATE "Image", "User", "CsamReport";
+    TRUNCATE "Image", "User", "CsamReport", "CsamReportListedImage";
     INSERT INTO "User" (id, "bannedAt")
       VALUES (${BANNED}, now()), (${ACTIVE}, NULL),
         (${CAPTURE}, NULL);
