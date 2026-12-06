@@ -381,6 +381,10 @@ describe('a reader is served only the site images linked to the article', () => 
           ).not.toContain(ROWLESS);
     });
 
+    it('🔴 is shown as text when it names a kept image and one not kept', () => {
+      expect(serve(link(cdn(`${LINKED}%2f${ROWLESS}/x.jpeg`)))).toBe(asText);
+    });
+
     it('keeps its href when it shows a linked servable image', () => {
       const href = cdn(`${LINKED}/original=true/x.jpeg`);
       expect(serve(link(href))).toBe(link(href));

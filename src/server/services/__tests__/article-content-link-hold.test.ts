@@ -602,6 +602,21 @@ describe('content linking to a site image', () => {
       );
   });
 
+  it('🔴 refuses a link to an image with no row beside media the save keeps', async () => {
+    await recordUploadKeyOwner(KEY, AUTHOR);
+    expect(await save(`${CONTENT}${href(KEY2)}`, CONTENT)).toBe(
+      ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE
+    );
+  });
+
+  it('🔴 refuses a link to an image with no row however the tag is spelled', async () => {
+    const bad = `https://image.civitai.com/x/${KEY2}/a.jpeg`;
+    for (const tag of [`<A HREF="${bad}">`, `<a\nhref="${bad}">`, `<a/href="${bad}">`])
+      expect(await save(`<p>${tag}see</a></p>`, null)).toBe(
+        ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE
+      );
+  });
+
   it('🔴 accepts a link to a row stored with an upper-case key', async () => {
     await q(`INSERT INTO "Image" (url, "userId") VALUES ($1, $2)`, [KEY2.toUpperCase(), OTHER]);
     expect(await save(href(KEY2.toUpperCase()), null)).toBe('accepted');
