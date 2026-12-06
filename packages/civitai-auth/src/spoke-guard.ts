@@ -95,8 +95,11 @@ export interface SpokeGuard {
   ): Promise<SpokeGuardResult>;
 }
 
-/** The impersonator's id on a token `resolveSessionUser` has already verified. */
-function impersonatorOf(token: string): number | undefined {
+/**
+ * The impersonator's id on a session token the guard (`resolveSessionUser`) has already verified, as in
+ * an ok result's `sessionToken`. Set means the session's user is the impersonated account.
+ */
+export function impersonatorOf(token: string): number | undefined {
   try {
     const { impersonatedBy } = decodeJwt(token);
     return typeof impersonatedBy === 'number' ? impersonatedBy : undefined;

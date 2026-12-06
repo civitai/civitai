@@ -24,7 +24,7 @@ export { createImpersonationClient } from './impersonation-client'; // moderator
 export { probeInternalParity } from './hub'; // does the hub accept this app's service credential
 export { hubBaseUrl, hubFetch } from './hub';
 export type { ImpersonationClient, ImpersonationResult } from './impersonation-client';
-export { createSpokeGuard } from './spoke-guard'; // framework-agnostic first-party app session+role gate
+export { createSpokeGuard, impersonatorOf } from './spoke-guard'; // framework-agnostic first-party app session+role gate
 export { createSlotTally, type SlotCounts } from './slot-tally';
 export {
   MODERATION_ACCOUNT_USERNAME,

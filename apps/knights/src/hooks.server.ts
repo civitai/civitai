@@ -1,5 +1,6 @@
 import type { Handle, HandleServerError, ServerInit } from '@sveltejs/kit';
 import {
+  impersonatorOf,
   isNavigationRequest,
   spokeReauthResponse,
   spokeUnavailableResponse,
@@ -104,18 +105,24 @@ export const handle: Handle = async ({ event, resolve }) => {
     return new Response(null, { status: 303, headers: { location: FORBIDDEN_REDIRECT } });
   }
 
-  if ((await accessFor(result.user)) === 'closed') {
-    return withSetCookies(closedPage(result.user), result.setCookies);
+  // An impersonated session never carries moderator powers: its user is the impersonated account.
+  const user =
+    impersonatorOf(result.sessionToken) != null
+      ? { ...result.user, isModerator: false }
+      : result.user;
+
+  if ((await accessFor(user)) === 'closed') {
+    return withSetCookies(closedPage(user), result.setCookies);
   }
 
   // Read from the database, not the session: a ban lands at once. Moderators are not exempt.
-  const standing = getStanding(db, result.user.id);
+  const standing = getStanding(db, user.id);
   event.locals.standing = standing;
   if ((await standing).banned) {
-    return withSetCookies(closedPage(result.user, 'banned'), result.setCookies);
+    return withSetCookies(closedPage(user, 'banned'), result.setCookies);
   }
 
-  event.locals.user = result.user;
+  event.locals.user = user;
   event.locals.sessionToken = result.sessionToken;
   return withSetCookies(await resolve(event), result.setCookies);
 };
