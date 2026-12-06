@@ -1,0 +1,14 @@
+{
+  "description": "a value encoded three times is not decoded: parse-failed",
+  "input": {
+    "ss_tag_frequency": "\"\\\"{\\\\\\\"d\\\\\\\": {\\\\\\\"a\\\\\\\": 1}}\\\"\""
+  },
+  "expected": {
+    "status": "parse-failed",
+    "imageCount": null,
+    "datasets": [],
+    "tags": [],
+    "distinctTags": 0,
+    "truncated": false
+  }
+}
