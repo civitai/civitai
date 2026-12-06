@@ -1744,35 +1744,40 @@ export async function handleUnblockImages({
     }
   }
   // The appeals of the rows that committed settle even after a chunk rejected: those rows are lifted.
-  try {
-    // Resolve any pending appeals for images that were in appeal review
-    // A row the lift put under its rule Block keeps its appeal pending: settling it would lift it again.
-    const appealImageIds = liftedAll
-      .filter((img) => img.needsReview === 'appeal' && !ruleBlockedSet.has(img.id))
-      .map((img) => img.id);
-
-    if (appealImageIds.length > 0) {
-      await resolveEntityAppeal({
+  // Each step has its own try, so an appeal throw does not skip the remix mark. The first error is
+  // rethrown (a chunk rejection first); any later one is logged under the step that threw it.
+  let stepError: { error: unknown } | undefined = failure;
+  const runStep = async (message: string, step: () => Promise<unknown>) => {
+    try {
+      await step();
+    } catch (error) {
+      if (!stepError) {
+        stepError = { error };
+        return;
+      }
+      logToAxiom({ type: 'error', name: 'unblock-images', message, error: safeError(error) });
+    }
+  };
+  // A row the lift put under its rule Block keeps its appeal pending: settling it would lift it again.
+  const appealImageIds = liftedAll
+    .filter((img) => img.needsReview === 'appeal' && !ruleBlockedSet.has(img.id))
+    .map((img) => img.id);
+  if (appealImageIds.length > 0) {
+    await runStep('appeal resolution failed after an earlier unblock error', () =>
+      resolveEntityAppeal({
         ids: appealImageIds,
         entityType: EntityType.Image,
         status: AppealStatus.Approved,
         userId: moderatorId,
         csamReview,
-      });
-    }
-
-    // Prevent remix-source audit job from re-flagging accepted images
-    await markRemixSourceReviewed(liftedAll);
-  } catch (error) {
-    if (!failure) throw error;
-    logToAxiom({
-      type: 'error',
-      name: 'unblock-images',
-      message: 'appeal resolution failed after a lift chunk rejected',
-      error: safeError(error),
-    });
+      })
+    );
   }
-  if (failure) throw failure.error;
+  // Prevent remix-source audit job from re-flagging accepted images
+  await runStep('remix-source review mark failed after an earlier unblock error', () =>
+    markRemixSourceReviewed(liftedAll)
+  );
+  if (stepError) throw stepError.error;
 
   // Kept apart: a row kept blocked while its owner is deleted was not restored.
   const keptSet = new Set(kept);
