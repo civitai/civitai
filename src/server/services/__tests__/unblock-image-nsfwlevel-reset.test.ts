@@ -621,6 +621,40 @@ describe('handleUnblockImages when one chunk fails while another is still liftin
     }
   });
 
+  // Id 1 (appeal review) and id 2 (poi review) are two UPDATEs in one chunk; 2's rejects. Id 1 is lifted
+  // either way, so its follow-ups and its appeal's settlement still run before the error is rethrown.
+  it("runs a committed group's follow-ups and settles its appeal when a sibling group's UPDATE rejects", async () => {
+    vi.clearAllMocks();
+    capturedClickhouse.length = 0;
+    capturedExecRaw.length = 0;
+    mockFindMany.mockResolvedValue(rows([1, 2], (id) => (id === 1 ? 'appeal' : 'poi')) as never);
+    const passthrough = dbWrite.$queryRaw.getMockImplementation()!;
+    dbWrite.$queryRaw.mockImplementation((async (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => {
+      if (!/AS "keptBlocked"/.test(strings.join('?'))) return passthrough(strings, ...values);
+      const ids = unblockedRows(values).map(({ id }) => id);
+      if (ids.includes(2)) throw new Error('poi group write failed');
+      return ids.map(liftRow);
+    }) as never);
+    try {
+      await expect(
+        handleUnblockImages({ csamReview: true, ids: [1, 2], moderatorId: 2 } as any)
+      ).rejects.toThrow('poi group write failed');
+
+      expect(vi.mocked(deleteImagTagsForReviewByImageIds)).toHaveBeenCalledWith([1]);
+      expect(vi.mocked(queueDocumentsForImageMinorChanges)).toHaveBeenCalledWith({
+        minorImageIds: [1],
+      });
+      expect(capturedExecRaw.some((sql) => sql.includes('"ImageDeferredBlockEffect"'))).toBe(true);
+      const appealClaims = vi.mocked(dbWrite.appeal.updateManyAndReturn).mock.calls;
+      expect(appealClaims.map(([args]) => (args as any).where.entityId)).toEqual([{ in: [1] }]);
+    } finally {
+      dbWrite.$queryRaw.mockImplementation(passthrough as never);
+    }
+  });
+
   it("rethrows the chunk's error, not the blocklist write's, and logs the blocklist failure", async () => {
     vi.clearAllMocks();
     capturedClickhouse.length = 0;
