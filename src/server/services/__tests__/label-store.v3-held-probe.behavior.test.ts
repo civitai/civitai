@@ -340,9 +340,15 @@ describe('20280108120200 without a valid "Image_pHash_idx"', () => {
     try {
       // psql without ON_ERROR_STOP runs on past the raise: the statements after it must fail too.
       const rest = probe.indexOf('SET search_path');
-      await expect(db.pg.exec(probe.slice(0, rest))).rejects.toThrow(/is missing or not valid/);
-      await expect(db.pg.exec(probe.slice(rest))).rejects.toThrow(/current transaction is aborted/);
-      await db.pg.exec('ROLLBACK');
+      try {
+        await expect(db.pg.exec(probe.slice(0, rest))).rejects.toThrow(/is missing or not valid/);
+        await expect(db.pg.exec(probe.slice(rest))).rejects.toThrow(
+          /current transaction is aborted/
+        );
+      } finally {
+        // Here, not after the asserts: a failed assert would leave the shared database in an aborted transaction.
+        await db.pg.exec('ROLLBACK');
+      }
       expect(await definition()).toBe(before);
     } finally {
       await db.pg.exec('DROP INDEX IF EXISTS "Image_pHash_idx"');
@@ -379,6 +385,10 @@ describe('20280108120300 without a valid index it probes', () => {
     ],
     ['Image_pHash_idx', 'DROP INDEX "Image_pHash_idx"'],
     ['CsamReport_listed_ids_idx', 'DROP INDEX "CsamReport_listed_ids_idx"'],
+    [
+      'CsamReport_userId_idx, on the wrong table',
+      `DROP INDEX "CsamReport_userId_idx"; CREATE INDEX "CsamReport_userId_idx" ON "Image" ("userId")`,
+    ],
   ])('refuses without %s, and keeps the view it had', async (_label, breakIndex) => {
     await db.pg.exec(readFileSync(V3_HELD_PROBE_MIGRATION, 'utf8'));
     const before = await definition();
@@ -386,11 +396,16 @@ describe('20280108120300 without a valid index it probes', () => {
     await db.pg.exec(breakIndex);
     try {
       const rest = twinProbe.indexOf('SET search_path');
-      await expect(db.pg.exec(twinProbe.slice(0, rest))).rejects.toThrow(/is missing or not valid/);
-      await expect(db.pg.exec(twinProbe.slice(rest))).rejects.toThrow(
-        /current transaction is aborted/
-      );
-      await db.pg.exec('ROLLBACK');
+      try {
+        await expect(db.pg.exec(twinProbe.slice(0, rest))).rejects.toThrow(
+          /is missing or not valid/
+        );
+        await expect(db.pg.exec(twinProbe.slice(rest))).rejects.toThrow(
+          /current transaction is aborted/
+        );
+      } finally {
+        await db.pg.exec('ROLLBACK');
+      }
       expect(await definition()).toBe(before);
     } finally {
       for (const idx of [

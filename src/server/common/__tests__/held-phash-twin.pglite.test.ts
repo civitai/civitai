@@ -191,13 +191,48 @@ describe.each([
     expect(await isTwin()).toBe(true);
   });
 
-  it('is false for a copy of an image of a negative owner a report names as its subject', async () => {
-    await held(`"userId" = -9`);
-    await db.pg.exec(
-      `INSERT INTO "CsamReport" ("userId", details) VALUES (-9, '{"secondaryUserId": "-9"}')`
-    );
-    expect(await isTwin()).toBe(false);
-  });
+  it.each([
+    ['its subject', `INSERT INTO "CsamReport" ("userId") VALUES (-9)`],
+    [
+      'its secondary user',
+      `INSERT INTO "CsamReport" (details) VALUES ('{"secondaryUserId": "-9"}')`,
+    ],
+  ])(
+    'is false for a copy of an image of a negative owner a report names as %s',
+    async (_l, report) => {
+      await held(`"userId" = -9`);
+      await db.pg.exec(report);
+      expect(await isTwin()).toBe(false);
+    }
+  );
+
+  // Every pad length, so a form dropped from the probe's list goes red here, not only in a fuzz that may miss it.
+  it.each(Array.from({ length: 19 }, (_, i) => i + 1))(
+    'reads user 7 zero-padded to %i digits as the bulk form does',
+    async (length) => {
+      await held(`"userId" = 7`);
+      await db.pg.exec(
+        `INSERT INTO "CsamReport" (details) VALUES ('{"secondaryUserId": "${'7'.padStart(
+          length,
+          '0'
+        )}"}')`
+      );
+      expect(await isTwin()).toBe(length <= 18);
+    }
+  );
+
+  // A pad length below the id's own must give the id itself: lpad would cut 123 to "12" or "1" and hold the twins
+  // of an owner no report names.
+  it.each(['"12"', '"1"', '1'])(
+    'is false for a copy of an image of user 123 when a report names %s',
+    async (secondary) => {
+      await held(`"userId" = 123`);
+      await db.pg.exec(
+        `INSERT INTO "CsamReport" (details) VALUES ('{"secondaryUserId": ${secondary}}')`
+      );
+      expect(await isTwin()).toBe(false);
+    }
+  );
 
   it('is true for a copy of an image of a named owner, even under an AiNotVerified block', async () => {
     await held(`"userId" = 9, "blockedFor" = 'AiNotVerified'`);

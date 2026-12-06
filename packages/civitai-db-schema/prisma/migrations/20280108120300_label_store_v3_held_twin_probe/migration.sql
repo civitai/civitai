@@ -9,7 +9,10 @@
 -- Apply MANUALLY, per environment, as the owner of the label_store schema, after 20280108120200_label_store_v3_held_probe.
 -- Re-runnable. The file is one transaction: without the four indexes the view probes valid, it would scan whole tables
 -- per call, so the block below raises and COMMIT rolls back, leaving the view as it was.
+-- The view swap takes an ACCESS EXCLUSIVE lock; lock_timeout fails it fast rather than queueing every reader behind a
+-- long one. On "canceling statement due to lock timeout", run the file again.
 BEGIN;
+SET LOCAL lock_timeout = '3s';
 
 DO $$
 BEGIN
