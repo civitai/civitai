@@ -137,14 +137,7 @@ func hostVisibleSQL(hostID, viewerID int) (string, []any) {
       i."blockedFor", NULL::boolean AS "visibleSignedOut"
     FROM "Image" i
     LEFT JOIN "Post" p ON p.id = i."postId"
-    WHERE i.id = ` + b.arg(hostID) + ` AND ((i.id)::text NOT IN (SELECT listed.id FROM (
-    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
-    FROM "CsamReport" lr
-    CROSS JOIN LATERAL jsonb_array_elements(
-      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
-    ) le
-  ) listed
-  WHERE listed.id IS NOT NULL)) AND (i."needsReview" IS NULL AND ` + b.imageReviewed("i") + ` OR i."userId" = ` + you() + `) AND (
+    WHERE i.id = ` + b.arg(hostID) + ` AND (NOT EXISTS (SELECT 1 FROM "CsamReportListedImage" nl_li WHERE nl_li."imageIdNum" = i.id)) AND (i."needsReview" IS NULL AND ` + b.imageReviewed("i") + ` OR i."userId" = ` + you() + `) AND (
       p."publishedAt" < now()
       OR p."userId" = ` + you() + `
       OR (i."postId" IS NULL AND i."userId" = ` + you() + `)
