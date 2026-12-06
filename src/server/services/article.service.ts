@@ -17,6 +17,7 @@ import type { EventViewer } from '~/server/events/event-access';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
 import { Prisma } from '@prisma/client';
+import { csamHeldImageSql } from '@civitai/shared/csam-held';
 import { TRPCError } from '@trpc/server';
 import type { ManipulateType } from 'dayjs';
 import { truncate } from 'lodash-es';
@@ -2629,29 +2630,34 @@ async function queueArticleImageDeletes(
 }
 
 /**
- * The images linked to an article but not in `keepImageIds`. A csam-held image is withheld from
- * its owner's editor, so their save never carries it; its connection stays while the review is open.
+ * The images linked to an article but not in `keepImageIds`. A csam-held image (`csamHeldImageSql`,
+ * or flagged `CSAM_HELD_REVIEW` as the editor withholds it) is never one: its owner's save never
+ * carries it, and only a moderator may drop its link.
  */
 export async function orphanedArticleImageIds(
-  db: Pick<Prisma.TransactionClient, 'imageConnection'>,
+  db: Pick<Prisma.TransactionClient, 'imageConnection' | '$queryRaw'>,
   articleId: number,
   keepImageIds: number[]
 ) {
-  const connections = await db.imageConnection.findMany({
-    where: {
-      entityType: ImageConnectionType.Article,
-      entityId: articleId,
-      imageId: { notIn: keepImageIds },
-      OR: [
-        // Not `NOT: { needsReview }`: in SQL that is NULL for an unreviewed image, which drops it.
-        { image: { OR: [{ needsReview: null }, { needsReview: { not: CSAM_HELD_REVIEW } }] } },
-        // A deleted image leaves its connection behind (no foreign key in production).
-        { NOT: connectionImageExists },
-      ],
-    },
-    select: { imageId: true },
-  });
-  return connections.map((conn) => conn.imageId);
+  const linked = (
+    await db.imageConnection.findMany({
+      where: {
+        entityType: ImageConnectionType.Article,
+        entityId: articleId,
+        imageId: { notIn: keepImageIds },
+      },
+      select: { imageId: true },
+    })
+  ).map((conn) => conn.imageId);
+  if (!linked.length) return [];
+  // A deleted image (no foreign key in production) has no row here, so its connection is pruned.
+  const held = await db.$queryRaw<{ id: number }[]>`
+    SELECT i.id FROM "Image" i
+    WHERE i.id IN (${Prisma.join(linked)})
+      AND (${Prisma.raw(csamHeldImageSql('i'))} OR i."needsReview" = ${CSAM_HELD_REVIEW})
+  `;
+  const heldIds = new Set(held.map((row) => row.id));
+  return linked.filter((imageId) => !heldIds.has(imageId));
 }
 
 /**
@@ -2844,7 +2850,8 @@ export async function linkArticleContentImages({
         });
       }
 
-      contentImageIds = Array.from(existingUrlMap.values()).map((img) => img.id);
+      // Every row of a body url, not one per url: `Image.url` is not unique.
+      contentImageIds = [...existingImages, ...newlyCreatedImages].map((img) => img.id);
 
       // Queue images for ingestion
       const pendingExistingImages = existingImages.filter(
