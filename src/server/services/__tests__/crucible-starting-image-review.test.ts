@@ -310,6 +310,22 @@ describe('runCrucibleStartingImageReview', () => {
     expect(details).toContain('no starting image in it');
   });
 
+  it("says so when a lone judge's fail is what disputes an entry", async () => {
+    setUp({ mode: 'flag' });
+    const report = vi.fn();
+    const both = await disputed()();
+    const check = vi.fn(async () => ({
+      ...both,
+      decision: { ...both.decision, verdict: { verdict: 'fail' as const } },
+      recorded: [],
+      agree: 'single-judge' as const,
+    }));
+    await runCrucibleStartingImageReview({ check, remove: vi.fn(), report });
+    expect(JSON.stringify(report.mock.calls[0][0])).toContain(
+      'one judge failed it, and one judge alone cannot remove it'
+    );
+  });
+
   it('records which starting image a passing entry edits', async () => {
     setUp({ mode: 'enforce' });
     const remove = vi.fn();

@@ -63,6 +63,10 @@ const TEAMLESS = 102;
 const BANNED = 103;
 const EXCLUDED = 104;
 
+const REFERENCE_VERDICT_MIGRATION = path.resolve(
+  __dirname,
+  '../../../../packages/civitai-db-schema/prisma/migrations/20280108130000_crucible_reference_verdict_disputed/migration.sql'
+);
 const AWARD_RESULT_MIGRATION = path.resolve(
   __dirname,
   '../../../../packages/civitai-db-schema/prisma/migrations/20270103120000_event_award_result/migration.sql'
@@ -140,6 +144,7 @@ beforeAll(async () => {
   `);
   // The settle also reads the frozen award results.
   await db.exec(readFileSync(AWARD_RESULT_MIGRATION, 'utf8'));
+  await db.exec(readFileSync(REFERENCE_VERDICT_MIGRATION, 'utf8'));
 });
 afterAll(async () => db.close());
 

@@ -286,26 +286,29 @@ export async function checkEntry(
   return check;
 }
 
-const reportHeading = (verdict: EntryVerdict['verdict']) =>
+const reportHeading = (verdict: EntryVerdict['verdict'], agree: StartingImageCheck['agree']) =>
   verdict === 'fail'
     ? "doesn't edit a starting image"
-    : verdict === 'disputed'
-    ? 'judges disagree'
-    : 'could not check';
+    : verdict !== 'disputed'
+    ? 'could not check'
+    : agree === 'single-judge'
+    ? 'one judge failed it, and one judge alone cannot remove it'
+    : 'judges disagree';
 
 const reportEntry = (
   report: typeof createReport,
   entry: PendingEntry,
   crucible: CheckedCrucible,
   verdict: EntryVerdict['verdict'],
-  reason: string
+  reason: string,
+  agree?: StartingImageCheck['agree']
 ) =>
   report(
     crucibleEntryReviewReport({
       imageId: entry.image!.id,
       entryId: entry.id,
       crucible,
-      heading: `Crucible starting-image check: ${reportHeading(verdict)}`,
+      heading: `Crucible starting-image check: ${reportHeading(verdict, agree)}`,
       removeIf: 'it does not edit one of the starting images',
       detail: `Check: ${reason}`,
     })
@@ -423,12 +426,12 @@ export async function runCrucibleStartingImageReview({
     try {
       let verdict: EntryVerdict;
       let detail: Prisma.InputJsonObject;
-      let reportReason: string;
+      let reportReason: string | undefined;
+      let agree: StartingImageCheck['agree'];
       if (!startingImages.length) {
         // Every starting image became unusable: the entrant cannot be held to them.
         verdict = { verdict: 'pass', matchedImageId: 0 };
         detail = { reason: NO_USABLE_REASON, lineageImageIds };
-        reportReason = NO_USABLE_REASON;
         if (unreported.delete(crucible.id)) await reportNoUsableStartingImages(report, crucible);
       } else {
         const checked = await check(entry, startingImages).catch((error: unknown) => {
@@ -443,12 +446,8 @@ export async function runCrucibleStartingImageReview({
         });
         const decision = checked?.decision;
         verdict = checked?.verdict ?? { verdict: 'unscored' };
-        reportReason = decision?.reason || 'The check returned no answer.';
-        if (checked?.agree === 'both') reportReason = judgesSummary(checked);
-        else if (checked?.agree === 'single-judge')
-          reportReason = `Only one judge may see this entry, and one judge alone cannot remove it. ${judgesSummary(
-            checked
-          )}`;
+        agree = checked?.agree;
+        if (checked?.agree) reportReason = judgesSummary(checked);
         detail = {
           matchedImageId: verdict.matchedImageId ?? null,
           reason: decision?.reason || 'The check returned no answer.',
@@ -487,7 +486,14 @@ export async function runCrucibleStartingImageReview({
             reasonText: STARTING_IMAGE_REMOVAL_REASON,
           });
         else if (action === 'reported')
-          await reportEntry(report, entry, crucible, verdict.verdict, reportReason);
+          await reportEntry(
+            report,
+            entry,
+            crucible,
+            verdict.verdict,
+            reportReason ?? String(detail.reason),
+            agree
+          );
         if (action !== 'accepted') result[action]++;
       }
       // updateMany: a removal deletes the row.
