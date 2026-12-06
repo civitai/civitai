@@ -629,6 +629,17 @@ describe('a save from the edit form with a body image listed on a report', () =>
     expect(saved.content).toBe(stripped);
   });
 
+  it('🔴 puts the listed image back when the save names it only as an edge-media', async () => {
+    await upsert(`${stripped}<edge-media url="${LISTED.url}" type="image"></edge-media>`);
+    expect(savedContent()).toContain(img(LISTED.url));
+  });
+
+  it('does not repeat the listed image when the save holds a variant of it (control)', async () => {
+    const variant = `<img src="https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${LISTED.url}/width=450" />`;
+    await upsert(`${stripped}${variant}`);
+    expect(savedContent()?.split(LISTED.url)).toHaveLength(2);
+  });
+
   it('removes it when an edit-form save deletes its placeholder (control)', async () => {
     await upsert(stripped, { editForm: true });
     expect(savedContent()).toBe(stripped);

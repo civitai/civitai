@@ -193,8 +193,9 @@ export function restoreWithheldMedia(
 }
 
 /**
- * The saved body, with each stored medium in `hiddenKeys` that it no longer names put back at the
- * end: a save from anywhere but the edit form cannot remove an image its saver may not see.
+ * The saved body, with each stored medium naming one of `hiddenKeys` put back at the end unless the
+ * body still holds it: a save from anywhere but the edit form cannot remove an image its saver may
+ * not see.
  */
 export function keepWithheldMedia(
   html: string,
@@ -203,10 +204,7 @@ export function keepWithheldMedia(
 ) {
   const keys = [...hiddenKeys].filter(Boolean).map((key) => key.toLowerCase());
   if (!storedHtml || !keys.length) return html;
-  const saved = mediaSlices(html);
-  const gone = keys.filter((key) => !saved.some((medium) => namesBodyMedia(medium.src, [key])));
-  if (!gone.length) return html;
-  return appendStoredMedia(html, storedHtml, (src) => namesBodyMedia(src, gone));
+  return appendStoredMedia(html, storedHtml, (src) => namesBodyMedia(src, keys));
 }
 
 /**
