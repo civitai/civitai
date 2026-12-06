@@ -391,6 +391,22 @@ describe('/api/download/models/[modelVersionId] — downloads.daily', () => {
     expect(res.redirect).not.toHaveBeenCalled();
   });
 
+  it('answers a browser in text, with Retry-After', async () => {
+    usageLimits({ 'downloads.daily': { disabled: false, base: 10 } });
+    mockGetServerAuthSession.mockResolvedValue(SIGNED_IN);
+    mockGetCount.mockResolvedValue(11);
+    const { promise, res } = run({
+      'cf-ray': CF_RAY,
+      'cf-connecting-ip': BLOCKED,
+      'user-agent': 'Mozilla/5.0 (Windows NT 10.0) Chrome/120.0',
+    });
+    await promise;
+    expect(res.status).toHaveBeenCalledWith(429);
+    expect(res.setHeader).toHaveBeenCalledWith('Retry-After', '86400');
+    expect(res.send).toHaveBeenCalledWith(expect.stringContaining('unusual amount of downloading'));
+    expect(res.json).not.toHaveBeenCalled();
+  });
+
   it('still serves an anonymous caller with the entry enabled', async () => {
     usageLimits({ 'downloads.daily': { disabled: false, base: 10 } });
     mockGetCount.mockResolvedValue(1_000_000);

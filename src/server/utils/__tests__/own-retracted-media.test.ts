@@ -3,6 +3,7 @@ import { Writable } from 'stream';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { resetUsageLimitConfigCache } from '~/server/services/usage-limit-config.service';
 
@@ -24,9 +25,8 @@ vi.mock('~/utils/s3-utils', () => ({
 
 const rateLimit = vi.fn(async (_max: number) => ({ allowed, retryAfterSeconds: 3 }));
 
-const { ownRetractedMediaViewer, serveOwnRetractedMedia } = await import(
-  '~/server/utils/own-retracted-media'
-);
+const { ownRetractedMediaRateLimit, ownRetractedMediaViewer, serveOwnRetractedMedia } =
+  await import('~/server/utils/own-retracted-media');
 const { TokenScope } = await import('~/shared/constants/token-scope.constants');
 
 class FakeRes extends Writable {
@@ -159,6 +159,21 @@ describe('serveOwnRetractedMedia', () => {
     readMedia.mockRejectedValueOnce(new Error('timeout'));
     expect((await call()).statusCode).toBe(503);
     expect(getGetUrlByKey).not.toHaveBeenCalled();
+  });
+
+  it("the route's limiter refuses past the max it is handed, failing closed", async () => {
+    redisMock.redis.ttl.mockResolvedValue(30);
+    redisMock.redis.incrBy.mockResolvedValue(5);
+    expect(await ownRetractedMediaRateLimit(7)(5)).toEqual({ allowed: true });
+    redisMock.redis.incrBy.mockResolvedValue(6);
+    expect(await ownRetractedMediaRateLimit(7)(5)).toMatchObject({
+      allowed: false,
+      retryAfterSeconds: 30,
+    });
+    expect(redisMock.redis.incrBy).toHaveBeenLastCalledWith(expect.stringContaining(':7'), 1);
+    redisMock.redis.incrBy.mockRejectedValue(new Error('down'));
+    expect(await ownRetractedMediaRateLimit(7)(5)).toMatchObject({ allowed: false });
+    redisMock.redis.incrBy.mockReset();
   });
 
   it('counts against the limit the usage-limits row sets', async () => {

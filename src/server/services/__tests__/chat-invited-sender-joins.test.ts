@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   signals: [] as { url: string; body: string }[],
   // What the hourly message counter reads after each send.
   messageCount: 1,
+  limiterConfigs: [] as unknown[],
 }));
 vi.mock('~/server/flipt/client', async (importOriginal) => {
   const original = await importOriginal<typeof FliptClient>();
@@ -42,7 +43,10 @@ vi.mock('~/server/services/user-preferences.service', () => ({
   BlockedByUsers: { getCached: vi.fn(async () => []) },
 }));
 vi.mock('~/server/utils/rate-limiting', () => ({
-  createLimiter: () => ({ increment: async () => h.messageCount }),
+  createLimiter: (config: unknown) => {
+    h.limiterConfigs.push(config);
+    return { increment: async () => h.messageCount };
+  },
 }));
 
 const { createMessage } = await import('~/server/services/chat.service');
@@ -273,6 +277,16 @@ describe('createMessage does not join anyone else', () => {
 });
 
 describe('createMessage hourly limit', () => {
+  it('counts on the cache client, in an hourly window', () => {
+    expect(h.limiterConfigs).toEqual([
+      expect.objectContaining({
+        counterStore: 'cache',
+        counterKey: expect.stringContaining('counters:chat-messages'),
+        refetchInterval: 3600,
+      }),
+    ]);
+  });
+
   const DAY_MS = 24 * 60 * 60 * 1000;
   const signedUp = (msAgo: number) =>
     dbMock.dbRead.user.findUnique.mockResolvedValue({

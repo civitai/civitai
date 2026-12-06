@@ -291,7 +291,7 @@ describe('GET /api/v1/posts/[id]', () => {
     const { statusCode, header } = await call({ id: '55288' });
 
     expect(statusCode).toBe(503);
-    expect(header('Cache-Control')).toContain('no-store');
+    expect(header('Cache-Control')).toBe('no-store');
     expect(header('Retry-After')).toBe('2');
     expect(mockRunImageSearch).not.toHaveBeenCalled();
   });
@@ -315,7 +315,7 @@ describe('GET /api/v1/posts/[id]', () => {
 
     expect(statusCode).toBe(503);
     expect(body).toEqual({ error: 'Server busy, please retry shortly.' });
-    expect(header('Cache-Control')).toContain('no-store');
+    expect(header('Cache-Control')).toBe('no-store');
     expect(header('Retry-After')).toBe('2');
     expect(body).not.toHaveProperty('images');
     expect(release).toHaveBeenCalledTimes(1);
@@ -330,7 +330,7 @@ describe('GET /api/v1/posts/[id]', () => {
 
     expect(statusCode).toBe(503);
     expect(body).toEqual({ error: 'Server busy, please retry shortly.' });
-    expect(header('Cache-Control')).toContain('no-store');
+    expect(header('Cache-Control')).toBe('no-store');
     expect(header('Retry-After')).toBe('2');
     expect(mockAcquire).not.toHaveBeenCalled();
     expect(mockRunImageSearch).not.toHaveBeenCalled();
@@ -513,7 +513,7 @@ describe('GET /api/v1/posts/[id]', () => {
 
     expect(statusCode).toBe(429);
     expect(header('Retry-After')).toBe('7');
-    expect(header('Cache-Control')).toContain('no-store');
+    expect(header('Cache-Control')).toBe('no-store, max-age=0');
     expect(mockRateLimit).toHaveBeenCalledWith(expect.objectContaining({ family: 'posts' }));
     expect(mockGetPostDetail).not.toHaveBeenCalled();
   });

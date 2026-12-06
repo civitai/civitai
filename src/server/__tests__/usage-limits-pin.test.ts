@@ -297,6 +297,7 @@ const SITE_LIMITS_BEFORE: Record<string, string> = {
   'crucibles.judging-actions': '60:60',
   'crucibles.judging-reads': '60:120',
   'crucibles.judging-statuses': '60:60',
+  'downloads.daily': '86400:1000',
   'events.hat-removals': '60:10',
   'events.points-reads': '60:60',
   'events.settings': '60:20',
@@ -369,14 +370,5 @@ describe('site limits moved onto the registry', () => {
     const def = getUsageLimitDef(id);
     const window = def.window.type === 'rolling' ? def.window.seconds : def.window.type;
     expect(`${window}:${def.base}`).toBe(served);
-  });
-});
-
-describe('downloads.daily', () => {
-  // Switching it on is a `usage-limits` row, not a deploy.
-  it('ships disabled, at a base of 1000 a day', () => {
-    const def = getUsageLimitDef('downloads.daily');
-    expect(def).toMatchObject({ kind: 'product', disabled: true, base: 1000 });
-    expect(def.window).toEqual({ type: 'rolling', seconds: 86400 });
   });
 });

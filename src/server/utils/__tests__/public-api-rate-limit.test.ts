@@ -122,26 +122,29 @@ describe('checkPublicApiRateLimit', () => {
     expect(res.rateLimit).toEqual({ retryAfterSeconds: 9, retryAt: expect.any(String) });
   });
 
-  it("reads a signed-in caller's limit from the usage-limits row, and names it on the refusal", async () => {
-    const req = reqWith({ 'cf-connecting-ip': '203.0.113.7' });
-    mockRedis.incrBy.mockResolvedValue(6);
-    mockRedis.ttl.mockResolvedValue(9);
-    // The code default (120) admits a 6th request a minute.
-    expect(await checkPublicApiRateLimit({ req, family: 'posts', userId: 42 })).toEqual({
-      allowed: true,
-    });
+  it.each(['articles', 'collections', 'posts', 'comics'] as const)(
+    "reads a signed-in caller's %s limit from the usage-limits row, and names it on the refusal",
+    async (family) => {
+      const req = reqWith({ 'cf-connecting-ip': '203.0.113.7' });
+      mockRedis.incrBy.mockResolvedValue(6);
+      mockRedis.ttl.mockResolvedValue(9);
+      // The code default (120) admits a 6th request a minute.
+      expect(await checkPublicApiRateLimit({ req, family, userId: 42 })).toEqual({
+        allowed: true,
+      });
 
-    resetUsageLimitConfigCache();
-    dbMock.dbRead.keyValue.findUnique.mockResolvedValue({
-      value: { version: 1, limits: { 'api.v1.reads': { base: 5 } } },
-    } as never);
-    const res = await checkPublicApiRateLimit({ req, family: 'posts', userId: 42 });
-    expect(res).toMatchObject({
-      allowed: false,
-      retryAfterSeconds: 9,
-      rateLimit: { id: 'api.v1.reads', kind: 'abuse', retryAfterSeconds: 9 },
-    });
-  });
+      resetUsageLimitConfigCache();
+      dbMock.dbRead.keyValue.findUnique.mockResolvedValue({
+        value: { version: 1, limits: { 'api.v1.reads': { base: 5 } } },
+      } as never);
+      const res = await checkPublicApiRateLimit({ req, family, userId: 42 });
+      expect(res).toMatchObject({
+        allowed: false,
+        retryAfterSeconds: 9,
+        rateLimit: { id: 'api.v1.reads', kind: 'abuse', retryAfterSeconds: 9 },
+      });
+    }
+  );
 
   it("reads a signed-in verify's limit from the usage-limits row", async () => {
     dbMock.dbRead.keyValue.findUnique.mockResolvedValue({
