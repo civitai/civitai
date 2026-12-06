@@ -11,7 +11,7 @@ const fixtures = readdirSync(dir)
 
 describe('summarizeTrainingTags golden fixtures', () => {
   it('has fixtures to run', () => {
-    expect(fixtures.length).toBeGreaterThanOrEqual(20);
+    expect(fixtures.length).toBeGreaterThanOrEqual(29);
   });
 
   it.each(fixtures)('$file: $description', ({ input, expected }) => {
@@ -26,6 +26,16 @@ describe('summarizeTrainingTags bounds', () => {
     const out = summarizeTrainingTags({ ss_tag_frequency: { d: tags } });
     expect(out.distinctTags).toBe(TRAINING_TAG_LIMITS.distinctTags);
     expect(out.truncated).toBe(true);
+  });
+
+  it('keeps the first tags in code-unit key order at the distinct-tag bound', () => {
+    const tags: Record<string, number> = {};
+    for (let i = TRAINING_TAG_LIMITS.distinctTags + 9; i >= 0; i--)
+      tags[`t${String(i).padStart(5, '0')}`] = 1;
+    const out = summarizeTrainingTags({ ss_tag_frequency: { d: tags } });
+    const kept = out.tags.map((t) => t.tag);
+    expect(kept[0]).toBe('t00000');
+    expect(kept.at(-1)).toBe(`t${String(TRAINING_TAG_LIMITS.distinctTags - 1).padStart(5, '0')}`);
   });
 
   it('caps datasets and tag length', () => {

@@ -52,7 +52,6 @@ const UNSAFE_CHARS =
   /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
 const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
 
-/** The first `n` code points of `raw`, without copying the rest of a huge key. */
 function head(raw: string, n: number): { text: string; over: boolean } {
   if (raw.length <= n) return { text: raw, over: false };
   let points = 0;
@@ -96,7 +95,7 @@ const sortedEntries = (o: Obj) => Object.entries(o).sort(([a], [b]) => byCodeUni
 
 type DatasetEntries = Iterable<[dir: string, tags: unknown]>;
 
-/** `[dir, { tag: count }]` pairs. `ss_datasets` is read lazily so the dataset bound stops the read; `ss_tag_frequency` is already materialized. */
+/** `[dir, { tag: count }]` pairs. `ss_datasets` is iterated lazily so the dataset bound stops the iteration; `ss_tag_frequency` is already materialized. */
 function tagFrequencyMaps(meta: Obj): DatasetEntries | 'missing' | 'invalid' {
   if ('ss_tag_frequency' in meta) {
     const decoded = decode(meta.ss_tag_frequency);
