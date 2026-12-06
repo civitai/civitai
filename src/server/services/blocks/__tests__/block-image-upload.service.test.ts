@@ -330,13 +330,20 @@ describe('persistBlockWorkflowOutputImage — video output', () => {
     expect(arg.metadata).toEqual({ size: MP4_BYTES.byteLength, duration: 5 });
   });
 
-  it('leaves the dimensions to the probe when the video length cannot be read', async () => {
+  it('records the longest length the file states, as a clip-length cap must see', async () => {
+    // Header claims 3 s, the samples span 5 s.
+    const understated = mp4Clip({ seconds: 5, headerSeconds: 3 });
+    await publish(understated, 'video');
+
+    const arg = mockCreateImage.mock.calls[0][0] as Record<string, unknown>;
+    expect(arg.metadata).toEqual({ size: understated.byteLength, duration: 5 });
+  });
+
+  it('keeps the orchestrator dimensions when the video length cannot be read', async () => {
     await expect(publish(UNREADABLE_MP4, 'video')).resolves.toEqual({ imageId: 4242 });
 
     const arg = mockCreateImage.mock.calls[0][0] as Record<string, unknown>;
-    expect(arg).toMatchObject({ type: 'video', mimeType: 'video/mp4' });
-    expect(arg.width).toBeUndefined();
-    expect(arg.height).toBeUndefined();
+    expect(arg).toMatchObject({ type: 'video', mimeType: 'video/mp4', width: 800, height: 992 });
     expect(arg.metadata).toEqual({ size: UNREADABLE_MP4.byteLength });
   });
 

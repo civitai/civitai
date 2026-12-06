@@ -364,16 +364,16 @@ export async function stageGenerationOutputImage({
 
   if (video) {
     // Length caps (a crucible's clip limit) read `metadata.duration`, and `createImage` only probes
-    // a row with no dimensions. The longest length the file states is the one a cap must see; when
-    // the bytes cannot be read, the dimensions are left unset so the probe fills both.
+    // a row with no dimensions. The longest length the file states is the one a cap must see. A file
+    // this reader cannot measure (a fragmented MP4) keeps the orchestrator's dimensions, unmeasured.
     const lengths = readVideoLengths(bytes);
     const duration = lengths?.length ? Math.max(...lengths) : undefined;
     return {
       url: key,
       mimeType: contentType,
       hash: undefined,
-      width: duration === undefined ? undefined : width ?? undefined,
-      height: duration === undefined ? undefined : height ?? undefined,
+      width: width ?? undefined,
+      height: height ?? undefined,
       metadata:
         duration === undefined ? { size: bytes.byteLength } : { size: bytes.byteLength, duration },
     };

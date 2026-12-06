@@ -28,7 +28,9 @@ vi.mock('~/server/services/blocks/block-workflows.service', () => ({
   blockWorkflowOwnedByAppUser: vi.fn(),
 }));
 vi.mock('~/client-utils/edge-url', () => ({
-  getEdgeUrl: (url: string) => `edge:${url}`,
+  // A transcoded still (a video's preview frame) is told apart from a plain image request.
+  getEdgeUrl: (url: string, opts?: { transcode?: boolean }) =>
+    opts?.transcode ? `still:${url}` : `edge:${url}`,
 }));
 vi.mock('~/server/services/user-preferences.service', () => ({
   getAllHiddenForUser: async () => ({
@@ -261,6 +263,13 @@ describe('post-from-app `published` source: accepts either provenance key, all o
   it('still accepts the viewer’s own image this app PUBLISHED (the pre-existing key)', async () => {
     const out = await postable([PUBLISHED_OWN]);
     expect(out.map((i) => i.imageId)).toEqual([PUBLISHED_OWN]);
+  });
+
+  it('previews a PUBLISHED video as its still frame, read from the row’s own type', async () => {
+    await holder.db.exec(`UPDATE "Image" SET type = 'video' WHERE id = ${PUBLISHED_OWN}`);
+    const [video, image] = await postable([PUBLISHED_OWN, UPLOADED_OWN]);
+    expect(video.url).toBe(`still:key-${PUBLISHED_OWN}`);
+    expect(image.url).toBe(`edge:key-${UPLOADED_OWN}`);
   });
 
   it.each([
