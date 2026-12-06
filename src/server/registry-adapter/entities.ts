@@ -66,6 +66,8 @@ export const BLOCK_TOKEN_EXCHANGE_URN = registryUrn({
   name: 'block-token-exchange',
   major: 1,
 });
+/** The service registration API (`registrations.ts`): the entity of the endpoint itself. */
+export const REGISTRATION_URN = registryUrn({ kind: 'service', name: 'registration', major: 1 });
 
 /** One listed app, as the catalog read found it. */
 export type CatalogApp = {
@@ -280,6 +282,14 @@ export function readableBy(sets: EntitySets, schema: string, audience: Audience)
     return forkOf === undefined || admitted(forkOf) ? e : entity(e.urn, APP_SCHEMA, rest);
   });
 }
+
+/**
+ * A `service@v1` entity of `urn` with `body`, built exactly as the platform's own service entities
+ * are: a registered service (`registrations.ts`) whose body equals an env-built one has the same
+ * `rev`, so replacing one with the other is no change on the stream.
+ */
+export const serviceEntity = (urn: string, body: unknown): Entity =>
+  entity(urn, SERVICE_SCHEMA, body);
 
 function entity(urn: string, schema: string, body: unknown): Entity {
   const schemas = [schema];
@@ -566,6 +576,32 @@ export function blockTokenExchangeEntity(endpoint: string): Entity {
 }
 
 /**
+ * The service registration API (`registrations.ts`, `serve.ts`): `{endpoint}/services/{urn}`. The
+ * text describes what those routes do, so a change to them changes this body too.
+ */
+export function registrationEntity(endpoint: string): Entity {
+  return entity(REGISTRATION_URN, SERVICE_SCHEMA, {
+    name: 'Service registration',
+    kind: 'registration',
+    description:
+      "Where Civitai's own allowlisted platform services register their service@v1 entity on this registry, under a lease they renew. Bearer: a Civitai OAuth access token the service holds as itself, with the ServiceRegistrant role. Routes are under the endpoint: PUT, POST .../heartbeat and DELETE /services/{urn}.",
+    endpoint,
+    parameters: {
+      urn: 'Path: the URN of the service entity, urn:apps.civitai.com:service/{name}@{major}.',
+    },
+    auth: { required: true, scheme: 'bearer', tokens: ['oauth'] },
+    ...pathApi(endpoint),
+  });
+}
+
+/**
+ * `REGISTRY_ADAPTER_REGISTRATION_URL`, the registration API's public endpoint
+ * ({@link parseServiceUrl}): https only, so it stays unset until a public route to the API exists.
+ */
+export const parseRegistrationUrl = (raw: string | undefined): string | undefined =>
+  parseServiceUrl('REGISTRY_ADAPTER_REGISTRATION_URL', raw);
+
+/**
  * The hub's token endpoint, to advertise the block token exchange at, from its issuer
  * (`AUTH_JWT_ISSUER`, which the adapter already reads to verify hub tokens): the hub serves its
  * token endpoint at `{issuer}/api/auth/oauth/token` (`apps/auth/src/lib/server/oauth/discovery.ts`).
@@ -586,7 +622,9 @@ export function blockTokenExchangeEndpoint(issuer: string | undefined): string |
  * {@link blockTokenExchangeEndpoint} publishes nothing): an absolute `https:` URL with no
  * credentials, query or fragment. A refusal's `reason` follows the variable's name in a message.
  */
-function checkServiceUrl(raw: string): { ok: true; url: URL } | { ok: false; reason: string } {
+export function checkServiceUrl(
+  raw: string
+): { ok: true; url: URL } | { ok: false; reason: string } {
   let url: URL;
   try {
     url = new URL(raw);
@@ -681,6 +719,8 @@ export function buildEntities(
     appSearchUrl?: string;
     appDataUrl?: string;
     blockTokenExchangeUrl?: string;
+    /** The registration API's endpoint ({@link registrationEntity}); set only while it is on. */
+    registrationUrl?: string;
     onSkip?: (reason: string) => void;
     features?: Readonly<Record<AppStorageFeature, boolean>>;
     listings?: boolean;
@@ -710,6 +750,7 @@ export function buildEntities(
   if (opts.blockTokenExchangeUrl) {
     add(SERVICE_SCHEMA, blockTokenExchangeEntity(opts.blockTokenExchangeUrl));
   }
+  if (opts.registrationUrl) add(SERVICE_SCHEMA, registrationEntity(opts.registrationUrl));
 
   for (const app of apps) {
     const { listing, block } = app;
@@ -914,6 +955,46 @@ export function listingBody(
 }
 
 /**
+ * The registered service entities of one read of the registration store (`registrations.ts`):
+ * the live ones, and a `key` that is equal for two reads exactly when their entities are.
+ */
+export type RegisteredServices = { entities: readonly Entity[]; key: string };
+
+/**
+ * `sets` with the registered service entities on the `service` stream: one whose URN an env-built
+ * entity has REPLACES it in place (a service moving from its env setting to registering itself, a
+ * byte-identical body being no change at all), and the rest follow. `isReserved` URNs (the
+ * platform's own) are never taken from the registrations, whatever the store holds. A new map;
+ * `sets` is never changed.
+ */
+export function withRegisteredServices(
+  sets: EntitySets,
+  registered: readonly Entity[],
+  isReserved: (urn: string) => boolean
+): EntitySets {
+  const byUrn = new Map<string, Entity>();
+  for (const e of registered) if (!isReserved(e.urn) && !byUrn.has(e.urn)) byUrn.set(e.urn, e);
+  const out: EntitySets = new Map(sets);
+  if (sets.unavailable) out.unavailable = sets.unavailable;
+  if (byUrn.size === 0) return out;
+  const merged = (sets.get(SERVICE_SCHEMA) ?? []).map((e) => {
+    const replacement = byUrn.get(e.urn);
+    if (!replacement) return e;
+    byUrn.delete(e.urn);
+    return replacement;
+  });
+  out.set(SERVICE_SCHEMA, [...merged, ...byUrn.values()]);
+  return out;
+}
+
+/** `sets` with the `service` stream unavailable: its registrations could not be read. */
+function serviceUnavailable(sets: EntitySets): EntitySets {
+  const out: EntitySets = new Map(sets);
+  out.unavailable = new Set([...(sets.unavailable ?? []), SERVICE_SCHEMA]);
+  return out;
+}
+
+/**
  * {@link buildEntities} once per catalog read: while `readApps` returns the same apps (a shared
  * read, `sharedRead` in `cursor.ts`), every call returns the same sets, so the polls of every
  * subscription share one build and one narrowing per audience (`createReadableMemo`). Only the
@@ -921,18 +1002,51 @@ export function listingBody(
  *
  * `sign`, when given, signs each build once (`createEntitySigner` in `signing.ts`, which never
  * rejects); calls during the signing wait for it rather than sign again.
+ *
+ * `registered`, when given (registration on, `registrations.ts`), is read on every call too, and
+ * its live entities join the `service` stream ({@link withRegisteredServices}) before signing, so
+ * a registered entity is signed exactly as an env-built one. The build is shared while both the
+ * apps and the registrations' `key` are unchanged. A registration read that FAILS makes the
+ * `service` stream unavailable for that read (`EntitySets.unavailable`, so its subscriptions end
+ * `unavailable`), never empty: an empty set would send every registered service as a delete.
  */
 export function buildEntitiesPerRead(
   readApps: () => Promise<readonly CatalogApp[]>,
   opts: Parameters<typeof buildEntities>[1],
-  sign?: (sets: EntitySets) => Promise<EntitySets>
+  sign?: (sets: EntitySets) => Promise<EntitySets>,
+  registered?: {
+    read: () => Promise<RegisteredServices>;
+    isReserved: (urn: string) => boolean;
+    onError?: (err: unknown) => void;
+  }
 ): () => Promise<EntitySets> {
-  let last: { apps: readonly CatalogApp[]; sets: Promise<EntitySets> } | null = null;
+  let last: {
+    apps: readonly CatalogApp[];
+    key: string | null;
+    sets: Promise<EntitySets>;
+  } | null = null;
   return async () => {
     const apps = await readApps();
-    if (last?.apps !== apps) {
-      const built = buildEntities(apps, opts);
-      last = { apps, sets: sign ? sign(built).catch(() => built) : Promise.resolve(built) };
+    let services: RegisteredServices | null = null;
+    // null: no registration read (registration off), or a failed one (marked `unavailable`).
+    let key: string | null = null;
+    if (registered) {
+      try {
+        services = await registered.read();
+        key = `ok\n${services.key}`;
+      } catch (err) {
+        registered.onError?.(err);
+        key = 'failed';
+      }
+    }
+    if (last?.apps !== apps || last.key !== key) {
+      let built = buildEntities(apps, opts);
+      if (registered) {
+        built = services
+          ? withRegisteredServices(built, services.entities, registered.isReserved)
+          : serviceUnavailable(built);
+      }
+      last = { apps, key, sets: sign ? sign(built).catch(() => built) : Promise.resolve(built) };
     }
     return last.sets;
   };
