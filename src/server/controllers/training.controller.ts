@@ -152,7 +152,6 @@ function pickGatedTrainingFile<T extends { metadata: unknown; deletedAt?: Date |
       | undefined;
     return !!tr?.workflowId && !tr?.completedAt;
   });
-  // Oldest-first among the pending ones, and the plain first row when nothing looks pending.
   return pending[0] ?? files[0];
 }
 

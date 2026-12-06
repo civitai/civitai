@@ -1,6 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
 const deleteFilesForModelVersionCache = vi.hoisted(() => vi.fn());
@@ -143,6 +143,7 @@ describe('setStudioDatasetShare', () => {
 describe('a Studio dataset the owner replaced', () => {
   // The replace keeps the old row, soft-deleted, and the new row carries the same selectedEpochUrl.
   let pg: PGlite;
+  afterEach(() => pg.close());
   beforeEach(async () => {
     pg = new PGlite();
     await pg.exec(`

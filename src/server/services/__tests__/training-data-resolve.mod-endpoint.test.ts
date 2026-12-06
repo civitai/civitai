@@ -58,6 +58,9 @@ describe('trainingData.resolve', () => {
       'v_training_data.zip',
       expect.anything()
     );
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ select: expect.objectContaining({ deletedAt: true }) })
+    );
   });
 
   it('resolves the latest removed dataset when every one was removed', async () => {
