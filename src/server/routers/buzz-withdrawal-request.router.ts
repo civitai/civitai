@@ -15,7 +15,14 @@ import {
   getPaginatedOwnedBuzzWithdrawalRequestSchema,
   updateBuzzWithdrawalRequestSchema,
 } from '../schema/buzz-withdrawal-request.schema';
-import { isFlagProtected, moderatorProcedure, protectedProcedure, router } from '../trpc';
+import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
+import {
+  isFlagProtected,
+  moderatorProcedure,
+  protectedProcedure,
+  rejectImpersonation,
+  router,
+} from '../trpc';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 export const buzzWithdrawalRequestRouter = router({
@@ -30,11 +37,13 @@ export const buzzWithdrawalRequestRouter = router({
     .query(getPaginatedBuzzWithdrawalRequestsHandler),
   create: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite })
+    .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))
     .input(createBuzzWithdrawalRequestSchema)
     .use(isFlagProtected('creatorsProgram'))
     .mutation(createBuzzWithdrawalRequestHandler),
   cancel: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite })
+    .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))
     .input(getByIdStringSchema)
     .use(isFlagProtected('creatorsProgram'))
     .mutation(cancelBuzzWithdrawalRequestHandler),

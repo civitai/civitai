@@ -28,12 +28,19 @@ export const isRevoked = createRevocationCheck({
   },
 });
 
-/** The shared Civitai Moderation account is a moderator that never signs in. */
-export function admitsModerator(user: {
-  id: number;
-  username?: string | null;
-  isModerator?: boolean;
-}): boolean {
+/**
+ * The shared Civitai Moderation account is a moderator that never signs in. An impersonated session
+ * acts as the user, never as a moderator: its `user` is the impersonated account.
+ */
+export function admitsModerator(
+  user: {
+    id: number;
+    username?: string | null;
+    isModerator?: boolean;
+  },
+  session: { impersonatedBy?: number } = {}
+): boolean {
+  if (session.impersonatedBy != null) return false;
   if (user.isModerator !== true) return false;
   if (isModerationAccountUser(user, env.CIVITAI_MODERATION_USER_ID)) {
     logToAxiom({

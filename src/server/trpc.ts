@@ -5,7 +5,10 @@ import {
   type RequestBrowsingLevels,
   stripBlockedForNonModerator,
 } from '~/server/utils/browsing-level';
-import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
+import {
+  ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
+  assertNotImpersonating,
+} from '~/server/auth/refuse-while-impersonating';
 import { EMAIL_VERIFICATION_REQUIRED_MESSAGE } from '~/server/common/content-restriction';
 import { requiresEmailVerification } from '~/server/common/email-verification-gate';
 import { mutedAccountRefusal } from '~/server/services/account-restriction.service';
@@ -461,8 +464,11 @@ const isEmailVerified = middleware(({ ctx, next }) => {
   });
 });
 
+// An impersonated session acts as the user, never as a moderator: `user` is the impersonated
+// account, so a moderator impersonating another moderator would otherwise act in their name.
 const isMod = t.middleware(({ ctx: { user, acceptableOrigin, ...ctx }, next }) => {
   if (!user) throw new TRPCError({ code: 'UNAUTHORIZED' });
+  assertNotImpersonating(ctx, ACTION_UNAVAILABLE_WHILE_IMPERSONATING);
   if (!user.isModerator)
     throw new TRPCError({
       code: 'FORBIDDEN',
