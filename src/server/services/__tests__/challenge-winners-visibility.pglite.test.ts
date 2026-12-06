@@ -3,13 +3,10 @@ import { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import '~/__tests__/mocks/logging.mock';
+import { getInfiniteChallengesSchema } from '~/server/schema/challenge.schema';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
-/**
- * The winners list (getCompletedChallengesWithWinners) shows only challenges the feed would: the
- * scan gates and the user-challenge flag hold here too, against real SQL.
- */
 vi.mock('~/server/services/challenge-block.service', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   getChallengeExcludedUserIds: async () => [],
@@ -20,7 +17,9 @@ vi.mock('~/server/services/user.service', async (importOriginal) => ({
   getCosmeticsForUsers: async () => ({}),
 }));
 
-const { getCompletedChallengesWithWinners } = await import('~/server/services/challenge.service');
+const { getCompletedChallengesWithWinners, getInfiniteChallenges } = await import(
+  '~/server/services/challenge.service'
+);
 
 // id → what is wrong with it; each but VISIBLE fails one gate.
 const VISIBLE = 1;
@@ -42,7 +41,7 @@ const run = (first: TemplateStringsArray | Prisma.Sql, values: unknown[]) => {
 beforeAll(async () => {
   db = new PGlite();
   await db.exec(`
-    CREATE TYPE "ChallengeStatus" AS ENUM ('Scheduled', 'Active', 'Completed', 'Cancelled');
+    CREATE TYPE "ChallengeStatus" AS ENUM ('Scheduled', 'Active', 'Completing', 'Completed', 'Cancelled');
     CREATE TYPE "ChallengeSource" AS ENUM ('System', 'Mod', 'User');
     CREATE TYPE "ChallengeIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Blocked');
     CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Blocked');
@@ -62,6 +61,8 @@ beforeAll(async () => {
       "modelVersionIds" int[], "collectionId" int, "createdById" int DEFAULT 100,
       "judgeId" int, "eventId" int, metadata jsonb, "judgingCategories" jsonb
     );
+    CREATE TABLE "Model" (id int PRIMARY KEY, name text);
+    CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int);
     CREATE TABLE "ChallengeWinner" ("challengeId" int, place int, "userId" int, "imageId" int);
     CREATE TABLE "CollectionItem" ("collectionId" int, "imageId" int, status text, note text);
     CREATE TABLE "CommentV3" (
@@ -82,7 +83,7 @@ beforeAll(async () => {
     INSERT INTO "ChallengeWinner" ("challengeId", place, "userId")
       SELECT id, 1, 100 FROM "Challenge";
   `);
-  // Phase 1 runs against PGlite; the later batch reads see no rows, so only visibility is tested.
+  // Run the list query against PGlite and return no rows for subsequent hydration queries.
   vi.mocked(dbMock.dbRead.$queryRaw).mockImplementation((async (
     first: TemplateStringsArray | Prisma.Sql,
     ...values: unknown[]
@@ -101,6 +102,10 @@ const listed = async (canAccessUserChallenges: boolean) => {
   return items.map((c) => c.id).sort();
 };
 
+/**
+ * The winners list (getCompletedChallengesWithWinners) shows only challenges the feed would: the
+ * scan gates and the user-challenge flag hold here too, against real SQL.
+ */
 describe('getCompletedChallengesWithWinners visibility', () => {
   it('lists only scanned challenges with a scanned, non-POI cover', async () => {
     expect(await listed(true)).toEqual([VISIBLE, USER_SCANNED]);
@@ -130,6 +135,28 @@ describe('getCompletedChallengesWithWinners visibility', () => {
     calls = 0;
     const second = await getCompletedChallengesWithWinners({ ...input, cursor: first.nextCursor });
     expect(second.items.map((challenge) => challenge.id)).toEqual([VISIBLE]);
+    expect(second.nextCursor).toBeUndefined();
+  });
+});
+
+describe('getInfiniteChallenges pagination', () => {
+  it('returns every active challenge across two pages when start times tie', async () => {
+    await db.exec(`
+      INSERT INTO "Challenge" (id, "coverImageId", status, "startsAt") VALUES
+        (201, 10, 'Active', '2025-01-01'),
+        (202, 10, 'Active', '2025-01-01'),
+        (203, 10, 'Active', '2025-01-01');
+    `);
+
+    const input = { ...getInfiniteChallengesSchema.parse({ limit: 2 }), isGreen: false };
+    calls = 0;
+    const first = await getInfiniteChallenges(input);
+    expect(first.items.map((challenge) => challenge.id)).toEqual([203, 202]);
+    expect(first.nextCursor).toBeDefined();
+
+    calls = 0;
+    const second = await getInfiniteChallenges({ ...input, cursor: first.nextCursor });
+    expect(second.items.map((challenge) => challenge.id)).toEqual([201]);
     expect(second.nextCursor).toBeUndefined();
   });
 });
