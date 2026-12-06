@@ -294,6 +294,7 @@ const SITE_LIMITS_BEFORE: Record<string, string> = {
   'events.hat-removals': '60:10',
   'events.points-reads': '60:60',
   'events.settings': '60:20',
+  'feedback.feature-comment-reads': '60:30',
   'feedback.feature-vote-reads': '60:30',
   'feedback.feature-votes': '60:30',
   'feedback.hourly': '3600:5',

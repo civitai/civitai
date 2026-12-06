@@ -666,6 +666,15 @@ export const siteUsageLimitDefs = [
     ...listed('featurePages:mine'),
   },
   {
+    id: 'feedback.feature-comment-reads',
+    area: 'feedback',
+    kind: 'abuse',
+    label: 'Feature page live comment reads per minute',
+    window: rolling(60),
+    base: 30,
+    ...listed('featurePages:comments'),
+  },
+  {
     id: 'reports.feature-requests',
     area: 'reports',
     kind: 'abuse',

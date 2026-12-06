@@ -38,6 +38,13 @@ const SCANNED: Record<string, { tables: string[]; imports: string[] }> = {
   },
   'src/server/services/blocks/recipe-runs.read.ts': {
     tables: [],
+    imports: [
+      '~/server/registry-client/subscribe-read',
+      '~/server/services/blocks/recipe-runs.origin-sig',
+    ],
+  },
+  'src/server/registry-client/subscribe-read.ts': {
+    tables: [],
     imports: ['~/server/services/blocks/recipe-runs.origin-sig'],
   },
   'src/server/services/blocks/recipe-runs.origin-sig.ts': {
@@ -82,6 +89,7 @@ const SCANNED_SPECIFIERS: Record<string, string> = {
   '@civitai/db-queries/recipe-runner': 'packages/civitai-db-queries/src/recipe-runner.db.ts',
   '~/server/services/blocks/recipe-runs.client': 'src/server/services/blocks/recipe-runs.client.ts',
   '~/server/services/blocks/recipe-runs.read': 'src/server/services/blocks/recipe-runs.read.ts',
+  '~/server/registry-client/subscribe-read': 'src/server/registry-client/subscribe-read.ts',
   '~/server/services/blocks/recipe-runs.origin-sig':
     'src/server/services/blocks/recipe-runs.origin-sig.ts',
   '~/server/registry-adapter/release': 'src/server/registry-adapter/release.ts',

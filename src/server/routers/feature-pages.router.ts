@@ -6,6 +6,8 @@ import {
   featurePageCommentReportSchema,
   featurePageCommentRetractSchema,
   featurePageCommentSchema,
+  featurePageLiveCommentsSchema,
+  featurePageLiveCountSchema,
   featurePageMineSchema,
   featurePageVoteSchema,
 } from '~/server/schema/feature-pages.schema';
@@ -20,12 +22,39 @@ import {
   retractFeaturePageComment,
 } from '~/server/services/feature-pages/comments.service';
 import {
+  countLiveComments,
+  FpLiveReadError,
+  listLiveComments,
+} from '~/server/services/feature-pages/live-read';
+import { TRPCError } from '@trpc/server';
+import { isFpDemoStubEnabled } from '~/server/services/feature-pages/demo-stub-relay';
+import {
   guardedProcedure,
   guardedProcedureAllowUnverifiedEmail,
   isFlagProtected,
   protectedProcedure,
   router,
 } from '~/server/trpc';
+
+/** A relay or verify failure, without its detail (logged by the read). */
+async function liveRead<T>(read: () => Promise<T>) {
+  try {
+    return await read();
+  } catch (error) {
+    if (error instanceof FpLiveReadError)
+      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Comments are unavailable' });
+    throw error;
+  }
+}
+
+// Two `isFlagProtected` calls: one call with two flags passes when either is on.
+// DO NOT MERGE: the preview demo skips both flags (a production build ignores local overrides).
+const liveReadProcedure = isFpDemoStubEnabled()
+  ? protectedProcedure.meta({ blockApiKeys: true })
+  : protectedProcedure
+      .meta({ blockApiKeys: true })
+      .use(isFlagProtected('featurePages'))
+      .use(isFlagProtected('featurePagesLiveRead'));
 
 // Votes rank the feature-request queue, so only verified-email accounts cast them (guardedProcedure).
 // Comments and edits likewise, sharing the site's comment budget; reporting never needs it.
@@ -70,4 +99,18 @@ export const featurePagesRouter = router({
     .input(featurePageCommentReportSchema)
     .use(rateLimit(usageLimits('reports.feature-requests'), undefined, { onlyCountSuccess: true }))
     .mutation(({ ctx, input }) => reportFeaturePageComment(ctx, input)),
+
+  // Read live from the data platform's connector. Nothing renders these yet.
+  comments: router({
+    list: liveReadProcedure
+      .input(featurePageLiveCommentsSchema)
+      .use(rateLimit(usageLimits('feedback.feature-comment-reads')))
+      .query(({ input, ctx }) =>
+        liveRead(() => listLiveComments({ ...input, viewerId: ctx.user.id }))
+      ),
+    count: liveReadProcedure
+      .input(featurePageLiveCountSchema)
+      .use(rateLimit(usageLimits('feedback.feature-comment-reads')))
+      .query(({ input }) => liveRead(() => countLiveComments(input))),
+  }),
 });
