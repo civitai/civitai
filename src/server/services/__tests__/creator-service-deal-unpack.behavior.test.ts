@@ -3069,6 +3069,27 @@ describe('the finals malware scan', () => {
         'Failed',
       ],
       [
+        'a text document whose first lines the scan read as an import',
+        { acceptedAs: 'text' as const },
+        workflow('succeeded', [
+          CLEAN,
+          pickleReadOne({ globalImports: ['aption,file red dress,10'] }),
+        ]),
+        'Passed',
+      ],
+      [
+        'a text document the scan read an unknown module import from',
+        { acceptedAs: 'text' as const },
+        workflow('succeeded', [CLEAN, pickleReadOne({ globalImports: ['somemodule somefunc'] })]),
+        'Failed',
+      ],
+      [
+        'a video the scan read an import from before it stopped',
+        { acceptedAs: 'video' as const },
+        workflow('succeeded', [CLEAN, pickleReadOne({ globalImports: ['somemodule somefunc'] })]),
+        'Passed',
+      ],
+      [
         'a text document the scan found a dangerous import in before it stopped',
         { acceptedAs: 'text' as const },
         workflow('succeeded', [CLEAN, pickleReadOne({ dangerousImports: ['os system'] })]),
@@ -3195,13 +3216,23 @@ describe('the finals malware scan', () => {
       const { fileId } = await delivered('notes.txt', Buffer.from('notes about the delivery\n'));
       workflows.set(
         'wf-1',
-        workflow('succeeded', [
-          CLEAN,
-          pickleReadOne({ globalImports: ['os system'], dangerousImports: ['os system'] }),
-        ])
+        workflow('succeeded', [CLEAN, pickleReadOne({ globalImports: ['somemodule somefunc'] })])
       );
       expect(await run()).toMatchObject({ scansPassed: 0, scansFailed: 1 });
       expect((await fileRow(fileId)).malwareScanStatus).toBe('Failed');
+    });
+
+    it('passes a CSV whose header line the pickle scan read as an import', async () => {
+      const { fileId } = await delivered('notes.csv', Buffer.from('caption,file\nred dress,10\n'));
+      workflows.set(
+        'wf-1',
+        workflow('succeeded', [
+          CLEAN,
+          pickleReadOne({ globalImports: ['aption,file red dress,10'] }),
+        ])
+      );
+      expect(await run()).toMatchObject({ scansPassed: 1, finalsPassed: 1 });
+      expect((await fileRow(fileId)).malwareScanStatus).toBe('Passed');
     });
 
     it('fails a model Final whose pickle scan could not read it', async () => {

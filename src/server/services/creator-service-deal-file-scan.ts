@@ -139,6 +139,9 @@ type ScanStep = {
 
 const TERMINAL = new Set(['succeeded', 'failed', 'expired', 'canceled']);
 
+/** A pickle global as the scan lists it: a module, a space, then a name. */
+const PYTHON_GLOBAL = /^[A-Za-z_][\w.]* [A-Za-z_][\w.]*$/;
+
 /**
  * Reads a scan workflow. The verdict is in each step's output, never the workflow's status: a
  * workflow that found a virus still succeeds. Anything found fails the file even if the other step
@@ -162,12 +165,13 @@ export function readFinalScan(
   if (clamStatus === 'encrypted' || clamStatus === 'limitsexceeded') return 'Failed';
   // A pickle scan reads a model's code; a video or a text document has none, so its parse error
   // says nothing about it. Text can hold a pickle written as text: one the scan read any import
-  // from before it stopped is not cleared.
+  // from before it stopped is not cleared. Plain text that opens with a pickle opcode letter reads
+  // as a global named by its next lines, so only an entry shaped like an import counts.
   const pickleParseError = pickle?.status?.toLowerCase() === 'parseerror';
   const parseErrorClears =
     acceptedAs === 'video' ||
     (acceptedAs === 'text' &&
-      !pickle?.globalImports?.length &&
+      !pickle?.globalImports?.some((name) => PYTHON_GLOBAL.test(name)) &&
       !pickle?.dangerousImports?.length &&
       !pickle?.dangerousGlobalCount);
   if (pickleParseError && !parseErrorClears) return 'Failed';
