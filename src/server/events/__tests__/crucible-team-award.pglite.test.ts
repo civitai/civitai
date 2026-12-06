@@ -224,14 +224,16 @@ describe('team points for accepted crucible entrants', () => {
     expect(await settled()).toBe(0);
   });
 
-  it("accepts an enforce starting-image crucible's entry only once the check has passed it", async () => {
+  it("accepts an enforce starting-image crucible's entry only once the check has passed or disputed it", async () => {
     await db.query(`UPDATE "Crucible" SET "startingImageMode" = 'enforce' WHERE id = $1`, [RALLY]);
     try {
       const unchecked = await enter(1);
       await enter(2);
       await enter(3);
       const retrying = await enter(4);
+      await enter(5);
       await db.query(`UPDATE "CrucibleEntry" SET "referenceVerdict" = 'pass' WHERE id = 2`);
+      await db.query(`UPDATE "CrucibleEntry" SET "referenceVerdict" = 'disputed' WHERE id = 5`);
       await db.query(
         `UPDATE "CrucibleEntry" SET "referenceVerdict" = 'unscored', "referenceAttempts" = 3 WHERE id = 3`
       );
@@ -239,7 +241,8 @@ describe('team points for accepted crucible entrants', () => {
         `UPDATE "CrucibleEntry" SET "referenceVerdict" = 'unscored', "referenceAttempts" = 1 WHERE id = 4`
       );
 
-      expect(await sweepAcceptedCrucibleEntries()).toMatchObject({ accepted: 2 });
+      // A disputed entry stays in while a moderator decides it.
+      expect(await sweepAcceptedCrucibleEntries()).toMatchObject({ accepted: 3 });
       expect(await acceptCrucibleEntry(unchecked)).toBe(false);
       expect(await acceptCrucibleEntry(retrying)).toBe(false);
     } finally {
