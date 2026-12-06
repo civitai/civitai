@@ -69,7 +69,12 @@ export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse)
       candidates.map((x) => x.id),
       batchSize
     )) {
-      const { restored, kept } = await handleUnblockImages({ ids: chunkIds, csamReview });
+      // The acting moderator, so a restore out of the minor queue is logged as a ruling on the flag.
+      const { restored, kept } = await handleUnblockImages({
+        ids: chunkIds,
+        csamReview,
+        moderatorId: userId,
+      });
       for (const image of restored) restoredIds.add(image.id);
       for (const image of kept) keptIds.add(image.id);
     }

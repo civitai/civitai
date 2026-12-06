@@ -181,6 +181,13 @@ describe('/api/mod/restore-images', () => {
     expect(body).toEqual({ images: 0, restored: [], skipped: [PLAIN] });
   });
 
+  // A restore out of the minor queue is a ruling on the flag only when the service knows who ruled.
+  it('passes the acting moderator down, so a minor-queue restore logs its ruling', async () => {
+    found([row(PLAIN, null, 'minor')]);
+    await restore([PLAIN], { csamReview: false, userId: 5 });
+    expect(h.unblock.mock.calls[0][0]).toMatchObject({ ids: [PLAIN], moderatorId: 5 });
+  });
+
   it('restores an image nothing withholds without the grant', async () => {
     found([row(PLAIN, 'moderated')]);
 
@@ -230,6 +237,18 @@ describe('/api/mod/update-image-flag', () => {
       value: false,
       withheldFor: { csamReview: true },
     });
+  });
+
+  it('writes the ModActivity rows with the flag when told the moderator, and says so', async () => {
+    expect(await setFlag({ ids: `${PLAIN}`, value: 'false', moderatorId: '5' })).toBe(200);
+    expect(h.updateFlag).toHaveBeenCalledWith(expect.objectContaining({ moderatorId: 5 }));
+    expect(lastBody).toMatchObject({ logged: true });
+  });
+
+  it('leaves the rows to the caller when not told the moderator', async () => {
+    expect(await setFlag({ ids: `${PLAIN}`, value: 'false' })).toBe(200);
+    expect(h.updateFlag.mock.calls[0][0].moderatorId).toBeUndefined();
+    expect(lastBody).toMatchObject({ logged: false });
   });
 
   it('names the images its write skipped', async () => {

@@ -564,6 +564,39 @@ describe('an unblock out of the minor queue, end to end', () => {
     await unblock([IMAGE], true);
     expect(await image()).toEqual({ minor: false, needsReview: null });
   });
+
+  // Decision: the restore and its minor-queue ruling row commit together, like the toggle below. A
+  // ruling row landing after an owner's newer flag would start a cooldown, and keep the flag through
+  // a model lift, on a flag no moderator saw. Do not move the row back to a write after the restore.
+  it('leaves the image in the minor queue when its ruling row cannot be written', async () => {
+    await holder.db.exec(`
+      DELETE FROM "Image"; DELETE FROM "ModActivity";
+      INSERT INTO "Image" (id, url, "userId", "nsfwLevel", minor, "needsReview")
+      VALUES (${IMAGE}, 'https://example.com/a.jpeg', ${OWNER}, 1, true, 'minor');
+      CREATE OR REPLACE FUNCTION refuse_mod_activity() RETURNS trigger AS $$
+        BEGIN RAISE EXCEPTION 'mod activity refused'; END $$ LANGUAGE plpgsql;
+      CREATE TRIGGER refuse_mod_activity BEFORE INSERT ON "ModActivity"
+        FOR EACH ROW EXECUTE FUNCTION refuse_mod_activity();
+    `);
+    dbMock.dbRead.image.findMany.mockResolvedValue([
+      {
+        id: IMAGE,
+        userId: OWNER,
+        pHash: null,
+        postId: null,
+        nsfwLevel: 1,
+        blockedFor: null,
+        needsReview: 'minor',
+      },
+    ] as never);
+    try {
+      await expect(unblock([IMAGE])).rejects.toThrow('mod activity refused');
+    } finally {
+      await holder.db.exec(`DROP TRIGGER IF EXISTS refuse_mod_activity ON "ModActivity";`);
+    }
+    expect(await image()).toEqual({ minor: true, needsReview: 'minor' });
+    expect(await log()).toEqual([]);
+  });
 });
 
 describe("a moderator's minor toggle in the main app", () => {
@@ -627,9 +660,10 @@ describe("a moderator's minor toggle writes the flag and its ruling together", (
   });
 });
 
-// Mod Studio clears a flag through /api/mod/update-image-flag, then writes this row itself
-// (apps/moderator setImageFlag): the moderator as userId, `minor:false`, no details. That row must
-// release an owner's flag; the cooldown half is "a moderator's own minor:false" above.
+// Mod Studio clears a flag through /api/mod/update-image-flag, which writes this row with the flag
+// (or Mod Studio writes it itself against an older main app): the moderator as userId, `minor:false`,
+// no details. That row must release an owner's flag; the cooldown half is "a moderator's own
+// minor:false" above.
 describe("Mod Studio's minor:false row", () => {
   const held = async () =>
     (

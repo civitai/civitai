@@ -490,66 +490,75 @@ async function acceptImageUnder(
   // committed by whoever held the row, not as it found them before waiting.
   const updated = await dbWrite.transaction().execute(async (trx) => {
     await trx.selectFrom('Image').select('id').where('id', '=', imageId).forUpdate().execute();
-    return (
-      trx
-        .updateTable('Image')
-        .set({
-          needsReview: LIFTED_NEEDS_REVIEW,
-          blockedFor: LIFTED_BLOCKED_FOR,
-          nsfwLevel: LIFTED_NSFW_LEVEL,
-          nsfwLevelLocked: LIFTED_NSFW_LEVEL_LOCKED,
-          ingestion: LIFTED_INGESTION,
-          metadata: liftedMetadata(metadataExpr),
-          ...(nr === 'poi' ? { poi: false } : {}),
-          ...(nr === 'minor'
-            ? {
-                minor: removeMinorFlag
-                  ? false
-                  : sql<boolean>`CASE WHEN "nsfwLevel" >= 4 THEN FALSE ELSE TRUE END`,
-              }
-            : {}),
-        })
-        .where('id', '=', imageId)
-        .where(sql<boolean>`NOT ${CSAM_BLOCKED}`)
-        .where(notWithheldTarget(csamReview))
-        .where(sql<boolean>`NOT ${CONFIRMED_SONG_HOLD}`)
-        .$if(!clearsCsamReview, (qb) =>
-          qb.where('needsReview', 'is distinct from', FLAG_KEPT_THROUGH_BLOCK)
+    const row = await trx
+      .updateTable('Image')
+      .set({
+        needsReview: LIFTED_NEEDS_REVIEW,
+        blockedFor: LIFTED_BLOCKED_FOR,
+        nsfwLevel: LIFTED_NSFW_LEVEL,
+        nsfwLevelLocked: LIFTED_NSFW_LEVEL_LOCKED,
+        ingestion: LIFTED_INGESTION,
+        metadata: liftedMetadata(metadataExpr),
+        ...(nr === 'poi' ? { poi: false } : {}),
+        ...(nr === 'minor'
+          ? {
+              minor: removeMinorFlag
+                ? false
+                : sql<boolean>`CASE WHEN "nsfwLevel" >= 4 THEN FALSE ELSE TRUE END`,
+            }
+          : {}),
+      })
+      .where('id', '=', imageId)
+      .where(sql<boolean>`NOT ${CSAM_BLOCKED}`)
+      .where(notWithheldTarget(csamReview))
+      .where(sql<boolean>`NOT ${CONFIRMED_SONG_HOLD}`)
+      .$if(!clearsCsamReview, (qb) =>
+        qb.where('needsReview', 'is distinct from', FLAG_KEPT_THROUGH_BLOCK)
+      )
+      .$if(!restoreRemoved, (qb) => qb.where(NOT_FLAG_ONLY_REMAINING))
+      .$if(nr === 'minor' && !removeMinorFlag, (qb) =>
+        qb.where(sql<boolean>`NOT ${OWNER_SELF_FLAG_UNRULED}`)
+      )
+      // A stale accept would lift an image whose child-safety case keeps a moderator's pending delete.
+      .$if(checksShown, (qb) =>
+        qb.where('needsReview', 'is not distinct from', shownNeedsReview ?? null)
+      )
+      .$if(keepModeratorRemoved, (qb) =>
+        qb.where(
+          sql<boolean>`NOT (${REMOVED_BY_MODERATOR} OR ${BANNED_OWNER_BLOCKED}) AND "needsReview" IS DISTINCT FROM ${FLAG_KEPT_THROUGH_BLOCK}`
         )
-        .$if(!restoreRemoved, (qb) => qb.where(NOT_FLAG_ONLY_REMAINING))
-        .$if(nr === 'minor' && !removeMinorFlag, (qb) =>
-          qb.where(sql<boolean>`NOT ${OWNER_SELF_FLAG_UNRULED}`)
-        )
-        // A stale accept would lift an image whose child-safety case keeps a moderator's pending delete.
-        .$if(checksShown, (qb) =>
-          qb.where('needsReview', 'is not distinct from', shownNeedsReview ?? null)
-        )
-        .$if(keepModeratorRemoved, (qb) =>
-          qb.where(
-            sql<boolean>`NOT (${REMOVED_BY_MODERATOR} OR ${BANNED_OWNER_BLOCKED}) AND "needsReview" IS DISTINCT FROM ${FLAG_KEPT_THROUGH_BLOCK}`
-          )
-        )
-        // A subquery in RETURNING reads the statement's snapshot, so `wasMinor` and `wasCsam` are the
-        // values this update replaced, from the primary, not the replica. Only a minor-queue accept reads
-        // the minor flag back.
-        .returning([
-          'id',
-          'needsReview',
-          LIFT_KEPT_BLOCKED.as('keptBlocked'),
-          LIFT_APPLIED_RULE_BLOCK.as('ruleBlocked'),
-          sql<string | null>`"metadata"->>'ruleReason'`.as('ruleReason'),
-          sql<boolean>`COALESCE((SELECT pre."needsReview" = ${FLAG_KEPT_THROUGH_BLOCK} FROM "Image" pre WHERE pre."id" = ${imageId}), false)`.as(
-            'wasCsam'
-          ),
-          sql<boolean | null>`${nr === 'minor' ? sql`"minor"` : sql`NULL`}`.as('minor'),
-          sql<boolean | null>`${
-            nr === 'minor'
-              ? sql`(SELECT pre."minor" FROM "Image" pre WHERE pre."id" = ${imageId})`
-              : sql`NULL`
-          }`.as('wasMinor'),
-        ])
-        .executeTakeFirst()
-    );
+      )
+      // A subquery in RETURNING reads the statement's snapshot, so `wasMinor` and `wasCsam` are the
+      // values this update replaced, from the primary, not the replica. Only a minor-queue accept reads
+      // the minor flag back.
+      .returning([
+        'id',
+        'needsReview',
+        LIFT_KEPT_BLOCKED.as('keptBlocked'),
+        LIFT_APPLIED_RULE_BLOCK.as('ruleBlocked'),
+        sql<string | null>`"metadata"->>'ruleReason'`.as('ruleReason'),
+        sql<boolean>`COALESCE((SELECT pre."needsReview" = ${FLAG_KEPT_THROUGH_BLOCK} FROM "Image" pre WHERE pre."id" = ${imageId}), false)`.as(
+          'wasCsam'
+        ),
+        sql<boolean | null>`${nr === 'minor' ? sql`"minor"` : sql`NULL`}`.as('minor'),
+        sql<boolean | null>`${
+          nr === 'minor'
+            ? sql`(SELECT pre."minor" FROM "Image" pre WHERE pre."id" = ${imageId})`
+            : sql`NULL`
+        }`.as('wasMinor'),
+      ])
+      .executeTakeFirst();
+    // Every accept out of the minor queue logs exactly one of these beside `review`, so the log shows
+    // which queue it came from and whether it lifted the flag. Written with the flag, so an owner's
+    // flag that waited on this row lock is stamped after it and is not read as released.
+    if (row && nr === 'minor')
+      await insertModActivityBatch(trx, {
+        userId,
+        entityType: 'image',
+        entityIds: [imageId],
+        activity: row.wasMinor && !row.minor ? MINOR_CLEARED_ACTIVITY : MINOR_KEPT_ACTIVITY,
+      });
+    return row;
   });
   if (!updated) {
     await assertNotWithheld([imageId], csamReview);
@@ -663,15 +672,6 @@ async function acceptImageUnder(
       ? LIFT_RULE_BLOCKED_ACTIVITY
       : LIFT_KEPT_ACTIVITY,
   });
-  // Every accept out of the minor queue logs exactly one of these beside `review`, so the log shows
-  // which queue it came from and whether it lifted the flag.
-  if (nr === 'minor')
-    await recordModActivity({
-      userId,
-      entityType: 'image',
-      entityId: imageId,
-      activity: updated.wasMinor && !updated.minor ? MINOR_CLEARED_ACTIVITY : MINOR_KEPT_ACTIVITY,
-    });
 
   // A row the lift put under its rule Block stays blocked, so its pHash stays on the blocklist.
   await applyAcceptSideEffects(

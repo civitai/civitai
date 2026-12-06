@@ -47,7 +47,7 @@ import {
 import { ingestionResolveRefusal } from '@civitai/shared/image-ingestion';
 import { mirrorBlockedHashesSql, NEWEST_BLOCKLIST_ROW_SQL } from '@civitai/shared/held-media';
 import { randomUUID } from 'crypto';
-import { chunk, isEqual, partition, uniq, uniqBy } from 'lodash-es';
+import { chunk, isEqual, uniq, uniqBy } from 'lodash-es';
 import {
   MINOR_QUEUE_REVIEW_DETAILS,
   MINOR_REVIEW_QUEUE,
@@ -1514,10 +1514,15 @@ export async function handleUnblockImages({
 
       const imageTagsForReview = await getImagTagsForReviewByImageIds(ids);
       const settled = await Promise.allSettled(
-        Object.entries(grouped).map(
-          ([needsReview, groupedIds]) => dbWrite.$queryRaw<
+        Object.entries(grouped).map(([needsReview, groupedIds]) => {
+          // A restore out of the minor queue is a ruling on the flag, which the owner minor cooldown
+          // and a model lift read. Logged in the statement that writes the flag, so an owner's flag
+          // that waited on the row lock is stamped after it.
+          const logsMinorRuling = !!moderatorId && needsReview === MINOR_REVIEW_QUEUE;
+          return dbWrite.$queryRaw<
             { id: number; keptBlocked: boolean; ruleBlocked: boolean; ruleReason: string | null }[]
           >`
+          WITH written AS (
           UPDATE "Image" SET
             "needsReview" = ${reviewKeyAfterSql('human', liftedNeedsReviewSql)},
             "blockedFor" = ${liftedBlockedForSql},
@@ -1542,9 +1547,21 @@ export async function handleUnblockImages({
                 : Prisma.sql``
             }
           RETURNING id, ${liftKeptBlockedSql} AS "keptBlocked",
-            ${liftAppliedRuleBlockSql} AS "ruleBlocked", "metadata"->>'ruleReason' AS "ruleReason";
-        `
-        )
+            ${liftAppliedRuleBlockSql} AS "ruleBlocked", "metadata"->>'ruleReason' AS "ruleReason"
+          )${
+            logsMinorRuling
+              ? Prisma.sql`, logged AS (
+            INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details)
+            SELECT ${moderatorId}, 'image', 'review', id,
+              ${JSON.stringify(MINOR_QUEUE_REVIEW_DETAILS)}::jsonb
+            FROM written WHERE NOT "keptBlocked"
+            ON CONFLICT DO NOTHING
+          )`
+              : Prisma.empty
+          }
+          SELECT * FROM written;
+        `;
+        })
       );
       // A group's UPDATE that committed is recorded before a sibling group's rejection is rethrown.
       const written = settled.flatMap((result) =>
@@ -1621,21 +1638,14 @@ export async function handleUnblockImages({
 
       if (moderatorId) {
         // A kept row must not log 'review': that is a takedown activity, which licenses retraction.
-        // A restore out of the minor queue is a ruling on the flag: the owner minor cooldown reads it.
+        // A restore out of the minor queue was logged with its write, above.
         const fromMinor = new Set(grouped[MINOR_REVIEW_QUEUE] ?? []);
-        const [minorRestored, otherRestored] = partition(restoredIds, (id) => fromMinor.has(id));
+        const otherRestored = restoredIds.filter((id) => !fromMinor.has(id));
         if (otherRestored.length)
           await trackModActivity(moderatorId, {
             entityType: 'image',
             entityId: otherRestored,
             activity: 'review',
-          });
-        if (minorRestored.length)
-          await trackModActivity(moderatorId, {
-            entityType: 'image',
-            entityId: minorRestored,
-            activity: 'review',
-            details: MINOR_QUEUE_REVIEW_DETAILS,
           });
         const ownerKeptIds = [...keptIds].filter((id) => !ruleBlocked.some((row) => row.id === id));
         if (ownerKeptIds.length)

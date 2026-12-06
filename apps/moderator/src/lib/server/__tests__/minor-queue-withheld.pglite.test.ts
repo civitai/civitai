@@ -50,7 +50,10 @@ vi.mock('../thumbnail-cache', async (importOriginal) => ({
   invalidateThumbnails: vi.fn(async () => undefined),
 }));
 vi.mock('../tags-on-image.service', () => ({ upsertTagsOnImageNew: vi.fn() }));
-vi.mock('../mod-activity', () => ({ recordModActivity: vi.fn(async () => undefined) }));
+vi.mock('../mod-activity', () => ({
+  recordModActivity: vi.fn(async () => undefined),
+  insertModActivityBatch: vi.fn(async () => undefined),
+}));
 vi.mock('../search-index', () => ({ syncSearchIndex: vi.fn() }));
 // The models-index requeue is covered in image-models-reindex.pglite.test.ts; this schema has no Post table.
 vi.mock('../image-models-reindex', () => ({
