@@ -84,24 +84,28 @@ function bodyMediaMatcher(uuids: readonly string[]) {
  * one whose uuid is not in it, including one with no uuid. `keepSiteMedia` drops site media naming
  * a uuid not in it: an `img` whose source is on a site host (`siteImageUuids`), and any
  * `edge-media`, which only ever holds site media (one with no uuid is always dropped). An `img` from
- * another host is left. A link naming a withheld uuid loses its href.
+ * another host is left. A link naming a withheld uuid loses its href, and so does, given
+ * `keepSiteLinks`, a link to an image CDN naming a uuid not in it (`imageCdnLinkUuids`).
  */
 export function removeBodyMedia(
   html: string,
   {
     keep,
     keepSiteMedia = keep,
+    keepSiteLinks,
     withheld,
   }: {
     keep?: ReadonlySet<string>;
     keepSiteMedia?: ReadonlySet<string>;
+    keepSiteLinks?: ReadonlySet<string>;
     withheld: readonly string[];
   }
 ) {
   const held = withheld.filter(Boolean).map((uuid) => uuid.toLowerCase());
   if (!html || !/<(img|edge-media|a)\b/i.test(html)) return html;
   const siteKeep = keepSiteMedia && siteKeepSet(keepSiteMedia);
-  if (!keep && !held.length && siteMediaAllKept(html, siteKeep)) return html;
+  const linkKeep = keepSiteLinks && siteKeepSet(keepSiteLinks);
+  if (!keep && !held.length && !linkKeep && siteMediaAllKept(html, siteKeep)) return html;
   const namesWithheld = bodyMediaMatcher(held);
   const kept = (uuid: string | null | undefined, set = keep) => !set || set.has(uuid ?? '');
   const siteMediumShown = siteMediumKeptIn(siteKeep);
@@ -129,7 +133,9 @@ export function removeBodyMedia(
     },
     transformTags: {
       a: (tagName, attribs) => {
-        if (!namesWithheld(attribs.href)) return { tagName, attribs };
+        const linkKept =
+          !linkKeep || imageCdnLinkUuids(attribs.href).every((uuid) => linkKeep.has(uuid));
+        if (linkKept && !namesWithheld(attribs.href)) return { tagName, attribs };
         const { href: _href, ...rest } = attribs;
         return { tagName, attribs: rest };
       },
@@ -286,6 +292,36 @@ export function servedMediumKey(tag: string, src: string) {
   return servedUuid(url);
 }
 
+/**
+ * The uuids, lower-cased, a link names when it points at an image CDN host: the uuid served
+ * (`servedUuid`) alone when it is plain, otherwise every uuid the href names. None for another host.
+ */
+export function imageCdnLinkUuids(href: string | undefined) {
+  const url = href ? siteImageUrl(href) : undefined;
+  if (!href || !url || !isImageCdnHost(url.hostname.toLowerCase())) return [];
+  const served = servedUuid(url);
+  return served ? [served] : uuidKeysIn(href);
+}
+
+/** `imageCdnLinkUuids` of every link in `html`. */
+export function imageCdnLinkUuidsIn(html: string) {
+  const uuids = new Set<string>();
+  if (!html || !/<a\b/i.test(html)) return [];
+  sanitize(html, {
+    allowedTags: false,
+    allowedAttributes: false,
+    allowVulnerableTags: true,
+    allowedSchemesAppliedToAttributes: [],
+    transformTags: {
+      a: (tagName, attribs) => {
+        for (const uuid of imageCdnLinkUuids(attribs.href)) uuids.add(uuid);
+        return { tagName, attribs };
+      },
+    },
+  });
+  return [...uuids];
+}
+
 function isImageCdnHost(host: string) {
   return CIVITAI_IMAGE_HOSTS.some((h) => host === `image.${h}`) || host === configuredImageHost();
 }
@@ -301,7 +337,8 @@ function uuidKeysIn(url: string) {
  * keeps: servable ones not in `hiddenIds` (the report-listed images this reader may not see).
  * Site media whose uuid is not a kept body image leaves the body, and so does media naming a uuid
  * in `rowUrls` (urls that have an `Image` row) that is not one of `bodyImages` however its source
- * spells it, and a body image not owned by `ownerId`.
+ * spells it, and a body image not owned by `ownerId`. A link to a site image not kept is shown
+ * as text.
  */
 export function readerArticleBody<
   T extends ArticleBodyImageState & { id: number; userId?: number; minor: boolean | null }
@@ -317,6 +354,7 @@ export function readerArticleBody<
       isServableBodyImage(image) &&
       (ownerId === undefined || image.userId === ownerId)
   );
+  const keptUrls = new Set(kept.map((image) => image.url));
   const linked = new Set(bodyImages.map((image) => image.url.toLowerCase()));
   const withheld = [
     ...bodyImages.filter((image) => !kept.includes(image)).map((image) => image.url),
@@ -326,7 +364,8 @@ export function readerArticleBody<
     kept,
     content: removeBodyMedia(content, {
       withheld,
-      keepSiteMedia: new Set(kept.map((image) => image.url)),
+      keepSiteMedia: keptUrls,
+      keepSiteLinks: keptUrls,
     }),
   };
 }

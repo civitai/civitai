@@ -52,6 +52,7 @@ const {
 const {
   recordUploadKeyOwner,
   ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE,
+  ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE,
   MAX_KEYS,
   UNFINISHED_UPLOAD_MESSAGE,
   UNRECORDED_KEYS_ACCEPTED_UNTIL,
@@ -556,6 +557,34 @@ describe('content naming an existing row by url', () => {
     await givenRow(EDITOR);
     await link({ userId: EDITOR });
     expect(await connected()).toEqual([]);
+  });
+});
+
+describe('content linking to a site image', () => {
+  const href = (key: string) =>
+    `<p><a href="https://image.civitai.com/x/${key}/original=true/a.jpeg">see</a></p>`;
+  const save = (content: string, storedContent: string | null) =>
+    assertArticleContentUrlsUsable({
+      content,
+      storedContent,
+      userId: AUTHOR,
+      ownerId: AUTHOR,
+    }).then(
+      () => 'accepted',
+      (e: Error) => e.message
+    );
+
+  it('🔴 refuses a save that adds a link to an image with no row', async () => {
+    expect(await save(href(KEY2), null)).toBe(ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE);
+  });
+
+  it('accepts a link to an image that has a row', async () => {
+    await q(`INSERT INTO "Image" (url, "userId") VALUES ($1, $2)`, [KEY2, OTHER]);
+    expect(await save(href(KEY2), null)).toBe('accepted');
+  });
+
+  it('accepts a link already stored', async () => {
+    expect(await save(href(KEY2), href(KEY2))).toBe('accepted');
   });
 });
 

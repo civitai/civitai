@@ -326,6 +326,44 @@ describe('a reader is served only the site images linked to the article', () => 
   it('🔴 drops an unlinked row however its source spells it', () => {
     expect(serve(`<img src="https://example.com/${OTHERS}.png" />`)).toBe('');
   });
+
+  describe('a link to a site image', () => {
+    const link = (href: string) => `<p><a href="${href}" target="_blank">see</a></p>`;
+    const asText = '<p><a target="_blank">see</a></p>';
+
+    it('🔴 is shown as text when the image has no row', () => {
+      expect(serve(link(cdn(`${ROWLESS}/original=true/x.jpeg`)))).toBe(asText);
+      expect(serve(link(cdn(`${ROWLESS.toUpperCase()}/original=true/x.jpeg`)))).toBe(asText);
+    });
+
+    it('🔴 is shown as text when its path spells the image so only a decoder reads it', () => {
+      expect(serve(link(cdn(`${ROWLESS}%2fx/original=true/x.jpeg`)))).toBe(asText);
+    });
+
+    it('keeps its href when it shows a linked servable image', () => {
+      const href = cdn(`${LINKED}/original=true/x.jpeg`);
+      expect(serve(link(href))).toBe(link(href));
+    });
+
+    it('🔴 is shown as text once the linked image row is deleted', () => {
+      const href = cdn(`${LINKED}/original=true/x.jpeg`);
+      expect(readerArticleBody(link(href), [], new Set(), { ownerId: 1 }).content).toBe(asText);
+    });
+
+    it('keeps an href on another host, or on the CDN naming no image', () => {
+      const external = link(`https://example.com/${ROWLESS}`);
+      expect(serve(external)).toBe(external);
+      const page = link('https://civitai.com/articles/1');
+      expect(serve(page)).toBe(page);
+      const account = link(cdn(''));
+      expect(serve(account)).toBe(account);
+    });
+
+    it("keeps the href in the owner's view", () => {
+      const html = link(cdn(`${ROWLESS}/original=true/x.jpeg`));
+      expect(removeBodyMedia(html, { withheld: [], keepSiteMedia: new Set([LINKED]) })).toBe(html);
+    });
+  });
 });
 
 describe('withholding many keys', () => {

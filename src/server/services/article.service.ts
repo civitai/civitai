@@ -42,6 +42,7 @@ import {
   CSAM_HELD_REVIEW,
   isCsamHeldBodyImage,
   isServableBodyImage,
+  imageCdnLinkUuidsIn,
   readerArticleBody,
   removeBodyMedia,
   siteMediumKept,
@@ -171,6 +172,7 @@ import {
 } from '~/server/services/article-content-link-hold';
 import {
   ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE,
+  ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE,
   assertClientImageUrlsUsable,
   assertClientKeysIssuedToCaller,
   COVER_IMAGE_UNAVAILABLE_MESSAGE,
@@ -2483,6 +2485,22 @@ export async function assertArticleContentUrlsUsable({
   const added = [...new Set(getContentMedia(content).map((m) => m.url))].filter(
     (url) => !stored.has(url)
   );
+  // A link adds no row, so one to a site image with none (and not uploaded by this save) is refused.
+  const media = new Set(getContentMedia(content).map((m) => m.url.toLowerCase()));
+  const storedLinks = new Set(storedContent ? imageCdnLinkUuidsIn(storedContent) : []);
+  const addedLinks = imageCdnLinkUuidsIn(content).filter(
+    (uuid) => !storedLinks.has(uuid) && !media.has(uuid)
+  );
+  if (addedLinks.length) {
+    // primary: guards the save, as the media check below.
+    const rows = await dbWrite.image.findMany({
+      where: { url: { in: addedLinks } },
+      select: { url: true },
+    });
+    const rowed = new Set(rows.map((row) => row.url.toLowerCase()));
+    if (addedLinks.some((uuid) => !rowed.has(uuid)))
+      throw imageUrlUnavailableError(ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE);
+  }
   if (added.length) {
     // primary: guards the save, and a copy recorded moments ago must already refuse.
     const rows = await dbWrite.image.findMany({
