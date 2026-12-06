@@ -791,7 +791,11 @@ jobs:
           free -m
 
       - name: Typecheck test files
-        run: pnpm run typecheck:tests
+        # Live [mem] line every 5 s, same sampler as the `unit` job: the step log streams, so a
+        # runner killed for memory still shows the last samples, which "Memory after" never can.
+        run: |
+          nohup bash -c 'while true; do echo "[mem] $(date -u +%H:%M:%S) $(free -m | awk '"'"'/^Mem:/{print "used=" $3 " avail=" $7} /^Swap:/{print "swap=" $3}'"'"' | tr "\n" " ")"; sleep 5; done' &
+          pnpm run typecheck:tests
 
       # Evidence for the swap step: how much was paged out during the run.
       - name: Memory after typecheck (hosted runner)
