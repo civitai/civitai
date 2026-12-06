@@ -1,7 +1,10 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 
-import { pruneArticleOrphanConnectionsInTx } from '~/server/services/article.service';
+import {
+  pruneArticleOrphanConnectionsInTx,
+  summarizeArticleOrphanPrune,
+} from '~/server/services/article.service';
 
 /**
  * The backfill for connections the orphan pass left behind, against real Postgres rows: what it
@@ -130,4 +133,29 @@ describe('pruneArticleOrphanConnectionsInTx', () => {
       expect(outcome?.after.ingestion).toBe('Blocked');
     }
   );
+});
+
+describe('summarizeArticleOrphanPrune', () => {
+  it('splits articles and connections by whether pruning takes the article out of Blocked', async () => {
+    const prune = () =>
+      h.prisma.$transaction((tx) => pruneArticleOrphanConnectionsInTx(tx, ARTICLE));
+    const leaves = (await prune())!;
+    // Reset by hand: the blocked image back in the body keeps the article Blocked.
+    await h.pg.exec(`
+      INSERT INTO "ImageConnection" ("imageId", "entityId", "entityType") VALUES (${REMOVED_X}, ${ARTICLE}, 'Article');
+      UPDATE "Article" SET ingestion = 'Blocked', "nsfwLevel" = ${X},
+        content = content || '<img src="https://image.civitai.com/x/${BLOCKED_URL}/original=true">';
+      INSERT INTO "ImageConnection" ("imageId", "entityId", "entityType") VALUES (${REMOVED_BLOCKED}, ${ARTICLE}, 'Article');
+    `);
+    const stays = (await prune())!;
+
+    expect(summarizeArticleOrphanPrune([leaves, stays])).toEqual({
+      articles: 2,
+      connections: 3,
+      leavesBlocked: { articles: 1, connections: 2 },
+      otherwise: { articles: 1, connections: 1 },
+      ratingLowered: 2,
+      ingestionChanged: 1,
+    });
+  });
 });

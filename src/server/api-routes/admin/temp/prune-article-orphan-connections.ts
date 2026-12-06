@@ -1,7 +1,10 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import * as z from 'zod';
 import { dbRead } from '~/server/db/client';
-import { pruneArticleOrphanConnections } from '~/server/services/article.service';
+import {
+  pruneArticleOrphanConnections,
+  summarizeArticleOrphanPrune,
+} from '~/server/services/article.service';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { booleanString } from '~/utils/zod-helpers';
 
@@ -18,7 +21,8 @@ import { booleanString } from '~/utils/zod-helpers';
  * Candidates are articles with a connection whose image url is absent from the body text; each is
  * then judged by the save path's own rule (`orphanedArticleImageIds` over the parsed body, cover and
  * banner), so a url spelled differently in the body is kept. Pruned images are not queued for
- * deletion. The dry run reports each article's rating and ingestion before and after. Safe to re-run.
+ * deletion. The dry run reports each article's rating and ingestion before and after, and totals split by
+ * whether the article leaves Blocked. Safe to re-run.
  */
 const querySchema = z.object({
   dryRun: booleanString().default(true),
@@ -58,10 +62,7 @@ export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse)
   return res.status(200).json({
     dryRun,
     candidates: candidates.length,
-    articlesPruned: articles.length,
-    connectionsPruned: articles.reduce((sum, a) => sum + a.pruned.length, 0),
-    ratingLowered: articles.filter((a) => a.after.nsfwLevel < a.before.nsfwLevel).length,
-    ingestionChanged: articles.filter((a) => a.after.ingestion !== a.before.ingestion).length,
+    pruned: summarizeArticleOrphanPrune(articles),
     errors,
     articles,
   });

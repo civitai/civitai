@@ -3282,6 +3282,26 @@ export async function pruneArticleOrphanConnections(
   return result;
 }
 
+/** The backfill's totals, split by whether pruning takes each article out of Blocked. */
+export function summarizeArticleOrphanPrune(
+  articles: { pruned: number[]; before: ArticleRatingState; after: ArticleRatingState }[]
+) {
+  const tally = (group: typeof articles) => ({
+    articles: group.length,
+    connections: group.reduce((sum, a) => sum + a.pruned.length, 0),
+  });
+  const leaves = (a: (typeof articles)[number]) =>
+    a.before.ingestion === ArticleIngestionStatus.Blocked &&
+    a.after.ingestion !== ArticleIngestionStatus.Blocked;
+  return {
+    ...tally(articles),
+    leavesBlocked: tally(articles.filter(leaves)),
+    otherwise: tally(articles.filter((a) => !leaves(a))),
+    ratingLowered: articles.filter((a) => a.after.nsfwLevel < a.before.nsfwLevel).length,
+    ingestionChanged: articles.filter((a) => a.after.ingestion !== a.before.ingestion).length,
+  };
+}
+
 /**
  * Written in the same transaction as a shared draft's new text: the earlier verdict stops
  * counting, and its in-flight check can no longer land (callbacks match on `workflowId`).
