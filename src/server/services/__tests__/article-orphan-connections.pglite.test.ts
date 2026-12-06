@@ -13,6 +13,7 @@ const IN_BODY = 1;
 const REMOVED = 2;
 const REMOVED_UNDER_REVIEW = 3;
 const CSAM_HELD = 4;
+const IMAGE_DELETED = 6;
 const OTHER_ARTICLE = 41;
 
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
@@ -20,7 +21,7 @@ let h: Awaited<ReturnType<typeof startPglitePrisma>>;
 beforeAll(async () => {
   h = await startPglitePrisma(`
     CREATE TABLE "Image" (id int PRIMARY KEY, "needsReview" text);
-    CREATE TABLE "ImageConnection" ("imageId" int NOT NULL REFERENCES "Image"(id), "entityId" int NOT NULL,
+    CREATE TABLE "ImageConnection" ("imageId" int NOT NULL, "entityId" int NOT NULL,
       "entityType" text NOT NULL, PRIMARY KEY ("imageId", "entityType", "entityId"));
   `);
 }, 60_000);
@@ -34,18 +35,23 @@ beforeEach(async () => {
     INSERT INTO "ImageConnection" ("imageId", "entityId", "entityType") VALUES
       (${IN_BODY}, ${ARTICLE}, 'Article'), (${REMOVED}, ${ARTICLE}, 'Article'),
       (${REMOVED_UNDER_REVIEW}, ${ARTICLE}, 'Article'), (${CSAM_HELD}, ${ARTICLE}, 'Article'),
-      (5, ${OTHER_ARTICLE}, 'Article'), (${REMOVED}, ${ARTICLE}, 'Post');
+      (${IMAGE_DELETED}, ${ARTICLE}, 'Article'), (5, ${OTHER_ARTICLE}, 'Article'), (${REMOVED}, ${ARTICLE}, 'Post');
   `);
 });
 
 describe('orphanedArticleImageIds', () => {
-  it('returns an image removed from the body whatever its review state, except one held for csam review', async () => {
+  it('returns an image removed from the body whatever its review state, except one held for csam review (#8999)', async () => {
     const orphans = await orphanedArticleImageIds(h.prisma, ARTICLE, [IN_BODY]);
-    expect(orphans.sort()).toEqual([REMOVED, REMOVED_UNDER_REVIEW]);
+    expect(orphans.sort((a, b) => a - b)).toEqual([REMOVED, REMOVED_UNDER_REVIEW, IMAGE_DELETED]);
   });
 
   it('returns every unheld connection when the body keeps no image', async () => {
     const orphans = await orphanedArticleImageIds(h.prisma, ARTICLE, []);
-    expect(orphans.sort()).toEqual([IN_BODY, REMOVED, REMOVED_UNDER_REVIEW]);
+    expect(orphans.sort((a, b) => a - b)).toEqual([
+      IN_BODY,
+      REMOVED,
+      REMOVED_UNDER_REVIEW,
+      IMAGE_DELETED,
+    ]);
   });
 });

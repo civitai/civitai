@@ -2642,8 +2642,12 @@ export async function orphanedArticleImageIds(
       entityType: ImageConnectionType.Article,
       entityId: articleId,
       imageId: { notIn: keepImageIds },
-      // Not `NOT: { needsReview }`: in SQL that is NULL for an unreviewed image, which drops it.
-      image: { OR: [{ needsReview: null }, { needsReview: { not: CSAM_HELD_REVIEW } }] },
+      OR: [
+        // Not `NOT: { needsReview }`: in SQL that is NULL for an unreviewed image, which drops it.
+        { image: { OR: [{ needsReview: null }, { needsReview: { not: CSAM_HELD_REVIEW } }] } },
+        // A deleted image leaves its connection behind (no foreign key in production).
+        { NOT: connectionImageExists },
+      ],
     },
     select: { imageId: true },
   });
