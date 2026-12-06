@@ -27,14 +27,7 @@ const imageVisibleText = `
       i."blockedFor", NULL::boolean AS "visibleSignedOut"
     FROM "Image" i
     LEFT JOIN "Post" p ON p.id = i."postId"
-    WHERE i.id = $1 AND ((i.id)::text NOT IN (SELECT listed.id FROM (
-    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
-    FROM "CsamReport" lr
-    CROSS JOIN LATERAL jsonb_array_elements(
-      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
-    ) le
-  ) listed
-  WHERE listed.id IS NOT NULL) OR i."userId" = $2) AND (i."needsReview" IS NULL AND (
+    WHERE i.id = $1 AND (NOT EXISTS (SELECT 1 FROM "CsamReportListedImage" nl_li WHERE nl_li."imageIdNum" = i.id) OR i."userId" = $2) AND (i."needsReview" IS NULL AND (
     "i"."ingestion" = $3::"ImageIngestionStatus"
     OR (
       "i"."nsfwLevelLocked" = TRUE

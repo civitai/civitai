@@ -1,6 +1,7 @@
 import type { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'fs';
 import path from 'path';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 export const LABEL_STORE_MIGRATION = path.resolve(
   __dirname,
@@ -49,6 +50,16 @@ export const IMAGE_PHASH_MIGRATION = path.resolve(
 export const V3_HELD_PROBE_MIGRATION = path.resolve(
   __dirname,
   '../../../../packages/civitai-db-schema/prisma/migrations/20280108120200_label_store_v3_held_probe/migration.sql'
+);
+/** training_examples, v3_image_held, v3_owner_media_held and image_row_excluded read the listing table. */
+export const LISTED_IMAGE_TABLE_MIGRATION = path.resolve(
+  __dirname,
+  '../../../../packages/civitai-db-schema/prisma/migrations/20280108130200_label_store_listed_image_table/migration.sql'
+);
+/** v3_owner_media_held and image_row_excluded read the listing table. */
+export const LISTED_IMAGE_FUNCTIONS_MIGRATION = path.resolve(
+  __dirname,
+  '../../../../packages/civitai-db-schema/prisma/migrations/20280108130250_label_store_listed_image_functions/migration.sql'
 );
 
 /** v3_image_held's pHash-twin leg probes the users a CsamReport names through these indexes. */
@@ -184,6 +195,7 @@ const SOURCE_TABLES = `
 
 export async function bootLabelStore(db: PGlite) {
   await db.exec(SOURCE_TABLES);
+  await applyCsamReportListing((sql) => db.exec(sql));
   await db.exec(readFileSync(TEXT_SCAN_HOLD_MIGRATION, 'utf8'));
   await db.exec(readFileSync(LABEL_STORE_MIGRATION, 'utf8'));
   await db.exec(readFileSync(CSAM_COMMA_LIST_MIGRATION, 'utf8'));
@@ -199,4 +211,6 @@ export async function bootLabelStore(db: PGlite) {
     readFileSync(CSAM_REPORT_USER_IDX_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', '')
   );
   await db.exec(readFileSync(V3_HELD_TWIN_PROBE_MIGRATION, 'utf8'));
+  await db.exec(readFileSync(LISTED_IMAGE_TABLE_MIGRATION, 'utf8'));
+  await db.exec(readFileSync(LISTED_IMAGE_FUNCTIONS_MIGRATION, 'utf8'));
 }

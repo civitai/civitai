@@ -66,6 +66,8 @@
     "./merge-permission": "./src/merge-permission.ts",
     "./service-offering-takedown": "./src/service-offering-takedown.ts",
     "./held-media": "./src/held-media.ts",
+    "./csam-report-listing": "./src/csam-report-listing.ts",
+    "./csam-report-listing-harness": "./src/csam-report-listing-harness.ts",
     "./minor-review-activity": "./src/minor-review-activity.ts",
     "./held-url": "./src/held-url.ts",
     "./retracted-media": "./src/retracted-media.ts",
@@ -102,6 +104,7 @@
     "zod": "^4.0.17"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.4.6",
     "@types/semver": "^7.7.1",
     "vitest": "^4.1.11"
   }

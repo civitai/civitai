@@ -8,6 +8,7 @@ import {
   allBrowsingLevelsFlag,
   publicBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 // Booting PGlite (WASM Postgres) can exceed the default 10s hook timeout on a
 // contended runner.
@@ -316,6 +317,7 @@ beforeAll(async () => {
     ${serverCopyTablesSql};
     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
+  await applyCsamReportListing((sql) => holder.db.exec(sql));
 });
 
 const showsEveryImage = () => true;

@@ -127,7 +127,7 @@ export function filterModelsWithRecentActivity(
   return { deletable, skipped };
 }
 
-export const removeOldDrafts = createJob('remove-old-drafts', '43 2 * * *', async () => {
+async function removeOldDraftsRun() {
   // Step 1: Query replica (dbRead) for model IDs to delete
   // This offloads the read operation from the write database and prevents lock contention
   // Uses Model.status (indexed) instead of ModelMetric.status for faster lookups
@@ -392,4 +392,8 @@ export const removeOldDrafts = createJob('remove-old-drafts', '43 2 * * *', asyn
       `${reportedCount > 0 ? `, ${reportedCount} kept for a report` : ''}` +
       `${errorCount > 0 ? `, ${errorCount} failed` : ''}`
   );
+}
+
+export const removeOldDrafts = createJob('remove-old-drafts', '43 2 * * *', removeOldDraftsRun, {
+  readsCsamReportListings: true,
 });

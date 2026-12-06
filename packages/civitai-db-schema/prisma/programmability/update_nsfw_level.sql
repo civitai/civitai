@@ -125,41 +125,20 @@ BEGIN
   )
     )
     OR (
-    EXISTS (SELECT 1 FROM "Image" rl_i WHERE rl_i.url = i."url" AND rl_i.id = ANY(ARRAY(SELECT CASE WHEN rl_ids.id ~ '^[0-9]{1,18}$' THEN (rl_ids.id)::bigint END
-  FROM (SELECT listed.id FROM (
-    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
-    FROM "CsamReport" lr
-    CROSS JOIN LATERAL jsonb_array_elements(
-      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
-    ) le
-  ) listed
-  WHERE listed.id IS NOT NULL) rl_ids)))
+    EXISTS (SELECT 1 FROM "Image" rl_i WHERE rl_i.url = i."url" AND rl_i.id = ANY(ARRAY(SELECT CASE WHEN rl_ids."imageId" ~ '^[0-9]{1,18}$' THEN (rl_ids."imageId")::bigint END
+  FROM "CsamReportListedImage" rl_ids)))
     OR EXISTS (
       SELECT 1 FROM "ImageCdnModeratorDelete" rl_d
-      WHERE rl_d.url = i."url" AND rl_d."imageId" = ANY(ARRAY(SELECT CASE WHEN rl_ids.id ~ '^[0-9]{1,18}$' THEN (rl_ids.id)::bigint END
-  FROM (SELECT listed.id FROM (
-    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
-    FROM "CsamReport" lr
-    CROSS JOIN LATERAL jsonb_array_elements(
-      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
-    ) le
-  ) listed
-  WHERE listed.id IS NOT NULL) rl_ids))
+      WHERE rl_d.url = i."url" AND rl_d."imageId" = ANY(ARRAY(SELECT CASE WHEN rl_ids."imageId" ~ '^[0-9]{1,18}$' THEN (rl_ids."imageId")::bigint END
+  FROM "CsamReportListedImage" rl_ids))
     )
     OR EXISTS (
       SELECT 1 FROM "Image" rl_p
       -- ARRAY(...) is uncorrelated, so it is computed once per statement, not per outer row.
       WHERE rl_p.url = i."url" AND rl_p."pHash" = ANY(ARRAY(
         SELECT rl_x."pHash" FROM "Image" rl_x
-        WHERE rl_x.id IN (SELECT CASE WHEN rl_ids.id ~ '^[0-9]{1,18}$' THEN (rl_ids.id)::bigint END
-  FROM (SELECT listed.id FROM (
-    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
-    FROM "CsamReport" lr
-    CROSS JOIN LATERAL jsonb_array_elements(
-      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
-    ) le
-  ) listed
-  WHERE listed.id IS NOT NULL) rl_ids) AND rl_x."pHash" IS NOT NULL
+        WHERE rl_x.id IN (SELECT CASE WHEN rl_ids."imageId" ~ '^[0-9]{1,18}$' THEN (rl_ids."imageId")::bigint END
+  FROM "CsamReportListedImage" rl_ids) AND rl_x."pHash" IS NOT NULL
       ))
     )
   )
