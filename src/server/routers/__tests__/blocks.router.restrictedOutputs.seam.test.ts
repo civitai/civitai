@@ -767,8 +767,9 @@ describe('publishGenerationOutputs with items: several workflows under one conse
   });
 
   it("one workflow that is not this app's refuses the whole batch before anything is fetched", async () => {
+    // The hoisted mock is typed with no parameters; this one reads the workflow it is asked about.
     mockBlockWorkflowOwnedByAppUser.mockImplementation(
-      async ({ workflowId }: { workflowId: string }) => workflowId !== WF_B
+      (async ({ workflowId }: { workflowId: string }) => workflowId !== WF_B) as never
     );
     await expect(
       publish({
@@ -850,7 +851,10 @@ describe('publishGenerationOutputs with items: several workflows under one conse
   });
 
   it('a refused up-front charge reads no workflow and fetches nothing', async () => {
-    mockCheckBlockPublishRateLimit.mockResolvedValueOnce({ allowed: false, retryAfterSeconds: 30 });
+    mockCheckBlockPublishRateLimit.mockResolvedValueOnce({
+      allowed: false,
+      retryAfterSeconds: 30,
+    } as never);
     await expect(
       publish({
         items: [

@@ -289,7 +289,7 @@ describe('PageBlockHost PUBLISH_GENERATION_OUTPUTS (consent-gated publish)', () 
     });
 
     await vi.waitFor(() => expect(useDialogStore.getState().dialogs).toHaveLength(1));
-    expect(String((lastDialog().props as ConfirmProps).message)).toContain(
+    expect(String((lastDialog().props as { message?: unknown }).message)).toContain(
       'Publish 2 results from 2 generations'
     );
     expect(publishMutate).not.toHaveBeenCalled();
