@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as LagHelpers from '~/server/db/db-lag-helpers';
 import type * as UserService from '~/server/services/user.service';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 // assertImageVisibleToViewer reads through Kysely, not Prisma's `$queryRaw`. Its statements get the
 // answers this file's `$queryRaw` fakes give, without counting as `$queryRaw` calls (answerLike).
@@ -125,7 +126,8 @@ const MINOR_PG13 = 227; // the viewer's minor-flagged image rated PG-13, on the 
 const UNFLAGGED_R = 228; // the viewer's image rated R with no minor flag set (NULL)
 
 beforeAll(async () => {
-  const schema = `
+  const schema =
+    `
     CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'Rescan');
     CREATE TABLE "ServiceDealReviewImage" ("reviewId" int NOT NULL, "imageId" int NOT NULL);
     CREATE TABLE "ServiceDealFileEntry" (id serial PRIMARY KEY, "imageId" int, "scanKey" text);
@@ -177,7 +179,7 @@ beforeAll(async () => {
     CREATE TABLE "Bounty" ("id" integer PRIMARY KEY, "userId" integer, "availability" text);
     CREATE TABLE "BountyEntry" ("id" integer PRIMARY KEY, "bountyId" integer);
 
-  `;
+  ` + csamReportListingSql();
   const rows = `
     INSERT INTO "Post" ("id", "userId", "publishedAt", "availability") VALUES
       (1, ${STRANGER}, now() - interval '1 day', 'Public'),

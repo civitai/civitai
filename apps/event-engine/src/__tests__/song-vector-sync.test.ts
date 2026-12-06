@@ -1,3 +1,4 @@
+import { csamReportListingSql } from '../../../../packages/civitai-shared/src/csam-report-listing-harness';
 import { describe, expect, test } from 'vitest';
 import { getSongDocs } from '@/vector-sync/songs/source';
 import { contentRoute, OUTBOX_TOPIC, selectDomains } from '@/vector-sync/content/consumer';
@@ -8,6 +9,7 @@ const SCHEMA = `
     "deletedAt" timestamp);
   CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, details jsonb NOT NULL
     DEFAULT '{}', images jsonb NOT NULL DEFAULT '[]');
+${csamReportListingSql()}
   CREATE TABLE "Post" (id int PRIMARY KEY, "publishedAt" timestamp, availability text
     DEFAULT 'Public');
   CREATE TABLE "Image" (id int PRIMARY KEY, type text DEFAULT 'audio', metadata jsonb,
