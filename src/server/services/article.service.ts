@@ -2629,6 +2629,28 @@ async function queueArticleImageDeletes(
 }
 
 /**
+ * The images linked to an article but not in `keepImageIds`. A csam-held image is withheld from
+ * its owner's editor, so their save never carries it; its connection stays while the review is open.
+ */
+export async function orphanedArticleImageIds(
+  db: Pick<Prisma.TransactionClient, 'imageConnection'>,
+  articleId: number,
+  keepImageIds: number[]
+) {
+  const connections = await db.imageConnection.findMany({
+    where: {
+      entityType: ImageConnectionType.Article,
+      entityId: articleId,
+      imageId: { notIn: keepImageIds },
+      // Not `NOT: { needsReview }`: in SQL that is NULL for an unreviewed image, which drops it.
+      image: { OR: [{ needsReview: null }, { needsReview: { not: CSAM_HELD_REVIEW } }] },
+    },
+    select: { imageId: true },
+  });
+  return connections.map((conn) => conn.imageId);
+}
+
+/**
  * Link article content images to article entity
  * Creates Image entities and ImageConnections for all embedded images
  *
@@ -2842,19 +2864,7 @@ export async function linkArticleContentImages({
       ...articleOwnImageIds({ coverId: coverId ?? null, bannerId: bannerId ?? null }),
     ];
 
-    // Get orphaned connections for this article. A csam-held image is withheld from its owner's
-    // editor, so their save never carries it; its connection stays while the review is open.
-    const orphanedConnections = await tx.imageConnection.findMany({
-      where: {
-        entityType: ImageConnectionType.Article,
-        entityId: articleId,
-        imageId: { notIn: excludeImageIds },
-        NOT: { image: { needsReview: CSAM_HELD_REVIEW } },
-      },
-      select: { imageId: true },
-    });
-
-    const orphanedIds = orphanedConnections.map((conn) => conn.imageId);
+    const orphanedIds = await orphanedArticleImageIds(tx, articleId, excludeImageIds);
 
     // Delete the orphaned connections
     if (orphanedIds.length > 0) {
