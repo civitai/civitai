@@ -86,6 +86,27 @@ describe('createSpokeGuard', () => {
     expect(await guard.check('civ-token=t', RETURN)).toMatchObject({ status: 'ok', user: mod });
   });
 
+  it('hands `require` the impersonator of an impersonation session, so a moderator target is refused', async () => {
+    // resolveSessionUser (mocked) verifies the token; the guard only reads the claim off it.
+    const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const token = (claims: object) =>
+      `${b64({ alg: 'EdDSA' })}.${b64({ sub: '1', ...claims })}.sig`;
+    h.resolveSessionUser.mockResolvedValue({ user: mod });
+    const seen: unknown[] = [];
+    const guard = guardOf({
+      require: (u, session) => {
+        seen.push(session.impersonatedBy);
+        return !!u.isModerator && session.impersonatedBy == null;
+      },
+    });
+    expect(await guard.check(`civ-token=${token({ impersonatedBy: 5 })}`, RETURN)).toEqual({
+      status: 'forbidden',
+      user: mod,
+    });
+    expect(await guard.check(`civ-token=${token({})}`, RETURN)).toMatchObject({ status: 'ok' });
+    expect(seen).toEqual([5, undefined]);
+  });
+
   it('extracts the right cookie from a multi-cookie header', async () => {
     h.resolveSessionUser.mockResolvedValue({ user: normie });
     await guardOf().check('foo=1; civ-token=the-token; bar=2', RETURN);

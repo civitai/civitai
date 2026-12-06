@@ -58,8 +58,11 @@ export type SpokeGuardResult =
   | { status: 'unavailable' };
 
 export interface SpokeGuardConfig {
-  /** Extra authorization beyond "is logged in" — e.g. `(u) => u.isModerator`. Omit to allow any signed-in user. */
-  require?: (user: SessionUser) => boolean;
+  /**
+   * Extra authorization beyond "is logged in" — e.g. `(u) => u.isModerator`. Omit to allow any signed-in user.
+   * `session.impersonatedBy` is set when the session is an impersonation, whose `user` is the impersonated account.
+   */
+  require?: (user: SessionUser, session: { impersonatedBy?: number }) => boolean;
   /**
    * Revocation check (`createRevocationCheck`). Required: without it a signed-out or banned session still
    * resolves on a cache hit. Its `confirmElevated`, when present, refuses a moderator or impersonation request
@@ -90,6 +93,16 @@ export interface SpokeGuard {
     returnUrl: string,
     opts?: SpokeGuardCheckOptions
   ): Promise<SpokeGuardResult>;
+}
+
+/** The impersonator's id on a token `resolveSessionUser` has already verified. */
+function impersonatorOf(token: string): number | undefined {
+  try {
+    const { impersonatedBy } = decodeJwt(token);
+    return typeof impersonatedBy === 'number' ? impersonatedBy : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function issuedAtMs(token: string): number | undefined {
@@ -187,7 +200,8 @@ export function createSpokeGuard(config: SpokeGuardConfig): SpokeGuard {
     } catch {
       // Observability only: a failing callback never changes the decision.
     }
-    if (config.require && !config.require(user)) return { status: 'forbidden', user };
+    if (config.require && !config.require(user, { impersonatedBy: impersonatorOf(read.value) }))
+      return { status: 'forbidden', user };
 
     const mode = sessionCookieMode(null);
     // A host-mode page load carrying only the shared cookie signs in on this host, so it gets its own cookie.
