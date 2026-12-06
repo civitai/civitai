@@ -10,7 +10,7 @@ import type { OwnRetractedMedia } from '~/server/services/retracted-media.servic
 import { storedMediaQuerySchema } from '~/server/schema/stored-media.schema';
 import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
 import { checkFixedWindow } from '~/server/utils/public-api-rate-limit';
-import { usageLimitMeta } from '~/server/utils/rate-limit-error';
+import { rateLimitMetaFor, usageLimitMeta } from '~/server/utils/rate-limit-error';
 import { isFullScopeSession } from '~/server/utils/require-full-scope-session';
 import { holdLeavesImage } from '~/server/utils/held-level';
 import { streamStoredMedia } from '~/server/utils/stream-stored-media';
@@ -26,7 +26,9 @@ export type OwnRetractedMediaDeps = {
   /** The `ownerBlockedMedia` flag for this viewer. */
   enabled: () => Promise<boolean>;
   /** Whether this viewer is under `max` reads a minute, and if not, for how long. */
-  rateLimit: (max: number) => Promise<{ allowed: boolean; retryAfterSeconds?: number }>;
+  rateLimit: (
+    max: number
+  ) => Promise<{ allowed: boolean; retryAfterSeconds?: number; count?: number }>;
   /** `getOwnRetractedMedia` for this viewer. */
   readMedia: (imageId: number) => Promise<OwnRetractedMedia | null>;
   /** `getHeldLevelsByPost` for one post: the level its model holds it to, and that model's owner. */
@@ -76,7 +78,12 @@ export async function serveOwnRetractedMedia(
   const { limit: max } = await resolveUsageLimit('media.own-retracted-reads', { id: viewer.id });
   const limit = await rateLimit(max);
   if (!limit.allowed) {
-    const rateLimit = usageLimitMeta('media.own-retracted-reads', limit.retryAfterSeconds ?? 60);
+    const retryAfterSeconds = limit.retryAfterSeconds ?? 60;
+    // No count: the store failed closed, so the owner did not reach their own limit.
+    const rateLimit =
+      limit.count === undefined
+        ? rateLimitMetaFor(retryAfterSeconds)
+        : usageLimitMeta('media.own-retracted-reads', retryAfterSeconds);
     res.setHeader('retry-after', String(rateLimit.retryAfterSeconds));
     return void res.status(429).json({ error: 'Too many requests', rateLimit });
   }

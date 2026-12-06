@@ -543,7 +543,7 @@ export function usageLimitApplies(
   if (def.appliesTo === 'new-account')
     return (
       !!subject.createdAt &&
-      Date.now() - subject.createdAt.getTime() < NEW_ACCOUNT_DAYS * DAY * 1000
+      Date.now() - new Date(subject.createdAt).getTime() < NEW_ACCOUNT_DAYS * DAY * 1000
     );
   if (def.appliesTo === 'signed-out') return subject.id == null;
   return true;

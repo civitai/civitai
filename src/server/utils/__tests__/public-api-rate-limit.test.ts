@@ -195,6 +195,19 @@ describe('checkPublicApiRateLimit', () => {
     expect(lastKey()).toContain(userId ? 'images-meta:user:42' : 'images-meta:ip:203.0.113.7');
   });
 
+  it('a signed-in refusal by a failed store names no limit of the caller', async () => {
+    mockRedis.incrBy.mockRejectedValue(new Error('redis down'));
+    const req = reqWith({ 'cf-connecting-ip': '203.0.113.7' });
+    const res = await checkPublicApiRateLimit({
+      req,
+      family: 'verify',
+      userId: 42,
+      failOpen: false,
+    });
+    if (res.allowed) throw new Error('expected a refusal');
+    expect(res.rateLimit).not.toHaveProperty('id');
+  });
+
   it('a caller that asks to fail closed is refused when redis errors', async () => {
     mockRedis.incrBy.mockRejectedValue(new Error('redis down'));
     const req = reqWith({ 'cf-connecting-ip': '203.0.113.7' });

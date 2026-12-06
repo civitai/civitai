@@ -171,8 +171,10 @@ export async function checkPublicApiRateLimit({
   return {
     allowed: false,
     retryAfterSeconds,
-    rateLimit: usageLimitId
-      ? usageLimitMeta(usageLimitId, retryAfterSeconds)
-      : rateLimitMetaFor(retryAfterSeconds),
+    // No count: the store failed closed, so the caller did not reach their own limit.
+    rateLimit:
+      usageLimitId && result.count !== undefined
+        ? usageLimitMeta(usageLimitId, retryAfterSeconds)
+        : rateLimitMetaFor(retryAfterSeconds),
   };
 }

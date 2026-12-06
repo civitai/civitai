@@ -23,7 +23,7 @@ vi.mock('~/utils/s3-utils', () => ({
   getGetUrlByKey,
 }));
 
-const rateLimit = vi.fn(async (_max: number) => ({ allowed, retryAfterSeconds: 3 }));
+const rateLimit = vi.fn(async (_max: number) => ({ allowed, retryAfterSeconds: 3, count: 601 }));
 
 const { ownRetractedMediaRateLimit, ownRetractedMediaViewer, serveOwnRetractedMedia } =
   await import('~/server/utils/own-retracted-media');
@@ -155,6 +155,9 @@ describe('serveOwnRetractedMedia', () => {
       rateLimit: { id: 'media.own-retracted-reads', retryAfterSeconds: 3 },
     });
     expect(readMedia).not.toHaveBeenCalled();
+    // A counter that could not be read refuses without naming the owner's limit.
+    rateLimit.mockResolvedValueOnce({ allowed: false, retryAfterSeconds: 60, count: undefined });
+    expect(JSON.parse((await call()).body).rateLimit).not.toHaveProperty('id');
     allowed = true;
     readMedia.mockRejectedValueOnce(new Error('timeout'));
     expect((await call()).statusCode).toBe(503);
