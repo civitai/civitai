@@ -281,6 +281,14 @@ const specs = [
   },
 ];
 
+// The site's tRPC client adds `authed: true` to every signed-in browser's object input
+// (authedCacheBypassLink, src/utils/trpc.ts); the schema strips it. `defaults-authed` is defaults
+// asked with it, the input the Go transport's signed-in cohort sends: the same statements and answer.
+{
+  const base = specs.find((s) => s.name === 'defaults');
+  specs.push({ ...base, name: 'defaults-authed', authed: true });
+}
+
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
 
@@ -376,7 +384,14 @@ for (const spec of specs) {
   const fixture = {
     name: spec.name,
     request: {
-      input: JSON.stringify({ json: { surface: SURFACE, targetType: TARGET_TYPE, targetId: id } }),
+      input: JSON.stringify({
+        json: {
+          surface: SURFACE,
+          targetType: TARGET_TYPE,
+          targetId: id,
+          ...(spec.authed ? { authed: true } : {}),
+        },
+      }),
       viewerId: spec.viewer?.id ?? null,
     },
     expect: {

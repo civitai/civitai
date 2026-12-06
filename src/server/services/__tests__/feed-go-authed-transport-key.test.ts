@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { z } from 'zod';
 import { getHomeBlockByIdInputSchema } from '~/server/schema/home-block.schema';
 import {
+  getPlacementSpaceSchema,
   getRemixGalleryCardSummariesSchema,
   getRemixGalleryVisibilitySchema,
 } from '~/server/schema/placement.schema';
@@ -13,9 +14,9 @@ import { getStorylinesForPostsSchema } from '~/server/schema/storyline.schema';
  * The site's tRPC client adds `authed: true` to every signed-in browser's object input
  * (`authedCacheBypassLink`, src/utils/trpc.ts), so it is on every request the Go transport's
  * signed-in cohort sends. The feed-go ports of these procedures accept and ignore it
- * (apps/feed-go: homeblock, remixgallery cards and visibility, storylineposts), which is right
- * only while the procedure's input schema strips it: the resolver then receives the same input
- * with or without it.
+ * (apps/feed-go: homeblock, remixgallery cards and visibility, storylineposts, placementspace),
+ * which is right only while the procedure's input schema strips it: the resolver then receives
+ * the same input with or without it.
  *
  * Held here for every input in each port's golden fixtures, with the key added and removed. Each
  * directory must hold at least one fixture whose input carries the key, so the Go golden tests
@@ -28,6 +29,7 @@ const ports: { dirs: string[]; schema: z.ZodTypeAny }[] = [
   { dirs: ['remix-gallery'], schema: getRemixGalleryCardSummariesSchema },
   { dirs: ['remix-visibility'], schema: getRemixGalleryVisibilitySchema },
   { dirs: ['storyline-posts'], schema: getStorylinesForPostsSchema },
+  { dirs: ['placement-space'], schema: getPlacementSpaceSchema },
 ];
 
 function inputsOf(dir: string): { name: string; input: Record<string, unknown> }[] {
