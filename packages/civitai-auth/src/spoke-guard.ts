@@ -16,6 +16,7 @@ import {
   type CookieSlot,
 } from './cookies';
 import { spokeAuthorizeUrl, spokeSessionCookies } from './spoke-signin';
+import { withoutModeratorPowers } from './impersonated-view';
 import type { SessionUser, SessionClaims } from './types';
 
 // SPOKE GUARD — the framework-agnostic request gate every FIRST-PARTY app (Next or SvelteKit) uses to protect
@@ -197,13 +198,15 @@ export function createSpokeGuard(config: SpokeGuardConfig): SpokeGuard {
       if (resolved.reason === 'unconfirmed') return { status: 'unavailable' };
       return signIn(returnUrl, navigation, resolved.reason);
     }
-    const { user } = resolved;
+    // An impersonation carries the user's view, never a moderator's, in every app (impersonated-view.ts).
+    const impersonatedBy = impersonatorOf(read.value);
+    const user = impersonatedBy != null ? withoutModeratorPowers(resolved.user) : resolved.user;
     try {
       config.onSessionSlot?.(read.slot);
     } catch {
       // Observability only: a failing callback never changes the decision.
     }
-    if (config.require && !config.require(user, { impersonatedBy: impersonatorOf(read.value) }))
+    if (config.require && !config.require(user, { impersonatedBy }))
       return { status: 'forbidden', user };
 
     const mode = sessionCookieMode(null);

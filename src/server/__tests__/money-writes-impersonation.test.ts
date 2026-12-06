@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
+import { bountyRouter } from '~/server/routers/bounty.router';
 import { bountyEntryRouter } from '~/server/routers/bountyEntry.router';
 import { buzzRouter } from '~/server/routers/buzz.router';
 import { buzzWithdrawalRequestRouter } from '~/server/routers/buzz-withdrawal-request.router';
@@ -9,7 +10,7 @@ import { userPaymentConfigurationRouter } from '~/server/routers/user-payment-co
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 // A support session acting as creator 42. Moving the creator's money out of their account (payout
-// setup, withdrawals, tips, donations, bounty awards) is never support work, so each is refused.
+// setup, withdrawals, tips, donations, bounty awards and contributions) is never support work, so each is refused.
 const ctx = (impersonatedBy: number | null) =>
   ({
     acceptableOrigin: true,
@@ -73,6 +74,11 @@ const sites: [string, Call, boolean][] = [
   ['buzz.tipUser', (c) => buzzRouter.createCaller(c).tipUser({} as never), true],
   ['donationGoal.donate', (c) => donationGoalRouter.createCaller(c).donate({} as never), true],
   ['bountyEntry.award', (c) => bountyEntryRouter.createCaller(c).award({} as never), true],
+  [
+    'bounty.addBenefactorUnitAmount',
+    (c) => bountyRouter.createCaller(c).addBenefactorUnitAmount({} as never),
+    true,
+  ],
 ];
 
 describe('creator money writes refuse an impersonated session', () => {
