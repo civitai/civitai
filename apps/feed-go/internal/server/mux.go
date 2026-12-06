@@ -25,7 +25,10 @@ import (
 // `tag.getVotableTags`, the same behind ServeVotableTags (FEED_GO_SERVE_VOTABLE_TAGS; ServeVotableTagsHTTP), and
 // `user.getEngagedModelsByIds`, the same behind ServeEngagedModels (FEED_GO_SERVE_ENGAGED_MODELS;
 // ServeEngagedModelsHTTP), and `modelVersion.donationGoal`, the same behind ServeDonationGoal
-// (FEED_GO_SERVE_DONATION_GOAL; ServeDonationGoalHTTP). With V1Fallback set (FEED_GO_V1_FALLBACK_URL), also
+// (FEED_GO_SERVE_DONATION_GOAL; ServeDonationGoalHTTP), and `placement.getSpace`, the same behind
+// ServePlacementSpace (FEED_GO_SERVE_PLACEMENT_SPACE; ServePlacementSpaceHTTP), and `user.checkNotifications`, the same behind
+// ServeCheckNotifications (FEED_GO_SERVE_CHECK_NOTIFICATIONS; ServeCheckNotificationsHTTP), and `image.getGenerationData`, the same behind ServeGenerationData
+// (FEED_GO_SERVE_GENERATION_DATA; ServeGenerationDataHTTP). With V1Fallback set (FEED_GO_V1_FALLBACK_URL), also
 // `GET /api/v1/models` and everything under `/api/v1/models/`, computed only with ServeV1Models
 // (FEED_GO_SERVE_V1_MODELS), else proxied to V1Fallback; without it those paths are not routed here.
 // With V1ImagesFallback set (FEED_GO_V1_IMAGES_FALLBACK_URL; V1Fallback alone does not mount it),
@@ -88,6 +91,9 @@ func publicRoutes(s *Server) []publicRoute {
 		{"/api/trpc/" + ProcedureVotableTags, s.countTRPCEntry(EndpointVotableTags, http.HandlerFunc(s.ServeVotableTagsHTTP))},
 		{"/api/trpc/" + ProcedureEngagedModels, s.countTRPCEntry(EndpointEngagedModels, http.HandlerFunc(s.ServeEngagedModelsHTTP))},
 		{"/api/trpc/" + ProcedureDonationGoal, s.countTRPCEntry(EndpointDonationGoal, http.HandlerFunc(s.ServeDonationGoalHTTP))},
+		{"/api/trpc/" + ProcedurePlacementSpace, s.countTRPCEntry(EndpointPlacementSpace, http.HandlerFunc(s.ServePlacementSpaceHTTP))},
+		{"/api/trpc/" + ProcedureCheckNotifications, s.countTRPCEntry(EndpointCheckNotifications, http.HandlerFunc(s.ServeCheckNotificationsHTTP))},
+		{"/api/trpc/" + ProcedureGenerationData, s.countTRPCEntry(EndpointGenerationData, http.HandlerFunc(s.ServeGenerationDataHTTP))},
 	}
 	// In eval mode every route is mounted, its upstream or not: the stub never dials one (handBack), and
 	// an unmounted route would answer the mux's 404, which a harness could read as Node's own 404.

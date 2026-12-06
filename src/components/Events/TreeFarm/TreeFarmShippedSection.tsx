@@ -23,20 +23,32 @@ export function TreeFarmShippedSection() {
         isLoading ? (
           <p className="text-dimmed text-sm">Loading trees...</p>
         ) : (
-          <div className={clsx(styles.surface, 'flex flex-col items-center rounded-2xl pt-5')}>
-            <div className="w-full max-w-[280px] px-5">
-              <EdgeMedia
-                src={TREE_FARM_ART.shippedEmpty}
-                width={450}
-                alt=""
-                className="aspect-square w-full rounded-xl object-cover"
-              />
-            </div>
-            <div className="relative flex flex-col items-center gap-1 px-5 pb-6 pt-4 text-center">
+          <div
+            className={clsx(
+              styles.surface,
+              'relative flex aspect-[4/3] flex-col justify-end rounded-2xl @md:aspect-[5/2]'
+            )}
+            data-testid="shipped-empty"
+          >
+            <EdgeMedia
+              src={TREE_FARM_ART.shippedEmpty}
+              width={1200}
+              alt=""
+              className="absolute inset-0 size-full object-cover object-center"
+            />
+            <div
+              aria-hidden
+              className="absolute inset-0"
+              style={{
+                background:
+                  'linear-gradient(to bottom, transparent 40%, color-mix(in srgb, var(--mantine-color-dark-9) 85%, transparent))',
+              }}
+            />
+            <div className="relative flex flex-col items-center gap-1 px-5 pb-6 text-center">
               <Text size="xs" fw={700} tt="uppercase" lts={0.5} c="yellow.3">
                 The truck is waiting
               </Text>
-              <h3 className="m-0 text-2xl font-extrabold leading-tight">No trees shipped yet</h3>
+              <h3 className="m-0 text-2xl font-semibold leading-tight">No trees shipped yet</h3>
               <Text size="sm" c="gray.3">
                 As trees fill up, they&apos;ll ship here.
               </Text>

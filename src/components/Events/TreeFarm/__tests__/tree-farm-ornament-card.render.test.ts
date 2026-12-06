@@ -59,7 +59,7 @@ describe('TreeFarmOrnamentCard', () => {
 
   it('dresses an ornament by its tier, and leaves a tierless one plain', async () => {
     const borders: Record<string, string | undefined> = {};
-    for (const tier of [null, 'uncommon', 'Legendary']) {
+    for (const tier of [null, 'uncommon', 'rare', 'Legendary']) {
       await render({ ornament: ornament(false, tier), resetLabel: 'tomorrow' });
       borders[String(tier)] = tierBorder();
     }
@@ -67,5 +67,8 @@ describe('TreeFarmOrnamentCard', () => {
     expect(borders.uncommon).not.toBe('');
     expect(borders.Legendary).not.toBe('');
     expect(borders.Legendary).not.toBe(borders.uncommon);
+    // Rare and Legendary once shared one foil frame; they must stay apart.
+    expect(borders.Legendary).not.toBe(borders.rare);
+    expect(borders.rare).not.toBe(borders.uncommon);
   });
 });

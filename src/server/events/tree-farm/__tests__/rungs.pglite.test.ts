@@ -257,12 +257,12 @@ describe('only the next milestone leaves the server in full', () => {
 
   it('getGoal and getMyMilestones carry the opened rung and the next one; later rungs by name only', async () => {
     await setTargets(TARGETS);
-    const [garland, frame, background, lastBadge] = hidden;
+    const [third, fourth, retyped, missing] = hidden;
     await h.pg.query(`UPDATE "Cosmetic" SET type = 'ProfileBackground' WHERE name = $1`, [
-      background.cosmeticName,
+      retyped.cosmeticName,
     ]);
     // A rung whose cosmetic row is missing still shows by name, with no type.
-    await h.pg.query(`DELETE FROM "Cosmetic" WHERE name = $1`, [lastBadge.cosmeticName]);
+    await h.pg.query(`DELETE FROM "Cosmetic" WHERE name = $1`, [missing.cosmeticName]);
     shipped(60);
     await openReachedRungs(60, AFTER_START);
 
@@ -272,10 +272,10 @@ describe('only the next milestone leaves the server in full', () => {
       [SECOND.id, AT[1], false],
     ]);
     expect(goal.lockedMilestones).toEqual([
-      { id: garland.id, name: garland.cosmeticName, type: 'Badge' },
-      { id: frame.id, name: frame.cosmeticName, type: 'Badge' },
-      { id: background.id, name: background.cosmeticName, type: 'ProfileBackground' },
-      { id: lastBadge.id, name: lastBadge.cosmeticName, type: null },
+      { id: third.id, name: third.cosmeticName, type: 'Badge' },
+      { id: fourth.id, name: fourth.cosmeticName, type: 'Badge' },
+      { id: retyped.id, name: retyped.cosmeticName, type: 'ProfileBackground' },
+      { id: missing.id, name: missing.cosmeticName, type: null },
     ]);
     const mine = await getMyTreeFarmMilestones(PARTICIPANT);
     expect(mine.map((m) => m.id)).toEqual([FIRST.id, SECOND.id]);

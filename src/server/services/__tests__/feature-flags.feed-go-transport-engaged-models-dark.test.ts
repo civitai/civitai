@@ -34,6 +34,10 @@ const OTHER_TRANSPORT_FLAGS = {
   feedGoTransportStorylinePosts: 'feed-go-transport-storyline-posts',
   feedGoTransportStickerPlacements: 'feed-go-transport-sticker-placements',
   feedGoTransportVotableTags: 'feed-go-transport-votable-tags',
+  feedGoTransportDonationGoal: 'feed-go-transport-donation-goal',
+  feedGoTransportGenerationData: 'feed-go-transport-generation-data',
+  feedGoTransportPlacementSpace: 'feed-go-transport-placement-space',
+  feedGoTransportCheckNotifications: 'feed-go-transport-check-notifications',
 } as const;
 
 /**

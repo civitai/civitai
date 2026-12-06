@@ -41,7 +41,7 @@ CREATE TABLE "User" (
   "profilePictureId" integer UNIQUE,
   -- source: placement.getRemixGalleryCardSummaries' storylines (internal/remixgallery/sql.go).
   "bannedAt"         timestamp(3),
-  -- source: placement.getRemixGalleryVisibility's owner score (internal/remixgallery/visibility_sql.go).
+  -- source: placement.getRemixGalleryVisibility's and placement.getSpace's owner score (internal/placement/reads.go).
   meta               jsonb DEFAULT '{}',
   -- source: modelVersion.donationGoal's creator opt-out (internal/donationgoal: SettingsSQL).
   settings           jsonb DEFAULT '{}'
@@ -124,12 +124,34 @@ CREATE TABLE "TagsOnImageDetails" (
   PRIMARY KEY ("imageId", "tagId")
 );
 
--- source: getAllImages' `tools` filter (internal/feed/query.go). The app's notes and createdAt are
--- not read.
+-- source: getAllImages' `tools` filter (internal/feed/query.go) and image.getGenerationData's tools
+-- (internal/generationdata). The app's createdAt is not read.
 CREATE TABLE "ImageTool" (
   "imageId" integer NOT NULL,
   "toolId"  integer NOT NULL,
+  notes     text,
   PRIMARY KEY ("imageId", "toolId")
+);
+
+-- source: image.getGenerationData's tools and techniques (internal/generationdata).
+CREATE TABLE "Tool" (
+  id       integer PRIMARY KEY,
+  name     text NOT NULL,
+  icon     text,
+  domain   text,
+  priority integer
+);
+
+CREATE TABLE "Technique" (
+  id   integer PRIMARY KEY,
+  name text NOT NULL
+);
+
+CREATE TABLE "ImageTechnique" (
+  "imageId"     integer NOT NULL,
+  "techniqueId" integer NOT NULL,
+  notes         text,
+  PRIMARY KEY ("imageId", "techniqueId")
 );
 
 CREATE TABLE "ImageReaction" (
@@ -286,7 +308,8 @@ CREATE TABLE "Placement" (
   data         jsonb NOT NULL DEFAULT '{}',
   status       text NOT NULL,
   "resolvedAt" timestamp(3),
-  -- source: placement.getRemixGalleryVisibility (internal/remixgallery/visibility_sql.go).
+  -- source: placement.getRemixGalleryVisibility (internal/remixgallery/visibility_sql.go); free also the
+  -- reserved free-slot count placement.getSpace reads (internal/placement/reads.go).
   "placerId"   integer NOT NULL DEFAULT 0,
   -- source: placement.getStickerPlacementsAndCounts (internal/stickerplacements).
   "ownerId"    integer NOT NULL DEFAULT 0,
@@ -430,7 +453,10 @@ CREATE TABLE "CollectionItem" (
   note           text,
   "addedById"    integer,
   status         "CollectionItemStatus" NOT NULL DEFAULT 'ACCEPTED',
-  "tagId"        integer
+  "tagId"        integer,
+  -- source: user.checkNotifications' pending review count (internal/checknotifications/sql.go).
+  "postId"       integer,
+  "articleId"    integer
 );
 
 CREATE TABLE "CollectionContributor" (
@@ -481,13 +507,13 @@ CREATE TABLE "PlacementSpace" (
   "entityId"   integer NOT NULL,
   mode         text NOT NULL,
   settings     jsonb,
-  -- source: placement.getRemixGalleryVisibility (internal/remixgallery/visibility_sql.go).
+  -- source: placement.getRemixGalleryVisibility and placement.getSpace (internal/placement/reads.go).
   price        integer,
   "freeSlots"  integer
 );
 
--- placement.getRemixGalleryVisibility: the placement config, and the owner's subscriptions
--- (internal/remixgallery/visibility_sql.go).
+-- placement.getRemixGalleryVisibility and placement.getSpace: the placement config, and the owner's
+-- subscriptions (internal/placement/reads.go).
 CREATE TABLE "KeyValue" (
   key   text PRIMARY KEY,
   value jsonb NOT NULL
@@ -581,7 +607,9 @@ CREATE TABLE "Article" (
   ingestion     "ArticleIngestionStatus" NOT NULL DEFAULT 'Pending',
   "userId"      integer NOT NULL,
   availability  "Availability" NOT NULL DEFAULT 'Public',
-  status        "ArticleStatus" NOT NULL DEFAULT 'Draft'
+  status        "ArticleStatus" NOT NULL DEFAULT 'Draft',
+  -- source: user.checkNotifications' pending review count (internal/checknotifications/sql.go).
+  "nsfwLevel"   integer NOT NULL DEFAULT 0
 );
 
 CREATE TABLE "ImageConnection" (
@@ -648,4 +676,27 @@ CREATE TABLE "Donation" (
   "buzzTransactionId" text NOT NULL DEFAULT '',
   notes               text,
   "createdAt"         timestamp(3) NOT NULL DEFAULT now()
+);
+
+-- source: user.checkNotifications (internal/checknotifications): the held mystery boxes (HeldCountsSQL,
+-- DefinitionsSQL) and the unclaimed prizes (PrizesSQL). The app's other columns are not read.
+CREATE TABLE "ItemDefinition" (
+  id     integer PRIMARY KEY,
+  type   text NOT NULL,
+  status text NOT NULL DEFAULT 'draft',
+  params jsonb NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE "Item" (
+  id                 bigint PRIMARY KEY,
+  "itemDefinitionId" integer NOT NULL,
+  "holderType"       text NOT NULL,
+  "holderId"         integer NOT NULL
+);
+
+CREATE TABLE "Prize" (
+  id          integer PRIMARY KEY,
+  "userId"    integer NOT NULL,
+  "claimedAt" timestamp(3),
+  "voidedAt"  timestamp(3)
 );

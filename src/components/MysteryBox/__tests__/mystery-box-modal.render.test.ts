@@ -50,7 +50,8 @@ vi.mock('../useMysteryBoxOpen', async (importOriginal) => ({
   useMysteryBoxOpen: () => ({
     phase: state.phase,
     result:
-      state.phase === 'revealed' || state.phase === 'glowing'
+      // As the real hook: the result is set before the show starts.
+      state.phase === 'shaking' || state.phase === 'glowing' || state.phase === 'revealed'
         ? {
             boxItemId: '502',
             boxDefinitionId: 9,
@@ -266,11 +267,11 @@ describe('MysteryBoxModal reward art', () => {
     expect(revealImg()?.getAttribute('loading')).toBe('eager');
   });
 
-  it('fetches the hat when the glow starts, with the URL the reveal will ask for', async () => {
+  it('fetches the hat as soon as the result is in, with the URL the reveal will ask for', async () => {
     withArt();
     state.phase = 'shaking';
     await render({ inventory: true });
-    expect(preloaded).toEqual([]);
+    expect(preloaded).toHaveLength(1);
 
     state.phase = 'glowing';
     await render({ inventory: true });

@@ -1,5 +1,5 @@
-import { Button, Modal, SimpleGrid, Stack, Text, UnstyledButton } from '@mantine/core';
-import { IconSparkles } from '@tabler/icons-react';
+import { Button, Group, Modal, SimpleGrid, Stack, Text, UnstyledButton } from '@mantine/core';
+import { IconCircleOff, IconSparkles } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { CornerCheck } from '~/components/Events/CornerCheck';
@@ -10,7 +10,6 @@ import type {
   EventDecorationData,
   EventDecorationFit,
 } from '~/shared/constants/event-decoration.constants';
-import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import {
   isShowcaseLive,
   SHOWCASE_EVENT,
@@ -93,9 +92,10 @@ function ShowcaseHatModal({ event, color }: { event: string; color?: string }) {
       radius="md"
     >
       <Stack gap="md">
+        {/* First in the body, under the title, and out of the title's <h2>. */}
         <Text size="sm" c="dimmed">
           {isOrnament
-            ? 'It shows beside your name on the Tree Farm leaderboards.'
+            ? 'It shows beside your name on the Celebration Board.'
             : 'It shows on your avatar on your profile, your creator card, your comments and the team roster until the event ends. It stays on your content too.'}
         </Text>
         {!isOrnament && <ShowcaseHatPickerToggle />}
@@ -108,14 +108,14 @@ function ShowcaseHatModal({ event, color }: { event: string; color?: string }) {
             label={isOrnament ? 'None' : 'Automatic'}
             testId="showcase-hat-auto"
           >
-            <div className="grid aspect-square w-full place-items-center rounded-md border border-dashed border-gray-4 px-2 text-center dark:border-dark-3">
-              <Text size="xs" c="dimmed">
-                {isOrnament
-                  ? 'No ornament on show'
-                  : noDefaultHat
-                  ? 'No hat until you place one'
-                  : 'Your top hat'}
-              </Text>
+            <div className="grid aspect-square w-full place-items-center rounded-md bg-gray-1 px-2 text-center dark:bg-dark-7">
+              {isOrnament ? (
+                <IconCircleOff size={32} stroke={1.5} className="text-dimmed" aria-hidden />
+              ) : (
+                <Text size="xs" c="dimmed">
+                  {noDefaultHat ? 'No hat until you place one' : 'Your top hat'}
+                </Text>
+              )}
             </div>
           </Tile>
           {designs.map((hat) => (
@@ -128,21 +128,15 @@ function ShowcaseHatModal({ event, color }: { event: string; color?: string }) {
               label={hat.name}
               testId="showcase-hat-option"
             >
-              {isOrnament ? (
-                <div className="grid aspect-square w-full place-items-center rounded-md bg-gray-1 dark:bg-dark-7">
-                  <EdgeImage
-                    src={hat.url}
-                    alt=""
-                    options={{ height: 256, optimized: true }}
-                    className="h-3/5 w-auto"
-                  />
-                </div>
-              ) : (
-                <HatArt url={hat.url} fit={hat.fit} color={color} width={192} />
-              )}
+              <HatArt url={hat.url} fit={hat.fit} color={color} width={192} />
             </Tile>
           ))}
         </SimpleGrid>
+        <Group justify="flex-end">
+          <Button onClick={dialog.onClose} data-testid="showcase-hat-done">
+            Done
+          </Button>
+        </Group>
       </Stack>
     </Modal>
   );
@@ -171,8 +165,10 @@ function Tile({
       disabled={disabled}
       aria-pressed={selected}
       className={clsx(
-        'relative flex flex-col gap-1 rounded-lg p-1 outline outline-2 transition-opacity',
-        selected ? 'outline-blue-5' : 'outline-transparent',
+        // A card in every state; selection recolours its border, which sits inside the tile and
+        // so is never clipped by the modal's scroll area the way an outline was.
+        'relative flex flex-col gap-1.5 rounded-lg border-2 border-solid bg-white p-1.5 transition-opacity dark:bg-dark-6',
+        selected ? 'border-blue-5' : 'border-gray-3 dark:border-dark-4',
         busy && 'opacity-60',
         disabled && !busy && 'cursor-default'
       )}

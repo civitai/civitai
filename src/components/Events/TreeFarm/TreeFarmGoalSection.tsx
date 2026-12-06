@@ -162,7 +162,7 @@ function MilestoneRow({
   const claimable = signedIn && !!state?.claimable && state.cosmeticId != null;
   const toGo = m.at === null ? null : Math.max(0, m.at - treesShipped);
   const sampleName = useNameplateSampleName();
-  const label = m.cosmetic ? rewardLabel(m.cosmetic.name, m.cosmetic.type) : null;
+  const label = m.cosmetic ? rewardLabel(m.cosmetic.name, m.cosmetic.type, m.id) : null;
   return (
     <div
       className={clsx(styles.tile, 'flex items-center gap-4 rounded-xl px-4 py-2.5')}
@@ -225,7 +225,7 @@ function MilestoneRow({
 }
 
 function LockedMilestoneRow({ milestone: m }: { milestone: TreeFarmLockedMilestone }) {
-  const { title, kind } = rewardLabel(m.name, m.type);
+  const { title, kind } = rewardLabel(m.name, m.type, m.id);
   return (
     <div
       className={clsx(styles.tile, 'flex items-center gap-4 rounded-xl px-4 py-2.5')}
