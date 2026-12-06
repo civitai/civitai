@@ -210,25 +210,30 @@ describe('20280108120200 without a valid "Image_pHash_idx"', () => {
 });
 
 // "CsamReport_listed_ids_idx" stores what csam_report_listed_ids returned when each row was indexed. A new body
-// without a REINDEX leaves old listings in the index, so a listed image reads as not held: fail-open. This pins the
-// newest definition in any migration, so that change cannot land unnoticed.
+// without a REINDEX leaves old listings in the index, so a listed image reads as not held: fail-open. This pins which
+// migrations define it, and its body, so that change cannot land unnoticed.
 describe('public.csam_report_listed_ids', () => {
   it('keeps the body "CsamReport_listed_ids_idx" was built from', () => {
     const dir = path.dirname(path.dirname(LISTED_IDS_MIGRATION));
     const defines =
-      /CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?csam_report_listed_ids\s*\(/i;
-    const [newest] = readdirSync(dir)
+      /CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:"?public"?\.)?"?csam_report_listed_ids"?\s*\(/i;
+    const defining = readdirSync(dir)
       .filter((m) => existsSync(path.join(dir, m, 'migration.sql')))
       .sort()
       .reverse()
-      .map((m) => readFileSync(path.join(dir, m, 'migration.sql'), 'utf8'))
-      .filter((sql) => defines.test(sql));
+      .filter((m) => defines.test(readFileSync(path.join(dir, m, 'migration.sql'), 'utf8')));
+    const reindex =
+      'The same migration must REINDEX INDEX CONCURRENTLY "CsamReport_listed_ids_idx" after the new body, or listed ' +
+      'images read as not held.';
+    expect(defining, `A migration redefines csam_report_listed_ids. ${reindex}`).toEqual([
+      path.basename(path.dirname(LISTED_IDS_MIGRATION)),
+    ]);
+    const newest = readFileSync(path.join(dir, defining[0], 'migration.sql'), 'utf8');
     const from = newest.search(defines);
     const body = newest.slice(from, newest.indexOf('$$;', from) + 3);
     expect(
       createHash('sha256').update(body).digest('hex'),
-      'csam_report_listed_ids changed. The same migration must REINDEX INDEX CONCURRENTLY "CsamReport_listed_ids_idx" ' +
-        'after the new body, or listed images read as not held. Update this hash only alongside that REINDEX.'
+      `csam_report_listed_ids changed. ${reindex} Update this hash only alongside that REINDEX.`
     ).toBe('fade371b3e4decbb8c0dc34d85e2e586e8de29a8ca7b3da985390e1040a523e7');
   });
 });
