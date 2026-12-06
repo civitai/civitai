@@ -3,12 +3,12 @@
 -- change only. Two views, each CREATE OR REPLACE with the same columns, so owners, grants and dependants
 -- (pipeline_failures, v3_image_allowed) are kept; 20280108130250 moves the two functions that read listings:
 -- - training_examples and v3_image_held: regenerated from labelStoreHeldSql, labelStoreV3HeldSql (v3_image_held's
---   probe per image, as 20280108120200 made it) and labelStoreImageFlagsSql (apps/knights/src/lib/server/image-gate.ts);
+--   probe per image, as 20280108120200 and 20280108120300 made it) and labelStoreImageFlagsSql (apps/knights/src/lib/server/image-gate.ts);
 --   label-store-flags.test.ts fails if a copy differs: regenerate it rather than editing it here.
 --
 -- Apply MANUALLY, per environment, as the owner of the label_store schema, after
 -- 20280108130000_csam_report_listed_image (before it, this errors on the missing relation) and after
--- 20280108120200_label_store_v3_held_probe. That owner needs SELECT on
+-- 20280108120300_label_store_v3_held_twin_probe (else this undoes its twin probe). That owner needs SELECT on
 -- "CsamReportListedImage"; migration A copies it from SELECT on "CsamReport". Re-runnable.
 
 -- Both views bind their names to public now, whatever the applier's search_path.
@@ -270,18 +270,37 @@ SELECT img."id" AS "imageId",
       SELECT 1 FROM unnest(string_to_array(ht_t."blockedFor", ',')) AS mw_reason(value)
       WHERE lower(btrim(mw_reason.value)) = 'csam'
     ))
-        OR (ht_t."userId" <> -1 AND ht_t."userId" = ANY(ARRAY(
-          SELECT CASE WHEN ht_n."userId" ~ '^[0-9]{1,18}$' THEN (ht_n."userId")::bigint END
-          FROM (
-  SELECT hc."userId"::text AS "userId"
-  FROM "CsamReport" hc
-  WHERE hc."userId" IS NOT NULL AND true
-  UNION
-  SELECT hs.details ->> 'secondaryUserId'
-  FROM "CsamReport" hs
-  WHERE hs.details ->> 'secondaryUserId' IS NOT NULL AND true
-) ht_n
-        )))
+        -- The bulk form's named-user set, without reading every report's details: the secondary user is probed per
+        -- twin through "CsamReport_secondaryUserId_idx". A secondaryUserId names u when it is a digit string of at most 18
+        -- characters equal to u as a bigint: for u >= 0 that is u zero-padded to each length up to 18, so
+        -- "007" still names user 7. heldUserSql's plain text equality would drop that match.
+        OR (ht_t."userId" <> -1 AND ht_t."userId" >= 0 AND (
+          EXISTS (SELECT 1 FROM "CsamReport" ht_r WHERE ht_r."userId" = ht_t."userId")
+          OR EXISTS (
+            SELECT 1 FROM "CsamReport" ht_c
+            WHERE ht_c.details ->> 'secondaryUserId' IS NOT NULL
+              AND ht_c.details ->> 'secondaryUserId' = ANY(ARRAY[
+                lpad(ht_t."userId"::text, GREATEST(1, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(2, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(3, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(4, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(5, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(6, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(7, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(8, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(9, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(10, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(11, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(12, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(13, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(14, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(15, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(16, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(17, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(18, length(ht_t."userId"::text)), '0')
+              ])
+          )
+        ))
         OR EXISTS (SELECT 1 FROM "CsamReportListedImage" lp_li WHERE lp_li."imageIdDigits" = (ht_t.id)::bigint)
         OR EXISTS (
           SELECT 1 FROM "ScanLabelItem" ht_si
