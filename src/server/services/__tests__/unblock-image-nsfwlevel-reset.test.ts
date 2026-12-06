@@ -643,18 +643,27 @@ describe('handleUnblockImages when one chunk fails while another is still liftin
         handleUnblockImages({ csamReview: true, ids: [1, 2], moderatorId: 2 } as any)
       ).rejects.toThrow('poi group write failed');
 
-      expect(vi.mocked(deleteImagTagsForReviewByImageIds)).toHaveBeenCalledWith([1]);
-      expect(vi.mocked(queueDocumentsForImageMinorChanges)).toHaveBeenCalledWith({
-        minorImageIds: [1],
-      });
-      expect(capturedExecRaw.some((sql) => sql.includes('"ImageDeferredBlockEffect"'))).toBe(true);
+      const sqlOf = (strings: unknown) =>
+        Array.isArray(strings) ? strings.join('?') : String(strings);
+      expect(vi.mocked(deleteImagTagsForReviewByImageIds).mock.calls).toEqual([[[1]]]);
+      // The appeal settlement queues its own levelImageIds call; the lift's is the minorImageIds one.
+      const minorQueues = vi
+        .mocked(queueDocumentsForImageMinorChanges)
+        .mock.calls.filter(([args]) => 'minorImageIds' in (args as object));
+      expect(minorQueues).toEqual([[{ minorImageIds: [1] }]]);
+      const deferredDrops = dbWrite.$executeRaw.mock.calls.filter(([s]) =>
+        sqlOf(s).includes('DELETE FROM "ImageDeferredBlockEffect"')
+      );
+      expect(deferredDrops.map((call) => call.at(-1))).toEqual([[1]]);
+      const activities = dbWrite.$executeRaw.mock.calls.filter(([s]) =>
+        sqlOf(s).includes('INSERT INTO "ModActivity"')
+      );
+      expect(activities.map((call) => call.slice(1))).toEqual([[2, 'image', 'review', [1]]]);
       const appealClaims = vi.mocked(dbWrite.appeal.updateManyAndReturn).mock.calls;
       expect(appealClaims.map(([args]) => (args as any).where.entityId)).toEqual([{ in: [1] }]);
 
       // The rejected group's id 2 is still blocked: it must stay in the purge queue, unrated and
       // out of the search index. Each follow-up runs once, over exactly the committed id.
-      const sqlOf = (strings: unknown) =>
-        Array.isArray(strings) ? strings.join('?') : String(strings);
       const purgeDrops = dbWrite.$executeRaw.mock.calls.filter(([s]) =>
         /DELETE FROM "JobQueue"[\s\S]*"entityId" = ANY\(/.test(sqlOf(s))
       );
@@ -695,7 +704,91 @@ describe('handleUnblockImages when one chunk fails while another is still liftin
       ).rejects.toThrow('poi group write failed');
       const messages = vi.mocked(logToAxiom).mock.calls.map(([entry]) => (entry as any).message);
       expect(messages).toContain('lift follow-ups failed after a sibling group rejected');
-      expect(messages).toContain('appeal resolution failed after a lift chunk rejected');
+      expect(messages).toContain('appeal resolution failed after an earlier unblock error');
+    } finally {
+      dbWrite.$queryRaw.mockImplementation(passthrough as never);
+    }
+  });
+
+  const remixMarks = () =>
+    dbWrite.$executeRaw.mock.calls
+      .filter(([s]) => (s as string[]).join('?').includes('remixSourceReviewed'))
+      .map((call) => (call.at(-1) as { values: unknown[] }).values);
+
+  it('marks a committed remix source reviewed when a sibling group rejects', async () => {
+    vi.clearAllMocks();
+    mockFindMany.mockResolvedValue(
+      rows([1, 2], (id) => (id === 1 ? 'remixSource' : 'poi')) as never
+    );
+    const passthrough = dbWrite.$queryRaw.getMockImplementation()!;
+    dbWrite.$queryRaw.mockImplementation((async (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => {
+      if (!/AS "keptBlocked"/.test(strings.join('?'))) return passthrough(strings, ...values);
+      const ids = unblockedRows(values).map(({ id }) => id);
+      if (ids.includes(2)) throw new Error('poi group write failed');
+      return ids.map(liftRow);
+    }) as never);
+    try {
+      await expect(
+        handleUnblockImages({ csamReview: true, ids: [1, 2], moderatorId: 2 } as any)
+      ).rejects.toThrow('poi group write failed');
+      expect(remixMarks()).toEqual([[1]]);
+    } finally {
+      dbWrite.$queryRaw.mockImplementation(passthrough as never);
+    }
+  });
+
+  // Decision: the appeal claim and the remix mark are separate steps. An appeal throw must not skip
+  // the remix mark of rows that are already lifted, or the remix-source audit re-flags them. If you
+  // are about to merge them back into one try, this test is why not.
+  it('still marks the remix source reviewed when the appeal claim throws, then rethrows it', async () => {
+    vi.clearAllMocks();
+    mockFindMany.mockResolvedValue(
+      rows([1, 3], (id) => (id === 1 ? 'appeal' : 'remixSource')) as never
+    );
+    vi.mocked(dbWrite.appeal.updateManyAndReturn).mockRejectedValueOnce(
+      new Error('appeal claim failed')
+    );
+    await expect(
+      handleUnblockImages({ csamReview: true, ids: [1, 3], moderatorId: 2 } as any)
+    ).rejects.toThrow('appeal claim failed');
+    expect(remixMarks()).toEqual([[3]]);
+  });
+
+  // Chunk 1 (ids 1-500) rejects in its poi group before chunk 2 (id 501, appeal review) commits.
+  // Chunk 2's follow-ups and appeal still run, and chunk 1's error is the one rethrown.
+  it('runs a later chunk to the end after an earlier chunk rejected', async () => {
+    vi.clearAllMocks();
+    capturedExecRaw.length = 0;
+    mockFindMany.mockResolvedValue(
+      rows(
+        Array.from({ length: 501 }, (_, i) => i + 1),
+        (id) => (id === 2 ? 'poi' : id === 501 ? 'appeal' : null)
+      ) as never
+    );
+    const passthrough = dbWrite.$queryRaw.getMockImplementation()!;
+    dbWrite.$queryRaw.mockImplementation((async (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => {
+      if (!/AS "keptBlocked"/.test(strings.join('?'))) return passthrough(strings, ...values);
+      const ids = unblockedRows(values).map(({ id }) => id);
+      if (ids.includes(2)) throw new Error('poi group write failed');
+      if (ids.includes(501)) await new Promise((r) => setTimeout(r, 30));
+      return ids.map((id) => ({ id, keptBlocked: false, ruleBlocked: false, ruleReason: null }));
+    }) as never);
+    try {
+      await expect(
+        handleUnblockImages({ csamReview: true, ids: [], moderatorId: 2 } as any)
+      ).rejects.toThrow('poi group write failed');
+      const appealClaims = vi.mocked(dbWrite.appeal.updateManyAndReturn).mock.calls;
+      expect(appealClaims.map(([args]) => (args as any).where.entityId)).toEqual([{ in: [501] }]);
+      const deferredDrops = dbWrite.$executeRaw.mock.calls.filter(([s]) =>
+        (s as string[]).join('?').includes('DELETE FROM "ImageDeferredBlockEffect"')
+      );
+      expect(deferredDrops.map((call) => call.at(-1))).toContainEqual([501]);
     } finally {
       dbWrite.$queryRaw.mockImplementation(passthrough as never);
     }
