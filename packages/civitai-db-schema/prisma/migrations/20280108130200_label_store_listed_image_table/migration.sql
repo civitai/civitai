@@ -12,6 +12,20 @@
 -- "CsamReportListedImage"; migration A copies it from SELECT on "CsamReport". Re-runnable.
 
 -- Both views bind their names to public now, whatever the applier's search_path.
+-- One transaction with lock_timeout: on "canceling statement due to lock timeout" it rolls back whole; run it again.
+-- It refuses, changing nothing, while a migration it needs is missing.
+BEGIN;
+SET LOCAL lock_timeout = '3s';
+DO $$
+BEGIN
+  IF to_regclass('public."CsamReportListedImage"') IS NULL THEN
+    RAISE EXCEPTION 'apply 20280108130000_csam_report_listed_image first: "CsamReportListedImage" is missing';
+  END IF;
+  IF coalesce(position('lpad(' IN pg_get_viewdef(to_regclass('label_store.v3_image_held'))), 0) = 0 THEN
+    RAISE EXCEPTION 'apply 20280108120300_label_store_v3_held_twin_probe first: label_store.v3_image_held lacks its per-twin probe';
+  END IF;
+END;
+$$;
 SET search_path = pg_catalog, public, pg_temp;
 CREATE OR REPLACE VIEW label_store.training_examples WITH (security_barrier) AS
 SELECT
@@ -346,3 +360,4 @@ SELECT img."id" AS "imageId",
   , false) AS "notHeld"
 FROM public."Image" img;
 RESET search_path;
+COMMIT;

@@ -13,6 +13,8 @@ import {
   bootLabelStore,
   LISTED_IMAGE_FUNCTIONS_MIGRATION,
   LISTED_IMAGE_TABLE_MIGRATION,
+  V3_HELD_PROBE_MIGRATION,
+  V3_HELD_TWIN_PROBE_MIGRATION,
   V3_SHADOW_MIGRATION,
 } from './label-store.fixture';
 
@@ -540,6 +542,9 @@ describe('v3_image_held and the held-media legs', () => {
                SET search_path = shadow, public`);
     try {
       await run(readFileSync(V3_SHADOW_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
+      // In apply order: 20280108130200 refuses a v3_image_held that 20280108120300 has not rewritten.
+      await run(readFileSync(V3_HELD_PROBE_MIGRATION, 'utf8'));
+      await run(readFileSync(V3_HELD_TWIN_PROBE_MIGRATION, 'utf8'));
       await run(readFileSync(LISTED_IMAGE_TABLE_MIGRATION, 'utf8'));
       await run(readFileSync(LISTED_IMAGE_FUNCTIONS_MIGRATION, 'utf8'));
     } finally {
@@ -567,6 +572,9 @@ describe('v3_image_held and the held-media legs', () => {
                )} TO v3_reader`);
       // A grant such as default privileges give is taken away when the migration runs.
       await run(readFileSync(V3_SHADOW_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
+      // In apply order: 20280108130200 refuses a v3_image_held that 20280108120300 has not rewritten.
+      await run(readFileSync(V3_HELD_PROBE_MIGRATION, 'utf8'));
+      await run(readFileSync(V3_HELD_TWIN_PROBE_MIGRATION, 'utf8'));
       await run(readFileSync(LISTED_IMAGE_TABLE_MIGRATION, 'utf8'));
       await run(readFileSync(LISTED_IMAGE_FUNCTIONS_MIGRATION, 'utf8'));
       // The control: the owner reads it.

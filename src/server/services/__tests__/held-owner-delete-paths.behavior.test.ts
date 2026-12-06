@@ -202,6 +202,10 @@ beforeEach(async () => {
   };
   vi.mocked(dbMock.dbWrite.$queryRaw).mockImplementation(run as never);
   vi.mocked(dbMock.dbWrite.$executeRaw).mockImplementation(run as never);
+  // The job gate's listing check (pending-deletes reads listings), against the same database.
+  vi.mocked(dbMock.dbWrite.$queryRawUnsafe).mockImplementation(
+    (async (text: string) => (await holder.db.query(text)).rows) as never
+  );
   vi.mocked(dbMock.dbWrite.$transaction).mockImplementation((async (fn: unknown) =>
     (fn as (tx: unknown) => unknown)(dbMock.dbWrite)) as never);
 

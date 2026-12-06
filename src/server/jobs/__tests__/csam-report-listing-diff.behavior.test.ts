@@ -23,6 +23,7 @@ import {
   csamReportListingDiffJob,
   runCsamReportListingDiff,
 } from '~/server/jobs/csam-report-listing-diff';
+import { pendingDeletes } from '~/server/jobs/pending-deletes';
 
 /**
  * The CsamReport listing table's watchers on the main app: the 10-minute diff, its heartbeat, and the job runner's
@@ -167,6 +168,15 @@ describe('the job runner', () => {
     await expect(csamReportListingDiffJob.run({}).result).resolves.toMatchObject({
       inStep: false,
     });
+  });
+
+  it('refuses the pending deletes while the table is out of step: they cannot be undone', async () => {
+    await outOfStep();
+    const error = await pendingDeletes.run({}).result.then(
+      () => null,
+      (e: Error) => e
+    );
+    expect(error?.message).toMatch(/^pending-deletes refused: CsamReportListedImage out of step/);
   });
 
   it('runs every other job whatever the table says', async () => {

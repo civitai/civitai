@@ -1,15 +1,26 @@
 -- "KnightsImageGate", regenerated so every CsamReport listing leg reads "CsamReportListedImage" (kept by the
--- triggers 20280108120000_csam_report_listed_image adds) instead of expanding "CsamReport".images per row. Same
+-- triggers 20280108130000_csam_report_listed_image adds) instead of expanding "CsamReport".images per row. Same
 -- answers for every image: a cost change only. Same columns in the same order, so CREATE OR REPLACE keeps the grants
 -- on the view, including the main app's read role (20271231192000_knights_image_gate_site_read).
 --
 -- Apply MANUALLY, per environment, as the owner of "Image" (SET ROLE <owner>), never as a superuser, after
--- 20280108120000_csam_report_listed_image (before it, this errors on the missing relation) and before deploying the
+-- 20280108130000_csam_report_listed_image (before it, this errors on the missing relation) and before deploying the
 -- Knights release built on it. The owner reads "CsamReportListedImage" (that migration grants it).
 -- Re-runnable. The SQL between the generated markers is `imageGateViewSql`'s output; `image-gate.pglite.test.ts` fails
 -- if this copy differs: regenerate it rather than editing it here.
+-- One transaction with lock_timeout: on "canceling statement due to lock timeout" it rolls back whole; run it again.
+-- It refuses, changing nothing, while a migration it needs is missing.
 
 BEGIN;
+SET LOCAL lock_timeout = '3s';
+
+DO $$
+BEGIN
+  IF to_regclass('public."CsamReportListedImage"') IS NULL THEN
+    RAISE EXCEPTION 'apply 20280108130000_csam_report_listed_image first: "CsamReportListedImage" is missing';
+  END IF;
+END;
+$$;
 
 DO $$
 BEGIN

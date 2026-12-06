@@ -9,6 +9,17 @@
 --
 -- Apply MANUALLY, per environment, as the owner of the label_store schema, after 20280108130200. Re-runnable.
 
+-- One transaction with lock_timeout: on "canceling statement due to lock timeout" it rolls back whole; run it again.
+-- It refuses, changing nothing, while a migration it needs is missing.
+BEGIN;
+SET LOCAL lock_timeout = '3s';
+DO $$
+BEGIN
+  IF coalesce(position('CsamReportListedImage' IN pg_get_viewdef(to_regclass('label_store.v3_image_held'))), 0) = 0 THEN
+    RAISE EXCEPTION 'apply 20280108130200_label_store_listed_image_table first';
+  END IF;
+END;
+$$;
 CREATE OR REPLACE FUNCTION label_store.v3_owner_media_held(p_user_id INTEGER)
 RETURNS BOOLEAN
 LANGUAGE sql
@@ -47,3 +58,4 @@ AS $$
 SELECT li."imageId" AS id FROM public."CsamReportListedImage" li
   )
 $$;
+COMMIT;

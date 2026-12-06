@@ -50,10 +50,8 @@ export async function checkCsamReportListingDiffHeartbeat({
   return { fresh: false as const, alert };
 }
 
-export const csamReportListingDiffJob = createJob(
-  'csam-report-listing-diff',
-  '*/10 * * * *',
-  () => runCsamReportListingDiff()
+export const csamReportListingDiffJob = createJob('csam-report-listing-diff', '*/10 * * * *', () =>
+  runCsamReportListingDiff()
 );
 
 export const csamReportListingDiffHeartbeatJob = createJob(

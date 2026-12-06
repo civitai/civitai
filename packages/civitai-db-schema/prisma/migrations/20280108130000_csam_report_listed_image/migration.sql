@@ -180,8 +180,24 @@ BEGIN
 END;
 $$;
 
--- Readable by exactly the roles that may read "CsamReport" now, and written by no one.
+-- Readable by exactly the roles that may read "CsamReport" now, and written by no one. REVOKE ... FROM PUBLIC does not
+-- undo a grant that default privileges gave a named role, so every grant but the owner's goes first.
 REVOKE ALL ON public."CsamReportListedImage" FROM PUBLIC;
+DO $$
+DECLARE
+  grantee TEXT;
+BEGIN
+  FOR grantee IN
+    SELECT DISTINCT pg_get_userbyid(a.grantee)
+    FROM pg_class c, aclexplode(c.relacl) a
+    WHERE c.oid = 'public."CsamReportListedImage"'::regclass
+      AND a.grantee <> 0
+      AND a.grantee <> c.relowner
+  LOOP
+    EXECUTE format('REVOKE ALL ON public."CsamReportListedImage" FROM %I', grantee);
+  END LOOP;
+END;
+$$;
 DO $$
 DECLARE
   reader TEXT;

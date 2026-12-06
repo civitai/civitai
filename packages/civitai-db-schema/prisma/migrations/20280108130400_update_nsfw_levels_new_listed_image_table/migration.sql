@@ -2,6 +2,17 @@
 -- report's listed images are read from "CsamReportListedImage" (20280108130000), not by expanding
 -- "CsamReport".images per row. Apply after 20280108130000. Otherwise as
 -- 20280107120200_update_nsfw_levels_new_withheld_fence. Mirrors programmability/update_nsfw_level.sql.
+-- One transaction with lock_timeout: on "canceling statement due to lock timeout" it rolls back whole; run it again.
+-- It refuses, changing nothing, while a migration it needs is missing.
+BEGIN;
+SET LOCAL lock_timeout = '3s';
+DO $$
+BEGIN
+  IF to_regclass('public."CsamReportListedImage"') IS NULL THEN
+    RAISE EXCEPTION 'apply 20280108130000_csam_report_listed_image first: "CsamReportListedImage" is missing';
+  END IF;
+END;
+$$;
 CREATE OR REPLACE FUNCTION update_nsfw_levels_new(image_ids INTEGER[])
 RETURNS VOID AS $$
 BEGIN
@@ -126,3 +137,4 @@ BEGIN
   WHERE f."imageId" = i.id AND NOT i."nsfwLevelLocked" AND f."nsfwLevel" != i."nsfwLevel" AND i.ingestion = 'Scanned' AND "blockedFor" IS NULL;
 END;
 $$ LANGUAGE plpgsql;
+COMMIT;

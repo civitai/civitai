@@ -418,3 +418,87 @@ describe('applyCsamReportListing', () => {
     }
   });
 });
+
+const LISTED_IDS_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../civitai-db-schema/prisma/migrations/20280108120000_csam_report_listed_ids_idx/migration.sql',
+    import.meta.url
+  )
+);
+
+describe('parity with csam_report_listed_ids', () => {
+  // Every listing form the readers have met: object ids, bare numbers, strings, zero-padded, signed, decimal,
+  // non-numeric, null, nested, over 18 digits, duplicates, and images that are not an array.
+  const IMAGES = [
+    '[{"id": 7}, "007", 7, "0", {"id": "42"}]',
+    '["14.0", "-3", "abc", null, {"x": 1}, {"id": null}, [1], true, 42.5]',
+    '"not-an-array"',
+    '{"id": 5}',
+    '["1234567890123456789", "123456789012345678", "000000000000000000123"]',
+    '[]',
+  ];
+  const parity = (db: PGlite) =>
+    db.query<{ id: number; old: string; table: string }>(`
+      SELECT r.id, public.csam_report_listed_ids(r.images)::text AS old,
+        COALESCE((
+          SELECT array_agg(DISTINCT li."imageIdDigits" ORDER BY li."imageIdDigits")
+          FROM "CsamReportListedImage" li WHERE li."reportId" = r.id AND li."imageIdDigits" IS NOT NULL
+        ), '{}')::text AS "table"
+      FROM "CsamReport" r ORDER BY r.id`);
+
+  it("holds for the backfill and the triggers: each report's digit ids are the old function's", async () => {
+    const db = await PGlite.create();
+    try {
+      await db.exec(CSAM_REPORT);
+      await db.exec(readFileSync(LISTED_IDS_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
+      // Half the reports exist before the table (the backfill carries them), half are filed after (the trigger).
+      const insert = (images: string) =>
+        db.query(`INSERT INTO "CsamReport" (images) VALUES ($1::jsonb)`, [images]);
+      for (const images of IMAGES) await insert(images);
+      await applyCsamReportListing((sql) => db.exec(sql));
+      for (const images of IMAGES) await insert(images);
+
+      const { rows } = await parity(db);
+      expect(rows).toHaveLength(IMAGES.length * 2);
+      for (const row of rows) expect(row.table, `report ${row.id}`).toBe(row.old);
+      // Not a parity of empties: the fixture lists ids the two forms disagree on.
+      expect(rows.map((r) => r.old)).toContain('{0,7,42}');
+      expect(rows.map((r) => r.old)).toContain('{123456789012345678}');
+    } finally {
+      await db.close();
+    }
+  });
+});
+
+describe('privileges on the table', () => {
+  const PRIVILEGES = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'];
+
+  it('reads for exactly the roles that read "CsamReport", and writes for nobody, whatever default privileges grant', async () => {
+    const db = await PGlite.create();
+    try {
+      await db.exec(CSAM_REPORT);
+      await db.exec(`
+        CREATE ROLE report_reader; CREATE ROLE app_writer; CREATE ROLE stranger;
+        GRANT SELECT ON "CsamReport" TO report_reader;
+        GRANT SELECT, INSERT, UPDATE ON "CsamReport" TO app_writer;
+        -- As production's default privileges do: every table created from here on is writable by these roles.
+        ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO app_writer, stranger;
+      `);
+      await applyCsamReportListing((sql) => db.exec(sql));
+
+      const held = async (role: string) =>
+        (
+          await db.query<{ privilege: string }>(
+            `SELECT p AS privilege FROM unnest($1::text[]) p
+             WHERE has_table_privilege($2, 'public."CsamReportListedImage"', p) ORDER BY 1`,
+            [PRIVILEGES, role]
+          )
+        ).rows.map((r) => r.privilege);
+      expect(await held('report_reader')).toEqual(['SELECT']);
+      expect(await held('app_writer')).toEqual(['SELECT']);
+      expect(await held('stranger')).toEqual([]);
+    } finally {
+      await db.close();
+    }
+  });
+});

@@ -1,13 +1,24 @@
 -- The appeal decision record's exclusion reads CsamReport listings from "CsamReportListedImage" (kept by the triggers
--- 20280108120000_csam_report_listed_image adds) instead of expanding "CsamReport".images. Same answers: a cost change
+-- 20280108130000_csam_report_listed_image adds) instead of expanding "CsamReport".images. Same answers: a cost change
 -- only. The listing is CSAM_REPORT_LISTED_IMAGE_IDS_SQL (packages/civitai-shared/src/held-media.ts), which
 -- `appeal-decision-records.behavior.test.ts` pins this copy to. Its TypeScript twin is `excludedRecord` in
 -- src/server/jobs/appeal-decision-records.ts.
 --
--- Apply MANUALLY, per environment, as the function's owner, after 20280108120000_csam_report_listed_image (the owner
+-- Apply MANUALLY, per environment, as the function's owner, after 20280108130000_csam_report_listed_image (the owner
 -- needs SELECT on "CsamReportListedImage"; that migration copies it from SELECT on "CsamReport"). Re-runnable.
 -- CREATE OR REPLACE keeps the function's owner and grants and leaves the trigger as it is.
 
+-- One transaction with lock_timeout: on "canceling statement due to lock timeout" it rolls back whole; run it again.
+-- It refuses, changing nothing, while a migration it needs is missing.
+BEGIN;
+SET LOCAL lock_timeout = '3s';
+DO $$
+BEGIN
+  IF to_regclass('public."CsamReportListedImage"') IS NULL THEN
+    RAISE EXCEPTION 'apply 20280108130000_csam_report_listed_image first: "CsamReportListedImage" is missing';
+  END IF;
+END;
+$$;
 CREATE OR REPLACE FUNCTION appeal_decision_record()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -48,3 +59,4 @@ SELECT li."imageId" AS id FROM "CsamReportListedImage" li
   RETURN NULL;
 END;
 $$;
+COMMIT;
