@@ -2262,6 +2262,14 @@ describe('copies of scanned images', () => {
         'listed on a CSAM report',
         `INSERT INTO "CsamReport" ("userId", images) VALUES (9, '[{"id": 1}]')`,
       ],
+      // The purge reads the report itself, so a listing table out of step cannot let the copy go.
+      [
+        'listed on a CSAM report the listing table has lost',
+        `INSERT INTO "CsamReport" ("userId", images) VALUES (9, '[{"id": 1}]');
+         ALTER TABLE "CsamReportListedImage" DISABLE TRIGGER "CsamReportListedImage_refuse_direct";
+         DELETE FROM "CsamReportListedImage";
+         ALTER TABLE "CsamReportListedImage" ENABLE ALWAYS TRIGGER "CsamReportListedImage_refuse_direct";`,
+      ],
       [
         'under an open child-safety report',
         `INSERT INTO "Report" (status, reason) VALUES ('Pending', 'CSAM');

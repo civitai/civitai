@@ -223,6 +223,19 @@ export const csamReportListedImageIdsSql = (filter?: CsamReportFilter) =>
 export const CSAM_REPORT_LISTED_IMAGE_IDS_SQL = csamReportListedImageIdsSql();
 
 /**
+ * `CSAM_REPORT_LISTED_IMAGE_IDS_SQL` expanded from "CsamReport".images itself, for a reader that must not depend on the
+ * listing table being in step: the deal-file purge, which cannot be undone.
+ */
+export const CSAM_REPORT_LISTED_IMAGE_IDS_FROM_REPORTS_SQL = `SELECT listed.id FROM (
+    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
+    FROM "CsamReport" lr
+    CROSS JOIN LATERAL jsonb_array_elements(
+      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
+    ) le
+  ) listed
+  WHERE listed.id IS NOT NULL`;
+
+/**
  * The "Image" row aliased `image` is not listed on any CsamReport. Never NULL. Views pin this text in their
  * migrations, so a rewrite needs a migration even when it is equivalent. The plain form matches a listing whose text is
  * the image id's text; `probe` reads an entry as `csamReportListsImageSql` does, so "007" lists 7.
