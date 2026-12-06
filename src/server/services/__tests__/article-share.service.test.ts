@@ -600,13 +600,14 @@ describe('getArticleByShareToken: body images', () => {
     expect(sent).not.toContain('csam');
   });
 
-  it("🔴 leaves out an image row the article isn't linked to, and keeps a url with no row", async () => {
+  it("🔴 leaves out an image row the article isn't linked to, and a url with no row", async () => {
     const OTHERS_ROW = '88888888-aaaa-4bbb-8ccc-888888888888';
     const ROWLESS = '99999999-aaaa-4bbb-8ccc-999999999999';
     const OTHERS_LINKED = '77777777-aaaa-4bbb-8ccc-777777777777';
-    const content = [OTHERS_ROW, ROWLESS, OTHERS_LINKED]
-      .map((id) => `<img src="https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${id}/x.jpeg">`)
-      .join('');
+    const content =
+      [OTHERS_ROW, ROWLESS, OTHERS_LINKED]
+        .map((id) => `<img src="https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${id}/x.jpeg">`)
+        .join('') + '<img src="https://example.com/pic.png">';
     articles({ content });
     shareCheck({ textHash: sharedArticleTextHash({ title: `Article ${ARTICLE}`, content }) });
     // Another user's row, linked to the article.
@@ -637,7 +638,9 @@ describe('getArticleByShareToken: body images', () => {
 
     expect(sent).not.toContain(OTHERS_ROW);
     expect(sent).not.toContain(OTHERS_LINKED);
-    expect(sent).toContain(ROWLESS);
+    // Changed in civitai/civitai#11366.
+    expect(sent).not.toContain(ROWLESS);
+    expect(sent).toContain('example.com/pic.png');
   });
 });
 

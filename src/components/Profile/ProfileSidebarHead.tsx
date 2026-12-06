@@ -55,11 +55,14 @@ export function ProfileSidebarAvatar({
   avatarSize,
   size,
   withHoverCard = true,
+  modPictureLink = false,
 }: {
   user: SidebarUser;
   avatarSize: number;
   size: MantineSize;
   withHoverCard?: boolean;
+  /** Moderators open the profile picture in image detail from it. */
+  modPictureLink?: boolean;
 }) {
   return (
     <UserAvatar
@@ -70,6 +73,7 @@ export function ProfileSidebarAvatar({
       radius={1000}
       withShowcaseHat
       withHoverCard={withHoverCard}
+      modPictureLink={modPictureLink}
     />
   );
 }

@@ -4,6 +4,7 @@ import { ownerMediaAllowed, ownerVisibleBlockedFor } from '~/server/common/image
 import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import {
+  appendStoredMedia,
   keepWithheldMedia,
   restoreWithheldMedia,
   withheldMediaPlaceholders,
@@ -43,6 +44,7 @@ import {
   isServableBodyImage,
   readerArticleBody,
   removeBodyMedia,
+  siteMediumKept,
 } from '~/server/utils/article-body-media';
 import { eventEngine } from '~/server/events';
 import { userArticleCountCache, articleStatCache } from '~/server/redis/caches';
@@ -1061,9 +1063,13 @@ export const getArticleById = async ({
           rowUrls,
           ownerId: article.userId,
         }).content
-      : isModerator && !withheld.length
-      ? body
-      : removeBodyMedia(body, { withheld });
+      : removeBodyMedia(body, {
+          withheld,
+          // The owner's edit form keeps site media the article has no link to, so a save keeps an
+          // upload not yet linked.
+          keepSiteMedia:
+            edit && isOwner ? undefined : new Set(bodyImages.map((image) => image.url)),
+        });
     // `content` is always sanitized HTML — the editor only ever emits `editor.getHTML()`.
     // Never parse it as JSON: sanitize-html passes a JSON body through untouched, so that
     // branch let any author store a doc with node types the renderer has no schema entry for
@@ -1262,9 +1268,20 @@ export const upsertArticle = async ({
           .map((c) => c.image.url)
       );
       const restored = restoreWithheldMedia(sent, article?.content, hiddenUrls);
-      const kept = editForm ? restored : keepWithheldMedia(restored, article?.content, hiddenUrls);
+      const withheldKept = editForm
+        ? restored
+        : keepWithheldMedia(restored, article?.content, hiddenUrls);
+      // Anyone but the owner was not shown the site media the article has no link to
+      // (`getArticleById`), so their save puts back what that same rule withholds.
+      let kept = withheldKept;
+      if (article?.content && article.userId !== userId) {
+        const shown = siteMediumKept(new Set(connected.map((c) => c.image.url)));
+        kept = appendStoredMedia(withheldKept, article.content, (src, tag) => !shown(tag, src));
+      }
       // What was put back skipped the input sanitizer, so the whole body goes through it again.
-      data.content = kept === sent ? sent : sanitizeHtml(kept, { allowBlurbs: true });
+      // The same options as `articleContentSchema`, so a re-sanitize keeps what the input allowed.
+      data.content =
+        kept === sent ? sent : sanitizeHtml(kept, { allowBlurbs: true, allowTables: true });
     }
 
     if (data.content) {

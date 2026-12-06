@@ -161,6 +161,12 @@ describe.each([
 });
 
 describe('crucible.getJudgingPair on a taken-down crucible, for a moderator', () => {
+  // A judge score, so the scoped key gets past the judge gate to the crucible's.
+  beforeEach(() => {
+    dbMock.dbRead.user.findUnique.mockResolvedValue({
+      meta: { scores: { total: 10_000 } },
+    } as never);
+  });
   const read = (credential: Credential) =>
     gate(getJudgingPairHandler({ input: { crucibleId: 1 } as never, ctx: ctx(credential) }));
 
@@ -272,27 +278,24 @@ describe('a crucible whose host blocked the moderator', () => {
 });
 
 describe('getJudgingCrucibleIdsForImage for a moderator account', () => {
-  const judging = (crucible: object, asModerator: boolean) => {
+  const judging = (crucible: object, isModerator: boolean, meta: object = {}) => {
     dbMock.dbRead.$queryRaw.mockResolvedValue([{ crucibleId: 1 }] as never);
-    // No creator score: only the moderator role lets them judge.
-    dbMock.dbRead.user.findUnique.mockResolvedValue({ meta: {} } as never);
+    dbMock.dbRead.user.findUnique.mockResolvedValue({ meta } as never);
     dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible as never);
     dbMock.dbWrite.$queryRaw.mockResolvedValue([] as never);
-    return getJudgingCrucibleIdsForImage({
-      imageId: 9,
-      viewerId: MOD.id,
-      isModerator: true,
-      asModerator,
-    });
+    return getJudgingCrucibleIdsForImage({ imageId: 9, viewerId: MOD.id, isModerator });
   };
 
-  it('still judges a crucible anyone may see, without the moderator view', async () => {
-    expect(await judging(offGreen, false)).toEqual([1]);
+  it('judges with no creator score only with the moderator view', async () => {
+    expect(await judging(offGreen, true)).toEqual([1]);
+    expect(await judging(offGreen, false)).toEqual([]);
   });
 
-  it('sees a taken-down crucible only with the moderator view', async () => {
-    expect(await judging(takenDown, true)).toEqual([1]);
-    expect(await judging(takenDown, false)).toEqual([]);
+  it('sees a taken-down crucible only with the moderator view, whatever their score', async () => {
+    const judgeScore = { scores: { total: 10_000 } };
+    expect(await judging(takenDown, true, judgeScore)).toEqual([1]);
+    expect(await judging(offGreen, false, judgeScore)).toEqual([1]); // control
+    expect(await judging(takenDown, false, judgeScore)).toEqual([]);
   });
 });
 
