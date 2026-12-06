@@ -578,6 +578,26 @@ describe('content linking to a site image', () => {
     expect(await save(href(KEY2), null)).toBe(ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE);
   });
 
+  it('🔴 refuses a link to an image with no row on every site image host', async () => {
+    for (const host of [
+      'https://s3.us-east-1.wasabisys.com/civitai-media',
+      'https://civitai-prod.s3.amazonaws.com',
+    ])
+      expect(await save(`<p><a href="${host}/${KEY2}/a.jpeg">see</a></p>`, null)).toBe(
+        ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE
+      );
+  });
+
+  it('🔴 accepts a link to a row stored with an upper-case key', async () => {
+    await q(`INSERT INTO "Image" (url, "userId") VALUES ($1, $2)`, [KEY2.toUpperCase(), OTHER]);
+    expect(await save(href(KEY2.toUpperCase()), null)).toBe('accepted');
+  });
+
+  it('🔴 accepts a link to an image in the body that is not linked yet', async () => {
+    await recordUploadKeyOwner(KEY, AUTHOR);
+    expect(await save(`${CONTENT}${href(KEY)}`, CONTENT)).toBe('accepted');
+  });
+
   it('accepts a link to an image that has a row', async () => {
     await q(`INSERT INTO "Image" (url, "userId") VALUES ($1, $2)`, [KEY2, OTHER]);
     expect(await save(href(KEY2), null)).toBe('accepted');

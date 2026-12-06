@@ -340,6 +340,15 @@ describe('a reader is served only the site images linked to the article', () => 
       expect(serve(link(cdn(`${ROWLESS}%2fx/original=true/x.jpeg`)))).toBe(asText);
     });
 
+    it('🔴 is shown as text on every site image host an img is read on', () => {
+      for (const host of [
+        'https://s3.us-east-1.wasabisys.com/civitai-media',
+        'https://civitai-prod.s3.amazonaws.com',
+        'https://media.civitai.com',
+      ])
+        expect(serve(link(`${host}/${ROWLESS}/x.jpeg`))).toBe(asText);
+    });
+
     it('keeps its href when it shows a linked servable image', () => {
       const href = cdn(`${LINKED}/original=true/x.jpeg`);
       expect(serve(link(href))).toBe(link(href));

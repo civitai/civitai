@@ -42,7 +42,7 @@ import {
   CSAM_HELD_REVIEW,
   isCsamHeldBodyImage,
   isServableBodyImage,
-  imageCdnLinkUuidsIn,
+  siteLinkUuidsIn,
   readerArticleBody,
   removeBodyMedia,
   siteMediumKept,
@@ -2487,14 +2487,15 @@ export async function assertArticleContentUrlsUsable({
   );
   // A link adds no row, so one to a site image with none (and not uploaded by this save) is refused.
   const media = new Set(getContentMedia(content).map((m) => m.url.toLowerCase()));
-  const storedLinks = new Set(storedContent ? imageCdnLinkUuidsIn(storedContent) : []);
-  const addedLinks = imageCdnLinkUuidsIn(content).filter(
+  const storedLinks = new Set(storedContent ? siteLinkUuidsIn(storedContent) : []);
+  const addedLinks = siteLinkUuidsIn(content).filter(
     (uuid) => !storedLinks.has(uuid) && !media.has(uuid)
   );
   if (addedLinks.length) {
     // primary: guards the save, as the media check below.
     const rows = await dbWrite.image.findMany({
-      where: { url: { in: addedLinks } },
+      // Both cases, as keys are stored; `lower(url)` would skip the url index.
+      where: { url: { in: [...addedLinks, ...addedLinks.map((uuid) => uuid.toUpperCase())] } },
       select: { url: true },
     });
     const rowed = new Set(rows.map((row) => row.url.toLowerCase()));
