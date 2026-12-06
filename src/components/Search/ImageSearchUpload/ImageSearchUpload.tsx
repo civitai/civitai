@@ -21,6 +21,7 @@ import { ImagesProvider } from '~/components/Image/Providers/ImagesProvider';
 import { InViewLoader } from '~/components/InView/InViewLoader';
 import { MasonryColumnsVirtual } from '~/components/MasonryColumns/MasonryColumnsVirtual';
 import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
+import type { MasonryRenderItemProps } from '~/components/MasonryColumns/masonry.types';
 import { constants } from '~/server/common/constants';
 import {
   SEARCH_UPLOAD_ACCEPT,
@@ -176,6 +177,33 @@ function Status({ text }: { text: string }) {
   );
 }
 
+type UploadResultItem = { id: number; width?: number | null; height?: number | null };
+
+/** The images feed's grid (FeedLayout's); by-image has no feed layout around it to provide one. */
+export function UploadResultsGrid({
+  items,
+  renderItem = ImagesCardMemoized as never,
+}: {
+  items: UploadResultItem[];
+  renderItem?: React.ComponentType<MasonryRenderItemProps<UploadResultItem>>;
+}) {
+  return (
+    <MasonryProvider columnWidth={constants.cardSizes.model} maxSingleColumnWidth={450}>
+      <MasonryColumnsVirtual
+        data={items}
+        imageDimensions={(item: UploadResultItem) => ({
+          width: item?.width ?? 450,
+          height: item?.height ?? 450,
+        })}
+        adjustHeight={(args) => adjustImagesCardHeight(args)}
+        maxItemHeight={600}
+        render={renderItem}
+        itemId={(item: UploadResultItem) => item.id}
+      />
+    </MasonryProvider>
+  );
+}
+
 function UploadResults({ uploadId, url }: { uploadId: string; url: string }) {
   const browsingLevel = useBrowsingLevelDebounced();
   const { data, isLoading, isFetching, hasNextPage, fetchNextPage, error } =
@@ -196,20 +224,7 @@ function UploadResults({ uploadId, url }: { uploadId: string; url: string }) {
   return (
     <Stack>
       <ImagesProvider images={items as never}>
-        {/* The images feed's grid (FeedLayout); by-image has no feed layout to provide one. */}
-        <MasonryProvider columnWidth={constants.cardSizes.model} maxSingleColumnWidth={450}>
-          <MasonryColumnsVirtual
-            data={items as never[]}
-            imageDimensions={(item: { width?: number | null; height?: number | null }) => ({
-              width: item?.width ?? 450,
-              height: item?.height ?? 450,
-            })}
-            adjustHeight={(args) => adjustImagesCardHeight(args)}
-            maxItemHeight={600}
-            render={ImagesCardMemoized}
-            itemId={(item: { id: number }) => item.id}
-          />
-        </MasonryProvider>
+        <UploadResultsGrid items={items} />
       </ImagesProvider>
       {hasNextPage ? (
         <InViewLoader loadFn={fetchNextPage} loadCondition={!isFetching}>
