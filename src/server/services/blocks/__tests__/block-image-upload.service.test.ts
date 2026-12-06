@@ -2,6 +2,7 @@ import { isBlurhashValid } from 'blurhash';
 import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { mp4Clip } from '~/server/utils/__tests__/zip-fixture';
 
 /**
  * App Blocks (Phase-1 seam) — `persistBlockWorkflowOutputImage` redirect-follow
@@ -279,8 +280,10 @@ describe('persistBlockWorkflowOutputImage — blurhash placeholder', () => {
 
 describe('persistBlockWorkflowOutputImage — video output', () => {
   const OUTPUT_URL = 'https://orchestration.civitai.com/v2/consumer/blobs/clip.mp4?sig=xyz';
-  // An ISO BMFF `ftyp` box with an MP4 brand, then filler: what the sniffer reads as MP4.
-  const MP4_BYTES = Buffer.concat([
+  // A playable-shaped 5 s MP4: the sniffer reads its `ftyp`, the length reader its tables.
+  const MP4_BYTES = mp4Clip({ seconds: 5 });
+  // Only an `ftyp` box: an MP4 to the sniffer, with no length the reader can find.
+  const UNREADABLE_MP4 = Buffer.concat([
     Buffer.from([0, 0, 0, 0x18]),
     Buffer.from('ftypisom\0\0\0\0isomiso2', 'latin1'),
     Buffer.alloc(64, 0),
@@ -309,27 +312,57 @@ describe('persistBlockWorkflowOutputImage — video output', () => {
     });
   }
 
-  it('publishes a declared video as a video row with its video mime type', async () => {
+  it('publishes a declared video as a video row with its video mime type and length', async () => {
     await expect(publish(MP4_BYTES, 'video')).resolves.toEqual({ imageId: 4242 });
 
     expect(mockUpload.mock.calls[0][1]).toMatchObject({ contentType: 'video/mp4' });
     expect(mockCreateImage).toHaveBeenCalledTimes(1);
-    expect(mockCreateImage.mock.calls[0][0]).toMatchObject({
+    const arg = mockCreateImage.mock.calls[0][0] as Record<string, unknown>;
+    expect(arg).toMatchObject({
       url: 'uuid-key',
       type: 'video',
       mimeType: 'video/mp4',
       width: 800,
       height: 992,
-      metadata: { size: MP4_BYTES.byteLength },
     });
+    // Exactly these keys: no blurhash, and the duration a clip-length cap reads.
+    expect(arg.hash).toBeUndefined();
+    expect(arg.metadata).toEqual({ size: MP4_BYTES.byteLength, duration: 5 });
   });
 
-  it('refuses video bytes on an output that did not declare a video', async () => {
-    const err = await captureError(() => publish(MP4_BYTES, 'image'));
-    expect(err.code).toBe('BAD_REQUEST');
-    expect(mockUpload).not.toHaveBeenCalled();
-    expect(mockCreateImage).not.toHaveBeenCalled();
+  it('leaves the dimensions to the probe when the video length cannot be read', async () => {
+    await expect(publish(UNREADABLE_MP4, 'video')).resolves.toEqual({ imageId: 4242 });
+
+    const arg = mockCreateImage.mock.calls[0][0] as Record<string, unknown>;
+    expect(arg).toMatchObject({ type: 'video', mimeType: 'video/mp4' });
+    expect(arg.width).toBeUndefined();
+    expect(arg.height).toBeUndefined();
+    expect(arg.metadata).toEqual({ size: UNREADABLE_MP4.byteLength });
   });
+
+  it.each([
+    ['an image', JPEG_BYTES, 'image'],
+    ['a video', MP4_BYTES, 'video'],
+  ])('creates %s row with default ingestion, so it is really scanned', async (_, bytes, type) => {
+    await publish(bytes, type);
+
+    const arg = mockCreateImage.mock.calls[0][0] as Record<string, unknown>;
+    expect(arg.type).toBe(type);
+    // Any of these would publish the row without a real scan, or with a preset verdict.
+    expect(arg).not.toHaveProperty('skipIngestion');
+    expect(arg).not.toHaveProperty('ingestion');
+    expect(arg).not.toHaveProperty('nsfwLevel');
+  });
+
+  it.each([['image'], [null], ['audio']])(
+    'refuses video bytes on an output declared %s',
+    async (mediaType) => {
+      const err = await captureError(() => publish(MP4_BYTES, mediaType));
+      expect(err.code).toBe('BAD_REQUEST');
+      expect(mockUpload).not.toHaveBeenCalled();
+      expect(mockCreateImage).not.toHaveBeenCalled();
+    }
+  );
 
   it('refuses a declared video whose bytes are not MP4 or WebM', async () => {
     const err = await captureError(() => publish(JPEG_BYTES, 'video'));

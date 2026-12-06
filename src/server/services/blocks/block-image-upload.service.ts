@@ -28,6 +28,7 @@ import {
 } from '~/shared/utils/image-magic-bytes';
 import type { SessionUser } from '~/types/session';
 import { uploadImageBufferToStore } from '~/utils/s3-utils';
+import { readVideoLengths } from '~/server/utils/video-lengths';
 
 // The provenance keys live in a module with no env/S3 imports; re-exported for existing callers.
 export {
@@ -331,8 +332,9 @@ export async function stageGenerationOutputImage({
    */
   signal?: AbortSignal;
   /**
-   * Stage an MP4 / WebM instead of an image. No blurhash, and `width` / `height` stay the
-   * orchestrator's or unset: `createImage` probes a video row that has none.
+   * Stage an MP4 / WebM instead of an image. No blurhash; the duration is read from the bytes,
+   * and `width` / `height` stay the orchestrator's or unset: `createImage` probes a video row
+   * that has none.
    */
   video?: boolean;
 }) {
@@ -361,13 +363,19 @@ export async function stageGenerationOutputImage({
   }
 
   if (video) {
+    // Length caps (a crucible's clip limit) read `metadata.duration`, and `createImage` only probes
+    // a row with no dimensions. The longest length the file states is the one a cap must see; when
+    // the bytes cannot be read, the dimensions are left unset so the probe fills both.
+    const lengths = readVideoLengths(bytes);
+    const duration = lengths?.length ? Math.max(...lengths) : undefined;
     return {
       url: key,
       mimeType: contentType,
       hash: undefined,
-      width: width ?? undefined,
-      height: height ?? undefined,
-      metadata: { size: bytes.byteLength },
+      width: duration === undefined ? undefined : width ?? undefined,
+      height: duration === undefined ? undefined : height ?? undefined,
+      metadata:
+        duration === undefined ? { size: bytes.byteLength } : { size: bytes.byteLength, duration },
     };
   }
 
