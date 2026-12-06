@@ -9,7 +9,12 @@ import {
 import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL } from '@civitai/shared/held-media';
 import { submitV3Prediction } from '@civitai/db-queries/v3-shadow';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
-import { bootLabelStore, V3_SHADOW_MIGRATION } from './label-store.fixture';
+import {
+  bootLabelStore,
+  LISTED_IMAGE_FUNCTIONS_MIGRATION,
+  LISTED_IMAGE_TABLE_MIGRATION,
+  V3_SHADOW_MIGRATION,
+} from './label-store.fixture';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -535,6 +540,8 @@ describe('v3_image_held and the held-media legs', () => {
                SET search_path = shadow, public`);
     try {
       await run(readFileSync(V3_SHADOW_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
+      await run(readFileSync(LISTED_IMAGE_TABLE_MIGRATION, 'utf8'));
+      await run(readFileSync(LISTED_IMAGE_FUNCTIONS_MIGRATION, 'utf8'));
     } finally {
       await run(`RESET search_path`);
     }
@@ -560,6 +567,8 @@ describe('v3_image_held and the held-media legs', () => {
                )} TO v3_reader`);
       // A grant such as default privileges give is taken away when the migration runs.
       await run(readFileSync(V3_SHADOW_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
+      await run(readFileSync(LISTED_IMAGE_TABLE_MIGRATION, 'utf8'));
+      await run(readFileSync(LISTED_IMAGE_FUNCTIONS_MIGRATION, 'utf8'));
       // The control: the owner reads it.
       expect((await db.pg.query(`SELECT "imageId" FROM label_store.${view}`)).rows).toHaveLength(1);
       await run(`SET ROLE v3_reader`);
@@ -748,7 +757,7 @@ describe('v3_text_held', () => {
   });
 
   it('reads report listings as CSAM_REPORT_LISTED_IMAGE_IDS_SQL', () => {
-    expect(readFileSync(V3_SHADOW_MIGRATION, 'utf8')).toContain(
+    expect(readFileSync(LISTED_IMAGE_FUNCTIONS_MIGRATION, 'utf8')).toContain(
       `SELECT ri."userId" FROM (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL}) l`
     );
   });

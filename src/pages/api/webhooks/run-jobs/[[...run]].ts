@@ -182,6 +182,10 @@ import { resetToDraftWithoutRequirements } from '~/server/jobs/reset-to-draft-wi
 import { resourceGenerationAvailability } from '~/server/jobs/resource-generation-availability';
 import { minorHashSweep } from '~/server/jobs/minor-hash-sweep';
 import { csamBlocklistSelfHeal } from '~/server/jobs/csam-blocklist-self-heal';
+import {
+  csamReportListingDiffHeartbeatJob,
+  csamReportListingDiffJob,
+} from '~/server/jobs/csam-report-listing-diff';
 import { poiHashSweep } from '~/server/jobs/poi-hash-sweep';
 import { retroactiveHashBlocking } from '~/server/jobs/retroactive-hash-blocking';
 import { scanFilesFallbackJob } from '~/server/jobs/scan-files';
@@ -395,6 +399,8 @@ export const jobs: Job[] = [
   minorHashSweep,
   poiHashSweep,
   csamBlocklistSelfHeal,
+  csamReportListingDiffJob,
+  csamReportListingDiffHeartbeatJob,
   ...creatorProgramJobs,
   handleAuctions,
   refreshAuctionCache,

@@ -8,6 +8,7 @@ import {
   DEFERRED_BLOCK_EFFECT_TABLE_SQL,
   SET_ASIDE_TABLE_SQL,
 } from '../../../test/held-image-tables';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * Audio review's Held tab (Music T10 item 4, docs/features/music.md "Moderating songs"): songs whose
@@ -121,6 +122,7 @@ beforeEach(async () => {
       (2, 'TrackLyrics', ${DECIDED_SONG}, 'csam', 'Dismissed', ${OWNER}, 'cleared words', '2026-10-29'),
       (3, 'Post', ${COVER_SONG}, 'csam', 'Pending', ${OWNER}, 'a post', '2026-10-28');
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
   dbHandle.current = new Kysely({ dialect: pgliteDialect(db) });
 });
 

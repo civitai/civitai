@@ -4,14 +4,8 @@
  * function's SQL to its original, text for text.
  */
 
-const CSAM_REPORT_LISTED_IMAGE_IDS_SQL = `SELECT listed.id FROM (
-    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
-    FROM "CsamReport" lr
-    CROSS JOIN LATERAL jsonb_array_elements(
-      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
-    ) le
-  ) listed
-  WHERE listed.id IS NOT NULL`;
+/** The site's `CSAM_REPORT_LISTED_IMAGE_IDS_SQL`: the table the triggers on "CsamReport" keep. */
+const CSAM_REPORT_LISTED_IMAGE_IDS_SQL = `SELECT li."imageId" AS id FROM "CsamReportListedImage" li`;
 
 /** Whether `blockedFor`, a comma list of block reasons, names CSAM: the site's `csamInBlockedForSql`. */
 function csamInBlockedForSql(blockedFor: string): string {

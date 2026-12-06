@@ -14,7 +14,8 @@ import {
 } from './label-store.fixture';
 
 /**
- * `label_store.v3_image_held` as 20280108120200 redefines it (labelStoreV3HeldSql, probing per image) against the
+ * `label_store.v3_image_held` as 20280108120200 redefines it and 20280108130200 regenerates it on the listing table
+ * (labelStoreV3HeldSql, probing per image) against the
  * definition it replaces (labelStoreHeldSql, as 20280103120000 applied it), over images that each hold, or nearly
  * hold, through one leg the probe rewrote: an own or same-url listing, a listed moderator delete, a listed pHash twin
  * on the url, and each pHash-twin source.
@@ -132,23 +133,24 @@ describe('label_store.v3_image_held, probing per image', () => {
     expect(after).toEqual(before);
   });
 
-  // The red control: a listing index that misses the {"id": n} form. The parity above must see it.
+  // The red control: a listing table that misses the {"id": n} form. The parity above must see it.
   it('tells a probe that misses an {"id": n} listing apart from the old definition', async () => {
-    const original = readFileSync(LISTED_IDS_MIGRATION, 'utf8');
-    const broken = original.replace(
-      "CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END",
-      "CASE jsonb_typeof(le) WHEN 'object' THEN NULL ELSE le #>> '{}' END"
-    );
-    expect(broken).not.toBe(original);
-    await db.pg.exec(broken.replaceAll(' CONCURRENTLY', ''));
-    await db.pg.exec('REINDEX INDEX "CsamReport_listed_ids_idx"');
+    const objectForm = `'10', '21', '31', '42', '71'`;
+    await db.pg.exec(`
+      ALTER TABLE "CsamReportListedImage" DISABLE TRIGGER "CsamReportListedImage_refuse_direct";
+      DELETE FROM "CsamReportListedImage" WHERE "imageId" IN (${objectForm});
+    `);
     try {
       const after = heldIds(await read('v3_image_held'));
       const missed = heldIds(await read('v3_image_held_old')).filter((id) => !after.includes(id));
       expect(missed).toEqual([10, 20, 21, 30, 40, 41, 42, 70, 71]);
     } finally {
-      await db.pg.exec(original.replaceAll(' CONCURRENTLY', ''));
-      await db.pg.exec('REINDEX INDEX "CsamReport_listed_ids_idx"');
+      await db.pg.exec(`
+        INSERT INTO "CsamReportListedImage" ("reportId", "imageId")
+        SELECT r.id, x FROM "CsamReport" r, csam_report_image_listings(r.images) x
+        WHERE x IN (${objectForm});
+        ALTER TABLE "CsamReportListedImage" ENABLE ALWAYS TRIGGER "CsamReportListedImage_refuse_direct";
+      `);
     }
     expect(heldIds(await read('v3_image_held'))).toEqual(HELD);
   });
