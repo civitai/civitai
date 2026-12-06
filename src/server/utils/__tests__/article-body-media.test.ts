@@ -117,6 +117,19 @@ describe('removeBodyMedia', () => {
       ).toBe('<p>a</p>');
   });
 
+  it('🔴 drops a site image whose tag ends past where a plain scan reads it', () => {
+    const decoy = cdn(`${KEPT}/x.jpeg`);
+    const src = cdn(`${HELD}/x.jpeg`);
+    for (const tag of [
+      `<img alt=' src="${decoy}">' src="${src}">`,
+      `<img src="${decoy}" alt="x>" src="${src}">`,
+      `<edge-media type=' url="${KEPT}">' url="${HELD}"></edge-media>`,
+    ])
+      expect(
+        removeBodyMedia(`<p>a</p>${tag}`, { keepSiteMedia: new Set([KEPT]), withheld: [] })
+      ).not.toContain(HELD);
+  });
+
   it('returns a body with nothing to remove as stored', () => {
     const html = `<p>a<br></p><edge-media url="${KEPT}" type="video"></edge-media><img src="${cdn(
       `${KEPT}/x.jpeg`
@@ -356,6 +369,8 @@ describe('a reader is served only the site images linked to the article', () => 
         `<a href='${src}'>`,
         `<a href="${src}&amp;x=1">`,
         `<a href="${cdn(`${LINKED}/x.jpeg`)}" href="${src}">`,
+        `<a title=' href="${cdn(`${LINKED}/x.jpeg`)}">' href="${src}">`,
+        `<a href="${cdn(`${LINKED}/x.jpeg`)}" title="x>" href="${src}">`,
       ])
         for (const rows of [rowUrls, new Set<string>()])
           expect(

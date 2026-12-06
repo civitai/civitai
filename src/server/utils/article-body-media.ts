@@ -155,6 +155,12 @@ const HREF_ATTRIBUTE = /\bhref\s*=/gi;
 const PLAIN_HREF = /\shref="([^"<>&]*)"/i;
 
 /**
+ * Whether the parser's tag can end where the scan's does: no single quote, and balanced double
+ * quotes, so no `>` sits inside an attribute value with more attributes after it.
+ */
+const tagEndsPlainly = (tag: string) => !tag.includes("'") && tag.split('"').length % 2 === 1;
+
+/**
  * Whether every link plainly names one href whose site uuids `linkKeep` holds, so the parse can be
  * skipped. Anything it cannot read that way, a link with no href included, answers false and gets
  * the full parse.
@@ -162,7 +168,8 @@ const PLAIN_HREF = /\shref="([^"<>&]*)"/i;
 function siteLinksAllKept(html: string, linkKeep: ReadonlySet<string>) {
   for (const [tag] of html.matchAll(A_TAG)) {
     const href = PLAIN_HREF.exec(tag)?.[1];
-    if (href === undefined || tag.match(HREF_ATTRIBUTE)?.length !== 1) return false;
+    if (href === undefined || !tagEndsPlainly(tag) || tag.match(HREF_ATTRIBUTE)?.length !== 1)
+      return false;
     if (!siteImageUuids(href).every((uuid) => linkKeep.has(uuid))) return false;
   }
   return true;
@@ -176,13 +183,14 @@ function siteLinksAllKept(html: string, linkKeep: ReadonlySet<string>) {
 function siteMediaAllKept(html: string, siteKeep: ReadonlySet<string> | undefined) {
   for (const [tag] of html.matchAll(EDGE_MEDIA_TAG)) {
     const uuid = BARE_UUID_URL.exec(tag)?.[1];
-    if (!uuid || tag.match(URL_ATTRIBUTE)?.length !== 1) return false;
+    if (!uuid || !tagEndsPlainly(tag) || tag.match(URL_ATTRIBUTE)?.length !== 1) return false;
     if (siteKeep && !siteKeep.has(uuid.toLowerCase())) return false;
   }
   if (!siteKeep) return true;
   for (const [tag] of html.matchAll(IMG_TAG)) {
     const src = PLAIN_SRC.exec(tag)?.[1];
-    if (src === undefined || tag.match(SRC_ATTRIBUTE)?.length !== 1) return false;
+    if (src === undefined || !tagEndsPlainly(tag) || tag.match(SRC_ATTRIBUTE)?.length !== 1)
+      return false;
     if (!siteImageUuids(src).every((uuid) => siteKeep.has(uuid))) return false;
   }
   return true;
