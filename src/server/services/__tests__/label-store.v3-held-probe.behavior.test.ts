@@ -1,7 +1,13 @@
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { bootLabelStore, LISTED_IDS_MIGRATION, V3_SHADOW_MIGRATION } from './label-store.fixture';
+import {
+  bootLabelStore,
+  IMAGE_PHASH_MIGRATION,
+  LISTED_IDS_MIGRATION,
+  V3_HELD_PROBE_MIGRATION,
+  V3_SHADOW_MIGRATION,
+} from './label-store.fixture';
 
 /**
  * `label_store.v3_image_held` as 20280108120200 redefines it (labelStoreV3HeldSql, probing per image) against the
@@ -139,5 +145,47 @@ describe('label_store.v3_image_held, probing per image', () => {
       await db.pg.exec('REINDEX INDEX "CsamReport_listed_ids_idx"');
     }
     expect(heldIds(await read('v3_image_held'))).toEqual(HELD);
+  });
+});
+
+// Without a valid "Image_pHash_idx" the probing view reads the whole of "Image" per call, slower than the view it
+// replaces: the migration must refuse to apply and leave the view as it was.
+describe('20280108120200 without a valid "Image_pHash_idx"', () => {
+  const definition = async () =>
+    (
+      await db.pg.query<{ def: string }>(
+        `SELECT pg_get_viewdef('label_store.v3_image_held'::regclass) AS def`
+      )
+    ).rows[0].def;
+  const probe = readFileSync(V3_HELD_PROBE_MIGRATION, 'utf8');
+
+  it('applies once the index is valid (the control)', async () => {
+    await expect(db.pg.exec(probe)).resolves.toBeDefined();
+  });
+
+  it.each([
+    ['missing', 'DROP INDEX "Image_pHash_idx"'],
+    [
+      'invalid',
+      `UPDATE pg_index SET indisvalid = false WHERE indexrelid = '"Image_pHash_idx"'::regclass`,
+    ],
+  ])('refuses when the index is %s, and keeps the old view', async (_label, breakIndex) => {
+    // Stand the old view back up, so a refused apply has something to keep.
+    const old = readFileSync(V3_SHADOW_MIGRATION, 'utf8');
+    const from = old.indexOf('SET search_path = pg_catalog, public, pg_temp;');
+    await db.pg.exec(
+      old.slice(from, old.indexOf('RESET search_path;', from)) + 'RESET search_path;'
+    );
+    const before = await definition();
+    expect(before).not.toContain('csam_report_listed_ids');
+    await db.pg.exec(breakIndex);
+    try {
+      await expect(db.pg.exec(probe)).rejects.toThrow(/Image_pHash_idx is missing or not valid/);
+      expect(await definition()).toBe(before);
+    } finally {
+      await db.pg.exec('DROP INDEX IF EXISTS "Image_pHash_idx"');
+      await db.pg.exec(readFileSync(IMAGE_PHASH_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
+      await db.pg.exec(probe);
+    }
   });
 });

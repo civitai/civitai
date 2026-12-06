@@ -42,6 +42,10 @@ export const LISTED_IDS_MIGRATION = path.resolve(
   __dirname,
   '../../../../packages/civitai-db-schema/prisma/migrations/20280108120000_csam_report_listed_ids_idx/migration.sql'
 );
+export const IMAGE_PHASH_MIGRATION = path.resolve(
+  __dirname,
+  '../../../../packages/civitai-db-schema/prisma/migrations/20280108120100_image_phash_idx/migration.sql'
+);
 export const V3_HELD_PROBE_MIGRATION = path.resolve(
   __dirname,
   '../../../../packages/civitai-db-schema/prisma/migrations/20280108120200_label_store_v3_held_probe/migration.sql'
@@ -179,5 +183,6 @@ export async function bootLabelStore(db: PGlite) {
   // exec runs the file as one transaction, which CONCURRENTLY refuses.
   await db.exec(readFileSync(V3_SHADOW_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
   await db.exec(readFileSync(LISTED_IDS_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
+  await db.exec(readFileSync(IMAGE_PHASH_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
   await db.exec(readFileSync(V3_HELD_PROBE_MIGRATION, 'utf8'));
 }

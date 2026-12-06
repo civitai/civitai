@@ -5,9 +5,21 @@
 -- CREATE OR REPLACE keeps the view's owner and grants, and v3_image_allowed, which reads it twice, follows.
 -- And jit off on the V3 routines: a per-image call never repays a JIT compile.
 --
--- Apply MANUALLY, per environment, as the owner of the label_store schema, after 20280103120000_label_store_v3_shadow
--- and 20280108120000_csam_report_listed_ids_idx. Re-runnable. Without 20280108120100_image_phash_idx the view is
--- correct but its pHash legs read the whole of "Image".
+-- Apply MANUALLY, per environment, as the owner of the label_store schema, after 20280103120000_label_store_v3_shadow,
+-- 20280108120000_csam_report_listed_ids_idx, and 20280108120100_image_phash_idx built and valid. Re-runnable. Run as
+-- one transaction: without a valid "Image_pHash_idx" the view's pHash legs would read the whole of "Image" per call, so
+-- the block below raises and the view stays as it was.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_index i
+    WHERE i.indexrelid = to_regclass('public."Image_pHash_idx"') AND i.indisvalid
+  ) THEN
+    RAISE EXCEPTION 'Image_pHash_idx is missing or not valid: apply 20280108120100_image_phash_idx first';
+  END IF;
+END;
+$$;
+
 SET search_path = pg_catalog, public, pg_temp;
 CREATE OR REPLACE VIEW label_store.v3_image_held AS
 SELECT img."id" AS "imageId",
