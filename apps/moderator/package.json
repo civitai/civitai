@@ -1,6 +1,6 @@
 {
   "name": "@civitai/moderator-app",
-  "version": "0.0.257",
+  "version": "0.0.258",
   "private": true,
   "type": "module",
   "scripts": {

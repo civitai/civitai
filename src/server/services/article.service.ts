@@ -17,6 +17,7 @@ import type { EventViewer } from '~/server/events/event-access';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
 import { Prisma } from '@prisma/client';
+import { csamHeldImageSql } from '@civitai/shared/csam-held';
 import { TRPCError } from '@trpc/server';
 import type { ManipulateType } from 'dayjs';
 import { truncate } from 'lodash-es';
@@ -2648,6 +2649,37 @@ async function queueArticleImageDeletes(
 }
 
 /**
+ * The images linked to an article but not in `keepImageIds`. A csam-held image (`csamHeldImageSql`,
+ * or flagged `CSAM_HELD_REVIEW` as the editor withholds it) is never one: its owner's save never
+ * carries it, and only a moderator may drop its link.
+ */
+export async function orphanedArticleImageIds(
+  db: Pick<Prisma.TransactionClient, 'imageConnection' | '$queryRaw'>,
+  articleId: number,
+  keepImageIds: number[]
+) {
+  const linked = (
+    await db.imageConnection.findMany({
+      where: {
+        entityType: ImageConnectionType.Article,
+        entityId: articleId,
+        imageId: { notIn: keepImageIds },
+      },
+      select: { imageId: true },
+    })
+  ).map((conn) => conn.imageId);
+  if (!linked.length) return [];
+  // A deleted image (no foreign key in production) has no row here, so its connection is pruned.
+  const held = await db.$queryRaw<{ id: number }[]>`
+    SELECT i.id FROM "Image" i
+    WHERE i.id IN (${Prisma.join(linked)})
+      AND (${Prisma.raw(csamHeldImageSql('i'))} OR i."needsReview" = ${CSAM_HELD_REVIEW})
+  `;
+  const heldIds = new Set(held.map((row) => row.id));
+  return linked.filter((imageId) => !heldIds.has(imageId));
+}
+
+/**
  * Link article content images to article entity
  * Creates Image entities and ImageConnections for all embedded images
  *
@@ -2837,7 +2869,8 @@ export async function linkArticleContentImages({
         });
       }
 
-      contentImageIds = Array.from(existingUrlMap.values()).map((img) => img.id);
+      // Every row of a body url, not one per url: `Image.url` is not unique.
+      contentImageIds = [...existingImages, ...newlyCreatedImages].map((img) => img.id);
 
       // Queue images for ingestion
       const pendingExistingImages = existingImages.filter(
@@ -2861,19 +2894,7 @@ export async function linkArticleContentImages({
       ...articleOwnImageIds({ coverId: coverId ?? null, bannerId: bannerId ?? null }),
     ];
 
-    // Get orphaned connections for this article. A csam-held image is withheld from its owner's
-    // editor, so their save never carries it; its connection stays while the review is open.
-    const orphanedConnections = await tx.imageConnection.findMany({
-      where: {
-        entityType: ImageConnectionType.Article,
-        entityId: articleId,
-        imageId: { notIn: excludeImageIds },
-        NOT: { image: { needsReview: CSAM_HELD_REVIEW } },
-      },
-      select: { imageId: true },
-    });
-
-    const orphanedIds = orphanedConnections.map((conn) => conn.imageId);
+    const orphanedIds = await orphanedArticleImageIds(tx, articleId, excludeImageIds);
 
     // Delete the orphaned connections
     if (orphanedIds.length > 0) {
