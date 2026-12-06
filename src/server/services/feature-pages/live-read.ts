@@ -12,7 +12,6 @@ import {
 } from '~/server/services/blocks/recipe-runs.origin-sig';
 import { fpRowState } from '~/server/services/feature-pages/comment-state';
 import {
-  FEATURE_PAGES_LIVE_READ_LIMIT_MAX,
   FEATURE_PAGES_TEXT_MAX_LENGTH,
   featurePageLiveCursorRegex,
 } from '~/shared/constants/feature-pages.constants';
@@ -50,7 +49,12 @@ const MAX_AHEAD_MS = 2 * 60_000;
 export type FpLiveReadCode = 'not_configured' | 'upstream' | 'refused';
 export class FpLiveReadError extends Error {
   override name = 'FpLiveReadError';
-  constructor(readonly code: FpLiveReadCode, readonly reason: string) {
+  constructor(
+    readonly code: FpLiveReadCode,
+    readonly reason: string,
+    /** The relay's HTTP status, when it answered. */
+    readonly httpStatus?: number
+  ) {
     super(`${code}: ${reason}`);
   }
 }
@@ -74,16 +78,13 @@ function connConfig(): ConnConfig {
   return { url: url.replace(/\/+$/, ''), keys: pinnedKeySet(xs) };
 }
 
-export const isLiveReadConfigured = () =>
-  !!env.FEATURE_PAGES_CONN_URL && !!env.FEATURE_PAGES_CONN_KEYS?.length;
-
 let inFlight = 0;
 
 /**
  * One view answer from the relay, in arrival order, unverified. Fails on a non-200, a stream that
  * closes before `end`, a refused frame, the byte cap, the timeout, or more than `maxEntities`.
  */
-export async function fetchConnView(
+async function fetchConnView(
   config: ConnConfig,
   query: { schema: string; view?: string; viewArgs?: Record<string, unknown> },
   maxEntities: number | undefined
@@ -106,17 +107,17 @@ export async function fetchConnView(
       const timeout = error instanceof Error && /abort|timeout/i.test(error.name);
       throw new FpLiveReadError('upstream', timeout ? 'timeout' : 'network');
     }
-    if (read.kind === 'http') throw new FpLiveReadError('upstream', `status ${read.status}`);
-    if (read.kind === 'stopped')
-      throw new FpLiveReadError(
-        read.reason === 'too_large' ? 'refused' : 'upstream',
-        read.reason === 'too_large' ? 'too_large' : 'timeout'
-      );
-    if (read.done === 'refused') throw new FpLiveReadError('refused', read.reason ?? 'stream');
-    if (read.done !== 'complete') throw new FpLiveReadError('upstream', 'truncated');
+    if (read.kind === 'http')
+      throw new FpLiveReadError('upstream', `status ${read.status}`, read.status);
+    if (read.kind === 'stopped') {
+      if (read.reason === 'too_large') throw new FpLiveReadError('refused', 'too_large', 200);
+      throw new FpLiveReadError('upstream', 'timeout');
+    }
+    if (read.done === 'refused') throw new FpLiveReadError('refused', read.reason ?? 'stream', 200);
+    if (read.done !== 'complete') throw new FpLiveReadError('upstream', 'truncated', 200);
     const entities = [...read.records.values()];
     if (maxEntities !== undefined && entities.length > maxEntities)
-      throw new FpLiveReadError('refused', 'too_many_entities');
+      throw new FpLiveReadError('refused', 'too_many_entities', 200);
     return entities;
   } finally {
     inFlight -= 1;
@@ -212,9 +213,7 @@ export async function listLiveComments(input: {
 }): Promise<{ items: LiveComment[]; nextCursor: string | null }> {
   return logged('list', async (started) => {
     const config = connConfig();
-    if (input.after !== undefined && !featurePageLiveCursorRegex.test(input.after))
-      throw new FpLiveReadError('refused', 'cursor');
-    const limit = Math.min(Math.max(1, Math.trunc(input.limit)), FEATURE_PAGES_LIVE_READ_LIMIT_MAX);
+    const { limit } = input;
     const entities = await fetchConnView(
       config,
       {
@@ -257,7 +256,7 @@ export async function listLiveComments(input: {
 }
 
 /** The count entity for `subject`, checked. */
-export async function checkCountEntity(
+async function checkCountEntity(
   entities: RelayEntity[],
   keys: KeySet,
   subject: string,
@@ -273,7 +272,7 @@ export async function checkCountEntity(
   return { count: body.data.count };
 }
 
-export const fetchCountView = (config: ConnConfig, subject: string) =>
+const fetchCountView = (config: ConnConfig, subject: string) =>
   fetchConnView(
     config,
     { schema: CONN_SCHEMAS.count, view: CONN_VIEWS.count, viewArgs: { subject } },
@@ -292,6 +291,8 @@ export async function countLiveComments(input: { subject: string }): Promise<{ c
 
 type DiagnosticStep = {
   ok: boolean;
+  /** The relay's HTTP status; absent when it never answered (not configured, timeout, network). */
+  httpStatus?: number;
   elapsedMs: number;
   code?: FpLiveReadCode;
   reason?: string;
@@ -299,10 +300,18 @@ type DiagnosticStep = {
   body?: unknown;
 };
 
+const rawEntity = ({ urn, schemas, rev, body, meta }: RelayEntity) => ({
+  urn,
+  schemas,
+  rev,
+  body,
+  meta,
+});
+
 /**
  * The moderator diagnostic: discovery (are the pinned views listed?) then count for one subject.
- * Returns the raw count entity with its `meta` whether or not it verifies; never calls the list view,
- * so no comment text is returned unverified.
+ * Returns the raw discovery and count entities with their `meta`, verified or not (neither holds
+ * user data); never calls the list view, so no comment text is returned unverified.
  */
 export async function runLiveReadDiagnostic(subject: string): Promise<{
   verdict: 'serving' | 'not_configured' | 'failing';
@@ -322,7 +331,13 @@ export async function runLiveReadDiagnostic(subject: string): Promise<{
     } catch (error) {
       const e =
         error instanceof FpLiveReadError ? error : new FpLiveReadError('refused', 'unexpected');
-      return { ok: false, code: e.code, reason: e.reason, elapsedMs: Date.now() - started };
+      return {
+        ok: false,
+        httpStatus: e.httpStatus,
+        code: e.code,
+        reason: e.reason,
+        elapsedMs: Date.now() - started,
+      };
     }
   };
 
@@ -330,24 +345,23 @@ export async function runLiveReadDiagnostic(subject: string): Promise<{
     const entities = await fetchConnView(config, { schema: CONN_SCHEMAS.view }, undefined);
     const urns = entities.map((e) => e.urn);
     const listed = { list: urns.includes(CONN_VIEWS.list), count: urns.includes(CONN_VIEWS.count) };
-    return { ok: listed.list && listed.count, body: { listed, urns: urns.slice(0, 50) } };
+    return {
+      ok: listed.list && listed.count,
+      httpStatus: 200,
+      body: { listed, raw: entities.slice(0, 50).map(rawEntity) },
+    };
   });
 
   const count = await step(async () => {
     const entities = await fetchCountView(config, subject);
-    const raw = entities.map(({ urn, schemas, rev, body, meta }) => ({
-      urn,
-      schemas,
-      rev,
-      body,
-      meta,
-    }));
+    const raw = entities.map(rawEntity);
     try {
       const verified = await checkCountEntity(entities, config.keys, subject);
-      return { ok: true, verified: true, body: { ...verified, raw } };
+      return { ok: true, httpStatus: 200, verified: true, body: { ...verified, raw } };
     } catch (error) {
       if (!(error instanceof FpLiveReadError)) throw error;
-      return { ok: false, verified: false, code: error.code, reason: error.reason, body: { raw } };
+      const { code, reason } = error;
+      return { ok: false, httpStatus: 200, verified: false, code, reason, body: { raw } };
     }
   });
 

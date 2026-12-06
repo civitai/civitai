@@ -148,4 +148,34 @@ describe('listLiveComments', () => {
       reason: 'too_many_entities',
     });
   });
+
+  it('refuses a body that is not a comment, and comment id 0', async () => {
+    const a = await seedComment();
+    const bad = signedComment(key, a, { subject: FEATURE });
+    answer = [{ ...bad, body: { ...bad.body, authorName: undefined } }];
+    // Re-signed without authorName, so only the body check can refuse it.
+    const { connSigning } = await import('~/server/services/feature-pages/__tests__/conn-relay');
+    const { meta: _, ...unsigned } = answer[0] as typeof bad;
+    answer = [{ ...unsigned, meta: { signing: connSigning(unsigned, key) } }];
+    await expect(list()).rejects.toMatchObject({ reason: 'comment_body' });
+    answer = [signedComment(key, 0, { subject: FEATURE })];
+    await expect(list()).rejects.toMatchObject({ reason: 'comment_urn' });
+  });
+
+  it('hands back no cursor when the relay sends one that is not a cursor', async () => {
+    const a = await seedComment();
+    answer = [signedComment(key, a, { subject: FEATURE }, { after: 'not a cursor' })];
+    expect(await list()).toMatchObject({ items: [{ id: a }], nextCursor: null });
+  });
+
+  it('refuses the answer when the moderation lookup fails', async () => {
+    const a = await seedComment();
+    answer = [signedComment(key, a, { subject: FEATURE })];
+    await q(`ALTER TABLE "FeaturePageCommentMirror" RENAME TO "FpMirrorAway"`);
+    try {
+      await expect(list()).rejects.toMatchObject({ code: 'refused', reason: 'moderation_lookup' });
+    } finally {
+      await q(`ALTER TABLE "FpMirrorAway" RENAME TO "FeaturePageCommentMirror"`);
+    }
+  });
 });

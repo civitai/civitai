@@ -12,6 +12,7 @@ import {
 import { ReportReason } from '~/shared/utils/prisma/enums';
 
 const requestUrn = z.string().regex(featurePageRequestUrnRegex);
+export const featurePageSubjectSchema = z.string().regex(featurePageSubjectUrnRegex);
 
 export const featurePageVoteSchema = z.object({
   request: requestUrn,
@@ -35,7 +36,7 @@ const commentText = z
 
 export const featurePageCommentSchema = z.object({
   requestId,
-  subject: z.string().regex(featurePageSubjectUrnRegex),
+  subject: featurePageSubjectSchema,
   parent: commentUrn.optional(),
   text: commentText,
 });
@@ -58,10 +59,9 @@ export const featurePageCommentReportSchema = z.object({
 });
 export type FeaturePageCommentReportInput = z.infer<typeof featurePageCommentReportSchema>;
 
-const subject = z.string().regex(featurePageSubjectUrnRegex);
 export const featurePageLiveCommentsSchema = z.object({
-  subject,
+  subject: featurePageSubjectSchema,
   limit: z.number().int().min(1).max(FEATURE_PAGES_LIVE_READ_LIMIT_MAX).default(20),
   after: z.string().regex(featurePageLiveCursorRegex).optional(),
 });
-export const featurePageLiveCountSchema = z.object({ subject });
+export const featurePageLiveCountSchema = z.object({ subject: featurePageSubjectSchema });

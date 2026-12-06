@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
+import { TRPCError } from '@trpc/server';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { envMock } from '~/__tests__/mocks/env.mock';
+import { handleEndpointError } from '~/server/utils/endpoint-helpers';
 import { parseSubscribeStream, readSubscribe } from '~/server/registry-client/subscribe-read';
 import type { RelayEntity } from '~/server/services/blocks/recipe-runs.origin-sig';
 import {
@@ -215,6 +217,24 @@ describe('over a local relay', () => {
     expect(await refusal(countLiveComments({ subject: SUBJECT }))).toBe('refused: subject');
   });
 
+  it('refuses a count answer of no entity or two, and one with a malformed count URN', async () => {
+    const count = signedCount(key, SUBJECT, 4);
+    let entities: object[] = [];
+    await serve((_, res) => sendStream(res, viewAnswer(entities)));
+    expect(await refusal(countLiveComments({ subject: SUBJECT }))).toBe('refused: count_entities');
+    entities = [count, { ...count, urn: `${count.urn}0` }];
+    expect(await refusal(countLiveComments({ subject: SUBJECT }))).toBe(
+      'refused: too_many_entities'
+    );
+    await relay!.close();
+    const bad = { ...count, urn: 'urn:conn.data.civitai.com:comment-counts/not-hex' };
+    const { meta: _, ...unsigned } = bad;
+    await serve((_, res) =>
+      sendStream(res, viewAnswer([{ ...unsigned, meta: { signing: connSigning(unsigned, key) } }]))
+    );
+    expect(await refusal(countLiveComments({ subject: SUBJECT }))).toBe('refused: count_urn');
+  });
+
   it('fails a stream that closes before end as truncated', async () => {
     await serve((_, res) => sendStream(res, upsertFrame(signedCount(key, SUBJECT, 4)) + LIVE));
     expect(await refusal(countLiveComments({ subject: SUBJECT }))).toBe('upstream: truncated');
@@ -311,6 +331,34 @@ describe('over a local relay', () => {
         reason: 'signature bad_signature',
         body: { raw: [{ urn: count.urn, body: { count: 9 }, meta: count.meta }] },
       });
+    });
+
+    it('is failing with the relay status when the relay refuses, and lists missing views', async () => {
+      await serve((q, res) => (q.get('view') ? res.writeHead(503).end() : sendStream(res, END)));
+      const result = await runLiveReadDiagnostic(SUBJECT);
+      expect(result.verdict).toBe('failing');
+      expect(result.steps.discovery).toMatchObject({
+        ok: false,
+        httpStatus: 200,
+        body: { listed: { list: false, count: false }, raw: [] },
+      });
+      expect(result.steps.count).toMatchObject({ ok: false, httpStatus: 503, code: 'upstream' });
+    });
+
+    it('reaches the caller as a 503 whose body is the whole result', async () => {
+      const result = await runLiveReadDiagnostic(SUBJECT); // env unset here: not_configured
+      const sent: { status?: number; body?: unknown } = {};
+      const res = {
+        headersSent: false,
+        setHeader: () => res,
+        status: (code: number) => ((sent.status = code), res),
+        json: (body: unknown) => ((sent.body = body), res),
+      };
+      handleEndpointError(
+        res as never,
+        new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: JSON.stringify(result) })
+      );
+      expect(sent).toEqual({ status: 503, body: result });
     });
 
     it('is not_configured with the env unset, and calls nothing', async () => {
