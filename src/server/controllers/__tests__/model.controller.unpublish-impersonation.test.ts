@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 
 // Reached at import through the orchestrator caller, which throws without a token.
@@ -22,9 +23,17 @@ describe('unpublishModelHandler — impersonated session', () => {
     });
   });
 
-  it('control: the same refund signed in directly gets past the refusal', async () => {
-    await expect(call({ refundEarlyAccess: true }, null)).rejects.not.toMatchObject({
-      message: ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
-    });
+  // Past the refusal the handler reads the model; with none found it stops there, so reaching
+  // that read is what "not refused" looks like.
+  beforeEach(() => {
+    dbMock.dbRead.model.findUnique.mockResolvedValue(null);
+  });
+
+  it('control: the same refund signed in directly reaches the model read', async () => {
+    await expect(call({ refundEarlyAccess: true }, null)).rejects.toThrow('No model with id 42');
+  });
+
+  it('an impersonated unpublish without a refund reaches the model read', async () => {
+    await expect(call({}, 1)).rejects.toThrow('No model with id 42');
   });
 });

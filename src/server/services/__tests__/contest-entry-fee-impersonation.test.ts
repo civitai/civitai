@@ -1,3 +1,5 @@
+import { readFileSync } from 'fs';
+import path from 'path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
@@ -106,6 +108,22 @@ beforeEach(() => {
   mockChargeEntryFees.mockResolvedValue({ paidImageIds: [IMAGE_ID], unpaidImageIds: [] });
 });
 
+// Every entry path passes the session's impersonator. The argument is required, so a caller cannot
+// omit it, but it could pass a literal; these files have exactly these call sites.
+describe('entry paths pass the real impersonator', () => {
+  const sites = (file: string) =>
+    readFileSync(path.join(process.cwd(), 'src/server/controllers', file), 'utf8').match(
+      /impersonatedBy: [^\n,]+/g
+    ) ?? [];
+
+  it.each([
+    ['collection.controller.ts', 5],
+    ['post.controller.ts', 3],
+  ])('%s', (file, count) => {
+    expect(sites(file)).toEqual(Array(count).fill('impersonatedBy: ctx.impersonatedBy'));
+  });
+});
+
 describe('contest entry fee while impersonating', () => {
   it('refuses a fee-charging entry before anything is charged', async () => {
     wireChallenges({ entryFee: 50 });
@@ -115,6 +133,12 @@ describe('contest entry fee while impersonating', () => {
       message: ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
     });
     expect(mockChargeEntryFees).not.toHaveBeenCalled();
+    // The refusal must look for exactly the challenge the charge would bill: a wider filter refuses
+    // free entries, a narrower one lets a fee through.
+    expect(mockChallengeFindFirst).toHaveBeenCalledWith({
+      where: { collectionId: COLLECTION_ID, source: 'User', status: 'Active', entryFee: { gt: 0 } },
+      select: { id: true },
+    });
   });
 
   it('control: the same entry signed in directly is charged', async () => {

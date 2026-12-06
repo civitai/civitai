@@ -93,7 +93,6 @@ const sites: [string, Call, boolean][] = [
     (c) => bountyRouter.createCaller(c).addBenefactorUnitAmount({} as never),
     true,
   ],
-  ,
   // One per router that gained refuseImpersonatedMoney; the ratchet lists the rest.
   ['auction.createBid', (c) => auctionRouter.createCaller(c).createBid({} as never), true],
   [
