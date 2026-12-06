@@ -442,6 +442,18 @@ function hostsLookup(id) {
   return { sql, args: b.args };
 }
 
+// The site's tRPC client adds `authed: true` to every signed-in browser's object input
+// (authedCacheBypassLink, src/utils/trpc.ts); the schema strips it. `signed-in-blue-configured-authed` is signed-in-blue-configured asked with
+// it, the input the Go transport's signed-in cohort sends: the same statements and the same answer.
+{
+  const base = specs.find((s) => s.name === 'signed-in-blue-configured');
+  specs.push({
+    ...base,
+    name: 'signed-in-blue-configured-authed',
+    input: { ...base.input, authed: true },
+  });
+}
+
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
 

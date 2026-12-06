@@ -36,13 +36,14 @@ var (
 )
 
 // ParseVisibilityInput reads the input getRemixGalleryVisibilitySchema accepts, as ParseCardsInput
-// does: `input-unknown-key` for a key outside it, `input-invalid` for an `imageId` that is not a
-// positive safe integer or a `browsingLevel` that is not an integer from 0 to 2^31-1 (the schema takes
-// any number at or above 0; a fraction is not modelled), and `input-invalid` too for an id past int4
-// (the schema accepts it; Node's primary read of the target then fails).
+// does: `input-unknown-key` for a key outside it other than `authed` (transportKeys, ignored),
+// `input-invalid` for an `imageId` that is not a positive safe integer or a `browsingLevel` that is
+// not an integer from 0 to 2^31-1 (the schema takes any number at or above 0; a fraction is not
+// modelled), and `input-invalid` too for an id past int4 (the schema accepts it; Node's primary read
+// of the target then fails).
 func ParseVisibilityInput(raw map[string]any) (VisibilityInput, error) {
 	for k := range raw {
-		if k != "imageId" && k != "browsingLevel" {
+		if k != "imageId" && k != "browsingLevel" && !transportKeys[k] {
 			return VisibilityInput{}, fallback.Newf("input-unknown-key", "%s", k)
 		}
 	}
