@@ -42,6 +42,31 @@ describe.each([
     firstRead: () => dbMock.dbRead.appListing.findUnique,
   },
   {
+    name: 'remove',
+    message: COLLABORATORS,
+    call: (c: ReturnType<typeof caller>) => c.remove({ appListingId: LISTING, targetUserId: 7 }),
+    firstRead: () => dbMock.dbRead.appListing.findUnique,
+  },
+  {
+    name: 'leave',
+    message: COLLABORATORS,
+    call: (c: ReturnType<typeof caller>) => c.leave({ appListingId: LISTING }),
+    firstRead: () => dbMock.dbRead.appListing.findUnique,
+  },
+  {
+    name: 'setDisplayed',
+    message: COLLABORATORS,
+    call: (c: ReturnType<typeof caller>) =>
+      c.setDisplayed({ appListingId: LISTING, displayed: false }),
+    firstRead: () => dbMock.dbRead.appListing.findUnique,
+  },
+  {
+    name: 'cancelTransfer',
+    message: TRANSFER,
+    call: (c: ReturnType<typeof caller>) => c.cancelTransfer({ transferId: 'tr_1' }),
+    firstRead: () => dbMock.dbWrite.appOwnershipTransfer.findUnique,
+  },
+  {
     name: 'initiateTransfer',
     message: TRANSFER,
     call: (c: ReturnType<typeof caller>) =>

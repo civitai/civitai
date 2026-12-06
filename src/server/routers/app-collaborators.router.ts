@@ -170,6 +170,7 @@ export const appCollaboratorsRouter = router({
 
   /** OWNER: remove a collaborator (any status). Revokes their repo write. */
   remove: appDeveloperProcedure
+    .use(rejectImpersonation(COLLABORATORS_REFUSED))
     .input(removeAppCollaboratorSchema)
     .mutation(async ({ ctx, input }) => {
       const { removeCollaborator } = await import(
@@ -215,6 +216,7 @@ export const appCollaboratorsRouter = router({
     .use(enforceAppBlocksAuthorFlag)
     .input(leaveAppSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, COLLABORATORS_REFUSED);
       const { leaveApp } = await import('~/server/services/blocks/app-collaborator.service');
       return run(() => leaveApp({ appListingId: input.appListingId, userId: ctx.user!.id }));
     }),
@@ -240,6 +242,7 @@ export const appCollaboratorsRouter = router({
     .use(enforceAppBlocksAuthorFlag)
     .input(setCollaboratorDisplayedSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, COLLABORATORS_REFUSED);
       const { setCollaboratorDisplayed } = await import(
         '~/server/services/blocks/app-collaborator.service'
       );
@@ -407,6 +410,7 @@ export const appCollaboratorsRouter = router({
     .use(enforceAppBlocksAuthorFlag)
     .input(transferIdSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, TRANSFER_REFUSED);
       const { cancelTransfer } = await import(
         '~/server/services/blocks/app-ownership-transfer.service'
       );
