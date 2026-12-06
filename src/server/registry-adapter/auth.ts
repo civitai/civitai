@@ -31,6 +31,7 @@ import {
 } from '~/server/registry-adapter/audience';
 import type { ErrorCode } from '~/server/registry-adapter/protocol';
 import { ProtocolError, cursorExpired } from '~/server/registry-adapter/protocol';
+import { JWKS_PATH } from '~/server/registry-adapter/signing';
 
 /**
  * An OAuth client-id allowlist from deploy configuration: ids separated by commas or whitespace.
@@ -308,11 +309,25 @@ export type ResourceConfig = {
   issuers: string[];
 };
 
-export function protectedResourceMetadata(config: ResourceConfig) {
+/** What signing adds to the metadata (`signingPublication` in `signing.ts`). */
+/**
+ * The protected resource metadata (RFC 9728), and with `signing` (a signing key is set) the
+ * signing extension's `jwks_uri`, under the resource URL, and `resource_signing_alg_values_supported`.
+ */
+export function protectedResourceMetadata(
+  config: ResourceConfig,
+  signing = false
+): Record<string, unknown> {
   return {
     resource: config.resource,
     authorization_servers: config.issuers,
     bearer_methods_supported: ['header'],
+    ...(signing
+      ? {
+          jwks_uri: `${config.resource.replace(/\/+$/, '')}${JWKS_PATH}`,
+          resource_signing_alg_values_supported: ['EdDSA'],
+        }
+      : {}),
   };
 }
 

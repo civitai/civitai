@@ -1,0 +1,130 @@
+{
+  "name": "meta-not-object",
+  "now": "2026-12-05T12:00:00.000Z",
+  "viewer": {
+    "id": 7101,
+    "showNsfw": true,
+    "browsingLevel": 31
+  },
+  "host": "blue.example",
+  "canViewNsfw": true,
+  "music": false,
+  "request": {
+    "input": "{\"json\":{\"id\":5310005,\"authed\":true}}"
+  },
+  "redis": {
+    "packed": {
+      "packed:caches:image-resources:5310005": {
+        "value": {
+          "imageId": 5310005,
+          "notFound": true,
+          "cachedAt": {
+            "$date": "2026-12-05T11:30:00.000Z"
+          }
+        },
+        "packed": "3gADp2ltYWdlSWTOAFEGNahub3RGb3VuZMOoY2FjaGVkQXTW/2sT9bg="
+      }
+    },
+    "hiddenPrefs": {
+      "key": "packed:user:7101:hidden-prefs",
+      "fields": {
+        "blocked-by-users-2": "kA=="
+      }
+    }
+  },
+  "blockedBy": [],
+  "statements": [
+    {
+      "name": "visibility",
+      "sql": "\n    SELECT i.id, i.\"userId\", i.\"nsfwLevel\", i.\"postId\", i.ingestion::text AS ingestion,\n      i.\"blockedFor\", NULL::boolean AS \"visibleSignedOut\"\n    FROM \"Image\" i\n    LEFT JOIN \"Post\" p ON p.id = i.\"postId\"\n    WHERE i.id = $1 AND ((i.id)::text NOT IN (SELECT listed.id FROM (\n    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id\n    FROM \"CsamReport\" lr\n    CROSS JOIN LATERAL jsonb_array_elements(\n      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END\n    ) le\n  ) listed\n  WHERE listed.id IS NOT NULL) OR i.\"userId\" = $2) AND (i.\"needsReview\" IS NULL AND (\n    \"i\".\"ingestion\" = $3::\"ImageIngestionStatus\"\n    OR (\n      \"i\".\"nsfwLevelLocked\" = TRUE\n      AND \"i\".\"ingestion\" NOT IN ($4::\"ImageIngestionStatus\",$5::\"ImageIngestionStatus\")\n      AND NOT (\n        \"i\".\"ingestion\" = $6::\"ImageIngestionStatus\"\n        AND (\n          COALESCE(\"i\".\"metadata\"->>'nsfwLevelReason', '') = $7\n          OR (\n  COALESCE(\"i\".\"scanJobs\"->'error'->>'failureClass', '') = $8\n  OR COALESCE(\"i\".\"scanJobs\"->'lastFailure'->>'failureClass', '') = $9\n  OR COALESCE(\"i\".\"scanJobs\"->'permanentFailure' = 'true'::jsonb, FALSE)\n)\n        )\n      )\n    )\n  ) OR i.\"userId\" = $10) AND (\n      p.\"publishedAt\" < now()\n      OR p.\"userId\" = $11\n      \n      OR (i.\"postId\" IS NULL AND i.\"userId\" = $12)\n      OR (i.\"postId\" IS NULL AND EXISTS (\n        SELECT 1 FROM \"Article\" a\n        WHERE (a.\"coverId\" = i.id OR a.\"bannerId\" = i.id)\n          AND a.status = 'Published'\n          AND a.\"publishedAt\" IS NOT NULL\n          AND a.ingestion = 'Scanned'\n          AND (a.availability != 'Private' OR a.\"userId\" = $13)\n      ))\n      OR (i.\"postId\" IS NULL AND (\n        EXISTS (\n          SELECT 1 FROM \"ImageConnection\" ic\n          JOIN \"Bounty\" b ON b.id = ic.\"entityId\"\n          WHERE ic.\"imageId\" = i.id\n            AND ic.\"entityType\" = 'Bounty'\n            AND (b.availability != 'Private' OR b.\"userId\" = $14)\n        )\n        OR EXISTS (\n          SELECT 1 FROM \"ImageConnection\" ic\n          JOIN \"BountyEntry\" be ON be.id = ic.\"entityId\"\n          JOIN \"Bounty\" b ON b.id = be.\"bountyId\"\n          WHERE ic.\"imageId\" = i.id\n            AND ic.\"entityType\" = 'BountyEntry'\n            AND (b.availability != 'Private' OR b.\"userId\" = $15)\n        )\n      ))\n      \n    ) AND (i.\"postId\" IS NULL OR p.\"availability\" != 'Private' OR p.\"userId\" = $16) AND (\"p\".\"userId\" = $17 OR NOT EXISTS (\n    SELECT 1 FROM \"ModelVersion\" pmv\n    JOIN \"Model\" pm ON pm.id = pmv.\"modelId\"\n    WHERE pmv.id = \"p\".\"modelVersionId\" AND NOT (\"pm\".poi IS NOT TRUE OR \"pm\".\"userId\" = $18)\n  )) AND (i.\"nsfwLevel\" != $19 OR i.\"userId\" = $20) AND (i.\"nsfwLevel\" != 0 OR i.\"userId\" = $21) AND (i.\"acceptableMinor\" = FALSE OR i.\"userId\" = $22) AND (i.\"needsReview\" IS NULL OR i.\"needsReview\" NOT IN ($23,$24) OR i.\"userId\" = $25) AND (NOT ((COALESCE(i.\"minor\", FALSE)) AND (i.\"nsfwLevel\" IS NULL OR i.\"nsfwLevel\" = 0 OR i.\"nsfwLevel\" >= $26)) OR i.\"userId\" = $27) AND (i.\"blockedFor\" IS NULL OR i.\"userId\" = $28) AND ((i.\"nsfwLevel\" & $29) = 0 OR NOT i.\"modelRestricted\" OR i.\"userId\" = $30) AND NOT ((EXISTS (SELECT 1 FROM \"ServiceDealFileEntry\" d WHERE d.\"imageId\" = \"i\".\"id\") OR EXISTS (SELECT 1 FROM \"ServiceDealFile\" d WHERE d.\"imageId\" = \"i\".\"id\") OR EXISTS (SELECT 1 FROM \"Image\" si WHERE si.id = \"i\".\"id\" AND (EXISTS (SELECT 1 FROM \"ServiceDealFileEntry\" d WHERE d.\"scanKey\" = si.url) OR EXISTS (SELECT 1 FROM \"ServiceDealFile\" d WHERE d.\"scanKey\" = si.url)))) OR EXISTS (SELECT 1 FROM \"ServiceDealReviewImage\" ri WHERE ri.\"imageId\" = \"i\".\"id\")) AND (i.\"type\" != 'audio' OR i.\"userId\" = $31)\n  ",
+      "args": [
+        5310005,
+        7101,
+        "Scanned",
+        "Blocked",
+        "NotFound",
+        "Error",
+        "Knights Vote",
+        "permanent",
+        "permanent",
+        7101,
+        7101,
+        7101,
+        7101,
+        7101,
+        7101,
+        7101,
+        7101,
+        7101,
+        32,
+        7101,
+        7101,
+        7101,
+        "csam",
+        "minor",
+        7101,
+        4,
+        7101,
+        7101,
+        60,
+        7101,
+        7101
+      ],
+      "columns": [
+        "id",
+        "userId",
+        "nsfwLevel",
+        "postId",
+        "ingestion",
+        "blockedFor",
+        "visibleSignedOut"
+      ],
+      "json": [],
+      "rows": [
+        [
+          5310005,
+          9107,
+          1,
+          5319000,
+          "Scanned",
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "name": "fields",
+      "sql": "select \"Image\".\"hideMeta\", \"Image\".\"generationProcess\", \"Image\".\"meta\", \"Image\".\"type\", (select coalesce(json_agg(json_build_object('notes', \"ImageTool\".\"notes\", 'tool', json_build_object('id', \"Tool\".\"id\", 'name', \"Tool\".\"name\", 'icon', \"Tool\".\"icon\", 'domain', \"Tool\".\"domain\", 'priority', \"Tool\".\"priority\")) order by \"Tool\".\"priority\" asc), '[]') as \"tools\" from \"ImageTool\" inner join \"Tool\" on \"Tool\".\"id\" = \"ImageTool\".\"toolId\" where \"ImageTool\".\"imageId\" = \"Image\".\"id\") as \"tools\", (select coalesce(json_agg(agg), '[]') from (select \"ImageTechnique\".\"notes\", json_build_object('id', \"Technique\".\"id\", 'name', \"Technique\".\"name\") as \"technique\" from \"ImageTechnique\" inner join \"Technique\" on \"Technique\".\"id\" = \"ImageTechnique\".\"techniqueId\" where \"ImageTechnique\".\"imageId\" = \"Image\".\"id\") as agg) as \"techniques\" from \"Image\" where \"Image\".\"id\" = $1",
+      "args": [
+        5310005
+      ],
+      "columns": [
+        "hideMeta",
+        "generationProcess",
+        "meta",
+        "type",
+        "tools",
+        "techniques"
+      ],
+      "json": [
+        "meta",
+        "tools",
+        "techniques"
+      ],
+      "rows": [
+        [
+          false,
+          null,
+          "[\"not\", \"an\", \"object\"]",
+          "image",
+          "[]",
+          "[]"
+        ]
+      ]
+    }
+  ],
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"type\":\"image\",\"onSite\":false,\"process\":null,\"meta\":null,\"displayKeys\":null,\"resources\":[],\"tools\":[],\"techniques\":[],\"external\":null,\"canRemix\":false,\"remixOfId\":null,\"remixOfIds\":[]},\"meta\":{\"values\":{\"process\":[\"undefined\"],\"meta\":[\"undefined\"],\"displayKeys\":[\"undefined\"],\"external\":[\"undefined\"],\"remixOfId\":[\"undefined\"]},\"v\":1}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"type\\\":1,\\\"onSite\\\":2,\\\"process\\\":-1,\\\"meta\\\":-1,\\\"displayKeys\\\":-1,\\\"resources\\\":3,\\\"tools\\\":4,\\\"techniques\\\":5,\\\"external\\\":-1,\\\"canRemix\\\":2,\\\"remixOfId\\\":-1,\\\"remixOfIds\\\":6},\\\"image\\\",false,[],[],[],[]]\"}}"
+  }
+}

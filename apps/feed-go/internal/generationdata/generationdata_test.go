@@ -1,0 +1,497 @@
+package generationdata
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/commentv3"
+	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
+	"github.com/civitai/civitai/apps/feed-go/internal/jspack"
+	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
+	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
+)
+
+const (
+	viewer = 7101
+	other  = 9101
+	image  = 5310001
+)
+
+func strp(s string) *string { return &s }
+
+// ---- input -------------------------------------------------------------------------------------------
+
+func TestParseInput(t *testing.T) {
+	for in, want := range map[string]struct {
+		id     int
+		reason string
+	}{
+		`{"id":5}`:               {5, ""},
+		`{"id":5,"authed":true}`: {5, ""},
+		`{"id":2147483647}`:      {2147483647, ""},
+		`{}`:                     {0, "input-invalid"},
+		`{"id":"5"}`:             {0, "input-invalid"},
+		`{"id":null}`:            {0, "input-invalid"},
+		`{"id":5,"x":1}`:         {0, "input-unknown-key"},
+		`{"id":0}`:               {0, ReasonID},
+		`{"id":-1}`:              {0, ReasonID},
+		`{"id":1.5}`:             {0, ReasonID},
+		`{"id":2147483648}`:      {0, ReasonID},
+		`{"id":1e400}`:           {0, "input-invalid"},
+	} {
+		dec := json.NewDecoder(strings.NewReader(in))
+		dec.UseNumber()
+		var raw map[string]any
+		if err := dec.Decode(&raw); err != nil {
+			t.Fatal(err)
+		}
+		id, err := ParseInput(raw)
+		if fallback.Reason(err) != want.reason || id != want.id {
+			t.Errorf("%s: %d, %v; want %d, %q", in, id, err, want.id, want.reason)
+		}
+	}
+}
+
+// ---- the media rule ----------------------------------------------------------------------------------
+
+func TestMediaVisible(t *testing.T) {
+	row := func(owner, level int, ingestion string, blockedFor *string) *commentv3.ImageVisibleRow {
+		return &commentv3.ImageVisibleRow{UserID: owner, NsfwLevel: level, Ingestion: ingestion, BlockedFor: blockedFor}
+	}
+	for _, c := range []struct {
+		name   string
+		row    *commentv3.ImageVisibleRow
+		cap    int
+		reason string
+	}{
+		{"another's, no cap", row(other, 16, "Scanned", nil), 0, ""},
+		{"another's, within the SFW cap", row(other, 2, "Scanned", nil), 3, ""},
+		{"another's, PG within the SFW cap", row(other, 1, "Scanned", nil), 3, ""},
+		{"another's, outside the cap", row(other, 4, "Scanned", nil), 3, ReasonMediaCapped},
+		{"another's, mixed rating reaching above the cap", row(other, 2|4, "Scanned", nil), 3, ReasonMediaCapped},
+		{"another's, unrated under a cap", row(other, 0, "Scanned", nil), 3, ReasonMediaCapped},
+		{"own, outside the cap", row(viewer, 16, "Scanned", nil), 3, ""},
+		{"a block reason, own", row(viewer, 1, "Scanned", strp("TOS")), 0, ReasonMediaBlocked},
+		{"a block reason, another's", row(other, 1, "Scanned", strp("CSAM")), 0, ReasonMediaBlocked},
+		{"a Blocked scan, own", row(viewer, 1, "Blocked", nil), 0, ReasonMediaBlocked},
+		{"a Blocked scan, another's", row(other, 1, "Blocked", nil), 0, ReasonMediaBlocked},
+	} {
+		err := mediaVisible(c.row, Request{ViewerID: viewer, Cap: c.cap})
+		if got := fallback.Reason(err); got != c.reason {
+			t.Errorf("%s: %q (%v), want %q", c.name, got, err, c.reason)
+		}
+	}
+}
+
+// ---- the meta ----------------------------------------------------------------------------------------
+
+func parsed(t *testing.T, text string) any {
+	t.Helper()
+	v, err := parseJS([]byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func plain(t *testing.T, v any) string {
+	t.Helper()
+	b, err := superjson.Plain(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// The parse writes the shape's keys in the shape's order, each nested object's fields in its own
+// order with unknown keys stripped, then the input's other keys in JS order; the final meta folds `Clip
+// skip` into clipSkip (last), drops null, undefined and [] values, and puts array-index keys first.
+func TestReadMetaOrderAndFolds(t *testing.T) {
+	for _, c := range []struct {
+		name, meta, want string
+	}{
+		{"shape order, passthrough after",
+			`{"zeta": 1, "steps": 20, "prompt": "p", "baseModel": "SDXL"}`,
+			`{"baseModel":"SDXL","prompt":"p","steps":20,"zeta":1}`},
+		{"clipSkip wins, last",
+			`{"clipSkip": 1, "Clip skip": 2, "prompt": "p", "z": 3}`,
+			`{"prompt":"p","z":3,"clipSkip":1}`},
+		{"legacy Clip skip folded",
+			`{"Clip skip": 2, "prompt": "p"}`,
+			`{"prompt":"p","clipSkip":2}`},
+		{"empty values dropped, falsy strings undefined",
+			`{"a": null, "b": [], "c": {}, "d": "", "prompt": "", "negativePrompt": 0, "sampler": false, "steps": 0}`,
+			`{"steps":0,"c":{},"d":""}`},
+		{"nested objects stripped in shape order",
+			`{"resources": [{"hash": "h", "x": 1, "type": "lora", "weight": 0.5}], "civitaiResources": [{"modelVersionId": 3, "weight": 1, "type": "lora", "q": 1}]}`,
+			`{"resources":[{"type":"lora","weight":0.5,"hash":"h"}],"civitaiResources":[{"type":"lora","weight":1,"modelVersionId":3}],"Version":"v"}`},
+		{"array-index keys first, ascending",
+			`{"b": 1, "10": "ten", "2": "two", "n": {"10": 1, "2": 2, "a": 3}, "prompt": "p"}`,
+			`{"2":"two","10":"ten","prompt":"p","b":1,"n":{"2":2,"10":1,"a":3}}`},
+		{"extra stripped; an invalid extra dropped",
+			`{"extra": {"remixOfId": 4, "provenance": "s", "q": 1}}`,
+			`{"extra":{"remixOfId":4,"provenance":"s"}}`},
+		{"an invalid extra is undefined",
+			`{"extra": {"remixOfId": "4"}, "prompt": "p"}`,
+			`{"prompt":"p"}`},
+		{"records copied",
+			`{"hashes": {"b": "1", "a": "2"}, "effects": {"x": {"y": [1, null]}}}`,
+			`{"hashes":{"b":"1","a":"2"},"effects":{"x":{"y":[1,null]}}}`},
+	} {
+		meta := c.meta
+		if strings.Contains(c.want, `"Version"`) {
+			meta = strings.TrimSuffix(meta, "}") + `, "Version": "v"}`
+		}
+		m, err := readMeta(&fields{meta: []byte(meta)})
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if got := plain(t, m.value); got != c.want {
+			t.Errorf("%s:\n got %s\nwant %s", c.name, got, c.want)
+		}
+	}
+}
+
+// What the parse reads with a coercion or a failure is handed back by name, as are the shapes Node
+// reads more for; a meta that is not an object, NULL, or hidden is no meta.
+func TestReadMetaHandBacksAndNoMeta(t *testing.T) {
+	for meta, reason := range map[string]string{
+		`{"steps": "20"}`:                               ReasonMetaValue,
+		`{"cfgScale": null}`:                            ReasonMetaValue,
+		`{"seed": true}`:                                ReasonMetaValue,
+		`{"prompt": 5}`:                                 ReasonMetaValue,
+		`{"prompt": true}`:                              ReasonMetaValue,
+		`{"baseModel": null}`:                           ReasonMetaValue,
+		`{"hashes": {"a": 1}}`:                          ReasonMetaValue,
+		`{"hashes": []}`:                                ReasonMetaValue,
+		`{"effects": [1]}`:                              ReasonMetaValue,
+		`{"resources": [{"name": "x"}]}`:                ReasonMetaValue,
+		`{"resources": [{"type": "x", "weight": "1"}]}`: ReasonMetaValue,
+		`{"resources": {"type": "x"}}`:                  ReasonMetaValue,
+		`{"unmatchedResources": [{"name": "x"}]}`:       ReasonMetaValue,
+		`{"controlNets": ["a", 1]}`:                     ReasonMetaValue,
+		`{"software": 3}`:                               ReasonMetaValue,
+		`{"comfy": "{}"}`:                               ReasonComfy,
+		`{"comfy": null}`:                               ReasonComfy,
+		`{"external": {"source": {}}}`:                  ReasonExternal,
+		`{"extra": {"sourceImageIds": [1]}}`:            ReasonSourceImages,
+		`{"extra": {"sourceImageIds": "x"}}`:            ReasonSourceImages,
+		`{"civitaiResources": [{"modelVersionId": 1}]}`: ReasonOnSite,
+		`{"civitaiResources": [{"modelVersionId": 1}], "Model": "urn:air:sdxl:checkpoint:1"}`: ReasonOnSite,
+	} {
+		_, err := readMeta(&fields{meta: []byte(meta)})
+		if got := fallback.Reason(err); got != reason {
+			t.Errorf("%s: %q (%v), want %q", meta, got, err, reason)
+		}
+	}
+	// Not on site: a Version key, or a Model that is not an AIR.
+	for _, meta := range []string{
+		`{"civitaiResources": [{"modelVersionId": 1}], "Version": "v1"}`,
+		`{"civitaiResources": [{"modelVersionId": 1}], "Model": "sdxl"}`,
+	} {
+		if _, err := readMeta(&fields{meta: []byte(meta)}); err != nil {
+			t.Errorf("%s: %v, want served", meta, err)
+		}
+	}
+	for _, f := range []*fields{
+		{meta: nil},
+		{meta: []byte(`[1, 2]`)},
+		{meta: []byte(`"text"`)},
+		{meta: []byte(`null`)},
+		{meta: []byte(`{"prompt": "p", "steps": "coerced"}`), hideMeta: true},
+	} {
+		m, err := readMeta(f)
+		if err != nil || m.set {
+			t.Errorf("%s (hidden %v): %+v, %v; want no meta", f.meta, f.hideMeta, m, err)
+		}
+	}
+	// Hidden, the source, comfy and external checks still hand back (Node reads the raw meta for them).
+	if _, err := readMeta(&fields{meta: []byte(`{"comfy": "{}"}`), hideMeta: true}); fallback.Reason(err) != ReasonComfy {
+		t.Errorf("hidden comfy: %v", err)
+	}
+}
+
+func TestProcessOf(t *testing.T) {
+	hires, txt := "txt2imgHiRes", "txt2img"
+	empty := ""
+	for _, c := range []struct {
+		name string
+		meta string
+		gp   *string
+		want any
+	}{
+		{"engine and process", `{"engine": "e", "process": "img2img", "type": "t"}`, &txt, "img2img"},
+		{"engine and type", `{"engine": "e", "type": "t"}`, &txt, "t"},
+		{"engine, nothing else: the column", `{"engine": "e"}`, &txt, "txt2img"},
+		{"no engine: the column, renamed", `{"process": "p"}`, &hires, "txt2img + Hi-Res"},
+		{"ControlNet", `{"controlNet strength": 1}`, &txt, "txt2img + ControlNet"},
+		{"ControlNet, case-insensitive", `{"CONTROLNET": 1}`, &hires, "txt2img + Hi-Res + ControlNet"},
+		{"null column", `{"controlnet": 1}`, nil, nil},
+		{"empty column, no suffix", `{"controlnet": 1}`, &empty, ""},
+	} {
+		v, _ := parseJS([]byte(c.meta))
+		got, err := processOf(v.(superjson.Object), c.gp)
+		if err != nil || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %#v, %v; want %#v", c.name, got, err, c.want)
+		}
+	}
+	v, _ := parseJS([]byte(`{"ControlNét": 1}`))
+	if _, err := processOf(v.(superjson.Object), &txt); fallback.Reason(err) != ReasonMetaValue {
+		t.Errorf("a non-ASCII key: %v, want %s", err, ReasonMetaValue)
+	}
+}
+
+func TestCheckValue(t *testing.T) {
+	for _, v := range []any{"a\u2028b", "a\uFFFDb", int64(1) << 54, uint64(1) << 54,
+		superjson.Object{{Key: "__proto__", Val: 1}}, []any{"\u2029"}, map[string]any{}} {
+		if fallback.Reason(checkValue(v)) != ReasonValue {
+			t.Errorf("%#v: %v, want %s", v, checkValue(v), ReasonValue)
+		}
+	}
+	negZero := superjson.Object{{Key: "x", Val: negativeZero()}}
+	if fallback.Reason(checkValue(negZero)) != ReasonValue {
+		t.Errorf("-0 passes")
+	}
+	if err := checkValue(superjson.Object{{Key: "a", Val: []any{1.5, "s", nil, true, int64(3), superjson.Undefined{}}}}); err != nil {
+		t.Errorf("plain values: %v", err)
+	}
+}
+
+func negativeZero() float64 {
+	z := 0.0
+	return -z
+}
+
+func TestFacesSQL(t *testing.T) {
+	want := `select "Model"."id", "Model"."name", "Model"."type", "Model"."nsfw", "Model"."nsfwLevel", "Model"."sfwName", "Model"."sfwCoverImageId", "Model"."meta" from "Model" where "Model"."id" in ($1, $2, $3) and ("Model"."sfwName" is not null or "Model"."nsfw" = $4)`
+	if got := FacesSQL(3); got != want {
+		t.Errorf("FacesSQL(3):\n got %s\nwant %s", got, want)
+	}
+	if got := FacesSQL(1); !strings.Contains(got, `in ($1) and (`) || !strings.HasSuffix(got, `= $2)`) {
+		t.Errorf("FacesSQL(1) = %s", got)
+	}
+}
+
+// ---- Serve -------------------------------------------------------------------------------------------
+
+type prefs struct {
+	ids []int
+	ok  bool
+	err error
+	n   int
+}
+
+func (p *prefs) BlockedByUserIDs(context.Context, int) ([]int, bool, error) {
+	p.n++
+	return p.ids, p.ok, p.err
+}
+
+type env struct {
+	visible  []any // nil: no row
+	fields   []any // nil: no row
+	faces    [][]any
+	entry    jspack.Obj
+	prefs    *prefs
+	req      Request
+	stmtErr  error
+	observed []string
+	db       *testkit.DB
+	rdb      *testkit.Redis
+}
+
+var visibleCols = []string{"id", "userId", "nsfwLevel", "postId", "ingestion", "blockedFor", "visibleSignedOut"}
+
+func newEnv() *env {
+	return &env{
+		visible: []any{int32(image), int32(other), int32(1), int32(5319000), "Scanned", nil, nil},
+		fields:  []any{false, "txt2img", `{"prompt": "a cat", "steps": 20}`, "image", `[]`, `[]`},
+		entry: jspack.O("imageId", float64(image), "resources", []any{
+			jspack.O("imageId", float64(image), "modelVersionId", 61001.0, "strength", 80.0, "detected", false,
+				"modelId", 51001.0, "modelName", "Glow", "modelType", "LORA", "versionName", "v1",
+				"baseModel", "SDXL 1.0", "poi", false, "minor", false),
+		}, "cachedAt", 1.0),
+		prefs: &prefs{ok: true},
+		req: Request{ImageID: image, ViewerID: viewer, Music: true,
+			ShowSfwFace: func() (bool, error) { return true, nil }},
+	}
+}
+
+func (e *env) deps() *Deps {
+	e.rdb = testkit.NewRedis()
+	if e.entry != nil {
+		e.rdb.SetString(ResourcesKey+":5310001", jspack.Pack(e.entry))
+	}
+	e.db = &testkit.DB{Routes: []testkit.Route{
+		{Match: `SELECT i.id, i."userId"`, Rows: func([]any) (*testkit.Rows, error) {
+			if e.visible == nil {
+				return testkit.NewRows(visibleCols), nil
+			}
+			return testkit.NewRows(visibleCols, e.visible), nil
+		}},
+		{Match: `"Image"."hideMeta"`, Rows: func([]any) (*testkit.Rows, error) {
+			if e.stmtErr != nil {
+				return nil, e.stmtErr
+			}
+			r := testkit.NewRows([]string{"hideMeta", "generationProcess", "meta", "type", "tools", "techniques"})
+			if e.fields != nil {
+				r.Data = append(r.Data, e.fields)
+			}
+			return r, nil
+		}},
+		{Match: `from "Model"`, Rows: func([]any) (*testkit.Rows, error) {
+			return testkit.NewRows([]string{"id", "name", "type", "nsfw", "nsfwLevel", "sfwName", "sfwCoverImageId", "meta"}, e.faces...), nil
+		}},
+	}}
+	return &Deps{Cache: &hydrate.PackedReader{Redis: e.rdb}, Replica: e.db, Prefs: e.prefs,
+		Observe: func(o string) { e.observed = append(e.observed, o) }}
+}
+
+func (e *env) serve(t *testing.T) (superjson.Object, error) {
+	t.Helper()
+	return Serve(context.Background(), e.deps(), e.req)
+}
+
+func (e *env) sent(match string) int {
+	n := 0
+	for _, s := range e.db.Calls {
+		if strings.Contains(s, match) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestServeAnswer(t *testing.T) {
+	e := newEnv()
+	e.fields = []any{false, "txt2img", `{"prompt": "a cat", "steps": 20}`, "image",
+		`[{"notes": "n", "tool": {"id": 3, "name": "PS", "icon": null, "domain": null, "priority": 1}}]`,
+		`[{"notes": null, "technique": {"id": 4, "name": "Inpaint"}}]`}
+	e.faces = [][]any{{int32(51001), "Glow", "LORA", false, int32(1), "Glow .com", nil, nil}}
+	v, err := e.serve(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"type":"image","onSite":false,"process":"txt2img","meta":{"prompt":"a cat","steps":20},"resources":[{"imageId":5310001,"modelVersionId":61001,"strength":0.8,"modelId":51001,"modelName":"Glow .com","modelType":"LORA","versionId":61001,"versionName":"v1","baseModel":"SDXL 1.0"}],"tools":[{"id":3,"name":"PS","icon":null,"domain":null,"priority":1,"notes":"n"}],"techniques":[{"id":4,"name":"Inpaint","notes":null}],"canRemix":true,"remixOfIds":[]}`
+	if got := plain(t, v); got != want {
+		t.Errorf("answer:\n got %s\nwant %s", got, want)
+	}
+	if !reflect.DeepEqual(e.observed, []string{CacheHit}) || e.prefs.n != 1 {
+		t.Errorf("observed %v, prefs reads %d; want [hit] and 1", e.observed, e.prefs.n)
+	}
+}
+
+// The model faces: a .com face renames, an empty one keeps the stored name, a neutral one hands back;
+// the red site for a viewer not shown the SFW face reads none; an unreadable level hands back.
+func TestServeFaces(t *testing.T) {
+	e := newEnv()
+	e.faces = [][]any{{int32(51001), "Glow", "LORA", false, int32(1), "", nil, nil}}
+	v, err := e.serve(t)
+	if err != nil || !strings.Contains(plain(t, v), `"modelName":"Glow"`) {
+		t.Errorf("empty .com name: %v, %v; want the stored name", err, v)
+	}
+
+	e = newEnv()
+	e.faces = [][]any{{int32(51001), "Glow", "LORA", true, int32(4), "Soft Glow", nil, `{"comFaceRemoved": true}`}}
+	if _, err := e.serve(t); fallback.Reason(err) != ReasonModelNeutral {
+		t.Errorf("a removed face: %v, want %s", err, ReasonModelNeutral)
+	}
+
+	e = newEnv()
+	e.faces = [][]any{{int32(51001), "Glow", "LORA", true, int32(1 | 4), "Soft Glow", int32(9), `{"comFaceRemoved": false}`}}
+	if v, err := e.serve(t); err != nil || !strings.Contains(plain(t, v), `"modelName":"Soft Glow"`) {
+		t.Errorf("a complete mature face: %v, %v", err, v)
+	}
+
+	e = newEnv()
+	e.req.Red = true
+	e.req.ShowSfwFace = func() (bool, error) { return false, nil }
+	if _, err := e.serve(t); err != nil || e.sent(`from "Model"`) != 0 {
+		t.Errorf("red, mature: %v, %d faces reads; want served and none", err, e.sent(`from "Model"`))
+	}
+
+	e = newEnv()
+	e.req.ShowSfwFace = func() (bool, error) { return false, fallback.New("level") }
+	if _, err := e.serve(t); fallback.Reason(err) != "level" || e.sent(`from "Model"`) != 0 {
+		t.Errorf("an unreadable level: %v", err)
+	}
+
+	// No resources (a notFound marker): neither the level nor the faces are read.
+	e = newEnv()
+	e.entry = jspack.O("imageId", float64(image), "notFound", true, "cachedAt", 1.0)
+	e.req.ShowSfwFace = func() (bool, error) { t.Error("the level was asked for"); return false, nil }
+	v, err = e.serve(t)
+	if err != nil || e.sent(`from "Model"`) != 0 || !strings.Contains(plain(t, v), `"resources":[]`) {
+		t.Errorf("not found: %v, %v", err, v)
+	}
+	if !reflect.DeepEqual(e.observed, []string{CacheNotFound}) {
+		t.Errorf("observed %v, want [not_found]", e.observed)
+	}
+}
+
+func TestServeHandBacks(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		mutate func(*env)
+		reason string
+		fields int // fields statements sent
+	}{
+		{"not visible", func(e *env) { e.visible = nil }, ReasonImageNotVisible, 0},
+		{"owner blocked", func(e *env) { e.prefs.ids = []int{other} }, ReasonOwnerBlocked, 0},
+		{"prefs not cached", func(e *env) { e.prefs.ok = false }, ReasonPrefsMiss, 0},
+		{"prefs unread", func(e *env) { e.prefs.err = errors.New("down") }, ReasonPrefsUnread, 0},
+		{"a block marker", func(e *env) { e.visible[5] = "TOS" }, ReasonMediaBlocked, 0},
+		{"outside the cap", func(e *env) { e.visible[2] = int32(8); e.req.Cap = 3 }, ReasonMediaCapped, 0},
+		{"a cache miss", func(e *env) { e.entry = nil }, ReasonResourcesMiss, 0},
+		{"an entry under another id", func(e *env) { e.entry = jspack.O("imageId", 1.0, "notFound", true) }, ReasonCacheID, 0},
+		{"resources not a list", func(e *env) { e.entry = jspack.O("imageId", float64(image), "resources", "x") }, ReasonCacheValue, 0},
+		{"a string strength", func(e *env) {
+			e.entry = jspack.O("imageId", float64(image), "resources", []any{jspack.O("imageId", float64(image), "modelVersionId", 1.0,
+				"strength", "80", "modelId", 2.0, "modelName", "m", "modelType", "LORA", "versionName", "v", "baseModel", nil)})
+		}, ReasonCacheValue, 0},
+		{"no baseModel", func(e *env) {
+			e.entry = jspack.O("imageId", float64(image), "resources", []any{jspack.O("imageId", float64(image), "modelVersionId", 1.0,
+				"strength", nil, "modelId", 2.0, "modelName", "m", "modelType", "LORA", "versionName", "v")})
+		}, ReasonCacheValue, 0},
+		{"a fractional modelId", func(e *env) {
+			e.entry = jspack.O("imageId", float64(image), "resources", []any{jspack.O("imageId", float64(image), "modelVersionId", 1.0,
+				"strength", nil, "modelId", 2.5, "modelName", "m", "modelType", "LORA", "versionName", "v", "baseModel", "b")})
+		}, ReasonCacheValue, 0},
+		{"the image gone", func(e *env) { e.fields = nil }, ReasonImageGone, 1},
+		{"a song", func(e *env) { e.fields[3] = "audio" }, ReasonAudio, 1},
+		{"comfy", func(e *env) { e.fields[2] = `{"comfy": "{}"}` }, ReasonComfy, 1},
+		{"on site", func(e *env) { e.fields[2] = `{"civitaiResources": [{"modelVersionId": 1}]}` }, ReasonOnSite, 1},
+	} {
+		e := newEnv()
+		c.mutate(e)
+		_, err := e.serve(t)
+		if got := fallback.Reason(err); got != c.reason {
+			t.Errorf("%s: %q (%v), want %q", c.name, got, err, c.reason)
+			continue
+		}
+		if n := e.sent(`"Image"."hideMeta"`); n != c.fields {
+			t.Errorf("%s: %d fields statements, want %d", c.name, n, c.fields)
+		}
+		if n := e.sent(`from "Model"`); n != 0 {
+			t.Errorf("%s: %d faces reads, want none", c.name, n)
+		}
+	}
+	// The viewer's own image: the blocked-by list is not needed, missing or not.
+	e := newEnv()
+	e.visible[1] = int32(viewer)
+	e.prefs.ok = false
+	if _, err := e.serve(t); err != nil {
+		t.Errorf("own image, prefs not cached: %v", err)
+	}
+	// A failed statement is an error, not a hand-back.
+	e = newEnv()
+	e.stmtErr = errors.New("replica down")
+	if _, err := e.serve(t); err == nil || fallback.Reason(err) != "" {
+		t.Errorf("a failed statement: %v, want an error", err)
+	}
+}

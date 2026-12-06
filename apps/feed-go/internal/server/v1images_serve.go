@@ -60,6 +60,14 @@ func (s *Server) serveV1ImagesLabelled(w http.ResponseWriter, r *http.Request) {
 		err = errV1ImagesOff
 	} else if r, err = s.v1ImagesRequestPolicy(r); err == nil {
 		c, err = s.computeServe(r, endpoint, s.v1ImagesCompute(true))
+		if err == nil && c.v1Meta != nil {
+			// generationDataRequiresLogin: counted only here, where the answer is written, so a probe
+			// or a request handed back is never counted twice (chargeV1Meta).
+			if err = s.chargeV1Meta(ctx, r, c.v1Meta.user); err != nil {
+				c.release()
+				c = nil
+			}
+		}
 	}
 	if err == nil {
 		served := "served"

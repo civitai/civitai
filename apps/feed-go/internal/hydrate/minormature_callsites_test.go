@@ -71,6 +71,8 @@ var minorRuleSites = map[string]minorRuleSite{
 		"placement.getRemixGalleryCardSummaries' reads (getRemixEntrySummaries, getSparkStorylineSummaries and their host fragments): Node's remix-gallery reads do not apply the rule; they drop minor and acceptableMinor entries outright and hold a minor host's entries to PG-13"},
 	"internal/stickerplacements/stickerplacements.go": {1, 0, 0,
 		"keptOffPlacementIds' image read (placement.getStickerPlacementsAndCounts): the nsfwLevel of the images under a flagged sticker, by id, to decide which placements to hide; it serves no image row, and Node's findMany applies no rule"},
+	"internal/checknotifications/sql.go": {1, 0, 0,
+		"user.checkNotifications' pending review count (getPendingCollectionReviewCounts): a count over the review queue's image targets that already holds Node's minor rule as SQL text (reviewImageExclusionsSql's minorContentRestrictedSql, the reviewer's own image exempt); it serves no image row. The golden holds the text to Node's"},
 }
 
 // The relationship between the module's image reads and the minor content rule, as a ledger: every

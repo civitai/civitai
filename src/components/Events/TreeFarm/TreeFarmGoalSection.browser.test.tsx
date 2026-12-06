@@ -175,8 +175,8 @@ describe('the locked milestones', () => {
     const rows = page.getByTestId('locked-milestone');
     await expect
       .element(rows.nth(0))
-      .toHaveTextContent(/^\?Tree Farm Twinkle FrameAnimated avatar frameLocked$/);
-    await expect.element(rows.nth(1)).toHaveTextContent(/^\?Tree Farm BadgeAnimated badgeLocked$/);
+      .toHaveTextContent(/^\?Tree Farm Twinkle FrameAnimated Avatar FrameLocked$/);
+    await expect.element(rows.nth(1)).toHaveTextContent(/^\?Tree Farm BadgeAnimated BadgeLocked$/);
     expect(rows.elements()).toHaveLength(2);
   });
 });
