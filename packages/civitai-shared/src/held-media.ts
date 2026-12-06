@@ -290,6 +290,16 @@ export function heldPHashTwinSql(image: string): string {
 }
 
 /**
+ * The twin owner's id zero-padded to each length from 1 to 18 (a length below its own gives the id itself). Written
+ * out, not built by a subquery: the planner sizes an ARRAY[...] list and probes "CsamReport_secondaryUserId_idx", but
+ * guesses an ARRAY(SELECT ...) large and reads the whole of "CsamReport" per twin.
+ */
+const TWIN_OWNER_PADDED_FORMS = Array.from(
+  { length: 18 },
+  (_, i) => `lpad(ht_t."userId"::text, GREATEST(${i + 1}, length(ht_t."userId"::text)), '0')`
+).join(',\n                ');
+
+/**
  * `heldPHashTwinSql` for a statement over one image or a page of them: the images sharing this pHash are probed
  * through "Image_pHash_idx" and each is checked for a hold, instead of every held pHash being collected and hashed per
  * statement. A statement over many images wants `heldPHashTwinSql`. Never NULL.
@@ -305,10 +315,20 @@ export function heldPHashTwinProbeSql(image: string): string {
       WHERE ht_t."pHash" = ${image}."pHash" AND (
         ht_t."needsReview" = 'csam'
         OR (ht_t."blockedFor" ILIKE '%csam%' AND ${csamInBlockedForSql('ht_t."blockedFor"')})
-        OR (ht_t."userId" <> ${PLACEHOLDER_OWNER_ID} AND ht_t."userId" = ANY(ARRAY(
-          SELECT CASE WHEN ht_n."userId" ~ '^[0-9]{1,18}$' THEN (ht_n."userId")::bigint END
-          FROM (${csamReportNamedUserIdsSql(() => 'true')}) ht_n
-        )))
+        -- The bulk form's named-user set, without reading every report's details: the secondary user is probed per
+        -- twin through "CsamReport_secondaryUserId_idx". A secondaryUserId names u when it is a digit string of at most 18
+        -- characters equal to u as a bigint: for u >= 0 that is u zero-padded to each length up to 18, so
+        -- "007" still names user 7. heldUserSql's plain text equality would drop that match.
+        OR (ht_t."userId" <> ${PLACEHOLDER_OWNER_ID} AND ht_t."userId" >= 0 AND (
+          EXISTS (SELECT 1 FROM "CsamReport" ht_r WHERE ht_r."userId" = ht_t."userId")
+          OR EXISTS (
+            SELECT 1 FROM "CsamReport" ht_c
+            WHERE ht_c.details ->> 'secondaryUserId' IS NOT NULL
+              AND ht_c.details ->> 'secondaryUserId' = ANY(ARRAY[
+                ${TWIN_OWNER_PADDED_FORMS}
+              ])
+          )
+        ))
         OR ${csamReportListsImageSql('ht_t.id')}
         OR EXISTS (
           SELECT 1 FROM "ScanLabelItem" ht_si
