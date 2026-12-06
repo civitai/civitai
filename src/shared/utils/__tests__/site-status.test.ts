@@ -21,6 +21,7 @@ describe('site status dot', () => {
   it('shows yellow on the second consecutive degraded or maintenance read', () => {
     expect(dotsFor(['degraded', 'degraded', 'degraded'])).toEqual([null, 'yellow', 'yellow']);
     expect(dotsFor(['maintenance', 'degraded'])).toEqual([null, 'yellow']);
+    expect(dotsFor(['degraded', 'degraded', 'down'])).toEqual([null, 'yellow', 'red']);
   });
 
   it('shows red on the first down read and lowers only after two reads below it', () => {

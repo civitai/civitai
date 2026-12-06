@@ -11,6 +11,7 @@ import { useScrollAreaRef } from '~/components/ScrollArea/ScrollAreaContext';
 import { ShellButton, ShellLink } from '~/components/AppLayout/ShellDs/ShellDs';
 import { ShellSocialLinks, SocialLinks } from '~/components/SocialLinks/SocialLinks';
 import { SupportMenu } from '~/components/Support/SupportMenu';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useDomainColor } from '~/hooks/useDomainColor';
 import { useBrowsingSettingsAddons } from '~/providers/BrowsingSettingsAddonsProvider';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -98,6 +99,7 @@ const footerLinks: (React.ComponentProps<typeof Button<typeof Link>> & {
 ];
 
 export function AppFooter() {
+  const currentUser = useCurrentUser();
   const features = useFeatureFlags();
   const ds = !!features.shellDesignSystemMarkup;
   const domain = useDomainColor();
@@ -121,9 +123,10 @@ export function AppFooter() {
     staleTime: 1000 * 60,
   });
   const showBugDot = !!latestBugUpdate && latestBugUpdate > lastSeenBug;
-  // Signed-in tabs also get pushes through `useSiteStatusSignal`; the poll covers everyone else.
+  // Signed-in tabs fetch once and then follow pushes from `useSiteStatusSignal`; their
+  // requests bypass the edge cache, so only signed-out tabs poll.
   const { data: siteStatus } = trpc.system.getSiteStatus.useQuery(undefined, {
-    refetchInterval: SITE_STATUS_REFETCH_MS,
+    refetchInterval: currentUser ? false : SITE_STATUS_REFETCH_MS,
     staleTime: SITE_STATUS_REFETCH_MS,
   });
   const statusDot = siteStatus?.dot ?? null;
