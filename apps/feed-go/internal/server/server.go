@@ -817,6 +817,16 @@ type Server struct {
 	// (modelfeed.Viewer.KeyUser), a key without it gets the app's 403 FORBIDDEN
 	// (nodeanswer.GetAllKeyScope); a moderator's key reads as its user without moderator rights.
 	GetAllServeCredential bool
+	// GetAllServeUsernameMiss is FEED_GO_GETALL_SERVE_USERNAME_MISS (default off): with the primary read
+	// wired (modelfeed.Deps.Primary), model.getAll's 404 `User not found` to a creator name neither
+	// database has (nodeanswer.GetAllUserNotFound), written here; off, the `model-username-miss`
+	// hand-back.
+	GetAllServeUsernameMiss bool
+	// GetAllAnswerUnknownKey is FEED_GO_GETALL_ANSWER_UNKNOWN_KEY (default off): on model.getAll, an API
+	// key the primary has no ApiKey row for (auth.UnknownKey) is no session, as createContext reads it
+	// (getAllUnknownKey): the signed-out answer, and on a foreign Origin the app's origin refusal
+	// (bearerOrigin). Off, the `bearer-key-unknown` hand-back.
+	GetAllAnswerUnknownKey bool
 	// SearchServeCredential is FEED_GO_SEARCH_SERVE_CREDENTIAL (default off): a public `/api/search/*`
 	// request carrying an API key in its Authorization header is decided as MixedAuthEndpoint decides
 	// it (searchCredential: the key's session, through Resolver) instead of the `bearer-token`

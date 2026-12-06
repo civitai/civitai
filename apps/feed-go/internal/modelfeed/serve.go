@@ -134,6 +134,11 @@ type Deps struct {
 	// ObservePersonalLead, when set, counts each PersonalLeadMissCases case Config.ServePersonalLeadFailed
 	// answers (feed_go_personal_lead_miss_total).
 	ObservePersonalLead func(miss string)
+	// Primary is the primary database (Node's dbWrite), read only by a creator name (`username ||
+	// user`) the replica has no user for (FEED_GO_GETALL_SERVE_USERNAME_MISS sets it): a user there is
+	// the creator filter, none getModelsRaw's 404 (userNotFound, written by the server behind the same
+	// switch); nil = that miss falls back (`model-username-miss`).
+	Primary hydrate.Querier
 	// Search answers the text search (`query`, Ports.Query): the search index the Node app's
 	// searchClient reads. nil = not configured (such a request falls back, `input-query`).
 	Search v1models.ModelSearcher

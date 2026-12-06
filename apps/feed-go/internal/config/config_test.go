@@ -761,6 +761,8 @@ func TestLoadGetAllServeNewCreatorsPublishedRangeDefaultsOff(t *testing.T) {
 		{"FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", func(c *Config) bool { return c.GetAllServeInputPoiMinorOnly }},
 		{"FEED_GO_GETALL_SERVE_PRICE", func(c *Config) bool { return c.GetAllServePrice }},
 		{"FEED_GO_GETALL_SERVE_INPUT_DOWNLOADABLE", func(c *Config) bool { return c.GetAllServeInputDownloadable }},
+		{"FEED_GO_GETALL_SERVE_USERNAME_MISS", func(c *Config) bool { return c.GetAllServeUsernameMiss }},
+		{"FEED_GO_GETALL_ANSWER_UNKNOWN_KEY", func(c *Config) bool { return c.GetAllAnswerUnknownKey }},
 		{"FEED_GO_GETALL_SERVE_PENDING_HELD", func(c *Config) bool { return c.GetAllServePendingHeld }},
 		{"FEED_GO_GETALL_HANDBACK_PENDING_HELD", func(c *Config) bool { return c.GetAllHandBackPendingHeld }},
 		{"FEED_GO_GETALL_SERVE_LEVEL_ABSENT", func(c *Config) bool { return c.GetAllServeLevelAbsent }},

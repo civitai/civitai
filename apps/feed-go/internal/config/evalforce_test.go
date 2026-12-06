@@ -24,6 +24,8 @@ var evalGatedSwitches = []string{
 	"FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY",
 	// Same need, site search's own switch.
 	"FEED_GO_SEARCH_SERVE_OAUTH_KEY",
+	// Same need, model.getAll's own username switch.
+	"FEED_GO_GETALL_SERVE_USERNAME_MISS",
 }
 
 func evalForceBaseEnv(t *testing.T) {
@@ -61,7 +63,7 @@ func TestEvalModeForcesPrimaryAndFillSwitchesOff(t *testing.T) {
 		t.Errorf("forced = %v, want exactly %v", forced, evalGatedSwitches)
 	}
 	if cfg.V1ImagesServeGallerySettingsMiss || cfg.BearerKeyMissFill || cfg.GetAllServePersonalLeadHiddenMiss ||
-		cfg.InfiniteServeUsernameMiss || cfg.V1ImagesServeUsernameMiss ||
+		cfg.InfiniteServeUsernameMiss || cfg.V1ImagesServeUsernameMiss || cfg.GetAllServeUsernameMiss ||
 		mc.ServeUsernameMiss || mc.ServeOAuthKey || mc.ImagesServeOAuthKey || mc.SearchServeOAuthKey {
 		t.Fatalf("a gated switch is still on: config %+v, v1 models %+v", cfg, mc)
 	}
@@ -69,6 +71,7 @@ func TestEvalModeForcesPrimaryAndFillSwitchesOff(t *testing.T) {
 	for name, err := range map[string]error{
 		"ValidateBearerKeyMissFill":            cfg.ValidateBearerKeyMissFill(),
 		"ValidateInfiniteUsernameMiss":         cfg.ValidateInfiniteUsernameMiss(cfg.OpensPrimary()),
+		"ValidateGetAllUsernameMiss":           cfg.ValidateGetAllUsernameMiss(cfg.OpensPrimary()),
 		"ValidateV1ImagesUsernameMiss":         cfg.ValidateV1ImagesUsernameMiss(cfg.OpensPrimary()),
 		"ValidateUsernameMiss":                 mc.ValidateUsernameMiss(cfg.OpensPrimary()),
 		"ValidateOAuthKey":                     mc.ValidateOAuthKey(false),

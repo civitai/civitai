@@ -157,6 +157,11 @@ type Input struct {
 	// truthy value falls back): the page is held to the models with a Published version whose
 	// usageControl is Download (civitai#11689).
 	Downloadable bool
+	// NameQuery is getModelsRaw's `nameQuery` (read only with Ports.CreatorQuery, otherwise it falls
+	// back as `input-query`): a non-empty `query` beside a creator name (`username || user`) and no
+	// `ids`, matched against the model's name in SQL instead of the search index. Query keeps the same
+	// text, as every other reader of `query` reads it. "" = none.
+	NameQuery string
 }
 
 // Ports are the input shapes ported behind their own serve switch, each off by default: off, the
@@ -225,6 +230,10 @@ type Ports struct {
 	// (the Download Available filter, DESIGN.md §15.2.25). Off, a truthy one is the
 	// `input-downloadable` fallback.
 	Downloadable bool
+	// CreatorQuery is FEED_GO_GETALL_SERVE_INPUT_CREATOR_QUERY: with Query, compute a text `query` beside
+	// a creator name and no `ids` (getModelsRaw's `nameQuery`: `m."name" ILIKE`, no search index). Off,
+	// it is the `input-query` fallback (detail `creator`).
+	CreatorQuery bool
 }
 
 // modelsSchema is model.getAll's allow-list and defaults (why: the inputschema package doc).

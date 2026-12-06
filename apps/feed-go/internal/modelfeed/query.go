@@ -110,6 +110,9 @@ type PageQuery struct {
 	// Downloadable is `downloadable` (Input.Downloadable): the page is held to the models with a
 	// Published version whose usageControl is Download, held to Public versions under HidePrivate.
 	Downloadable bool
+	// NameQuery is getModelsRaw's `nameQuery` (Input.NameQuery): the creator's models whose name
+	// contains it, case-insensitively (`m."name" ILIKE ilikeContains(nameQuery)`). "" = none.
+	NameQuery string
 }
 
 // SQL is one statement and its arguments.

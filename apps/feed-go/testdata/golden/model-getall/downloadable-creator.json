@@ -567,7 +567,8 @@
         ],
         "downloadable": {
           "publicOnly": false
-        }
+        },
+        "creatorUserId": 1002
       }
     ],
     "paidAccess": [
