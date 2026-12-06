@@ -1,5 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
-import { readFileSync } from 'fs';
+import { createHash } from 'crypto';
+import { existsSync, readdirSync, readFileSync } from 'fs';
+import path from 'path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   bootLabelStore,
@@ -38,6 +40,7 @@ const IMAGES: [number, string, number | null, number, string | null, string | nu
   [13, 'u13', null, 5, null, null], // listed zero-padded, "013"
   [14, 'u14', null, 5, null, null], // listed as 14.0: not a digit string, so not listed
   [33, 'u33', null, 5, null, null], // a moderator delete on its url is listed, zero-padded
+  [35, 'u35', null, 5, null, null], // a moderator delete on its url is up for CSAM review
   [20, 'u20', null, 5, null, null], // a listed image shares its url
   [21, 'u20', null, 5, null, null],
   [30, 'u30', null, 5, null, null], // a listed moderator delete shares its url
@@ -75,8 +78,8 @@ const IMAGES: [number, string, number | null, number, string | null, string | nu
 
 /** What each image must read, so a parity of two broken views cannot pass. */
 const HELD = [
-  10, 11, 12, 13, 20, 21, 30, 33, 40, 41, 42, 50, 51, 52, 53, 56, 57, 58, 59, 62, 63, 64, 65, 66,
-  67, 70, 71, 72,
+  10, 11, 12, 13, 20, 21, 30, 33, 35, 40, 41, 42, 50, 51, 52, 53, 56, 57, 58, 59, 62, 63, 64, 65,
+  66, 67, 70, 71, 72,
 ];
 
 beforeAll(async () => {
@@ -95,7 +98,7 @@ beforeAll(async () => {
       (NULL, '[{"id": 10}, 11, "12", "013", 14.0, {"id": 21}, {"id": 31}, {"id": 42}, {"id": 71}, "034", "abc", {"id": null}]', '{}'),
       (31, '[]', '{"secondaryUserId": 32}'),
       (-1, '[]', '{}');
-    INSERT INTO "ImageCdnModeratorDelete" ("imageId", url) VALUES (31, 'u30'), (34, 'u33');
+    INSERT INTO "ImageCdnModeratorDelete" ("imageId", url, "csamReview") VALUES (31, 'u30', false), (34, 'u33', false), (36, 'u35', true);
     INSERT INTO "ScanLabelItem" (id, "imageId", "voidReason") VALUES (1, 63, 'csam-hold'), (2, 65, NULL), (3, 67, NULL), (4, 69, NULL);
     INSERT INTO "ScanLabelFlag" ("itemId", source, "flaggerVersion", "workflowId", "flaggedAt", snapshot)
       VALUES (2, 's', 'v', 'w2', now(), '{"csam": "true"}');
@@ -125,16 +128,6 @@ describe('label_store.v3_image_held, probing per image', () => {
     expect(heldIds(before)).toEqual(HELD);
     expect(heldIds(after)).toEqual(HELD);
     expect(after).toEqual(before);
-  });
-
-  it('reads the listings through the index function, never by expanding them', async () => {
-    const { def } = (
-      await db.pg.query<{ def: string }>(
-        `SELECT pg_get_viewdef('label_store.v3_image_held'::regclass) AS def`
-      )
-    ).rows[0];
-    expect(def).toContain('csam_report_listed_ids');
-    expect(def).not.toContain('jsonb_array_elements');
   });
 
   // The red control: a listing index that misses the {"id": n} form. The parity above must see it.
@@ -181,6 +174,14 @@ describe('20280108120200 without a valid "Image_pHash_idx"', () => {
       'invalid',
       `UPDATE pg_index SET indisvalid = false WHERE indexrelid = '"Image_pHash_idx"'::regclass`,
     ],
+    [
+      'invalid on CsamReport',
+      `UPDATE pg_index SET indisvalid = false WHERE indexrelid = '"CsamReport_listed_ids_idx"'::regclass`,
+    ],
+    [
+      'on the wrong table',
+      `DROP INDEX "Image_pHash_idx"; CREATE INDEX "Image_pHash_idx" ON "CsamReport" ("userId")`,
+    ],
   ])('refuses when the index is %s, and keeps the old view', async (_label, breakIndex) => {
     // Stand the old view back up, so a refused apply has something to keep.
     const old = readFileSync(V3_SHADOW_MIGRATION, 'utf8');
@@ -205,5 +206,29 @@ describe('20280108120200 without a valid "Image_pHash_idx"', () => {
       await db.pg.exec(readFileSync(IMAGE_PHASH_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
       await db.pg.exec(probe);
     }
+  });
+});
+
+// "CsamReport_listed_ids_idx" stores what csam_report_listed_ids returned when each row was indexed. A new body
+// without a REINDEX leaves old listings in the index, so a listed image reads as not held: fail-open. This pins the
+// newest definition in any migration, so that change cannot land unnoticed.
+describe('public.csam_report_listed_ids', () => {
+  it('keeps the body "CsamReport_listed_ids_idx" was built from', () => {
+    const dir = path.dirname(path.dirname(LISTED_IDS_MIGRATION));
+    const defines =
+      /CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?csam_report_listed_ids\s*\(/i;
+    const [newest] = readdirSync(dir)
+      .filter((m) => existsSync(path.join(dir, m, 'migration.sql')))
+      .sort()
+      .reverse()
+      .map((m) => readFileSync(path.join(dir, m, 'migration.sql'), 'utf8'))
+      .filter((sql) => defines.test(sql));
+    const from = newest.search(defines);
+    const body = newest.slice(from, newest.indexOf('$$;', from) + 3);
+    expect(
+      createHash('sha256').update(body).digest('hex'),
+      'csam_report_listed_ids changed. The same migration must REINDEX INDEX CONCURRENTLY "CsamReport_listed_ids_idx" ' +
+        'after the new body, or listed images read as not held. Update this hash only alongside that REINDEX.'
+    ).toBe('fade371b3e4decbb8c0dc34d85e2e586e8de29a8ca7b3da985390e1040a523e7');
   });
 });

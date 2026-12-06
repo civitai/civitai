@@ -5,11 +5,12 @@
 -- evaluates it: the cast runs only behind the digit pattern.
 --
 -- Apply MANUALLY, per environment, before 20280108120200_label_store_v3_held_probe. Re-runnable. The index is
--- CONCURRENTLY: run it outside a transaction, after the function. IF NOT EXISTS also skips an INVALID index left by an
+-- CONCURRENTLY: run it with psql -f, never -1, after the function. IF NOT EXISTS also skips an INVALID index left by an
 -- interrupted build; after applying, check pg_index.indisvalid, and if false, DROP INDEX CONCURRENTLY and run it again.
 -- EXECUTE stays with PUBLIC: every role that writes "CsamReport" evaluates the index expression.
 -- The index stores the function's output: a later change to its body must be followed by
--- REINDEX INDEX CONCURRENTLY "CsamReport_listed_ids_idx", or probes read the old listings.
+-- REINDEX INDEX CONCURRENTLY "CsamReport_listed_ids_idx", or probes read the old listings
+-- (label-store.v3-held-probe.behavior.test.ts pins the body).
 CREATE OR REPLACE FUNCTION public.csam_report_listed_ids(p_images JSONB)
 RETURNS BIGINT[]
 LANGUAGE sql

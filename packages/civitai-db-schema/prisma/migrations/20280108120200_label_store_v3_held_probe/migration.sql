@@ -1,9 +1,9 @@
 -- label_store.v3_image_held, probing per image: the same held-media rule, read through labelStoreV3HeldSql
 -- (apps/knights/src/lib/server/image-gate.ts), whose CSAM report listing and pHash-twin legs probe
 -- "CsamReport_listed_ids_idx" and "Image_pHash_idx" for the one image instead of collecting every held image per call.
--- label-store-flags.test.ts fails if this copy differs: regenerate it rather than editing it here. Same columns, so
--- CREATE OR REPLACE keeps the view's owner and grants, and v3_image_allowed, which reads it twice, follows.
--- And jit off on the V3 routines: a per-image call never repays a JIT compile.
+-- label-store-flags.test.ts fails if this copy differs: regenerate it rather than editing it here.
+-- Same columns, so CREATE OR REPLACE keeps the view's owner and grants.
+-- The V3 routines also get jit = off: a per-image call never repays a JIT compile.
 --
 -- Apply MANUALLY, per environment, as the owner of the label_store schema, after 20280103120000_label_store_v3_shadow,
 -- 20280108120000_csam_report_listed_ids_idx, and 20280108120100_image_phash_idx built and valid. Re-runnable. The file

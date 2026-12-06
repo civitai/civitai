@@ -79,6 +79,9 @@ describe.each([
   beforeAll(() => {
     twinSql = form;
   });
+  afterAll(() => {
+    twinSql = heldPHashTwinSql;
+  });
 
   it('is false for an image whose pHash no held image has (the control)', async () => {
     await held(`"needsReview" = 'csam', "pHash" = 88`);

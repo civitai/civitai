@@ -250,7 +250,6 @@ export function reportListedUrlSql(
   if (probe) {
     if (exceptImageId != null) throw new Error('reportListedUrlSql: probe takes no exceptImageId');
     if (/^rl_/.test(u)) throw new Error(`Alias taken inside reportListedUrlSql: ${u}`);
-    // Per url: its rows and their pHash twins are probed through "Image_url_covered_idx" and "Image_pHash_idx".
     return `(
     EXISTS (SELECT 1 FROM "Image" rl_i WHERE rl_i.url = ${u} AND ${csamReportListsImageSql(
       'rl_i.id'

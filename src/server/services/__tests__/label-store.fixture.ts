@@ -37,7 +37,7 @@ export const V3_SHADOW_MIGRATION = path.resolve(
   '../../../../packages/civitai-db-schema/prisma/migrations/20280103120000_label_store_v3_shadow/migration.sql'
 );
 
-/** The CsamReport listing index, and `label_store.v3_image_held` probing per image through it. */
+/** The three migrations that make v3_image_held probe per image. */
 export const LISTED_IDS_MIGRATION = path.resolve(
   __dirname,
   '../../../../packages/civitai-db-schema/prisma/migrations/20280108120000_csam_report_listed_ids_idx/migration.sql'
