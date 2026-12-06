@@ -196,6 +196,154 @@ function hasEntriesStatement(id, levels) {
   return { sql, args: b.args };
 }
 
+// ---- the router's host check (assertImageMediaVisible, image-media-visibility.ts) -----------------
+
+// assertImageVisibleToViewer's statement (image-visibility.service.ts, through Kysely on the replica)
+// for a viewer who is not a moderator: `{ id, userId, isModerator: false, music: false,
+// ownerKeepsBlockedRow: true }`. Signed out, `userId` is undefined: the viewer clauses take their
+// signed-out shape and every `userId` value is bound as undefined (null here, as pg sends it).
+function hostVisibleStatement(id, viewerId) {
+  const b = new B();
+  const v = viewerId ?? null;
+  const signedIn = viewerId != null;
+  const you = () => b.arg(v);
+  const sql = `
+    SELECT i.id, i."userId", i."nsfwLevel", i."postId", i.ingestion::text AS ingestion,
+      i."blockedFor", NULL::boolean AS "visibleSignedOut"
+    FROM "Image" i
+    LEFT JOIN "Post" p ON p.id = i."postId"
+    WHERE i.id = ${b.arg(id)} AND ((i.id)::text NOT IN (SELECT listed.id FROM (
+    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
+    FROM "CsamReport" lr
+    CROSS JOIN LATERAL jsonb_array_elements(
+      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
+    ) le
+  ) listed
+  WHERE listed.id IS NOT NULL)) AND (i."needsReview" IS NULL AND ${imageReviewed(
+    b,
+    'i'
+  )} OR i."userId" = ${you()}) AND (
+      p."publishedAt" < now()
+      OR p."userId" = ${you()}
+
+      OR (i."postId" IS NULL AND i."userId" = ${you()})
+      OR (i."postId" IS NULL AND EXISTS (
+        SELECT 1 FROM "Article" a
+        WHERE (a."coverId" = i.id OR a."bannerId" = i.id)
+          AND a.status = 'Published'
+          AND a."publishedAt" IS NOT NULL
+          AND a.ingestion = 'Scanned'
+          AND (a.availability != 'Private' OR a."userId" = ${you()})
+      ))
+      OR (i."postId" IS NULL AND (
+        EXISTS (
+          SELECT 1 FROM "ImageConnection" ic
+          JOIN "Bounty" b ON b.id = ic."entityId"
+          WHERE ic."imageId" = i.id
+            AND ic."entityType" = 'Bounty'
+            AND (b.availability != 'Private' OR b."userId" = ${you()})
+        )
+        OR EXISTS (
+          SELECT 1 FROM "ImageConnection" ic
+          JOIN "BountyEntry" be ON be.id = ic."entityId"
+          JOIN "Bounty" b ON b.id = be."bountyId"
+          WHERE ic."imageId" = i.id
+            AND ic."entityType" = 'BountyEntry'
+            AND (b.availability != 'Private' OR b."userId" = ${you()})
+        )
+      ))
+
+    ) AND (i."postId" IS NULL OR p."availability" != 'Private' OR p."userId" = ${you()}) AND ${
+    signedIn
+      ? `("p"."userId" = ${you()} OR NOT EXISTS (
+    SELECT 1 FROM "ModelVersion" pmv
+    JOIN "Model" pm ON pm.id = pmv."modelId"
+    WHERE pmv.id = "p"."modelVersionId" AND NOT ("pm".poi IS NOT TRUE OR "pm"."userId" = ${you()})
+  ))`
+      : `NOT EXISTS (
+    SELECT 1 FROM "ModelVersion" pmv
+    JOIN "Model" pm ON pm.id = pmv."modelId"
+    WHERE pmv.id = "p"."modelVersionId" AND NOT ("pm".poi IS NOT TRUE)
+  )`
+  } AND (i."nsfwLevel" != ${b.arg(
+    32
+  )} OR i."userId" = ${you()}) AND (i."nsfwLevel" != 0 OR i."userId" = ${you()}) AND ${
+    signedIn
+      ? `(i."acceptableMinor" = FALSE OR i."userId" = ${you()})`
+      : `(i."acceptableMinor" = FALSE)`
+  } AND (i."needsReview" IS NULL OR i."needsReview" NOT IN (${b.arg('csam')},${b.arg(
+    'minor'
+  )})) AND ${
+    signedIn
+      ? `(NOT ((COALESCE(i."minor", FALSE)) AND (i."nsfwLevel" IS NULL OR i."nsfwLevel" = 0 OR i."nsfwLevel" >= ${b.arg(
+          4
+        )})) OR i."userId" = ${you()})`
+      : `(NOT ((COALESCE(i."minor", FALSE)) AND (i."nsfwLevel" IS NULL OR i."nsfwLevel" = 0 OR i."nsfwLevel" >= ${b.arg(
+          4
+        )})))`
+  } AND ${
+    signedIn ? `(i."blockedFor" IS NULL OR i."userId" = ${you()})` : `(i."blockedFor" IS NULL)`
+  } AND ${
+    signedIn
+      ? `((i."nsfwLevel" & ${b.arg(
+          NSFW_FLAG
+        )}) = 0 OR NOT i."modelRestricted" OR i."userId" = ${you()})`
+      : `((i."nsfwLevel" & ${b.arg(NSFW_FLAG)}) = 0 OR NOT i."modelRestricted")`
+  } AND NOT ((EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "Image" si WHERE si.id = "i"."id" AND (EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."scanKey" = si.url) OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."scanKey" = si.url)))) OR EXISTS (SELECT 1 FROM "ServiceDealReviewImage" ri WHERE ri."imageId" = "i"."id")) AND ${
+    signedIn ? `(i."type" != 'audio' OR i."userId" = ${you()})` : `i."type" != 'audio'`
+  }
+  `;
+  return { sql, args: b.args };
+}
+
+// The same statement for a moderator (`isModerator: true`: the report-listed rule and what the CSAM
+// review withholds, nothing else; `music` is on for a moderator, so no songs clause). feed-go never sends
+// it (a moderator is handed back before anything is read): Node's own text, written down from the
+// running code (`imageVisibilityConditions({ userId, isModerator: true, music: true,
+// ownerKeepsBlockedRow: true })` through Kysely's compiler); the Node golden test recomputes it.
+const MODERATOR_HOST_VISIBLE_SQL =
+  '\n    SELECT i.id, i."userId", i."nsfwLevel", i."postId", i.ingestion::text AS ingestion,\n      i."blockedFor", NULL::boolean AS "visibleSignedOut"\n    FROM "Image" i\n    LEFT JOIN "Post" p ON p.id = i."postId"\n    WHERE i.id = $1 AND ((i.id)::text NOT IN (SELECT listed.id FROM (\n    SELECT CASE jsonb_typeof(le) WHEN \'object\' THEN le ->> \'id\' ELSE le #>> \'{}\' END AS id\n    FROM "CsamReport" lr\n    CROSS JOIN LATERAL jsonb_array_elements(\n      CASE WHEN jsonb_typeof(lr.images) = \'array\' THEN lr.images ELSE \'[]\'::jsonb END\n    ) le\n  ) listed\n  WHERE listed.id IS NOT NULL)) AND NOT COALESCE((\n    (\n    COALESCE((i."needsReview" = \'csam\' OR EXISTS (\n      SELECT 1 FROM unnest(string_to_array(i."blockedFor", \',\')) AS mw_reason(value)\n      WHERE lower(btrim(mw_reason.value)) = \'csam\'\n    )), false)\n    OR EXISTS (\n      SELECT 1 FROM unnest(string_to_array(i."blockedFor", \',\')) AS mw_reason(value)\n      WHERE lower(btrim(mw_reason.value)) = \'csam\'\n    )\n    OR (\n    EXISTS (\n      SELECT 1 FROM "BlockedImage" sb WHERE sb.hash = i."pHash" AND sb.reason = \'CSAM\'\n    )\n    OR EXISTS (\n      SELECT 1 FROM "ScanLabelItem" si\n      WHERE si."imageId" = i.id AND (\n        false\n        OR EXISTS (\n          SELECT 1 FROM "ScanLabelVote" sv WHERE sv."itemId" = si.id AND sv.reason = \'csam-realistic\'\n        )\n      )\n    )\n  )\n  )\n    OR EXISTS (\n      SELECT 1 FROM "Image" mw WHERE mw.url = i."url" AND mw.id <> i.id AND (\n    COALESCE((mw."needsReview" = \'csam\' OR EXISTS (\n      SELECT 1 FROM unnest(string_to_array(mw."blockedFor", \',\')) AS mw_reason(value)\n      WHERE lower(btrim(mw_reason.value)) = \'csam\'\n    )), false)\n    OR EXISTS (\n      SELECT 1 FROM unnest(string_to_array(mw."blockedFor", \',\')) AS mw_reason(value)\n      WHERE lower(btrim(mw_reason.value)) = \'csam\'\n    )\n    OR (\n    EXISTS (\n      SELECT 1 FROM "BlockedImage" sb WHERE sb.hash = mw."pHash" AND sb.reason = \'CSAM\'\n    )\n    OR EXISTS (\n      SELECT 1 FROM "ScanLabelItem" si\n      WHERE si."imageId" = mw.id AND (\n        false\n        OR EXISTS (\n          SELECT 1 FROM "ScanLabelVote" sv WHERE sv."itemId" = si.id AND sv.reason = \'csam-realistic\'\n        )\n      )\n    )\n  )\n  )\n    )\n    OR (\n    EXISTS (SELECT 1 FROM "Image" rl_i WHERE rl_i.url = i."url" AND rl_i.id = ANY(ARRAY(SELECT CASE WHEN rl_ids.id ~ \'^[0-9]{1,18}$\' THEN (rl_ids.id)::bigint END\n  FROM (SELECT listed.id FROM (\n    SELECT CASE jsonb_typeof(le) WHEN \'object\' THEN le ->> \'id\' ELSE le #>> \'{}\' END AS id\n    FROM "CsamReport" lr\n    CROSS JOIN LATERAL jsonb_array_elements(\n      CASE WHEN jsonb_typeof(lr.images) = \'array\' THEN lr.images ELSE \'[]\'::jsonb END\n    ) le\n  ) listed\n  WHERE listed.id IS NOT NULL) rl_ids)))\n    OR EXISTS (\n      SELECT 1 FROM "ImageCdnModeratorDelete" rl_d\n      WHERE rl_d.url = i."url" AND rl_d."imageId" = ANY(ARRAY(SELECT CASE WHEN rl_ids.id ~ \'^[0-9]{1,18}$\' THEN (rl_ids.id)::bigint END\n  FROM (SELECT listed.id FROM (\n    SELECT CASE jsonb_typeof(le) WHEN \'object\' THEN le ->> \'id\' ELSE le #>> \'{}\' END AS id\n    FROM "CsamReport" lr\n    CROSS JOIN LATERAL jsonb_array_elements(\n      CASE WHEN jsonb_typeof(lr.images) = \'array\' THEN lr.images ELSE \'[]\'::jsonb END\n    ) le\n  ) listed\n  WHERE listed.id IS NOT NULL) rl_ids))\n    )\n    OR EXISTS (\n      SELECT 1 FROM "Image" rl_p\n      -- ARRAY(...) is uncorrelated, so it is computed once per statement, not per outer row.\n      WHERE rl_p.url = i."url" AND rl_p."pHash" = ANY(ARRAY(\n        SELECT rl_x."pHash" FROM "Image" rl_x\n        WHERE rl_x.id IN (SELECT CASE WHEN rl_ids.id ~ \'^[0-9]{1,18}$\' THEN (rl_ids.id)::bigint END\n  FROM (SELECT listed.id FROM (\n    SELECT CASE jsonb_typeof(le) WHEN \'object\' THEN le ->> \'id\' ELSE le #>> \'{}\' END AS id\n    FROM "CsamReport" lr\n    CROSS JOIN LATERAL jsonb_array_elements(\n      CASE WHEN jsonb_typeof(lr.images) = \'array\' THEN lr.images ELSE \'[]\'::jsonb END\n    ) le\n  ) listed\n  WHERE listed.id IS NOT NULL) rl_ids) AND rl_x."pHash" IS NOT NULL\n      ))\n    )\n  )\n    OR EXISTS (\n    SELECT 1 FROM "ImageCdnModeratorDelete" hd\n    WHERE hd.url = i."url" AND hd."csamReview"\n      AND NOT EXISTS (\n    SELECT 1 FROM "CsamReport" cc\n    WHERE (cc."userId" = hd."userId" OR cc.details ->> \'secondaryUserId\' = (hd."userId")::text)\n      AND cc."reportSentAt" IS NOT NULL AND COALESCE((cc.details ->> \'evidenceVerifiedAt\') ~ \'^[0-9]{4}-[0-9]{2}-[0-9]{2}T\', false)\n      AND cc.images @> jsonb_build_array(jsonb_build_object(\'id\', hd."imageId"))\n  )\n  )\n  ), true)\n  ';
+const moderatorHostVisibleStatement = (id) => ({ sql: MODERATOR_HOST_VISIBLE_SQL, args: [id] });
+
+// countListablePendingSubmissions (remix-gallery.service.ts, Prisma on the replica): the owner's
+// pending count. feed-go never sends it (the owner is handed back).
+const ownerPendingCountStatement = (id, ownerId) => {
+  const b = new B();
+  const listable = (image) => `
+  EXISTS (
+    SELECT 1
+    FROM "Image" i
+    JOIN "Post" p ON p.id = i."postId"
+    WHERE i.id = ${image}
+      AND p."publishedAt" IS NOT NULL
+      AND i.ingestion = 'Scanned'
+      AND NOT i."tosViolation"
+      AND NOT i.minor
+      AND NOT i.poi
+  )`;
+  const sql = `
+    SELECT count(*)::int AS count
+    FROM "Placement" pl
+    WHERE pl.surface = ${b.arg(SURFACE)}
+      AND pl."targetType" = ${b.arg(TARGET_TYPE)}
+      AND pl."targetId" = ${b.arg(id)}
+      AND pl."ownerId" = ${b.arg(ownerId)}
+      AND pl.status = 'pending'
+      AND ${listable(`(pl.data ->> 'imageId')::int`)}
+      AND ${listable(`pl."targetId"`)}
+      AND
+  EXISTS (
+    SELECT 1
+    FROM "Image" si
+    WHERE si.id = (pl.data ->> 'imageId')::int
+      AND ((si."nsfwLevel" & ${b.arg(
+        NSFW_FLAG
+      )}) = 0 OR NOT si."modelRestricted" OR si."userId" = ${b.arg(ownerId)})
+  )
+  `;
+  return { sql, args: b.args };
+};
+
 // ---- the value (resolvePlacementSpaceFor, getPlacementConfig, placementPriceRange, the router) -----
 
 const PRICE_TIERS = [
@@ -306,6 +454,8 @@ const specs = [
     hostRow: { nsfwLevel: 1, minor: false, showable: true },
     reserved: { all: 2, team: 1, event: 0 },
     pending: null,
+    visible: { nsfwLevel: 1 },
+    blockedBy: null,
   },
   {
     // Signed in on blue (no cap): an image-level price, a user-level `any` rule and a post-level slot
@@ -363,11 +513,14 @@ const specs = [
     hostRow: { nsfwLevel: 4, minor: false, showable: true },
     reserved: { all: 2, team: 1, event: 0 },
     pending: [],
+    visible: { nsfwLevel: 4 },
+    blockedBy: [],
   },
   {
     // Signed in on green (31 held to PG/PG13): the user level switches the gallery off, so nothing is
     // offered; it still renders, having entries. A config row the schema refuses (an empty table) reads
-    // as every default; a gold subscription whose renewal email went out is dropped.
+    // as every default; a gold subscription whose renewal email went out is dropped. The host (no post:
+    // an article's cover) is PG-13, within the domain's cap, so the router's host check passes.
     name: 'signed-in-green-off',
     host: 'green.example.test',
     input: { imageId: 5300, browsingLevel: 31 },
@@ -391,9 +544,11 @@ const specs = [
     ],
     cache: 'entry',
     hasEntries: true,
-    hostRow: { nsfwLevel: 8, minor: true, showable: true },
+    hostRow: { nsfwLevel: 2, minor: true, showable: true },
     reserved: { all: 0, team: 0, event: 0 },
     pending: [],
+    visible: { nsfwLevel: 2 },
+    blockedBy: [],
   },
   {
     // Signed in on red with no level (every level): a minor host under `atOrBelow` caps the ceiling at
@@ -427,8 +582,111 @@ const specs = [
     hostRow: { nsfwLevel: 8, minor: true, showable: true },
     reserved: null,
     pending: [],
+    visible: { nsfwLevel: 8 },
+    blockedBy: [],
   },
 ];
+
+// The router's host check (#11820): assertImageMediaVisible refuses each of these, and Node answers
+// NOT_FOUND having sent only the visibility statement. feed-go sends the same statement and hands the
+// call back (`remix-visibility-host-not-visible`), so Node gives that answer. The rest of each spec is
+// never read.
+const refused = {
+  spaces: [],
+  config: null,
+  score: null,
+  subscriptions: [],
+  cache: null,
+  hasEntries: null,
+  reserved: null,
+  pending: null,
+  nodeError: 'NOT_FOUND',
+  goHandBack: 'remix-visibility-host-not-visible',
+};
+specs.push(
+  {
+    // Signed out, a host in an unpublished post: the visibility statement returns no row.
+    ...refused,
+    name: 'signed-out-unpublished-host',
+    host: 'red.example.test',
+    input: { imageId: 5500 },
+    viewer: null,
+    level: 1,
+    domainLevels: 31,
+    target: { id: 5500, userId: 650, postId: 7500, type: 'image', username: 'owner650' },
+    visible: null,
+    blockedBy: null,
+  },
+  {
+    // Signed in, a host in another user's Private post: no row.
+    ...refused,
+    name: 'signed-in-private-post-host',
+    host: 'blue.example.test',
+    input: { imageId: 5600, browsingLevel: 31 },
+    viewer: { id: 1601 },
+    level: 31,
+    domainLevels: 31,
+    target: { id: 5600, userId: 660, postId: 7600, type: 'image', username: 'owner660' },
+    visible: null,
+    blockedBy: null,
+  },
+  {
+    // Signed out on red (held to PG): a visible PG-13 host is above the domain's rating cap, so
+    // canViewImageMedia refuses it (no session: no post-collection manager to ask).
+    ...refused,
+    name: 'signed-out-above-cap-host',
+    host: 'red.example.test',
+    input: { imageId: 5700 },
+    viewer: null,
+    level: 1,
+    domainLevels: 31,
+    target: { id: 5700, userId: 670, postId: 7700, type: 'image', username: 'owner670' },
+    visible: { nsfwLevel: 2 },
+    blockedBy: null,
+  },
+  {
+    // Signed in, a visible host whose owner blocked the viewer (amIBlockedByUser, from the cached
+    // blocked-by list).
+    ...refused,
+    name: 'signed-in-owner-blocked-viewer',
+    host: 'blue.example.test',
+    input: { imageId: 5800, browsingLevel: 31 },
+    viewer: { id: 1801 },
+    level: 31,
+    domainLevels: 31,
+    target: { id: 5800, userId: 680, postId: 7800, type: 'image', username: 'owner680' },
+    visible: { nsfwLevel: 1 },
+    blockedBy: [12, 680],
+  }
+);
+
+// The viewers feed-go hands back whatever the host: the host's owner (after the host check, which the
+// owner passes) and a moderator (before anything is read). Node answers both; the fixture holds its
+// answer and every statement it sends, all of them Node's alone but the owner's host check.
+{
+  const base = specs.find((s) => s.name === 'signed-in-blue-configured');
+  specs.push(
+    {
+      // The owner: Node counts their listable pending submissions (Prisma, the replica) and shows
+      // them the ceiling their gallery accepts.
+      ...base,
+      name: 'signed-in-owner-viewer',
+      input: { imageId: 5200, browsingLevel: 31 },
+      viewer: { id: 620 },
+      blockedBy: null,
+      ownerPending: 3,
+      goHandBack: 'remix-visibility-owner',
+    },
+    {
+      // A moderator: the moderator's visibility statement, then the service as for any other viewer.
+      ...base,
+      name: 'signed-in-moderator-viewer',
+      viewer: { id: 9001, moderator: true },
+      blockedBy: null,
+      goHandBack: 'remix-gallery-moderator',
+    }
+  );
+}
 
 function hostsLookup(id) {
   const b = new B();
@@ -457,37 +715,107 @@ function hostsLookup(id) {
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
 
+// The request's domain cap (requestDomainBrowsingLevelCap): PG signed out, PG/PG-13 signed in where the
+// domain shows no mature content (green), none elsewhere (0 here, as feed-go writes it).
+const domainCap = (spec) => (!spec.viewer ? 1 : spec.host.startsWith('green.') ? 3 : 0);
+
 for (const spec of specs) {
   const id = spec.input.imageId;
   const t = spec.target;
   const statements = [];
   const st = (name, pool, s, rows, extra = {}) =>
     statements.push({ name, pool, ...s, rows, ...extra });
+  const viewerId = spec.viewer?.id;
+  const moderator = !!spec.viewer?.moderator;
+  const owner = viewerId === t.userId;
+  // What feed-go never sends: everything for a moderator, everything after the host check for the owner.
+  const goSends = !moderator && !owner;
 
-  st('target', 'primary', targetStatement(id), [t]);
+  // The router's host check, before the service.
+  const visibleRow = spec.visible && {
+    id,
+    userId: t.userId,
+    nsfwLevel: spec.visible.nsfwLevel,
+    postId: t.postId,
+    ingestion: 'Scanned',
+    blockedFor: null,
+    visibleSignedOut: null,
+  };
+  if (moderator)
+    st('hostVisible', 'replica', moderatorHostVisibleStatement(id), [visibleRow], {
+      nodeOnly: true,
+    });
+  else
+    st(
+      'hostVisible',
+      'replica',
+      hostVisibleStatement(id, viewerId),
+      visibleRow ? [visibleRow] : []
+    );
+
+  // The viewer's blocked-by list (amIBlockedByUser reads it for a signed-in viewer who is neither the
+  // host's owner nor a moderator): `null` is a list the viewer must never need.
+  const hiddenPrefs = { key: viewerId ? `packed:user:${viewerId}:hidden-prefs` : '', fields: {} };
+  if (spec.blockedBy)
+    hiddenPrefs.fields['blocked-by-users-2'] = packMarked(
+      spec.blockedBy.map((u) => ({ id: u, username: `user${u}` }))
+    );
+  const request = {
+    host: spec.host,
+    input: JSON.stringify({ json: spec.input }),
+    viewerId: viewerId ?? null,
+    moderator,
+  };
+  if (spec.nodeError) {
+    const fixture = {
+      name: spec.name,
+      request,
+      redis: { hosts: {}, hiddenPrefs },
+      blockedBy: spec.blockedBy,
+      expect: {
+        level: spec.level,
+        domainLevels: spec.domainLevels,
+        cap: domainCap(spec),
+        statements,
+        nodeError: spec.nodeError,
+        goHandBack: spec.goHandBack,
+      },
+    };
+    writeFileSync(join(OUT, `${spec.name}.json`), JSON.stringify(fixture, null, 2) + '\n');
+    continue;
+  }
+
+  const after = goSends ? {} : { nodeOnly: true };
+  st('target', 'primary', targetStatement(id), [t], after);
   const levels = [['image', id], ...(t.postId ? [['post', t.postId]] : []), ['user', t.userId]];
-  st('spaces', 'primary', spacesStatement(levels), spec.spaces);
+  st('spaces', 'primary', spacesStatement(levels), spec.spaces, after);
   st(
     'config',
     'replica',
     configStatement(),
-    spec.config ? [{ key: 'placement:config', value: spec.config.value }] : []
+    spec.config ? [{ key: 'placement:config', value: spec.config.value }] : [],
+    after
   );
-  st('score', 'replica', scoreStatement(t.userId), [{ score: spec.score }]);
+  st('score', 'replica', scoreStatement(t.userId), [{ score: spec.score }], after);
   st(
     'subscriptions',
     'primary',
     subscriptionsStatement(t.userId),
-    spec.subscriptions.map(subscriptionRow)
+    spec.subscriptions.map(subscriptionRow),
+    after
   );
   if (spec.cache === null)
-    st('hosts', 'replica', hostsLookup(id), spec.lookupFinds ? [{ hostId: id }] : []);
+    st('hosts', 'replica', hostsLookup(id), spec.lookupFinds ? [{ hostId: id }] : [], after);
   const withEntries = spec.cache === 'entry' || (spec.cache === null && spec.lookupFinds);
   if (withEntries)
-    st('hasEntries', 'replica', hasEntriesStatement(id, spec.level & 31), [
-      { exists: spec.hasEntries },
-    ]);
-  st('host', 'replica', hostImageStatement(id), [spec.hostRow]);
+    st(
+      'hasEntries',
+      'replica',
+      hasEntriesStatement(id, spec.level & 31),
+      [{ exists: spec.hasEntries }],
+      after
+    );
+  st('host', 'replica', hostImageStatement(id), [spec.hostRow], after);
 
   // resolvePlacementSpace over image, post, user.
   const at = (type) => spec.spaces.find((r) => r.entityType === type);
@@ -508,24 +836,34 @@ for (const spec of specs) {
   const freeSlots = Math.max(Math.min(setSlots, tierCap(score, tier, cfg.slotTiers)), 0);
   if (freeSlots > 0) {
     const r = spec.reserved;
-    st('reserved', 'replica', reservedStatement(id), [{ count: r.all }], {
-      nodeOnly: !spec.viewer || mode === 'off',
-    });
+    const shown = !!spec.viewer && !owner && mode !== 'off';
+    const nodeOnly = !goSends || !shown;
+    st('reserved', 'replica', reservedStatement(id), [{ count: r.all }], { nodeOnly });
     if (r.all) {
       st('reservedTeam', 'replica', reservedStatement(id, 'team'), [{ count: r.team }], {
-        nodeOnly: !spec.viewer || mode === 'off',
+        nodeOnly,
       });
       st('reservedEvent', 'replica', reservedStatement(id, 'event'), [{ count: r.event }], {
-        nodeOnly: !spec.viewer || mode === 'off',
+        nodeOnly,
       });
     }
   }
-  if (spec.viewer) st('pending', 'replica', pendingStatement(id, spec.viewer.id), spec.pending);
+  if (owner)
+    st(
+      'ownerPendingCount',
+      'replica',
+      ownerPendingCountStatement(id, t.userId),
+      [{ count: spec.ownerPending }],
+      after
+    );
+  else if (spec.viewer)
+    st('pending', 'replica', pendingStatement(id, spec.viewer.id), spec.pending, after);
   const reserved = spec.reserved ? spec.reserved.all - spec.reserved.team - spec.reserved.event : 0;
   const hasEntries = withEntries ? spec.hasEntries : false;
-  const canSubmit = !!spec.viewer && mode !== 'off' && spec.hostRow.showable;
+  const canSubmit = !!spec.viewer && !owner && mode !== 'off' && spec.hostRow.showable;
   const rule = settings.contentRule === 'any' ? 'any' : 'atOrBelow';
   const ceiling = rule === 'any' ? 16 : spec.hostRow.nsfwLevel;
+  const accepted = spec.hostRow.minor ? Math.min(ceiling, MINOR_MAX) : ceiling;
   const value = {
     open: mode !== 'off',
     hasEntries,
@@ -537,14 +875,10 @@ for (const spec of specs) {
     freeSlots,
     freeSlotsRemaining: canSubmit ? Math.max(freeSlots - (freeSlots > 0 ? reserved : 0), 0) : null,
     declineFee: declineFeeAmount(price, cfg.rate),
-    pendingCount: 0,
+    pendingCount: owner ? spec.ownerPending : 0,
     viewerPending: [],
-    maxSubmissionLevel: canSubmit
-      ? spec.hostRow.minor
-        ? Math.min(ceiling, MINOR_MAX)
-        : ceiling
-      : null,
-    acceptedMaxLevel: null,
+    maxSubmissionLevel: canSubmit ? accepted : null,
+    acceptedMaxLevel: owner ? accepted : null,
   };
 
   const hosts = {};
@@ -557,18 +891,17 @@ for (const spec of specs) {
   }
   const fixture = {
     name: spec.name,
-    request: {
-      host: spec.host,
-      input: JSON.stringify({ json: spec.input }),
-      viewerId: spec.viewer?.id ?? null,
-    },
-    redis: { hosts },
+    request,
+    redis: { hosts, hiddenPrefs },
+    blockedBy: spec.blockedBy,
     expect: {
       level: spec.level,
       domainLevels: spec.domainLevels,
+      cap: domainCap(spec),
       statements,
       superjsonBody: JSON.stringify({ result: { data: superjson.serialize(value) } }),
       devalueBody: devalueBody(value),
+      ...(spec.goHandBack ? { goHandBack: spec.goHandBack } : {}),
     },
   };
   writeFileSync(join(OUT, `${spec.name}.json`), JSON.stringify(fixture, null, 2) + '\n');

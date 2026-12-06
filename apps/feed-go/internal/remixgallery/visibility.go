@@ -35,6 +35,12 @@ var (
 	errSettings = fallback.New("remix-visibility-settings")
 )
 
+// BlockedBy reads the viewer's BlockedByUsers cache (modelfeed.PackedHiddenPrefs.BlockedByUserIDs): ok
+// false when it is not cached.
+type BlockedBy interface {
+	BlockedByUserIDs(ctx context.Context, userID int) (ids []int, ok bool, err error)
+}
+
 // ParseVisibilityInput reads the input getRemixGalleryVisibilitySchema accepts, as ParseCardsInput
 // does: `input-unknown-key` for a key outside it other than `authed` (transportKeys, ignored),
 // `input-invalid` for an `imageId` that is not a positive safe integer or a `browsingLevel` that is
@@ -80,6 +86,8 @@ type VisibilityRequest struct {
 	// ViewerID is the signed-in viewer (0: none). A moderator, an API key's user and a banned session
 	// are the caller's to hand back.
 	ViewerID int
+	// Cap is the request's domain cap (requestDomainBrowsingLevelCap); 0 is no cap.
+	Cap int
 }
 
 // space is the part of resolvePlacementSpaceFor's answer the visibility reads.

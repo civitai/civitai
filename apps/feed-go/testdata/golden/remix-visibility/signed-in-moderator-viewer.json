@@ -1,0 +1,384 @@
+{
+  "name": "signed-in-moderator-viewer",
+  "request": {
+    "host": "blue.example.test",
+    "input": "{\"json\":{\"imageId\":5200,\"browsingLevel\":31}}",
+    "viewerId": 9001,
+    "moderator": true
+  },
+  "redis": {
+    "hosts": {
+      "packed:caches:remix-gallery-hosts:5200": {
+        "value": {
+          "hostId": 5200,
+          "cachedAt": {
+            "$date": "2026-12-03T11:00:00.000Z"
+          }
+        },
+        "packed": "3gACpmhvc3RJZM0UUKhjYWNoZWRBdNb/axFLsA=="
+      }
+    },
+    "hiddenPrefs": {
+      "key": "packed:user:9001:hidden-prefs",
+      "fields": {}
+    }
+  },
+  "blockedBy": null,
+  "expect": {
+    "level": 31,
+    "domainLevels": 31,
+    "cap": 0,
+    "statements": [
+      {
+        "name": "hostVisible",
+        "pool": "replica",
+        "sql": "\n    SELECT i.id, i.\"userId\", i.\"nsfwLevel\", i.\"postId\", i.ingestion::text AS ingestion,\n      i.\"blockedFor\", NULL::boolean AS \"visibleSignedOut\"\n    FROM \"Image\" i\n    LEFT JOIN \"Post\" p ON p.id = i.\"postId\"\n    WHERE i.id = $1 AND ((i.id)::text NOT IN (SELECT listed.id FROM (\n    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id\n    FROM \"CsamReport\" lr\n    CROSS JOIN LATERAL jsonb_array_elements(\n      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END\n    ) le\n  ) listed\n  WHERE listed.id IS NOT NULL)) AND NOT COALESCE((\n    (\n    COALESCE((i.\"needsReview\" = 'csam' OR EXISTS (\n      SELECT 1 FROM unnest(string_to_array(i.\"blockedFor\", ',')) AS mw_reason(value)\n      WHERE lower(btrim(mw_reason.value)) = 'csam'\n    )), false)\n    OR EXISTS (\n      SELECT 1 FROM unnest(string_to_array(i.\"blockedFor\", ',')) AS mw_reason(value)\n      WHERE lower(btrim(mw_reason.value)) = 'csam'\n    )\n    OR (\n    EXISTS (\n      SELECT 1 FROM \"BlockedImage\" sb WHERE sb.hash = i.\"pHash\" AND sb.reason = 'CSAM'\n    )\n    OR EXISTS (\n      SELECT 1 FROM \"ScanLabelItem\" si\n      WHERE si.\"imageId\" = i.id AND (\n        false\n        OR EXISTS (\n          SELECT 1 FROM \"ScanLabelVote\" sv WHERE sv.\"itemId\" = si.id AND sv.reason = 'csam-realistic'\n        )\n      )\n    )\n  )\n  )\n    OR EXISTS (\n      SELECT 1 FROM \"Image\" mw WHERE mw.url = i.\"url\" AND mw.id <> i.id AND (\n    COALESCE((mw.\"needsReview\" = 'csam' OR EXISTS (\n      SELECT 1 FROM unnest(string_to_array(mw.\"blockedFor\", ',')) AS mw_reason(value)\n      WHERE lower(btrim(mw_reason.value)) = 'csam'\n    )), false)\n    OR EXISTS (\n      SELECT 1 FROM unnest(string_to_array(mw.\"blockedFor\", ',')) AS mw_reason(value)\n      WHERE lower(btrim(mw_reason.value)) = 'csam'\n    )\n    OR (\n    EXISTS (\n      SELECT 1 FROM \"BlockedImage\" sb WHERE sb.hash = mw.\"pHash\" AND sb.reason = 'CSAM'\n    )\n    OR EXISTS (\n      SELECT 1 FROM \"ScanLabelItem\" si\n      WHERE si.\"imageId\" = mw.id AND (\n        false\n        OR EXISTS (\n          SELECT 1 FROM \"ScanLabelVote\" sv WHERE sv.\"itemId\" = si.id AND sv.reason = 'csam-realistic'\n        )\n      )\n    )\n  )\n  )\n    )\n    OR (\n    EXISTS (SELECT 1 FROM \"Image\" rl_i WHERE rl_i.url = i.\"url\" AND rl_i.id = ANY(ARRAY(SELECT CASE WHEN rl_ids.id ~ '^[0-9]{1,18}$' THEN (rl_ids.id)::bigint END\n  FROM (SELECT listed.id FROM (\n    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id\n    FROM \"CsamReport\" lr\n    CROSS JOIN LATERAL jsonb_array_elements(\n      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END\n    ) le\n  ) listed\n  WHERE listed.id IS NOT NULL) rl_ids)))\n    OR EXISTS (\n      SELECT 1 FROM \"ImageCdnModeratorDelete\" rl_d\n      WHERE rl_d.url = i.\"url\" AND rl_d.\"imageId\" = ANY(ARRAY(SELECT CASE WHEN rl_ids.id ~ '^[0-9]{1,18}$' THEN (rl_ids.id)::bigint END\n  FROM (SELECT listed.id FROM (\n    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id\n    FROM \"CsamReport\" lr\n    CROSS JOIN LATERAL jsonb_array_elements(\n      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END\n    ) le\n  ) listed\n  WHERE listed.id IS NOT NULL) rl_ids))\n    )\n    OR EXISTS (\n      SELECT 1 FROM \"Image\" rl_p\n      -- ARRAY(...) is uncorrelated, so it is computed once per statement, not per outer row.\n      WHERE rl_p.url = i.\"url\" AND rl_p.\"pHash\" = ANY(ARRAY(\n        SELECT rl_x.\"pHash\" FROM \"Image\" rl_x\n        WHERE rl_x.id IN (SELECT CASE WHEN rl_ids.id ~ '^[0-9]{1,18}$' THEN (rl_ids.id)::bigint END\n  FROM (SELECT listed.id FROM (\n    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id\n    FROM \"CsamReport\" lr\n    CROSS JOIN LATERAL jsonb_array_elements(\n      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END\n    ) le\n  ) listed\n  WHERE listed.id IS NOT NULL) rl_ids) AND rl_x.\"pHash\" IS NOT NULL\n      ))\n    )\n  )\n    OR EXISTS (\n    SELECT 1 FROM \"ImageCdnModeratorDelete\" hd\n    WHERE hd.url = i.\"url\" AND hd.\"csamReview\"\n      AND NOT EXISTS (\n    SELECT 1 FROM \"CsamReport\" cc\n    WHERE (cc.\"userId\" = hd.\"userId\" OR cc.details ->> 'secondaryUserId' = (hd.\"userId\")::text)\n      AND cc.\"reportSentAt\" IS NOT NULL AND COALESCE((cc.details ->> 'evidenceVerifiedAt') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T', false)\n      AND cc.images @> jsonb_build_array(jsonb_build_object('id', hd.\"imageId\"))\n  )\n  )\n  ), true)\n  ",
+        "args": [
+          5200
+        ],
+        "rows": [
+          {
+            "id": 5200,
+            "userId": 620,
+            "nsfwLevel": 4,
+            "postId": 7200,
+            "ingestion": "Scanned",
+            "blockedFor": null,
+            "visibleSignedOut": null
+          }
+        ],
+        "nodeOnly": true
+      },
+      {
+        "name": "target",
+        "pool": "primary",
+        "sql": "select \"Image\".\"id\", \"Image\".\"userId\", \"Image\".\"postId\", \"Image\".\"type\", \"User\".\"username\" from \"Image\" left join \"User\" on \"User\".\"id\" = \"Image\".\"userId\" where \"Image\".\"id\" = $1",
+        "args": [
+          5200
+        ],
+        "rows": [
+          {
+            "id": 5200,
+            "userId": 620,
+            "postId": 7200,
+            "type": "image",
+            "username": "owner620"
+          }
+        ],
+        "nodeOnly": true
+      },
+      {
+        "name": "spaces",
+        "pool": "primary",
+        "sql": "select \"entityType\", \"mode\", \"price\", \"freeSlots\", \"settings\" from \"PlacementSpace\" where \"surface\" = $1 and ((\"entityType\" = $2 and \"entityId\" = $3) or (\"entityType\" = $4 and \"entityId\" = $5) or (\"entityType\" = $6 and \"entityId\" = $7))",
+        "args": [
+          "remixGallery",
+          "image",
+          5200,
+          "post",
+          7200,
+          "user",
+          620
+        ],
+        "rows": [
+          {
+            "entityType": "user",
+            "mode": "review",
+            "price": 900,
+            "freeSlots": null,
+            "settings": {
+              "contentRule": "any",
+              "other": 1
+            }
+          },
+          {
+            "entityType": "image",
+            "mode": "review",
+            "price": 330,
+            "freeSlots": null,
+            "settings": {}
+          },
+          {
+            "entityType": "post",
+            "mode": "off",
+            "price": null,
+            "freeSlots": 2,
+            "settings": null
+          }
+        ],
+        "nodeOnly": true
+      },
+      {
+        "name": "config",
+        "pool": "replica",
+        "sql": "select \"KeyValue\".\"key\", \"KeyValue\".\"value\" from \"KeyValue\" where \"KeyValue\".\"key\" = $1",
+        "args": [
+          "placement:config"
+        ],
+        "rows": [
+          {
+            "key": "placement:config",
+            "value": {
+              "declineFeeRates": {
+                "remixGallery": 0.29,
+                "sticker": 0.4
+              },
+              "priceCapTiersBySurface": {
+                "remixGallery": [
+                  {
+                    "minScore": 10000,
+                    "caps": {
+                      "free": 400,
+                      "bronze": 400,
+                      "silver": 500,
+                      "gold": 700
+                    }
+                  },
+                  {
+                    "minScore": 0,
+                    "caps": {
+                      "free": 50,
+                      "bronze": 60,
+                      "silver": 70,
+                      "gold": 80
+                    }
+                  }
+                ]
+              },
+              "approvalShares": {
+                "remixGallery": {
+                  "platform": 0.1
+                }
+              },
+              "expiryHours": {
+                "remixGallery": 72
+              }
+            }
+          }
+        ],
+        "nodeOnly": true
+      },
+      {
+        "name": "score",
+        "pool": "replica",
+        "sql": "select floor((meta -> 'scores' ->> 'total')::numeric)::int as \"score\" from \"User\" where \"id\" = $1",
+        "args": [
+          620
+        ],
+        "rows": [
+          {
+            "score": 12345
+          }
+        ],
+        "nodeOnly": true
+      },
+      {
+        "name": "subscriptions",
+        "pool": "primary",
+        "sql": "select \"s\".\"id\", \"s\".\"status\", \"s\".\"cancelAtPeriodEnd\", \"s\".\"cancelAt\", \"s\".\"canceledAt\", \"s\".\"currentPeriodStart\", \"s\".\"currentPeriodEnd\", \"s\".\"createdAt\", \"s\".\"endedAt\", \"s\".\"metadata\", \"s\".\"buzzType\", \"product\".\"id\" as \"productId\", \"product\".\"name\" as \"productName\", \"product\".\"description\" as \"productDescription\", \"product\".\"metadata\" as \"productMetadata\", \"product\".\"provider\" as \"productProvider\", \"product\".\"active\" as \"productActive\", \"price\".\"id\" as \"priceId\", \"price\".\"unitAmount\" as \"priceUnitAmount\", \"price\".\"interval\" as \"priceInterval\", \"price\".\"intervalCount\" as \"priceIntervalCount\", \"price\".\"currency\" as \"priceCurrency\", \"price\".\"active\" as \"priceActive\" from \"CustomerSubscription\" as \"s\" inner join \"Product\" as \"product\" on \"product\".\"id\" = \"s\".\"productId\" inner join \"Price\" as \"price\" on \"price\".\"id\" = \"s\".\"priceId\" where \"s\".\"userId\" = $1 and \"s\".\"status\" not in ($2, $3, $4, $5)",
+        "args": [
+          620,
+          "canceled",
+          "incomplete_expired",
+          "past_due",
+          "unpaid"
+        ],
+        "rows": [
+          {
+            "id": "sub_0",
+            "status": "active",
+            "cancelAtPeriodEnd": false,
+            "cancelAt": null,
+            "canceledAt": null,
+            "currentPeriodStart": "2026-11-01T00:00:00.000Z",
+            "currentPeriodEnd": "2026-12-01T00:00:00.000Z",
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "endedAt": null,
+            "metadata": {},
+            "buzzType": "yellow",
+            "productId": "prod_0",
+            "productName": "Membership",
+            "productDescription": null,
+            "productMetadata": {
+              "tier": "gold",
+              "monthlyBuzz": "5000",
+              "badgeType": "animated",
+              "rewardsMultiplier": 1.5
+            },
+            "productProvider": "Paddle",
+            "productActive": true,
+            "priceId": "price_0",
+            "priceUnitAmount": 1000,
+            "priceInterval": "month",
+            "priceIntervalCount": 1,
+            "priceCurrency": "USD",
+            "priceActive": true
+          },
+          {
+            "id": "sub_1",
+            "status": "incomplete",
+            "cancelAtPeriodEnd": false,
+            "cancelAt": null,
+            "canceledAt": null,
+            "currentPeriodStart": "2026-11-01T00:00:00.000Z",
+            "currentPeriodEnd": "2026-12-01T00:00:00.000Z",
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "endedAt": null,
+            "metadata": {},
+            "buzzType": "yellow",
+            "productId": "prod_1",
+            "productName": "Membership",
+            "productDescription": null,
+            "productMetadata": {
+              "tier": "silver"
+            },
+            "productProvider": "Paddle",
+            "productActive": true,
+            "priceId": "price_1",
+            "priceUnitAmount": 1000,
+            "priceInterval": "month",
+            "priceIntervalCount": 1,
+            "priceCurrency": "USD",
+            "priceActive": true
+          }
+        ],
+        "nodeOnly": true
+      },
+      {
+        "name": "hasEntries",
+        "pool": "replica",
+        "sql": "\n    SELECT EXISTS (\n      SELECT 1\n      FROM \"Placement\" pl\n      JOIN \"Image\" i ON i.id = (pl.data ->> 'imageId')::int\n      LEFT JOIN \"Post\" p ON p.id = i.\"postId\"\n      WHERE pl.surface = $1\n        AND pl.\"targetType\" = $2\n        AND pl.\"targetId\" = $3\n        AND pl.status = 'approved'\n        AND p.\"publishedAt\" IS NOT NULL\n        AND p.\"publishedAt\" < now()\n        AND p.\"availability\" != $4::\"Availability\"\n        AND i.ingestion = 'Scanned'\n        AND i.\"needsReview\" IS NULL\n        AND NOT i.\"tosViolation\"\n        AND NOT i.minor\n        AND NOT i.\"acceptableMinor\"\n        AND NOT i.poi\n        AND (i.\"nsfwLevel\" & $5) != 0\n        AND i.\"nsfwLevel\" != 0\n        AND ((i.\"nsfwLevel\" & $6) = 0 OR NOT i.\"modelRestricted\")\n        AND (\n          i.\"nsfwLevel\" <= $7\n          OR NOT EXISTS (\n            SELECT 1 FROM \"Image\" h WHERE h.id = $8 AND ((\"h\".minor OR \"h\".\"acceptableMinor\" OR \"h\".\"needsReview\" = 'minor') IS TRUE)\n          )\n        )\n        AND (\n          COALESCE(\n            (SELECT s.settings ->> 'contentRule' FROM \"PlacementSpace\" s\n              WHERE s.surface = $9 AND s.\"entityType\" = 'image'\n                AND s.\"entityId\" = $10),\n            (SELECT s.settings ->> 'contentRule' FROM \"PlacementSpace\" s\n              JOIN \"Image\" hp ON hp.id = $11\n              WHERE s.surface = $12 AND s.\"entityType\" = 'post'\n                AND s.\"entityId\" = hp.\"postId\"),\n            (SELECT s.settings ->> 'contentRule' FROM \"PlacementSpace\" s\n              JOIN \"Image\" hu ON hu.id = $13\n              WHERE s.surface = $14 AND s.\"entityType\" = 'user'\n                AND s.\"entityId\" = hu.\"userId\"),\n            $15\n          ) = 'any'\n          OR i.\"nsfwLevel\" <= (SELECT h.\"nsfwLevel\" FROM \"Image\" h WHERE h.id = $16)\n        )\n    ) AS \"exists\"\n  ",
+        "args": [
+          "remixGallery",
+          "image",
+          5200,
+          "Private",
+          31,
+          60,
+          2,
+          5200,
+          "remixGallery",
+          5200,
+          5200,
+          "remixGallery",
+          5200,
+          "remixGallery",
+          "atOrBelow",
+          5200
+        ],
+        "rows": [
+          {
+            "exists": true
+          }
+        ],
+        "nodeOnly": true
+      },
+      {
+        "name": "host",
+        "pool": "replica",
+        "sql": "\n    SELECT i.\"nsfwLevel\", ((\"i\".minor OR \"i\".\"acceptableMinor\" OR \"i\".\"needsReview\" = 'minor') IS TRUE) AS minor, ((\n    \"i\".\"needsReview\" IS NULL\n    AND (\n    \"i\".\"ingestion\" = $1::\"ImageIngestionStatus\"\n    OR (\n      \"i\".\"nsfwLevelLocked\" = TRUE\n      AND \"i\".\"ingestion\" NOT IN ($2::\"ImageIngestionStatus\", $3::\"ImageIngestionStatus\")\n      AND NOT (\n        \"i\".\"ingestion\" = $4::\"ImageIngestionStatus\"\n        AND (\n          COALESCE(\"i\".\"metadata\"->>'nsfwLevelReason', '') = $5\n          OR (\n  COALESCE(\"i\".\"scanJobs\"->'error'->>'failureClass', '') = $6\n  OR COALESCE(\"i\".\"scanJobs\"->'lastFailure'->>'failureClass', '') = $7\n  OR COALESCE(\"i\".\"scanJobs\"->'permanentFailure' = 'true'::jsonb, FALSE)\n)\n        )\n      )\n    )\n  )\n    AND NOT (\n    \"i\".\"ingestion\" = $8::\"ImageIngestionStatus\"\n    OR \"i\".\"nsfwLevel\" = $9\n    OR \"i\".\"blockedFor\" IS NOT NULL\n  )\n    AND NOT \"i\".\"tosViolation\"\n    AND \"i\".\"nsfwLevel\" != $10\n    AND ((i.\"nsfwLevel\" & $11) = 0 OR NOT i.\"modelRestricted\")\n  ) IS TRUE) AS showable\n    FROM \"Image\" i WHERE i.id = $12\n  ",
+        "args": [
+          "Scanned",
+          "Blocked",
+          "NotFound",
+          "Error",
+          "Knights Vote",
+          "permanent",
+          "permanent",
+          "Blocked",
+          32,
+          32,
+          60,
+          5200
+        ],
+        "rows": [
+          {
+            "nsfwLevel": 4,
+            "minor": false,
+            "showable": true
+          }
+        ],
+        "nodeOnly": true
+      },
+      {
+        "name": "reserved",
+        "pool": "replica",
+        "sql": "select count(*) as \"count\" from \"Placement\" where \"surface\" = $1 and \"targetType\" = $2 and \"targetId\" = $3 and \"free\" = $4 and \"status\" in ($5, $6)",
+        "args": [
+          "remixGallery",
+          "image",
+          5200,
+          true,
+          "pending",
+          "approved"
+        ],
+        "rows": [
+          {
+            "count": 2
+          }
+        ],
+        "nodeOnly": true
+      },
+      {
+        "name": "reservedTeam",
+        "pool": "replica",
+        "sql": "select count(*) as \"count\" from \"Placement\" where \"surface\" = $1 and \"targetType\" = $2 and \"targetId\" = $3 and \"free\" = $4 and \"status\" in ($5, $6) and \"data\"->>$7 = $8",
+        "args": [
+          "remixGallery",
+          "image",
+          5200,
+          true,
+          "pending",
+          "approved",
+          "waiver",
+          "team"
+        ],
+        "rows": [
+          {
+            "count": 1
+          }
+        ],
+        "nodeOnly": true
+      },
+      {
+        "name": "reservedEvent",
+        "pool": "replica",
+        "sql": "select count(*) as \"count\" from \"Placement\" where \"surface\" = $1 and \"targetType\" = $2 and \"targetId\" = $3 and \"free\" = $4 and \"status\" in ($5, $6) and \"data\"->>$7 = $8",
+        "args": [
+          "remixGallery",
+          "image",
+          5200,
+          true,
+          "pending",
+          "approved",
+          "waiver",
+          "event"
+        ],
+        "rows": [
+          {
+            "count": 0
+          }
+        ],
+        "nodeOnly": true
+      },
+      {
+        "name": "pending",
+        "pool": "replica",
+        "sql": "select \"Placement\".\"id\", \"Placement\".\"amount\", \"Placement\".\"free\", \"Placement\".\"data\", \"Placement\".\"createdAt\", \"Placement\".\"expiresAt\" from \"Placement\" where \"Placement\".\"surface\" = $1 and \"Placement\".\"targetType\" = $2 and \"Placement\".\"targetId\" = $3 and \"Placement\".\"placerId\" = $4 and \"Placement\".\"status\" = $5 order by \"Placement\".\"createdAt\" asc limit $6",
+        "args": [
+          "remixGallery",
+          "image",
+          5200,
+          9001,
+          "pending",
+          10
+        ],
+        "rows": [],
+        "nodeOnly": true
+      }
+    ],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"open\":true,\"hasEntries\":true,\"render\":true,\"price\":330,\"ownerId\":620,\"ownerUsername\":\"owner620\",\"ownerShare\":0.9,\"freeSlots\":2,\"freeSlotsRemaining\":1,\"declineFee\":95,\"pendingCount\":0,\"viewerPending\":[],\"maxSubmissionLevel\":16,\"acceptedMaxLevel\":null}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"open\\\":1,\\\"hasEntries\\\":1,\\\"render\\\":1,\\\"price\\\":2,\\\"ownerId\\\":3,\\\"ownerUsername\\\":4,\\\"ownerShare\\\":5,\\\"freeSlots\\\":6,\\\"freeSlotsRemaining\\\":7,\\\"declineFee\\\":8,\\\"pendingCount\\\":9,\\\"viewerPending\\\":10,\\\"maxSubmissionLevel\\\":11,\\\"acceptedMaxLevel\\\":12},true,330,620,\\\"owner620\\\",0.9,2,1,95,0,[],16,null]\"}}",
+    "goHandBack": "remix-gallery-moderator"
+  }
+}

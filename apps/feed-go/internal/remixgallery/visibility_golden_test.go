@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
@@ -20,7 +21,9 @@ import (
 // The visibility goldens (testdata/golden/remix-visibility; the server package's TestRemixVisibilityGolden
 // runs them through the public route) run here through ServeVisibility itself, so this package's own tests
 // cover the paths the route reaches: each statement is checked against Node's text, arguments and pool,
-// and the answer against Node's superjson bytes.
+// and the answer against Node's superjson bytes, or the hand-back against the fixture's (the hosts the
+// router's check refuses, and the owner). A moderator's fixture is the route's alone: it hands a moderator
+// back before ServeVisibility runs.
 
 type visStatement struct {
 	Name     string           `json:"name"`
@@ -34,29 +37,35 @@ type visStatement struct {
 type visFixture struct {
 	Name    string `json:"name"`
 	Request struct {
-		Input    string `json:"input"`
-		ViewerID *int   `json:"viewerId"`
+		Input     string `json:"input"`
+		ViewerID  *int   `json:"viewerId"`
+		Moderator bool   `json:"moderator"`
 	} `json:"request"`
-	Redis struct {
+	// BlockedBy is the viewer's cached blocked-by list (null: not cached).
+	BlockedBy *[]int `json:"blockedBy"`
+	Redis     struct {
 		Hosts map[string]struct {
 			Packed string `json:"packed"`
 		} `json:"hosts"`
 	} `json:"redis"`
 	Expect struct {
 		Level         int            `json:"level"`
+		Cap           int            `json:"cap"`
 		Statements    []visStatement `json:"statements"`
 		SuperjsonBody string         `json:"superjsonBody"`
+		GoHandBack    string         `json:"goHandBack"`
 	} `json:"expect"`
 }
 
 var visColumns = map[string][]string{
-	"target":  {"id", "userId", "postId", "type", "username"},
-	"spaces":  {"entityType", "mode", "price", "freeSlots", "settings"},
-	"config":  {"key", "value"},
-	"score":   {"score"},
-	"hosts":   {"hostId"},
-	"host":    {"nsfwLevel", "minor", "showable"},
-	"pending": {"id", "amount", "free", "data", "createdAt", "expiresAt"},
+	"hostVisible": {"id", "userId", "nsfwLevel", "postId", "ingestion", "blockedFor", "visibleSignedOut"},
+	"target":      {"id", "userId", "postId", "type", "username"},
+	"spaces":      {"entityType", "mode", "price", "freeSlots", "settings"},
+	"config":      {"key", "value"},
+	"score":       {"score"},
+	"hosts":       {"hostId"},
+	"host":        {"nsfwLevel", "minor", "showable"},
+	"pending":     {"id", "amount", "free", "data", "createdAt", "expiresAt"},
 	"subscriptions": {"id", "status", "cancelAtPeriodEnd", "cancelAt", "canceledAt", "currentPeriodStart",
 		"currentPeriodEnd", "createdAt", "endedAt", "metadata", "buzzType", "productId", "productName",
 		"productDescription", "productMetadata", "productProvider", "productActive", "priceId",
@@ -67,7 +76,7 @@ func visColumnsOf(name string) []string {
 	switch name {
 	case "hasEntries":
 		return []string{"exists"}
-	case "reserved", "reservedTeam", "reservedEvent":
+	case "reserved", "reservedTeam", "reservedEvent", "ownerPendingCount":
 		return []string{"count"}
 	}
 	return visColumns[name]
@@ -91,10 +100,11 @@ func TestServeVisibilityGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Positive control: the fixtures are there.
-	if len(paths) < 4 {
-		t.Fatalf("%d remix-visibility fixtures, want at least 4", len(paths))
+	// Positive control: the fixtures are there, the router's refusals among them.
+	if len(paths) < 11 {
+		t.Fatalf("%d remix-visibility fixtures, want at least 11", len(paths))
 	}
+	refused := 0
 	for _, p := range paths {
 		b, err := os.ReadFile(p) //nolint:gosec // G304: a fixture of this module's testdata
 		if err != nil {
@@ -103,6 +113,12 @@ func TestServeVisibilityGolden(t *testing.T) {
 		var fx visFixture
 		if err := json.Unmarshal(b, &fx); err != nil {
 			t.Fatalf("%s: %v", p, err)
+		}
+		if fx.Request.Moderator {
+			continue
+		}
+		if fx.Expect.GoHandBack == "remix-visibility-host-not-visible" {
+			refused++
 		}
 		t.Run(fx.Name, func(t *testing.T) {
 			var mu sync.Mutex
@@ -164,17 +180,24 @@ func TestServeVisibilityGolden(t *testing.T) {
 			if fx.Request.ViewerID != nil {
 				viewer = *fx.Request.ViewerID
 			}
-			d := &Deps{Replica: on("replica"), Primary: on("primary"), Hosts: &hydrate.PackedReader{Redis: rdb}}
-			v, err := ServeVisibility(context.Background(), d, VisibilityRequest{Input: in, Level: fx.Expect.Level, ViewerID: viewer})
-			if err != nil {
-				t.Fatalf("serve: %v", err)
-			}
-			body, err := superjson.Serialize(v)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := `{"result":{"data":` + string(body) + `}}`; got != fx.Expect.SuperjsonBody {
-				t.Errorf("body\n got %s\nwant %s", got, fx.Expect.SuperjsonBody)
+			d := &Deps{Replica: on("replica"), Primary: on("primary"), Hosts: &hydrate.PackedReader{Redis: rdb},
+				BlockedBy: fixtureBlockedBy{fx.BlockedBy}}
+			v, err := ServeVisibility(context.Background(), d, VisibilityRequest{Input: in, Level: fx.Expect.Level, ViewerID: viewer, Cap: fx.Expect.Cap})
+			if fx.Expect.GoHandBack != "" {
+				if got := fallback.Reason(err); got != fx.Expect.GoHandBack {
+					t.Errorf("hand-back %q (%v), want %q", got, err, fx.Expect.GoHandBack)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("serve: %v", err)
+				}
+				body, err := superjson.Serialize(v)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := `{"result":{"data":` + string(body) + `}}`; got != fx.Expect.SuperjsonBody {
+					t.Errorf("body\n got %s\nwant %s", got, fx.Expect.SuperjsonBody)
+				}
 			}
 			for _, st := range fx.Expect.Statements {
 				want := 1
@@ -187,4 +210,17 @@ func TestServeVisibilityGolden(t *testing.T) {
 			}
 		})
 	}
+	if refused < 4 {
+		t.Errorf("%d fixtures the router's host check refuses, want at least 4", refused)
+	}
+}
+
+// fixtureBlockedBy is a fixture's cached blocked-by list (nil: not cached).
+type fixtureBlockedBy struct{ ids *[]int }
+
+func (f fixtureBlockedBy) BlockedByUserIDs(context.Context, int) ([]int, bool, error) {
+	if f.ids == nil {
+		return nil, false, nil
+	}
+	return *f.ids, true, nil
 }
