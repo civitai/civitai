@@ -44,9 +44,29 @@ const rows = FILES.flatMap((file) =>
 
 describe('app writes refuse impersonation ahead of their rate limit', () => {
   it('finds the refused, rate-limited procedures', () => {
-    // An exact count, so a row that silently stops matching shows up. Adding a refused,
-    // rate-limited procedure raises it; a drop means the block split broke.
-    expect(rows.length).toBe(16);
+    // Named, not counted: a procedure that drops its limiter or refusal while another gains one
+    // would leave a count unchanged and its order unchecked. Add a new refused, rate-limited
+    // procedure here.
+    expect(rows.map((r) => r.id).sort()).toEqual(
+      [
+        'app-collaborators.router.ts initiateTransfer',
+        'app-collaborators.router.ts invite',
+        'app-hibernation.router.ts deleteMine',
+        'app-hibernation.router.ts getWakeSeed',
+        'app-listings.router.ts ingestAssetFromDataUri',
+        'app-listings.router.ts ingestAssetFromUrl',
+        'app-listings.router.ts persistAssetImage',
+        'app-listings.router.ts postReviewMessage',
+        'app-listings.router.ts republishOwnListing',
+        'app-listings.router.ts setListingVisibility',
+        'app-listings.router.ts setSourcePublic',
+        'app-listings.router.ts submitExternalListing',
+        'app-listings.router.ts submitListingRevision',
+        'app-listings.router.ts unpublishOwnListing',
+        'app-listings.router.ts updateListing',
+        'app-listings.router.ts updateRevisionDraft',
+      ].sort()
+    );
   });
 
   it.each(rows)('$id', ({ id, block }) => {
