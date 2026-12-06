@@ -554,3 +554,20 @@ describe('dev-tunnel procs — AppBlocksDevTunnel scope gate', () => {
     });
   });
 });
+
+describe('app repository credentials refuse an impersonated session', () => {
+  const REPO_REFUSED = "App repository access can't be granted while impersonating";
+  it.each([
+    ['getMyAppRepo', (c: Caller) => c.getMyAppRepo({ appBlockId: 'apb_dev' })],
+    ['getMyForgejoCloneInfo', (c: Caller) => c.getMyForgejoCloneInfo({ appBlockId: 'apb_dev' })],
+  ] as const)('%s: refused, while the user’s own session goes on', async (_name, call) => {
+    await expect(
+      call(blocksRouter.createCaller({ ...authedCtx(100, true), impersonatedBy: 7 } as never))
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: REPO_REFUSED });
+    // Control: without the impersonation the call reaches the next gate (Apps off in this ctx).
+    const error = await call(blocksRouter.createCaller(authedCtx(100, true) as never)).catch(
+      (e: unknown) => e
+    );
+    expect((error as { message?: string } | undefined)?.message).not.toBe(REPO_REFUSED);
+  });
+});
