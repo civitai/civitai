@@ -64,6 +64,7 @@ const MAX_VIDEO_SIDE = 4096;
 // The variant the site's image cards request for 2x screens (a 450 card's hi-DPI rung), so it is
 // usually already stored and the image cacher redirects to it without converting the original.
 // The smallest ladder rung at or above the model's 512x512 profile that the site requests.
+// Keep in sync with apps/moderator/src/lib/server/v3-lab/workflow.ts, which shares this cache entry.
 const EMBED_IMAGE_PARAMS = 'anim=false,width=800,optimized=true';
 const TERMINAL = new Set(['succeeded', 'failed', 'expired', 'canceled']);
 
