@@ -20,7 +20,6 @@ const SYS_KEY_LEDGER = [
   'clavata-policies',
   'client',
   'collection:random-seed',
-  'counters:chat-messages',
   'counters:email-verifications',
   'creator-program:bankable-snapshot',
   'creator-program:bankable-spent',

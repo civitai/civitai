@@ -277,12 +277,18 @@ const SITE_LIMITS_BEFORE: Record<string, string> = {
   'account.email-changes': '86400:2',
   'account.hidden-model-search': '60:30',
   'account.onboarding-profile': '3600:10',
+  'account.transaction-exports': '3600:60',
   'account.verification-emails': '3600:3',
+  'api.v1.creator-engagement': '60:30',
+  'api.v1.reads': '60:120',
+  'api.v1.verify': '60:30',
   'articles.reframes': '60:30',
   'articles.share-links': '3600:10',
   'articles.shared-reads': '60:30',
   'auto-label.daily-items': 'utc-day:1200',
   'challenges.daily': '86400:5',
+  'chat.messages-hourly': '3600:100',
+  'chat.messages-hourly-new-account': '3600:20',
   'comments.mutes-daily': '86400:300',
   'comments.mutes-hourly': '3600:60',
   'content.bandcamp-embeds': '3600:30',
@@ -304,6 +310,9 @@ const SITE_LIMITS_BEFORE: Record<string, string> = {
   'generation.boost-cost-reads': '60:120',
   'generation.model-download-status-reads': '60:60',
   'generation.model-residency-reads': '60:120',
+  'gifts.version-claims': '60:10',
+  'gifts.version-mints': '3600:20',
+  'gifts.version-removals': '3600:100',
   'hat-turf.actions': '60:60',
   'hat-turf.settings': '60:20',
   'images.acceptable-minor-updates': '3600:30',
@@ -311,6 +320,7 @@ const SITE_LIMITS_BEFORE: Record<string, string> = {
   'images.owner-minor-flags': '3600:30',
   'is-this-ai.watermark-checks': '600:10',
   'is-this-ai.watermark-status': '60:120',
+  'media.own-retracted-reads': '60:600',
   'merch.claim-attempts': '600:20',
   'models.gallery-hidden-users': '3600:100',
   'models.sfw-face-checks': '3600:300',
@@ -359,5 +369,14 @@ describe('site limits moved onto the registry', () => {
     const def = getUsageLimitDef(id);
     const window = def.window.type === 'rolling' ? def.window.seconds : def.window.type;
     expect(`${window}:${def.base}`).toBe(served);
+  });
+});
+
+describe('downloads.daily', () => {
+  // Switching it on is a `usage-limits` row, not a deploy.
+  it('ships disabled, at a base of 1000 a day', () => {
+    const def = getUsageLimitDef('downloads.daily');
+    expect(def).toMatchObject({ kind: 'product', disabled: true, base: 1000 });
+    expect(def.window).toEqual({ type: 'rolling', seconds: 86400 });
   });
 });

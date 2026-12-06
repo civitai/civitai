@@ -18,6 +18,7 @@ import { Tracker } from '~/server/clickhouse/client';
 import { dbWrite } from '~/server/db/client';
 import { sysRedis, REDIS_SYS_KEYS } from '~/server/redis/client';
 import { handleEndpointError } from '~/server/utils/endpoint-helpers';
+import { rateLimitMetaFor } from '~/server/utils/rate-limit-error';
 import {
   FULL_SCOPE_SESSION_REQUIRED,
   isFullScopeSession,
@@ -265,6 +266,7 @@ async function withinActorRateLimit(
     retryAfterSeconds: retryAfter,
     limit: limit.max,
     windowSeconds: limit.windowSeconds,
+    rateLimit: rateLimitMetaFor(Math.max(retryAfter, 1)),
   });
   return false;
 }

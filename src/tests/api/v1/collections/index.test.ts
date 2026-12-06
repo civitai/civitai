@@ -100,7 +100,8 @@ vi.mock('~/client-utils/edge-url', () => ({
   getEdgeUrl: (url: string) => `edge:${url}`,
 }));
 
-vi.mock('~/server/utils/endpoint-helpers', () => ({
+vi.mock('~/server/utils/endpoint-helpers', async (importOriginal) => ({
+  sendRestRateLimited: (await importOriginal<typeof EndpointHelpers>()).sendRestRateLimited,
   MixedAuthEndpoint: (handler: any) => (req: any, res: any) => handler(req, res, req.user),
   handleEndpointError: (res: any, e: any) => {
     if (e instanceof TRPCError) {
@@ -127,6 +128,17 @@ vi.mock('~/server/utils/region-blocking', () => ({
 
 import listHandler from '~/pages/api/v1/collections/index';
 import detailHandler from '~/pages/api/v1/collections/[id]';
+import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
+
+/** What `checkPublicApiRateLimit` answers for a caller over its limit. */
+const refusal = (retryAfterSeconds: number) => ({
+  allowed: false,
+  retryAfterSeconds,
+  rateLimit: {
+    retryAfterSeconds,
+    retryAt: new Date(Date.now() + retryAfterSeconds * 1000).toISOString(),
+  },
+});
 
 function createMocks({
   query = {},
@@ -279,7 +291,7 @@ describe('GET /api/v1/collections (list)', () => {
   });
 
   it('RATE LIMIT: 429 + Retry-After, no service call', async () => {
-    mockRateLimit.mockResolvedValue({ allowed: false, retryAfterSeconds: 30 });
+    mockRateLimit.mockResolvedValue(refusal(30));
     const { req, res } = createMocks({ query: {} });
 
     await listHandler(req, res);
@@ -287,7 +299,7 @@ describe('GET /api/v1/collections (list)', () => {
     expect(res._getStatusCode()).toBe(429);
     expect(res._getHeader('Retry-After')).toBe('30');
     // A 429 must NEVER be edge-cached (per-IP/per-user) — a cached public 429 would be served fleet-wide.
-    expect(res._getHeader('Cache-Control')).toBe('no-store');
+    expect(res._getHeader('Cache-Control')).toContain('no-store');
     expect(mockGetAllCollections).not.toHaveBeenCalled();
   });
 });
@@ -386,14 +398,14 @@ describe('GET /api/v1/collections/[id] (detail)', () => {
   });
 
   it('RATE LIMIT: 429 + Retry-After, no permission/service call', async () => {
-    mockRateLimit.mockResolvedValue({ allowed: false, retryAfterSeconds: 15 });
+    mockRateLimit.mockResolvedValue(refusal(15));
     const { req, res } = createMocks({ query: { id: '55' } });
 
     await detailHandler(req, res);
 
     expect(res._getStatusCode()).toBe(429);
     expect(res._getHeader('Retry-After')).toBe('15');
-    expect(res._getHeader('Cache-Control')).toBe('no-store');
+    expect(res._getHeader('Cache-Control')).toContain('no-store');
     expect(mockGetUserCollectionPermissionsById).not.toHaveBeenCalled();
   });
 });

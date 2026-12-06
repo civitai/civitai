@@ -69,9 +69,10 @@ export type UsageLimitDef = UsageLimitValues & {
   window: UsageLimitWindow;
   /**
    * Code-only: `first-day` applies only to accounts on the calendar day they signed up;
-   * `signed-out` only to a caller with no account.
+   * `new-account` only to accounts under `NEW_ACCOUNT_DAYS` old; `signed-out` only to a caller
+   * with no account.
    */
-  appliesTo?: 'first-day' | 'signed-out';
+  appliesTo?: 'first-day' | 'new-account' | 'signed-out';
   /**
    * Code-only: the one rate-limit bucket that counts this limit. `rateLimit()` counts every
    * procedure that uses the entry there, so `/api/v1/me/limits` can list the entry as a row read
@@ -101,6 +102,7 @@ export type UsageLimitDef = UsageLimitValues & {
 
 const HOUR = 60 * 60;
 const DAY = 24 * HOUR;
+export const NEW_ACCOUNT_DAYS = 7;
 const rolling = (seconds: number): UsageLimitWindow => ({ type: 'rolling', seconds });
 
 const multiplierWords: Record<number, string> = { 2: 'double', 3: 'triple' };
@@ -538,6 +540,11 @@ export function usageLimitApplies(
   if (values.disabled) return false;
   if (def.appliesTo === 'first-day')
     return !!subject.createdAt && isBetweenToday(subject.createdAt);
+  if (def.appliesTo === 'new-account')
+    return (
+      !!subject.createdAt &&
+      Date.now() - subject.createdAt.getTime() < NEW_ACCOUNT_DAYS * DAY * 1000
+    );
   if (def.appliesTo === 'signed-out') return subject.id == null;
   return true;
 }

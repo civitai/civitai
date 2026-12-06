@@ -57,6 +57,16 @@ import {
 import { createRealApiPair } from '~/server/utils/__tests__/real-api-response';
 import handler from '~/pages/api/v1/posts/[id]';
 
+/** What `checkPublicApiRateLimit` answers for a caller over its limit. */
+const refusal = (retryAfterSeconds: number) => ({
+  allowed: false,
+  retryAfterSeconds,
+  rateLimit: {
+    retryAfterSeconds,
+    retryAt: new Date(Date.now() + retryAfterSeconds * 1000).toISOString(),
+  },
+});
+
 const PUBLIC_CACHE = 'public, s-maxage=300, stale-while-revalidate=150';
 
 /** Drives the REAL `MixedAuthEndpoint`, so the cache headers it stamps are observable. */
@@ -281,7 +291,7 @@ describe('GET /api/v1/posts/[id]', () => {
     const { statusCode, header } = await call({ id: '55288' });
 
     expect(statusCode).toBe(503);
-    expect(header('Cache-Control')).toBe('no-store');
+    expect(header('Cache-Control')).toContain('no-store');
     expect(header('Retry-After')).toBe('2');
     expect(mockRunImageSearch).not.toHaveBeenCalled();
   });
@@ -305,7 +315,7 @@ describe('GET /api/v1/posts/[id]', () => {
 
     expect(statusCode).toBe(503);
     expect(body).toEqual({ error: 'Server busy, please retry shortly.' });
-    expect(header('Cache-Control')).toBe('no-store');
+    expect(header('Cache-Control')).toContain('no-store');
     expect(header('Retry-After')).toBe('2');
     expect(body).not.toHaveProperty('images');
     expect(release).toHaveBeenCalledTimes(1);
@@ -320,7 +330,7 @@ describe('GET /api/v1/posts/[id]', () => {
 
     expect(statusCode).toBe(503);
     expect(body).toEqual({ error: 'Server busy, please retry shortly.' });
-    expect(header('Cache-Control')).toBe('no-store');
+    expect(header('Cache-Control')).toContain('no-store');
     expect(header('Retry-After')).toBe('2');
     expect(mockAcquire).not.toHaveBeenCalled();
     expect(mockRunImageSearch).not.toHaveBeenCalled();
@@ -497,13 +507,13 @@ describe('GET /api/v1/posts/[id]', () => {
   });
 
   it('429s a rate-limited caller before looking anything up', async () => {
-    mockRateLimit.mockResolvedValue({ allowed: false, retryAfterSeconds: 7 });
+    mockRateLimit.mockResolvedValue(refusal(7));
 
     const { statusCode, header } = await call({ id: '55288' });
 
     expect(statusCode).toBe(429);
     expect(header('Retry-After')).toBe('7');
-    expect(header('Cache-Control')).toBe('no-store');
+    expect(header('Cache-Control')).toContain('no-store');
     expect(mockRateLimit).toHaveBeenCalledWith(expect.objectContaining({ family: 'posts' }));
     expect(mockGetPostDetail).not.toHaveBeenCalled();
   });

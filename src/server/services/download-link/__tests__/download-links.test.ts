@@ -1182,7 +1182,12 @@ describe('mint limits', () => {
       userItem(GENERATION_ONLY),
       userItem(PUBLIC_VERSION),
     ]);
-    expect(res.body.items[2]).toEqual({ ok: false, status: 429, error: 'rate-limited' });
+    expect(res.body.items[2]).toEqual({
+      ok: false,
+      status: 429,
+      error: 'rate-limited',
+      rateLimit: { retryAfterSeconds: expect.any(Number), retryAt: expect.any(String) },
+    });
   });
 
   it('never grants past the per-user limit across concurrent calls', async () => {

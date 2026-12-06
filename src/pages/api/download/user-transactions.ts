@@ -9,7 +9,9 @@ import {
   streamUserBuzzTransactionsCsv,
 } from '~/server/services/buzz.service';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
-import { AuthedEndpoint } from '~/server/utils/endpoint-helpers';
+import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
+import { AuthedEndpoint, sendRestRateLimited } from '~/server/utils/endpoint-helpers';
+import { usageLimitMeta } from '~/server/utils/rate-limit-error';
 import { logToAxiom } from '~/server/logging/client';
 import { TransactionType, buzzSpendTypes } from '~/shared/constants/buzz.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -22,8 +24,8 @@ export const config = {
 // the wrong direction: one month of the densest account is 575K rows while an
 // all-time export of a normal one is 288K, so charging per month would bill the
 // cheaper request 34x more and leave the expensive one effectively unlimited.
+// The hourly budget is `account.transaction-exports` in the usage-limit registry.
 const ROWS_PER_BUDGET_UNIT = 25_000;
-const EXPORT_BUDGET_PER_HOUR = 60;
 const RATE_LIMIT_WINDOW_SECONDS = 3600;
 
 const querySchema = z.object({
@@ -52,12 +54,12 @@ async function exportBudgetSpent(userId: number) {
   }
 }
 
-async function chargeExportBudget(userId: number, cost: number) {
+async function chargeExportBudget(userId: number, cost: number, budget: number) {
   const key = budgetKey(userId);
   try {
     // Checked before charging: incrementing first would bill a refused request
     // its full cost, so a user could be locked out having downloaded nothing.
-    if ((Number(await redis.get(key as never)) || 0) + cost > EXPORT_BUDGET_PER_HOUR) return false;
+    if ((Number(await redis.get(key as never)) || 0) + cost > budget) return false;
 
     const count = await redis.incrBy(key as never, cost);
     // The window must stay fixed: refreshing the TTL on every request would let
@@ -67,10 +69,31 @@ async function chargeExportBudget(userId: number, cost: number) {
     else if ((await redis.ttl(key as never)) < 0)
       await redis.expire(key as never, RATE_LIMIT_WINDOW_SECONDS);
 
-    return count <= EXPORT_BUDGET_PER_HOUR;
+    return count <= budget;
   } catch {
     return true;
   }
+}
+
+async function sendOverBudget(
+  res: NextApiResponse,
+  userId: number,
+  budget: number,
+  message: string
+) {
+  const [spent, ttl] = await Promise.all([
+    exportBudgetSpent(userId),
+    redis.ttl(budgetKey(userId) as never).catch(() => -1),
+  ]);
+  return sendRestRateLimited(
+    res,
+    message,
+    usageLimitMeta('account.transaction-exports', ttl > 0 ? ttl : RATE_LIMIT_WINDOW_SECONDS, {
+      limit: budget,
+      used: spent,
+      windowSeconds: RATE_LIMIT_WINDOW_SECONDS,
+    })
+  );
 }
 
 export default AuthedEndpoint(
@@ -112,15 +135,16 @@ export default AuthedEndpoint(
 
     // A browser-driven download can't show the user a server error, so the UI
     // probes first. The probe spends nothing and only predicts.
+    const { limit: budget } = await resolveUsageLimit('account.transaction-exports', undefined);
     if (req.query.probe) {
-      if ((await exportBudgetSpent(user.id)) + cost > EXPORT_BUDGET_PER_HOUR)
-        return res.status(429).json({ error: overBudget });
+      if ((await exportBudgetSpent(user.id)) + cost > budget)
+        return sendOverBudget(res, user.id, budget, overBudget);
 
       return res.status(200).json({ ok: true, rows });
     }
 
-    if (!(await chargeExportBudget(user.id, cost)))
-      return res.status(429).json({ error: overBudget });
+    if (!(await chargeExportBudget(user.id, cost, budget)))
+      return sendOverBudget(res, user.id, budget, overBudget);
 
     const filename = getTransactionExportFilename(input.data);
 

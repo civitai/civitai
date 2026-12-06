@@ -2,7 +2,9 @@ import { EventEmitter } from 'events';
 import { Writable } from 'stream';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { resetUsageLimitConfigCache } from '~/server/services/usage-limit-config.service';
 
 /**
  * `/api/retracted-media/own/[imageId]` around `getOwnRetractedMedia` (which images it serves is
@@ -19,6 +21,8 @@ vi.mock('~/utils/s3-utils', () => ({
   getImageUploadBackend: async () => ({ s3: {}, bucket: 'media', backend: 'backblaze' }),
   getGetUrlByKey,
 }));
+
+const rateLimit = vi.fn(async (_max: number) => ({ allowed, retryAfterSeconds: 3 }));
 
 const { ownRetractedMediaViewer, serveOwnRetractedMedia } = await import(
   '~/server/utils/own-retracted-media'
@@ -83,7 +87,7 @@ async function call(query: Record<string, string> = { imageId: '9' }, signIn?: S
       : viewer,
     heldFor,
     enabled: async () => enabled,
-    rateLimit: async () => ({ allowed, retryAfterSeconds: 3 }),
+    rateLimit,
     readMedia,
   });
   return res;
@@ -146,11 +150,32 @@ describe('serveOwnRetractedMedia', () => {
     const limited = await call();
     expect(limited.statusCode).toBe(429);
     expect(limited.headers['retry-after']).toBe('3');
+    expect(JSON.parse(limited.body)).toMatchObject({
+      error: 'Too many requests',
+      rateLimit: { id: 'media.own-retracted-reads', retryAfterSeconds: 3 },
+    });
     expect(readMedia).not.toHaveBeenCalled();
     allowed = true;
     readMedia.mockRejectedValueOnce(new Error('timeout'));
     expect((await call()).statusCode).toBe(503);
     expect(getGetUrlByKey).not.toHaveBeenCalled();
+  });
+
+  it('counts against the limit the usage-limits row sets', async () => {
+    await call();
+    expect(rateLimit).toHaveBeenLastCalledWith(600);
+
+    resetUsageLimitConfigCache();
+    dbMock.dbRead.keyValue.findUnique.mockResolvedValue({
+      value: { version: 1, limits: { 'media.own-retracted-reads': { base: 5 } } },
+    } as never);
+    try {
+      await call();
+      expect(rateLimit).toHaveBeenLastCalledWith(5);
+    } finally {
+      resetUsageLimitConfigCache();
+      dbMock.dbRead.keyValue.findUnique.mockResolvedValue(null);
+    }
   });
 
   it('answers a probe with eligibility alone', async () => {

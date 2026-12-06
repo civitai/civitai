@@ -1,9 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { prefixCacheKey } from '@civitai/redis';
-import {
-  RETRACTED_MEDIA_RATE_LIMIT,
-  retractedMediaOwnRateKey,
-} from '@civitai/shared/retracted-media';
+import { retractedMediaOwnRateKey } from '@civitai/shared/retracted-media';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import { getHeldLevelsByPost } from '~/server/services/model.service';
 import { getOwnRetractedMedia } from '~/server/services/retracted-media.service';
@@ -24,13 +21,10 @@ const endpoint = AuthedEndpoint(
     return serveOwnRetractedMedia(req, res, {
       viewer: ownRetractedMediaViewer(req, user, session),
       enabled: async () => !!(await features).ownerBlockedMedia,
-      rateLimit: () =>
-        checkFixedWindow(
-          prefixCacheKey(retractedMediaOwnRateKey(user.id)),
-          RETRACTED_MEDIA_RATE_LIMIT,
-          60,
-          { failOpen: false }
-        ),
+      rateLimit: (max) =>
+        checkFixedWindow(prefixCacheKey(retractedMediaOwnRateKey(user.id)), max, 60, {
+          failOpen: false,
+        }),
       readMedia: async (imageId) =>
         getOwnRetractedMedia(imageId, user.id, {
           shownReviewImageLevels: shownReviewImageLevelsFor({
