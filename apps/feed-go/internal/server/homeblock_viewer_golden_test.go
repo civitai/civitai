@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -65,8 +66,15 @@ func TestHomeBlockViewerGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(paths) < 3 {
-		t.Fatalf("%d viewer fixtures, want at least 3", len(paths))
+	if len(paths) < 5 {
+		t.Fatalf("%d viewer fixtures, want at least 5", len(paths))
+	}
+	// Positive control: the signed-in cases asked with the `authed: true` every signed-in browser's
+	// input carries (authedCacheBypassLink) are among them.
+	for _, name := range []string{"signed-in-ungated-authed", "user-collection-public-authed"} {
+		if !slices.Contains(paths, filepath.Join(homeBlockViewerGoldenDir, name+".json")) {
+			t.Fatalf("no %s fixture among %v", name, paths)
+		}
 	}
 	for _, p := range paths {
 		b, err := os.ReadFile(p) //nolint:gosec // G304: a fixture of this package's testdata

@@ -119,6 +119,19 @@
       "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
     },
     {
+      "endpoint": "check-notifications",
+      "path": "/api/trpc/user.checkNotifications?input=%7B%22json%22%3A%7B%22authed%22%3Atrue%7D%7D",
+      "requestHeaders": {
+        "cf-ipcountry": "GB"
+      },
+      "status": 451,
+      "headers": {
+        "content-type": "application/json",
+        "x-frame-options": "DENY"
+      },
+      "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
+    },
+    {
       "endpoint": "votable-tags",
       "path": "/api/trpc/tag.getVotableTags?input=%7B%22json%22%3A%7B%22id%22%3A1%2C%22type%22%3A%22image%22%7D%7D",
       "requestHeaders": {
@@ -134,6 +147,45 @@
     {
       "endpoint": "engaged-models",
       "path": "/api/trpc/user.getEngagedModelsByIds?input=%7B%22json%22%3A%7B%22modelIds%22%3A%5B1%5D%7D%7D",
+      "requestHeaders": {
+        "cf-ipcountry": "GB"
+      },
+      "status": 451,
+      "headers": {
+        "content-type": "application/json",
+        "x-frame-options": "DENY"
+      },
+      "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
+    },
+    {
+      "endpoint": "donation-goal",
+      "path": "/api/trpc/modelVersion.donationGoal?input=%7B%22json%22%3A%7B%22id%22%3A1%7D%7D",
+      "requestHeaders": {
+        "cf-ipcountry": "GB"
+      },
+      "status": 451,
+      "headers": {
+        "content-type": "application/json",
+        "x-frame-options": "DENY"
+      },
+      "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
+    },
+    {
+      "endpoint": "placement-space",
+      "path": "/api/trpc/placement.getSpace?input=%7B%22json%22%3A%7B%22surface%22%3A%22sticker%22%2C%22targetType%22%3A%22image%22%2C%22targetId%22%3A1%7D%7D",
+      "requestHeaders": {
+        "cf-ipcountry": "GB"
+      },
+      "status": 451,
+      "headers": {
+        "content-type": "application/json",
+        "x-frame-options": "DENY"
+      },
+      "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
+    },
+    {
+      "endpoint": "generation-data",
+      "path": "/api/trpc/image.getGenerationData?input=%7B%22json%22%3A%7B%22id%22%3A1%7D%7D",
       "requestHeaders": {
         "cf-ipcountry": "GB"
       },

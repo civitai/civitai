@@ -33,6 +33,7 @@ export const routes: ApiRoutes = {
   'collection/set-item-tag': () => import('~/server/api-routes/mod/collection/set-item-tag'),
   'comment/bulk-delete': () => import('~/server/api-routes/mod/comment/bulk-delete'),
   'comment/fp-visibility': () => import('~/server/api-routes/mod/comment/fp-visibility'),
+  'comment/move-thread': () => import('~/server/api-routes/mod/comment/move-thread'),
   'comment/remove-as-tos': () => import('~/server/api-routes/mod/comment/remove-as-tos'),
   'comment/restore-from-tos': () => import('~/server/api-routes/mod/comment/restore-from-tos'),
   'compute-tags': () => import('~/server/api-routes/mod/compute-tags'),

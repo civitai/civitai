@@ -1,10 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks';
 import { constants } from '~/server/common/constants';
+import { CRUCIBLE_JUDGE_SCORE_REQUIRED_MESSAGE } from '~/shared/constants/crucible.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
-const { cancelCrucibleHandler, setCrucibleStartingImagesHandler, updateCrucibleHandler } =
-  await import('~/server/controllers/crucible.controller');
+const {
+  cancelCrucibleHandler,
+  dismissJudgingPairHandler,
+  getJudgeEligibilityHandler,
+  getJudgingPairHandler,
+  setCrucibleStartingImagesHandler,
+  submitVoteHandler,
+  updateCrucibleHandler,
+} = await import('~/server/controllers/crucible.controller');
 
 // The system account's scoped key keeps isModerator on ctx.user (withModeratorRightsFor), but a
 // moderator's rights come only with a session or a full-scope key (civitai/civitai#9410, #11664).
@@ -74,5 +82,44 @@ describe("crucible handlers on the system account's scoped key", () => {
       cancelCrucibleHandler({ input: { id: 7 }, ctx: ctx(credential) } as never);
     await expect(cancel(scopedKey)).rejects.toThrow('Only moderators can cancel');
     await expect(cancel({})).resolves.toMatchObject({ failedRefunds: [] });
+  });
+});
+
+describe("crucible judging on the system account's scoped key, with no creator score", () => {
+  beforeEach(() => dbMock.dbRead.user.findUnique.mockResolvedValue({ meta: {} }));
+
+  it('is not told it can judge; a session is', async () => {
+    const eligibility = (credential: object) =>
+      getJudgeEligibilityHandler({ ctx: ctx(credential) });
+    await expect(eligibility(scopedKey)).resolves.toMatchObject({ canJudge: false });
+    await expect(eligibility({})).resolves.toMatchObject({ canJudge: true });
+  });
+
+  it.each([
+    [
+      'serving a pair',
+      () => getJudgingPairHandler({ input: { crucibleId: 7 }, ctx: ctx(scopedKey) } as never),
+    ],
+    [
+      'a vote',
+      () =>
+        submitVoteHandler({
+          input: { crucibleId: 7, winnerEntryId: 1, loserEntryId: 2 },
+          ctx: ctx(scopedKey),
+        } as never),
+    ],
+    [
+      "Don't show again",
+      () =>
+        dismissJudgingPairHandler({
+          input: { crucibleId: 7, entryIds: [1, 2] },
+          ctx: ctx(scopedKey),
+        } as never),
+    ],
+  ])('refuses %s', async (_, judge) => {
+    await expect(judge()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: CRUCIBLE_JUDGE_SCORE_REQUIRED_MESSAGE,
+    });
   });
 });

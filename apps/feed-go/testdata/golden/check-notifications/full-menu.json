@@ -1,0 +1,188 @@
+{
+  "name": "full-menu",
+  "viewer": {
+    "id": 4140901
+  },
+  "features": {
+    "mysteryBox": true,
+    "userMenuV2": true,
+    "canViewNsfw": true
+  },
+  "request": {
+    "host": "red.example.test",
+    "headers": {
+      "cf-ipcountry": "US"
+    },
+    "input": "{\"json\":{\"authed\":true}}"
+  },
+  "levels": 31,
+  "notifications": {
+    "body": "{\"userId\":4140901,\"unread\":true}",
+    "attempts": [
+      {
+        "status": 200,
+        "body": "[{\"category\":\"Comment\",\"count\":\"4\"},{\"category\":\"Update\",\"count\":2,\"floor\":true}]"
+      }
+    ],
+    "used": 1
+  },
+  "prisma": {
+    "keyValue": {
+      "args": {
+        "where": {
+          "key": "mysteryBox:blockedRegions"
+        },
+        "select": {
+          "value": true
+        }
+      },
+      "row": null
+    },
+    "itemDefinition": {
+      "ids": [
+        4140011,
+        4140012
+      ],
+      "rows": [
+        {
+          "id": 4140011,
+          "params": {
+            "emptyRule": "keep"
+          }
+        },
+        {
+          "id": 4140012,
+          "params": {}
+        }
+      ]
+    }
+  },
+  "statements": [
+    {
+      "name": "held",
+      "sql": "select \"Item\".\"itemDefinitionId\", count(*)::int as \"count\" from \"Item\" inner join \"ItemDefinition\" on \"ItemDefinition\".\"id\" = \"Item\".\"itemDefinitionId\" where \"Item\".\"holderType\" = $1 and \"Item\".\"holderId\" = $2 and \"ItemDefinition\".\"type\" = $3 and \"ItemDefinition\".\"status\" in ($4, $5) group by \"Item\".\"itemDefinitionId\"",
+      "args": [
+        "user",
+        4140901,
+        "box",
+        "published",
+        "archived"
+      ],
+      "columns": [
+        "itemDefinitionId",
+        "count"
+      ],
+      "rows": [
+        [
+          4140011,
+          2
+        ],
+        [
+          4140012,
+          1
+        ]
+      ]
+    },
+    {
+      "name": "prizes",
+      "sql": "select count(*)::int as \"count\" from \"Prize\" where \"Prize\".\"userId\" = $1 and \"Prize\".\"claimedAt\" is null and \"Prize\".\"voidedAt\" is null",
+      "args": [
+        4140901
+      ],
+      "columns": [
+        "count"
+      ],
+      "rows": [
+        [
+          2
+        ]
+      ]
+    },
+    {
+      "name": "placements",
+      "sql": "select \"surface\", count(*) as \"count\" from \"Placement\" where \"ownerId\" = $1 and \"status\" = $2 group by \"surface\"",
+      "args": [
+        4140901,
+        "pending"
+      ],
+      "columns": [
+        "surface",
+        "count"
+      ],
+      "rows": [
+        [
+          "sticker",
+          3
+        ],
+        [
+          "remixGallery",
+          1
+        ]
+      ]
+    },
+    {
+      "name": "reviews",
+      "sql": "\n    SELECT ci.\"collectionId\", count(*)::int AS pending\n    FROM \"CollectionItem\" ci\n    WHERE ci.\"status\" = $1::\"CollectionItemStatus\"\n      AND ci.\"collectionId\" IN (\n        SELECT c.\"id\" FROM \"Collection\" c WHERE c.\"userId\" = $2\n        UNION\n        SELECT cc.\"collectionId\" FROM \"CollectionContributor\" cc\n         WHERE cc.\"userId\" = $3\n           AND $4::\"CollectionContributorPermission\"\n               = ANY(cc.\"permissions\")\n      )\n      AND (CASE\n  WHEN ci.\"modelId\" IS NOT NULL THEN EXISTS (\n    SELECT 1 FROM \"ModelMetric\" rv_mm\n    WHERE rv_mm.\"modelId\" = ci.\"modelId\"\n      AND rv_mm.\"status\" = $5::\"ModelStatus\"\n      AND (rv_mm.\"nsfwLevel\" & $6) != 0\n      AND (rv_mm.\"mode\" IS NULL OR rv_mm.\"mode\" NOT IN (\n        $7::\"ModelModifier\", $8::\"ModelModifier\"\n      ))\n      AND rv_mm.\"availability\" != 'Private'::\"Availability\"\n  )\n  WHEN ci.\"postId\" IS NOT NULL THEN EXISTS (\n    SELECT 1 FROM \"Post\" rv_p\n    WHERE rv_p.id = ci.\"postId\"\n      AND rv_p.\"publishedAt\" <= now()\n      AND rv_p.\"availability\" != 'Private'::\"Availability\"\n      AND (rv_p.\"nsfwLevel\" & $9) != 0\n  )\n  WHEN ci.\"imageId\" IS NOT NULL THEN EXISTS (\n    SELECT 1 FROM \"Image\" rv_i\n    JOIN \"Post\" rv_ip ON rv_ip.id = rv_i.\"postId\"\n    WHERE rv_i.id = ci.\"imageId\"\n      AND ((rv_i.\"nsfwLevel\" & $10) != 0 OR rv_i.\"nsfwLevel\" = 0)\n      AND ((rv_i.\"nsfwLevel\" & $11) = 0 OR NOT rv_i.\"modelRestricted\")\n      AND (rv_i.\"nsfwLevel\" = 0 OR (\n    \"rv_i\".\"ingestion\" = $12::\"ImageIngestionStatus\"\n    OR (\n      \"rv_i\".\"nsfwLevelLocked\" = TRUE\n      AND \"rv_i\".\"ingestion\" NOT IN ($13::\"ImageIngestionStatus\",$14::\"ImageIngestionStatus\")\n      AND NOT (\n        \"rv_i\".\"ingestion\" = $15::\"ImageIngestionStatus\"\n        AND (\n          COALESCE(\"rv_i\".\"metadata\"->>'nsfwLevelReason', '') = $16\n          OR (\n  COALESCE(\"rv_i\".\"scanJobs\"->'error'->>'failureClass', '') = $17\n  OR COALESCE(\"rv_i\".\"scanJobs\"->'lastFailure'->>'failureClass', '') = $18\n  OR COALESCE(\"rv_i\".\"scanJobs\"->'permanentFailure' = 'true'::jsonb, FALSE)\n)\n        )\n      )\n    )\n  ))\n      AND rv_i.\"needsReview\" IS NULL\n      AND ((rv_i.\"nsfwLevel\" != 0 AND NOT rv_i.\"acceptableMinor\") OR ci.\"addedById\" = rv_i.\"userId\")\n      AND rv_i.\"ingestion\" != 'Blocked'::\"ImageIngestionStatus\"\n      AND rv_i.\"blockedFor\" IS NULL\n      AND rv_ip.\"availability\" != 'Private'::\"Availability\"\n      AND rv_ip.\"publishedAt\" <= now()\n      AND rv_ip.\"metadata\"->>'unpublishedAt' IS NULL\n      AND (NOT ((COALESCE(rv_i.\"minor\", FALSE)) AND (rv_i.\"nsfwLevel\" IS NULL OR rv_i.\"nsfwLevel\" = 0 OR rv_i.\"nsfwLevel\" >= $19)) OR rv_i.\"userId\" = $20) AND (rv_i.\"minor\" != TRUE OR rv_i.\"userId\" = $21) AND (rv_i.\"poi\" != TRUE OR rv_ip.\"userId\" = $22) AND (NOT EXISTS (\n      SELECT 1 FROM \"TagsOnImageDetails\" rv_toi\n      WHERE rv_toi.\"imageId\" = rv_i.id\n        AND rv_toi.\"tagId\" IN ($23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36)\n        AND rv_toi.\"disabled\" = FALSE\n    ) OR rv_i.\"userId\" = $37)\n  )\n  WHEN ci.\"articleId\" IS NOT NULL THEN EXISTS (\n    SELECT 1 FROM \"Article\" rv_a\n    WHERE rv_a.id = ci.\"articleId\"\n      AND rv_a.\"status\" = $38::\"ArticleStatus\"\n      AND rv_a.\"publishedAt\" IS NOT NULL\n      AND rv_a.\"ingestion\" = 'Scanned'::\"ArticleIngestionStatus\"\n      AND rv_a.\"availability\" != 'Private'::\"Availability\"\n      AND (rv_a.\"nsfwLevel\" & $39) != 0\n  )\n  ELSE false\nEND)\n    GROUP BY ci.\"collectionId\"\n  ",
+      "args": [
+        "REVIEW",
+        4140901,
+        4140901,
+        "MANAGE",
+        "Published",
+        31,
+        "Archived",
+        "TakenDown",
+        31,
+        31,
+        60,
+        "Scanned",
+        "Blocked",
+        "NotFound",
+        "Error",
+        "Knights Vote",
+        "permanent",
+        "permanent",
+        4,
+        4140901,
+        4140901,
+        4140901,
+        5161,
+        5162,
+        5188,
+        5249,
+        130818,
+        130820,
+        133182,
+        130401,
+        110980,
+        5351,
+        306619,
+        154326,
+        161829,
+        163032,
+        4140901,
+        "Published",
+        31
+      ],
+      "columns": [
+        "collectionId",
+        "pending"
+      ],
+      "rows": [
+        [
+          4140501,
+          4
+        ],
+        [
+          4140502,
+          1
+        ]
+      ]
+    }
+  ],
+  "expect": {
+    "degraded": [],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"all\":6,\"comment\":4,\"update\":2,\"unreadCountsAreFloors\":1,\"pendingPlacements\":4,\"pendingStickerPlacements\":3,\"pendingRemixSubmissions\":1,\"pendingCollectionReviews\":5,\"unopenedBoxes\":3,\"unclaimedPrizes\":2}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"all\\\":1,\\\"comment\\\":2,\\\"update\\\":3,\\\"unreadCountsAreFloors\\\":4,\\\"pendingPlacements\\\":2,\\\"pendingStickerPlacements\\\":5,\\\"pendingRemixSubmissions\\\":4,\\\"pendingCollectionReviews\\\":6,\\\"unopenedBoxes\\\":5,\\\"unclaimedPrizes\\\":3},6,4,2,1,3,5]\"}}"
+  }
+}

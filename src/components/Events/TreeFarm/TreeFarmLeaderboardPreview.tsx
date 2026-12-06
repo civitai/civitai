@@ -95,20 +95,22 @@ export function TreeFarmFullBoards({ signedIn, limit }: { signedIn: boolean; lim
 function BoardSwitch({ on }: { on: boolean }) {
   const { mutate, isPending } = useSetCheerOptIn();
   return (
-    <Switch
-      label="Show me the celebration board"
-      description={
-        on
-          ? "You're on it. Turn off to hide the board and your name."
-          : "You'll be listed too. Turn it off anytime."
-      }
-      checked={on}
-      disabled={isPending}
-      onChange={(e) => mutate({ optIn: e.currentTarget.checked })}
-      labelPosition="left"
-      classNames={{ body: 'justify-between' }}
-      data-testid="celebration-opt-in"
-    />
+    <div className="self-start rounded-xl border border-solid border-white/15 bg-black/25 px-3 py-2.5">
+      <Switch
+        label="Show me the celebration board"
+        description={
+          on
+            ? "You're on it. Turn off to hide the board and your name."
+            : "You'll be listed too. Turn it off anytime."
+        }
+        checked={on}
+        disabled={isPending}
+        onChange={(e) => mutate({ optIn: e.currentTarget.checked })}
+        labelPosition="left"
+        classNames={{ body: 'items-center gap-3' }}
+        data-testid="celebration-opt-in"
+      />
+    </div>
   );
 }
 
@@ -117,8 +119,14 @@ function Invitation({ signedIn }: { signedIn: boolean }) {
   return (
     <>
       {TREE_FARM_CELEBRATION_ART && (
-        <div className="relative -mx-4 -mt-4">
-          <EdgeMedia src={TREE_FARM_CELEBRATION_ART} width={1200} alt="" className="w-full" />
+        <div className="relative -mx-4 -mt-4 h-48 overflow-hidden @md:h-64">
+          {/* 70% down, not centre: the characters sit below the middle of the art. */}
+          <EdgeMedia
+            src={TREE_FARM_CELEBRATION_ART}
+            width={1200}
+            alt=""
+            className="size-full object-cover object-[50%_70%]"
+          />
           <span className="absolute left-3 top-3 rounded-full bg-black/60 px-2.5 py-0.5 text-xs font-bold text-white">
             Hidden until you join
           </span>

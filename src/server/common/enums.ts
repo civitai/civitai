@@ -138,6 +138,7 @@ export enum CosmeticShopSort {
 }
 
 export enum SignalMessages {
+  SiteStatusUpdate = 'site-status:update',
   BuzzUpdate = 'buzz:update',
   ImageGenStatusUpdate = 'image-gen:status-update',
   TrainingUpdate = 'training:update',
@@ -467,6 +468,7 @@ export enum SignalTopic {
   EventPoints = 'event-points', // with :event:hat:topicId, :event:owner:topicId, or :event:teams
   TreeFarm = 'tree-farm', // with :event:line, or :event:line:topicId before launch
   ContestScore = 'contest-score', // with :collectionId
+  SiteStatus = 'site-status',
 }
 
 export enum NewOrderImageRatingStatus {

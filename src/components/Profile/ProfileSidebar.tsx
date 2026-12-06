@@ -320,7 +320,12 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   });
 
   const avatar = (
-    <ProfileSidebarAvatar user={avatarUser} avatarSize={avatarSize} size={sizeOpts.username} />
+    <ProfileSidebarAvatar
+      user={avatarUser}
+      avatarSize={avatarSize}
+      size={sizeOpts.username}
+      modPictureLink
+    />
   );
   const rankBadge = <RankBadge rank={user.rank} size={sizeOpts.rankBadge} withTitle />;
   const identity = (

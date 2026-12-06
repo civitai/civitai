@@ -30,6 +30,8 @@ import {
 } from '~/shared/constants/browsingLevel.constants';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
+import { RoutedDialogLink } from '~/components/Dialog/RoutedDialogLink';
+import { modPictureIdOf } from '~/components/UserAvatar/mod-picture-link';
 import { useViewerBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import {
@@ -98,6 +100,7 @@ export function UserAvatarBase({
   withOverlay = false,
   renderHoverCard,
   withShowcaseHat = false,
+  modPictureLink = false,
   className,
 }: UserAvatarBaseProps) {
   const theme = useMantineTheme();
@@ -158,6 +161,7 @@ export function UserAvatarBase({
   // as no picture so we fall back to user.image below instead of rendering a broken img.
   const hasValidProfilePicture = !!image?.id && !isBlobUrl(image?.url);
   const decoration = withDecorations ? shownDecorationFrame(avatarUser) : undefined;
+  const modPictureId = modPictureIdOf({ modPictureLink, viewer: currentUser, user: avatarUser });
 
   const showcaseHat =
     withShowcaseHat && !userDeleted ? (avatarUser as ShowcaseUser).showcaseHat : undefined;
@@ -179,7 +183,7 @@ export function UserAvatarBase({
       wrap="nowrap"
     >
       {includeAvatar && (
-        <UserProfileLink user={avatarUser} linkToProfile={linkToProfile}>
+        <AvatarLink user={avatarUser} linkToProfile={linkToProfile} modPictureId={modPictureId}>
           <Indicator
             {...indicatorProps}
             position="bottom-end"
@@ -249,7 +253,7 @@ export function UserAvatarBase({
               </Avatar>
             )}
           </Indicator>
-        </UserProfileLink>
+        </AvatarLink>
       )}
       {withUsername || subText ? (
         <Stack gap={0} align="flex-start">
@@ -316,8 +320,27 @@ export type UserAvatarBaseProps = {
    * feed bylines stay clean. Not a size rule: comment avatars are smaller than some bylines.
    */
   withShowcaseHat?: boolean;
+  /** Moderators only: the avatar opens the profile picture in image detail instead of the profile. */
+  modPictureLink?: boolean;
   className?: string;
 };
+
+function AvatarLink({
+  modPictureId,
+  ...props
+}: React.ComponentProps<typeof UserProfileLink> & { modPictureId?: number }) {
+  if (!modPictureId) return <UserProfileLink {...props} />;
+  return (
+    <RoutedDialogLink
+      name="imageDetail"
+      state={{ imageId: modPictureId }}
+      onClick={(e) => e.stopPropagation()}
+      aria-label="Open profile picture"
+    >
+      {props.children}
+    </RoutedDialogLink>
+  );
+}
 
 export const UserProfileLink = ({
   children,
