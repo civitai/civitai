@@ -3,7 +3,7 @@ import type { Selectable } from 'kysely';
 import sanitize from 'sanitize-html';
 import { env as clientEnv } from '~/env/client';
 import { isMinorMatureImage } from '~/server/common/image-visibility';
-import { isCivitaiImageHost } from '~/server/schema/blocks/civitai-image-url';
+import { CIVITAI_IMAGE_HOSTS, isCivitaiImageHost } from '~/server/schema/blocks/civitai-image-url';
 import { keysIn, uuidsIn } from '~/server/services/image-url-ownership';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { isRatingWithinCap } from '~/shared/utils/rating-cap';
@@ -270,6 +270,24 @@ function siteMediumKeptIn(siteKeep: ReadonlySet<string> | undefined) {
     const uuid = extractCloudflareUuid(src);
     return !!uuid && siteKept(uuid);
   };
+}
+
+/**
+ * The uuid, lower-cased, that alone says which image one `img` or `edge-media` shows: an
+ * `edge-media` url that is a bare uuid, or the plain `servedUuid` of a source on an image CDN host.
+ * Undefined for any other source (an absolute `edge-media` url is fetched as written), which only
+ * its exact spelling identifies.
+ */
+export function servedMediumKey(tag: string, src: string) {
+  if (tag === 'edge-media' && isUUID(src)) return src.toLowerCase();
+  if (tag !== 'img' && tag !== 'edge-media') return undefined;
+  const url = siteImageUrl(src);
+  if (!url || !isImageCdnHost(url.hostname.toLowerCase())) return undefined;
+  return servedUuid(url);
+}
+
+function isImageCdnHost(host: string) {
+  return CIVITAI_IMAGE_HOSTS.some((h) => host === `image.${h}`) || host === configuredImageHost();
 }
 
 /** The uuid-shaped keys a url names, lower-cased, read as `keysIn` reads them. */
