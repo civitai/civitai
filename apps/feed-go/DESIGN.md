@@ -3420,7 +3420,7 @@ read would see. Serving needs a Go-first miss measurement and Go-side miss filli
 
 | Area | Ported | Falls back (reason) |
 |---|---|---|
-| Input | every sort but Recently Added; `period` / `periodMode`; `limit`; the keyset cursor; `types`, `checkpointType`, `baseModels`, `tag` / `tagname`, `username` / `user`, `fileFormats`, `fromPlatform`, `earlyAccess`, `paidAccess`, `onSale`, `archived`, the licensing filters, `excludedTagIds`, `excludedUserIds`, `disablePoi`, `disableMinor`, `collectionId` with `collectionTagId` (§15.2.1); Hot with a base-model filter (the official-checkpoint pin, §15.2.2); `ids` and `followed`, each only behind its own switch (§15.2.4); `newCreators` (§15.2.8) and `publishedFrom` / `publishedTo` (§15.2.9), each only behind its own switch; a text `query`, `hidden` and Recently Added beside a collection, each only behind its own switch (§15.2.10–§15.2.12); `supportsGeneration`, `isFeatured`, `availability` and keys outside the schema, each only behind its own switch (§15.2.14–§15.2.16, §15.2.18); `page`'s 400 behind its switch (§15.2.17); the price range (`priceMin` / `priceMax`) behind its switch (§15.2.23) | `query` (Meilisearch) and `hidden` with their switches off (§15.2.10, §15.2.11), `followed` and `ids` with their switches off (§15.2.4), `newCreators` with its switch off (§15.2.8), `modelVersionIds`, `status`, `needsReview`, `pending` with its switch off (§15.2.19), `supportsGeneration`, `isFeatured`, `availability` with their switches off (§15.2.14–§15.2.16), `publishedFrom` / `publishedTo` with their switch off (§15.2.9), `poiOnly` / `minorOnly`, `page` (any value; answered with its switch on where it is the only issue, §15.2.17), `priceMin` / `priceMax` with their switch off (§15.2.23) (`input-<key>`); with the price switch on, a bound the schema refuses (`input-price-invalid`) or a string spelling not read (`input-price-unread`); with the published-range switch on, a range getModelsRaw refuses (`input-published-range`) or a day the schema refuses (`input-invalid`); with the `newCreators` switch on, a board entry Node would rebuild or refresh (`new-creators-miss`, `new-creators-stale`, `new-creators-read-failed`); `hidePaid` true with its switch off, the default (`input-hidePaid`, §15.2.7); Recently Added without a collection, or beside one with its switch off (`model-sort-recently-added`, §15.2.12); with the text-search switch on, no search host or a refused call (`input-query`) or a failed one (`model-query-search-failed`); a `collectionId` or `collectionTagId` that is not an int4 integer (`model-collection-id`; not a number, `null` included, is `input-invalid`); a cursor Node answers with a 400, or a date token not in Postgres' CONCAT form (`model-cursor`); `ids` present at all, `[]` and `""` included, with its switch off (`input-ids`); with it on, an id JS `Number` does not read as an int4 integer (`model-ids`) |
+| Input | every sort but Recently Added; `period` / `periodMode`; `limit`; the keyset cursor; `types`, `checkpointType`, `baseModels`, `tag` / `tagname`, `username` / `user`, `fileFormats`, `fromPlatform`, `earlyAccess`, `paidAccess`, `onSale`, `archived`, the licensing filters, `excludedTagIds`, `excludedUserIds`, `disablePoi`, `disableMinor`, `collectionId` with `collectionTagId` (§15.2.1); Hot with a base-model filter (the official-checkpoint pin, §15.2.2); `ids` and `followed`, each only behind its own switch (§15.2.4); `newCreators` (§15.2.8) and `publishedFrom` / `publishedTo` (§15.2.9), each only behind its own switch; a text `query`, `hidden` and Recently Added beside a collection, each only behind its own switch (§15.2.10–§15.2.12); `supportsGeneration`, `isFeatured`, `availability` and keys outside the schema, each only behind its own switch (§15.2.14–§15.2.16, §15.2.18); `page`'s 400 behind its switch (§15.2.17); the price range (`priceMin` / `priceMax`) behind its switch (§15.2.23); `downloadable` behind its switch (§15.2.25) | `query` (Meilisearch) and `hidden` with their switches off (§15.2.10, §15.2.11), `followed` and `ids` with their switches off (§15.2.4), `newCreators` with its switch off (§15.2.8), `modelVersionIds`, `status`, `needsReview`, `pending` with its switch off (§15.2.19), `supportsGeneration`, `isFeatured`, `availability` with their switches off (§15.2.14–§15.2.16), `publishedFrom` / `publishedTo` with their switch off (§15.2.9), `poiOnly` / `minorOnly`, `page` (any value; answered with its switch on where it is the only issue, §15.2.17), `priceMin` / `priceMax` with their switch off (§15.2.23), a truthy `downloadable` with its switch off (§15.2.25) (`input-<key>`); with the downloadable switch on, a value `booleanString` refuses (`input-invalid`); with the price switch on, a bound the schema refuses (`input-price-invalid`) or a string spelling not read (`input-price-unread`); with the published-range switch on, a range getModelsRaw refuses (`input-published-range`) or a day the schema refuses (`input-invalid`); with the `newCreators` switch on, a board entry Node would rebuild or refresh (`new-creators-miss`, `new-creators-stale`, `new-creators-read-failed`); `hidePaid` true with its switch off, the default (`input-hidePaid`, §15.2.7); Recently Added without a collection, or beside one with its switch off (`model-sort-recently-added`, §15.2.12); with the text-search switch on, no search host or a refused call (`input-query`) or a failed one (`model-query-search-failed`); a `collectionId` or `collectionTagId` that is not an int4 integer (`model-collection-id`; not a number, `null` included, is `input-invalid`); a cursor Node answers with a 400, or a date token not in Postgres' CONCAT form (`model-cursor`); `ids` present at all, `[]` and `""` included, with its switch off (`input-ids`); with it on, an id JS `Number` does not read as an int4 integer (`model-ids`) |
 | Viewer | as §4 | as §4; a signed-in request with no level (`model-level-absent`: the saved level is not read); a viewer the `personal-hot-lead` flag is on for on page 1 of a Hot feed Node leads with `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1` off (on a later page with `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR` off), or one it could not be read for (`model-getall-personal-hot-lead`, `model-getall-personal-hot-lead-unknown`; the lead entry's read, `model-getall-personal-hot-lead-read-failed` / `-undecodable`; page 1's compute, `model-getall-personal-hot-lead-candidates` / `-hidden` / `-failed`; §15.2.3) |
 | Flags | the state production runs (§15.3) | any model flag mirror off (`flag-off-state`) |
 | Lookups | the tag by name and the creator by name on the replica; the blocked tag list; the collection read permission on the replica | a creator the replica does not hold (`model-username-miss`: Node reads the primary, then 404s); the blocked list absent or unreadable (`blocked-tags-miss`, `blocked-tags-stale`) |
@@ -3991,6 +3991,28 @@ owner's view, plus the moderator's own images. The binds follow Node's order: `c
 
 With both off, the read is the one §15.2.19 describes, and it answers otherwise than the app for those
 viewers. The rule runs against Postgres in `TestIntegrationPendingHeldImages`.
+
+### 15.2.25 Download Available (behind a switch, default off)
+
+civitai#11689 added `downloadable` (`booleanString().optional()`). With
+`FEED_GO_GETALL_SERVE_INPUT_DOWNLOADABLE` off (`Ports.Downloadable`), a truthy one is
+`input-downloadable`, as since that PR (the string `"false"` is truthy to `isEmpty`, so it falls back
+too). On, `ParseWith` reads it as `booleanString` does: a boolean, a z.stringbool string (either case)
+or a number, true only for 1; null (optional admits only an absent key; `FEED_GO_GETALL_NULL_PARITY`
+answers it first when on), another string, an array or an object is the schema's 400, handed back as
+`input-invalid`. getModelsRaw's clause, after the supportsGeneration clause and before isFeatured
+(`PageQuery.Downloadable`, `downloadableSQL`): `if (downloadable)`, an `EXISTS` over the model's
+Published versions whose `usageControl` is `Download` (paid versions count), held to Public versions
+when `hidePrivateModels || publicVersionsOnly` (`PageQuery.HidePrivate`; model.getAll never sets
+`publicVersionsOnly`). It binds nothing. The text search's index request does not read it (only the
+query, the level and `take`): the hits are held by the same clause. Nothing else reads it: not the
+cursor, the sort, the personal-lead eligibility or the per-row transform; the pinned pages (lead,
+official pin) carry the same clause. Node's only cache on the route is the edge cache, keyed on the
+request URL, which carries the input. The clause runs against Postgres in
+`TestIntegrationModelDownloadable` (the expectations of #11689's pglite test over the same rows); the
+clause and its Public hold are held to `gen-models.mjs`'s transcription by the `downloadable-*` golden
+fixtures; and `TestDownloadableNodeSourcePinned` fails if the schema line, the block's text or the
+number of reads of `downloadable` in getModelsRaw change in the app.
 
 ### 15.3 Flags
 
@@ -6518,7 +6540,8 @@ always true), except a verified crawler's (TTL 0) and a batch's.
 ### 21.2 What is served, and what is handed back
 
 Served (`internal/homeblock`, `computeHomeBlock`): an unbatched GET whose input is `{ id }` (a positive
-int4; an enum `domain` is accepted and ignored, as the middleware overwrites it), on a host with no
+int4; an enum `domain` is accepted and ignored, as the middleware overwrites it, and so is the
+`authed` the web client adds to every signed-in browser's input, which zod strips), on a host with no
 port, for a row on the replica whose metadata (a clone's: its source's, read from a fresh
 system-metadata entry with one GET) has no `featureFlag` member, of type Feed, Leaderboard,
 FeaturedModelVersion, FeaturedCollections, or Collection with `userId -1` or a clone of a system
@@ -6539,7 +6562,7 @@ Handed back, each under its own reason:
 | `home-block-off` | the switch is off (nothing is read) |
 | `home-block-unconfigured` | no stores wired |
 | `method`, `input-envelope` | not a GET; a batch, no input, or an envelope the app's input transformer reads differently |
-| `input-invalid`, `input-unknown-key` | the schema's 400; a key zod would strip (never sent by the web client) |
+| `input-invalid`, `input-unknown-key` | the schema's 400; a key zod would strip other than `authed` (never sent by the web client) |
 | `home-block-no-id`, `home-block-id` | no `id` (Node's Prisma path rejects it); an id that is not a positive int4 (no row, or a replica statement that fails and is retried on the primary) |
 | `home-block-host-port` | the Host carries a port: Node matches it port included (and has a localhost fallback), the host map here strips it |
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
@@ -6578,7 +6601,8 @@ client) routes `homeBlock.getHomeBlock` here; nothing in this change does.
 
 `testdata/golden/home-block/` (README "home-block") holds Node's answer to a Feed, a Leaderboard, a
 FeaturedModelVersion, a FeaturedCollections and a system Collection block, and to a user's clone of the
-Feed and of the Collection block, each with Dates, written by
+Feed and of the Collection block, each with Dates (the Feed block and the Collection clone also asked
+with the client's `authed: true`, which the generator checks is Node's same answer byte for byte), written by
 `gen-home-block.mjs` through the real msgpackr, superjson, tRPC `resolveResponse`, input schema,
 `getRequestBoardDomainColor` and `buildTrpcCacheHeaders` (the hit spread, the key, `edgeCacheIt`'s
 assignments and resolveHomeBlockSource's read of a fresh system-metadata entry are transcribed). `TestHomeBlockGolden` compares the body and every header byte for byte;
@@ -6625,7 +6649,8 @@ CosmeticShop, a viewer-only Collection, every miss. `TestHomeBlockFlaggedHandedB
 pins the first for a signed-in viewer, a moderator, a signed-out caller, a banned session and an API key.
 
 `testdata/golden/home-block-viewer/` (README "home-block-viewer") pins the bodies and headers: a
-signed-in caller on an ungated block, and a user's Public and own-Unlisted Collection blocks.
+signed-in caller on an ungated block, and a user's Public and own-Unlisted Collection blocks, the
+signed-in ones also with the client's `authed: true`.
 
 ## 22. `placement.getRemixGalleryCardSummaries` (tRPC; served only behind `FEED_GO_REMIX_GALLERY_SERVE_CARDS`, default off)
 

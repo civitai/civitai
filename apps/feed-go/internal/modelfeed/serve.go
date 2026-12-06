@@ -627,8 +627,8 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		}
 	}
 	// `!ids && !username && !user && !followed && !collectionId`: `ids` present at all, `[]` included,
-	// and `followed` signed out too. The page query reads it under Hide Paid and a price range
-	// (PageQuery.HidePrivate), the per-row transform for the versions it lists.
+	// and `followed` signed out too. The page query reads it under Hide Paid, a price range and
+	// Download Available (PageQuery.HidePrivate), the per-row transform for the versions it lists.
 	hidePrivateModels := !in.HasIDs && in.Username == "" && in.User == "" && !in.Followed && in.CollectionID == 0
 	q := PageQuery{
 		Take: scope.take, Cursor: cursor, Sort: in.Sort, BrowsingLevel: level, ViewerID: viewerID,
@@ -646,7 +646,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		SearchIDs: searchIDs, Hidden: in.Hidden && viewerID != 0,
 		Availability: in.Availability, SupportsGeneration: in.SupportsGeneration, FeaturedModelIDs: featuredIDs,
 		Pending: in.Pending, PoiOnly: in.PoiOnly, MinorOnly: in.MinorOnly,
-		PriceMin: in.PriceMin, PriceMax: in.PriceMax,
+		PriceMin: in.PriceMin, PriceMax: in.PriceMax, Downloadable: in.Downloadable,
 	}
 	// getModelsRaw's `ownerView` (modelFeedQueryOptions' heldViewer): false for a key user.
 	q.KeyUser = viewer != nil && viewer.KeyUser

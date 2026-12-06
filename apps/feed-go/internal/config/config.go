@@ -287,6 +287,10 @@ type Config struct {
 	// `priceMin` / `priceMax` (the price range). Off, a bound getModelsRaw filters on is the
 	// `input-priceMin` / `input-priceMax` fallback.
 	GetAllServePrice bool
+	// GetAllServeInputDownloadable is FEED_GO_GETALL_SERVE_INPUT_DOWNLOADABLE (default off): compute a
+	// model.getAll request with `downloadable` (the Download Available filter). Off, a truthy one is
+	// the `input-downloadable` fallback.
+	GetAllServeInputDownloadable bool
 	// GetAllServePendingHeld is FEED_GO_GETALL_SERVE_PENDING_HELD (default off): a model.getAll
 	// `pending` request reads its showcase images with the review-hold rule getImagesForModelVersion
 	// applies (civitai#11443): a signed-in viewer on a session or a full-scope key sees their own
@@ -1107,6 +1111,7 @@ func Load() (*Config, error) {
 		GetAllServePersonalLeadFailed:         boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED", false),
 		GetAllServeInputPoiMinorOnly:          boolEnv("FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", false),
 		GetAllServePrice:                      boolEnv("FEED_GO_GETALL_SERVE_PRICE", false),
+		GetAllServeInputDownloadable:          boolEnv("FEED_GO_GETALL_SERVE_INPUT_DOWNLOADABLE", false),
 		GetAllServePendingHeld:                boolEnv("FEED_GO_GETALL_SERVE_PENDING_HELD", false),
 		GetAllHandBackPendingHeld:             boolEnv("FEED_GO_GETALL_HANDBACK_PENDING_HELD", false),
 		GetAllServeLevelAbsent:                boolEnv("FEED_GO_GETALL_SERVE_LEVEL_ABSENT", false),
