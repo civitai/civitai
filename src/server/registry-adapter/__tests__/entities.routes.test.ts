@@ -391,3 +391,60 @@ describe('every advertised route resolves to a route of this repo', () => {
     expect(hub.route(hub.root, ['api', 'auth', 'oauth', 'exchange'])).toBeNull();
   });
 });
+
+/*
+ * A service's `health.url` is a route of this repo too, and one a caller can reach without a
+ * credential: it resolves to a route file like any advertised path, and that file is not wrapped
+ * in one of the token-gated endpoint helpers (the probe-token routes `/api/live`, `/api/ready` and
+ * `/api/health` are). The URL each service names, and the file it resolves to, are pinned.
+ */
+const TOKEN_GATED = /\b(?:ProbeEndpoint|WebhookEndpoint|TokenSecuredEndpoint|AuthedEndpoint)\(/;
+const tokenGated = (file: string) => TOKEN_GATED.test(fs.readFileSync(file, 'utf8'));
+
+/** The route file a health URL resolves to, relative to the repo; throws off the two routers. */
+function healthRoute(url: string): string | null {
+  const u = new URL(url);
+  if (!(u.origin in ROUTERS)) throw new Error(`health URL ${url} is not on a router of this repo`);
+  const file = resolve(u.origin, u.pathname);
+  return file === null ? null : path.relative(REPO, file);
+}
+
+describe('every health URL resolves to an unauthenticated route of this repo', () => {
+  const HEALTH = SERVICES.flatMap((e) => {
+    const health = (e.body as { health?: { url: string } }).health;
+    return health ? [[e.urn, health.url] as const] : [];
+  });
+
+  it('🔴 the health URL each service names, and the route file it resolves to', () => {
+    expect(Object.fromEntries(HEALTH.map(([urn, url]) => [urn, [url, healthRoute(url)]]))).toEqual({
+      'urn:apps.civitai.com:runtime/iframe@1': [
+        'https://site.example/api/readyz',
+        'src/pages/api/readyz.ts',
+      ],
+      'urn:apps.civitai.com:service/block-token-exchange@1': [
+        'https://hub.example/api/health',
+        'apps/auth/src/routes/api/health/+server.ts',
+      ],
+    });
+  });
+
+  it.each(HEALTH)('🔴 %s: its health route answers GET without a token', (_urn, url) => {
+    const file = healthRoute(url);
+    expect(file, `health URL ${url} has no route`).not.toBeNull();
+    const full = path.join(REPO, file!);
+    expect(tokenGated(full), `${file} is token-gated`).toBe(false);
+    // A SvelteKit endpoint answers only the methods it exports; the Next.js routes here answer any.
+    if (full.endsWith('+server.ts')) expect(fileMethods(full)).toContain('GET');
+  });
+
+  // Controls on the two checks: the token-gated probe routes are caught, and a made-up health
+  // path resolves to nothing.
+  it('the gate check finds the token-gated probes, and a made-up health path has no route', () => {
+    for (const p of ['src/pages/api/live.ts', 'src/pages/api/ready.ts', 'src/pages/api/health.ts'])
+      expect(tokenGated(path.join(REPO, p)), p).toBe(true);
+    expect(tokenGated(path.join(REPO, 'src/pages/api/readyz.ts'))).toBe(false);
+    expect(healthRoute(`${SITE}/api/healthz`)).toBeNull();
+    expect(healthRoute(`${HUB}/api/healthz`)).toBeNull();
+    expect(() => healthRoute('https://elsewhere.example/healthz')).toThrow(/not on a router/);
+  });
+});

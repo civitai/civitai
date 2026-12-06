@@ -4,6 +4,7 @@ import { isFeedbackCaptureOwner } from '@civitai/shared/feedback-capture';
 import { TRPCError } from '@trpc/server';
 import { ownerMediaAllowed } from '~/server/common/image-block-marker';
 import { imageForViewer } from '~/shared/utils/image-blocked';
+import { imageFeedInputForViewer } from '~/server/utils/generation-data-access';
 import { isAppealableImage } from '~/shared/utils/appeal';
 import {
   ImageSort,
@@ -553,7 +554,7 @@ async function withoutHeldFromViewer<T extends { postId?: number | null; nsfwLev
 }
 
 export const getInfiniteImagesHandler = async ({
-  input,
+  input: requested,
   ctx,
 }: {
   input: GetInfiniteImagesOutput;
@@ -561,6 +562,9 @@ export const getInfiniteImagesHandler = async ({
 }) => {
   const { user, features, signal } = ctx;
   const eventViewer = eventViewerOf(ctx);
+  // `generationDataRequiresLogin`: a signed-out viewer's feed carries no `meta`. Only a signed-out
+  // answer is edge-cached here (createContext), so a signed-in answer with `meta` never reaches it.
+  const input = imageFeedInputForViewer(requested, ctx);
 
   // The hub pages and the whole hub router are behind `userHubs`, but `hubId` is a
   // plain feed input, so `/images?hubId=N` would keep serving a hub after the flag
@@ -836,7 +840,7 @@ export function packPostCompletions(postIds: number[], rowsOf: (postId: number) 
   return batches;
 }
 export const getImagesAsPostsInfiniteHandler = async ({
-  input: { limit, cursor, hidden, ...input },
+  input: { limit, cursor, hidden, ...requested },
   ctx,
 }: {
   input: GetInfiniteImagesOutput;
@@ -847,6 +851,9 @@ export const getImagesAsPostsInfiniteHandler = async ({
     const eventViewer = eventViewerOf(ctx);
     // Every fetch below names `eventViewer` as the event decoration viewer. Safe because only a
     // signed-out response is edge-cached here (createContext), and a signed-out viewer has no id.
+    // For the same reason a signed-out viewer's posts carry no `meta` while
+    // `generationDataRequiresLogin` is on, and a signed-in viewer's keep it.
+    let input = imageFeedInputForViewer(requested, ctx);
 
     const useIndex = features.imageIndexFeed;
 

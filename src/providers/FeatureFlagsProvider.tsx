@@ -15,10 +15,14 @@ import {
   setFeedGoTransportRemixVisibilityEnabled,
   setFeedGoTransportUserCreatorEnabled,
   setFeedGoTransportActiveSalesEnabled,
+  setFeedGoTransportDonationGoalEnabled,
+  setFeedGoTransportGenerationDataEnabled,
   setFeedGoTransportStorylinePostsEnabled,
   setFeedGoTransportStickerPlacementsEnabled,
   setFeedGoTransportVotableTagsEnabled,
+  setFeedGoTransportCheckNotificationsEnabled,
   setFeedGoTransportEngagedModelsEnabled,
+  setFeedGoTransportPlacementSpaceEnabled,
 } from '~/utils/trpc-go-transport';
 import { setTrpcUnifiedBatchWindowEnabled } from '~/utils/trpc-batch-window';
 import { setClientShadowCompareEnabled } from '~/utils/trpc-shadow-compare';
@@ -128,7 +132,9 @@ export const FeatureFlagsProvider = ({
   // `feedGoTransportRemixCards` / `feedGoTransportResourceSelect` / `feedGoTransportCommentSection` /
   // `feedGoTransportRemixVisibility` / `feedGoTransportUserCreator` / `feedGoTransportActiveSales` /
   // `feedGoTransportStorylinePosts` / `feedGoTransportStickerPlacements` / `feedGoTransportVotableTags` /
-  // `feedGoTransportEngagedModels` / `clientShadowCompare` to the tRPC
+  // `feedGoTransportCheckNotifications` /
+  // `feedGoTransportEngagedModels` / `feedGoTransportDonationGoal` / `feedGoTransportPlacementSpace` /
+  // `feedGoTransportGenerationData` / `clientShadowCompare` to the tRPC
   // link. Written while rendering, so the searches InstantSearch starts from the first commit's
   // effects already go the right way. Browser only: on the server this module flag would be shared
   // across concurrent requests.
@@ -146,10 +152,14 @@ export const FeatureFlagsProvider = ({
     setFeedGoTransportRemixVisibilityEnabled(!!featureFlags.feedGoTransportRemixVisibility);
     setFeedGoTransportUserCreatorEnabled(!!featureFlags.feedGoTransportUserCreator);
     setFeedGoTransportActiveSalesEnabled(!!featureFlags.feedGoTransportActiveSales);
+    setFeedGoTransportDonationGoalEnabled(!!featureFlags.feedGoTransportDonationGoal);
+    setFeedGoTransportGenerationDataEnabled(!!featureFlags.feedGoTransportGenerationData);
     setFeedGoTransportStorylinePostsEnabled(!!featureFlags.feedGoTransportStorylinePosts);
     setFeedGoTransportStickerPlacementsEnabled(!!featureFlags.feedGoTransportStickerPlacements);
     setFeedGoTransportVotableTagsEnabled(!!featureFlags.feedGoTransportVotableTags);
+    setFeedGoTransportCheckNotificationsEnabled(!!featureFlags.feedGoTransportCheckNotifications);
     setFeedGoTransportEngagedModelsEnabled(!!featureFlags.feedGoTransportEngagedModels);
+    setFeedGoTransportPlacementSpaceEnabled(!!featureFlags.feedGoTransportPlacementSpace);
     setClientShadowCompareEnabled(!!featureFlags.clientShadowCompare);
     setFeedEventsEnabled(impressionTelemetryOn(featureFlags));
     setGenerationDataRequiresLogin(!!featureFlags.generationDataRequiresLogin);
