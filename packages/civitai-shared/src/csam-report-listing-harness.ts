@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 
 /**
  * Test harnesses only. The migration that creates "CsamReportListedImage", its triggers and guards. A harness whose
@@ -8,12 +8,21 @@ import { fileURLToPath } from 'node:url';
  * create the table (the `csam-report-listed-image-only-from-migration` convention guard), so no harness tests against a
  * copy without the triggers.
  */
-export const CSAM_REPORT_LISTING_MIGRATION = fileURLToPath(
-  new URL(
-    '../../civitai-db-schema/prisma/migrations/20280108130000_csam_report_listed_image/migration.sql',
-    import.meta.url
-  )
-);
+export const CSAM_REPORT_LISTING_MIGRATION = findMigration();
+
+/**
+ * Found from the working directory up, not from this file's URL: event-engine, which compiles to CommonJS, typechecks
+ * this file too, and `import.meta` does not compile there.
+ */
+function findMigration(): string {
+  const relative =
+    'packages/civitai-db-schema/prisma/migrations/20280108130000_csam_report_listed_image/migration.sql';
+  for (let dir = process.cwd(); ; dir = path.dirname(dir)) {
+    const candidate = path.join(dir, relative);
+    if (existsSync(candidate)) return candidate;
+    if (path.dirname(dir) === dir) throw new Error(`${relative} not found above ${process.cwd()}`);
+  }
+}
 
 const EXISTING_TRIGGERS =
   /-- begin: existing CsamReport triggers\n[\s\S]*?-- end: existing CsamReport triggers\n/;
