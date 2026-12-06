@@ -385,6 +385,7 @@ describe('heldPHashTwinProbeSql reads "CsamReport" details through an index', ()
         SELECT g, jsonb_build_object('secondaryUserId', g + 1) FROM generate_series(1, 2000) g;
       CREATE INDEX "Image_pHash_idx" ON "Image" ("pHash");
     `);
+    await applyCsamReportListing((sql) => plan.pg.exec(sql));
     for (const migration of [
       '20280108120000_csam_report_listed_ids_idx',
       '20261227140000_evidence_hold_owner_held_indexes',
