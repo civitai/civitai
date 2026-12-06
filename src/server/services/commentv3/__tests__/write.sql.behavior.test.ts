@@ -252,7 +252,7 @@ describe('comment v3 writes', () => {
     expect(await setCommentFlags(db, [a.id, b.id], { hidden: true })).toHaveLength(2);
     expect(await setCommentFlags(db, [a.id, b.id], { hidden: true })).toEqual([]);
     expect(await setCommentFlags(db, [a.id], { tosViolation: true })).toEqual([
-      { id: a.id, userId: 5 },
+      { id: a.id, userId: 5, entityType: 'article', entityId: 1 },
     ]);
     await setCommentFlags(db, [b.id], { pinned: true });
     const pinnedAt = (await getStoredComment(db, b.id))?.pinnedAt;

@@ -43,10 +43,12 @@ export async function bulkSetCommentV3TosViolation({
   ids,
   actor,
   fromStatuses = OPEN_REPORT_STATUSES,
+  processors,
 }: {
   ids: number[];
   actor: { id: number; ip?: string };
   fromStatuses?: readonly ReportStatus[];
+  processors?: CountProcessors;
 }) {
   // Under the rows' lock (setCommentFlags takes it): a clear waits for this commit, so it sees
   // the reports actioned here.
@@ -78,6 +80,7 @@ export async function bulkSetCommentV3TosViolation({
     return { flagged, already, reports };
   });
   if (!flagged.length && !already.length) return { count: 0, notified: 0, rewardedReports: 0 };
+  await queueCountRefresh(flagged, 'comment-tos-remove', processors);
   // Loaded on use: both modules import back into the comment services.
   const { reportAcceptedReward } = await import('~/server/rewards');
   const { createNotification } = await import('~/server/services/notification.service');
@@ -130,13 +133,20 @@ export async function clearCommentV3TosViolationIn(tx: Prisma.TransactionClient,
  * Restores comments removed as ToS violations and reopens the ToS reports that removal actioned.
  * No reward claw-back and no notification, as for the v2 restore.
  */
-export async function bulkClearCommentV3TosViolation({ ids }: { ids: number[] }) {
+export async function bulkClearCommentV3TosViolation({
+  ids,
+  processors,
+}: {
+  ids: number[];
+  processors?: CountProcessors;
+}) {
   const none = { count: 0, reopenedReports: 0, held: 0, failed: 0 };
   if (!ids.length) return none;
   try {
     const { cleared, reopenedReports, held } = await dbWrite.$transaction((tx) =>
       clearCommentV3TosViolationIn(tx, ids)
     );
+    await queueCountRefresh(cleared, 'comment-tos-restore', processors);
     return { count: cleared.length, reopenedReports, held, failed: 0 };
   } catch (e) {
     logToAxiom({
@@ -161,18 +171,27 @@ export function deleteCommentsV3(
   return deleteComments(prismaRunner(tx), ids, cause);
 }
 
+/** Queues the comment counts of the sections `changed` sit in, after their write commits. Never rejects. */
+function queueCountRefresh(
+  changed: RemovedCommentV3[],
+  name: string,
+  processors?: CountProcessors
+) {
+  return refreshCommentCounts(changed, processors).catch((e) =>
+    logToAxiom({
+      type: 'error',
+      name,
+      message: 'Committed, but queueing the comment count refresh failed',
+      details: { error: safeError(e) },
+      payload: { commentIds: changed.map((c) => c.id) },
+    })
+  );
+}
+
 /** Never rejects; callers need not await it. */
 export function afterCommentsV3Deleted(deleted: RemovedCommentV3[], processors?: CountProcessors) {
   void onTopicCommentsRemoved(deleted);
-  return refreshCommentCounts(deleted, processors).catch((e) =>
-    logToAxiom({
-      type: 'error',
-      name: 'comment-delete',
-      message: 'Deleted, but queueing the comment count refresh failed',
-      details: { error: safeError(e) },
-      payload: { commentIds: deleted.map((c) => c.id) },
-    })
-  );
+  return queueCountRefresh(deleted, 'comment-delete', processors);
 }
 
 /** The moderator bulk delete, in one transaction. */
@@ -183,13 +202,14 @@ export async function bulkDeleteComments({ ids }: { ids: number[] }) {
 }
 
 /** Flags a user's live comments as ToS violations (the ban path). */
-export async function setUserCommentsV3Tos(userId: number) {
+export async function setUserCommentsV3Tos(userId: number, processors?: CountProcessors) {
   const ids = (
     await dbWrite.$queryRaw<{ id: number }[]>`
       SELECT id FROM "CommentV3"
       WHERE "userId" = ${userId} AND "deletedAt" IS NULL AND NOT "tosViolation"`
   ).map((r) => r.id);
-  await setFlagsInBatches(ids, { tosViolation: true });
+  const flagged = await setFlagsInBatches(ids, { tosViolation: true });
+  await queueCountRefresh(flagged, 'comment-tos-ban', processors);
 }
 
 const FLAG_BATCH = 1_000;
