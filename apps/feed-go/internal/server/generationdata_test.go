@@ -269,8 +269,10 @@ func TestGenerationDataMediaCappedByDomain(t *testing.T) {
 	}
 }
 
-// A resources-cache miss (no key) is handed back after the visibility statement and counted as a
-// miss, before the fields statement; an entry filed under another id is handed back as such.
+// With the lookup off (FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP, the default), a resources-cache miss
+// (no key) is handed back after the visibility statement and counted as a miss, before the fields
+// statement; an entry filed under another id is handed back as such. With it on, a debounce marker (a
+// miss Node would not write back) is still handed back, after the fields statement, with no lookup.
 func TestGenerationDataResourcesCacheHandBacks(t *testing.T) {
 	fx := generationDataCase(t, "offsite-a1111-cached")
 	const key = generationdata.ResourcesKey + ":5310001"
@@ -291,6 +293,7 @@ func TestGenerationDataResourcesCacheHandBacks(t *testing.T) {
 		f.Redis.Packed = nil
 		reg := prometheus.NewRegistry()
 		s, rdb, up, db := generationDataServer(t, reg, f)
+		s.GenerationDataRoute.Resources = nil
 		if k.value != nil {
 			rdb.SetString(key, k.value)
 		}
@@ -306,5 +309,26 @@ func TestGenerationDataResourcesCacheHandBacks(t *testing.T) {
 		if c := generationDataCacheCounts(t, reg); c[generationdata.CacheMiss] != k.miss {
 			t.Errorf("%s: cache outcomes %v, want miss %v", k.name, c, k.miss)
 		}
+	}
+
+	f := fx
+	f.Redis.Packed = nil
+	reg := prometheus.NewRegistry()
+	s, rdb, up, db := generationDataServer(t, reg, f)
+	if s.GenerationDataRoute.Resources == nil {
+		t.Fatal("the harness has no lookup")
+	}
+	rdb.SetString(key, jspack.Pack(jspack.O("imageId", 5310001.0, "debounce", true)))
+	w := httptest.NewRecorder()
+	PublicMux(s).ServeHTTP(w, generationDataRequest(fx.Host, fx.Request.Input, generationDataViewer(fx), nil))
+	l := map[string]string{"feed_endpoint": EndpointGenerationData, "mode": "serve", "reason": generationdata.ReasonResourcesMiss}
+	if v, _ := metricValue(t, reg, "feed_go_fallback_total", l); v != 1 || up.calls != 1 {
+		t.Errorf("lookup on, a debounce marker: fallback%v = %v, proxied %d; want 1 and 1 (reasons %v)", l, v, up.calls, endpointFallbackReasons(t, reg, EndpointGenerationData))
+	}
+	if db.used["fields"] != 1 || db.used["resources"] != 0 {
+		t.Errorf("lookup on, a debounce marker: statements %v; want the fields statement and no lookup", db.used)
+	}
+	if c := generationDataCacheCounts(t, reg); c[generationdata.CacheMiss] != 1 || c[generationdata.CacheLookup] != 0 {
+		t.Errorf("lookup on, a debounce marker: cache outcomes %v, want one miss", c)
 	}
 }
