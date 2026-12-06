@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TRPCError } from '@trpc/server';
 
 /**
  * The currency a placement is charged in comes from the REQUEST'S DOMAIN, and
@@ -14,9 +15,16 @@ import type * as StickerPlacementService from '~/server/services/sticker-placeme
 import type * as RemixGalleryService from '~/server/services/remix-gallery.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
-const { createStickerPlacement, createRemixGallerySubmission } = vi.hoisted(() => ({
+const {
+  assertImageMediaVisible,
+  createStickerPlacement,
+  createRemixGallerySubmission,
+  getRemixGalleryVisibility,
+} = vi.hoisted(() => ({
+  assertImageMediaVisible: vi.fn(async (..._a: unknown[]): Promise<void> => undefined),
   createStickerPlacement: vi.fn(async () => ({ id: 1 })),
   createRemixGallerySubmission: vi.fn(async () => ({ id: 2 })),
+  getRemixGalleryVisibility: vi.fn(async (..._a: unknown[]) => ({ open: true, price: 700 })),
 }));
 
 // Spread the real modules and override only the two writers: a hand-listed mock
@@ -24,12 +32,13 @@ const { createStickerPlacement, createRemixGallerySubmission } = vi.hoisted(() =
 vi.mock('~/server/services/sticker-placement.service', async (importOriginal) => ({
   ...(await importOriginal<typeof StickerPlacementService>()),
   // Image visibility for a sticker target is pinned in placement.router.sticker-track.test.ts.
-  assertImageMediaVisible: vi.fn(async () => undefined),
+  assertImageMediaVisible,
   createStickerPlacement,
 }));
 vi.mock('~/server/services/remix-gallery.service', async (importOriginal) => ({
   ...(await importOriginal<typeof RemixGalleryService>()),
   createRemixGallerySubmission,
+  getRemixGalleryVisibility,
 }));
 
 import {
@@ -160,6 +169,28 @@ describe('placement router — placerIsModerator is the event viewer’s', () =>
     });
     expect(createStickerPlacement).toHaveBeenCalledWith(
       expect.objectContaining({ placerId: PLACER, placerIsModerator })
+    );
+  });
+});
+
+// Kept here because this file already stands in for both services.
+describe('placement.getRemixGalleryVisibility checks the host image', () => {
+  it('answers NOT_FOUND, with no gallery state, for a host the viewer could not open', async () => {
+    assertImageMediaVisible.mockRejectedValueOnce(new TRPCError({ code: 'NOT_FOUND' }));
+
+    await expect(
+      placementCaller().getRemixGalleryVisibility({ imageId: 99 })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('returns the gallery state for a host the viewer can open, checked with the request', async () => {
+    await expect(placementCaller().getRemixGalleryVisibility({ imageId: 99 })).resolves.toEqual({
+      open: true,
+      price: 700,
+    });
+    expect(assertImageMediaVisible).toHaveBeenCalledWith(
+      expect.objectContaining({ user: expect.objectContaining({ id: PLACER }) }),
+      99
     );
   });
 });

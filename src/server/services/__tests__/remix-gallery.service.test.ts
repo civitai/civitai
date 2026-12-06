@@ -2170,10 +2170,15 @@ describe('getRemixSourcesForImage', () => {
     remixOfId,
     sourceImageIds,
     userId = PLACER,
+    hosts = [
+      { id: OLD_HOST, url: 'old.jpg', nsfwLevel: 1, showable: true, visible: true },
+      { id: NEW_HOST, url: 'new.jpg', nsfwLevel: 1, showable: true, visible: true },
+    ],
   }: {
     remixOfId: number | null;
     sourceImageIds: number[];
     userId?: number;
+    hosts?: { id: number; url: string; nsfwLevel: number; showable: boolean; visible: boolean }[];
   }) =>
     queryRaw.mockImplementation(async (...args: unknown[]) => {
       // Only the OUTER template strings, deliberately. The paging block below
@@ -2187,10 +2192,7 @@ describe('getRemixSourcesForImage', () => {
       // The image's own provenance row, distinguished from the host lookup by
       // the column only it selects.
       if (sql.includes('remixOfId')) return [{ userId, remixOfId, sourceImageIds }];
-      return [
-        { id: OLD_HOST, url: 'old.jpg', nsfwLevel: 1, showable: true },
-        { id: NEW_HOST, url: 'new.jpg', nsfwLevel: 1, showable: true },
-      ];
+      return hosts;
     });
 
   beforeEach(() => {
@@ -2237,7 +2239,11 @@ describe('getRemixSourcesForImage', () => {
   it('finds the host behind the OLD provenance standard, not just the new one', async () => {
     respondWith({ remixOfId: OLD_HOST, sourceImageIds: [] });
 
-    const sources = await getRemixSourcesForImage({ imageId: MY_IMAGE, placerId: PLACER });
+    const sources = await getRemixSourcesForImage({
+      imageId: MY_IMAGE,
+      placerId: PLACER,
+      viewer: VIEWER,
+    });
 
     // The whole point: reading `sourceImageIds` alone returns [] here, which is
     // indistinguishable from "not a remix" and is what shipped in the first cut.
@@ -2247,7 +2253,11 @@ describe('getRemixSourcesForImage', () => {
   it('finds the host behind the NEW provenance standard', async () => {
     respondWith({ remixOfId: null, sourceImageIds: [NEW_HOST] });
 
-    const sources = await getRemixSourcesForImage({ imageId: MY_IMAGE, placerId: PLACER });
+    const sources = await getRemixSourcesForImage({
+      imageId: MY_IMAGE,
+      placerId: PLACER,
+      viewer: VIEWER,
+    });
 
     expect(sources.map((source) => source.hostImageId)).toEqual([NEW_HOST]);
   });
@@ -2259,7 +2269,11 @@ describe('getRemixSourcesForImage', () => {
     // in a Buzz ledger.
     respondWith({ remixOfId: OLD_HOST, sourceImageIds: [NEW_HOST] });
 
-    const sources = await getRemixSourcesForImage({ imageId: MY_IMAGE, placerId: PLACER });
+    const sources = await getRemixSourcesForImage({
+      imageId: MY_IMAGE,
+      placerId: PLACER,
+      viewer: VIEWER,
+    });
     const byHost = new Map(sources.map((source) => [source.hostImageId, source]));
 
     expect(byHost.get(NEW_HOST)?.freeAvailable, 'a verified source must be free-eligible').toBe(
@@ -2276,12 +2290,45 @@ describe('getRemixSourcesForImage', () => {
     expect(byHost.get(NEW_HOST)?.verified).toBe(true);
   });
 
+  it('leaves out a host the viewer could not open, and keeps a deleted one as unavailable', async () => {
+    const HIDDEN_HOST = 903;
+    const DELETED_HOST = 904;
+    respondWith({
+      remixOfId: null,
+      sourceImageIds: [NEW_HOST, HIDDEN_HOST, DELETED_HOST],
+      hosts: [
+        { id: NEW_HOST, url: 'new.jpg', nsfwLevel: 1, showable: true, visible: true },
+        { id: HIDDEN_HOST, url: 'hidden.jpg', nsfwLevel: 1, showable: true, visible: false },
+      ],
+    });
+
+    const sources = await getRemixSourcesForImage({
+      imageId: MY_IMAGE,
+      placerId: PLACER,
+      viewer: VIEWER,
+      domainLevels: allBrowsingLevelsFlag,
+      viewerLevels: allBrowsingLevelsFlag,
+    });
+
+    expect(sources.map((source) => [source.hostImageId, source.unavailable])).toEqual([
+      [NEW_HOST, null],
+      [DELETED_HOST, 'unavailable'],
+    ]);
+    expect(JSON.stringify(sources)).not.toContain('hidden.jpg');
+    // `visible` is the image page's rule (imageMediaVisibilityConditions, run against Postgres in
+    // image-generation-data-visibility.behavior.test.ts), not a column the fake made up.
+    const hostQuery = queryRaw.mock.calls.map(flatten).find((sql) => sql.includes('AS visible'));
+    expect(hostQuery).toContain('LEFT JOIN "Post" p');
+    expect(hostQuery).toContain('p."publishedAt" < now()');
+    expect(hostQuery).toContain(`p."availability" != 'Private'`);
+  });
+
   it('returns nothing for an image that is not yours', async () => {
     respondWith({ remixOfId: OLD_HOST, sourceImageIds: [NEW_HOST], userId: PLACER + 1 });
 
-    await expect(getRemixSourcesForImage({ imageId: MY_IMAGE, placerId: PLACER })).resolves.toEqual(
-      []
-    );
+    await expect(
+      getRemixSourcesForImage({ imageId: MY_IMAGE, placerId: PLACER, viewer: VIEWER })
+    ).resolves.toEqual([]);
   });
 
   it('marks a gallery that is not accepting submissions rather than dropping it', async () => {
@@ -2297,7 +2344,11 @@ describe('getRemixSourcesForImage', () => {
       settings: {},
     });
 
-    const [source] = await getRemixSourcesForImage({ imageId: MY_IMAGE, placerId: PLACER });
+    const [source] = await getRemixSourcesForImage({
+      imageId: MY_IMAGE,
+      placerId: PLACER,
+      viewer: VIEWER,
+    });
 
     expect(source.unavailable).toBe('closed');
   });
@@ -2325,7 +2376,11 @@ describe('getRemixSourcesForImage', () => {
       settings: {},
     });
 
-    const [source] = await getRemixSourcesForImage({ imageId: MY_IMAGE, placerId: PLACER });
+    const [source] = await getRemixSourcesForImage({
+      imageId: MY_IMAGE,
+      placerId: PLACER,
+      viewer: VIEWER,
+    });
 
     expect(source.freeAvailable, 'the arrangement under test is paid-only').toBe(false);
     expect(source.unavailable).toBe('closed');
@@ -2348,7 +2403,11 @@ describe('getRemixSourcesForImage', () => {
       settings: {},
     });
 
-    const [source] = await getRemixSourcesForImage({ imageId: MY_IMAGE, placerId: PLACER });
+    const [source] = await getRemixSourcesForImage({
+      imageId: MY_IMAGE,
+      placerId: PLACER,
+      viewer: VIEWER,
+    });
 
     expect(source.freeAvailable).toBe(true);
     expect(source.unavailable).toBe(null);
@@ -2382,7 +2441,11 @@ describe('getRemixSourcesForImage', () => {
       settings: {},
     });
 
-    const [source] = await getRemixSourcesForImage({ imageId: MY_IMAGE, placerId: PLACER });
+    const [source] = await getRemixSourcesForImage({
+      imageId: MY_IMAGE,
+      placerId: PLACER,
+      viewer: VIEWER,
+    });
 
     expect(source.freeAvailable, 'the arrangement under test is paid-only').toBe(false);
     expect(source.unavailable, 'a priced gallery must stay submittable').toBe(null);
@@ -2411,7 +2474,11 @@ describe('getRemixSourcesForImage', () => {
         ...space,
       });
 
-      const [source] = await getRemixSourcesForImage({ imageId: MY_IMAGE, placerId: PLACER });
+      const [source] = await getRemixSourcesForImage({
+        imageId: MY_IMAGE,
+        placerId: PLACER,
+        viewer: VIEWER,
+      });
 
       expect(source.freeAvailable).toBe(false);
       // The gallery is properly priced, so refusing free must NOT close the row.
@@ -2423,7 +2490,11 @@ describe('getRemixSourcesForImage', () => {
     respondWith({ remixOfId: null, sourceImageIds: [NEW_HOST] });
     getFreePlacementAllowance.mockResolvedValue({ remaining: 0 });
 
-    const [source] = await getRemixSourcesForImage({ imageId: MY_IMAGE, placerId: PLACER });
+    const [source] = await getRemixSourcesForImage({
+      imageId: MY_IMAGE,
+      placerId: PLACER,
+      viewer: VIEWER,
+    });
 
     expect(source.freeAvailable).toBe(false);
     expect(source.unavailable).toBe(null);
@@ -2433,7 +2504,11 @@ describe('getRemixSourcesForImage', () => {
     respondWith({ remixOfId: null, sourceImageIds: [NEW_HOST] });
     hasUsedFreePlacementOn.mockResolvedValue(true);
 
-    const [source] = await getRemixSourcesForImage({ imageId: MY_IMAGE, placerId: PLACER });
+    const [source] = await getRemixSourcesForImage({
+      imageId: MY_IMAGE,
+      placerId: PLACER,
+      viewer: VIEWER,
+    });
 
     expect(source.freeAvailable).toBe(false);
     expect(source.unavailable).toBe(null);

@@ -38,7 +38,10 @@ import {
   imageVisibilityConditions,
 } from '~/server/services/image-visibility.service';
 import type { MediaViewer } from '~/server/utils/image-media-visibility';
-import { assertImageMediaVisible } from '~/server/utils/image-media-visibility';
+import {
+  assertImageMediaVisible,
+  imageMediaVisibilityConditions,
+} from '~/server/utils/image-media-visibility';
 import { amIBlockedByUser } from '~/server/services/user.service';
 import { getImageGenerationFields } from '@civitai/db-queries/image';
 import { kyselyRead } from '~/server/db/kyselyDb';
@@ -517,6 +520,39 @@ describe('assertImageMediaVisible', () => {
     await seed(state);
     expect(await opens(OTHER)).toBe(false);
     expect(await opens(SELF)).toBe(true);
+  });
+});
+
+/** The batch form (`getRemixSourcesForImage`'s source hosts) answers as the single-image check does. */
+describe('imageMediaVisibilityConditions', () => {
+  const rowVisible = async (viewer: Viewer) => {
+    const sql = Prisma.sql`
+      SELECT (${Prisma.join(imageMediaVisibilityConditions(ctxFor(viewer)), ' AND ')}) IS TRUE
+        AS visible
+      FROM "Image" i LEFT JOIN "Post" p ON p.id = i."postId"
+      WHERE i.id = 1`;
+    const { rows } = await db.query<{ visible: boolean }>(sql.text, sql.values);
+    return rows[0].visible;
+  };
+  const opens = (viewer: Viewer) =>
+    assertImageMediaVisible(ctxFor(viewer), 1).then(
+      () => true,
+      () => false
+    );
+
+  it.each([
+    ['in a published public post', {}, { OTHER: true, SELF: true }],
+    ['in an unpublished post', { post: { '"publishedAt"': 'NULL' } }, { OTHER: false, SELF: true }],
+    ['in a Private post', { post: { availability: `'Private'` } }, { OTHER: false, SELF: true }],
+  ] as const)('an image %s', async (_, state, expected) => {
+    await seed(state);
+    for (const [name, viewer] of [
+      ['OTHER', OTHER],
+      ['SELF', SELF],
+    ] as const) {
+      expect(await rowVisible(viewer), name).toBe(expected[name]);
+      expect(await opens(viewer), `${name}: the single-image check`).toBe(expected[name]);
+    }
   });
 });
 

@@ -57,7 +57,10 @@ import {
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
 import type { MediaViewer } from '~/server/utils/image-media-visibility';
-import { assertImageMediaVisible } from '~/server/utils/image-media-visibility';
+import {
+  assertImageMediaVisible,
+  imageMediaVisibilityConditions,
+} from '~/server/utils/image-media-visibility';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { onlySelectableLevels } from '~/shared/constants/browsingLevel.constants';
 import {
@@ -2151,9 +2154,12 @@ export async function getRemixSourcesForImage({
   placerId,
   domainLevels,
   viewerLevels,
+  viewer,
 }: {
   imageId: number;
   placerId: number;
+  /** The request: a source host it could not open on its page is left out. */
+  viewer: MediaViewer;
   /** Levels this domain may serve. A host above it comes back without its asset. */
   domainLevels: number;
   /** The viewer's own band. Marked on the row, never filtered on. */
@@ -2220,9 +2226,14 @@ export async function getRemixSourcesForImage({
     // `hostIsShowable` rather than a bare select: a host under review or taken
     // down cannot show a gallery, and offering it here would both fail on
     // submit and disclose that state to someone who only remixed the image.
-    dbRead.$queryRaw<{ id: number; url: string; nsfwLevel: number; showable: boolean }[]>`
-      SELECT i.id, i.url, i."nsfwLevel", ${hostIsShowable()} AS showable
+    // `visible`: whether the viewer could open the host on its page.
+    dbRead.$queryRaw<
+      { id: number; url: string; nsfwLevel: number; showable: boolean; visible: boolean }[]
+    >`
+      SELECT i.id, i.url, i."nsfwLevel", ${hostIsShowable()} AS showable,
+        (${Prisma.join(imageMediaVisibilityConditions(viewer), ' AND ')}) IS TRUE AS visible
       FROM "Image" i
+      LEFT JOIN "Post" p ON p.id = i."postId"
       WHERE i.id IN (${Prisma.join(hostIds)})
     `,
     dbRead.placement.findMany({
@@ -2239,6 +2250,9 @@ export async function getRemixSourcesForImage({
   ]);
 
   const hostById = new Map(hosts.map((host) => [host.id, host]));
+  // Left out rather than marked unavailable: its gallery's owner and price are not this viewer's
+  // to see. A deleted host has no row and stays, as `unavailable`.
+  const hidden = new Set(hosts.filter((host) => !host.visible).map((host) => host.id));
   const submittedByHost = new Map(existing.map((row) => [row.targetId, row.status]));
 
   const usedHere = await Promise.all(
@@ -2247,7 +2261,7 @@ export async function getRemixSourcesForImage({
     )
   );
 
-  return hostIds.map((hostImageId, index) => {
+  const sources = hostIds.map((hostImageId, index) => {
     const space = spaces[index];
     const host = hostById.get(hostImageId);
     const submitted = submittedByHost.get(hostImageId) ?? null;
@@ -2311,6 +2325,7 @@ export async function getRemixSourcesForImage({
       verified,
     };
   });
+  return sources.filter((source) => !hidden.has(source.hostImageId));
 }
 
 export async function getRemixGalleryFreeEligibility({

@@ -208,6 +208,17 @@ export async function assertImageMediaVisible(
 }
 
 /**
+ * `assertImageMediaVisible`'s visibility rule as SQL over `"Image" i LEFT JOIN "Post" p`, for a read
+ * over several images. The media half is the caller's: the domain cap and the block marker.
+ */
+export const imageMediaVisibilityConditions = (ctx: MediaViewer) =>
+  imageVisibilityConditions({
+    userId: ownerOrModeratorViewer(ctx)?.id,
+    isModerator: actsAsModerator(ctx),
+    music: canSeeSongs(ctx.user ?? undefined),
+  });
+
+/**
  * Whether the viewer may see the media an image was generated from, judged by each recorded
  * source on its own (`meta.extra.sourceImageIds`): an edit can be rated below its source. A
  * source the viewer could not open (`image.get`'s rules), that is gone, or that is rated Blocked
