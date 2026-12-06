@@ -10,6 +10,7 @@ import {
   moveCommentThread,
   prismaRunner,
   type MovedCommentV3,
+  type SqlRunner,
 } from '~/server/services/commentv3/write.service';
 import type { ProtectedContext } from '~/server/createContext';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
@@ -50,14 +51,15 @@ const moveChecks: MoveChecks = {
  * A move must pass every check a post there would: the source must be visible signed out (so a move
  * cannot publish text from a section only some can see), and each live author must be able to see,
  * write to and post on the target, and not be in a block with its owner. Run as the author, never
- * as the moderator, whose role would excuse them.
+ * as the moderator, whose role would excuse them. `signedOutFeatures` must be computed with no user:
+ * the moderator's own flags include mod-only ones (`music`) that would pass a gated section.
  */
 export async function assertMoveAllowed(
   { from, to, rows }: { from: Section; to: Section; rows: MovedCommentV3[] },
-  features: FeatureAccess,
+  signedOutFeatures: FeatureAccess,
   checks: MoveChecks = moveChecks
 ) {
-  const signedOut = { features } as CommentReadContext;
+  const signedOut = { features: signedOutFeatures } as CommentReadContext;
   await refuseUnless('the source section is not visible signed out', () =>
     checks.surface(from.entityType).assertVisible?.(from.entityId, signedOut)
   );
@@ -65,10 +67,12 @@ export async function assertMoveAllowed(
   const target = checks.surface(to.entityType);
   const ownerId = await checks.ownerOf(to);
   const authors = [...new Set(rows.filter((r) => !r.deletedAt).map((r) => r.userId))];
+  // The target is only checked as its authors, so a thread with none would skip every check.
+  if (!authors.length) throw refused('the thread has no live comment', undefined);
   for (const userId of authors) {
     const ctx = {
       user: { id: userId, isModerator: false } as SessionUser,
-      features,
+      features: signedOutFeatures,
     } as ProtectedContext;
     await refuseUnless(`the target is not visible to author ${userId}`, () =>
       target.assertVisible?.(to.entityId, ctx)
@@ -83,45 +87,55 @@ export async function assertMoveAllowed(
   }
 }
 
-/** Queues each section's comment count for its next metric run, on the kinds that keep one. */
-export async function refreshCommentCounts(sections: Section[]) {
+type CountProcessors = Partial<Record<string, { queueUpdate(ids: number[]): Promise<unknown> }>>;
+
+const countProcessors = async (): Promise<CountProcessors> => {
   const metrics = await import('~/server/metrics');
-  const processors: Partial<Record<string, { queueUpdate(ids: number[]): Promise<unknown> }>> = {
+  return {
     article: metrics.articleMetrics,
     post: metrics.postMetrics,
     model: metrics.modelMetrics,
     bounty: metrics.bountyMetrics,
     model3d: metrics.model3dMetrics,
   };
+};
+
+/** Queues each section's comment count for its next metric run, on the kinds that keep one. */
+export async function refreshCommentCounts(sections: Section[], processors?: CountProcessors) {
+  const byKind = processors ?? (await countProcessors());
   for (const { entityType, entityId } of sections)
-    await processors[entityType]?.queueUpdate([entityId]);
+    await byKind[entityType]?.queueUpdate([entityId]);
 }
+
+export type MoveDeps = {
+  inTransaction: <T>(fn: (db: SqlRunner) => Promise<T>) => Promise<T>;
+  checks?: MoveChecks;
+  processors?: CountProcessors;
+};
+
+const moveDeps: MoveDeps = {
+  inTransaction: (fn) => dbWrite.$transaction((tx) => fn(prismaRunner(tx)), { timeout: 60_000 }),
+};
 
 /**
  * Moves a top-level comment and its replies to another section, in one transaction that rolls back
  * on any refusal. A pin is the source owner's choice, so the move clears it.
  */
-export async function moveCommentV3Thread({
-  commentId,
-  to,
-  features,
-  maxRows,
-}: {
-  commentId: number;
-  to: Section;
-  features: FeatureAccess;
-  maxRows?: number;
-}) {
-  const moved = await dbWrite.$transaction(
-    async (tx) => {
-      const result = await moveCommentThread(prismaRunner(tx), { id: commentId, ...to, maxRows });
-      await assertMoveAllowed(result, features);
-      return result;
-    },
-    { timeout: 60_000 }
-  );
+export async function moveCommentV3Thread(
+  {
+    commentId,
+    to,
+    signedOutFeatures,
+  }: { commentId: number; to: Section; signedOutFeatures: FeatureAccess },
+  { inTransaction, checks, processors }: MoveDeps = moveDeps
+) {
+  const moved = await inTransaction(async (db) => {
+    const result = await moveCommentThread(db, { id: commentId, ...to });
+    await assertMoveAllowed(result, signedOutFeatures, checks);
+    return result;
+  });
   try {
-    await refreshCommentCounts([moved.from, moved.to]);
+    await refreshCommentCounts([moved.from, moved.to], processors);
   } catch (e) {
     logToAxiom({
       type: 'error',

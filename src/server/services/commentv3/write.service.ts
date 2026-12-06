@@ -511,8 +511,6 @@ export async function moveCommentThread(
       throw throwNotFoundError(`Not moved: no ${entityType} ${entityId}.`);
     throw error;
   }
-  if (await isCommentWriteLocked(db, to))
-    throw throwBadRequestError('Not moved: the target comment section is locked.');
 
   const locked = await db.query<{ id: number; pinned: boolean }>(
     `SELECT id, "pinnedAt" IS NOT NULL AS pinned FROM "CommentV3" WHERE "rootId" = $1 ORDER BY id FOR UPDATE`,
@@ -523,12 +521,15 @@ export async function moveCommentThread(
       `Not moved: the thread has ${n} comments, more than the ${maxRows} one move takes.`
     );
   if (locked.rows.length > maxRows) throw tooBig(locked.rows.length);
-  await db.query(
-    `SELECT 1 AS x FROM "CommentTopic"
+  // `locked` is read under the row lock, so a section locked while the tree lock waited is seen.
+  const topics = await db.query<{ entityType: string; entityId: number; locked: boolean }>(
+    `SELECT "entityType"::text AS "entityType", "entityId", locked FROM "CommentTopic"
      WHERE ("entityType", "entityId") IN (($1::"CommentEntityType", $2), ($3::"CommentEntityType", $4))
      ORDER BY "entityType", "entityId" FOR NO KEY UPDATE`,
     [from.entityType, from.entityId, entityType, entityId]
   );
+  if (topics.rows.some((t) => t.entityType === entityType && t.entityId === entityId && t.locked))
+    throw throwBadRequestError('Not moved: the target comment section is locked.');
 
   const { rows } = await db.query<MovedCommentV3>(
     `UPDATE "CommentV3" SET "entityType" = $2::"CommentEntityType", "entityId" = $3, "pinnedAt" = NULL

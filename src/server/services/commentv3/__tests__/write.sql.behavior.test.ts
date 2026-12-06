@@ -2,6 +2,12 @@ import { PGlite } from '@electric-sql/pglite';
 import { ltree } from '@electric-sql/pglite/contrib/ltree';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { SqlRunner } from '~/server/services/commentv3/write.service';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
+import {
+  moveCommentV3Thread,
+  type MoveChecks,
+  type MoveDeps,
+} from '~/server/services/commentv3/move.service';
 import { FIXTURE, migration } from '~/server/services/__tests__/comment-v3-fixture';
 import { liveV3Since } from '~/server/notifications/comment.notifications';
 import {
@@ -507,7 +513,7 @@ describe('before the featurePage label exists', () => {
   });
 });
 
-describe('moving a thread to another section', () => {
+describe('moving a thread to another section (PR #11796)', () => {
   // Each move runs in a transaction, as the endpoint does, so a refusal leaves nothing behind.
   const move = (id: number, entityType: string, entityId: number, maxRows?: number) =>
     pg.transaction((tx) =>
@@ -592,25 +598,65 @@ describe('moving a thread to another section', () => {
     await toggleTopicLock(db, { entityType: 'article', entityId: 1 });
     const snapshot = await state();
 
-    const refusals: [Promise<unknown>, RegExp][] = [
-      [move(reply.id, 'article', 101), /Only a top-level comment/],
-      [move(root.id, 'article', 103), /already on that section/],
-      [move(root.id, 'article', 999), /no article 999/],
-      [move(root.id, 'article', 1), /target comment section is locked/],
-      [move(root.id, 'article', 101, 2), /3 comments, more than the 2/],
-    ];
-    for (const [attempt, reason] of refusals) await expect(attempt).rejects.toThrow(reason);
+    try {
+      const refusals: [() => Promise<unknown>, RegExp][] = [
+        [() => move(reply.id, 'article', 101), /Only a top-level comment/],
+        [() => move(root.id, 'article', 103), /already on that section/],
+        [() => move(root.id, 'article', 999), /no article 999/],
+        [() => move(root.id, 'article', 1), /target comment section is locked/],
+        [() => move(root.id, 'article', 101, 2), /3 comments, more than the 2/],
+      ];
+      for (const [attempt, reason] of refusals) await expect(attempt()).rejects.toThrow(reason);
 
-    await pg.exec(`UPDATE "CommentV3" SET locked = true WHERE id = ${reply.id}`);
-    await expect(move(root.id, 'article', 101)).rejects.toThrow(/thread is locked/);
-    await pg.exec(`UPDATE "CommentV3" SET locked = false WHERE id = ${reply.id}`);
+      await pg.exec(`UPDATE "CommentV3" SET locked = true WHERE id = ${reply.id}`);
+      await expect(move(root.id, 'article', 101)).rejects.toThrow(/thread is locked/);
+      await pg.exec(`UPDATE "CommentV3" SET locked = false WHERE id = ${reply.id}`);
 
-    await pg.exec(`UPDATE "CommentV3" SET "replyToId" = ${outside.id} WHERE id = ${reply.id}`);
-    await expect(move(root.id, 'article', 101)).rejects.toThrow(/answers a comment outside it/);
-    await pg.exec(`UPDATE "CommentV3" SET "replyToId" = NULL WHERE id = ${reply.id}`);
+      await pg.exec(`UPDATE "CommentV3" SET "replyToId" = ${outside.id} WHERE id = ${reply.id}`);
+      await expect(move(root.id, 'article', 101)).rejects.toThrow(/answers a comment outside it/);
+      await pg.exec(`UPDATE "CommentV3" SET "replyToId" = NULL WHERE id = ${reply.id}`);
 
+      expect(await state()).toEqual(snapshot);
+    } finally {
+      await toggleTopicLock(db, { entityType: 'article', entityId: lockedTopic.entityId });
+    }
+  });
+
+  it('rolls the move back when a policy check refuses it, and queues both counts on success', async () => {
+    await pg.exec(`INSERT INTO "Article" VALUES (104), (105)`);
+    const root = await post(104, 1);
+    await post(104, 2, root.id);
+    const snapshot = await state();
+    const inTransaction: MoveDeps['inTransaction'] = (fn) =>
+      pg.transaction((tx) =>
+        fn({
+          query: async <R extends Record<string, unknown>>(sql: string, params?: unknown[]) =>
+            (await tx.query<R>(sql, params)) as { rows: R[] },
+        })
+      );
+    const queueUpdate = vi.fn(async () => undefined);
+    const checks = (blocked: boolean): MoveChecks => ({
+      surface: () => ({}),
+      ownerOf: async () => 99,
+      assertNotBlocked: async () => {
+        if (blocked) throw new Error('blocked');
+      },
+    });
+    const run = (blocked: boolean) =>
+      moveCommentV3Thread(
+        {
+          commentId: root.id,
+          to: { entityType: 'article', entityId: 105 },
+          signedOutFeatures: {} as FeatureAccess,
+        },
+        { inTransaction, checks: checks(blocked), processors: { article: { queueUpdate } } }
+      );
+
+    await expect(run(true)).rejects.toThrow(/blocked/);
     expect(await state()).toEqual(snapshot);
-    expect(lockedTopic.entityId).toBe(1);
-    await toggleTopicLock(db, { entityType: 'article', entityId: 1 });
+    expect(queueUpdate).not.toHaveBeenCalled();
+
+    await expect(run(false)).resolves.toMatchObject({ moved: 2 });
+    expect(queueUpdate.mock.calls).toEqual([[[104]], [[105]]]);
   });
 });

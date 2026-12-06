@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { assertMoveAllowed, type MoveChecks } from '~/server/services/commentv3/move.service';
+import {
+  assertMoveAllowed,
+  refreshCommentCounts,
+  type MoveChecks,
+} from '~/server/services/commentv3/move.service';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 
 const from = { entityType: 'article', entityId: 1 };
@@ -31,7 +35,7 @@ const move = (rows = [row(1, 10), row(2, 11), row(3, 12, true)]) => ({
   rows,
 });
 
-describe('assertMoveAllowed', () => {
+describe('assertMoveAllowed (PR #11796)', () => {
   it('passes when the source is public and every live author could post on the target', async () => {
     const assertWritable = vi.fn(async () => undefined);
     await expect(
@@ -74,5 +78,29 @@ describe('assertMoveAllowed', () => {
     await expect(
       assertMoveAllowed(move(), features, checks({}, {}, [12]))
     ).resolves.toBeUndefined();
+  });
+
+  it('refuses a thread with no live comment, which would skip every target check', async () => {
+    const assertWritable = vi.fn(async () => undefined);
+    await expect(
+      assertMoveAllowed(move([row(1, 10, true)]), features, checks({}, { assertWritable }))
+    ).rejects.toThrow(/no live comment/);
+  });
+});
+
+describe('refreshCommentCounts', () => {
+  it('queues each section once on the kinds that keep a count, and skips the others', async () => {
+    const article = { queueUpdate: vi.fn(async () => undefined) };
+    const post = { queueUpdate: vi.fn(async () => undefined) };
+    await refreshCommentCounts(
+      [
+        { entityType: 'article', entityId: 1 },
+        { entityType: 'post', entityId: 2 },
+        { entityType: 'image', entityId: 3 },
+      ],
+      { article, post }
+    );
+    expect(article.queueUpdate.mock.calls).toEqual([[[1]]]);
+    expect(post.queueUpdate.mock.calls).toEqual([[[2]]]);
   });
 });
