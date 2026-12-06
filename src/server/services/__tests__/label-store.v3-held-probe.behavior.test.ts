@@ -228,10 +228,7 @@ describe('label_store.v3_image_held, probing the twin owner per twin', () => {
   // owner a report names that way. Do not swap this leg for heldUserSql.
   it('still holds the twin of an owner a report names zero-padded, as the bulk form does', async () => {
     await viewAs(V3_HELD_TWIN_PROBE_MIGRATION, 'v3_image_held_unpadded', (sql) => {
-      const unpadded = sql.replace(
-        `generate_series(length(ht_t."userId"::text), 18)`,
-        `generate_series(length(ht_t."userId"::text), length(ht_t."userId"::text))`
-      );
+      const unpadded = sql.replace(/GREATEST\(\d+, (length\(ht_t\."userId"::text\))\)/g, '$1');
       expect(unpadded).not.toBe(sql);
       return unpadded;
     });
@@ -245,7 +242,7 @@ describe('label_store.v3_image_held, probing the twin owner per twin', () => {
     const seed = 42;
     const rand = mulberry32(seed);
     const pick = <T>(xs: T[]) => xs[Math.floor(rand() * xs.length)];
-    // Synthetic owners, clear of every user the fixed rows name, so only these reports decide them.
+    // Synthetic owners. Owner 0 is also named by a fixed row above; parity holds for it all the same.
     const owner = () =>
       pick([
         () => 0,
@@ -370,7 +367,7 @@ describe('20280108120300 without a valid index it probes', () => {
 
   it('applies once every index is valid (the control)', async () => {
     await expect(db.pg.exec(twinProbe)).resolves.toBeDefined();
-    expect(await definition()).toContain('generate_series');
+    expect(await definition()).toContain('lpad(');
   });
 
   it.each([
@@ -385,7 +382,7 @@ describe('20280108120300 without a valid index it probes', () => {
   ])('refuses without %s, and keeps the view it had', async (_label, breakIndex) => {
     await db.pg.exec(readFileSync(V3_HELD_PROBE_MIGRATION, 'utf8'));
     const before = await definition();
-    expect(before).not.toContain('generate_series');
+    expect(before).not.toContain('lpad(');
     await db.pg.exec(breakIndex);
     try {
       const rest = twinProbe.indexOf('SET search_path');

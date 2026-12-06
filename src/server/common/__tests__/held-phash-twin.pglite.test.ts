@@ -335,3 +335,61 @@ describe('the per-image legs label_store.training_examples reads', () => {
     expect(await own(csamSignalImageSql('img'))).toBe(false);
   });
 });
+
+// The probe form reads the reports naming each twin's owner through their indexes. Written as ARRAY(SELECT ...), the
+// secondary-user leg kept the same rows but Postgres read the whole of "CsamReport" once per twin, slower than the bulk
+// form it replaced: this pins the plan, not just the rows.
+describe('heldPHashTwinProbeSql reads "CsamReport" details through an index', () => {
+  const plan = { pg: null as unknown as PGlite };
+
+  beforeAll(async () => {
+    plan.pg = await PGlite.create();
+    await plan.pg.exec(`
+      CREATE TABLE "Image" (
+        id integer PRIMARY KEY, url text, "pHash" bigint, "userId" integer NOT NULL, "needsReview" text, "blockedFor" text
+      );
+      CREATE TABLE "BlockedImage" (hash bigint PRIMARY KEY, reason text NOT NULL);
+      CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" integer, images jsonb NOT NULL DEFAULT '[]', details jsonb);
+      CREATE TABLE "ScanLabelItem" (id integer PRIMARY KEY, "imageId" integer NOT NULL, "voidReason" text);
+      CREATE TABLE "ScanLabelFlag" ("itemId" integer NOT NULL, snapshot jsonb);
+      CREATE TABLE "ScanLabelVote" ("itemId" integer NOT NULL, reason text);
+      INSERT INTO "Image" (id, "pHash", "userId") SELECT g, g % 100, g FROM generate_series(1, 20000) g;
+      INSERT INTO "CsamReport" ("userId", details)
+        SELECT g, jsonb_build_object('secondaryUserId', g + 1) FROM generate_series(1, 2000) g;
+      CREATE INDEX "Image_pHash_idx" ON "Image" ("pHash");
+    `);
+    for (const migration of [
+      '20280108120000_csam_report_listed_ids_idx',
+      '20261227140000_evidence_hold_owner_held_indexes',
+    ])
+      await plan.pg.exec(
+        readFileSync(
+          join(
+            __dirname,
+            `../../../../packages/civitai-db-schema/prisma/migrations/${migration}/migration.sql`
+          ),
+          'utf8'
+        ).replaceAll(' CONCURRENTLY', '')
+      );
+    await plan.pg.exec('ANALYZE');
+  });
+
+  afterAll(async () => {
+    await plan.pg.close();
+  });
+
+  // The subject leg may run as one hashed read of "CsamReport"."userId" per statement when Postgres expects many twins;
+  // that reads no details. The secondary-user leg has no such form: it must probe its index.
+  it('probes "CsamReport_secondaryUserId_idx" per twin', async () => {
+    const lines = (
+      await plan.pg.query<{ 'QUERY PLAN': string }>(
+        `EXPLAIN (COSTS OFF) SELECT ${heldPHashTwinProbeSql(
+          'img'
+        )} FROM "Image" img WHERE img.id = 7`
+      )
+    ).rows.map((r) => r['QUERY PLAN'].trim());
+    expect(lines.filter((l) => l.includes('"CsamReport" ht_c'))).toEqual([
+      '->  Index Scan using "CsamReport_secondaryUserId_idx" on "CsamReport" ht_c',
+    ]);
+  });
+});

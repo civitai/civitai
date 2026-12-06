@@ -1,7 +1,7 @@
 -- label_store.v3_image_held, regenerated from labelStoreV3HeldSql (apps/knights/src/lib/server/image-gate.ts). The
--- pHash-twin leg no longer collects every user a CsamReport names per call: each twin's owner is probed through
--- "CsamReport_userId_idx" and "CsamReport_secondaryUserId_idx". Same rows held: a zero-padded secondaryUserId such as
--- "007" still names user 7.
+-- pHash-twin leg no longer reads every CsamReport's details per call: each twin's owner is probed through
+-- "CsamReport_secondaryUserId_idx", and through "CsamReport_userId_idx" or one read of "userId". Same rows held: a
+-- zero-padded secondaryUserId such as "007" still names user 7.
 -- label-store-flags.test.ts fails if this copy differs: regenerate it rather than editing it here.
 -- Same columns, so CREATE OR REPLACE keeps the view's owner and grants: no grants beyond the owner; roles with
 -- database-wide read access still read it.
@@ -131,8 +131,8 @@ SELECT img."id" AS "imageId",
       SELECT 1 FROM unnest(string_to_array(ht_t."blockedFor", ',')) AS mw_reason(value)
       WHERE lower(btrim(mw_reason.value)) = 'csam'
     ))
-        -- The bulk form's named-user set, probed per twin through "CsamReport_userId_idx" and
-        -- "CsamReport_secondaryUserId_idx". A secondaryUserId names u when it is a digit string of at most 18
+        -- The bulk form's named-user set, without reading every report's details: the secondary user is probed per
+        -- twin through "CsamReport_secondaryUserId_idx". A secondaryUserId names u when it is a digit string of at most 18
         -- characters equal to u as a bigint: for u >= 0 that is u zero-padded to each length up to 18, so
         -- "007" still names user 7. heldUserSql's plain text equality would drop that match.
         OR (ht_t."userId" <> -1 AND ht_t."userId" >= 0 AND (
@@ -140,10 +140,26 @@ SELECT img."id" AS "imageId",
           OR EXISTS (
             SELECT 1 FROM "CsamReport" ht_c
             WHERE ht_c.details ->> 'secondaryUserId' IS NOT NULL
-              AND ht_c.details ->> 'secondaryUserId' = ANY(ARRAY(
-                SELECT lpad(ht_t."userId"::text, ht_p.n, '0')
-                FROM generate_series(length(ht_t."userId"::text), 18) ht_p(n)
-              ))
+              AND ht_c.details ->> 'secondaryUserId' = ANY(ARRAY[
+                lpad(ht_t."userId"::text, GREATEST(1, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(2, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(3, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(4, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(5, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(6, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(7, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(8, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(9, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(10, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(11, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(12, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(13, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(14, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(15, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(16, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(17, length(ht_t."userId"::text)), '0'),
+                lpad(ht_t."userId"::text, GREATEST(18, length(ht_t."userId"::text)), '0')
+              ])
           )
         ))
         OR EXISTS (
