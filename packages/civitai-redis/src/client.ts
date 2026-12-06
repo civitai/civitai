@@ -3664,6 +3664,8 @@ const REDIS_KEYS_UNPREFIXED = {
     FEATURE_PAGES_LIFTS: 'counters:feature-pages-lifts',
   },
   LIVE_NOW: 'live-now',
+  // Footer Status dot state from status.civitai.com, written by the site-status-poll job.
+  SITE_STATUS: 'site-status',
   TAG: 'tag',
   EVENT: {
     BASE: 'event', // special case
