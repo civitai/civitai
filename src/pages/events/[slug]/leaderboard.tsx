@@ -46,7 +46,10 @@ function TreeFarmLeaderboard() {
         <h1 className="m-0 text-3xl font-extrabold">Tree Farm celebration board</h1>
         <Text c="dimmed">Thank you to everyone hanging ornaments and helping trees ship.</Text>
         <div
-          className={clsx(styles.surface, 'flex flex-col gap-3 overflow-hidden rounded-2xl p-4')}
+          className={clsx(
+            styles.surface,
+            'flex flex-col gap-3 overflow-hidden rounded-2xl p-4 @container'
+          )}
         >
           <TreeFarmFullBoards signedIn={!!currentUser} limit={LIMIT} />
         </div>
