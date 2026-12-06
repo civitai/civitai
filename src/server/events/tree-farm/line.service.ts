@@ -17,6 +17,7 @@ import type { SessionUser } from '~/types/session';
 import {
   TREE_CAPACITY,
   TREE_FARM_2026_ENDS_AT,
+  TREE_FARM_2026_STARTS_AT,
   TREE_FARM_2026_EVENT,
   TREE_LINE_SLOTS,
   TREE_LOAD_IN_MS,
@@ -556,6 +557,7 @@ type LineTreeRow = {
   postId: number;
   status: 'line' | 'full';
   fullAt: Date | null;
+  number: number;
   url: string;
   width: number | null;
   height: number | null;
@@ -565,12 +567,29 @@ type LineTreeRow = {
 };
 
 /**
+ * Tree N for the line tree aliased `t`: its place among the trees staged so far, so a replacement
+ * continues the count. A tree failed off the line leaves the count, so nobody sees a gap; from the
+ * start so do the preview's ships, so launch day reads Tree 1 to 3 and the first replacement Tree 4.
+ */
+export const treeNumberSql = (now = new Date()) => Prisma.sql`(
+  SELECT COUNT(*)::int FROM "EventTree" s
+  WHERE s.event = t.event AND s.status IN ('line', 'full', 'shipped')
+    ${
+      now >= TREE_FARM_2026_STARTS_AT
+        ? Prisma.sql`AND (s."shippedAt" IS NULL OR s."shippedAt" >= ${TREE_FARM_2026_STARTS_AT})`
+        : Prisma.empty
+    }
+    AND (s."stagedAt", s.id) <= (t."stagedAt", t.id)
+)`;
+
+/**
  * The line, viewer-free so it can be shared: the browsing-level mask and the moderator health are
  * applied per viewer by the router after this read.
  */
 async function readLine() {
   const trees = await dbWrite.$queryRaw<LineTreeRow[]>`
     SELECT t.id AS "treeId", t.slot, t."imageId", t."postId", t.status, t."fullAt",
+      ${treeNumberSql()} AS number,
       i.url, i.width, i.height, i."nsfwLevel", i.type::text AS type,
       (SELECT COUNT(*)::int FROM "Placement" p
        WHERE ${ornamentOnImageSql(Prisma.raw('t."imageId"'))}) AS ornaments
@@ -638,6 +657,7 @@ export async function getLine() {
     trees: line.trees.map((t) => ({
       treeId: t.treeId,
       slot: t.slot,
+      number: t.number,
       imageId: t.imageId,
       postId: t.postId,
       status: t.status,

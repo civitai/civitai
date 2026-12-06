@@ -63,7 +63,7 @@ function TreeCard({ tree, now }: { tree: TreeFarmTree; now: Date | null }) {
         <TreeFarmTreeImage
           tree={tree}
           width={450}
-          alt={`Tree ${tree.slot + 1}`}
+          alt={`Tree ${tree.number}`}
           className="block h-auto w-full rounded-lg"
         />
         <ImageStickerOverlay imageId={tree.imageId} alwaysShow revealOnce />
@@ -77,13 +77,13 @@ function TreeCard({ tree, now }: { tree: TreeFarmTree; now: Date | null }) {
       <div>
         <div className="mb-1 flex items-baseline justify-between">
           <Text size="sm" fw={700}>
-            Tree {tree.slot + 1}
+            Tree {tree.number}
           </Text>
           <Text size="sm" fw={800} aria-label={`${tree.ornaments} of ${TREE_CAPACITY} ornaments`}>
             {tree.ornaments} / {TREE_CAPACITY}
           </Text>
         </div>
-        <TreeFarmMeter fraction={treeFill(tree)} label={`Tree ${tree.slot + 1} fill`} />
+        <TreeFarmMeter fraction={treeFill(tree)} label={`Tree ${tree.number} fill`} />
       </div>
       <TreeFarmOrnamentTray tree={tree} />
       <SpotlightGlow
