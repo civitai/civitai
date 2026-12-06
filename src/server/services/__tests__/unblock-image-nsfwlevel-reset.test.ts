@@ -757,6 +757,46 @@ describe('handleUnblockImages when one chunk fails while another is still liftin
     expect(remixMarks()).toEqual([[3]]);
   });
 
+  it.each([
+    { appealFails: false, thrown: 'remix mark failed', logged: [] },
+    {
+      appealFails: true,
+      thrown: 'appeal claim failed',
+      logged: ['remix-source review mark failed after an earlier unblock error'],
+    },
+  ])(
+    'rethrows the first of the appeal and remix-mark errors and logs the other (appeal fails: $appealFails)',
+    async ({ appealFails, thrown, logged }) => {
+      vi.clearAllMocks();
+      mockFindMany.mockResolvedValue(
+        rows([1, 3], (id) => (id === 1 ? 'appeal' : 'remixSource')) as never
+      );
+      const appealClaim = vi.mocked(dbWrite.appeal.updateManyAndReturn);
+      if (appealFails) appealClaim.mockRejectedValueOnce(new Error('appeal claim failed'));
+      else appealClaim.mockResolvedValueOnce([] as never);
+      const capture = dbWrite.$executeRaw.getMockImplementation()!;
+      dbWrite.$executeRaw.mockImplementation(((
+        strings: TemplateStringsArray,
+        ...values: unknown[]
+      ) => {
+        const result = capture(strings, ...values);
+        if (strings.join('?').includes('remixSourceReviewed'))
+          return Promise.reject(new Error('remix mark failed'));
+        return result;
+      }) as never);
+      try {
+        await expect(
+          handleUnblockImages({ csamReview: true, ids: [1, 3], moderatorId: 2 } as any)
+        ).rejects.toThrow(thrown);
+        const messages = vi.mocked(logToAxiom).mock.calls.map(([entry]) => (entry as any).message);
+        expect(messages.filter((m) => m?.startsWith('remix-source'))).toEqual(logged);
+        expect(remixMarks()).toEqual([[3]]);
+      } finally {
+        dbWrite.$executeRaw.mockImplementation(capture as never);
+      }
+    }
+  );
+
   // Chunk 1 (ids 1-500) rejects in its poi group before chunk 2 (id 501, appeal review) commits.
   // Chunk 2's follow-ups and appeal still run, and chunk 1's error is the one rethrown.
   it('runs a later chunk to the end after an earlier chunk rejected', async () => {
