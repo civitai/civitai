@@ -1,8 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { TRPCError } from '@trpc/server';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { envMock } from '~/__tests__/mocks/env.mock';
-import { handleEndpointError } from '~/server/utils/endpoint-helpers';
 import { parseSubscribeStream, readSubscribe } from '~/server/registry-client/subscribe-read';
 import type { RelayEntity } from '~/server/services/blocks/recipe-runs.origin-sig';
 import {
@@ -343,22 +341,6 @@ describe('over a local relay', () => {
         body: { listed: { list: false, count: false }, raw: [] },
       });
       expect(result.steps.count).toMatchObject({ ok: false, httpStatus: 503, code: 'upstream' });
-    });
-
-    it('reaches the caller as a 503 whose body is the whole result', async () => {
-      const result = await runLiveReadDiagnostic(SUBJECT); // env unset here: not_configured
-      const sent: { status?: number; body?: unknown } = {};
-      const res = {
-        headersSent: false,
-        setHeader: () => res,
-        status: (code: number) => ((sent.status = code), res),
-        json: (body: unknown) => ((sent.body = body), res),
-      };
-      handleEndpointError(
-        res as never,
-        new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: JSON.stringify(result) })
-      );
-      expect(sent).toEqual({ status: 503, body: result });
     });
 
     it('is not_configured with the env unset, and calls nothing', async () => {

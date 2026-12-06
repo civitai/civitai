@@ -108,6 +108,17 @@ describe('listLiveComments', () => {
     expect((await list()).items.map((c) => c.id)).toEqual([b]);
   });
 
+  it('drops a comment civitai is removing, and one whose comment row is deleted', async () => {
+    const [a, b, c] = [await seedComment(), await seedComment(), await seedComment()];
+    answer = [a, b, c].map((id) => signedComment(key, id, { subject: FEATURE }));
+    await q(
+      `UPDATE "FeaturePageCommentMirror" SET "removeWantedAt" = now() WHERE "commentId" = $1`,
+      [a]
+    );
+    await q(`UPDATE "CommentV3" SET "deletedAt" = now() WHERE id = $1`, [b]);
+    expect((await list()).items.map((x) => x.id)).toEqual([c]);
+  });
+
   it('drops a comment with no mirror row and keeps the rest', async () => {
     const a = await seedComment();
     answer = [
