@@ -262,9 +262,20 @@ export const REGISTERED_BODY_SCHEMA = closedSchema(SERVICE_SCHEMA_DOCUMENT) as R
 >;
 
 let serviceValidator: ValidateFunction | undefined;
-const validateServiceBody = (body: unknown): boolean => {
+/**
+ * Null when `body` is a valid registered body, else what is wrong with it: the offending field's
+ * path, and for a field the schema does not define, its name.
+ */
+const serviceBodyError = (body: unknown): string | null => {
   serviceValidator ??= newValidator().compile(REGISTERED_BODY_SCHEMA);
-  return serviceValidator(body) === true;
+  if (serviceValidator(body) === true) return null;
+  const err = serviceValidator.errors?.[0];
+  if (!err) return 'invalid';
+  const extra = (err.params as { additionalProperty?: unknown }).additionalProperty;
+  const at = err.instancePath === '' ? 'the body' : err.instancePath;
+  return typeof extra === 'string'
+    ? `${at}: field ${JSON.stringify(extra)} is not defined by the service@v1 schema`
+    : `${at}: ${err.message ?? 'invalid'}`;
 };
 
 /** Why a URL of a registered body is refused, or null: https rules, then the client's hosts. */
@@ -293,12 +304,9 @@ export function bodyRefusal(
   if (Object.hasOwn(body, 'app')) {
     return { status: 422, message: 'a registered body may not name an app' };
   }
-  if (!validateServiceBody(body)) {
-    return {
-      status: 422,
-      message:
-        'the body is not a valid service@v1 body, or carries a field the schema does not define',
-    };
+  const invalid = serviceBodyError(body);
+  if (invalid !== null) {
+    return { status: 422, message: `not a valid service@v1 body: ${invalid}` };
   }
   const b = body as { endpoint?: unknown; health?: { url?: unknown } };
   return (
@@ -413,10 +421,22 @@ export function createRegistrations(opts: {
   async function observe(records: readonly RegistrationRecord[]): Promise<void> {
     const present = new Set(records.map(versionKey));
     for (const key of seenExpired) if (!present.has(key)) seenExpired.delete(key);
-    for (const r of records) {
-      if (!expired(r)) continue;
-      seenExpired.add(versionKey(r));
-      await call(() => store.remove(r.urn, version(r))).catch(() => false);
+    // Every record is judged BEFORE any delete runs, so no delete's outcome can move the freeze
+    // anchor under a record still to be judged.
+    const toDelete = records.filter(expired);
+    for (const r of toDelete) seenExpired.add(versionKey(r));
+    // Straight to the store, never through `call`: a failed delete must not mark the store down
+    // (whose recovery would move the anchor and revive leases). It is logged and retried on the
+    // next read; its lease stays expired meanwhile.
+    for (const r of toDelete) {
+      await store.remove(r.urn, version(r)).catch((err: unknown) => {
+        log(
+          `registration ${r.urn}: expired, delete failed (${
+            err instanceof Error ? err.message : String(err)
+          }); retried on the next read`
+        );
+        return false;
+      });
     }
   }
 

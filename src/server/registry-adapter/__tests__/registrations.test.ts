@@ -664,7 +664,7 @@ describe('register, update, heartbeat, delete (HTTP)', () => {
       body: searchBody({ app: 'urn:apps.civitai.com:app/orbit-notes' }),
     });
     expect(res.status).toBe(422);
-    expect(res.json?.message).toMatch(/app/);
+    expect(res.json?.message).toBe('a registered body may not name an app');
     expect(s.redis.hashes.size).toBe(0);
   });
 
@@ -1037,6 +1037,18 @@ describe('a registered body is closed at every level (the registry signs it)', (
     expect(s.redis.hashes.size).toBe(0);
   });
 
+  it('the 422 names the offending field and where it is', async () => {
+    const s = setup();
+    const r = await s.registrations.register(
+      SEARCH_CLIENT,
+      APP_SEARCH_URN,
+      searchBody({ auth: { required: false, evil: 'x' } })
+    );
+    expect((r.body as { message: string }).message).toBe(
+      'not a valid service@v1 body: /auth: field "evil" is not defined by the service@v1 schema'
+    );
+  });
+
   it('parameters stays an open map of strings: any name is fine, a non-string value is not', async () => {
     const s = setup();
     const ok = searchBody({ parameters: { anything: 'a', 'other-name': 'b' } });
@@ -1119,6 +1131,44 @@ describe('expired leases stay expired, and are collected', () => {
     expect(s.redis.hashes.size).toBe(1);
   });
 
+  it('🔴 a failed delete never revives the other expired leases, in that pass or the next', async () => {
+    const shared = fakeSysRedis();
+    const store = createRedisRegistrationStore(shared.client, (p) => p);
+    const time = clock();
+    const owner = createRegistrations({ store, registrants: REGISTRANTS, now: time.now });
+    let failNext = false;
+    const flaky: RegistrationStore = {
+      ...store,
+      remove: async (urn, expected) => {
+        if (failNext) {
+          failNext = false;
+          throw new Error('delete failed');
+        }
+        return store.remove(urn, expected);
+      },
+    };
+    const lines: string[] = [];
+    // Started with the owner, so it judges the leases expired once the TTL has passed.
+    const watcher = createRegistrations({
+      store: flaky,
+      registrants: REGISTRANTS,
+      now: time.now,
+      log: (l) => lines.push(l),
+    });
+    const urns = ['a1', 'a2', 'a3'].map((n) => `urn:apps.civitai.com:service/${n}@1`);
+    for (const urn of urns) {
+      expect((await owner.register(WIDE_CLIENT, urn, wideBody())).status).toBe(201);
+    }
+    time.advance(LEASE_TTL_SECONDS * 1000 + 1);
+    failNext = true; // the FIRST delete of the pass throws
+    expect((await watcher.published()).entities).toEqual([]);
+    expect(lines.filter((l) => /delete failed/.test(l))).toHaveLength(1);
+    time.advance(1000);
+    expect((await watcher.published()).entities).toEqual([]);
+    // The failed delete was retried: nothing is left.
+    expect(shared.hashes.size).toBe(0);
+  });
+
   it('sweep collects expired records with no subscriber reading them', async () => {
     const s = setup();
     await s.registrations.register(WIDE_CLIENT, OTHER_URN, wideBody());
@@ -1156,17 +1206,19 @@ describe('takeover vs a concurrent heartbeat', () => {
     const store = createRedisRegistrationStore(shared.client, (p) => p);
     const time = clock();
     const early = createRegistrations({ store, registrants: REGISTRANTS, now: time.now });
-    // The taking-over process started at the same time, so it judges the lease expired below.
-    let late: ReturnType<typeof createRegistrations> | undefined;
+    // The process the owner's heartbeat lands on, started only once the lease has expired.
+    const procs: { late?: ReturnType<typeof createRegistrations> } = {};
     let leaseId = '';
     let beat: { status: number } | undefined;
     const racing: RegistrationStore = {
       ...store,
       remove: async (urn, expected) => {
-        beat ??= await late!.heartbeat(SEARCH_CLIENT, APP_SEARCH_URN, { leaseId });
+        beat ??= await procs.late!.heartbeat(SEARCH_CLIENT, APP_SEARCH_URN, { leaseId });
         return store.remove(urn, expected);
       },
     };
+    // The taking-over process started at the same time as the owner's, so it judges the lease
+    // expired below.
     const takeover = createRegistrations({
       store: racing,
       registrants: REGISTRANTS,
@@ -1176,7 +1228,7 @@ describe('takeover vs a concurrent heartbeat', () => {
     leaseId = (first.body as { leaseId: string }).leaseId;
     time.advance(LEASE_TTL_SECONDS * 1000 + 1);
     // A process started just now still holds the lease frozen-live, and takes the owner's heartbeat.
-    late = createRegistrations({ store, registrants: REGISTRANTS, now: time.now });
+    procs.late = createRegistrations({ store, registrants: REGISTRANTS, now: time.now });
     const r = await takeover.register(WIDE_CLIENT, APP_SEARCH_URN, wideBody());
     expect(beat?.status).toBe(200);
     expect(r.status).toBe(409);
