@@ -1,7 +1,9 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 
 import {
+  pruneArticleOrphanConnections,
   pruneArticleOrphanConnectionsInTx,
   summarizeArticleOrphanPrune,
 } from '~/server/services/article.service';
@@ -157,5 +159,24 @@ describe('summarizeArticleOrphanPrune', () => {
       ratingLowered: 2,
       ingestionChanged: 1,
     });
+  });
+});
+
+describe('pruneArticleOrphanConnections', () => {
+  it('a dry run reports what a real run would leave and changes nothing', async () => {
+    (dbMock.dbWrite.$transaction as unknown as ReturnType<typeof vi.fn>).mockImplementation(
+      (fn: Parameters<typeof h.prisma.$transaction>[0], opts?: { timeout?: number }) =>
+        h.prisma.$transaction(fn, opts)
+    );
+    const outcome = await pruneArticleOrphanConnections(ARTICLE, { dryRun: true });
+
+    expect(outcome?.after).toEqual({ nsfwLevel: PG, ingestion: 'Scanned' });
+    expect(await connected()).toEqual([KEPT, REMOVED_X, REMOVED_BLOCKED]);
+    const [article] = (
+      await h.pg.query<{ nsfwLevel: number; ingestion: string }>(
+        `SELECT "nsfwLevel", ingestion FROM "Article" WHERE id = ${ARTICLE}`
+      )
+    ).rows;
+    expect(article).toEqual({ nsfwLevel: X, ingestion: 'Blocked' });
   });
 });
