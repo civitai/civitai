@@ -2649,15 +2649,19 @@ export async function orphanedArticleImageIds(
       select: { imageId: true },
     })
   ).map((conn) => conn.imageId);
-  if (!linked.length) return [];
   // A deleted image (no foreign key in production) has no row here, so its connection is pruned.
+  const heldIds = new Set(await csamHeldImageIds(db, linked));
+  return linked.filter((imageId) => !heldIds.has(imageId));
+}
+
+async function csamHeldImageIds(db: Pick<Prisma.TransactionClient, '$queryRaw'>, ids: number[]) {
+  if (!ids.length) return [];
   const held = await db.$queryRaw<{ id: number }[]>`
     SELECT i.id FROM "Image" i
-    WHERE i.id IN (${Prisma.join(linked)})
+    WHERE i.id IN (${Prisma.join(ids)})
       AND (${Prisma.raw(csamHeldImageSql('i'))} OR i."needsReview" = ${CSAM_HELD_REVIEW})
   `;
-  const heldIds = new Set(held.map((row) => row.id));
-  return linked.filter((imageId) => !heldIds.has(imageId));
+  return held.map((row) => row.id);
 }
 
 /**
@@ -3203,6 +3207,8 @@ export async function pruneArticleOrphanConnectionsInTx(
       pruned: number[];
       before: ArticleRatingState;
       after: ArticleRatingState;
+      /** Connections it keeps to csam-held images. */
+      csamHeld: number;
       postCommit?: RecomputeIngestionResult;
     }
   | undefined
@@ -3234,7 +3240,7 @@ export async function pruneArticleOrphanConnectionsInTx(
     ...articleOwnImageIds(article),
   ]);
   const before = { nsfwLevel: article.nsfwLevel, ingestion: article.ingestion };
-  if (!pruned.length) return { pruned, before, after: before };
+  if (!pruned.length) return { pruned, before, after: before, csamHeld: 0 };
 
   await tx.imageConnection.deleteMany({
     where: {
@@ -3246,10 +3252,20 @@ export async function pruneArticleOrphanConnectionsInTx(
   await updateArticleNsfwLevels([articleId], tx);
   const postCommit = await recomputeArticleIngestionInTx(tx, articleId);
   const after = (await read()) ?? article;
+  const kept = await tx.imageConnection.findMany({
+    where: { entityType: ImageConnectionType.Article, entityId: articleId },
+    select: { imageId: true },
+  });
   return {
     pruned,
     before,
     after: { nsfwLevel: after.nsfwLevel, ingestion: after.ingestion },
+    csamHeld: (
+      await csamHeldImageIds(
+        tx,
+        kept.map((conn) => conn.imageId)
+      )
+    ).length,
     postCommit,
   };
 }
@@ -3284,7 +3300,12 @@ export async function pruneArticleOrphanConnections(
 
 /** The backfill's totals, split by whether pruning takes each article out of Blocked. */
 export function summarizeArticleOrphanPrune(
-  articles: { pruned: number[]; before: ArticleRatingState; after: ArticleRatingState }[]
+  articles: {
+    pruned: number[];
+    before: ArticleRatingState;
+    after: ArticleRatingState;
+    csamHeld: number;
+  }[]
 ) {
   const tally = (group: typeof articles) => ({
     articles: group.length,
@@ -3296,6 +3317,8 @@ export function summarizeArticleOrphanPrune(
   return {
     ...tally(articles),
     leavesBlocked: tally(articles.filter(leaves)),
+    // Expected 0: a csam-held connection is never pruned, so its article stays Blocked.
+    leavesBlockedWithCsamHeld: articles.filter((a) => leaves(a) && a.csamHeld > 0).length,
     otherwise: tally(articles.filter((a) => !leaves(a))),
     ratingLowered: articles.filter((a) => a.after.nsfwLevel < a.before.nsfwLevel).length,
     ingestionChanged: articles.filter((a) => a.after.ingestion !== a.before.ingestion).length,

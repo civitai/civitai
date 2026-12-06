@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Mock } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 
@@ -133,6 +134,7 @@ describe('pruneArticleOrphanConnectionsInTx', () => {
       expect(outcome?.pruned).toEqual([REMOVED_X]);
       expect(await connected()).toEqual([KEPT, REMOVED_BLOCKED]);
       expect(outcome?.after.ingestion).toBe('Blocked');
+      expect(outcome?.csamHeld).toBe(1);
     }
   );
 });
@@ -155,21 +157,36 @@ describe('summarizeArticleOrphanPrune', () => {
       articles: 2,
       connections: 3,
       leavesBlocked: { articles: 1, connections: 2 },
+      leavesBlockedWithCsamHeld: 0,
       otherwise: { articles: 1, connections: 1 },
       ratingLowered: 2,
       ingestionChanged: 1,
     });
   });
+
+  it('counts an article leaving Blocked while it keeps a csam-held connection', () => {
+    const leaving = {
+      pruned: [REMOVED_X],
+      before: { nsfwLevel: X, ingestion: 'Blocked' as const },
+      after: { nsfwLevel: PG, ingestion: 'Scanned' as const },
+    };
+    const summary = summarizeArticleOrphanPrune([
+      { ...leaving, csamHeld: 1 },
+      { ...leaving, csamHeld: 0 },
+    ]);
+    expect(summary.leavesBlockedWithCsamHeld).toBe(1);
+  });
 });
 
 describe('pruneArticleOrphanConnections', () => {
   it('a dry run reports what a real run would leave and changes nothing', async () => {
-    (dbMock.dbWrite.$transaction as unknown as ReturnType<typeof vi.fn>).mockImplementation(
+    (dbMock.dbWrite.$transaction as unknown as Mock).mockImplementation(
       (fn: Parameters<typeof h.prisma.$transaction>[0], opts?: { timeout?: number }) =>
         h.prisma.$transaction(fn, opts)
     );
     const outcome = await pruneArticleOrphanConnections(ARTICLE, { dryRun: true });
 
+    expect(outcome?.pruned.sort()).toEqual([REMOVED_X, REMOVED_BLOCKED]);
     expect(outcome?.after).toEqual({ nsfwLevel: PG, ingestion: 'Scanned' });
     expect(await connected()).toEqual([KEPT, REMOVED_X, REMOVED_BLOCKED]);
     const [article] = (
