@@ -6,7 +6,7 @@ import {
   type TrainingTagsView,
 } from '$lib/training-tags-view';
 
-/** One file's training tags, or null when the file does not exist. `pg_column_size` reads the stored
+/** One model file's training tags, or null when there is no such file of a model type. `pg_column_size` reads the stored
  *  (possibly compressed) size without detoasting, so an oversized header is never fetched. */
 export async function getTrainingTags(fileId: number, q: string): Promise<TrainingTagsView | null> {
   const row = await dbRead
@@ -18,6 +18,7 @@ export async function getTrainingTags(fileId: number, q: string): Promise<Traini
       ),
     ])
     .where('id', '=', fileId)
+    .where('type', 'in', [...TRAINING_TAGS_VIEW.fileTypes])
     .executeTakeFirst();
   if (!row) return null;
   return trainingTagsView(row.header, row.storedBytes == null ? null : Number(row.storedBytes), q);

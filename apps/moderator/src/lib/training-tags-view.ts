@@ -16,6 +16,8 @@ export type TrainingTagsView = Omit<TrainingTagSummary, 'status'> & {
 };
 
 export const TRAINING_TAGS_VIEW = {
+  /** The file types that carry a trained model's metadata; the endpoint serves no other. */
+  fileTypes: ['Model', 'Pruned Model'],
   maxStoredBytes: 1_048_576,
   topTags: 100,
   matchedTags: 500,

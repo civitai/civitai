@@ -7,6 +7,7 @@
   import TrainingTagsPanel from '$lib/components/TrainingTagsPanel.svelte';
   import { LINK_CLASS, dateTime, num, plural } from '$lib/format';
   import { previewFileControl } from '$lib/model-preview-file';
+  import { TRAINING_TAGS_VIEW } from '$lib/training-tags-view';
   import type { PageData } from './$types';
 
   type Result = NonNullable<PageData['result']>;
@@ -28,7 +29,7 @@
   } = $props();
 
   type Version = Result['versions'][number];
-  const MODEL_FILE_TYPES = new Set(['Model', 'Pruned Model']);
+  const MODEL_FILE_TYPES = new Set<string>(TRAINING_TAGS_VIEW.fileTypes);
   const hasTrainingData = (v: Version) =>
     v.files.some((f) => previewFileControl(f).kind === 'view');
 

@@ -3,6 +3,7 @@
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import { Input } from '@civitai/ui/components/ui/input/index.js';
   import { num, plural } from '$lib/format';
+  import { fetchJson } from '$lib/fetch-json';
   import { keepLast } from '$lib/keep-last.svelte';
   import { fileScanFlag } from '$lib/model-preview-file';
   import type { ModelFile } from '$lib/server/model-files.service';
@@ -35,6 +36,7 @@
   let query = $state('');
   let debounced = $state('');
 
+  // Not $lib/triage/search-debounce: that one writes the query to the URL, and a page holds many panels.
   $effect(() => {
     const q = query.trim();
     const t = setTimeout(() => (debounced = q.length >= TRAINING_TAGS_VIEW.minQuery ? q : ''), 300);
@@ -42,23 +44,33 @@
   });
 
   const read = (q: string) =>
-    fetch(`/api/training-tags/${file.id}${q ? `?q=${encodeURIComponent(q)}` : ''}`).then(
-      (r): Promise<TrainingTagsView> => {
-        if (!r.ok) throw new Error(`training tags ${r.status}`);
-        return r.json();
-      }
+    fetchJson<TrainingTagsView>(
+      `/api/training-tags/${file.id}${q ? `?q=${encodeURIComponent(q)}` : ''}`
     );
 
-  // Derived, not fetched into $state: an $effect assignment can land an older answer after a newer one.
-  const view = $derived(open ? read('') : null);
+  // Read once on first open, not on every reopen: each read parses the whole header server-side.
+  // Set from the toggle handler, never an $effect, so no older answer can land after a newer one.
+  let view = $state<Promise<TrainingTagsView> | null>(null);
+  let viewFailed = false;
+  const toggle = (isOpen: boolean) => {
+    open = isOpen;
+    if (!isOpen || (view && !viewFailed)) return;
+    viewFailed = false;
+    view = read('');
+    view.catch(() => (viewFailed = true));
+  };
+
   // A search narrows a list already on screen, so it keeps the last answer while the next one loads.
-  const search = keepLast(() => (open && debounced ? read(debounced) : null));
+  // The answer carries its own query: a kept list must say which search it is for.
+  const search = keepLast(() =>
+    open && debounced ? read(debounced).then((v) => ({ q: debounced, v })) : null
+  );
 </script>
 
-{#snippet tagList(t: TrainingTagsView)}
+{#snippet tagList(t: TrainingTagsView, q: string)}
   {#if t.matches !== null}
     <p class="text-xs text-dark-2">
-      {plural(t.matches, 'matching tag')}{t.matches > t.tags.length
+      {plural(t.matches, 'tag')} matching “{q}”{t.matches > t.tags.length
         ? `, first ${num(t.tags.length)} shown`
         : ''}
     </p>
@@ -76,9 +88,11 @@
 
 <details
   class="mt-1 rounded-md border border-dark-4 px-3 py-2"
-  ontoggle={(e) => (open = (e.currentTarget as HTMLDetailsElement).open)}
+  ontoggle={(e) => toggle((e.currentTarget as HTMLDetailsElement).open)}
 >
-  <summary class="cursor-pointer text-xs text-dark-2">
+  <summary
+    class="cursor-pointer rounded-sm text-xs text-dark-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+  >
     Training tags · <span class="font-mono">{file.name}</span>
     {#if scanFlag}<Badge class="ml-1 {scanFlag.class}">{scanFlag.label}</Badge>{/if}
   </summary>
@@ -103,19 +117,22 @@
 
           <Input
             bind:value={query}
+            type="search"
             placeholder="Find a tag (2+ characters)"
             class="h-7 w-64 text-xs"
             aria-label="Find a training tag"
           />
           {#if debounced}
-            {#if search.failed}
-              <p class="text-xs text-dark-2">Could not search this file's tags.</p>
-            {:else if search.loading}
-              <p class="text-xs text-dark-2">Searching…</p>
-            {/if}
-            {#if search.value}{@render tagList(search.value)}{/if}
+            <p class="text-xs text-dark-2" aria-live="polite">
+              {#if search.failed}
+                Could not search this file's tags.
+              {:else if search.loading}
+                Searching…
+              {/if}
+            </p>
+            {#if search.value && !search.failed}{@render tagList(search.value.v, search.value.q)}{/if}
           {:else}
-            {@render tagList(v)}
+            {@render tagList(v, '')}
           {/if}
 
           {#if v.datasets.length}
