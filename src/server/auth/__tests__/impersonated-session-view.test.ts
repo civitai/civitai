@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as CivitaiAuth from '@civitai/auth';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 
 const h = vi.hoisted(() => ({ resolveSessionUser: vi.fn() }));
 vi.mock('@civitai/auth', async (importOriginal) => ({
@@ -41,6 +42,84 @@ describe('getHubSession: an impersonation never carries moderator powers', () =>
     const session = await read({ impersonatedBy: 5 });
     expect(session?.user.permissions).toEqual(['crucible', 'creatorsProgram']);
     expect(session?.user.isModerator).toBe(false);
+  });
+
+  // A route that reads the session's moderator flag itself (pages/api/v1/model-versions/bust-cache.ts):
+  // impersonating a moderator, it is scoped to the user's own versions, as the user would be.
+  it('a route reading the moderator flag itself behaves as the user', async () => {
+    const { default: bustCache } = await import('~/pages/api/v1/model-versions/bust-cache');
+    const findMany = dbMock.dbRead.modelVersion.findMany as unknown as ReturnType<typeof vi.fn>;
+    const call = async (claims: object) => {
+      findMany.mockClear();
+      findMany.mockResolvedValue([]);
+      const req = {
+        method: 'POST',
+        url: '/api/v1/model-versions/bust-cache',
+        body: { versionIds: [1] },
+        query: {},
+        cookies: { t: token(claims) },
+        headers: { host: 'civitai.com' },
+      };
+      let status = 200;
+      const res = {
+        status: (code: number) => ((status = code), res),
+        json: () => res,
+        send: () => res,
+        setHeader: () => res,
+        getHeader: () => undefined,
+        end: () => res,
+        on: () => res,
+        once: () => res,
+      };
+      await bustCache(req as never, res as never);
+      return { status, where: findMany.mock.calls[0]?.[0]?.where };
+    };
+    h.resolveSessionUser.mockResolvedValue({ user: MOD });
+    const impersonated = await call({ impersonatedBy: 5 });
+    expect(impersonated.status).toBe(200);
+    expect(impersonated.where).toEqual({ id: { in: [1] }, model: { userId: 42 } });
+    const direct = await call({});
+    expect(direct.where).toEqual({ id: { in: [1] } });
+  });
+
+  // An owner-or-moderator middleware (model.router isOwnerOrModerator): impersonating a moderator, the
+  // owner check runs and refuses another user's model, as it would for the user.
+  it('an owner-or-moderator write is refused on a model the user does not own', async () => {
+    const { modelRouter } = await import('~/server/routers/model.router');
+    const { TokenScope } = await import('~/shared/constants/token-scope.constants');
+    const findUnique = dbMock.dbRead.model.findUnique as unknown as ReturnType<typeof vi.fn>;
+    findUnique.mockResolvedValue({ userId: 999 });
+    const callAs = async (claims: object) => {
+      findUnique.mockClear();
+      const session = await read(claims);
+      const ctx = {
+        acceptableOrigin: true,
+        user: session?.user,
+        impersonatedBy: session?.impersonatedBy,
+        apiKeyId: null,
+        tokenScope: TokenScope.Full,
+        req: { headers: {} },
+        res: { setHeader: () => undefined },
+        cache: { edgeTTL: 0 },
+        features: {},
+        track: undefined,
+      };
+      const error = await modelRouter
+        .createCaller(ctx as never)
+        .toggleLock({ id: 7, locked: true })
+        .catch((e: unknown) => e);
+      return {
+        error: error as { code?: string } | undefined,
+        ownerRead: findUnique.mock.calls.length,
+      };
+    };
+    h.resolveSessionUser.mockResolvedValue({ user: MOD });
+    const impersonated = await callAs({ impersonatedBy: 5 });
+    expect(impersonated.ownerRead).toBe(1);
+    expect(impersonated.error?.code).toBe('UNAUTHORIZED');
+    // Control: the moderator signed in directly skips the owner check.
+    const direct = await callAs({});
+    expect(direct.ownerRead).toBe(0);
   });
 
   it('control: the same moderator signed in directly is unchanged', async () => {
