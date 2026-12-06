@@ -2284,6 +2284,15 @@ export const REDIS_SYS_KEYS = {
     LINK_ID: 'dl:linkid',
     CRED_LINKS: 'dl:links:cred',
   },
+  REGISTRY_ADAPTER: {
+    // Service self-registrations of the registry adapter (src/server/registry-adapter/registrations.ts):
+    // a hash per registered URN at `system:registry-adapter:registrations:${truncated sha256 of the URN}`
+    // (urn, clientId, body, leaseId, registeredAt, lastHeartbeat), and the set of registered URNs at
+    // `system:registry-adapter:registrations:index`. NO TTL on purpose: a lease's expiry is a time
+    // field the adapter evaluates, so an eviction can never drop a live tenant from the registry.
+    // Bounded by the adapter's caps (200 registrations).
+    REGISTRATIONS: 'system:registry-adapter:registrations',
+  },
   APP: {
     // Review batches written before they moved to the cluster (REDIS_KEYS.APP.REVIEW_BATCH): read by
     // the moderator app only as the fallback for those batches. Remove with that fallback, after
