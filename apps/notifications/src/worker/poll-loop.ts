@@ -182,7 +182,7 @@ export const handleNormal = async (
   return retData;
 };
 
-// Exported for behavioral unit tests (fake PoolClient). Export-for-test only — logic unchanged.
+// Exported for behavioral unit tests.
 export const handleDebounce = async (
   row: PendingReturnRow,
   client: PoolClient,
@@ -201,7 +201,6 @@ export const handleDebounce = async (
     return retData;
   }
 
-  // Settings can change after a recipient was queued.
   const recipients = users.filter((u) => !optedOut.has(u));
 
   let respId: number | undefined;
@@ -276,13 +275,12 @@ export const handleDebounce = async (
   return retData;
 };
 
-// Exported for behavioral unit tests. Export-for-test only — logic unchanged.
+// Exported for behavioral unit tests.
 export const create = async (row: PendingReturnRow): Promise<RetData[] | undefined> => {
   if (row.category === 'Other')
     logToAxiom({ type: 'warning', message: 'Missing category', data: { type: row.type } });
 
-  // Read before the transaction opens, so a slow main DB cannot hold a notif-DB transaction open. A failed
-  // read leaves the row claimed, and it is retried once the claim goes stale.
+  // Read before BEGIN so a slow main DB cannot hold a notif-DB transaction open. On failure the row stays claimed.
   let optedOut: Set<number> | undefined;
   if (row.debounceSeconds !== null) {
     try {

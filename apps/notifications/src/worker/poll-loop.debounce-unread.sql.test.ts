@@ -173,6 +173,7 @@ describe('debounced recipients after a send', () => {
     ]);
   });
 
+  // Models the ordering only: one PGlite connection cannot exercise the row lock a concurrent producer waits on.
   it('keeps a recipient added while the send runs, and removes the ones it sent to', async () => {
     const LATE = 44;
     const client = pgClient(async (sql) => {

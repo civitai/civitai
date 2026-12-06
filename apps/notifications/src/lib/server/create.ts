@@ -14,10 +14,7 @@ export type CreateNotificationResult = {
   queued: number;
 };
 
-/**
- * The users among `userIds` with a UserNotificationSettings row for `type`. Treats that row as an
- * opt-out, which is wrong for opt-in types (base.notifications.ts), where it means subscribed.
- */
+/** A settings row means opted out. Wrong for opt-in types (base.notifications.ts), where a row means subscribed. */
 export async function getOptedOutUserIds(userIds: number[], type: string): Promise<Set<number>> {
   const rows = await queryWithRetry<{ userId: number }>(
     mainDbRead(),

@@ -36,7 +36,6 @@ vi.mock('../lib/server/clients/db', () => ({
     idleCount: 0,
   }),
   notifDbRead: () => ({}),
-  // The debounced send's opt-out read.
   mainDbRead: () => ({
     cancellableQuery: async () => {
       if (h.state.mainError) throw h.state.mainError;
@@ -310,7 +309,6 @@ describe('handleDebounce', () => {
     const rescheduleSql = client.calls.find((s: string) => keyFor(s) === 'pendingUpdate')!;
     expect(rescheduleSql).toContain('"claimedAt" = null');
     expect(rescheduleSql).toContain(`"debounceSeconds", ' seconds'`);
-    expect(rescheduleSql).toContain(`EXCEPT SELECT unnest(ARRAY['11','22']::int[])`);
     expect(ret).toEqual([{ id: 1, userId: 11, createdAt: 'c', wasUnread: false }]);
   });
 

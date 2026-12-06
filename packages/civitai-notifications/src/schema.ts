@@ -122,8 +122,8 @@ export const createNotificationRow = z.object({
   category: notificationCategory,
   users: z.array(z.number()),
   details: z.record(z.string(), z.any()),
-  // The worker drops any recipient with a settings row for the type at each debounced send, so an
-  // opt-in type (a row means subscribed) must not be debounced.
+  // Debounced sends drop every recipient with a settings row for the type, so an opt-in type
+  // (row = subscribed) must not set this.
   debounceSeconds: z.number().optional(),
   dedupeKey,
 });
