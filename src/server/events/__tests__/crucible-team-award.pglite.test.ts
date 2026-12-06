@@ -239,6 +239,9 @@ describe('team points for accepted crucible entrants', () => {
       await enter(5);
       await db.query(`UPDATE "CrucibleEntry" SET "referenceVerdict" = 'pass' WHERE id = 2`);
       await db.query(`UPDATE "CrucibleEntry" SET "referenceVerdict" = 'disputed' WHERE id = 5`);
+      await expect(
+        db.query(`UPDATE "CrucibleEntry" SET "referenceVerdict" = 'bogus' WHERE id = 5`)
+      ).rejects.toThrow(/CrucibleEntry_referenceVerdict_check/);
       await db.query(
         `UPDATE "CrucibleEntry" SET "referenceVerdict" = 'unscored', "referenceAttempts" = 3 WHERE id = 3`
       );

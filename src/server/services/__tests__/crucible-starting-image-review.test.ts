@@ -500,6 +500,23 @@ describe('checkEntry', () => {
     expect(result.recorded).toEqual([
       expect.objectContaining({ model: QWEN, verdict: { verdict: 'fail' } }),
     ]);
+    // Without the agreeing preset, a judge recorded against the decision never disputes it.
+    expect(result.verdict).toEqual({ verdict: 'pass', matchedImageId: 41077 });
+    expect(result.agree).toBeUndefined();
+  });
+
+  it('without an agreeing preset, fails an entry its lone judge fails', async () => {
+    getFliptVariant.mockResolvedValue('qwen');
+    const { complete } = completion({ [QWEN]: () => MISS });
+
+    const result = await checkEntry(
+      pendingEntry(),
+      [image(41022), image(41077)],
+      complete as never
+    );
+
+    expect(result.verdict).toEqual({ verdict: 'fail' });
+    expect(result.agree).toBeUndefined();
   });
 
   it('keeps the decision when a recording judge fails, noting its error', async () => {
@@ -513,6 +530,7 @@ describe('checkEntry', () => {
     );
 
     expect(result.decision.verdict.verdict).toBe('pass');
+    expect(result.verdict.verdict).toBe('pass');
     expect(result.recorded).toEqual([{ model: QWEN, error: `no reply for ${QWEN}` }]);
   });
 
