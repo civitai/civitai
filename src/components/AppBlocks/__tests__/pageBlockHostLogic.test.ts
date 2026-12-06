@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { WORKFLOW_MEDIA_MAX_REFS } from '~/shared/constants/block-workflow-media.constants';
 import {
+  describePublishSelection,
+  resolvePublishGenerationOutputsRequest,
   advanceReviewConsentLatch,
   AUTO_RETRY_BACKOFF_MS,
   buildReviewConsentNotification,
@@ -2347,5 +2349,105 @@ describe('resolvePersistGenerationSourceRequest', () => {
 
   it('accepts the boundary values: a 64-character workflowId and index 0', () => {
     expect(gate({ ...ok, workflowId: 'w'.repeat(64) })).toMatchObject({ kind: 'proceed' });
+  });
+});
+
+describe('resolvePublishGenerationOutputsRequest: a batch the server would refuse is refused before the confirm', () => {
+  const resolve = (payload: Record<string, unknown>) =>
+    resolvePublishGenerationOutputsRequest({ requestId: 'rq', ...payload });
+  const error = (payload: Record<string, unknown>) => {
+    const req = resolve(payload);
+    return req && 'error' in req ? req.error : null;
+  };
+  const range = (n: number) => Array.from({ length: n }, (_, i) => i);
+  const many = (n: number) => range(n).map((i) => ({ workflowId: `wf_${i}`, imageIndexes: [0] }));
+  const INDEXES = 'imageIndexes must be 1 to 50 non-negative integers';
+
+  it('keeps a valid batch, dropping duplicate indexes so the count is the outputs', () => {
+    expect(
+      resolve({
+        items: [
+          { workflowId: 'wf_a', imageIndexes: [1, 1, 0] },
+          { workflowId: 'wf_b', imageIndexes: [2] },
+        ],
+      })
+    ).toEqual({
+      requestId: 'rq',
+      items: [
+        { workflowId: 'wf_a', imageIndexes: [1, 0] },
+        { workflowId: 'wf_b', imageIndexes: [2] },
+      ],
+    });
+  });
+
+  it.each([
+    [
+      'both workflowId and items',
+      { workflowId: 'wf_a', items: many(1) },
+      'send either workflowId or items',
+    ],
+    ['no items', { items: [] }, 'items must name 1 to 20 workflows'],
+    ['21 workflows', { items: many(21) }, 'items must name 1 to 20 workflows'],
+    [
+      'the same workflow twice',
+      { items: [...many(1), ...many(1)] },
+      'items name the same workflow twice',
+    ],
+    [
+      'a workflowId over 64 characters',
+      { items: [{ workflowId: 'w'.repeat(65), imageIndexes: [0] }] },
+      'each item needs a workflowId',
+    ],
+    [
+      'an item without a workflowId',
+      { items: [{ imageIndexes: [0] }] },
+      'each item needs a workflowId',
+    ],
+    ['an item without imageIndexes', { items: [{ workflowId: 'wf_a' }] }, INDEXES],
+    ['empty imageIndexes', { items: [{ workflowId: 'wf_a', imageIndexes: [] }] }, INDEXES],
+    ['a string index', { items: [{ workflowId: 'wf_a', imageIndexes: ['1'] }] }, INDEXES],
+    ['a negative index', { items: [{ workflowId: 'wf_a', imageIndexes: [-1] }] }, INDEXES],
+    ['51 indexes', { items: [{ workflowId: 'wf_a', imageIndexes: range(51) }] }, INDEXES],
+    [
+      '21 named outputs',
+      {
+        items: [
+          { workflowId: 'wf_a', imageIndexes: range(11) },
+          { workflowId: 'wf_b', imageIndexes: range(10) },
+        ],
+      },
+      'a batch publishes at most 20 outputs; this one names 21',
+    ],
+  ])('refuses %s', (_label, payload, message) => {
+    expect(error(payload)).toBe(message);
+  });
+
+  it('accepts the boundaries: 20 workflows, 20 named outputs, a 64-character workflowId', () => {
+    expect(error({ items: many(20) })).toBeNull();
+    expect(error({ items: [{ workflowId: 'w'.repeat(64), imageIndexes: range(20) }] })).toBeNull();
+  });
+
+  it('a single publish keeps its lenient indexes: garbage or empty means every output', () => {
+    expect(resolve({ workflowId: 'wf_a', imageIndexes: ['1', -1] })).toEqual({
+      requestId: 'rq',
+      workflowId: 'wf_a',
+    });
+  });
+});
+
+describe('describePublishSelection: what the confirm says is published', () => {
+  it.each([
+    [[{ workflowId: 'a', imageIndexes: [0] }], '1 result'],
+    [[{ workflowId: 'a', imageIndexes: [0, 1] }], '2 results'],
+    [[{ workflowId: 'a' }], 'these results'],
+    [
+      [
+        { workflowId: 'a', imageIndexes: [0] },
+        { workflowId: 'b', imageIndexes: [2, 3] },
+      ],
+      '3 results from 2 generations',
+    ],
+  ])('%j → %s', (items, phrase) => {
+    expect(describePublishSelection(items)).toBe(phrase);
   });
 });
