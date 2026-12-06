@@ -39,6 +39,7 @@ import {
   protectedProcedure,
   publicProcedure,
   router,
+  refuseImpersonatedMoney,
 } from '~/server/trpc';
 import {
   checkImageEligibility,
@@ -251,6 +252,7 @@ export const challengeRouter = router({
 
   // Pay to guarantee entries get reviewed by the AI judge
   requestReview: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.SocialWrite, blockApiKeys: true })
     .input(requestReviewSchema)
     .use(isFlagProtected('challengePlatform'))
@@ -318,6 +320,7 @@ export const challengeRouter = router({
   // Eligibility (score + standing + tier cap), ownership, and edit-locks are enforced
   // in the service (upsertUserChallenge). Dark behind the `userChallenges` flag.
   upsertUserChallenge: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.SocialWrite, blockApiKeys: true })
     .input(userChallengeUpsertSchema)
     .use(isFlagProtected('challengePlatform'))
@@ -334,6 +337,7 @@ export const challengeRouter = router({
   // User: delete own Scheduled, entry-free challenge (refunds escrowed prize). Owner/status guards
   // enforced in the service.
   deleteUserChallenge: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.SocialWrite, blockApiKeys: true })
     .input(getByIdSchema)
     .use(isFlagProtected('challengePlatform'))

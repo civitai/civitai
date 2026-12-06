@@ -26,7 +26,8 @@ import { userPaymentConfigurationRouter } from '../user-payment-configuration.ro
  * MONEY_ROUTERS: every mutation is classified (refused, moderator-only, or exempt with its reason),
  * so a new mutation on one of these routers fails this file until someone decides which it is.
  * MIXED_ROUTERS hold a few money procedures among many others: only the listed ones are checked,
- * so a new money procedure there must be added by hand.
+ * so a new money procedure there must be added by hand. Queries are not enumerated anywhere: a
+ * query that charges, mints a checkout or a deposit address must be listed by hand too.
  *
  * The refusal must be the first middleware after the base procedure, so it runs before any rate
  * limit, input parse or handler. Callers drive a sample in money-writes-impersonation.test.ts.
@@ -188,7 +189,7 @@ const MONEY_ROUTERS: Spec[] = [
     ],
     modOnly: [],
     exempt: {
-      refreshSubscription: "moves no money: re-reads the user's subscription from Paddle",
+      refreshSubscription: 'moves no money: the service returns true without calling Paddle',
     },
   },
   {
@@ -215,7 +216,7 @@ const MONEY_ROUTERS: Spec[] = [
   {
     file: 'nowpayments.router.ts',
     router: nowPaymentsRouter,
-    refused: ['reconcileMyDeposits'],
+    refused: ['reconcileMyDeposits', 'getDepositAddress'],
     modOnly: ['reconcileUserDeposits', 'flushCurrencyCache'],
     exempt: {},
   },
@@ -227,6 +228,33 @@ const MIXED_ROUTERS: { file: string; refused: string[] }[] = [
   { file: 'comics.router.ts', refused: ['purchaseChapterAccess', 'unlockPanelGeneration'] },
   { file: 'cosmetic.router.ts', refused: ['purchaseStickerUses'] },
   { file: 'games.router.ts', refused: ['start'] },
+  { file: 'purchasable-reward.router.ts', refused: ['purchase'] },
+  {
+    file: 'crucible.router.ts',
+    refused: ['create', 'update', 'submitEntry', 'cancel', 'withdrawEntry'],
+  },
+  {
+    file: 'challenge.router.ts',
+    refused: ['requestReview', 'upsertUserChallenge', 'deleteUserChallenge'],
+  },
+  { file: 'collection.router.ts', refused: ['saveItem', 'bulkSaveItems'] },
+  {
+    file: 'placement.router.ts',
+    refused: [
+      'createSticker',
+      'submitToRemixGallery',
+      'actOnStickers',
+      'actOnRemixGallerySubmission',
+      'retractRemixGallerySubmission',
+    ],
+  },
+  {
+    file: 'promotion.router.ts',
+    refused: ['createGalleryPromotion', 'createModelPromotion', 'act'],
+  },
+  { file: 'merch.router.ts', refused: ['claimByKey'] },
+  { file: 'prize.router.ts', refused: ['claim'] },
+  { file: 'referral.router.ts', refused: ['redeem'] },
 ];
 
 function proceduresOf(router: unknown) {

@@ -7,7 +7,7 @@ import {
   getPrize,
   getRequestPrizeBuzzChoices,
 } from '~/server/services/prize.service';
-import { protectedProcedure, router } from '~/server/trpc';
+import { protectedProcedure, router, refuseImpersonatedMoney } from '~/server/trpc';
 
 // protectedProcedure, not guardedProcedure: a muted winner still collects what they won.
 export const prizeRouter = router({
@@ -22,6 +22,7 @@ export const prizeRouter = router({
       getPrize({ id: input.id, userId: ctx.user.id, choices: getRequestPrizeBuzzChoices(ctx.req) })
     ),
   claim: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .use(rateLimit(usageLimits('prizes.claims')))
     .input(claimPrizeSchema)
     .mutation(({ ctx, input }) =>

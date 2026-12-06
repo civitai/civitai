@@ -13,7 +13,13 @@ import {
   getPurchasableReward,
   getPaginatedPurchasableRewardsModerator,
 } from '~/server/services/purchasable-reward.service';
-import { moderatorProcedure, protectedProcedure, publicProcedure, router } from '~/server/trpc';
+import {
+  moderatorProcedure,
+  protectedProcedure,
+  publicProcedure,
+  router,
+  refuseImpersonatedMoney,
+} from '~/server/trpc';
 import { getAllowedAccountTypes } from '~/server/utils/buzz-helpers';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { withoutImageMetaIf } from '~/server/utils/generation-data-access';
@@ -50,6 +56,7 @@ export const purchasableRewardRouter = router({
     return purchasableRewardUpsert({ ...input, userId: ctx.user.id });
   }),
   purchase: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.CollectionsWrite, blockApiKeys: true })
     .input(purchasableRewardPurchaseSchema)
     .mutation(({ input, ctx }) => {

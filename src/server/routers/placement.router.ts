@@ -102,6 +102,7 @@ import {
   protectedProcedure,
   publicProcedure,
   router,
+  refuseImpersonatedMoney,
 } from '~/server/trpc';
 import { domainSpendType } from '~/server/utils/buzz-helpers';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
@@ -340,6 +341,7 @@ export const placementRouter = router({
    * — the moderator suspension and the block pair — lives in `assertCanPlace`.
    */
   createSticker: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .input(createStickerPlacementSchema)
     .mutation(async ({ input, ctx }) => {
       // Trees on the Tree Farm line skip the sticker flags and the target check;
@@ -375,6 +377,7 @@ export const placementRouter = router({
    * that already has rules.
    */
   actOnStickers: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .input(actOnStickerPlacementsSchema)
     .mutation(({ input, ctx }) =>
       actOnStickerPlacements({ ...input, userId: ctx.user.id, isModerator: ctx.user.isModerator })
@@ -553,6 +556,7 @@ export const placementRouter = router({
 
   /** `guardedProcedure` for the same reason `createSticker` is. */
   submitToRemixGallery: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .input(submitToRemixGallerySchema)
     .mutation(({ input, ctx }) => {
       assertRemixGalleryEnabled(ctx);
@@ -602,6 +606,7 @@ export const placementRouter = router({
    * way to decline them. Ownership is still enforced in the service.
    */
   actOnRemixGallerySubmission: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .input(actOnRemixGallerySubmissionSchema)
     .mutation(({ input, ctx }) =>
       actOnRemixGallerySubmission({
@@ -629,6 +634,7 @@ export const placementRouter = router({
   // Also ungated: a submitter must be able to get their Buzz back out of escrow
   // whatever the flag says.
   retractRemixGallerySubmission: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .input(retractRemixGallerySubmissionSchema)
     .mutation(({ input, ctx }) =>
       retractRemixGallerySubmission({ placementId: input.placementId, placerId: ctx.user.id })

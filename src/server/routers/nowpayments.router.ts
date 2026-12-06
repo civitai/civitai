@@ -30,6 +30,7 @@ export const nowPaymentsRouter = router({
   // Safe because the service layer uses distributed lock + DB dedup, so retries are idempotent.
   // Consider migrating to .mutation() with corresponding client-side useMutation() call.
   getDepositAddress: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full })
     .input(getDepositAddressInputSchema)
     .use(rateLimit(usageLimits('account.crypto-deposit-addresses')))
