@@ -1,3 +1,7 @@
+import {
+  ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
+  assertNotImpersonating,
+} from '~/server/auth/refuse-while-impersonating';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { TRPCError } from '@trpc/server';
 import { FLIPT_FEATURE_FLAGS, readFliptBoolean } from '~/server/flipt/client';
@@ -1247,6 +1251,8 @@ export const unpublishModelVersionHandler = async ({
   input: UnpublishModelSchema;
   ctx: ProtectedContext;
 }) => {
+  // The refund debits the creator's own account, so an impersonated session may not consent to it.
+  if (input.refundEarlyAccess) assertNotImpersonating(ctx, ACTION_UNAVAILABLE_WHILE_IMPERSONATING);
   try {
     const { id } = input;
     const version = await getVersionById({ id, select: { meta: true, modelId: true } });

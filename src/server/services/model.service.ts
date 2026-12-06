@@ -5372,6 +5372,8 @@ export const upsertModel = async (
             modelId: id,
             type: 'Model',
             ownerView: false,
+            // A removal enters nothing, so no entry fee can apply.
+            impersonatedBy: null,
           },
         }).catch((error) =>
           logToAxiom({
@@ -8008,6 +8010,8 @@ async function addModelToShowcaseCollection({
       userId,
       isModerator,
       ownerView: false,
+      // A showcase add enters a model, never an image, and entry fees are charged per image.
+      impersonatedBy: null,
     },
   });
   if (status !== 'added') throw refused();

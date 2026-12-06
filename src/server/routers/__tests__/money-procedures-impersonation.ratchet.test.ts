@@ -237,7 +237,6 @@ const MIXED_ROUTERS: { file: string; refused: string[] }[] = [
     file: 'challenge.router.ts',
     refused: ['requestReview', 'upsertUserChallenge', 'deleteUserChallenge'],
   },
-  { file: 'collection.router.ts', refused: ['saveItem', 'bulkSaveItems'] },
   {
     file: 'placement.router.ts',
     refused: [

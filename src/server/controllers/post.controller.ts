@@ -428,6 +428,7 @@ export const updatePostHandler = async ({
           userId: ctx.user.id,
           isModerator: ctx.user.isModerator,
           canAccessUserChallenges: ctx.features.userChallenges,
+          impersonatedBy: ctx.impersonatedBy,
           postIds,
           imageIds: images.map((i) => i.id),
         });
@@ -499,6 +500,7 @@ export const updatePostHandler = async ({
               tagId: collectionTagId,
               isModerator: ctx.user.isModerator,
               canAccessUserChallenges: ctx.features.userChallenges,
+              impersonatedBy: ctx.impersonatedBy,
               ownerView: credentialViews(ctx).asOwner,
             },
             permissions,
@@ -527,6 +529,7 @@ export const updatePostHandler = async ({
               isModerator: ctx.user.isModerator,
               csamReview: !!ctx.features?.csamReports,
               canAccessUserChallenges: ctx.features.userChallenges,
+              impersonatedBy: ctx.impersonatedBy,
               canUseMusic: ctx.features.music,
               ownerView: credentialViews(ctx).asOwner,
             },

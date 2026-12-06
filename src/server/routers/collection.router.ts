@@ -131,7 +131,6 @@ export const collectionRouter = router({
     .input(updateCollectionCoverImageInput)
     .mutation(updateCollectionCoverImageHandler),
   saveItem: protectedProcedure
-    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.CollectionsWrite })
     .input(saveCollectionItemInputSchema)
     .use(isFlagProtected('collections'))
@@ -190,7 +189,6 @@ export const collectionRouter = router({
     .use(isOwnerOrModerator)
     .mutation(setCollectionArchivedHandler),
   bulkSaveItems: protectedProcedure
-    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.CollectionsWrite })
     .input(bulkSaveCollectionItemsInput)
     .use(isFlagProtected('collections'))
