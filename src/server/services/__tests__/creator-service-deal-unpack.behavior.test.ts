@@ -2991,7 +2991,10 @@ describe('the finals malware scan', () => {
       $type: 'modelPickleScan',
       output: { status: 'parseError', dangerousImportsFound: false },
     };
-    /** A parse error after the scan had read part of a pickle: dangerousImportsFound stays false. */
+    /**
+     * A parse error after the scan had read part of a pickle: dangerousImportsFound stays false.
+     * Import lists hold the orchestrator's tuple repr of each global, `'module', 'name'`.
+     */
     const pickleReadOne = (read: object) => ({
       $type: 'modelPickleScan',
       output: { status: 'parseError', dangerousImportsFound: false, ...read },
@@ -3065,7 +3068,7 @@ describe('the finals malware scan', () => {
       [
         'a text document the scan read an import from before it stopped',
         { acceptedAs: 'text' as const },
-        workflow('succeeded', [CLEAN, pickleReadOne({ globalImports: ['builtins print'] })]),
+        workflow('succeeded', [CLEAN, pickleReadOne({ globalImports: ["'builtins', 'print'"] })]),
         'Failed',
       ],
       [
@@ -3073,26 +3076,62 @@ describe('the finals malware scan', () => {
         { acceptedAs: 'text' as const },
         workflow('succeeded', [
           CLEAN,
-          pickleReadOne({ globalImports: ['aption,file red dress,10'] }),
+          pickleReadOne({ globalImports: ["'aption,file', 'red dress,10'"] }),
         ]),
         'Passed',
       ],
       [
         'a text document the scan read an unknown module import from',
         { acceptedAs: 'text' as const },
-        workflow('succeeded', [CLEAN, pickleReadOne({ globalImports: ['somemodule somefunc'] })]),
+        workflow('succeeded', [
+          CLEAN,
+          pickleReadOne({ globalImports: ["'somemodule', 'somefunc'"] }),
+        ]),
+        'Failed',
+      ],
+      [
+        'a CSV whose header and first row the scan read as an import',
+        { acceptedAs: 'text' as const },
+        workflow('succeeded', [
+          CLEAN,
+          pickleReadOne({ globalImports: ["'aption,file', 'red,10'"] }),
+        ]),
+        'Passed',
+      ],
+      [
+        'a text document whose first lines the scan read as an instruction',
+        { acceptedAs: 'text' as const },
+        workflow('succeeded', [CLEAN, pickleReadOne({ globalImports: ["'ntro', 'some text'"] })]),
+        'Passed',
+      ],
+      [
+        'a text document the scan read an encoded import from',
+        { acceptedAs: 'text' as const },
+        workflow('succeeded', [
+          CLEAN,
+          pickleReadOne({ globalImports: ['%27somemodule%27%2C%20%27somefunc%27'] }),
+        ]),
+        'Failed',
+      ],
+      [
+        'a text document the scan listed an undecodable import from',
+        { acceptedAs: 'text' as const },
+        workflow('succeeded', [CLEAN, pickleReadOne({ globalImports: ['%E0%A4%A'] })]),
         'Failed',
       ],
       [
         'a video the scan read an import from before it stopped',
         { acceptedAs: 'video' as const },
-        workflow('succeeded', [CLEAN, pickleReadOne({ globalImports: ['somemodule somefunc'] })]),
+        workflow('succeeded', [
+          CLEAN,
+          pickleReadOne({ globalImports: ["'somemodule', 'somefunc'"] }),
+        ]),
         'Passed',
       ],
       [
         'a text document the scan found a dangerous import in before it stopped',
         { acceptedAs: 'text' as const },
-        workflow('succeeded', [CLEAN, pickleReadOne({ dangerousImports: ['os system'] })]),
+        workflow('succeeded', [CLEAN, pickleReadOne({ dangerousImports: ["'os', 'system'"] })]),
         'Failed',
       ],
       [
@@ -3216,7 +3255,10 @@ describe('the finals malware scan', () => {
       const { fileId } = await delivered('notes.txt', Buffer.from('notes about the delivery\n'));
       workflows.set(
         'wf-1',
-        workflow('succeeded', [CLEAN, pickleReadOne({ globalImports: ['somemodule somefunc'] })])
+        workflow('succeeded', [
+          CLEAN,
+          pickleReadOne({ globalImports: ["'somemodule', 'somefunc'"] }),
+        ])
       );
       expect(await run()).toMatchObject({ scansPassed: 0, scansFailed: 1 });
       expect((await fileRow(fileId)).malwareScanStatus).toBe('Failed');
@@ -3228,7 +3270,7 @@ describe('the finals malware scan', () => {
         'wf-1',
         workflow('succeeded', [
           CLEAN,
-          pickleReadOne({ globalImports: ['aption,file red dress,10'] }),
+          pickleReadOne({ globalImports: ["'aption,file', 'red dress,10'"] }),
         ])
       );
       expect(await run()).toMatchObject({ scansPassed: 1, finalsPassed: 1 });

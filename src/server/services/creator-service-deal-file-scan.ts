@@ -139,8 +139,19 @@ type ScanStep = {
 
 const TERMINAL = new Set(['succeeded', 'failed', 'expired', 'canceled']);
 
-/** A pickle global as the scan lists it: a module, a space, then a name. */
-const PYTHON_GLOBAL = /^[A-Za-z_][\w.]* [A-Za-z_][\w.]*$/;
+/**
+ * A pickle global as the scan lists it: the tuple repr `'module', 'name'`, decoded first as the
+ * model-file scan reads it (`processImport`). Neither part of a real one holds a quote, comma or
+ * space. An entry that cannot be decoded counts.
+ */
+const PICKLE_GLOBAL = /^'([^'\s,]+)', '([^'\s,]+)'$/;
+const isPickleGlobal = (entry: string) => {
+  try {
+    return PICKLE_GLOBAL.test(decodeURIComponent(entry));
+  } catch {
+    return true;
+  }
+};
 
 /**
  * Reads a scan workflow. The verdict is in each step's output, never the workflow's status: a
@@ -171,7 +182,7 @@ export function readFinalScan(
   const parseErrorClears =
     acceptedAs === 'video' ||
     (acceptedAs === 'text' &&
-      !pickle?.globalImports?.some((name) => PYTHON_GLOBAL.test(name)) &&
+      !pickle?.globalImports?.some(isPickleGlobal) &&
       !pickle?.dangerousImports?.length &&
       !pickle?.dangerousGlobalCount);
   if (pickleParseError && !parseErrorClears) return 'Failed';
