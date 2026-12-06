@@ -16,16 +16,16 @@ Reduce accumulated Civitai worktrees safely and improve the repo-owned cleanup t
 
 ## State now
 
-- Branch: `docs/civit-worktree-cleanup`; draft PR [#11787](https://github.com/civitai/civitai/pull/11787) is open on `main`, head `5627097c9d`.
+- Branch: `docs/civit-worktree-cleanup`; draft PR [#11787](https://github.com/civitai/civitai/pull/11787) is open on `main`. The fail-closed fix is in `5627097c9d`.
 - The batched PR lookup, locked-worktree protection, and fail-closed unknown-status handling are implemented. Targeted worktree, removal-integration, and CLI-verb self-tests pass.
-- PR checks on `5627097c9d`: changed-file ESLint/Prettier, gitleaks, officer-pr-check, and Tekton typecheck passed. Full/unit/component suites were skipped because this is a draft PR.
-- Latest read-only `wt stale` report is stable: its 641 candidate paths exactly match `git worktree list --porcelain` before and after the scan (642 registrations including primary); 327 SAFE TO REMOVE, 314 KEEP. Four trees with unavailable or changing git status are in KEEP. No worktrees were removed.
-- Ignored-state inventory of the 327 safe candidates: 258 contain ignored non-cache/config/output or unclassified data; 69 contain only known regenerable caches/generated hooks or no ignored data. All removals remain paused pending the owner's preservation decision.
+- PR checks passed for changed-file ESLint/Prettier, gitleaks, and officer-pr-check; Tekton typecheck passed on the code-fix commit. Full/unit/component suites were skipped because the PR remains a draft.
+- Final read-only `wt stale` report is stable: its 585 candidate paths exactly match `git worktree list --porcelain` before and after the scan (586 registrations including primary); 271 SAFE TO REMOVE, 314 KEEP. Four trees with unavailable or changing git status remain in KEEP.
+- Removed 56 approved in-scope workspace worktrees through `wt rm` in batches of 25, 25, and 6, with no refusal or unexpected registry change. One branch with two commits on no remote was kept by the CLI.
+- The preservation inventory found 258 remaining SAFE rows with ignored non-cache/config/output or unclassified data, plus 13 cache-only candidates outside the workspace scope. These were left untouched. Under the approved scope (workspace paths with only regenerable caches/generated hooks or no ignored data), no SAFE candidates remain.
 
 ## Next steps
 
-1. Keep PR #11787 draft until ready; review any checks triggered by a later update. Repo: Civitai; files: `.claude/skills/dev-server/scripts/worktree.mjs`, `.claude/skills/dev-server/scripts/worktree.selftest.mjs`, `.claude/skills/dev-server/scripts/worktree-remove.integration.selftest.mjs`, `docs/dev/worktrees.md`; forcing: user.
-2. Await the owner's choice: remove only the 69 cache-only/no-ignored candidates, or hold all removals until a preservation policy is chosen for the other 258. Then require a fresh stable `wt stale` path set matching `git worktree list --porcelain`; remove only approved in-scope candidates in batches of 25 through `wt rm`, stopping on any refusal or changed state. Repo: Civitai; files: none expected; forcing: user.
+No further cleanup is in scope for this arc. Keep the PR draft until the owner decides it is ready. Do not remove the remaining ignored-data or out-of-scope temporary-root worktrees without a new owner decision.
 
 ## Defects (batched)
 
@@ -36,7 +36,7 @@ Reduce accumulated Civitai worktrees safely and improve the repo-owned cleanup t
 - The Civitai repo's lifecycle is `wt new` / `wt stale` / `wt rm`; do not hand-remove registered worktrees.
 - The primary checkout may be stale; `wt new` fetched and created this branch from `origin/main`.
 - A prior read-only `wt stale` run exceeded 2 minutes. Avoid treating that incomplete run as a candidate inventory.
-- `git status --porcelain` does not include ignored files. Do not treat SAFE TO REMOVE as permission to discard ignored `.env*`, `.envrc`, `.opencode`, test outputs, or other unclassified state; preserve those trees pending the owner's choice.
+- `git status --porcelain` does not include ignored files. Do not treat SAFE TO REMOVE as permission to discard ignored `.env*`, `.envrc`, `.opencode`, test outputs, or other unclassified state; preserve those trees pending a new owner decision.
 - The repo is public: keep this handoff free of local absolute paths, private infrastructure details, and credentials.
 
 ## How to verify
