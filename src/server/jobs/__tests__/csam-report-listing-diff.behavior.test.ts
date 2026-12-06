@@ -24,6 +24,13 @@ import {
   runCsamReportListingDiff,
 } from '~/server/jobs/csam-report-listing-diff';
 import { pendingDeletes } from '~/server/jobs/pending-deletes';
+import {
+  appealDecisionRecordsJob,
+  appealTrainingCopyJob,
+} from '~/server/jobs/appeal-decision-records';
+import { buildPersonalDataExportsJob } from '~/server/jobs/build-personal-data-exports';
+import { csamBlocklistSelfHeal } from '~/server/jobs/csam-blocklist-self-heal';
+import { removeOldDrafts } from '~/server/jobs/remove-old-drafts';
 
 /**
  * The CsamReport listing table's watchers on the main app: the 10-minute diff, its heartbeat, and the job runner's
@@ -170,13 +177,22 @@ describe('the job runner', () => {
     });
   });
 
-  it('refuses the pending deletes while the table is out of step: they cannot be undone', async () => {
+  it.each([
+    pendingDeletes,
+    removeOldDrafts,
+    appealDecisionRecordsJob,
+    appealTrainingCopyJob,
+    csamBlocklistSelfHeal,
+    buildPersonalDataExportsJob,
+  ])('refuses $name while the table is out of step', async (job) => {
     await outOfStep();
-    const error = await pendingDeletes.run({}).result.then(
+    const error = await job.run({}).result.then(
       () => null,
       (e: Error) => e
     );
-    expect(error?.message).toMatch(/^pending-deletes refused: CsamReportListedImage out of step/);
+    expect(error?.message).toMatch(
+      new RegExp(`^${job.name} refused: CsamReportListedImage out of step`)
+    );
   });
 
   it('runs every other job whatever the table says', async () => {

@@ -22,7 +22,7 @@ export async function runCsamReportListingDiff({
       `${
         state.alert
       } (run ${now.toISOString()}). Report ids: the csam-report-listing-diff error in the server ` +
-        `log for this run, or csam_report_listing_check() and the listing table on the replica.`
+        `log for this run, or csam_report_listing_check() and the listing table on the primary.`
     );
     return { inStep: false as const, alert };
   }

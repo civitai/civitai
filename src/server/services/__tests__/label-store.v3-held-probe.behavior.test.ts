@@ -3,6 +3,7 @@ import { createHash } from 'crypto';
 import { existsSync, readdirSync, readFileSync } from 'fs';
 import path from 'path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { notCsamReportListedImageSql } from '@civitai/shared/held-media';
 import {
   bootLabelStore,
   CSAM_REPORT_USER_IDX_MIGRATION,
@@ -153,6 +154,22 @@ describe('label_store.v3_image_held, probing per image', () => {
       `);
     }
     expect(heldIds(await read('v3_image_held'))).toEqual(HELD);
+  });
+
+  // The view's other listing legs also hold 13, so the parity above cannot see this leg alone; label-store-flags.test.ts
+  // pins the view to this generated text.
+  it('reads a zero-padded listing in its own not-listed leg, which the plain form does not', async () => {
+    const listed = async (options: { probe?: boolean }) =>
+      (
+        await db.pg.query<{ id: number }>(
+          `SELECT img.id FROM "Image" img WHERE NOT (${notCsamReportListedImageSql(
+            'img',
+            options
+          )}) ORDER BY img.id`
+        )
+      ).rows.map((r) => r.id);
+    expect(await listed({ probe: true })).toEqual([10, 11, 12, 13, 21, 42, 71]);
+    expect(await listed({})).toEqual([10, 11, 12, 21, 42, 71]);
   });
 });
 

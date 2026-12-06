@@ -223,16 +223,13 @@ export const csamReportListedImageIdsSql = (filter?: CsamReportFilter) =>
 export const CSAM_REPORT_LISTED_IMAGE_IDS_SQL = csamReportListedImageIdsSql();
 
 /**
- * The "Image" row aliased `image` is not listed on any CsamReport: an index probe on the listed id as a number, which
- * matches exactly the listings whose text is the image id's text. Never NULL. Views pin this text in their
- * migrations, so a rewrite needs a migration even when it is equivalent. Already a probe per image, so `probe`, which
- * the gate passes to each of its legs, changes nothing.
+ * The "Image" row aliased `image` is not listed on any CsamReport. Never NULL. Views pin this text in their
+ * migrations, so a rewrite needs a migration even when it is equivalent. The plain form matches a listing whose text is
+ * the image id's text; `probe` reads an entry as `csamReportListsImageSql` does, so "007" lists 7.
  */
-export function notCsamReportListedImageSql(
-  image: string,
-  _options: { probe?: boolean } = {}
-): string {
+export function notCsamReportListedImageSql(image: string, { probe = false } = {}): string {
   if (image === 'nl_li') throw new Error(`Bad table alias: ${image}`);
+  if (probe) return `NOT ${csamReportListsImageSql(`${sqlRef(image)}.id`)}`;
   return `NOT EXISTS (SELECT 1 FROM ${LISTED} nl_li WHERE nl_li."imageIdNum" = ${sqlRef(
     image
   )}.id)`;

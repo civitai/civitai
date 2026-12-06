@@ -219,7 +219,7 @@ SELECT img."id" AS "imageId",
           AND hs.details ->> 'secondaryUserId' ~ '^[0-9]{1,18}$'
       )
     ))
-  ), false) and NOT EXISTS (SELECT 1 FROM "CsamReportListedImage" nl_li WHERE nl_li."imageIdNum" = img.id) and NOT (
+  ), false) and NOT EXISTS (SELECT 1 FROM "CsamReportListedImage" lp_li WHERE lp_li."imageIdDigits" = (img.id)::bigint) and NOT (
     EXISTS (
       SELECT 1 FROM "Image" sf_i
       WHERE sf_i.url = img.url AND sf_i.id <> img.id
