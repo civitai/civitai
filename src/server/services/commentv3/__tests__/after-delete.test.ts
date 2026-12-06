@@ -9,6 +9,7 @@ const removed = (id: number, entityType: string, entityId: number) => ({
   userId: 1,
   entityType,
   entityId,
+  parentId: null,
 });
 
 describe('afterCommentsV3Deleted', () => {

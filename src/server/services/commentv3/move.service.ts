@@ -9,6 +9,7 @@ import {
   type CountProcessors,
   refreshCommentCounts,
 } from '~/server/services/commentv3/comment-counts';
+import { emitCommentMetricDeltas } from '~/server/services/commentv3/comment-metrics';
 import { commentSurface, type CommentReadContext } from '~/server/services/commentv3/surfaces';
 import {
   moveCommentThread,
@@ -118,6 +119,12 @@ export async function moveCommentV3Thread(
     await assertMoveAllowed(result, signedOutFeatures, checks);
     return result;
   });
+  const root = moved.rows.find((r) => r.id === commentId);
+  if (root && !root.deletedAt)
+    void emitCommentMetricDeltas([
+      { ...moved.from, userId: root.userId, delta: -1 },
+      { ...moved.to, userId: root.userId, delta: 1 },
+    ]);
   try {
     await refreshCommentCounts([moved.from, moved.to], processors);
   } catch (e) {

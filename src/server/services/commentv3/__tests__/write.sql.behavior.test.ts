@@ -159,12 +159,12 @@ describe('comment v3 writes', () => {
       ).rows.map((r) => r.commentId);
 
     expect(await deleteComments(db, [lone.id])).toEqual([
-      { id: lone.id, userId: 3, entityType: 'article', entityId: 30 },
+      { id: lone.id, userId: 3, entityType: 'article', entityId: 30, parentId: null },
     ]);
     expect(await getStoredComment(db, lone.id)).toBeUndefined();
 
     expect(await deleteComments(db, [root.id])).toEqual([
-      { id: root.id, userId: 1, entityType: 'article', entityId: 30 },
+      { id: root.id, userId: 1, entityType: 'article', entityId: 30, parentId: null },
     ]);
     const tombstone = await getStoredComment(db, root.id);
     expect(tombstone).toMatchObject({ content: '', userId: 1 });
@@ -178,7 +178,7 @@ describe('comment v3 writes', () => {
     expect(await deleteComments(db, [root.id])).toEqual([]);
 
     expect(await deleteComments(db, [reply.id])).toEqual([
-      { id: reply.id, userId: 2, entityType: 'article', entityId: 30 },
+      { id: reply.id, userId: 2, entityType: 'article', entityId: 30, parentId: root.id },
     ]);
     expect(await getStoredComment(db, root.id)).toBeUndefined();
     expect(await commentCount(30)).toBe(0);
