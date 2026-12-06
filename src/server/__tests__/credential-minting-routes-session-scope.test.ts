@@ -426,3 +426,28 @@ describe('apps/assistant/token POST (turn the assistant on), through the real Au
     expect(enableAppAssistant).not.toHaveBeenCalled();
   });
 });
+
+// Joining the Creator Program is a money step, refused for an impersonation like its tRPC twin. The
+// refusal sentence goes in `error`, the field the Creator Studio join page shows.
+const joinRoute = {
+  name: 'POST /api/v1/creator-program/join',
+  path: '/api/v1/creator-program/join',
+  handler: (await import('~/pages/api/v1/creator-program/join')).default as unknown as Handler,
+  minted: () => vi.fn(),
+} as (typeof routes)[number];
+
+describe('POST /api/v1/creator-program/join, through the real AuthedEndpoint', () => {
+  it('refuses an impersonation', async () => {
+    hubSession.current = { user: USER, impersonatedBy: 9 };
+    const { status, body } = await call(joinRoute, { method: 'POST' });
+    expect(status).toBe(403);
+    expect(body).toEqual({ error: "This action isn't available while impersonating." });
+  });
+
+  it('control: the same session without the impersonation reaches the join', async () => {
+    hubSession.current = { user: USER };
+    const { status, body } = await call(joinRoute, { method: 'POST' });
+    expect(status).not.toBe(403);
+    expect(body?.error).not.toBe("This action isn't available while impersonating.");
+  });
+});

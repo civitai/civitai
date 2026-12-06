@@ -1,9 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 
-// Reached at import through the orchestrator caller, which throws without a token.
-vi.mock('~/server/services/training.service', () => ({}));
 
 const { unpublishModelHandler } = await import('~/server/controllers/model.controller');
 
