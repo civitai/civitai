@@ -30,7 +30,8 @@ export const isRevoked = createRevocationCheck({
 
 /**
  * The shared Civitai Moderation account is a moderator that never signs in. An impersonated session
- * acts as the user, never as a moderator: its `user` is the impersonated account.
+ * acts as the user, never as a moderator: its `user` is the impersonated account. `session` is required
+ * so no caller can skip the impersonation check by leaving it out.
  */
 export function admitsModerator(
   user: {
@@ -38,7 +39,7 @@ export function admitsModerator(
     username?: string | null;
     isModerator?: boolean;
   },
-  session: { impersonatedBy?: number } = {}
+  session: { impersonatedBy?: number }
 ): boolean {
   if (session.impersonatedBy != null) return false;
   if (user.isModerator !== true) return false;
