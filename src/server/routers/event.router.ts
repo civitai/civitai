@@ -47,7 +47,13 @@ import {
 } from '~/server/services/event.service';
 import { getNavBanners } from '~/server/services/nav-banner.service';
 import { unequipEventHats } from '~/server/services/cosmetic.service';
-import { middleware, protectedProcedure, publicProcedure, router } from '~/server/trpc';
+import {
+  middleware,
+  protectedProcedure,
+  publicProcedure,
+  router,
+  refuseImpersonatedMoney,
+} from '~/server/trpc';
 import { throwNotFoundError } from '~/server/utils/errorHandling';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
@@ -128,6 +134,7 @@ export const eventRouter = router({
     .input(eventSchema)
     .mutation(({ ctx, input }) => activateEventCosmetic({ user: eventUserOf(ctx), ...input })),
   donate: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.SocialTip, blockApiKeys: true })
     .input(donateToEventSchema)
     .mutation(({ input, ctx }) => donate({ userId: ctx.user.id, ...input })),

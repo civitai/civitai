@@ -626,6 +626,7 @@ export const placementRouter = router({
    * someone else's gallery would be a bulk action attributed to the owner.
    */
   declineOutOfBandRemixGallerySubmissions: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .input(declineOutOfBandRemixGallerySubmissionsSchema)
     .mutation(({ input, ctx }) =>
       declineOutOfBandRemixGallerySubmissions({ ...input, userId: ctx.user.id })
@@ -712,6 +713,7 @@ export const placementRouter = router({
    * them. Ownership is enforced in the service.
    */
   actOnStorylineContinuation: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .input(actOnStorylineContinuationSchema)
     .mutation(({ input, ctx }) =>
       actOnStorylineContinuation({
@@ -727,6 +729,7 @@ export const placementRouter = router({
    * cap bounds one placer per creator, not one placer across many.
    */
   submitStorylineContinuation: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .use(rateLimit(usageLimits('storylines.continuations')))
     .input(submitStorylineContinuationSchema)
     .mutation(({ input, ctx }) => {
@@ -748,6 +751,7 @@ export const placementRouter = router({
 
   // Ungated: a contributor must be able to get their Buzz back whatever the flag says.
   retractStorylineContinuation: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .input(storylinePlacementIdSchema)
     .mutation(({ input, ctx }) =>
       retractStorylineContinuation({ placementId: input.placementId, placerId: ctx.user.id })
