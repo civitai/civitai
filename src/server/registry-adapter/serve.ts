@@ -22,6 +22,9 @@
  *     `WWW-Authenticate: Bearer error=…` header; after, an `error` event, at the token's expiry or
  *     when a re-check finds it revoked (or `cursor_expired` when the user's ratings changed). `/.well-known/oauth-protected-resource` is served when a
  *     resource is configured.
+ *   - Signing (`signing.ts`): with a signing key, `/.well-known/jwks.json` serves its public key,
+ *     whether or not a resource is configured, and the metadata, where it is served, names it
+ *     (`jwks_uri`). Every JSON route answers with `Access-Control-Allow-Origin: *`.
  *
  * Served as HTTP/1.1, which the spec allows ("HTTP/1.1 works"); see `grpc.ts` for why the gRPC
  * binding has its own port.
@@ -51,6 +54,8 @@ import {
   regionRestricted,
   subscriptionRegionLine,
 } from '~/server/registry-adapter/request-origin';
+import type { SigningPublication } from '~/server/registry-adapter/signing';
+import { JWKS_PATH } from '~/server/registry-adapter/signing';
 import type { EventSink } from '~/server/registry-adapter/subscription';
 import {
   SLOW_CONSUMER_MS,
@@ -62,6 +67,11 @@ import {
 const HEARTBEAT_MS = 15_000;
 const HEARTBEAT_FRAME = Buffer.from(': heartbeat\n\n', 'utf8');
 const CORS = { 'access-control-allow-origin': '*' };
+/**
+ * How long a consumer may cache the JWKS. A new key's `kid` is not in an older copy, and the spec
+ * has a consumer fetch the JWKS again for a `kid` it does not know.
+ */
+const JWKS_CACHE_CONTROL = 'public, max-age=300';
 
 /**
  * One SSE frame: the event name, then for an event with a cursor field its cursor as the `id`,
@@ -239,6 +249,12 @@ export type ServeOptions = {
    * (it runs the same comparison). Without it, nothing is enforced.
    */
   policyEnforce?: PolicyEnforcer;
+  /**
+   * The signing keys' publication (`signing.ts`): set only while a signing key is. The JWKS is
+   * served at `/.well-known/jwks.json` whether or not `resource` is set; the protected resource
+   * metadata, still served only with `resource`, then names it (`jwks_uri`).
+   */
+  signing?: SigningPublication;
 };
 
 export function handleRequest(
@@ -251,7 +267,10 @@ export function handleRequest(
     const url = new URL(req.url ?? '/', 'http://localhost');
     if (url.pathname === '/healthz') return sendJson(res, 200, { ok: true });
     if (url.pathname === PROTECTED_RESOURCE_PATH && opts.resource) {
-      return sendJson(res, 200, protectedResourceMetadata(opts.resource));
+      return sendJson(res, 200, protectedResourceMetadata(opts.resource, !!opts.signing));
+    }
+    if (url.pathname === JWKS_PATH && opts.signing) {
+      return sendJson(res, 200, opts.signing.jwks, { 'cache-control': JWKS_CACHE_CONTROL });
     }
     if (url.pathname !== '/subscribe') {
       return sendError(res, new ProtocolError('bad_request', `no route ${url.pathname}`));

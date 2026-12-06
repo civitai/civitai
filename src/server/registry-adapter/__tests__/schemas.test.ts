@@ -202,7 +202,7 @@ describe('the schemas of our own entities', () => {
     }
   );
 
-  it('the app search entity fills every field a service body can carry, and the schema can refuse it', () => {
+  it('the service bodies together fill every field a service body can carry, and the schema can refuse each', () => {
     const sets = buildEntities([], {
       baseUrl: 'https://site.example',
       appSearchUrl: 'https://search.invalid/search',
@@ -213,13 +213,63 @@ describe('the schemas of our own entities', () => {
     );
     const body = search!.body as Record<string, unknown>;
     expect(Object.keys(body).sort()).toEqual(
-      ['description', 'endpoint', 'kind', 'name', 'parameters', 'reads'].sort()
+      ['auth', 'description', 'endpoint', 'kind', 'name', 'parameters', 'reads'].sort()
     );
     expect(validate(body)).toBe(true);
     // Negative controls: a missing endpoint and a non-string parameter are refused.
     const { endpoint: _dropped, ...noEndpoint } = body;
     expect(validate(noEndpoint)).toBe(false);
     expect(validate({ ...body, parameters: { limit: 20 } })).toBe(false);
+  });
+
+  // Coverage of the validation loop above for the optional machine-readable fields: which of them
+  // the services fill between them (`app` by none: no platform service has an owning app), and
+  // negative controls showing the schema checks each one's shape rather than admitting anything.
+  it('the services fill auth, api and health, and the schema refuses a malformed one', () => {
+    const sets = buildEntities([], {
+      baseUrl: 'https://site.example',
+      appSearchUrl: 'https://search.invalid/search',
+      appDataUrl: 'https://data.invalid/data/v1',
+      blockTokenExchangeUrl: 'https://hub.invalid/api/auth/oauth/token',
+    });
+    const services = sets.get(SERVICE_SCHEMA) ?? [];
+    const keys = [...new Set(services.flatMap((e) => Object.keys(e.body as object)))].sort();
+    expect(keys).toEqual(
+      [
+        'api',
+        'auth',
+        'description',
+        'endpoint',
+        'health',
+        'kind',
+        'name',
+        'parameters',
+        'reads',
+      ].sort()
+    );
+    const validate = compiled(sets)(SERVICE_SCHEMA);
+    const storage = services.find((e) => e.urn === 'urn:apps.civitai.com:service/app-storage@1');
+    const body = storage!.body as Record<string, unknown>;
+    expect(Object.keys(body)).toEqual(expect.arrayContaining(['auth', 'api']));
+    expect(validate(body)).toBe(true);
+    expect(validate({ ...body, health: { url: 'https://site.example/h' } })).toBe(true);
+    // A platform service's body with an owning app validates: the field is ready for app services.
+    expect(validate({ ...body, app: 'urn:apps.civitai.com:app/orbit-notes' })).toBe(true);
+    const auth = body.auth as Record<string, unknown>;
+    for (const bad of [
+      { auth: { ...auth, required: 'yes' } },
+      { auth: { scheme: 'bearer' } },
+      { auth: { ...auth, tokens: 'app-block' } },
+      { auth: { ...auth, tokens: ['oauth', 'oauth'] } },
+      { auth: { ...auth, scopes: [7] } },
+      { api: { version: 1 } },
+      { api: {} },
+      { health: {} },
+      { health: { url: 7 } },
+      { app: 7 },
+    ]) {
+      expect(validate({ ...body, ...bad }), JSON.stringify(bad)).toBe(false);
+    }
   });
 
   // Coverage of the check above: a body field the catalog never fills is never validated. This

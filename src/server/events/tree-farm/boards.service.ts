@@ -43,11 +43,11 @@ export const TREE_FARM_CLAIM_END = new Date('2027-01-08T00:00:00.000Z');
  * (MILESTONE_TARGETS_KEY), so players only ever see the next one.
  */
 export const TREE_FARM_MILESTONES = [
-  { id: 'nameplate', cosmeticName: 'Tree Farm Evergreen Nameplate' },
   { id: 'badge', cosmeticName: 'Tree Farm Ornament Badge' },
   { id: 'garland', cosmeticName: 'Tree Farm Ornament Garland' },
   { id: 'frame-anim', cosmeticName: 'Tree Farm Twinkle Frame (Animated)' },
   { id: 'background-anim', cosmeticName: 'Tree Farm Snowy Farm (Animated)' },
+  { id: 'nameplate', cosmeticName: 'Tree Farm Evergreen Nameplate' },
   { id: 'badge-anim', cosmeticName: 'Tree Farm Badge (Animated)' },
 ] as const;
 
