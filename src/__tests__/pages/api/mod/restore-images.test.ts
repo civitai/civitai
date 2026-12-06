@@ -181,11 +181,14 @@ describe('/api/mod/restore-images', () => {
     expect(body).toEqual({ images: 0, restored: [], skipped: [PLAIN] });
   });
 
-  // A restore out of the minor queue is a ruling on the flag only when the service knows who ruled.
-  it('passes the acting moderator down, so a minor-queue restore logs its ruling', async () => {
+  // Decision: the moderator goes down for the minor-queue ruling only. As `moderatorId` it would also
+  // log a takedown-class `review` on every restore from any queue, which this route never wrote.
+  it('passes the acting moderator down for the minor ruling only, never as moderatorId', async () => {
     found([row(PLAIN, null, 'minor')]);
     await restore([PLAIN], { csamReview: false, userId: 5 });
-    expect(h.unblock.mock.calls[0][0]).toMatchObject({ ids: [PLAIN], moderatorId: 5 });
+    const input = h.unblock.mock.calls[0][0];
+    expect(input).toMatchObject({ ids: [PLAIN], minorRulingModeratorId: 5 });
+    expect(input.moderatorId).toBeUndefined();
   });
 
   it('restores an image nothing withholds without the grant', async () => {

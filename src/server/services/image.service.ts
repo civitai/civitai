@@ -1463,6 +1463,7 @@ async function markRemixSourceReviewed(images: { id: number; needsReview: string
 export async function handleUnblockImages({
   ids: imageIds,
   moderatorId,
+  minorRulingModeratorId = moderatorId,
   removeMinorFlag,
   csamReview,
 }: ImageModerationUnblockSchema) {
@@ -1521,9 +1522,15 @@ export async function handleUnblockImages({
           // and a model lift read: logged, like Mod Studio's accept, as `review` (restored rows only)
           // and as clearMinor or minorQueueAccept by what it did to the flag. In the statement that
           // writes the flag, stamped after the row lock, so it orders against an owner's flag.
-          const logsMinorRuling = !!moderatorId && needsReview === MINOR_REVIEW_QUEUE;
+          const logsMinorRuling = !!minorRulingModeratorId && needsReview === MINOR_REVIEW_QUEUE;
           return dbWrite.$queryRaw<
-            { id: number; keptBlocked: boolean; ruleBlocked: boolean; ruleReason: string | null }[]
+            {
+              id: number;
+              keptBlocked: boolean;
+              ruleBlocked: boolean;
+              ruleReason: string | null;
+              ownReviewId: number | null;
+            }[]
           >`
           WITH written AS (
           UPDATE "Image" SET
@@ -1559,22 +1566,31 @@ export async function handleUnblockImages({
             logsMinorRuling
               ? Prisma.sql`, reviewed AS (
             INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details, "createdAt")
-            SELECT ${moderatorId}, 'image', 'review', id,
+            SELECT ${minorRulingModeratorId}, 'image', 'review', id,
               ${JSON.stringify(MINOR_QUEUE_REVIEW_DETAILS)}::jsonb, clock_timestamp()
             FROM written WHERE NOT "keptBlocked"
             ON CONFLICT DO NOTHING
+            RETURNING id, "entityId"
+          ), dequeued AS (
+            -- A review row licenses retracting a later block that inherits this queue row's clock,
+            -- so the row goes with it: not left to the follow-up below, which can fail on its own.
+            DELETE FROM "JobQueue"
+            WHERE type = ${BLOCKED_IMAGE_DELETE_QUEUE.type}::"JobQueueType"
+              AND "entityType" = ${BLOCKED_IMAGE_DELETE_QUEUE.entityType}::"EntityType"
+              AND "entityId" IN (SELECT "entityId" FROM reviewed)
           ), ruled AS (
             INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details, "createdAt")
-            SELECT ${moderatorId}, 'image',
+            SELECT ${minorRulingModeratorId}, 'image',
               CASE WHEN "wasMinor" AND NOT minor THEN ${MINOR_CLEARED_ACTIVITY}::text
                 ELSE ${MINOR_KEPT_ACTIVITY}::text END,
               id, jsonb_build_object('minor', minor), clock_timestamp()
             FROM written
             ON CONFLICT DO NOTHING
-          )`
-              : Prisma.empty
+          )
+          SELECT w.*, r.id AS "ownReviewId" FROM written w LEFT JOIN reviewed r ON r."entityId" = w.id;`
+              : Prisma.sql`
+          SELECT *, NULL::int AS "ownReviewId" FROM written;`
           }
-          SELECT * FROM written;
         `;
         })
       );
@@ -1614,7 +1630,8 @@ export async function handleUnblockImages({
             })),
           { withheld: { csamReview, then: 'skip' } }
         ),
-        rerateLiftedImages(restoredIds),
+        // This lift's own review row is not an earlier moderator review: the rescan still runs.
+        rerateLiftedImages(restoredIds, rows.map((row) => row.ownReviewId).filter(isDefined)),
         dropBlockedImageDeleteQueue(restoredIds),
         restartBlockedImageDeleteClock([...keptIds]),
         queueImageSearchIndexUpdate({
@@ -2126,11 +2143,11 @@ export async function refreshImageLevelCaches(ids: number[]) {
  * sends a never-tagged one the recompute leaves unrated back to the scanner. The recompute skips a
  * locked row, so a moderator's rating since the lift stands.
  */
-export async function rerateLiftedImages(ids: number[]) {
+export async function rerateLiftedImages(ids: number[], ownReviewIds: number[] = []) {
   ids = [...new Set(ids)];
   if (!ids.length) return;
   await updateNsfwLevel(ids);
-  await rescanUnratedImages(ids);
+  await rescanUnratedImages(ids, ownReviewIds);
 }
 
 /**
@@ -2138,11 +2155,12 @@ export async function rerateLiftedImages(ids: number[]) {
  * its scan landed) stays at level 0. Rather than leave it Scanned with no rating, send it back to
  * the scanner. An image with tags, live or disabled by a moderator, or with an earlier moderator
  * review, is left as it is: a rescan would re-audit it over the moderator's ruling. The caller's own
- * review row is written after this runs, so it does not count. One out of rescan retries goes to
+ * review row does not count: written after this runs, or named in `ownReviewIds` when the lift wrote
+ * it with its UPDATE (a minor-queue restore). One out of rescan retries goes to
  * `Error` instead, where
  * the scan would leave it anyway, as `queueNeverScannedRescan` does.
  */
-export async function rescanUnratedImages(ids: number[]) {
+export async function rescanUnratedImages(ids: number[], ownReviewIds: number[] = []) {
   if (!ids.length) return;
   const outOfRetries = Prisma.sql`COALESCE((i."scanJobs"->>'retryCount')::int, 0) >= ${IMAGE_RESCAN_RETRY_LIMIT}`;
   const rows = await dbWrite.$queryRaw<{ id: number; ingestion: ImageIngestionStatus }[]>`
@@ -2165,6 +2183,7 @@ export async function rescanUnratedImages(ids: number[]) {
             LIFT_KEPT_ACTIVITY,
             LIFT_RULE_BLOCKED_ACTIVITY,
           ]}::text[])
+          AND m.id <> ALL(${ownReviewIds}::int[])
       )
     RETURNING i.id, i.ingestion
   `;
