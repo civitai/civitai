@@ -499,6 +499,7 @@ import {
   protectedProcedure,
   middleware,
   publicProcedure,
+  rejectImpersonation,
   router,
   type TRPCMeta,
 } from '~/server/trpc';
@@ -10467,6 +10468,7 @@ export const blocksRouter = router({
    * appBlocks flag, and the credential is write-on-their-own-repo-only.
    */
   getMyAppRepo: protectedProcedure
+    .use(rejectImpersonation("App repository access can't be granted while impersonating"))
     .use(enforceAppBlocksFlag)
     .input(z.object({ appBlockId: z.string().min(1).max(64) }))
     .query(async ({ ctx, input }) => {
@@ -10969,6 +10971,7 @@ export const blocksRouter = router({
    * too, before anything is provisioned.
    */
   getMyForgejoCloneInfo: protectedProcedure
+    .use(rejectImpersonation("App repository access can't be granted while impersonating"))
     // Same SCOPE gate and same bit as getMyAppAnalytics above — but note the base
     // procedures differ: that one is `appDeveloperProcedure` (author cohort), this one is
     // `protectedProcedure` plus an inline appBlocks-feature check below, so its audience

@@ -26,6 +26,11 @@
  *     whether or not a resource is configured, and the metadata, where it is served, names it
  *     (`jwks_uri`). Every JSON route answers with `Access-Control-Allow-Origin: *`.
  *
+ *   - Every route above is a read: GET, and HEAD (the head of the GET answer) except on
+ *     `/subscribe`; any other method answers 405 before reaching one. The one
+ *     exception is the service registration API (`registrations.ts`) under `/registrations`, served
+ *     here while it is on and 404 while it is off.
+ *
  * Served as HTTP/1.1, which the spec allows ("HTTP/1.1 works"); see `grpc.ts` for why the gRPC
  * binding has its own port.
  */
@@ -54,6 +59,7 @@ import {
   regionRestricted,
   subscriptionRegionLine,
 } from '~/server/registry-adapter/request-origin';
+import { REGISTRATIONS_PATH } from '~/server/registry-adapter/registrations';
 import type { SigningPublication } from '~/server/registry-adapter/signing';
 import { JWKS_PATH } from '~/server/registry-adapter/signing';
 import type { EventSink } from '~/server/registry-adapter/subscription';
@@ -255,7 +261,28 @@ export type ServeOptions = {
    * metadata, still served only with `resource`, then names it (`jwks_uri`).
    */
   signing?: SigningPublication;
+  /**
+   * The service registration API (`registrations.ts`), set only while registration is on: every
+   * path under `/registrations` goes to it, whatever the method. Unset, those paths answer 404.
+   */
+  registrations?: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<void>;
 };
+
+/**
+ * Every route of the registry protocol is a read: GET, and HEAD where a GET answers at once (Node
+ * sends a HEAD response's head without its body). Any other method answers this.
+ */
+function sendMethodNotAllowed(res: ServerResponse, method: string, allow: string) {
+  sendJson(
+    res,
+    405,
+    { error: 'method_not_allowed', message: `${method} is not allowed here` },
+    { allow }
+  );
+}
+
+const isRegistrationsPath = (pathname: string) =>
+  pathname === REGISTRATIONS_PATH || pathname.startsWith(`${REGISTRATIONS_PATH}/`);
 
 export function handleRequest(
   adapter: Adapter,
@@ -265,6 +292,21 @@ export function handleRequest(
   const metadataUrl = resourceMetadataUrl(opts.resource);
   return async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
+    if (isRegistrationsPath(url.pathname)) {
+      if (opts.registrations) return opts.registrations(req, res, url);
+      return sendJson(res, 404, { error: 'not_found', message: `no route ${url.pathname}` });
+    }
+    // Below, only GET and HEAD: a write never reaches a read route. A request handed to
+    // `handleRequest` directly need not carry a method; it is a GET.
+    const method = req.method ?? 'GET';
+    // A subscription is a stream that does not end: a HEAD of one would hold its socket (and a
+    // subscription slot) with nothing to send, so only GET opens one.
+    if (url.pathname === '/subscribe' && method !== 'GET') {
+      return sendMethodNotAllowed(res, method, 'GET');
+    }
+    if (method !== 'GET' && method !== 'HEAD') {
+      return sendMethodNotAllowed(res, method, 'GET, HEAD');
+    }
     if (url.pathname === '/healthz') return sendJson(res, 200, { ok: true });
     if (url.pathname === PROTECTED_RESOURCE_PATH && opts.resource) {
       return sendJson(res, 200, protectedResourceMetadata(opts.resource, !!opts.signing));

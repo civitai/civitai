@@ -5,6 +5,7 @@ import {
   type RequestBrowsingLevels,
   stripBlockedForNonModerator,
 } from '~/server/utils/browsing-level';
+import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
 import { EMAIL_VERIFICATION_REQUIRED_MESSAGE } from '~/server/common/content-restriction';
 import { requiresEmailVerification } from '~/server/common/email-verification-gate';
 import { mutedAccountRefusal } from '~/server/services/account-restriction.service';
@@ -158,6 +159,14 @@ const t = initTRPC
   });
 
 export const { router, middleware, createCallerFactory } = t;
+
+/** Refuses an impersonated session. Put it ahead of a rate limit so a refusal is not counted. */
+export const rejectImpersonation = (message: string) =>
+  t.middleware(({ ctx, next }) => {
+    assertNotImpersonating(ctx, message);
+    return next();
+  });
+
 /**
  * Unprotected procedure
  **/
