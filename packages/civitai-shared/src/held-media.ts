@@ -239,9 +239,7 @@ export function notCsamReportListedImageSql(image: string, { probe = false } = {
 
 /**
  * Whether a CsamReport lists the image id `id` (an SQL expression), probed through "CsamReport_listed_ids_idx" for this
- * one id instead of expanding every report's listing per statement. Reads an entry as `LISTED_IMAGE_IDS_SQL` does, so
- * a zero-padded string id ("007") lists 7. The text-compare legs it stands in for do not, but every reader of them
- * also reads `reportListedUrlSql`, whose bigint legs already hold on the same url.
+ * one id instead of expanding every report's listing per statement. Reads an entry as `LISTED_IMAGE_IDS_SQL` does.
  * Never NULL for a non-NULL id.
  */
 export function csamReportListsImageSql(id: string): string {

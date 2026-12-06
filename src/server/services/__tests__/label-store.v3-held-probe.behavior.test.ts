@@ -37,7 +37,7 @@ const IMAGES: [number, string, number | null, number, string | null, string | nu
   [12, 'u12', null, 5, null, null], // listed as a string
   [13, 'u13', null, 5, null, null], // listed zero-padded, "013"
   [14, 'u14', null, 5, null, null], // listed as 14.0: not a digit string, so not listed
-  [33, 'u33', null, 5, null, null], // a moderator delete on its url is listed zero-padded: only rl_d reads it
+  [33, 'u33', null, 5, null, null], // a moderator delete on its url is listed, zero-padded
   [20, 'u20', null, 5, null, null], // a listed image shares its url
   [21, 'u20', null, 5, null, null],
   [30, 'u30', null, 5, null, null], // a listed moderator delete shares its url
@@ -176,6 +176,7 @@ describe('20280108120200 without a valid "Image_pHash_idx"', () => {
 
   it.each([
     ['missing', 'DROP INDEX "Image_pHash_idx"'],
+    ['missing on CsamReport', 'DROP INDEX "CsamReport_listed_ids_idx"'],
     [
       'invalid',
       `UPDATE pg_index SET indisvalid = false WHERE indexrelid = '"Image_pHash_idx"'::regclass`,
@@ -191,10 +192,16 @@ describe('20280108120200 without a valid "Image_pHash_idx"', () => {
     expect(before).not.toContain('csam_report_listed_ids');
     await db.pg.exec(breakIndex);
     try {
-      await expect(db.pg.exec(probe)).rejects.toThrow(/Image_pHash_idx is missing or not valid/);
+      // psql without ON_ERROR_STOP runs on past the raise: the statements after it must fail too.
+      const rest = probe.indexOf('SET search_path');
+      await expect(db.pg.exec(probe.slice(0, rest))).rejects.toThrow(/is missing or not valid/);
+      await expect(db.pg.exec(probe.slice(rest))).rejects.toThrow(/current transaction is aborted/);
+      await db.pg.exec('ROLLBACK');
       expect(await definition()).toBe(before);
     } finally {
       await db.pg.exec('DROP INDEX IF EXISTS "Image_pHash_idx"');
+      await db.pg.exec('DROP INDEX IF EXISTS "CsamReport_listed_ids_idx"');
+      await db.pg.exec(readFileSync(LISTED_IDS_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
       await db.pg.exec(readFileSync(IMAGE_PHASH_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
       await db.pg.exec(probe);
     }
