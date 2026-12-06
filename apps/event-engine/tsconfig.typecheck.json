@@ -5,7 +5,9 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "noEmit": true,
-    "incremental": false
+    "incremental": false,
+    // Tests import a harness from packages/civitai-shared; nothing is emitted, so rootDir only needs to contain it.
+    "rootDir": "../.."
   },
   "include": ["src/**/*"],
   "exclude": ["node_modules", "dist"]

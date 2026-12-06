@@ -6,6 +6,7 @@ import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { NsfwLevel } from '~/server/common/enums';
 import type { CandidateFilter, CandidateSource } from '~/server/services/semantic-search-client';
 import type { SessionUser } from '~/types/session';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 import { describeSemanticAuditContract } from './semantic-audit.harness';
@@ -62,7 +63,8 @@ const { searchSemanticModels3D, MAX_HITS_PER_USER } = await import(
   '~/server/services/semantic-model3d-search.service'
 );
 
-const SCHEMA = `
+const SCHEMA =
+  `
   CREATE TABLE "User" (id int PRIMARY KEY, "bannedAt" timestamp, "deletedAt" timestamp);
   CREATE TABLE "Image" (id int PRIMARY KEY, "userId" int, ingestion text, "needsReview" text,
     "tosViolation" boolean DEFAULT false, "blockedFor" text, "nsfwLevel" int,
@@ -74,7 +76,7 @@ const SCHEMA = `
     "deletedAt" timestamp, "nsfwLevel" int, "tosViolation" boolean DEFAULT false,
     unlisted boolean DEFAULT false, minor boolean DEFAULT false, poi boolean DEFAULT false,
     availability text DEFAULT 'Public');
-`;
+` + csamReportListingSql();
 
 const { PG, R } = NsfwLevel;
 
