@@ -288,11 +288,15 @@ describe('root Dockerfile: the deps install layer depends only on install inputs
 describe('root Dockerfile: the bundle-budget report is off the builder chain', () => {
   it('bundle-budget runs in its own stage, and the runner copies both reports from it', () => {
     const budgetRuns = instructions.filter(
-      (i) => i.keyword === 'RUN' && /scripts\/bundle-budget\.mjs/.test(i.args)
+      (i) => i.keyword === 'RUN' && /bundle-budget/.test(i.args)
     );
-    expect(budgetRuns.map((i) => i.stage)).toEqual(['bundle-budget']);
-    // Report-only: a budget breach must not fail the image build.
-    expect(budgetRuns[0].args).toMatch(/\|\|[ \t]*true/);
+    // Through the wrapper only: it bounds the node run with a timeout (a release build once
+    // hung here after the script had written its reports), always leaves both report files,
+    // and exits 0 so the step stays report-only. A bare `node scripts/bundle-budget.mjs` RUN
+    // has none of that.
+    expect(budgetRuns.map((i) => [i.stage, i.args])).toEqual([
+      ['bundle-budget', 'sh scripts/ci/run-bundle-budget.sh'],
+    ]);
 
     const runnerReportCopies = instructions
       .filter((i) => i.stage === 'runner' && i.keyword === 'COPY')
