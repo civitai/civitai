@@ -385,7 +385,7 @@ describe('resolveViewerBrowsingLevel', () => {
 });
 
 describe('getBlockGatedImagesByIds — video rows', () => {
-  it('serves a video row as a playable MP4 and marks it a video', async () => {
+  it('serves a video row as a playable MP4', async () => {
     queryRaw.mockResolvedValue([clean(1, { type: 'video' }), clean(2, { type: 'image' })]);
     const { images } = await getBlockGatedImagesByIds({
       imageIds: [1, 2],
@@ -393,12 +393,11 @@ describe('getBlockGatedImagesByIds — video rows', () => {
       appId: APP,
       userId: VIEWER,
     });
-    const [video, image] = images as Array<{ url: string; mediaType?: string }>;
-    expect(video).toMatchObject({ imageId: 1, status: 'visible', mediaType: 'video' });
+    const [video, image] = images as Array<{ url: string }>;
+    expect(video).toMatchObject({ imageId: 1, status: 'visible' });
     expect(video.url).toMatch(/(^|\/)key-1\/[^/]*transcode=true[^/]*\/key-1\.mp4$/);
     expect(video.url).not.toContain('anim=false');
     // An image row's wire shape is unchanged.
-    expect(image).toEqual(expect.not.objectContaining({ mediaType: expect.anything() }));
     expect(image.url).toBe('edge:key-2@1200');
   });
 
@@ -419,8 +418,8 @@ describe('getBlockGatedImagesByIds — video rows', () => {
       userId: VIEWER,
     });
     expect(images).toHaveLength(2);
-    for (const [i, img] of (images as Array<{ url: string; mediaType?: string }>).entries()) {
-      expect(img).toMatchObject({ status: 'visible', mediaType: 'video' });
+    for (const [i, img] of (images as Array<{ url: string }>).entries()) {
+      expect(img).toMatchObject({ status: 'visible' });
       expect(img.url).toMatch(
         new RegExp(`(^|/)key-${i + 1}/[^/]*transcode=true[^/]*/key-${i + 1}\\.mp4$`)
       );

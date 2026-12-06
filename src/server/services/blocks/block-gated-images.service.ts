@@ -115,8 +115,6 @@ export type BlockGatedImage =
       contentRating?: OffsiteRatingValue;
       /** Present ONLY on the viewer's OWN not-yet-rated image. */
       ratingPending?: true;
-      /** Present only on a video row: `url` is then a playable video, not a still. */
-      mediaType?: 'video';
     }
   | { imageId: number; status: 'hidden' };
 
@@ -308,13 +306,14 @@ export async function getBlockGatedImagesByIds(input: {
 
 /**
  * The gated edge url and size of a row. A video row gets the playable MP4 variant the site's own
- * player requests (`resolveEdgeUrl`), not a still, and says it is a video.
+ * player requests (`resolveEdgeUrl`), not a still. The wire carries no media type: the SDK's copy
+ * of this type (`blockGatedImageSdkParity.ts`) has none, and the url's `.mp4` name says it.
  */
 function gatedMedia(row: GatedImageRow) {
   const shown = { width: row.width, height: row.height };
   if (row.type === 'video') {
     const { url } = resolveEdgeUrl(row.url, { type: 'video', width: GATED_IMAGE_EDGE_WIDTH });
-    return { url, ...shown, mediaType: 'video' as const };
+    return { url, ...shown };
   }
   return { url: getEdgeUrl(row.url, { width: GATED_IMAGE_EDGE_WIDTH }), ...shown };
 }
