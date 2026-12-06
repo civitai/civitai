@@ -30,8 +30,8 @@ check and form validation, so only real vote attempts count. Moderators are neve
 - When a minute or hour pause ends the ledger window still holds `max - 1` votes, so the next vote can start a new, shorter one: the
   sliding limit as configured. The ledger counts the day window from UTC midnight (`windowSpan`, `queue/vote-rate.ts`), so a day pause
   ends at the next one.
-- Limits: the original game's sysRedis key `new-order:config` (`{ perMinute, perHour, perDay }`, tuned by moderators), cached 60 s in
-  `config.ts`. A missing, unreadable or invalid value keeps `VOTE_LIMITS` (`queue/vote-rate.ts`).
+- Limits: the original game's sysRedis key `new-order:config` (`{ perMinute, perHour, perDay }`, edited on the moderator Config page,
+  below), cached 60 s in `config.ts`. A missing, unreadable or invalid value keeps `VOTE_LIMITS` (`queue/vote-rate.ts`).
 - Redis down or silent: the gate is skipped (with a 5 s breaker, so votes do not each wait on it) and the ledger check decides. Failing votes
   because a cache is unavailable would be worse than leaning on the database.
 
@@ -39,6 +39,20 @@ check and form validation, so only real vote attempts count. Moderators are neve
 
 `pacingGate` (`queue.service.ts`) takes the per-player advisory lock and calls `voteLockUntil`, which counts `KnightsVote`. `queueDeps.voteLimits`
 is a getter over the same live-limits cache. Note that spreading `queueDeps` (`{ ...queueDeps }`) copies the limits as they are at that moment.
+
+## Editing on the moderator Config page
+
+The "Knights vote limits" card on `/knights-of-new-order/config` edits `perMinute`, `perHour` and `perDay` of `new-order:config`,
+the most votes one player can cast in each window (`vote-limits-config.service.ts` in the moderator app). It saves on its own,
+through the `?/voteLimits` action. Every save writes all three; each is a required whole number of at least 1, with no reset, and
+the badge names the shared default from `@civitai/shared/new-order-config`. Every other field of the key (`abuseDetection`,
+`autoSmiteAbusers`, `poolQuotas`, `abuseThreshold`, anything unknown) is carried over unchanged. Each save writes a `ModActivity`
+row (`NewOrderConfig`, `new-order.config.update`, the limits before and after), and the card shows the last one.
+
+The page does not edit the abuse scan's thresholds or the auto-smite switch; they are set through the main-app endpoint below.
+The main-app moderator endpoint (`src/server/api-routes/mod/new-order/rate-limit-config.ts`) writes the same key and shares the same
+validation and merge (`newOrderConfigPatchSchema`, `mergeNewOrderConfig`). If the system store cannot be read, the card says so and
+cannot save; the rest of the page still works.
 
 ## Tests
 

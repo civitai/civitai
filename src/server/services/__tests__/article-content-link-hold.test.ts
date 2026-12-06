@@ -223,7 +223,8 @@ beforeAll(async () => {
       "moderatorNsfwLevel" int);
     ${serverCopyTablesSql};
     CREATE TABLE "Image" (id serial PRIMARY KEY, url text NOT NULL UNIQUE, "userId" int NOT NULL,
-      ingestion text NOT NULL DEFAULT 'Pending');
+      ingestion text NOT NULL DEFAULT 'Pending', "needsReview" text, "blockedFor" text);
+    CREATE TABLE "CsamQueueSetAside" ("imageId" int, outcome text);
     CREATE TABLE "ImageConnection" ("imageId" int, "entityId" int, PRIMARY KEY ("imageId", "entityId"));
   `);
   await db.exec(MIGRATION);
