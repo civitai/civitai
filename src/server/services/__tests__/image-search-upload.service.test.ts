@@ -457,7 +457,6 @@ describe('search upload status and search anchor', () => {
     beforeEach(async () => {
       store.clear();
       ({ uploadId } = await prep(signed('a')));
-      // Scanned and passed, so the viewer is free to upload again.
       await expect(status()).resolves.toMatchObject({ status: 'ready' });
     });
 
@@ -466,6 +465,25 @@ describe('search upload status and search anchor', () => {
       await expect(anchor(false, signed('b'))).resolves.toMatchObject({ imageUrl: signed('b') });
       await expect(anchor(false, signed('a'))).resolves.toMatchObject({ imageUrl: signed('a') });
       await expect(anchor(false, signed('c'))).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
+    it('keeps the new url no longer than the upload itself', async () => {
+      await prep(signed('b'));
+      const urlKeySet = vi
+        .mocked(redisMock.redis.set)
+        .mock.calls.find(([key]) => String(key).includes(`search-upload:${uploadId}:url:`));
+      const ex = (urlKeySet?.[2] as { EX?: number } | undefined)?.EX;
+      expect(ex).toBeGreaterThan(0);
+      expect(ex).toBeLessThanOrEqual(SEARCH_UPLOAD_TTL_MS / 1000);
+    });
+
+    it('reuses the upload when the same parameters come back in another order', async () => {
+      store.clear();
+      ({ uploadId } = await prep(signed('a', undefined, '&se=1')));
+      await expect(status()).resolves.toMatchObject({ status: 'ready' });
+      const reordered = 'https://orchestration.civitai.com/v2/consumer/blobs/blob-1?se=2&sig=b';
+      await expect(prep(reordered)).resolves.toEqual({ uploadId });
+      await expect(anchor(false, reordered)).resolves.toMatchObject({ imageUrl: reordered });
     });
 
     it('scans it afresh when it adds a query parameter', async () => {

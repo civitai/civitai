@@ -69,8 +69,8 @@ export type SearchUploadRecord = {
 };
 
 const hashUrl = (url: string) => createHash('sha256').update(url).digest('hex');
-// A query parameter the blob host honours unsigned could change the bytes served, so a re-upload's
-// new URL may differ from the scanned one only in the values of the same parameters.
+// Matches host and parameter names only: values vary per signing, but a new or foreign parameter or
+// host could serve different bytes. Safe while a blob URL carries only signature and expiry params.
 const urlShape = (url: string) => {
   const parsed = new URL(url);
   return JSON.stringify([parsed.host, [...parsed.searchParams.keys()].sort()]);
@@ -81,8 +81,7 @@ const recordKey = (uploadId: string) =>
 // Set apart from the record, and only once, so no save of an older copy of the record undoes it.
 const refusedKey = (uploadId: string) =>
   `${REDIS_KEYS.CACHES.SEARCH_UPLOAD}:${uploadId}:refused` as RedisKeyTemplateCache;
-// A later upload of the same blob gets a new signed url: each one prepared is kept, and the anchor
-// takes any of them. Set apart from the record so a concurrent save of the record cannot drop it.
+// One key per re-signed url, apart from the record so a concurrent save of the record cannot drop it.
 const urlKey = (uploadId: string, urlHash: string) =>
   `${REDIS_KEYS.CACHES.SEARCH_UPLOAD}:${uploadId}:url:${urlHash}` as RedisKeyTemplateCache;
 const refKey = (userId: number, blobId: string, source: SearchUploadSource) =>
