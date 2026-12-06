@@ -4,6 +4,7 @@ import {
   refreshCommentCounts,
   type MoveChecks,
 } from '~/server/services/commentv3/move.service';
+import type { ProtectedContext } from '~/server/createContext';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 
 const from = { entityType: 'article', entityId: 1 };
@@ -37,7 +38,7 @@ const move = (rows = [row(1, 10), row(2, 11), row(3, 12, true)]) => ({
 
 describe('assertMoveAllowed (PR #11796)', () => {
   it('passes when the source is public and every live author could post on the target', async () => {
-    const assertWritable = vi.fn(async () => undefined);
+    const assertWritable = vi.fn(async (_id: number, _ctx: ProtectedContext) => undefined);
     await expect(
       assertMoveAllowed(move(), features, checks({}, { assertWritable }))
     ).resolves.toBeUndefined();
