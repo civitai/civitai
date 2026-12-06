@@ -622,6 +622,19 @@ describe('moving a thread to another section (PR #11796)', () => {
     }
   });
 
+  it('moves a thread out of a locked section: only the target and the thread lock refuse (plan D1)', async () => {
+    await pg.exec(`INSERT INTO "Article" VALUES (106), (107)`);
+    const root = await post(106, 1);
+    await toggleTopicLock(db, { entityType: 'article', entityId: 106 });
+    try {
+      await expect(move(root.id, 'article', 107)).resolves.toMatchObject({
+        rows: [{ id: root.id }],
+      });
+    } finally {
+      await toggleTopicLock(db, { entityType: 'article', entityId: 106 });
+    }
+  });
+
   it('rolls the move back when a policy check refuses it, and queues both counts on success', async () => {
     await pg.exec(`INSERT INTO "Article" VALUES (104), (105)`);
     const root = await post(104, 1);
