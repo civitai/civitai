@@ -3420,7 +3420,7 @@ read would see. Serving needs a Go-first miss measurement and Go-side miss filli
 
 | Area | Ported | Falls back (reason) |
 |---|---|---|
-| Input | every sort but Recently Added; `period` / `periodMode`; `limit`; the keyset cursor; `types`, `checkpointType`, `baseModels`, `tag` / `tagname`, `username` / `user`, `fileFormats`, `fromPlatform`, `earlyAccess`, `paidAccess`, `onSale`, `archived`, the licensing filters, `excludedTagIds`, `excludedUserIds`, `disablePoi`, `disableMinor`, `collectionId` with `collectionTagId` (§15.2.1); Hot with a base-model filter (the official-checkpoint pin, §15.2.2); `ids` and `followed`, each only behind its own switch (§15.2.4); `newCreators` (§15.2.8) and `publishedFrom` / `publishedTo` (§15.2.9), each only behind its own switch; a text `query`, `hidden` and Recently Added beside a collection, each only behind its own switch (§15.2.10–§15.2.12); `supportsGeneration`, `isFeatured`, `availability` and keys outside the schema, each only behind its own switch (§15.2.14–§15.2.16, §15.2.18); `page`'s 400 behind its switch (§15.2.17); the price range (`priceMin` / `priceMax`) behind its switch (§15.2.23); `downloadable` behind its switch (§15.2.25) | `query` (Meilisearch) and `hidden` with their switches off (§15.2.10, §15.2.11), `followed` and `ids` with their switches off (§15.2.4), `newCreators` with its switch off (§15.2.8), `modelVersionIds`, `status`, `needsReview`, `pending` with its switch off (§15.2.19), `supportsGeneration`, `isFeatured`, `availability` with their switches off (§15.2.14–§15.2.16), `publishedFrom` / `publishedTo` with their switch off (§15.2.9), `poiOnly` / `minorOnly`, `page` (any value; answered with its switch on where it is the only issue, §15.2.17), `priceMin` / `priceMax` with their switch off (§15.2.23), a truthy `downloadable` with its switch off (§15.2.25) (`input-<key>`); with the downloadable switch on, a value `booleanString` refuses (`input-invalid`); with the price switch on, a bound the schema refuses (`input-price-invalid`) or a string spelling not read (`input-price-unread`); with the published-range switch on, a range getModelsRaw refuses (`input-published-range`) or a day the schema refuses (`input-invalid`); with the `newCreators` switch on, a board entry Node would rebuild or refresh (`new-creators-miss`, `new-creators-stale`, `new-creators-read-failed`); `hidePaid` true with its switch off, the default (`input-hidePaid`, §15.2.7); Recently Added without a collection, or beside one with its switch off (`model-sort-recently-added`, §15.2.12); with the text-search switch on, no search host or a refused call (`input-query`) or a failed one (`model-query-search-failed`); a `collectionId` or `collectionTagId` that is not an int4 integer (`model-collection-id`; not a number, `null` included, is `input-invalid`); a cursor Node answers with a 400, or a date token not in Postgres' CONCAT form (`model-cursor`); `ids` present at all, `[]` and `""` included, with its switch off (`input-ids`); with it on, an id JS `Number` does not read as an int4 integer (`model-ids`) |
+| Input | every sort but Recently Added; `period` / `periodMode`; `limit`; the keyset cursor; `types`, `checkpointType`, `baseModels`, `tag` / `tagname`, `username` / `user`, `fileFormats`, `fromPlatform`, `earlyAccess`, `paidAccess`, `onSale`, `archived`, the licensing filters, `excludedTagIds`, `excludedUserIds`, `disablePoi`, `disableMinor`, `collectionId` with `collectionTagId` (§15.2.1); Hot with a base-model filter (the official-checkpoint pin, §15.2.2); `ids` and `followed`, each only behind its own switch (§15.2.4); `newCreators` (§15.2.8) and `publishedFrom` / `publishedTo` (§15.2.9), each only behind its own switch; a text `query`, `hidden` and Recently Added beside a collection, each only behind its own switch (§15.2.10–§15.2.12); `supportsGeneration`, `isFeatured`, `availability` and keys outside the schema, each only behind its own switch (§15.2.14–§15.2.16, §15.2.18); `page`'s 400 behind its switch (§15.2.17); the price range (`priceMin` / `priceMax`) behind its switch (§15.2.23); `downloadable` behind its switch (§15.2.25); a creator's name query, a creator name only the primary has and an API key with no ApiKey row, each behind its switch (§15.2.26–§15.2.28) | `query` (Meilisearch) and `hidden` with their switches off (§15.2.10, §15.2.11), `followed` and `ids` with their switches off (§15.2.4), `newCreators` with its switch off (§15.2.8), `modelVersionIds`, `status`, `needsReview`, `pending` with its switch off (§15.2.19), `supportsGeneration`, `isFeatured`, `availability` with their switches off (§15.2.14–§15.2.16), `publishedFrom` / `publishedTo` with their switch off (§15.2.9), `poiOnly` / `minorOnly`, `page` (any value; answered with its switch on where it is the only issue, §15.2.17), `priceMin` / `priceMax` with their switch off (§15.2.23), a truthy `downloadable` with its switch off (§15.2.25) (`input-<key>`); with the downloadable switch on, a value `booleanString` refuses (`input-invalid`); with the price switch on, a bound the schema refuses (`input-price-invalid`) or a string spelling not read (`input-price-unread`); with the published-range switch on, a range getModelsRaw refuses (`input-published-range`) or a day the schema refuses (`input-invalid`); with the `newCreators` switch on, a board entry Node would rebuild or refresh (`new-creators-miss`, `new-creators-stale`, `new-creators-read-failed`); `hidePaid` true with its switch off, the default (`input-hidePaid`, §15.2.7); Recently Added without a collection, or beside one with its switch off (`model-sort-recently-added`, §15.2.12); with the text-search switch on, no search host or a refused call (`input-query`) or a failed one (`model-query-search-failed`); a `collectionId` or `collectionTagId` that is not an int4 integer (`model-collection-id`; not a number, `null` included, is `input-invalid`); a cursor Node answers with a 400, or a date token not in Postgres' CONCAT form (`model-cursor`); `ids` present at all, `[]` and `""` included, with its switch off (`input-ids`); with it on, an id JS `Number` does not read as an int4 integer (`model-ids`) |
 | Viewer | as §4 | as §4; a signed-in request with no level (`model-level-absent`: the saved level is not read); a viewer the `personal-hot-lead` flag is on for on page 1 of a Hot feed Node leads with `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1` off (on a later page with `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR` off), or one it could not be read for (`model-getall-personal-hot-lead`, `model-getall-personal-hot-lead-unknown`; the lead entry's read, `model-getall-personal-hot-lead-read-failed` / `-undecodable`; page 1's compute, `model-getall-personal-hot-lead-candidates` / `-hidden` / `-failed`; §15.2.3) |
 | Flags | the state production runs (§15.3) | any model flag mirror off (`flag-off-state`) |
 | Lookups | the tag by name and the creator by name on the replica; the blocked tag list; the collection read permission on the replica | a creator the replica does not hold (`model-username-miss`: Node reads the primary, then 404s); the blocked list absent or unreadable (`blocked-tags-miss`, `blocked-tags-stale`) |
@@ -4013,6 +4013,49 @@ request URL, which carries the input. The clause runs against Postgres in
 clause and its Public hold are held to `gen-models.mjs`'s transcription by the `downloadable-*` golden
 fixtures; and `TestDownloadableNodeSourcePinned` fails if the schema line, the block's text or the
 number of reads of `downloadable` in getModelsRaw change in the app.
+
+### 15.2.26 A creator's name query (behind a switch, default off)
+
+civitai#11695 made getModelsRaw match a creator's own list by name in SQL: `nameQuery = query &&
+(username || user) && !ids ? query : undefined`, and with it no search index call, and
+`m."name" ILIKE ${ilikeContains(nameQuery)}` right after the creator filter (ilikeContains,
+src/server/utils/ilike.ts: the text with `\`, `%` and `_` backslash-escaped, between two `%`).
+`query` keeps its text for every other reader (the official pin's `!input.query`, the personal lead's
+eligibility). With `FEED_GO_GETALL_SERVE_INPUT_CREATOR_QUERY` off (`Ports.CreatorQuery`), such a query
+is `input-query` with the safe detail `creator`; on (with `FEED_GO_GETALL_SERVE_INPUT_QUERY`, which reads
+`query` at all), `Input.NameQuery` / `PageQuery.NameQuery` compute it. A `query` holding U+FFFD stays
+`input-query`, detail `replacement-char` (a lone surrogate the JSON decoder replaced may stand behind
+it). `ids` present at all, `[]` included, keeps the search (`!ids`). The clause runs against Postgres in
+`TestIntegrationModelCreatorNameQuery`; the `creator-query-*` goldens hold its bind to the generator's,
+built with the real ilikeContains.
+
+### 15.2.27 A creator name only the primary has (behind a switch, default off)
+
+getModelsRaw looks the creator up as `(await dbRead.user.findUnique(userFindArgs)) ??
+(await dbWrite.user.findUnique(userFindArgs))` and throws throwNotFoundError('User not found') when
+both miss; getModelsFeed rethrows the TRPCError, so the route answers 404 NOT_FOUND. With
+`FEED_GO_GETALL_SERVE_USERNAME_MISS` on (`ValidateGetAllUsernameMiss` refuses it without the primary
+open; eval mode forces it off), a replica miss is read on the primary (`modelfeed.Deps.Primary`): a user
+there is the creator filter, none is the app's 404 (`nodeanswer.GetAllUserNotFound`, written by the
+server on model.getAll only). A failed primary read is the compute's error. Off, the
+`model-username-miss` fallback, as before. The `username-*` goldens hold the read and the bound creator
+to the generator's transcription.
+
+### 15.2.28 An API key with no ApiKey row (behind a switch, default off)
+
+On tRPC, an API key the primary has no row for is getSessionFromBearerToken's null
+(src/server/auth/bearer-token.ts). resolveSession keeps that null without reading a cookie;
+createContext's `isBearerAuth` is false (no `apiKeyId`), so the Origin is checked as for any caller
+(isAllowedOriginRequest), and the context is cacheable as a signed-out one. model.getAll is a
+publicProcedure, so the app answers it as the request with no credential: the signed-out page on an
+allowed Origin, isAcceptableOrigin's 401 elsewhere. With `FEED_GO_GETALL_ANSWER_UNKNOWN_KEY` on
+(`ValidateGetAllUnknownKey` refuses it without `FEED_GO_BEARER_AUTH`; it acts only with
+`FEED_GO_BEARER_KEY_MISS_FILL`, which reads the primary for a principal-cache miss), such a key
+(`auth.UnknownKey`) is no session on model.getAll (`getAllUnknownKey`: keyScopeViewer,
+viewerAheadOfInput), and on a refused Origin the origin fallback, detail `bearer-unknown-key`, carrying
+the 401 where it is certain (bearerOrigin). Every other key refusal, and every other route, is
+unchanged; a `?token=` stays `bearer-query-token`, unread. `createContext.unknown-key.test.ts` runs the
+app's real context and session layer over the same cases.
 
 ### 15.3 Flags
 

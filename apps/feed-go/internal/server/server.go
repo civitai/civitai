@@ -2019,6 +2019,15 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) bearerOrigin(endpoint string, fn func(context.Context, *http.Request) (*computed, error)) func(context.Context, *http.Request) (*computed, error) {
 	return func(ctx context.Context, r *http.Request) (*computed, error) {
 		user, err := s.Resolver.Resolve(ctx, r)
+		if s.getAllUnknownKey(endpoint, err) {
+			// No session (FEED_GO_GETALL_ANSWER_UNKNOWN_KEY): not isBearerAuth, so the app refuses the
+			// Origin, as for a key that resolved to none below.
+			fb := fallback.Safef("origin", "%s", "bearer-unknown-key")
+			if originRefusedCertain(s.AllowedOrigins, r, false) {
+				return nil, originMalformed(fb)
+			}
+			return nil, fb
+		}
 		if err != nil {
 			if _, scoped := auth.ScopedKeyOf(err); scoped {
 				switch {

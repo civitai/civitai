@@ -223,6 +223,15 @@ func downloadableSQL(publicOnly bool) string {
       )`
 }
 
+// ilikeContains is ilikeContains (src/server/utils/ilike.ts): the text with `\`, `%` and `_` each
+// backslash-escaped (escapeLike), between two `%`. ILIKE's default escape character is the backslash.
+func ilikeContains(text string) string {
+	return "%" + likeEscaper.Replace(text) + "%"
+}
+
+// likeEscaper is escapeLike's `text.replace(/[\\%_]/g, '\\$&')`.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
 // orderBy is getModelsRaw's ORDER BY for a sort, over the alias that carries the per-base-model
 // columns.
 func orderBy(sort, p string) string {
@@ -527,6 +536,11 @@ func (q *PageQuery) Build() (SQL, error) {
 	}
 	if q.TargetUserID != 0 {
 		and = append(and, `mm."userId" = `+b.arg(q.TargetUserID))
+	}
+	// getModelsRaw's `if (nameQuery)`: `m."name" ILIKE ${ilikeContains(nameQuery)}`, right after the
+	// creator filter (nameQuery implies a creator).
+	if q.NameQuery != "" {
+		and = append(and, `m."name" ILIKE `+b.arg(ilikeContains(q.NameQuery)))
 	}
 	if len(q.Types) > 0 {
 		and = append(and, `m.type = ANY(`+b.arg(q.Types)+`::text[]::"ModelType"[])`)

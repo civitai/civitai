@@ -533,11 +533,15 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 			return nil, schemaRefused(fallback.NewfSafe("input-invalid", "query", "query %T", v), "query")
 		}
 		if strings.ContainsRune(s, utf8.RuneError) {
-			return nil, fallback.New("input-query")
+			return nil, fallback.NewfSafe("input-query", "replacement-char", "query holds U+FFFD")
 		}
-		// With a creator (`username || user`) and no `ids`, Node matches the name in SQL instead of the index search.
+		// getModelsRaw's `nameQuery = query && (username || user) && !ids ? query : undefined`: with a
+		// creator and no `ids` (present at all), Node matches the name in SQL instead of the index search.
 		if s != "" && in.creatorName() != "" && !in.HasIDs {
-			return nil, fallback.New("input-query")
+			if !p.CreatorQuery {
+				return nil, fallback.NewfSafe("input-query", "creator", "query beside a creator")
+			}
+			in.NameQuery = s
 		}
 		in.Query = s
 	}
