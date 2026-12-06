@@ -6873,7 +6873,8 @@ export const blocksRouter = router({
             .array(
               z.object({
                 workflowId: z.string().min(1).max(64),
-                imageIndexes: publishImageIndexesSchema.optional(),
+                // Required in a batch: the one confirm states exactly how many are published.
+                imageIndexes: publishImageIndexesSchema.min(1),
               })
             )
             .min(1)
@@ -6932,7 +6933,8 @@ export const blocksRouter = router({
       const { blockWorkflowOwnedByAppUser } = await import(
         '~/server/services/blocks/block-workflows.service'
       );
-      const token = await getOrchestratorToken(userId, ctx);
+      // Fetched after the first ownership check passes, as the single path always did.
+      let token: Awaited<ReturnType<typeof getOrchestratorToken>> | undefined;
       // Every guard and every refusal for EVERY workflow runs here, before any byte is
       // fetched: one workflow that is not this app's, or one named position that is
       // restricted or still being rated, refuses the whole batch.
@@ -6966,7 +6968,8 @@ export const blocksRouter = router({
           assertBlockWorkflowMintedForViewer({ workflowId: workflowId, userId });
         }
         // GUARD (b): re-read + assert the orchestrator's own app-tag (defense in depth).
-        const workflow = await getWorkflow({ token, path: { workflowId: workflowId } });
+        token ??= await getOrchestratorToken(userId, ctx);
+        const workflow = await getWorkflow({ token, path: { workflowId } });
         assertBlockWorkflowTaggedForApp({ tags: workflow.tags, appId: claims.appId });
         if (devTokenProof) {
           assertBlockWorkflowTaggedForInstance({
@@ -7070,6 +7073,7 @@ export const blocksRouter = router({
           throw new TRPCError({
             code: err.code,
             message: `workflow ${request.workflowId}: ${err.message}`,
+            cause: err,
           });
         }
       }
@@ -7106,7 +7110,6 @@ export const blocksRouter = router({
       // EVERY selected output failed. A few at a time, so a 20-output batch is not 20
       // whole-body fetches in a row nor 20 at once.
       const limit = pLimit(PUBLISH_FETCH_CONCURRENCY);
-      let lastError: unknown;
       const outcomes = await Promise.all(
         selections.map((selected) =>
           Promise.all(
@@ -7121,10 +7124,9 @@ export const blocksRouter = router({
                     userId,
                     appId: claims.appId,
                   });
-                  return { index, imageId };
-                } catch (err) {
-                  lastError = err;
-                  return { index, imageId: null };
+                  return { index, imageId, error: undefined };
+                } catch (error) {
+                  return { index, imageId: null, error };
                 }
               })
             )
@@ -7135,6 +7137,8 @@ export const blocksRouter = router({
         .flat()
         .flatMap(({ imageId }) => (imageId === null ? [] : [imageId]));
       if (imageIds.length === 0) {
+        // The LAST output's error, in request order, as the sequential loop reported it.
+        const lastError = outcomes.flat().at(-1)?.error;
         throw lastError instanceof TRPCError
           ? lastError
           : new TRPCError({ code: 'BAD_REQUEST', message: 'failed to publish any output' });

@@ -513,15 +513,23 @@ export function resolveImageUploadRequest(raw: unknown): ImageUploadRequest | nu
 // authority (ownership guard + app-tag + it resolves the urls itself). Pure +
 // unit-tested like the sibling resolvers.
 
-/** One workflow of a batch publish. */
+/** A batch item: its indexes are required, so the confirm can state the count. */
+export type PublishBatchItem = { workflowId: string; imageIndexes: number[] };
+
+/** One workflow of a publish. */
 export type PublishGenerationOutputsItem = {
   workflowId: string;
   /** Sanitized to a list of non-negative integers; absent when the block omitted it. */
   imageIndexes?: number[];
 };
 
-/** Most workflows one batch publish names (the server also caps the outputs at 20). */
-export const PUBLISH_BATCH_MAX_ITEMS = 20;
+/**
+ * Batch limits, the same as `blocks.publishGenerationOutputs` enforces, so the host refuses a
+ * batch the server would refuse BEFORE the viewer is asked, not after they click Publish.
+ */
+export const PUBLISH_BATCH_MAX_OUTPUTS = 20;
+const PUBLISH_MAX_INDEXES_PER_ITEM = 50;
+const PUBLISH_WORKFLOW_ID_MAX = 64;
 
 export type PublishGenerationOutputsRequest = {
   requestId: string;
@@ -530,7 +538,7 @@ export type PublishGenerationOutputsRequest = {
 } & (
   | PublishGenerationOutputsItem
   /** `publishBatch:v1`: several of the app's workflows under one confirm. */
-  | { items: PublishGenerationOutputsItem[] }
+  | { items: PublishBatchItem[] }
   /** A batch the host refuses itself, with the reason to reply. */
   | { error: string }
 );
@@ -552,6 +560,35 @@ function resolvePublishItem(raw: unknown): PublishGenerationOutputsItem | null {
   return imageIndexes
     ? { workflowId: obj.workflowId, imageIndexes }
     : { workflowId: obj.workflowId };
+}
+
+/**
+ * One item of a batch, strictly: its indexes are required, and what a single publish would
+ * quietly widen to "publish all" (garbage or empty indexes) is refused, because the confirm
+ * states exactly how many outputs are published.
+ * Duplicate indexes are dropped so the count is the number of outputs. Returns the error text.
+ */
+function resolveBatchItem(raw: unknown): PublishBatchItem | string {
+  if (!raw || typeof raw !== 'object') return 'each item needs a workflowId';
+  const obj = raw as Record<string, unknown>;
+  if (
+    typeof obj.workflowId !== 'string' ||
+    obj.workflowId.length === 0 ||
+    obj.workflowId.length > PUBLISH_WORKFLOW_ID_MAX
+  ) {
+    return 'each item needs a workflowId';
+  }
+  // Required in a batch, so the confirm always states the exact number published.
+  const raws = obj.imageIndexes;
+  if (
+    !Array.isArray(raws) ||
+    raws.length === 0 ||
+    raws.length > PUBLISH_MAX_INDEXES_PER_ITEM ||
+    !raws.every((n) => typeof n === 'number' && Number.isInteger(n) && n >= 0)
+  ) {
+    return `imageIndexes must be 1 to ${PUBLISH_MAX_INDEXES_PER_ITEM} non-negative integers`;
+  }
+  return { workflowId: obj.workflowId, imageIndexes: [...new Set(raws as number[])] };
 }
 
 /**
@@ -577,15 +614,22 @@ export function resolvePublishGenerationOutputsRequest(
     if (
       !Array.isArray(obj.items) ||
       obj.items.length === 0 ||
-      obj.items.length > PUBLISH_BATCH_MAX_ITEMS
+      obj.items.length > PUBLISH_BATCH_MAX_OUTPUTS
     ) {
-      return { requestId, error: `items must name 1 to ${PUBLISH_BATCH_MAX_ITEMS} workflows` };
+      return { requestId, error: `items must name 1 to ${PUBLISH_BATCH_MAX_OUTPUTS} workflows` };
     }
-    const items: PublishGenerationOutputsItem[] = [];
+    const items: PublishBatchItem[] = [];
     for (const raw of obj.items) {
-      const item = resolvePublishItem(raw);
-      if (!item) return { requestId, error: 'each item needs a workflowId' };
+      const item = resolveBatchItem(raw);
+      if (typeof item === 'string') return { requestId, error: item };
       items.push(item);
+    }
+    const named = items.reduce((sum, item) => sum + item.imageIndexes.length, 0);
+    if (named > PUBLISH_BATCH_MAX_OUTPUTS) {
+      return {
+        requestId,
+        error: `a batch publishes at most ${PUBLISH_BATCH_MAX_OUTPUTS} outputs; this one names ${named}`,
+      };
     }
     if (new Set(items.map((item) => item.workflowId)).size !== items.length) {
       return { requestId, error: 'items name the same workflow twice' };

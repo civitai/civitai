@@ -736,7 +736,10 @@ describe('publishGenerationOutputs with items: several workflows under one conse
 
   it("publishes every workflow's outputs and maps each output to its image, in request order", async () => {
     const result = await publish({
-      items: [{ workflowId: WF_B, imageIndexes: [1] }, { workflowId: WF_A }],
+      items: [
+        { workflowId: WF_B, imageIndexes: [1] },
+        { workflowId: WF_A, imageIndexes: [0, 1] },
+      ],
     });
     expect(result).toEqual({
       imageIds: [202, 101, 102],
@@ -758,7 +761,9 @@ describe('publishGenerationOutputs with items: several workflows under one conse
   });
 
   it('a single workflowId still returns only imageIds', async () => {
-    await expect(publish({ workflowId: WF_A })).resolves.toEqual({ imageIds: [101, 102] });
+    await expect(publish({ workflowId: WF_A, imageIndexes: [0, 1] })).resolves.toEqual({
+      imageIds: [101, 102],
+    });
   });
 
   it("one workflow that is not this app's refuses the whole batch before anything is fetched", async () => {
@@ -766,7 +771,12 @@ describe('publishGenerationOutputs with items: several workflows under one conse
       async ({ workflowId }: { workflowId: string }) => workflowId !== WF_B
     );
     await expect(
-      publish({ items: [{ workflowId: WF_A }, { workflowId: WF_B }] })
+      publish({
+        items: [
+          { workflowId: WF_A, imageIndexes: [0, 1] },
+          { workflowId: WF_B, imageIndexes: [0, 1] },
+        ],
+      })
     ).rejects.toMatchObject({
       code: 'FORBIDDEN',
       message: `workflow ${WF_B}: workflow is not in this app subqueue`,
@@ -779,7 +789,12 @@ describe('publishGenerationOutputs with items: several workflows under one conse
       batchWorkflow(path.workflowId, path.workflowId === WF_B ? { restrictedAt: 0 } : {})
     );
     await expect(
-      publish({ items: [{ workflowId: WF_A }, { workflowId: WF_B, imageIndexes: [0] }] })
+      publish({
+        items: [
+          { workflowId: WF_A, imageIndexes: [0, 1] },
+          { workflowId: WF_B, imageIndexes: [0] },
+        ],
+      })
     ).rejects.toMatchObject({
       code: 'BAD_REQUEST',
       message: `workflow ${WF_B}: output 0 is restricted`,
@@ -803,7 +818,7 @@ describe('publishGenerationOutputs with items: several workflows under one conse
   it('more than 20 outputs in total is refused, not truncated', async () => {
     const ids = Array.from({ length: 11 }, (_, i) => `${VIEWER}-2026111412000010${i}`);
     await expect(
-      publish({ items: ids.map((workflowId) => ({ workflowId })) })
+      publish({ items: ids.map((workflowId) => ({ workflowId, imageIndexes: [0, 1] })) })
     ).rejects.toMatchObject({
       code: 'BAD_REQUEST',
       message: 'a batch publishes at most 20 outputs; this one names 22',
@@ -812,20 +827,37 @@ describe('publishGenerationOutputs with items: several workflows under one conse
   });
 
   it('charges one rate token per workflow before reading any, then the remainder before fetching', async () => {
-    await publish({ items: [{ workflowId: WF_A }, { workflowId: WF_B }] });
+    await publish({
+      items: [
+        { workflowId: WF_A, imageIndexes: [0] },
+        { workflowId: WF_B, imageIndexes: [0, 1] },
+      ],
+    });
     const install = validClaims().blockInstanceId;
+    // 2 workflows up front, then 3 outputs - 2 already charged.
     expect(mockCheckBlockPublishRateLimit.mock.calls).toEqual([
       [install, 2],
-      [install, 2],
+      [install, 1],
     ]);
     const [firstCharge] = mockCheckBlockPublishRateLimit.mock.invocationCallOrder;
     expect(firstCharge).toBeLessThan(mockGetWorkflow.mock.invocationCallOrder[0]);
   });
 
+  it('a single publish of a workflow with more than 20 outputs still publishes the first 20', async () => {
+    mockGetWorkflow.mockResolvedValue(batchWorkflow(WF_A, { count: 25 }));
+    await publish({ workflowId: WF_A });
+    expect(mockPersistBlockWorkflowOutputImage).toHaveBeenCalledTimes(20);
+  });
+
   it('a refused up-front charge reads no workflow and fetches nothing', async () => {
     mockCheckBlockPublishRateLimit.mockResolvedValueOnce({ allowed: false, retryAfterSeconds: 30 });
     await expect(
-      publish({ items: [{ workflowId: WF_A }, { workflowId: WF_B }] })
+      publish({
+        items: [
+          { workflowId: WF_A, imageIndexes: [0, 1] },
+          { workflowId: WF_B, imageIndexes: [0, 1] },
+        ],
+      })
     ).rejects.toMatchObject({
       code: 'TOO_MANY_REQUESTS',
     });
@@ -840,7 +872,12 @@ describe('publishGenerationOutputs with items: several workflows under one conse
         return { imageId: batchImageIds[imageUrl] };
       }
     );
-    const result = await publish({ items: [{ workflowId: WF_A }, { workflowId: WF_B }] });
+    const result = await publish({
+      items: [
+        { workflowId: WF_A, imageIndexes: [0, 1] },
+        { workflowId: WF_B, imageIndexes: [0, 1] },
+      ],
+    });
     expect(result).toMatchObject({
       imageIds: [101, 201, 202],
       items: [
@@ -861,17 +898,33 @@ describe('publishGenerationOutputs with items: several workflows under one conse
       inFlight -= 1;
       return { imageId: 1 };
     });
-    await publish({ items: ids.map((workflowId) => ({ workflowId })) });
+    await publish({ items: ids.map((workflowId) => ({ workflowId, imageIndexes: [0, 1] })) });
     expect(mockPersistBlockWorkflowOutputImage).toHaveBeenCalledTimes(20);
     expect(most).toBe(4);
   });
 
   it.each([
-    ['both workflowId and items', { workflowId: WF_A, items: [{ workflowId: WF_B }] }],
+    [
+      'both workflowId and items',
+      { workflowId: WF_A, items: [{ workflowId: WF_B, imageIndexes: [0, 1] }] },
+    ],
     ['neither', {}],
-    ['imageIndexes outside the items', { items: [{ workflowId: WF_A }], imageIndexes: [0] }],
-    ['the same workflow twice', { items: [{ workflowId: WF_A }, { workflowId: WF_A }] }],
+    [
+      'imageIndexes outside the items',
+      { items: [{ workflowId: WF_A, imageIndexes: [0, 1] }], imageIndexes: [0] },
+    ],
+    [
+      'the same workflow twice',
+      {
+        items: [
+          { workflowId: WF_A, imageIndexes: [0, 1] },
+          { workflowId: WF_A, imageIndexes: [0, 1] },
+        ],
+      },
+    ],
     ['no items', { items: [] }],
+    ['an item without imageIndexes', { items: [{ workflowId: WF_A }] }],
+    ['an item with empty imageIndexes', { items: [{ workflowId: WF_A, imageIndexes: [] }] }],
   ])('refuses %s', async (_label, input) => {
     await expect(publish(input)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mockGetWorkflow).not.toHaveBeenCalled();

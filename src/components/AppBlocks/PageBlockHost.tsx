@@ -3096,7 +3096,7 @@ export function PageBlockHost({
             try {
               const result = await publishGenerationOutputsMutation.mutateAsync(
                 'items' in req
-                  ? { blockToken: token, items }
+                  ? { blockToken: token, items: req.items }
                   : {
                       blockToken: token,
                       workflowId: req.workflowId,
