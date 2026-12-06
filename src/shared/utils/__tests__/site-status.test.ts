@@ -23,8 +23,25 @@ describe('site status dot', () => {
     expect(dotsFor(['maintenance', 'degraded'])).toEqual([null, 'yellow']);
   });
 
-  it('shows red on the first down read and steps straight to yellow as it eases', () => {
-    expect(dotsFor(['up', 'down', 'degraded', 'up'])).toEqual([null, 'red', 'yellow', null]);
+  it('shows red on the first down read and lowers only after two reads below it', () => {
+    expect(dotsFor(['up', 'down', 'degraded', 'degraded', 'up', 'up'])).toEqual([
+      null,
+      'red',
+      'red',
+      'yellow',
+      'yellow',
+      null,
+    ]);
+  });
+
+  it('holds the dot through a flapping status page instead of changing every minute', () => {
+    expect(dotsFor(['down', 'up', 'down', 'up', 'down'])).toEqual([
+      'red',
+      'red',
+      'red',
+      'red',
+      'red',
+    ]);
   });
 
   it('shows nothing for unknown, and unknown breaks a yellow streak', () => {
