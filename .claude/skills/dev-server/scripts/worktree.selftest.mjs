@@ -407,6 +407,21 @@ check(
   1
 );
 check(
+  'a git status error is not offered as safe',
+  partitionStale([PRIME, row({ dirty: null })], daemonAnswer(AT_PRIMARY)).removable.length,
+  0
+);
+check(
+  'a dirty tree is not offered as safe',
+  partitionStale([PRIME, row({ dirty: 3 })], daemonAnswer(AT_PRIMARY)).removable.length,
+  0
+);
+check(
+  'unknown cleanliness is explained in KEEP',
+  keepReasons(row({ dirty: null }), false).join('; '),
+  'git status unavailable - cleanliness not verified'
+);
+check(
   'a locked tree is not offered',
   partitionStale(
     [PRIME, row({ locked: true, lockReason: 'keep for review' })],
@@ -524,17 +539,41 @@ check(
     let calls = 0;
     const batchLookup = (branches) => {
       calls++;
-      const status = { merged: null, label: 'PR state unknown (selftest)' };
-      return Array.isArray(branches) ? new Map(branches.map((branch) => [branch, status])) : status;
+      const unknown = { merged: null, label: 'PR state unknown (selftest)' };
+      const merged = { merged: 4321, label: 'PR #4321 merged' };
+      return Array.isArray(branches)
+        ? new Map(branches.map((branch) => [branch, branch === 'inspect/b' ? merged : unknown]))
+        : unknown;
     };
     const daemonRequest = async (path) =>
       path === '/' ? AT_PRIMARY : { ok: true, status: 200, data: { sessions: [], apps: [] } };
 
-    const inspected = await inspect(inspectionRepo, daemonRequest, batchLookup);
+    const inspected = await inspect(inspectionRepo, daemonRequest, batchLookup, (path) =>
+      path === treeB ? null : 0
+    );
     check('one PR lookup batch covers all three branches', calls, 1);
     const locked = inspected.rows.find((candidate) => candidate.path === treeA);
     check('inspection carries the locked bit', locked.locked, true);
     check('inspection carries the lock reason', locked.lockReason, 'keep for review');
+    const statusUnknown = inspected.rows.find((candidate) => candidate.path === treeB);
+    check('inspection preserves a failed git-status result', statusUnknown.dirty, null);
+    check(
+      'inspection keeps a merged tree when cleanliness is unknown',
+      partitionStale(inspected.rows, inspected.daemon).removable.some(
+        (candidate) => candidate.path === treeB
+      ),
+      false
+    );
+    const statusKnown = inspected.rows.map((candidate) =>
+      candidate.path === treeB ? { ...candidate, dirty: 0 } : candidate
+    );
+    check(
+      'the same merged tree is offered when status confirms clean',
+      partitionStale(statusKnown, inspected.daemon).removable.some(
+        (candidate) => candidate.path === treeB
+      ),
+      true
+    );
   } finally {
     rmSync(inspectionRepo, { recursive: true, force: true, maxRetries: 3 });
     rmSync(treeA, { recursive: true, force: true, maxRetries: 3 });

@@ -33,6 +33,7 @@ node .claude/skills/dev-server/cli.mjs wt rm <path>    # stops the server, unlin
 ```
 
 - `wt rm` refuses the primary worktree, a locked tree, a tree with uncommitted changes (`--force`), a tree with a running dev server (`--stop-server`), and a tree the dev-server daemon itself runs from. `--force` does not override a lock; unlock it explicitly with `git worktree unlock <path>` when it is safe to remove.
+- If `git status` cannot be read, `wt stale` keeps the tree and `wt rm` refuses it; `--force` does not override unknown cleanliness.
 - It deletes the branch only when `gh` reports a merged PR from this repo whose head contains the branch's local tip, keeps it when commits exist on no remote, and prints the SHA when it deletes.
 - `wt stale` lists locked trees under KEEP with their lock reason; only unlocked trees can be SAFE TO REMOVE.
 - `wt stale` applies the same daemon check. A running daemon that won't say where it runs from (one predating PR #4641) blocks both: `wt stale` clears no tree and `wt rm` refuses (`--force` overrides that, but never a named holder or a lock). A daemon that is not running blocks nothing; a live daemon that errors on `/` still blocks.

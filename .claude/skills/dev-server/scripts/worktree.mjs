@@ -277,6 +277,7 @@ function unpushedCount(branch, cwd) {
   return n === null ? null : Number(n);
 }
 
+// null means git status could not answer; it is not evidence that the tree is clean.
 function dirtyCount(worktreePath) {
   const out = gitQuiet(['status', '--porcelain'], worktreePath);
   if (out === null) return null;
@@ -386,7 +387,12 @@ export function primaryOf(trees, fallback) {
   return trees.length ? trees[0].path : resolve(fallback);
 }
 
-export async function inspect(primary, daemonRequest, prStatusBatch = prStatuses) {
+export async function inspect(
+  primary,
+  daemonRequest,
+  prStatusBatch = prStatuses,
+  statusCount = dirtyCount
+) {
   const trees = listWorktrees(primary);
   const primaryPath = primaryOf(trees, primary);
   const [running, daemonRoot] = await Promise.all([
@@ -413,7 +419,7 @@ export async function inspect(primary, daemonRequest, prStatusBatch = prStatuses
       isPrimary,
       mergedPr: pr.merged,
       prLabel: pr.label,
-      dirty: dirtyCount(t.path),
+      dirty: statusCount(t.path),
       unpushed: t.branch ? unpushedCount(t.branch, primary) : null,
       lastCommit: lastCommit(t.path),
       cacheBytes: cacheDirsOf(t.path).reduce((n, d) => n + dirSize(d), 0),
@@ -432,7 +438,11 @@ export function partitionStale(rows, daemon) {
   const candidates = rows.filter((r) => !r.isPrimary);
   const removable = candidates.filter(
     (r) =>
-      r.mergedPr && !r.dirty && !r.locked && r.sessions.length === 0 && !daemonBlockReason(r.daemon)
+      r.mergedPr &&
+      r.dirty === 0 &&
+      !r.locked &&
+      r.sessions.length === 0 &&
+      !daemonBlockReason(r.daemon)
   );
   return {
     candidates,
@@ -450,7 +460,9 @@ export function keepReasons(r, daemonUnasked) {
   const why = [];
   if (r.sessions.length)
     why.push(`dev server ${r.sessions.map((s) => `${s.id}:${s.port}`).join(',')}`);
-  if (r.dirty) why.push(`${r.dirty} uncommitted`);
+  if (!Number.isInteger(r.dirty))
+    why.push('git status unavailable - cleanliness not verified');
+  else if (r.dirty > 0) why.push(`${r.dirty} uncommitted`);
   if (r.locked) why.push(r.lockReason ? `worktree locked: ${r.lockReason}` : 'worktree locked');
   if (!r.mergedPr) why.push(r.prLabel);
   const daemonWhy = daemonBlockReason(r.daemon);
@@ -502,7 +514,13 @@ export async function cmdStale(primary, daemonRequest) {
   console.log('\nRemove one with:  node .claude/skills/dev-server/cli.mjs wt rm <path>\n');
 }
 
-export async function cmdRemove(primary, targetArg, opts, daemonRequest) {
+export async function cmdRemove(
+  primary,
+  targetArg,
+  opts,
+  daemonRequest,
+  statusCount = dirtyCount
+) {
   const target = resolve(targetArg);
   const trees = listWorktrees(primary);
   const primaryPath = primaryOf(trees, primary);
@@ -543,6 +561,17 @@ export async function cmdRemove(primary, targetArg, opts, daemonRequest) {
   }
   if (daemonWhy) console.log(`[!] ${daemonWhy}\n    proceeding because --force was given.`);
 
+  // Check cleanliness before any optional server stop; unknown status is not a clean tree.
+  const dirty = statusCount(target);
+  if (!Number.isInteger(dirty)) {
+    fail(
+      `git status unavailable for ${target}; refusing to remove because cleanliness cannot be verified`
+    );
+  }
+  if (dirty > 0 && !opts.force) {
+    fail(`${dirty} uncommitted change(s) in ${target}\ninspect them, or re-run with --force`);
+  }
+
   const sessions = sessionsIn(target, await fetchRunning(daemonRequest));
   const live = sessions.filter((s) => s.status === 'running');
   if (live.length && !opts.stopServer) {
@@ -557,11 +586,6 @@ export async function cmdRemove(primary, targetArg, opts, daemonRequest) {
     // Both release the port — the difference is only which endpoint owns the reservation.
     await daemonRequest(s.stopPath, { method: s.id.startsWith('app:') ? 'POST' : 'DELETE' });
     console.log(`stopped ${s.id}`);
-  }
-
-  const dirty = dirtyCount(target);
-  if (dirty && !opts.force) {
-    fail(`${dirty} uncommitted change(s) in ${target}\ninspect them, or re-run with --force`);
   }
 
   const unpushed = entry.branch ? unpushedCount(entry.branch, primary) : null;
