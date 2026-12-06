@@ -1306,8 +1306,19 @@ export async function getModeratorChallenges(input: GetModeratorChallengesInput)
     conditions.push(Prisma.sql`(c.title ILIKE ${searchPattern} OR c.theme ILIKE ${searchPattern})`);
   }
 
+  // The "startsAt:id" cursor points to the first challenge on the next page. It must match the
+  // ORDER BY below (startsAt DESC, id DESC); filtering on id alone skips or repeats rows.
   if (cursor) {
-    conditions.push(Prisma.sql`c.id < ${cursor}`);
+    const lastColon = cursor.lastIndexOf(':');
+    if (lastColon !== -1) {
+      const startsAt = new Date(cursor.slice(0, lastColon));
+      const id = parseInt(cursor.slice(lastColon + 1), 10);
+      if (!isNaN(id) && !isNaN(startsAt.getTime())) {
+        conditions.push(
+          Prisma.sql`(c."startsAt" < ${startsAt} OR (c."startsAt" = ${startsAt} AND c.id <= ${id}))`
+        );
+      }
+    }
   }
 
   const whereClause =
@@ -1356,10 +1367,10 @@ export async function getModeratorChallenges(input: GetModeratorChallengesInput)
     LIMIT ${limit + 1}
   `;
 
-  let nextCursor: number | undefined;
+  let nextCursor: string | undefined;
   if (items.length > limit) {
     const nextItem = items.pop();
-    nextCursor = nextItem?.id;
+    if (nextItem) nextCursor = `${nextItem.startsAt.toISOString()}:${nextItem.id}`;
   }
 
   return {
