@@ -125,7 +125,6 @@ export function AppFooter() {
   const { data: siteStatus } = trpc.system.getSiteStatus.useQuery(undefined, {
     refetchInterval: SITE_STATUS_REFETCH_MS,
     staleTime: SITE_STATUS_REFETCH_MS,
-    trpc: { context: { skipBatch: true } },
   });
   const statusDot = siteStatus?.dot ?? null;
 
