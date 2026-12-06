@@ -8,7 +8,7 @@ export type CountProcessors = Partial<
 >;
 
 // Each is the entity type and the lowercased name of the metric processor that counts its comments.
-const countedKinds = ['article', 'post', 'model', 'bounty', 'model3d'];
+export const countedKinds = ['article', 'post', 'model', 'bounty', 'model3d'];
 // The queue key, not the metric processors: importing those closes an import cycle.
 const countProcessors: CountProcessors = Object.fromEntries(
   countedKinds.map((kind) => [
@@ -22,6 +22,8 @@ export async function refreshCommentCounts(
   sections: Section[],
   processors: CountProcessors = countProcessors
 ) {
+  const idsByKind = new Map<string, Set<number>>();
   for (const { entityType, entityId } of sections)
-    await processors[entityType]?.queueUpdate([entityId]);
+    idsByKind.set(entityType, (idsByKind.get(entityType) ?? new Set()).add(entityId));
+  for (const [kind, ids] of idsByKind) await processors[kind]?.queueUpdate([...ids]);
 }

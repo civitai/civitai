@@ -21,10 +21,11 @@ beforeAll(async () => {
       (1, 'article', 10, NULL), (2, 'article', 10, 1), (3, 'article', 10, NULL),
       (4, 'post', 10, NULL),
       (5, 'model3d', 10, NULL),
-      (6, 'bounty', 10, NULL), (7, 'bounty', 10, 6), (8, 'bounty', 20, NULL);
+      (6, 'bounty', 10, NULL), (7, 'bounty', 10, 6), (8, 'bounty', 20, NULL), (9, 'bounty', 30, NULL);
     UPDATE "CommentV3" SET "deletedAt" = '2026-11-02' WHERE id = 8;
+    UPDATE "CommentV3" SET "tosViolation" = true WHERE id = 9;
     CREATE TABLE "Bounty" (id int PRIMARY KEY);
-    INSERT INTO "Bounty"(id) VALUES (10), (20);
+    INSERT INTO "Bounty"(id) VALUES (10), (20), (30);
     CREATE TABLE "BountyMetric" (
       "bountyId" int NOT NULL, timeframe "MetricTimeframe" NOT NULL,
       "commentCount" int NOT NULL DEFAULT 0, "updatedAt" timestamp(3) NOT NULL DEFAULT now(),
@@ -73,8 +74,11 @@ describe('comment counts of a queued entity', () => {
 });
 
 describe('bounty comment counts of a queued bounty', () => {
-  it('writes 0 in every timeframe for a bounty whose last comment was deleted', async () => {
-    const tasks = await bounty.getCommentTasks(ctxFor('bountyId') as never);
+  it('writes 0 in every timeframe for a bounty with no live comment (deleted, or a ToS violation)', async () => {
+    const tasks = await bounty.getCommentTasks({
+      ...ctxFor('bountyId'),
+      queue: [10, 20, 30],
+    } as never);
     for (const task of tasks) await task();
     const { rows } = await pg.query<{ bountyId: number; timeframe: string; commentCount: number }>(
       `SELECT "bountyId", timeframe::text, "commentCount" FROM "BountyMetric"
@@ -85,6 +89,8 @@ describe('bounty comment counts of a queued bounty', () => {
       { bountyId: 10, timeframe: 'Day', commentCount: 0 },
       { bountyId: 20, timeframe: 'AllTime', commentCount: 0 },
       { bountyId: 20, timeframe: 'Day', commentCount: 0 },
+      { bountyId: 30, timeframe: 'AllTime', commentCount: 0 },
+      { bountyId: 30, timeframe: 'Day', commentCount: 0 },
     ]);
   });
 });

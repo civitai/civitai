@@ -164,19 +164,13 @@ export function deleteCommentsV3(
 /** Never rejects; callers need not await it. */
 export function afterCommentsV3Deleted(deleted: RemovedCommentV3[], processors?: CountProcessors) {
   void onTopicCommentsRemoved(deleted);
-  const sections = new Map(
-    deleted.map(({ entityType, entityId }) => [
-      `${entityType}:${entityId}`,
-      { entityType, entityId },
-    ])
-  );
-  return refreshCommentCounts([...sections.values()], processors).catch((e) =>
+  return refreshCommentCounts(deleted, processors).catch((e) =>
     logToAxiom({
       type: 'error',
       name: 'comment-delete',
       message: 'Deleted, but queueing the comment count refresh failed',
       details: { error: safeError(e) },
-      payload: { sections: [...sections.keys()] },
+      payload: { commentIds: deleted.map((c) => c.id) },
     })
   );
 }
