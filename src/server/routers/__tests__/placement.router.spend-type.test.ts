@@ -20,11 +20,13 @@ const {
   createStickerPlacement,
   createRemixGallerySubmission,
   getRemixGalleryVisibility,
+  getRemixSourcesForImage,
 } = vi.hoisted(() => ({
   assertImageMediaVisible: vi.fn(async (..._a: unknown[]): Promise<void> => undefined),
   createStickerPlacement: vi.fn(async () => ({ id: 1 })),
   createRemixGallerySubmission: vi.fn(async () => ({ id: 2 })),
   getRemixGalleryVisibility: vi.fn(async (..._a: unknown[]) => ({ open: true, price: 700 })),
+  getRemixSourcesForImage: vi.fn(async (..._a: unknown[]) => []),
 }));
 
 // Spread the real modules and override only the two writers: a hand-listed mock
@@ -39,6 +41,7 @@ vi.mock('~/server/services/remix-gallery.service', async (importOriginal) => ({
   ...(await importOriginal<typeof RemixGalleryService>()),
   createRemixGallerySubmission,
   getRemixGalleryVisibility,
+  getRemixSourcesForImage,
 }));
 
 import {
@@ -181,6 +184,8 @@ describe('placement.getRemixGalleryVisibility checks the host image', () => {
     await expect(
       placementCaller().getRemixGalleryVisibility({ imageId: 99 })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    // Before the read: a missing image's own error would otherwise race the NOT_FOUND.
+    expect(getRemixGalleryVisibility).not.toHaveBeenCalled();
   });
 
   it('returns the gallery state for a host the viewer can open, checked with the request', async () => {
@@ -191,6 +196,18 @@ describe('placement.getRemixGalleryVisibility checks the host image', () => {
     expect(assertImageMediaVisible).toHaveBeenCalledWith(
       expect.objectContaining({ user: expect.objectContaining({ id: PLACER }) }),
       99
+    );
+  });
+});
+
+describe('placement.getRemixSourcesForImage', () => {
+  it('judges the source hosts as the request sees them', async () => {
+    await placementCaller().getRemixSourcesForImage({ imageId: 99 });
+    expect(getRemixSourcesForImage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        placerId: PLACER,
+        viewer: expect.objectContaining({ user: expect.objectContaining({ id: PLACER }) }),
+      })
     );
   });
 });

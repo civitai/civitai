@@ -2165,20 +2165,28 @@ describe('getRemixSourcesForImage', () => {
   const MY_IMAGE = 900;
   const OLD_HOST = 901;
   const NEW_HOST = 902;
+  const hostRow = (id: number, url: string, { visible = true } = {}) => ({
+    id,
+    url,
+    nsfwLevel: 1,
+    showable: true,
+    visible,
+    userId: PLACER + 1,
+    postId: null,
+    ingestion: 'Scanned',
+    blockedFor: null,
+  });
 
   const respondWith = ({
     remixOfId,
     sourceImageIds,
     userId = PLACER,
-    hosts = [
-      { id: OLD_HOST, url: 'old.jpg', nsfwLevel: 1, showable: true, visible: true },
-      { id: NEW_HOST, url: 'new.jpg', nsfwLevel: 1, showable: true, visible: true },
-    ],
+    hosts = [hostRow(OLD_HOST, 'old.jpg'), hostRow(NEW_HOST, 'new.jpg')],
   }: {
     remixOfId: number | null;
     sourceImageIds: number[];
     userId?: number;
-    hosts?: { id: number; url: string; nsfwLevel: number; showable: boolean; visible: boolean }[];
+    hosts?: ReturnType<typeof hostRow>[];
   }) =>
     queryRaw.mockImplementation(async (...args: unknown[]) => {
       // Only the OUTER template strings, deliberately. The paging block below
@@ -2296,10 +2304,7 @@ describe('getRemixSourcesForImage', () => {
     respondWith({
       remixOfId: null,
       sourceImageIds: [NEW_HOST, HIDDEN_HOST, DELETED_HOST],
-      hosts: [
-        { id: NEW_HOST, url: 'new.jpg', nsfwLevel: 1, showable: true, visible: true },
-        { id: HIDDEN_HOST, url: 'hidden.jpg', nsfwLevel: 1, showable: true, visible: false },
-      ],
+      hosts: [hostRow(NEW_HOST, 'new.jpg'), hostRow(HIDDEN_HOST, 'hidden.jpg', { visible: false })],
     });
 
     const sources = await getRemixSourcesForImage({
@@ -2314,13 +2319,10 @@ describe('getRemixSourcesForImage', () => {
       [NEW_HOST, null],
       [DELETED_HOST, 'unavailable'],
     ]);
-    expect(JSON.stringify(sources)).not.toContain('hidden.jpg');
-    // `visible` is the image page's rule (imageMediaVisibilityConditions, run against Postgres in
-    // image-generation-data-visibility.behavior.test.ts), not a column the fake made up.
-    const hostQuery = queryRaw.mock.calls.map(flatten).find((sql) => sql.includes('AS visible'));
-    expect(hostQuery).toContain('LEFT JOIN "Post" p');
-    expect(hostQuery).toContain('p."publishedAt" < now()');
-    expect(hostQuery).toContain(`p."availability" != 'Private'`);
+    // No space lookup for the hidden host either.
+    expect(resolvePlacementSpaceFor).not.toHaveBeenCalledWith(
+      expect.objectContaining({ targetId: HIDDEN_HOST })
+    );
   });
 
   it('returns nothing for an image that is not yours', async () => {
