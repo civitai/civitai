@@ -24,6 +24,8 @@ export const TRAINING_TAG_LIMITS = {
   distinctTags: 50_000,
   tagLength: 200,
   datasetNameLength: 120,
+  /** Code points read from a tag or directory key; the rest of a longer key is ignored. */
+  keyRead: 1000,
 } as const;
 
 type Obj = Record<string, unknown>;
@@ -44,29 +46,61 @@ function decode(value: unknown): unknown {
 
 const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
 
-// C0/C1 controls and the bidi overrides, isolates and marks, which can reorder text in the mod UI.
-// eslint-disable-next-line no-control-regex -- matching control characters is the point
-const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+// C0/C1 controls, the BOM, and the bidi overrides, isolates and marks, which can reorder text in the mod UI.
+const UNSAFE_CHARS =
+  // eslint-disable-next-line no-control-regex -- matching control characters is the point
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
 const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
 
-/** Strips unsafe characters and cuts to `max` code points, so no surrogate pair is split. */
-function clean(raw: string, max: number): { text: string; cut: boolean } {
-  const chars = Array.from(raw.replace(UNSAFE_CHARS, '').replace(LONE_SURROGATE, '\ufffd'));
-  return { text: chars.slice(0, max).join(''), cut: chars.length > max };
+/** The first `n` code points of `raw`, without copying the rest of a huge key. */
+function head(raw: string, n: number): { text: string; over: boolean } {
+  if (raw.length <= n) return { text: raw, over: false };
+  let points = 0;
+  let end = 0;
+  for (const ch of raw) {
+    if (points === n) return { text: raw.slice(0, end), over: true };
+    end += ch.length;
+    points++;
+  }
+  return { text: raw, over: false };
+}
+
+const strip = (s: string) => s.replace(UNSAFE_CHARS, '').replace(LONE_SURROGATE, '\ufffd');
+
+function cut(s: string, max: number): { text: string; cut: boolean } {
+  const chars = Array.from(s);
+  return chars.length > max
+    ? { text: chars.slice(0, max).join(''), cut: true }
+    : { text: s, cut: false };
+}
+
+/** Spec rule 7: read, strip, lowercase, trim, cut, trim. */
+function normalizeTag(raw: string): { tag: string; cut: boolean } {
+  const read = head(raw, TRAINING_TAG_LIMITS.keyRead);
+  const short = cut(strip(read.text).toLowerCase().trim(), TRAINING_TAG_LIMITS.tagLength);
+  return { tag: short.text.trim(), cut: read.over || short.cut };
 }
 
 function datasetName(raw: string): string {
-  const base = raw.split(/[\\/]/).filter(Boolean).pop() ?? '';
-  return clean(base, TRAINING_TAG_LIMITS.datasetNameLength).text;
+  let end = raw.length;
+  while (end > 0 && (raw[end - 1] === '/' || raw[end - 1] === '\\')) end--;
+  const start = Math.max(raw.lastIndexOf('/', end - 1), raw.lastIndexOf('\\', end - 1)) + 1;
+  const base = head(raw.slice(start, end), TRAINING_TAG_LIMITS.keyRead).text;
+  return cut(strip(base), TRAINING_TAG_LIMITS.datasetNameLength).text;
 }
+
+const byCodeUnit = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** Object entries in code-unit key order: JSONB and JS both reorder keys, so input order is not portable. */
+const sortedEntries = (o: Obj) => Object.entries(o).sort(([a], [b]) => byCodeUnit(a, b));
 
 type DatasetEntries = Iterable<[dir: string, tags: unknown]>;
 
-/** Tag-frequency maps as `[dir, { tag: count }]` pairs, read lazily so the bounds apply while reading. */
+/** `[dir, { tag: count }]` pairs. `ss_datasets` is read lazily so the dataset bound stops the read; `ss_tag_frequency` is already materialized. */
 function tagFrequencyMaps(meta: Obj): DatasetEntries | 'missing' | 'invalid' {
   if ('ss_tag_frequency' in meta) {
     const decoded = decode(meta.ss_tag_frequency);
-    return isObj(decoded) ? Object.entries(decoded) : 'invalid';
+    return isObj(decoded) ? sortedEntries(decoded) : 'invalid';
   }
   if ('ss_datasets' in meta) {
     const decoded = decode(meta.ss_datasets);
@@ -77,8 +111,7 @@ function tagFrequencyMaps(meta: Obj): DatasetEntries | 'missing' | 'invalid' {
 
 function* datasetTagMaps(datasets: unknown[]): Generator<[string, unknown]> {
   for (const dataset of datasets) {
-    if (isObj(dataset) && isObj(dataset.tag_frequency))
-      yield* Object.entries(dataset.tag_frequency);
+    if (isObj(dataset) && isObj(dataset.tag_frequency)) yield* sortedEntries(dataset.tag_frequency);
   }
 }
 
@@ -126,12 +159,11 @@ export function summarizeTrainingTags(metadata: unknown): TrainingTagSummary {
     dirs.add(dir);
     const seen = new Set<string>();
     if (isObj(tags)) {
-      for (const [rawTag, count] of Object.entries(tags)) {
+      for (const [rawTag, count] of sortedEntries(tags)) {
         if (!isCount(count)) continue;
-        const { text, cut } = clean(rawTag.trim().toLowerCase(), TRAINING_TAG_LIMITS.tagLength);
-        const tag = text.trim();
-        if (!tag) continue;
+        const { tag, cut } = normalizeTag(rawTag);
         if (cut) truncated = true;
+        if (!tag) continue;
         if (!totals.has(tag) && totals.size >= TRAINING_TAG_LIMITS.distinctTags) {
           truncated = true;
           continue;
@@ -153,7 +185,7 @@ export function summarizeTrainingTags(metadata: unknown): TrainingTagSummary {
 
   const tags = [...totals]
     .map(([tag, count]) => ({ tag, count }))
-    .sort((a, b) => b.count - a.count || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0));
+    .sort((a, b) => b.count - a.count || byCodeUnit(a.tag, b.tag));
 
   const known = datasets.map((d) => d.imageCount);
   let imageCount: number | null = null;

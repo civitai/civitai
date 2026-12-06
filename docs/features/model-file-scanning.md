@@ -230,14 +230,23 @@ A LoRA's safetensors `__metadata__` often records the tags its training captions
 
 **Rules**
 
-1. **Source.** Read `ss_tag_frequency`, which maps each dataset directory to `{ tag: count }`. If it is absent, read `ss_datasets`, a JSON array whose entries carry a `tag_frequency` of the same shape. A directory that appears in more than one entry (one image set trained at two resolutions) holds the same captions, so only its first appearance is read. If neither key exists, the status is `no-tag-keys`. When both are present, only `ss_tag_frequency` is read. How the counts are produced: see "Model Metadata" in [lora-training.md](lora-training.md).
+1. **Source.** Read `ss_tag_frequency`, which maps each dataset directory to `{ tag: count }`. If it is absent, read `ss_datasets`, a JSON array whose entries carry a `tag_frequency` of the same shape. A directory that appears in more than one entry (one image set trained at two resolutions) holds the same captions, so only its first appearance is read. Directory keys, and the tag keys inside each directory, are read in UTF-16 code-unit order of the raw key (C# `string.CompareOrdinal`; in Python sort by `k.encode('utf-16-be', 'surrogatepass')`), never in file order: Postgres JSONB and JS objects both reorder keys, so file order is not portable. Within `ss_datasets` the array order is kept and the keys of each entry's `tag_frequency` are sorted. If neither key exists, the status is `no-tag-keys`. When both are present, only `ss_tag_frequency` is read. How the counts are produced: see "Model Metadata" in [lora-training.md](lora-training.md).
 2. **Decoding.** A value may be an object, a JSON string, or a JSON string encoded twice. Decode at most twice. A key that is present but does not decode to the expected shape gives `parse-failed`, as does metadata that is not an object. Never throw.
-3. **Tags.** Trim and lowercase, matching kohya's own counting. Drop the empty tag. Merge equal tags by summing their counts. Underscores are kept. Counts that are not non-negative safe integers (at most 2^53-1) are dropped, and a sum past 2^53-1 is clamped to it. `__proto__` is an ordinary name.
+3. **Tags.** Each tag key is normalized by the pipeline in rule 7, matching kohya's own trimmed, lowercased counting. Drop the empty tag. Merge equal tags by summing their counts. Underscores are kept. Counts that are not non-negative safe integers (at most 2^53-1) are dropped, and a sum past 2^53-1 is clamped to it. `__proto__` is an ordinary name.
 4. **Placeholder.** If a tag key decodes but yields no usable tag (for example `{"1_": {"": 1}}`, written by some trainers in place of real counts), the status is `placeholder`, never `ok` with no tags.
-5. **Order.** Tags are summed across datasets and sorted by count descending, then by tag ascending (code-unit order). A count is the number of captions containing the tag in that dataset, before repeats. It says nothing about which tags occur together.
+5. **Order.** Tags are summed across datasets and sorted by count descending, then by tag ascending in UTF-16 code-unit order (so U+1F600 sorts before U+FF41). A count is the number of captions containing the tag in that dataset, before repeats. It says nothing about which tags occur together.
 6. **Datasets.** `name` is the directory key's last path segment (so local paths are not passed on), at most 120 code points. `imageCount` comes from `ss_dataset_dirs[<dir>].img_count`, else null. `tagCount` is the dataset's distinct tags. The top-level `imageCount` is the sum, or null unless every dataset has one.
-7. **Text.** In tags and dataset names, C0 and C1 control characters and the bidi marks, embeddings, overrides and isolates (U+061C, U+200E, U+200F, U+202A-U+202E, U+2066-U+2069) are removed, and a lone surrogate becomes U+FFFD. Lengths are counted in code points, so a cut never splits a character.
-8. **Bounds.** At most 64 datasets and 50,000 distinct tags; tags are cut to 200 code points. The bounds apply while reading, so reading stops at the 65th dataset. Hitting any bound, or clamping a sum, sets `truncated`.
+7. **Text.** Lengths are counted in code points, so a cut never splits a character. A tag key goes through these steps, in this order:
+
+   1. Read only its first 1,000 code points; a longer key sets `truncated`.
+   2. Remove the unsafe characters: C0 and C1 controls (U+0000-U+001F, U+007F-U+009F), U+FEFF, and the bidi marks, embeddings, overrides and isolates (U+061C, U+200E, U+200F, U+202A-U+202E, U+2066-U+2069). Replace a lone surrogate with U+FFFD.
+   3. Lowercase with the Unicode default full mapping, not a locale's (JS `toLowerCase`, Python `str.lower`).
+   4. Trim these characters from both ends: U+0020, U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029, U+202F, U+205F, U+3000. Pass the set explicitly; language defaults differ.
+   5. Keep the first 200 code points; a cut sets `truncated`. Then trim again with the same set.
+
+   A dataset name takes the directory key's last path segment, then steps 1 (without setting `truncated`) and 2, then keeps 120 code points. It is not lowercased or trimmed.
+
+8. **Bounds.** At most 64 datasets and 50,000 distinct tags, taken in the key order of rule 1; tags are cut as in rule 7. Reading an `ss_datasets` array stops at the 65th distinct dataset. Hitting any bound, or clamping a sum, sets `truncated`.
 
 The metadata is supplied by the uploader. Rule 6 strips the path from a directory key only: a tag or directory name can still contain anything the uploader typed. A missing summary, or one with harmless-looking tags, does not show what a model was trained on.
 

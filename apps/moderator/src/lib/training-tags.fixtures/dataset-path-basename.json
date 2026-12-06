@@ -15,12 +15,12 @@
     "imageCount": null,
     "datasets": [
       {
-        "name": "4_set",
+        "name": "2_other",
         "imageCount": null,
         "tagCount": 1
       },
       {
-        "name": "2_other",
+        "name": "4_set",
         "imageCount": null,
         "tagCount": 1
       }

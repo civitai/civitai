@@ -40,13 +40,13 @@ describe('summarizeTrainingTags bounds', () => {
   });
 
   it('reads a large ss_datasets header in linear time', () => {
-    // One dir repeated across many datasets, each adding a new tag: merging by copying is quadratic here.
-    const datasets = Array.from({ length: 10_000 }, (_, i) => ({
+    // One dir repeated across many datasets, each with a new tag: a copy-and-merge implementation is quadratic.
+    const datasets = Array.from({ length: 30_000 }, (_, i) => ({
       tag_frequency: { d: { [`t${i}`]: 1 } },
     }));
     const start = performance.now();
     const out = summarizeTrainingTags({ ss_datasets: JSON.stringify(datasets) });
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(performance.now() - start).toBeLessThan(3000);
     expect(out.tags).toEqual([{ tag: 't0', count: 1 }]);
   });
 
