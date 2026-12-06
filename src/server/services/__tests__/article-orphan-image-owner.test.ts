@@ -642,6 +642,17 @@ describe('a save from the edit form with a body image listed on a report', () =>
     expect(savedContent()).toContain(img(LISTED.url));
   });
 
+  it('🔴 puts a listed edge-media back when the save names it only on a storage bucket', async () => {
+    const media = `<edge-media url="${LISTED.url}" type="image"></edge-media>`;
+    dbMock.dbWrite.article.findUnique.mockResolvedValue({
+      ...storedArticle,
+      content: `${body}${media}`,
+    } as never);
+    const bucket = `<edge-media url="https://any.s3.wasabisys.com/a/${LISTED.url}/f" type="image"></edge-media>`;
+    await upsert(`${stripped}${img(LISTED.url)}${bucket}`);
+    expect(savedContent()).toContain(media);
+  });
+
   it('does not repeat the listed image when the save holds a variant of it (control)', async () => {
     const variant = `<img src="https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${LISTED.url}/width=450" />`;
     await upsert(`${stripped}${variant}`);
@@ -756,6 +767,29 @@ describe('a save that leaves out a stored site image', () => {
     } as never);
     await saveAs(MODERATOR, true, `<p>edited</p>${img(LINKED.url)}${img(UNLINKED)}`);
     expect(savedContent()).toContain(url);
+  });
+
+  describe('a stored edge-media', () => {
+    const media = `<edge-media url="${UNLINKED}" type="image"></edge-media>`;
+    const edge = (url: string) => `<edge-media url="${url}" type="image"></edge-media>`;
+    beforeEach(() => {
+      dbMock.dbWrite.article.findUnique.mockResolvedValue({
+        ...storedArticle,
+        content: `<p>a</p>${img(LINKED.url)}${media}`,
+      } as never);
+    });
+
+    it("🔴 is put back when the moderator's body names it only on a storage bucket", async () => {
+      const bucket = edge(`https://any.s3.wasabisys.com/a/${UNLINKED}/f`);
+      await saveAs(MODERATOR, true, `<p>edited</p>${img(LINKED.url)}${bucket}`);
+      expect(savedContent()).toContain(media);
+    });
+
+    it("is not repeated when the moderator's body holds it at its CDN url (control)", async () => {
+      const cdn = edge(`https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${UNLINKED}/w`);
+      await saveAs(MODERATOR, true, `<p>edited</p>${img(LINKED.url)}${cdn}`);
+      expect(savedContent()?.split(UNLINKED)).toHaveLength(2);
+    });
   });
 
   it("🔴 does not repeat a stored site image the moderator's body already holds", async () => {

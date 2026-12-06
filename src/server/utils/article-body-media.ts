@@ -274,12 +274,13 @@ function siteMediumKeptIn(siteKeep: ReadonlySet<string> | undefined) {
 
 /**
  * The uuid, lower-cased, that alone says which image one `img` or `edge-media` shows: an
- * `edge-media`'s uuid, or the plain `servedUuid` of an `img` on an image CDN host. Undefined for
- * any other source, which only its exact spelling identifies.
+ * `edge-media` url that is a bare uuid, or the plain `servedUuid` of a source on an image CDN host.
+ * Undefined for any other source (an absolute `edge-media` url is fetched as written), which only
+ * its exact spelling identifies.
  */
 export function servedMediumKey(tag: string, src: string) {
-  if (tag === 'edge-media') return extractCloudflareUuid(src)?.toLowerCase();
-  if (tag !== 'img') return undefined;
+  if (tag === 'edge-media' && isUUID(src)) return src.toLowerCase();
+  if (tag !== 'img' && tag !== 'edge-media') return undefined;
   const url = siteImageUrl(src);
   if (!url || !isImageCdnHost(url.hostname.toLowerCase())) return undefined;
   return servedUuid(url);
