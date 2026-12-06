@@ -314,6 +314,7 @@
     "lottie-react": "^2.4.1",
     "lru-cache": "^11.2.2",
     "mantine-react-table": "^2.0.0-beta.9",
+    "mediabunny": "1.65.2",
     "meilisearch": "0.33.0",
     "mongodb": "^7.8.0",
     "motion": "^11.11.17",

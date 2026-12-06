@@ -7,7 +7,7 @@ import {
   isStaticAssetRuleCacheControl,
   privatizeStaticAssetPageRender,
 } from '~/server/utils/static-asset-cache';
-import { fileHashWorkerUrl } from '~/hooks/useFileHash';
+import { workerUrl } from '~/utils/worker-url';
 
 /**
  * The `Cache-Control` each static file in `public/` is served with. Next's default for a public
@@ -202,18 +202,18 @@ describe('static-asset rule values are unique to the rules', () => {
   });
 });
 
-describe('the file-hash worker URL', () => {
+describe('a built worker URL', () => {
   afterEach(() => {
     delete (globalThis as { __NEXT_DATA__?: unknown }).__NEXT_DATA__;
   });
 
   it("carries the page's build id, so a page never runs another build's cached script", () => {
     (globalThis as { __NEXT_DATA__?: unknown }).__NEXT_DATA__ = { buildId: 'build 7' };
-    expect(fileHashWorkerUrl()).toBe('/workers/file-hash.worker.js?v=build%207');
+    expect(workerUrl('file-hash.worker.js')).toBe('/workers/file-hash.worker.js?v=build%207');
   });
 
   it('falls back to the bare path when there is no build id', () => {
-    expect(fileHashWorkerUrl()).toBe('/workers/file-hash.worker.js');
+    expect(workerUrl('file-hash.worker.js')).toBe('/workers/file-hash.worker.js');
   });
 });
 
