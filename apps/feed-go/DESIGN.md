@@ -6584,7 +6584,8 @@ always true), except a verified crawler's (TTL 0) and a batch's.
 ### 21.2 What is served, and what is handed back
 
 Served (`internal/homeblock`, `computeHomeBlock`): an unbatched GET whose input is `{ id }` (a positive
-int4; an enum `domain` is accepted and ignored, as the middleware overwrites it), on a host with no
+int4; an enum `domain` is accepted and ignored, as the middleware overwrites it, and so is the
+`authed` the web client adds to every signed-in browser's input, which zod strips), on a host with no
 port, for a row on the replica whose metadata (a clone's: its source's, read from a fresh
 system-metadata entry with one GET) has no `featureFlag` member, of type Feed, Leaderboard,
 FeaturedModelVersion, FeaturedCollections, or Collection with `userId -1` or a clone of a system
@@ -6605,7 +6606,7 @@ Handed back, each under its own reason:
 | `home-block-off` | the switch is off (nothing is read) |
 | `home-block-unconfigured` | no stores wired |
 | `method`, `input-envelope` | not a GET; a batch, no input, or an envelope the app's input transformer reads differently |
-| `input-invalid`, `input-unknown-key` | the schema's 400; a key zod would strip (never sent by the web client) |
+| `input-invalid`, `input-unknown-key` | the schema's 400; a key zod would strip other than `authed` (never sent by the web client) |
 | `home-block-no-id`, `home-block-id` | no `id` (Node's Prisma path rejects it); an id that is not a positive int4 (no row, or a replica statement that fails and is retried on the primary) |
 | `home-block-host-port` | the Host carries a port: Node matches it port included (and has a localhost fallback), the host map here strips it |
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
@@ -6644,7 +6645,8 @@ client) routes `homeBlock.getHomeBlock` here; nothing in this change does.
 
 `testdata/golden/home-block/` (README "home-block") holds Node's answer to a Feed, a Leaderboard, a
 FeaturedModelVersion, a FeaturedCollections and a system Collection block, and to a user's clone of the
-Feed and of the Collection block, each with Dates, written by
+Feed and of the Collection block, each with Dates (the Feed block and the Collection clone also asked
+with the client's `authed: true`, which the generator checks is Node's same answer byte for byte), written by
 `gen-home-block.mjs` through the real msgpackr, superjson, tRPC `resolveResponse`, input schema,
 `getRequestBoardDomainColor` and `buildTrpcCacheHeaders` (the hit spread, the key, `edgeCacheIt`'s
 assignments and resolveHomeBlockSource's read of a fresh system-metadata entry are transcribed). `TestHomeBlockGolden` compares the body and every header byte for byte;
@@ -6691,7 +6693,8 @@ CosmeticShop, a viewer-only Collection, every miss. `TestHomeBlockFlaggedHandedB
 pins the first for a signed-in viewer, a moderator, a signed-out caller, a banned session and an API key.
 
 `testdata/golden/home-block-viewer/` (README "home-block-viewer") pins the bodies and headers: a
-signed-in caller on an ungated block, and a user's Public and own-Unlisted Collection blocks.
+signed-in caller on an ungated block, and a user's Public and own-Unlisted Collection blocks, the
+signed-in ones also with the client's `authed: true`.
 
 ## 22. `placement.getRemixGalleryCardSummaries` (tRPC; served only behind `FEED_GO_REMIX_GALLERY_SERVE_CARDS`, default off)
 
