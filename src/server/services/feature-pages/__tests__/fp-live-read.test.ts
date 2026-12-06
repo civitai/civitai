@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { envMock } from '~/__tests__/mocks/env.mock';
+import { serverSchema } from '~/env/server-schema';
 import { parseSubscribeStream, readSubscribe } from '~/server/registry-client/subscribe-read';
 import type { RelayEntity } from '~/server/services/blocks/recipe-runs.origin-sig';
 import {
@@ -8,6 +9,7 @@ import {
   CONN_VIEWS,
   countLiveComments,
   FpLiveReadError,
+  listLiveComments,
   pinnedKeySet,
   runLiveReadDiagnostic,
   verifyConnEntity,
@@ -215,7 +217,7 @@ describe('over a local relay', () => {
     expect(await refusal(countLiveComments({ subject: SUBJECT }))).toBe('refused: subject');
   });
 
-  it('refuses a count answer of no entity or two, and one with a malformed count URN', async () => {
+  it('refuses a count answer of no entity or more than one, and one with a malformed count URN', async () => {
     const count = signedCount(key, SUBJECT, 4);
     let entities: object[] = [];
     await serve((_, res) => sendStream(res, viewAnswer(entities)));
@@ -249,15 +251,42 @@ describe('over a local relay', () => {
   });
 
   it('fails a non-200', async () => {
-    await serve((_, res) => res.writeHead(503).end());
+    await serve((_, res) => void res.writeHead(503).end());
     expect(await refusal(countLiveComments({ subject: SUBJECT }))).toBe('upstream: status 503');
   });
 
-  it('answers not_configured with the URL or the keys unset', async () => {
-    await serve((_, res) => sendStream(res, viewAnswer([signedCount(key, SUBJECT, 4)])));
-    envMock.set({ FEATURE_PAGES_CONN_KEYS: undefined });
-    expect(await refusal(countLiveComments({ subject: SUBJECT }))).toBe('not_configured: env');
-    expect(relay!.seen).toHaveLength(0);
+  const reads = {
+    count: () => countLiveComments({ subject: SUBJECT }),
+    list: () => listLiveComments({ subject: SUBJECT, limit: 20, viewerId: 1 }),
+  };
+  it.each(
+    (['count', 'list'] as const).flatMap((read) =>
+      [
+        { FEATURE_PAGES_CONN_URL: undefined },
+        { FEATURE_PAGES_CONN_URL: '' },
+        { FEATURE_PAGES_CONN_KEYS: undefined },
+        { FEATURE_PAGES_CONN_KEYS: [] },
+      ].map((unset) => ({ read, unset }))
+    )
+  )(
+    '$read answers not_configured with $unset, asking the relay nothing',
+    async ({ read, unset }) => {
+      await serve((_, res) => sendStream(res, viewAnswer([signedCount(key, SUBJECT, 4)])));
+      envMock.set(unset);
+      expect(await refusal(reads[read]())).toBe('not_configured: env');
+      expect(relay!.seen).toHaveLength(0);
+    }
+  );
+
+  it.each([
+    ['not json', 'not json'],
+    ['an empty list', '[]'],
+    ['a key of another curve', JSON.stringify([{ kty: 'OKP', crv: 'X25519', x: key.x }])],
+    ['a short x', JSON.stringify([{ kty: 'OKP', crv: 'Ed25519', x: 'abc' }])],
+  ])('parses FEATURE_PAGES_CONN_KEYS of %s as unset', (_, raw) => {
+    expect(serverSchema.shape.FEATURE_PAGES_CONN_KEYS.parse(raw)).toBeUndefined();
+    const good = JSON.stringify([{ kty: 'OKP', crv: 'Ed25519', x: key.x }]);
+    expect(serverSchema.shape.FEATURE_PAGES_CONN_KEYS.parse(good)).toEqual([key.x]);
   });
 
   it('refuses the 17th read in flight as busy, and frees every slot after the reads end', async () => {
@@ -332,7 +361,9 @@ describe('over a local relay', () => {
     });
 
     it('is failing with the relay status when the relay refuses, and lists missing views', async () => {
-      await serve((q, res) => (q.get('view') ? res.writeHead(503).end() : sendStream(res, END)));
+      await serve(
+        (q, res) => void (q.get('view') ? res.writeHead(503).end() : sendStream(res, END))
+      );
       const result = await runLiveReadDiagnostic(SUBJECT);
       expect(result.verdict).toBe('failing');
       expect(result.steps.discovery).toMatchObject({
@@ -377,4 +408,61 @@ describe("readSubscribe with the recipe runner's options", () => {
     expect(read).toMatchObject({ kind: 'stream', done: 'live' });
     expect(read.kind === 'stream' && read.records.has(big.urn)).toBe(true);
   }, 15_000);
+
+  const live = {
+    mode: 'live' as const,
+    timeoutMs: 2_000,
+    maxBytes: undefined,
+    wallClockMs: undefined,
+  };
+
+  it('asks for an event stream, and closes the connection once the stream is live', async () => {
+    let accept: string | undefined;
+    let closed!: Promise<void>;
+    relay = await startRelay((_, res) => {
+      accept = res.req.headers.accept;
+      closed = new Promise((resolve) => res.on('close', () => resolve()));
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(LIVE);
+    });
+    await expect(readSubscribe(`${relay.url}/subscribe`, live)).resolves.toMatchObject({
+      kind: 'stream',
+      done: 'live',
+    });
+    await closed;
+    expect(accept).toBe('text/event-stream');
+  });
+
+  it('reports a refusal status as http, without reading a body', async () => {
+    relay = await startRelay((_, res) => void res.writeHead(429).end('slow down'));
+    await expect(readSubscribe(`${relay.url}/subscribe`, live)).resolves.toEqual({
+      kind: 'http',
+      status: 429,
+    });
+  });
+
+  it('throws on a socket destroyed mid-stream, and on a refused connection', async () => {
+    relay = await startRelay((_, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(upsertFrame(signedCount(key, SUBJECT, 1)));
+      setTimeout(() => res.socket?.destroy(), 20);
+    });
+    await expect(readSubscribe(`${relay.url}/subscribe`, live)).rejects.toThrow();
+    const url = relay.url;
+    await relay.close();
+    relay = undefined;
+    await expect(readSubscribe(`${url}/subscribe`, live)).rejects.toThrow();
+  });
+
+  it('stops a hung stream at the wall clock', async () => {
+    relay = await startRelay((_, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(upsertFrame(signedCount(key, SUBJECT, 1)));
+    });
+    const started = Date.now();
+    await expect(
+      readSubscribe(`${relay.url}/subscribe`, { ...live, timeoutMs: 60_000, wallClockMs: 300 })
+    ).resolves.toMatchObject({ kind: 'stopped', reason: 'wall_clock' });
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
 });

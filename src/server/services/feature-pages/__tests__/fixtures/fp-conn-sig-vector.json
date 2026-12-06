@@ -1,5 +1,5 @@
 {
-  "note": "Throwaway test key, not prod. Entities signed exactly as pd-conn-host (portable-data 3be1e94 connector-host/serve.ts:76-85) signs them.",
+  "note": "Throwaway test key, not prod. Entities signed exactly as the data platform's connector host signs them.",
   "jwk": {
     "kty": "OKP",
     "crv": "Ed25519",

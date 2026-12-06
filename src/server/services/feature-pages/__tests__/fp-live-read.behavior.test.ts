@@ -29,6 +29,12 @@ vi.mock('~/server/db/kyselyDb', () => ({
   },
 }));
 
+const VIEWER = 4;
+const OTHER_AUTHOR = 3;
+// The authors the viewer hides or blocks, or is blocked by, as the exclusion lookup returns them.
+let excluded: number[] = [];
+const excludedUserIds = async ({ userId }: { userId?: number }) =>
+  userId === VIEWER ? excluded : [];
 const key = connKey();
 let live: typeof LiveRead;
 let relay: Awaited<ReturnType<typeof startRelay>>;
@@ -44,15 +50,18 @@ beforeEach(() => {
   envMock.set({ FEATURE_PAGES_CONN_URL: relay.url, FEATURE_PAGES_CONN_KEYS: [key.x] });
   answer = [];
   relay.seen.length = 0;
+  excluded = [];
 });
 afterEach(async () => {
   await q(`DELETE FROM "FeaturePageCommentMirror"`);
   await q(`DELETE FROM "CommentV3"`);
+  await q(`DELETE FROM "TextScanHold"`);
+  await q(`UPDATE "User" SET "deletedAt" = NULL, "bannedAt" = NULL, muted = false`);
 });
 
 let seeded = 0;
 /** A comment with its mirror row, visible by civitai's own state. */
-async function seedComment() {
+async function seedComment(author = AUTHOR) {
   const [{ id: topicId }] = await q<{ id: number }>(
     `INSERT INTO "FeaturePageTopic" (urn, kind) VALUES ($1, 'feature')
      ON CONFLICT (urn) DO UPDATE SET urn = EXCLUDED.urn RETURNING id`,
@@ -65,16 +74,17 @@ async function seedComment() {
   const [{ id }] = await q<{ id: number }>(
     `INSERT INTO "CommentV3"("entityType", "entityId", "userId", content)
      VALUES ('featurePage', $1, $2, '<p>x</p>') RETURNING id`,
-    [topicId, AUTHOR]
+    [topicId, author]
   );
   await q(
     `INSERT INTO "FeaturePageCommentMirror"("commentId", "userId", "requestId") VALUES ($1, $2, $3)`,
-    [id, AUTHOR, `live-${++seeded}`]
+    [id, author, `live-${++seeded}`]
   );
   return id;
 }
 
-const list = (after?: string) => live.listLiveComments({ subject: FEATURE, limit: 20, after });
+const list = (after?: string) =>
+  live.listLiveComments({ subject: FEATURE, limit: 20, after, viewerId: VIEWER }, excludedUserIds);
 
 describe('listLiveComments', () => {
   it('returns verified comments in answer order, plain text unchanged, with the cursor', async () => {
@@ -108,15 +118,56 @@ describe('listLiveComments', () => {
     expect((await list()).items.map((c) => c.id)).toEqual([b]);
   });
 
-  it('drops a comment civitai is removing, and one whose comment row is deleted', async () => {
-    const [a, b, c] = [await seedComment(), await seedComment(), await seedComment()];
-    answer = [a, b, c].map((id) => signedComment(key, id, { subject: FEATURE }));
-    await q(
+  // One fact per case: the changed comment drops out and a visible control by another author stays.
+  it.each([
+    [
+      'removal wanted',
       `UPDATE "FeaturePageCommentMirror" SET "removeWantedAt" = now() WHERE "commentId" = $1`,
-      [a]
-    );
-    await q(`UPDATE "CommentV3" SET "deletedAt" = now() WHERE id = $1`, [b]);
-    expect((await list()).items.map((x) => x.id)).toEqual([c]);
+    ],
+    ['comment deleted', `UPDATE "CommentV3" SET "deletedAt" = now() WHERE id = $1`],
+    ['ToS violation', `UPDATE "CommentV3" SET "tosViolation" = true WHERE id = $1`],
+    [
+      'CSAM hold',
+      `INSERT INTO "TextScanHold"("entityType", "entityId", label, status) VALUES ('CommentV3', $1, 'csam', 'Confirmed')`,
+    ],
+    [
+      'retracted by its author',
+      `UPDATE "FeaturePageCommentMirror" SET "goneCause" = 'author' WHERE "commentId" = $1`,
+    ],
+    [
+      'removed by a moderator',
+      `UPDATE "FeaturePageCommentMirror" SET "goneCause" = 'moderator' WHERE "commentId" = $1`,
+    ],
+    [
+      'erased',
+      `UPDATE "FeaturePageCommentMirror" SET "pushedState" = 'erased' WHERE "commentId" = $1`,
+    ],
+    [
+      'author deleted',
+      `UPDATE "User" SET "deletedAt" = now() WHERE id = (SELECT "userId" FROM "CommentV3" WHERE id = $1)`,
+    ],
+    [
+      'author banned',
+      `UPDATE "User" SET "bannedAt" = now() WHERE id = (SELECT "userId" FROM "CommentV3" WHERE id = $1)`,
+    ],
+    [
+      'author muted',
+      `UPDATE "User" SET muted = true WHERE id = (SELECT "userId" FROM "CommentV3" WHERE id = $1)`,
+    ],
+  ])('drops a comment once %s, and keeps the rest', async (_, sql) => {
+    const [changed, control] = [await seedComment(OTHER_AUTHOR), await seedComment()];
+    answer = [changed, control].map((id) => signedComment(key, id, { subject: FEATURE }));
+    expect((await list()).items.map((c) => c.id)).toEqual([changed, control]);
+    await q(sql, [changed]);
+    expect((await list()).items.map((c) => c.id)).toEqual([control]);
+  });
+
+  it("drops the comments of an author the viewer's exclusions name", async () => {
+    const [excludedComment, control] = [await seedComment(OTHER_AUTHOR), await seedComment()];
+    answer = [excludedComment, control].map((id) => signedComment(key, id, { subject: FEATURE }));
+    expect((await list()).items.map((c) => c.id)).toEqual([excludedComment, control]);
+    excluded = [OTHER_AUTHOR];
+    expect((await list()).items.map((c) => c.id)).toEqual([control]);
   });
 
   it('drops a comment with no mirror row and keeps the rest', async () => {
@@ -155,7 +206,9 @@ describe('listLiveComments', () => {
       signedComment(key, a, { subject: FEATURE }),
       signedComment(key, b, { subject: FEATURE }),
     ];
-    await expect(live.listLiveComments({ subject: FEATURE, limit: 1 })).rejects.toMatchObject({
+    await expect(
+      live.listLiveComments({ subject: FEATURE, limit: 1, viewerId: VIEWER })
+    ).rejects.toMatchObject({
       reason: 'too_many_entities',
     });
   });

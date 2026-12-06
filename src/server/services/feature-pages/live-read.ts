@@ -1,7 +1,7 @@
 import * as z from 'zod';
 import { readFpMirrorFacts } from '@civitai/db-queries/feature-page-comments';
 import { env } from '~/env/server';
-import { kyselyRead } from '~/server/db/kyselyDb';
+import { kyselyWrite } from '~/server/db/kyselyDb';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { readSubscribe } from '~/server/registry-client/subscribe-read';
 import { jwkThumbprint } from '~/server/registry-adapter/signing';
@@ -10,6 +10,7 @@ import {
   type RelayEntity,
   verifyOrigin,
 } from '~/server/services/blocks/recipe-runs.origin-sig';
+import { getCommentExcludedUserIds } from '~/server/services/comment-exclusions.service';
 import { fpRowState } from '~/server/services/feature-pages/comment-state';
 import {
   FEATURE_PAGES_TEXT_MAX_LENGTH,
@@ -191,26 +192,51 @@ async function logged<T>(step: string, run: (started: number) => Promise<T>): Pr
 }
 
 /**
- * The comments civitai's own state still shows, in answer order. A comment whose mirror row is
- * missing (replica skew) is dropped and logged.
+ * The comments civitai's own state still shows this viewer, in answer order: visible, by an author
+ * in standing (the mirror withholds the rest), and not by a user the viewer hides, blocks or is
+ * blocked by. Read from the primary so a comment hidden a moment ago is not served. A comment whose
+ * mirror row is missing is dropped and logged.
  */
-async function keepVisible(comments: LiveComment[]) {
+async function keepVisible(
+  comments: LiveComment[],
+  viewerId: number,
+  excludedUserIds: typeof getCommentExcludedUserIds
+) {
   const facts = await readFpMirrorFacts(
-    kyselyRead,
+    kyselyWrite,
     comments.map((c) => c.id)
   );
+  const topicId = facts.find((row) => row.topicId !== null)?.topicId;
+  const excluded = new Set(
+    topicId
+      ? await excludedUserIds({
+          entityType: 'featurePage',
+          entityId: topicId,
+          userId: viewerId,
+        })
+      : []
+  );
   const visible = new Set(
-    facts.filter((row) => fpRowState(row) === 'visible').map((r) => r.commentId)
+    facts
+      .filter(
+        (row) => fpRowState(row) === 'visible' && row.authorInStanding && !excluded.has(row.userId)
+      )
+      .map((r) => r.commentId)
   );
   const missing = comments.filter((c) => !facts.some((r) => r.commentId === c.id)).length;
   return { kept: comments.filter((c) => visible.has(c.id)), missing };
 }
 
-export async function listLiveComments(input: {
-  subject: string;
-  limit: number;
-  after?: string;
-}): Promise<{ items: LiveComment[]; nextCursor: string | null }> {
+export async function listLiveComments(
+  input: {
+    subject: string;
+    limit: number;
+    after?: string;
+    viewerId: number;
+  },
+  // The viewer's hidden and block lists; a parameter so a test can supply them.
+  excludedUserIds = getCommentExcludedUserIds
+): Promise<{ items: LiveComment[]; nextCursor: string | null }> {
   return logged('list', async (started) => {
     const config = connConfig();
     const { limit } = input;
@@ -238,7 +264,7 @@ export async function listLiveComments(input: {
     }
     let filtered;
     try {
-      filtered = await keepVisible(comments);
+      filtered = await keepVisible(comments, input.viewerId, excludedUserIds);
     } catch (error) {
       log('error', 'list', started, { code: 'refused', reason: 'moderation_lookup' }, error);
       throw new FpLiveReadError('refused', 'moderation_lookup');
@@ -279,6 +305,10 @@ const fetchCountView = (config: ConnConfig, subject: string) =>
     1
   );
 
+/**
+ * The platform's own signed count for the subject. civitai's moderation and the viewer's exclusions
+ * are not applied, so it can exceed what `listLiveComments` shows this viewer.
+ */
 export async function countLiveComments(input: { subject: string }): Promise<{ count: number }> {
   return logged('count', async (started) => {
     const config = connConfig();

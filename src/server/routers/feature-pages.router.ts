@@ -101,7 +101,9 @@ export const featurePagesRouter = router({
     list: liveReadProcedure
       .input(featurePageLiveCommentsSchema)
       .use(rateLimit(usageLimits('feedback.feature-comment-reads')))
-      .query(({ input }) => liveRead(() => listLiveComments(input))),
+      .query(({ input, ctx }) =>
+        liveRead(() => listLiveComments({ ...input, viewerId: ctx.user.id }))
+      ),
     count: liveReadProcedure
       .input(featurePageLiveCountSchema)
       .use(rateLimit(usageLimits('feedback.feature-comment-reads')))
