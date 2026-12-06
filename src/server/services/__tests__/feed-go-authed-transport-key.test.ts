@@ -9,6 +9,7 @@ import {
   getRemixGalleryVisibilitySchema,
 } from '~/server/schema/placement.schema';
 import { getStorylinesForPostsSchema } from '~/server/schema/storyline.schema';
+import { GO_TRANSPORT_PROCEDURES } from '~/utils/trpc-go-transport';
 
 /**
  * The site's tRPC client adds `authed: true` to every signed-in browser's object input
@@ -22,15 +23,53 @@ import { getStorylinesForPostsSchema } from '~/server/schema/storyline.schema';
  * directory must hold at least one fixture whose input carries the key, so the Go golden tests
  * serve that shape too.
  */
-const goldenRoot = path.resolve(__dirname, '../../../../apps/feed-go/testdata/golden');
+const feedGo = path.resolve(__dirname, '../../../../apps/feed-go');
+const goldenRoot = path.join(feedGo, 'testdata/golden');
 
-const ports: { dirs: string[]; schema: z.ZodTypeAny }[] = [
-  { dirs: ['home-block', 'home-block-viewer'], schema: getHomeBlockByIdInputSchema },
-  { dirs: ['remix-gallery'], schema: getRemixGalleryCardSummariesSchema },
-  { dirs: ['remix-visibility'], schema: getRemixGalleryVisibilitySchema },
-  { dirs: ['storyline-posts'], schema: getStorylinesForPostsSchema },
-  { dirs: ['placement-space'], schema: getPlacementSpaceSchema },
+const ports: { procedure: string; dirs: string[]; schema: z.ZodTypeAny }[] = [
+  {
+    procedure: 'homeBlock.getHomeBlock',
+    dirs: ['home-block', 'home-block-viewer'],
+    schema: getHomeBlockByIdInputSchema,
+  },
+  {
+    procedure: 'placement.getRemixGalleryCardSummaries',
+    dirs: ['remix-gallery'],
+    schema: getRemixGalleryCardSummariesSchema,
+  },
+  {
+    procedure: 'placement.getRemixGalleryVisibility',
+    dirs: ['remix-visibility'],
+    schema: getRemixGalleryVisibilitySchema,
+  },
+  {
+    procedure: 'storyline.getForPosts',
+    dirs: ['storyline-posts'],
+    schema: getStorylinesForPostsSchema,
+  },
+  { procedure: 'placement.getSpace', dirs: ['placement-space'], schema: getPlacementSpaceSchema },
 ];
+
+/**
+ * Every other Go-transport procedure, and the feed-go file whose key allowlist (or, for a route
+ * that reads no input, whose test) names `authed`. A procedure added to the transport must be
+ * added here or to `ports`, so the question is asked for it before its flag moves.
+ */
+const acceptedElsewhere: Record<string, string> = {
+  'image.getImagesAsPostsInfinite': 'internal/feed/input.go',
+  'image.getInfinite': 'internal/feed/input.go',
+  'model.getAll': 'internal/modelfeed/input.go',
+  'model.getResourceSelect': 'internal/resourceselect/input.go',
+  'commentv3.getSection': 'internal/commentv3/route.go',
+  'user.getCreator': 'internal/usercreator/usercreator.go',
+  'model.getActiveSales': 'internal/activesales/activesales.go',
+  'modelVersion.donationGoal': 'internal/donationgoal/donationgoal.go',
+  'image.getGenerationData': 'internal/generationdata/generationdata.go',
+  'placement.getStickerPlacementsAndCounts': 'internal/stickerplacements/stickerplacements.go',
+  'tag.getVotableTags': 'internal/votabletags/votabletags.go',
+  'user.getEngagedModelsByIds': 'internal/engagedmodels/engagedmodels.go',
+  'user.checkNotifications': 'internal/server/checknotifications_test.go',
+};
 
 function inputsOf(dir: string): { name: string; input: Record<string, unknown> }[] {
   return readdirSync(path.join(goldenRoot, dir))
@@ -64,6 +103,14 @@ describe('feed-go ports: the client-added `authed` key is stripped by the input 
       });
     }
   }
+
+  it('every Go-transport procedure is decided, here or in the ledger', () => {
+    const decided = [...ports.map((p) => p.procedure), ...Object.keys(acceptedElsewhere)].sort();
+    expect(decided).toEqual([...GO_TRANSPORT_PROCEDURES].sort());
+    for (const [procedure, file] of Object.entries(acceptedElsewhere)) {
+      expect(readFileSync(path.join(feedGo, file), 'utf8'), procedure).toContain('"authed"');
+    }
+  });
 
   // Negative control: a schema that kept unknown keys would carry `authed` through, and the
   // assertions above would fail on it.

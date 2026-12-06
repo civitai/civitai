@@ -6701,7 +6701,7 @@ client that reads it (`TRPC_WRITE_DEVALUE`).
 | `remix-gallery-cards-off` | the switch is off (nothing is read) |
 | `remix-gallery-unconfigured` | no stores wired |
 | `method`, `input-envelope` | not a GET; a batch, no input, or an envelope the app's input transformer reads differently |
-| `input-invalid`, `input-unknown-key` | outside the schema, or a level the middleware rewrites (a string, a JSON null, past int32); a key zod would strip |
+| `input-invalid`, `input-unknown-key` | outside the schema, or a level the middleware rewrites (a string, a JSON null, past int32); a key zod would strip other than `authed` (the key the web client adds to a signed-in browser's input, ignored) |
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares (a verified crawler's cap and cache policy are not modelled) |
 | `remix-gallery-moderator`, `remix-gallery-api-key`, `remix-gallery-banned` | viewers this port does not answer yet |
 | `remix-gallery-flag-unknown` | a storylines flag that could not be read (no `FLIPT_URL`, or a failed read): Node evaluates it, falling back to its static availability when Flipt is down |
@@ -7441,7 +7441,7 @@ devalue for a web client that reads it. Chapter 1's publication is judged at the
 |---|---|
 | `storyline-posts-off` | the switch is off (nothing is read) |
 | `storyline-posts-unconfigured` | no deps, replica or resolver wired |
-| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | not a GET, a batch or an envelope the app reads differently; outside the schema, or a level the middleware rewrites (a string, a JSON null, past int32); a key zod strips |
+| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | not a GET, a batch or an envelope the app reads differently; outside the schema, or a level the middleware rewrites (a string, a JSON null, past int32); a key zod strips other than `authed` |
 | `storyline-posts-id` | a post id past int4 (Node binds it and Postgres refuses it: a 500, not modelled) |
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
 | `storyline-posts-signed-out` | the client sends signed-out browsers to `/api/trpc`; not modelled |
@@ -7795,7 +7795,7 @@ shared with §25 (`placement.getRemixGalleryVisibility`), which still reads no t
 |---|---|
 | `placement-space-off` | the switch is off (nothing is read) |
 | `placement-space-unconfigured` | no primary, replica or resolver wired |
-| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | not a GET, a batch or an envelope the app reads differently; the schema's 400 (a surface or target type outside the enums, an id that is not a positive integer), and an id past int4 (Node's primary read then fails); a key zod strips |
+| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | not a GET, a batch or an envelope the app reads differently; the schema's 400 (a surface or target type outside the enums, an id that is not a positive integer), and an id past int4 (Node's primary read then fails); a key zod strips other than `authed` |
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
 | `placement-space-banned`, `placement-space-api-key` | a banned session's context and a bearer credential's scope are not modelled |
 | `placement-space-surface` | any surface but `sticker`: `storyline` (Node's 403), the promotion surfaces (gated per viewer by `creatorPromotions`), `remixGallery` (no client asks this procedure for it) |
