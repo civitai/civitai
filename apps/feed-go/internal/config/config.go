@@ -291,6 +291,23 @@ type Config struct {
 	// model.getAll request with `downloadable` (the Download Available filter). Off, a truthy one is
 	// the `input-downloadable` fallback.
 	GetAllServeInputDownloadable bool
+	// GetAllServeInputCreatorQuery is FEED_GO_GETALL_SERVE_INPUT_CREATOR_QUERY (default off; acts only with
+	// FEED_GO_GETALL_SERVE_INPUT_QUERY, which reads `query` at all): a text `query` beside a creator name
+	// and no `ids` is matched against the model name in SQL, as getModelsRaw's nameQuery is
+	// (modelfeed.Ports.CreatorQuery). Off, the `input-query` fallback (detail `creator`).
+	GetAllServeInputCreatorQuery bool
+	// GetAllServeUsernameMiss is FEED_GO_GETALL_SERVE_USERNAME_MISS (default off; needs the primary
+	// database open, ValidateGetAllUsernameMiss): on model.getAll, a creator name (`username || user`)
+	// the replica has no user for is read on the primary, as getModelsRaw reads its dbWrite fallback; a
+	// user there is the creator filter, none is the app's 404 `User not found` (modelfeed.Deps.Primary,
+	// server.Server.GetAllServeUsernameMiss). Off, the `model-username-miss` fallback.
+	GetAllServeUsernameMiss bool
+	// GetAllAnswerUnknownKey is FEED_GO_GETALL_ANSWER_UNKNOWN_KEY (default off; needs FEED_GO_BEARER_AUTH,
+	// ValidateGetAllUnknownKey, and acts only with FEED_GO_BEARER_KEY_MISS_FILL): on model.getAll, an API
+	// key the primary has no ApiKey row for is read as no session, as createContext reads it
+	// (server.Server.GetAllAnswerUnknownKey): the signed-out answer, and on a foreign Origin the app's
+	// origin refusal. Off, the `bearer-key-unknown` fallback.
+	GetAllAnswerUnknownKey bool
 	// GetAllServePendingHeld is FEED_GO_GETALL_SERVE_PENDING_HELD (default off): a model.getAll
 	// `pending` request reads its showcase images with the review-hold rule getImagesForModelVersion
 	// applies (civitai#11443): a signed-in viewer on a session or a full-scope key sees their own
@@ -1112,6 +1129,9 @@ func Load() (*Config, error) {
 		GetAllServeInputPoiMinorOnly:          boolEnv("FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", false),
 		GetAllServePrice:                      boolEnv("FEED_GO_GETALL_SERVE_PRICE", false),
 		GetAllServeInputDownloadable:          boolEnv("FEED_GO_GETALL_SERVE_INPUT_DOWNLOADABLE", false),
+		GetAllServeInputCreatorQuery:          boolEnv("FEED_GO_GETALL_SERVE_INPUT_CREATOR_QUERY", false),
+		GetAllServeUsernameMiss:               boolEnv("FEED_GO_GETALL_SERVE_USERNAME_MISS", false),
+		GetAllAnswerUnknownKey:                boolEnv("FEED_GO_GETALL_ANSWER_UNKNOWN_KEY", false),
 		GetAllServePendingHeld:                boolEnv("FEED_GO_GETALL_SERVE_PENDING_HELD", false),
 		GetAllHandBackPendingHeld:             boolEnv("FEED_GO_GETALL_HANDBACK_PENDING_HELD", false),
 		GetAllServeLevelAbsent:                boolEnv("FEED_GO_GETALL_SERVE_LEVEL_ABSENT", false),
@@ -1643,6 +1663,25 @@ func tierMetadataKey() string {
 func (c *Config) ValidateInfiniteUsernameMiss(primaryOpen bool) error {
 	if c.InfiniteServeUsernameMiss && !primaryOpen {
 		return errors.New("FEED_GO_INFINITE_SERVE_USERNAME_MISS is on without the primary database open: it needs FEED_GO_COMPUTE_MISSES and a FEED_GO_CACHE_WRITEBACK cache that reads the primary (DATABASE_URL)")
+	}
+	return nil
+}
+
+// ValidateGetAllUsernameMiss refuses FEED_GO_GETALL_SERVE_USERNAME_MISS unless the primary is open
+// (primaryOpen, as ValidateInfiniteUsernameMiss reads it): without it every username miss would still
+// fall back, so the setting would claim what it cannot do.
+func (c *Config) ValidateGetAllUsernameMiss(primaryOpen bool) error {
+	if c.GetAllServeUsernameMiss && !primaryOpen {
+		return errors.New("FEED_GO_GETALL_SERVE_USERNAME_MISS is on without the primary database open: it needs FEED_GO_COMPUTE_MISSES and a FEED_GO_CACHE_WRITEBACK cache that reads the primary (DATABASE_URL)")
+	}
+	return nil
+}
+
+// ValidateGetAllUnknownKey refuses FEED_GO_GETALL_ANSWER_UNKNOWN_KEY without bearerAuth
+// (FEED_GO_BEARER_AUTH: no API key is resolved, so none is ever found to have no row).
+func (c *Config) ValidateGetAllUnknownKey(bearerAuth bool) error {
+	if c.GetAllAnswerUnknownKey && !bearerAuth {
+		return errors.New("FEED_GO_GETALL_ANSWER_UNKNOWN_KEY is on without FEED_GO_BEARER_AUTH: model.getAll reads API keys with the key resolver that switch turns on")
 	}
 	return nil
 }

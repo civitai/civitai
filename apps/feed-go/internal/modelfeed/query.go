@@ -110,6 +110,9 @@ type PageQuery struct {
 	// Downloadable is `downloadable` (Input.Downloadable): the page is held to the models with a
 	// Published version whose usageControl is Download, held to Public versions under HidePrivate.
 	Downloadable bool
+	// NameQuery is getModelsRaw's `nameQuery` (Input.NameQuery): the creator's models whose name
+	// contains it, case-insensitively (`m."name" ILIKE ilikeContains(nameQuery)`). "" = none.
+	NameQuery string
 }
 
 // SQL is one statement and its arguments.
@@ -219,6 +222,15 @@ func downloadableSQL(publicOnly bool) string {
           AND dmv."usageControl" = 'Download'::"ModelUsageControl"` + public + `
       )`
 }
+
+// ilikeContains is ilikeContains (src/server/utils/ilike.ts): the text with `\`, `%` and `_` each
+// backslash-escaped (escapeLike), between two `%`. ILIKE's default escape character is the backslash.
+func ilikeContains(text string) string {
+	return "%" + likeEscaper.Replace(text) + "%"
+}
+
+// likeEscaper is escapeLike's `text.replace(/[\\%_]/g, '\\$&')`.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 // orderBy is getModelsRaw's ORDER BY for a sort, over the alias that carries the per-base-model
 // columns.
@@ -524,6 +536,11 @@ func (q *PageQuery) Build() (SQL, error) {
 	}
 	if q.TargetUserID != 0 {
 		and = append(and, `mm."userId" = `+b.arg(q.TargetUserID))
+	}
+	// getModelsRaw's `if (nameQuery)`: `m."name" ILIKE ${ilikeContains(nameQuery)}`, right after the
+	// creator filter (nameQuery implies a creator).
+	if q.NameQuery != "" {
+		and = append(and, `m."name" ILIKE `+b.arg(ilikeContains(q.NameQuery)))
 	}
 	if len(q.Types) > 0 {
 		and = append(and, `m.type = ANY(`+b.arg(q.Types)+`::text[]::"ModelType"[])`)
