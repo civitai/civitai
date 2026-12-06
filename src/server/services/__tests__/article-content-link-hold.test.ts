@@ -598,6 +598,12 @@ describe('content linking to a site image', () => {
     expect(await save(`${CONTENT}${href(KEY)}`, CONTENT)).toBe('accepted');
   });
 
+  it('🔴 accepts a link naming a uuid on another host', async () => {
+    expect(await save(`<p><a href="https://example.com/${KEY2}">see</a></p>`, null)).toBe(
+      'accepted'
+    );
+  });
+
   it('accepts a link to an image that has a row', async () => {
     await q(`INSERT INTO "Image" (url, "userId") VALUES ($1, $2)`, [KEY2, OTHER]);
     expect(await save(href(KEY2), null)).toBe('accepted');

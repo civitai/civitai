@@ -349,6 +349,21 @@ describe('a reader is served only the site images linked to the article', () => 
         expect(serve(link(`${host}/${ROWLESS}/x.jpeg`))).toBe(asText);
     });
 
+    it('🔴 is shown as text however the tag hides its href from a plain scan', () => {
+      const src = cdn(`${ROWLESS}/original=true/x.jpeg`);
+      for (const tag of [
+        `<a title=">" href="${src}">`,
+        `<a href='${src}'>`,
+        `<a href="${src}&amp;x=1">`,
+        `<a href="${cdn(`${LINKED}/x.jpeg`)}" href="${src}">`,
+      ])
+        for (const rows of [rowUrls, new Set<string>()])
+          expect(
+            readerArticleBody(`<p>${tag}see</a></p>`, [linked], new Set(), { rowUrls: rows })
+              .content
+          ).not.toContain(ROWLESS);
+    });
+
     it('keeps its href when it shows a linked servable image', () => {
       const href = cdn(`${LINKED}/original=true/x.jpeg`);
       expect(serve(link(href))).toBe(link(href));

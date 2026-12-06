@@ -105,7 +105,7 @@ export function removeBodyMedia(
   if (!html || !/<(img|edge-media|a)\b/i.test(html)) return html;
   const siteKeep = keepSiteMedia && siteKeepSet(keepSiteMedia);
   const linkKeep = keepSiteLinks && siteKeepSet(keepSiteLinks);
-  const linksKept = !linkKeep || !/<a\b/i.test(html);
+  const linksKept = !linkKeep || siteLinksAllKept(html, linkKeep);
   if (!keep && !held.length && linksKept && siteMediaAllKept(html, siteKeep)) return html;
   const namesWithheld = bodyMediaMatcher(held);
   const kept = (uuid: string | null | undefined, set = keep) => !set || set.has(uuid ?? '');
@@ -150,6 +150,23 @@ const BARE_UUID_URL = /\surl="([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[
 const IMG_TAG = /<img\b[^>]*>/gi;
 const SRC_ATTRIBUTE = /\bsrc\s*=/gi;
 const PLAIN_SRC = /\ssrc="([^"<>&]*)"/i;
+const A_TAG = /<a\b[^>]*>/gi;
+const HREF_ATTRIBUTE = /\bhref\s*=/gi;
+const PLAIN_HREF = /\shref="([^"<>&]*)"/i;
+
+/**
+ * Whether every link plainly names one href whose site uuids `linkKeep` holds, so the parse can be
+ * skipped. Anything it cannot read that way, a link with no href included, answers false and gets
+ * the full parse.
+ */
+function siteLinksAllKept(html: string, linkKeep: ReadonlySet<string>) {
+  for (const [tag] of html.matchAll(A_TAG)) {
+    const href = PLAIN_HREF.exec(tag)?.[1];
+    if (href === undefined || tag.match(HREF_ATTRIBUTE)?.length !== 1) return false;
+    if (!siteImageUuids(href).every((uuid) => linkKeep.has(uuid))) return false;
+  }
+  return true;
+}
 
 /**
  * Whether every `edge-media` plainly names one bare uuid that `siteKeep` (lower-case, if given)
