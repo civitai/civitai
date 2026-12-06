@@ -3188,6 +3188,100 @@ export async function updateArticleImageScanStatus(articleIds: number[]): Promis
   }
 }
 
+type ArticleRatingState = { nsfwLevel: number; ingestion: ArticleIngestionStatus };
+
+/**
+ * Drops an article's connections to images no longer in its body, cover or banner, then recomputes
+ * its rating and ingestion, as a save would have. For connections a save left behind: it neither
+ * queues the pruned images for deletion nor touches the body.
+ */
+export async function pruneArticleOrphanConnectionsInTx(
+  tx: Prisma.TransactionClient,
+  articleId: number
+): Promise<
+  | {
+      pruned: number[];
+      before: ArticleRatingState;
+      after: ArticleRatingState;
+      postCommit?: RecomputeIngestionResult;
+    }
+  | undefined
+> {
+  // The order every share-link writer takes them in, then the row, so a save waits for this.
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${articleId})`;
+  await lockAccessTokens(tx, articleId);
+  const read = async () =>
+    (
+      await tx.$queryRaw<
+        (ArticleRatingState & {
+          content: string | null;
+          userId: number;
+          coverId: number | null;
+          bannerId: number | null;
+        })[]
+      >`SELECT content, "userId", "coverId", "bannerId", "nsfwLevel", ingestion
+        FROM "Article" WHERE id = ${articleId} FOR UPDATE`
+    )[0];
+  const article = await read();
+  if (!article) return undefined;
+  const urls = getContentMedia(article.content ?? '').map((media) => media.url);
+  const inBody = await tx.image.findMany({
+    where: { url: { in: urls }, userId: article.userId },
+    select: { id: true },
+  });
+  const pruned = await orphanedArticleImageIds(tx, articleId, [
+    ...inBody.map((image) => image.id),
+    ...articleOwnImageIds(article),
+  ]);
+  const before = { nsfwLevel: article.nsfwLevel, ingestion: article.ingestion };
+  if (!pruned.length) return { pruned, before, after: before };
+
+  await tx.imageConnection.deleteMany({
+    where: {
+      entityType: ImageConnectionType.Article,
+      entityId: articleId,
+      imageId: { in: pruned },
+    },
+  });
+  await updateArticleNsfwLevels([articleId], tx);
+  const postCommit = await recomputeArticleIngestionInTx(tx, articleId);
+  const after = (await read()) ?? article;
+  return {
+    pruned,
+    before,
+    after: { nsfwLevel: after.nsfwLevel, ingestion: after.ingestion },
+    postCommit,
+  };
+}
+
+/**
+ * `pruneArticleOrphanConnectionsInTx` in its own transaction. `dryRun` rolls it back, so its
+ * `after` is what a real run would leave; only the rating's (idempotent) search-index queue entry
+ * survives the rollback.
+ */
+export async function pruneArticleOrphanConnections(
+  articleId: number,
+  { dryRun }: { dryRun: boolean }
+) {
+  const rollback = Symbol('dry run');
+  let outcome: Awaited<ReturnType<typeof pruneArticleOrphanConnectionsInTx>>;
+  try {
+    await dbWrite.$transaction(
+      async (tx) => {
+        outcome = await pruneArticleOrphanConnectionsInTx(tx, articleId);
+        if (dryRun) throw rollback;
+      },
+      { timeout: 30000, maxWait: 10000 }
+    );
+  } catch (e) {
+    if (e !== rollback) throw e;
+  }
+  if (!outcome) return undefined;
+  const { postCommit, ...result } = outcome;
+  if (!dryRun && postCommit) await dispatchArticleIngestionPostCommit(postCommit);
+  return result;
+}
+
 /**
  * Written in the same transaction as a shared draft's new text: the earlier verdict stops
  * counting, and its in-flight check can no longer land (callbacks match on `workflowId`).
