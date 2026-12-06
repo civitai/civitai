@@ -59,7 +59,7 @@ beforeAll(async () => {
         "questionKey" text NOT NULL DEFAULT 'knights.image.nsfwLevel');
     CREATE TABLE "KnightsVote" ("itemId" int, stage text, answer text, weight float, "blockReason" text);
     CREATE TABLE "ModActivity" (id serial PRIMARY KEY, "userId" int, activity text, "entityType" text,
-      "entityId" int, details jsonb);
+      "entityId" int, details jsonb, "createdAt" timestamp NOT NULL DEFAULT now());
     INSERT INTO "Image" (id, url, "needsReview", "userId") VALUES (${WITHHELD}, 'key-a', 'csam', ${OWNER});
     INSERT INTO "Image" (id, url, "userId") VALUES (${SIBLING}, 'key-b', ${OWNER});
     INSERT INTO "Image" (id, url, ingestion, "blockedFor", "userId") VALUES (104, 'key-b', 'Blocked', 'CSAM', 8);

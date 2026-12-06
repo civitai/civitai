@@ -307,6 +307,11 @@ export type ImageModerationSchema = z.infer<typeof imageModerationSchema>;
 export type ImageModerationUnblockSchema = {
   ids: number[];
   moderatorId?: number;
+  /**
+   * Logs only the minor-queue ruling as this moderator, without the other per-moderator rows
+   * `moderatorId` writes. Defaults to `moderatorId`.
+   */
+  minorRulingModeratorId?: number;
   removeMinorFlag?: boolean;
   /** The acting moderator's CSAM grant: an image withheld from them is not lifted. */
   csamReview: boolean;

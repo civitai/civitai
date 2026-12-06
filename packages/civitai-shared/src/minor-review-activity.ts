@@ -25,9 +25,8 @@ export const notOwnerWrittenSql = (alias: string) =>
 
 /**
  * SQL: the ModActivity row aliased `alias` is a moderator's ruling that let the image's minor flag go:
- * the minor queue's clear or a moderator's own `minor:false`. A ruling that kept the flag (a kept
- * accept, a moderator's `minor:true`, an unblock out of the minor queue, whose row does not say
- * whether it cleared) releases nothing: the moderator clears the flag explicitly.
+ * the minor queue's clear (Mod Studio's accept or the main app's unblock) or a moderator's own
+ * `minor:false`. A ruling that kept the flag releases nothing: the moderator clears it explicitly.
  */
 const minorReleasedSql = (alias: string) => `(
   ${alias}.activity = '${MINOR_CLEARED_ACTIVITY}'
@@ -47,22 +46,49 @@ export const minorRuledSql = (alias: string) => `(
 )`;
 
 /**
- * SQL: the image aliased `imageAlias`, at any rating, is flagged minor by its owner's own
- * `minor:true`, with no release (`minorReleasedSql`) since. A model's minor lift keeps it.
+ * SQL: the ModActivity row aliased `alias` is a moderator's ruling that left the minor flag on: a
+ * moderator's own `minor:true`, or a minor-queue accept (Mod Studio's, or the main app's unblock) whose
+ * `details.minor` is not false. One with no `details.minor` (written before it was recorded) is read
+ * as kept.
  */
-export const ownerSelfFlagHeldSql = (imageAlias: string) => `(
+const minorKeptSql = (alias: string) => `(
+  (${alias}.activity = '${OWNER_MINOR_FLAG_ACTIVITY}' AND ${notOwnerWrittenSql(alias)})
+  OR (${alias}.activity = '${MINOR_KEPT_ACTIVITY}' AND ${alias}.details->>'minor' IS DISTINCT FROM 'false')
+)`;
+
+/** SQL: the image aliased `imageAlias` is flagged minor, and a ModActivity row `held` on it matching
+ *  `heldBy` has no release (`minorReleasedSql`) at or after it. */
+const minorHeldSql = (imageAlias: string, heldBy: string) => `(
   ${imageAlias}.minor AND EXISTS (
-    SELECT 1 FROM "ModActivity" own
-    WHERE own."entityType" = 'image' AND own."entityId" = ${imageAlias}.id
-      AND own.activity = '${OWNER_MINOR_FLAG_ACTIVITY}' AND own.details->>'by' = '${OWNER_ACTOR}'
+    SELECT 1 FROM "ModActivity" held
+    WHERE held."entityType" = 'image' AND held."entityId" = ${imageAlias}.id
+      AND ${heldBy}
       AND NOT EXISTS (
         SELECT 1 FROM "ModActivity" ruled
-        WHERE ruled."entityType" = 'image' AND ruled."entityId" = own."entityId"
+        WHERE ruled."entityType" = 'image' AND ruled."entityId" = held."entityId"
           AND ${minorReleasedSql('ruled')}
-          AND ruled."createdAt" >= own."createdAt"
+          AND ruled."createdAt" >= held."createdAt"
       )
   )
 )`;
+
+const ownerFlaggedSql = (alias: string) =>
+  `(${alias}.activity = '${OWNER_MINOR_FLAG_ACTIVITY}' AND ${alias}.details->>'by' = '${OWNER_ACTOR}')`;
+
+/**
+ * SQL: the image aliased `imageAlias`, at any rating, is flagged minor by its owner's own
+ * `minor:true`, with no release (`minorReleasedSql`) since.
+ */
+export const ownerSelfFlagHeldSql = (imageAlias: string) =>
+  minorHeldSql(imageAlias, ownerFlaggedSql('held'));
+
+/**
+ * SQL: the image aliased `imageAlias` carries a minor flag a model's minor lift must leave on: its
+ * owner's own flag, or a moderator's kept ruling (`minorKeptSql`), from whatever source the flag came,
+ * with no release since. Only a moderator's ruling on the image itself clears it.
+ */
+export const minorFlagHeldOnLiftSql = (imageAlias: string) =>
+  minorHeldSql(imageAlias, `(${ownerFlaggedSql('held')} OR ${minorKeptSql('held')})`);
 
 /**
  * SQL: `ownerSelfFlagHeldSql` on an image rated R or above. A plain accept out of the minor queue

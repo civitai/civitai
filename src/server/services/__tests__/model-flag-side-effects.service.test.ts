@@ -204,6 +204,15 @@ const OWNER_AFFIRMED = 908; // its owner's own minor:true, then a moderator's mi
 const OWNER_CLEARED = 909; // its owner's own minor:true, then a moderator's minor:false
 const OWNER_KEPT = 910; // PG, its owner's own minor:true, then the minor queue's accept that kept it
 const OWNER_RESTORED = 911; // its owner's own minor:true, then an unblock out of the minor queue
+// No owner flag: a scan or the model sync set these, and a moderator then ruled on the image.
+const MOD_KEPT = 912; // the minor queue's accept that kept it
+const MOD_SET = 913; // a moderator's own minor:true
+const MOD_RESTORED = 914; // the main app's unblock out of the minor queue that kept it
+const MOD_KEPT_THEN_RESTORE_CLEARED = 917; // a kept accept, then an unblock that cleared the flag
+const MOD_ACCEPT_CLEARED = 918; // a minor-queue accept that left the flag off
+const REVIEW_ONLY = 919; // a minor-queue `review` row alone: the cooldown's, not a kept ruling
+const MOD_KEPT_THEN_CLEARED = 915; // a kept accept, then a moderator's minor:false
+const MOD_CLEARED_THEN_KEPT = 916; // the minor queue's clear, then a kept accept
 
 /** Runs the image UPDATE the call made against a gallery on version 100, with the withheld rule's tables. */
 async function galleryAfterUpdate(minor: boolean) {
@@ -230,7 +239,11 @@ async function galleryAfterUpdate(minor: boolean) {
         (${CLEAN}, 'key-c', NULL, $1, 1), (${OWNER_FLAGGED}, 'key-d', NULL, $1, 1),
         (${OWNER_RULED}, 'key-e', NULL, $1, 1), (${OTHER_USERS}, 'key-f', NULL, $1, 3),
         (${OTHER_USERS_OWNER_FLAGGED}, 'key-g', NULL, $1, 3), (${OWNER_AFFIRMED}, 'key-i', NULL, $1, 1),
-        (${OWNER_CLEARED}, 'key-j', NULL, $1, 1), (${OWNER_RESTORED}, 'key-l', NULL, $1, 1)`,
+        (${OWNER_CLEARED}, 'key-j', NULL, $1, 1), (${OWNER_RESTORED}, 'key-l', NULL, $1, 1),
+        (${MOD_KEPT}, 'key-m', NULL, $1, 1), (${MOD_SET}, 'key-n', NULL, $1, 1),
+        (${MOD_RESTORED}, 'key-o', NULL, $1, 3), (${MOD_KEPT_THEN_CLEARED}, 'key-p', NULL, $1, 1),
+        (${MOD_CLEARED_THEN_KEPT}, 'key-q', NULL, $1, 1), (${MOD_KEPT_THEN_RESTORE_CLEARED}, 'key-r', NULL, $1, 1),
+        (${MOD_ACCEPT_CLEARED}, 'key-s', NULL, $1, 1), (${REVIEW_ONLY}, 'key-t', NULL, $1, 1)`,
       [minor]
     );
     await db.exec(`UPDATE "Image" SET "userId" = 8 WHERE "postId" = 3`);
@@ -253,7 +266,20 @@ async function galleryAfterUpdate(minor: boolean) {
         ('image', ${OWNER_KEPT}, 'minor:true', '{"by":"owner"}', '2026-01-01'),
         ('image', ${OWNER_KEPT}, 'minorQueueAccept', NULL, '2026-01-02'),
         ('image', ${OWNER_RESTORED}, 'minor:true', '{"by":"owner"}', '2026-01-01'),
-        ('image', ${OWNER_RESTORED}, 'review', '{"queue":"minor"}', '2026-01-02');
+        ('image', ${OWNER_RESTORED}, 'review', '{"queue":"minor"}', '2026-01-02'),
+        ('image', ${MOD_KEPT}, 'minorQueueAccept', NULL, '2026-01-02'),
+        ('image', ${MOD_SET}, 'minor:true', NULL, '2026-01-02'),
+        ('image', ${MOD_RESTORED}, 'review', '{"queue":"minor"}', '2026-01-02'),
+        ('image', ${MOD_RESTORED}, 'minorQueueAccept', '{"minor":true}', '2026-01-02'),
+        ('image', ${MOD_KEPT_THEN_CLEARED}, 'minorQueueAccept', NULL, '2026-01-01'),
+        ('image', ${MOD_KEPT_THEN_CLEARED}, 'minor:false', NULL, '2026-01-02'),
+        ('image', ${MOD_CLEARED_THEN_KEPT}, 'clearMinor', NULL, '2026-01-01'),
+        ('image', ${MOD_CLEARED_THEN_KEPT}, 'minorQueueAccept', NULL, '2026-01-02'),
+        ('image', ${MOD_KEPT_THEN_RESTORE_CLEARED}, 'minorQueueAccept', '{"minor":true}', '2026-01-01'),
+        ('image', ${MOD_KEPT_THEN_RESTORE_CLEARED}, 'review', '{"queue":"minor"}', '2026-01-02'),
+        ('image', ${MOD_KEPT_THEN_RESTORE_CLEARED}, 'clearMinor', '{"minor":false}', '2026-01-02'),
+        ('image', ${MOD_ACCEPT_CLEARED}, 'minorQueueAccept', '{"minor":false}', '2026-01-02'),
+        ('image', ${REVIEW_ONLY}, 'review', '{"queue":"minor"}', '2026-01-02');
     `);
     // Off the gallery, on another post.
     await db.exec(
@@ -437,8 +463,13 @@ describe('applyModelFlagSideEffects — image propagation', () => {
 describe('applyModelFlagSideEffects — a gallery image withheld from moderators', () => {
   // Mutants this catches: the lift writing minor: false on every row (no guard), the guard also
   // stopping the set, an owner's self-flag lost to the lift (at PG, or after a ruling that kept it: a
-  // moderator's minor:true, a kept accept, an unblock), and the guard keeping one a moderator cleared.
-  it('🔴 keeps minor on a withheld or owner-held image when the model is lifted, and clears it on a clean one', async () => {
+  // moderator's minor:true, a kept accept, an unblock), a scan or sync flag a moderator kept lost to the
+  // lift, and the guard keeping one a moderator cleared (by a later release, or by the ruling itself:
+  // a restore or accept that left the flag off, whose flag a model sync then set again).
+  // Moderation Lead ruling s183: a moderator's image-level kept ruling outranks any model lift, by
+  // the model's owner or a moderator. Only a moderator's ruling on the image clears it; a lift still
+  // clears a flag no moderator ruled on (CLEAN, OTHER_USERS). Do not narrow this to owner flags.
+  it('🔴 keeps minor on a withheld, owner-held or moderator-kept image when the model is lifted, and clears it on a clean one', async () => {
     await applyModelFlagSideEffects({
       before: { ...baseBefore, minor: true },
       after: { ...baseAfter, minor: false },
@@ -456,6 +487,14 @@ describe('applyModelFlagSideEffects — a gallery image withheld from moderators
       [OWNER_CLEARED]: false,
       [OWNER_KEPT]: true,
       [OWNER_RESTORED]: true,
+      [MOD_KEPT]: true,
+      [MOD_SET]: true,
+      [MOD_RESTORED]: true,
+      [MOD_KEPT_THEN_CLEARED]: false,
+      [MOD_CLEARED_THEN_KEPT]: true,
+      [MOD_KEPT_THEN_RESTORE_CLEARED]: false,
+      [MOD_ACCEPT_CLEARED]: false,
+      [REVIEW_ONLY]: false,
     });
   });
 
@@ -474,6 +513,14 @@ describe('applyModelFlagSideEffects — a gallery image withheld from moderators
       [OWNER_CLEARED]: true,
       [OWNER_KEPT]: true,
       [OWNER_RESTORED]: true,
+      [MOD_KEPT]: true,
+      [MOD_SET]: true,
+      [MOD_RESTORED]: true,
+      [MOD_KEPT_THEN_CLEARED]: true,
+      [MOD_CLEARED_THEN_KEPT]: true,
+      [MOD_KEPT_THEN_RESTORE_CLEARED]: true,
+      [MOD_ACCEPT_CLEARED]: true,
+      [REVIEW_ONLY]: true,
     });
   });
 });

@@ -971,7 +971,7 @@ describe('handleUnblockImages — minor queue Accept truth table', () => {
       "nsfwLevelLocked" boolean NOT NULL DEFAULT false, type text NOT NULL DEFAULT 'image');
       CREATE TABLE "TagsOnImageDetails" ("imageId" int, disabled boolean);
       CREATE TABLE "ModActivity" ("entityType" text, "entityId" int, activity text,
-        "createdAt" timestamp NOT NULL DEFAULT now(), details jsonb);`);
+        "createdAt" timestamp NOT NULL DEFAULT now(), details jsonb, id serial);`);
     const levels: [number, boolean][] = [
       [0, true],
       [1, true],
@@ -1041,7 +1041,7 @@ describe('handleUnblockImages while the owner is deleted', () => {
       "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
       minor boolean NOT NULL DEFAULT false, "needsReview" text, "blockedFor" text, metadata jsonb,
       "scannedAt" timestamp, ingestion "ImageIngestionStatus", "scanJobs" jsonb, type text NOT NULL DEFAULT 'image');
-      CREATE TABLE "ModActivity" ("userId" int, "entityType" text, "entityId" int, activity text);
+      CREATE TABLE "ModActivity" ("userId" int, "entityType" text, "entityId" int, activity text, id serial);
       CREATE DOMAIN "JobQueueType" AS text;
       CREATE TABLE "JobQueue" ("entityId" int, "entityType" "EntityType", type "JobQueueType",
         "createdAt" timestamp(3) NOT NULL DEFAULT now(), PRIMARY KEY ("entityType", "entityId", type));
@@ -1279,7 +1279,7 @@ describe('rescanUnratedImages after a lift kept blocked for a deleted owner', ()
       CREATE TABLE "Image" (id int PRIMARY KEY, "nsfwLevel" int NOT NULL, "blockedFor" text,
         ingestion "ImageIngestionStatus", "scanJobs" jsonb, type text NOT NULL DEFAULT 'image');
       CREATE TABLE "TagsOnImageDetails" ("imageId" int, disabled boolean);
-      CREATE TABLE "ModActivity" ("entityType" text, "entityId" int, activity text);
+      CREATE TABLE "ModActivity" ("entityType" text, "entityId" int, activity text, id serial);
       INSERT INTO "Image" VALUES (1, 0, NULL, 'Scanned', NULL), (2, 0, NULL, 'Scanned', NULL);
       INSERT INTO "ModActivity" VALUES ('image', 1, 'reviewOwnerDeleted');`);
     const raw = pgliteRaw(pg);
@@ -1331,7 +1331,7 @@ describe('handleUnblockImages and the feed sort', () => {
         "nsfwLevel" int NOT NULL DEFAULT 0, "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
         metadata jsonb NOT NULL DEFAULT '{}', "scanJobs" jsonb, type text NOT NULL DEFAULT 'image');
       CREATE TABLE "TagsOnImageDetails" ("imageId" int, disabled boolean);
-      CREATE TABLE "ModActivity" ("userId" int, "entityType" text, "entityId" int, activity text);
+      CREATE TABLE "ModActivity" ("userId" int, "entityType" text, "entityId" int, activity text, id serial);
       INSERT INTO "User" VALUES (1, NULL, NULL);
       INSERT INTO "Post" VALUES (1, now() - interval '2 days');`);
     await pg.exec(readFileSync(TRIGGERS, 'utf8'));
@@ -1422,7 +1422,7 @@ describe('handleUnblockImages and an image withheld from the moderator', () => {
       "postId" int, "nsfwLevel" int NOT NULL, "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
       minor boolean NOT NULL DEFAULT false, "needsReview" text, "blockedFor" text, metadata jsonb,
       "scannedAt" timestamp, ingestion "ImageIngestionStatus", "scanJobs" jsonb, type text NOT NULL DEFAULT 'image');
-      CREATE TABLE "ModActivity" ("userId" int, "entityType" text, "entityId" int, activity text);
+      CREATE TABLE "ModActivity" ("userId" int, "entityType" text, "entityId" int, activity text, id serial);
       CREATE DOMAIN "JobQueueType" AS text;
       CREATE TABLE "JobQueue" ("entityId" int, "entityType" "EntityType", type "JobQueueType",
         "createdAt" timestamp(3) NOT NULL DEFAULT now(), PRIMARY KEY ("entityType", "entityId", type));
