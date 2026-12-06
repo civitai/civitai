@@ -565,6 +565,18 @@ const fixtures = [
   },
 ];
 
+// The site's tRPC client adds `authed: true` to every signed-in browser's object input
+// (authedCacheBypassLink, src/utils/trpc.ts); the schema strips it. `visible-ordered-authed` is visible-ordered asked with
+// it, the input the Go transport's signed-in cohort sends: the same statements and the same answer.
+{
+  const base = fixtures.find((s) => s.name === 'visible-ordered');
+  fixtures.push({
+    ...base,
+    name: 'visible-ordered-authed',
+    input: { ...base.input, authed: true },
+  });
+}
+
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
 

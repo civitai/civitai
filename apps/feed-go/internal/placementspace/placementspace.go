@@ -90,13 +90,19 @@ type Input struct {
 	TargetID   int
 }
 
+// transportKeys are the keys the site's tRPC client adds to a signed-in browser's object input
+// (`authed`, authedCacheBypassLink) that getPlacementSpaceSchema strips, whatever their value: ignored,
+// as the resolver never sees them.
+var transportKeys = map[string]bool{"authed": true}
+
 // ParseInput reads the input getPlacementSpaceSchema accepts: `input-unknown-key` for a key outside it
-// (the schema strips one; not modelled), `input-invalid` for a surface outside placementSurfaces, a
-// targetType other than image or model, or a targetId that is not a positive safe integer, and
-// `input-invalid` too for an id past int4 (the schema accepts it; Node's primary read then fails).
+// other than `authed` (transportKeys, ignored; the schema strips any other one too, not modelled),
+// `input-invalid` for a surface outside placementSurfaces, a targetType other than image or model, or a
+// targetId that is not a positive safe integer, and `input-invalid` too for an id past int4 (the schema
+// accepts it; Node's primary read then fails).
 func ParseInput(raw map[string]any) (Input, error) {
 	for k := range raw {
-		if k != "surface" && k != "targetType" && k != "targetId" {
+		if k != "surface" && k != "targetType" && k != "targetId" && !transportKeys[k] {
 			return Input{}, fallback.Newf("input-unknown-key", "%s", k)
 		}
 	}

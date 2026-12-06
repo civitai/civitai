@@ -103,7 +103,6 @@ describe('ImageSearchUpload — results', () => {
     return <div data-testid="result-card">{data.id}</div>;
   }
 
-  /** The blob store's side of the upload: it answers with the stored blob. */
   class BlobStoreXhr extends EventTarget {
     status = 0;
     responseText = '';
@@ -142,10 +141,15 @@ describe('ImageSearchUpload — results', () => {
   test('shows a card for each hit once the search answers, with no feed layout around it', async () => {
     renderWithProviders(
       <ScriptedTrpcNetwork
-        answer={(path) => {
+        answer={(path, input) => {
           if (path === 'imageSearchUpload.prepare') return { uploadId: 'up-1' };
           if (path === 'imageSearchUpload.status') return { status: 'ready' };
-          if (path === 'imageSearchUpload.search') return { items: [hit(11), hit(12)] };
+          if (
+            path === 'imageSearchUpload.search' &&
+            (input as { uploadId?: string; uploadUrl?: string }).uploadId === 'up-1' &&
+            (input as { uploadUrl?: string }).uploadUrl === BLOB_URL
+          )
+            return { items: [hit(11), hit(12)] };
           return undefined;
         }}
       >
@@ -154,7 +158,7 @@ describe('ImageSearchUpload — results', () => {
             value={{ adsEnabled: false, adTagAllowed: false, useDirectAds: false }}
           >
             <ScrollArea style={{ height: 800, width: 1200, overflowY: 'auto' }}>
-              <ImageSearchUpload renderItem={Card} />
+              <ImageSearchUpload renderItem={Card as never} />
             </ScrollArea>
           </AdsContext.Provider>
         </FeatureFlagsProvider>

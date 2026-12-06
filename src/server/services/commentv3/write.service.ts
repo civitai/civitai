@@ -188,7 +188,13 @@ export async function updateCommentContent(
   return row;
 }
 
-export type RemovedCommentV3 = { id: number; userId: number; entityType: string; entityId: number };
+export type RemovedCommentV3 = {
+  id: number;
+  userId: number;
+  entityType: string;
+  entityId: number;
+  parentId: number | null;
+};
 
 /** Who took a comment away, which the Feature Pages mirror pushes as a retraction or a removal. */
 export type CommentGoneCause = 'author' | 'moderator' | 'refused';
@@ -215,7 +221,13 @@ export async function deleteComments(
   const live = (rows: (RemovedCommentV3 & { deletedAt: Date | null })[]) =>
     rows
       .filter((r) => !r.deletedAt)
-      .map(({ id, userId, entityType, entityId }) => ({ id, userId, entityType, entityId }));
+      .map(({ id, userId, entityType, entityId, parentId }) => ({
+        id,
+        userId,
+        entityType,
+        entityId,
+        parentId,
+      }));
 
   const locked = await db.query<{ id: number }>(
     `SELECT id FROM "CommentV3" WHERE id = ANY(${IDS}) ORDER BY id FOR UPDATE`,
@@ -228,7 +240,6 @@ export async function deleteComments(
     const { rows } = await db.query<
       RemovedCommentV3 & {
         deletedAt: Date | null;
-        parentId: number | null;
         replyToId: number | null;
       }
     >(
@@ -259,7 +270,8 @@ export async function deleteComments(
     const { rows } = await db.query<RemovedCommentV3 & { deletedAt: Date | null }>(
       `UPDATE "CommentV3" SET "deletedAt" = now(), content = '', "pinnedAt" = NULL, "updatedAt" = now()
        WHERE id = ANY(${IDS}) AND "deletedAt" IS NULL
-       RETURNING id, "userId", "entityType"::text AS "entityType", "entityId", NULL::timestamptz AS "deletedAt"`,
+       RETURNING id, "userId", "entityType"::text AS "entityType", "entityId", "parentId",
+                 NULL::timestamptz AS "deletedAt"`,
       [list(kept)]
     );
     removed.push(...live(rows));
@@ -349,7 +361,7 @@ export async function setCommentFlags(
   const hides = flags.hidden === true || flags.tosViolation === true;
   // Compared as text, so it runs before the featurePage label exists.
   const { rows } = await db.query<{
-    changed: { id: number; userId: number }[];
+    changed: { id: number; userId: number; entityType: string; entityId: number }[];
     fp: number[] | null;
   }>(
     `WITH changed AS (
@@ -357,9 +369,10 @@ export async function setCommentFlags(
        WHERE id = ANY(string_to_array($1, ',')::int[]) AND "deletedAt" IS NULL AND (${changed.join(
          ' OR '
        )})${lifts ? ` AND "entityType"::text <> 'featurePage'` : ''}
-       RETURNING id, "userId")
+       RETURNING id, "userId", "entityType"::text AS "entityType", "entityId")
      SELECT
-       (SELECT coalesce(json_agg(json_build_object('id', id, 'userId', "userId")), '[]'::json)
+       (SELECT coalesce(json_agg(json_build_object('id', id, 'userId', "userId",
+          'entityType', "entityType", 'entityId', "entityId")), '[]'::json)
         FROM changed) AS changed,
        ${
          hides

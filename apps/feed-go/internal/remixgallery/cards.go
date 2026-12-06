@@ -72,6 +72,12 @@ const maxSafeInteger = 1<<53 - 1
 // maxExcluded is MAX_EXCLUDED_USER_IDS (src/server/utils/excluded-user-ids.ts).
 const maxExcluded = 30000
 
+// transportKeys are the keys the site's tRPC client adds to a signed-in browser's object input
+// (`authed`, authedCacheBypassLink) that getRemixGalleryCardSummariesSchema and
+// getRemixGalleryVisibilitySchema strip, whatever their value: ignored, as the resolvers never see
+// them.
+var transportKeys = map[string]bool{"authed": true}
+
 // CardsInput is a parsed getRemixGalleryCardSummariesSchema input.
 type CardsInput struct {
 	// IDs are `imageIds` as sent (positive integers, duplicates kept).
@@ -83,14 +89,15 @@ type CardsInput struct {
 // ParseCardsInput reads the input getRemixGalleryCardSummariesSchema accepts (raw is trpc.ParseInput's,
 // numbers as json.Number). Every shape it does not answer exactly is handed back:
 //
-//   - `input-unknown-key`: a key outside the schema (zod strips it; the web client never sends one);
+//   - `input-unknown-key`: a key outside the schema other than `authed` (transportKeys, ignored);
+//     zod strips it, and the web client never sends one;
 //   - `input-invalid`: `imageIds` absent, not an array of 1 to 100 positive integers, or one past
 //     Number.MAX_SAFE_INTEGER; a `browsingLevel` that is not a JSON number, or not an integer from 0 to
 //     2^31-1 (the middleware turns a numeric string into a number and a JSON null into the domain cap,
 //     and JS bitwise reads a level past int32 modulo 2^32: none is modelled).
 func ParseCardsInput(raw map[string]any) (CardsInput, error) {
 	for k := range raw {
-		if k != "imageIds" && k != "browsingLevel" {
+		if k != "imageIds" && k != "browsingLevel" && !transportKeys[k] {
 			return CardsInput{}, fallback.Newf("input-unknown-key", "%s", k)
 		}
 	}

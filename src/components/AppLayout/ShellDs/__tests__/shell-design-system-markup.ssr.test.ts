@@ -51,10 +51,17 @@ vi.mock('~/components/Support/SupportMenu', () => ({ SupportMenu: () => null }))
 vi.mock('~/components/Assistant/FloatingHelpMenu', () => ({ FloatingHelpMenu: () => null }));
 
 const { AppFooter } = await import('~/components/AppLayout/AppFooter');
+const { SignedOutSessionProvider } = await import(
+  '~/components/CivitaiWrapped/CivitaiSessionProvider'
+);
 
 function renderFooter(): Document {
   const html = renderToStaticMarkup(
-    React.createElement(MantineProvider, null, React.createElement(AppFooter))
+    React.createElement(
+      SignedOutSessionProvider,
+      null,
+      React.createElement(MantineProvider, null, React.createElement(AppFooter))
+    )
   );
   return new DOMParser().parseFromString(html, 'text/html');
 }

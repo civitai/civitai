@@ -748,7 +748,9 @@ jobs:
     # waiting run was replaced shows `cancelled`; the error shows on the next finished one.
     needs: passed
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')) && (!inputs.only || inputs.only == 'all' || inputs.only == 'typecheck-tests') && needs.passed.outputs.typecheck_tests != 'true' }}
-    timeout-minutes: 30
+    # Runs 2-4 min. A hosted runner that dies mid-run is only ended by this timeout, and the
+    # full-ci gate waits on this job until then.
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
         with:
@@ -772,8 +774,36 @@ jobs:
       # After both installs, so tools/ts7's packages are in the saved store too.
       - uses: ./.github/actions/pnpm-store-save
 
+      # The gate peaks at ~15.3 GB RSS (native TS 7, measured 2026-12-06), and a hosted
+      # ubuntu-latest runner has 16 GB: about 1 run in 25 since 12-04 was killed mid-step
+      # ("The runner has received a shutdown signal") and then sat until timeout-minutes.
+      # An 8 GB swapfile lets the peak page briefly instead. Hosted runners only.
+      - name: Add swap (hosted runner)
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          set -euo pipefail
+          free -m
+          sudo fallocate -l 8G /mnt/typecheck-tests.swap
+          sudo chmod 600 /mnt/typecheck-tests.swap
+          sudo mkswap /mnt/typecheck-tests.swap >/dev/null
+          sudo swapon /mnt/typecheck-tests.swap
+          swapon --show
+          free -m
+
       - name: Typecheck test files
-        run: pnpm run typecheck:tests
+        # Live [mem] line every 5 s, same sampler as the `unit` job: the step log streams, so a
+        # runner killed for memory still shows the last samples, which "Memory after" never can.
+        run: |
+          nohup bash -c 'while true; do echo "[mem] $(date -u +%H:%M:%S) $(free -m | awk '"'"'/^Mem:/{print "used=" $3 " avail=" $7} /^Swap:/{print "swap=" $3}'"'"' | tr "\n" " ")"; sleep 5; done' &
+          pnpm run typecheck:tests
+
+      # Evidence for the swap step: how much was paged out during the run.
+      - name: Memory after typecheck (hosted runner)
+        if: ${{ always() && runner.environment == 'github-hosted' }}
+        run: |
+          free -m
+          swapon --show
+          grep -E '^(pswpin|pswpout) ' /proc/vmstat
 
   unit:
     name: Unit tests

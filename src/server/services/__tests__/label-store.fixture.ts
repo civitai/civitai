@@ -37,6 +37,30 @@ export const V3_SHADOW_MIGRATION = path.resolve(
   '../../../../packages/civitai-db-schema/prisma/migrations/20280103120000_label_store_v3_shadow/migration.sql'
 );
 
+/** The three migrations that make v3_image_held probe per image. */
+export const LISTED_IDS_MIGRATION = path.resolve(
+  __dirname,
+  '../../../../packages/civitai-db-schema/prisma/migrations/20280108120000_csam_report_listed_ids_idx/migration.sql'
+);
+export const IMAGE_PHASH_MIGRATION = path.resolve(
+  __dirname,
+  '../../../../packages/civitai-db-schema/prisma/migrations/20280108120100_image_phash_idx/migration.sql'
+);
+export const V3_HELD_PROBE_MIGRATION = path.resolve(
+  __dirname,
+  '../../../../packages/civitai-db-schema/prisma/migrations/20280108120200_label_store_v3_held_probe/migration.sql'
+);
+
+/** v3_image_held's pHash-twin leg probes the users a CsamReport names through these indexes. */
+export const CSAM_REPORT_USER_IDX_MIGRATION = path.resolve(
+  __dirname,
+  '../../../../packages/civitai-db-schema/prisma/migrations/20261227140000_evidence_hold_owner_held_indexes/migration.sql'
+);
+export const V3_HELD_TWIN_PROBE_MIGRATION = path.resolve(
+  __dirname,
+  '../../../../packages/civitai-db-schema/prisma/migrations/20280108120300_label_store_v3_held_twin_probe/migration.sql'
+);
+
 /** Re-runnable, so a suite that applies it again after booting the store gets the same table. */
 const TEXT_SCAN_HOLD_MIGRATION = path.resolve(
   __dirname,
@@ -168,4 +192,11 @@ export async function bootLabelStore(db: PGlite) {
   await db.exec(readFileSync(HELD_LEGS_MIGRATION, 'utf8'));
   // exec runs the file as one transaction, which CONCURRENTLY refuses.
   await db.exec(readFileSync(V3_SHADOW_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
+  await db.exec(readFileSync(LISTED_IDS_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
+  await db.exec(readFileSync(IMAGE_PHASH_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
+  await db.exec(readFileSync(V3_HELD_PROBE_MIGRATION, 'utf8'));
+  await db.exec(
+    readFileSync(CSAM_REPORT_USER_IDX_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', '')
+  );
+  await db.exec(readFileSync(V3_HELD_TWIN_PROBE_MIGRATION, 'utf8'));
 }

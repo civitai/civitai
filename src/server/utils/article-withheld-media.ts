@@ -1,5 +1,5 @@
 import { Parser } from 'htmlparser2';
-import { namesBodyMedia } from '~/server/utils/article-body-media';
+import { namesBodyMedia, servedMediumKey } from '~/server/utils/article-body-media';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import {
   WITHHELD_HREF_ATTRIBUTE,
@@ -193,8 +193,9 @@ export function restoreWithheldMedia(
 }
 
 /**
- * The saved body, with each stored medium in `hiddenKeys` that it no longer names put back at the
- * end: a save from anywhere but the edit form cannot remove an image its saver may not see.
+ * The saved body, with each stored medium naming one of `hiddenKeys` put back at the end unless the
+ * body still holds it: a save from anywhere but the edit form cannot remove an image its saver may
+ * not see.
  */
 export function keepWithheldMedia(
   html: string,
@@ -203,15 +204,13 @@ export function keepWithheldMedia(
 ) {
   const keys = [...hiddenKeys].filter(Boolean).map((key) => key.toLowerCase());
   if (!storedHtml || !keys.length) return html;
-  const saved = mediaSlices(html);
-  const gone = keys.filter((key) => !saved.some((medium) => namesBodyMedia(medium.src, [key])));
-  if (!gone.length) return html;
-  return appendStoredMedia(html, storedHtml, (src) => namesBodyMedia(src, gone));
+  return appendStoredMedia(html, storedHtml, (src) => namesBodyMedia(src, keys));
 }
 
 /**
  * The saved body with each stored medium (`img` or `edge-media`) `put` picks put back at the end,
- * unless the saved body already holds one with the same source.
+ * unless the saved body already holds one of the same tag showing the same image
+ * (`servedMediumKey`), or with the same source when that names none.
  */
 export function appendStoredMedia(
   html: string,
@@ -219,9 +218,13 @@ export function appendStoredMedia(
   put: (src: string, tag: string) => boolean
 ) {
   if (!storedHtml) return html;
-  const present = new Set(mediaSlices(html).map((medium) => medium.src));
+  const identity = ({ tag, src }: MediaSlice) => {
+    const key = servedMediumKey(tag, src);
+    return `${tag} ${key ?? `src:${src}`}`;
+  };
+  const present = new Set(mediaSlices(html).map(identity));
   const missing = mediaSlices(storedHtml).filter(
-    (medium) => !present.has(medium.src) && put(medium.src, medium.tag)
+    (medium) => !present.has(identity(medium)) && put(medium.src, medium.tag)
   );
   return html + missing.map((medium) => storedHtml.slice(medium.start, medium.end)).join('');
 }

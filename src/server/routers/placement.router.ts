@@ -66,6 +66,7 @@ import {
 } from '~/server/services/placement-moderation.service';
 import {
   actOnStickerPlacements,
+  assertImageMediaVisible,
   createStickerPlacement,
   getMyStickerPlacements,
   getPendingStickerPlacements,
@@ -313,8 +314,9 @@ export const placementRouter = router({
 
   startStickerAutoTrack: guardedProcedure
     .input(startStickerAutoTrackSchema)
-    .mutation(({ input, ctx }) => {
+    .mutation(async ({ input, ctx }) => {
       assertAutoTrackEnabled(ctx);
+      await assertImageMediaVisible(ctx, input.imageId);
       return startStickerAutoTrack({ ...input, user: ctx.user });
     }),
 
@@ -340,12 +342,13 @@ export const placementRouter = router({
   createSticker: guardedProcedure
     .input(createStickerPlacementSchema)
     .mutation(async ({ input, ctx }) => {
-      // Trees on the Tree Farm line skip the sticker flags; createStickerPlacement hands them to
-      // placeOrnament, which has its own gate.
-      if (!placementEnabled(ctx) && !(await findEventTreeByImage(input.imageId)))
-        assertPlacementEnabled(ctx);
+      // Trees on the Tree Farm line skip the sticker flags and the target check;
+      // createStickerPlacement hands them to placeOrnament, which has its own gate.
+      const tree = await findEventTreeByImage(input.imageId);
+      if (!placementEnabled(ctx) && !tree) assertPlacementEnabled(ctx);
       if (input.track && !ctx.features.stickerVideoTracks)
         throw throwAuthorizationError('placement: moving stickers are not available yet');
+      if (!tree) await assertImageMediaVisible(ctx, input.imageId);
       return createStickerPlacement({
         ...input,
         // After the spread, and the schema has no `placerId` to strip anyway —
@@ -531,10 +534,13 @@ export const placementRouter = router({
   // Whether to draw the card at all, and at what price. Its own query because
   // the answer is needed on every image detail view while the gallery contents
   // are needed only where one exists.
+  // A host the viewer could not open answers NOT_FOUND, checked first so a hidden image and a
+  // missing one answer alike.
   getRemixGalleryVisibility: publicProcedure
     .input(getRemixGalleryVisibilitySchema)
-    .query(({ input, ctx }) =>
-      getRemixGalleryVisibility({
+    .query(async ({ input, ctx }) => {
+      await assertImageMediaVisible(ctx, input.imageId);
+      return getRemixGalleryVisibility({
         hostImageId: input.imageId,
         browsingLevel: viewerBrowsingLevel(ctx, input.browsingLevel),
         domainLevels: domainServableLevels(ctx),
@@ -542,8 +548,8 @@ export const placementRouter = router({
         // space owner, so a signed-out or unrelated viewer never learns how
         // many someone has waiting.
         viewerId: ctx.user?.id,
-      })
-    ),
+      });
+    }),
 
   /** `guardedProcedure` for the same reason `createSticker` is. */
   submitToRemixGallery: guardedProcedure
@@ -559,6 +565,7 @@ export const placementRouter = router({
         // submit under their account with nothing raising. `...input` spreads
         // first, so no client value can survive this line.
         placerId: ctx.user.id,
+        viewer: ctx,
         spendType: domainSpendType(ctx.features),
       });
     }),
@@ -585,6 +592,7 @@ export const placementRouter = router({
         // allowed to be sent.
         domainLevels: domainServableLevels(ctx),
         viewerLevels: viewerBrowsingLevel(ctx, input.browsingLevel),
+        viewer: ctx,
       })
     ),
 

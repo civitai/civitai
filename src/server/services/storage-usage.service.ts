@@ -170,7 +170,7 @@ export async function fetchNightlyUsage(lo: number, hi: number): Promise<Storage
     JOIN "ModelFile" mf ON mf."modelVersionId" = mv.id
     JOIN "User" u ON u.id = m."userId" AND u."deletedAt" IS NULL
     WHERE m."userId" >= ${lo} AND m."userId" < ${hi}
-      AND m.status <> 'Deleted' AND NOT mf."dataPurged"
+      AND m.status <> 'Deleted' AND NOT mf."dataPurged" AND mf."deletedAt" IS NULL
     GROUP BY 1, 2, 3, 4, 5
 
     UNION ALL

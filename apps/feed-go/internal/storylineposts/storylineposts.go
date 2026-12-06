@@ -87,11 +87,16 @@ type Input struct {
 	Level *int
 }
 
+// transportKeys are the keys the site's tRPC client adds to a signed-in browser's object input
+// (`authed`, authedCacheBypassLink) that getStorylinesForPostsSchema strips, whatever their value.
+var transportKeys = map[string]bool{"authed": true}
+
 // ParseInput reads the input getStorylinesForPostsSchema accepts (raw is trpc.ParseInput's, numbers
 // as json.Number). Handed back:
 //
-//   - `input-unknown-key`: a key other than `postIds` and `browsingLevel` (zod strips it; the client
-//     never sends one);
+//   - `input-unknown-key`: a key other than `postIds`, `browsingLevel` and `authed` (zod strips it;
+//     the client never sends one). `authed`, the key the site's tRPC client adds to a signed-in
+//     browser's input (authedCacheBypassLink), is ignored (transportKeys): the schema strips it too;
 //   - `input-invalid`: `postIds` absent or not an array of at most MaxIDs positive integers (one past
 //     Number.MAX_SAFE_INTEGER included); a `browsingLevel` that is not a JSON number, or not an integer
 //     from 0 to 2^31-1 (the middleware turns a numeric string into a number and JS bitwise reads a level
@@ -99,7 +104,7 @@ type Input struct {
 //   - ReasonID: a post id past int4.
 func ParseInput(raw map[string]any) (Input, error) {
 	for k := range raw {
-		if k != "postIds" && k != "browsingLevel" {
+		if k != "postIds" && k != "browsingLevel" && !transportKeys[k] {
 			return Input{}, fallback.Newf("input-unknown-key", "%s", k)
 		}
 	}

@@ -15,6 +15,8 @@ export { TREE_CAPACITY };
 export type TreeFarmTree = {
   treeId: number;
   slot: number;
+  /** Tree N as the line shows it: a running count, not the slot. */
+  number: number;
   imageId: number;
   postId: number;
   image: QueueImage<{

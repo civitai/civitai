@@ -116,15 +116,24 @@ func loadHomeBlockFixtures(t *testing.T) []homeBlockFixture {
 		out = append(out, fx)
 	}
 	// Positive control: the glob found the fixtures (an empty directory would compare nothing), clones
-	// among them.
-	clones := 0
+	// among them, and inputs carrying the `authed: true` a signed-in browser's tRPC client adds
+	// (authedCacheBypassLink), a clone's among them.
+	clones, authed, authedClones := 0, 0, 0
 	for _, fx := range out {
-		if fx.SystemRedis != nil && fx.DB.HomeBlock.SourceID != nil {
+		clone := fx.SystemRedis != nil && fx.DB.HomeBlock.SourceID != nil
+		if clone {
 			clones++
 		}
+		if strings.Contains(fx.Request.Input, `"authed":true`) {
+			authed++
+			if clone {
+				authedClones++
+			}
+		}
 	}
-	if len(out) < 7 || clones < 2 {
-		t.Fatalf("%d home-block fixtures, %d clones; want at least 7 and 2", len(out), clones)
+	if len(out) < 9 || clones < 3 || authed < 2 || authedClones < 1 {
+		t.Fatalf("%d home-block fixtures, %d clones, %d authed (%d clones); want at least 9, 3, 2 (1)",
+			len(out), clones, authed, authedClones)
 	}
 	return out
 }

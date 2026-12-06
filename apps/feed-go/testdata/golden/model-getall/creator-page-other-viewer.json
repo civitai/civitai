@@ -833,7 +833,8 @@
             "modelNsfwLevel": 5,
             "cursorId": "2026-06-06 10:00:00|5006"
           }
-        ]
+        ],
+        "creatorUserId": 1001
       }
     ],
     "paidAccess": [

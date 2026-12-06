@@ -980,7 +980,8 @@ func run(log *slog.Logger) error {
 				Availability: cfg.GetAllServeInputAvailability, Page: cfg.GetAllServeInputPage,
 				UnknownKeys: cfg.GetAllServeInputUnknownKey, Pending: cfg.GetAllServeInputPending,
 				NullParity: cfg.GetAllNullParity, PoiMinorOnly: cfg.GetAllServeInputPoiMinorOnly,
-				Price: cfg.GetAllServePrice},
+				Price: cfg.GetAllServePrice, Downloadable: cfg.GetAllServeInputDownloadable,
+				CreatorQuery: cfg.GetAllServeInputCreatorQuery},
 			ServeUserCosmeticsMiss:   cfg.GetAllServeUserCosmeticsMiss,
 			ServeMembershipMiss:      cfg.GetAllServeMembershipMiss,
 			ServeGallerySettingsMiss: cfg.GetAllServeGallerySettingsMiss,
@@ -1019,6 +1020,11 @@ func run(log *slog.Logger) error {
 				Primary:             primary,
 				Observe:             metrics.ObservePersonalLeadMiss},
 		},
+	}
+	if cfg.GetAllServeUsernameMiss && primary != nil {
+		// A replica creator-name miss on model.getAll (FEED_GO_GETALL_SERVE_USERNAME_MISS), read as
+		// getModelsRaw reads its dbWrite fallback.
+		models.Primary = primary
 	}
 	// The model.getAssociatedResourcesCardData shadow shares model.getAll's deps, plus the viewer's
 	// hidden-user caches, the generation gate rules (system redis) and the creator-promotions mirror.
@@ -1074,6 +1080,12 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	if err := cfg.ValidateInfiniteUsernameMiss(opensPrimary(cfg)); err != nil {
+		return err
+	}
+	if err := cfg.ValidateGetAllUsernameMiss(opensPrimary(cfg)); err != nil {
+		return err
+	}
+	if err := cfg.ValidateGetAllUnknownKey(cfg.BearerAuth); err != nil {
 		return err
 	}
 	if err := cfg.ValidateV1ImagesInput(); err != nil {
@@ -1538,6 +1550,10 @@ func run(log *slog.Logger) error {
 		// FEED_GO_GETALL_SERVE_CREDENTIAL: model.getAll's narrow-scope API keys decided here, as
 		// createContext and enforceTokenScope decide them, on every path that reads the key.
 		GetAllServeCredential: cfg.GetAllServeCredential,
+		// FEED_GO_GETALL_SERVE_USERNAME_MISS / _ANSWER_UNKNOWN_KEY: model.getAll's 404 to a creator name
+		// neither database has, and an API key with no ApiKey row read as no session.
+		GetAllServeUsernameMiss: cfg.GetAllServeUsernameMiss,
+		GetAllAnswerUnknownKey:  cfg.GetAllAnswerUnknownKey,
 		// FEED_GO_SEARCH_SERVE_CREDENTIAL: an API key's site search decided here, as the wrapper decides it.
 		SearchServeCredential: sc.ServeCredential,
 		// FEED_GO_SEARCH_SERVE_OAUTH_KEY: site search's keys the app never caches, read from the primary
@@ -1716,6 +1732,10 @@ func run(log *slog.Logger) error {
 		"personal lead primary configured", primary != nil,
 		"FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", cfg.GetAllServeInputPoiMinorOnly,
 		"FEED_GO_GETALL_SERVE_PRICE", cfg.GetAllServePrice,
+		"FEED_GO_GETALL_SERVE_INPUT_DOWNLOADABLE", cfg.GetAllServeInputDownloadable,
+		"FEED_GO_GETALL_SERVE_INPUT_CREATOR_QUERY", cfg.GetAllServeInputCreatorQuery,
+		"FEED_GO_GETALL_SERVE_USERNAME_MISS", cfg.GetAllServeUsernameMiss,
+		"FEED_GO_GETALL_ANSWER_UNKNOWN_KEY", cfg.GetAllAnswerUnknownKey,
 		"FEED_GO_GETALL_SERVE_PENDING_HELD", cfg.GetAllServePendingHeld,
 		"FEED_GO_GETALL_HANDBACK_PENDING_HELD", cfg.GetAllHandBackPendingHeld,
 		"FEED_GO_GETALL_SERVE_LEVEL_ABSENT", cfg.GetAllServeLevelAbsent,

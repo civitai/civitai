@@ -49,6 +49,7 @@ vi.mock('~/server/utils/cache-helpers', async (importOriginal) => ({
 }));
 
 import { deleteFile, updateFile } from '~/server/services/model-file.service';
+import { buildDeletedFilesQuery } from '~/server/jobs/purge-replaced-files';
 
 let db: PGlite;
 
@@ -182,5 +183,88 @@ describe('a new upload replacing a file', () => {
     expect(await fileIds(db)).toContain(fileOf(versionOf(OWNER)));
     expect(dbMock.dbWrite.modelFile.create).not.toHaveBeenCalled();
     expect(mockDeleteObject).not.toHaveBeenCalled();
+  });
+});
+
+describe("a new upload behind an owner's Training Data", () => {
+  const version = versionOf(OWNER);
+  const file = fileOf(version);
+  beforeEach(async () => {
+    await db.exec(`UPDATE "ModelFile" SET type = 'Training Data' WHERE id = ${file}`);
+    dbMock.dbWrite.modelFile.findUnique.mockResolvedValue({
+      id: file,
+      name: 'dataset.zip',
+      overrideName: null,
+      url: urlOf(version),
+      type: 'Training Data',
+      visibility: 'Private',
+      metadata: {},
+      modelVersionId: version,
+      sizeKB: 1,
+      modelVersion: {
+        modelId: OWNER * 10,
+        baseModel: 'SDXL 1.0',
+        status: 'Draft',
+        trainingStatus: null,
+        uploadType: 'Trained',
+        model: { type: 'LORA', userId: OWNER },
+      },
+    } as never);
+    dbMock.dbWrite.modelFile.create.mockResolvedValue({ id: 990200002 } as never);
+  });
+  const replace = (isModerator = false) =>
+    updateFile({
+      id: file,
+      url: 'https://files.example.invalid/new-dataset',
+      userId: OWNER,
+      isModerator,
+    });
+  const oldRow = async () =>
+    (
+      await db.query<{ url: string; deletedAt: Date | null }>(
+        `SELECT url, "deletedAt" FROM "ModelFile" WHERE id = ${file}`
+      )
+    ).rows[0];
+  const dueForPurge = async () => {
+    const query = buildDeletedFilesQuery();
+    return (await db.query<{ id: number }>(query.text, query.values)).rows.map((r) => r.id);
+  };
+  const thirtyOneDaysLater = () =>
+    db.exec(`UPDATE "ModelFile" SET "deletedAt" = now() - interval '31 days' WHERE id = ${file}`);
+
+  it('keeps the old dataset, bytes and all, as a removed file', async () => {
+    await replace();
+
+    const row = await oldRow();
+    expect(row?.url).toBe(urlOf(version));
+    expect(row?.deletedAt).not.toBeNull();
+    expect(dbMock.dbWrite.modelFile.create).toHaveBeenCalled();
+    expect(mockDeleteObject).not.toHaveBeenCalled();
+    expect(mockDeregister).not.toHaveBeenCalled();
+  });
+
+  it('purges the kept dataset 31 days later', async () => {
+    await replace();
+    await thirtyOneDaysLater();
+
+    expect(await dueForPurge()).toContain(file);
+  });
+
+  it('holds the kept dataset past 30 days while a report on its version is open', async () => {
+    await db.query(`INSERT INTO "CsamReport" (details) VALUES ($1)`, [
+      JSON.stringify({ modelVersionIds: [version] }),
+    ]);
+    await replace();
+    await thirtyOneDaysLater();
+
+    expect(await fileIds(db)).toContain(file);
+    expect(await dueForPurge()).not.toContain(file);
+  });
+
+  it("a moderator's new upload deletes the old dataset", async () => {
+    await replace(true);
+
+    expect(await fileIds(db)).not.toContain(file);
+    expect(mockDeleteObject).toHaveBeenCalledWith(urlOf(version));
   });
 });

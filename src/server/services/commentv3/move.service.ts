@@ -5,6 +5,14 @@ import {
   getBlockCheckOwnerIds,
   throwIfBlockedByOwners,
 } from '~/server/services/block-check.service';
+import {
+  type CountProcessors,
+  refreshCommentCounts,
+} from '~/server/services/commentv3/comment-counts';
+import {
+  type CommentMetricEmit,
+  emitCommentMetricDeltas,
+} from '~/server/services/commentv3/comment-metrics';
 import { commentSurface, type CommentReadContext } from '~/server/services/commentv3/surfaces';
 import {
   moveCommentThread,
@@ -87,30 +95,11 @@ export async function assertMoveAllowed(
   }
 }
 
-type CountProcessors = Partial<Record<string, { queueUpdate(ids: number[]): Promise<unknown> }>>;
-
-const countProcessors = async (): Promise<CountProcessors> => {
-  const metrics = await import('~/server/metrics');
-  return {
-    article: metrics.articleMetrics,
-    post: metrics.postMetrics,
-    model: metrics.modelMetrics,
-    bounty: metrics.bountyMetrics,
-    model3d: metrics.model3dMetrics,
-  };
-};
-
-/** Queues each section's comment count for its next metric run, on the kinds that keep one. */
-export async function refreshCommentCounts(sections: Section[], processors?: CountProcessors) {
-  const byKind = processors ?? (await countProcessors());
-  for (const { entityType, entityId } of sections)
-    await byKind[entityType]?.queueUpdate([entityId]);
-}
-
 export type MoveDeps = {
   inTransaction: <T>(fn: (db: SqlRunner) => Promise<T>) => Promise<T>;
   checks?: MoveChecks;
   processors?: CountProcessors;
+  emit?: CommentMetricEmit;
 };
 
 const moveDeps: MoveDeps = {
@@ -127,13 +116,22 @@ export async function moveCommentV3Thread(
     to,
     signedOutFeatures,
   }: { commentId: number; to: Section; signedOutFeatures: FeatureAccess },
-  { inTransaction, checks, processors }: MoveDeps = moveDeps
+  { inTransaction, checks, processors, emit }: MoveDeps = moveDeps
 ) {
   const moved = await inTransaction(async (db) => {
     const result = await moveCommentThread(db, { id: commentId, ...to });
     await assertMoveAllowed(result, signedOutFeatures, checks);
     return result;
   });
+  const root = moved.rows.find((r) => r.id === commentId);
+  if (root && !root.deletedAt)
+    void emitCommentMetricDeltas(
+      [
+        { ...moved.from, userId: root.userId, delta: -1 },
+        { ...moved.to, userId: root.userId, delta: 1 },
+      ],
+      emit
+    );
   try {
     await refreshCommentCounts([moved.from, moved.to], processors);
   } catch (e) {

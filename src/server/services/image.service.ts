@@ -47,8 +47,10 @@ import {
 import { ingestionResolveRefusal } from '@civitai/shared/image-ingestion';
 import { mirrorBlockedHashesSql, NEWEST_BLOCKLIST_ROW_SQL } from '@civitai/shared/held-media';
 import { randomUUID } from 'crypto';
-import { chunk, isEqual, partition, uniq, uniqBy } from 'lodash-es';
+import { chunk, isEqual, uniq, uniqBy } from 'lodash-es';
 import {
+  MINOR_CLEARED_ACTIVITY,
+  MINOR_KEPT_ACTIVITY,
   MINOR_QUEUE_REVIEW_DETAILS,
   MINOR_REVIEW_QUEUE,
   ownerSelfFlagUnruledSql,
@@ -1461,6 +1463,7 @@ async function markRemixSourceReviewed(images: { id: number; needsReview: string
 export async function handleUnblockImages({
   ids: imageIds,
   moderatorId,
+  minorRulingModeratorId = moderatorId,
   removeMinorFlag,
   csamReview,
 }: ImageModerationUnblockSchema) {
@@ -1514,10 +1517,22 @@ export async function handleUnblockImages({
 
       const imageTagsForReview = await getImagTagsForReviewByImageIds(ids);
       const settled = await Promise.allSettled(
-        Object.entries(grouped).map(
-          ([needsReview, groupedIds]) => dbWrite.$queryRaw<
-            { id: number; keptBlocked: boolean; ruleBlocked: boolean; ruleReason: string | null }[]
+        Object.entries(grouped).map(([needsReview, groupedIds]) => {
+          // A restore out of the minor queue is a ruling on the flag, which the owner minor cooldown
+          // and a model lift read: logged, like Mod Studio's accept, as `review` (restored rows only)
+          // and as clearMinor or minorQueueAccept by what it did to the flag. In the statement that
+          // writes the flag, stamped after the row lock, so it orders against an owner's flag.
+          const logsMinorRuling = !!minorRulingModeratorId && needsReview === MINOR_REVIEW_QUEUE;
+          return dbWrite.$queryRaw<
+            {
+              id: number;
+              keptBlocked: boolean;
+              ruleBlocked: boolean;
+              ruleReason: string | null;
+              ownReviewId: number | null;
+            }[]
           >`
+          WITH written AS (
           UPDATE "Image" SET
             "needsReview" = ${reviewKeyAfterSql('human', liftedNeedsReviewSql)},
             "blockedFor" = ${liftedBlockedForSql},
@@ -1542,9 +1557,42 @@ export async function handleUnblockImages({
                 : Prisma.sql``
             }
           RETURNING id, ${liftKeptBlockedSql} AS "keptBlocked",
-            ${liftAppliedRuleBlockSql} AS "ruleBlocked", "metadata"->>'ruleReason' AS "ruleReason";
-        `
-        )
+            ${liftAppliedRuleBlockSql} AS "ruleBlocked", "metadata"->>'ruleReason' AS "ruleReason",
+            minor,
+            -- A subquery in RETURNING reads the statement's snapshot: the value before this update,
+            -- unless a write that committed while it waited on the row lock changed it.
+            (SELECT pre.minor FROM "Image" pre WHERE pre.id = "Image".id) AS "wasMinor"
+          )${
+            logsMinorRuling
+              ? Prisma.sql`, reviewed AS (
+            INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details, "createdAt")
+            SELECT ${minorRulingModeratorId}, 'image', 'review', id,
+              ${JSON.stringify(MINOR_QUEUE_REVIEW_DETAILS)}::jsonb, clock_timestamp()
+            FROM written WHERE NOT "keptBlocked"
+            ON CONFLICT DO NOTHING
+            RETURNING id, "entityId"
+          ), dequeued AS (
+            -- A review row licenses retracting a later block that inherits this queue row's clock,
+            -- so the row goes with it: not left to the follow-up below, which can fail on its own.
+            DELETE FROM "JobQueue"
+            WHERE type = ${BLOCKED_IMAGE_DELETE_QUEUE.type}::"JobQueueType"
+              AND "entityType" = ${BLOCKED_IMAGE_DELETE_QUEUE.entityType}::"EntityType"
+              AND "entityId" IN (SELECT "entityId" FROM reviewed)
+          ), ruled AS (
+            INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details, "createdAt")
+            SELECT ${minorRulingModeratorId}, 'image',
+              CASE WHEN "wasMinor" AND NOT minor THEN ${MINOR_CLEARED_ACTIVITY}::text
+                ELSE ${MINOR_KEPT_ACTIVITY}::text END,
+              id, jsonb_build_object('minor', minor), clock_timestamp()
+            FROM written
+            ON CONFLICT DO NOTHING
+          )
+          SELECT w.*, r.id AS "ownReviewId" FROM written w LEFT JOIN reviewed r ON r."entityId" = w.id;`
+              : Prisma.sql`
+          SELECT *, NULL::int AS "ownReviewId" FROM written;`
+          }
+        `;
+        })
       );
       // A group's UPDATE that committed is recorded before a sibling group's rejection is rethrown.
       const written = settled.flatMap((result) =>
@@ -1565,94 +1613,103 @@ export async function handleUnblockImages({
       const lifted = images.filter((image) => writtenIds.has(image.id));
       const liftedIds = lifted.map((image) => image.id);
       liftedAll.push(...lifted);
-      if (rejected) throw rejected.reason;
-      const postIds = uniq(lifted.map(({ postId }) => postId).filter(isDefined));
-      await Promise.all([
-        // Drops its blocks' deferred effects unfired.
-        liftedIds.length &&
-          dbWrite.$executeRaw`DELETE FROM "ImageDeferredBlockEffect" WHERE "imageId" = ANY(${liftedIds}::int[])`,
-        upsertTagsOnImageNew(
-          imageTagsForReview
-            .filter(({ imageId }) => writtenIds.has(imageId))
-            .map(({ imageId, tagId }) => ({
-              imageId,
-              tagId,
-              disabled: true,
-              needsReview: false,
-            })),
-          { withheld: { csamReview, then: 'skip' } }
-        ),
-        rerateLiftedImages(restoredIds),
-        dropBlockedImageDeleteQueue(restoredIds),
-        restartBlockedImageDeleteClock([...keptIds]),
-        queueImageSearchIndexUpdate({
-          ids: restoredIds,
-          action: SearchIndexUpdateQueueAction.Update,
-        }),
-        keptIds.size &&
+      // The groups that committed get their follow-ups even when a sibling group's UPDATE rejected:
+      // their rows are lifted either way, and a retry reaches them only while they still match the
+      // lift. The rejection is rethrown once they have run.
+      try {
+        const postIds = uniq(lifted.map(({ postId }) => postId).filter(isDefined));
+        await Promise.all([
+          // Drops its blocks' deferred effects unfired.
+          liftedIds.length &&
+            dbWrite.$executeRaw`DELETE FROM "ImageDeferredBlockEffect" WHERE "imageId" = ANY(${liftedIds}::int[])`,
+          upsertTagsOnImageNew(
+            imageTagsForReview
+              .filter(({ imageId }) => writtenIds.has(imageId))
+              .map(({ imageId, tagId }) => ({
+                imageId,
+                tagId,
+                disabled: true,
+                needsReview: false,
+              })),
+            { withheld: { csamReview, then: 'skip' } }
+          ),
+          // This lift's own review row is not an earlier moderator review: the rescan still runs.
+          rerateLiftedImages(restoredIds, rows.map((row) => row.ownReviewId).filter(isDefined)),
+          dropBlockedImageDeleteQueue(restoredIds),
+          restartBlockedImageDeleteClock([...keptIds]),
           queueImageSearchIndexUpdate({
-            ids: [...keptIds],
-            action: SearchIndexUpdateQueueAction.Delete,
+            ids: restoredIds,
+            action: SearchIndexUpdateQueueAction.Update,
           }),
-        // The unblock SQL above can rewrite "minor", which no trigger watches.
-        queueDocumentsForImageMinorChanges({ minorImageIds: liftedIds }),
-        deleteImagTagsForReviewByImageIds(liftedIds),
-        // Comic projects are gated on `Image.needsReview`/`ingestion`/
-        // `tosViolation`. Unblock flips those, but `processImageScanWorkflow`
-        // (where the standard re-queue lives) isn't on this code path —
-        // re-queue here so the search index re-evaluates visibility.
-        queueComicsForPanelImages(liftedIds),
-        ...ruleBlocked.map((row) => {
-          const image = lifted.find(({ id }) => id === row.id);
-          return (
-            image &&
-            notifyImageAutoBlocked({
-              imageId: image.id,
-              userId: image.userId,
-              reason: row.ruleReason,
-              logName: 'unblock-images',
-              type: image.type,
-            })
-          );
-        }),
-      ]);
-      // Bust after the writes above land so a concurrent reader can't refill the cache from pre-update rows.
-      if (postIds.length) await bustCachesForPosts(postIds);
+          keptIds.size &&
+            queueImageSearchIndexUpdate({
+              ids: [...keptIds],
+              action: SearchIndexUpdateQueueAction.Delete,
+            }),
+          // The unblock SQL above can rewrite "minor", which no trigger watches.
+          queueDocumentsForImageMinorChanges({ minorImageIds: liftedIds }),
+          deleteImagTagsForReviewByImageIds(liftedIds),
+          // Comic projects are gated on `Image.needsReview`/`ingestion`/
+          // `tosViolation`. Unblock flips those, but `processImageScanWorkflow`
+          // (where the standard re-queue lives) isn't on this code path —
+          // re-queue here so the search index re-evaluates visibility.
+          queueComicsForPanelImages(liftedIds),
+          ...ruleBlocked.map((row) => {
+            const image = lifted.find(({ id }) => id === row.id);
+            return (
+              image &&
+              notifyImageAutoBlocked({
+                imageId: image.id,
+                userId: image.userId,
+                reason: row.ruleReason,
+                logName: 'unblock-images',
+                type: image.type,
+              })
+            );
+          }),
+        ]);
+        // Bust after the writes above land so a concurrent reader can't refill the cache from pre-update rows.
+        if (postIds.length) await bustCachesForPosts(postIds);
 
-      if (moderatorId) {
-        // A kept row must not log 'review': that is a takedown activity, which licenses retraction.
-        // A restore out of the minor queue is a ruling on the flag: the owner minor cooldown reads it.
-        const fromMinor = new Set(grouped[MINOR_REVIEW_QUEUE] ?? []);
-        const [minorRestored, otherRestored] = partition(restoredIds, (id) => fromMinor.has(id));
-        if (otherRestored.length)
-          await trackModActivity(moderatorId, {
-            entityType: 'image',
-            entityId: otherRestored,
-            activity: 'review',
-          });
-        if (minorRestored.length)
-          await trackModActivity(moderatorId, {
-            entityType: 'image',
-            entityId: minorRestored,
-            activity: 'review',
-            details: MINOR_QUEUE_REVIEW_DETAILS,
-          });
-        const ownerKeptIds = [...keptIds].filter((id) => !ruleBlocked.some((row) => row.id === id));
-        if (ownerKeptIds.length)
-          await trackModActivity(moderatorId, {
-            entityType: 'image',
-            entityId: ownerKeptIds,
-            activity: LIFT_KEPT_ACTIVITY,
-          });
-        if (ruleBlocked.length)
-          await trackModActivity(moderatorId, {
-            entityType: 'image',
-            entityId: ruleBlocked.map((row) => row.id),
-            activity: LIFT_RULE_BLOCKED_ACTIVITY,
-          });
+        if (moderatorId) {
+          // A kept row must not log 'review': that is a takedown activity, which licenses retraction.
+          // A restore out of the minor queue was logged with its write, above.
+          const fromMinor = new Set(grouped[MINOR_REVIEW_QUEUE] ?? []);
+          const otherRestored = restoredIds.filter((id) => !fromMinor.has(id));
+          if (otherRestored.length)
+            await trackModActivity(moderatorId, {
+              entityType: 'image',
+              entityId: otherRestored,
+              activity: 'review',
+            });
+          const ownerKeptIds = [...keptIds].filter(
+            (id) => !ruleBlocked.some((row) => row.id === id)
+          );
+          if (ownerKeptIds.length)
+            await trackModActivity(moderatorId, {
+              entityType: 'image',
+              entityId: ownerKeptIds,
+              activity: LIFT_KEPT_ACTIVITY,
+            });
+          if (ruleBlocked.length)
+            await trackModActivity(moderatorId, {
+              entityType: 'image',
+              entityId: ruleBlocked.map((row) => row.id),
+              activity: LIFT_RULE_BLOCKED_ACTIVITY,
+            });
+        }
+        kept.push(...keptIds);
+        restoredAll.push(...restoredIds);
+      } catch (error) {
+        if (!rejected) throw error;
+        logToAxiom({
+          type: 'error',
+          name: 'unblock-images',
+          message: 'lift follow-ups failed after a sibling group rejected',
+          error: safeError(error),
+        });
       }
-      kept.push(...keptIds);
-      restoredAll.push(...restoredIds);
+      if (rejected) throw rejected.reason;
     } catch (error) {
       failure ??= { error };
     }
@@ -1686,26 +1743,36 @@ export async function handleUnblockImages({
       });
     }
   }
-  if (failure) throw failure.error;
+  // The appeals of the rows that committed settle even after a chunk rejected: those rows are lifted.
+  try {
+    // Resolve any pending appeals for images that were in appeal review
+    // A row the lift put under its rule Block keeps its appeal pending: settling it would lift it again.
+    const appealImageIds = liftedAll
+      .filter((img) => img.needsReview === 'appeal' && !ruleBlockedSet.has(img.id))
+      .map((img) => img.id);
 
-  // Resolve any pending appeals for images that were in appeal review
-  // A row the lift put under its rule Block keeps its appeal pending: settling it would lift it again.
-  const appealImageIds = liftedAll
-    .filter((img) => img.needsReview === 'appeal' && !ruleBlockedSet.has(img.id))
-    .map((img) => img.id);
+    if (appealImageIds.length > 0) {
+      await resolveEntityAppeal({
+        ids: appealImageIds,
+        entityType: EntityType.Image,
+        status: AppealStatus.Approved,
+        userId: moderatorId,
+        csamReview,
+      });
+    }
 
-  if (appealImageIds.length > 0) {
-    await resolveEntityAppeal({
-      ids: appealImageIds,
-      entityType: EntityType.Image,
-      status: AppealStatus.Approved,
-      userId: moderatorId,
-      csamReview,
+    // Prevent remix-source audit job from re-flagging accepted images
+    await markRemixSourceReviewed(liftedAll);
+  } catch (error) {
+    if (!failure) throw error;
+    logToAxiom({
+      type: 'error',
+      name: 'unblock-images',
+      message: 'appeal resolution failed after a lift chunk rejected',
+      error: safeError(error),
     });
   }
-
-  // Prevent remix-source audit job from re-flagging accepted images
-  await markRemixSourceReviewed(liftedAll);
+  if (failure) throw failure.error;
 
   // Kept apart: a row kept blocked while its owner is deleted was not restored.
   const keptSet = new Set(kept);
@@ -2101,11 +2168,11 @@ export async function refreshImageLevelCaches(ids: number[]) {
  * sends a never-tagged one the recompute leaves unrated back to the scanner. The recompute skips a
  * locked row, so a moderator's rating since the lift stands.
  */
-export async function rerateLiftedImages(ids: number[]) {
+export async function rerateLiftedImages(ids: number[], ownReviewIds: number[] = []) {
   ids = [...new Set(ids)];
   if (!ids.length) return;
   await updateNsfwLevel(ids);
-  await rescanUnratedImages(ids);
+  await rescanUnratedImages(ids, ownReviewIds);
 }
 
 /**
@@ -2113,11 +2180,12 @@ export async function rerateLiftedImages(ids: number[]) {
  * its scan landed) stays at level 0. Rather than leave it Scanned with no rating, send it back to
  * the scanner. An image with tags, live or disabled by a moderator, or with an earlier moderator
  * review, is left as it is: a rescan would re-audit it over the moderator's ruling. The caller's own
- * review row is written after this runs, so it does not count. One out of rescan retries goes to
+ * review row does not count: written after this runs, or named in `ownReviewIds` when the lift wrote
+ * it with its UPDATE (a minor-queue restore). One out of rescan retries goes to
  * `Error` instead, where
  * the scan would leave it anyway, as `queueNeverScannedRescan` does.
  */
-export async function rescanUnratedImages(ids: number[]) {
+export async function rescanUnratedImages(ids: number[], ownReviewIds: number[] = []) {
   if (!ids.length) return;
   const outOfRetries = Prisma.sql`COALESCE((i."scanJobs"->>'retryCount')::int, 0) >= ${IMAGE_RESCAN_RETRY_LIMIT}`;
   const rows = await dbWrite.$queryRaw<{ id: number; ingestion: ImageIngestionStatus }[]>`
@@ -2140,6 +2208,7 @@ export async function rescanUnratedImages(ids: number[]) {
             LIFT_KEPT_ACTIVITY,
             LIFT_RULE_BLOCKED_ACTIVITY,
           ]}::text[])
+          AND m.id <> ALL(${ownReviewIds}::int[])
       )
     RETURNING i.id, i.ingestion
   `;
@@ -9624,16 +9693,16 @@ export const updateImagesFlag = async ({
           .with('logged', (db) =>
             db
               .insertInto('ModActivity')
-              .columns(['userId', 'entityType', 'entityId', 'activity'])
+              .columns(['userId', 'entityType', 'entityId', 'activity', 'createdAt'])
               .expression((eb) =>
-                eb
-                  .selectFrom('written')
-                  .select([
-                    sql<number>`${moderatorId}::int`.as('userId'),
-                    sql<string>`'image'`.as('entityType'),
-                    'written.id as entityId',
-                    sql<string>`${`${flag}:${value}`}`.as('activity'),
-                  ])
+                eb.selectFrom('written').select([
+                  sql<number>`${moderatorId}::int`.as('userId'),
+                  sql<string>`'image'`.as('entityType'),
+                  'written.id as entityId',
+                  sql<string>`${`${flag}:${value}`}`.as('activity'),
+                  // After the row lock, not at statement start: it orders against an owner's flag.
+                  sql<Date>`clock_timestamp()`.as('createdAt'),
+                ])
               )
               .onConflict((oc) => oc.doNothing())
           )

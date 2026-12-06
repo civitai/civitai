@@ -75,6 +75,10 @@ import {
   stickerTrackRefusal,
 } from '~/shared/utils/sticker-track';
 
+// The router's sticker routes call it through here, so their tests stub it with the rest of
+// this module.
+export { assertImageMediaVisible } from '~/server/utils/image-media-visibility';
+
 const SURFACE = 'sticker' as const;
 const TARGET_TYPE = 'image' as const;
 

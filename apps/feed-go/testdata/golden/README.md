@@ -355,7 +355,10 @@ clone of the Feed and of the Collection block, each with Dates), holding the req
 `metadata` as the text Postgres prints for the jsonb), the one cache entry (`redis`: its key, the
 msgpackr bytes as base64 and the readable `value`) and Node's answer (`expect`: status, every
 response header, the body); a clone's file also holds `now` and `systemRedis`, the system-metadata
-entry (`{ data, cachedAt }`) its metadata resolves from. `hosts.json` is the host → domain table for the same `SERVER_DOMAIN_*`
+entry (`{ data, cachedAt }`) its metadata resolves from. `feed-green-authed` and
+`clone-collection-www-authed` are the same requests with the `authed: true` a signed-in browser's tRPC
+client adds; the generator writes them only once Node's answer is the same bytes as without it.
+`hosts.json` is the host → domain table for the same `SERVER_DOMAIN_*`
 config. `gen-home-block.mjs` writes them through the real msgpackr, superjson, tRPC `resolveResponse`,
 `getHomeBlockByIdInputSchema`, `getRequestBoardDomainColor` and `buildTrpcCacheHeaders`; the hit's
 spread, the cache key and `edgeCacheIt`'s assignments are transcribed (each names its source line).
@@ -371,7 +374,9 @@ TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-home-block.mjs   # fro
 `homeBlock.getHomeBlock` for the shapes whose answer or cache policy could depend on the caller
 (DESIGN.md §21.5): a signed-in caller on an ungated block, and a user's Public and own-Unlisted
 Collection blocks. Each file holds the viewer, the request (with its headers), the HomeBlock and
-Collection rows, the cache entry and Node's answer. `gen-home-block-viewer.mjs` writes them through the
+Collection rows, the cache entry and Node's answer. `signed-in-ungated-authed` and
+`user-collection-public-authed` are the signed-in requests with the client's `authed: true`, written only
+once Node's answer is the same bytes as without it. `gen-home-block-viewer.mjs` writes them through the
 real msgpackr, superjson, tRPC `resolveResponse`, input schema, host mapping, `buildTrpcCacheHeaders`
 and `PRIVATE_CACHE_CONTROL`; createContext's cache, edgeCacheIt and the audience are transcribed.
 `internal/server/homeblock_viewer_golden_test.go` compares body and headers byte for byte.

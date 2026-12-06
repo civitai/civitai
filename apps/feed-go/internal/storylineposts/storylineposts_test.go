@@ -38,6 +38,10 @@ func TestParseInput(t *testing.T) {
 		{`{"postIds":[]}`, Input{PostIDs: []int{}}},
 		{`{"postIds":[7,3,7],"browsingLevel":0}`, Input{PostIDs: []int{7, 3, 7}, Level: lvl(0)}},
 		{`{"postIds":[2147483647],"browsingLevel":2147483647}`, Input{PostIDs: []int{2147483647}, Level: lvl(2147483647)}},
+		// `authed` is the key the site's tRPC client adds to a signed-in browser's input
+		// (authedCacheBypassLink): the schema strips it whatever its value, so it is ignored.
+		{`{"postIds":[4],"authed":true}`, Input{PostIDs: []int{4}}},
+		{`{"postIds":[5],"browsingLevel":3,"authed":false}`, Input{PostIDs: []int{5}, Level: lvl(3)}},
 	}
 	for _, c := range ok {
 		got, err := ParseInput(raw(t, c.in))
@@ -53,14 +57,17 @@ func TestParseInput(t *testing.T) {
 		`{}`:               "input-invalid",
 		`{"postIds":null}`: "input-invalid",
 		`{"postIds":[` + strings.Join(over, ",") + `]}`: "input-invalid",
-		`{"postIds":[-1]}`:                     "input-invalid",
-		`{"postIds":[1e400]}`:                  "input-invalid",
-		`{"postIds":[true]}`:                   "input-invalid",
-		`{"postIds":[1],"browsingLevel":1.5}`:  "input-invalid",
-		`{"postIds":[1],"browsingLevel":true}`: "input-invalid",
-		`{"postIds":[1],"authed":true}`:        "input-unknown-key",
-		`{"postIds":[1,2147483648]}`:           ReasonID,
-		`{"postIds":[2147483648,-1]}`:          "input-invalid",
+		`{"postIds":[-1]}`:                      "input-invalid",
+		`{"postIds":[1e400]}`:                   "input-invalid",
+		`{"postIds":[true]}`:                    "input-invalid",
+		`{"postIds":[1],"browsingLevel":1.5}`:   "input-invalid",
+		`{"postIds":[1],"browsingLevel":true}`:  "input-invalid",
+		`{"postIds":[1],"authed":true,"x":1}`:   "input-unknown-key",
+		`{"postIds":[1],"direction":"forward"}`: "input-unknown-key",
+		`{"postIds":[1],"Authed":true}`:         "input-unknown-key",
+		`{"authed":true}`:                       "input-invalid",
+		`{"postIds":[1,2147483648]}`:            ReasonID,
+		`{"postIds":[2147483648,-1]}`:           "input-invalid",
 	} {
 		_, err := ParseInput(raw(t, in))
 		if got := fallback.Reason(err); got != reason {

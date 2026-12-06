@@ -621,6 +621,86 @@ describe('handleUnblockImages when one chunk fails while another is still liftin
     }
   });
 
+  // Id 1 (appeal review) and id 2 (poi review) are two UPDATEs in one chunk; 2's rejects. Id 1 is lifted
+  // either way, so its follow-ups and its appeal's settlement still run before the error is rethrown.
+  it("runs a committed group's follow-ups and settles its appeal when a sibling group's UPDATE rejects", async () => {
+    vi.clearAllMocks();
+    capturedClickhouse.length = 0;
+    capturedExecRaw.length = 0;
+    mockFindMany.mockResolvedValue(rows([1, 2], (id) => (id === 1 ? 'appeal' : 'poi')) as never);
+    const passthrough = dbWrite.$queryRaw.getMockImplementation()!;
+    dbWrite.$queryRaw.mockImplementation((async (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => {
+      if (!/AS "keptBlocked"/.test(strings.join('?'))) return passthrough(strings, ...values);
+      const ids = unblockedRows(values).map(({ id }) => id);
+      if (ids.includes(2)) throw new Error('poi group write failed');
+      return ids.map(liftRow);
+    }) as never);
+    try {
+      await expect(
+        handleUnblockImages({ csamReview: true, ids: [1, 2], moderatorId: 2 } as any)
+      ).rejects.toThrow('poi group write failed');
+
+      expect(vi.mocked(deleteImagTagsForReviewByImageIds)).toHaveBeenCalledWith([1]);
+      expect(vi.mocked(queueDocumentsForImageMinorChanges)).toHaveBeenCalledWith({
+        minorImageIds: [1],
+      });
+      expect(capturedExecRaw.some((sql) => sql.includes('"ImageDeferredBlockEffect"'))).toBe(true);
+      const appealClaims = vi.mocked(dbWrite.appeal.updateManyAndReturn).mock.calls;
+      expect(appealClaims.map(([args]) => (args as any).where.entityId)).toEqual([{ in: [1] }]);
+
+      // The rejected group's id 2 is still blocked: it must stay in the purge queue, unrated and
+      // out of the search index. Each follow-up runs once, over exactly the committed id.
+      const sqlOf = (strings: unknown) =>
+        Array.isArray(strings) ? strings.join('?') : String(strings);
+      const purgeDrops = dbWrite.$executeRaw.mock.calls.filter(([s]) =>
+        /DELETE FROM "JobQueue"[\s\S]*"entityId" = ANY\(/.test(sqlOf(s))
+      );
+      expect(purgeDrops.map((call) => call.at(-1))).toEqual([[1]]);
+      const rescans = dbWrite.$queryRaw.mock.calls.filter(([s]) =>
+        /SET ingestion = CASE/.test(sqlOf(s))
+      );
+      expect(rescans.map((call) => call[4])).toEqual([[1]]);
+      expect(vi.mocked(imagesMetricsSearchIndex.queueUpdate).mock.calls).toEqual([
+        [[{ id: 1, action: SearchIndexUpdateQueueAction.Update }]],
+      ]);
+    } finally {
+      dbWrite.$queryRaw.mockImplementation(passthrough as never);
+    }
+  });
+
+  it('rethrows the rejected UPDATE and logs a follow-up or appeal failure of the committed group', async () => {
+    vi.clearAllMocks();
+    capturedClickhouse.length = 0;
+    mockFindMany.mockResolvedValue(rows([1, 2], (id) => (id === 1 ? 'appeal' : 'poi')) as never);
+    vi.mocked(queueComicsForPanelImages).mockRejectedValueOnce(new Error('comics queue down'));
+    vi.mocked(dbWrite.appeal.updateManyAndReturn).mockRejectedValueOnce(
+      new Error('appeal claim failed')
+    );
+    const passthrough = dbWrite.$queryRaw.getMockImplementation()!;
+    dbWrite.$queryRaw.mockImplementation((async (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => {
+      if (!/AS "keptBlocked"/.test(strings.join('?'))) return passthrough(strings, ...values);
+      const ids = unblockedRows(values).map(({ id }) => id);
+      if (ids.includes(2)) throw new Error('poi group write failed');
+      return ids.map(liftRow);
+    }) as never);
+    try {
+      await expect(
+        handleUnblockImages({ csamReview: true, ids: [1, 2], moderatorId: 2 } as any)
+      ).rejects.toThrow('poi group write failed');
+      const messages = vi.mocked(logToAxiom).mock.calls.map(([entry]) => (entry as any).message);
+      expect(messages).toContain('lift follow-ups failed after a sibling group rejected');
+      expect(messages).toContain('appeal resolution failed after a lift chunk rejected');
+    } finally {
+      dbWrite.$queryRaw.mockImplementation(passthrough as never);
+    }
+  });
+
   it("rethrows the chunk's error, not the blocklist write's, and logs the blocklist failure", async () => {
     vi.clearAllMocks();
     capturedClickhouse.length = 0;
@@ -971,7 +1051,7 @@ describe('handleUnblockImages — minor queue Accept truth table', () => {
       "nsfwLevelLocked" boolean NOT NULL DEFAULT false, type text NOT NULL DEFAULT 'image');
       CREATE TABLE "TagsOnImageDetails" ("imageId" int, disabled boolean);
       CREATE TABLE "ModActivity" ("entityType" text, "entityId" int, activity text,
-        "createdAt" timestamp NOT NULL DEFAULT now(), details jsonb);`);
+        "createdAt" timestamp NOT NULL DEFAULT now(), details jsonb, id serial);`);
     const levels: [number, boolean][] = [
       [0, true],
       [1, true],
@@ -1041,7 +1121,7 @@ describe('handleUnblockImages while the owner is deleted', () => {
       "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
       minor boolean NOT NULL DEFAULT false, "needsReview" text, "blockedFor" text, metadata jsonb,
       "scannedAt" timestamp, ingestion "ImageIngestionStatus", "scanJobs" jsonb, type text NOT NULL DEFAULT 'image');
-      CREATE TABLE "ModActivity" ("userId" int, "entityType" text, "entityId" int, activity text);
+      CREATE TABLE "ModActivity" ("userId" int, "entityType" text, "entityId" int, activity text, id serial);
       CREATE DOMAIN "JobQueueType" AS text;
       CREATE TABLE "JobQueue" ("entityId" int, "entityType" "EntityType", type "JobQueueType",
         "createdAt" timestamp(3) NOT NULL DEFAULT now(), PRIMARY KEY ("entityType", "entityId", type));
@@ -1279,7 +1359,7 @@ describe('rescanUnratedImages after a lift kept blocked for a deleted owner', ()
       CREATE TABLE "Image" (id int PRIMARY KEY, "nsfwLevel" int NOT NULL, "blockedFor" text,
         ingestion "ImageIngestionStatus", "scanJobs" jsonb, type text NOT NULL DEFAULT 'image');
       CREATE TABLE "TagsOnImageDetails" ("imageId" int, disabled boolean);
-      CREATE TABLE "ModActivity" ("entityType" text, "entityId" int, activity text);
+      CREATE TABLE "ModActivity" ("entityType" text, "entityId" int, activity text, id serial);
       INSERT INTO "Image" VALUES (1, 0, NULL, 'Scanned', NULL), (2, 0, NULL, 'Scanned', NULL);
       INSERT INTO "ModActivity" VALUES ('image', 1, 'reviewOwnerDeleted');`);
     const raw = pgliteRaw(pg);
@@ -1331,7 +1411,7 @@ describe('handleUnblockImages and the feed sort', () => {
         "nsfwLevel" int NOT NULL DEFAULT 0, "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
         metadata jsonb NOT NULL DEFAULT '{}', "scanJobs" jsonb, type text NOT NULL DEFAULT 'image');
       CREATE TABLE "TagsOnImageDetails" ("imageId" int, disabled boolean);
-      CREATE TABLE "ModActivity" ("userId" int, "entityType" text, "entityId" int, activity text);
+      CREATE TABLE "ModActivity" ("userId" int, "entityType" text, "entityId" int, activity text, id serial);
       INSERT INTO "User" VALUES (1, NULL, NULL);
       INSERT INTO "Post" VALUES (1, now() - interval '2 days');`);
     await pg.exec(readFileSync(TRIGGERS, 'utf8'));
@@ -1422,7 +1502,7 @@ describe('handleUnblockImages and an image withheld from the moderator', () => {
       "postId" int, "nsfwLevel" int NOT NULL, "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
       minor boolean NOT NULL DEFAULT false, "needsReview" text, "blockedFor" text, metadata jsonb,
       "scannedAt" timestamp, ingestion "ImageIngestionStatus", "scanJobs" jsonb, type text NOT NULL DEFAULT 'image');
-      CREATE TABLE "ModActivity" ("userId" int, "entityType" text, "entityId" int, activity text);
+      CREATE TABLE "ModActivity" ("userId" int, "entityType" text, "entityId" int, activity text, id serial);
       CREATE DOMAIN "JobQueueType" AS text;
       CREATE TABLE "JobQueue" ("entityId" int, "entityType" "EntityType", type "JobQueueType",
         "createdAt" timestamp(3) NOT NULL DEFAULT now(), PRIMARY KEY ("entityType", "entityId", type));

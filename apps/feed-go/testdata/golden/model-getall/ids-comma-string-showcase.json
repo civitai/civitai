@@ -541,7 +541,8 @@
         "ids": [
           5005,
           5002
-        ]
+        ],
+        "creatorUserId": 1002
       }
     ],
     "paidAccess": [

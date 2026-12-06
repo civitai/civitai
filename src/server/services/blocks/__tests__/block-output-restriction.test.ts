@@ -1442,3 +1442,41 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
     expect(orchestratorBlobType(null)).toBe(null);
   });
 });
+
+describe('output positions carry the media type publish routes on', () => {
+  it('a video output is a video position, an image output an image one', () => {
+    const { positions } = projectAppWorkflowWithPositions(
+      wf([image('i0', 'pg')], {
+        steps: [
+          {
+            $type: 'textToImage',
+            name: 's1',
+            status: 'succeeded',
+            metadata: {},
+            output: { images: [image('i0', 'pg')] },
+          },
+          {
+            $type: 'videoGen',
+            name: BLOCK_STEP_NAME,
+            status: 'succeeded',
+            metadata: {},
+            output: {
+              video: {
+                id: 'v1',
+                type: 'video',
+                available: true,
+                url: 'https://cdn/v1.mp4',
+                nsfwLevel: 'pg',
+              },
+            },
+          },
+        ],
+      }),
+      MATURE
+    );
+    expect(positions.map((p) => [p.image.url, p.mediaType])).toStrictEqual([
+      ['https://cdn/i0.png', 'image'],
+      ['https://cdn/v1.mp4', 'video'],
+    ]);
+  });
+});
