@@ -11,6 +11,7 @@ describe('trainingTagsView', () => {
   it('tells nothing stored apart from too large to read', () => {
     expect(trainingTagsView(null, null).status).toBe('no-header');
     expect(trainingTagsView(null, TRAINING_TAGS_VIEW.maxStoredBytes + 1).status).toBe('too-large');
+    expect(trainingTagsView(null, 4).status).toBe('no-header');
   });
 
   it('sends the top tags only, and up to the match bound for a filter', () => {

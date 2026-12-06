@@ -30,6 +30,7 @@ const SKIPPED_KEYS = new Set(['ss_tag_frequency', 'ss_datasets', 'ss_dataset_dir
 // Values that are often a local path; only the last segment is shown.
 const PATH_KEYS = new Set(['ss_sd_model_name', 'ss_vae_name', 'ss_output_name']);
 
+// Display only, unlike the spec-pinned `datasetName` in training-tags.ts; `cleanText` bounds it after.
 const lastSegment = (v: string) => v.split(/[\\/]/).filter(Boolean).pop() ?? '';
 
 function otherKeys(header: Record<string, unknown>) {
@@ -71,7 +72,9 @@ export function trainingTagsView(
   q = ''
 ): TrainingTagsView {
   if (storedBytes == null) return empty('no-header');
-  if (storedBytes > TRAINING_TAGS_VIEW.maxStoredBytes || header == null) return empty('too-large');
+  if (storedBytes > TRAINING_TAGS_VIEW.maxStoredBytes) return empty('too-large');
+  // A stored JSON null comes back as null too.
+  if (header == null) return empty('no-header');
 
   const summary = summarizeTrainingTags(header);
   const other =

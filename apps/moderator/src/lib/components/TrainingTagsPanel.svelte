@@ -4,7 +4,7 @@
   import { Input } from '@civitai/ui/components/ui/input/index.js';
   import { num, plural } from '$lib/format';
   import { fileScanFlag } from '$lib/model-preview-file';
-  import type { ModelPreviewFile } from '$lib/server/model-preview.service';
+  import type { ModelFile } from '$lib/server/model-files.service';
   import { TRAINING_TAGS_VIEW, type TrainingTagsView } from '$lib/training-tags-view';
 
   /** The training tags one model file's metadata records, read when a mod opens it. */
@@ -12,7 +12,7 @@
     file,
     onviewcaptions,
   }: {
-    file: ModelPreviewFile;
+    file: ModelFile;
     /** Opens the version's uploaded training data; absent when there is none or the viewer may not see it. */
     onviewcaptions?: () => void;
   } = $props();
@@ -40,19 +40,38 @@
     return () => clearTimeout(t);
   });
 
-  // Derived, not fetched into $state: a new query has to re-ask, and an $effect assignment can land an
-  // older answer after a newer one.
-  const view = $derived(
-    open
-      ? fetch(
-          `/api/training-tags/${file.id}${debounced ? `?q=${encodeURIComponent(debounced)}` : ''}`
-        ).then((r): Promise<TrainingTagsView> => {
-          if (!r.ok) throw new Error(`training tags ${r.status}`);
-          return r.json();
-        })
-      : null
-  );
+  const read = (q: string) =>
+    fetch(`/api/training-tags/${file.id}${q ? `?q=${encodeURIComponent(q)}` : ''}`).then(
+      (r): Promise<TrainingTagsView> => {
+        if (!r.ok) throw new Error(`training tags ${r.status}`);
+        return r.json();
+      }
+    );
+
+  // Derived, not fetched into $state: an $effect assignment can land an older answer after a newer one.
+  // The search is its own promise so a new query re-renders only the tag list, not the search box.
+  const view = $derived(open ? read('') : null);
+  const search = $derived(open && debounced ? read(debounced) : null);
 </script>
+
+{#snippet tagList(t: TrainingTagsView)}
+  {#if t.matches !== null}
+    <p class="text-xs text-dark-2">
+      {plural(t.matches, 'matching tag')}{t.matches > t.tags.length
+        ? `, first ${num(t.tags.length)} shown`
+        : ''}
+    </p>
+  {:else if t.distinctTags > t.tags.length}
+    <p class="text-xs text-dark-2">Top {num(t.tags.length)} by count.</p>
+  {/if}
+  <ul class="flex flex-wrap gap-1">
+    {#each t.tags as tag (tag.tag)}
+      <li class="rounded border border-dark-4 bg-dark-6 px-1.5 py-0.5 text-xs">
+        {tag.tag} <span class="text-dark-2">{num(tag.count)}</span>
+      </li>
+    {/each}
+  </ul>
+{/snippet}
 
 <details
   class="mt-1 rounded-md border border-dark-4 px-3 py-2"
@@ -68,7 +87,7 @@
       <p class="mt-2 text-sm text-dark-2">Reading the file's metadata…</p>
     {:then v}
       <div class="mt-2 space-y-2 text-sm">
-        {#if v.status === 'no-header' && scanFlag?.label === 'Not scanned yet'}
+        {#if v.status === 'no-header' && scanFlag?.kind === 'pending'}
           <p class="text-dark-2">Not scanned yet, so no metadata has been read.</p>
         {:else if v.status !== 'ok'}
           <p class="text-dark-2">{STATUS_COPY[v.status]}</p>
@@ -87,23 +106,17 @@
             class="h-7 w-64 text-xs"
             aria-label="Find a training tag"
           />
-          {#if v.matches !== null}
-            <p class="text-xs text-dark-2">
-              {plural(v.matches, 'matching tag')}{v.matches > v.tags.length
-                ? `, first ${num(v.tags.length)} shown`
-                : ''}
-            </p>
-          {:else if v.distinctTags > v.tags.length}
-            <p class="text-xs text-dark-2">Top {num(v.tags.length)} by count.</p>
+          {#if search}
+            {#await search}
+              <p class="text-xs text-dark-2">Searching…</p>
+            {:then s}
+              {@render tagList(s)}
+            {:catch}
+              <p class="text-xs text-dark-2">Could not search this file's tags.</p>
+            {/await}
+          {:else}
+            {@render tagList(v)}
           {/if}
-
-          <ul class="flex flex-wrap gap-1">
-            {#each v.tags as t (t.tag)}
-              <li class="rounded border border-dark-4 bg-dark-6 px-1.5 py-0.5 text-xs">
-                {t.tag} <span class="text-dark-2">{num(t.count)}</span>
-              </li>
-            {/each}
-          </ul>
 
           {#if v.datasets.length}
             <table class="text-xs">
@@ -136,7 +149,7 @@
             </summary>
             <table class="mt-1 text-xs">
               <tbody>
-                {#each v.otherKeys as o (o.key)}
+                {#each v.otherKeys as o, i (i)}
                   <tr>
                     <td class="pr-4 align-top font-mono text-dark-2">{o.key}</td>
                     <td class="font-mono break-all">{o.value}</td>
@@ -146,22 +159,21 @@
             </table>
           </details>
         {/if}
-
-        {#if onviewcaptions}
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            class="h-6 px-2 text-xs"
-            onclick={onviewcaptions}
-          >
-            View uploaded training data
-          </Button>
-        {/if}
       </div>
     {:catch}
       <p class="mt-2 text-sm text-dark-2">Could not read this file's training tags.</p>
     {/await}
+    {#if onviewcaptions}
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        class="mt-2 h-6 px-2 text-xs"
+        onclick={onviewcaptions}
+      >
+        View uploaded training data
+      </Button>
+    {/if}
     <p class="mt-2 text-xs text-dark-2 italic">{CAVEAT}</p>
   {/if}
 </details>

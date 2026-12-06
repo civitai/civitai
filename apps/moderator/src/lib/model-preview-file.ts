@@ -15,7 +15,7 @@ export function previewFileControl(file: { type: string; purged: boolean }): Pre
   return training ? { kind: 'view' } : { kind: 'download' };
 }
 
-export type FileScanFlag = { label: string; class: string };
+export type FileScanFlag = { kind: 'danger' | 'failed' | 'pending'; label: string; class: string };
 
 /** The badge a file's scan results earn, or null for a clean file. Clean files say nothing: a column of
  *  "Success" badges would bury the one that is not. A purged file keeps only a Danger result; "not
@@ -27,14 +27,15 @@ export function fileScanFlag(file: {
 }): FileScanFlag | null {
   if (file.pickleScan === 'Danger' || file.virusScan === 'Danger')
     return {
+      kind: 'danger',
       label: file.virusScan === 'Danger' ? 'Virus detected' : 'Unsafe pickle',
       class: 'border-red-500/40 bg-red-500/15 text-red-300',
     };
   if (file.purged) return null;
   const amber = 'border-amber-500/40 bg-amber-500/10 text-amber-300';
   if (file.pickleScan === 'Error' || file.virusScan === 'Error')
-    return { label: 'Scan failed', class: amber };
+    return { kind: 'failed', label: 'Scan failed', class: amber };
   if (file.pickleScan !== 'Success' || file.virusScan !== 'Success')
-    return { label: 'Not scanned yet', class: amber };
+    return { kind: 'pending', label: 'Not scanned yet', class: amber };
   return null;
 }
