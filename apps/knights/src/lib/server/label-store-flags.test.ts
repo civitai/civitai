@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { labelStoreHeldSql, labelStoreImageFlagsSql } from './image-gate';
+import { labelStoreHeldSql, labelStoreImageFlagsSql, labelStoreV3HeldSql } from './image-gate';
 import { migrationPath } from '../../test/pglite-kysely';
 
 const VIEW = 'CREATE OR REPLACE VIEW label_store.training_examples';
@@ -19,7 +19,7 @@ const newestDefining = (definition: string) =>
     .map((dir) => migrationPath(dir))
     .find((file) => readFileSync(file, 'utf8').includes(definition))!;
 const MIGRATION = newestDefining(VIEW);
-/** The V3 shadow allow-list reads the same two rules through its own view. */
+/** The V3 shadow allow-list reads the same two rules through its own view, probing per image. */
 const V3_MIGRATION = newestDefining('CREATE OR REPLACE VIEW label_store.v3_image_held');
 
 const generated = (migration: string, name: string) => {
@@ -47,7 +47,7 @@ describe('the V3 allow-list reads the same rule', () => {
 
   it.each([
     ['labelStoreImageFlagsSql', labelStoreImageFlagsSql],
-    ['labelStoreHeldSql', labelStoreHeldSql],
+    ['labelStoreV3HeldSql', labelStoreV3HeldSql],
   ])('label_store.v3_image_held carries exactly the SQL %s generates', (name, generate) => {
     expect(generated(migration, name)).toBe(generate());
   });

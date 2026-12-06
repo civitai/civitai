@@ -1,0 +1,42 @@
+{
+  "description": "POST /api/search/* with an API key that has no ApiKey row. Node (src/pages/api/search/[...path].ts, MixedAuthEndpoint in src/server/utils/endpoint-helpers.ts, getApiAuthSession in src/server/auth/api-auth-session.ts) resolves it to no session and searches signed out, with the credentialed Vary (requestCarriesCallerCredentials is a header read). Each case runs the signed-out request of the site-search fixture named below with the case's headers. A case marked signed-out must answer exactly that fixture's backend call and body; any other case pins its own body and makes no backend call. src/server/__tests__/feed-go-site-search.golden.test.ts holds the file to the real Node route; apps/feed-go/internal/server/sitesearch_unknown_key_test.go holds feed-go to it.",
+  "fixture": "multi-signed-out.json",
+  "key": "k-unknown-golden",
+  "cases": [
+    {
+      "name": "unknown-key",
+      "headers": { "authorization": "Bearer k-unknown-golden" },
+      "status": 200,
+      "vary": "Authorization, Cookie",
+      "cacheControl": "private, no-store",
+      "answer": "signed-out"
+    },
+    {
+      "name": "no-credential-control",
+      "headers": {},
+      "status": 200,
+      "vary": "Authorization",
+      "cacheControl": "private, no-store",
+      "answer": "signed-out"
+    },
+    {
+      "name": "unknown-key-client-sent-crawler-header",
+      "headers": {
+        "authorization": "Bearer k-unknown-golden",
+        "x-civitai-verified-bot": "googlebot"
+      },
+      "status": 200,
+      "vary": "Authorization, Cookie",
+      "cacheControl": "private, no-store",
+      "answer": "signed-out"
+    },
+    {
+      "name": "unknown-key-blocked-region",
+      "headers": { "authorization": "Bearer k-unknown-golden", "cf-ipcountry": "GB" },
+      "status": 451,
+      "vary": "Authorization, Cookie",
+      "cacheControl": "max-age=0, private, no-cache",
+      "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
+    }
+  ]
+}

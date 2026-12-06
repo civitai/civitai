@@ -2284,6 +2284,15 @@ export const REDIS_SYS_KEYS = {
     LINK_ID: 'dl:linkid',
     CRED_LINKS: 'dl:links:cred',
   },
+  REGISTRY_ADAPTER: {
+    // Service self-registrations of the registry adapter (src/server/registry-adapter/registrations.ts):
+    // a hash per registered URN at `system:registry-adapter:registrations:${truncated sha256 of the URN}`
+    // (urn, clientId, body, leaseId, registeredAt, lastHeartbeat), and the set of registered URNs at
+    // `system:registry-adapter:registrations:index`. NO TTL on purpose: a lease's expiry is a time
+    // field the adapter evaluates, so an eviction can never drop a live tenant from the registry.
+    // Bounded by the adapter's caps (200 registrations).
+    REGISTRATIONS: 'system:registry-adapter:registrations',
+  },
   APP: {
     // Review batches written before they moved to the cluster (REDIS_KEYS.APP.REVIEW_BATCH): read by
     // the moderator app only as the fallback for those batches. Remove with that fallback, after
@@ -3655,6 +3664,8 @@ const REDIS_KEYS_UNPREFIXED = {
     FEATURE_PAGES_LIFTS: 'counters:feature-pages-lifts',
   },
   LIVE_NOW: 'live-now',
+  // Footer Status dot state from status.civitai.com, written by the site-status-poll job.
+  SITE_STATUS: 'site-status',
   TAG: 'tag',
   EVENT: {
     BASE: 'event', // special case
@@ -3821,6 +3832,11 @@ const REDIS_KEYS_UNPREFIXED = {
     // `system:registry-adapter:stream-states:${truncated sha256 of the stream schema}`. Digests
     // that fall off it are deleted, which bounds what one stream keeps; same TTL as the snapshots.
     STREAM_STATES: 'system:registry-adapter:stream-states',
+    // The last signing seq issued for one signed entity, with a hash of the content it was issued
+    // for — JSON `{ contentHash, seq }` at
+    // `system:registry-adapter:signing-seq:${truncated sha256 of the entity URN}`. Long TTL,
+    // refreshed on every write. A lost one only moves that entity's next seq to the current time.
+    SIGNING_SEQ: 'system:registry-adapter:signing-seq',
   },
   CRUCIBLE: {
     USER_BUZZ_WON: 'packed:caches:crucible:user-buzz-won',

@@ -423,7 +423,8 @@
           "max": 0,
           "freeArm": true,
           "publicOnly": false
-        }
+        },
+        "creatorUserId": 1002
       }
     ],
     "paidAccess": [

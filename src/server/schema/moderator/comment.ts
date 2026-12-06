@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { CommentEntityType } from '~/shared/utils/prisma/enums';
 
 const idList = z.array(z.coerce.number().int().positive()).max(500);
 
@@ -33,3 +34,13 @@ export const fpVisibilitySchema = z.discriminatedUnion('hidden', [
       .describe('The open report the moderator is ruling on, which does not hold the unhide.'),
   }),
 ]);
+
+export const moveThreadSchema = z.object({
+  commentId: z.coerce
+    .number()
+    .int()
+    .positive()
+    .describe('The top-level comment to move, with its replies.'),
+  entityType: z.enum(CommentEntityType).describe('The kind of entity to move it to.'),
+  entityId: z.coerce.number().int().positive().describe('The entity to move it to.'),
+});

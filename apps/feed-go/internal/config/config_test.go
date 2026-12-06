@@ -1,8 +1,11 @@
 package config
 
 import (
+	"io/fs"
 	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -329,6 +332,35 @@ func TestLoadRemixGalleryServeVisibility(t *testing.T) {
 	}
 }
 
+// FEED_GO_SERVE_PLACEMENT_SPACE is off unless set to a true value; on, it reads DATABASE_URL (the
+// primary) and refuses to start without it; off, DATABASE_URL is not read for it (DESIGN.md §32).
+func TestLoadServePlacementSpace(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_CACHE_WRITEBACK", "")
+	t.Setenv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", "")
+	t.Setenv("DATABASE_URL", "x://primary")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_PLACEMENT_SPACE", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServePlacementSpace != want {
+			t.Errorf("FEED_GO_SERVE_PLACEMENT_SPACE=%q -> %v, want %v", in, c.ServePlacementSpace, want)
+		}
+		if primary := c.PrimaryDatabaseURL == "x://primary"; primary != want {
+			t.Errorf("FEED_GO_SERVE_PLACEMENT_SPACE=%q: primary URL %q read %v, want %v", in, c.PrimaryDatabaseURL, primary, want)
+		}
+	}
+	t.Setenv("FEED_GO_SERVE_PLACEMENT_SPACE", "true")
+	t.Setenv("DATABASE_URL", "")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_SERVE_PLACEMENT_SPACE needs DATABASE_URL") {
+		t.Errorf("on without DATABASE_URL: %v, want the refusal", err)
+	}
+}
+
 // FEED_GO_PRIMARY_MAX_CONNS is the primary pool's ceiling: unset, zero, negative or junk is 4 (the
 // ceiling before it was configurable); a positive value is used as given (dbpool caps it at 1000).
 func TestLoadPrimaryMaxConns(t *testing.T) {
@@ -490,6 +522,40 @@ func TestLoadServeEngagedModelsDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_SERVE_DONATION_GOAL is off unless set to a true value (DESIGN.md §34).
+func TestLoadServeDonationGoalDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_DONATION_GOAL", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeDonationGoal != want {
+			t.Errorf("FEED_GO_SERVE_DONATION_GOAL=%q -> %v, want %v", in, c.ServeDonationGoal, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_GENERATION_DATA is off unless set to a true value (DESIGN.md §36).
+func TestLoadServeGenerationDataDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_GENERATION_DATA", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeGenerationData != want {
+			t.Errorf("FEED_GO_SERVE_GENERATION_DATA=%q -> %v, want %v", in, c.ServeGenerationData, want)
+		}
+	}
+}
+
 // FEED_GO_SERVE_ACTIVE_SALES is off unless set to a true value (DESIGN.md §28).
 func TestLoadServeActiveSalesDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
@@ -504,6 +570,90 @@ func TestLoadServeActiveSalesDefaultsOff(t *testing.T) {
 		if c.ServeActiveSales != want {
 			t.Errorf("FEED_GO_SERVE_ACTIVE_SALES=%q -> %v, want %v", in, c.ServeActiveSales, want)
 		}
+	}
+}
+
+// FEED_GO_SERVE_CHECK_NOTIFICATIONS is off unless set to a true value (DESIGN.md §35).
+func TestLoadServeCheckNotificationsDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_CHECK_NOTIFICATIONS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeCheckNotifications != want {
+			t.Errorf("FEED_GO_SERVE_CHECK_NOTIFICATIONS=%q -> %v, want %v", in, c.ServeCheckNotifications, want)
+		}
+	}
+}
+
+// NOTIFICATIONS_ENDPOINT and NOTIFICATIONS_TOKEN are read under the Node app's names, as they are; unset
+// they are empty (the route is then unconfigured, never a default endpoint).
+func TestLoadNotificationsEndpointAndToken(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("NOTIFICATIONS_ENDPOINT", "")
+	t.Setenv("NOTIFICATIONS_TOKEN", "")
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.NotificationsEndpoint != "" || c.NotificationsToken != "" {
+		t.Errorf("unset: endpoint %q, token set %v; want both empty", c.NotificationsEndpoint, c.NotificationsToken != "")
+	}
+	t.Setenv("NOTIFICATIONS_ENDPOINT", "http://notifications.test/")
+	t.Setenv("NOTIFICATIONS_TOKEN", "tok-1")
+	if c, err = Load(); err != nil {
+		t.Fatal(err)
+	}
+	if c.NotificationsEndpoint != "http://notifications.test/" || c.NotificationsToken != "tok-1" {
+		t.Errorf("set: endpoint %q, token %q; want them as they are", c.NotificationsEndpoint, c.NotificationsToken)
+	}
+}
+
+// NOTIFICATIONS_TOKEN (the notification service's shared producer token, which can write) has one
+// reader: main.go hands it to checknotifications.NewCountClient, whose client only ever sends the
+// count. A new reader of Config.NotificationsToken anywhere in the module, or the wiring moved, fails
+// here: decide it may hold the token first, then list it.
+func TestNotificationsTokenReadersLedger(t *testing.T) {
+	root := filepath.Join("..", "..") // the feed-go module
+	reader := regexp.MustCompile(`\.NotificationsToken\b`)
+	got := map[string]int{}
+	files := 0
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && (d.Name() == "testdata" || d.Name() == "vendor") {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		b, err := os.ReadFile(path) //nolint:gosec // G304: a Go source file of this module, from WalkDir
+		if err != nil {
+			return err
+		}
+		files++
+		if n := len(reader.FindAll(b, -1)); n > 0 {
+			rel, _ := filepath.Rel(root, path)
+			got[filepath.ToSlash(rel)] = n
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Positive control: the walk saw the module.
+	if files < 50 {
+		t.Fatalf("walked %d Go files under %s, want the module", files, root)
+	}
+	if want := map[string]int{"cmd/feed-go/main.go": 1}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Config.NotificationsToken readers %v, want %v (the count client's wiring only)", got, want)
 	}
 }
 
@@ -610,6 +760,10 @@ func TestLoadGetAllServeNewCreatorsPublishedRangeDefaultsOff(t *testing.T) {
 		{"FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED", func(c *Config) bool { return c.GetAllServePersonalLeadFailed }},
 		{"FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", func(c *Config) bool { return c.GetAllServeInputPoiMinorOnly }},
 		{"FEED_GO_GETALL_SERVE_PRICE", func(c *Config) bool { return c.GetAllServePrice }},
+		{"FEED_GO_GETALL_SERVE_INPUT_DOWNLOADABLE", func(c *Config) bool { return c.GetAllServeInputDownloadable }},
+		{"FEED_GO_GETALL_SERVE_INPUT_CREATOR_QUERY", func(c *Config) bool { return c.GetAllServeInputCreatorQuery }},
+		{"FEED_GO_GETALL_SERVE_USERNAME_MISS", func(c *Config) bool { return c.GetAllServeUsernameMiss }},
+		{"FEED_GO_GETALL_ANSWER_UNKNOWN_KEY", func(c *Config) bool { return c.GetAllAnswerUnknownKey }},
 		{"FEED_GO_GETALL_SERVE_PENDING_HELD", func(c *Config) bool { return c.GetAllServePendingHeld }},
 		{"FEED_GO_GETALL_HANDBACK_PENDING_HELD", func(c *Config) bool { return c.GetAllHandBackPendingHeld }},
 		{"FEED_GO_GETALL_SERVE_LEVEL_ABSENT", func(c *Config) bool { return c.GetAllServeLevelAbsent }},

@@ -15,6 +15,8 @@ export { TREE_CAPACITY };
 export type TreeFarmTree = {
   treeId: number;
   slot: number;
+  /** Tree N as the line shows it: a running count, not the slot. */
+  number: number;
   imageId: number;
   postId: number;
   image: QueueImage<{
@@ -118,8 +120,8 @@ export const TREE_FARM_ART = {
 
 export const TREE_FARM_FALLBACK_NAME = 'A tree farmer';
 
-/** Invitation banner image id; null until the art is uploaded (the card renders without it). */
-export const TREE_FARM_CELEBRATION_ART: string | null = null;
+/** Invitation banner image id on the image CDN; the card renders without a banner when null. */
+export const TREE_FARM_CELEBRATION_ART: string | null = '44a93277-1c22-4461-9c64-492c4f38ae47';
 
 /** The music video the hero's Watch button opens; `duration` is the file's own length in seconds. */
 export const TREE_FARM_HERO_VIDEO = {

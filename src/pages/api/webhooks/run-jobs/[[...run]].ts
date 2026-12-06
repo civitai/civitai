@@ -120,6 +120,7 @@ import { treeFarmBoardsJob } from '~/server/jobs/tree-farm-boards';
 import { handleAuctions } from '~/server/jobs/handle-auctions';
 // import { refreshImageGenerationCoverage } from '~/server/jobs/refresh-image-generation-coverage';
 import { cdnAccessReconcile, cdnAccessSync } from '~/server/jobs/cdn-access-sync';
+import { siteStatusPoll } from '~/server/jobs/site-status-poll';
 import {
   featurePagesMirror,
   featurePagesReconcile,
@@ -263,6 +264,7 @@ export const jobs: Job[] = [
   removeBlockedImages,
   cdnAccessSync,
   cdnAccessReconcile,
+  siteStatusPoll,
   featurePagesMirror,
   featurePagesSweep,
   featurePagesReconcile,

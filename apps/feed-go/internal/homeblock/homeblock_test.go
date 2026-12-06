@@ -21,7 +21,7 @@ func num(s string) json.Number { return json.Number(s) }
 
 // The input getHomeBlockByIdInputSchema accepts (`{ id?: number, domain?: DomainColor }`): an id that
 // is a positive int4 is read; the schema's refusals are `input-invalid`, a key it would strip is
-// handed back (`input-unknown-key`), and an id the schema accepts but that cannot name a row Node
+// handed back (`input-unknown-key`) except the client's `authed`, which is ignored, and an id the schema accepts but that cannot name a row Node
 // reads the way this service does is `home-block-id` (a fraction or a value past int4 makes the
 // replica statement fail in Node, which then asks the primary) or `home-block-no-id` (no id: Node
 // takes the Prisma path, which rejects it).
@@ -51,6 +51,16 @@ func TestParseInput(t *testing.T) {
 		{"a negative id", map[string]any{"id": num("-3")}, 0, "home-block-id"},
 		{"past int4", map[string]any{"id": num("2147483648")}, 0, "home-block-id"},
 		{"a key the schema strips", map[string]any{"id": num("7"), "limit": num("2")}, 0, "input-unknown-key"},
+		// `authed` is the key the site's tRPC client adds to a signed-in browser's input
+		// (authedCacheBypassLink): the schema strips it whatever its value, so it is ignored.
+		{"the client's authed", map[string]any{"id": num("7"), "authed": true}, 7, ""},
+		{"authed false", map[string]any{"id": num("9"), "authed": false}, 9, ""},
+		{"authed beside a domain", map[string]any{"id": num("11"), "authed": true, "domain": "blue"}, 11, ""},
+		{"authed with no id", map[string]any{"authed": true}, 0, "home-block-no-id"},
+		{"authed with an invalid domain", map[string]any{"id": num("7"), "authed": true, "domain": "purple"}, 0, "input-invalid"},
+		{"another key beside authed", map[string]any{"id": num("7"), "authed": true, "limit": num("2")}, 0, "input-unknown-key"},
+		{"an infinite query's direction", map[string]any{"id": num("7"), "direction": "forward"}, 0, "input-unknown-key"},
+		{"authed spelled otherwise", map[string]any{"id": num("7"), "Authed": true}, 0, "input-unknown-key"},
 	}
 	for _, c := range cases {
 		id, err := ParseInput(c.raw)

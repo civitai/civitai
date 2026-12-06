@@ -153,6 +153,10 @@ const (
 	// primary has a user for, on the feed path (getAllImagesIndex). Not decided by the request alone
 	// (both databases are read). FEED_GO_INFINITE_SERVE_USERNAME_MISS.
 	InfiniteUserNotFound Kind = "infinite-user-not-found"
+	// GetAllUserNotFound: model.getAll's NOT_FOUND `User not found` to a creator name (`username ||
+	// user`) neither the replica nor the primary has a user for (getModelsRaw). Not decided by the
+	// request alone (both databases are read). FEED_GO_GETALL_SERVE_USERNAME_MISS.
+	GetAllUserNotFound Kind = "getall-user-not-found"
 	// InfiniteInputSort: image.getInfinite's BAD_REQUEST to a `sort` outside ImageSort (the input
 	// schema's refusal), this service's message. FEED_GO_INFINITE_ANSWER_INPUT_SORT.
 	InfiniteInputSort Kind = "infinite-input-sort"

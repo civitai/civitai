@@ -444,6 +444,56 @@ async function nodeAnswer(host, input, entries, rows) {
   return { status: res.status, headers, body: await res.text() };
 }
 
+// The fixtures also asked with `authed: true`, the key the site's tRPC client adds to a signed-in
+// browser's object input (authedCacheBypassLink, src/utils/trpc.ts) and the schema strips. Each is
+// written as `<name>-authed`, and only after Node's answer to it is checked to be the same bytes
+// (status, headers, body) as its answer without the key.
+const AUTHED = new Set(['feed-green', 'clone-collection-www']);
+const inputOf = (id, authed) => JSON.stringify({ json: authed ? { id, authed: true } : { id } });
+const authedNote =
+  " Asked with the `authed: true` the site's tRPC client adds to a signed-in browser's input (authedCacheBypassLink): the schema strips it, and the generator checks Node's answer is the same bytes as without it.";
+
+/**
+ * Writes c's fixture, and its `-authed` twin when c is in AUTHED. fixture.head is laid in before the
+ * request and fixture.tail after it (the field order every fixture was written in); ask is Node's
+ * answer to an input.
+ */
+async function writeFixture(c, fixture, ask) {
+  const input = inputOf(c.row.id, false);
+  const answer = await ask(input);
+  if (answer.status !== 200)
+    throw new Error(`${c.name}: Node answered ${answer.status}: ${answer.body}`);
+  const variants = [{ name: c.name, description: c.description, input, answer }];
+  if (AUTHED.has(c.name)) {
+    const authedInput = inputOf(c.row.id, true);
+    const authed = await ask(authedInput);
+    if (JSON.stringify(authed) !== JSON.stringify(answer))
+      throw new Error(
+        `${c.name}: Node's answer with authed differs:\n${JSON.stringify(authed)}\n${JSON.stringify(
+          answer
+        )}`
+      );
+    variants.push({
+      name: `${c.name}-authed`,
+      description: c.description + authedNote,
+      input: authedInput,
+      answer: authed,
+    });
+  }
+  for (const v of variants) {
+    const out = {
+      name: v.name,
+      description: v.description,
+      ...fixture.head,
+      request: { host: c.host, input: v.input },
+      ...fixture.tail,
+      expect: v.answer,
+    };
+    writeFileSync(join(OUT, `${v.name}.json`), JSON.stringify(out, null, 2) + '\n');
+    console.log('wrote', v.name, fixture.tail.redis.key);
+  }
+}
+
 mkdirSync(OUT, { recursive: true });
 for (const c of cases) {
   const rowText = { ...c.row, metadata: jsonbText(c.row.metadata) };
@@ -452,19 +502,11 @@ for (const c of cases) {
   const key = cacheKey(c.row.type, identifier(c.row, metadata), domain);
   const value = c.cached(c.row);
   const packed = Buffer.from(pack(value)).toString('base64');
-  const input = JSON.stringify({ json: { id: c.row.id } });
-  const answer = await nodeAnswer(c.host, input, { [key]: packed }, { [c.row.id]: rowText });
-  if (answer.status !== 200) throw new Error(`${c.name}: Node answered ${answer.status}: ${answer.body}`);
-  const fixture = {
-    name: c.name,
-    description: c.description,
-    request: { host: c.host, input },
-    db: { homeBlock: rowText },
-    redis: { key, packed, value: mark(value) },
-    expect: answer,
-  };
-  writeFileSync(join(OUT, `${c.name}.json`), JSON.stringify(fixture, null, 2) + '\n');
-  console.log('wrote', c.name, key);
+  await writeFixture(
+    c,
+    { head: {}, tail: { db: { homeBlock: rowText }, redis: { key, packed, value: mark(value) } } },
+    (input) => nodeAnswer(c.host, input, { [key]: packed }, { [c.row.id]: rowText })
+  );
 }
 
 const systemPacked = Buffer.from(pack(systemEntry)).toString('base64');
@@ -477,21 +519,24 @@ for (const c of clones) {
   // The shared entry the source's own request filled (one entry serves every clone).
   const value = src.cached(src.row);
   const packed = Buffer.from(pack(value)).toString('base64');
-  const input = JSON.stringify({ json: { id: c.row.id } });
-  const answer = await nodeAnswer(c.host, input, { [key]: packed, [SYSTEM_KEY]: systemPacked }, { [c.row.id]: rowText });
-  if (answer.status !== 200) throw new Error(`${c.name}: Node answered ${answer.status}: ${answer.body}`);
-  const fixture = {
-    name: c.name,
-    description: c.description,
-    now: NOW,
-    request: { host: c.host, input },
-    db: { homeBlock: rowText },
-    redis: { key, packed, value: mark(value) },
-    systemRedis: { key: SYSTEM_KEY, packed: systemPacked, value: mark(systemEntry) },
-    expect: answer,
-  };
-  writeFileSync(join(OUT, `${c.name}.json`), JSON.stringify(fixture, null, 2) + '\n');
-  console.log('wrote', c.name, key);
+  await writeFixture(
+    c,
+    {
+      head: { now: NOW },
+      tail: {
+        db: { homeBlock: rowText },
+        redis: { key, packed, value: mark(value) },
+        systemRedis: { key: SYSTEM_KEY, packed: systemPacked, value: mark(systemEntry) },
+      },
+    },
+    (input) =>
+      nodeAnswer(
+        c.host,
+        input,
+        { [key]: packed, [SYSTEM_KEY]: systemPacked },
+        { [c.row.id]: rowText }
+      )
+  );
 }
 
 // The host -> domain table: getRequestBoardDomainColor's answer for each host under ENV. `null` is

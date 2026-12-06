@@ -159,6 +159,22 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'feed-go-transport-active-sales',
   },
+  // Sends `modelVersion.donationGoal` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
+  // Enable only once the edge routes `/api/trpc-go/modelVersion.donationGoal` to the Go feed service and it
+  // serves the procedure (FEED_GO_SERVE_DONATION_GOAL). `[]` = DARK, fails CLOSED when absent or Flipt is
+  // down.
+  feedGoTransportDonationGoal: {
+    availability: [],
+    fliptKey: 'feed-go-transport-donation-goal',
+  },
+  // Sends `image.getGenerationData` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
+  // Enable only once the edge routes `/api/trpc-go/image.getGenerationData` to the Go feed service and it
+  // serves the procedure (FEED_GO_SERVE_GENERATION_DATA). `[]` = DARK, fails CLOSED when absent or Flipt
+  // is down.
+  feedGoTransportGenerationData: {
+    availability: [],
+    fliptKey: 'feed-go-transport-generation-data',
+  },
   // Sends `storyline.getForPosts` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
   // Enable only once the edge routes `/api/trpc-go/storyline.getForPosts` to the Go feed service and it
   // serves the procedure (FEED_GO_SERVE_STORYLINE_POSTS). `[]` = DARK, fails CLOSED when absent or
@@ -181,6 +197,29 @@ const featureFlags = createFeatureFlags({
   feedGoTransportVotableTags: {
     availability: [],
     fliptKey: 'feed-go-transport-votable-tags',
+  },
+  // Sends `user.checkNotifications` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
+  // Enable only once the edge routes `/api/trpc-go/user.checkNotifications` to the Go feed service and it
+  // serves the procedure (FEED_GO_SERVE_CHECK_NOTIFICATIONS). `[]` = DARK, fails CLOSED when absent or
+  // Flipt is down.
+  feedGoTransportCheckNotifications: {
+    availability: [],
+    fliptKey: 'feed-go-transport-check-notifications',
+  },
+  // Sends `user.getEngagedModelsByIds` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
+  // Enable only once the edge routes `/api/trpc-go/user.getEngagedModelsByIds` to the Go feed service and
+  // it serves the procedure (FEED_GO_SERVE_ENGAGED_MODELS). `[]` = DARK, fails CLOSED when absent or
+  // Flipt is down.
+  feedGoTransportEngagedModels: {
+    availability: [],
+    fliptKey: 'feed-go-transport-engaged-models',
+  },
+  // Sends `placement.getSpace` (signed in) to `/api/trpc-go`, as the flags above do; its own flag. Enable
+  // only once the edge routes `/api/trpc-go/placement.getSpace` to the Go feed service and it serves the
+  // procedure (FEED_GO_SERVE_PLACEMENT_SPACE). `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportPlacementSpace: {
+    availability: [],
+    fliptKey: 'feed-go-transport-placement-space',
   },
   // Client shadow compare (`~/utils/faro/shadowCompare`): a signed-in browser sends an allowlisted
   // feed query to both the `/api/trpc` route and the Go transport path and beacons whether the two

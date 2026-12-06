@@ -21,6 +21,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as SecretHash from '@civitai/auth/secret-hash';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import type { SiteSearchRouteDeps } from '~/pages/api/search/[...path]';
 import type * as FeedGoShadowModule from '~/server/trpc/feed-go-shadow';
@@ -99,6 +100,14 @@ const deps = {
 } as unknown as SiteSearchRouteDeps;
 
 vi.mock('@civitai/next-axiom', () => ({ withAxiom: (handler: unknown) => handler }));
+
+// The unknown-key cases below: the key's hash is the lookup's input, and its value is irrelevant (the
+// faked lookup finds no row for any key). The real one needs NEXTAUTH_SECRET in @civitai/auth's env,
+// which that package caches on first read, possibly before this file runs.
+vi.mock('@civitai/auth/secret-hash', async (importOriginal) => ({
+  ...(await importOriginal<typeof SecretHash>()),
+  generateSecretHash: (key: string) => `hash:${key}`,
+}));
 
 function loadFixtures() {
   return readdirSync(FIXTURE_DIR)
@@ -369,6 +378,111 @@ describe('feed-go site-search: the profanity refusal', () => {
         `GOLDEN-ACTUAL refused.json status ${res.statusCode} body ${res.text}`
       ).toEqual({ status: refusal.status, body: refusal.body, cacheControl: refusal.cacheControl });
       expect(state.calls).toEqual([]);
+    },
+    120_000
+  );
+});
+
+/**
+ * An API key with no ApiKey row (feed-go's FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY;
+ * apps/feed-go/testdata/golden/site-search-unknown-key/answers.json, feed-go's side
+ * apps/feed-go/internal/server/sitesearch_unknown_key_test.go). The route as its default export
+ * composes it, MixedAuthEndpoint(createSiteSearchHandler(...), ['POST']), with the real session layer
+ * below the wrapper: readRequestBearerToken, getSessionFromBearerToken and getApiAuthSession. Only the
+ * key's hash (see the secret-hash mock above) and its primary lookup (`dbWrite.apiKey.findFirst`,
+ * the faked boundary) are answered, the lookup with no row; the
+ * handler's outside reads are the fixtures' (`deps` above). Each case runs the signed-out request of the
+ * named site-search fixture with the case's headers: a `signed-out` case must make exactly that
+ * fixture's backend call and write exactly its body, with the case's status, Vary and Cache-Control.
+ */
+describe('feed-go site-search: an API key with no ApiKey row', () => {
+  const UNKNOWN_KEY = join(
+    process.cwd(),
+    'apps/feed-go/testdata/golden/site-search-unknown-key/answers.json'
+  );
+  type UnknownKeyCase = {
+    name: string;
+    headers: Record<string, string>;
+    status: number;
+    vary: string;
+    cacheControl: string;
+    answer?: 'signed-out';
+    body?: string;
+  };
+  const golden = JSON.parse(readFileSync(UNKNOWN_KEY, 'utf8')) as {
+    fixture: string;
+    key: string;
+    cases: UnknownKeyCase[];
+  };
+  const signedOut = fixtures.find((f) => f.file === golden.fixture)?.fx as Fixture;
+  let wrapped: (req: unknown, res: FakeRes) => unknown;
+
+  beforeAll(async () => {
+    const { MixedAuthEndpoint } = await import('~/server/utils/endpoint-helpers');
+    const { createSiteSearchHandler } = await import('~/pages/api/search/[...path]');
+    wrapped = MixedAuthEndpoint(createSiteSearchHandler(deps), [
+      'POST',
+    ]) as unknown as typeof wrapped;
+  }, 180_000);
+
+  it('reads four cases over a served signed-out fixture', () => {
+    expect(golden.cases).toHaveLength(4);
+    expect(signedOut).toBeDefined();
+    expect(signedOut.viewer).toBeNull();
+    expect(signedOut.expect.fallback).toBeUndefined();
+    expect(golden.cases.filter((c) => c.answer === 'signed-out')).toHaveLength(3);
+  });
+
+  it.each(golden.cases.map((c) => [c.name, c] as const))(
+    '%s',
+    async (name, c) => {
+      const { dbMock } = await import('~/__tests__/mocks/db.mock');
+      dbMock.dbWrite.apiKey.findFirst.mockReset().mockResolvedValue(null as never);
+      state.fx = signedOut;
+      state.calls = [];
+      const req = {
+        method: 'POST',
+        url: signedOut.request.path,
+        query: { path: signedOut.request.path.replace(/^\/api\/search\//, '').split('/') },
+        headers: {
+          host: signedOut.request.host,
+          'content-type': 'application/json',
+          ...c.headers,
+        },
+        cookies: {},
+        body: JSON.parse(signedOut.request.body),
+      };
+      const res = fakeRes();
+      await wrapped(req, res);
+      const call = state.calls[0]
+        ? {
+            path: state.calls[0].url.slice(SEARCH_HOST.length),
+            body: JSON.parse(state.calls[0].body),
+          }
+        : null;
+      const actual = {
+        status: res.statusCode,
+        vary: res.headers['vary'],
+        cacheControl: res.headers['cache-control'],
+        calls: state.calls.length,
+        call,
+        body: res.text,
+      };
+      const want =
+        c.answer === 'signed-out'
+          ? { calls: 1, call: signedOut.expect.call, body: signedOut.expect.body }
+          : { calls: 0, call: null, body: c.body };
+      expect(
+        actual,
+        `GOLDEN-ACTUAL site-search-unknown-key ${name} ${JSON.stringify(actual)}`
+      ).toEqual({
+        status: c.status,
+        vary: c.vary,
+        cacheControl: c.cacheControl,
+        ...want,
+      });
+      // The key took the primary lookup (no row): the session was resolved from it, not skipped.
+      expect(dbMock.dbWrite.apiKey.findFirst.mock.calls.length > 0).toBe(!!c.headers.authorization);
     },
     120_000
   );
