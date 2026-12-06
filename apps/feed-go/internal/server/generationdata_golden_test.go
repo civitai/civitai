@@ -80,7 +80,21 @@ var generationDataCacheOutcome = map[string]string{
 	"null-meta":                generationdata.CacheHit,
 	"meta-not-object":          generationdata.CacheNotFound,
 	"engine-type-js-key-order": generationdata.CacheHit,
+	// A miss looked up on the replica (FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP on).
+	"resources-miss-lookup":  "lookup",
+	"resources-miss-no-rows": "lookup",
 }
+
+// generationDataGoResourcesSQL is the text feed-go sends for an image-resources miss: hydrate's copy of
+// imageResourcesQuery (its `= ANY` list and text casts; src/server/redis/__tests__/
+// image-resources.sql.behavior.test.ts holds the two to the same rows and order). Node's text is the
+// fixture's `resources` statement; this pins feed-go's, its argument the one image id as a list.
+const generationDataGoResourcesSQL = `SELECT ir."imageId", ir."modelVersionId", ir.strength, ir.detected, m.id AS "modelId", m.name AS "modelName", m.type::text AS "modelType", mv.name AS "versionName", mv."baseModel"::text AS "baseModel", m.poi, m.minor
+FROM "ImageResourceNew" ir
+JOIN "ModelVersion" mv ON ir."modelVersionId" = mv.id
+JOIN "Model" m ON mv."modelId" = m.id
+WHERE ir."imageId" = ANY($1::int[])
+ORDER BY ir."imageId", ir."modelVersionId"`
 
 // generationDataNotFound is the hand-back each NOT_FOUND fixture is answered with.
 var generationDataNotFound = map[string]string{
@@ -112,7 +126,7 @@ func loadGenerationDataFixtures(t *testing.T) []generationDataFixture {
 		t.Fatal(err)
 	}
 	out := make([]generationDataFixture, 0, len(paths))
-	faces, entries, errs := 0, 0, 0
+	faces, lookups, entries, errs := 0, 0, 0, 0
 	for _, p := range paths {
 		b, err := os.ReadFile(p) //nolint:gosec // G304: a fixture of this package's testdata
 		if err != nil {
@@ -123,8 +137,11 @@ func loadGenerationDataFixtures(t *testing.T) []generationDataFixture {
 			t.Fatalf("%s: %v", p, err)
 		}
 		for _, st := range fx.Statements {
-			if st.Name == "faces" {
+			switch st.Name {
+			case "faces":
 				faces++
+			case "resources":
+				lookups++
 			}
 		}
 		entries += len(fx.Redis.Packed)
@@ -133,11 +150,11 @@ func loadGenerationDataFixtures(t *testing.T) []generationDataFixture {
 		}
 		out = append(out, fx)
 	}
-	// Positive control: the glob found the fixtures, and between them the faces read, the cache and
-	// Node's NOT_FOUND all answer something.
-	if len(out) < 8 || faces < 3 || entries < 6 || errs < 2 {
-		t.Fatalf("%d generation-data fixtures, %d faces reads, %d cache entries, %d NOT_FOUNDs; want at least 8, 3, 6, 2",
-			len(out), faces, entries, errs)
+	// Positive control: the glob found the fixtures, and between them the faces read, the
+	// image-resources lookup, the cache and Node's NOT_FOUND all answer something.
+	if len(out) < 10 || faces < 4 || lookups < 2 || entries < 6 || errs < 2 {
+		t.Fatalf("%d generation-data fixtures, %d faces reads, %d resources lookups, %d cache entries, %d NOT_FOUNDs; want at least 10, 4, 2, 6, 2",
+			len(out), faces, lookups, entries, errs)
 	}
 	return out
 }
@@ -155,6 +172,9 @@ func (d *generationDataDB) route() testkit.Route {
 	return testkit.Route{Match: "", SQLRows: func(sql string, args []any) (*testkit.Rows, error) {
 		d.mu.Lock()
 		defer d.mu.Unlock()
+		if sql == generationDataGoResourcesSQL {
+			return d.resources(args)
+		}
 		for _, st := range d.fx.Statements {
 			if remixgallery.NormalizeSQL(st.SQL) != remixgallery.NormalizeSQL(sql) {
 				continue
@@ -179,6 +199,27 @@ func (d *generationDataDB) route() testkit.Route {
 		d.t.Errorf("a statement Node does not send:\n%s", sql)
 		return nil, errors.New("unexpected statement")
 	}}
+}
+
+// resources answers feed-go's image-resources lookup from the fixture's `resources` statement (Node's
+// lookup of the same miss): its argument is the statement's one image id, as a list.
+func (d *generationDataDB) resources(args []any) (*testkit.Rows, error) {
+	for _, st := range d.fx.Statements {
+		if st.Name != "resources" {
+			continue
+		}
+		d.used[st.Name]++
+		if a, w := jsonOf(d.t, args), jsonOf(d.t, []any{st.Args}); !reflect.DeepEqual(a, w) {
+			d.t.Errorf("resources args %v, want %v (Node's %v as a list)", a, w, st.Args)
+		}
+		rows := testkit.NewRows(st.Columns)
+		for _, r := range st.Rows {
+			rows.Data = append(rows.Data, append([]any(nil), r...))
+		}
+		return rows, nil
+	}
+	d.t.Errorf("an image-resources lookup, where Node reads the cache")
+	return nil, errors.New("unexpected statement")
 }
 
 // generationDataServer is a server with the route on over the fixture's cache entries, blocked-by list
@@ -347,7 +388,43 @@ func TestGenerationDataCacheOutcomesAreSeeded(t *testing.T) {
 			t.Errorf("outcome %s = %v at construction, want 0", o, v)
 		}
 	}
-	if !reflect.DeepEqual(generationdata.CacheOutcomes, []string{"hit", "not_found", "miss"}) {
-		t.Errorf("outcomes %v, want hit, not_found and miss", generationdata.CacheOutcomes)
+	if !reflect.DeepEqual(generationdata.CacheOutcomes, []string{"hit", "not_found", "lookup", "miss"}) {
+		t.Errorf("outcomes %v, want hit, not_found, lookup and miss", generationdata.CacheOutcomes)
+	}
+}
+
+// With FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP off (the default) an image-resources miss is handed
+// back by name, before the generation fields are read, and nothing is looked up: as before the
+// switch. An invariant guard of the default, not regression coverage.
+func TestGenerationDataResourcesMissHandedBackWithLookupOff(t *testing.T) {
+	n := 0
+	for _, fx := range loadGenerationDataFixtures(t) {
+		if generationDataCacheOutcome[fx.Name] != "lookup" {
+			continue
+		}
+		n++
+		t.Run(fx.Name, func(t *testing.T) {
+			reg := prometheus.NewRegistry()
+			s, _, up, db := generationDataServer(t, reg, fx)
+			user := &auth.SessionUser{ID: fx.Viewer.ID, Username: "viewer", ShowNsfw: fx.Viewer.ShowNsfw, BrowsingLevel: fx.Viewer.BrowsingLevel}
+			w := httptest.NewRecorder()
+			PublicMux(s).ServeHTTP(w, generationDataRequest(fx.Host, fx.Request.Input, user, nil))
+			if up.calls != 1 || w.Header().Get(ServedByHeader) == ServedByGo {
+				t.Errorf("proxied %d times, served by %q; want 1 and not go", up.calls, w.Header().Get(ServedByHeader))
+			}
+			if db.used["resources"] != 0 || db.used["fields"] != 0 {
+				t.Errorf("statements %v; want no lookup and no fields read", db.used)
+			}
+			l := map[string]string{"feed_endpoint": EndpointGenerationData, "mode": "serve", "reason": generationdata.ReasonResourcesMiss}
+			if v, _ := metricValue(t, reg, "feed_go_fallback_total", l); v != 1 {
+				t.Errorf("fallback%v = %v, want 1 (reasons %v)", l, v, endpointFallbackReasons(t, reg, EndpointGenerationData))
+			}
+			if c := generationDataCacheCounts(t, reg); c[generationdata.CacheMiss] != 1 {
+				t.Errorf("cache outcomes %v, want one miss", c)
+			}
+		})
+	}
+	if n < 2 {
+		t.Fatalf("%d miss fixtures, want at least 2", n)
 	}
 }
