@@ -127,10 +127,14 @@ export function useBottomAdHidden() {
 
 /** Desktop's bottom ad. Lives inside `AppFooter` so it slides out with the footer. */
 export function FooterAd() {
-  const { useDirectAds } = useAdsContext();
   const isMobile = useIsMobileDevice();
+  return isMobile === false ? <DesktopFooterAd /> : null;
+}
+
+function DesktopFooterAd() {
+  const { useDirectAds } = useAdsContext();
   const hidden = useBottomAdHidden();
-  if (isMobile !== false || hidden) return null;
+  if (hidden) return null;
 
   return (
     // Contains any z-index the ad brings, so the floating buttons stay on top.

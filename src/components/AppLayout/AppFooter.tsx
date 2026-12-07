@@ -149,17 +149,10 @@ export function AppFooter() {
       // Lets bars outside this tree follow the slide-out: globals.css turns it
       // into `--app-footer-offset`.
       data-hidden={!showFooter || undefined}
-      // The hide transform has to travel the bar's REAL height, which is now
-      // `--footer-height` plus whatever inset the bar pays. Using
-      // `--footer-height` alone leaves the "hidden" footer peeking by up to 34px.
-      style={
-        !showFooter
-          ? {
-              transform:
-                'translateY(calc(var(--footer-height) + var(--safe-area-inset-bottom-unpaid)))',
-            }
-          : undefined
-      }
+      // The hide transform travels this box's own height: the bar (with the inset
+      // it pays) plus the desktop `FooterAd` above it. A bar-height offset leaves
+      // the ad on screen.
+      style={!showFooter ? { transform: 'translateY(100%)' } : undefined}
     >
       {/* Absolute inside the sticky `<footer>`, so this offset is measured from
           the footer's PADDING box — i.e. from the bottom of the strip the bar

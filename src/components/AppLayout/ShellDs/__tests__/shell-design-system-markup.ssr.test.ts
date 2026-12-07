@@ -12,14 +12,11 @@
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MantineProvider } from '@mantine/core';
-import type { NextRouter } from 'next/router';
-import { RouterContext } from 'next/dist/shared/lib/router-context.shared-runtime';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as TrpcModule from '~/utils/trpc';
 import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
 import type * as BrowsingAddonsModule from '~/providers/BrowsingSettingsAddonsProvider';
 import type * as ConsentModule from '~/components/Consent/consent.context';
-import type * as CurrentUserModule from '~/hooks/useCurrentUser';
 
 const state = vi.hoisted(() => ({ ds: false, live: false }));
 
@@ -45,10 +42,6 @@ vi.mock('~/components/Consent/consent.context', async (importOriginal) => ({
   ...(await importOriginal<typeof ConsentModule>()),
   useThirdPartyConsent: () => ({ required: true, reset: () => undefined }),
 }));
-vi.mock('~/hooks/useCurrentUser', async (importOriginal) => ({
-  ...(await importOriginal<typeof CurrentUserModule>()),
-  useCurrentUser: () => null,
-}));
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const { makeTrpcProxy } = await import('../../../../../test/trpcProxyStub');
   return { ...(await importOriginal<typeof TrpcModule>()), trpc: makeTrpcProxy() };
@@ -68,11 +61,7 @@ function renderFooter(): Document {
       React.createElement(
         AdsContext.Provider,
         { value: { adsEnabled: false, adTagAllowed: false, useDirectAds: false } },
-        React.createElement(
-          RouterContext.Provider,
-          { value: { asPath: '/' } as NextRouter },
-          React.createElement(AppFooter)
-        )
+        React.createElement(AppFooter)
       )
     )
   );
