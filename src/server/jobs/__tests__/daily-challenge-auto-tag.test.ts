@@ -213,43 +213,54 @@ describe("daily challenge creation applies the day's plan", () => {
   });
 });
 
-// #11848: challenges for 12-05..12-31 were stored with modelVersionIds = [] while the picked model
-// had Published versions. A pick whose version read comes back empty must be replaced, not stored.
+// #11848: daily challenges were stored with modelVersionIds = [] while the picked model had
+// Published versions. An empty version read must be replaced by another pick, not stored.
 describe('daily challenge creation needs a featured model version', () => {
   const EMPTY_MODEL = 555;
   const GOOD_MODEL = 556;
 
-  function routeWithEmptyModel(strings: TemplateStringsArray, ...values: unknown[]) {
-    const sql = strings.join(' ');
-    const flat = JSON.stringify(values);
-    // The empty model is offered first; the good one only once the empty one is excluded.
-    if (sql.includes('DISTINCT(ci."modelId")'))
-      return [{ id: flat.includes(String(EMPTY_MODEL)) ? GOOD_MODEL : EMPTY_MODEL }];
-    if (sql.includes('as creator'))
-      return [{ modelId: values[0], creator: 'someone', title: 'A model' }];
-    if (sql.includes('FROM "ModelVersion" mv'))
-      return values[0] === EMPTY_MODEL ? [] : [{ id: 778, trainedWords: [] }];
-    return routeQuery(strings);
+  // The replica returns no versions for any model; the primary has them for GOOD_MODEL only.
+  function route(onPrimary: boolean) {
+    return ((strings: TemplateStringsArray, ...values: unknown[]) => {
+      const sql = strings.join(' ');
+      let rows: unknown;
+      if (sql.includes('DISTINCT(ci."modelId")'))
+        rows = [
+          { id: JSON.stringify(values).includes(String(EMPTY_MODEL)) ? GOOD_MODEL : EMPTY_MODEL },
+        ];
+      else if (sql.includes('as creator'))
+        rows = [{ modelId: values[0], creator: 'someone', title: 'A model' }];
+      else if (sql.includes('FROM "ModelVersion" mv'))
+        rows = onPrimary && values[0] === GOOD_MODEL ? [{ id: 778, trainedWords: [] }] : [];
+      else rows = routeQuery(strings);
+      return Promise.resolve(rows);
+    }) as never;
   }
+
+  const primaryVersionReads = () =>
+    mockDbWriteQueryRaw.mock.calls
+      .filter(([strings]) =>
+        (strings as unknown as string[]).join(' ').includes('"ModelVersion" mv')
+      )
+      .map(([, modelId]) => modelId);
 
   beforeEach(() => {
     vi.clearAllMocks();
     fliptFlagsOn.value = false;
-    mockDbReadQueryRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>
-      Promise.resolve(routeWithEmptyModel(s, ...v))) as never);
-    mockDbWriteQueryRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>
-      Promise.resolve(routeWithEmptyModel(s, ...v))) as never);
+    mockDbReadQueryRaw.mockImplementation(route(false));
+    mockDbWriteQueryRaw.mockImplementation(route(true));
     mockCollectionCreate.mockResolvedValue({ id: 4242 });
     mockCreateChallengeRecord.mockResolvedValue(31337);
     mockGetChallengeConfig.mockResolvedValue(configWithJudge());
   });
 
-  it('skips a model with no published versions and features one that has them', async () => {
+  it('reads versions on the primary and re-picks past a model with none', async () => {
     expect(await createChallengesBatch([new Date('2026-12-08T00:00:00Z')])).toMatchObject({
       created: 1,
       failed: 0,
     });
 
+    expect(primaryVersionReads()).toEqual([EMPTY_MODEL, GOOD_MODEL]);
     const record = mockCreateChallengeRecord.mock.calls[0][0];
     expect(record.modelVersionIds).toEqual([778]);
     expect(record.metadata.resourceModelId).toBe(GOOD_MODEL);
