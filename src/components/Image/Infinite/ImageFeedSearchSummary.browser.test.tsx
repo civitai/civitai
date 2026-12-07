@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import Router from 'next/router';
 import type * as Filters from '~/providers/FiltersProvider';
+import type * as FeatureFlags from '~/providers/FeatureFlagsProvider';
 import { ImageFeedSearchSummary } from '~/components/Image/Infinite/ImageFeedSearchSummary';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
@@ -17,6 +18,12 @@ vi.mock('~/providers/FiltersProvider', async (importOriginal) => ({
 
 const viewer = vi.hoisted(() => ({ value: null as { id: number } | null }));
 vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => viewer.value }));
+
+const flags = vi.hoisted(() => ({ value: {} as Record<string, boolean> }));
+vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
+  ...(await importOriginal<typeof FeatureFlags>()),
+  useFeatureFlags: () => flags.value,
+}));
 
 // The shared stub's singleton, the same object `useRouter()` returns.
 const router = Router as unknown as {
@@ -52,6 +59,7 @@ describe('ImageFeedSearchSummary', () => {
     setImageFilters.mockClear();
     saved.images = {};
     viewer.value = null;
+    flags.value = {};
   });
 
   const renderSimilar = (props: { unavailable?: boolean; failed?: boolean } = {}) =>
@@ -186,5 +194,32 @@ describe('ImageFeedSearchSummary', () => {
     await removeChip('Illustrious');
     expect(router.replace.mock.calls.at(-1)?.[0].query).toEqual({ query: 'red dragon' });
     expect(setImageFilters).toHaveBeenCalledWith({ baseModels: [] });
+  });
+
+  // A model page's "view all images" link sets `?modelId=` / `?modelVersionId=`; the search applies
+  // the version only with resource search on, and never the model.
+  const renderFromModelPage = () =>
+    renderWithProviders(
+      <ImageFeedSearchSummary
+        query="red dragon"
+        filters={{ modelId: 1, modelVersionId: 123 }}
+        failed={false}
+        onRetry={vi.fn()}
+      />
+    );
+
+  test("a model page's version is noted as not applied while resource search is off", async () => {
+    renderFromModelPage();
+    await expect
+      .element(page.getByText('Not applied while searching: Model, Model version', { exact: true }))
+      .toBeVisible();
+  });
+
+  test("a model page's version is not noted as ignored once resource search is on", async () => {
+    flags.value = { imageSearchResources: true };
+    renderFromModelPage();
+    await expect
+      .element(page.getByText('Not applied while searching: Model', { exact: true }))
+      .toBeVisible();
   });
 });
