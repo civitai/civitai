@@ -1492,7 +1492,9 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 		RegionRestricted: restricted, Host: r.Host, Path: r.URL.Path,
 	})
 	if err != nil {
-		return nil, err
+		// A fixed answer of Node's past the count (the paging 429, the cursor 400s, the username 404)
+		// is a counted request there: marked for the public route to count (chargeV1MetaFixed).
+		return nil, withV1MetaCharge(err, metaCharged, user)
 	}
 	buf, err := superjson.PlainBuffer(ans.Body)
 	if err != nil {
