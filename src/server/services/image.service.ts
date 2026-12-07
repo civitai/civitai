@@ -4297,6 +4297,16 @@ function answerWithoutFeed(
 }
 
 /**
+ * Songs alone are read from Postgres, not the feed service: the feed times out on `types=audio`
+ * over wide periods, while the audio partial index answers the same page in about a millisecond.
+ * The Postgres query has no hubs, so a hub's songs stay on the feed. Mirrored by feed-go's
+ * `songsOnly` (apps/feed-go/internal/feed/input.go).
+ */
+function servesSongsFromPostgres(input: { types?: MediaType[] | null; hubId?: number | null }) {
+  return input.types?.length === 1 && input.types[0] === MediaType.audio && !input.hubId;
+}
+
+/**
  * The public REST images endpoint's image feed: the feed service picks the page, Postgres supplies
  * the rows.
  */
@@ -4304,8 +4314,9 @@ export async function getImagesFromFeedServiceForRest(
   searchInput: ImageSearchInput & { headers?: Record<string, string> },
   hydrateInput: Parameters<typeof getAllImagesUncaptured>[0]
 ): Promise<GetAllImagesIndexResult> {
-  // Without a feed service (local development) the Postgres query answers, which has no hubs.
-  if (!feedPrimaryAvailable()) {
+  // Without a feed service (local development), and for songs alone, the Postgres query answers,
+  // which has no hubs.
+  if (!feedPrimaryAvailable() || servesSongsFromPostgres(searchInput)) {
     if (parseFeedCursor(searchInput.cursor) !== undefined)
       throw throwBadRequestError('This cursor can no longer be continued; start again without it');
     if (searchInput.hubId) return { items: [], nextCursor: undefined };
@@ -4423,8 +4434,9 @@ export const getAllImagesIndex = async (
   };
   // The feed service picks and orders the page and Postgres supplies the rows. What it cannot
   // serve is answered here (answerWithoutFeed): there is no other index to fall back to.
-  // Without a feed service (local development) the Postgres query answers, which has no hubs.
-  if (!feedPrimaryAvailable()) {
+  // Without a feed service (local development), and for songs alone, the Postgres query answers,
+  // which has no hubs.
+  if (!feedPrimaryAvailable() || servesSongsFromPostgres(input)) {
     if (input.hubId) return { items: [], nextCursor: undefined };
     return { ...(await getAllImages({ ...input, userId })), source: 'db' };
   }

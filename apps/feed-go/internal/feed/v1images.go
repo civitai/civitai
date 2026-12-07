@@ -154,6 +154,11 @@ func ServeV1(ctx context.Context, d *V1Deps, req V1Request) (*V1Answer, error) {
 	if d.ImageLocation == "" {
 		return nil, fallback.New("v1-image-location-unconfigured")
 	}
+	if songsOnly([]string{in.Type}) {
+		// getImagesFromFeedServiceForRest reads songs alone with getAllImages (servesSongsFromPostgres),
+		// published with the feed arm's shaping but the image's own createdAt: not ported.
+		return nil, fallback.New("v1-songs-db")
+	}
 	usingPaging := in.Page != 0 && in.Cursor == ""
 	if usingPaging && in.Page*in.Limit > 1000 {
 		// Node answers its 429 (before the handler's own Cache-Control, so with the wrapper's).

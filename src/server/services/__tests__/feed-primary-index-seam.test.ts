@@ -106,7 +106,7 @@ vi.mock('~/server/services/feed-primary.service', async (importOriginal) => {
   };
 });
 
-import { getAllImagesIndex } from '../image.service';
+import { getAllImagesIndex, getImagesFromFeedServiceForRest } from '../image.service';
 import { getNewCreatorUserIds } from '~/server/services/new-creators.service';
 import { restrictedMinorClause } from '~/__tests__/minor-clause';
 
@@ -133,6 +133,81 @@ describe('getAllImagesIndex on the feed service', () => {
       code: 'SERVICE_UNAVAILABLE',
     });
     expect(fetchFeedPrimary).toHaveBeenCalledTimes(1);
+  });
+
+  // The feed service times out on `types=audio` over wide periods, and the songs-only feed is a
+  // cheap Postgres read on the audio index.
+  describe('songs only', () => {
+    const songs = () => ({
+      ...request(),
+      sort: 'Newest',
+      period: 'AllTime',
+      types: ['audio'],
+    });
+    beforeEach(() => {
+      fetchFeedPrimary.mockRejectedValue(Object.assign(new Error('t'), { name: 'TimeoutError' }));
+    });
+
+    it('answers from Postgres without asking the feed service', async () => {
+      const r = await getAllImagesIndex(songs() as Parameters<typeof getAllImagesIndex>[0]);
+      expect(r).toMatchObject({ items: [], source: 'db' });
+      expect(fetchFeedPrimary).not.toHaveBeenCalled();
+      const page = pg.statements.find((s) => s.text.includes('"Image" i'));
+      expect(page, 'the songs page was not read from Postgres').toBeDefined();
+      expect(page?.text).toMatch(/i\.type = ANY/);
+      expect(page?.values).toContain('audio');
+    });
+
+    it('still asks the feed service for songs beside images', async () => {
+      await expect(
+        getAllImagesIndex({ ...songs(), types: ['image', 'audio'] } as Parameters<
+          typeof getAllImagesIndex
+        >[0])
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      expect(fetchFeedPrimary).toHaveBeenCalledTimes(1);
+    });
+
+    describe('on the public REST endpoint', () => {
+      const rest = (types: string[]) => {
+        const input = { ...songs(), types, withMeta: false };
+        return getImagesFromFeedServiceForRest(
+          input as Parameters<typeof getImagesFromFeedServiceForRest>[0],
+          input as Parameters<typeof getImagesFromFeedServiceForRest>[1]
+        );
+      };
+
+      it('answers songs from Postgres without asking the feed service', async () => {
+        await expect(rest(['audio'])).resolves.toMatchObject({ items: [] });
+        expect(fetchFeedPrimary).not.toHaveBeenCalled();
+        const page = pg.statements.find((s) => s.text.includes('"Image" i'));
+        expect(page?.values).toContain('audio');
+      });
+
+      it('refuses a feed cursor for songs instead of restarting the scroll', async () => {
+        const input = { ...songs(), cursor: 'feed:17:5' };
+        await expect(
+          getImagesFromFeedServiceForRest(
+            input as Parameters<typeof getImagesFromFeedServiceForRest>[0],
+            input as Parameters<typeof getImagesFromFeedServiceForRest>[1]
+          )
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+        expect(fetchFeedPrimary).not.toHaveBeenCalled();
+      });
+
+      it('still asks the feed service for images', async () => {
+        await expect(rest(['image'])).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+        expect(fetchFeedPrimary).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    // The Postgres query has no hubs; routed there, the hub filter would be dropped.
+    it('still asks the feed service for songs in a hub', async () => {
+      resolveHubSources.mockResolvedValue(hubSources({ userIds: [7] }));
+      await expect(
+        getAllImagesIndex({ ...songs(), hubId: 12 } as Parameters<typeof getAllImagesIndex>[0])
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      expect(fetchFeedPrimary).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('scopes the feed to the creator a profile page names by username', async () => {

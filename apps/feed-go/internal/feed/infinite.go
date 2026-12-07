@@ -1429,8 +1429,9 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		return nil, fallback.New("infinite-hat-turf")
 	}
 	// A hub is only expressible on the feed path, so it pins it whatever the flag says (parseHub has
-	// refused a hub beside a Postgres-path input).
-	useIndex := in.HubID != 0 || (d.Config.ImageIndexFeed && !in.dbPath())
+	// refused a hub beside a Postgres-path input). Songs alone are read from Postgres
+	// (getAllImagesIndex's servesSongsFromPostgres branch, getAllImages as on the Postgres path).
+	useIndex := in.HubID != 0 || (d.Config.ImageIndexFeed && !in.dbPath() && !songsOnly(in.Types))
 	if useIndex && d.Feed == nil {
 		return nil, fallback.New("index-feed-unconfigured")
 	}

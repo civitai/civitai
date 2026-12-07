@@ -339,6 +339,11 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 	if d.Config.ImageIndexFeed && d.Feed == nil {
 		return nil, fallback.New("index-feed-unconfigured")
 	}
+	if d.Config.ImageIndexFeed && songsOnly(in.Types) {
+		// getAllImagesIndex reads songs alone with getAllImages (servesSongsFromPostgres): not ported
+		// for the gallery's page loop.
+		return nil, fallback.New("gallery-songs-db")
+	}
 	inCursor := Cursor{N: in.Cursor, S: in.CursorText}
 	var viewer Viewer
 	if req.Viewer != nil {

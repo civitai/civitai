@@ -699,6 +699,13 @@ func cursor(v any) (int, string, error) {
 	return 0, "", fallback.Safef("input-cursor", "%T", v)
 }
 
+// songsOnly is servesSongsFromPostgres' type test (src/server/services/image.service.ts): exactly
+// `types: ['audio']`. Node reads songs alone from Postgres, not the feed service (which times out on
+// `types=audio` over wide periods); a hub's songs stay on the feed.
+func songsOnly(types []string) bool {
+	return len(types) == 1 && types[0] == "audio"
+}
+
 // NumericCursor reports whether the cursor is one the Postgres page source reads as this service
 // does: none, a number, or a string of positive digits. Anything else (`feed:…`, `offset|entry`, a
 // date) is a 400 there; a string "0" is truthy there and bound as `<= 0`, an empty page this service
