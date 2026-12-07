@@ -686,6 +686,16 @@ type Config struct {
 	// V1ImagesAnswerFeedRefused is FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED: `/api/v1/images`' 400 to a
 	// query the feed mapper refuses.
 	V1ImagesAnswerFeedRefused bool
+	// V1ImagesServeMetaViewer is FEED_GO_V1_IMAGES_SERVE_META_VIEWER (default off): a signed-in or keyed
+	// `/api/v1/images?withMeta=true` is decided on generationDataRequiresLogin as Node evaluates it for
+	// that user (read per viewer from FLIPT_URL): off, served uncounted; on, counted on the user's
+	// `images-meta` window. Off, such a request is handed back (`generation-data-viewer`) unless the
+	// anonymous evaluation is off.
+	V1ImagesServeMetaViewer bool
+	// V1ImagesAnswerMetaRateLimited is FEED_GO_V1_IMAGES_ANSWER_META_RATE_LIMITED (default off): a
+	// `withMeta=true` request past its `images-meta` window gets Node's 429 (sendRestRateLimited) here,
+	// counted on Node's window as Node counts it, instead of the `v1-images-meta-rate-limited` hand-back.
+	V1ImagesAnswerMetaRateLimited bool
 	// V1ImagesAnswerCursor is FEED_GO_V1_IMAGES_ANSWER_CURSOR: `/api/v1/images`' 400 to a cursor that
 	// is neither the feed's own nor an offset in range (`v1-cursor`).
 	V1ImagesAnswerCursor bool
@@ -1113,6 +1123,8 @@ func Load() (*Config, error) {
 		V1ImagesAnswerPageLimit:       boolEnv("FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", false),
 		V1ImagesAnswerFeedRefused:     boolEnv("FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", false),
 		V1ImagesAnswerCursor:          boolEnv("FEED_GO_V1_IMAGES_ANSWER_CURSOR", false),
+		V1ImagesServeMetaViewer:       boolEnv("FEED_GO_V1_IMAGES_SERVE_META_VIEWER", false),
+		V1ImagesAnswerMetaRateLimited: boolEnv("FEED_GO_V1_IMAGES_ANSWER_META_RATE_LIMITED", false),
 		V1ImagesServeUsernameMiss:     boolEnv("FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS", false),
 		V1ImagesServeFeedHydrateEmpty: boolEnv("FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY", false),
 		InfiniteServeFeedHydrateEmpty: boolEnv("FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY", false),
