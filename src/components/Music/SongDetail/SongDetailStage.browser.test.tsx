@@ -220,6 +220,27 @@ describe('synced lyrics', () => {
     await expect.element(lyricsBox().getByText('[Verse 1]')).toBeInTheDocument();
     await expect.element(line('[Verse 1]')).not.toBeInTheDocument();
   });
+
+  test.each([1024, 1280, 1440])(
+    'no line is clipped by the lyrics column at %ipx',
+    async (width) => {
+      lyrics.lines = [
+        { t: 1000, text: 'Counterrevolutionaries dancing underneath the neon overpass tonight' },
+        { t: 5000, text: 'Supercalifragilisticexpialidocious' },
+        { t: 9000, text: 'Every high score' },
+      ];
+      await page.viewport(width, 900);
+      await render(true, width);
+      await expect.element(line('Every high score')).toBeVisible();
+      const column = lyricsBox().element().closest('[data-lyrics-scroll]')!;
+      const right = column.getBoundingClientRect().right;
+      expect(column.scrollWidth).toBeLessThanOrEqual(column.clientWidth);
+      for (const text of lyricsBox().element().querySelectorAll('button span:last-child'))
+        expect(Math.round(text.getBoundingClientRect().right)).toBeLessThanOrEqual(
+          Math.round(right)
+        );
+    }
+  );
 });
 
 describe('lyrics without times', () => {

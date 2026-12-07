@@ -14,7 +14,8 @@ import { formatPlaybackTime } from '~/utils/audio-player';
 const store = useMusicPlayerStore.getState;
 
 // Pencil `bgZ7u`: synced lines at 40px, plain lyrics at 31px; 20px bold on a phone (`dVjl0`).
-const syncedLine = 'text-xl leading-[1.15] @md:text-[40px]';
+// 32px until `lg`, where the column beside the cover is at its narrowest.
+const syncedLine = 'text-xl leading-[1.15] @md:text-[32px] @lg:text-[40px]';
 const plainLine =
   'text-xl font-bold leading-[1.15] text-white/80 @md:text-[31px] @md:font-semibold @md:text-white/85';
 // A named group: the detail view's own `group` wraps the stage. On a phone too the lines around the
@@ -78,7 +79,8 @@ export function SongLyrics({
   };
 
   return (
-    <div className="flex flex-col gap-4" data-testid="song-lyrics">
+    // A word wider than the column breaks rather than running past its edge.
+    <div className="flex flex-col gap-4 [overflow-wrap:anywhere]" data-testid="song-lyrics">
       {rows.map((row, i) => {
         if (row.kind === 'section')
           return (
