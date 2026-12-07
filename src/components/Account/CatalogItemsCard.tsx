@@ -172,3 +172,4 @@ export function CatalogItemsCard({ flat }: { flat?: boolean } = {}) {
     </CardOrSection>
   );
 }
+// CONTROL C3: touched to exercise the colocated-browser guard's cap.

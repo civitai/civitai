@@ -353,3 +353,4 @@ function StatusBadge({ status }: { status: UploadStatus }) {
       );
   }
 }
+// CONTROL C3: touched to exercise the colocated-browser guard's cap.

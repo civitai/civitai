@@ -293,3 +293,4 @@ function DrawerBody({ appBlockId, appName }: { appBlockId: string; appName?: str
     </Stack>
   );
 }
+// CONTROL C3: touched to exercise the colocated-browser guard's cap.

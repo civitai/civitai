@@ -96,3 +96,4 @@ export function Announcements({
 
   return <AnnouncementsCarousel className={className} type={type} />;
 }
+// CONTROL C3: touched to exercise the colocated-browser guard's cap.

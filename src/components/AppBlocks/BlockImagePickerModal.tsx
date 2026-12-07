@@ -816,3 +816,4 @@ const PickTile = memo(function PickTile({
     </UnstyledButton>
   );
 });
+// CONTROL C3: touched to exercise the colocated-browser guard's cap.
