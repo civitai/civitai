@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { flagSetAtSql } from '~/server/services/text-scan/flag-sql';
 import { LOCK_REVIEW_KIND } from '@civitai/shared/lock-review';
@@ -665,7 +666,7 @@ export async function confirmMinorHashAutoFlag({
   /** False when the caller has already recorded the ruling and only wants the sign-off. */
   recordTextScanRuling?: boolean;
 }) {
-  await dbWrite.$executeRaw`
+  const promoted = await dbWrite.$executeRaw`
     UPDATE "Model" m
     SET meta = jsonb_set(
       m.meta,
@@ -682,7 +683,15 @@ export async function confirmMinorHashAutoFlag({
     )
     WHERE m.id = ${modelId}
       AND m.meta ? ${MINOR_FLAG_SNAPSHOT_KEY}
+      AND NOT ${liveRevertClaimPredicate}
   `;
+  if (!promoted) {
+    const [row] = await dbWrite.$queryRaw<{ reverting: boolean }[]>`
+      SELECT ${liveRevertClaimPredicate} AS reverting FROM "Model" m WHERE m.id = ${modelId}
+    `;
+    if (row?.reverting)
+      throw throwBadRequestError('This minor flag is being reverted. Reload and try again.');
+  }
 
   await trackModActivity(userId, {
     entityType: 'model',
@@ -751,11 +760,45 @@ export async function revertMinorHashAutoFlag({
   /** Leave a flag the revert may not undo in place and report it in `keptMinor`, instead of refusing. */
   keepWhenRefused?: boolean;
 }): Promise<RollbackReport> {
-  const refusal = skipRefusal ? undefined : await minorRevertRefusal(modelId);
-  if (refusal && keepWhenRefused)
-    return { candidates: 1, rolledBack: 0, skipped: 0, failed: 0, keptMinor: 1, sample: [] };
-  if (refusal) throw throwBadRequestError(refusal);
+  const refuse = (refusal: string) => {
+    if (keepWhenRefused)
+      return { candidates: 1, rolledBack: 0, skipped: 0, failed: 0, keptMinor: 1, sample: [] };
+    throw throwBadRequestError(refusal);
+  };
+  let claim: string | undefined;
+  if (!skipRefusal) {
+    const refusal = await minorRevertRefusal(modelId);
+    if (refusal) return refuse(refusal);
+    // The check above can be overtaken by a confirm before any write lands, so the claim re-applies
+    // it in its own WHERE, and a confirm refuses while the claim stands.
+    claim = await claimMinorRevert(modelId);
+    if (!claim) {
+      const since = await minorRevertRefusal(modelId);
+      if (since) return refuse(since);
+    }
+  }
+  try {
+    return await revertClaimed({ modelId, userId, recordTextScanRuling, reason, note, textHash });
+  } finally {
+    if (claim) await releaseMinorRevertClaim(modelId, claim);
+  }
+}
 
+async function revertClaimed({
+  modelId,
+  userId,
+  recordTextScanRuling,
+  reason,
+  note,
+  textHash,
+}: {
+  modelId: number;
+  userId: number;
+  recordTextScanRuling?: boolean;
+  reason?: string;
+  note?: string;
+  textHash?: string;
+}): Promise<RollbackReport> {
   // Before the revert drops the minor lock, so a rescan landing in between sees the ruling.
   if (
     recordTextScanRuling &&
@@ -798,6 +841,48 @@ export async function revertMinorHashAutoFlag({
     });
 
   return report;
+}
+
+const REVERT_CLAIM_KEY = 'revertClaim';
+
+// Expires so a revert that died mid-write cannot block confirms on the model for good.
+const liveRevertClaimPredicate = Prisma.sql`
+  COALESCE(
+    (m.meta->${MINOR_FLAG_SNAPSHOT_KEY}->${REVERT_CLAIM_KEY}->>'at')::timestamptz
+      > now() - interval '5 minutes',
+    false
+  )
+`;
+
+/** The claim's token, or undefined when the flag is not one a revert may undo. */
+async function claimMinorRevert(modelId: number): Promise<string | undefined> {
+  const token = randomUUID();
+  const claimed = await dbWrite.$executeRaw`
+    UPDATE "Model" m
+    SET meta = jsonb_set(
+      m.meta,
+      ARRAY[${MINOR_FLAG_SNAPSHOT_KEY}, ${REVERT_CLAIM_KEY}],
+      jsonb_build_object('token', ${token}::text, 'at', now())
+    )
+    WHERE m.id = ${modelId}
+      AND m.meta->${MINOR_FLAG_SNAPSHOT_KEY}->>'source' IN ('auto', 'text-scan')
+      AND NOT ${humanConfirmedPredicate}
+  `;
+  return claimed ? token : undefined;
+}
+
+// Usually a no-op: a completed rollback has already dropped the snapshot the claim lives in.
+async function releaseMinorRevertClaim(modelId: number, token: string) {
+  await dbWrite.$executeRaw`
+    UPDATE "Model" m
+    SET meta = jsonb_set(
+      m.meta,
+      ARRAY[${MINOR_FLAG_SNAPSHOT_KEY}],
+      (m.meta->${MINOR_FLAG_SNAPSHOT_KEY}) - ${REVERT_CLAIM_KEY}::text
+    )
+    WHERE m.id = ${modelId}
+      AND m.meta->${MINOR_FLAG_SNAPSHOT_KEY}->${REVERT_CLAIM_KEY}->>'token' = ${token}::text
+  `;
 }
 
 /**

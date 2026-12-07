@@ -85,9 +85,12 @@ dbMock.dbWrite.$executeRaw.mockImplementation(
 dbMock.dbRead.$queryRaw.mockImplementation(query);
 dbMock.dbWrite.$queryRaw.mockImplementation(query);
 
-const { rollbackMinorHashAutoFlags, revertMinorHashAutoFlag, findMinorHashMatches } = await import(
-  '~/server/services/minor-hash.service'
-);
+const {
+  rollbackMinorHashAutoFlags,
+  revertMinorHashAutoFlag,
+  confirmMinorHashAutoFlag,
+  findMinorHashMatches,
+} = await import('~/server/services/minor-hash.service');
 const { ruleModelTextScanFlag } = await import('~/server/services/text-scan/actions/flag-ruling');
 const { queueDocumentsForImageMinorChanges } = await import(
   '~/server/services/image-models-reindex.service'
@@ -442,6 +445,84 @@ describe('a moderator revert of a minor flag', () => {
     else await revert();
 
     expect(await row()).toMatchObject({ minor: refused });
+  });
+
+  const confirm = () => confirmMinorHashAutoFlag({ modelId: MODEL_ID, userId: MODERATOR_ID });
+  const setMinorRows = async () =>
+    (await holder.db.query(`SELECT 1 FROM "ModActivity" WHERE activity = 'setMinor'`)).rows.length;
+
+  it.each([
+    ['refuses', false],
+    ['keeps minor for a lift', true],
+  ])(
+    '🔴 %s when a moderator confirms between the refusal check and the write',
+    async (_, keepWhenRefused) => {
+      await seed({ snapshot: { ...mature, prevMinor: false } });
+      // The refusal check reads through dbWrite.$queryRaw; the confirm lands right after it.
+      dbMock.dbWrite.$queryRaw.mockImplementationOnce((async (
+        strings: TemplateStringsArray,
+        ...values: unknown[]
+      ) => {
+        const rows = (await run(strings, values)).rows;
+        await confirm();
+        return rows;
+      }) as never);
+
+      const reverting = revertMinorHashAutoFlag({
+        modelId: MODEL_ID,
+        userId: MODERATOR_ID,
+        keepWhenRefused,
+      });
+      if (keepWhenRefused) expect(await reverting).toMatchObject({ rolledBack: 0, keptMinor: 1 });
+      else await expect(reverting).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      expect(await row()).toMatchObject({ minor: true });
+      expect(mockSetModelMinor).not.toHaveBeenCalled();
+    }
+  );
+
+  it('🔴 refuses a confirm that lands while a revert is writing, and the revert completes', async () => {
+    await seed({ snapshot: { ...mature, prevMinor: false } });
+    let confirmed: Promise<unknown> | undefined;
+    const unset = mockSetModelMinor.getMockImplementation()!;
+    mockSetModelMinor.mockImplementationOnce(async (args: { id: number }) => {
+      confirmed = confirm().then(
+        () => 'confirmed',
+        (e: { code?: string }) => e.code
+      );
+      await confirmed;
+      return unset(args);
+    });
+
+    expect(
+      await revertMinorHashAutoFlag({ modelId: MODEL_ID, userId: MODERATOR_ID })
+    ).toMatchObject({ rolledBack: 1 });
+    expect(await confirmed).toBe('BAD_REQUEST');
+    expect(await setMinorRows()).toBe(0);
+    expect(await row()).toMatchObject({ minor: false });
+  });
+
+  it('lets a moderator confirm right after a revert that failed to write', async () => {
+    await seed({ snapshot: { ...mature, prevMinor: false } });
+    mockSetModelMinor.mockRejectedValueOnce(new Error('write failed'));
+
+    expect(
+      await revertMinorHashAutoFlag({ modelId: MODEL_ID, userId: MODERATOR_ID })
+    ).toMatchObject({ failed: 1 });
+    await confirm();
+
+    expect(await setMinorRows()).toBe(1);
+  });
+
+  it('lets a confirm through once a revert claim is stale (control)', async () => {
+    await seed({
+      snapshot: { ...mature, prevMinor: false, revertClaim: { token: 'gone', at: '2020-01-01' } },
+    });
+
+    await confirm();
+
+    expect(await setMinorRows()).toBe(1);
+    expect((await row()).meta).toMatchObject({ minorFlagSnapshot: { source: 'manual' } });
   });
 });
 
