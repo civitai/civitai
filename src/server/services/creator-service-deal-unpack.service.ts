@@ -497,9 +497,8 @@ const VIDEO_UNREADABLE =
 const VIDEO_LENGTH_TOLERANCE_SECONDS = 1;
 
 /**
- * One buffer of the stated length, filled as the body arrives. Collecting the chunks and joining
- * them (`transformToByteArray`) peaked at about three times the file when measured, about 6 GB for
- * a video at the upload cap.
+ * One buffer of the stated length, filled as the body arrives: `transformToByteArray` collects the
+ * chunks and then joins them, holding several copies of a video at once.
  */
 async function readWhole(body: AsyncIterable<Uint8Array>, length: number) {
   const bytes = Buffer.allocUnsafe(length);
