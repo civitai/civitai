@@ -588,8 +588,12 @@ async function getMediaGenerationData({
   const promptViewer = ownerOrModeratorViewer(mediaViewer);
   const ownerOrModerator =
     !!promptViewer && (!!promptViewer.isModerator || promptViewer.id === media.userId);
-  if (media.type === 'audio' && !ownerOrModerator && !songAllowsRemix(media.metadata))
-    throw throwAuthorizationError('The owner of this song does not allow remixes');
+  if (media.type === 'audio' && !ownerOrModerator) {
+    // Hide prompt promises the owner it hides the seed and removes the remix, not just the prompt.
+    if (media.hideMeta) throw throwAuthorizationError('The owner of this song hides its recipe');
+    if (!songAllowsRemix(media.metadata))
+      throw throwAuthorizationError('The owner of this song does not allow remixes');
+  }
 
   const width = media.width ? media.width : 0;
   const height = media.height ? media.height : 0;

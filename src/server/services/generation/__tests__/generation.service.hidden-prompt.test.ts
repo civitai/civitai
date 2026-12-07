@@ -359,8 +359,10 @@ describe('getGenerationData - songs', () => {
     prompt: 'Podcast interview, 20 seconds. Lo-fi hip-hop under two voices.',
   };
 
+  // Answers only the selected columns, as Prisma does, so a refusal that reads an unselected
+  // column sees undefined here too.
   function mockSong(meta: Record<string, unknown>, { hideMeta = false, metadata = {} } = {}) {
-    findUnique.mockResolvedValue({
+    const row: Record<string, unknown> = {
       id: 1,
       type: 'audio',
       url: 'song-url',
@@ -371,7 +373,9 @@ describe('getGenerationData - songs', () => {
       height: 1024,
       width: 1024,
       createdAt: new Date('2026-01-01'),
-    });
+    };
+    findUnique.mockImplementation((async (args: { select: Record<string, boolean> }) =>
+      Object.fromEntries(Object.keys(args.select).map((key) => [key, row[key]]))) as never);
   }
 
   const fetchSong = (user?: { id: number; isModerator: boolean }, type = 'audio' as const) =>
@@ -409,18 +413,20 @@ describe('getGenerationData - songs', () => {
     expect(data.params).toMatchObject(minimaxCustom);
   });
 
-  it("withholds a hidden song's prompt, style and lyrics from everyone but its owner", async () => {
+  // Hide prompt promises to hide the seed and remove the remix too, so non-owners get nothing (PR #11929).
+  it('refuses a hidden song to everyone but its owner and moderators', async () => {
     mockSong(minimaxCustom, { hideMeta: true });
-    const params = (await fetchSong(otherUser)).params;
-    expect(params.musicDescription).toBeUndefined();
-    expect(params.lyrics).toBeUndefined();
-    expect(params.ecosystem).toBe('MiniMaxMusic3');
+    await expect(fetchSong(otherUser)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(fetchSong()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
 
+    for (const viewer of [owner, moderator]) {
+      const params = (await fetchSong(viewer)).params;
+      expect(params.musicDescription).toBe(minimaxCustom.musicDescription);
+      expect(params.lyrics).toBe(minimaxCustom.lyrics);
+      expect(params.seed).toBe(minimaxCustom.seed);
+    }
     mockSong(seedAudio, { hideMeta: true });
-    expect((await fetchSong(otherUser)).params.prompt).toBeUndefined();
-
-    mockSong(minimaxCustom, { hideMeta: true });
-    expect((await fetchSong(owner)).params.lyrics).toBe(minimaxCustom.lyrics);
+    expect((await fetchSong(owner)).params.prompt).toBe(seedAudio.prompt);
   });
 
   it('refuses a song whose owner turned remixing off, except to its owner and moderators', async () => {
