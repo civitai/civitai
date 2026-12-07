@@ -134,7 +134,7 @@ export const UserContextMenu = ({ username }: { username: string }) => {
 
   const { data: tipaltiStatus } = trpc.user.getTipaltiStatus.useQuery(
     { id: user?.id as number },
-    { enabled: canManageUserPayments && !!user?.id }
+    { enabled: !!isMod && canManageUserPayments && !!user?.id }
   );
 
   const enableTipaltiMutation = trpc.user.enableTipalti.useMutation({
