@@ -310,6 +310,29 @@ const CACHE_WRITERS: CacheRow[] = [
       },
     ],
   },
+  // Read by the Go service on a version's gallery since #11718 (the post cards' resource icons). The
+  // deleted handler filled it through getAllImages with includeBaseModel; a miss the Go service does
+  // not compute is now the hand-back-off 503 (feed-go DESIGN.md, `image-resources-miss`).
+  {
+    key: 'packed:caches:image-resources:<imageId>',
+    writer: {
+      file: 'src/server/redis/caches.ts',
+      pattern: /export const imageResourcesCache = createCachedObject<ImageResourcesCacheItem>\(\{/,
+    },
+    survivingCallers: [
+      // getAllImages' hydration with includeBaseModel (image.getInfinite asks for it).
+      {
+        file: 'src/server/services/image.service.ts',
+        pattern: /imageResourcesCache\.fetch\(imageIds, \{ writeBack: cacheWriteBack \}\)/,
+      },
+      // A post's resource write refreshes the entries of its images.
+      {
+        file: 'src/server/services/post.service.ts',
+        pattern:
+          /await imageResourcesCache\.refresh\(createdResources\.map\(\(x\) => x\.imageId\)\)/,
+      },
+    ],
+  },
 ];
 
 /** The surviving route the shared hydration above runs on: image.getInfinite. */
@@ -341,6 +364,7 @@ describe('every cache key the deleted handler rebuilt keeps a Node writer', () =
       'packed:caches:thumbnails:<imageId>',
       'packed:caches:tag-ids-for-images:<imageId>',
       'metrics:Image:<imageId>',
+      'packed:caches:image-resources:<imageId>',
     ]);
   });
 
