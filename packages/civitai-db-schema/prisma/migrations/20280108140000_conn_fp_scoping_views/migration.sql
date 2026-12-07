@@ -7,6 +7,7 @@
 -- not here. security_barrier: a reader's own conditions run only on rows a view returns.
 --
 -- Plain CREATE OR REPLACE VIEW statements: no table lock beyond catalog updates, safe to re-run.
+-- A later migration that drops or retypes a column listed here must drop or replace its view first.
 
 CREATE SCHEMA IF NOT EXISTS conn_fp;
 
