@@ -535,6 +535,11 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		if strings.ContainsRune(s, utf8.RuneError) {
 			return nil, fallback.NewfSafe("input-query", "replacement-char", "query holds U+FFFD")
 		}
+		// getModelsRaw's `nameQuery` also covers a `collectionId` (no creator): Node matches the name in
+		// SQL. feed-go doesn't compute that shape, so it falls back.
+		if s != "" && in.creatorName() == "" && in.CollectionID != 0 && !in.HasIDs {
+			return nil, fallback.NewfSafe("input-query", "collection", "query beside a collection")
+		}
 		// getModelsRaw's `nameQuery = query && (username || user) && !ids ? query : undefined`: with a
 		// creator and no `ids` (present at all), Node matches the name in SQL instead of the index search.
 		if s != "" && in.creatorName() != "" && !in.HasIDs {

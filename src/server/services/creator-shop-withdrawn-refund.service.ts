@@ -18,6 +18,11 @@ import { createNotification } from '~/server/services/notification.service';
 import { withDistributedLock } from '~/server/utils/distributed-lock';
 import { withRetries } from '~/server/utils/errorHandling';
 import { refundExternalTransactionId } from '~/server/services/buzz-refund-id';
+import {
+  settleStickerTopUps,
+  TOPUP_CLAIM_KEY_SQL,
+} from '~/server/services/sticker-topup-refund.service';
+import { STICKER_TOPUP_CLAIM_KEY } from '~/shared/utils/sticker-token';
 
 /**
  * Refunds the buyers of a Creator Shop item that was withdrawn after it sold (rejected by a
@@ -421,8 +426,42 @@ async function runWithdrawnRefund(shopItemId: number, limit?: number) {
     clawedBack += outcome.clawedBack;
   }
 
-  if (refunded.length) {
-    for (const userId of new Set(refunded.map((p) => p.userId)))
+  const freezeWith =
+    owedByMarker && !stopped && (await markerStands(shopItemId, owedByMarker.at))
+      ? owedByMarker
+      : undefined;
+  const topUps = await settleStickerTopUps({
+    shopItemId,
+    cosmeticId: item.cosmeticId,
+    creatorId,
+    freezeWith,
+    description: DESCRIPTIONS[(marker ?? freezeWith)?.trigger ?? 'reject'],
+  });
+  let topUpValue = 0;
+  for (const failure of topUps.failures) {
+    const id = `${STICKER_TOPUP_CLAIM_KEY}:${failure.userId}`;
+    failures.push({ buzzTransactionId: id, userId: failure.userId, error: failure.error });
+    await logRefund('error', 'Top-up refund failed', { shopItemId, ...failure });
+  }
+  for (const outcome of topUps.settled) {
+    for (const failure of outcome.payoutFailures) {
+      payoutFailures.push({
+        transactionId: failure.id,
+        recipientId: failure.recipientId,
+        amount: failure.amount,
+        error: failure.error,
+        buzzTransactionId: `${STICKER_TOPUP_CLAIM_KEY}:${outcome.userId}`,
+      });
+      await logRefund('error', 'Payout clawback failed', { shopItemId, ...failure });
+    }
+    revoked += outcome.revoked;
+    topUpValue += outcome.refunded;
+    clawedBack += outcome.clawedBack;
+  }
+  const topUpBuyers = topUps.settled.filter((o) => o.uses > 0).map((o) => o.userId);
+
+  if (refunded.length || topUpBuyers.length) {
+    for (const userId of new Set([...refunded.map((p) => p.userId), ...topUpBuyers]))
       await createNotification({
         type: 'cosmetic-shop-item-refunded',
         userId,
@@ -433,9 +472,14 @@ async function runWithdrawnRefund(shopItemId: number, limit?: number) {
 
     await appendHistoryInPlace(shopItemId, {
       at: new Date().toISOString(),
-      userId: (marker ?? purchases[0].terms).userId,
+      userId: (marker ?? purchases[0]?.terms)?.userId ?? topUps.settled[0].startedBy,
       kind: 'refunded',
-      note: `${refunded.length} purchase(s), ${refundedValue} Buzz refunded; ${clawedBack} Buzz reversed from payouts`,
+      note:
+        `${refunded.length} purchase(s), ${refundedValue} Buzz refunded; ` +
+        (topUpBuyers.length
+          ? `${topUpBuyers.length} top-up holding(s), ${topUpValue} Buzz refunded; `
+          : '') +
+        `${clawedBack} Buzz reversed from payouts`,
     });
   }
 
@@ -445,13 +489,15 @@ async function runWithdrawnRefund(shopItemId: number, limit?: number) {
     purchases: purchases.length,
     refunded: refunded.length,
     refundedValue,
+    topUps: topUps.settled.length,
+    topUpValue,
     clawedBack,
     revokedFrom: revoked,
     failures,
     payoutFailures,
     stoppedByVerdict: stopped,
   };
-  if (purchases.length)
+  if (purchases.length || topUps.settled.length || topUps.failures.length)
     await logRefund(
       failures.length || payoutFailures.length ? 'error' : 'info',
       'Withdrawn refund finished',
@@ -493,10 +539,41 @@ export async function sweepWithdrawnShopRefunds({ limit = 50 }: { limit?: number
     LIMIT ${limit}
   `;
 
+  // Sticker top-ups have no purchase row: a holding frozen for an item and not yet settled, or one a
+  // standing marker still owes.
+  const topUpDue = await dbRead.$queryRaw<{ id: number }[]>`
+    SELECT i.id
+    FROM "UserCosmetic" uc
+    JOIN "CosmeticShopItem" i ON i."cosmeticId" = uc."cosmeticId"
+    LEFT JOIN "Cosmetic" c ON c.id = i."cosmeticId"
+    WHERE uc."claimKey" = ${TOPUP_CLAIM_KEY_SQL}
+      AND uc."userId" IS DISTINCT FROM COALESCE(c."createdById", i."addedById")
+      AND (
+        uc.data->'topUpRefund'->>'shopItemId' = i.id::text
+        OR (
+          NOT coalesce(uc.data ? 'topUpRefund', false)
+          AND NOT coalesce(i.meta ? 'takedown', false)
+          AND i.meta ? 'withdrawnRefund'
+          -- Still sold elsewhere (stickerListingWhere), so not withdrawn: the run would freeze nothing.
+          AND NOT EXISTS (
+            SELECT 1 FROM "CosmeticShopItem" live
+            LEFT JOIN "CosmeticShopItemCosmetic" m ON m."shopItemId" = live.id
+            WHERE live.status = 'Published'
+              AND (live."cosmeticId" = i."cosmeticId" OR m."cosmeticId" = i."cosmeticId")
+          )
+        )
+      )
+    GROUP BY i.id, i.meta
+    -- Newest first, as above: a holding that can never be planned stays due on every run.
+    ORDER BY (i.meta->'withdrawnRefund'->>'at') DESC NULLS LAST
+    LIMIT ${limit}
+  `;
+  const ids = [...new Set([...due, ...topUpDue].map((row) => row.id))];
+
   let refunded = 0;
   let failures = 0;
   let busy = 0;
-  for (const { id } of due) {
+  for (const id of ids) {
     const result = await refundWithdrawnShopItem(id);
     if (!result) busy++;
     else {
@@ -504,7 +581,7 @@ export async function sweepWithdrawnShopRefunds({ limit = 50 }: { limit?: number
       failures += result.failures;
     }
   }
-  return { items: due.length, refunded, failures, busy };
+  return { items: ids.length, refunded, failures, busy };
 }
 
 type LegPlan = {

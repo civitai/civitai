@@ -16,6 +16,10 @@ const labelRef = (label: LabelRef) => (typeof label === 'string' ? labelLiteral(
 export const flagEntryPath = (label: LabelRef) =>
   Prisma.sql`(m.meta->${TEXT_SCAN_FLAGS_KEY}->${labelRef(label)})`;
 
+// A flag with no recorded time reaches back to the start, so every ruling counts as after it.
+export const flagSetAtSql = (label: LabelRef) =>
+  Prisma.sql`COALESCE((${flagEntryPath(label)}->>'at')::timestamptz, '-infinity'::timestamptz)`;
+
 // A write that replaces or overwrites a decision on the label entry moves the old one into a bounded
 // history instead of dropping it. `carry` names the decisions being superseded; empty when there is
 // nothing to carry. The live decision keeps its note; history is copied whole into `rulings[]` up to

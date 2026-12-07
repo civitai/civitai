@@ -32,7 +32,10 @@ import { NoContent } from '~/components/NoContent/NoContent';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useEngagedModelsPrefetch } from '~/hooks/useEngagedModelMembership';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
-import { paidModelsSearchFilterClause } from '~/components/Search/paid-model-search-filter';
+import {
+  freeModelsSearchFilterClause,
+  paidModelsSearchFilterClause,
+} from '~/components/Search/paid-model-search-filter';
 import { Availability } from '~/shared/utils/prisma/enums';
 import { useBrowsingSettingsAddons } from '~/providers/BrowsingSettingsAddonsProvider';
 import { isDefined } from '~/utils/type-guards';
@@ -58,7 +61,10 @@ const RenderFilters = () => {
   const currentUser = useCurrentUser();
   const browsingSettingsAddons = useBrowsingSettingsAddons();
   const features = useFeatureFlags();
-  const [hidePaid, setHidePaid] = useState(false);
+  // One state, so hide-paid and hide-free (together: no results) can never both be on.
+  const [paidFilter, setPaidFilter] = useState<'hidePaid' | 'hideFree' | null>(null);
+  const hidePaid = paidFilter === 'hidePaid';
+  const hideFree = paidFilter === 'hideFree';
 
   const filters = [
     browsingSettingsAddons.settings.disablePoi
@@ -73,6 +79,7 @@ const RenderFilters = () => {
       currentUser?.id ? ` OR user.id = ${currentUser.id}` : ''
     }`,
     paidModelsSearchFilterClause(features.paidModelSearchFilter, hidePaid),
+    freeModelsSearchFilterClause(features.paidModelSearchFilter, hideFree),
     `NOT (nsfwLevel IN [${nsfwBrowsingLevelsArray.join(
       ', '
     )}] AND version.baseModel IN [${matureRestrictedBaseModels('models')
@@ -132,11 +139,18 @@ const RenderFilters = () => {
         searchable
       />
       {features.paidModelSearchFilter && (
-        <Checkbox
-          label="Hide Early Access & paid models"
-          checked={hidePaid}
-          onChange={(event) => setHidePaid(event.currentTarget.checked)}
-        />
+        <Stack gap="xs">
+          <Checkbox
+            label="Hide Early Access & paid models"
+            checked={hidePaid}
+            onChange={(event) => setPaidFilter(event.currentTarget.checked ? 'hidePaid' : null)}
+          />
+          <Checkbox
+            label="Hide free models"
+            checked={hideFree}
+            onChange={(event) => setPaidFilter(event.currentTarget.checked ? 'hideFree' : null)}
+          />
+        </Stack>
       )}
       <ClearRefinements />
     </>

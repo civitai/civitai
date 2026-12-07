@@ -376,6 +376,15 @@ export function DumbModelFiltersDropdown({
               >
                 <span>Hide Paid</span>
               </FilterChip>
+              {/* A minimum price of 1 is the paid-only set; the chip is a shortcut to it. */}
+              <FilterChip
+                checked={mergedFilters.priceMin === 1}
+                onChange={(checked) =>
+                  patchPending({ priceMin: checked ? 1 : undefined, hidePaid: undefined })
+                }
+              >
+                <span>Hide Free</span>
+              </FilterChip>
             </>
           )}
           {flags.imageGeneration && (

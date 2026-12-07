@@ -430,6 +430,32 @@ describe('/models filters and the address bar', () => {
     expect(lastRequest().priceMin).toBeUndefined();
   });
 
+  test('Hide Free asks for paid models only and clears Hide Paid', async () => {
+    router.query = { hidePaid: 'true' };
+    await mount();
+    await expect.poll(() => lastRequest().hidePaid).toBe(true);
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.click(page.getByText('Hide Free', { exact: true }));
+    await expect.element(page.getByRole('checkbox', { name: 'Hide Free' })).toBeChecked();
+    await expect.element(page.getByRole('checkbox', { name: 'Hide Paid' })).not.toBeChecked();
+    await expect.element(page.getByLabelText('Minimum price')).toHaveValue('1');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+    await expect.poll(() => lastRequest().priceMin).toBe(1);
+    expect(lastRequest().hidePaid).toBeUndefined();
+    expect(String(router.query.priceMin)).toBe('1');
+  });
+
+  // The chip stands for a minimum of 1 only, so it can't claim (or, unticked, wipe) a typed minimum.
+  test('a typed minimum price above 1 leaves Hide Free unticked', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.fill(page.getByLabelText('Minimum price'), '100');
+    await expect.element(page.getByLabelText('Minimum price')).toHaveValue('100');
+    await expect.element(page.getByRole('checkbox', { name: 'Hide Free' })).not.toBeChecked();
+  });
+
   test('a commercial use picked in the menu sends every license value it stands for', async () => {
     await mount();
 

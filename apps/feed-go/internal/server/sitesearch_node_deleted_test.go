@@ -20,7 +20,7 @@ import (
 
 // The replayed routes, as a literal: a route added or removed must be named here.
 func TestServeParityEndpointsWithoutSiteSearch(t *testing.T) {
-	want := []string{"infinite", "model-getall", "v1-models", "v1-images"}
+	want := []string{"infinite", "model-getall", "v1-models", "v1-images", "remix-gallery-visibility"}
 	if !reflect.DeepEqual(ParityEndpoints, want) {
 		t.Fatalf("ParityEndpoints = %v, want %v", ParityEndpoints, want)
 	}
@@ -70,6 +70,9 @@ func TestServeParitySeriesWithoutSiteSearch(t *testing.T) {
 	for _, o := range ServeParityOutcomes {
 		if _, found := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": EndpointSearch, "outcome": o}); found {
 			t.Errorf("serve_parity{site-search,%s} is seeded, but site-search is not replayed", o)
+		}
+		if o == "node_not_found" {
+			continue // remix-gallery-visibility's alone (DESIGN.md §7.2)
 		}
 		if _, found := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": EndpointV1Models, "outcome": o}); !found {
 			t.Errorf("control: serve_parity{v1-models,%s} is not seeded", o)
