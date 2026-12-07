@@ -800,6 +800,28 @@ export async function revertMinorHashAutoFlag({
 }
 
 /**
+ * Whether a moderator set or confirmed minor after the model's text-scan minor flag: the ruling a
+ * lift with no flag snapshot must not undo. A flag with no recorded time counts every such ruling.
+ */
+export async function moderatorSetMinorSinceTextScanFlag(modelId: number): Promise<boolean> {
+  const [row] = await dbWrite.$queryRaw<{ since: boolean }[]>`
+    SELECT EXISTS (
+      SELECT 1 FROM "ModActivity" ma
+      WHERE ma."entityType" = 'model'
+        AND ma."entityId" = m.id
+        AND ma.activity = 'setMinor'
+        AND ma."createdAt" > COALESCE(
+          (m.meta->${TEXT_SCAN_FLAGS_KEY}->'minor'->>'at')::timestamptz,
+          '-infinity'::timestamptz
+        )
+    ) AS since
+    FROM "Model" m
+    WHERE m.id = ${modelId}
+  `;
+  return !!row?.since;
+}
+
+/**
  * Why a revert may not undo this model's flag: it undoes automation only, never a moderator's flag
  * or one a moderator set or confirmed since the automation's snapshot. The admin rollback with
  * explicit model ids stays the way to undo those.

@@ -480,6 +480,48 @@ describe("a moderator's text-scan lift of a minor flag", () => {
     expect(mockSettle).toHaveBeenCalledWith(expect.objectContaining({ liftedLabels: ['minor'] }));
   });
 
+  // A text-scan flag on a model that carries no minor snapshot (its capture is best-effort).
+  async function seedTextScanOnly(flagAt?: string) {
+    await holder.db.query(
+      `INSERT INTO "Model" (id, minor, nsfw, "sfwOnly", "lockedProperties", meta)
+       VALUES ($1, true, false, true, '{minor,nsfw,sfwOnly}', $2::jsonb)`,
+      [MODEL_ID, JSON.stringify({ textScanFlags: { minor: { at: flagAt } } })]
+    );
+  }
+  const setMinorAt = (at: string) =>
+    holder.db.query(
+      `INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId", "createdAt")
+       VALUES ($1, 'setMinor', 'model', $2, $3)`,
+      [MODERATOR_ID, MODEL_ID, at]
+    );
+
+  it.each([
+    ['🔴 keeps minor a moderator set after the flag', '2020-01-01T00:00:00Z', '2020-01-02', true],
+    [
+      'still lifts when the moderator set minor before the flag',
+      '2020-01-02T00:00:00Z',
+      '2020-01-01',
+      false,
+    ],
+    [
+      '🔴 keeps minor when the flag has no time and a moderator set minor',
+      undefined,
+      '2020-01-01',
+      true,
+    ],
+  ])('with no flag snapshot, %s', async (_, flagAt, setAt, kept) => {
+    await seedTextScanOnly(flagAt);
+    await setMinorAt(setAt);
+
+    expect(await lift()).toMatchObject({ ruled: kept ? 'keptMinor' : 'lifted' });
+    if (kept) expect(mockSetModelMinor).not.toHaveBeenCalled();
+    else expect(mockSetModelMinor).toHaveBeenCalledWith(expect.objectContaining({ minor: false }));
+    expect(await row()).toMatchObject({ minor: kept });
+    expect(mockStampAppeal).toHaveBeenCalledWith(
+      expect.objectContaining({ decision: 'appealGranted' })
+    );
+  });
+
   it('undoes the automated flag when no moderator has flagged it since', async () => {
     await seed({ snapshot: { ...mature, prevMinor: false, source: 'text-scan' } });
 
