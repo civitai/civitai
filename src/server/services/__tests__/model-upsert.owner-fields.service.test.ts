@@ -1205,8 +1205,8 @@ describe('moderation log for text edits', () => {
   });
 
   // Decided for #11866: every moderator edit is logged, their own models included. Only a version
-  // create skips the owner (Q6). Don't add an owner check here without a new ruling.
-  it('logs a moderator renaming their own model (Q3: edits are not owner-filtered)', async () => {
+  // create skips the owner. Don't add an owner check here without a new ruling.
+  it('logs a moderator renaming their own model: edits are not owner-filtered', async () => {
     mockStored({ userId: MODERATOR_ID });
 
     await upsert({ id: MODEL_ID, userId: MODERATOR_ID, isModerator: true, name: 'Renamed' });

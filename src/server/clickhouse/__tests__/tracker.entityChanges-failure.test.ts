@@ -1,4 +1,5 @@
 import type * as ClickhouseClient from '~/server/clickhouse/client';
+import type { EntityChangeRow } from '~/server/common/entity-change.constants';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The change audit is written after the save commits, so a lost write must leave an error log that
@@ -29,15 +30,15 @@ vi.mock('~/server/logging/client', async (importOriginal) => ({
 
 import { Tracker } from '~/server/clickhouse/tracker';
 
-const row = {
-  entityType: 'Model' as const,
+const row: EntityChangeRow = {
+  entityType: 'Model',
   entityId: 42,
   ownerId: 1,
   field: 'name',
   oldValue: '"secret old"',
   newValue: '"secret new"',
   truncated: 0,
-  actorRole: 'moderator' as const,
+  actorRole: 'moderator',
   reason: '',
   batchId: 'b',
 };
