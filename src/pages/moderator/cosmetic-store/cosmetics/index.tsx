@@ -24,6 +24,7 @@ import { CosmeticSample } from '~/components/Shop/CosmeticSample';
 import type { GetPaginatedCosmeticsInput } from '~/server/schema/cosmetic.schema';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { isEventDecorationData } from '~/shared/constants/event-decoration.constants';
+import { CosmeticType } from '~/shared/utils/prisma/enums';
 
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 
@@ -113,7 +114,8 @@ export default function CosmeticStoreProducts() {
                         </Badge>
                       </Table.Td>
                       <Table.Td>
-                        {isEventDecorationData(cosmetic.data) && cosmetic.data.type === 'hat' && (
+                        {((isEventDecorationData(cosmetic.data) && cosmetic.data.type === 'hat') ||
+                          cosmetic.type === CosmeticType.SidebarBackground) && (
                           <LegacyActionIcon
                             component={Link}
                             href={`/moderator/cosmetic-store/cosmetics/${cosmetic.id}`}

@@ -3430,6 +3430,8 @@ const REDIS_KEYS_UNPREFIXED = {
     USER_OWNED_STICKER: 'packed:caches:user-owned-sticker',
     COSMETICS_OLD: 'packed:caches:cosmetics',
     COSMETICS: 'packed:caches:cosmetics2',
+    // Every sidebar background carrying `CosmeticFlag.Default`. See default-cosmetics.service.ts.
+    DEFAULT_COSMETICS: 'packed:caches:default-cosmetics',
     PROFILE_PICTURES: 'packed:caches:profile-pictures:v4',
     // `<prefix>:<folderId>` — a profile folder's item counts and card items, as visitors see them.
     // See profile-folder-reads.service.ts.

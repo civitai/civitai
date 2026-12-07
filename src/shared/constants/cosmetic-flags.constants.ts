@@ -19,6 +19,8 @@ export const CosmeticFlag = {
    * gone, so this keeps it withheld (`getWithheldCosmeticIds`). Ignored on any other cosmetic.
    */
   Withheld: 1 << 2, // 4
+  /** Free to everyone: offered in the picker unowned, and granted on equip. Sidebar backgrounds only. */
+  Default: 1 << 3, // 8
 } as const;
 
 export type CosmeticFlagValue = (typeof CosmeticFlag)[keyof typeof CosmeticFlag];

@@ -11,6 +11,12 @@ export const setStickerPlacementRatingSchema = z.object({
   rating: z.enum(stickerPlacementRatings),
 });
 
+export type SetCosmeticDefaultInput = z.infer<typeof setCosmeticDefaultSchema>;
+export const setCosmeticDefaultSchema = z.object({
+  id: z.number().int().positive(),
+  isDefault: z.boolean(),
+});
+
 export type GetPaginatedCosmeticsInput = z.infer<typeof getPaginatedCosmeticsSchema>;
 export const getPaginatedCosmeticsSchema = paginationSchema.merge(
   z.object({
