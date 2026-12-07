@@ -106,7 +106,7 @@ func (f *hiddenFixture) serve(t *testing.T, input, settings string, viewer *View
 	cache := testkit.NewRedis()
 	cache.SetString(hydrate.GallerySettingsKey("", 2114701), []byte(settings))
 	// Sponsored posts off: getSponsoredGalleryPost returns before it reads anything.
-	d := &Deps{DB: f.db, Feed: f.feed, Gallery: &GalleryStore{Cache: cache, DB: f.db}, Hydrator: &recordingHydrator{page: &hydrate.Page{}},
+	d := &Deps{DB: f.db, Feed: f.feed, Gallery: &GalleryStore{Cache: cache, DB: f.db}, Hydrator: &resourceHydrator{recordingHydrator: &recordingHydrator{page: &hydrate.Page{}}},
 		Config: Config{ImageIndexFeed: true, LazyPostImages: true, CreatorPromotions: PromotionsOff}, Now: func() time.Time { return time.Unix(0, 0) }}
 	in, err := ParseGallery(parseObj(t, input), hiddenOn)
 	if err != nil {

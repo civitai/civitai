@@ -45,6 +45,9 @@ type ImagesQuery struct {
 	// own content there (credentialViews) but still makes a page of their own content theirs alone
 	// (`personalizedPage`). 0 = ViewerID.
 	SessionUserID int
+	// IncludeBaseModel is getAllImages' `includeBaseModel`, hydration only: each image's cached
+	// resources fill its `modelVersionIds` and `modelVersionIdsManual` (FetchImages).
+	IncludeBaseModel bool
 	// IDs is the feed-service hydrate (feedHydrateQuery): exactly these images, whatever their order.
 	IDs []int
 	// PostIDs is the gallery's post completion, or image.getInfinite's own `postIds`: only these
