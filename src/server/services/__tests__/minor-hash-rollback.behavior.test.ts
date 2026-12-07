@@ -498,6 +498,12 @@ describe("a moderator's text-scan lift of a minor flag", () => {
   it.each([
     ['🔴 keeps minor a moderator set after the flag', '2020-01-01T00:00:00Z', '2020-01-02', true],
     [
+      'keeps minor a moderator set at the flag time',
+      '2020-01-01T00:00:00Z',
+      '2020-01-01T00:00:00Z',
+      true,
+    ],
+    [
       'still lifts when the moderator set minor before the flag',
       '2020-01-02T00:00:00Z',
       '2020-01-01',
