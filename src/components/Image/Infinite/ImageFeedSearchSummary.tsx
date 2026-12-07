@@ -131,7 +131,7 @@ export function ImageFeedSearchSummary({
         {similarTo ? (
           <>
             <Pill withRemoveButton onRemove={() => update({ similarTo: undefined })}>
-              Similar to this image
+              Similar to this picture
             </Pill>
             {currentUser && (
               <Chip
