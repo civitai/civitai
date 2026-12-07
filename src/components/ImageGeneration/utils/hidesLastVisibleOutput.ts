@@ -1,5 +1,6 @@
 import type { NormalizedStep } from '~/server/services/orchestrator/orchestration-new.service';
 import type { TextToImageStepImageMetadata } from '~/server/schema/orchestrator/textToImage.schema';
+import { orchestratorCompletedStatuses } from '~/shared/constants/generation.constants';
 import { isStepOutputSuppressed } from '~/shared/orchestrator/workflow-data';
 
 type OutputMeta = Record<string, TextToImageStepImageMetadata>;
@@ -35,6 +36,8 @@ export function hidesLastVisibleOutput({
 
   return steps.every((s, index) => {
     if (isStepOutputSuppressed(steps, index)) return true;
+    // A step still running may yet produce output; a stale cached copy shows it with none.
+    if (!s.output.length) return !!s.status && orchestratorCompletedStatuses.includes(s.status);
     const meta = s.name === stepName ? stepMeta : mergedOutputMeta(s.metadata);
     return s.output.every((o) => meta[o.id]?.hidden);
   });

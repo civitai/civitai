@@ -39,7 +39,7 @@ describe('hidesLastVisibleOutput', () => {
   it('never deletes from a cached copy that predates the outputs', () => {
     expect(
       hidesLastVisibleOutput({
-        steps: [step('0', [], { status: 'processing' })],
+        steps: [step('0', [])],
         stepName: '0',
         stepMeta: { a: { feedback: 'liked' } },
         hiddenIds: [],
@@ -47,7 +47,7 @@ describe('hidesLastVisibleOutput', () => {
     ).toBe(false);
     expect(
       hidesLastVisibleOutput({
-        steps: [step('0', [], { status: 'processing' })],
+        steps: [step('0', [])],
         stepName: '0',
         stepMeta: { a: { hidden: true } },
         hiddenIds: ['a'],
@@ -104,5 +104,30 @@ describe('hidesLastVisibleOutput', () => {
     expect(
       hidesLastVisibleOutput({ steps: steps({ images: { b: { hidden: true } } }), ...hideA })
     ).toBe(true);
+  });
+
+  // The shape seen deleted in production: a hi-res pass whose upscale failed.
+  it('handles a failed hi-res upscale: likes keep it, hiding every shown output deletes it', () => {
+    const hires = [
+      step('gen', ['a', 'b'], { suppressOutput: true }),
+      step('upscale', [], { suppressOutput: true, status: 'failed' }),
+      step('final', [], { status: 'canceled' }),
+    ];
+    const run = (stepMeta: Args['stepMeta'], hiddenIds: string[]) =>
+      hidesLastVisibleOutput({ steps: hires, stepName: 'gen', stepMeta, hiddenIds });
+    expect(run({ a: { feedback: 'liked' } }, [])).toBe(false);
+    expect(run({ a: { hidden: true } }, ['a'])).toBe(false);
+    expect(run({ a: { hidden: true }, b: { hidden: true } }, ['a', 'b'])).toBe(true);
+  });
+
+  it('keeps the workflow while a sibling step may still produce output', () => {
+    expect(
+      hidesLastVisibleOutput({
+        steps: [step('0', ['a']), step('1', [], { status: 'processing' })],
+        stepName: '0',
+        stepMeta: { a: { hidden: true } },
+        hiddenIds: ['a'],
+      })
+    ).toBe(false);
   });
 });
