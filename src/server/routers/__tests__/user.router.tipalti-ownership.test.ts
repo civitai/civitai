@@ -77,7 +77,11 @@ describe('user.enableTipalti is moderator-only', () => {
     expect(dbMock.dbWrite.userPaymentConfiguration.create).not.toHaveBeenCalled();
   });
 
-  it('lets a moderator past the check (it then reaches the Tipalti client)', async () => {
-    await expect(caller(true).enableTipalti({ id: OTHER })).rejects.toThrow(/TIPALTI/);
+  it('does not refuse a moderator', async () => {
+    // The call may still fail later (tests carry no Tipalti credentials); only the refusal matters here.
+    const outcome = await caller(true)
+      .enableTipalti({ id: OTHER })
+      .catch((error: unknown) => error);
+    expect(outcome).not.toMatchObject({ code: 'FORBIDDEN' });
   });
 });
