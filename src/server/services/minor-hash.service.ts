@@ -805,16 +805,12 @@ export async function revertMinorHashAutoFlag({
  */
 export async function moderatorSetMinorSinceTextScanFlag(modelId: number): Promise<boolean> {
   const [row] = await dbWrite.$queryRaw<{ since: boolean }[]>`
-    SELECT EXISTS (
-      SELECT 1 FROM "ModActivity" ma
-      WHERE ma."entityType" = 'model'
-        AND ma."entityId" = m.id
-        AND ma.activity = 'setMinor'
-        AND ma."createdAt" > COALESCE(
-          (m.meta->${TEXT_SCAN_FLAGS_KEY}->'minor'->>'at')::timestamptz,
-          '-infinity'::timestamptz
-        )
-    ) AS since
+    SELECT ${moderatorSetMinorSince(
+      Prisma.sql`COALESCE(
+        (m.meta->${TEXT_SCAN_FLAGS_KEY}->'minor'->>'at')::timestamptz,
+        '-infinity'::timestamptz
+      )`
+    )} AS since
     FROM "Model" m
     WHERE m.id = ${modelId}
   `;
@@ -1096,15 +1092,22 @@ function minorBeforeFlag(
 // meta key forever, so leaving them inside the `ORDER BY id LIMIT n` window
 // would let them permanently occupy slots and stall the drain once enough of
 // them accumulate below the limit.
-const humanConfirmedPredicate = Prisma.sql`
-  EXISTS (
-    SELECT 1 FROM "ModActivity" ma
-    WHERE ma."entityType" = 'model'
-      AND ma."entityId" = m.id
-      AND ma.activity = 'setMinor'
-      AND ma."createdAt" > (m.meta->${MINOR_FLAG_SNAPSHOT_KEY}->>'at')::timestamptz
-  )
-`;
+// One rule for "a moderator set or confirmed minor on model m after `since`", whatever the clock.
+function moderatorSetMinorSince(since: Prisma.Sql) {
+  return Prisma.sql`
+    EXISTS (
+      SELECT 1 FROM "ModActivity" ma
+      WHERE ma."entityType" = 'model'
+        AND ma."entityId" = m.id
+        AND ma.activity = 'setMinor'
+        AND ma."createdAt" > ${since}
+    )
+  `;
+}
+
+const humanConfirmedPredicate = moderatorSetMinorSince(
+  Prisma.sql`(m.meta->${MINOR_FLAG_SNAPSHOT_KEY}->>'at')::timestamptz`
+);
 
 // A blanket rollback undoes the hash automation's decisions only. Manual flags are snapshotted too
 // (so they CAN be undone), and text-scan flags carry their own appeal path; both are only ever
