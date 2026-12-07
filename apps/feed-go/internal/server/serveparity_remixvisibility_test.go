@@ -143,8 +143,26 @@ func TestServeParityRemixVisibilitySeeded(t *testing.T) {
 			t.Errorf("compare{remix-gallery-visibility,%s,serve-parity} seeded, but a visibility replay cannot count it", r)
 		}
 	}
-	// A REST route's 404 is never node_not_found.
-	if _, ok := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": EndpointV1Models, "outcome": "node_not_found"}); ok {
-		t.Error("feed_go_serve_parity_total{v1-models,node_not_found} seeded")
+	// No other route counts node_not_found: their 404s stay upstream_status.
+	for _, e := range []string{EndpointAsPosts, EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1Images} {
+		if _, ok := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": e, "outcome": "node_not_found"}); ok {
+			t.Errorf("feed_go_serve_parity_total{%s,node_not_found} seeded", e)
+		}
+	}
+}
+
+// Another route's NOT_FOUND to a replay stays upstream_status (node_not_found is the visibility
+// route's).
+func TestServeParityNodeNotFoundOnlyOnRemixVisibility(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	s, _ := paritySrv(reg, served(nil), &nodeStub{status: http.StatusNotFound, body: nodeNotFoundBody})
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, publicRequest())
+	s.shadows.Wait()
+	if v := parityOutcome(t, reg, EndpointAsPosts, "upstream_status"); v != 1 {
+		t.Fatalf("serve_parity{as-posts,upstream_status} = %v, want 1", v)
+	}
+	if v := parityOutcome(t, reg, EndpointAsPosts, "node_not_found"); v != 0 {
+		t.Fatalf("serve_parity{as-posts,node_not_found} = %v, want 0", v)
 	}
 }

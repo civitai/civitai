@@ -60,7 +60,11 @@ const ParityReplayHeader = "X-Feed-Go-Parity-Replay"
 // Not site search (EndpointSearch) either, for the same reason (DESIGN.md §20.3); a replay would also
 // charge the viewer's rate-limit window a second time. Its replay code (the replay, its rate-limit
 // refund, the churn check behind FEED_GO_SEARCH_PARITY_FACET_COUNTS) is deleted.
-var ParityEndpoints = []string{EndpointAsPosts, EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1Images}
+//
+// placement.getRemixGalleryVisibility (EndpointRemixVisibility) has no Node shadow at all, so its
+// replays are the only evidence that a served answer is Node's; the one that matters most is a host
+// Node refuses (the router's host check, NOT_FOUND) that Go served, counted apart as ParityNodeNotFound.
+var ParityEndpoints = []string{EndpointAsPosts, EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1Images, EndpointRemixVisibility}
 
 // Outcomes of feed_go_serve_parity_total. Every sampled served request ends in exactly one.
 const (
@@ -73,15 +77,30 @@ const (
 	ParityUpstreamStatus    = "upstream_status"    // the Node app answered a status other than 200 (on v1-models-id, other than 200 or 404)
 	ParityTimeout           = "timeout"            // the replay ran past its deadline
 	ParityBadBody           = "bad_body"           // Node's body was not a tRPC result (a REST route: not JSON) or over maxParityBody, or a devalue answer would not re-encode as superjson
+	// ParityNodeNotFound: on placement.getRemixGalleryVisibility only, Node answered the replay with its
+	// NOT_FOUND (a 404 whose body is a tRPC error with data.code NOT_FOUND) where Go served an answer: a
+	// host Node's router check refuses. A mismatch, counted here and as the comparison result of the same
+	// name (feed_go_shadow_compare_total{source="serve-parity"}), never as upstream_status. Every other
+	// route's 404 stays upstream_status.
+	ParityNodeNotFound = "node_not_found"
 )
 
 // ServeParityOutcomes is every outcome, seeded at 0 per ParityEndpoints.
 var ServeParityOutcomes = []string{ParityCompared, ParityDroppedQueue, ParitySkippedBulkhead, ParitySkippedCredential,
-	ParitySkippedClosing, ParityUpstreamError, ParityUpstreamStatus, ParityTimeout, ParityBadBody}
+	ParitySkippedClosing, ParityUpstreamError, ParityUpstreamStatus, ParityTimeout, ParityBadBody, ParityNodeNotFound}
+
+// parityOutcomeReachable reports whether a replay of endpoint can end in outcome: node_not_found on
+// remix-gallery-visibility only.
+func parityOutcomeReachable(endpoint, outcome string) bool {
+	if outcome == ParityNodeNotFound {
+		return endpoint == EndpointRemixVisibility
+	}
+	return true
+}
 
 // parityResults are the comparison results a replay can count (a served answer is never a fallback,
 // so never unsupported, deadline or go_error); the seeded series, where parityResultReachable.
-var parityResults = []string{"match", "match_empty", "match_cached", "fields", "order", "membership", "bad_request"}
+var parityResults = []string{"match", "match_empty", "match_cached", "fields", "order", "membership", "bad_request", ParityNodeNotFound}
 
 // parityResultReachable reports whether a replay of endpoint can count result: match_cached only on
 // the single-model route (the one with a cached answer, served_cached); order not there (one model:
@@ -89,7 +108,16 @@ var parityResults = []string{"match", "match_empty", "match_cached", "fields", "
 // on the single-model route, whose trivial answer is the not-found body it serves as Node's 404
 // (not_found) and replays like any other answer.
 func parityResultReachable(endpoint, result string) bool {
+	if endpoint == EndpointRemixVisibility {
+		// One object, no item list: a differing body is `fields` (shadow.Classify finds no items).
+		switch result {
+		case "order", "membership", "match_empty", "match_cached":
+			return false
+		}
+	}
 	switch result {
+	case ParityNodeNotFound:
+		return parityOutcomeReachable(endpoint, ParityNodeNotFound)
 	case "match_cached":
 		return cachedEndpoint(endpoint)
 	case "order":
@@ -147,7 +175,7 @@ func (p *ServeParity) upstream(endpoint string) http.Handler {
 		return p.V1Upstream
 	case EndpointV1Images:
 		return p.V1ImagesUpstream
-	case EndpointAsPosts, EndpointInfinite, EndpointModelGetAll:
+	case EndpointAsPosts, EndpointInfinite, EndpointModelGetAll, EndpointRemixVisibility:
 		return p.Upstream
 	}
 	return nil
@@ -187,7 +215,9 @@ func (s *Server) parityQueueLen() int {
 func (m *Metrics) seedServeParity() {
 	for _, e := range ParityEndpoints {
 		for _, o := range ServeParityOutcomes {
-			m.ServeParity.WithLabelValues(e, o)
+			if parityOutcomeReachable(e, o) {
+				m.ServeParity.WithLabelValues(e, o)
+			}
 		}
 		for _, r := range parityResults {
 			if parityResultReachable(e, r) {
@@ -445,6 +475,11 @@ func (s *Server) replay(ctx context.Context, rep *parityReplay) string {
 		return ParityTimeout
 	case status != "":
 		return status
+	case rec.status == http.StatusNotFound && parityOutcomeReachable(rep.endpoint, ParityNodeNotFound) && !rec.over && nodeNotFound(rec.body.Bytes()):
+		// Go served an answer; Node refuses the same request as missing (on remix-gallery-visibility, a
+		// host its router's check refuses). Its own mismatch, readable apart from any other status.
+		s.Metrics.ParityResults.WithLabelValues(rep.endpoint, ParityNodeNotFound).Inc()
+		return ParityNodeNotFound
 	case rec.status != http.StatusOK && (rep.endpoint != EndpointV1ModelsID || rec.status != http.StatusNotFound):
 		// `[id]`'s 404 is an answer (its not-found body), compared like a 200.
 		if rec.status == http.StatusBadGateway && rec.body.Len() == 0 {
@@ -490,6 +525,24 @@ func (s *Server) replay(ctx context.Context, rep *parityReplay) string {
 	out := s.compareAnswer(ctx, sel, sink, c, env.Result.Data, nodeHeaders, sel.HeaderSet(), nil)
 	s.captureParity(rep, env.Result.Data, nodeHeaders, out)
 	return ParityCompared
+}
+
+// nodeNotFound reports whether body is a tRPC error whose code is NOT_FOUND, as the Node app writes
+// one unbatched query's error to a replay (superjson: `{"error":{"json":{…,"data":{"code":"NOT_FOUND"}}}}`).
+func nodeNotFound(body []byte) bool {
+	var env struct {
+		Error *struct {
+			JSON *struct {
+				Data *struct {
+					Code string `json:"code"`
+				} `json:"data"`
+			} `json:"json"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &env) != nil || env.Error == nil || env.Error.JSON == nil || env.Error.JSON.Data == nil {
+		return false
+	}
+	return env.Error.JSON.Data.Code == "NOT_FOUND"
 }
 
 // replayStrippedTraceHeaders are the W3C trace-context and baggage headers a replay never forwards.
