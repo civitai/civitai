@@ -141,7 +141,7 @@ function CompactBar({ track }: { track: MusicTrack }) {
         <div className="flex shrink-0 items-center gap-1">
           <RoutedDialogLink
             name="imageDetail"
-            state={{ imageId: track.id }}
+            state={{ imageId: track.id, comments: true }}
             aria-label="Comments"
             className={clsx(
               'flex size-9 shrink-0 items-center justify-center rounded-lg',

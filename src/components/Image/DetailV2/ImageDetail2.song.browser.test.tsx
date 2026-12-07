@@ -52,6 +52,11 @@ const state = vi.hoisted(() => ({
   images: null as unknown[] | null,
   index: 0,
   highlight: undefined as number | undefined,
+  // A link to the song's comments (the phone player's comments button), and the sheet it opens.
+  comments: false,
+  active: false,
+  // Sections above the Discussion tall enough that it starts out of view.
+  tallAbove: false,
   lyrics: [] as { t: number | null; text: string }[],
   viewer: null as { id: number; isModerator?: boolean } | null,
 }));
@@ -74,7 +79,7 @@ function detailContext() {
     ),
     navigateTo: () => undefined,
     index: state.index,
-    active: false,
+    active: state.active,
     close: () => undefined,
     toggleInfo: () => undefined,
     shareUrl: '/images/1',
@@ -84,6 +89,7 @@ function detailContext() {
     collection: undefined,
     hideReactions: false,
     highlight: state.highlight,
+    comments: state.comments,
   };
 }
 vi.mock('~/components/Image/Detail/ImageDetailProvider', async (importOriginal) => ({
@@ -259,7 +265,9 @@ vi.mock('~/components/RemixGallery/RemixGalleryCard', async (o) => ({
 }));
 vi.mock('~/components/Image/DetailV2/ImageGenerationData', async (o) => ({
   ...(await o<object>()),
-  ImageGenerationData: () => <div data-testid="generation-data" />,
+  ImageGenerationData: () => (
+    <div data-testid="generation-data" style={{ height: state.tallAbove ? 1200 : undefined }} />
+  ),
 }));
 vi.mock('~/components/Image/Detail/ImageDetailComments', () => ({
   ImageDetailComments: () => <div data-testid="image-comments" />,
@@ -324,6 +332,9 @@ beforeEach(async () => {
   state.images = null;
   state.index = 0;
   state.highlight = undefined;
+  state.comments = false;
+  state.active = false;
+  state.tallAbove = false;
   state.lyrics = [];
   state.viewer = null;
   localStorage.removeItem('image-detail-open');
@@ -411,6 +422,53 @@ describe('a link to one of the song’s comments', () => {
     await renderDetail();
     await expect.element(page.getByTestId('song-backdrop')).toBeInTheDocument();
     expect(page.getByTestId('image-detail-sheet').element().getBoundingClientRect().width).toBe(0);
+  });
+});
+
+describe('a link to the song’s comments', () => {
+  /**
+   * Whether the Discussion probe is in view in the scroll area it is in. With little below it, the
+   * area cannot scroll it to the very top, only into view.
+   */
+  function discussionInView() {
+    const comments = page.getByTestId('image-comments').element();
+    let scroller = comments.parentElement;
+    while (scroller && !['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY))
+      scroller = scroller.parentElement;
+    if (!scroller) return false;
+    const top = comments.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    return top >= 0 && top < scroller.clientHeight;
+  }
+
+  test('on a phone, the open sheet lands on the Discussion', async () => {
+    await page.viewport(390, 844);
+    state.comments = true;
+    state.active = true;
+    state.tallAbove = true;
+    await renderDetail({ width: 390, height: 844 });
+    await expect.element(page.getByTestId('image-comments')).toBeInTheDocument();
+    await expect.poll(discussionInView).toBe(true);
+  });
+
+  test('on a desktop, it shows the folded sidebar and brings the Discussion into it', async () => {
+    localStorage.setItem('image-detail-open', 'false');
+    state.comments = true;
+    state.tallAbove = true;
+    await renderDetail({ width: 1280, height: 600 });
+    await expect
+      .poll(() => page.getByTestId('image-detail-sheet').element().getBoundingClientRect().width)
+      .toBe(450);
+    await expect.poll(discussionInView).toBe(true);
+  });
+
+  test('without it, the sheet opens at its top', async () => {
+    await page.viewport(390, 844);
+    state.active = true;
+    state.tallAbove = true;
+    await renderDetail({ width: 390, height: 844 });
+    await expect.element(page.getByTestId('image-comments')).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(discussionInView()).toBe(false);
   });
 });
 

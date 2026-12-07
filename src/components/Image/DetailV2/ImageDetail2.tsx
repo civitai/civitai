@@ -181,6 +181,48 @@ export function ImageDetail2({ deferredSsr }: { deferredSsr?: boolean } = {}) {
   );
 }
 
+// `expandFor` and the sidebar key on a number: a comment id, or this for the comments as a whole.
+const COMMENTS_LINK = -1;
+// What sits above the Discussion (tags, the post, generation data) loads after it lands.
+const HOLD_DISCUSSION_MS = 3000;
+
+function scrollParentOf(element: HTMLElement) {
+  let node = element.parentElement;
+  while (node && !['auto', 'scroll'].includes(getComputedStyle(node).overflowY))
+    node = node.parentElement;
+  return node;
+}
+
+/**
+ * Scrolls the sidebar (the sheet on a phone) to the Discussion for `imageId`, and holds it there
+ * while the sections above it load, until the reader scrolls or a few seconds pass. Only the
+ * nearest scroll area moves: `scrollIntoView` would also scroll the stage's clipped containers.
+ */
+function useLandOnDiscussion(target: HTMLDivElement | null, imageId: number | undefined) {
+  useEffect(() => {
+    if (imageId === undefined || !target) return;
+    // Looked up on each pass: the scroll area takes its overflow once it has measured.
+    const land = () => {
+      const scroller = scrollParentOf(target);
+      if (!scroller) return;
+      scroller.scrollTop +=
+        target.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    };
+    land();
+    const observer = new ResizeObserver(land);
+    if (target.parentElement) observer.observe(target.parentElement);
+    const stop = () => observer.disconnect();
+    const timer = setTimeout(stop, HOLD_DISCUSSION_MS);
+    const readerEvents = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+    for (const event of readerEvents) window.addEventListener(event, stop, { passive: true });
+    return () => {
+      stop();
+      clearTimeout(timer);
+      for (const event of readerEvents) window.removeEventListener(event, stop);
+    };
+  }, [target, imageId]);
+}
+
 function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   const theme = useMantineTheme();
   const currentUser = useCurrentUser();
@@ -200,6 +242,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
     collection,
     hideReactions,
     highlight,
+    comments,
   } = useImageDetailContext();
 
   const [storedSidebarOpen, setSidebarOpen] = useLocalStorage({
@@ -209,14 +252,16 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   // A link to a comment (`?highlight=`, as the music player's timed comments open it) shows the
   // sidebar the comment is in, even when the reader folded it away; from the first render, since
   // the comment section scrolls to it on mount.
+  // A link to the comments (`?comments=1`, the phone player's comments button) does the same.
+  const linkedTo = highlight ?? (comments ? COMMENTS_LINK : undefined);
   const [sidebarShownFor, setSidebarShownFor] = useState<number>();
-  const showingHighlight = highlight !== undefined && highlight !== sidebarShownFor;
+  const showingHighlight = linkedTo !== undefined && linkedTo !== sidebarShownFor;
   const sidebarOpen = storedSidebarOpen || showingHighlight;
   useEffect(() => {
     if (!showingHighlight) return;
     setSidebarOpen(true);
-    setSidebarShownFor(highlight);
-  }, [showingHighlight, highlight, setSidebarOpen]);
+    setSidebarShownFor(linkedTo);
+  }, [showingHighlight, linkedTo, setSidebarOpen]);
 
   // Here rather than in the overlay: the overlay is behind the `safe` gate in
   // the carousel, so on a blurred image it never mounts and the link would
@@ -269,6 +314,9 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   const text = current?.type === 'text' ? current.text : undefined;
   const anchorItem = items[anchorImageIndex(items, carouselNavigation.index)];
   const image = anchorItem?.type === 'image' ? anchorItem.image : undefined;
+  // State, not a ref: the sidebar's tail mounts after the detail does.
+  const [discussion, setDiscussion] = useState<HTMLDivElement | null>(null);
+  useLandOnDiscussion(discussion, comments && !text ? image?.id : undefined);
   const { data: textPost } = trpc.post.get.useQuery({ id: text?.postId ?? 0 }, { enabled: !!text });
 
   const railChapterIds = useMemo(
@@ -1046,18 +1094,20 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                           {/* Its copy and its entries are for images and videos. */}
                           {!isSong && <RemixGalleryCard imageId={image.id} />}
                           <ImageGenerationData imageId={image.id} collapsible />
-                          <CollapsibleCard
-                            title="Discussion"
-                            icon={<IconBrandWechat />}
-                            storageKey="discussion"
-                            expandFor={highlight}
-                          >
-                            <ImageDetailComments
-                              imageId={image.id}
-                              userId={image.user.id}
-                              song={isSong ? image : undefined}
-                            />
-                          </CollapsibleCard>
+                          <div ref={setDiscussion}>
+                            <CollapsibleCard
+                              title="Discussion"
+                              icon={<IconBrandWechat />}
+                              storageKey="discussion"
+                              expandFor={linkedTo}
+                            >
+                              <ImageDetailComments
+                                imageId={image.id}
+                                userId={image.user.id}
+                                song={isSong ? image : undefined}
+                              />
+                            </CollapsibleCard>
+                          </div>
                           {isSong && <SongMoreFromCard song={image} />}
                           <ImageContestCollectionDetails
                             key={currentUser?.id}

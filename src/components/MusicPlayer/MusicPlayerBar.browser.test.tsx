@@ -653,9 +653,10 @@ describe('on a phone', () => {
       .elements()
       .map((el) => el.getAttribute('aria-label'));
     expect(names).toEqual(['Open now playing', 'Pause']);
+    // It opens the song's detail on its Discussion.
     await expect
       .element(region.getByRole('link', { name: 'Comments' }))
-      .toHaveAttribute('href', expect.stringContaining(`/images/${SONG_ID}`));
+      .toHaveAttribute('href', `/images/${SONG_ID}?comments=1`);
     expect(page.getByRole('slider').elements()).toHaveLength(0);
     expect(document.querySelector('[data-testid="timed-comment-strip"]')).toBeNull();
     expect(document.querySelector('[data-testid="timed-comment-label"]')).toBeNull();

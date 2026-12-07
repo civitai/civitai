@@ -61,6 +61,8 @@ type ImageDetailState = {
   hideReactions?: boolean;
   /** The comment a link names (`?highlight=`). */
   highlight?: number;
+  /** A link to the comments as a whole (`?comments=1`): the detail opens on its Discussion. */
+  comments: boolean;
 };
 
 const ImageDetailContext = createContext<ImageDetailState | null>(null);
@@ -119,7 +121,10 @@ export function ImageDetailProvider({
   // A comment link (`?highlight=`) opens with the phone sheet up. Held here rather than pushed as
   // `active`, so closing it is one tap and leaves no history entry for Back to step through.
   // Without it the highlight scroll drags the collapsed sheet into view and the toggle reads closed.
-  const [deepLinkOpen, setDeepLinkOpen] = useState(() => !!browserRouter.query.highlight);
+  const comments = !!browserRouter.query.comments;
+  const [deepLinkOpen, setDeepLinkOpen] = useState(
+    () => !!browserRouter.query.highlight || comments
+  );
   const active = queryActive || deepLinkOpen;
   const { modelId, modelVersionId, username, userId, reactions, postId: filterPostId } = filters;
   const postId = queryPostId ?? filterPostId;
@@ -302,9 +307,14 @@ export function ImageDetailProvider({
 
   const navigate = (id: number, textId?: number) => {
     lastNavigatedIdRef.current = id;
-    const { [TEXT_SLIDE_PARAM]: _text, ...query } = browserRouter.query;
+    // A link into the comments named the image it opened on, not the ones stepped to.
+    const { [TEXT_SLIDE_PARAM]: _text, comments: _comments, ...query } = browserRouter.query;
     const [, queryString] = browserRouter.asPath.split('?');
-    const { [TEXT_SLIDE_PARAM]: _asText, ...asQuery } = QS.parse(queryString) as any;
+    const {
+      [TEXT_SLIDE_PARAM]: _asText,
+      comments: _asComments,
+      ...asQuery
+    } = QS.parse(queryString) as any;
     browserRouter.replace(
       { query: { ...query, imageId: id, ...(textId ? { [TEXT_SLIDE_PARAM]: textId } : {}) } },
       {
@@ -372,6 +382,7 @@ export function ImageDetailProvider({
         collection,
         hideReactions,
         highlight: parseNumericString(browserRouter.query.highlight),
+        comments,
       }}
     >
       {/* Remounted once when a song's creator songs replace it alone, so the carousel starts at its

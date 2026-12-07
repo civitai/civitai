@@ -100,20 +100,22 @@ vi.mock('~/components/Collections/collection.utils', async (o) => ({
 }));
 
 function Shown() {
-  const { items, index } = useImageDetailContext();
+  const { items, index, active, comments } = useImageDetailContext();
   const ids = items.map((item) => (item.type === 'image' ? item.image.id : `text-${item.text.id}`));
   return (
     <>
       <output data-testid="items">{ids.join(',')}</output>
       <output data-testid="current">{String(ids[index])}</output>
+      <output data-testid="opened">{`active=${active} comments=${comments}`}</output>
     </>
   );
 }
 
-function renderReloaded(imageId: number) {
+function renderReloaded(imageId: number, extra: Record<string, string> = {}) {
+  const search = new URLSearchParams(extra).toString();
   Object.assign(Router, {
-    query: { imageId: String(imageId) },
-    asPath: `/images/${imageId}`,
+    query: { imageId: String(imageId), ...extra },
+    asPath: `/images/${imageId}${search ? `?${search}` : ''}`,
     pathname: '/images/[imageId]',
   });
   return renderWithProviders(
@@ -155,5 +157,21 @@ describe('a detail with no feed behind it', () => {
     await renderReloaded(302);
     await expect.element(page.getByTestId('items')).toHaveTextContent(/^302$/);
     expect(state.feedInputs.filter((f) => f.enabled !== false)).toEqual([]);
+  });
+});
+
+describe('a link to the comments', () => {
+  test('opens the info sheet and tells the detail to land on the Discussion', async () => {
+    state.type = 'image';
+    await renderReloaded(302, { comments: '1' });
+    await expect.element(page.getByTestId('opened')).toHaveTextContent('active=true comments=true');
+  });
+
+  test('without one, the sheet stays down', async () => {
+    state.type = 'image';
+    await renderReloaded(302);
+    await expect
+      .element(page.getByTestId('opened'))
+      .toHaveTextContent('active=false comments=false');
   });
 });
