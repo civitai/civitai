@@ -42,7 +42,9 @@ func (s *Server) ServeRemixVisibilityHTTP(w http.ResponseWriter, r *http.Request
 // getRemixGalleryVisibility), or returns a fallback.
 //
 // Served: signed out, and a signed-in session that is neither a moderator, an API key's user nor banned,
-// and is not the host's owner (remixgallery.ServeVisibility hands that view back). Handed back:
+// and is not the host's owner (remixgallery.ServeVisibility hands that view back), on a host the router's
+// host check admits (ServeVisibility runs it first, with the request's domain cap; a host it cannot show
+// is admitted is `remix-visibility-host-not-visible`, and Node answers it). Handed back:
 // `verified-bot`, `remix-gallery-moderator`, `remix-gallery-api-key`, `remix-gallery-banned`, and
 // `remix-gallery-unconfigured` without the primary reads.
 //
@@ -84,10 +86,16 @@ func (s *Server) computeRemixVisibility(ctx context.Context, r *http.Request) (*
 	}
 	color := s.Hosts.ColorOf(r.Host)
 	domainCap := browsing.DomainCap(user != nil, browsing.CanViewNsfw(color, regionMatches(s.RegionRules, r), false))
+	// The host check's media cap (requestDomainBrowsingLevelCap): a request with no Host is held to PG.
+	mediaCap := domainCap
+	if r.Host == "" {
+		mediaCap = browsing.PublicLevels
+	}
 	v, err := remixgallery.ServeVisibility(ctx, s.RemixGallery, remixgallery.VisibilityRequest{
 		Input:    in,
 		Level:    in.VisibilityLevel(domainCap, color == "green"),
 		ViewerID: viewerID,
+		Cap:      mediaCap,
 	})
 	if err != nil {
 		return nil, err

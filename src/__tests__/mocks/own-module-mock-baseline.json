@@ -30,6 +30,7 @@
   "src/__tests__/pages/api/download/split-query-repair.test.ts": 5,
   "src/__tests__/pages/api/download/training-data-blocklist.test.ts": 2,
   "src/__tests__/pages/api/download/training-data-host.test.ts": 5,
+  "src/__tests__/pages/api/download/user-transactions-budget.test.ts": 1,
   "src/__tests__/pages/api/download/vault-blocklist.test.ts": 4,
   "src/__tests__/pages/api/download/vault-failed-scan.test.ts": 5,
   "src/__tests__/pages/api/download/vault-takedown.test.ts": 4,

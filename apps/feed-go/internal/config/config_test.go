@@ -556,6 +556,40 @@ func TestLoadServeGenerationDataDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP is off unless set to a true value (DESIGN.md §36).
+func TestLoadGenerationDataResourcesLookupDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GenerationDataResourcesLookup != want {
+			t.Errorf("FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP=%q -> %v, want %v", in, c.GenerationDataResourcesLookup, want)
+		}
+	}
+}
+
+// FEED_GO_GENERATION_DATA_COMFY is off unless set to a true value (DESIGN.md §36).
+func TestLoadGenerationDataComfyDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GENERATION_DATA_COMFY", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GenerationDataComfy != want {
+			t.Errorf("FEED_GO_GENERATION_DATA_COMFY=%q -> %v, want %v", in, c.GenerationDataComfy, want)
+		}
+	}
+}
+
 // FEED_GO_SERVE_ACTIVE_SALES is off unless set to a true value (DESIGN.md §28).
 func TestLoadServeActiveSalesDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {

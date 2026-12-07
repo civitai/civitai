@@ -171,6 +171,17 @@ type Config struct {
 	// `image.getGenerationData` on the public route (DESIGN.md §36). Off, every request there is the
 	// `generation-data-off` fallback, proxied to the Node app unchanged.
 	ServeGenerationData bool
+	// GenerationDataResourcesLookup is FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP (default off): with
+	// ServeGenerationData, look an image-resources miss up on the replica as imageResourcesCache's
+	// lookupFn does (hydrate.ImageResourceLookup: only while image-resource-use-write reads off, for a
+	// miss Node would write back and an image with no lag flag; nothing written back). It reads that
+	// flag from FLIPT_URL; without one every miss stays handed back. Off, every miss is the
+	// `generation-data-resources-miss` hand-back, as before.
+	GenerationDataResourcesLookup bool
+	// GenerationDataComfy is FEED_GO_GENERATION_DATA_COMFY (default off): with ServeGenerationData,
+	// answer an image whose meta carries ComfyUI meta (`comfy`) as imageMetaOutput reads it
+	// (generationdata.Deps.Comfy). Off, it is the `generation-data-comfy` hand-back, as before.
+	GenerationDataComfy bool
 	// ServePlacementSpace is FEED_GO_SERVE_PLACEMENT_SPACE (default off): compute `placement.getSpace` on
 	// the public route (DESIGN.md §32). Off, every request there is the `placement-space-off` fallback,
 	// proxied to the Node app unchanged.
@@ -1012,6 +1023,8 @@ func Load() (*Config, error) {
 		ServeEngagedModels:               boolEnv("FEED_GO_SERVE_ENGAGED_MODELS", false),
 		ServeDonationGoal:                boolEnv("FEED_GO_SERVE_DONATION_GOAL", false),
 		ServeGenerationData:              boolEnv("FEED_GO_SERVE_GENERATION_DATA", false),
+		GenerationDataResourcesLookup:    boolEnv("FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP", false),
+		GenerationDataComfy:              boolEnv("FEED_GO_GENERATION_DATA_COMFY", false),
 		ServePlacementSpace:              boolEnv("FEED_GO_SERVE_PLACEMENT_SPACE", false),
 		ServeCheckNotifications:          boolEnv("FEED_GO_SERVE_CHECK_NOTIFICATIONS", false),
 		NotificationsEndpoint:            os.Getenv("NOTIFICATIONS_ENDPOINT"),

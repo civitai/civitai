@@ -13,8 +13,9 @@
 //     ownerSeesHeld: true, music: false }` (every fixture's viewer holds no `music` flag: canSeeSongs
 //     reads it from the user's feature flags, which the app test cannot set without mocking a module
 //     of its own; the statement with the flag on is held by comment-section-route and votable-tags), amIBlockedByUser over the blocked-by list, viewerCanSeeImageMedia
-//     (no block, the owner or a rating within the domain cap), imageResourcesCache's read (an entry or a
-//     notFound marker), imageMetaOutput's parse for the values the fixtures hold, servedModelFace and
+//     (no block, the owner or a rating within the domain cap), imageResourcesCache's read (an entry, a
+//     notFound marker, or a miss its lookupFn answers from the replica with imageResourcesQuery's
+//     text), imageMetaOutput's parse for the values the fixtures hold, servedModelFace and
 //     withServedModelNames, and the rest of getImageGenerationData (the clipSkip fold, removeEmpty, the
 //     process rule, the resource strengths, the tools and techniques, the remix fields).
 //
@@ -189,6 +190,47 @@ function facesStatement(ids) {
     .compile();
   return { sql: q.sql, args: [...q.parameters] };
 }
+// imageResourcesCache's lookupFn on a miss (src/server/redis/caches.ts), image-resource-use-write off and
+// no lag flag: dbRead.$queryRaw(imageResourcesQuery([id])) (src/server/redis/image-resources.sql.ts), its
+// Prisma.sql text for one id. Node then writes the entry back; feed-go reads the replica with its own text
+// of the same query (hydrate's sqlImageResources, pinned to this one by
+// src/server/redis/__tests__/image-resources.sql.behavior.test.ts) and writes nothing.
+function resourcesStatement(id) {
+  const sql = `
+    SELECT
+      ir."imageId",
+      ir."modelVersionId",
+      ir.strength,
+      ir.detected,
+      m.id as "modelId",
+      m.name as "modelName",
+      m.type as "modelType",
+      mv.name as "versionName",
+      mv."baseModel",
+      m.poi,
+      m.minor
+    FROM "ImageResourceNew" ir
+    JOIN "ModelVersion" mv ON ir."modelVersionId" = mv.id
+    JOIN "Model" m ON mv."modelId" = m.id
+    WHERE ir."imageId" IN ($1)
+    ORDER BY ir."imageId", ir."modelVersionId"
+  `;
+  return { sql, args: [id] };
+}
+const RESOURCES_COLUMNS = [
+  'imageId',
+  'modelVersionId',
+  'strength',
+  'detected',
+  'modelId',
+  'modelName',
+  'modelType',
+  'versionName',
+  'baseModel',
+  'poi',
+  'minor',
+];
+
 const FACES_COLUMNS = [
   'id',
   'name',
@@ -230,7 +272,7 @@ const SHAPE = [
   ['unmatchedResources', 'objects', ['type', 'name', 'hash']],
   ['clipSkip', 'number'],
   ['Clip skip', 'number'],
-  ['comfy', 'never'],
+  ['comfy', 'comfy'],
   ['external', 'never'],
   ['effects', 'record'],
   ['engine', 'string'],
@@ -270,6 +312,35 @@ function readShape(key, kind, fields, v) {
       });
     case 'strings':
       return Array.isArray(v) && v.every((s) => typeof s === 'string') ? [...v] : fail();
+    case 'comfy': {
+      // z.preprocess (a string: the first `"workflow": undefined` and the first `[NaN]` replaced, then
+      // JSON.parse), then comfyMetaSchema.optional(): z.object({ prompt: z.looseObject({}), workflow:
+      // z.looseObject({ nodes: z.looseObject({}).array().optional() }) }).partial(), stripping other keys.
+      let c = v;
+      if (typeof c === 'string') {
+        let r = c.replace('"workflow": undefined', '"workflow": {}');
+        r = r.replace('[NaN]', '[]');
+        c = JSON.parse(r); // every fixture's string parses
+      }
+      const isObj = (o) => o && typeof o === 'object' && !Array.isArray(o);
+      if (!isObj(c)) fail();
+      const out = {};
+      if ('prompt' in c) {
+        if (!isObj(c.prompt)) fail();
+        out.prompt = { ...c.prompt };
+      }
+      if ('workflow' in c) {
+        if (!isObj(c.workflow)) fail();
+        const wf = {};
+        if ('nodes' in c.workflow) {
+          if (!Array.isArray(c.workflow.nodes) || !c.workflow.nodes.every(isObj)) fail();
+          wf.nodes = c.workflow.nodes.map((n) => ({ ...n }));
+        }
+        for (const k in c.workflow) if (k !== 'nodes') wf[k] = c.workflow[k];
+        out.workflow = wf;
+      }
+      return out;
+    }
     case 'extra': {
       if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
       const out = {};
@@ -631,6 +702,154 @@ const fixtures = [
     techniques: [],
   },
   {
+    // An image-resources miss (no key): Node looks the image's resources up on the replica (the flag
+    // off, no lag flag) and answers from the rows, in their order (by model version). A LoRA (strength
+    // 45 -> 0.45) and a checkpoint; the faces are read and rename the checkpoint for an SFW viewer.
+    name: 'resources-miss-lookup',
+    imageId: 5310009,
+    owner: 9111,
+    nsfwLevel: 1,
+    viewer: SFW_ONLY,
+    canViewNsfw: true,
+    music: false,
+    blockedBy: [9112],
+    meta: { prompt: 'a red fox in snow', steps: 25, cfgScale: 5, sampler: 'Euler a' },
+    generationProcess: 'txt2img',
+    type: 'image',
+    hideMeta: false,
+    cache: null,
+    lookup: [
+      res(5310009, 61031, 51031, 'Fox Style', 'LORA', 'v4', { strength: 45, detected: true }),
+      res(5310009, 61032, 51032, 'Base Real', 'Checkpoint', 'v2', { baseModel: 'Pony' }),
+    ],
+    faces: [face(51032, 'Base Real', 'Checkpoint', { sfwName: 'Base Real .com' })],
+    tools: [],
+    techniques: [technique(403, 'txt2img', 'base pass')],
+  },
+  {
+    // An image-resources miss the lookup finds no row for: no resources (Node caches a notFound
+    // marker), so no faces read. The viewer's own image.
+    name: 'resources-miss-no-rows',
+    imageId: 5310010,
+    owner: VIEWER,
+    nsfwLevel: 4,
+    viewer: MATURE,
+    canViewNsfw: true,
+    music: false,
+    blockedBy: null,
+    meta: { prompt: 'abstract shapes', seed: 42 },
+    generationProcess: null,
+    type: 'image',
+    hideMeta: false,
+    cache: null,
+    lookup: [],
+    faces: null,
+    tools: [tool(304, 'Blender', 3)],
+    techniques: [],
+  },
+  {
+    // ComfyUI meta stored as a string (FEED_GO_GENERATION_DATA_COMFY on): zod's preprocess parses it and
+    // comfyMetaSchema keeps prompt and workflow only (an unknown top-level key stripped). The prompt's
+    // node ids come in JS order (array-index keys ascending); the workflow puts its nodes first, then
+    // its other keys with an array-index key ahead of them. A non-empty controlNets list makes the
+    // process 'comfy + ControlNet' (no engine), whatever the generationProcess column says.
+    name: 'comfy-string-controlnet',
+    imageId: 5310011,
+    owner: 9113,
+    nsfwLevel: 1,
+    viewer: MATURE,
+    canViewNsfw: true,
+    music: false,
+    blockedBy: [],
+    meta: {
+      prompt: 'a castle on a hill, comfy',
+      negativePrompt: 'lowres',
+      steps: 28,
+      cfgScale: 6.5,
+      sampler: 'euler',
+      seed: 99,
+      controlNets: ['canny'],
+      comfy: JSON.stringify({
+        prompt: {
+          10: { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'sdxl.safetensors' } },
+          3: {
+            class_type: 'KSampler',
+            inputs: { seed: 99, steps: 28, cfg: 6.5, model: ['10', 0] },
+          },
+          4: { class_type: 'SaveImage', inputs: { images: ['3', 0] } },
+        },
+        workflow: {
+          last_node_id: 10,
+          nodes: [
+            { id: 3, type: 'KSampler', pos: [400, 200], widgets_values: [99, 'fixed', 28] },
+            { id: 10, type: 'CheckpointLoaderSimple', size: { 0: 315, 1: 98 } },
+          ],
+          links: [[1, 10, 0, 3, 0, 'MODEL']],
+          5: 'an index key',
+          version: 0.4,
+        },
+        extra_pnginfo: 'stripped by the schema',
+      }),
+    },
+    generationProcess: 'txt2img',
+    type: 'image',
+    hideMeta: false,
+    cache: entry(5310011, [res(5310011, 61041, 51041, 'Castle XL', 'Checkpoint', 'v1')]),
+    faces: [],
+    tools: [],
+    techniques: [],
+  },
+  {
+    // A ComfyUI string carrying `"workflow": undefined` and `[NaN]`: the preprocess replaces the first
+    // of each before JSON.parse. No controlNets and no engine: the process is 'comfy'.
+    name: 'comfy-workflow-undefined-nan',
+    imageId: 5310012,
+    owner: VIEWER,
+    nsfwLevel: 1,
+    viewer: SFW_ONLY,
+    canViewNsfw: false,
+    music: false,
+    blockedBy: null,
+    meta: {
+      prompt: 'river at dawn',
+      steps: 12,
+      comfy:
+        '{"prompt": {"7": {"class_type": "EmptyLatentImage", "inputs": {"width": 512, "batch": [NaN]}}}, "workflow": undefined}',
+    },
+    generationProcess: 'img2img',
+    type: 'image',
+    hideMeta: false,
+    cache: notFound(5310012),
+    faces: null,
+    tools: [],
+    techniques: [],
+  },
+  {
+    // ComfyUI meta stored as an object (no preprocess) with only a prompt, and an engine with a type:
+    // the process is the meta's type, not 'comfy'.
+    name: 'comfy-object-engine',
+    imageId: 5310013,
+    owner: 9114,
+    nsfwLevel: 2,
+    viewer: MATURE,
+    canViewNsfw: true,
+    music: false,
+    blockedBy: [9115],
+    meta: {
+      prompt: 'stained glass fox',
+      engine: 'comfyui',
+      type: 'txt2img',
+      comfy: { prompt: { 2: { class_type: 'VAEDecode', inputs: {} } } },
+    },
+    generationProcess: null,
+    type: 'image',
+    hideMeta: false,
+    cache: notFound(5310013),
+    faces: null,
+    tools: [tool(305, 'ComfyUI', 1)],
+    techniques: [],
+  },
+  {
     // Not visible (the statement returns no row): NOT_FOUND, nothing else read.
     name: 'not-visible',
     imageId: 5310007,
@@ -719,7 +938,24 @@ for (const spec of fixtures) {
         ],
       ],
     });
-    let resources = spec.cache.notFound ? [] : spec.cache.resources;
+    let resources;
+    if (spec.cache) {
+      if (spec.lookup) throw new Error(`${spec.name}: a cached entry and lookup rows`);
+      resources = spec.cache.notFound ? [] : spec.cache.resources;
+    } else {
+      // A miss: the lookup's rows are the resources, in row order.
+      if (!spec.lookup) throw new Error(`${spec.name}: a miss without lookup rows`);
+      const st = resourcesStatement(spec.imageId);
+      statements.push({
+        name: 'resources',
+        sql: st.sql,
+        args: st.args,
+        columns: RESOURCES_COLUMNS,
+        json: [],
+        rows: spec.lookup.map((r) => RESOURCES_COLUMNS.map((c) => r[c])),
+      });
+      resources = spec.lookup;
+    }
     if (resources.length) {
       if (!spec.faces) throw new Error(`${spec.name}: resources without face rows`);
       const ids = [...new Set(resources.map((r) => r.modelId))];

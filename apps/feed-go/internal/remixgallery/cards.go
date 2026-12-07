@@ -59,6 +59,9 @@ type Deps struct {
 	// Primary answers the statements Node sends to the primary (the visibility's target, space and
 	// subscription reads); nil hands the visibility back.
 	Primary Querier
+	// BlockedBy reads a signed-in viewer's blocked-by list for the visibility's host check (nil: every
+	// signed-in visibility call on another user's host is handed back, `remix-visibility-prefs-miss`).
+	BlockedBy BlockedBy
 	// Now stamps a written entry's cachedAt (nil: clock.Now).
 	Now func() time.Time
 }

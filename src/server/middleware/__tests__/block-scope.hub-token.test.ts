@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import '~/__tests__/setup';
 import type { NextApiRequest, NextApiResponse } from 'next';
@@ -33,6 +33,19 @@ vi.mock('~/server/services/blocks/dev-tunnel.service', async (importOriginal) =>
   getActiveDevTunnel: (...a: unknown[]) => tunnelMock(...a),
 }));
 
+// server-domain reads these at module load. civitai.red is both a blue alias and red, as
+// in production, so the real resolver first-matches blue for it.
+const savedDomainEnv = vi.hoisted(() => {
+  const env = {
+    SERVER_DOMAIN_GREEN: 'civitai.green',
+    SERVER_DOMAIN_BLUE: 'civitai.com',
+    SERVER_DOMAIN_BLUE_ALIASES: 'civitai.red',
+    SERVER_DOMAIN_RED: 'civitai.red',
+  };
+  const saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, env);
+  return saved;
+});
 import { dbMock } from '~/__tests__/mocks';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import { withBlockScope, type BlockScopedNextApiRequest } from '../block-scope.middleware';
@@ -40,6 +53,11 @@ import { BlockTokenService } from '~/server/services/block-token.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { FORCED_SFW_CEILING } from '~/server/services/blocks/dev-scoped-mint.service';
 import { oauthScopeBitsFor } from '~/server/services/blocks/block-oauth-scope';
+import { getRequestDomainColor } from '~/server/utils/server-domain';
+import {
+  allBrowsingLevelsFlag,
+  sfwBrowsingLevelsFlag,
+} from '~/shared/constants/browsingLevel.constants';
 
 const USER_ID = 42;
 const CLIENT_ID = 'app_hub';
@@ -78,7 +96,7 @@ function makeRes() {
   return res as unknown as NextApiResponse & { statusCode: number; body: unknown };
 }
 
-async function drive(bearer: string) {
+async function drive(bearer: string, host?: string) {
   let seen: BlockScopedNextApiRequest['blockClaims'];
   const handler = vi.fn(async (req: NextApiRequest, res: NextApiResponse) => {
     seen = (req as BlockScopedNextApiRequest).blockClaims;
@@ -87,7 +105,7 @@ async function drive(bearer: string) {
   const route = withBlockScope(handler as never, { endpoint: 'me', requiredScope: SCOPE });
   const req = {
     method: 'GET',
-    headers: { authorization: `Bearer ${bearer}` },
+    headers: { authorization: `Bearer ${bearer}`, ...(host ? { host } : {}) },
     query: {},
     url: '/api/v1/blocks/me',
     socket: { remoteAddress: '127.0.0.1' },
@@ -96,6 +114,13 @@ async function drive(bearer: string) {
   await route(req, res);
   return { handler, res, claims: seen };
 }
+
+afterAll(() => {
+  for (const [k, v] of Object.entries(savedDomainEnv)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -144,6 +169,32 @@ describe('withBlockScope with a hub-issued OAuth token', () => {
     expect(dbMock.dbRead.appBlock.findFirst.mock.calls[0][0].where).toEqual({
       appId: CLIENT_ID,
       status: 'approved',
+    });
+  });
+
+  describe('domain claim', () => {
+    beforeEach(() => {
+      sessionMock.mockResolvedValue({
+        user: { id: USER_ID },
+        apiKeyId: 99,
+        subject: { type: 'oauth', id: CLIENT_ID },
+      });
+    });
+
+    it('🔴 civitai.red carries domain "red" though getRequestDomainColor reads it as blue', async () => {
+      expect(getRequestDomainColor({ headers: { host: 'civitai.red' } })).toBe('blue');
+      const { claims } = await drive('civ_oauth_access_token', 'civitai.red');
+      expect(claims).toMatchObject({ domain: 'red', maxBrowsingLevel: allBrowsingLevelsFlag });
+    });
+
+    it('civitai.com keeps domain "blue" and the SFW ceiling', async () => {
+      const { claims } = await drive('civ_oauth_access_token', 'civitai.com');
+      expect(claims).toMatchObject({ domain: 'blue', maxBrowsingLevel: sfwBrowsingLevelsFlag });
+    });
+
+    it('civitai.green keeps domain "green" and the SFW ceiling', async () => {
+      const { claims } = await drive('civ_oauth_access_token', 'civitai.green');
+      expect(claims).toMatchObject({ domain: 'green', maxBrowsingLevel: sfwBrowsingLevelsFlag });
     });
   });
 

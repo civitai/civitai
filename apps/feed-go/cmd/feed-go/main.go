@@ -417,8 +417,13 @@ func imageResourcesSwitch(read func(ctx context.Context) (bool, error)) *flipt.S
 // image-resources miss falls back, as before. Failures are logged at most once a minute, the
 // staleness once per outage; a flag unread past imageResourcesFlagMaxStale (1 minute) is not off, so
 // the misses fall back again.
+//
+// FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP reads the same flag for image.getGenerationData's misses
+// (generationDataResources): with it on the switch is started even without c or
+// FEED_GO_COMPUTE_IMAGE_RESOURCES_MISS, and c's question is still answered only with that switch on.
 func attachImageResourcesSwitch(ctx context.Context, cfg *config.Config, c *hydrate.MissCompute, log *slog.Logger) (*flipt.Switch, error) {
-	if c == nil || cfg.FliptURL == "" || !cfg.ComputeImageResourcesMiss {
+	compute := c != nil && cfg.ComputeImageResourcesMiss
+	if cfg.FliptURL == "" || (!compute && !cfg.GenerationDataResourcesLookup) {
 		return nil, nil
 	}
 	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment})
@@ -437,9 +442,21 @@ func attachImageResourcesSwitch(ctx context.Context, cfg *config.Config, c *hydr
 		log.Error("flag unread past its staleness bound; image-resources misses fall back", "flag", hydrate.ImageResourceUseWriteFlag,
 			"since_last_good", age.Round(time.Second).String())
 	}
-	c.ImageResourcesFromReplica = sw.Off
+	if compute {
+		c.ImageResourcesFromReplica = sw.Off
+	}
 	sw.Start(ctx)
 	return sw, nil
+}
+
+// generationDataResources is image.getGenerationData's image-resources miss lookup: nil (every miss
+// handed back) unless FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP is on and the use-write flag is read
+// (sw, from attachImageResourcesSwitch).
+func generationDataResources(cfg *config.Config, sources *hydrate.Sources, sw *flipt.Switch) generationdata.ResourcesLookup {
+	if !cfg.GenerationDataResourcesLookup || sw == nil || sources == nil {
+		return nil
+	}
+	return &hydrate.ImageResourceLookup{Sources: sources, FromReplica: sw.Off}
 }
 
 // personalHotLeadTimeout bounds one personal-hot-lead read on the request path: past it the page
@@ -746,7 +763,10 @@ func run(log *slog.Logger) error {
 		log.Error("flag not read; image-resources misses fall back", "flag", hydrate.ImageResourceUseWriteFlag, "err", err)
 	}
 	log.Info("image-resources misses", "FEED_GO_COMPUTE_IMAGE_RESOURCES_MISS", cfg.ComputeImageResourcesMiss,
-		"computed_while_flag_off", resourcesSwitch != nil, "flag", hydrate.ImageResourceUseWriteFlag)
+		"FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP", cfg.GenerationDataResourcesLookup,
+		"computed_while_flag_off", sources.Compute != nil && sources.Compute.ImageResourcesFromReplica != nil,
+		"generation_data_looked_up_while_flag_off", resourcesSwitch != nil && cfg.GenerationDataResourcesLookup,
+		"flag", hydrate.ImageResourceUseWriteFlag)
 	log.Info("dedicated metrics clickhouse", "configured", sources.Compute != nil && sources.Compute.MetricsClickHouse != nil,
 		"flag_read", metricsSwitch != nil, "CLICKHOUSE_METRICS_REQUEST_TIMEOUT_MS", cfg.MetricsClickHouseRequestTimeout.Milliseconds())
 	// Under the env names, so a value that disagrees with the Node side's flag (frame-cache-negative)
@@ -1307,6 +1327,8 @@ func run(log *slog.Logger) error {
 			Primary: remixPrimary,
 			Hosts:   packed,
 			Hidden:  &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
+			// The visibility's host check reads the viewer's blocked-by list (amIBlockedByUser).
+			BlockedBy: &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 			// FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK: a looked-up miss written back as Node writes it.
 			HostsWriter: remixHostsWriter(cfg, cache),
 		},
@@ -1378,13 +1400,16 @@ func run(log *slog.Logger) error {
 		DonationGoal:      &donationgoal.Deps{Cache: packed, Replica: pool},
 		ServeDonationGoal: cfg.ServeDonationGoal,
 		// image.getGenerationData runs the image's visibility statement and reads the viewer's blocked-by
-		// list, the image-resources cache (a miss is handed back), the generation fields and, where a model
-		// is served by its other face, the models' faces; it writes nothing.
+		// list, the image-resources cache (a miss is looked up on the replica with
+		// FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP, else handed back), the generation fields and, where a
+		// model is served by its other face, the models' faces; it writes nothing.
 		GenerationDataRoute: &generationdata.Deps{
-			Cache:   packed,
-			Replica: pool,
-			Prefs:   &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
-			Observe: metrics.ObserveGenerationDataResourcesCache,
+			Cache:     packed,
+			Replica:   pool,
+			Resources: generationDataResources(cfg, sources, resourcesSwitch),
+			Comfy:     cfg.GenerationDataComfy,
+			Prefs:     &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
+			Observe:   metrics.ObserveGenerationDataResourcesCache,
 		},
 		ServeGenerationData: cfg.ServeGenerationData,
 		// placement.getSpace reads the target, the space rows and the owner's subscriptions on the
@@ -1699,7 +1724,8 @@ func run(log *slog.Logger) error {
 	log.Info("public tag.getVotableTags", "FEED_GO_SERVE_VOTABLE_TAGS", cfg.ServeVotableTags, "flag_read", music != nil)
 	log.Info("public user.getEngagedModelsByIds", "FEED_GO_SERVE_ENGAGED_MODELS", cfg.ServeEngagedModels)
 	log.Info("public modelVersion.donationGoal", "FEED_GO_SERVE_DONATION_GOAL", cfg.ServeDonationGoal)
-	log.Info("public image.getGenerationData", "FEED_GO_SERVE_GENERATION_DATA", cfg.ServeGenerationData, "flag_read", music != nil)
+	log.Info("public image.getGenerationData", "FEED_GO_SERVE_GENERATION_DATA", cfg.ServeGenerationData, "flag_read", music != nil,
+		"FEED_GO_GENERATION_DATA_COMFY", cfg.GenerationDataComfy)
 	log.Info("public placement.getSpace", "FEED_GO_SERVE_PLACEMENT_SPACE", cfg.ServePlacementSpace,
 		"read-cache flag read", spaceReadCache != nil)
 	log.Info("public user.checkNotifications", "FEED_GO_SERVE_CHECK_NOTIFICATIONS", cfg.ServeCheckNotifications,

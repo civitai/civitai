@@ -7,6 +7,7 @@ import {
   GIFT_MINT_MAX_PER_CALL,
 } from '~/server/services/model-version-gift.constants';
 import { resetUsageLimitConfigCache } from '~/server/services/usage-limit-config.service';
+import { rateLimitMetaOf } from '~/server/utils/rate-limit-error';
 
 const { mockGetPaidAccess, mockBustOrchestrator } = vi.hoisted(() => ({
   mockGetPaidAccess: vi.fn(),
@@ -272,6 +273,33 @@ describe('claimGift', () => {
     redisMock.redis.incrBy.mockResolvedValue(11);
     await expect(claimGift({ user: { id: CLAIMER }, code })).rejects.toThrow('Too many attempts');
     expect(dbMock.dbWrite.modelVersionGiftLink.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('refuses at the limit the usage-limits row sets, naming it with its counts', async () => {
+    seed();
+    redisMock.redis.incrBy.mockResolvedValue(4);
+    // The code default (10 a minute) admits a 4th attempt.
+    const admitted = await claimGift({ user: { id: CLAIMER }, code }).catch((e: unknown) => e);
+    expect(rateLimitMetaOf(admitted)).toBeUndefined();
+
+    resetUsageLimitConfigCache();
+    dbMock.dbRead.keyValue.findUnique.mockResolvedValue({
+      value: { version: 1, limits: { 'gifts.version-claims': { base: 3 } } },
+    } as never);
+    try {
+      const error = await claimGift({ user: { id: CLAIMER }, code }).catch((e: unknown) => e);
+      expect(error).toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+      expect(rateLimitMetaOf(error)).toMatchObject({
+        id: 'gifts.version-claims',
+        limit: 3,
+        used: 3,
+        windowSeconds: 60,
+        retryAfterSeconds: 60,
+      });
+    } finally {
+      resetUsageLimitConfigCache();
+      dbMock.dbRead.keyValue.findUnique.mockResolvedValue(null);
+    }
   });
 
   it('refuses a code minted by a previous owner after the model was transferred', async () => {
