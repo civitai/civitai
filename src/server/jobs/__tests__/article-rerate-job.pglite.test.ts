@@ -143,6 +143,10 @@ const queued = async () =>
       `SELECT "entityId" FROM "JobQueue" WHERE type = 'UpdateArticleImages' ORDER BY 1`
     )
   ).rows.map((row) => row.entityId);
+/** The lift's write: the recorded columns back, the marker dropped. */
+const liftHide = (id: number, level: number) =>
+  h.pg.exec(`UPDATE "Image" SET ingestion = 'Scanned', "nsfwLevel" = ${level}, "blockedFor" = NULL,
+    metadata = metadata - 'keptHide' WHERE id = ${id}`);
 const deleteImage = (id: number) => h.pg.exec(`DELETE FROM "Image" WHERE id = ${id}`);
 const axiomNamed = (name: string) =>
   vi.mocked(logToAxiom).mock.calls.filter(([entry]) => (entry as { name?: string }).name === name);
@@ -226,6 +230,48 @@ describe('an image deleted outside the editor', () => {
 
     // With the hidden image really deleted too, only the PG image is left.
     expect(await state()).toMatchObject({ nsfwLevel: 1, ingestion: 'Scanned' });
+  });
+
+  it('raises the rating back when a hide it was rated without is lifted', async () => {
+    await h.pg.exec(`INSERT INTO "Image" (id, "nsfwLevel", ingestion, "blockedFor", metadata)
+      VALUES (${KEPT_HIDDEN}, 32, 'Blocked', 'moderated', '{"keptHide": "h1"}')`);
+    await article({ images: [PG_IMAGE, X_IMAGE, KEPT_HIDDEN] });
+    await deleteImage(X_IMAGE);
+    await rerateQueuedArticles();
+    expect(await state()).toMatchObject({ nsfwLevel: 1 });
+
+    await liftHide(KEPT_HIDDEN, 8);
+    await rerateQueuedArticles();
+
+    expect(await state()).toMatchObject({ nsfwLevel: 8, ingestion: 'Scanned' });
+  });
+
+  it('leaves an article at the right level when a hide is lifted with no other change', async () => {
+    await h.pg.exec(`INSERT INTO "Image" (id, "nsfwLevel", ingestion, "blockedFor", metadata)
+      VALUES (${KEPT_HIDDEN}, 32, 'Blocked', 'moderated', '{"keptHide": "h1"}')`);
+    await article({ images: [PG_IMAGE, KEPT_HIDDEN], nsfwLevel: 1 });
+
+    await liftHide(KEPT_HIDDEN, 4);
+    await rerateQueuedArticles();
+
+    expect(await state()).toMatchObject({ nsfwLevel: 4, ingestion: 'Scanned' });
+  });
+
+  it('never unblocks an article when a hide is lifted', async () => {
+    await h.pg.exec(`INSERT INTO "Image" (id, "nsfwLevel", ingestion, "blockedFor", metadata)
+      VALUES (${KEPT_HIDDEN}, 32, 'Blocked', 'moderated', '{"keptHide": "h1"}'),
+        (${COVER}, 32, 'Blocked', 'moderated', '{}')`);
+    await article({
+      images: [PG_IMAGE, KEPT_HIDDEN],
+      coverId: COVER,
+      ingestion: 'Blocked',
+      nsfwLevel: 32,
+    });
+
+    await liftHide(KEPT_HIDDEN, 1);
+    await rerateQueuedArticles();
+
+    expect(await state()).toMatchObject({ ingestion: 'Blocked' });
   });
 
   it('drops the row of an article deleted before the run', async () => {

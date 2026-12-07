@@ -178,6 +178,17 @@ describe("a kept delete's hide", () => {
     expect(await queued()).toEqual([]);
   });
 
+  it('queues its articles when the hide is lifted', async () => {
+    await pg.exec(`UPDATE "Image" SET "needsReview" = 'csam' WHERE id = ${IMAGE}`);
+    await hide();
+
+    // The lift's write: the recorded columns back, the marker dropped.
+    await pg.exec(`UPDATE "Image" SET ingestion = 'Scanned', "nsfwLevel" = 8, "blockedFor" = NULL,
+      metadata = metadata - 'keptHide' WHERE id = ${IMAGE}`);
+
+    expect(await queued()).toEqual([CONNECTED, COVERED, BANNERED]);
+  });
+
   it('queues its articles like a block when the kept-hide trigger is missing (control)', async () => {
     await pg.exec(`UPDATE "Image" SET "needsReview" = 'csam' WHERE id = ${IMAGE}`);
     await pg.exec(`ALTER TABLE "Image" DISABLE TRIGGER trg_image_kept_hide_drop_marker`);

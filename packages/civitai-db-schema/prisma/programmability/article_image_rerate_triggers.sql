@@ -1,5 +1,5 @@
--- An image deleted or blocked outside the article editor queues the articles that show it for a
--- re-rate (`UpdateArticleImages`, drained by the `update-nsfw-levels` job, which never takes an
+-- An image deleted, blocked or released from a kept delete's hide outside the article editor
+-- queues the articles that show it for a re-rate (`UpdateArticleImages`, drained by the `update-nsfw-levels` job, which never takes an
 -- article out of Blocked). Applied by migration 20280109120000_article_rerate_image_triggers.
 
 -- The articles that show the image: content connections, cover and banner, the same set as
@@ -46,10 +46,19 @@ FOR EACH ROW
 EXECUTE FUNCTION queue_articles_for_deleted_image();
 
 -- Only a move onto Blocked (32): a vote, re-rate or unblock keeps the rating-only path. A kept
--- delete's hide (metadata.keptHide, set in the same write) is skipped, so lifting it needs nothing.
+-- delete's hide (metadata.keptHide, set in the same write) is skipped; its lift is queued below.
 CREATE OR REPLACE TRIGGER trg_image_block_queue_articles
 AFTER UPDATE OF "nsfwLevel" ON "Image"
 FOR EACH ROW
 WHEN (NEW."nsfwLevel" = 32 AND OLD."nsfwLevel" IS DISTINCT FROM 32
   AND NOT (COALESCE(NEW."metadata", '{}'::jsonb) ? 'keptHide'))
+EXECUTE FUNCTION queue_articles_for_blocked_image();
+
+-- A kept delete's hide lifted (the image moved off Blocked while it still carried the marker):
+-- its articles may have been rated without it, so they are re-rated with it back.
+CREATE OR REPLACE TRIGGER trg_image_lift_queue_articles
+AFTER UPDATE OF "nsfwLevel" ON "Image"
+FOR EACH ROW
+WHEN (OLD."nsfwLevel" = 32 AND NEW."nsfwLevel" IS DISTINCT FROM 32
+  AND COALESCE(OLD."metadata", '{}'::jsonb) ? 'keptHide')
 EXECUTE FUNCTION queue_articles_for_blocked_image();
