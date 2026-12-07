@@ -84,7 +84,8 @@ function presentedToken(event: { url: URL; request: Request }): Buffer {
  * The ordering decides which name a request carries when a deployment sets two variables to the SAME
  * value: the match loop below is last-match-wins. The scoped classes are last, so a shared value resolves
  * to the NARROWER scope and the general endpoints refuse it: a misconfiguration fails closed rather than
- * widening a scoped credential. It is also the order the 503 body lists them in.
+ * widening a scoped credential. It is also the order the 503 body lists them in. A MOD_CASES_READ_TOKEN
+ * value shared with any other class never reaches the loop: `acceptedTokens` drops it.
  *
  * A credential class is a variable NAME, never a value. Nothing derived from a token's bytes — not a
  * prefix, a length, or a hash — may leave this module.
@@ -221,8 +222,8 @@ export function authenticateWebhookToken(event: { url: URL; request: Request }):
   // assignment the boolean flag used to be, in the same branch, with no `break` and no `else`. Do not
   // add either.
   //
-  // No `else` also means LAST MATCH WINS: a deployment holding the same value in both variables
-  // attributes to the LAST class, MOD_CASES_TOKEN. One shared value is indistinguishable on the wire,
+  // No `else` also means LAST MATCH WINS: a deployment holding the same value in two variables
+  // attributes to the later, narrower class. One shared value is indistinguishable on the wire,
   // and resolving it to the narrower scope fails closed (the general endpoints then refuse it).
   let matched: AcceptedCredential | null = null;
   for (const candidate of accepted) {
