@@ -1,3 +1,4 @@
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import { createOrchestratorClient } from '~/server/services/orchestrator/client';
 import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import { Upload } from '@aws-sdk/lib-storage';
@@ -66,6 +67,7 @@ export const STUDIO_DATASET_MAX_ATTEMPTS = 3;
 export const DATASET_UNAVAILABLE_REASONS = {
   noBlobDataset: 'run has no blob dataset',
   workflowGone: 'workflow no longer exists',
+  notStudioModel: 'not a Training Studio model',
 } as const;
 export const failedReason = (message: string) => `failed: ${message}`;
 const BLOB_FETCH_TIMEOUT_MS = 2 * 60 * 1000;
@@ -410,10 +412,11 @@ const CLASSIC_SOURCE_SELECT = {
   deletedAt: true,
   metadata: true,
   modelVersionId: true,
-  modelVersion: { select: { model: { select: { userId: true } } } },
+  modelVersion: { select: { flags: true, model: { select: { userId: true } } } },
 } satisfies Prisma.ModelFileSelect;
 
-/** Only the owner's own live zip, and only when it records this run. */
+/** Only the owner's own live zip, only when it records this run, and never a weights-locked
+ *  version's: a copy would carry it out under a key the lock doesn't know. */
 async function toClassicDatasetFile(
   source: Prisma.ModelFileGetPayload<{ select: typeof CLASSIC_SOURCE_SELECT }> | null,
   workflowId: string,
@@ -432,6 +435,7 @@ async function toClassicDatasetFile(
     source.dataPurged ||
     source.deletedAt ||
     source.modelVersion.model.userId !== userId ||
+    isWeightsLocked(source.modelVersion.flags) ||
     metadata.trainingResults?.workflowId !== workflowId
   )
     return null;
@@ -579,7 +583,7 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
   };
 
   const workflowId = studioRunOfVersion(file.modelVersion.meta, model.meta);
-  if (!workflowId) return markUnavailable('not a Training Studio model');
+  if (!workflowId) return markUnavailable(DATASET_UNAVAILABLE_REASONS.notStudioModel);
 
   // A banned or deleted owner cannot be minted a token, so their run is read with the service token.
   const ownerClosed = !!(model.user.bannedAt || model.user.deletedAt);

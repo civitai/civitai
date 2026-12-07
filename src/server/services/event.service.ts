@@ -81,7 +81,7 @@ import {
   SHOWCASE_SETTING,
 } from '~/server/events/showcase-hat';
 import { bustUserCreator } from '~/server/services/user-creator.service';
-import { ornamentCosmeticSql } from '~/server/events/tree-farm/ornament-row';
+import { stickerOrnamentSql } from '~/server/events/tree-farm/ornament-row';
 import { SHOWCASE_ORNAMENT_EVENT } from '~/shared/constants/showcase-hat.constants';
 import { isDefined } from '~/utils/type-guards';
 
@@ -1085,7 +1085,7 @@ export async function setRosterOptIn({
 async function ownsShowcaseCosmetic(userId: number, event: string, cosmeticId: number) {
   const kind =
     event === SHOWCASE_ORNAMENT_EVENT
-      ? Prisma.sql`c.type = 'Sticker'::"CosmeticType" AND ${ornamentCosmeticSql()}`
+      ? stickerOrnamentSql()
       : Prisma.sql`c.type = 'ContentDecoration'::"CosmeticType" AND c.data ->> 'event' = ${event}`;
   const rows = await dbWrite.$queryRaw<{ ok: number }[]>`
     SELECT 1 AS ok

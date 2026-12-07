@@ -22,19 +22,21 @@ var testNow = time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
 
 // modelColumns is the page query's select list, in scan order.
 var modelColumns = []string{"id", "name", "sfwName", "coverImageId", "sfwCoverImageId", "type", "minor", "sfwOnly", "poi",
-	"nsfw", "nsfwLevel", "status", "createdAt", "lastVersionAt", "publishedAt", "locked", "meta", "mode", "availability",
+	"nsfw", "nsfwLevel", "modelNsfwLevel", "status", "createdAt", "lastVersionAt", "publishedAt", "locked", "meta", "mode", "availability",
 	"rank", "userId", "cursorId"}
 
 // testRow is one page-query row; zero values are the plainest model.
 type testRow struct {
-	id, owner          int
-	name               string
-	sfwName            any
-	cover, sfwCover    any
-	typ                string
-	minor, sfwOnly     bool
-	nsfw               bool
-	nsfwLevel          int
+	id, owner       int
+	name            string
+	sfwName         any
+	cover, sfwCover any
+	typ             string
+	minor, sfwOnly  bool
+	nsfw            bool
+	nsfwLevel       int
+	// modelLevel is the model's own level when it differs from the metric copy (nsfwLevel).
+	modelLevel         int
 	meta               any
 	mode               any
 	rank, cursor       string
@@ -49,6 +51,10 @@ func (r testRow) values() []any {
 	level := r.nsfwLevel
 	if level == 0 {
 		level = 1
+	}
+	modelLevel := r.modelLevel
+	if modelLevel == 0 {
+		modelLevel = level
 	}
 	rank := r.rank
 	if rank == "" {
@@ -66,7 +72,7 @@ func (r testRow) values() []any {
 	if name == "" {
 		name = "Model " + string(rune('A'+r.id%26))
 	}
-	return []any{r.id, name, r.sfwName, r.cover, r.sfwCover, typ, r.minor, r.sfwOnly, false, r.nsfw, level, "Published",
+	return []any{r.id, name, r.sfwName, r.cover, r.sfwCover, typ, r.minor, r.sfwOnly, false, r.nsfw, level, modelLevel, "Published",
 		created, last, last, false, r.meta, r.mode, "Public", rank, r.owner, r.cursor}
 }
 

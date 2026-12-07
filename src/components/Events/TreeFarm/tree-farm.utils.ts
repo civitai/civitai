@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react';
 import type { TreeFarmMilestone, TreeFarmTree } from './tree-farm.types';
 import { STICKER_MAX_SCALE_KEY } from '~/shared/utils/sticker-placement';
 import { TREE_CAPACITY } from './tree-farm.types';
@@ -79,6 +80,45 @@ export const firstOpenTree = (trees: TreeFarmTree[]) => trees.find((t) => t.stat
 /** The ornament tiers, lowest first; the shelf lists them in this order. */
 const ORNAMENT_TIERS = ['common', 'uncommon', 'rare', 'legendary'] as const;
 
+/** A tier's place in ORNAMENT_TIERS, -1 for none or an unknown tier. */
+const tierIndex = (tier: string | null | undefined) =>
+  ORNAMENT_TIERS.indexOf(tier?.toLowerCase() as (typeof ORNAMENT_TIERS)[number]);
+
+/**
+ * An ornament tile's frame by tier, in the Mystery Box's rarity colours: uncommon a green border,
+ * rare a blue border over a blue tint, legendary a gold foil border with a glow. Common is plain.
+ */
+export function ornamentFrameStyle(rank: number): CSSProperties | undefined {
+  const tint = (c: string, pct: number) => `color-mix(in srgb, ${c} ${pct}%, var(--tile-bg))`;
+  if (rank === 1)
+    return {
+      '--tier-border': 'color-mix(in srgb, #22c55e 60%, transparent)',
+      '--tier-bg': 'var(--tile-bg)',
+      '--tier-shadow': 'none',
+    } as CSSProperties;
+  if (rank === 2)
+    return {
+      '--tier-border': '#3b82f6',
+      '--tier-bg': `linear-gradient(170deg, ${tint('#3b82f6', 16)}, var(--tile-bg) 70%)`,
+      '--tier-shadow': '0 0 14px -6px #3b82f6',
+    } as CSSProperties;
+  if (rank >= 3)
+    return {
+      '--tier-border': 'transparent',
+      '--tier-bg': `linear-gradient(160deg, ${tint(
+        '#f59e0b',
+        20
+      )}, var(--tile-bg) 60%) padding-box, linear-gradient(135deg, #fde68a, #f59e0b, #b45309, #fde68a) border-box`,
+      '--tier-shadow': '0 0 22px -4px #f59e0b',
+    } as CSSProperties;
+  return undefined;
+}
+
+/** An owned ornament's tier as the shelf's dress level; a starter has no tier and stays plain. */
+export function ornamentTierRank(tier: string | null): number {
+  return Math.max(0, tierIndex(tier));
+}
+
 /**
  * Items for sale grouped by the tier on their cosmetic, lowest tier first, each group cheapest
  * first. A tier outside the four, or none, goes last so an item is never hidden by a typo.
@@ -91,7 +131,7 @@ export function groupByOrnamentTier<
     return typeof tier === 'string' ? tier.toLowerCase() : '';
   };
   const rank = (tier: string) => {
-    const i = ORNAMENT_TIERS.indexOf(tier as (typeof ORNAMENT_TIERS)[number]);
+    const i = tierIndex(tier);
     return i === -1 ? ORNAMENT_TIERS.length : i;
   };
   const groups = new Map<string, T[]>();
@@ -103,4 +143,24 @@ export function groupByOrnamentTier<
       rank: rank(tier),
       items: [...list].sort((a, b) => a.unitAmount - b.unitAmount || a.id - b.id),
     }));
+}
+
+const REWARD_KINDS: Record<string, string> = {
+  Badge: 'Badge',
+  ProfileDecoration: 'Avatar Frame',
+  ProfileBackground: 'Profile Background',
+  NamePlate: 'Nameplate',
+  ContentDecoration: 'Content Decoration',
+  CardDecoration: 'Creator Card Glow',
+};
+const ANIMATED_SUFFIX = /\s*\(animated\)\s*$/i;
+
+/** Rungs whose cosmetic is animated though its name has no "(Animated)". */
+const ANIMATED_RUNGS = new Set(['nameplate']);
+
+/** A milestone reward's title without "(Animated)", and its kind in Title Case: "Animated Badge". */
+export function rewardLabel(name: string, type: string | null, rungId?: string) {
+  const animated = ANIMATED_SUFFIX.test(name) || (!!rungId && ANIMATED_RUNGS.has(rungId));
+  const kind = [animated && 'Animated', type && REWARD_KINDS[type]].filter(Boolean).join(' ');
+  return { title: name.replace(ANIMATED_SUFFIX, ''), kind: kind || null };
 }

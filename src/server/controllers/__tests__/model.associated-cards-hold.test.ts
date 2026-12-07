@@ -12,6 +12,14 @@ const VERSION = 200;
 const OTHER_MODEL = 101;
 const OTHER_VERSION = 201;
 
+// Before the env module parses them on import.
+vi.hoisted(() => {
+  vi.stubEnv('SERVER_DOMAIN_GREEN', 'civitai.com');
+  vi.stubEnv('SERVER_DOMAIN_GREEN_ALIASES', '');
+  vi.stubEnv('SERVER_DOMAIN_RED', 'civitai.red');
+  vi.stubEnv('SERVER_DOMAIN_RED_ALIASES', '');
+});
+
 const { getModelsRaw, getImagesForModelVersion, modelRow } = vi.hoisted(() => ({
   getModelsRaw: vi.fn(),
   getImagesForModelVersion: vi.fn(),
@@ -141,6 +149,14 @@ describe('associated-resource card images', () => {
   ])("reads the cards with the owner's view only on %s", async (_n, credential, ownerView) => {
     await cardImages({ user: { id: OWNER }, ...credential });
     expect(getModelsRaw.mock.calls.at(-1)?.[0]).toMatchObject({ ownerView });
+  });
+
+  it.each([
+    ['civitai.red', 'red'],
+    ['civitai.com', 'green'],
+  ])('reads the cards for the host %s serves', async (host, domain) => {
+    await cardImages({ user: { id: 99 }, req: { headers: { host } } });
+    expect(getModelsRaw.mock.calls.at(-1)?.[0]).toMatchObject({ domain });
   });
 
   it('keeps an unheld model whole when no setting hides anything', async () => {

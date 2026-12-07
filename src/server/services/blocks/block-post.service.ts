@@ -627,6 +627,7 @@ export async function resolveAppPublishedImages(input: {
     Array<{
       id: number;
       url: string;
+      type: string;
       nsfwLevel: number;
       ingestion: string;
       width: number | null;
@@ -642,7 +643,7 @@ export async function resolveAppPublishedImages(input: {
     }>
   >`
     SELECT
-      i."id", i."url", i."nsfwLevel", i."ingestion", i."width", i."height",
+      i."id", i."url", i."type", i."nsfwLevel", i."ingestion", i."width", i."height",
       i."needsReview", i."poi", i."minor", i."tosViolation", i."acceptableMinor", i."blockedFor",
       (i."metadata"->>(${BLOCK_PUBLISHED_APP_ID_META_KEY}::text) = ${input.appId}) AS "viaPublished"
     FROM "Image" i
@@ -694,8 +695,16 @@ export async function resolveAppPublishedImages(input: {
     }
     out.push({
       imageId: row.id,
-      // The raw storage key never leaves the server.
-      url: getEdgeUrl(row.url, { width: POST_PREVIEW_EDGE_WIDTH }),
+      // The raw storage key never leaves the server. A video previews as its still frame.
+      url:
+        row.type === 'video'
+          ? getEdgeUrl(row.url, {
+              width: POST_PREVIEW_EDGE_WIDTH,
+              type: 'image',
+              transcode: true,
+              anim: false,
+            })
+          : getEdgeUrl(row.url, { width: POST_PREVIEW_EDGE_WIDTH }),
       width: row.width,
       height: row.height,
       nsfwLevel: row.nsfwLevel,

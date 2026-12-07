@@ -176,7 +176,7 @@ export const imageRouter = router({
       const detail = await getImageDetail({
         ...input,
         userId: ownerOrModeratorViewer(ctx)?.id,
-        isModerator: ctx.user?.isModerator,
+        isModerator: actsAsModerator(ctx),
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         music: canSeeSongs(ctx.user ?? undefined),
       });
@@ -262,11 +262,11 @@ export const imageRouter = router({
   get404Images: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     // invalidateImageVisibilityCaches purges both by tag. The key's version drops entries cached
-    // before they carried the tag.
+    // before they carried the tag, and (v5) before the alt text stopped being a prompt.
     .use(edgeCacheIt({ ttl: CacheTTL.day, tags: () => [IMAGE_404_CACHE_TAG] }))
     .use(
       cacheIt({
-        key: 'image:get404Images:v4',
+        key: 'image:get404Images:v5',
         ttl: CacheTTL.day,
         tags: () => [IMAGE_404_CACHE_TAG],
       })

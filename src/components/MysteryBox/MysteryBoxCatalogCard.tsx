@@ -39,7 +39,7 @@ export function MysteryBoxCatalogCard({
       }}
       data-testid="mystery-box-catalog-card"
     >
-      <MysteryBoxArt color={COLOR} size={120} className="mx-auto" />
+      <MysteryBoxArt art={box.art} color={COLOR} size={120} className="mx-auto" />
       <Stack gap={6}>
         <Group gap="xs">
           <Badge variant="filled" style={{ background: COLOR }}>

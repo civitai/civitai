@@ -4,6 +4,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /**
  * A judge reacts to a crucible's entries while it is judged, and an entry made from a draft post is
@@ -287,6 +288,22 @@ describe('a reaction to a crucible entry while it is judged', () => {
 
   it('is refused as a missing image to a user below the judge score', async () => {
     expect(await react(SCHEDULED_ENTRY, LOW_SCORE)).toEqual(await asMissing());
+  });
+
+  it('lets a moderator below the judge score judge only on a session or full-access key', async () => {
+    const scopedKey = {
+      apiKeyId: 7,
+      apiKeyType: 'User',
+      subject: { type: 'apiKey', id: 7 },
+      tokenScope: TokenScope.AIServicesRead,
+    };
+    const moderatorReact = (credential: object) =>
+      toggleReactionHandler({
+        ctx: { ...(as(LOW_SCORE, {}, true) as object), ...credential } as never,
+        input: { entityType: 'image', entityId: SCHEDULED_ENTRY, reaction: 'Like' },
+      }).catch((error: unknown) => error);
+    expect(await moderatorReact({})).toEqual(pastTheCheck);
+    expect(await moderatorReact(scopedKey)).toEqual(await asMissing());
   });
 
   it('is refused as a missing image to a judge without the crucible feature', async () => {

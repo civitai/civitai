@@ -13,6 +13,7 @@ import { Prisma } from '@prisma/client';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000 });
 
@@ -36,6 +37,7 @@ beforeAll(async () => {
     );
   `);
   await pg.exec(imageUseTablesSql);
+  await applyCsamReportListing((sql) => pg.exec(sql));
   // Returned by `deleteImageRows`.
   await pg.exec(`ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS metadata jsonb`);
 });
@@ -53,6 +55,7 @@ beforeEach(async () => {
     'CosmeticShopItem',
     'ItemDefinition',
     'ImageCdnShopTakedown',
+    'CsamReportListedImage',
     ...new Set(
       [...Object.values(IMAGE_USES), ...Object.values(IMAGE_USES_WITHOUT_RELATION)].map(
         ([table]) => table

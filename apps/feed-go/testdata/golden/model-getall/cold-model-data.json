@@ -849,6 +849,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1002,
+            "modelNsfwLevel": 1,
             "cursorId": "70|80|5002"
           },
           {
@@ -886,6 +887,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1002,
+            "modelNsfwLevel": 1,
             "cursorId": "2|2|5011"
           },
           {
@@ -923,6 +925,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1001,
+            "modelNsfwLevel": 1,
             "cursorId": "3|3|5010"
           },
           {
@@ -960,6 +963,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1002,
+            "modelNsfwLevel": 1,
             "cursorId": "4|4|5009"
           }
         ]
@@ -1007,6 +1011,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1002,
+            "modelNsfwLevel": 1,
             "cursorId": "4|4|5009"
           }
         ]

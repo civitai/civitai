@@ -7,8 +7,8 @@ Code: `apps/knights/src/lib/server/inquisitor/`. Tables: `KnightsInquisitorRevie
 
 ## The switch
 
-The whole feature sits behind the `inquisitorQueue` game setting (Config page "In-game inquisitor queue", else
-`KNIGHTS_INQUISITOR_QUEUE`), off by default. Off, no review opens (neither on write-back nor in the tick's sweep), moderators
+The whole feature sits behind the `inquisitorQueue` game setting (Config page "In-game inquisitor queue"),
+off by default. Off, no review opens (neither on write-back nor in the tick's sweep), moderators
 get the player game on `/play`, the review actions answer 404, and the mod-confirmed pool is served to nobody.
 
 On, a moderator plays as the Inquisitor (`inquisitorQueueOpen`, `lib/server/inquisitor/mode.ts`): `/play` serves reviews, and their
@@ -21,8 +21,8 @@ the last 7 days, agreement, from `moderatorStats`) and how a review closes, in p
 Every rating item the players settle opens one review once its level is written to the image (`markApplied`), whether it
 settled by agreement or by a re-rate. A review stores the players' level (`consensusValue`). Opening it never undoes the
 write-back or the payout; if it fails, the tick's sweep (`sweepMissingReviews`, `reviewsOpened` in the tick response) opens it
-for items written back in the last two hours, a bounded number per run. The open backlog is capped (`inquisitorMaxOpen`,
-Config page, default 5,000): each tick expires the oldest open reviews no moderator has voted on beyond it (status
+for items written back in the last two hours, a bounded number per run. The open backlog is capped (5,000, `DEFAULT_SKILL_CHECKS.maxOpen`,
+a code constant): each tick expires the oldest open reviews no moderator has voted on beyond it (status
 `expired`, `reviewsExpired`); a review with a vote is never expired. The queue is played a little each week and is not a
 backlog to clear.
 

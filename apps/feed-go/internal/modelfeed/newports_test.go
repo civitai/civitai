@@ -133,7 +133,7 @@ func TestPortPublishedRange(t *testing.T) {
 // selCols is the page query's select list for the standard path up to the cursor column, as
 // TestBuildHighestRatedFirstPage pins it.
 const selCols = `SELECT mm."modelId" as "id", m."name"::text as "name", m."sfwName"::text as "sfwName", m."coverImageId", m."sfwCoverImageId",
-	m."type"::text as "type", mm."minor", m."sfwOnly", mm."poi", m."nsfw", mm."nsfwLevel",
+	m."type"::text as "type", mm."minor", m."sfwOnly", mm."poi", m."nsfw", mm."nsfwLevel", m."nsfwLevel" as "modelNsfwLevel",
 	mm."status"::text as "status", m."createdAt", mm."lastVersionAt", m."publishedAt", m."locked", m."meta",
 	mm."mode"::text as "mode", mm."availability"::text as "availability",
 	jsonb_build_object('downloadCount', mm."downloadCount", 'thumbsUpCount', mm."thumbsUpCount",

@@ -1,13 +1,8 @@
 import { Button, Container, Text } from '@mantine/core';
 import clsx from 'clsx';
-import { useState } from 'react';
 import { TreeFarmGate } from '~/components/Events/TreeFarm/TreeFarmGate';
-import {
-  TreeFarmBoardTabs,
-  TreeFarmCelebrationBoard,
-} from '~/components/Events/TreeFarm/TreeFarmCelebrationBoard';
 import styles from '~/components/Events/TreeFarm/TreeFarm.module.scss';
-import type { TreeFarmBoard } from '~/components/Events/TreeFarm/tree-farm.types';
+import { TreeFarmFullBoards } from '~/components/Events/TreeFarm/TreeFarmLeaderboardPreview';
 import { TREE_FARM_EVENT } from '~/components/Events/TreeFarm/tree-farm.types';
 import { Meta } from '~/components/Meta/Meta';
 import { NextLink } from '~/components/NextLink/NextLink';
@@ -31,7 +26,6 @@ export default function TreeFarmLeaderboardPage() {
 
 function TreeFarmLeaderboard() {
   const currentUser = useCurrentUser();
-  const [board, setBoard] = useState<TreeFarmBoard>('ornaments');
 
   return (
     <>
@@ -51,9 +45,13 @@ function TreeFarmLeaderboard() {
         </Button>
         <h1 className="m-0 text-3xl font-extrabold">Tree Farm celebration board</h1>
         <Text c="dimmed">Thank you to everyone hanging ornaments and helping trees ship.</Text>
-        <div className={clsx(styles.surface, 'flex flex-col gap-3 rounded-2xl p-4')}>
-          <TreeFarmBoardTabs board={board} onChange={setBoard} />
-          <TreeFarmCelebrationBoard board={board} limit={LIMIT} signedIn={!!currentUser} />
+        <div
+          className={clsx(
+            styles.surface,
+            'flex flex-col gap-3 overflow-hidden rounded-2xl p-4 @container'
+          )}
+        >
+          <TreeFarmFullBoards signedIn={!!currentUser} limit={LIMIT} />
         </div>
       </Container>
     </>

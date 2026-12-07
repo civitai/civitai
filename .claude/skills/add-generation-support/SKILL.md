@@ -274,6 +274,8 @@ INSERT INTO "EcosystemCheckpoints" (id, name) VALUES (3207633, 'Qwen 3') ON CONF
 
 **This is an unconditional override.** Branch 1 has neither a status check nor a PoI guard, so the version stays covered even if it's later unpublished or the model is flagged. That cuts both ways: it's the only way to exercise generation against a **Draft** version pre-publish, and it's a footgun if you expected coverage to track publish state. When the version is `ExternalGeneration`, prefer letting branch 2 handle it — publishing is then the only step, and unpublishing correctly revokes coverage.
 
+**A generator default must not depend on its model's licence.** Any version you set as `ecosystemSettings[].defaults.model.id`, as a graph's `defaultModelId`, or as `DEFAULT_UPSCALER` that is not `ExternalGeneration` gets an `EcosystemCheckpoints` row, even when it has files and branch 3 already covers it. Branch 3 requires `RentCivit` in `Model.allowCommercialUse`, so a licence edit — through the app or raw SQL — would take every user's default out of generation. The default upscaler went down for about 12 hours that way on 2026-12-07.
+
 Note that sibling versions on one model page routinely land on **different branches** (e.g. Qwen Image 2.0 via branch 1, 3.0 via branch 2; Seedance 2.0 via branch 1, 2.0 Mini via branch 2). That's expected, not drift.
 
 ### 1b. `GenerationBaseModel` — makes downloadable resources GENERATABLE

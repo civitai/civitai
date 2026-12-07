@@ -867,6 +867,12 @@ const RAW_IMAGE_USE_WRITE_LEDGER: Record<
     writes: ['ChallengeWinner.imageId'],
     decision: 'server-derived',
   },
+  // bulkSaveItems' images, which it runs through assertCollectionItemsVisibleToViewer (the deal
+  // copy check included) before calling.
+  'src/server/services/collection.service.ts#insertAcceptedImageItemsNotWithheld': {
+    writes: ['CollectionItem.imageId'],
+    decision: 'caller-checked',
+  },
   // The day's flag images, which the event job picked; no client names them.
   'src/server/events/turf/flag-day.ts#swapFlagDay': {
     writes: ['CollectionItem.imageId', 'CollectionItem.imageId'],

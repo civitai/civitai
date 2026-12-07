@@ -128,6 +128,9 @@ func (s *Server) viewerAheadOfInput(ctx context.Context, r *http.Request, endpoi
 		return err
 	}
 	_, err := s.Resolver.Resolve(ctx, r)
+	if s.getAllUnknownKey(endpoint, err) {
+		return nil
+	}
 	return err
 }
 
@@ -144,6 +147,9 @@ func (s *Server) infiniteViewer(ctx context.Context, r *http.Request) (user *aut
 // (keyScopeRoutes). keyUser reports a user read with neither the owner's nor the moderator's view.
 func (s *Server) keyScopeViewer(ctx context.Context, r *http.Request, endpoint string) (user *auth.SessionUser, keyUser bool, err error) {
 	user, err = s.Resolver.Resolve(ctx, r)
+	if s.getAllUnknownKey(endpoint, err) {
+		return nil, false, nil
+	}
 	route, decided := s.keyScopeRoute(endpoint)
 	if err == nil || !decided {
 		return user, false, err

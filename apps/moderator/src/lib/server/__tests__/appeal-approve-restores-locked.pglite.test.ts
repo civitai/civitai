@@ -54,6 +54,23 @@ vi.mock('../mod-activity', () => ({
         .execute();
     }
   ),
+  insertModActivityBatch: vi.fn(
+    async (
+      db: Kysely<DB>,
+      input: { entityType: string | null; entityIds: readonly number[]; activity: string }
+    ) => {
+      await db
+        .insertInto('ModActivity')
+        .values(
+          input.entityIds.map((entityId) => ({
+            entityType: input.entityType,
+            entityId,
+            activity: input.activity,
+          }))
+        )
+        .execute();
+    }
+  ),
 }));
 // Disabling review tags writes TagsOnImageNew and recomputes; the recompute here is the stand-in's.
 vi.mock('../tags-on-image.service', () => ({ upsertTagsOnImageNew: vi.fn(async () => undefined) }));

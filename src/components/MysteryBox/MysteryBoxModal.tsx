@@ -151,7 +151,12 @@ export default function MysteryBoxModal({
       ) : (
         <>
           <Grid classNames={{ inner: 'my-0' }}>
-            <Grid.Col span={{ base: 12, md: 5 }} p="lg">
+            {/* The contents are the long column: the summary stays put while they scroll. */}
+            <Grid.Col
+              span={{ base: 12, md: 5 }}
+              p="lg"
+              className="md:sticky md:top-0 md:self-start"
+            >
               <BoxSummary
                 view={view}
                 noun={noun}
@@ -436,7 +441,8 @@ function BoxContents({
   );
 }
 
-const REWARD_ART_WIDTH = 256;
+// The shelf tile's width, so an ornament also sold there reveals from the browser's cache.
+const REWARD_ART_WIDTH = 192;
 
 function OpenStage({
   view,
@@ -474,15 +480,16 @@ function OpenStage({
   const [buzzType] = useAvailableBuzz();
   const buzz = useBuzzCurrencyConfig(buzzType);
 
-  // Warm the cache while the lid is still on, so the reveal's <img> doesn't start cold mid-pop.
+  // Warm the cache from the moment the result is known, the whole show (~2s) ahead of the reveal:
+  // a variant the image CDN has not made yet can take most of a second.
   const rewardUrl = reward?.url;
   useEffect(() => {
-    if (phase !== 'glowing' || !rewardUrl) return;
+    if (!rewardUrl) return;
     new Image().src = resolveEdgeImageUrl(
       rewardUrl,
       edgeMediaOptions({ width: REWARD_ART_WIDTH })
     ).url;
-  }, [phase, rewardUrl]);
+  }, [rewardUrl]);
 
   return (
     <div

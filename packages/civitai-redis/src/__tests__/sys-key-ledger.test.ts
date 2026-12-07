@@ -20,7 +20,6 @@ const SYS_KEY_LEDGER = [
   'clavata-policies',
   'client',
   'collection:random-seed',
-  'counters:chat-messages',
   'counters:email-verifications',
   'creator-program:bankable-snapshot',
   'creator-program:bankable-spent',
@@ -184,6 +183,9 @@ const SYS_KEY_LEDGER = [
   'system:pending-image-restores',
   'system:permissions',
   'system:pricing:fee-allowance-boost',
+  // Service self-registrations of the registry adapter, decided by the operator 2026-12-05: leases with no TTL,
+  // capped at 200 registrations.
+  'system:registry-adapter:registrations',
   'system:scanner-policy:run-cancel',
   'system:scanner-policy:run-counter',
   'system:semantic-search-audit',

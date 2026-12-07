@@ -84,8 +84,9 @@ func HashKey(userID int) string {
 	return "packed:user:" + strconv.Itoa(userID) + ":hidden-prefs"
 }
 
-// Serve answers getAllHiddenForUser({ userId, compact: false }) for userID (SignedOutUserID for a
-// signed-out viewer) from the two entries, or returns a fallback. The answer, in its key order:
+// Serve answers getAllHiddenForUser({ userId, compact }) for userID (SignedOutUserID for a signed-out
+// viewer) from the two entries, or returns a fallback. With compact, the answer is compactShape of
+// the legacy one; without, the legacy answer, in its key order:
 //
 //	hiddenImages    [...images.map(id => ({ id, hidden: true })), ...implicitImages]
 //	hiddenModels    models.map(id => ({ id, hidden: true }))
@@ -96,8 +97,8 @@ func HashKey(userID int) string {
 //	blockedByUsers  blockedByUsers.map(u => ({ ...u, hidden: true }))
 //
 // `{ ...e, hidden: true }` keeps e's members in order and assigns `hidden` in place when e holds it,
-// else appends it, as JS spread and assignment do. The compact shape is the route's to refuse.
-func Serve(ctx context.Context, d *Deps, userID int) (any, error) {
+// else appends it, as JS spread and assignment do.
+func Serve(ctx context.Context, d *Deps, userID int, compact bool) (any, error) {
 	hash, err := d.Cache.HGetAll(ctx, d.Prefix+HashKey(userID)).Result()
 	if err != nil {
 		return nil, fallback.Wrap(ReasonHashFailed, err)
@@ -155,14 +156,23 @@ func Serve(ctx context.Context, d *Deps, userID int) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := jspack.Obj{
-		{K: "hiddenImages", V: hiddenImages},
-		{K: "hiddenModels", V: idEntries(lists[FieldHiddenModels])},
-		{K: "hiddenModel3Ds", V: idEntries(lists[FieldHiddenModel3Ds])},
-		{K: "hiddenUsers", V: hiddenUsers},
-		{K: "hiddenTags", V: append(hiddenTags, moderated...)},
-		{K: "blockedUsers", V: blockedUsers},
-		{K: "blockedByUsers", V: blockedByUsers},
+	hiddenTags = append(hiddenTags, moderated...)
+	var out jspack.Obj
+	if compact {
+		out, err = compactShape(lists, hiddenTags, hiddenUsers, blockedUsers, blockedByUsers)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		out = jspack.Obj{
+			{K: "hiddenImages", V: hiddenImages},
+			{K: "hiddenModels", V: idEntries(lists[FieldHiddenModels])},
+			{K: "hiddenModel3Ds", V: idEntries(lists[FieldHiddenModel3Ds])},
+			{K: "hiddenUsers", V: hiddenUsers},
+			{K: "hiddenTags", V: hiddenTags},
+			{K: "blockedUsers", V: blockedUsers},
+			{K: "blockedByUsers", V: blockedByUsers},
+		}
 	}
 	w, err := jspack.Wire(out)
 	if err != nil {
@@ -204,4 +214,65 @@ func withHidden(list []any) ([]any, error) {
 		out[i] = c
 	}
 	return out, nil
+}
+
+// CompactVersion is HIDDEN_PREFS_COMPACT_VERSION (src/shared/hidden-preferences/compact.ts): the `__v`
+// the compact shape carries.
+const CompactVersion = 2
+
+// compactShape is toCompactHiddenPreferences (src/shared/hidden-preferences/compact.ts) over the
+// legacy answer this package builds, written straight from the lists that answer is built from:
+//
+//	__v                   CompactVersion
+//	hiddenTags            the legacy hiddenTags (the hidden tags with `hidden: true`, then the moderated tags)
+//	hiddenUsers           the legacy hiddenUsers
+//	hiddenModels          hiddenModels.map(x => x.id): the cached ids as they are
+//	hiddenModel3Ds        likewise
+//	hiddenImages          the explicit ids as they are, then the `id` of each implicit entry whose tagId
+//	                      is null or absent (`img.tagId != null` files it as explicit), in order
+//	hiddenImagesImplicit  the implicit entries whose tagId is not null or absent (0 included), as they are
+//	blockedUsers          the legacy blockedUsers
+//	blockedByUsers        the legacy blockedByUsers
+//
+// An explicit image the legacy shape wrote as `{ id, hidden: true }` never carries a tagId, so it is
+// always explicit. An implicit entry that is not an object is ReasonShape (reading its tagId and id is
+// not modelled); an absent `id` on a null-tagId entry is undefined, as JS reads it.
+func compactShape(lists map[string][]any, hiddenTags, hiddenUsers, blockedUsers, blockedByUsers []any) (jspack.Obj, error) {
+	explicit := append([]any(nil), lists[FieldHiddenImages]...)
+	implicit := make([]any, 0, len(lists[FieldImplicitImages]))
+	for _, e := range lists[FieldImplicitImages] {
+		o, isObj := e.(jspack.Obj)
+		if !isObj {
+			return nil, fallback.Newf(ReasonShape, "a %T implicit entry", e)
+		}
+		if tag, has := o.Get("tagId"); has && !nullish(tag) {
+			implicit = append(implicit, o)
+			continue
+		}
+		id, has := o.Get("id")
+		if !has {
+			id = jspack.Undefined{}
+		}
+		explicit = append(explicit, id)
+	}
+	return jspack.Obj{
+		{K: "__v", V: float64(CompactVersion)},
+		{K: "hiddenTags", V: hiddenTags},
+		{K: "hiddenUsers", V: hiddenUsers},
+		{K: "hiddenModels", V: append([]any(nil), lists[FieldHiddenModels]...)},
+		{K: "hiddenModel3Ds", V: append([]any(nil), lists[FieldHiddenModel3Ds]...)},
+		{K: "hiddenImages", V: explicit},
+		{K: "hiddenImagesImplicit", V: implicit},
+		{K: "blockedUsers", V: blockedUsers},
+		{K: "blockedByUsers", V: blockedByUsers},
+	}, nil
+}
+
+// nullish is JS's `v == null`: null or undefined.
+func nullish(v any) bool {
+	switch v.(type) {
+	case nil, jspack.Undefined:
+		return true
+	}
+	return false
 }

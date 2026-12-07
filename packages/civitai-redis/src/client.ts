@@ -2284,6 +2284,15 @@ export const REDIS_SYS_KEYS = {
     LINK_ID: 'dl:linkid',
     CRED_LINKS: 'dl:links:cred',
   },
+  REGISTRY_ADAPTER: {
+    // Service self-registrations of the registry adapter (src/server/registry-adapter/registrations.ts):
+    // a hash per registered URN at `system:registry-adapter:registrations:${truncated sha256 of the URN}`
+    // (urn, clientId, body, leaseId, registeredAt, lastHeartbeat), and the set of registered URNs at
+    // `system:registry-adapter:registrations:index`. NO TTL on purpose: a lease's expiry is a time
+    // field the adapter evaluates, so an eviction can never drop a live tenant from the registry.
+    // Bounded by the adapter's caps (200 registrations).
+    REGISTRATIONS: 'system:registry-adapter:registrations',
+  },
   APP: {
     // Review batches written before they moved to the cluster (REDIS_KEYS.APP.REVIEW_BATCH): read by
     // the moderator app only as the fallback for those batches. Remove with that fallback, after
@@ -2732,7 +2741,6 @@ export const REDIS_SYS_KEYS = {
   },
   COUNTERS: {
     EMAIL_VERIFICATIONS: 'counters:email-verifications',
-    CHAT_MESSAGES: 'counters:chat-messages',
   },
   INDEXES: {
     IMAGE_DELETED: 'indexes:image-deleted',
@@ -3470,6 +3478,7 @@ const REDIS_KEYS_UNPREFIXED = {
     USER_OWNED_STICKER: 'packed:caches:user-owned-sticker',
     COSMETICS_OLD: 'packed:caches:cosmetics',
     COSMETICS: 'packed:caches:cosmetics2',
+    DEFAULT_COSMETICS: 'packed:caches:default-cosmetics',
     PROFILE_PICTURES: 'packed:caches:profile-pictures:v5',
     // The version before PROFILE_PICTURES: the main and moderator apps clear it beside the new one
     // until every app that reads it (main, moderator, feed-go) runs the new key. Feed-go may release
@@ -3628,6 +3637,8 @@ const REDIS_KEYS_UNPREFIXED = {
     // `<ownerId>:<blobId>` -> a freshly signed url for a published training epoch, re-signed with
     // the owner's orchestrator token. Short TTL, well under the signed lifetime; see mini/[id].ts.
     EPOCH_BLOB_RESIGNED_URL: 'packed:caches:epoch-blob-resigned-url',
+    // Storage keys of every file on a weights-locked version. See weights-lock.service.
+    WEIGHTS_LOCKED_KEYS: 'packed:caches:weights-locked-keys',
     // Per-user creator card (`user.getCreator` by id): the user row slice, links, stats, rank,
     // worn cosmetics and published-model count. Short TTL; busted on profile writes and on every
     // session refresh. See user-creator.service.
@@ -3651,8 +3662,12 @@ const REDIS_KEYS_UNPREFIXED = {
     EMAIL_VERIFICATIONS: 'counters:email-verifications',
     BUG_REPORTS: 'counters:bug-reports',
     FEATURE_PAGES_LIFTS: 'counters:feature-pages-lifts',
+    /** `<prefix>:<userId>`: chat messages sent in the hour from the first, EX 1h (chat.service.ts). */
+    CHAT_MESSAGES: 'counters:chat-messages',
   },
   LIVE_NOW: 'live-now',
+  // Footer Status dot state from status.civitai.com, written by the site-status-poll job.
+  SITE_STATUS: 'site-status',
   TAG: 'tag',
   EVENT: {
     BASE: 'event', // special case
@@ -3819,6 +3834,11 @@ const REDIS_KEYS_UNPREFIXED = {
     // `system:registry-adapter:stream-states:${truncated sha256 of the stream schema}`. Digests
     // that fall off it are deleted, which bounds what one stream keeps; same TTL as the snapshots.
     STREAM_STATES: 'system:registry-adapter:stream-states',
+    // The last signing seq issued for one signed entity, with a hash of the content it was issued
+    // for — JSON `{ contentHash, seq }` at
+    // `system:registry-adapter:signing-seq:${truncated sha256 of the entity URN}`. Long TTL,
+    // refreshed on every write. A lost one only moves that entity's next seq to the current time.
+    SIGNING_SEQ: 'system:registry-adapter:signing-seq',
   },
   CRUCIBLE: {
     USER_BUZZ_WON: 'packed:caches:crucible:user-buzz-won',

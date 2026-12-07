@@ -6,6 +6,7 @@ import {
   submitVersionParseErrorMessage,
   submitVersionSchema,
 } from '~/server/schema/blocks/publish-request.schema';
+import { refuseWhileImpersonating } from '~/server/auth/refuse-while-impersonating';
 import { isAppBlocksAuthorEnabled, isAppBlocksEnabled } from '~/server/services/app-blocks-flag';
 import { sendSubmitRateLimited, takeSubmitSlot } from '~/server/services/blocks/submit-rate-limit';
 import { AuthedEndpoint } from '~/server/utils/endpoint-helpers';
@@ -49,7 +50,7 @@ export const config = {
 };
 
 export default AuthedEndpoint(
-  async (req, res: NextApiResponse, user) => {
+  async (req, res: NextApiResponse, user, session) => {
     // CSRF guard. This raw route takes the session cookie (or a full-access
     // personal key) and bypasses the tRPC pipeline, so it never gets
     // createContext's same-origin check; in prod a bearer caller without an
@@ -68,6 +69,10 @@ export default AuthedEndpoint(
     // A session, or a full-access personal key: never an OAuth-client token (App Assistant's own
     // tokens included), which only the CLI route judges, by its `AppBlocksSubmit` scope.
     if (!requireFullScopeSession(req, res)) return;
+    if (
+      refuseWhileImpersonating(session, res, "App versions can't be submitted while impersonating")
+    )
+      return;
 
     // Author gate — identical to the CLI route: a banned account never, else the
     // `app-blocks-author` capability (static fallback mod-only). Before the flag and the body,

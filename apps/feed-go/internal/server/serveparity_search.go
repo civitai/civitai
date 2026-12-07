@@ -1,79 +1,24 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
-	"github.com/civitai/civitai/apps/feed-go/internal/sitesearch"
 )
 
-// The serve-side parity replay of `POST /api/search/*` (DESIGN.md §7.2, §18.6). A sampled served
-// search is replayed to the Node app the route hands back to (SearchUpstream), POST with the served
-// request's path, body and headers (its session cookie, Host and edge headers: what the answer
-// depended on). The replay can only compare the two ANSWERS: Node's response carries no search call,
-// so the shadow's `{upstream, body}` document is not available; and the two answers come from two
-// backend calls at different instants (CompareSearch, classifySearchBodies).
+// Site search's comparison of two answers (CompareSearch, ClassifySearch's body branch,
+// classifySearchBodies), the one CompareSelection names for the endpoint. Site search is no longer
+// replayed by the serve-side parity sampler, nor shadowed: its Node implementation is deleted
+// (DESIGN.md §20.3), and the replay, its rate-limit refund and the churn check behind
+// FEED_GO_SEARCH_PARITY_FACET_COUNTS went with it. The comparison stays, held by its own tests.
 
-// sampleSearchParity is sampleParity for a served search: the replay also carries the request's body
-// (the buffered copy the compute read), the rate-limit window the request was counted in and the churn
-// check's first read (computed.searchBefore). A request drawn before its compute (withSearchParityDraw)
-// is not drawn again. Call it before c is released. nil when not sampled.
-func (s *Server) sampleSearchParity(r *http.Request, c *computed, charge *searchCharge) *parityReplay {
-	var rep *parityReplay
-	if d, ok := r.Context().Value(searchParityDrawKey{}).(*searchParityDraw); ok {
-		if d.sampled {
-			rep = s.sampledParity(r, EndpointSearch, c, nil)
-		}
-	} else {
-		rep = s.sampleParity(r, EndpointSearch, c, nil)
-	}
-	if rep == nil {
-		return nil
-	}
-	rep.body, _ = r.Context().Value(searchBodyKey{}).([]byte)
-	rep.rateKey = charge.key
-	rep.indexBefore = c.searchBefore
-	return rep
-}
-
-// refundReplayCharge keeps a replayed search counted once. Go counted the request in its rate-limit
-// window when it served it (chargeSearch); Node's handler counts the replay again in the same window
-// (checkSiteSearchRateLimit: INCR on the same `site-search:rate-limit:<bucket>` key, before it
-// answers, a 429 included). So when Node answered the replay itself (a status of its own: not the
-// proxy's empty 502 for a Node it could not reach, and not a replay that got no answer before its
-// deadline), Go takes back one count (DECR, as refundSearch does for a hand-back). Nothing on the
-// replay asks Node to skip its rate limit: the replay header only opts out of the shadow sampler.
-//
-// The rare edges, each at most one count in that viewer's current window: Node failed open (its
-// store errored, so it counted nothing) or refused the replay before its rate limit (the API request
-// policy, the wrapper's method check: answers Go would not have served), and the refund under-counts
-// by one; a replay that timed out or broke after Node counted it is not refunded, and over-counts by
-// one.
-func (s *Server) refundReplayCharge(ctx context.Context, rep *parityReplay, outcome string, rec *replayRecorder) {
-	if rep.rateKey == "" || !nodeAnsweredReplay(outcome, rec) {
-		return
-	}
-	s.refundSearch(ctx, &searchCharge{key: rep.rateKey})
-}
-
-// nodeAnsweredReplay reports whether the Node app itself answered a replay: the upstream returned
-// normally (no mid-body abort) with a status, which is not the fallback proxy's own empty 502.
-func nodeAnsweredReplay(outcome string, rec *replayRecorder) bool {
-	if outcome != "" || rec.status == 0 {
-		return false
-	}
-	return rec.status != http.StatusBadGateway || rec.body.Len() > 0
-}
-
-// isSearchDocument reports whether body is a site-search shadow document (`{upstream, body}`,
-// searchShadowDocument; the Node sampler's `node`) rather than an answer body: a top-level object
+// isSearchDocument reports whether body is a site-search shadow document (`{upstream, body}`: the
+// Node sampler's `node`, and the shadow compute's, both deleted with the Node implementation) rather
+// than an answer body: a top-level object
 // with an `upstream` member, the exact name. No search answer has one (a search: `hits`, a
 // multi-search: `results`, a facet search: `facetHits`, with the backend's own members).
 func isSearchDocument(body []byte) bool {
@@ -178,45 +123,8 @@ func searchSetCategory(category string) bool {
 	return false
 }
 
-// SearchFacetCountsResult is the result a site-search replay counts, with
-// FEED_GO_SEARCH_PARITY_FACET_COUNTS on (ServeParity.SearchFacetCounts), when its only difference is a
-// churnable count over the same hits (searchChurnable) AND every index the request read moved between
-// a read taken just before Go's backend call and one taken once Node answered (searchChurnClassifier):
-// index churn between the two calls, told apart from a port difference by the index itself. A replay
-// whose reads were not taken, failed, or show an index that did not move is `membership`, as with the
-// switch off; so is every other count difference.
-const SearchFacetCountsResult = "facet_counts"
-
-// The churn check's verdicts (feed_go_search_parity_churn_total), one per replay whose only difference
-// is a churnable count.
-const (
-	SearchChurnMoved   = "moved"
-	SearchChurnUnmoved = "unmoved"
-	SearchChurnUnread  = "unread"
-)
-
-// SearchChurnVerdicts are every verdict, seeded at 0.
-var SearchChurnVerdicts = []string{SearchChurnMoved, SearchChurnUnmoved, SearchChurnUnread}
-
-// The phases of feed_go_search_parity_index_reads_total.
-const (
-	searchStampBefore = "before"
-	searchStampAfter  = "after"
-)
-
-// searchIndexStampTimeout bounds one phase's reads (every index of the request, read in turn). The
-// first phase runs on the served request, before its backend call, so it is kept short; a read past it
-// fails, and the replay is classified as with the switch off.
-const searchIndexStampTimeout = 100 * time.Millisecond
-
-// classifySearchBodies is ClassifySearch for two answer bodies (a serve-side parity replay):
-// classifySearchReplay's result.
-func classifySearchBodies(r *shadow.Report, goBody, nodeBody []byte) string {
-	result, _ := classifySearchReplay(r, goBody, nodeBody)
-	return result
-}
-
-// classifySearchReplay classifies two answer bodies (a serve-side parity replay). The answers come
+// classifySearchBodies classifies two answer bodies (a serve-side parity replay, while site search
+// was replayed; DESIGN.md §20.3). The answers come
 // from two backend calls, so a document indexed, removed or re-ranked between them is a real
 // difference of the two answers that neither port caused; the classification keeps that apart from
 // the shaping as far as the bodies allow:
@@ -224,195 +132,37 @@ func classifySearchBodies(r *shadow.Report, goBody, nodeBody []byte) string {
 //   - `match`: no difference (CompareSearch).
 //   - `membership`: the hits differ as a set (keyed by `id`; a facet search's `facetHits` by `value`;
 //     a multi-search's per result), or the hits are the same and every difference is in a count over
-//     the matched set (searchSetCategories; countsOnly true). Index churn between the two calls lands
-//     here (as does a call that differs enough to change the hits). With
-//     FEED_GO_SEARCH_PARITY_FACET_COUNTS on, searchChurnClassifier makes a churnable countsOnly
-//     replay over indexes that moved `facet_counts`.
+//     the matched set (searchSetCategories). Index churn between the two calls lands here (as does a
+//     call that differs enough to change the hits).
 //   - `order`: the same hits in another order (a re-rank between the calls, or a different sort).
 //   - `fields`: the same hits in the same order, and a hit or another member differs: the shaping, a
 //     member the backend echoes from the call (`query`, `limit`, …: the calls differ), or a hit document
 //     updated between the two calls (its stats, say), which the bodies cannot tell apart.
 //     feed_go_shadow_field_diffs_total's category names which.
-func classifySearchReplay(r *shadow.Report, goBody, nodeBody []byte) (result string, countsOnly bool) {
+func classifySearchBodies(r *shadow.Report, goBody, nodeBody []byte) string {
 	if r.Match {
-		return "match", false
+		return "match"
 	}
 	g, errG := searchHitKeys(goBody)
 	n, errN := searchHitKeys(nodeBody)
 	if errG != nil || errN != nil {
-		return "fields", false
+		return "fields"
 	}
 	if !slices.Equal(g, n) {
 		if slices.Equal(slices.Sorted(slices.Values(g)), slices.Sorted(slices.Values(n))) {
-			return "order", false
+			return "order"
 		}
-		return "membership", false
+		return "membership"
 	}
 	if r.Truncated {
-		return "fields", false
+		return "fields"
 	}
 	for _, d := range r.Diffs {
 		if !searchSetCategory(d.Category) {
-			return "fields", false
+			return "fields"
 		}
 	}
-	return "membership", true
-}
-
-// searchChurnable reports whether a countsOnly difference (classifySearchReplay) is one index churn
-// can explain with the same page of hits, so that the churn check may read it as churn:
-//
-//   - not a facet search (a `facetHits` member on either side): its counts are its whole answer;
-//   - every difference is a `value` one: a facet value, a count or a stat present on one side only is
-//     a difference in what the two calls asked or how it was shaped, not in how many matched;
-//   - every difference is in a result with at least one hit (the top level's `hits`, or
-//     `results[i].hits` for a difference under `results.<i>.`): a zero-hit query (a facet-only query,
-//     `limit: 0`) is its counts alone, so equal hits say nothing about the two calls matching alike.
-func searchChurnable(r *shadow.Report, goBody, nodeBody []byte) bool {
-	type shape struct {
-		FacetHits json.RawMessage   `json:"facetHits"`
-		Hits      []json.RawMessage `json:"hits"`
-		Results   []struct {
-			Hits []json.RawMessage `json:"hits"`
-		} `json:"results"`
-	}
-	var g, n shape
-	if json.Unmarshal(goBody, &g) != nil || json.Unmarshal(nodeBody, &n) != nil {
-		return false
-	}
-	if g.FacetHits != nil || n.FacetHits != nil || len(r.Diffs) == 0 {
-		return false
-	}
-	for _, d := range r.Diffs {
-		if d.Kind != "value" {
-			return false
-		}
-		rest, multi := strings.CutPrefix(d.Path, "results.")
-		if !multi {
-			if len(g.Hits) == 0 {
-				return false
-			}
-			continue
-		}
-		seg, _, _ := strings.Cut(rest, ".")
-		i, err := strconv.Atoi(seg)
-		if err != nil || i < 0 || i >= len(g.Results) || len(g.Results[i].Hits) == 0 {
-			return false
-		}
-	}
-	return true
-}
-
-// indexStamp is one index's `updatedAt` as the backend answered it at one instant (readIndexStamps).
-type indexStamp struct{ uid, at string }
-
-// searchIndexesMoved reports whether every index of before moved by after: after holds the same
-// indexes in the same order, and each one's updatedAt differs. A replay whose request read two indexes
-// of which one moved is not moved: a count over the other has no churn to explain it, and the
-// difference cannot be pinned to the index that did (fail toward the gate).
-func searchIndexesMoved(before, after []indexStamp) bool {
-	if len(before) == 0 || len(before) != len(after) {
-		return false
-	}
-	for i := range before {
-		if before[i].uid != after[i].uid || before[i].at == after[i].at {
-			return false
-		}
-	}
-	return true
-}
-
-// readIndexStamps reads each of uids' updatedAt (SearchDeps.IndexStamps), in turn, all within
-// searchIndexStampTimeout, counting each read under phase (feed_go_search_parity_index_reads_total).
-// nil when there is no reader, nothing to read, more indexes than the route can name
-// (sitesearch.Indexes), or any read fails.
-func (s *Server) readIndexStamps(ctx context.Context, phase string, uids []string) []indexStamp {
-	if s.Search == nil || s.Search.IndexStamps == nil || len(uids) == 0 || len(uids) > len(sitesearch.Indexes) {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, searchIndexStampTimeout)
-	defer cancel()
-	out := make([]indexStamp, 0, len(uids))
-	for _, uid := range uids {
-		at, err := s.Search.IndexStamps.IndexUpdatedAt(ctx, uid)
-		if err != nil {
-			result := "error"
-			if errors.Is(err, sitesearch.ErrIndexForbidden) {
-				// The key may not read index metadata: the check can then never read a stamp, and the
-				// switch classifies every replay as with it off.
-				result = "forbidden"
-			}
-			s.Metrics.SearchParityIndexReads.WithLabelValues(EndpointSearch, phase, result).Inc()
-			return nil
-		}
-		s.Metrics.SearchParityIndexReads.WithLabelValues(EndpointSearch, phase, "ok").Inc()
-		out = append(out, indexStamp{uid: uid, at: at})
-	}
-	return out
-}
-
-// searchChurnClassifier is site-search's replay classifier with FEED_GO_SEARCH_PARITY_FACET_COUNTS on,
-// built once Node has answered the replay. It classifies as classifySearchBodies does, except a
-// countsOnly, churnable (searchChurnable) difference: for that one alone it reads the indexes again
-// (only when the served request's first read, rep.indexBefore, was taken), and the replay is
-// `facet_counts` when every index moved (searchIndexesMoved), `membership` otherwise. Each such
-// replay counts its verdict (feed_go_search_parity_churn_total). The second read is taken after the
-// comparison rather than before it, so only those replays pay for it; the window it closes then ends
-// the comparison's time later than Node's answer.
-func (s *Server) searchChurnClassifier(ctx context.Context, rep *parityReplay) func(*shadow.Report, []byte, []byte) string {
-	return func(r *shadow.Report, goBody, nodeBody []byte) string {
-		result, countsOnly := classifySearchReplay(r, goBody, nodeBody)
-		if !countsOnly || !searchChurnable(r, goBody, nodeBody) {
-			return result
-		}
-		var after []indexStamp
-		if rep.indexBefore != nil {
-			uids := make([]string, len(rep.indexBefore))
-			for i, b := range rep.indexBefore {
-				uids[i] = b.uid
-			}
-			after = s.readIndexStamps(ctx, searchStampAfter, uids)
-		}
-		verdict := SearchChurnUnread
-		if rep.indexBefore != nil && after != nil {
-			verdict = SearchChurnUnmoved
-			if searchIndexesMoved(rep.indexBefore, after) {
-				verdict = SearchChurnMoved
-				result = SearchFacetCountsResult
-			}
-		}
-		s.Metrics.SearchParityChurn.WithLabelValues(EndpointSearch, verdict).Inc()
-		return result
-	}
-}
-
-// searchParityDraw is a served search's sample decision, drawn before its compute while the churn
-// check is on (searchChurnCheck), so that a sampled request's indexes are read before Go's backend
-// call (searchCompute) and the sample is not drawn twice (sampleSearchParity).
-type searchParityDraw struct{ sampled bool }
-
-type searchParityDrawKey struct{}
-
-// searchChurnCheck reports whether a served search is drawn before its compute: the replay is on for
-// the route, FEED_GO_SEARCH_PARITY_FACET_COUNTS is on, and there is an index reader.
-func (s *Server) searchChurnCheck() bool {
-	return s.Parity.on(EndpointSearch) && s.Parity.SearchFacetCounts && s.Search != nil && s.Search.IndexStamps != nil
-}
-
-// withSearchParityDraw draws r's sample before its compute when the churn check is on (r as it was
-// otherwise).
-func (s *Server) withSearchParityDraw(r *http.Request) *http.Request {
-	if !s.searchChurnCheck() {
-		return r
-	}
-	return r.WithContext(context.WithValue(r.Context(), searchParityDrawKey{}, &searchParityDraw{sampled: s.Parity.draw()}))
-}
-
-// searchSampledBefore reports whether a served request was drawn for the sample before its compute
-// (withSearchParityDraw), so its indexes are read before the backend call.
-func searchSampledBefore(r *http.Request) bool {
-	d, ok := r.Context().Value(searchParityDrawKey{}).(*searchParityDraw)
-	return ok && d.sampled
+	return "membership"
 }
 
 // searchHitKeys is an answer body's hit sequence: a search's `hits[].id`, a facet search's

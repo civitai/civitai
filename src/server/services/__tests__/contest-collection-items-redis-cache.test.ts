@@ -297,6 +297,8 @@ async function rejectThroughWritePath(imageId: number) {
       postId: null,
     },
   ]);
+  dbMock.dbWrite.$queryRaw.mockImplementation((async (strings: TemplateStringsArray) =>
+    strings.join('').includes('UPDATE "CollectionItem"') ? [{ id: 78 }] : []) as never);
 
   await updateCollectionItemsStatus({
     input: {
@@ -537,6 +539,7 @@ describe('contest collection items: every image writer busts after its write', (
 
     await bulkSaveItems({
       input: {
+        impersonatedBy: null,
         userId: COLLECTION_OWNER_ID,
         collectionId: COLLECTION_ID,
         imageIds: [id, otherId],

@@ -19,7 +19,7 @@ import { numberWithCommas } from '~/utils/number-helpers';
  * team-tinted fill; then a foil border of the team colour and gold over a fill that shades from the
  * team colour to gold. Every tier above the second keeps the foil.
  */
-function tierStyle(tier: number, color: string): CSSProperties | undefined {
+export function tierStyle(tier: number, color: string): CSSProperties | undefined {
   if (tier === 0) return undefined;
   const tint = (c: string, pct: number) => `color-mix(in srgb, ${c} ${pct}%, var(--tile-bg))`;
   // Custom properties, read by the TIERED classes: they beat the theme's dark: border and fill.
@@ -39,7 +39,7 @@ function tierStyle(tier: number, color: string): CSSProperties | undefined {
   } as CSSProperties;
 }
 
-const TIERED =
+export const TIERED =
   '![border-color:var(--tier-border)] ![background:var(--tier-bg)] [box-shadow:var(--tier-shadow)]';
 
 /**
@@ -51,12 +51,15 @@ export function EventHatTile({
   color = 'var(--mantine-color-blue-5)',
   tier = 0,
   owned = false,
+  frame,
 }: {
   item: CosmeticShopItemGetById;
   color?: string;
   /** The item's price tier on the shelf, 0 for the cheapest. */
   tier?: number;
   owned?: boolean;
+  /** Replaces the tier's dress (`tierStyle`) with the caller's own TIERED variables. */
+  frame?: CSSProperties;
 }) {
   const { url, fit } = (item.cosmetic?.data ?? {}) as { url?: unknown; fit?: EventDecorationFit };
   const purchases = (item.meta as CosmeticShopItemMeta | null)?.purchases ?? 0;
@@ -87,7 +90,7 @@ export function EventHatTile({
         'motion-reduce:transition-none motion-reduce:hover:translate-y-0',
         tier > 0 && TIERED
       )}
-      style={tierStyle(tier, color)}
+      style={frame ?? tierStyle(tier, color)}
     >
       {owned && <CornerCheck color="green" testId="tile-owned" />}
       {typeof url === 'string' && <HatArt url={url} color={color} width={192} fit={fit} />}

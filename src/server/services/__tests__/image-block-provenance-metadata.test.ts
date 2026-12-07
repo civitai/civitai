@@ -20,6 +20,7 @@ import {
   stripBlockProvenanceMetadata,
 } from '~/shared/utils/block-provenance-metadata';
 
+// Who sees which block metadata: docs/features/image-rating.md, "Who can see it".
 const KEY = '3f6c2b91-0d84-4a15-9e70-c2b8a4d15e33';
 const SERVER_APP_ID = 'verified-app-77';
 

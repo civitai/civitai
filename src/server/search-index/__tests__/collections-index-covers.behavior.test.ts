@@ -3,6 +3,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type * as RedisCaches from '~/server/redis/caches';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * The collections search index carries a collection's own cover only when a stranger could see
@@ -321,6 +322,7 @@ beforeAll(async () => {
     INSERT INTO "CollectionItem" (id, "collectionId", "imageId") VALUES
       (9021, 9001, 9012), (9022, 9002, 9011);
   `);
+  await applyCsamReportListing((sql) => pg.exec(sql));
 });
 afterAll(() => pg.close());
 

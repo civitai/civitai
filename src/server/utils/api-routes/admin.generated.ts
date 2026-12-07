@@ -94,6 +94,8 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/model-nsfw-lock-backfill'),
   'temp/model-text-moderation-backfill': () =>
     import('~/server/api-routes/admin/temp/model-text-moderation-backfill'),
+  'temp/prune-article-orphan-connections': () =>
+    import('~/server/api-routes/admin/temp/prune-article-orphan-connections'),
   'temp/queue-accelerator-models-reindex': () =>
     import('~/server/api-routes/admin/temp/queue-accelerator-models-reindex'),
   'temp/queue-held-cover-collections-reindex': () =>

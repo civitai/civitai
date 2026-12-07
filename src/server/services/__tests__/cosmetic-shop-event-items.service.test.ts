@@ -27,6 +27,7 @@ const { mocks } = vi.hoisted(() => {
 // the real definition uses; only the team lookup is faked.
 vi.mock('~/server/events/registered-events', async () => {
   const c = await import('~/shared/constants/birthday2026.constants');
+  const t = await import('~/shared/constants/treefarm2026.constants');
   return {
     events: [
       {
@@ -40,6 +41,16 @@ vi.mock('~/server/events/registered-events', async () => {
           mocks.getUserTeam(userId, opts) as Promise<string>,
         settleBalancedTeam: (userId: number) =>
           mocks.settleBalancedTeam(userId) as Promise<string | undefined>,
+      },
+      {
+        name: t.TREE_FARM_2026_EVENT,
+        startDate: t.TREE_FARM_2026_STARTS_AT,
+        endDate: t.TREE_FARM_2026_ENDS_AT,
+        featureFlag: 'treeFarm2026',
+        previewFrom: t.TREE_FARM_2026_PREVIEW_FROM,
+        teams: [],
+        getUserTeam: async () => '',
+        settleBalancedTeam: async () => undefined,
       },
     ],
   };
@@ -87,6 +98,10 @@ import {
   BIRTHDAY_2026_STARTS_AT,
   BIRTHDAY_2026_TEAMS,
 } from '~/shared/constants/birthday2026.constants';
+import {
+  TREE_FARM_2026_EVENT,
+  TREE_FARM_2026_STARTS_AT,
+} from '~/shared/constants/treefarm2026.constants';
 import { testerFlag } from '~/test-utils/testerFlagFake';
 
 const fwd =
@@ -480,38 +495,37 @@ describe('the shop lists event-gated items per viewer', () => {
     ]);
   });
 
+  // Which images pass is the database's answer (stranger-cover-picker.pglite.test.ts); a
+  // moderator is sent the same section image as anyone.
   it.each([
     ['an anonymous viewer', {}],
     ['a moderator', { userId: BUYER_ID, isModerator: true }],
-  ])('serves %s a held section image with only that it is held', async (_, args) => {
-    const held = {
-      id: 1,
+  ])('sends %s only a servable section image, without its block provenance', async (_, args) => {
+    const image = (id: number) => ({
+      id,
       url: 'section.png',
       nsfwLevel: 1,
       userId: 999,
+      modelRestricted: false,
       ingestion: 'Scanned',
-      needsReview: 'csam',
-      blockedFor: 'csam',
+      needsReview: id === 2 ? 'csam' : null,
+      blockedFor: id === 2 ? 'csam' : null,
       meta: null,
-      metadata: {
-        width: 1,
-        ruleId: 'rule-csam-1',
-        ruleReason: 'csam hold',
-        blockPublishedAppId: 7,
-      },
-    };
+      metadata: { width: 1, ruleId: 'rule-1', ruleReason: 'reason', blockPublishedAppId: 7 },
+    });
+    dbMock.dbRead.$queryRaw.mockImplementation(soldCountsFake({}, () => [{ id: 1 }]));
     mocks.sectionFindMany.mockResolvedValue([
-      { ...section(10, [listedItem(ORDINARY, { url: 'frame.png' })]), image: held },
+      { ...section(10, [listedItem(ORDINARY, { url: 'frame.png' })]), image: image(1) },
+      { ...section(20, [listedItem(99, { url: 'frame.png' })]), image: image(2) },
     ]);
 
-    const [shown] = await getShopSectionsWithItems(args);
+    const [servable, refused] = await getShopSectionsWithItems(args);
 
-    expect(shown.image).toMatchObject({
-      needsReview: 'review',
-      blockedFor: null,
-      metadata: { width: 1 },
-    });
-    expect(JSON.stringify(shown.image)).not.toMatch(/csam|ruleId|ruleReason|blockPublishedAppId/i);
+    expect(servable.image).toMatchObject({ id: 1, metadata: { width: 1 } });
+    expect(refused.image).toBeNull();
+    expect(JSON.stringify([servable, refused])).not.toMatch(
+      /csam|ruleId|ruleReason|blockPublishedAppId/i
+    );
   });
 
   // Justin, 2026-10-09: hats are bought only on the event page. The shop (and the homepage blocks
@@ -628,5 +642,155 @@ describe('before launch, behind the flag', () => {
     expect(await shelf(BUYER_ID)).toEqual([{ section: 10, items: [PINK] }]);
     expect(await shelf(BUYER_ID + 1)).toEqual([]);
     expect(await shelf()).toEqual([]);
+  });
+});
+
+/**
+ * Tree Farm ornaments are Sticker cosmetics but are not behind the sticker flags: the event shelf
+ * lists them and the shop sells them to anyone who can play the event, and to nobody else; every
+ * other sticker stays behind the flags. Policy: docs/features/holiday-tree-farm.md, civitai/civitai#11699.
+ */
+
+const TREE_FARM_DAY = new Date(TREE_FARM_2026_STARTS_AT.getTime() + 24 * 60 * 60 * 1000);
+
+const ornamentData = { event: TREE_FARM_2026_EVENT, ornament: true, url: 'bauble.png' };
+// An event item that is a Sticker but not an ornament: the exception is ornaments, not the event.
+const eventStickerData = { event: TREE_FARM_2026_EVENT, url: 'sticker.png' };
+
+const ornamentRow = (data: object) => ({
+  id: SHOP_ITEM_ID,
+  status: 'Published',
+  listed: true,
+  cosmeticId: 7,
+  availableQuantity: null,
+  availableFrom: null,
+  availableTo: null,
+  unitAmount: PRICE,
+  title: 'Bauble',
+  meta: {},
+  addedById: 999,
+  cosmetic: { type: 'Sticker', createdById: null, data },
+  _count: { purchases: 0 },
+});
+
+const buyOrnament = () =>
+  purchaseCosmeticShopItem({
+    userId: BUYER_ID,
+    shopItemId: SHOP_ITEM_ID,
+    buzzType: 'green',
+    stickersEnabled: false,
+  });
+
+describe('Tree Farm ornaments, sold while the sticker flag is off', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(TREE_FARM_DAY);
+    // The event's flag is on for this buyer only; `stickers` is off for them throughout.
+    testerFlag.reset({ testers: [BUYER_ID] });
+    Object.values(mocks).forEach((m) => m.mockReset());
+    mocks.getBlockedPairIds.mockResolvedValue([]);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  describe('buying an ornament with the sticker flag off', () => {
+    beforeEach(() => {
+      mocks.shopItemFindUnique.mockResolvedValue(ornamentRow(ornamentData));
+      mocks.userCosmeticFindFirst.mockResolvedValue(null);
+      mocks.userCosmeticCreate.mockImplementation(async ({ data }) => data);
+      mocks.createMultiTx.mockImplementation(async ({ fromAccountTypes }) => ({
+        transactionIds: [
+          { transactionId: 'tx-0', accountType: fromAccountTypes[0], amount: PRICE },
+        ],
+        totalAmount: PRICE,
+        transactionCount: 1,
+      }));
+      mocks.listMultiTx.mockResolvedValue([]);
+    });
+
+    it('charges a non-moderator who can play and grants the ornament', async () => {
+      await buyOrnament();
+      expect(mocks.createMultiTx).toHaveBeenCalledTimes(1);
+      expect(mocks.userCosmeticCreate.mock.calls[0][0].data).toMatchObject({
+        userId: BUYER_ID,
+        cosmeticId: 7,
+      });
+    });
+
+    it('refuses a viewer who cannot play, before any charge', async () => {
+      testerFlag.reset({ testers: [] });
+      await expect(buyOrnament()).rejects.toThrow('This item is not available');
+      expect(mocks.createMultiTx).not.toHaveBeenCalled();
+    });
+
+    it('still refuses a sticker that is not an ornament, before any charge', async () => {
+      mocks.shopItemFindUnique.mockResolvedValue(ornamentRow(eventStickerData));
+      await expect(buyOrnament()).rejects.toThrow('This cosmetic is not available');
+      expect(mocks.createMultiTx).not.toHaveBeenCalled();
+    });
+  });
+
+  const ORNAMENT_ITEM = 11;
+  const EVENT_STICKER_ITEM = 12;
+  const ornamentListing = (id: number, data: object) => ({
+    createdAt: new Date(),
+    shopItem: {
+      id,
+      title: `item ${id}`,
+      unitAmount: PRICE,
+      addedById: 999,
+      cosmetic: { id: id + 100, type: 'Sticker', createdById: null, data },
+      meta: {},
+    },
+  });
+
+  /** The shelf as served, and whether the query it ran excluded every Sticker. */
+  async function shelf(args: { userId?: number; event?: string }) {
+    const sections = await getShopSectionsWithItems({ ...args, stickersEnabled: false });
+    // The section read that carries items; the event-tag read before it does not.
+    const [read] = mocks.sectionFindMany.mock.calls.find(([a]) => a?.select?.items) ?? [];
+    const where = JSON.stringify(read.select.items.where);
+    return {
+      items: sections.flatMap((s) => s.items.map((i) => i.shopItem.id)),
+      stickersQueried: !where.includes('"not":"Sticker"'),
+    };
+  }
+
+  describe('the ornament shelf with the sticker flag off', () => {
+    beforeEach(() => {
+      dbMock.dbRead.$queryRaw.mockImplementation(soldCountsFake({}));
+      // The mock returns every row whatever the query asked; `stickersQueried` reads what it asked.
+      mocks.sectionFindMany.mockResolvedValue([
+        {
+          id: 10,
+          title: 'Ornaments',
+          description: null,
+          placement: 1,
+          meta: {},
+          image: null,
+          _count: { items: 2 },
+          items: [
+            ornamentListing(ORNAMENT_ITEM, ornamentData),
+            ornamentListing(EVENT_STICKER_ITEM, eventStickerData),
+          ],
+        },
+      ]);
+    });
+
+    it('lists the ornaments, and only them, to a non-moderator who can play', async () => {
+      expect(await shelf({ userId: BUYER_ID, event: TREE_FARM_2026_EVENT })).toEqual({
+        items: [ORNAMENT_ITEM],
+        stickersQueried: true,
+      });
+    });
+
+    it('lists nothing to a viewer who cannot play', async () => {
+      testerFlag.reset({ testers: [] });
+      expect((await shelf({ userId: BUYER_ID, event: TREE_FARM_2026_EVENT })).items).toEqual([]);
+    });
+
+    it('keeps stickers out of the query for the full shop', async () => {
+      expect((await shelf({ userId: BUYER_ID })).stickersQueried).toBe(false);
+    });
   });
 });

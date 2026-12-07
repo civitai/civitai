@@ -153,6 +153,15 @@ type Input struct {
 	// (`priceMax != null`); a maximum of 0 is a bound (free models only).
 	PriceMin int
 	PriceMax *int
+	// Downloadable is `downloadable` (booleanString; read only with Ports.Downloadable, otherwise a
+	// truthy value falls back): the page is held to the models with a Published version whose
+	// usageControl is Download (civitai#11689).
+	Downloadable bool
+	// NameQuery is getModelsRaw's `nameQuery` (read only with Ports.CreatorQuery, otherwise it falls
+	// back as `input-query`): a non-empty `query` beside a creator name (`username || user`) and no
+	// `ids`, matched against the model's name in SQL instead of the search index. Query keeps the same
+	// text, as every other reader of `query` reads it. "" = none.
+	NameQuery string
 }
 
 // Ports are the input shapes ported behind their own serve switch, each off by default: off, the
@@ -217,6 +226,14 @@ type Ports struct {
 	// range, DESIGN.md §15.2.23). Off, a bound getModelsRaw filters on is the `input-priceMin` /
 	// `input-priceMax` fallback.
 	Price bool
+	// Downloadable is FEED_GO_GETALL_SERVE_INPUT_DOWNLOADABLE: compute a request with `downloadable`
+	// (the Download Available filter, DESIGN.md §15.2.25). Off, a truthy one is the
+	// `input-downloadable` fallback.
+	Downloadable bool
+	// CreatorQuery is FEED_GO_GETALL_SERVE_INPUT_CREATOR_QUERY: with Query, compute a text `query` beside
+	// a creator name and no `ids` (getModelsRaw's `nameQuery`: `m."name" ILIKE`, no search index). Off,
+	// it is the `input-query` fallback (detail `creator`).
+	CreatorQuery bool
 }
 
 // modelsSchema is model.getAll's allow-list and defaults (why: the inputschema package doc).
@@ -259,7 +276,7 @@ var unsupportedKeys = []string{
 	// Ports.Hidden) and follows, the new-creators board, id lists,
 	// moderator filters, drafts and pending images, the coverage filter, the featured list, a
 	// published-date range, an availability filter, page-based paging, a price range, the
-	// downloadable filter.
+	// downloadable filter (behind Ports.Downloadable).
 	"query", "hidden", "followed", "newCreators", "ids", "modelVersionIds", "status",
 	"needsReview", "pending", "supportsGeneration", "isFeatured", "availability", "publishedFrom",
 	"publishedTo", "poiOnly", "minorOnly", "page", "priceMin", "priceMax", "downloadable",
@@ -295,7 +312,7 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 			(k == "hidden" && p.Hidden) || (k == "supportsGeneration" && p.SupportsGeneration) ||
 			(k == "isFeatured" && p.IsFeatured) || (k == "availability" && p.Availability) ||
 			(k == "pending" && p.Pending) || ((k == "poiOnly" || k == "minorOnly") && p.PoiMinorOnly) ||
-			((k == "priceMin" || k == "priceMax") && p.Price) {
+			((k == "priceMin" || k == "priceMax") && p.Price) || (k == "downloadable" && p.Downloadable) {
 			continue
 		}
 		// priceMax: 0 is a filter (free models only), and "" coerces to it, so any non-null priceMax
@@ -516,11 +533,20 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 			return nil, schemaRefused(fallback.NewfSafe("input-invalid", "query", "query %T", v), "query")
 		}
 		if strings.ContainsRune(s, utf8.RuneError) {
-			return nil, fallback.New("input-query")
+			return nil, fallback.NewfSafe("input-query", "replacement-char", "query holds U+FFFD")
 		}
-		// With a creator (`username || user`) and no `ids`, Node matches the name in SQL instead of the index search.
+		// getModelsRaw's `nameQuery` also covers a `collectionId` (no creator): Node matches the name in
+		// SQL. feed-go doesn't compute that shape, so it falls back.
+		if s != "" && in.creatorName() == "" && in.CollectionID != 0 && !in.HasIDs {
+			return nil, fallback.NewfSafe("input-query", "collection", "query beside a collection")
+		}
+		// getModelsRaw's `nameQuery = query && (username || user) && !ids ? query : undefined`: with a
+		// creator and no `ids` (present at all), Node matches the name in SQL instead of the index search.
 		if s != "" && in.creatorName() != "" && !in.HasIDs {
-			return nil, fallback.New("input-query")
+			if !p.CreatorQuery {
+				return nil, fallback.NewfSafe("input-query", "creator", "query beside a creator")
+			}
+			in.NameQuery = s
 		}
 		in.Query = s
 	}
@@ -537,6 +563,17 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		}
 		if in.SupportsGeneration, err = booleanString(v); err != nil {
 			return nil, fallback.NewfSafe("input-invalid", "supportsGeneration", "supportsGeneration: %v", err)
+		}
+	}
+	// `downloadable: booleanString().optional()` (civitai#11689), in the schema's key order after
+	// supportsGeneration: present, it must be a boolean, a z.stringbool string or a number (true only
+	// for 1); null is the schema's 400 (optional admits only an absent key).
+	if v, ok := m["downloadable"]; ok && p.Downloadable {
+		if v == nil {
+			return nil, fallback.NewfSafe("input-invalid", "downloadable", "downloadable: null")
+		}
+		if in.Downloadable, err = booleanString(v); err != nil {
+			return nil, fallback.NewfSafe("input-invalid", "downloadable", "downloadable: %v", err)
 		}
 	}
 	// `isFeatured: z.boolean().optional()`: present, only a JSON boolean (null included is the 400).

@@ -12,6 +12,7 @@ import { useScrollAreaRef } from '~/components/ScrollArea/ScrollAreaContext';
 import { ShellButton, ShellLink } from '~/components/AppLayout/ShellDs/ShellDs';
 import { ShellSocialLinks, SocialLinks } from '~/components/SocialLinks/SocialLinks';
 import { SupportMenu } from '~/components/Support/SupportMenu';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useDomainColor } from '~/hooks/useDomainColor';
 import { useBrowsingSettingsAddons } from '~/providers/BrowsingSettingsAddonsProvider';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -19,6 +20,8 @@ import type { ColorDomain } from '~/shared/constants/domain.constants';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { trpc } from '~/utils/trpc';
 import classes from './AppFooter.module.scss';
+
+const SITE_STATUS_REFETCH_MS = 3 * 60 * 1000;
 
 const footerLinks: (React.ComponentProps<typeof Button<typeof Link>> & {
   domains?: ColorDomain[];
@@ -35,11 +38,6 @@ const footerLinks: (React.ComponentProps<typeof Button<typeof Link>> & {
     key: 'privacy',
     href: '/content/privacy',
     children: 'Privacy',
-  },
-  {
-    key: 'take-it-down',
-    href: '/content/take-it-down',
-    children: 'Remove Intimate Images',
   },
   {
     key: 'safety',
@@ -66,6 +64,7 @@ const footerLinks: (React.ComponentProps<typeof Button<typeof Link>> & {
     target: '_blank',
     rel: 'nofollow noreferrer',
     children: 'Status',
+    indicator: true,
   },
   {
     key: 'issues',
@@ -101,6 +100,7 @@ const footerLinks: (React.ComponentProps<typeof Button<typeof Link>> & {
 ];
 
 export function AppFooter() {
+  const currentUser = useCurrentUser();
   const features = useFeatureFlags();
   const ds = !!features.shellDesignSystemMarkup;
   const domain = useDomainColor();
@@ -124,6 +124,14 @@ export function AppFooter() {
     staleTime: 1000 * 60,
   });
   const showBugDot = !!latestBugUpdate && latestBugUpdate > lastSeenBug;
+  // Signed-in requests bypass the edge cache, so signed-in tabs fetch on mount and then follow
+  // pushes from `useSiteStatusSignal`, refetching on a signals reconnect (SignalsProvider).
+  // Only signed-out tabs poll.
+  const { data: siteStatus } = trpc.system.getSiteStatus.useQuery(undefined, {
+    refetchInterval: currentUser ? false : SITE_STATUS_REFETCH_MS,
+    staleTime: SITE_STATUS_REFETCH_MS,
+  });
+  const statusDot = siteStatus?.dot ?? null;
 
   return (
     <footer
@@ -236,7 +244,9 @@ export function AppFooter() {
                 !(browsingSettingsAddons.settings.excludedFooterLinks ?? []).includes(item.key)
             )
             .map(({ features, key, indicator, ...props }, i) => {
-              const showIndicator = indicator && (key === 'issues' ? showBugDot : true);
+              const showIndicator =
+                indicator &&
+                (key === 'issues' ? showBugDot : key === 'status' ? !!statusDot : true);
               const className = clsx('px-2.5 @max-sm:px-1', {
                 'pr-3.5': showIndicator,
               });
@@ -275,7 +285,7 @@ export function AppFooter() {
                     size={6}
                     offset={7}
                     processing
-                    color="yellow"
+                    color={key === 'status' && statusDot === 'red' ? 'red' : 'yellow'}
                     classNames={{ indicator: classes.finitePulse }}
                   >
                     {button}

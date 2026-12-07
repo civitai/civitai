@@ -139,6 +139,10 @@ describe('/api/mod/retracted-media refusals', () => {
     expect(res.statusCode).toBe(429);
     expect(res.headers['retry-after']).toBe('12');
     expect(res.headers['cache-control']).toBe('private, no-store');
+    expect(JSON.parse(res.body)).toMatchObject({
+      error: 'Too many requests',
+      rateLimit: { retryAfterSeconds: 12 },
+    });
     expect(getRetractedMedia).not.toHaveBeenCalled();
   });
 

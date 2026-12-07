@@ -135,8 +135,12 @@ describe('before the migration is applied', () => {
           `INSERT INTO "CommentV3"("entityType", "entityId", "userId", content) VALUES ('model', 1, 2, 'x') RETURNING id`
         )
       ).rows;
-      expect(await setCommentFlags(db, [id], { hidden: true })).toEqual([{ id, userId: 2 }]);
-      expect(await setCommentFlags(db, [id], { hidden: false })).toEqual([{ id, userId: 2 }]);
+      expect(await setCommentFlags(db, [id], { hidden: true })).toEqual([
+        { id, userId: 2, entityType: 'model', entityId: 1 },
+      ]);
+      expect(await setCommentFlags(db, [id], { hidden: false })).toEqual([
+        { id, userId: 2, entityType: 'model', entityId: 1 },
+      ]);
       expect((await deleteComments(db, [id])).map((r) => r.id)).toEqual([id]);
     } finally {
       await bare.close();

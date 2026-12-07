@@ -12,6 +12,7 @@ import {
   imageFeedFilterLabels,
 } from '~/components/Image/Infinite/image-feed-search';
 import useIsClient from '~/hooks/useIsClient';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useFiltersContext } from '~/providers/FiltersProvider';
 import { removeEmpty } from '~/utils/object-helpers';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
@@ -46,6 +47,7 @@ export function ImageFeedSearchSummary({
   onRetry,
 }: Props) {
   const currentUser = useCurrentUser();
+  const features = useFeatureFlags();
   const router = useRouter();
   // The saved feed filters load in the browser, so the server can't render their chips.
   const isClient = useIsClient();
@@ -88,7 +90,7 @@ export function ImageFeedSearchSummary({
     if (Object.keys(inStore).length) setStoreFilters(inStore);
   };
 
-  const ignored = ignoredWhileSearching(filters);
+  const ignored = ignoredWhileSearching(filters, { resources: features.imageSearchResources });
 
   return (
     <div className="flex flex-col gap-2 pb-2">

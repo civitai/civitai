@@ -328,10 +328,11 @@ feed-go is fixed.
 `site-search-refusal/refused.json` is the Node app's answer on the SFW site to a site search its
 profanity check refuses: the `request`, the `status` (422), the handler's own `cacheControl` and the
 exact `body` text. Written by hand from `src/pages/api/search/[...path].ts` and held to the real
-handler (verdict profane, and a clean control) by `src/server/__tests__/feed-go-site-search.golden.test.ts`.
-`internal/server/sitesearch_profanity_answer_test.go` requires feed-go's answer with
-`FEED_GO_SEARCH_SERVE_PROFANITY` on to be the same status and bytes. When the Node test fails, correct
-the file from the app's answer, never from feed-go's.
+handler (verdict profane, and a clean control) by `src/server/__tests__/feed-go-site-search.golden.test.ts`
+until the Node implementation of the route was deleted (DESIGN.md §20.3): the file is now a frozen
+record of Node's answer. `internal/server/sitesearch_profanity_answer_test.go` requires feed-go's answer
+with `FEED_GO_SEARCH_SERVE_PROFANITY` on to be the same status and bytes. Never correct the file from
+feed-go's answer.
 
 ## `site-search/`
 
@@ -343,9 +344,18 @@ user's `id`, `isModerator`, `browsingLevel`, `showNsfw`; null when signed out), 
 (the exact text Node writes), or `fallback` (the reason feed-go's public route must hand the
 request back with; the harness runs those fixtures as the public route) and
 `nodeStatus` (what Node then answers). Written by hand from the Node code; held to the real handler by
-`src/server/__tests__/feed-go-site-search.golden.test.ts`, whose failure prints `GOLDEN-ACTUAL` — set a
-fixture's expectation from that output only. `internal/server/sitesearch_golden_test.go` runs feed-go
-over the same files. Upstream bodies are written in `JSON.stringify`'s form, so the bytes compare equal.
+`src/server/__tests__/feed-go-site-search.golden.test.ts` until the Node implementation of the route was
+deleted (DESIGN.md §20.3): the fixtures are now a frozen record of Node's answers, never to be
+re-derived from feed-go's. `internal/server/sitesearch_golden_test.go` runs feed-go over the same files. Upstream bodies are written in `JSON.stringify`'s form, so the bytes compare equal.
+
+## `site-search-unknown-key/`
+
+`answers.json`: `POST /api/search/*` with an API key that has no ApiKey row (DESIGN.md §18.7). Each
+case runs the signed-out request of a `site-search/` fixture with the case's headers and pins Node's
+status, headers and body. Held to the real Node route (wrapper and session layer, only the key lookup
+faked) by `src/server/__tests__/feed-go-site-search.golden.test.ts` until the Node implementation of
+the route was deleted (DESIGN.md §20.3): the file is now a frozen record of Node's answers, never to be
+re-derived from feed-go's. `internal/server/sitesearch_unknown_key_test.go` holds feed-go to it.
 
 ## `home-block/`
 
@@ -355,7 +365,10 @@ clone of the Feed and of the Collection block, each with Dates), holding the req
 `metadata` as the text Postgres prints for the jsonb), the one cache entry (`redis`: its key, the
 msgpackr bytes as base64 and the readable `value`) and Node's answer (`expect`: status, every
 response header, the body); a clone's file also holds `now` and `systemRedis`, the system-metadata
-entry (`{ data, cachedAt }`) its metadata resolves from. `hosts.json` is the host → domain table for the same `SERVER_DOMAIN_*`
+entry (`{ data, cachedAt }`) its metadata resolves from. `feed-green-authed` and
+`clone-collection-www-authed` are the same requests with the `authed: true` a signed-in browser's tRPC
+client adds; the generator writes them only once Node's answer is the same bytes as without it.
+`hosts.json` is the host → domain table for the same `SERVER_DOMAIN_*`
 config. `gen-home-block.mjs` writes them through the real msgpackr, superjson, tRPC `resolveResponse`,
 `getHomeBlockByIdInputSchema`, `getRequestBoardDomainColor` and `buildTrpcCacheHeaders`; the hit's
 spread, the cache key and `edgeCacheIt`'s assignments are transcribed (each names its source line).
@@ -371,7 +384,9 @@ TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-home-block.mjs   # fro
 `homeBlock.getHomeBlock` for the shapes whose answer or cache policy could depend on the caller
 (DESIGN.md §21.5): a signed-in caller on an ungated block, and a user's Public and own-Unlisted
 Collection blocks. Each file holds the viewer, the request (with its headers), the HomeBlock and
-Collection rows, the cache entry and Node's answer. `gen-home-block-viewer.mjs` writes them through the
+Collection rows, the cache entry and Node's answer. `signed-in-ungated-authed` and
+`user-collection-public-authed` are the signed-in requests with the client's `authed: true`, written only
+once Node's answer is the same bytes as without it. `gen-home-block-viewer.mjs` writes them through the
 real msgpackr, superjson, tRPC `resolveResponse`, input schema, host mapping, `buildTrpcCacheHeaders`
 and `PRIVATE_CACHE_CONTROL`; createContext's cache, edgeCacheIt and the audience are transcribed.
 `internal/server/homeblock_viewer_golden_test.go` compares body and headers byte for byte.
@@ -421,6 +436,43 @@ transcriptions, checked in CI against the real service by
 TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-resource-select.mjs
 ```
 
+## votable-tags
+
+`votable-tags/*.json` hold `tag.getVotableTags` for an image (DESIGN.md §31), written by
+`gen-votable-tags.mjs`: per fixture the instant, the viewer and their music flag, the image-tags cache
+entry (`packed:caches:image-tags:<id>`, as JSON with `$date` markers and as msgpackr-packed base64), the
+viewer's blocked-by field, the statements Node sends (the image's visibility statement, whose text is read
+from `comment-section-route/cases.json`; the image-tags lookup for a miss; the viewer's votes: text,
+arguments, columns and rows) and Node's answer as superjson and devalue, or the NOT_FOUND it throws. The
+arguments, the Kysely texts and getVotableTags' image branch are transcriptions;
+`src/server/services/__tests__/votable-tags.feed-go-golden.test.ts` runs the real handler over the same
+entries and rows at the same instant and requires the same statements and bytes.
+`internal/server/votabletags_golden_test.go` holds feed-go's public route to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-votable-tags.mjs   # from the repo root
+```
+
+## check-notifications
+
+`check-notifications/*.json` hold `user.checkNotifications` for a signed-in session that is not a
+moderator (DESIGN.md §35), written by `gen-check-notifications.mjs`: per fixture the viewer, their
+`mysteryBox` and `userMenuV2` flags and the host's `canViewNsfw`, the request's host and country headers,
+the levels the review count reads, the notification service's answer to each count attempt (status and
+body, retries included) and the request body Node sends, the two Prisma reads (the blocked-regions
+KeyValue row and the box definitions, by their arguments), the statements Node sends to the replica (the
+held boxes, the unclaimed prizes, the pending placements and the review count: text, arguments, columns
+and rows, or a failure), the parts Node degrades to zero, and Node's answer as superjson and devalue. The
+three Kysely texts are compiled by Kysely; the review statement, the count's attempts, summarizeUnreadCounts
+and the handler are transcriptions. `src/server/services/__tests__/check-notifications.feed-go-golden.test.ts`
+runs the real handler over the same answers and rows (the service faked at fetch) and requires the same
+calls and bytes. `internal/server/checknotifications_golden_test.go` holds feed-go's public route to the
+same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-check-notifications.mjs   # from the repo root
+```
+
 ## active-sales
 
 `active-sales/*.json` hold `model.getActiveSales` (DESIGN.md §28), written by `gen-active-sales.mjs`: per
@@ -434,6 +486,109 @@ over the same entries and rows at the same instant and requires the same stateme
 
 ```bash
 TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-active-sales.mjs   # from the repo root
+```
+
+## sticker-placements
+
+`sticker-placements/*.json` hold `placement.getStickerPlacementsAndCounts` (DESIGN.md §30), written by
+`gen-sticker-placements.mjs`: per fixture the input and the viewer, the listing statement Node sends
+(Kysely's text and parameters, and the rows the replica answers with, `data` as Postgres writes a jsonb),
+the cosmetic cache entries the kept-off check reads (`packed:caches:cosmetics2:<id>`, each as JSON with
+`$date` markers and as msgpackr-packed base64), the ids of the two lookups behind it (the cosmetics the
+cache does not answer, the images under a flagged sticker) with their rows, and Node's answer as
+superjson and devalue. The statement is compiled by Kysely; the row parsing, the kept-off rule, the
+counts and the views are transcriptions; `src/server/services/__tests__/sticker-placements.feed-go-golden.test.ts`
+runs the real service over the same rows and entries and requires the same statement, lookups and
+bytes. `internal/server/stickerplacements_golden_test.go` holds feed-go's public route to the same
+fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-sticker-placements.mjs   # from the repo root
+```
+
+## storyline-posts
+
+`storyline-posts/*.json` hold `storyline.getForPosts` (DESIGN.md §29), written by `gen-storyline-posts.mjs`:
+per fixture the instant, the host, the input and the viewer's session levels, the level Node calls the
+service with, the viewer's hidden-preferences hash (`packed:user:<id>:hidden-prefs`, each field
+msgpackr-packed as base64, and as lists), the statements Node sends with `kysely-hot-reads-8` on (the
+four Kysely chapter reads, then the participation statement; text, arguments and the rows the replica
+answers with), and Node's answer as superjson and devalue. The statements, the level, the row assembly
+and the visibility rules are transcriptions;
+`src/server/services/__tests__/storyline-for-posts.feed-go-golden.test.ts` runs the real middleware level
+steps, `storylineReaderLevel` and `getStorylinesForPosts` over the same rows and hash at the same instant
+and requires the same level, statements and bytes. `internal/server/storylineposts_golden_test.go` holds
+feed-go's public route to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-storyline-posts.mjs   # from the repo root
+```
+
+## engaged-models
+
+`engaged-models/*.json` hold `user.getEngagedModelsByIds` (DESIGN.md §33), written by
+`gen-engaged-models.mjs`: per fixture the viewer's id, the input, the two statements Node sends (text,
+arguments and the rows the replica answers with: the engagements and the recommended reviews among the
+ids) and Node's answer as superjson and devalue. The statements (as Kysely compiles them) and the reduce
+are transcriptions; `src/server/services/__tests__/engaged-models.feed-go-golden.test.ts` runs the real
+service, through the real Kysely query functions, over the same rows and requires the same statements
+and bytes. `internal/server/engagedmodels_golden_test.go` holds feed-go's public route to the same
+fixtures.
+
+```bash
+GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-engaged-models.mjs   # from the repo root
+```
+
+## donation-goal
+
+`donation-goal/*.json` hold `modelVersion.donationGoal` (DESIGN.md §34), written by
+`gen-donation-goal.mjs`: per fixture the instant, the viewer (signed in, neither the owner nor a
+moderator), the input, the cache entries the path reads (the public donation-goal entry, the paid-access
+entry, a creator-membership entry; each as JSON with `$date` markers and as msgpackr-packed base64), the
+rows its reads answer with (the visibility row, a paid-access row, the goal owner's settings), the lookup
+statements the goal cache sends for an id it does not hold (text, arguments, rows; the two Kysely ones
+compiled by kysely itself), and Node's answer as superjson and devalue. The visibility gate, the lookup's
+assembly and the display filters are transcriptions;
+`src/server/services/__tests__/donation-goal.feed-go-golden.test.ts` runs the real gate and service over
+the same entries and rows at the same instant and requires the same statements and bytes.
+`internal/server/donationgoal_golden_test.go` holds feed-go's public route to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-donation-goal.mjs   # from the repo root
+```
+
+## generation-data
+
+`generation-data/*.json` hold `image.getGenerationData` (DESIGN.md §36), written by
+`gen-generation-data.mjs`: per fixture the instant, the viewer (a signed-in session that is not a
+moderator, with its saved browsing level), the host and its `canViewNsfw`, the input, the image-resources
+entry and the viewer's blocked-by field (each as JSON with `$date` markers and as msgpackr-packed
+base64), the statements the procedure sends (the visibility statement, the generation fields, the model
+faces: text, arguments, rows, the json and jsonb columns as the text Postgres prints; the fields and faces
+statements compiled by kysely itself), and Node's answer as superjson and devalue, or its NOT_FOUND. The
+visibility arguments, the media rule, the meta parse and the answer's assembly are transcriptions;
+`src/server/services/__tests__/generation-data.feed-go-golden.test.ts` runs the real procedure body over
+the same entries and rows at the same instant and requires the same statements and bytes.
+`internal/server/generationdata_golden_test.go` holds feed-go's public route to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-generation-data.mjs   # from the repo root
+```
+
+## placement-space
+
+`placement-space/*.json` hold `placement.getSpace` for a sticker space on an image (DESIGN.md §32), written
+by `gen-placement-space.mjs`: per fixture the input, the statements Node sends with
+`placement-space-read-cache` off (text, arguments, pool and the rows each answers; a space row's
+`settings` with its keys in jsonb's order) and Node's answer as superjson and devalue. The statements and
+the value (resolvePlacementSpaceFor, getPlacementConfig, placementPriceRange, getCapTierViaKysely,
+displayedReservedFreeSlots) are transcriptions; `src/server/services/__tests__/placement-space.feed-go-golden.test.ts`
+runs the real router procedure over the same rows and requires the same statements and bytes.
+`internal/placementspace/golden_test.go` and `internal/server/placementspace_golden_test.go` hold feed-go's
+`Serve` and public route to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-placement-space.mjs   # from the repo root
 ```
 
 ## user-creator
@@ -462,9 +617,10 @@ TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-user-creator.mjs   # f
 `gen-hidden-prefs.mjs` from the REAL `getAllHiddenForUser` (the router's query expression), with the
 cache cluster (the viewer's hidden-preferences hash and the moderated-tags entry, msgpackr-packed as the
 client writes them) and the database replaced by in-memory stores of the case's bytes; every read,
-write and database query each case made is recorded beside Node's superjson answer.
-`internal/server/hiddenprefs_golden_test.go` holds feed-go's SSR serve endpoint to those bytes, and to
-the named hand-back for the compact and field-miss cases.
+write and database query each case made is recorded beside Node's superjson answer. Every spec runs
+in both wire shapes (`<spec>/compact`: the router's `compact: true`).
+`internal/server/hiddenprefs_golden_test.go` holds feed-go's SSR serve endpoint to those bytes in both
+shapes, and to the named hand-back for the field-miss cases.
 
 ```bash
 TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-hidden-prefs.mjs   # from the repo root

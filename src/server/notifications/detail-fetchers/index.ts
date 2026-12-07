@@ -1,5 +1,6 @@
 import { dbRead } from '~/server/db/client';
 import type { BareNotification } from '~/server/notifications/base.notifications';
+import type { DetailFetcherContext } from '~/server/notifications/detail-fetchers/base.detail-fetcher';
 import { appReviewDetailFetcher } from '~/server/notifications/detail-fetchers/app-review.detail-fetcher';
 import { appReviewReplyDetailFetcher } from '~/server/notifications/detail-fetchers/app-review-reply.detail-fetcher';
 import { articleDetailFetcher } from '~/server/notifications/detail-fetchers/article.detail-fetcher';
@@ -24,16 +25,19 @@ const detailFetchers = [
   appReviewReplyDetailFetcher,
 ];
 
+/** Email and push: read off-site, where a host with no known site gets .com's answer. */
+export const OFF_SITE_READER = { site: 'com', showSfwFace: true } as const;
+
 /**
- * `showSfwFace` is the reader's: from their browsing level in the app, and `true` for email and push,
- * which have no site and are shown off-site, as link previews are.
+ * The face is the reader's: from their host and browsing level in the app; email and push have no
+ * site and are shown off-site, so they get `OFF_SITE_READER`.
  */
 export async function populateNotificationDetails(
   notifications: BareNotification[],
-  { showSfwFace }: { showSfwFace: boolean }
+  reader: Omit<DetailFetcherContext, 'db'>
 ) {
   for (const { types, fetcher } of detailFetchers) {
     const targetNotifications = notifications.filter((n) => types.includes(n.type));
-    await fetcher(targetNotifications, { db: dbRead, showSfwFace });
+    await fetcher(targetNotifications, { db: dbRead, ...reader });
   }
 }

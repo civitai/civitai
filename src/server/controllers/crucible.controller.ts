@@ -214,7 +214,7 @@ export const createCrucibleHandler = async ({
   return createCrucible({
     ...input,
     userId: ctx.user.id,
-    isModerator: ctx.user.isModerator,
+    isModerator: actsAsModerator(ctx),
     buzzType: deriveDomainCurrency(!!ctx.features?.isGreen),
   });
 };
@@ -325,7 +325,7 @@ export const getJudgingPairHandler = async ({
   input: GetJudgingPairSchema;
   ctx: ProtectedContext;
 }) => {
-  await assertCanJudgeCrucible({ userId: ctx.user.id, isModerator: ctx.user.isModerator });
+  await assertCanJudgeCrucible({ userId: ctx.user.id, isModerator: actsAsModerator(ctx) });
   const pair = await getJudgingPair({
     ...input,
     userId: ctx.user.id,
@@ -374,7 +374,7 @@ export const submitVoteHandler = async ({
   input: SubmitVoteSchema;
   ctx: ProtectedContext;
 }) => {
-  await assertCanJudgeCrucible({ userId: ctx.user.id, isModerator: ctx.user.isModerator });
+  await assertCanJudgeCrucible({ userId: ctx.user.id, isModerator: actsAsModerator(ctx) });
   return submitVote({
     ...input,
     userId: ctx.user.id,
@@ -389,7 +389,7 @@ export const dismissJudgingPairHandler = async ({
   input: DismissJudgingPairSchema;
   ctx: ProtectedContext;
 }) => {
-  await assertCanJudgeCrucible({ userId: ctx.user.id, isModerator: ctx.user.isModerator });
+  await assertCanJudgeCrucible({ userId: ctx.user.id, isModerator: actsAsModerator(ctx) });
   return dismissJudgingPair({ ...input, userId: ctx.user.id });
 };
 
@@ -403,7 +403,7 @@ export const cancelCrucibleHandler = async ({
   const result = await cancelCrucible({
     ...input,
     userId: ctx.user.id,
-    isModerator: !!ctx.user.isModerator,
+    isModerator: actsAsModerator(ctx),
   });
   if (result.failedRefunds.length)
     logToAxiom({
@@ -468,7 +468,7 @@ export const updateCrucibleHandler = async ({
   input: UpdateCrucibleSchema;
   ctx: ProtectedContext;
 }) => {
-  return updateCrucible({ ...input, userId: ctx.user.id, isModerator: !!ctx.user.isModerator });
+  return updateCrucible({ ...input, userId: ctx.user.id, isModerator: actsAsModerator(ctx) });
 };
 
 export const getCrucibleStartingImagesHandler = async ({
@@ -493,14 +493,14 @@ export const setCrucibleStartingImagesHandler = ({
   input: SetCrucibleStartingImagesSchema;
   ctx: ProtectedContext;
 }) =>
-  setCrucibleStartingImages({ ...input, userId: ctx.user.id, isModerator: !!ctx.user.isModerator });
+  setCrucibleStartingImages({ ...input, userId: ctx.user.id, isModerator: actsAsModerator(ctx) });
 
 export const getCreateEligibilityHandler = async ({ ctx }: { ctx: ProtectedContext }) => {
   return getCrucibleCreateEligibility(ctx.user.id);
 };
 
 export const getJudgeEligibilityHandler = async ({ ctx }: { ctx: ProtectedContext }) =>
-  getCrucibleJudgeEligibility({ userId: ctx.user.id, isModerator: ctx.user.isModerator });
+  getCrucibleJudgeEligibility({ userId: ctx.user.id, isModerator: actsAsModerator(ctx) });
 
 export const getUserCrucibleStatsHandler = async ({ ctx }: { ctx: ProtectedContext }) => {
   return getUserCrucibleStats({ userId: ctx.user.id });

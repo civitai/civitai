@@ -423,12 +423,10 @@ export enum FLIPT_FEATURE_FLAGS {
   // FEED_GO_SHADOW_URL and the rate / in-flight knobs with FEED_GO_SHADOW, with a per-second bucket
   // per route. See `src/server/trpc/feed-go-shadow.ts`.
   FEED_GO_SHADOW_V1_MODELS = 'feed-go-shadow-v1-models',
-  // The same mirror for `POST /api/search/*` (the site's search UI), to feed-go's
-  // `/internal/shadow/api/search`: the request body, the search call Node made, the backend's 200
-  // body and Node's answer, so feed-go reshapes the same backend answer without calling it again.
-  // DEFAULT-OFF. Global boolean, read at most once per 5s per process; shares FEED_GO_SHADOW_URL and
-  // the rate / in-flight knobs with FEED_GO_SHADOW, with its own per-second bucket. See
-  // `src/server/trpc/feed-go-shadow.ts`.
+  // NO READER: mirrored `POST /api/search/*`, whose Node implementation is deleted (the Go feed
+  // service computes it; the route forwards there). Declared only because ports/manifest.json still
+  // names it as that port's shadow flag; the sign-off edit that moves the port to `go-only` removes
+  // this entry with it. Turning it on does nothing.
   FEED_GO_SHADOW_SITE_SEARCH = 'feed-go-shadow-site-search',
   // Hands a full page load's server render the prefetched state it serialised into `trpcState`
   // instead of letting `withTRPC` parse it again (see `createServerSideProps`). DEFAULT-OFF:
@@ -750,9 +748,6 @@ export enum FLIPT_FEATURE_FLAGS {
   // Evaluated with the imageId, so ramp by percentage or boolean. Never changes the visual verdict.
   VIDEO_AUDIO_SCAN = 'video-audio-scan',
 
-  // No longer read: every ingested video gets the spread extraction. Remove with its Flipt key.
-  VIDEO_SCAN_SPREAD_FRAMES = 'video-scan-spread-frames',
-
   // Records image-scan flags in the moderator label queue. DEFAULT-OFF: leave it off until the queue's
   // tables exist. Labels only; it never changes an image's visibility. Evaluated with the imageId.
   SCAN_LABEL_QUEUE_WRITER = 'scan-label-queue-writer',
@@ -978,15 +973,13 @@ export enum FLIPT_FEATURE_FLAGS {
   // Gates storing a feedback report's page capture as a scanned image owned by the capture account.
   // Evaluated with the reporter's id.
   FEEDBACK_CAPTURE_SCAN = 'feedback-capture-scan',
-  // On: the site-search proxy (`/api/search/*`) sends Meilisearch's 200 body to the browser as
-  // the bytes it received when no hit in it is shaped for the viewer (`hitsNeedShaping`), instead
-  // of parsing it and serializing it again. Responses with shaped hits, and every non-200, are
-  // parsed as before. Off (and unknown, or a client that has not initialised): every response is
-  // parsed, as before.
+  // No reader in this app: site search (`/api/search/*`) is computed by the Go feed service (its Node
+  // implementation is deleted). The Go service reads this flag itself with
+  // FEED_GO_SEARCH_LEAN_PASSTHROUGH on (apps/feed-go DESIGN.md §18.9): on, a search none of whose
+  // hits is shaped for the viewer is answered with the search backend's bytes as they came.
   //
-  // 🔴 BOOLEAN ONLY, global: evaluated with no entityId, at most once per 5s per process
-  // (`createCachedFlagGate`, `~/server/services/site-search-passthrough`). The key must exist in
-  // flag state (enabled: false) before this code serves traffic.
+  // 🔴 BOOLEAN ONLY, global: evaluated with no entityId. Keep the key in flag state while the Go
+  // service reads it.
   SITE_SEARCH_PASSTHROUGH = 'site-search-passthrough',
   // Lets staff set a PercentOfCompute licence fee. Off until the orchestrator charges by the type:
   // before that, a percent is charged as that many Buzz per image.

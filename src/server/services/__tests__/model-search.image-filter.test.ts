@@ -43,8 +43,12 @@ vi.mock('~/server/meilisearch/client', () => ({
   withMeili: vi.fn(),
   MeiliCallTimeoutError: class extends Error {},
 }));
-vi.mock('~/server/services/file.service', () => ({
-  getDownloadFilename: vi.fn(() => 'model.safetensors'),
+vi.mock('~/server/services/model-sfw-face.service', () => ({
+  getServedModelNames: vi.fn(async () => ({
+    models: new Map(),
+    versions: new Map(),
+    neutral: new Set(),
+  })),
 }));
 vi.mock('~/client-utils/edge-url', () => ({
   getEdgeUrl: (url: string) => url,
@@ -60,12 +64,15 @@ function fakeModelWith(imageNsfwLevels: number[]) {
   return [
     {
       id: 1,
+      name: 'model',
+      type: 'LORA',
       mode: null,
       tagsOnModels: [],
       user: undefined,
       modelVersions: [
         {
           id: 11,
+          name: 'v1',
           status: 'Published',
           covered: true,
           createdAt: new Date(),

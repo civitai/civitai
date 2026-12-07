@@ -13,6 +13,7 @@ import { ProfileSidebar } from '~/components/Profile/ProfileSidebar';
 import { useProfileRedesignLayout } from '~/components/Profile/useProfileRedesignLayout';
 import { ProfileCoverFill } from '~/components/Profile/ProfileCoverFill';
 import { shouldShowProfileMessage } from '~/components/Profile/profile.utils';
+import { hideForBannedOwner } from '~/shared/utils/banned-profile';
 import { DaysFromNow } from '~/components/Dates/DaysFromNow';
 import { CustomMarkdown } from '~/components/Markdown/CustomMarkdown';
 import rehypeRaw from 'rehype-raw';
@@ -117,6 +118,11 @@ export function ProfileHeader({ username }: { username: string }) {
       !shouldShowProfileMessage({
         message: profile.message,
         userMuted: user.muted,
+        userBanned: hideForBannedOwner({
+          bannedAt: user.bannedAt,
+          isOwner,
+          isModerator: currentUser?.isModerator,
+        }),
         announcementCount: announcements.length,
       })
     ) {

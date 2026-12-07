@@ -308,6 +308,8 @@ export type RemixAppCaller = {
   isApiCaller: boolean;
   /** `credentialViews(ctx).asOwner`: whether the caller reads its own unpublished or private images. */
   ownerView: boolean;
+  /** `credentialViews(ctx).asModerator`: whether the caller gets the moderator view of images. */
+  moderatorView: boolean;
   track?: unknown;
 };
 
@@ -344,7 +346,7 @@ function assertVisible(imageId: number, caller: RemixAppCaller, confirmBlockOnPr
   return assertImageVisibleToViewer({
     id: imageId,
     userId: ownerViewerId(caller.user.id, caller.ownerView),
-    isModerator: caller.user.isModerator,
+    isModerator: caller.moderatorView,
     music: !!caller.features?.music,
     confirmBlockOnPrimary,
   });
@@ -579,13 +581,13 @@ async function quoteBuiltRun(
  */
 async function resolveTeamRemix(
   imageId: number,
-  caller: Pick<RemixAppCaller, 'user' | 'features' | 'ownerView'>,
+  caller: Pick<RemixAppCaller, 'user' | 'features' | 'ownerView' | 'moderatorView'>,
   { onPrimary }: { onPrimary: boolean }
 ) {
   const { userId: ownerId } = await assertImageVisibleToViewer({
     id: imageId,
     userId: ownerViewerId(caller.user.id, caller.ownerView),
-    isModerator: caller.user.isModerator,
+    isModerator: caller.moderatorView,
     music: !!caller.features?.music,
     confirmBlockOnPrimary: onPrimary,
   });

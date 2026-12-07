@@ -221,17 +221,19 @@ name: Lint
 # `typecheck-tests` and `packages` applies only to a PR run whose event payload still carries
 # the label (a PR opened with it), since full-ci.yml removes it.
 #
-# THE LABEL IS A TRIGGER: full-ci.yml removes it as soon as it has dispatched, so each add is
-# one full run on the head at that moment, whatever the last run's verdict. Its presence or
-# absence says nothing about a verdict, and neither does the green `Start full CI on label`
-# check (it only dispatched). THE VERDICT IS THE `full-ci / unit` COMMIT STATUS the dispatched
-# run posts on that commit (`pending`, then `success` / `failure` / `error`; the
-# `full-ci-status` jobs), which the PR's checks list shows. A re-add while the dispatcher is
-# still running is a no-op: GitHub fires no `labeled` event for a label the PR already has. Add
-# it again after the label is gone.
+# THE LABEL IS A TRIGGER: full-ci.yml removes it as soon as its run starts, so each add asks
+# for one full run on the PR's head, whatever the last run's verdict. That run first WAITS for
+# this workflow's fast PR checks on the head (ESLint, Typecheck test files, Package unit tests,
+# Related unit tests) and dispatches only if they passed on a commit that is still the head; a
+# push while it waits moves it to the new head, and a re-add replaces it (full-ci.yml header).
+# Its presence or absence says nothing about a verdict, and neither does the green `Start full
+# CI on label` check. THE VERDICT IS THE `full-ci / unit` COMMIT STATUS (`pending` while the
+# gate waits and the dispatched run runs, then `success` / `failure` / `error`; this file's
+# `full-ci-status` jobs, or the gate's `failure` / `error` when it did not dispatch), which the
+# PR's checks list shows.
 #
-# THE TRADE, stated plainly: pushes made AFTER the label was added get no full-suite run of
-# their own. The verdict is for the commit the label was added on; to test a later commit, or
+# THE TRADE, stated plainly: pushes made AFTER the full run was dispatched get no full-suite run
+# of their own. The verdict is for the commit it dispatched on; to test a later commit, or
 # again after a red, add the label again. The batch on `main` still runs every unit and
 # component file after the merge, as it does for every PR.
 #   gh pr edit <n> --add-label full-ci
@@ -746,7 +748,9 @@ jobs:
     # waiting run was replaced shows `cancelled`; the error shows on the next finished one.
     needs: passed
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')) && (!inputs.only || inputs.only == 'all' || inputs.only == 'typecheck-tests') && needs.passed.outputs.typecheck_tests != 'true' }}
-    timeout-minutes: 30
+    # Runs 2-4 min. A hosted runner that dies mid-run is only ended by this timeout, and the
+    # full-ci gate waits on this job until then.
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
         with:
@@ -770,8 +774,39 @@ jobs:
       # After both installs, so tools/ts7's packages are in the saved store too.
       - uses: ./.github/actions/pnpm-store-save
 
+      # The gate peaks at ~15.3 GB RSS (native TS 7, measured 2026-12-06), and a hosted
+      # ubuntu-latest runner has 16 GB: about 1 run in 25 since 12-04 was killed mid-step
+      # ("The runner has received a shutdown signal") and then sat until timeout-minutes.
+      # An 8 GB swapfile lets the peak page briefly instead. Hosted runners only.
+      - name: Add swap (hosted runner)
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          set -euo pipefail
+          free -m
+          sudo fallocate -l 8G /mnt/typecheck-tests.swap
+          sudo chmod 600 /mnt/typecheck-tests.swap
+          sudo mkswap /mnt/typecheck-tests.swap >/dev/null
+          sudo swapon /mnt/typecheck-tests.swap
+          swapon --show
+          free -m
+
       - name: Typecheck test files
-        run: pnpm run typecheck:tests
+        # Live [mem] line every 5 s, same sampler as the `unit` job: the step log streams, so a
+        # runner killed for memory still shows the last samples, which "Memory after" never can.
+        # The trap stops the sampler when the step's shell exits, so it cannot hold the step's
+        # stdout open after the gate's PASS (one run hung 8 min after PASS until the 12-min limit).
+        run: |
+          nohup bash -c 'while true; do echo "[mem] $(date -u +%H:%M:%S) $(free -m | awk '"'"'/^Mem:/{print "used=" $3 " avail=" $7} /^Swap:/{print "swap=" $3}'"'"' | tr "\n" " ")"; sleep 5; done' &
+          MEM_SAMPLER=$!; trap 'kill "$MEM_SAMPLER" 2>/dev/null || true' EXIT
+          pnpm run typecheck:tests
+
+      # Evidence for the swap step: how much was paged out during the run.
+      - name: Memory after typecheck (hosted runner)
+        if: ${{ always() && runner.environment == 'github-hosted' }}
+        run: |
+          free -m
+          swapon --show
+          grep -E '^(pswpin|pswpout) ' /proc/vmstat
 
   unit:
     name: Unit tests
@@ -1091,6 +1126,7 @@ jobs:
         # every line up to the kill.
         run: |
           nohup bash -c 'while true; do echo "[mem] $(date -u +%H:%M:%S) $(free -m | awk '"'"'/^Mem:/{print "used=" $3 " avail=" $7} /^Swap:/{print "swap=" $3}'"'"' | tr "\n" " ")"; sleep 5; done' &
+          MEM_SAMPLER=$!; trap 'kill "$MEM_SAMPLER" 2>/dev/null || true' EXIT
           pnpm run test:unit:run --shard=${{ matrix.shard }}/6 --reporter=default --reporter=json --reporter=github-actions --outputFile=unit-report.json
 
       - name: Upload memory samples
@@ -2300,7 +2336,10 @@ jobs:
     needs: [full-ci-status-pending, unit, component, component-ledger]
     runs-on: ubuntu-latest
     if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.pr != '' }}
+    # `actions: read`: when this run was cancelled, it reads its own start time to tell a newer
+    # run's status from an older one (the step below).
     permissions:
+      actions: read
       statuses: write
     timeout-minutes: 3
     steps:
@@ -2324,15 +2363,25 @@ jobs:
           set -uo pipefail
           if ! [[ "$PR" =~ ^[0-9]+$ ]]; then echo "::warning::the pr input is not a PR number; no status posted"; exit 0; fi
           read -r state description < <(node scripts/ci/full-ci-status.mjs "$UNIT" "$COMPONENT" "$COMPONENT_LEDGER")
-          # A cancelled run was usually replaced by a newer dispatch: post `error` only while the
-          # newest `full-ci / unit` status on this commit is still this run's, so it never
-          # overwrites the newer run's `pending`.
+          # A cancelled run was usually replaced by a newer dispatch: post `error` unless the
+          # newest `full-ci / unit` status on this commit is another run's AND was posted after
+          # this run started, so it never overwrites the newer run's `pending`. A status from
+          # before this run started is not newer: above all full-ci.yml's own "waiting for the PR
+          # checks" pending, which this run's `pending` job would have replaced had it posted
+          # before the cancel, and which would otherwise stay pending for good. When either time
+          # cannot be read, it does not post (the old rule).
           if [ "$state" = error ]; then
             latest=$(gh api "repos/$REPO/commits/$SHA/statuses?per_page=100" \
-              --jq '[.[] | select(.context == "full-ci / unit")][0].target_url // ""' || echo "$RUN_URL")
-            if [ -n "$latest" ] && [ "$latest" != "$RUN_URL" ]; then
-              echo "A newer run owns full-ci / unit on this commit ($latest); not posting error."
-              exit 0
+              --jq '[.[] | select(.context == "full-ci / unit")][0] | "\(.target_url // "") \(.created_at // "")"' || echo "$RUN_URL")
+            url=${latest%% *}
+            at=""; [[ "$latest" == *" "* ]] && at=${latest#* }
+            if [ -n "$url" ] && [ "$url" != "$RUN_URL" ]; then
+              started=$(gh api "repos/$REPO/actions/runs/${RUN_URL##*/}" --jq '.run_started_at // ""' || echo "")
+              if [ -z "$at" ] || [ -z "$started" ] || ! [[ "$at" < "$started" ]]; then
+                echo "A newer run owns full-ci / unit on this commit ($url, $at; this run started $started); not posting error."
+                exit 0
+              fi
+              echo "The newest full-ci / unit ($url, $at) predates this run ($started): replacing it with error."
             fi
           fi
           gh api -X POST "repos/$REPO/statuses/$SHA" -f "state=$state" -f "context=full-ci / unit" \
