@@ -1,4 +1,10 @@
-import { router, protectedProcedure, publicProcedure, isFlagProtected } from '~/server/trpc';
+import {
+  router,
+  protectedProcedure,
+  publicProcedure,
+  isFlagProtected,
+  refuseImpersonatedMoney,
+} from '~/server/trpc';
 import {
   createBuzzOrderHandler,
   getStatus,
@@ -15,6 +21,7 @@ export const emerchantpayRouter = router({
     .query(() => getStatus()),
 
   createBuzzOrder: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full })
     .input(createBuzzChargeSchema)
     .use(isFlagProtected('emerchantpayPayments'))

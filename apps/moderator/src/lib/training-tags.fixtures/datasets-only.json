@@ -1,0 +1,34 @@
+{
+  "description": "kohya with a dataset config: only ss_datasets, each with tag_frequency keyed by directory",
+  "input": {
+    "ss_datasets": "[{\"tag_frequency\": {\"set_a\": {\"red apple\": 2}}}, {\"tag_frequency\": {\"set_b\": {\"red apple\": 1, \"stone wall\": 1}}}]"
+  },
+  "expected": {
+    "status": "ok",
+    "imageCount": null,
+    "datasets": [
+      {
+        "name": "set_a",
+        "imageCount": null,
+        "tagCount": 1
+      },
+      {
+        "name": "set_b",
+        "imageCount": null,
+        "tagCount": 2
+      }
+    ],
+    "tags": [
+      {
+        "tag": "red apple",
+        "count": 3
+      },
+      {
+        "tag": "stone wall",
+        "count": 1
+      }
+    ],
+    "distinctTags": 2,
+    "truncated": false
+  }
+}

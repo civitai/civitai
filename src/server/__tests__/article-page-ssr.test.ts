@@ -12,8 +12,7 @@ import { ArticleIngestionStatus } from '~/shared/utils/prisma/enums';
  * client render happens after the status code is already committed.
  *
  * This covers the resolver only. `createServerSideProps` turning `{ notFound: true }` into a Next
- * 404 is pinned in `session-props.test.ts`, since driving it for real needs a wholesale router
- * mock the mock-surface guard bans.
+ * 404 is covered by the route SSR tests (`hub-route.ssr.test.ts`, `comment-permalink.ssr.test.ts`).
  */
 
 type Resolver = (ctx: any) => Promise<any>;

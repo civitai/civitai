@@ -94,11 +94,11 @@ export const imageNotPersonFlagged = (eb: ExpressionBuilder<Joined, 'img' | 'p'>
  * row on the same file held or listed (`sharedFileHeldImageSql`). Never NULL. Also read by
  * `label_store.training_examples`, through `labelStoreHeldSql` (apps/knights).
  */
-export const imageNotCsamHeld = () => [
+export const imageNotCsamHeld = (options: { probe?: boolean } = {}) => [
   // A clean image's nullable columns make the held check NULL, not false.
   sql<SqlBool>`NOT ${sql.raw(heldImageKnownSql('img'))}`,
-  sql.raw<SqlBool>(notCsamReportListedImageSql('img')),
-  sql<SqlBool>`NOT ${sql.raw(sharedFileHeldImageSql('img'))}`,
+  sql.raw<SqlBool>(notCsamReportListedImageSql('img', options)),
+  sql<SqlBool>`NOT ${sql.raw(sharedFileHeldImageSql('img', options))}`,
 ];
 
 /**

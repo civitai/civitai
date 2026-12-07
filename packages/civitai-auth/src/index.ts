@@ -24,7 +24,8 @@ export { createImpersonationClient } from './impersonation-client'; // moderator
 export { probeInternalParity } from './hub'; // does the hub accept this app's service credential
 export { hubBaseUrl, hubFetch } from './hub';
 export type { ImpersonationClient, ImpersonationResult } from './impersonation-client';
-export { createSpokeGuard } from './spoke-guard'; // framework-agnostic first-party app session+role gate
+export { createSpokeGuard, impersonatorOf } from './spoke-guard'; // framework-agnostic first-party app session+role gate
+export { withoutModeratorPowers, KEPT_WHILE_IMPERSONATING } from './impersonated-view'; // an impersonation's user view
 export { createSlotTally, type SlotCounts } from './slot-tally';
 export {
   MODERATION_ACCOUNT_USERNAME,
@@ -83,12 +84,17 @@ export {
 } from './first-party-bridge'; // framework-agnostic first-party login bridge (spoke side)
 export type { AuthorizeRedirect, FirstPartyCallbackResult } from './first-party-bridge';
 export { createSessionSigner, maybeCreateSessionSigner } from './sign';
-export { ACCESS_TOKEN_JWT_TYP, BLOCK_EXCHANGE_TOKEN_KIND } from './sign';
+export {
+  ACCESS_TOKEN_JWT_TYP,
+  BLOCK_EXCHANGE_TOKEN_KIND,
+  BUZZ_PAYMENT_AUTHORIZATION_TYPE,
+} from './sign';
 export type {
   SessionSigner,
   SessionSignerConfig,
   AccessTokenJwtClaims,
   BlockExchangeBinding,
+  BuzzPaymentAuthorization,
 } from './sign';
 export { createAuthMiddleware } from './middleware';
 export type { AuthMiddlewareConfig } from './middleware';

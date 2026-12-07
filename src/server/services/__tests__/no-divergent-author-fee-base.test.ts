@@ -776,7 +776,10 @@ describe('author fee — the viewer-charge seam', () => {
       expect(region, `no region for ${owner} — the slicer is wrong`).toBeDefined();
       // The three reservations, each taken against the FOLDED number. The per-app
       // one may also pass how many generations it counts as.
-      expect(region!).toContain(`reserveBlockBuzzSpendForClaims(claims, userId, ${name})`);
+      // A delegate arm also passes its external id after the amount.
+      expect(region!).toMatch(
+        new RegExp(`reserveBlockBuzzSpendForClaims\\(\\s*claims,\\s*userId,\\s*${name}\\s*[,)]`)
+      );
       expect(region!).toMatch(
         new RegExp(`reserveAppSpend\\(claims\\.appBlockId, ${name}(?:, \\{ units \\})?\\)`)
       );

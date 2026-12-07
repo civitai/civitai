@@ -5,6 +5,7 @@ import {
   COMICS_SEARCH_INDEX,
   IMAGES_SEARCH_INDEX,
   MODELS_SEARCH_INDEX,
+  SONGS_SEARCH_INDEX,
   TOOLS_SEARCH_INDEX,
   USERS_SEARCH_INDEX,
 } from '~/server/common/constants';
@@ -20,6 +21,7 @@ export const searchIndexMap = {
   bounties: BOUNTIES_SEARCH_INDEX,
   tools: TOOLS_SEARCH_INDEX,
   comics: COMICS_SEARCH_INDEX,
+  songs: SONGS_SEARCH_INDEX,
 } as const;
 
 export type ReverseSearchIndexKey = keyof typeof reverseSearchIndexMap;
@@ -32,6 +34,7 @@ export const reverseSearchIndexMap = {
   [BOUNTIES_SEARCH_INDEX]: 'bounties',
   [TOOLS_SEARCH_INDEX]: 'tools',
   [COMICS_SEARCH_INDEX]: 'comics',
+  [SONGS_SEARCH_INDEX]: 'songs',
 } as const;
 // #endregion
 
@@ -44,4 +47,5 @@ export const searchIndexProps: Record<SearchIndexKey, { label: string }> = {
   bounties: { label: 'Bounties' },
   tools: { label: 'Tools' },
   comics: { label: 'Comics' },
+  songs: { label: 'Songs' },
 } as const;

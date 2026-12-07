@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import {
   getMyStickerHats,
   getReactionEarns,
@@ -21,6 +22,7 @@ import { getComebackPace, getEventMedia } from '~/server/events/scoring/comeback
 import { eventViewerOf } from '~/server/events/event-viewer';
 import { edgeCacheIt, rateLimit } from '~/server/middleware.trpc';
 import { CacheTTL } from '~/server/common/constants';
+import { assertImageMediaVisible } from '~/server/utils/image-media-visibility';
 import {
   placeFlagHatsSchema,
   placeTurfStickerSchema,
@@ -67,7 +69,7 @@ export const hatTurfRouter = router({
   getStickersForImages: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(turfStickersForImagesSchema)
-    .use(rateLimit({ limit: 60, period: 60 }))
+    .use(rateLimit(usageLimits('hat-turf.actions')))
     .use(edgeCacheIt({ ttl: CacheTTL.xs }))
     .query(({ input }) => getTurfStickersForImages(input.event, input.imageIds, input.perImage)),
   // Marks images as on screen so their count changes are pushed (turf-watch.ts). Called on view and
@@ -75,7 +77,7 @@ export const hatTurfRouter = router({
   watch: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(watchTurfImagesSchema)
-    .use(rateLimit({ limit: 60, period: 60 }))
+    .use(rateLimit(usageLimits('hat-turf.actions')))
     .mutation(({ input }) => watchTurfImages(input.event, input.imageIds)),
   // The player's event hats to use as sticker art, with last-used and use counts.
   getMyStickerHats: protectedProcedure
@@ -86,13 +88,16 @@ export const hatTurfRouter = router({
   place: guardedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(placeTurfStickerSchema)
-    .use(rateLimit({ limit: 60, period: 60 }))
-    .mutation(({ ctx, input }) => placeTurfSticker({ ...input, userId: ctx.user.id })),
+    .use(rateLimit(usageLimits('hat-turf.actions')))
+    .mutation(async ({ ctx, input }) => {
+      await assertImageMediaVisible(ctx, input.imageId);
+      return placeTurfSticker({ ...input, userId: ctx.user.id });
+    }),
   // Hats on one of today's flags, 1, 5 or 10 at a time. guarded, as place.
   placeFlagHats: guardedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(placeFlagHatsSchema)
-    .use(rateLimit({ limit: 60, period: 60 }))
+    .use(rateLimit(usageLimits('hat-turf.actions')))
     .mutation(({ ctx, input }) =>
       placeFlagHats({ ...input, userId: ctx.user.id, isModerator: eventViewerOf(ctx).isModerator })
     ),
@@ -135,12 +140,12 @@ export const hatTurfRouter = router({
   reactionEarns: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(turfReactionEarnsSchema)
-    .use(rateLimit({ limit: 60, period: 60 }))
+    .use(rateLimit(usageLimits('hat-turf.actions')))
     .query(({ ctx, input }) => getReactionEarns({ ...input, userId: ctx.user.id })),
   setOptIn: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite })
     .input(setTurfOptInSchema)
-    .use(rateLimit({ limit: 20, period: 60 }))
+    .use(rateLimit(usageLimits('hat-turf.settings')))
     .mutation(async ({ ctx, input }) => {
       const result = await setTurfOptIn(input.event, ctx.user.id, input.optedIn);
       // Server-side only, and only on a real change, so a repeated toggle is counted once and the
@@ -159,7 +164,7 @@ export const hatTurfRouter = router({
   setOwnerOff: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite })
     .input(setTurfOwnerOffSchema)
-    .use(rateLimit({ limit: 20, period: 60 }))
+    .use(rateLimit(usageLimits('hat-turf.settings')))
     .mutation(({ ctx, input }) => setTurfOwnerOff(input.event, ctx.user.id, input.off)),
   remove: moderatorProcedure
     .meta({ requiredScope: TokenScope.Full })

@@ -229,6 +229,7 @@ import type {
   AddSongTagInput,
   RemoveSongTagInput,
   SearchSongTagsInput,
+  GeneratedOutputRef,
 } from './../schema/post.schema';
 import {
   attachSongTag,
@@ -1215,6 +1216,7 @@ async function combinePostEditImageData(
   return _images
     .map((image) => {
       const viewed = imageForViewer(image, asModerator);
+      const cover = covers.get(image.id);
       const row = {
         ...viewed,
         /** A song's genre (`Track.genre`); null until one is picked, and for any other media. */
@@ -1229,7 +1231,7 @@ async function combinePostEditImageData(
           isModerator: asModerator,
         }).thumbnailUrl ?? null) as string | null,
         lyrics: lyrics.get(image.id) ?? null,
-        cover: covers.get(image.id) ?? null,
+        cover: cover ? imageForViewer(cover, asModerator) : null,
         /** A song's own tags, its genre's tag left out. */
         songTags: withoutGenreTag(
           songTags.get(image.id) ?? [],
@@ -1280,6 +1282,7 @@ export const getPostEditImages = async (input: PostEditInput) => {
  */
 export const countPostEditImagesAboveCap = async (input: PostEditInput) => {
   const { id, user, servableLevels } = input;
+  // Not just a shortcut: Prisma drops `NOT: {}`, so an uncapped count would be every image.
   if (servableLevels === allBrowsingLevelsFlag) return 0;
   const db = await getDbWithoutLag('postImages', id);
   return db.image.count({
@@ -1630,6 +1633,7 @@ export const updatePost = async ({
   });
 
   await preventReplicationLag('post', post.id);
+  if (publishedAtWritten) await preventReplicationLag('userPostedOutputs', post.userId);
   if (publishedAtWritten) await afterPostPublish({ postId: post.id, userId: post.userId });
   else await userPostCountCache.refresh(post.userId);
   // A scheduled date writes publishedAt too; the scheduled-publishing job releases those reviews.
@@ -2022,6 +2026,7 @@ export const addPostImage = async ({
   user: SessionUser;
   postId: number;
   generationWorkflowId?: string;
+  generatedOutput?: GeneratedOutputRef;
   /** Shared across a request that adds several images to one post; see `createPostOwnerCheck`. */
   assertPostOwnedBy?: AssertPostOwnedBy;
   /** `url` is a key the server minted and stored itself, not one from the client. */
@@ -2121,7 +2126,7 @@ export const addPostImage = async ({
     }
   }
 
-  const { generationWorkflowId, ...imageProps } = props;
+  const { generationWorkflowId, generatedOutput, ...imageProps } = props;
   // One read serves the song details and the provenance check.
   const songWorkflow =
     allowAudio && generationWorkflowId
@@ -2193,6 +2198,11 @@ export const addPostImage = async ({
       workflow: songWorkflow,
     }).catch(handleLogError);
   await createImageResources({ imageId: partialResult.id }).catch(handleLogError);
+  if (generatedOutput)
+    await dbWrite.generatedImageSource
+      .create({ data: { imageId: partialResult.id, ...generatedOutput } })
+      .then(() => preventReplicationLag('userPostedOutputs', user.id))
+      .catch(handleLogError);
 
   const result = await dbWrite.image.findUnique({
     where: { id: partialResult.id },
@@ -2477,7 +2487,12 @@ export async function setSongCover({
   id,
   cover,
   user,
-}: SetSongCoverInput & { user: SessionUser }): Promise<SongCover> {
+  asModerator,
+}: SetSongCoverInput & {
+  user: SessionUser;
+  /** The credential's moderator view (`actsAsModerator`), which decides what the cover row shows. */
+  asModerator: boolean;
+}): Promise<SongCover> {
   assertCanStoreSongs(user);
   if (cover.type !== MediaType.image || (cover.mimeType && !cover.mimeType.startsWith('image/')))
     throw throwBadRequestError('A cover must be an image.');
@@ -2540,7 +2555,7 @@ export async function setSongCover({
   // primary: read-your-write after linking the cover
   const saved = await dbWrite.image.findUnique({ where: { id: coverId }, select: songCoverSelect });
   if (!saved) throw throwDbError('Cover not found');
-  return saved;
+  return imageForViewer(saved, asModerator);
 }
 
 // A generated cover is a nicety on a post request too: past this, the song posts without it.
@@ -2891,7 +2906,16 @@ export const addResourceToPostImage = async ({
 export const removeResourceFromPostImage = ({
   id: imageId,
   modelVersionId,
-}: RemoveResourceFromPostImageInput) => removeImageResource({ imageId, modelVersionId });
+  userId,
+  isModerator,
+}: RemoveResourceFromPostImageInput & { userId: number; isModerator: boolean }) =>
+  removeImageResource({
+    imageId,
+    modelVersionId,
+    userId,
+    isModerator,
+    via: 'post.removeResourceFromImage',
+  });
 
 type Editor = {
   user: SessionUser;

@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   ignoredWhileSearching,
+  searchModelVersionIds,
+  searchResourceQuery,
   imageFeedUrlFromLegacySearch,
   parseModelVersionIds,
   searchPeriodChange,
@@ -161,6 +163,58 @@ describe('ignoredWhileSearching', () => {
       })
     ).toEqual(['tools', 'followed']);
     expect(ignoredWhileSearching({ newCreators: true })).toEqual(['newCreators']);
+  });
+
+  // A model page's "view all images" link: the index knows the version, never the model.
+  it("names the feed's model version only when resource search is off, and its model always", () => {
+    const linked = { modelId: 4, modelVersionId: 7 };
+    expect(ignoredWhileSearching(linked)).toEqual(['modelId', 'modelVersionId']);
+    expect(ignoredWhileSearching(linked, { resources: true })).toEqual(['modelId']);
+  });
+});
+
+describe('searchResourceQuery', () => {
+  const query = { query: 'cat', modelVersionId: '7', modelVersionIds: '11,12' };
+
+  it("keeps the feed's version in its own param while it stays picked", () => {
+    expect(searchResourceQuery(query, [7, 11], 7)).toEqual({
+      query: 'cat',
+      modelVersionId: '7',
+      modelVersionIds: '11',
+    });
+  });
+
+  it("drops the feed's version when it is removed, so the cleared feed does not keep it", () => {
+    expect(searchResourceQuery(query, [11, 12], 7)).toMatchObject({
+      modelVersionId: undefined,
+      modelVersionIds: '11,12',
+    });
+    expect(searchResourceQuery(query, [], 7)).toMatchObject({
+      modelVersionId: undefined,
+      modelVersionIds: undefined,
+    });
+  });
+
+  it('writes picks to modelVersionIds when the feed has no version', () => {
+    expect(searchResourceQuery({ query: 'cat' }, [11], undefined)).toMatchObject({
+      modelVersionId: undefined,
+      modelVersionIds: '11',
+    });
+  });
+});
+
+describe('searchModelVersionIds', () => {
+  it("carries the feed's model version into the search, ahead of the picked ones", () => {
+    expect(searchModelVersionIds('11,12', 7)).toEqual([7, 11, 12]);
+    expect(searchModelVersionIds(undefined, 7)).toEqual([7]);
+    expect(searchModelVersionIds('7,11', '7')).toEqual([7, 11]);
+  });
+
+  it('keeps the feed version when the picked ones fill the cap', () => {
+    const many = Array.from({ length: 20 }, (_, i) => i + 100).join(',');
+    const ids = searchModelVersionIds(many, 7);
+    expect(ids).toHaveLength(20);
+    expect(ids[0]).toBe(7);
   });
 });
 

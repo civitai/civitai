@@ -1,0 +1,184 @@
+{
+  "name": "visible-ordered",
+  "now": "2026-12-04T10:00:00.000Z",
+  "request": {
+    "host": "blue.example.test",
+    "input": "{\"json\":{\"postIds\":[612,611,613,699,611],\"browsingLevel\":31}}",
+    "viewer": {
+      "id": 7001,
+      "browsingLevel": 31,
+      "showNsfw": true
+    }
+  },
+  "features": {
+    "canViewNsfw": true,
+    "isGreen": false
+  },
+  "redis": {
+    "hiddenPrefs": {
+      "key": "packed:user:7001:hidden-prefs",
+      "fields": {
+        "hidden-users-5": "kd4AAqJpZM0mSah1c2VybmFtZah1c2VyOTgwMQ==",
+        "blocked-by-users-2": "kd4AAqJpZM0mSqh1c2VybmFtZah1c2VyOTgwMg==",
+        "blocked-users-2": "kd4AAqJpZM0mS6h1c2VybmFtZah1c2VyOTgwMw=="
+      },
+      "lists": {
+        "hidden": [
+          9801
+        ],
+        "blockedBy": [
+          9802
+        ],
+        "blocked": [
+          9803
+        ]
+      }
+    }
+  },
+  "expect": {
+    "level": 31,
+    "statements": [
+      {
+        "name": "chapters",
+        "sql": "select \"StorylineChapter\".\"id\", \"StorylineChapter\".\"postId\", \"StorylineChapter\".\"depth\", \"StorylineChapter\".\"removedAt\", \"StorylineChapter\".\"storylineId\" from \"StorylineChapter\" where \"StorylineChapter\".\"postId\" in ($1, $2, $3, $4, $5)",
+        "args": [
+          612,
+          611,
+          613,
+          699,
+          611
+        ],
+        "rows": [
+          {
+            "id": 6102,
+            "postId": 612,
+            "depth": 2,
+            "removedAt": null,
+            "storylineId": 61
+          },
+          {
+            "id": 6101,
+            "postId": 611,
+            "depth": 1,
+            "removedAt": null,
+            "storylineId": 61
+          },
+          {
+            "id": 6203,
+            "postId": 613,
+            "depth": 0,
+            "removedAt": null,
+            "storylineId": 62
+          }
+        ]
+      },
+      {
+        "name": "storylines",
+        "sql": "select \"Storyline\".\"id\", \"Storyline\".\"title\", \"Storyline\".\"userId\", \"Storyline\".\"maxNsfwLevel\", \"Storyline\".\"minorByScan\", \"Storyline\".\"tosViolation\", \"Storyline\".\"nsfwLevel\", \"Storyline\".\"moderatorNsfwLevel\", \"User\".\"bannedAt\" as \"ownerBannedAt\", \"User\".\"deletedAt\" as \"ownerDeletedAt\" from \"Storyline\" inner join \"User\" on \"User\".\"id\" = \"Storyline\".\"userId\" where \"Storyline\".\"id\" in ($1, $2)",
+        "args": [
+          61,
+          62
+        ],
+        "rows": [
+          {
+            "id": 61,
+            "title": "The Long Road",
+            "userId": 9001,
+            "maxNsfwLevel": 16,
+            "minorByScan": false,
+            "tosViolation": false,
+            "nsfwLevel": 1,
+            "moderatorNsfwLevel": null,
+            "ownerBannedAt": null,
+            "ownerDeletedAt": null
+          },
+          {
+            "id": 62,
+            "title": "Second \"Story\" — ünïcode",
+            "userId": 9002,
+            "maxNsfwLevel": 4,
+            "minorByScan": false,
+            "tosViolation": false,
+            "nsfwLevel": 1,
+            "moderatorNsfwLevel": null,
+            "ownerBannedAt": null,
+            "ownerDeletedAt": null
+          }
+        ]
+      },
+      {
+        "name": "roots",
+        "sql": "select \"StorylineChapter\".\"id\", \"StorylineChapter\".\"postId\", \"StorylineChapter\".\"removedAt\", \"StorylineChapter\".\"storylineId\" from \"StorylineChapter\" where \"StorylineChapter\".\"depth\" = $1 and \"StorylineChapter\".\"storylineId\" in ($2, $3)",
+        "args": [
+          0,
+          61,
+          62
+        ],
+        "rows": [
+          {
+            "id": 6100,
+            "postId": 610,
+            "removedAt": null,
+            "storylineId": 61
+          },
+          {
+            "id": 6203,
+            "postId": 613,
+            "removedAt": null,
+            "storylineId": 62
+          }
+        ]
+      },
+      {
+        "name": "posts",
+        "sql": "select \"Post\".\"id\", \"Post\".\"nsfwLevel\", \"Post\".\"userId\", \"Post\".\"tosViolation\", \"Post\".\"publishedAt\", \"User\".\"bannedAt\" as \"authorBannedAt\", \"User\".\"deletedAt\" as \"authorDeletedAt\" from \"Post\" inner join \"User\" on \"User\".\"id\" = \"Post\".\"userId\" where \"Post\".\"id\" in ($1, $2, $3, $4)",
+        "args": [
+          612,
+          611,
+          613,
+          610
+        ],
+        "rows": [
+          {
+            "id": 611,
+            "nsfwLevel": 1,
+            "userId": 9003,
+            "tosViolation": false,
+            "publishedAt": "2026-11-01T00:00:00.000Z",
+            "authorBannedAt": null,
+            "authorDeletedAt": null
+          },
+          {
+            "id": 612,
+            "nsfwLevel": 2,
+            "userId": 9001,
+            "tosViolation": false,
+            "publishedAt": "2026-11-01T00:00:00.000Z",
+            "authorBannedAt": null,
+            "authorDeletedAt": null
+          },
+          {
+            "id": 613,
+            "nsfwLevel": 4,
+            "userId": 9002,
+            "tosViolation": false,
+            "publishedAt": "2026-11-01T00:00:00.000Z",
+            "authorBannedAt": null,
+            "authorDeletedAt": null
+          },
+          {
+            "id": 610,
+            "nsfwLevel": 1,
+            "userId": 9001,
+            "tosViolation": false,
+            "publishedAt": "2026-11-01T00:00:00.000Z",
+            "authorBannedAt": null,
+            "authorDeletedAt": null
+          }
+        ]
+      }
+    ],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"611\":{\"chapterId\":6101,\"depth\":1,\"storylineId\":61,\"title\":\"The Long Road\"},\"612\":{\"chapterId\":6102,\"depth\":2,\"storylineId\":61,\"title\":\"The Long Road\"},\"613\":{\"chapterId\":6203,\"depth\":0,\"storylineId\":62,\"title\":\"Second \\\"Story\\\" — ünïcode\"}}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"611\\\":1,\\\"612\\\":6,\\\"613\\\":9},{\\\"chapterId\\\":2,\\\"depth\\\":3,\\\"storylineId\\\":4,\\\"title\\\":5},6101,1,61,\\\"The Long Road\\\",{\\\"chapterId\\\":7,\\\"depth\\\":8,\\\"storylineId\\\":4,\\\"title\\\":5},6102,2,{\\\"chapterId\\\":10,\\\"depth\\\":11,\\\"storylineId\\\":12,\\\"title\\\":13},6203,0,62,\\\"Second \\\\\\\"Story\\\\\\\" — ünïcode\\\"]\"}}"
+  }
+}

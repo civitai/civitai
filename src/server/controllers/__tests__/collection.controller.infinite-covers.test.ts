@@ -209,3 +209,41 @@ describe('collection reads on a scoped key or app token', () => {
     );
   });
 });
+
+// `generationDataRequiresLogin`: while it is on, a signed-out viewer gets the feed's covers (the
+// collection's own and the fallbacks taken from its items) without `meta`. Off, or signed in,
+// unchanged.
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
+describe('feed covers and generationDataRequiresLogin', () => {
+  const META = { prompt: 'a lighthouse at dusk', seed: 42 };
+  const feedMeta = async (user: typeof VIEWER | undefined, flagOn: boolean) => {
+    mockGetAllCollections.mockResolvedValue([
+      { ...row(1), image: { ...row(1).image, meta: { ...META } } },
+      { ...row(2), image: null },
+    ]);
+    mockServableCovers.mockImplementation(async (rows: unknown[]) => rows);
+    mockGetCollectionCoverImages.mockResolvedValue([
+      { id: 2, image: { id: 900, url: 'item-cover', nsfwLevel: 1, meta: { ...META } }, src: 'x' },
+    ]);
+    const { items } = await getAllCollectionsInfiniteHandler({
+      input: { limit: 10 } as never,
+      ctx: {
+        user,
+        features: flagOn ? { generationDataRequiresLogin: true } : {},
+        req: { headers: {} },
+      } as never,
+    });
+    return [items[0].image?.meta ?? null, ...items[1].images.map((i) => i.meta ?? null)];
+  };
+
+  it('ON, signed out: no meta on either', async () => {
+    expect(await feedMeta(undefined, true)).toEqual([null, null]);
+  });
+
+  it.each([
+    ['OFF, signed out', undefined, false],
+    ['ON, signed in', VIEWER, true],
+  ] as const)('%s: unchanged', async (_l, user, flagOn) => {
+    expect(await feedMeta(user, flagOn)).toEqual([META, META]);
+  });
+});

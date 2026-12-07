@@ -86,6 +86,22 @@ import { normalizeCrucibleEventTag } from '~/shared/constants/crucible.constants
 import type { DomainColor } from '~/shared/utils/prisma/enums';
 import { isDefined } from '~/utils/type-guards';
 import { imageForViewer } from '~/shared/utils/image-blocked';
+import {
+  withoutCollectionItemMeta,
+  withoutImageMetaIf,
+} from '~/server/utils/generation-data-access';
+
+/**
+ * A collection block's covers and items carry no image `meta` (prompt, settings), for any viewer.
+ * A block's content is one shared cache entry and one edge-cached body for everyone, so it cannot
+ * hold what `generationDataRequiresLogin` withholds from a signed-out viewer, and no home block
+ * renders it.
+ */
+function homeBlockCoverWithoutMeta<
+  T extends Parameters<typeof imageForViewer>[0] & { meta?: unknown }
+>(image: T | null) {
+  return image && withoutImageMetaIf(true, imageForViewer(image, false));
+}
 
 /**
  * The list endpoint hands `metadata` straight to the block components (`src/pages/home/index.tsx`),
@@ -655,11 +671,11 @@ export const getHomeBlockData = async ({
         ...homeBlock,
         type: HomeBlockType.Collection,
         metadata,
-        // One shared cache entry for every viewer: the cover goes in stripped.
+        // One shared cache entry for every viewer: the cover and items go in stripped.
         collection: {
           ...collection,
-          image: collection.image && imageForViewer(collection.image, false),
-          items: result.items,
+          image: homeBlockCoverWithoutMeta(collection.image),
+          items: result.items.map(withoutCollectionItemMeta),
         },
       };
     }
@@ -857,8 +873,8 @@ export const getHomeBlockData = async ({
           // (e.g. a curator whose collection is all R/X would show a ghost section otherwise).
           if (!input.withCoreData && result.items.length === 0) return null;
           return {
-            collection: { ...col, image: col.image && imageForViewer(col.image, false) },
-            items: result.items,
+            collection: { ...col, image: homeBlockCoverWithoutMeta(col.image) },
+            items: result.items.map(withoutCollectionItemMeta),
             rows,
             limit,
             maxPerUser,
@@ -900,6 +916,8 @@ export const getHomeBlockData = async ({
                   browsingLevel: allBrowsingLevelsFlag,
                 },
                 faceBrowsingLevel: sfwBrowsingLevelsFlag,
+                // An auction winner whose latest version has no PG image shows one from an older version.
+                otherVersionImagesLevel: publicBrowsingLevelsFlag,
                 ...slimModelImages,
               })
             ).items

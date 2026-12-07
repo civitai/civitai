@@ -205,6 +205,7 @@ src/server/routers/__tests__/app-listings.router.messageAppOwner.test.ts
 src/server/routers/__tests__/blocks.router.failed-snapshot-reasons.test.ts
 src/server/routers/__tests__/blocks.router.succeededWithoutMedia.test.ts
 src/server/routers/__tests__/cli-generate-scope-surface.test.ts
+src/server/routers/__tests__/money-procedures-impersonation.ratchet.test.ts
 src/server/routers/__tests__/cosmetic.router.viewer-event-decorations.test.ts
 src/server/routers/__tests__/report.router.site-appeal-access.test.ts
 src/server/schema/__tests__/feedback.schema.test.ts
@@ -309,6 +310,7 @@ src/server/services/__tests__/generation-coverage-failed-scan.pglite.test.ts
 src/server/services/__tests__/home-block-viewer-event-decorations.test.ts
 src/server/services/__tests__/image-metrics-swr.test.ts
 src/server/services/__tests__/image-metrics-timeout.test.ts
+src/server/services/__tests__/image-reader-viewer.call-site-ledger.test.ts
 src/server/services/__tests__/image-server-owned-columns.call-site-ledger.test.ts
 src/server/services/__tests__/license-sell-merge-split.test.ts
 src/server/services/__tests__/media-fetch-funnel-ledger.test.ts

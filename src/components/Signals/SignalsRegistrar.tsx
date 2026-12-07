@@ -13,6 +13,7 @@ import {
 } from '~/components/Chat/ChatSignals';
 import { useNotificationSignal } from '~/components/Notifications/notifications.utils';
 import { useSessionRefreshSignal } from '~/components/Signals/SessionRefreshSignal';
+import { useSiteStatusSignal } from '~/components/Signals/SiteStatusSignal';
 import { useSignalConnection } from '~/components/Signals/SignalsProvider';
 import { useMetricSignalsListener } from '~/components/Signals/MetricSignalsRegistrar';
 import { useSignalRegistry } from '~/components/Signals/signals-registry.store';
@@ -37,6 +38,7 @@ export function SignalsRegistrar() {
 
   useBuzzSignalUpdate();
   useSessionRefreshSignal();
+  useSiteStatusSignal();
 
   useChatNewMessageSignal();
   useChatNewRoomSignal();

@@ -1,7 +1,6 @@
 import type { modelFeedQueryOptions } from '~/server/controllers/model.controller';
 import { ModelSort } from '~/server/common/enums';
 import { dbRead } from '~/server/db/client';
-import { logToAxiom } from '~/server/logging/client';
 import { semanticSearchStage } from '~/server/metrics/semantic-search.metrics';
 import type { SemanticModelSearchInput } from '~/server/schema/semantic-model-search.schema';
 import { getModelsWithImagesAndModelVersions } from '~/server/services/model.service';
@@ -16,6 +15,7 @@ import {
   semanticQueryRefusal,
   type QueryStage,
   type QueryTracker,
+  searchViewer,
 } from '~/server/services/semantic-query-guard';
 import {
   auditedTextCandidates,
@@ -24,7 +24,9 @@ import {
   resolveUserIds,
   searchServiceSource,
   viewerExcludedUserIds,
+  textWords,
   withWordMatchesFirst,
+  wordMatchTier,
   type CandidateFilter,
   type CandidateSource,
   type Hydrate,
@@ -51,7 +53,8 @@ const dayEnd = (day?: string) => (day ? `${day}T23:59:59.999Z` : undefined);
 
 export async function searchSemanticModels({
   input,
-  user,
+  user: sessionUser,
+  asModerator,
   queryOptions,
   track,
   onViewerDependent,
@@ -59,6 +62,8 @@ export async function searchSemanticModels({
 }: {
   input: SemanticModelSearchInput;
   user?: SessionUser;
+  /** `actsAsModerator(ctx)`: the moderator view comes from the credential, not the account's role. */
+  asModerator: boolean;
   /** The models feed's own read options (`modelFeedQueryOptions`), so hydration is the feed's query. */
   queryOptions: FeedQueryOptions;
   track?: QueryTracker;
@@ -66,6 +71,7 @@ export async function searchSemanticModels({
   onViewerDependent?: () => void;
   candidateSource?: CandidateSource;
 }) {
+  const user = searchViewer(sessionUser, asModerator);
   const none = {
     items: [] as HydratedModel[],
     nextCursor: undefined,
@@ -172,6 +178,7 @@ export async function searchSemanticModels({
     (
       await feed({
         ...queryOptions,
+        user,
         input: { ...feedInput(ids), sort: ModelSort.Newest },
         onlyModelIds: ids,
       })
@@ -181,17 +188,7 @@ export async function searchSemanticModels({
   // byExactNameThenPopularity, then by meaning.
   const ranked = withWordMatchesFirst(cachedSource, 'name', 'tags', {
     window: NAME_MATCH_WINDOW,
-    // A failure falls back to similarity order, so it is logged or it would pass unseen.
-    order: (ids, text) =>
-      byExactNameThenPopularity(ids, text).catch((error) => {
-        logToAxiom({
-          type: 'error',
-          name: 'semantic-model-search',
-          message: 'name match order failed',
-          payload: { error: error instanceof Error ? error.message : String(error) },
-        });
-        throw error;
-      }),
+    order: { order: byExactNameThenPopularity, logName: 'semantic-model-search' },
   });
   const search = auditedTextCandidates({
     source: (args) => timed('candidates', ranked(args)),
@@ -228,6 +225,7 @@ export async function searchSemanticModels({
         if (!pool.length) return { items: [], nextCursor: undefined };
         const { items, nextCursor } = await feed({
           ...queryOptions,
+          user,
           input: { ...feedInput(pool), sort: searchSort, cursor, limit },
           onlyModelIds: pool,
         });
@@ -305,15 +303,13 @@ async function byExactNameThenPopularity(ids: number[], text: string) {
         AND tm."tagId" = ANY(SELECT t.id FROM "Tag" t WHERE t.name = ${query})) AS "exactTag"
     FROM "Model" m LEFT JOIN "ModelMetric" mm ON mm."modelId" = m.id
     WHERE m.id = ANY(${ids}::int[])`;
-  const queryWords = nameWords(text);
+  const queryWords = textWords(text);
   const tier = new Map(
     rows.map((r) => {
       if (normalizeName(r.name) === query) return [r.id, 4];
-      const words = nameWords(r.name);
       // A tag match on one common word ("style") must not outrank the model named for the query.
-      if (queryWords.every((q) => words.includes(q))) return [r.id, 3];
-      if (queryWords.every((q) => words.some((w) => w.startsWith(q)))) return [r.id, 2];
-      return [r.id, r.exactTag ? 1 : 0];
+      const nameTier = wordMatchTier(queryWords, textWords(r.name));
+      return [r.id, nameTier ? nameTier + 1 : r.exactTag ? 1 : 0];
     })
   );
   const byId = new Map(rows.map((r) => [r.id, r]));
@@ -326,14 +322,6 @@ async function byExactNameThenPopularity(ids: number[], text: string) {
       (of(b)?.downloadCount ?? -1) - (of(a)?.downloadCount ?? -1)
   );
 }
-
-/** Words as the `name` index splits them: lowercased, split at anything not a letter or digit. */
-const nameWords = (value: string) =>
-  value
-    .normalize('NFKC')
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter(Boolean);
 
 /**
  * How many of the best matches a sort reorders. A sort over the whole ranking would surface

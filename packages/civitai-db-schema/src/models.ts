@@ -1293,9 +1293,11 @@ export interface ModelFile {
   hashes?: ModelFileHash[];
   metadata: JsonValue | null;
   headerData: JsonValue | null;
+  tensorSummary: JsonValue | null;
   visibility: ModelFileVisibility;
   dataPurged: boolean;
   replacedAt: Date | null;
+  deletedAt: Date | null;
 }
 
 export interface File {
@@ -1807,6 +1809,7 @@ export interface Image {
   trackLyrics?: TrackLyrics | null;
   track?: Track | null;
   trackCover?: Track | null;
+  generatedOutput?: GeneratedImageSource | null;
 }
 
 export interface ImageTagForReview {
@@ -3252,10 +3255,19 @@ export interface FeaturePageCommentMirror {
   liftGrantedAt: Date | null;
   liftGrantedBy: number | null;
   liftGrantedVersion: number | null;
+  scanClearVersion: number | null;
   nextPushAt: Date | null;
   leaseUntil: Date | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface FeaturePageAuthorErasure {
+  userId: number;
+  erasedAt: Date;
+  signedAt: Date;
+  kid: string;
+  priorStates: JsonValue;
 }
 
 export interface CommentTopic {
@@ -5029,6 +5041,35 @@ export interface AppealTrainingObjectDeletion {
   createdAt: Date;
 }
 
+export interface ReviewVector {
+  imageId: number;
+  userId: number;
+  lane: string;
+  enqueuedAt: Date;
+  embeddedAt: Date | null;
+  expiresAt: Date | null;
+  orchBlobKey: string | null;
+  skipReason: string | null;
+  skippedAt: Date | null;
+}
+
+export interface ReviewVectorBlobDeletion {
+  key: string;
+  createdAt: Date;
+  state: string;
+  checkedAt: Date | null;
+}
+
+export interface ReviewVectorDay {
+  day: Date;
+  counts: JsonValue;
+  lastEventAt: Date | null;
+  topicOffset: bigint | null;
+  sweepCompletedAt: Date | null;
+  proofAt: Date | null;
+  proofFailures: string[];
+}
+
 export interface ImageRemovalConfirmation {
   id: number;
   imageId: number;
@@ -5103,6 +5144,14 @@ export interface TrackLyrics {
   language: string | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface GeneratedImageSource {
+  imageId: number;
+  image?: Image;
+  workflowId: string;
+  blobId: string;
+  createdAt: Date;
 }
 
 export interface Track {
@@ -7838,6 +7887,13 @@ export interface KnightsShopPurchase {
   createdAt: Date;
   lastAttemptAt: Date | null;
   grantedAt: Date | null;
+}
+
+export interface RecipeRunSeq {
+  urn: string;
+  seq: Decimal;
+  rev: string;
+  updatedAt: Date;
 }
 
 type JsonValue = string | number | boolean | { [key in string]?: JsonValue } | Array<JsonValue> | null;

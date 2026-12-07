@@ -50,7 +50,8 @@ CREATE TABLE "hot_reads_3_parity"."ModelAssociations" (
 CREATE TABLE "hot_reads_3_parity"."Post" (
   "id"             INTEGER NOT NULL PRIMARY KEY,
   "userId"         INTEGER NOT NULL,
-  "modelVersionId" INTEGER
+  "modelVersionId" INTEGER,
+  "publishedAt"    TIMESTAMP(3)
 );
 
 CREATE TABLE "hot_reads_3_parity"."Placement" (

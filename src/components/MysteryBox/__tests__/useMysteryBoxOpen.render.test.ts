@@ -23,6 +23,8 @@ const { spies } = vi.hoisted(() => ({
     invalidateBoxes: vi.fn(),
     invalidateHats: vi.fn(),
     invalidateStickerHats: vi.fn(),
+    invalidateOrnaments: vi.fn(),
+    invalidateCosmetics: vi.fn(),
     setHeld: vi.fn(),
     invalidateHeld: vi.fn(),
     invalidateOpenings: vi.fn(),
@@ -45,7 +47,11 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
         },
         event: { getMyHats: { invalidate: spies.invalidateHats } },
         hatTurf: { getMyStickerHats: { invalidate: spies.invalidateStickerHats } },
-        user: { checkNotifications: { setData: spies.setCounts } },
+        treeFarm: { getMine: { invalidate: spies.invalidateOrnaments } },
+        user: {
+          checkNotifications: { setData: spies.setCounts },
+          getCosmetics: { invalidate: spies.invalidateCosmetics },
+        },
       }),
     }
   ),
@@ -167,8 +173,10 @@ describe('useMysteryBoxOpen', () => {
     expect(after.heldBoxItemIds).toEqual([]);
     expect(spies.invalidateBoxes).not.toHaveBeenCalled();
     for (const [key] of spies.setData.mock.calls) expect(key).toEqual({ event: 'birthday2026' });
+    expect(spies.invalidateOrnaments).toHaveBeenCalled();
+    expect(spies.invalidateCosmetics).toHaveBeenCalled();
+    // A held birthday box still opens after that event: its hat must show in the Inventory's Hats tab.
     expect(spies.invalidateHats).toHaveBeenCalledWith({ event: 'birthday2026' });
-    // A won hat must show in the Hat Turf sticker list without a reload.
     expect(spies.invalidateStickerHats).toHaveBeenCalledWith({ event: 'birthday2026' });
     // Bought and opened: the menu badge ends where it began, and the Inventory reloads when shown.
     expect(unopenedAfterUpdates(2)).toBe(2);
@@ -451,7 +459,10 @@ describe('useMysteryBoxOpen from the Inventory', () => {
     expect(spies.invalidateHeld).not.toHaveBeenCalled();
     expect(spies.setData).not.toHaveBeenCalled();
     expect(spies.invalidateBoxes).toHaveBeenCalledWith({ event: 'birthday2026' });
+    expect(spies.invalidateOrnaments).toHaveBeenCalled();
+    // A held birthday box still opens after that event: its hat must show in the Hats tab.
     expect(spies.invalidateHats).toHaveBeenCalledWith({ event: 'birthday2026' });
+    expect(spies.invalidateStickerHats).toHaveBeenCalledWith({ event: 'birthday2026' });
     expect(unopenedAfterUpdates(2)).toBe(1);
   });
 
@@ -463,6 +474,18 @@ describe('useMysteryBoxOpen from the Inventory', () => {
     });
 
     expect(unopenedAfterUpdates(0)).toBe(0);
+  });
+
+  it('refreshes ornaments, not hats, for a Tree Farm box', async () => {
+    spies.open.mockResolvedValue(opened('501'));
+
+    await act(async () => {
+      await hook.openHeld(heldView({ event: 'treefarm2026' }));
+    });
+
+    expect(spies.invalidateOrnaments).toHaveBeenCalled();
+    expect(spies.invalidateHats).not.toHaveBeenCalled();
+    expect(spies.invalidateStickerHats).not.toHaveBeenCalled();
   });
 
   it('touches no event read for a box with no event', async () => {

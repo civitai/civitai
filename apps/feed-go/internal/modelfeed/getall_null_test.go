@@ -45,7 +45,7 @@ var enumNullKeys = map[string]bool{
 func TestNullParityAnswersTheAppsZodError(t *testing.T) {
 	answered, handedBack, accepted := 0, 0, 0
 	for _, c := range loadNullGolden(t).Cases {
-		m, err := trpc.DecodeEnvelope([]byte(c.Input))
+		m, err := trpc.DecodeEnvelope([]byte(c.Input), trpc.DecodeOptions{})
 		if err != nil {
 			t.Fatalf("%s: decode: %v", c.Name, err)
 		}
@@ -100,8 +100,8 @@ func TestNullParityAnswersTheAppsZodError(t *testing.T) {
 	}
 	// answered: nulls the app's zod rejects (single-key, or beside other keys); handedBack: enum keys
 	// and multi-issue inputs; accepted: keys whose schema takes null.
-	if answered != 43 || handedBack != 9 || accepted != 5 {
-		t.Fatalf("answered %d, handed back %d, accepted %d; want 43, 9, 5", answered, handedBack, accepted)
+	if answered != 44 || handedBack != 9 || accepted != 5 {
+		t.Fatalf("answered %d, handed back %d, accepted %d; want 44, 9, 5", answered, handedBack, accepted)
 	}
 }
 
@@ -127,7 +127,7 @@ func TestNullParityHandsBackWhatItCannotDecide(t *testing.T) {
 // Off: a null reads as an absent key, as before (limit 100, no tag).
 func TestNullParityOffReadsNullAsAbsent(t *testing.T) {
 	in, err := parseWith(t, `{"json":{"limit":null,"tag":null,"sort":null}}`, Ports{})
-	if err != nil || in.Limit != 100 || in.Tag != "" || in.Sort != "Highest Rated" {
+	if err != nil || in.Limit != 100 || len(in.Tags) != 0 || in.Sort != "Highest Rated" {
 		t.Fatalf("off: %+v, %v", in, err)
 	}
 }

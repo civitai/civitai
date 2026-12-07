@@ -16,7 +16,7 @@ export default defineModeratorEndpoint('user.membership-code', {
   notes: [
     'Requires the moderator app permission `user.membership.code`.',
     `Civitai-provider (yellow Buzz) monthly prices only; ${SUPPORT_MEMBERSHIP_CODE_LIMITS.maxMonths} months at most; the code expires after ${SUPPORT_MEMBERSHIP_CODE_LIMITS.expiryDays} days.`,
-    `At most ${SUPPORT_MEMBERSHIP_CODE_LIMITS.dailyPerModerator} codes per moderator in any 24 hours.`,
+    'Codes per moderator in any 24 hours are capped by usage limit `moderation.membership-codes`.',
     'The customer redeems the code at /redeem-code. The minter, target account and reason are stored on the code; a ModActivity row is written against the target account.',
   ],
   rateLimit: { max: 5, windowSeconds: 60 },

@@ -24,6 +24,7 @@ import type {
 import {
   customShowcaseKey,
   customShowcaseKeyPrefix,
+  pageThemeColors,
   profilePinnedItemsLimit,
   showcaseSectionLimits,
   showcaseSectionTypes,
@@ -43,6 +44,7 @@ import { servableProfilePicture } from '~/server/services/profile-picture.servab
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { ownerMediaAllowed } from '~/server/common/image-block-marker';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
+import { hideForBannedOwner } from '~/shared/utils/banned-profile';
 import { nsfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { getProfilePictureOfUser } from '~/server/services/profile-picture.sql';
 import { enqueueImageIngestion } from '~/server/services/image.service';
@@ -233,6 +235,11 @@ export const getUserWithProfile = async ({
     const defaultCoverImage = shapeCoverImage(profile?.coverImage ?? null);
     const sfwCoverImage = shapeCoverImage(profile?.sfwCoverImage ?? null);
 
+    const hideBannedProfile = hideForBannedOwner({
+      bannedAt: user.bannedAt,
+      isOwner: sameUser,
+      isModerator,
+    });
     const green = domain === 'green';
     const useSfwBio = green && profile?.sfwBio != null;
     const useSfwMessage = green && profile?.sfwMessage != null;
@@ -300,12 +307,18 @@ export const getUserWithProfile = async ({
         showcaseSections: showcaseSections.filter(
           (section) => !hiddenSectionKeys.has(customShowcaseKey(section.id))
         ),
-        bio: (useSfwBio ? profile?.sfwBio : profile?.bio) ?? null,
-        message: (useSfwMessage ? profile?.sfwMessage : profile?.message) ?? null,
-        messageAddedAt:
-          (useSfwMessage ? profile?.sfwMessageAddedAt : profile?.messageAddedAt) ?? null,
-        coverImageId: (useSfwCoverImage ? profile?.sfwCoverImageId : profile?.coverImageId) ?? null,
-        coverImage: useSfwCoverImage ? sfwCoverImage : defaultCoverImage,
+        location: hideBannedProfile ? null : profile?.location ?? null,
+        bio: hideBannedProfile ? null : (useSfwBio ? profile?.sfwBio : profile?.bio) ?? null,
+        message: hideBannedProfile
+          ? null
+          : (useSfwMessage ? profile?.sfwMessage : profile?.message) ?? null,
+        messageAddedAt: hideBannedProfile
+          ? null
+          : (useSfwMessage ? profile?.sfwMessageAddedAt : profile?.messageAddedAt) ?? null,
+        coverImageId: hideBannedProfile
+          ? null
+          : (useSfwCoverImage ? profile?.sfwCoverImageId : profile?.coverImageId) ?? null,
+        coverImage: hideBannedProfile ? null : useSfwCoverImage ? sfwCoverImage : defaultCoverImage,
         // Both stored variants, for the profile editor only. A visitor on the green
         // domain must never receive the mature copy it is being shown instead of.
         defaultBio: canEdit ? profile?.bio ?? null : null,
@@ -584,7 +597,7 @@ export const updateUserProfile = async ({
   backgroundImage,
   sfwBackgroundImage,
   pageTheme,
-  sfwPageTheme,
+  sfwPageTheme: sfwPageThemeInput,
   // leaderboardShowcase,
   // profilePicture,
   creatorCardStatsPreferences,
@@ -631,6 +644,7 @@ export const updateUserProfile = async ({
   // withheld from anyone who can't edit the profile. Drop it and both read back null, so every
   // save looks like a changed announcement and re-stamps `messageAddedAt`.
   const current = await getUserWithProfile({ id: userId, sessionUserId: userId }); // Ensures user exists && has a profile record.
+  const sfwPageTheme = sfwPageThemeInput && pageThemeColors(sfwPageThemeInput);
 
   await assertPageCustomizationAllowed({
     userId,

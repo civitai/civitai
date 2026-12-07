@@ -281,6 +281,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1002,
+            "modelNsfwLevel": 1,
             "cursorId": "4|4|5009"
           }
         ]

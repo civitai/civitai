@@ -3404,6 +3404,13 @@ export type FeaturedModelVersion = {
   validTo: Timestamp;
   position: number;
 };
+export type FeaturePageAuthorErasure = {
+  userId: number;
+  erasedAt: Generated<Timestamp>;
+  signedAt: Timestamp;
+  kid: string;
+  priorStates: Generated<unknown>;
+};
 export type FeaturePageCommentMirror = {
   commentId: number;
   userId: number;
@@ -3434,6 +3441,7 @@ export type FeaturePageCommentMirror = {
   liftGrantedAt: Timestamp | null;
   liftGrantedBy: number | null;
   liftGrantedVersion: number | null;
+  scanClearVersion: number | null;
   nextPushAt: Timestamp | null;
   leaseUntil: Timestamp | null;
   createdAt: Generated<Timestamp>;
@@ -3538,6 +3546,12 @@ export type GameFrameGameReport = {
 export type GameFrameReportReceipt = {
   gfReportId: string;
   reportId: number;
+  createdAt: Generated<Timestamp>;
+};
+export type GeneratedImageSource = {
+  imageId: number;
+  workflowId: string;
+  blobId: string;
   createdAt: Generated<Timestamp>;
 };
 export type GenerationBaseModel = {
@@ -4615,9 +4629,14 @@ export type ModelFile = {
   rawScanResult: unknown | null;
   metadata: unknown | null;
   headerData: unknown | null;
+  tensorSummary: unknown | null;
   visibility: Generated<ModelFileVisibility>;
   dataPurged: Generated<boolean>;
   replacedAt: Timestamp | null;
+  /**
+   * Set when the owner deletes a Training Data file; NULL means live.
+   */
+  deletedAt: Timestamp | null;
 };
 export type ModelFileHash = {
   fileId: number;
@@ -5624,6 +5643,12 @@ export type RatingReview = {
   resolvedTextHash: string | null;
   createdAt: Generated<Timestamp>;
 };
+export type RecipeRunSeq = {
+  urn: string;
+  seq: string;
+  rev: string;
+  updatedAt: Generated<Timestamp>;
+};
 export type RecommendedResource = {
   id: Generated<number>;
   resourceId: number;
@@ -5821,6 +5846,44 @@ export type ResourceReviewReaction = {
 export type ResourceReviewReport = {
   resourceReviewId: number;
   reportId: number;
+};
+export type ReviewVector = {
+  imageId: number;
+  userId: number;
+  /**
+   * 'open' or 'blocked'. A blocked row never holds a vector.
+   */
+  lane: string;
+  enqueuedAt: Generated<Timestamp>;
+  embeddedAt: Timestamp | null;
+  expiresAt: Timestamp | null;
+  /**
+   * The orchestrator's stored copy of the vector; moved to ReviewVectorBlobDeletion when the row goes.
+   */
+  orchBlobKey: string | null;
+  skipReason: string | null;
+  skippedAt: Timestamp | null;
+};
+export type ReviewVectorBlobDeletion = {
+  key: string;
+  createdAt: Generated<Timestamp>;
+  /**
+   * 'pending' or 'never-visible' (re-read weekly). A confirmed key is deleted from the table.
+   */
+  state: Generated<string>;
+  checkedAt: Timestamp | null;
+};
+export type ReviewVectorDay = {
+  day: Timestamp;
+  counts: Generated<unknown>;
+  lastEventAt: Timestamp | null;
+  /**
+   * The Image topic's summed high-water offset at the day's proof, to tell a quiet topic from a stalled consumer.
+   */
+  topicOffset: string | null;
+  sweepCompletedAt: Timestamp | null;
+  proofAt: Timestamp | null;
+  proofFailures: Generated<string[]>;
 };
 export type RewardsBonusEvent = {
   id: Generated<number>;
@@ -7489,6 +7552,7 @@ export type DB = {
   EventTurfSticker: EventTurfSticker;
   EventTurfStock: EventTurfStock;
   FeaturedModelVersion: FeaturedModelVersion;
+  FeaturePageAuthorErasure: FeaturePageAuthorErasure;
   FeaturePageCommentMirror: FeaturePageCommentMirror;
   FeaturePageTopic: FeaturePageTopic;
   Feedback: Feedback;
@@ -7497,6 +7561,7 @@ export type DB = {
   GameFrameGame: GameFrameGame;
   GameFrameGameReport: GameFrameGameReport;
   GameFrameReportReceipt: GameFrameReportReceipt;
+  GeneratedImageSource: GeneratedImageSource;
   GenerationBaseModel: GenerationBaseModel;
   GenerationCoverage: GenerationCoverage;
   GenerationPreset: GenerationPreset;
@@ -7642,6 +7707,7 @@ export type DB = {
   QuestionRank: QuestionRank;
   QuestionReaction: QuestionReaction;
   RatingReview: RatingReview;
+  RecipeRunSeq: RecipeRunSeq;
   RecommendedResource: RecommendedResource;
   RedeemableCode: RedeemableCode;
   ReferralAttribution: ReferralAttribution;
@@ -7660,6 +7726,9 @@ export type DB = {
   ResourceReviewHelper: ResourceReviewHelper;
   ResourceReviewReaction: ResourceReviewReaction;
   ResourceReviewReport: ResourceReviewReport;
+  ReviewVector: ReviewVector;
+  ReviewVectorBlobDeletion: ReviewVectorBlobDeletion;
+  ReviewVectorDay: ReviewVectorDay;
   RewardsBonusEvent: RewardsBonusEvent;
   Role: Role;
   RunStrategy: RunStrategy;

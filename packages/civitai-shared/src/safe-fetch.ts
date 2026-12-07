@@ -1,27 +1,33 @@
 import { lookup } from 'node:dns/promises';
+import http from 'node:http';
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
 import https from 'node:https';
+import { isIP } from 'node:net';
 import type { LookupFunction } from 'node:net';
 
-import { isPrivateIp, isPublicHttpsUrl } from './ssrf-hostname';
+import type { PublicUrlOptions } from './ssrf-hostname';
+import { checkPublicUrl, isPrivateIp } from './ssrf-hostname';
 
 /**
- * SSRF-hardened server-side fetch — the ONE guarded outbound-fetch primitive for
+ * SSRF-hardened server-side fetch for
  * pulling an attacker-influenced URL (an App Blocks external-listing page or its
- * og:image). There is NO existing safeFetch/isPrivateIp util in the repo; this is
- * it. `unfurl.js` on its own does UNGUARDED outbound fetches — only reach a
+ * og:image). `safeRequest` (below) is its sibling for SENDING to a user-supplied
+ * http(s) URL (webhook delivery), sharing the DNS guard, pinning and per-hop
+ * redirect re-validation. `unfurl.js` on its own does UNGUARDED outbound fetches — only reach a
  * user-supplied URL with it through `safeUnfurl` (`safe-unfurl.ts`), which hands it
  * this function as `opts.fetch`.
  *
- * Controls (all enforced on every hop):
- *   1. LEXICAL — https-only + `isPublicHttpsUrl` (rejects hex/int/octal IPv4,
- *      IPv4-mapped IPv6, dot-less/reserved hosts) AND reject URL userinfo
- *      (`user:pass@host`).
+ * Controls (enforced on every hop; 5-7 are safeFetch's — safeRequest has one
+ * deadline for the whole chain and never reads the body):
+ *   1. LEXICAL — `checkPublicUrl` (rejects dot-less/reserved hosts; for safeFetch
+ *      also https-only and every IP literal, including hex/int/octal IPv4 and
+ *      IPv4-mapped IPv6; safeRequest takes http too and vets IP literals with
+ *      `isPrivateIp`) AND reject URL userinfo (`user:pass@host`).
  *   2. DNS — resolve the host to ALL A/AAAA addresses and reject if ANY resolves
  *      to a private/loopback/link-local/unique-local/metadata range.
  *   3. CONNECTION PINNING (closes the DNS-rebinding TOCTOU) — the outbound socket
  *      is pinned to the EXACT validated IP via a per-request `lookup` override on
- *      `https.request`. Node's own connect path calls our `lookup`, which returns
+ *      `https.request` / `http.request`. Node's own connect path calls our `lookup`, which returns
  *      the address we validated in step 2 — so the byte we validated IS the byte
  *      we connect to. There is NO second, undici/OS resolution of the
  *      attacker-controlled name at connect time to race (the classic
@@ -29,7 +35,8 @@ import { isPrivateIp, isPublicHttpsUrl } from './ssrf-hostname';
  *      answer PUBLIC to the check and PRIVATE to the connect). SNI + the `Host`
  *      header still carry the real hostname (Node derives both from `hostname`,
  *      not from the pinned IP), so TLS cert validation is against the hostname.
- *   4. REDIRECTS — followed MANUALLY at most `maxRedirects` (default 2) hops; each
+ *   4. REDIRECTS — followed MANUALLY at most `maxRedirects` (safeFetch default 2,
+ *      safeRequest default 3) hops; each
  *      hop re-runs the FULL lexical + DNS guard AND re-pins to that hop's freshly
  *      validated IP before any socket is opened to it (a redirect to a private
  *      host is rejected before it is ever connected).
@@ -41,13 +48,15 @@ import { isPrivateIp, isPublicHttpsUrl } from './ssrf-hostname';
  *   7. CONTENT-TYPE — a per-call allowlist (text/html for the page; image/* for
  *      the image), matched by prefix on the final response.
  *
- * No cookies, credentials, or auth headers are ever sent (no cookie jar; only a
+ * safeFetch sends no cookies, credentials or auth headers (no cookie jar; only a
  * neutral UA + Accept), so a redirect can't be used to exfiltrate ambient creds.
+ * safeRequest sends the CALLER's headers (e.g. a webhook's Basic auth) over http or
+ * https, and drops `Authorization` when a redirect changes the origin.
  */
 
 export type SafeFetchErrorCode =
-  | 'invalid_url' // lexical reject (non-https, bad host shape, userinfo)
-  | 'blocked_host' // DNS resolved to a private/reserved address
+  | 'invalid_url' // lexical reject (disallowed scheme, bad host shape, userinfo)
+  | 'blocked_host' // host is, or DNS resolved to, a private/reserved address
   | 'dns_failure' // host didn't resolve
   | 'too_many_redirects'
   | 'bad_status' // non-2xx (and non-followed-3xx) response
@@ -108,22 +117,17 @@ export type SafeFetchResult = {
 /** A DNS-resolved, SSRF-validated address the socket is pinned to. */
 type ValidatedAddress = { address: string; family: number };
 
+/** `checkPublicUrl` with userinfo refused, as a throw. A non-public IP literal is `blocked_host`. */
+function assertPublicUrl(raw: string, opts: PublicUrlOptions): { url: URL; host: string } {
+  const lexical = checkPublicUrl(raw, { ...opts, rejectUserinfo: true });
+  if (lexical.ok) return { url: lexical.url, host: lexical.host };
+  if (lexical.malformed) throw new SafeFetchError('invalid_url', 'unparseable URL');
+  throw new SafeFetchError(lexical.blockedIp ? 'blocked_host' : 'invalid_url', lexical.reason);
+}
+
 /** Lexical + userinfo validation of a single URL. Throws SafeFetchError on reject. */
 function assertLexicallySafe(raw: string): URL {
-  let parsed: URL;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    throw new SafeFetchError('invalid_url', `unparseable URL`);
-  }
-  // Reject credentials in the URL (`https://example.com@evil.com`,
-  // `https://user:pass@host`) — a display-vs-real-host phishing/SSRF vector.
-  if (parsed.username || parsed.password) {
-    throw new SafeFetchError('invalid_url', 'URL must not contain credentials (user:pass@host)');
-  }
-  const lexical = isPublicHttpsUrl(raw);
-  if (!lexical.ok) throw new SafeFetchError('invalid_url', lexical.reason);
-  return parsed;
+  return assertPublicUrl(raw, {}).url;
 }
 
 /**
@@ -133,6 +137,13 @@ function assertLexicallySafe(raw: string): URL {
  * closes the rebinding TOCTOU (the connect path can't re-resolve to a private IP).
  */
 async function resolveAndValidateHost(hostname: string): Promise<ValidatedAddress> {
+  const literalFamily = isIP(hostname);
+  if (literalFamily) {
+    if (isPrivateIp(hostname)) {
+      throw new SafeFetchError('blocked_host', `host is a non-public address`);
+    }
+    return { address: hostname, family: literalFamily };
+  }
   let addresses: ValidatedAddress[];
   try {
     addresses = await lookup(hostname, { all: true });
@@ -166,6 +177,11 @@ function pinnedLookup(validated: ValidatedAddress): LookupFunction {
   };
 }
 
+/** `URL.hostname` keeps the brackets of an IPv6 literal; DNS, `isIP` and `http.request` want it bare. */
+function bareHostname(parsed: URL): string {
+  return parsed.hostname.replace(/^\[(.*)\]$/, '$1');
+}
+
 /** Parse a `Content-Type` header down to its lowercased `type/subtype`. */
 function normalizeContentType(raw: string | undefined): string {
   return (raw ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
@@ -187,53 +203,60 @@ type Hop = {
   stream: IncomingMessage;
 };
 
+type HopRequest = {
+  method: string;
+  headers: Record<string, string>;
+  body?: string;
+};
+
 /**
- * Open ONE https GET to `parsed`, pinned to `validated`. Resolves once the
+ * Open ONE request to `parsed`, pinned to `validated`. Resolves once the
  * response headers are in (the body stream is returned unread). The `signal`
  * (a timeout deadline) aborts the request at any stage.
  */
 function requestHop(
   parsed: URL,
   validated: ValidatedAddress,
-  opts: SafeFetchOptions,
+  hopRequest: HopRequest,
+  connectTimeoutMs: number | undefined,
   signal: AbortSignal
 ): Promise<Hop> {
+  const isHttps = parsed.protocol === 'https:';
   return new Promise<Hop>((resolve, reject) => {
-    const req = https.request(
+    const req = (isHttps ? https : http).request(
       {
-        protocol: 'https:',
+        protocol: parsed.protocol,
         // Real hostname → drives the Host header, SNI, and cert identity check.
-        hostname: parsed.hostname,
-        port: parsed.port || 443,
+        hostname: bareHostname(parsed),
+        port: parsed.port || (isHttps ? 443 : 80),
         path: `${parsed.pathname}${parsed.search}`,
-        method: 'GET',
+        method: hopRequest.method,
         // Pin the socket to the validated IP — the crux of the TOCTOU fix.
         lookup: pinnedLookup(validated),
+        // A pooled keep-alive socket is keyed without `lookup`, so reusing one could bypass the pin.
+        agent: false,
         signal,
-        headers: {
-          // A neutral UA + explicit Accept keeps some origins from serving a
-          // login/redirect wall; harmless if ignored. NO cookie / auth headers.
-          'user-agent': 'CivitaiBot/1.0 (+https://civitai.com)',
-          accept: opts.allowedContentTypes.join(', ') || '*/*',
-        },
+        headers: hopRequest.headers,
       },
       (res) => {
         clearTimeout(connectTimer);
         resolve({ statusCode: res.statusCode ?? 0, headers: res.headers, stream: res });
       }
     );
-    const connectTimer = opts.connectTimeoutMs
+    const connectTimer = connectTimeoutMs
       ? setTimeout(
           () => req.destroy(new SafeFetchError('timeout', 'connect timed out')),
-          opts.connectTimeoutMs
+          connectTimeoutMs
         )
       : undefined;
-    req.on('socket', (socket) => socket.once('secureConnect', () => clearTimeout(connectTimer)));
+    req.on('socket', (socket) =>
+      socket.once(isHttps ? 'secureConnect' : 'connect', () => clearTimeout(connectTimer))
+    );
     req.on('error', (err) => {
       clearTimeout(connectTimer);
       reject(err);
     });
-    req.end();
+    req.end(hopRequest.body);
   });
 }
 
@@ -359,7 +382,21 @@ export async function safeFetch(url: string, opts: SafeFetchOptions): Promise<Sa
     try {
       let res: Hop;
       try {
-        res = await requestHop(parsed, validated, opts, controller.signal);
+        res = await requestHop(
+          parsed,
+          validated,
+          {
+            method: 'GET',
+            headers: {
+              // A neutral UA + explicit Accept keeps some origins from serving a
+              // login/redirect wall; harmless if ignored. NO cookie / auth headers.
+              'user-agent': 'CivitaiBot/1.0 (+https://civitai.com)',
+              accept: opts.allowedContentTypes.join(', ') || '*/*',
+            },
+          },
+          opts.connectTimeoutMs,
+          controller.signal
+        );
       } catch (err) {
         throw mapTransportError(err);
       }
@@ -406,5 +443,111 @@ export async function safeFetch(url: string, opts: SafeFetchOptions): Promise<Sa
     } finally {
       clearTimeout(timer);
     }
+  }
+}
+
+export type SafeRequestOptions = {
+  method: 'POST' | 'PUT' | 'GET';
+  headers?: Record<string, string>;
+  body?: string;
+  /**
+   * One deadline in ms for the whole redirect chain (connect + response headers of every hop);
+   * each hop gets what remains. DNS resolution is not timed. The response body is never read.
+   */
+  timeoutMs: number;
+  /** Max redirect hops to follow (each re-validated and re-pinned). Default 3; 0 refuses any redirect. */
+  maxRedirects?: number;
+};
+
+export type SafeRequestResult = { status: number; finalUrl: string };
+
+/**
+ * Lexical check for {@link safeRequest}: http(s), no userinfo, and a host that is a public IP
+ * literal or a public dotted name. One trailing dot is dropped from `host`, so a fully-qualified
+ * `example.com.` passes and `localhost.` still fails the dot-less check.
+ */
+function assertRequestUrlShape(raw: string): { parsed: URL; host: string } {
+  const { url, host } = assertPublicUrl(raw, {
+    allowHttp: true,
+    allowIpLiteral: true,
+    stripTrailingDot: true,
+  });
+  return { parsed: url, host };
+}
+
+const REDIRECT_KEEPS_METHOD = new Set([307, 308]);
+
+/**
+ * SSRF-hardened request that SENDS to a user-supplied http(s) URL (e.g. a webhook delivery) and
+ * reports only the status; the response body is discarded. Every hop is resolved, refused if ANY
+ * resolved address is non-public, and connected to the vetted address (same pinning as
+ * {@link safeFetch}). Redirects are re-validated per hop; 307/308 keep the method and body, other
+ * 3xx become a bodiless GET, and `authorization` is dropped when the origin changes (as `fetch`
+ * does). A non-2xx status is returned, not thrown. Throws {@link SafeFetchError} on a refused
+ * target or a transport failure.
+ */
+export async function safeRequest(
+  url: string,
+  opts: SafeRequestOptions
+): Promise<SafeRequestResult> {
+  const maxRedirects = opts.maxRedirects ?? 3;
+  let currentUrl = url;
+  let hopRequest: HopRequest = {
+    method: opts.method,
+    headers: { ...opts.headers },
+    body: opts.body,
+  };
+
+  const deadlineAt = Date.now() + opts.timeoutMs;
+
+  for (let hop = 0; ; hop++) {
+    const { parsed, host } = assertRequestUrlShape(currentUrl);
+    const validated = await resolveAndValidateHost(host);
+
+    const remaining = deadlineAt - Date.now();
+    if (remaining <= 0) throw new SafeFetchError('timeout', 'overall deadline exceeded');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), remaining);
+    let res: Hop;
+    try {
+      res = await requestHop(parsed, validated, hopRequest, undefined, controller.signal);
+    } catch (err) {
+      throw mapTransportError(err);
+    } finally {
+      clearTimeout(timer);
+    }
+    drain(res.stream);
+
+    if (res.statusCode < 300 || res.statusCode >= 400) {
+      return { status: res.statusCode, finalUrl: parsed.toString() };
+    }
+
+    const location = headerValue(res.headers, 'location');
+    if (!location) return { status: res.statusCode, finalUrl: parsed.toString() };
+    if (hop >= maxRedirects) {
+      throw new SafeFetchError('too_many_redirects', `exceeded ${maxRedirects} redirects`);
+    }
+    let next: URL;
+    try {
+      next = new URL(location, parsed);
+    } catch {
+      throw new SafeFetchError('invalid_url', 'malformed redirect Location');
+    }
+
+    const headers = { ...hopRequest.headers };
+    if (next.origin !== parsed.origin) {
+      for (const name of Object.keys(headers)) {
+        if (name.toLowerCase() === 'authorization') delete headers[name];
+      }
+    }
+    if (REDIRECT_KEEPS_METHOD.has(res.statusCode)) {
+      hopRequest = { ...hopRequest, headers };
+    } else {
+      for (const name of Object.keys(headers)) {
+        if (name.toLowerCase() === 'content-type') delete headers[name];
+      }
+      hopRequest = { method: 'GET', headers };
+    }
+    currentUrl = next.toString();
   }
 }

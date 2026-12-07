@@ -686,7 +686,9 @@ describe('commentv3 update', () => {
 });
 
 describe('commentv3 delete', () => {
-  const removed = [{ id: 101, userId: AUTHOR, entityType: 'article', entityId: 10 }];
+  const removed = [
+    { id: 101, userId: AUTHOR, entityType: 'article', entityId: 10, parentId: null },
+  ];
 
   it('lets only the author or a moderator delete, and settles points', async () => {
     m.deleteComments3.mockResolvedValue(removed);

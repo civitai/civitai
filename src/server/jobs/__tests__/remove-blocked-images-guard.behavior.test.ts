@@ -3,6 +3,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as PromClient from '~/server/prom/client';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * `remove-blocked-images` reads its holds once at the start of a run, then deletes for as long as its
@@ -77,7 +78,8 @@ const ALL = [
 const DELETED = [PLAIN, REPORTED, OTHER_FLAG, FLAGGED_NEIGHBOUR];
 const KEPT = ALL.filter((id) => !DELETED.includes(id));
 
-const BASE_SCHEMA = `
+const BASE_SCHEMA =
+  `
     CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'Rescan');
     CREATE TABLE "Image" (
       id int PRIMARY KEY,
@@ -142,7 +144,7 @@ const BASE_SCHEMA = `
       "createdAt" timestamp(3) NOT NULL DEFAULT now(),
       PRIMARY KEY ("entityType", "entityId", type)
     );
-`;
+` + csamReportListingSql();
 
 beforeAll(async () => {
   holder.db = new PGlite();
@@ -168,7 +170,7 @@ beforeEach(async () => {
   // Only what a delete queues: the blocked-image queue's own rows are seeded once, below.
   await holder.db.exec(`
     DELETE FROM "JobQueue" WHERE type IN ('ImageStorageDelete', 'UpdateNsfwLevel', 'PendingDelete');
-    TRUNCATE "Image", "CsamReport", "AppealDecisionRecord", "Post", "Model";
+    TRUNCATE "Image", "CsamReport", "CsamReportListedImage", "AppealDecisionRecord", "Post", "Model";
     INSERT INTO "Image" (id, "userId", ingestion, "needsReview", "blockedFor") VALUES
       (${PLAIN}, ${PLAIN_USER}, 'Blocked', NULL, NULL),
       (${APPEALED}, ${PLAIN_USER}, 'Blocked', 'appeal', NULL),

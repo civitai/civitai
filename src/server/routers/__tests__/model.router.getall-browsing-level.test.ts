@@ -112,3 +112,11 @@ describe('model.getAll called with a browsingLevel', () => {
     expect(await levelQueried(viewer, true, { limit: 5, browsingLevel: 4 })).toBe(4);
   });
 });
+
+describe('model.getAll on a host no board resolves', () => {
+  it('names models by the .com face, not the stored names a mature level would get on .red', async () => {
+    const viewer = { id: 5, showNsfw: true, browsingLevel: VIEWER_LEVEL };
+    await callerFor(viewer, true).getAll({ limit: 5 });
+    expect(getModelsWithImagesAndModelVersions.mock.calls[0][0].site).toBe('com');
+  });
+});

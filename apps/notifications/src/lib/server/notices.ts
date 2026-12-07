@@ -17,6 +17,7 @@ import {
 import { mainDbRead, notifDbWrite } from './clients/db';
 import { logAxiomError } from './clients/axiom';
 import { createNotificationsBulk } from './operations';
+import { getOptedOutUserIds } from './create';
 import { noticesChunkPauseMs, noticesDailyRecipientCeiling } from '../../env';
 
 const categoryByType: Record<SystemNoticeType, NotificationCategory> = {
@@ -98,15 +99,7 @@ async function bucketRecipients(
   );
   const inactiveById = new Map(users.map((u) => [u.id, u.inactive]));
 
-  // Same opt-out query as create.ts.
-  const optedOut = new Set(
-    (
-      await mainRows<{ userId: number }>(
-        `SELECT "userId" FROM "UserNotificationSettings" WHERE "userId" = ANY($1::int[]) AND "type" = $2`,
-        [userIds, input.type]
-      )
-    ).map((r) => r.userId)
-  );
+  const optedOut = await getOptedOutUserIds(userIds, input.type);
 
   // On the primary, so replica lag cannot hide an earlier call's rows. An excluded sendId may have
   // used per-user keys whatever this call uses, so its per-user keys are always checked.

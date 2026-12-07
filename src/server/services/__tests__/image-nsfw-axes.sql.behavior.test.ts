@@ -7,6 +7,7 @@ import type * as Audit from '~/utils/metadata/audit';
 import type * as Blocklist from '~/server/services/blocklist.service';
 import type * as Flipt from '~/server/flipt/client';
 import type * as ImageService from '~/server/services/image.service';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 // The real SQL of the scan's verdict UPDATE with its nsfwAxes term, against the real migration.
 
@@ -54,6 +55,7 @@ import {
 } from '../image-nsfw-axes';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { WITHHELD_RULE_ON_IMAGE_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 
 const migration = readFileSync(
   join(
@@ -101,6 +103,8 @@ beforeAll(async () => {
     CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
     CREATE TABLE "Appeal" ("entityType" "EntityType", "entityId" int, status "AppealStatus");
   `);
+  await applyCsamReportListing((sql) => holder.db.exec(sql));
+  await holder.db.exec(WITHHELD_RULE_ON_IMAGE_SQL);
   await holder.db.exec(migration);
 });
 

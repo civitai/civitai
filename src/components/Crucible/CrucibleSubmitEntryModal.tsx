@@ -58,7 +58,7 @@ import type { VideoMetadata } from '~/server/schema/media.schema';
 import { formatDuration, numberWithCommas } from '~/utils/number-helpers';
 import { Currency, ImageIngestionStatus, MediaType } from '~/shared/utils/prisma/enums';
 import { addPostImageSchema } from '~/server/schema/post.schema';
-import { downloadGeneratorImages } from '~/utils/generator-import';
+import { downloadGeneratorImages, notifyGeneratorImportFailures } from '~/utils/generator-import';
 import { WORKFLOW_TAGS } from '~/shared/constants/generation.constants';
 import { getMimeTypesFromMediaTypes } from '~/shared/constants/mime-types';
 import { trpc } from '~/utils/trpc';
@@ -510,8 +510,11 @@ export default function CrucibleSubmitEntryModal({
   const handleGeneratorSubmit = async () => {
     setIsImporting(true);
     try {
-      const files = await downloadGeneratorImages(generatorSelected.slice(0, remainingEntries));
+      const { files, failedCount } = await downloadGeneratorImages(
+        generatorSelected.slice(0, remainingEntries)
+      );
       if (!files.length) throw new Error('Failed to download generator media. Please try again.');
+      notifyGeneratorImportFailures(failedCount);
       deselectAllGenerator();
       setAutoSubmit({ expected: files.length, valid: [], failed: 0 });
       const started = await addToLibrary(files);

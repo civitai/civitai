@@ -139,16 +139,21 @@ describe('GET /api/training-studio/model-status?workflowIds', () => {
       code: 200,
       body: { withheld: ['wf-2'] },
     });
-    expect(studioWithheldWorkflowIds).toHaveBeenCalledWith(OWNER.id, ['wf-1', 'wf-2']);
+    expect(studioWithheldWorkflowIds).toHaveBeenCalledWith(OWNER.id, ['wf-1', 'wf-2'], {
+      lockedOnly: false,
+    });
   });
 
-  it('withholds nothing from a moderator', async () => {
+  it('withholds only weights-locked runs from a moderator', async () => {
     const mod = { ...OWNER, isModerator: true } as SessionUser;
-    expect(await call({ workflowIds: 'wf-1', userId: '1' }, mod)).toEqual({
+    studioWithheldWorkflowIds.mockResolvedValueOnce(['wf-locked']);
+    expect(await call({ workflowIds: 'wf-1,wf-locked', userId: '1' }, mod)).toEqual({
       code: 200,
-      body: { withheld: [] },
+      body: { withheld: ['wf-locked'] },
     });
-    expect(studioWithheldWorkflowIds).not.toHaveBeenCalled();
+    expect(studioWithheldWorkflowIds).toHaveBeenCalledWith(OWNER.id, ['wf-1', 'wf-locked'], {
+      lockedOnly: true,
+    });
   });
 
   it.each([[''], [Array.from({ length: 101 }, (_, i) => `wf-${i}`).join(',')]])(

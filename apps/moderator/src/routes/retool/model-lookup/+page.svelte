@@ -54,6 +54,7 @@
       highlightVersionId={data.highlightVersionId}
       actors={result.actors}
       civitaiUrl={data.civitaiUrl}
+      canViewTrainingData={data.canViewTrainingData}
     />
     <ActivityPanel reports={result.reports} modActivity={result.modActivity} />
     <EngagementPanel metrics={result.metrics} tags={result.tags} />

@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import * as z from 'zod';
 import { rateLimit } from '~/server/middleware.trpc';
 import {
@@ -13,14 +14,14 @@ const watermarkCheckProcedure = protectedProcedure
 
 export const isThisAiRouter = router({
   checkWatermark: watermarkCheckProcedure
-    .use(rateLimit({ limit: 10, period: 10 * 60 }))
+    .use(rateLimit(usageLimits('is-this-ai.watermark-checks')))
     .input(z.object({ uploadUrl: z.string().url() }))
     .mutation(({ input, ctx }) =>
       startWatermarkCheck({ userId: ctx.user.id, uploadUrl: input.uploadUrl, req: ctx.req })
     ),
 
   watermarkStatus: watermarkCheckProcedure
-    .use(rateLimit({ limit: 120, period: 60 }))
+    .use(rateLimit(usageLimits('is-this-ai.watermark-status')))
     .input(z.object({ checkId: z.string().uuid() }))
     .query(({ input, ctx }) =>
       getWatermarkCheckStatus({ userId: ctx.user.id, checkId: input.checkId })

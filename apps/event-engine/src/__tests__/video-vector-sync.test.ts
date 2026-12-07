@@ -1,5 +1,11 @@
+import { csamReportListingSql } from '../../../../packages/civitai-shared/src/csam-report-listing-harness';
 import { describe, expect, test } from 'vitest';
-import { backfillDomain, backfillEmbedder, parseBackfillArgs } from '@/vector-sync/domain/backfill';
+import {
+  backfillDomain,
+  backfillEmbedder,
+  parseBackfillArgs,
+  runBackfill,
+} from '@/vector-sync/domain/backfill';
 import { nextRefreshIds } from '@/vector-sync/domain/refresh';
 import { syncIds, type RejectedMemo } from '@/vector-sync/domain/sync';
 import type { EmbedInput } from '@/vector-sync/embedder';
@@ -18,6 +24,7 @@ const SCHEMA = `
     width int, height int, metadata jsonb DEFAULT '{}');
   CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, details jsonb NOT NULL DEFAULT '{}',
     images jsonb NOT NULL DEFAULT '[]');
+${csamReportListingSql()}
   CREATE TABLE "TagsOnImageDetails" ("imageId" int, "tagId" int, disabled boolean DEFAULT false);
   CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "baseModel" text);
   CREATE TABLE "ImageResourceNew" ("imageId" int, "modelVersionId" int);
@@ -455,6 +462,83 @@ describe('backfill --no-embed', () => {
     expect(() =>
       parseBackfillArgs(['--to', '10', '--confirm', '--no-embed', '--stamp-catalog'])
     ).toThrow(/--stamp-catalog cannot be combined with --no-embed/);
+  });
+
+  test.each([['--no-embd'], ['--to=10'], ['10']])('refuses an unknown argument (%s)', (arg) => {
+    expect(() => parseBackfillArgs(['--to', '10', '--confirm', arg])).toThrow(
+      `Unknown argument: ${arg}`
+    );
+  });
+
+  test('takes a value that looks like a flag only after its own flag', () => {
+    expect(parseBackfillArgs(['--domain', 'confirm', '--to', '10', '--dry-run'])).toMatchObject({
+      domain: 'confirm',
+      to: 10,
+      dryRun: true,
+      confirm: false,
+    });
+  });
+
+  test('accepts the separator pnpm run passes through', () => {
+    expect(parseBackfillArgs(['--', '--to', '10', '--confirm'])).toMatchObject({ to: 10 });
+  });
+
+  test('refuses a flag where a value belongs', () => {
+    expect(() => parseBackfillArgs(['--domain', '--no-embed', '--to', '10'])).toThrow(
+      '--domain needs a value'
+    );
+  });
+
+  test('a --no-embed write refuses a collection that does not exist, before creating it', async () => {
+    const { config } = await import('@/config');
+    const url = config.postgres.connectionString;
+    let bootstrapped = false;
+    const vs = { ...config.vectorSync };
+    const own = process.env.VECTOR_VIDEO_EMBED_ENABLED;
+    const run = (exists: boolean, flags = ['--confirm', '--no-embed']) =>
+      runBackfill(
+        {
+          ...videoDomain,
+          store: () => ({
+            ...Object.fromEntries(
+              ['payloadFields', 'idsInRange', 'delete', 'setPayloads', 'upsert', 'assertModel'].map(
+                (m) => [m, async () => undefined]
+              )
+            ),
+            exists: async () => exists,
+            // The collection is created here: record it and stop the run.
+            bootstrap: async () => {
+              bootstrapped = true;
+              throw new Error('past the guard');
+            },
+          }),
+          rejected: async () => undefined,
+        } as unknown as Parameters<typeof runBackfill>[0],
+        parseBackfillArgs(['--to', '10', ...flags])
+      );
+    try {
+      config.postgres.connectionString = 'postgres://test@127.0.0.1:1/none';
+      await expect(run(false)).rejects.toThrow('this one does not exist');
+      expect(bootstrapped).toBe(false);
+      // Control: an existing collection passes the guard.
+      await expect(run(true)).rejects.toThrow('past the guard');
+      // Controls: the guard is for --no-embed writes only. A dry run reads past it to the pool.
+      await expect(run(false, ['--dry-run', '--no-embed'])).rejects.toThrow('ECONNREFUSED');
+      // An embedding run may create a missing collection. The embedder is built, never called.
+      Object.assign(config.vectorSync, {
+        embedEnabled: true,
+        orchestratorEndpoint: 'http://orchestrator.test',
+        embedToken: 'test',
+        imageLocation: 'http://images.test',
+      });
+      process.env.VECTOR_VIDEO_EMBED_ENABLED = 'true';
+      await expect(run(false, ['--confirm'])).rejects.toThrow('past the guard');
+    } finally {
+      config.postgres.connectionString = url;
+      Object.assign(config.vectorSync, vs);
+      if (own === undefined) delete process.env.VECTOR_VIDEO_EMBED_ENABLED;
+      else process.env.VECTOR_VIDEO_EMBED_ENABLED = own;
+    }
   });
 
   test('without the flag, a write run still needs embedding on', async () => {

@@ -95,20 +95,49 @@ export class SearchKeyPair {
    * no status when no response came. A 2xx, or a 4xx other than `invalid_api_key`, says the backend
    * knows the key, and the pair switches to it. A 5xx or no response says nothing about the key. Both
    * refused means the refusal was not about which key (a key that lacks the permission is refused
-   * with the same code), so the pair stays as it is.
+   * with the same code), so the pair stays as it is and logs it once (`logBothRefused`).
    */
   resent(key: string, status: number | undefined, code: unknown) {
-    if (!keyAccepted(status, code)) return;
-    if (key === this.next) this.switchTo('next', 'request');
-    else if (key === this.current) this.switchTo('current', 'request');
+    if (key !== this.next && key !== this.current) return;
+    if (keyAccepted(status, code)) {
+      this.bothRefusedLogged = false;
+      this.switchTo(key === this.next ? 'next' : 'current', 'request');
+    } else if (status !== undefined && isInvalidApiKey(status, code)) {
+      this.logBothRefused('request');
+    }
+  }
+
+  /**
+   * A request's first send, with `key`, was answered: the backend knows that key, so re-arm the
+   * both-refused log. Never switches the pair; the key sent first is the active one.
+   */
+  accepted(key: string | undefined) {
+    if (this.bothRefusedLogged && key !== undefined && (key === this.current || key === this.next))
+      this.bothRefusedLogged = false;
+  }
+
+  /**
+   * "Search backend refused both keys", once per refusal streak (shared by `resent` and `verify`).
+   * A key accepted by a first send (`accepted`), a resend or an 'ok' probe re-arms it.
+   */
+  private logBothRefused(reason: 'request' | 'probe') {
+    if (this.bothRefusedLogged) return;
+    this.bothRefusedLogged = true;
+    // The slot only, never a key value.
+    logToAxiom({
+      type: 'error',
+      name: 'search-key-pair',
+      message: 'Search backend refused both keys',
+      payload: { pair: this.name, active: this.slot, reason },
+    });
   }
 
   /**
    * Checks the active key with `probe`, at most once per SEARCH_KEY_VERIFY_INTERVAL_MS (with
    * `force`, SEARCH_KEY_FORCED_VERIFY_INTERVAL_MS), so a key the backend no longer knows is noticed
    * before it signs anything. Refused as unknown, the other key is probed and the pair switches to
-   * it if it is accepted. Both refused, the pair stays as it is and says so once. Callers that
-   * arrive while a check runs wait for it.
+   * it if it is accepted. Both refused, the pair stays as it is and logs it once
+   * (`logBothRefused`). Callers that arrive while a check runs wait for it.
    */
   verify(
     probe: (key: string) => Promise<SearchKeyProbeResult>,
@@ -138,20 +167,14 @@ export class SearchKeyPair {
     if (second === 'ok') {
       this.bothRefusedLogged = false;
       this.switchTo(other, 'probe');
-    } else if (second === 'invalid' && !this.bothRefusedLogged) {
-      this.bothRefusedLogged = true;
-      logToAxiom({
-        type: 'error',
-        name: 'search-key-pair',
-        message: 'Search backend refused both keys',
-        payload: { pair: this.name, active: this.slot },
-      });
+    } else if (second === 'invalid') {
+      this.logBothRefused('probe');
     }
   }
 }
 
-// One pair per key, for the life of the process, so a switch one caller learns holds for every
-// caller of that key. Rebuilt only when the configured values differ (tests set them per file).
+// One pair per key, so a switch one caller learns holds for every caller of that key. Rebuilt
+// only when the configured values differ.
 const pairs = new Map<string, SearchKeyPair>();
 
 function pairFor(name: string, current: string | undefined, next: string | undefined) {
@@ -165,10 +188,9 @@ function pairFor(name: string, current: string | undefined, next: string | undef
 /** SEARCH_API_KEY / SEARCH_API_KEY_NEXT: the server's `searchClient`. */
 export const searchApiKeys = () => pairFor('search', env.SEARCH_API_KEY, env.SEARCH_API_KEY_NEXT);
 
-/** SEARCH_TOKEN_API_KEY / SEARCH_TOKEN_API_KEY_NEXT: browser search tokens and `/api/search`. */
+/**
+ * SEARCH_TOKEN_API_KEY / SEARCH_TOKEN_API_KEY_NEXT: browser search tokens. (`/api/search` is the Go
+ * feed service's, which reads its own copy of the key and its next value.)
+ */
 export const searchTokenKeys = () =>
   pairFor('search-token', env.SEARCH_TOKEN_API_KEY, env.SEARCH_TOKEN_API_KEY_NEXT);
-
-/** `/api/search`'s key: SEARCH_TOKEN_API_KEY when set (even empty), else SEARCH_API_KEY. */
-export const siteSearchKeys = () =>
-  env.SEARCH_TOKEN_API_KEY !== undefined ? searchTokenKeys() : searchApiKeys();

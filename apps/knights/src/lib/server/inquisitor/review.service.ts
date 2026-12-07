@@ -11,6 +11,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { KNIGHTS_NSFW_LEVEL_QUESTION } from '@civitai/shared/new-order';
 import { logToAxiom } from '../axiom';
 import { metrics, type ReviewOutcome } from '../metrics';
+import { MODERATOR_RULING_ACTIVITY } from '../moderation/activity';
 import { readImageState } from '../queue/image-state';
 import { hasBlockMarker, moderatorRuling, type ImageState } from '../queue/resolution';
 import { failClosed, skillCheckEligible, skillCheckLasting } from '../skill-check/eligible';
@@ -103,7 +104,6 @@ type PermanentExclusion = 'missing' | 'blocked' | 'moderator-ruled' | 'level-mov
  */
 type Exclusion = { permanent: PermanentExclusion } | 'held' | 'unreadable' | null;
 
-const MODERATOR_RULING_ACTIVITY = 'setNsfwLevel';
 const CLOCK_SKEW_MS = 30_000;
 
 /**
@@ -446,7 +446,7 @@ export const expireCandidates = (db: Executor, excess: number) =>
     .skipLocked();
 
 /**
- * Keeps the open backlog at `maxOpen` (`inquisitorMaxOpen`): the oldest open reviews no moderator voted on beyond it are
+ * Keeps the open backlog at `maxOpen`: the oldest open reviews no moderator voted on beyond it are
  * closed `expired`, at most `limit` per run. A review with a vote is never expired: the update repeats the check under
  * the candidates' row locks. Run by the tick. Returns how many.
  */
@@ -602,7 +602,7 @@ export type ReviewVoteResult =
 
 export type ReviewVoteDeps = {
   now: () => Date;
-  /** Mod-confirmed checks kept (`skillCheckPoolCap`). */
+  /** Mod-confirmed checks kept. */
   poolCap: number;
   /**
    * Writes the agreed level as the closing moderator's ruling (`setImageLevelAsModerator` with their session). Throws an

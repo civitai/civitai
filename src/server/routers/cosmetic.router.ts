@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { getByIdSchema } from '~/server/schema/base.schema';
 import {
   equipCosmeticSchema,
@@ -47,6 +48,7 @@ import {
   publicProcedure,
   router,
   verifiedProcedure,
+  refuseImpersonatedMoney,
 } from '~/server/trpc';
 import { eventViewerOf } from '~/server/events/event-viewer';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -127,6 +129,7 @@ export const cosmeticRouter = router({
   // Money moves, so it matches the shop purchase's procedure: verified account,
   // no API keys.
   purchaseStickerUses: verifiedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.CollectionsWrite, blockApiKeys: true })
     .input(purchaseStickerUsesSchema)
     .mutation(({ input, ctx }) => {
@@ -160,7 +163,7 @@ export const cosmeticRouter = router({
     .input(getViewerEventDecorationsSchema)
     .use(noEdgeCache())
     // A flagged viewer's homepage asks once per block section, about a dozen times a load.
-    .use(rateLimit({ limit: 120, period: CacheTTL.xs }))
+    .use(rateLimit(usageLimits('cosmetics.event-decorations')))
     .query(({ input, ctx }) =>
       getViewerEventDecorations({
         ids: input.ids,
@@ -175,7 +178,7 @@ export const cosmeticRouter = router({
     .use(searchDecorationGate)
     .use(edgeCacheIt({ ttl: CacheTTL.xs }))
     // Counts only what reaches the origin; edge hits never do. One call per 50 hits scrolled.
-    .use(rateLimit({ limit: 120, period: CacheTTL.xs }))
+    .use(rateLimit(usageLimits('cosmetics.event-decorations')))
     .query(({ input, ctx }) =>
       getSearchEventDecorations({
         ids: input.ids,

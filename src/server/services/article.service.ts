@@ -1,8 +1,10 @@
+import { rateLimitMetaUntil, throwRateLimited } from '~/server/utils/rate-limit-error';
 import { queueImageDeletes } from '@civitai/db-queries/content-deletion';
 import { ownerMediaAllowed, ownerVisibleBlockedFor } from '~/server/common/image-block-marker';
 import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import {
+  appendStoredMedia,
   keepWithheldMedia,
   restoreWithheldMedia,
   withheldMediaPlaceholders,
@@ -15,6 +17,7 @@ import type { EventViewer } from '~/server/events/event-access';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
 import { Prisma } from '@prisma/client';
+import { csamHeldImageSql } from '@civitai/shared/csam-held';
 import { TRPCError } from '@trpc/server';
 import type { ManipulateType } from 'dayjs';
 import { truncate } from 'lodash-es';
@@ -40,8 +43,10 @@ import {
   CSAM_HELD_REVIEW,
   isCsamHeldBodyImage,
   isServableBodyImage,
+  siteLinkUuidsIn,
   readerArticleBody,
   removeBodyMedia,
+  siteMediumKept,
 } from '~/server/utils/article-body-media';
 import { eventEngine } from '~/server/events';
 import { userArticleCountCache, articleStatCache } from '~/server/redis/caches';
@@ -149,7 +154,7 @@ import { decreaseDate } from '~/utils/date-helpers';
 import { removeTags } from '~/utils/string-helpers';
 import { removeSpoilers } from '~/utils/html-sanitize-helpers';
 import { isDefined } from '~/utils/type-guards';
-import { getFilesByEntity } from './file.service';
+import { assertOwnUploadUrls, getFilesByEntity } from './file.service';
 import { articleContentJson } from '~/server/utils/article-content-json';
 import { getContentMedia } from '~/server/services/article-content-cleanup.service';
 import { isProbeableMediaKey } from '~/server/utils/created-image-media-probe';
@@ -168,6 +173,7 @@ import {
 } from '~/server/services/article-content-link-hold';
 import {
   ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE,
+  ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE,
   assertClientImageUrlsUsable,
   assertClientKeysIssuedToCaller,
   COVER_IMAGE_UNAVAILABLE_MESSAGE,
@@ -353,11 +359,12 @@ export const getArticles = async ({
   forceHidePrivate?: boolean;
 }) => {
   const userId = sessionUser?.id;
-  const isModerator = sessionUser?.isModerator ?? false;
+  // The moderator view is the credential's (`asModerator`), not `sessionUser`'s.
+  const isModerator = asModerator;
+  const viewer = sessionUser && { id: sessionUser.id, isModerator };
   const includeCosmetics = !!include?.includes('cosmetics');
   try {
     const take = limit + 1;
-    const isMod = sessionUser?.isModerator ?? false;
     let isOwnerRequest = false;
     const hidePrivateArticles =
       forceHidePrivate ||
@@ -445,7 +452,7 @@ export const getArticles = async ({
     }
 
     if (!isOwnerRequest) {
-      if (!isMod) {
+      if (!isModerator) {
         AND.push(Prisma.sql`a."status" = ${ArticleStatus.Published}::"ArticleStatus"`);
         if (userId) {
           AND.push(
@@ -498,7 +505,7 @@ export const getArticles = async ({
     }
 
     const publishedAtFilter: Prisma.Sql | undefined =
-      isMod && includeDrafts
+      isModerator && includeDrafts
         ? undefined
         : period !== MetricTimeframe.AllTime && periodMode !== 'stats'
         ? Prisma.sql`a."publishedAt" >= ${decreaseDate(
@@ -711,16 +718,13 @@ export const getArticles = async ({
         // This take prio over mod status just so mods can see the same as users.
         if (hidePrivateArticles && a.availability === Availability.Private) return false;
         // Whatever filter is set, a private article is only listed for its owner and staff.
-        return canViewArticle(a, sessionUser);
+        return canViewArticle(a, viewer);
       })
       .map(({ tags, user, userCosmetics, cursorV, storedCoverId, ...article }) => {
         const { profilePictureId, ...u } = user;
         const profilePicture = profilePictures.find((p) => p.id === profilePictureId) ?? null;
         const cover = coverImages.find((x) => x.id === article.coverId);
-        const viewable = isArticleImageViewable(
-          cover,
-          articleImageViewer(sessionUser, article.userId)
-        )
+        const viewable = isArticleImageViewable(cover, articleImageViewer(viewer, article.userId))
           ? cover
           : undefined;
         // Nor does its author get a cover whose block refuses them the media (`ownerMediaAllowed`).
@@ -1038,9 +1042,10 @@ export const getArticleById = async ({
     const withheld = bodyImages
       .filter((image) => !keptImages.includes(image))
       .map((image) => image.url);
-    const contentImages = keptImages.map(({ blockedFor: _blockedFor, ...image }) =>
-      withoutMinorFlag(image)
-    );
+    const contentImages = keptImages.map((image) => {
+      const { blockedFor: _blockedFor, ...viewed } = imageForViewer(image, !!isModerator);
+      return withoutMinorFlag(viewed);
+    });
     const nonOwner = !isModerator && userId !== article.userId;
     const rowUrls =
       nonOwner && article.content
@@ -1061,9 +1066,13 @@ export const getArticleById = async ({
           rowUrls,
           ownerId: article.userId,
         }).content
-      : isModerator && !withheld.length
-      ? body
-      : removeBodyMedia(body, { withheld });
+      : removeBodyMedia(body, {
+          withheld,
+          // The owner's edit form keeps site media the article has no link to, so a save keeps an
+          // upload not yet linked.
+          keepSiteMedia:
+            edit && isOwner ? undefined : new Set(bodyImages.map((image) => image.url)),
+        });
     // `content` is always sanitized HTML — the editor only ever emits `editor.getHTML()`.
     // Never parse it as JSON: sanitize-html passes a JSON body through untouched, so that
     // branch let any author store a doc with node types the renderer has no schema entry for
@@ -1262,9 +1271,20 @@ export const upsertArticle = async ({
           .map((c) => c.image.url)
       );
       const restored = restoreWithheldMedia(sent, article?.content, hiddenUrls);
-      const kept = editForm ? restored : keepWithheldMedia(restored, article?.content, hiddenUrls);
+      const withheldKept = editForm
+        ? restored
+        : keepWithheldMedia(restored, article?.content, hiddenUrls);
+      // Anyone but the owner was not shown the site media the article has no link to
+      // (`getArticleById`), so their save puts back what that same rule withholds.
+      let kept = withheldKept;
+      if (article?.content && article.userId !== userId) {
+        const shown = siteMediumKept(new Set(connected.map((c) => c.image.url)));
+        kept = appendStoredMedia(withheldKept, article.content, (src, tag) => !shown(tag, src));
+      }
       // What was put back skipped the input sanitizer, so the whole body goes through it again.
-      data.content = kept === sent ? sent : sanitizeHtml(kept, { allowBlurbs: true });
+      // The same options as `articleContentSchema`, so a re-sanitize keeps what the input allowed.
+      data.content =
+        kept === sent ? sent : sanitizeHtml(kept, { allowBlurbs: true, allowTables: true });
     }
 
     if (data.content) {
@@ -1465,6 +1485,11 @@ export const upsertArticle = async ({
           });
 
         if (attachments) {
+          assertOwnUploadUrls(
+            attachments.map((x) => x.url),
+            userId,
+            'Article'
+          );
           await tx.file.createMany({
             data: attachments.map((attachment) => ({
               ...attachment,
@@ -1787,6 +1812,11 @@ export const upsertArticle = async ({
         });
 
         // Create any new attachments.
+        assertOwnUploadUrls(
+          attachments.filter((x) => !x.id).map((x) => x.url),
+          userId,
+          'Article'
+        );
         await tx.file.createMany({
           data: attachments
             .filter((x) => !x.id)
@@ -2456,6 +2486,23 @@ export async function assertArticleContentUrlsUsable({
   const added = [...new Set(getContentMedia(content).map((m) => m.url))].filter(
     (url) => !stored.has(url)
   );
+  // A link adds no row, so one to a site image with none (and not uploaded by this save) is refused.
+  const media = new Set(getContentMedia(content).map((m) => m.url.toLowerCase()));
+  const storedLinks = new Set(storedContent ? siteLinkUuidsIn(storedContent) : []);
+  const addedLinks = siteLinkUuidsIn(content).filter(
+    (uuid) => !storedLinks.has(uuid) && !media.has(uuid)
+  );
+  if (addedLinks.length) {
+    // primary: guards the save, as the media check below.
+    const rows = await dbWrite.image.findMany({
+      // Both cases, as keys are stored; `lower(url)` would skip the url index.
+      where: { url: { in: [...addedLinks, ...addedLinks.map((uuid) => uuid.toUpperCase())] } },
+      select: { url: true },
+    });
+    const rowed = new Set(rows.map((row) => row.url.toLowerCase()));
+    if (addedLinks.some((uuid) => !rowed.has(uuid)))
+      throw imageUrlUnavailableError(ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE);
+  }
   if (added.length) {
     // primary: guards the save, and a copy recorded moments ago must already refuse.
     const rows = await dbWrite.image.findMany({
@@ -2599,6 +2646,41 @@ async function queueArticleImageDeletes(
     imageIds.filter((imageId) => !listed.has(imageId)),
     options
   );
+}
+
+/**
+ * The images linked to an article but not in `keepImageIds`. A csam-held image (`csamHeldImageSql`,
+ * or flagged `CSAM_HELD_REVIEW` as the editor withholds it) is never one: its owner's save never
+ * carries it, and only a moderator may drop its link.
+ */
+export async function orphanedArticleImageIds(
+  db: Pick<Prisma.TransactionClient, 'imageConnection' | '$queryRaw'>,
+  articleId: number,
+  keepImageIds: number[]
+) {
+  const linked = (
+    await db.imageConnection.findMany({
+      where: {
+        entityType: ImageConnectionType.Article,
+        entityId: articleId,
+        imageId: { notIn: keepImageIds },
+      },
+      select: { imageId: true },
+    })
+  ).map((conn) => conn.imageId);
+  // A deleted image (no foreign key in production) has no row here, so its connection is pruned.
+  const heldIds = new Set(await csamHeldImageIds(db, linked));
+  return linked.filter((imageId) => !heldIds.has(imageId));
+}
+
+async function csamHeldImageIds(db: Pick<Prisma.TransactionClient, '$queryRaw'>, ids: number[]) {
+  if (!ids.length) return [];
+  const held = await db.$queryRaw<{ id: number }[]>`
+    SELECT i.id FROM "Image" i
+    WHERE i.id IN (${Prisma.join(ids)})
+      AND (${Prisma.raw(csamHeldImageSql('i'))} OR i."needsReview" = ${CSAM_HELD_REVIEW})
+  `;
+  return held.map((row) => row.id);
 }
 
 /**
@@ -2791,7 +2873,8 @@ export async function linkArticleContentImages({
         });
       }
 
-      contentImageIds = Array.from(existingUrlMap.values()).map((img) => img.id);
+      // Every row of a body url, not one per url: `Image.url` is not unique.
+      contentImageIds = [...existingImages, ...newlyCreatedImages].map((img) => img.id);
 
       // Queue images for ingestion
       const pendingExistingImages = existingImages.filter(
@@ -2815,19 +2898,7 @@ export async function linkArticleContentImages({
       ...articleOwnImageIds({ coverId: coverId ?? null, bannerId: bannerId ?? null }),
     ];
 
-    // Get orphaned connections for this article. A csam-held image is withheld from its owner's
-    // editor, so their save never carries it; its connection stays while the review is open.
-    const orphanedConnections = await tx.imageConnection.findMany({
-      where: {
-        entityType: ImageConnectionType.Article,
-        entityId: articleId,
-        imageId: { notIn: excludeImageIds },
-        NOT: { image: { needsReview: CSAM_HELD_REVIEW } },
-      },
-      select: { imageId: true },
-    });
-
-    const orphanedIds = orphanedConnections.map((conn) => conn.imageId);
+    const orphanedIds = await orphanedArticleImageIds(tx, articleId, excludeImageIds);
 
     // Delete the orphaned connections
     if (orphanedIds.length > 0) {
@@ -3138,6 +3209,139 @@ export async function updateArticleImageScanStatus(articleIds: number[]): Promis
 
     await dispatchArticleIngestionPostCommit(result);
   }
+}
+
+type ArticleRatingState = { nsfwLevel: number; ingestion: ArticleIngestionStatus };
+
+/**
+ * Drops an article's connections to images no longer in its body, cover or banner, then recomputes
+ * its rating and ingestion, as a save would have. For connections a save left behind: it neither
+ * queues the pruned images for deletion nor touches the body.
+ */
+export async function pruneArticleOrphanConnectionsInTx(
+  tx: Prisma.TransactionClient,
+  articleId: number
+): Promise<
+  | {
+      pruned: number[];
+      before: ArticleRatingState;
+      after: ArticleRatingState;
+      /** Connections it keeps to csam-held images. */
+      csamHeld: number;
+      postCommit?: RecomputeIngestionResult;
+    }
+  | undefined
+> {
+  // The order every share-link writer takes them in, then the row, so a save waits for this.
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${articleId})`;
+  await lockAccessTokens(tx, articleId);
+  const read = async () =>
+    (
+      await tx.$queryRaw<
+        (ArticleRatingState & {
+          content: string | null;
+          userId: number;
+          coverId: number | null;
+          bannerId: number | null;
+        })[]
+      >`SELECT content, "userId", "coverId", "bannerId", "nsfwLevel", ingestion
+        FROM "Article" WHERE id = ${articleId} FOR UPDATE`
+    )[0];
+  const article = await read();
+  if (!article) return undefined;
+  const urls = getContentMedia(article.content ?? '').map((media) => media.url);
+  const inBody = await tx.image.findMany({
+    where: { url: { in: urls }, userId: article.userId },
+    select: { id: true },
+  });
+  const pruned = await orphanedArticleImageIds(tx, articleId, [
+    ...inBody.map((image) => image.id),
+    ...articleOwnImageIds(article),
+  ]);
+  const before = { nsfwLevel: article.nsfwLevel, ingestion: article.ingestion };
+  if (!pruned.length) return { pruned, before, after: before, csamHeld: 0 };
+
+  await tx.imageConnection.deleteMany({
+    where: {
+      entityType: ImageConnectionType.Article,
+      entityId: articleId,
+      imageId: { in: pruned },
+    },
+  });
+  await updateArticleNsfwLevels([articleId], tx);
+  const postCommit = await recomputeArticleIngestionInTx(tx, articleId);
+  const after = (await read()) ?? article;
+  const kept = await tx.imageConnection.findMany({
+    where: { entityType: ImageConnectionType.Article, entityId: articleId },
+    select: { imageId: true },
+  });
+  return {
+    pruned,
+    before,
+    after: { nsfwLevel: after.nsfwLevel, ingestion: after.ingestion },
+    csamHeld: (
+      await csamHeldImageIds(
+        tx,
+        kept.map((conn) => conn.imageId)
+      )
+    ).length,
+    postCommit,
+  };
+}
+
+/**
+ * `pruneArticleOrphanConnectionsInTx` in its own transaction. `dryRun` rolls it back, so its
+ * `after` is what a real run would leave; only the rating's (idempotent) search-index queue entry
+ * survives the rollback.
+ */
+export async function pruneArticleOrphanConnections(
+  articleId: number,
+  { dryRun }: { dryRun: boolean }
+) {
+  const rollback = Symbol('dry run');
+  let outcome: Awaited<ReturnType<typeof pruneArticleOrphanConnectionsInTx>>;
+  try {
+    await dbWrite.$transaction(
+      async (tx) => {
+        outcome = await pruneArticleOrphanConnectionsInTx(tx, articleId);
+        if (dryRun) throw rollback;
+      },
+      { timeout: 30000, maxWait: 10000 }
+    );
+  } catch (e) {
+    if (e !== rollback) throw e;
+  }
+  if (!outcome) return undefined;
+  const { postCommit, ...result } = outcome;
+  if (!dryRun && postCommit) await dispatchArticleIngestionPostCommit(postCommit);
+  return result;
+}
+
+/** The backfill's totals, split by whether pruning takes each article out of Blocked. */
+export function summarizeArticleOrphanPrune(
+  articles: {
+    pruned: number[];
+    before: ArticleRatingState;
+    after: ArticleRatingState;
+    csamHeld: number;
+  }[]
+) {
+  const tally = (group: typeof articles) => ({
+    articles: group.length,
+    connections: group.reduce((sum, a) => sum + a.pruned.length, 0),
+  });
+  const leaves = (a: (typeof articles)[number]) =>
+    a.before.ingestion === ArticleIngestionStatus.Blocked &&
+    a.after.ingestion !== ArticleIngestionStatus.Blocked;
+  return {
+    ...tally(articles),
+    leavesBlocked: tally(articles.filter(leaves)),
+    // Expected 0: a csam-held connection is never pruned, so its article stays Blocked.
+    leavesBlockedWithCsamHeld: articles.filter((a) => leaves(a) && a.csamHeld > 0).length,
+    otherwise: tally(articles.filter((a) => !leaves(a))),
+    ratingLowered: articles.filter((a) => a.after.nsfwLevel < a.before.nsfwLevel).length,
+    ingestionChanged: articles.filter((a) => a.after.ingestion !== a.before.ingestion).length,
+  };
 }
 
 /**
@@ -3781,6 +3985,8 @@ export async function resolveArticleImageScan({
 
 const RESCAN_LIMIT = 3;
 const RESCAN_WINDOW_SECONDS = CacheTTL.day; // 24 hours
+/** When the oldest of `attempts` (epoch ms) leaves the window and frees a rescan. */
+const rescanFreesAt = (attempts: number[]) => Math.min(...attempts) + RESCAN_WINDOW_SECONDS * 1000;
 
 const rescanImageSelect = {
   id: true,
@@ -3987,12 +4193,11 @@ export async function rescanArticle({
     const cutoff = Date.now() - RESCAN_WINDOW_SECONDS * 1000;
     const recentAttempts = attempts.filter((t) => t > cutoff);
 
-    if (recentAttempts.length >= RESCAN_LIMIT) {
-      throw new TRPCError({
-        code: 'TOO_MANY_REQUESTS',
-        message: `This article can only be rescanned ${RESCAN_LIMIT} times per day. Please try again later.`,
-      });
-    }
+    if (recentAttempts.length >= RESCAN_LIMIT)
+      throwRateLimited(
+        rateLimitMetaUntil(rescanFreesAt(recentAttempts)),
+        `This article can only be rescanned ${RESCAN_LIMIT} times per day. Please try again later.`
+      );
   }
 
   // --- Fetch article ---
@@ -4163,12 +4368,12 @@ export async function rescanArticleImage({
   if (!isModerator) {
     const attempts = (await redis.packed.get<number[]>(cacheKey)) ?? [];
     const cutoff = Date.now() - RESCAN_WINDOW_SECONDS * 1000;
-    if (attempts.filter((t) => t > cutoff).length >= RESCAN_LIMIT) {
-      throw new TRPCError({
-        code: 'TOO_MANY_REQUESTS',
-        message: `This image can only be rescanned ${RESCAN_LIMIT} times per day. Please try again later.`,
-      });
-    }
+    const recentAttempts = attempts.filter((t) => t > cutoff);
+    if (recentAttempts.length >= RESCAN_LIMIT)
+      throwRateLimited(
+        rateLimitMetaUntil(rescanFreesAt(recentAttempts)),
+        `This image can only be rescanned ${RESCAN_LIMIT} times per day. Please try again later.`
+      );
   }
 
   const image = await dbWrite.image.findUnique({

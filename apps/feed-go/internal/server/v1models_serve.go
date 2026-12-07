@@ -183,9 +183,10 @@ func writeV1Models(w http.ResponseWriter, c *computed, is304 bool) {
 // V1ListAnonSessions a session cookie's on a request with no API credential (v1ListSession,
 // §16.13); the port (computeV1Models / computeV1ModelsID); then the body as JSON.stringify
 // writes it (v1models.NodeBody) and the headers Node sends with it (v1models.ResponseHeaders).
-// Serving, a not-found `[id]` is answered with Node's 404 when the port knows Node's statement finds
-// no row (c.absent, FEED_GO_V1_MODELS_ANSWER_NOT_FOUND), and falls back (`v1-models-not-found`)
-// otherwise; its headers are computed over the not-found body as over any other. In the shadow a list
+// Serving, a not-found `[id]` is answered with Node's 404 when the port knows Node answers it so
+// (c.absent, FEED_GO_V1_MODELS_ANSWER_NOT_FOUND: the statement finds no row, or with
+// FEED_GO_V1_MODELS_ID_ANSWER_ROWS_DROPPED a row getModelsWithVersions drops), and falls back
+// (`v1-models-not-found`) otherwise; its headers are computed over the not-found body as over any other. In the shadow a list
 // sample with a session cookie or an `etag` query is still computed and its body compared; an `etag` query's headers are not computed (v1ModelsHeadersUnknown),
 // so its response compare is `uncompared`.
 func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Context, *http.Request) (*computed, error) {
@@ -216,6 +217,11 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		// V1ListAnonSessions, the public list only: a session cookie on a request carrying no API
 		// credential is read below (v1ListSession) instead of the serve-only `v1-models-session-cookie`.
 		listSession := serving && !detail && s.V1ListAnonSessions && (keyNone || !carriesListCredential(r)) && v1models.HasSessionCookie(r.Header)
+		// V1ModelsServeBearerWithCookie, the public list only: an Authorization header that gives
+		// readRequestBearerToken a token makes resolveSession skip the cookies, so a session cookie beside
+		// it is not the serve-only `v1-models-session-cookie`: the request is decided as the token alone
+		// (v1ListCredential below). The cookie is never read; the headers stay the credentialed arm.
+		bearerCookie := listKey && s.V1ModelsServeBearerWithCookie && auth.ListHeaderBearer(r)
 		if keyNone && v1models.HasSessionCookie(r.Header) && !listSession {
 			return nil, fallback.New("v1-models-key-none")
 		}
@@ -231,14 +237,14 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		blockCORS := false
 		if serving {
 			var err error
-			if blockCORS, err = s.v1ModelsServeOnly(ctx, r, detail, listSession); err != nil {
+			if blockCORS, err = s.v1ModelsServeOnly(ctx, r, detail, listSession || bearerCookie); err != nil {
 				return nil, err
 			}
 		}
 		if listKey {
-			// After the serve-only checks (a session cookie, an `etag` query, a conditional request
-			// this service does not decide all still fall back first) and before the port, whose 400s
-			// and 429 Node writes only after MixedAuthEndpoint resolved the session.
+			// After the serve-only checks (a session cookie unless bearerCookie, an `etag` query, a
+			// conditional request this service does not decide all still fall back first) and before
+			// the port, whose 400s and 429 Node writes only after MixedAuthEndpoint resolved the session.
 			var err error
 			if ctx, err = s.v1ListCredential(ctx, r); err != nil {
 				return nil, err
@@ -313,6 +319,8 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 				return nil, err
 			}
 			in.Nsfw = list.Nsfw
+			// Node's downloadNameVariesByRegion: file names follow the caller's region on a red board.
+			in.NoStore = s.Hosts.BoardColorOf(r.Host, s.HostPrimaries) == "red"
 		}
 		body, ok := v1models.NodeBody(c.payload)
 		if !ok {
@@ -389,8 +397,10 @@ func v1ModelsPreflight(r *http.Request) error {
 //     conditional request is computed and answered 304 or 200 as Next's fresh decides (notModified);
 //   - the list: a cookie under a session cookie name (`v1-models-session-cookie`): the list serves
 //     signed-out callers only, and the cookie, valid or not, also switches Node's cache headers to the
-//     credentialed arm. With listSession (FEED_GO_V1_MODELS_SERVE_SESSION_ANON, a request carrying no
-//     API credential) the cookie is read instead (v1ListSession), and the headers are computed on the
+//     credentialed arm. With cookieDecided the cookie is not this check's: FEED_GO_V1_MODELS_SERVE_SESSION_ANON
+//     on a request carrying no API credential (the cookie is read instead, v1ListSession), or
+//     FEED_GO_V1_MODELS_SERVE_BEARER_WITH_COOKIE on an Authorization header that gives a token (Node
+//     never reads the cookie then, auth.ListHeaderBearer); either way the headers are computed on the
 //     credentialed arm (v1models.CarriesCallerCredentials); an `etag` query value (`v1-models-etag`):
 //     MixedAuthEndpoint checks it against the database and may add X-Expires;
 //   - `[id]`: an Origin header (`v1-models-origin`): withBlockScope adds its CORS headers for an
@@ -402,7 +412,7 @@ func v1ModelsPreflight(r *http.Request) error {
 //
 // In the shadow these do not drop a sample: of them the sampler forwards only the session cookie and
 // the query, and such a list sample is computed and compared (v1ModelsHeadersUnknown for its headers).
-func (s *Server) v1ModelsServeOnly(ctx context.Context, r *http.Request, detail, listSession bool) (blockCORS bool, err error) {
+func (s *Server) v1ModelsServeOnly(ctx context.Context, r *http.Request, detail, cookieDecided bool) (blockCORS bool, err error) {
 	if v1models.ConditionalUnsupported(r.Header) {
 		return false, fallback.New("v1-models-conditional")
 	}
@@ -419,7 +429,7 @@ func (s *Server) v1ModelsServeOnly(ctx context.Context, r *http.Request, detail,
 		}
 		return s.BlockOrigins.Allowed(ctx, origins)
 	}
-	if !listSession && v1models.HasSessionCookie(r.Header) {
+	if !cookieDecided && v1models.HasSessionCookie(r.Header) {
 		return false, fallback.New("v1-models-session-cookie")
 	}
 	if etagCheckedWith(r, s.v1ListDecoding()) {
