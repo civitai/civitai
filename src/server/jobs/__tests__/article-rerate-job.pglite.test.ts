@@ -16,7 +16,14 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
-import { ARTICLE_RERATE_BATCH_SIZE, rerateQueuedArticles } from '~/server/jobs/job-queue';
+import { Prisma } from '@prisma/client';
+import {
+  ARTICLE_RERATE_BATCH_SIZE,
+  ARTICLE_RERATE_MAX_ATTEMPTS,
+  jobQueueJobs,
+  rerateFailureStep,
+  rerateQueuedArticles,
+} from '~/server/jobs/job-queue';
 import { logToAxiom } from '~/server/logging/client';
 import { notifications } from '~/server/notifications/client';
 import { recomputeArticleIngestionInTx } from '~/server/services/article.service';
@@ -28,6 +35,7 @@ const OWNER = 7;
 const PG_IMAGE = 51;
 const X_IMAGE = 52;
 const COVER = 53;
+const KEPT_HIDDEN = 54;
 
 const schemaDir = `${__dirname}/../../../../packages/civitai-db-schema/prisma`;
 const read = (path: string) => readFileSync(`${schemaDir}/${path}`, 'utf8');
@@ -207,6 +215,18 @@ describe('an image deleted outside the editor', () => {
     expect(notifications.createNotification).toHaveBeenCalledTimes(1);
   });
 
+  it('rates an article holding a kept-hidden image as if that image were deleted', async () => {
+    await h.pg.exec(`INSERT INTO "Image" (id, "nsfwLevel", ingestion, "blockedFor", metadata)
+      VALUES (${KEPT_HIDDEN}, 32, 'Blocked', 'moderated', '{"keptHide": "h1"}')`);
+    await article({ images: [PG_IMAGE, X_IMAGE, KEPT_HIDDEN] });
+
+    await deleteImage(X_IMAGE);
+    await rerateQueuedArticles();
+
+    // With the hidden image really deleted too, only the PG image is left.
+    expect(await state()).toMatchObject({ nsfwLevel: 1, ingestion: 'Scanned' });
+  });
+
   it('drops the row of an article deleted before the run', async () => {
     await article();
     await deleteImage(X_IMAGE);
@@ -288,5 +308,39 @@ describe('the queue', () => {
         }),
       ],
     ]);
+  });
+});
+
+describe('update-nsfw-levels', () => {
+  const job = jobQueueJobs.find((j) => j.name === 'update-nsfw-levels')!;
+
+  it('re-rates the queued articles even when its shared batch fails', async () => {
+    await article();
+    await deleteImage(X_IMAGE);
+    dbMock.dbRead.jobQueue.findMany.mockRejectedValueOnce(new Error('replica down'));
+
+    await expect(job.run({} as Parameters<typeof job.run>[0]).result).rejects.toThrow(
+      'replica down'
+    );
+
+    expect(await state()).toMatchObject({ nsfwLevel: 1 });
+    expect(await queued()).toEqual([]);
+  });
+});
+
+describe('a failed re-rate', () => {
+  const lockTimeout = new Prisma.PrismaClientKnownRequestError('lock timeout', {
+    code: 'P2010',
+    clientVersion: 'test',
+    meta: { code: '55P03' },
+  });
+
+  it('waits for a later run on a lock miss, however often it has failed', () => {
+    expect(rerateFailureStep(lockTimeout, ARTICLE_RERATE_MAX_ATTEMPTS + 5)).toBe('redate');
+  });
+
+  it(`retries any other failure, and drops it on attempt ${ARTICLE_RERATE_MAX_ATTEMPTS}`, () => {
+    const steps = [1, 2, 3].map((attempt) => rerateFailureStep(new Error('boom'), attempt));
+    expect(steps).toEqual(['retry', 'retry', 'drop']);
   });
 });

@@ -59,8 +59,8 @@ export const JOB_QUEUE_OVERDUE_MINUTES: Record<JobQueueType, number> = {
   // `pending-deletes`, every 5 minutes; a waiting row is re-dated to when it is next due, so only a
   // stalled job or a delete that keeps failing lets one age.
   PendingDelete: 30,
-  // `update-nsfw-levels`, every minute, 200 a run. While the `article-rerate-on-image-change` flag is
-  // off, or the kept-hide trigger is missing, nothing drains, so rows read overdue.
+  // While the `article-rerate-on-image-change` flag is off, or the kept-hide trigger is missing,
+  // nothing drains, so rows read overdue.
   UpdateArticleImages: 15,
 };
 

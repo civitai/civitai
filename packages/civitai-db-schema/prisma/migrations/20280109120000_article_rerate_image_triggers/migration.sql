@@ -35,7 +35,8 @@ BEGIN
     UNION
     SELECT ar.id FROM "Article" ar WHERE ar."coverId" = image_id OR ar."bannerId" = image_id
   ) a
-  ON CONFLICT ("entityType", "entityId", "type") DO UPDATE SET "createdAt" = clock_timestamp();
+  ON CONFLICT ("entityType", "entityId", "type")
+    DO UPDATE SET "createdAt" = clock_timestamp(), "data" = NULL;
 END;
 $$ LANGUAGE plpgsql SET search_path = public, pg_temp;
 

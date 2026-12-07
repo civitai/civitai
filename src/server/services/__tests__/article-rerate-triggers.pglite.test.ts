@@ -112,15 +112,17 @@ describe('an image deleted outside the editor', () => {
   });
 
   it('re-dates a row already queued, so a run that read it first leaves it', async () => {
-    await pg.exec(`INSERT INTO "JobQueue" ("entityId", "entityType", type, "createdAt")
-      VALUES (${CONNECTED}, 'Article', 'UpdateArticleImages', '2020-01-01')`);
+    await pg.exec(`INSERT INTO "JobQueue" ("entityId", "entityType", type, "createdAt", data)
+      VALUES (${CONNECTED}, 'Article', 'UpdateArticleImages', '2020-01-01', '{"attempts": 2}')`);
 
     await pg.exec(`DELETE FROM "Image" WHERE id = ${IMAGE}`);
 
-    const { rows } = await pg.query<{ createdAt: Date }>(
-      `SELECT "createdAt" FROM "JobQueue" WHERE "entityId" = ${CONNECTED}`
+    const { rows } = await pg.query<{ createdAt: Date; data: unknown }>(
+      `SELECT "createdAt", data FROM "JobQueue" WHERE "entityId" = ${CONNECTED}`
     );
     expect(rows[0].createdAt.getUTCFullYear()).toBeGreaterThan(2020);
+    // A new image event gets a fresh set of retries.
+    expect(rows[0].data).toBeNull();
   });
 });
 

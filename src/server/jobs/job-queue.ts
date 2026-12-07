@@ -92,12 +92,18 @@ const UPDATE_NSFW_LEVEL_BATCH_SIZE = 10000;
 
 /** Article re-rates one run takes from `UpdateArticleImages`; the rest wait, in order. */
 export const ARTICLE_RERATE_BATCH_SIZE = 200;
-const ARTICLE_RERATE_MAX_ATTEMPTS = 3;
+export const ARTICLE_RERATE_MAX_ATTEMPTS = 3;
+
+/** What a failed re-rate does with its row: a lock miss waits for a later run; others retry, then drop. */
+export function rerateFailureStep(error: unknown, attempts: number): 'redate' | 'retry' | 'drop' {
+  if (isPrismaLockTimeout(error)) return 'redate';
+  return attempts >= ARTICLE_RERATE_MAX_ATTEMPTS ? 'drop' : 'retry';
+}
 
 /**
  * Re-rates the articles the "Image" triggers queued for an image deleted or blocked outside the
  * editor (`queue_articles_for_image`). Never takes an article out of Blocked. A lock miss re-dates
- * the row for a later run; a failure keeps it for up to 3 attempts, then drops it with an error.
+ * the row for a later run; a failure keeps it for up to `ARTICLE_RERATE_MAX_ATTEMPTS` attempts, then drops it with an error.
  * Never throws: one article's failure does not stop the others or the job.
  */
 export async function rerateQueuedArticles() {
@@ -151,13 +157,14 @@ export async function rerateQueuedArticles() {
           });
         done.push(row);
       } catch (e) {
-        if (isPrismaLockTimeout(e)) {
+        const attempts = ((row.data as { attempts?: number } | null)?.attempts ?? 0) + 1;
+        const step = rerateFailureStep(e, attempts);
+        if (step === 'redate') {
           await dbWrite.$executeRaw`UPDATE "JobQueue" SET "createdAt" = clock_timestamp() WHERE ${key}`;
           continue;
         }
-        const attempts = ((row.data as { attempts?: number } | null)?.attempts ?? 0) + 1;
         const message = (e as Error).message;
-        if (attempts >= ARTICLE_RERATE_MAX_ATTEMPTS) {
+        if (step === 'drop') {
           logToAxiom({
             type: 'error',
             name: 'article-rerate-dropped',
@@ -173,7 +180,7 @@ export async function rerateQueuedArticles() {
             attempts,
             message,
           });
-          // A row re-dated since the read was queued again, and starts its count afresh.
+          // Skipped for a row re-dated since the read: its new queueing cleared the count.
           await dbWrite.$executeRaw`UPDATE "JobQueue" SET data = ${JSON.stringify({
             attempts,
           })}::jsonb WHERE ${key} AND "createdAt" <= ${row.createdAt}`;

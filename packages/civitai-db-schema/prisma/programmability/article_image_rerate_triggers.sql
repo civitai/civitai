@@ -4,7 +4,8 @@
 
 -- The articles that show the image: content connections, cover and banner, the same set as
 -- `fanOutArticleImageUpdates` (src/server/utils/webhook-debounce.ts). A row already queued is
--- re-dated by the clock, so a run that read it before this write leaves it for the next run.
+-- re-dated by the clock, so a run that read it before this write leaves it for the next run, and
+-- its failed attempts are cleared: a new image event gets a fresh set of retries.
 CREATE OR REPLACE FUNCTION queue_articles_for_image(image_id integer)
 RETURNS void AS $$
 BEGIN
@@ -16,7 +17,8 @@ BEGIN
     UNION
     SELECT ar.id FROM "Article" ar WHERE ar."coverId" = image_id OR ar."bannerId" = image_id
   ) a
-  ON CONFLICT ("entityType", "entityId", "type") DO UPDATE SET "createdAt" = clock_timestamp();
+  ON CONFLICT ("entityType", "entityId", "type")
+    DO UPDATE SET "createdAt" = clock_timestamp(), "data" = NULL;
 END;
 $$ LANGUAGE plpgsql SET search_path = public, pg_temp;
 
