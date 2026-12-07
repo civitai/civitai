@@ -388,9 +388,19 @@ export async function purchaseStickerUses({
   // would otherwise charge the old price.
   const cosmetic = await dbWrite.cosmetic.findUnique({
     where: { id: cosmeticId },
-    select: { id: true, name: true, type: true, createdById: true, data: true },
+    select: {
+      id: true,
+      name: true,
+      type: true,
+      createdById: true,
+      data: true,
+      creator: { select: { deletedAt: true } },
+    },
   });
   if (!cosmetic) throw throwNotFoundError('Sticker not found');
+  // A top-up pays the creator, and a deleted account sells nothing. Uses already owned stay.
+  if (cosmetic.creator?.deletedAt)
+    throw throwBadRequestError('This sticker is no longer available');
   if (cosmetic.type !== CosmeticType.Sticker)
     throw throwBadRequestError('Only stickers are sold by the use');
   // Event items are gated per buyer (event window, team, paid Buzz only) at the

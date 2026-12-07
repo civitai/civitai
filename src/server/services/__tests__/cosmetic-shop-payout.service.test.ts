@@ -167,6 +167,30 @@ describe('purchaseCosmeticShopItem payouts', () => {
     expect(mocks.createMultiTx).not.toHaveBeenCalled();
   });
 
+  // A deleted account sells nothing: the payout would land in it (hq:creator_shop_keeps_t91v).
+  it('refuses an item whose creator deleted their account, before any charge', async () => {
+    mocks.shopItemFindUnique.mockResolvedValue({
+      ...shopItemRow(),
+      cosmetic: { type: 'Badge', createdById: CREATOR_ID, creator: { deletedAt: new Date() } },
+    });
+
+    await expect(purchase()).rejects.toThrow('is not available');
+    expect(mocks.createMultiTx).not.toHaveBeenCalled();
+    expect(sellCalls()).toEqual([]);
+  });
+
+  it('refuses a pack whose lister deleted their account, before any charge', async () => {
+    mocks.shopItemFindUnique.mockResolvedValue({
+      ...shopItemRow(),
+      cosmeticId: null,
+      cosmetic: null,
+      addedBy: { deletedAt: new Date() },
+    });
+
+    await expect(purchase()).rejects.toThrow('pack is not available');
+    expect(mocks.createMultiTx).not.toHaveBeenCalled();
+  });
+
   it('official items (no creator) skip the block lookup entirely', async () => {
     mocks.shopItemFindUnique.mockResolvedValue(shopItemRow({ createdById: null, meta: {} }));
 

@@ -1616,8 +1616,8 @@ export const getCreatorShop = async ({
         // Preview has no resale rows to draw on, so it falls back to any item
         // currently on offer for resale.
         ...(preview ? { meta: { path: ['sellableByOthers'], equals: true } } : {}),
-        // Hide resold items whose owner has since made their shop private.
-        addedBy: { settings: { path: ['creatorShop', 'enabled'], equals: true } },
+        // Hide resold items whose owner has since made their shop private, or deleted their account.
+        addedBy: { settings: { path: ['creatorShop', 'enabled'], equals: true }, deletedAt: null },
         ...(blockedPairIds.length ? { addedById: { notIn: blockedPairIds } } : {}),
       },
       select: creatorStorefrontItemSelect,
@@ -1924,8 +1924,8 @@ export const getPublicShopItemsForResale = async ({
         not: userId,
         ...(blockedPairIds.length ? { notIn: blockedPairIds } : {}),
       },
-      // Only surface items from creators whose shop is public (enabled).
-      addedBy: { settings: { path: ['creatorShop', 'enabled'], equals: true } },
+      // Only surface items from creators whose shop is public (enabled) and whose account stands.
+      addedBy: { settings: { path: ['creatorShop', 'enabled'], equals: true }, deletedAt: null },
       ...(query
         ? {
             OR: [

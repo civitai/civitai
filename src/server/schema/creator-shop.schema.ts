@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import * as z from 'zod';
 import { CosmeticShopSort } from '~/server/common/enums';
 import {
@@ -251,6 +252,21 @@ export const isPackShopItem = (item: {
 
 /** `isPackShopItem` as a `CosmeticShopItem` where clause. */
 export const PACK_SHOP_ITEM_WHERE = { cosmeticId: null, itemDefinitionId: null } as const;
+
+/**
+ * Leaves out shop items whose seller deleted their account: a creator item's creator, or a pack's
+ * lister. An official item (a cosmetic with no creator) has no seller to check; its addedById is the
+ * moderator who listed it. Read at query time, so an account brought back by restoreUser sells again.
+ */
+export const LIVE_SELLER_SHOP_ITEM_WHERE: Prisma.CosmeticShopItemWhereInput = {
+  OR: [
+    { cosmeticId: null, OR: [{ addedById: null }, { addedBy: { deletedAt: null } }] },
+    {
+      cosmeticId: { not: null },
+      cosmetic: { OR: [{ createdById: null }, { creator: { deletedAt: null } }] },
+    },
+  ],
+};
 
 export type PackMemberPricing = {
   cosmeticId: number;
