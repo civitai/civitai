@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { isBlockedCustomModel, isSafeTensorFormat } from '../training-custom-model';
+import {
+  BLOCKED_CUSTOM_MODEL_MESSAGE,
+  customModelRefusal,
+  isBlockedCustomModel,
+  isSafeTensorFormat,
+  MISSING_CUSTOM_MODEL_MESSAGE,
+  NON_SAFETENSOR_CUSTOM_MODEL_MESSAGE,
+  NOT_CHECKPOINT_CUSTOM_MODEL_MESSAGE,
+} from '../training-custom-model';
 
 /**
  * Both spellings of the same fact must pass: the main app reads `'SafeTensor'` off ModelFile
@@ -37,5 +45,33 @@ describe('isBlockedCustomModel', () => {
     expect(isBlockedCustomModel('urn:air:anima:checkpoint:civitai:28550071@1')).toBe(false);
     expect(isBlockedCustomModel('urn:air:anima:checkpoint:civitai:1@2855007')).toBe(false);
     expect(isBlockedCustomModel('anima')).toBe(false);
+  });
+});
+
+describe('customModelRefusal', () => {
+  const checkpoint = { modelId: 133005, isCheckpoint: true, format: 'SafeTensor' };
+
+  it('accepts a SafeTensor checkpoint of the model the AIR names', () => {
+    expect(customModelRefusal(133005, checkpoint)).toBeNull();
+  });
+
+  it.each([
+    ['no version', undefined, MISSING_CUSTOM_MODEL_MESSAGE],
+    ["another model's version", { ...checkpoint, modelId: 699409 }, MISSING_CUSTOM_MODEL_MESSAGE],
+    ['a LoRA', { ...checkpoint, isCheckpoint: false }, NOT_CHECKPOINT_CUSTOM_MODEL_MESSAGE],
+    [
+      'pickle weights',
+      { ...checkpoint, format: 'PickleTensor' },
+      NON_SAFETENSOR_CUSTOM_MODEL_MESSAGE,
+    ],
+  ])('refuses %s', (_, resolved, message) => {
+    expect(customModelRefusal(133005, resolved)).toBe(message);
+  });
+
+  it('refuses a blocked model by the AIR or by the model the version belongs to', () => {
+    expect(customModelRefusal(53761, undefined)).toBe(BLOCKED_CUSTOM_MODEL_MESSAGE);
+    expect(customModelRefusal(1, { ...checkpoint, modelId: 53761 })).toBe(
+      BLOCKED_CUSTOM_MODEL_MESSAGE
+    );
   });
 });

@@ -661,6 +661,45 @@ describe('custom base model', () => {
     expect(getResource).not.toHaveBeenCalled();
     expect(submitWorkflow.mock.calls.length).toBe(calls);
   });
+
+  it.each([
+    {
+      case: 'a version of another model',
+      // The orchestrator resolves the version alone: 782602 is a Flux.1 LoRA of model 699409.
+      resource: {
+        status: 200,
+        data: { air: 'urn:air:flux1:lora:civitai:699409@782602', fileFormat: 'safeTensor' },
+      },
+      message: 'Custom model could not be found.',
+    },
+    {
+      case: 'no version at all',
+      resource: { status: 404 },
+      message: 'Custom model could not be found.',
+    },
+    {
+      case: 'a LoRA',
+      resource: {
+        status: 200,
+        data: { air: 'urn:air:sdxl:lora:civitai:133005@782602', fileFormat: 'safeTensor' },
+      },
+      message: 'Custom model is not a checkpoint.',
+    },
+  ])('refuses a custom base that names $case before charging', async ({ resource, message }) => {
+    getResource.mockResolvedValueOnce({
+      data: resource.data,
+      response: { status: resource.status },
+    });
+    submitWorkflow.mockClear();
+    await expect(
+      submitTrainingBatch(
+        client,
+        [{ ...baseRun(), customModel: 'urn:air:sdxl:checkpoint:civitai:133005@782602' }],
+        { checkText }
+      )
+    ).rejects.toThrow(message);
+    expect(submitWorkflow).not.toHaveBeenCalled();
+  });
 });
 
 describe('retired base', () => {

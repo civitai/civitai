@@ -21,13 +21,8 @@ import type {
   Sd1AiToolkitTrainingInput,
   AnimaAiToolkitTrainingInput,
 } from '@civitai/orchestration-client';
-import {
-  BLOCKED_CUSTOM_MODEL_MESSAGE,
-  isBlockedCustomModel,
-  isBlockedCustomModelId,
-  isSafeTensorFormat,
-  NON_SAFETENSOR_CUSTOM_MODEL_MESSAGE,
-} from '@civitai/shared/training-custom-model';
+import { customModelRefusal } from '@civitai/shared/training-custom-model';
+import { ModelType } from '~/shared/utils/prisma/enums';
 import { TRPCError } from '@trpc/server';
 import { env } from '~/env/server';
 import { constants } from '~/server/common/constants';
@@ -76,9 +71,12 @@ import { modelUnavailability, unavailableModelMessage } from '~/utils/training-b
 
 async function getCustomModelVersion(modelVersionId: number) {
   // it's possible we need to modify this if a model somehow has pickle and safetensor
-  const [data] = await dbWrite.$queryRaw<{ fmt: string | null; modelId: number }[]>`
-    SELECT mf.metadata ->> 'format' as fmt, mv."modelId" as "modelId"
+  const [data] = await dbWrite.$queryRaw<
+    { fmt: string | null; modelId: number; modelType: ModelType }[]
+  >`
+    SELECT mf.metadata ->> 'format' as fmt, mv."modelId" as "modelId", m.type as "modelType"
     FROM "ModelVersion" mv
+           JOIN "Model" m ON m.id = mv."modelId"
            JOIN "ModelFile" mf ON mf."modelVersionId" = mv.id AND mf.type = 'Model'
     WHERE mv.id = ${modelVersionId}
     LIMIT 1
@@ -96,12 +94,15 @@ const checkCustomModel = async (
 
   // The model id is read off the version, not the AIR: a caller can pair any model id with a version.
   const version = await getCustomModelVersion(mMatch.version);
-  if (isBlockedCustomModel(model) || (version && isBlockedCustomModelId(version.modelId)))
-    return { ok: false, message: BLOCKED_CUSTOM_MODEL_MESSAGE };
-  if (!isSafeTensorFormat(version?.fmt))
-    return { ok: false, message: NON_SAFETENSOR_CUSTOM_MODEL_MESSAGE };
-
-  return { ok: true };
+  const refusal = customModelRefusal(
+    mMatch.model,
+    version && {
+      modelId: version.modelId,
+      isCheckpoint: version.modelType === ModelType.Checkpoint,
+      format: version.fmt,
+    }
+  );
+  return refusal ? { ok: false, message: refusal } : { ok: true };
 };
 
 const createTrainingStep_Run = (
