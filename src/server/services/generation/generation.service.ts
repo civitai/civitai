@@ -527,15 +527,7 @@ function resolveGraphParamsFromImageMeta({
  * (`enablePromptEnhancer`, `promptStrength`) are settings, not prompt text.
  */
 function stripHiddenPrompt(meta: ImageMetaProps): ImageMetaProps {
-  const {
-    prompt: _prompt,
-    negativePrompt: _negativePrompt,
-    comfy: _comfy,
-    // A song's style and lyrics are its prompt.
-    musicDescription: _musicDescription,
-    lyrics: _lyrics,
-    ...rest
-  } = meta as ImageMetaProps & { musicDescription?: unknown; lyrics?: unknown };
+  const { prompt: _prompt, negativePrompt: _negativePrompt, comfy: _comfy, ...rest } = meta;
   for (const [key, value] of Object.entries(rest)) {
     if (typeof value === 'string' && key.toLowerCase().includes('prompt'))
       delete (rest as Record<string, unknown>)[key];
