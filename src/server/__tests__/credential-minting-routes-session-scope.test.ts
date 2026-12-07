@@ -444,10 +444,15 @@ describe('POST /api/v1/creator-program/join, through the real AuthedEndpoint', (
     expect(body).toEqual({ error: "This action isn't available while impersonating." });
   });
 
-  it('control: the same session without the impersonation reaches the join', async () => {
+  it('control: the same session without the impersonation joins', async () => {
     hubSession.current = { user: USER };
+    // An eligible member: the requirements read, then the banned-from-the-program read.
+    dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([
+      { score: 1_000_000, membership: 'gold', onboarding: 0 },
+    ]);
+    dbMock.dbWrite.user.findFirstOrThrow.mockResolvedValueOnce({ id: USER.id, onboarding: 0 });
     const { status, body } = await call(joinRoute, { method: 'POST' });
-    expect(status).not.toBe(403);
-    expect(body?.error).not.toBe("This action isn't available while impersonating.");
+    expect({ status, body }).toEqual({ status: 200, body: { success: true } });
+    expect(dbMock.dbWrite.$executeRaw).toHaveBeenCalledTimes(1);
   });
 });

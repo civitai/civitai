@@ -1319,7 +1319,6 @@ export const saveItemInCollections = async ({
     canAccessUserChallenges?: boolean;
     canUseMusic?: boolean;
     folderAccess?: FolderWriteAccess;
-    // Required: an entry fee is refused for an impersonated session (validateContestCollectionEntry).
     impersonatedBy: number | null | undefined;
     /** `credentialViews(ctx).asOwner`, for the added image's visibility check. */
     ownerView: boolean;
@@ -3797,7 +3796,6 @@ export const validateContestCollectionEntry = async ({
   postIds?: number[];
   deferEntryFeeCharge?: boolean;
   canAccessUserChallenges?: boolean;
-  // Required, so every entry path has to say whether its session is an impersonation.
   impersonatedBy: number | null | undefined;
 }) => {
   if (await isParticipationBanned(userId)) throw throwBadRequestError(PARTICIPATION_BANNED_MESSAGE);
@@ -4279,7 +4277,6 @@ export const bulkSaveItems = async ({
     canAccessUserChallenges?: boolean;
     canUseMusic?: boolean;
     folderAccess?: FolderWriteAccess;
-    // Required: an entry fee is refused for an impersonated session (validateContestCollectionEntry).
     impersonatedBy: number | null | undefined;
     /** `credentialViews(ctx).asOwner`, for the added images' visibility check. */
     ownerView: boolean;

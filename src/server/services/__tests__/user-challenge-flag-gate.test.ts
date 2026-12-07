@@ -1,5 +1,3 @@
-import { readFileSync } from 'fs';
-import path from 'path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -185,22 +183,7 @@ const feeEntry = (overrides: Record<string, unknown>) =>
     ...overrides,
   } as Parameters<typeof validateContestCollectionEntry>[0]);
 
-// Every entry path passes the session's impersonator. The argument is required, so a caller cannot
-// omit it, but it could pass a literal; these files have exactly these call sites.
-describe('entry paths pass the real impersonator', () => {
-  const sites = (file: string) =>
-    readFileSync(path.join(process.cwd(), 'src/server/controllers', file), 'utf8').match(
-      /impersonatedBy: [^\n,]+/g
-    ) ?? [];
-
-  it.each([
-    ['collection.controller.ts', 5],
-    ['post.controller.ts', 3],
-  ])('%s', (file, count) => {
-    expect(sites(file)).toEqual(Array(count).fill('impersonatedBy: ctx.impersonatedBy'));
-  });
-});
-
+// Every entry path passes the session's impersonator: contest-entry-impersonator.ledger.test.ts.
 describe('contest entry fee while impersonating', () => {
   it('refuses a fee-charging entry before anything is charged', async () => {
     wireChallenges({ entryFee: 50 });

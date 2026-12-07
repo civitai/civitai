@@ -31,6 +31,10 @@ import { userPaymentConfigurationRouter } from '../user-payment-configuration.ro
  *
  * The refusal must be the first middleware after the base procedure, so it runs before any rate
  * limit, input parse or handler. Callers drive a sample in money-writes-impersonation.test.ts.
+ *
+ * EXCLUDED: generation is outside this guard. The orchestrator router and the comics generation
+ * procedures are generator code, owned and changed by the generator's owner. They are named below,
+ * so adding the refusal to one fails this file until it moves to a refused list.
  */
 
 type Spec = {
@@ -261,6 +265,35 @@ const MIXED_ROUTERS: { file: string; refused: string[] }[] = [
   { file: 'merch.router.ts', refused: ['claimByKey'] },
   { file: 'prize.router.ts', refused: ['claim'] },
   { file: 'referral.router.ts', refused: ['redeem'] },
+  { file: 'user.router.ts', refused: ['deletePaymentMethod', 'enableTipalti'] },
+];
+
+const EXCLUDED: { file: string; procedures: string[] }[] = [
+  {
+    file: 'orchestrator.router.ts',
+    procedures: [
+      'enhancePrompt',
+      'expandServiceDealPrompt',
+      'updateWorkflow',
+      'boostWorkflow',
+      'generateFromGraph',
+      'createTraining',
+      'iterateGenerate',
+    ],
+  },
+  {
+    file: 'comics.router.ts',
+    procedures: [
+      'enhancePromptText',
+      'createPanel',
+      'iterateGenerate',
+      'generateComicImage',
+      'planChapterPanels',
+      'smartCreateChapter',
+      'enhancePanel',
+      'bulkCreatePanels',
+    ],
+  },
 ];
 
 function proceduresOf(router: unknown) {
@@ -320,6 +353,20 @@ describe.each(MONEY_ROUTERS)('$file', ({ file, router, refused, modOnly, exempt 
     expect(
       Object.keys(exempt).filter((n) => refusesFirst(source, n)),
       'refuses now; move it to refused'
+    ).toEqual([]);
+  });
+});
+
+describe.each(EXCLUDED)('$file (excluded generation procedures)', ({ file, procedures }) => {
+  it('every excluded procedure exists and does not refuse', () => {
+    const source = sourceOf(file);
+    expect(
+      procedures.filter((n) => !definesOnce(source, n)),
+      'named excluded, but not defined exactly once in this file'
+    ).toEqual([]);
+    expect(
+      procedures.filter((n) => refusesFirst(source, n)),
+      'refuses now; move it to a refused list'
     ).toEqual([]);
   });
 });

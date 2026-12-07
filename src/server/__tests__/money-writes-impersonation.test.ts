@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 import { auctionRouter } from '~/server/routers/auction.router';
 import { bountyRouter } from '~/server/routers/bounty.router';
@@ -151,4 +152,27 @@ describe('creator money writes refuse an impersonated session', () => {
       await expect(call(ctx(null))).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     }
   );
+
+  // Sites with no input: the control stops at the service's own first refusal instead.
+  it('control: getOnboardinLink signed in directly reaches the onboarding service', async () => {
+    // Which of the service's first two checks stops it depends on the test env's base URL.
+    await expect(
+      userPaymentConfigurationRouter.createCaller(ctx(null)).getOnboardinLink()
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: expect.stringMatching(
+        /^(NEXT_PUBLIC_BASE_URL not set|User stripe connect account not found)$/
+      ),
+    });
+  });
+
+  it('control: joinCreatorsProgram signed in directly reaches the eligibility check', async () => {
+    dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([{ score: 0, membership: null, onboarding: 0 }]);
+    await expect(
+      creatorProgramRouter.createCaller(ctx(null)).joinCreatorsProgram()
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'User does not meet the minimum creator score',
+    });
+  });
 });

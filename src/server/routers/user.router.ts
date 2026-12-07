@@ -114,6 +114,7 @@ import {
   moderatorProcedure,
   protectedProcedure,
   publicProcedure,
+  refuseImpersonatedMoney,
   router,
   verifiedProcedure,
 } from '~/server/trpc';
@@ -445,6 +446,7 @@ export const userRouter = router({
     .meta({ requiredScope: TokenScope.Full })
     .query(getUserPaymentMethodsHandler),
   deletePaymentMethod: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full })
     .input(paymentMethodDeleteInput)
     .mutation(deleteUserPaymentMethodHandler),
@@ -504,6 +506,7 @@ export const userRouter = router({
       return { enabled: !!config?.tipaltiAccountId };
     }),
   enableTipalti: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full })
     .use(isFlagProtected('userPaymentConfiguration'))
     .input(getByIdSchema)
