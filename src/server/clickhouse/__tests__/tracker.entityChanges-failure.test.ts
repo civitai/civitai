@@ -54,7 +54,13 @@ beforeEach(() => {
 
 describe('Tracker.entityChanges when the write fails', () => {
   it.each([
-    ['the insert is rejected', () => insert.mockRejectedValueOnce(new Error('ch down'))],
+    [
+      'the insert is rejected',
+      () =>
+        insert.mockRejectedValueOnce(
+          new Error('Cannot parse input: parsed text: {"oldValue":"\\"secret old\\""}')
+        ),
+    ],
     ['the flag read throws', () => isFlipt.mockRejectedValueOnce(new Error('flipt down'))],
   ])('logs an error naming entity and field when %s', async (_label, fail) => {
     fail();

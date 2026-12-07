@@ -1204,7 +1204,7 @@ describe('moderation log for text edits', () => {
     expect(trackModActivity).not.toHaveBeenCalled();
   });
 
-  // Ruling Q3 on the plan: every moderator edit is logged, their own models included. Only a version
+  // Decided for #11866: every moderator edit is logged, their own models included. Only a version
   // create skips the owner (Q6). Don't add an owner check here without a new ruling.
   it('logs a moderator renaming their own model (Q3: edits are not owner-filtered)', async () => {
     mockStored({ userId: MODERATOR_ID });
@@ -1250,7 +1250,7 @@ describe('moderation log for text edits', () => {
     ]);
   });
 
-  // Ruling Q5 on the plan: an impersonated save logs the moderator, though the session user is not one.
+  // Decided for #11866: an impersonated save logs the moderator, though the session user is not one.
   it('logs the impersonating moderator for a rename and a flag change', async () => {
     await upsert({
       id: MODEL_ID,

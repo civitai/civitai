@@ -858,10 +858,7 @@ export const upsertModelVersion = async ({
   });
   // Version names and trigger words show on .com unchanged: the .com face re-check rates them
   // (queued after commit).
-  const trainedWordsChanged =
-    data.trainedWords !== undefined &&
-    [...new Set(data.trainedWords)].sort().join('\n') !==
-      [...new Set(storedText?.trainedWords ?? [])].sort().join('\n');
+  const trainedWordsChanged = wordsEdited(storedText?.trainedWords, data.trainedWords);
   const comTextChanged =
     trainedWordsChanged || (data.name !== undefined && data.name !== storedText?.name);
 

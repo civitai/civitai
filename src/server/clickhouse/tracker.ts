@@ -697,9 +697,10 @@ export class Tracker {
           type: 'error',
           name: 'Failed to track',
           details: logDetails ? { table, ...logDetails } : { table, data: JSON.stringify(data) },
-          message: error.message,
-          stack: error.stack,
-          cause: error.cause,
+          // A ClickHouse parse error quotes the row it failed on.
+          ...(logDetails
+            ? { message: error.name }
+            : { message: error.message, stack: error.stack, cause: error.cause }),
         },
         'clickhouse'
       );

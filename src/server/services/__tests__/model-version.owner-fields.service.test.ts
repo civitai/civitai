@@ -539,7 +539,7 @@ describe('upsertModelVersion — moderation log for text edits', () => {
       } as never);
     };
 
-    // Ruling Q6 on the plan: logged only when the moderator is not the model's owner.
+    // Decided for #11866: a create is logged only when the moderator is not the model's owner.
     it('logs a moderator adding one to someone else’s model', async () => {
       await create({ actorUserId: MODERATOR_ID, isModerator: true });
 
