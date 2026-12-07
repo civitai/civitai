@@ -426,6 +426,8 @@ describe('a moderator revert of a minor flag', () => {
   it.each([
     ['refuses', 'after', '+ 1 hour', true],
     ['still undoes', 'before', '- 1 hour', false],
+    // The snapshot clock is strict: a set at the same instant as the flag is not a later decision.
+    ['still undoes', 'at the same instant as', '+ 0 hours', false],
   ])('%s an automated flag a moderator set minor on %s it', async (_, __, offset, refused) => {
     await seed({ snapshot: { ...mature, prevMinor: false, at: '2020-01-01T00:00:00Z' } });
     await holder.db.query(
