@@ -84,6 +84,10 @@ var generationDataCacheOutcome = map[string]string{
 	// A miss looked up on the replica (FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP on).
 	"resources-miss-lookup":  "lookup",
 	"resources-miss-no-rows": "lookup",
+	// ComfyUI meta (FEED_GO_GENERATION_DATA_COMFY on).
+	"comfy-string-controlnet":      generationdata.CacheHit,
+	"comfy-workflow-undefined-nan": generationdata.CacheNotFound,
+	"comfy-object-engine":          generationdata.CacheNotFound,
 }
 
 // generationDataGoResourcesSQL is the text feed-go sends for an image-resources miss: hydrate's copy of

@@ -272,7 +272,7 @@ const SHAPE = [
   ['unmatchedResources', 'objects', ['type', 'name', 'hash']],
   ['clipSkip', 'number'],
   ['Clip skip', 'number'],
-  ['comfy', 'never'],
+  ['comfy', 'comfy'],
   ['external', 'never'],
   ['effects', 'record'],
   ['engine', 'string'],
@@ -312,6 +312,35 @@ function readShape(key, kind, fields, v) {
       });
     case 'strings':
       return Array.isArray(v) && v.every((s) => typeof s === 'string') ? [...v] : fail();
+    case 'comfy': {
+      // z.preprocess (a string: the first `"workflow": undefined` and the first `[NaN]` replaced, then
+      // JSON.parse), then comfyMetaSchema.optional(): z.object({ prompt: z.looseObject({}), workflow:
+      // z.looseObject({ nodes: z.looseObject({}).array().optional() }) }).partial(), stripping other keys.
+      let c = v;
+      if (typeof c === 'string') {
+        let r = c.replace('"workflow": undefined', '"workflow": {}');
+        r = r.replace('[NaN]', '[]');
+        c = JSON.parse(r); // every fixture's string parses
+      }
+      const isObj = (o) => o && typeof o === 'object' && !Array.isArray(o);
+      if (!isObj(c)) fail();
+      const out = {};
+      if ('prompt' in c) {
+        if (!isObj(c.prompt)) fail();
+        out.prompt = { ...c.prompt };
+      }
+      if ('workflow' in c) {
+        if (!isObj(c.workflow)) fail();
+        const wf = {};
+        if ('nodes' in c.workflow) {
+          if (!Array.isArray(c.workflow.nodes) || !c.workflow.nodes.every(isObj)) fail();
+          wf.nodes = c.workflow.nodes.map((n) => ({ ...n }));
+        }
+        for (const k in c.workflow) if (k !== 'nodes') wf[k] = c.workflow[k];
+        out.workflow = wf;
+      }
+      return out;
+    }
     case 'extra': {
       if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
       const out = {};
@@ -716,6 +745,104 @@ const fixtures = [
     lookup: [],
     faces: null,
     tools: [tool(304, 'Blender', 3)],
+    techniques: [],
+  },
+  {
+    // ComfyUI meta stored as a string (FEED_GO_GENERATION_DATA_COMFY on): zod's preprocess parses it and
+    // comfyMetaSchema keeps prompt and workflow only (an unknown top-level key stripped). The prompt's
+    // node ids come in JS order (array-index keys ascending); the workflow puts its nodes first, then
+    // its other keys with an array-index key ahead of them. A non-empty controlNets list makes the
+    // process 'comfy + ControlNet' (no engine), whatever the generationProcess column says.
+    name: 'comfy-string-controlnet',
+    imageId: 5310011,
+    owner: 9113,
+    nsfwLevel: 1,
+    viewer: MATURE,
+    canViewNsfw: true,
+    music: false,
+    blockedBy: [],
+    meta: {
+      prompt: 'a castle on a hill, comfy',
+      negativePrompt: 'lowres',
+      steps: 28,
+      cfgScale: 6.5,
+      sampler: 'euler',
+      seed: 99,
+      controlNets: ['canny'],
+      comfy: JSON.stringify({
+        prompt: {
+          10: { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'sdxl.safetensors' } },
+          3: { class_type: 'KSampler', inputs: { seed: 99, steps: 28, cfg: 6.5, model: ['10', 0] } },
+          4: { class_type: 'SaveImage', inputs: { images: ['3', 0] } },
+        },
+        workflow: {
+          last_node_id: 10,
+          nodes: [
+            { id: 3, type: 'KSampler', pos: [400, 200], widgets_values: [99, 'fixed', 28] },
+            { id: 10, type: 'CheckpointLoaderSimple', size: { 0: 315, 1: 98 } },
+          ],
+          links: [[1, 10, 0, 3, 0, 'MODEL']],
+          5: 'an index key',
+          version: 0.4,
+        },
+        extra_pnginfo: 'stripped by the schema',
+      }),
+    },
+    generationProcess: 'txt2img',
+    type: 'image',
+    hideMeta: false,
+    cache: entry(5310011, [res(5310011, 61041, 51041, 'Castle XL', 'Checkpoint', 'v1')]),
+    faces: [],
+    tools: [],
+    techniques: [],
+  },
+  {
+    // A ComfyUI string carrying `"workflow": undefined` and `[NaN]`: the preprocess replaces the first
+    // of each before JSON.parse. No controlNets and no engine: the process is 'comfy'.
+    name: 'comfy-workflow-undefined-nan',
+    imageId: 5310012,
+    owner: VIEWER,
+    nsfwLevel: 1,
+    viewer: SFW_ONLY,
+    canViewNsfw: false,
+    music: false,
+    blockedBy: null,
+    meta: {
+      prompt: 'river at dawn',
+      steps: 12,
+      comfy: '{"prompt": {"7": {"class_type": "EmptyLatentImage", "inputs": {"width": 512, "batch": [NaN]}}}, "workflow": undefined}',
+    },
+    generationProcess: 'img2img',
+    type: 'image',
+    hideMeta: false,
+    cache: notFound(5310012),
+    faces: null,
+    tools: [],
+    techniques: [],
+  },
+  {
+    // ComfyUI meta stored as an object (no preprocess) with only a prompt, and an engine with a type:
+    // the process is the meta's type, not 'comfy'.
+    name: 'comfy-object-engine',
+    imageId: 5310013,
+    owner: 9114,
+    nsfwLevel: 2,
+    viewer: MATURE,
+    canViewNsfw: true,
+    music: false,
+    blockedBy: [9115],
+    meta: {
+      prompt: 'stained glass fox',
+      engine: 'comfyui',
+      type: 'txt2img',
+      comfy: { prompt: { 2: { class_type: 'VAEDecode', inputs: {} } } },
+    },
+    generationProcess: null,
+    type: 'image',
+    hideMeta: false,
+    cache: notFound(5310013),
+    faces: null,
+    tools: [tool(305, 'ComfyUI', 1)],
     techniques: [],
   },
   {
