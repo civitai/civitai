@@ -26,14 +26,16 @@ export const CHANNEL_HEAD: Record<PerformanceChannel, string> = {
 // Namespaced so a channel key can never collide with `generations` / `downloads` in a table's sort key.
 export const CHANNEL_SORT_PREFIX = 'channel:';
 
-type TipRow = { channels: { tip: { received: { total: number }[] } } };
+type ChannelRow = { channels: Record<PerformanceChannel, { received: { total: number }[] }> };
 
-// The Generation Tips column appears only when a row earned tips in the range, as the main app's creator
-// dashboard shows its Tips tab: most creators have none, and an always-empty column pushes the table past its
-// container. It stays while the table is sorted by it, so a stored sort never points at a missing column.
-export function shownChannels(rows: TipRow[], sortKey: string): PerformanceChannel[] {
-  const hasTips =
-    sortKey === CHANNEL_SORT_PREFIX + 'tip' ||
-    rows.some((r) => r.channels.tip.received.some((x) => x.total > 0));
-  return PERFORMANCE_CHANNELS.filter((c) => c !== 'tip' || hasTips);
+// A channel column appears only when some row earned through it in the range, as the main app's creator
+// dashboard shows its Tips tab: most creators use two or three channels, and always-empty columns push the
+// table past its container. A column stays while the table is sorted by it, so a stored sort never points at a
+// missing column.
+export function shownChannels(rows: ChannelRow[], sortKey: string): PerformanceChannel[] {
+  return PERFORMANCE_CHANNELS.filter(
+    (c) =>
+      sortKey === CHANNEL_SORT_PREFIX + c ||
+      rows.some((r) => r.channels[c].received.some((x) => x.total > 0))
+  );
 }
