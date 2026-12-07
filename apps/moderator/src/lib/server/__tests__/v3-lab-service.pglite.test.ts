@@ -171,7 +171,7 @@ CREATE TABLE "BlockedImage" (hash BIGINT, reason TEXT);
 CREATE TABLE "ScanLabelItem" (id INTEGER PRIMARY KEY, "imageId" INTEGER);
 CREATE TABLE "ScanLabelVote" ("itemId" INTEGER, reason TEXT);
 CREATE TABLE "ImageCdnModeratorDelete" (
-  id SERIAL PRIMARY KEY, url TEXT NOT NULL, "imageId" INTEGER NOT NULL, "csamReview" BOOLEAN NOT NULL DEFAULT false,
+  "imageId" INTEGER PRIMARY KEY, url TEXT NOT NULL, "csamReview" BOOLEAN NOT NULL DEFAULT true,
   "userId" INTEGER
 );
 CREATE TABLE "KnightsQueueItem" (
@@ -529,6 +529,10 @@ describe('the CSAM refusal (P4)', () => {
       'sharing its stored file with a row in CSAM review',
       `INSERT INTO "Image" (id, url, "needsReview") VALUES (9, 'key-1.png', 'csam')`,
     ],
+    [
+      'sharing its stored file with one a moderator deleted into CSAM review',
+      `INSERT INTO "ImageCdnModeratorDelete" (url, "imageId") VALUES ('key-1.png', 9)`,
+    ],
     // Only the moderator-withheld leg reads a CSAM hash block.
     [
       'withheld from the moderator views',
@@ -716,7 +720,8 @@ describe('heads as chips', () => {
       expect(errors).toHaveBeenCalledWith(
         '[v3-lab] flag write failed',
         expect.anything(),
-        expect.anything()
+        'P0001',
+        undefined
       );
     } finally {
       errors.mockRestore();

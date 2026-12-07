@@ -41,7 +41,7 @@ const TERMINAL = new Set(['succeeded', 'failed', 'expired', 'canceled']);
 /** 🔴 Off unless set to exactly `true`: every run is a paid orchestrator job. */
 export const labEnabled = () => env.V3_LAB_ENABLED === 'true';
 /** 🔴 Off unless exactly `true`. The orchestrator re-fetches a link outside our fetch guard, so links
- *  stay off until it embeds bytes we send; turning this on needs the Mod Lead's GO. */
+ *  stay off until it embeds bytes we send. */
 export const labLinksEnabled = () => env.V3_LAB_URL_SOURCES === 'true';
 
 export type LabRefusal =
@@ -245,8 +245,10 @@ export async function runLab(
       const { chips, flag } = scoreHeads(heads, result.vector);
       // A failed flag write must not change what the moderator sees, or a 500 tells them it flagged.
       if (flag)
-        await flagRun(db, result.runId, result.sha256).catch((e) =>
-          console.error('[v3-lab] flag write failed', result.runId, e)
+        // Code and constraint only: a pg error's detail carries the failing row, hash included.
+        await flagRun(db, result.runId, result.sha256).catch(
+          (e: { code?: string; constraint?: string }) =>
+            console.error('[v3-lab] flag write failed', result.runId, e?.code, e?.constraint)
         );
       const ctx = p.imageId === null ? null : context.get(p.imageId) ?? null;
       scores.push({ ...base, state: 'scored', chips, context: ctx });
