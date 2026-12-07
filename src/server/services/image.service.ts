@@ -7705,6 +7705,9 @@ async function knightsLiftsEnabled() {
 }
 
 const BLOCKED_RATING_REFUSED = 'This image is blocked: lift the block before rating it.';
+// The moderator app's wording for the same refusal (`SONG_RATING_REFUSALS.unreviewed`).
+const SONG_UNREVIEWED_RATING_REFUSED =
+  'This song has not been reviewed yet: its own scans decide it first, and are retried automatically. Rate it once they have.';
 
 /** For a write to `"Image" i`: the row is not withheld from the caller, read in the write itself. */
 const notWithheldRowSql = (withheldFor: { csamReview: boolean }) =>
@@ -7746,11 +7749,14 @@ export async function updateImageNsfwLevel({
       },
     });
     if (!image) throw throwNotFoundError('Image not found');
-    // The lock would count as the song's review, which only its own scan may give.
-    if (image.type === MediaType.audio)
+    // A lock counts as the song's review, which only its own scan may give: a moderator rates a song
+    // once it has, as the moderator app does, and a Knights consensus never does.
+    if (image.type === MediaType.audio && activity === 'setNsfwLevelKono')
       throw throwBadRequestError(
         'A song is published only by its own scan, which is retried automatically; it cannot be rated here.'
       );
+    if (image.type === MediaType.audio && image.ingestion !== ImageIngestionStatus.Scanned)
+      throw throwBadRequestError(SONG_UNREVIEWED_RATING_REFUSED);
     // A Knights consensus is a vote, not a moderator's decision, and has no grant to check.
     const loosens =
       activity !== 'setNsfwLevelKono' && loosensImageLevel(image.nsfwLevel, nsfwLevel);
@@ -7812,6 +7818,8 @@ export async function updateImageNsfwLevel({
         SET "nsfwLevel" = ${nsfwLevel}, "nsfwLevelLocked" = true,
           "metadata" = ${JSON.stringify(nextMetadata)}::jsonb, "updatedAt" = ${new Date()}
         WHERE i.id = ${id} AND ${noBlockMarker} AND ${fence}
+          -- A rescan that started since the read leaves the song unreviewed.
+          AND (i.type <> 'audio' OR i.ingestion = 'Scanned')
         RETURNING i.id
       `.execute(kyselyWrite);
       const written = !!row;
@@ -7829,6 +7837,8 @@ export async function updateImageNsfwLevel({
         if (loosens || nowLowers) await assertMayLoosenImages([id], { csamReview });
       }
       if (!written) {
+        if (image.type === MediaType.audio && !hasBlockMarker(image))
+          throw throwBadRequestError(SONG_UNREVIEWED_RATING_REFUSED);
         if (skipBlocked) return skippedBlocked();
         throw throwBadRequestError(BLOCKED_RATING_REFUSED);
       }

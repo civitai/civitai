@@ -536,3 +536,58 @@ describe("policy: a rating write doesn't move a blocked row's level; re-blocking
     });
   });
 });
+
+// A moderator rates a song as an article: their rating is set and locked, and a locked level is
+// one the song's own re-rates and scans leave alone (`rateSong`, `loadImageForScan`).
+describe("a moderator's rating of a song", () => {
+  const seedSong = async (ingestion: string) => {
+    await holder.pg.exec(`DELETE FROM "Image"`);
+    await holder.pg.query(
+      `INSERT INTO "Image" (id, type, ingestion, "nsfwLevel", "postId")
+       VALUES ($1, 'audio', $2, ${NsfwLevel.PG13}, 50)`,
+      [IMAGE_ID, ingestion]
+    );
+    dbMock.dbWrite.image.findUnique.mockResolvedValue({
+      type: 'audio',
+      metadata: {},
+      postId: 50,
+      nsfwLevel: NsfwLevel.PG13,
+      ingestion,
+      blockedFor: null,
+      modelRestricted: false,
+    } as never);
+  };
+  const songRow = async () =>
+    (
+      await holder.pg.query<{ nsfwLevel: number; nsfwLevelLocked: boolean }>(
+        `SELECT "nsfwLevel", "nsfwLevelLocked" FROM "Image" WHERE id = $1`,
+        [IMAGE_ID]
+      )
+    ).rows[0];
+  const loggedActivities = () =>
+    dbMock.dbWrite.$executeRaw.mock.calls
+      .flatMap((call) => call.slice(1))
+      .filter((value) => value === 'setNsfwLevel');
+  const rate = (nsfwLevel: NsfwLevel) =>
+    updateImageNsfwLevel({
+      csamReview: true,
+      id: IMAGE_ID,
+      nsfwLevel,
+      userId: MOD,
+      isModerator: true,
+    } as never);
+
+  it('sets and locks a reviewed song at the rating, either way, and logs it', async () => {
+    await seedSong('Scanned');
+    expect(await rate(NsfwLevel.PG)).toBe(NsfwLevel.PG);
+    expect(await songRow()).toEqual({ nsfwLevel: NsfwLevel.PG, nsfwLevelLocked: true });
+    expect(loggedActivities()).toHaveLength(1);
+  });
+
+  it('refuses a song its own scans have not reviewed yet, writing nothing', async () => {
+    await seedSong('Pending');
+    await expect(rate(NsfwLevel.PG)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(await songRow()).toEqual({ nsfwLevel: NsfwLevel.PG13, nsfwLevelLocked: false });
+    expect(loggedActivities()).toHaveLength(0);
+  });
+});
