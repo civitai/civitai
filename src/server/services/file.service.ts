@@ -618,6 +618,8 @@ export const getFileForModelVersion = async ({
   )
     return { status: 'not-found' };
   if (!isMod && hasFailedScan(file)) return { status: 'failed-scan' };
+  // After every gate, so a caller who could not see the file still gets the plain not-found.
+  if (file.type === 'Training Data' && file.dataPurged) return { status: 'data-removed' };
 
   // Named against every file on the version, not only the files this request could pick from:
   // otherwise two files sharing an uploaded name both download under it and overwrite each other.
@@ -720,6 +722,7 @@ type ModelVersionFileResult =
         | 'unauthorized'
         | 'no-access'
         | 'archived'
+        | 'data-removed'
         | 'downloads-disabled'
         | 'failed-scan'
         | 'error';
@@ -762,4 +765,5 @@ type FileResult = {
   url: string;
   pickleScanResult: ScanResultCode;
   virusScanResult: ScanResultCode;
+  dataPurged: boolean;
 };
