@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/flipt"
 	"github.com/civitai/civitai/apps/feed-go/internal/fliptuser"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 )
 
 // GenerationDataLoginFlag is the Node app's `generationDataRequiresLogin` feature flag
@@ -136,6 +138,65 @@ func infiniteMetaSelect(state generationDataState, signedIn, banned bool) (keep 
 	}
 }
 
+// errV1MetaViewer is the `generation-data-viewer` hand-back: a signed-in or keyed caller whose flag
+// evaluation this service does not make (or could not read), which Node makes as that user.
+func errV1MetaViewer() error { return fallback.New("generation-data-viewer") }
+
+// v1MetaDecision decides a served `withMeta=true` request while the flag can change it, before any
+// compute. Off: nothing to do. A signed-in or keyed caller (full: its credential holds the full scope,
+// a cookie session always does) is decided on the flag as evaluated for its user with
+// V1ImagesServeMetaViewer (v1MetaViewerDecision); without it, while the anonymous answer is on or
+// unknown, it is handed back (`generation-data-viewer`): Node evaluates the flag as that user and
+// counts that user's window. A signed-out caller while unknown is handed back (`generation-data-flag`);
+// while on, precheckV1Meta reads its window first. true: the answer is marked for the count
+// (chargeV1Meta).
+func (s *Server) v1MetaDecision(ctx context.Context, r *http.Request, user *auth.SessionUser, full bool) (bool, error) {
+	signedIn := user != nil && !user.Banned
+	state := s.generationDataStateFor(r.Host)
+	if state == generationDataOff {
+		return false, nil
+	}
+	if signedIn {
+		return false, errV1MetaViewer()
+	}
+	if state == generationDataUnknown {
+		return false, fallback.New("generation-data-flag")
+	}
+	return s.precheckV1Meta(ctx, r, nil)
+}
+
+// v1MetaViewerDecision is v1MetaDecision for a signed-in or keyed caller, as Node's getFeatureFlags({
+// user, req }) evaluates the flag for it: entity the user's id, buildFliptContext(user, host) (the
+// session's targeting properties, and `domain` when the host has a color). Off, or a flag Flipt does
+// not have (Node's static evaluation of `availability: []`): served uncounted, whatever the anonymous
+// answer is. On: precheckV1Meta reads the user's window first. Handed back (`generation-data-viewer`):
+// a failed read (the flag unknown here), a targeting property of a type Node's session does not carry
+// (fliptuser.TargetFromSession's doubt), and a moderator on a credential short of the full scope,
+// whose `isModerator` applySessionScope may withhold from the context.
+func (s *Server) v1MetaViewerDecision(ctx context.Context, r *http.Request, user *auth.SessionUser, full bool) (bool, error) {
+	if user.IsModerator && !full {
+		return false, errV1MetaViewer()
+	}
+	target, doubt := user.FliptTarget()
+	if doubt != "" {
+		return false, errV1MetaViewer()
+	}
+	evalCtx := fliptuser.UserContext(target, s.FliptDeploymentID)
+	if color := GenerationDataColor(r.Host, s.Hosts, s.HostPrimaries); color != "" {
+		evalCtx["domain"] = color
+	}
+	on, err := s.GenerationDataViewer.Enabled(ctx, strconv.Itoa(user.ID), evalCtx)
+	switch {
+	case errors.Is(err, flipt.ErrFlagNotFound):
+		return false, nil
+	case err != nil:
+		return false, errV1MetaViewer()
+	case !on:
+		return false, nil
+	}
+	return s.precheckV1Meta(ctx, r, user)
+}
+
 // The `/api/v1/images?withMeta=true` limit while the flag is on (checkPublicApiRateLimit's
 // `images-meta` family, src/server/utils/public-api-rate-limit.ts): a fixed window on the cache
 // cluster under `public-api:rate-limit:images-meta:<bucket>`, per user when the request resolves to
@@ -164,63 +225,61 @@ func v1MetaRateKey(prefix string, h http.Header, user *auth.SessionUser) (string
 
 // V1MetaCounter is the part of the cache client the `images-meta` windows use: RateCounter plus the
 // read of a window's count before compute (precheckV1Meta) and the removal of a refund that outlived
-// its window (chargeV1Meta).
+// its window (refundV1Meta).
 type V1MetaCounter interface {
 	RateCounter
 	Get(ctx context.Context, key string) *redis.StringCmd
 	Del(ctx context.Context, keys ...string) *redis.IntCmd
 }
 
-// v1MetaDecision decides a served `withMeta=true` request while the flag can change it, before any
-// compute. Off: nothing to do. A signed-in or keyed caller while the anonymous answer is on or unknown
-// is handed back (`generation-data-viewer`): Node evaluates the flag as that user and counts that
-// user's window. A signed-out caller while unknown is handed back (`generation-data-flag`); while on,
-// precheckV1Meta reads its window first, and the answer is marked for the count (true).
-func (s *Server) v1MetaDecision(ctx context.Context, r *http.Request, user *auth.SessionUser) (bool, error) {
-	state := s.generationDataStateFor(r.Host)
-	if state == generationDataOff {
-		return false, nil
+// precheckV1Meta is the window's read before compute (user: the caller's user, nil signed out). No
+// usable address or no store is handed back at once, as chargeV1Meta would after the compute. A window
+// already at its ceiling costs no page read: handed back (`v1-images-meta-rate-limited`), or with
+// V1ImagesAnswerMetaRateLimited counted as Node counts it and answered its 429 (v1MetaRefusal). charge
+// is true when the answer is still to be counted (chargeV1Meta); false with no error only when this
+// request was counted here and Node would serve it (the window's TTL unreadable after the count). A
+// read error goes on to the compute, as Node fails open.
+func (s *Server) precheckV1Meta(ctx context.Context, r *http.Request, user *auth.SessionUser) (charge bool, err error) {
+	if s.V1MetaRate == nil {
+		return false, fallback.New("v1-images-meta-rate-unconfigured")
 	}
-	if user != nil && !user.Banned {
-		return false, fallback.New("generation-data-viewer")
-	}
-	if state == generationDataUnknown {
-		return false, fallback.New("generation-data-flag")
-	}
-	if err := s.precheckV1Meta(ctx, r); err != nil {
+	key, max, err := v1MetaRateKey(s.V1MetaRateKeyPrefix, r.Header, user)
+	if err != nil {
 		return false, err
 	}
-	return true, nil
-}
-
-// precheckV1Meta is the signed-out window's read before compute: no usable address, no store, or a
-// window already at its ceiling is handed back at once (as chargeV1Meta would hand it back after the
-// compute), so such a request costs no page read here. It counts nothing. A read error goes on to the
-// compute, as Node fails open.
-func (s *Server) precheckV1Meta(ctx context.Context, r *http.Request) error {
-	if s.V1MetaRate == nil {
-		return fallback.New("v1-images-meta-rate-unconfigured")
-	}
-	key, max, err := v1MetaRateKey(s.V1MetaRateKeyPrefix, r.Header, nil)
-	if err != nil {
-		return err
-	}
 	n, err := s.V1MetaRate.Get(ctx, key).Int64()
-	if err == nil && n >= max {
-		return fallback.New("v1-images-meta-rate-limited")
+	if err != nil || n < max {
+		return true, nil
 	}
-	return nil
+	if true {
+		return false, fallback.New("v1-images-meta-rate-limited")
+	}
+	count, err := s.countV1Meta(ctx, key)
+	if err != nil {
+		// Node fails open and counts nothing: the compute goes on, counted after it as any other.
+		return true, nil
+	}
+	if count <= max {
+		// The window turned over between the read and the count: taken back, counted after the compute.
+		s.refundV1Meta(ctx, key)
+		return true, nil
+	}
+	if err := s.v1MetaRefusal(ctx, key); err != nil {
+		return false, err
+	}
+	return false, nil
 }
 
 // v1MetaCharge is the viewer a `withMeta=true` answer is counted for (computed.v1Meta).
 type v1MetaCharge struct{ user *auth.SessionUser }
 
-// chargeV1Meta counts a served `withMeta=true` request while the flag is on, as checkFixedWindowWith
-// does (INCR, the window's expiry set on the first request or re-asserted when lost). The public
-// route runs it once the answer is computed, so a request handed back before that, or one a probe
-// computes, is counted by Node alone. Past the ceiling the charge is taken back and the request
-// handed back (`v1-images-meta-rate-limited`): Node counts it and answers its 429. A store error
-// serves the request uncounted, as Node fails open.
+// chargeV1Meta counts a served `withMeta=true` request while the flag is on for its caller, as
+// checkFixedWindowWith does (countV1Meta). The public route runs it once the answer is computed, so a
+// request handed back before that, or one a probe computes, is counted by Node alone. Past the
+// ceiling: with V1ImagesAnswerMetaRateLimited the count stays and Node's 429 is answered
+// (v1MetaRefusal); without it the charge is taken back and the request handed back
+// (`v1-images-meta-rate-limited`): Node counts it and answers its 429. A store error serves the
+// request uncounted, as Node fails open.
 func (s *Server) chargeV1Meta(ctx context.Context, r *http.Request, user *auth.SessionUser) error {
 	if s.V1MetaRate == nil {
 		return fallback.New("v1-images-meta-rate-unconfigured")
@@ -229,23 +288,72 @@ func (s *Server) chargeV1Meta(ctx context.Context, r *http.Request, user *auth.S
 	if err != nil {
 		return err
 	}
+	count, err := s.countV1Meta(ctx, key)
+	if err != nil || count <= max {
+		return nil
+	}
+	s.refundV1Meta(ctx, key)
+	return fallback.New("v1-images-meta-rate-limited")
+}
+
+// countV1Meta counts one request on key as checkFixedWindowWith does: INCR, and the window's expiry
+// set on the first request or re-asserted when lost.
+func (s *Server) countV1Meta(ctx context.Context, key string) (int64, error) {
 	count, err := s.V1MetaRate.Incr(ctx, key).Result()
 	if err != nil {
-		return nil
+		return 0, err
 	}
 	if count == 1 {
 		s.V1MetaRate.Expire(ctx, key, v1MetaRateWindow)
 	} else if ttl, err := s.V1MetaRate.TTL(ctx, key).Result(); err == nil && ttl < 0 {
 		s.V1MetaRate.Expire(ctx, key, v1MetaRateWindow)
 	}
-	if count <= max {
-		return nil
-	}
+	return count, nil
+}
+
+// refundV1Meta takes back one count on key.
+func (s *Server) refundV1Meta(ctx context.Context, key string) {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
 	if n, err := s.V1MetaRate.Decr(rctx, key).Result(); err == nil && n <= 0 {
 		// The window expired between the count and the refund: the DECR made a key with no expiry.
 		s.V1MetaRate.Del(rctx, key)
 	}
-	return fallback.New("v1-images-meta-rate-limited")
+}
+
+// v1MetaRateLimitedMessage is the images route's sendRestRateLimited message.
+const v1MetaRateLimitedMessage = "Rate limit exceeded, please retry shortly."
+
+// v1MetaRefusal is Node's 429 for a request counted past its window (key): checkFixedWindowWith's
+// retry time (the key's TTL after the count, in whole seconds, when positive; else the window's), as
+// sendRestRateLimited writes it (v1MetaRateLimitedAnswer), over the `v1-images-meta-rate-limited`
+// hand-back. nil when the TTL cannot be read: Node's limiter then fails open and serves the request,
+// which stays counted.
+func (s *Server) v1MetaRefusal(ctx context.Context, key string) error {
+	ttl, err := s.V1MetaRate.TTL(ctx, key).Result()
+	if err != nil {
+		return nil
+	}
+	secs := int64(v1MetaRateWindow / time.Second)
+	if ttl >= time.Second {
+		secs = int64(ttl / time.Second)
+	}
+	now := time.Now
+	if s.v1MetaNow != nil {
+		now = s.v1MetaNow
+	}
+	return nodeanswer.Wrap(fallback.New("v1-images-meta-rate-limited"), v1MetaRateLimitedAnswer(secs, now()))
+}
+
+// v1MetaRateLimitedAnswer is sendRestRateLimited(res, v1MetaRateLimitedMessage, rateLimitMetaFor(secs))
+// at now: `Retry-After: <secs>`, noStore's Cache-Control, and JSON.stringify of restErrorBody's
+// `{ error, message, code }` with `rateLimit: { retryAfterSeconds, retryAt }` (retryAt is
+// Date.toISOString of now plus secs: UTC, milliseconds).
+func v1MetaRateLimitedAnswer(secs int64, now time.Time) nodeanswer.Answer {
+	n := strconv.FormatInt(secs, 10)
+	retryAt := now.Add(time.Duration(secs) * time.Second).UTC().Format("2006-01-02T15:04:05.000Z")
+	body := `{"error":"` + v1MetaRateLimitedMessage + `","message":"` + v1MetaRateLimitedMessage +
+		`","code":"TOO_MANY_REQUESTS","rateLimit":{"retryAfterSeconds":` + n + `,"retryAt":"` + retryAt + `"}}`
+	_, _ = n, body
+	return nodeanswer.Answer{}
 }
