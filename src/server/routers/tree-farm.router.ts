@@ -1,6 +1,7 @@
 import * as z from 'zod';
 import {
   getFreshTreesCollectionId,
+  getShippedTreeNumbers,
   getLine,
   getLineHealth,
 } from '~/server/events/tree-farm/line.service';
@@ -16,6 +17,7 @@ import {
 } from '~/server/routers/tree-farm-board.procedures';
 import { toQueueImage } from '~/server/utils/queue-image';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { TREE_FARM_SHIPPED_NUMBERS_MAX } from '~/shared/constants/treefarm2026.constants';
 import { usageLimits } from '~/shared/constants/usage-limits';
 
 // Holiday Tree Farm (events/tree-farm). Hanging an ornament is the sticker placement mutation.
@@ -54,6 +56,15 @@ export const treeFarmRouter = router({
     .query(async ({ ctx }) => {
       await assertTreeFarmReadable(ctx);
       return { collectionId: await getFreshTreesCollectionId() };
+    }),
+  // Tree N under each shipped tree the list has loaded.
+  getShippedNumbers: publicProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(z.object({ imageIds: z.number().int().array().max(TREE_FARM_SHIPPED_NUMBERS_MAX) }))
+    .use(rateLimit(usageLimits('events.tree-farm-reads')))
+    .query(async ({ ctx, input }) => {
+      await assertTreeFarmReadable(ctx);
+      return getShippedTreeNumbers(input.imageIds);
     }),
   // The viewer's ornaments of this event and which already hung today.
   getMine: protectedProcedure

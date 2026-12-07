@@ -256,7 +256,15 @@ const dealStatus = async (id: number) =>
   )[0];
 
 const charged = { transactionIds: [], totalAmount: 500, transactionCount: 1 };
-const body = (bytes: Buffer) => ({ Body: { transformToByteArray: async () => bytes } });
+const body = (bytes: Buffer, served = bytes) => ({
+  Body: {
+    transformToByteArray: async () => served,
+    async *[Symbol.asyncIterator]() {
+      yield served;
+    },
+  },
+  ContentLength: bytes.length,
+});
 
 async function accepted() {
   await q(`UPDATE "ServiceOffering" SET "previewKind" = 'None'::"ServicePreviewKind"`);
@@ -3168,9 +3176,10 @@ describe('the finals malware scan', () => {
           ? body(videoClip.subarray(0, 16))
           : {
               Body: {
-                transformToByteArray: async () => videoClip,
+                ...body(videoClip).Body,
                 transformToWebStream: () => ({ streamOf: command.input.Key }),
               },
+              ContentLength: videoClip.length,
               ETag: '"v1"',
               VersionId: 'ver1',
             }
@@ -3310,11 +3319,10 @@ describe('the finals malware scan', () => {
       const zip = await zipFinal(dealId, [{ name: 'a.png', data: IMAGE_A }]);
       s3.send.mockImplementation(async (command: { input: { Key: string; Range?: string } }) => {
         const data = bucket.objects.get(command.input.Key) ?? Buffer.alloc(0);
+        const served = body(command.input.Range ? data.subarray(0, 16) : data);
         return {
-          Body: {
-            transformToByteArray: async () => (command.input.Range ? data.subarray(0, 16) : data),
-            transformToWebStream: () => ({ streamOf: command.input.Key }),
-          },
+          ...served,
+          Body: { ...served.Body, transformToWebStream: () => ({ streamOf: command.input.Key }) },
           ETag: '"v1"',
         };
       });
@@ -3723,6 +3731,20 @@ describe('a video Final', () => {
 
   beforeEach(() => {
     probe.video.mockResolvedValue({ width: 640, height: 360, duration: 10.1 });
+  });
+
+  it('is retried, not refused, when the read ends before its stated length', async () => {
+    const dealId = await accepted();
+    const fileId = await final(dealId, 'clip.mp4', CLIP);
+    s3.send.mockImplementation(async (command: { input: { Range?: string } }) =>
+      command.input.Range
+        ? body(CLIP.subarray(0, 16))
+        : { ...body(CLIP, CLIP.subarray(0, CLIP.length - 1)), ETag: '"v1"', VersionId: 'ver1' }
+    );
+    expect(await unpack.unpackFinals({ probeVideo: probe.video })).toBe(0);
+    expect(images.createImage).not.toHaveBeenCalled();
+    expect(await fileRow(fileId)).toMatchObject({ unpackedAt: null, failReason: null });
+    expect((await entries(fileId)).map((r) => r.scanKey)).toEqual([null]);
   });
 
   it('never stamped and rated off this domain, is refused, with no link to the other domain', async () => {

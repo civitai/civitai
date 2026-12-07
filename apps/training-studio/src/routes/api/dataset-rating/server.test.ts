@@ -4,6 +4,8 @@ const rating = vi.hoisted(() => ({ on: false }));
 const countDatasetMature = vi.hoisted(() => vi.fn());
 const warmDatasetRating = vi.hoisted(() => vi.fn());
 const allowance = vi.hoisted(() => ({ lookups: 1 }));
+const paused = vi.hoisted(() => ({ value: false }));
+const order = vi.hoisted(() => [] as string[]);
 
 // Empty: the client's dist imports a directory, which Node's ESM loader refuses; the route needs none of it.
 vi.mock('@civitai/orchestration-client', () => ({}));
@@ -12,8 +14,15 @@ vi.mock('$lib/server/orchestrator', () => ({ orchestratorClient: () => ({}) }));
 vi.mock('$lib/server/dataset-rating', () => ({
   datasetRatingFor: async () =>
     rating.on ? { matureLevel: 1, read: async () => new Map() } : undefined,
-  warmDatasetRating: (...args: unknown[]) => warmDatasetRating(...args),
+  warmDatasetRating: (...args: unknown[]) => {
+    order.push('warm');
+    return warmDatasetRating(...args);
+  },
   claimDaily: async () => allowance.lookups,
+  ratingPaused: async () => {
+    order.push('paused');
+    return paused.value;
+  },
 }));
 vi.mock('$lib/train-core', () => ({
   countDatasetMature: (...args: unknown[]) => countDatasetMature(...args),
@@ -34,6 +43,8 @@ const post = (body: unknown) =>
 beforeEach(() => {
   rating.on = false;
   allowance.lookups = 1;
+  paused.value = false;
+  order.length = 0;
   countDatasetMature.mockReset();
   warmDatasetRating.mockReset();
 });
@@ -59,6 +70,7 @@ describe('POST /api/dataset-rating', () => {
       enabled: true,
       matureCount: 1,
       unrated: 2,
+      paused: false,
       verdicts: { a: true },
     });
     expect(warmDatasetRating).toHaveBeenCalledWith('token', 1, 1, ['b'], 'session=abc');
@@ -79,9 +91,35 @@ describe('POST /api/dataset-rating', () => {
       enabled: true,
       matureCount: null,
       unrated: 2,
+      paused: false,
       verdicts: { c: false },
     });
     expect(warmDatasetRating).toHaveBeenCalledWith('token', 1, 1, ['a'], 'session=abc');
+  });
+
+  it('says when the unrated images are not being rated for now, and never for a fully rated dataset', async () => {
+    rating.on = true;
+    paused.value = true;
+    const counted = (rated: number) => ({
+      images: 2,
+      mature: 0,
+      failed: 0,
+      rated,
+      unratedKeys: rated === 2 ? [] : ['b'],
+      verdicts: {},
+    });
+    countDatasetMature.mockResolvedValueOnce(counted(1));
+    expect(await (await post({ blobIds: ['a', 'b'] })).json()).toMatchObject({
+      unrated: 1,
+      paused: true,
+    });
+    // Read before the job claims its sends, which would read as the cap spent.
+    expect(order).toEqual(['paused', 'warm']);
+    countDatasetMature.mockResolvedValueOnce(counted(2));
+    expect(await (await post({ blobIds: ['a', 'b'] })).json()).toMatchObject({
+      unrated: 0,
+      paused: false,
+    });
   });
 
   it("past today's allowance: off, and nothing is looked up", async () => {

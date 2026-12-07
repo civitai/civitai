@@ -78,7 +78,7 @@ var (
 		"as-posts": EndpointAsPosts, "infinite": EndpointInfinite, "model-getall": EndpointModelGetAll,
 		"v1-models": EndpointV1ModelsID, "v1-models-headers": EndpointV1ModelsID,
 	}
-	otherDirs = []string{"active-sales", "check-notifications", "comment-section", "comment-section-route", "devalue", "donation-goal", "engaged-models", "generation-data", "hidden-prefs", "home-block", "home-block-viewer", "metrics", "model-assoc", "model-getall-zod", "placement-space", "profanity-mask", "profanity-unicode", "region-blocked", "resource-select", "remix-gallery", "remix-visibility", "site-search", "site-search-refusal", "site-search-unknown-key", "sticker-placements", "storyline-posts", "user-creator", "v1-filenames", "v1-images", "v1-images-input", "v1-models-input", "v1-models-malformed", "votable-tags", "zod-errors"}
+	otherDirs = []string{"active-sales", "check-notifications", "comment-section", "comment-section-route", "devalue", "donation-goal", "engaged-models", "generation-data", "hidden-prefs", "home-block", "home-block-viewer", "metrics", "model-assoc", "model-getall-zod", "placement-space", "profanity-mask", "profanity-unicode", "region-blocked", "resource-select", "remix-gallery", "remix-visibility", "site-search", "site-search-refusal", "site-search-unknown-key", "sticker-placements", "storyline-posts", "user-creator", "v1-filenames", "v1-images", "v1-images-input", "v1-images-meta", "v1-models-input", "v1-models-malformed", "votable-tags", "zod-errors"}
 )
 
 // goldenMinSigned is, per directory, how many fixtures at least must get a signature (the counts on

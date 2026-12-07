@@ -38,6 +38,7 @@ setEnv({
 });
 
 const { ingestImage } = await import('~/server/services/image.service');
+const { SCAN_NO_RESULT_REASON } = await import('~/server/services/image-scan-failure');
 const { ingestImages } = await import('~/server/jobs/image-ingestion');
 
 let pg: PGlite;
@@ -180,7 +181,11 @@ describe('an Error row re-submitted successfully, over real rows', () => {
   const insertError = async (
     id: number,
     scanJobs: object,
-    { requestedAgo = 30 * 60 * 1000, ingestion = 'Error', createdAgo = 2 * HOUR } = {}
+    {
+      requestedAgo = (30 * 60 * 1000) as number | null,
+      ingestion = 'Error',
+      createdAgo = 2 * HOUR,
+    } = {}
   ) => {
     await pg.query(
       `INSERT INTO "Image" (id, url, width, height, "createdAt", "scanRequestedAt", ingestion, "scanJobs")
@@ -189,7 +194,7 @@ describe('an Error row re-submitted successfully, over real rows', () => {
         id,
         `aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeee${id}/a.png`,
         ago(createdAgo),
-        ago(requestedAgo),
+        requestedAgo === null ? null : ago(requestedAgo),
         ingestion,
         scanJobs,
       ]
@@ -247,15 +252,61 @@ describe('an Error row re-submitted successfully, over real rows', () => {
 
     expect(mockCreateImageIngestionRequest).not.toHaveBeenCalled();
     expect(await queued(21)).toBe(false);
+    // It keeps its own record.
+    expect((await row(21)).scanJobs.error).toEqual(transientFailure);
   });
 
-  it('control: the same row with no failure on record takes the unknown cap and is pruned', async () => {
+  const noResult = {
+    failureType: 'no-result',
+    reason: SCAN_NO_RESULT_REASON,
+    failureClass: 'unknown',
+  };
+
+  it('the same row with no failure on record takes the unknown cap, is pruned and records why', async () => {
     await insertError(23, { retryCount: 12 });
 
     await runCron([23]);
 
     expect(mockCreateImageIngestionRequest).not.toHaveBeenCalled();
     expect(await queued(23)).toBe(false);
+    const { ingestion, scanJobs } = await row(23);
+    expect(ingestion).toBe('Error');
+    expect(scanJobs.retryCount).toBe(12);
+    expect(scanJobs.error).toMatchObject(noResult);
+  });
+
+  it('records why it gave up on an Error row never sent', async () => {
+    await insertError(27, {}, { requestedAgo: null });
+
+    await runCron([27]);
+
+    expect(mockCreateImageIngestionRequest).not.toHaveBeenCalled();
+    expect(await queued(27)).toBe(false);
+    expect((await row(27)).scanJobs.error).toMatchObject(noResult);
+  });
+
+  it('control: an Error row still waiting to be re-sent gets no record', async () => {
+    await insertError(28, { retryCount: 3 }, { requestedAgo: 5 * 60 * 1000 });
+
+    await runCron([28]);
+
+    expect(await queued(28)).toBe(true);
+    expect((await row(28)).scanJobs.error).toBeUndefined();
+  });
+
+  it('control: a row whose verdict lands during the run gets no record', async () => {
+    await insertError(29, { retryCount: 12 });
+    // The verdict commits after the cron read the row, before it writes the record.
+    dbMock.dbWrite.$executeRaw.mockImplementationOnce((async (...args: unknown[]) => {
+      await pg.query(`UPDATE "Image" SET ingestion = 'Scanned', "scanJobs" = '{}' WHERE id = 29`);
+      return pgliteRaw(pg).executeRaw(...(args as [never]));
+    }) as never);
+
+    await runCron([29]);
+
+    const { ingestion, scanJobs } = await row(29);
+    expect(ingestion).toBe('Scanned');
+    expect(scanJobs).toEqual({});
   });
 
   it('waits the full delay, not the transient one, while a re-submitted scan is in flight', async () => {

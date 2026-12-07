@@ -82,6 +82,8 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.V1ImagesAnswerCursor
 	case nodeanswer.V1ImagesUserNotFound:
 		return s.V1ImagesServeUsernameMiss
+	case nodeanswer.V1ImagesMetaRateLimited:
+		return s.V1ImagesAnswerMetaRateLimited
 	case nodeanswer.TRPCOrigin:
 		return s.TRPCAnswerOrigin
 	case nodeanswer.GetAllInputPage:
@@ -138,6 +140,7 @@ var v1FixedKinds = map[string][]nodeanswer.Kind{
 	EndpointV1Images: {
 		nodeanswer.V1ImagesMethod, nodeanswer.V1ImagesPageLimit, nodeanswer.V1ImagesFeedRefused,
 		nodeanswer.V1ImagesInputInvalid, nodeanswer.V1ImagesCursor, nodeanswer.V1ImagesUserNotFound,
+		nodeanswer.V1ImagesMetaRateLimited,
 	},
 }
 
@@ -197,6 +200,10 @@ func writeV1Fixed(w http.ResponseWriter, r *http.Request, a nodeanswer.Answer) {
 	if a.BlockCORS {
 		// setBlockCors's one header PublicEndpoint does not set again (v1models.BlockOrigins).
 		h.Set("Access-Control-Expose-Headers", v1models.BlockCORSExposeHeaders)
+	}
+	if a.RetryAfter != "" {
+		// sendRestRateLimited's own header (the images-meta 429).
+		h.Set("Retry-After", a.RetryAfter)
 	}
 	h.Set(ServedByHeader, ServedByGo)
 	if a.Preflight {

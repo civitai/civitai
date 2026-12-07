@@ -104,6 +104,7 @@ each behind its own default-off switch (`FEED_GO_V1_MODELS_ANSWER_METHOD`,
 `FEED_GO_V1_MODELS_ID_SERVE_METHODS`, `FEED_GO_V1_IMAGES_SERVE_METHODS`,
 `FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY`, `FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT`,
 `FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT`, `FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED`,
+`FEED_GO_V1_IMAGES_ANSWER_META_RATE_LIMITED` (the `withMeta=true` images-meta 429),
 `FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS` (a bodyless PUT, PATCH or DELETE as a GET), the images route's
 schema 400s per kind of issue (`FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER`, `_INPUT_USERNAME`,
 `_INPUT_PERIOD`, `_INPUT_TYPE`, `_INPUT_IDS`, `_TAGS`, `_DATE_CURSOR` for a cursor in the Date
@@ -375,7 +376,9 @@ fallback; DESIGN.md §15.2.25). A creator's name query, a creator name only the 
 API key with no ApiKey row are each answered only behind their own switch
 (`FEED_GO_GETALL_SERVE_INPUT_CREATOR_QUERY`, `FEED_GO_GETALL_SERVE_USERNAME_MISS`,
 `FEED_GO_GETALL_ANSWER_UNKNOWN_KEY`; default off: the `input-query`, `model-username-miss` and
-`bearer-key-unknown` fallbacks; DESIGN.md §15.2.26–§15.2.28). A `pending` page's showcase images are read with
+`bearer-key-unknown` fallbacks; DESIGN.md §15.2.26–§15.2.28), and a collection's name query only
+behind `FEED_GO_GETALL_SERVE_INPUT_COLLECTION_QUERY` (default off: the `input-query` fallback, detail
+`collection`; DESIGN.md §15.2.29). A `pending` page's showcase images are read with
 the app's review-hold rule only behind `FEED_GO_GETALL_SERVE_PENDING_HELD` (default off). With it off,
 `FEED_GO_GETALL_HANDBACK_PENDING_HELD` (default off) hands back a page that the rule changes
 (`model-getall-pending-held`; DESIGN.md §15.2.24). `image.getInfinite`'s

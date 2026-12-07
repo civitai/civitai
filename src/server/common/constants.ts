@@ -330,7 +330,7 @@ export const constants = {
   mediaUpload: {
     maxOrchestratorImageFileSize: 60 * 1024 ** 2, // 16MB
     maxImageFileSize: 50 * 1024 ** 2, // 50MB
-    maxVideoFileSize: 750 * 1024 ** 2, // 750MB
+    maxVideoFileSize: 2047 * 1024 ** 2, // "2 GB", one MiB under 2 GiB so a byte count fits a 32-bit int
     maxVideoDimension: 3840,
     maxVideoDurationSeconds: 900,
   },

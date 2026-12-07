@@ -4,7 +4,7 @@ import {
   findBandcampItem,
   resolveBandcampEmbed,
 } from '~/server/services/embed-lookup.service';
-import { SafeFetchError } from '~/server/utils/safe-fetch';
+import { SafeFetchError } from '@civitai/shared/safe-fetch';
 import { isAllowedPlayerUrl } from '~/shared/utils/embed-providers';
 import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
 

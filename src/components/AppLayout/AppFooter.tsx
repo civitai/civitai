@@ -3,6 +3,7 @@ import { useLocalStorage } from '@mantine/hooks';
 import { IconArrowUp } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useRef, useState } from 'react';
+import { FooterAd } from '~/components/Ads/AdhesiveAd';
 import { FloatingHelpMenu } from '~/components/Assistant/FloatingHelpMenu';
 import { ManageConsentFooterLink } from '~/components/Consent/ManageConsentFooterLink';
 import { PrivacyPreferencesFooterLink } from '~/components/Consent/PrivacyPreferencesFooterLink';
@@ -156,17 +157,10 @@ export function AppFooter() {
       // Lets bars outside this tree follow the slide-out: globals.css turns it
       // into `--app-footer-offset`.
       data-hidden={!showFooter || undefined}
-      // The hide transform has to travel the bar's REAL height, which is now
-      // `--footer-height` plus whatever inset the bar pays. Using
-      // `--footer-height` alone leaves the "hidden" footer peeking by up to 34px.
-      style={
-        !showFooter
-          ? {
-              transform:
-                'translateY(calc(var(--footer-height) + var(--safe-area-inset-bottom-unpaid)))',
-            }
-          : undefined
-      }
+      // The hide transform travels this box's own height: the bar (with the inset
+      // it pays) plus the desktop `FooterAd` above it. A bar-height offset leaves
+      // the ad on screen.
+      style={!showFooter ? { transform: 'translateY(100%)' } : undefined}
     >
       {/* Absolute inside the sticky `<footer>`, so this offset is measured from
           the footer's PADDING box — i.e. from the bottom of the strip the bar
@@ -177,7 +171,7 @@ export function AppFooter() {
           is ~47px, so an 8px offset puts the Assistant button's tap target
           inside the cutout strip. Both the base and the `no-scroll` variant
           are offsets from the same edge, so both pay. */}
-      <div className="absolute bottom-[calc(var(--footer-height)+var(--safe-area-inset-bottom-unpaid))] right-[calc(0.5rem+var(--safe-area-inset-right))] group-[.no-scroll]:right-[calc(1rem+var(--safe-area-inset-right))]">
+      <div className="absolute bottom-[calc(var(--footer-height)+var(--safe-area-inset-bottom-unpaid))] right-[calc(0.5rem+var(--safe-area-inset-right))] z-10 group-[.no-scroll]:right-[calc(1rem+var(--safe-area-inset-right))]">
         <div className="relative mb-2  flex gap-2 group-[.no-scroll]:mb-3">
           {ds ? (
             <ShellButton
@@ -205,6 +199,7 @@ export function AppFooter() {
           <FloatingHelpMenu />
         </div>
       </div>
+      <FooterAd />
       {/* THIS is the box that carries the background, so this is the box that
           pays. Height and padding grow by the SAME term under the global
           `box-sizing: border-box`: padding alone would eat the bar's own 45px,

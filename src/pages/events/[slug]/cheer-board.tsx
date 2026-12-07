@@ -15,7 +15,7 @@ export default function TreeFarmCheerBoardPage() {
   return (
     <TreeFarmGate>
       <Meta
-        title="Tree Farm Cheer Board | Civitai"
+        title="Tree Farm Celebration Board | Civitai"
         canonical={`/events/${TREE_FARM_EVENT}/cheer-board`}
       />
       <Container size="lg" className="pb-10">

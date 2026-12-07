@@ -7,6 +7,7 @@ import { workflowSignalCallbacks } from './signals';
 import { requestTextCheck } from './text-check';
 import { getTrainingServiceStatus } from './service-status';
 import { logSubmitMatureCount } from './dataset-rating';
+import { mainAppCustomModelTrainable } from './model-status';
 import * as core from '$lib/train-core';
 import type { ContinueOpts, SubmittedBatch, TrainingRunInput } from '$lib/train-core';
 import type { DatasetRating } from '$lib/dataset-rating';
@@ -37,6 +38,7 @@ export async function submitTrainingBatch(
     status: await getTrainingServiceStatus(),
     kohyaAllowed,
     checkText: requestTextCheck(cookie, userId),
+    customModelTrainable: cookie ? mainAppCustomModelTrainable(cookie) : undefined,
     datasetRating,
     onMatureCount: datasetRating ? (count) => logSubmitMatureCount(userId, count) : undefined,
     callbacks: workflowSignalCallbacks(userId),

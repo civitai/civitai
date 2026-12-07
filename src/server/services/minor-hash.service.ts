@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { flagSetAtSql } from '~/server/services/text-scan/flag-sql';
 import { LOCK_REVIEW_KIND } from '@civitai/shared/lock-review';
@@ -16,6 +17,14 @@ import {
   setModelMinor,
 } from '~/server/services/model.service';
 import { trackModActivity } from '~/server/services/moderator.service';
+import {
+  heartbeatMinorRevertClaim,
+  holdMinorRevertClaim,
+  liveRevertClaimPredicate,
+  refuseWhileMinorRevertLive,
+  REVERT_CLAIM_KEY,
+  revertClaimHeldPredicate,
+} from '~/server/services/minor-revert-claim';
 import { resolveEntityAppeal } from '~/server/services/report.service';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
@@ -665,7 +674,7 @@ export async function confirmMinorHashAutoFlag({
   /** False when the caller has already recorded the ruling and only wants the sign-off. */
   recordTextScanRuling?: boolean;
 }) {
-  await dbWrite.$executeRaw`
+  const promoted = await dbWrite.$executeRaw`
     UPDATE "Model" m
     SET meta = jsonb_set(
       m.meta,
@@ -682,7 +691,9 @@ export async function confirmMinorHashAutoFlag({
     )
     WHERE m.id = ${modelId}
       AND m.meta ? ${MINOR_FLAG_SNAPSHOT_KEY}
+      AND NOT ${liveRevertClaimPredicate}
   `;
+  if (!promoted) await refuseWhileMinorRevertLive(dbWrite, modelId);
 
   await trackModActivity(userId, {
     entityType: 'model',
@@ -751,11 +762,58 @@ export async function revertMinorHashAutoFlag({
   /** Leave a flag the revert may not undo in place and report it in `keptMinor`, instead of refusing. */
   keepWhenRefused?: boolean;
 }): Promise<RollbackReport> {
-  const refusal = skipRefusal ? undefined : await minorRevertRefusal(modelId);
-  if (refusal && keepWhenRefused)
-    return { candidates: 1, rolledBack: 0, skipped: 0, failed: 0, keptMinor: 1, sample: [] };
-  if (refusal) throw throwBadRequestError(refusal);
+  const refuse = (refusal: string) => {
+    if (keepWhenRefused)
+      return { candidates: 1, rolledBack: 0, skipped: 0, failed: 0, keptMinor: 1, sample: [] };
+    throw throwBadRequestError(refusal);
+  };
+  let claim: string | undefined;
+  if (!skipRefusal) {
+    const refusal = await minorRevertRefusal(modelId);
+    if (refusal) return refuse(refusal);
+    // A confirm can land between this check and the first write, so the claim re-applies the check
+    // in its WHERE and confirms refuse while it is live.
+    claim = await claimMinorRevert(modelId);
+    if (!claim) {
+      const since = await minorRevertRefusal(modelId);
+      if (since) return refuse(since);
+    }
+  }
+  // setModelMinor's fan-out can outlast the claim's expiry, so it is renewed for as long as this runs.
+  const stopHeartbeat = claim ? heartbeatMinorRevertClaim(dbWrite, modelId, claim) : undefined;
+  try {
+    return await revertClaimed({
+      modelId,
+      userId,
+      recordTextScanRuling,
+      reason,
+      note,
+      textHash,
+      claim,
+    });
+  } finally {
+    stopHeartbeat?.();
+    if (claim) await releaseMinorRevertClaim(modelId, claim);
+  }
+}
 
+async function revertClaimed({
+  modelId,
+  userId,
+  recordTextScanRuling,
+  reason,
+  note,
+  textHash,
+  claim,
+}: {
+  modelId: number;
+  userId: number;
+  recordTextScanRuling?: boolean;
+  reason?: string;
+  note?: string;
+  textHash?: string;
+  claim?: string;
+}): Promise<RollbackReport> {
   // Before the revert drops the minor lock, so a rescan landing in between sees the ruling.
   if (
     recordTextScanRuling &&
@@ -779,6 +837,7 @@ export async function revertMinorHashAutoFlag({
     dryRun: false,
     limit: 1,
     modelIds: [modelId],
+    revertClaim: claim,
   });
 
   await trackModActivity(userId, {
@@ -798,6 +857,50 @@ export async function revertMinorHashAutoFlag({
     });
 
   return report;
+}
+
+// Human sign-off the setMinor audit row does not show yet: a text-scan keep stamps its ruling before
+// it confirms, and a manual set stamps manualSetAt in its transaction but audits after the commit.
+const affirmedSinceSnapshotPredicate = Prisma.sql`
+  COALESCE(
+    GREATEST(
+      (m.meta->${TEXT_SCAN_FLAGS_KEY}->'minor'->'appealUpheld'->>'at')::timestamptz,
+      (m.meta->${MINOR_FLAG_SNAPSHOT_KEY}->>'manualSetAt')::timestamptz
+    ) > (m.meta->${MINOR_FLAG_SNAPSHOT_KEY}->>'at')::timestamptz,
+    false
+  )
+`;
+
+/** The claim's token, or undefined when the flag is not one a revert may undo. */
+export async function claimMinorRevert(modelId: number): Promise<string | undefined> {
+  const token = randomUUID();
+  const claimed = await dbWrite.$executeRaw`
+    UPDATE "Model" m
+    SET meta = jsonb_set(
+      m.meta,
+      ARRAY[${MINOR_FLAG_SNAPSHOT_KEY}, ${REVERT_CLAIM_KEY}],
+      jsonb_build_object('token', ${token}::text, 'at', now())
+    )
+    WHERE m.id = ${modelId}
+      AND m.meta->${MINOR_FLAG_SNAPSHOT_KEY}->>'source' IN ('auto', 'text-scan')
+      AND NOT ${humanConfirmedPredicate}
+      AND NOT ${affirmedSinceSnapshotPredicate}
+  `;
+  return claimed ? token : undefined;
+}
+
+// Usually a no-op: a completed rollback has already dropped the snapshot the claim lives in.
+async function releaseMinorRevertClaim(modelId: number, token: string) {
+  await dbWrite.$executeRaw`
+    UPDATE "Model" m
+    SET meta = jsonb_set(
+      m.meta,
+      ARRAY[${MINOR_FLAG_SNAPSHOT_KEY}],
+      (m.meta->${MINOR_FLAG_SNAPSHOT_KEY}) - ${REVERT_CLAIM_KEY}::text
+    )
+    WHERE m.id = ${modelId}
+      AND m.meta->${MINOR_FLAG_SNAPSHOT_KEY}->${REVERT_CLAIM_KEY}->>'token' = ${token}::text
+  `;
 }
 
 /**
@@ -821,7 +924,7 @@ export async function moderatorSetMinorSinceTextScanFlag(modelId: number): Promi
 export async function minorRevertRefusal(modelId: number): Promise<string | undefined> {
   const [row] = await dbWrite.$queryRaw<{ source: string | null; humanSince: boolean }[]>`
     SELECT m.meta->${MINOR_FLAG_SNAPSHOT_KEY}->>'source' AS source,
-           ${humanConfirmedPredicate} AS "humanSince"
+           (${humanConfirmedPredicate} OR ${affirmedSinceSnapshotPredicate}) AS "humanSince"
     FROM "Model" m
     WHERE m.id = ${modelId}
   `;
@@ -829,7 +932,7 @@ export async function minorRevertRefusal(modelId: number): Promise<string | unde
   if (row.source !== 'auto' && row.source !== 'text-scan')
     return 'This minor flag was set by a moderator, not by automation, so it cannot be reverted. Unset it by hand.';
   if (row.humanSince)
-    return 'A moderator has set or confirmed this minor flag since it was applied, so it cannot be reverted. Unset it by hand.';
+    return 'A moderator has set, confirmed or kept this minor flag since it was applied, so it cannot be reverted. Unset it by hand.';
 }
 
 export type MinorFlagAppealRow = {
@@ -1141,13 +1244,19 @@ const withPoiLocksSql = (locks: string[]) => Prisma.sql`CASE
   ELSE ${locks}::text[]
 END`;
 
+// A revert whose claim lapsed (a confirm may have landed since) stops before it clears anything more.
+const REVERT_CLAIM_LOST = 'minor revert claim lapsed before its write';
+const revertClaimHeld = (token?: string) =>
+  token ? Prisma.sql`AND ${revertClaimHeldPredicate(token)}` : Prisma.empty;
+
 /**
  * Rolls back a flag on a model that was minor before it: the locks it added go, and the snapshot
  * with them, while the earlier minor flag and everything it holds stay.
  */
 async function rollBackFlagOnMinorModel(
   row: RollbackCandidateRow,
-  keptBy: NonNullable<ReturnType<typeof minorBeforeFlag>>
+  keptBy: NonNullable<ReturnType<typeof minorBeforeFlag>>,
+  revertClaim?: string
 ) {
   // A keep resting on an earlier minor lock keeps the flag's locks too, so only a moderator can
   // clear it. The others put back the locks from before: a minor lock would make the model a
@@ -1156,13 +1265,15 @@ async function rollBackFlagOnMinorModel(
     keptBy === 'locked'
       ? uniq([...row.prevLockedProperties, ...MINOR_LOCKED_PROPERTIES])
       : row.prevLockedProperties;
-  await dbWrite.$executeRaw`
-    UPDATE "Model"
+  const written = await dbWrite.$executeRaw`
+    UPDATE "Model" m
     SET "lockedProperties" = ${withPoiLocksSql(locks)},
         meta = (COALESCE(meta, '{}'::jsonb) - ${MINOR_FLAG_SNAPSHOT_KEY} - ${SYSTEM_NSFW_LOCK_META_KEY}::text)
           || jsonb_build_object(${MINOR_HASH_CLEARED_KEY}, jsonb_build_object('at', now()))
-    WHERE id = ${row.modelId}
+    WHERE m.id = ${row.modelId}
+      ${revertClaimHeld(revertClaim)}
   `;
+  if (revertClaim && !written) throw new Error(REVERT_CLAIM_LOST);
   await trackModActivity(SYSTEM_USER_ID, {
     entityType: 'model',
     entityId: row.modelId,
@@ -1186,10 +1297,13 @@ export async function rollbackMinorHashAutoFlags({
   limit,
   concurrency = DEFAULT_SWEEP_CONCURRENCY,
   modelIds,
+  revertClaim,
 }: {
   dryRun: boolean;
   limit: number;
   concurrency?: number;
+  /** A moderator's revert: every write that clears the flag first checks this claim is still held. */
+  revertClaim?: string;
   /**
    * Targeted mode. Rolls back exactly these models regardless of flag source,
    * and without the human-confirmation skip — naming a model IS the deliberate
@@ -1278,12 +1392,14 @@ export async function rollbackMinorHashAutoFlags({
     try {
       const keptBy = minorBeforeFlag(row);
       if (keptBy) {
-        await rollBackFlagOnMinorModel(row, keptBy);
+        await rollBackFlagOnMinorModel(row, keptBy, revertClaim);
         report.keptMinor++;
         addSample(row.modelId, 'keptMinor');
         return;
       }
 
+      if (revertClaim && !(await holdMinorRevertClaim(dbWrite, row.modelId, revertClaim)))
+        throw new Error(REVERT_CLAIM_LOST);
       // Reuses setModelMinor's own machinery (search index, caches, image
       // propagation) instead of hand-rolling the unset — it also clears every
       // image's `minor`, including ones legitimately minor beforehand, which is
@@ -1296,8 +1412,8 @@ export async function rollbackMinorHashAutoFlags({
       });
 
       // A real-person or private model stays SFW-only as the flag left it, so no read sees it mature.
-      await dbWrite.$executeRaw`
-        UPDATE "Model"
+      const restored = await dbWrite.$executeRaw`
+        UPDATE "Model" m
         SET nsfw = CASE WHEN poi OR availability = 'Private' THEN false ELSE ${row.prevNsfw} END,
             "sfwOnly" = CASE WHEN poi OR availability = 'Private' THEN true ELSE ${
               row.prevSfwOnly
@@ -1316,8 +1432,10 @@ export async function rollbackMinorHashAutoFlags({
               || jsonb_build_object(
                    ${MINOR_HASH_CLEARED_KEY}, jsonb_build_object('at', now())
                  )
-        WHERE id = ${row.modelId}
+        WHERE m.id = ${row.modelId}
+          ${revertClaimHeld(revertClaim)}
       `;
+      if (revertClaim && !restored) throw new Error(REVERT_CLAIM_LOST);
       await restoreOwnerFlagOverride(row.modelId, { revertedFlag: 'minor' });
       // The restore above moves sfwOnly and the gallery level after setModelMinor's own bust.
       await bustModelGallerySettings([row.modelId]);

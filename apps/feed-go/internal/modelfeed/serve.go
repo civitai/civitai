@@ -547,7 +547,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 
 	// The text search, on every page (getModelsRaw searches on each call), before the tag and creator
 	// lookups: no hit is an empty page with no other read.
-	// A creator's name query (nameQuery) is matched in SQL instead: no search call.
+	// A creator's or a collection's name query (nameQuery) is matched in SQL instead: no search call.
 	var searchIDs []int
 	if in.Query != "" && in.NameQuery == "" && (!in.HasIDs || len(in.IDs) == 0) {
 		var err error

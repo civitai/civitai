@@ -26,6 +26,7 @@ import {
   TREE_FARM_2026_ENDS_AT,
   TREE_FARM_2026_EVENT,
   TREE_FARM_2026_MILESTONE_KEY,
+  TREE_FARM_2026_PREVIEW_FROM,
   TREE_FARM_2026_STARTS_AT,
 } from '~/shared/constants/treefarm2026.constants';
 import { Flags } from '~/shared/utils/flags';
@@ -147,25 +148,40 @@ async function keptOffOrnamentIds(tx: Prisma.TransactionClient) {
   return [...(await keptOffPlacementIds(rows))];
 }
 
-export const treesShippedSql = () => Prisma.sql`
-  SELECT count(*)::int AS shipped FROM "EventTree"
-  WHERE event = ${EVENT} AND status = 'shipped' AND "shippedAt" >= ${START}
+/** The tester preview: before the start, counts include tester play so testers see them move. */
+export const isTreeFarmPreview = (now: Date) => now < START;
+
+/**
+ * A shipped tree `t` that counts. From the start: shipped since then. In the preview: while its post
+ * is public, so the preview reset, which unpublishes every preview tree, takes the counts to zero.
+ */
+const countedShipSql = (preview: boolean) =>
+  preview
+    ? Prisma.sql`EXISTS (SELECT 1 FROM "Post" po WHERE po.id = t."postId" AND po."publishedAt" IS NOT NULL)`
+    : Prisma.sql`t."shippedAt" >= ${START}`;
+
+export const treesShippedSql = (preview: boolean) => Prisma.sql`
+  SELECT count(*)::int AS shipped FROM "EventTree" t
+  WHERE t.event = ${EVENT} AND t.status = 'shipped' AND ${countedShipSql(preview)}
 `;
 
 /**
- * Per player since the start: approved ornaments on this event's trees (failed trees and kept-off
- * placements excluded), and distinct shipped trees carrying at least one of them.
+ * Per player since the start (in the preview, all of it): approved ornaments on this event's trees
+ * (failed trees and kept-off placements excluded), and distinct counted shipped trees carrying at
+ * least one of them.
  */
-export const boardRowsSql = (keptOff: number[]) => Prisma.sql`
+export const boardRowsSql = (keptOff: number[], preview: boolean) => Prisma.sql`
   SELECT p."placerId" AS "userId",
          count(*)::int AS ornaments,
          (count(DISTINCT t.id) FILTER (
-           WHERE t.status = 'shipped' AND t."shippedAt" >= ${START}))::int AS trees,
+           WHERE t.status = 'shipped' AND ${countedShipSql(preview)}))::int AS trees,
          bool_or(${rosterOptedIn()}) AS "optedIn"
   FROM "EventTree" t
   JOIN "Placement" p ON p.surface = 'sticker' AND p."targetType" = 'image'
     AND p."targetId" = t."imageId" AND p.status = 'approved'
-    AND p.data->>'event' = ${EVENT} AND p."createdAt" >= ${START}
+    AND p.data->>'event' = ${EVENT} ${
+  preview ? Prisma.empty : Prisma.sql`AND p."createdAt" >= ${START}`
+}
     AND p.id <> ALL(${keptOff}::int[])
   JOIN "User" u ON u.id = p."placerId"
   WHERE t.event = ${EVENT} AND t."imageId" IS NOT NULL AND t.status <> 'failed'
@@ -217,13 +233,14 @@ export const ownedRowsSql = (shown: number[]) => Prisma.sql`
   GROUP BY uc."userId"
 `;
 
-async function readCounts() {
+async function readCounts(preview: boolean) {
   // Replica lag is fine for a rebuilt board.
   return dbRead.$transaction(
     async (tx) => {
       await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '30s'`);
-      const [goal] = await tx.$queryRaw<{ shipped: number }[]>(treesShippedSql());
-      const rows = await tx.$queryRaw<BoardRow[]>(boardRowsSql(await keptOffOrnamentIds(tx)));
+      const [goal] = await tx.$queryRaw<{ shipped: number }[]>(treesShippedSql(preview));
+      const keptOff = await keptOffOrnamentIds(tx);
+      const rows = await tx.$queryRaw<BoardRow[]>(boardRowsSql(keptOff, preview));
       return { treesShipped: goal?.shipped ?? 0, rows };
     },
     { timeout: 60_000 }
@@ -257,7 +274,7 @@ async function writeBoard(key: string, members: { score: number; value: string }
 }
 
 /** The top-10 boards list only opted-in players; `treesShipped`, the goal and the rungs count everyone. */
-async function writeBoards(rows: BoardRow[], treesShipped: number) {
+async function writeBoards(rows: BoardRow[], treesShipped: number, preview: boolean) {
   const keys = boardKeys();
   const listed = rows.filter((row) => row.optedIn);
   await writeBoard(
@@ -270,9 +287,21 @@ async function writeBoards(rows: BoardRow[], treesShipped: number) {
       .filter((row) => row.trees > 0)
       .map((row) => ({ score: row.trees, value: String(row.userId) }))
   );
-  await redis.set(keys.goal, JSON.stringify({ treesShipped, updatedAt: new Date() }), {
+  await redis.set(keys.goal, JSON.stringify({ treesShipped, updatedAt: new Date(), preview }), {
     EX: BOARD_TTL_S,
   });
+}
+
+/**
+ * The goal record the job writes beside the boards, or null. `stale` once the start has passed on
+ * a run the preview wrote: until the job's first run after the start, every board still holds
+ * tester play, so the boards, roster, ranks and goal read as not yet written.
+ */
+async function readGoalRecord(now = new Date()) {
+  const raw = await redis.get(boardKeys().goal);
+  if (!raw) return null;
+  const goal = JSON.parse(raw) as { treesShipped: number; updatedAt: string; preview?: boolean };
+  return { ...goal, stale: !!goal.preview && !isTreeFarmPreview(now) };
 }
 
 /**
@@ -472,8 +501,9 @@ export async function setTreeFarmMilestoneTarget({
   if (at <= prevAt)
     throw throwBadRequestError(`The target must be above the previous milestone's ${prevAt}.`);
   if (!allowImmediateOpen) {
-    // The live count from the primary, not the board's copy, which can be minutes behind.
-    const [count] = await dbWrite.$queryRaw<{ shipped: number }[]>(treesShippedSql());
+    // The live count from the primary, not the board's copy, which can be minutes behind. The
+    // launch count, never the preview's: rungs open only on trees shipped since the start.
+    const [count] = await dbWrite.$queryRaw<{ shipped: number }[]>(treesShippedSql(false));
     const treesShipped = count?.shipped ?? 0;
     if (at <= treesShipped)
       throw throwBadRequestError(
@@ -503,20 +533,23 @@ const treeFarmGates = {
 
 /** Opening rungs needs treeFarm2026 fully on: a no-user Flipt evaluation never matches the tester segment. */
 export async function refreshTreeFarmBoards(now = new Date(), gates = treeFarmGates) {
-  const from = new Date(START.getTime() - 24 * 60 * 60 * 1000);
-  if (now < from || now >= TREE_FARM_CLAIM_END) return { skipped: 'outside window' };
+  if (now < TREE_FARM_2026_PREVIEW_FROM || now >= TREE_FARM_CLAIM_END)
+    return { skipped: 'outside window' };
   if (!(await gates.machineryOn())) return { skipped: 'machinery off' };
 
   const started = Date.now();
-  const { treesShipped, rows } = await readCounts();
-  await writeBoards(rows, treesShipped);
+  const preview = isTreeFarmPreview(now);
+  const { treesShipped, rows } = await readCounts(preview);
+  await writeBoards(rows, treesShipped, preview);
   const owned = await readOwnedRows().catch((e) => {
     logToAxiom({ type: 'error', name: 'tree-farm-owned-board', error: safeError(e) });
     return null;
   });
   // Before the rungs, so a rung failure cannot leave the roster to expire.
   await writeRosterBoards(rows, owned ?? (await lastOwnedRows(rows)));
-  const opened = (await gates.launched()) ? await openReachedRungs(treesShipped, now) : [];
+  // Never on a preview count: a rung makes cosmetics claimable, and the preview reset cannot un-claim them.
+  const opened =
+    !preview && (await gates.launched()) ? await openReachedRungs(treesShipped, now) : [];
   const owners = owned?.length ?? null;
   const ms = Date.now() - started;
   if (ms > 30_000) logToAxiom({ type: 'warning', name: 'tree-farm-boards-slow', payload: { ms } });
@@ -551,9 +584,10 @@ export async function getTreeFarmLeaderboard({
     async () => {
       const [entries, goal] = await Promise.all([
         redis.zRangeWithScores(key, 0, take - 1, { REV: true }),
-        redis.get(boardKeys().goal),
+        readGoalRecord(),
       ]);
-      return { entries, updatedAt: goal ? new Date(JSON.parse(goal).updatedAt) : null };
+      if (goal?.stale) return { entries: [], updatedAt: null };
+      return { entries, updatedAt: goal ? new Date(goal.updatedAt) : null };
     },
     { onDegraded }
   );
@@ -625,8 +659,16 @@ export async function getTreeFarmRoster({
       const [entries, total, goal] = await Promise.all([
         redis.zRangeWithScores(keys[sort], cursor, cursor + take - 1, { REV: true }),
         redis.zCard(keys[sort]),
-        redis.get(boardKeys().goal),
+        readGoalRecord(),
       ]);
+      if (goal?.stale)
+        return {
+          entries: [],
+          total: 0,
+          above: 0,
+          stats: ROSTER_STATS.map(() => [] as (number | null)[]),
+          updatedAt: null,
+        };
       const members = entries.map((entry) => entry.value);
       const [above, ...stats] = await Promise.all([
         entries.length ? redis.zCount(keys[sort], `(${entries[0].score}`, '+inf') : 0,
@@ -639,7 +681,7 @@ export async function getTreeFarmRoster({
         total,
         above,
         stats,
-        updatedAt: goal ? (new Date(JSON.parse(goal).updatedAt) as Date | null) : null,
+        updatedAt: goal ? (new Date(goal.updatedAt) as Date | null) : null,
       };
     },
     { onDegraded }
@@ -830,6 +872,7 @@ export async function getMyTreeFarmRanks(userId: number) {
     },
     async () => {
       if (!(await listedOnRoster([userId])).has(userId)) return { ornaments: none, trees: none };
+      if ((await readGoalRecord())?.stale) return { ornaments: none, trees: none };
       const [ornaments, trees] = await Promise.all([
         myRank(keys.ornaments, userId),
         myRank(keys.trees, userId),
@@ -845,8 +888,8 @@ export async function getTreeFarmGoal({ onDegraded }: Degraded = {}) {
     'tree-farm-goal-read',
     null,
     async () => {
-      const goal = await redis.get(boardKeys().goal);
-      return goal ? (JSON.parse(goal).treesShipped as number) : null;
+      const goal = await readGoalRecord();
+      return goal && !goal.stale ? goal.treesShipped : null;
     },
     { onDegraded }
   );

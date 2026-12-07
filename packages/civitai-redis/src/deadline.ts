@@ -10,7 +10,8 @@
  * `.finally(done)` fires (gauge dec'd) AND the handler unparks with an error the fail-open cache
  * readers degrade through.
  *
- * SCOPE: cluster client. The system (sysRedis) client gets its own, longer backstop through
+ * SCOPE: the cache client, cluster or single-node (whose wait for its connection it bounds).
+ * The system (sysRedis) client gets its own, longer backstop through
  * `withTimeout` below (REDIS_SYS_COMMAND_TIMEOUT_MS), on top of the app's withSysReadDeadline;
  * its timeouts feed the sys self-heal's timeout-rate trigger (./sys-timeouts).
  * What #2556/#2586 reverted on the sys client was a socket-level `socketTimeout`, which TEARS

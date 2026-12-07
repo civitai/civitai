@@ -5,8 +5,8 @@ import https from 'node:https';
 import { isIP } from 'node:net';
 import type { LookupFunction } from 'node:net';
 
-import type { PublicUrlOptions } from '~/server/utils/ssrf-hostname';
-import { checkPublicUrl, isPrivateIp } from '~/server/utils/ssrf-hostname';
+import type { PublicUrlOptions } from './ssrf-hostname';
+import { checkPublicUrl, isPrivateIp } from './ssrf-hostname';
 
 /**
  * SSRF-hardened server-side fetch for
