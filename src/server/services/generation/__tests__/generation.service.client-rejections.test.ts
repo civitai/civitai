@@ -81,19 +81,4 @@ describe('generation.service — caller rejections are TRPCErrors, not plain Err
     // passes a non-JSON 4xx message through as `{ message: <this> }`.
     expect((thrown as TRPCError).message).toBe('unsupported generation data type');
   });
-
-  it('INVARIANT: it is not a driver-authored message, so it is never genericized', async () => {
-    // `isDriverAuthoredMessage` genericizes a 4xx whose text IS a driver error's
-    // own. This message is ours, and no driver error is in the cause chain, so the
-    // 400 keeps its detail. Green on both sides of the fix — recorded because the
-    // "keeps its exact text" claim above depends on it.
-    const { isDriverAuthoredMessage } = await import('~/server/utils/errorHandling');
-    const query = { type: 'bogus', id: 1 } as unknown as GetGenerationDataSchema;
-    const thrown = (await getGenerationData({ query, mediaViewer: {} as never }).then(
-      () => undefined,
-      (e: unknown) => e
-    )) as TRPCError;
-
-    expect(isDriverAuthoredMessage(thrown.message, thrown)).toBe(false);
-  });
 });

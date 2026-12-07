@@ -57,7 +57,6 @@ const reuseOption: RemixOption = {
   color: 'teal',
 };
 
-// The generator panel is already open on the previous form by the time a load fails.
 const showRemixError = (error: unknown) =>
   showErrorNotification({
     title: 'Could not load this remix',

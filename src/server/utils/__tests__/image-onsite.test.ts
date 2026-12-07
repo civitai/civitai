@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { isImageMetaOnSite } from '~/server/utils/image-onsite';
+import { getGenerationEcosystemsForMediaType } from '~/shared/constants/basemodel.constants';
+import { ON_SITE_AUDIO_ECOSYSTEMS, isImageMetaOnSite } from '~/server/utils/image-onsite';
+import { MediaType } from '~/shared/utils/prisma/enums';
 
 describe('isImageMetaOnSite', () => {
   it('reads image meta with civitaiResources as on-site', () => {
@@ -18,7 +20,7 @@ describe('isImageMetaOnSite', () => {
     expect(isImageMetaOnSite(null)).toBe(false);
   });
 
-  // API-only audio ecosystems record no model resource, so they carry no civitaiResources.
+  // Songs from API-only audio ecosystems read as made on Civitai (PR #11929).
   it.each(['Ace', 'MiniMaxMusic3', 'YuE2', 'Sonilo', 'SeedAudio'])(
     'reads a %s song made in the generator as on-site',
     (ecosystem) => {
@@ -36,4 +38,11 @@ describe('isImageMetaOnSite', () => {
     expect(isImageMetaOnSite({ ...song, Version: 'v1' })).toBe(false);
     expect(isImageMetaOnSite({ ...song, Model: 'sdxl_base' })).toBe(false);
   });
+});
+
+// feed-go's onSiteAudioEcosystems copies this list; a new audio ecosystem fails here first.
+it('knows every audio ecosystem the generator offers', () => {
+  expect([...ON_SITE_AUDIO_ECOSYSTEMS].sort()).toEqual(
+    getGenerationEcosystemsForMediaType(MediaType.audio).sort()
+  );
 });

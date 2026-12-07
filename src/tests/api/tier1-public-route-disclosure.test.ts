@@ -613,12 +613,7 @@ describe("civitai#3845 TIER 1 — no unauthenticated route serves a caught error
   });
 
   it('INVARIANT: generation/data — a hand-written BAD_REQUEST keeps its 400 AND its exact text', async () => {
-    // 🔴 The trap this fix had to avoid. `getGenerationData`'s `default:` arm
-    // answers a type it has no arm for with `400 "unsupported generation data
-    // type"`, which used to reach the wire as a 400 only because the catch
-    // answered everything 400. That throw was converted from `new Error` to
-    // `throwBadRequestError` so it keeps both; a plain `Error` would now be a
-    // generic 500.
+    // handleEndpointError turns a plain Error into a generic 500; a hand-written BAD_REQUEST must keep its 400 and its text.
     mockGetServerAuthSession.mockResolvedValue(null);
     mockGetGenerationData.mockImplementation((() => {
       throw new TRPCError({ code: 'BAD_REQUEST', message: 'unsupported generation data type' });

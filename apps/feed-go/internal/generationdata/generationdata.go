@@ -649,7 +649,8 @@ func removeEmpty(o superjson.Object) superjson.Object {
 	return out
 }
 
-// onSiteAudioEcosystems is ON_SITE_AUDIO_ECOSYSTEMS (src/server/utils/image-onsite.ts).
+// onSiteAudioEcosystems is ON_SITE_AUDIO_ECOSYSTEMS (src/server/utils/image-onsite.ts), which
+// src/server/utils/__tests__/image-onsite.test.ts holds to the generator's audio ecosystems.
 var onSiteAudioEcosystems = map[string]bool{
 	"Ace": true, "MiniMaxMusic3": true, "YuE2": true, "Sonilo": true, "SeedAudio": true,
 }
