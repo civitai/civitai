@@ -291,7 +291,7 @@ const loadModelVersion = async ({
         },
         files: withFiles
           ? {
-              // Manage Files labels a purged row: its bytes are gone, so its download would 404.
+              // Not in modelFileSelect: the editor needs it to label a file whose bytes were purged.
               select: { ...modelFileSelect, dataPurged: true },
               where: { replacedAt: null, deletedAt: ctx.user?.isModerator ? undefined : null },
             }

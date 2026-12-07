@@ -758,7 +758,7 @@ function FileCard({
                   ? 'Training data removed after 30 days'
                   : [fileSizeStr, formatLabel].filter(Boolean).join(' \u2022 ')}
               </Text>
-              {!versionFile.dataPurged && isMissingRequiredInfo(versionFile) && (
+              {isMissingRequiredInfo(versionFile) && (
                 <Badge color="yellow" variant="light" size="xs">
                   Needs info
                 </Badge>
