@@ -4,6 +4,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { REDIS_KEYS } from '~/server/redis/client';
 
 const holder: { kysely?: Kysely<DB> } = {};
 vi.mock('~/server/db/kyselyDb', () => ({
@@ -137,6 +138,22 @@ describe('setCosmeticDefault', () => {
     ]);
 
     await setCosmeticDefault({ id: DEFAULT, isDefault: true });
+    await setCosmeticDefault({ id: SHOP_ONLY, isDefault: false });
+  });
+
+  it('clears the cached picker list, so the next read sees the change', async () => {
+    redisMock.redis.packed.get.mockResolvedValue({ data: [], cachedAt: Date.now() });
+    redisMock.redis.packed.set.mockClear();
+
+    await setCosmeticDefault({ id: SHOP_ONLY, isDefault: true });
+
+    expect(redisMock.redis.packed.set).toHaveBeenCalledWith(
+      REDIS_KEYS.CACHES.DEFAULT_COSMETICS,
+      expect.objectContaining({ cachedAt: 0 }),
+      expect.anything(),
+      expect.anything()
+    );
+    redisMock.redis.packed.get.mockResolvedValue(null);
     await setCosmeticDefault({ id: SHOP_ONLY, isDefault: false });
   });
 

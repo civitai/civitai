@@ -61,7 +61,6 @@ describe('equipCosmetic', () => {
     expect(error.message).toBe(message);
   });
 
-  // Policy: default sidebar backgrounds are granted on equip (HQ task default_sidebar_zsm1).
   it('grants an unowned default cosmetic, then equips it from the primary', async () => {
     dbMock.dbRead.userCosmetic.findMany.mockResolvedValue([] as never);
     dbMock.dbWrite.cosmetic.findMany.mockResolvedValue(sidebarBackground(CosmeticFlag.Default));
