@@ -458,3 +458,141 @@ describe('upsertModelVersion — trigger-word edits queue the .com face re-check
     expect(mockQueueComFaceRecheck).not.toHaveBeenCalled();
   });
 });
+
+describe('upsertModelVersion — moderation log for text edits', () => {
+  const MODERATOR_ID = 9;
+  const stored = {
+    name: 'v1',
+    description: '<p>About&nbsp;it &amp; more</p>',
+    trainedWords: ['alpha', 'beta'],
+  };
+
+  const modRows = () =>
+    mockTx.$executeRaw.mock.calls
+      .filter(([strings]) => (strings as string[]).join('?').includes('INSERT INTO "ModActivity"'))
+      .map(([, userId, , activity, entityIds]) => [userId, activity, entityIds]);
+
+  const save = (
+    input: Record<string, unknown>,
+    actor: { actorUserId: number; isModerator?: boolean; impersonatedBy?: number }
+  ) => upsertModelVersion({ id: VERSION_ID, modelId: MODEL_ID, ...input, ...actor } as never);
+
+  beforeEach(() => {
+    seedExisting();
+    mockTx.$queryRaw.mockResolvedValueOnce([{ ...stored, availability: 'Public' }] as never);
+  });
+
+  it('logs a moderator renaming a version and changing its trigger words, in the transaction', async () => {
+    await save(
+      { name: 'v1 renamed', trainedWords: ['alpha', 'gamma'] },
+      { actorUserId: MODERATOR_ID, isModerator: true }
+    );
+
+    expect(modRows()).toEqual([
+      [MODERATOR_ID, 'editName', [VERSION_ID]],
+      [MODERATOR_ID, 'editTrainedWords', [VERSION_ID]],
+    ]);
+  });
+
+  it('logs a moderator changing the description', async () => {
+    await save(
+      { description: '<p>Rewritten</p>' },
+      { actorUserId: MODERATOR_ID, isModerator: true }
+    );
+
+    expect(modRows()).toEqual([[MODERATOR_ID, 'editDescription', [VERSION_ID]]]);
+  });
+
+  it('logs nothing for a moderator resave with reordered trigger words', async () => {
+    await save(
+      { name: ' v1 ', description: stored.description, trainedWords: ['beta', 'alpha'] },
+      { actorUserId: MODERATOR_ID, isModerator: true }
+    );
+
+    expect(mockTx.modelVersion.update).toHaveBeenCalled();
+    expect(modRows()).toEqual([]);
+  });
+
+  it('logs nothing for an owner’s edit', async () => {
+    await save({ name: 'v1 renamed', trainedWords: ['gamma'] }, { actorUserId: OWNER_ID });
+
+    expect(mockTx.modelVersion.update).toHaveBeenCalled();
+    expect(modRows()).toEqual([]);
+  });
+
+  it('logs the impersonating moderator', async () => {
+    await save({ name: 'v1 renamed' }, { actorUserId: OWNER_ID, impersonatedBy: MODERATOR_ID });
+
+    expect(modRows()).toEqual([[MODERATOR_ID, 'editName', [VERSION_ID]]]);
+  });
+
+  describe('a new version', () => {
+    const create = (actor: { actorUserId: number; isModerator?: boolean }) => {
+      dbMock.dbWrite.modelVersion.findMany.mockResolvedValue([] as never);
+      mockTx.modelVersion.create.mockResolvedValue({ id: VERSION_ID + 1, modelId: MODEL_ID });
+      return upsertModelVersion({
+        modelId: MODEL_ID,
+        name: 'v2',
+        baseModel: 'SD 1.5',
+        trainedWords: [],
+        ...actor,
+      } as never);
+    };
+
+    // Decided for #11866: a create is logged only when the moderator is not the model's owner.
+    it('logs a moderator adding one to someone else’s model', async () => {
+      await create({ actorUserId: MODERATOR_ID, isModerator: true });
+
+      expect(modRows()).toEqual([[MODERATOR_ID, 'createVersion', [VERSION_ID + 1]]]);
+    });
+
+    it('logs nothing for the owner adding one', async () => {
+      await create({ actorUserId: OWNER_ID, isModerator: true });
+
+      expect(mockTx.modelVersion.create).toHaveBeenCalled();
+      expect(modRows()).toEqual([]);
+    });
+  });
+
+  it('audits a rename as one name change, and a resave of the name as none', async () => {
+    const storedRow = {
+      id: VERSION_ID,
+      name: 'v1',
+      status: ModelStatus.Draft,
+      trainingStatus: null,
+      usageControl: ModelUsageControl.Download,
+      meta: null,
+      model: { id: MODEL_ID, userId: OWNER_ID, meta: null, availability: 'Public' },
+      monetization: null,
+    };
+    // Returns only the selected columns, so a column missing from the select reads as unset.
+    dbMock.dbWrite.modelVersion.findUniqueOrThrow.mockImplementation((async ({
+      select,
+    }: {
+      select: Record<string, unknown>;
+    }) => Object.fromEntries(Object.entries(storedRow).filter(([key]) => key in select))) as never);
+    const names = (entityChanges: ReturnType<typeof vi.fn>) =>
+      (entityChanges.mock.calls[0][0] as { field: string }[]).filter((row) => row.field === 'name');
+
+    const renamed = vi.fn().mockResolvedValue(undefined);
+    await upsertModelVersion({
+      id: VERSION_ID,
+      modelId: MODEL_ID,
+      name: 'v2',
+      actorUserId: MODERATOR_ID,
+      isModerator: true,
+      tracker: { entityChanges: renamed },
+    } as never);
+    const resaved = vi.fn().mockResolvedValue(undefined);
+    await upsertModelVersion({
+      id: VERSION_ID,
+      modelId: MODEL_ID,
+      name: 'v1',
+      actorUserId: OWNER_ID,
+      tracker: { entityChanges: resaved },
+    } as never);
+
+    expect(names(renamed)).toHaveLength(1);
+    expect(names(resaved)).toHaveLength(0);
+  });
+});
