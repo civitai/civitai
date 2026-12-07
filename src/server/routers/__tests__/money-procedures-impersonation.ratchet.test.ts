@@ -266,6 +266,7 @@ const MIXED_ROUTERS: { file: string; refused: string[] }[] = [
   { file: 'prize.router.ts', refused: ['claim'] },
   { file: 'referral.router.ts', refused: ['redeem'] },
   { file: 'user.router.ts', refused: ['deletePaymentMethod', 'enableTipalti'] },
+  { file: 'resource-load.router.ts', refused: ['submit'] },
 ];
 
 const EXCLUDED: { file: string; procedures: string[] }[] = [

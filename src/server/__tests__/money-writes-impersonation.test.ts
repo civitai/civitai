@@ -14,6 +14,7 @@ import { donationGoalRouter } from '~/server/routers/donation-goal.router';
 import { modelVersionRouter } from '~/server/routers/model-version.router';
 import { paddleRouter } from '~/server/routers/paddle.router';
 import { redeemableCodeRouter } from '~/server/routers/redeemableCode.router';
+import { resourceLoadRouter } from '~/server/routers/resource-load.router';
 import { stripeRouter } from '~/server/routers/stripe.router';
 import { subscriptionsRouter } from '~/server/routers/subscriptions.router';
 import { userPaymentConfigurationRouter } from '~/server/routers/user-payment-configuration.router';
@@ -47,6 +48,10 @@ const ctx = (impersonatedBy: number | null) =>
   } as never);
 
 type Call = (c: never) => Promise<unknown>;
+const withFeatures = (c: never, features: Record<string, boolean>) => {
+  const base = c as { features: Record<string, boolean> };
+  return { ...base, features: { ...base.features, ...features } } as never;
+};
 // `takesInput`: a direct call stops at input validation, after the refusal would have run.
 const sites: [string, Call, boolean][] = [
   [
@@ -134,6 +139,15 @@ const sites: [string, Call, boolean][] = [
   [
     'coinbase.createBuzzOrder',
     (c) => coinbaseRouter.createCaller(c).createBuzzOrder({} as never),
+    true,
+  ],
+  [
+    'resourceLoad.submit',
+    // Its flag guard is read from the request's own features only when this is set.
+    (c) =>
+      resourceLoadRouter
+        .createCaller(withFeatures(c, { resourceLoad: true, trpcFlagGuardPerRequest: true }))
+        .submit({} as never),
     true,
   ],
 ];

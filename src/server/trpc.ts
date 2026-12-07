@@ -172,8 +172,8 @@ export const rejectImpersonation = (message: string) =>
 
 /**
  * For a procedure that spends, moves, pays out or charges the user's money: an impersonated session
- * is refused. Put it straight after the base procedure; money-procedures-impersonation.ratchet.test.ts
- * lists every money procedure.
+ * is refused. Put it straight after the base procedure, and list the procedure in
+ * money-procedures-impersonation.ratchet.test.ts.
  */
 export const refuseImpersonatedMoney = rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING);
 
