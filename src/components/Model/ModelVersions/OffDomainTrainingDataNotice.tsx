@@ -9,5 +9,5 @@ export function OffDomainTrainingDataNotice({
   href: string;
 }) {
   if (!stub) return null;
-  return <OffDomainNotice noun="training data" href={href} testId="off-domain-training-data-notice" />;
+  return <OffDomainNotice noun="training data" href={href} testId="off-domain-training-data" />;
 }
