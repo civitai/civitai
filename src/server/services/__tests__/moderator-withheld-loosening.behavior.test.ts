@@ -806,6 +806,7 @@ describe('a moderator adding an image to a collection as accepted', () => {
   const bulk = (imageIds: number[], csamReview = false) =>
     bulkSaveItems({
       input: {
+        impersonatedBy: null,
         collectionId: COLLECTION,
         imageIds,
         userId: 1,

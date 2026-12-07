@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 
-
 const { unpublishModelHandler } = await import('~/server/controllers/model.controller');
 
 // Refunding early-access purchases debits the creator's own account, so an impersonated session
