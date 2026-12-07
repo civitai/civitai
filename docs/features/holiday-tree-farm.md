@@ -96,7 +96,16 @@ Each rung's cosmetic is found by its exact name, `source = 'Claim'` and
 `data.treeFarmMilestone = 'treefarm2026'`. The row must not have `data.event`: a string `data.event`
 makes a cosmetic an event decoration, which profiles hide and frames skip.
 
-To set the next target, a moderator calls `treeFarm.setMilestoneTarget` with
+When the job opens a rung, or finds one opened by hand, it sets the next rung's target from the
+shipping pace unless a target is already stored for it (`computeNextMilestoneTarget` in
+`milestone-pace.ts`): trees shipped over the last 48 hours as a daily pace, times the days left
+divided by the rungs not yet opened, added to the trees shipped. The result is at least 10 above the
+count, at most the previous target plus four times the previous gap, and rounded to the nearest 10,
+25, 50 or 100 by size. It goes through the same checks as a moderator's target, and is logged to
+Axiom as `tree-farm-target-auto-set` with every input and the result. Nothing is paced once the
+event has ended. The pacing knobs are named constants at the top of `milestone-pace.ts`.
+
+To set or replace the next target, a moderator calls `treeFarm.setMilestoneTarget` with
 `{ "rung": "<rung id>", "at": <trees> }`, for example through `/api/trpc` with a full-scope token. It
 refuses:
 

@@ -305,7 +305,8 @@ describe('only the next milestone leaves the server in full', () => {
 
   it('shows the next rung with no target until one is set', async () => {
     shipped(60);
-    await openReachedRungs(60, AFTER_START);
+    // Opened by hand, so the job has not paced the next rung yet.
+    await h.pg.query(`UPDATE "Cosmetic" SET "availableStart" = now() WHERE id = $1`, [idOf(0)]);
     const goal = await getTreeFarmGoal();
     expect(goal.milestones.map((m) => [m.id, m.at])).toEqual([
       [FIRST.id, 50],
@@ -330,6 +331,8 @@ describe('setTreeFarmMilestoneTarget', () => {
     );
     shipped(60);
     await openReachedRungs(60, AFTER_START);
+    // Opening paced the next rung; these start from a rung nobody has set.
+    await h.pg.query(`DELETE FROM "KeyValue"`);
   });
 
   it('sets the next rung, keeps the others, and answers with the revealed rungs only', async () => {
@@ -373,6 +376,63 @@ describe('setTreeFarmMilestoneTarget', () => {
 
     await set(SECOND.id, 60, true);
     expect(await openReachedRungs(60, AFTER_START)).toEqual([idOf(1)]);
+  });
+});
+
+// Decision (2026-12-07, Justin, "Build it, auto-set"): when a rung opens, the job sets the next
+// target from the shipping pace (milestone-pace.ts) unless one is already stored.
+describe('pacing the next target when a rung opens', () => {
+  const hoursIn = (hours: number) => new Date(START.getTime() + hours * 60 * 60 * 1000);
+  const NOW = hoursIn(72);
+  // 70 trees since the start, 60 of them inside the 48 h window: 30/day. The window decides
+  // (175); pace since the start (70 over 3 days) would give 150.
+  beforeEach(async () => {
+    await h.pg.query(`DELETE FROM "EventTree"`);
+    await h.pg.query(
+      `INSERT INTO "EventTree" (id, event, status, "imageId", "shippedAt")
+       SELECT g, $1, 'shipped', NULL, CASE WHEN g <= 10 THEN $2 ELSE $3 END::timestamp
+       FROM generate_series(1, 70) g`,
+      [EVENT, hoursIn(2).toISOString(), hoursIn(30).toISOString()]
+    );
+  });
+
+  it('writes the next target from the pace, and never replaces one already stored', async () => {
+    expect(await openReachedRungs(70, NOW)).toEqual([idOf(0)]);
+    expect(await storedTargets()).toEqual({ [SECOND.id]: 175 });
+    expect((await getTreeFarmGoal()).milestones.map((m) => [m.id, m.at])).toEqual([
+      [FIRST.id, 50],
+      [SECOND.id, 175],
+    ]);
+
+    // A moderator's target replaces the paced one, and later runs leave it alone.
+    await setTreeFarmMilestoneTarget({ rung: SECOND.id, at: 400, moderatorId: 9 });
+    expect(await openReachedRungs(70, NOW)).toEqual([]);
+    expect(await storedTargets()).toEqual({ [SECOND.id]: 400 });
+  });
+
+  it('keeps a target a moderator set before the rung before it opened', async () => {
+    await setTargets({ [SECOND.id]: 333 });
+    await openReachedRungs(70, NOW);
+    expect(await storedTargets()).toEqual({ [SECOND.id]: 333 });
+  });
+
+  it('paces only the rung after the last one opened, and nothing after the last rung', async () => {
+    await setTargets({ [FIRST.id]: 50, [SECOND.id]: 60 });
+    expect(await openReachedRungs(70, NOW)).toEqual([idOf(0), idOf(1)]);
+    // Capped at 60 + 4 * (60 - 50).
+    expect(await storedTargets()).toEqual({ [FIRST.id]: 50, [SECOND.id]: 60, [THIRD.id]: 100 });
+
+    await setTargets(TARGETS);
+    await openReachedRungs(10_000, NOW);
+    expect(await storedTargets()).toEqual(TARGETS);
+  });
+
+  it('paces the rung after one opened by hand, but not once the event has ended', async () => {
+    await h.pg.query(`UPDATE "Cosmetic" SET "availableStart" = now() WHERE id = $1`, [idOf(0)]);
+    await openReachedRungs(70, ENDS_AT);
+    expect(await storedTargets()).toBeNull();
+    await openReachedRungs(70, NOW);
+    expect(await storedTargets()).toEqual({ [SECOND.id]: 175 });
   });
 });
 
