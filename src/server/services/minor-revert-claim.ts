@@ -50,3 +50,26 @@ export async function holdMinorRevertClaim(
   `;
   return held > 0;
 }
+
+export const REVERT_CLAIM_HEARTBEAT_MS = 60_000;
+
+/**
+ * Renews the claim every minute until stopped. A renewal that finds the claim gone stops: the claim
+ * cannot come back, so the revert's own checks before each write refuse from then on.
+ */
+export function heartbeatMinorRevertClaim(
+  client: Pick<typeof dbWrite, '$executeRaw'>,
+  modelId: number,
+  token: string
+) {
+  const timer = setInterval(() => {
+    holdMinorRevertClaim(client, modelId, token).then(
+      (held) => {
+        if (!held) clearInterval(timer);
+      },
+      // A failed renewal is retried on the next beat; the claim still has its expiry window.
+      () => undefined
+    );
+  }, REVERT_CLAIM_HEARTBEAT_MS);
+  return () => clearInterval(timer);
+}

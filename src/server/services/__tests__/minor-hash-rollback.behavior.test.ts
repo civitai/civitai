@@ -584,6 +584,50 @@ describe('a moderator revert of a minor flag', () => {
     expect(await setMinorRows()).toBe(1);
   });
 
+  it('🔴 keeps its claim through a fan-out longer than the expiry, refusing a confirm mid-way', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      await seed({ snapshot: { ...mature, prevMinor: false } });
+      const claimAge = async () =>
+        (
+          await holder.db.query<{ age: number }>(
+            `SELECT extract(epoch FROM now() - (meta->'minorFlagSnapshot'->'revertClaim'->>'at')::timestamptz)
+               AS age FROM "Model" WHERE id = $1`,
+            [MODEL_ID]
+          )
+        ).rows[0].age;
+      let confirmed: unknown;
+      const unset = mockSetModelMinor.getMockImplementation()!;
+      mockSetModelMinor.mockImplementationOnce(async (args: { id: number }) => {
+        // Six minutes of fan-out, one minute at a time: the claim ages a minute, then a beat is due.
+        for (let minute = 0; minute < 6; minute++) {
+          await holder.db.query(
+            `UPDATE "Model" SET meta = jsonb_set(meta, '{minorFlagSnapshot,revertClaim,at}',
+               to_jsonb((meta->'minorFlagSnapshot'->'revertClaim'->>'at')::timestamptz
+                 - interval '1 minute')) WHERE id = $1`,
+            [MODEL_ID]
+          );
+          await vi.advanceTimersByTimeAsync(60_000);
+          for (let i = 0; i < 50 && (await claimAge()) > 30; i++)
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        confirmed = await confirm().then(
+          () => 'confirmed',
+          (e: { code?: string }) => e.code
+        );
+        return unset(args);
+      });
+
+      expect(
+        await revertMinorHashAutoFlag({ modelId: MODEL_ID, userId: MODERATOR_ID })
+      ).toMatchObject({ rolledBack: 1 });
+      expect(confirmed).toBe('BAD_REQUEST');
+      expect(await setMinorRows()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('lets a moderator confirm right after a revert that failed to write', async () => {
     await seed({ snapshot: { ...mature, prevMinor: false } });
     mockSetModelMinor.mockRejectedValueOnce(new Error('write failed'));

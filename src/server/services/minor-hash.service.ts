@@ -18,6 +18,7 @@ import {
 } from '~/server/services/model.service';
 import { trackModActivity } from '~/server/services/moderator.service';
 import {
+  heartbeatMinorRevertClaim,
   holdMinorRevertClaim,
   liveRevertClaimPredicate,
   refuseWhileMinorRevertLive,
@@ -778,6 +779,8 @@ export async function revertMinorHashAutoFlag({
       if (since) return refuse(since);
     }
   }
+  // setModelMinor's fan-out can outlast the claim's expiry, so it is renewed for as long as this runs.
+  const stopHeartbeat = claim ? heartbeatMinorRevertClaim(dbWrite, modelId, claim) : undefined;
   try {
     return await revertClaimed({
       modelId,
@@ -789,6 +792,7 @@ export async function revertMinorHashAutoFlag({
       claim,
     });
   } finally {
+    stopHeartbeat?.();
     if (claim) await releaseMinorRevertClaim(modelId, claim);
   }
 }
@@ -1394,13 +1398,12 @@ export async function rollbackMinorHashAutoFlags({
         return;
       }
 
+      if (revertClaim && !(await holdMinorRevertClaim(dbWrite, row.modelId, revertClaim)))
+        throw new Error(REVERT_CLAIM_LOST);
       // Reuses setModelMinor's own machinery (search index, caches, image
       // propagation) instead of hand-rolling the unset — it also clears every
       // image's `minor`, including ones legitimately minor beforehand, which is
       // why prevMinorImageIds gets re-marked afterward.
-      // Renewed, so the claim outlives this write and the restore below.
-      if (revertClaim && !(await holdMinorRevertClaim(dbWrite, row.modelId, revertClaim)))
-        throw new Error(REVERT_CLAIM_LOST);
       await setModelMinor({
         id: row.modelId,
         minor: false,
