@@ -159,11 +159,16 @@ afterAll(() => {
   vi.useRealTimers();
 });
 
-/** A Prisma `$queryRaw` call's text and values: a `Prisma.sql` object, or a tagged template. */
+/**
+ * A Prisma `$queryRaw` call's Postgres text (`$1` placeholders) and values: a `Prisma.sql` object
+ * (its `.text`; `.sql` holds `?` placeholders), or a tagged template.
+ */
 function prismaQuery(args: unknown[]): { sql: string; values: unknown[] } {
   const [first, ...rest] = args;
-  if (first && typeof first === 'object' && 'sql' in first && 'values' in first)
-    return first as { sql: string; values: unknown[] };
+  if (first && typeof first === 'object' && 'text' in first && 'values' in first) {
+    const q = first as { text: string; values: unknown[] };
+    return { sql: q.text, values: q.values };
+  }
   const strings = first as readonly string[];
   return {
     sql: strings.reduce((acc, piece, i) => acc + (i ? `$${i}` : '') + piece, ''),
