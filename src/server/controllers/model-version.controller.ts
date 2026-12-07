@@ -291,7 +291,8 @@ const loadModelVersion = async ({
         },
         files: withFiles
           ? {
-              select: modelFileSelect,
+              // Manage Files labels a purged row: its bytes are gone, so its download would 404.
+              select: { ...modelFileSelect, dataPurged: true },
               where: { replacedAt: null, deletedAt: ctx.user?.isModerator ? undefined : null },
             }
           : false,
@@ -521,7 +522,11 @@ const loadModelVersion = async ({
         : version.files?.filter(
             (file) => file.visibility === 'Public' || file.type === 'Training Data'
           )) as unknown as Array<
-        Omit<ModelFileModel, 'metadata'> & { metadata: FileMetadata; downloadName?: string }
+        Omit<ModelFileModel, 'metadata'> & {
+          metadata: FileMetadata;
+          downloadName?: string;
+          dataPurged?: boolean;
+        }
       >,
       settings: version.settings as RecommendedSettingsSchema | undefined,
       recommendedResources: generationResources,
