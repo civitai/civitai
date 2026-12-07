@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import fs from 'fs';
+import path from 'path';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -61,5 +63,12 @@ describe('useVisitPinnedLastViewed', () => {
   it('reads the live value when no shop page is open', () => {
     mount('creator-shop-item', OLD);
     expect(seen.get('creator-shop-item')).toEqual(OLD);
+  });
+});
+
+describe('the shop page', () => {
+  it('starts the visit, so the pin exists for its items', () => {
+    const page = fs.readFileSync(path.resolve(__dirname, '../../../pages/shop/index.tsx'), 'utf-8');
+    expect(page).toMatch(/=\s*useShopLastViewed\(\{\s*startsVisit:\s*true\s*\}\)/);
   });
 });
