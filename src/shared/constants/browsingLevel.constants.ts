@@ -297,18 +297,20 @@ export function heldGalleryLevel(
 }
 
 /**
- * The gallery level a save stores. A save that lifts SFW-only drops a stored PG/PG-13 level: that cap
- * was the flag's, and kept it goes on hiding R and X. Not on a POI model, whose stored level is its
- * only gallery cap, nor on a minor lift, which leaves the gallery level to moderation.
+ * The gallery level a save stores. Lifting an unlocked SFW-only drops a stored PG/PG-13 level: that
+ * cap was the flag's, and kept it goes on hiding R and X. A locked SFW-only is a moderator's ruling,
+ * and the level it capped may have been the owner's own, so its lift leaves the level to moderation,
+ * as a minor lift does. Never on a POI model, whose stored level is its only gallery cap.
  */
 export function savedGalleryLevel(
   stored: number | undefined,
-  before: { minor: boolean; sfwOnly: boolean } | null | undefined,
+  before: { minor: boolean; sfwOnly: boolean; lockedProperties?: string[] } | null | undefined,
   after: { minor?: boolean; sfwOnly?: boolean; poi?: boolean }
 ) {
   if (after.minor || after.sfwOnly)
     return modelBrowsingLevelLimit({ minor: !!after.minor, sfwOnly: !!after.sfwOnly });
-  const liftedSfwOnly = before?.sfwOnly && !before.minor && !after.poi;
+  const liftedSfwOnly =
+    before?.sfwOnly && !before.minor && !before.lockedProperties?.includes('sfwOnly') && !after.poi;
   if (liftedSfwOnly && stored === sfwBrowsingLevelsFlag) return undefined;
   return stored;
 }
