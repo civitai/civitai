@@ -23,7 +23,7 @@ const nodeNotFoundBody = `{"error":{"json":{"message":"Could not find entity","c
 
 // visibilityParity serves one visibility request through the public route with the sampler at rate 1,
 // against node, and returns the registry once the replay has finished.
-func visibilityParity(t *testing.T, node http.Handler, setup func(*Server)) (*prometheus.Registry, *httptest.ResponseRecorder) {
+func visibilityParity(t *testing.T, node http.Handler, setup func(*Server)) *prometheus.Registry {
 	t.Helper()
 	reg := prometheus.NewRegistry()
 	fn := func(context.Context, *http.Request) (*computed, error) {
@@ -44,7 +44,7 @@ func visibilityParity(t *testing.T, node http.Handler, setup func(*Server)) (*pr
 	if w.Code != http.StatusOK || w.Body.String() != `{"result":{"data":`+visibilityAnswer+`}}` || fb.calls != 0 {
 		t.Fatalf("served code=%d body=%q proxied=%d, want Go's answer", w.Code, w.Body.String(), fb.calls)
 	}
-	return reg, w
+	return reg
 }
 
 func TestServeParityRemixVisibilityComparesServedAnswers(t *testing.T) {
@@ -56,7 +56,7 @@ func TestServeParityRemixVisibilityComparesServedAnswers(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			node := nodeAnswering(tc.nodeEnv)
-			reg, _ := visibilityParity(t, node, nil)
+			reg := visibilityParity(t, node, nil)
 			if n := node.callCount(); n != 1 {
 				t.Fatalf("replays = %d, want 1", n)
 			}
@@ -77,7 +77,7 @@ func TestServeParityRemixVisibilityComparesServedAnswers(t *testing.T) {
 // an outcome and as a comparison result, and nothing else.
 func TestServeParityRemixVisibilityNodeNotFound(t *testing.T) {
 	node := &nodeStub{status: http.StatusNotFound, body: nodeNotFoundBody}
-	reg, _ := visibilityParity(t, node, nil)
+	reg := visibilityParity(t, node, nil)
 	if n := node.callCount(); n != 1 {
 		t.Fatalf("replays = %d, want 1", n)
 	}
@@ -101,7 +101,7 @@ func TestServeParityRemixVisibilityNodeNotFound(t *testing.T) {
 func TestServeParityRemixVisibilityOther404(t *testing.T) {
 	for _, body := range []string{`<html>not here</html>`, `{"error":{"json":{"data":{"code":"BAD_REQUEST"}}}}`} {
 		node := &nodeStub{status: http.StatusNotFound, body: body}
-		reg, _ := visibilityParity(t, node, nil)
+		reg := visibilityParity(t, node, nil)
 		if v := parityOutcome(t, reg, EndpointRemixVisibility, "upstream_status"); v != 1 {
 			t.Fatalf("%s: serve_parity{upstream_status} = %v, want 1", body, v)
 		}
@@ -114,7 +114,7 @@ func TestServeParityRemixVisibilityOther404(t *testing.T) {
 // The sampler's budget holds for this route too: a pod near its serve cap skips the replay.
 func TestServeParityRemixVisibilityBulkheadSkip(t *testing.T) {
 	node := nodeAnswering(visibilityAnswer)
-	reg, _ := visibilityParity(t, node, func(s *Server) { s.MaxInFlight = 24; s.inFlight.Store(18) })
+	reg := visibilityParity(t, node, func(s *Server) { s.MaxInFlight = 24; s.inFlight.Store(18) })
 	if n := node.callCount(); n != 0 {
 		t.Fatalf("replays = %d, want 0", n)
 	}
@@ -152,7 +152,7 @@ func TestServeParityRemixVisibilitySeeded(t *testing.T) {
 }
 
 // Another route's NOT_FOUND to a replay stays upstream_status (node_not_found is the visibility
-// route's).
+// route's). An invariant guard of the scope, not regression coverage: it passed before the change too.
 func TestServeParityNodeNotFoundOnlyOnRemixVisibility(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	s, _ := paritySrv(reg, served(nil), &nodeStub{status: http.StatusNotFound, body: nodeNotFoundBody})

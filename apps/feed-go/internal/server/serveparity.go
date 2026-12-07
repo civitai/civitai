@@ -64,6 +64,8 @@ const ParityReplayHeader = "X-Feed-Go-Parity-Replay"
 // placement.getRemixGalleryVisibility (EndpointRemixVisibility) has no Node shadow at all, so its
 // replays are the only evidence that a served answer is Node's; the one that matters most is a host
 // Node refuses (the router's host check, NOT_FOUND) that Go served, counted apart as ParityNodeNotFound.
+// If its Node implementation is ever deleted, take it out of this list as `[id]` and site search were:
+// tRPC answers a procedure it does not have with a 404 NOT_FOUND too, which would read as node_not_found.
 var ParityEndpoints = []string{EndpointAsPosts, EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1Images, EndpointRemixVisibility}
 
 // Outcomes of feed_go_serve_parity_total. Every sampled served request ends in exactly one.
