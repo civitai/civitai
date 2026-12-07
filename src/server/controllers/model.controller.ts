@@ -193,6 +193,7 @@ import {
   closeAppealsOnDeletedModel,
 } from '~/server/services/report.service';
 import { trackModActivity } from '~/server/services/moderator.service';
+import { recordModelRepublish } from '~/server/services/model-mod-activity';
 import { latestModelAppealOfKind } from '~/server/services/lock-review.service';
 import { getHighestTierSubscription } from '~/server/services/subscriptions.service';
 import { getCategoryTags, getCreationBlockedTags } from '~/server/services/system-cache';
@@ -1125,6 +1126,15 @@ export const publishModelHandler = async ({
     });
     // Held for review: not published, so no publish side effects below.
     if (updatedModel.status === ModelStatus.UnpublishedViolation) return updatedModel;
+
+    await recordModelRepublish({
+      modelId: input.id,
+      actorId: ctx.user.id,
+      isModerator,
+      // A future publish date leaves it Scheduled: not live yet, so not a republish.
+      republishing: republishing && updatedModel.status === ModelStatus.Published,
+      priorMeta: modelMeta,
+    }).catch(handleLogError);
 
     await queueModelEarlyAccessReindex({ id: updatedModel.id }).catch((e) => {
       console.error('Unable to update model early access deadline');

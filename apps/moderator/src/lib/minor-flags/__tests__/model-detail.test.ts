@@ -47,6 +47,8 @@ describe('ratingText', () => {
   it('labels the level and says when it is locked', () => {
     expect(ratingText(4, true)).toBe('R, locked');
     expect(ratingText(2, false)).toBe('PG-13');
+    // A mature model's stored level carries the Blocked bit; it is not a block.
+    expect(ratingText(60, false)).toBe('XXX');
   });
 });
 

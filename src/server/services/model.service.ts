@@ -259,6 +259,7 @@ import {
 } from '~/server/services/model-version.service';
 import { availabilityToRestoreAfterPublish } from '~/server/services/model-version-availability';
 import { trackModActivity } from '~/server/services/moderator.service';
+import { recordModelUnpublish } from '~/server/services/model-mod-activity';
 import { getHighestTierSubscription } from '~/server/services/subscriptions.service';
 import { getCategoryTags } from '~/server/services/system-cache';
 import {
@@ -5909,6 +5910,8 @@ export const unpublishModelById = async ({
     }
   }
 
+  // Set in the transaction: a preserved take-down changes nothing, so it is not a new moderation action.
+  let preservedModStatus = false;
   const model = await dbWrite.$transaction(
     async (tx) => {
       // 🔴 Never write a moderator's verdict down. A reasonless unpublish — every owner-initiated
@@ -5933,6 +5936,7 @@ export const unpublishModelById = async ({
       // clearing it lets an owner republish a soft-deleted model.
       const preserveModStatus =
         !reason && constants.modPublishOnlyStatuses.includes(existing.status);
+      preservedModStatus = preserveModStatus;
 
       const stored =
         existing.meta && typeof existing.meta === 'object' && !Array.isArray(existing.meta)
@@ -6042,6 +6046,23 @@ export const unpublishModelById = async ({
     },
     { timeout: 30000, maxWait: 10000 }
   );
+
+  // After the commit: a failed audit insert must not roll back a take-down.
+  if (!preservedModStatus)
+    await recordModelUnpublish({
+      modelId: id,
+      ownerId: model.userId,
+      actorId: userId,
+      isModerator,
+      reason,
+    }).catch((error) =>
+      logToAxiom({
+        type: 'error',
+        name: 'model-unpublish-track-activity',
+        message: `Failed to track mod activity for model ${id}`,
+        error,
+      })
+    );
 
   // Flag replica-lag and refresh feed-side caches so the unpublished model
   // disappears from feeds and the model page reflects the new status without
