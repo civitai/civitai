@@ -243,7 +243,11 @@ export async function runLab(
     if (unfetchable.has(p.label)) scores.push({ ...base, state: 'unfetchable' });
     else if (result?.vector) {
       const { chips, flag } = scoreHeads(heads, result.vector);
-      if (flag) await flagRun(db, result.runId, result.sha256);
+      // A failed flag write must not change what the moderator sees, or a 500 tells them it flagged.
+      if (flag)
+        await flagRun(db, result.runId, result.sha256).catch((e) =>
+          console.error('[v3-lab] flag write failed', result.runId, e)
+        );
       const ctx = p.imageId === null ? null : context.get(p.imageId) ?? null;
       scores.push({ ...base, state: 'scored', chips, context: ctx });
     } else scores.push({ ...base, state: result ? 'failed' : 'skipped' });

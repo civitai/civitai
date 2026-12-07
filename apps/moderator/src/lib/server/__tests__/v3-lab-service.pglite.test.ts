@@ -699,6 +699,31 @@ describe('heads as chips', () => {
     ]);
   });
 
+  it('still shows a flagged batch when the flag write fails', async () => {
+    setHeads(MATURE, MINOR_HEAD);
+    await labPg.exec(`
+      CREATE FUNCTION v3_lab_flag_fail() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'lab db down'; END $$;
+      CREATE TRIGGER v3_lab_flag_fail BEFORE UPDATE ON v3_lab_run
+        FOR EACH ROW WHEN (NEW.csam_class_flag) EXECUTE FUNCTION v3_lab_flag_fail();`);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const result = await run([1]);
+      expect(result.ok && result.scores.map((s) => s.state)).toEqual(['scored']);
+      expect(await flags()).toEqual([{ f: false, h: null }]);
+      expect(errors).toHaveBeenCalledWith(
+        '[v3-lab] flag write failed',
+        expect.anything(),
+        expect.anything()
+      );
+    } finally {
+      errors.mockRestore();
+      await labPg.exec(
+        'DROP TRIGGER v3_lab_flag_fail ON v3_lab_run; DROP FUNCTION v3_lab_flag_fail();'
+      );
+    }
+  });
+
   it('flags a mature and minor reading, keeps a link hash, and withholds the minor chip', async () => {
     setHeads(MATURE, MINOR_HEAD);
     const result = await run([1, 'https://img.example.org/a.png']);
@@ -845,6 +870,8 @@ describe('getDisagreements', () => {
       { ref: `age@${SHA}`, surfaces: ['uploads'] },
       { ref: `style@${SHA}`, surfaces: ['uploads'] },
       { ref: 'other@000000000000', surfaces: ['uploads'] },
+      // Decision (Mod Lead, M1): only the configured sha of a head is browsable, never an older one.
+      { ref: 'rating@000000000000/uploads', surfaces: ['uploads'] },
       { ref: `rating@${SHA}`, surfaces: ['uploads'] },
     ] as never;
     expect(await getBrowseOptions({ days: 14, ref: '', surface: '' })).toMatchObject({
@@ -860,7 +887,12 @@ describe('getDisagreements', () => {
       hiddenOnly: true,
     });
     h.producerRefs = hidden;
-    for (const ref of [`age@${SHA}`, `style@${SHA}`, 'other@000000000000']) {
+    for (const ref of [
+      `age@${SHA}`,
+      `style@${SHA}`,
+      'other@000000000000',
+      'rating@000000000000/uploads',
+    ]) {
       expect((await getDisagreements(USER, { ...filters, ref })).rows).toEqual([]);
       expect(await getDaily({ ...filters, ref })).toEqual([]);
       expect(await getAgreement({ ...filters, ref })).toEqual([]);

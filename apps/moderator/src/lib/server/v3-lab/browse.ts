@@ -26,10 +26,12 @@ const WINDOW = `subjectType = 'image' AND startsWith(question, 'v3.')
   AND createdAt > now() - toIntervalDay({days:UInt32})`;
 
 /** 🔴 Whether a head's predictions may be browsed: a configured head that `headShown` allows, as
- *  `scoreHeads` does. `ref` is `<head>@<sha>[/<surface>]`. */
+ *  `scoreHeads` does, at its configured sha (an older sha may have had another role).
+ *  `ref` is `<head>@<sha>[/<surface>]`. */
 const browsable = (ref: string) => {
-  const name = ref.split('@')[0];
-  return loadLabHeads().some((h) => h.name === name && headShown(h));
+  const [name, rest = ''] = ref.split('@');
+  const sha = rest.split('/')[0];
+  return loadLabHeads().some((h) => h.name === name && h.sha === sha && headShown(h));
 };
 
 /**
