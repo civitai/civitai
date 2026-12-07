@@ -263,6 +263,25 @@ func TestServePersonalLeadPage1Budget(t *testing.T) {
 	}
 }
 
+// A request that ends mid-compute is observed as canceled, timed to the end of the request.
+func TestServePersonalLeadPage1CanceledObserved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		src := leadSources()
+		src.delay = 100 * time.Millisecond
+		e, _ := page1Env(src, []testRow{{id: 3, owner: 9, cursor: "7|3"}})
+		var observed []string
+		e.deps.ObservePersonalLeadCompute = func(o string, took time.Duration) { observed = append(observed, o+" "+took.String()) }
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		if _, err := Serve(ctx, e.deps, Request{Input: leadPage1Input(), Viewer: &Viewer{ID: leadViewerID}, PersonalLeadFirstPage: true}); err == nil {
+			t.Fatal("Serve answered a cancelled request")
+		}
+		if want := []string{"canceled 50ms"}; !reflect.DeepEqual(observed, want) {
+			t.Fatalf("compute observed %v, want %v", observed, want)
+		}
+	})
+}
+
 // What hands page 1 back, before any page query and with nothing written: a stale or missing
 // candidate list, a hidden-preferences miss, a failed read, an unreadable or undecodable per-viewer
 // entry, and an unconfigured compute.
