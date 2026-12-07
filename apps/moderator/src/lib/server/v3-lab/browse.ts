@@ -12,7 +12,7 @@ import {
 } from '$lib/v3-lab';
 import type { RoleUser } from '../access';
 import { csamRefused } from './csam-refusal';
-import { V3_TABLE, loadLabHeads } from './head';
+import { V3_TABLE, headShown, loadLabHeads } from './head';
 
 type Query = { query: string; query_params: Record<string, unknown> };
 type Scoped = Pick<Browse, 'days' | 'surface'> & { ref: string };
@@ -25,13 +25,11 @@ async function run({ query, query_params }: Query): Promise<Record<string, unkno
 const WINDOW = `subjectType = 'image' AND startsWith(question, 'v3.')
   AND createdAt > now() - toIntervalDay({days:UInt32})`;
 
-/**
- * 🔴 Whether a head's predictions may be browsed: only a head configured here, and never one in the
- * `minor` role, whose readings `scoreHeads` withholds too. `ref` is `<head>@<sha>[/<surface>]`.
- */
+/** 🔴 Whether a head's predictions may be browsed: a configured head that `headShown` allows, as
+ *  `scoreHeads` does. `ref` is `<head>@<sha>[/<surface>]`. */
 const browsable = (ref: string) => {
   const name = ref.split('@')[0];
-  return loadLabHeads().some((h) => h.name === name && h.flag?.role !== 'minor');
+  return loadLabHeads().some((h) => h.name === name && headShown(h));
 };
 
 /**

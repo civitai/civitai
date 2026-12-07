@@ -128,7 +128,7 @@ vi.mock('@civitai/orchestration-client', () => ({
 const W = [...Array.from({ length: D }, (_, i) => (i === 0 ? 4 : 0)), 0, ...Array(D + 1).fill(0)];
 const HEAD = { classes: ['a', 'b'], dimensions: D, W };
 const SHA = ratingHeadSha(parseRatingHead(HEAD));
-const RATING = { name: 'rating', question: 'v3.rating', status: 'live', head: HEAD };
+const RATING = { name: 'rating', question: 'v3.rating', status: 'live', role: 'none', head: HEAD };
 const HEADS_JSON = JSON.stringify([RATING]);
 
 const { runLab } = await import('../v3-lab/service');
@@ -158,13 +158,19 @@ const MAIN_DDL = `
 CREATE TABLE "Image" (
   id INTEGER PRIMARY KEY, url TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'image',
   "nsfwLevel" INTEGER NOT NULL DEFAULT 1, "nsfwLevelLocked" BOOLEAN NOT NULL DEFAULT false, "nsfwAxes" INTEGER,
-  "userId" INTEGER NOT NULL DEFAULT 1, "needsReview" TEXT, "blockedFor" TEXT
+  "userId" INTEGER NOT NULL DEFAULT 1, "needsReview" TEXT, "blockedFor" TEXT, "pHash" BIGINT
 );
 CREATE TABLE "CsamReport" (
-  id SERIAL PRIMARY KEY, "userId" INTEGER, details JSONB NOT NULL DEFAULT '{}', images JSONB NOT NULL DEFAULT '[]'
+  id SERIAL PRIMARY KEY, "userId" INTEGER, details JSONB NOT NULL DEFAULT '{}', images JSONB NOT NULL DEFAULT '[]',
+  "reportSentAt" TIMESTAMP
 );
+CREATE TABLE "User" (id INTEGER PRIMARY KEY, "deletedAt" TIMESTAMP);
+CREATE TABLE "BlockedImage" (hash BIGINT, reason TEXT);
+CREATE TABLE "ScanLabelItem" (id INTEGER PRIMARY KEY, "imageId" INTEGER);
+CREATE TABLE "ScanLabelVote" ("itemId" INTEGER, reason TEXT);
 CREATE TABLE "ImageCdnModeratorDelete" (
-  id SERIAL PRIMARY KEY, url TEXT NOT NULL, "imageId" INTEGER NOT NULL, "csamReview" BOOLEAN NOT NULL DEFAULT false
+  id SERIAL PRIMARY KEY, url TEXT NOT NULL, "imageId" INTEGER NOT NULL, "csamReview" BOOLEAN NOT NULL DEFAULT false,
+  "userId" INTEGER
 );
 CREATE TABLE "KnightsQueueItem" (
   id SERIAL PRIMARY KEY, "imageId" INTEGER NOT NULL, "questionKey" TEXT NOT NULL,
@@ -190,7 +196,7 @@ beforeEach(async () => {
   process.env.V3_LAB_HEADS_JSON = HEADS_JSON;
   applyGrants({});
   await mainPg.exec(
-    `TRUNCATE "Image", "KnightsQueueItem", "CsamReport", "ImageCdnModeratorDelete"`
+    `TRUNCATE "Image", "KnightsQueueItem", "CsamReport", "ImageCdnModeratorDelete", "User", "BlockedImage", "ScanLabelItem", "ScanLabelVote"`
   );
   await mainPg.exec(
     `INSERT INTO "Image" (id, url) VALUES (1, 'key-1.png'), (2, 'key-2.png'), (3, 'key-3.png')`
@@ -516,10 +522,34 @@ describe('the CSAM refusal (P4)', () => {
       'sharing its stored file with a row in CSAM review',
       `INSERT INTO "Image" (id, url, "needsReview") VALUES (9, 'key-1.png', 'csam')`,
     ],
-  ])('refuses an image %s, and never sends it', async (_, arrange) => {
+    // Only the moderator-withheld leg reads a CSAM hash block.
+    [
+      'withheld from the moderator views',
+      `UPDATE "Image" SET "pHash" = 42 WHERE id = 1; INSERT INTO "BlockedImage" VALUES (42, 'CSAM')`,
+    ],
+    [
+      'whose owner is deleted',
+      `UPDATE "Image" SET "userId" = 5 WHERE id = 1; INSERT INTO "User" VALUES (5, now()), (1, NULL)`,
+    ],
+  ])('refuses an image %s, never sends it, and still scores a clean one', async (_, arrange) => {
     await mainPg.exec(arrange);
-    expect(await run([1])).toMatchObject({ ok: true, scores: [], refused: ['1'] });
-    expect(h.submits).toHaveLength(0);
+    expect(await run([1, 2])).toMatchObject({
+      ok: true,
+      scores: [{ imageId: 2, state: 'scored' }],
+      refused: ['1'],
+    });
+    expect(h.submits).toHaveLength(1);
+  });
+
+  // Decision (Mod Lead): the CSAM review grant lifts the CSAM legs only. A deleted owner's image is
+  // never served, to anyone.
+  it("refuses a deleted owner's image to a holder of the CSAM review grant too", async () => {
+    applyGrants({ '/images/csam': ['moderator:senior'] });
+    await mainPg.exec(
+      `UPDATE "Image" SET "userId" = 5 WHERE id = 1; INSERT INTO "User" VALUES (5, now())`
+    );
+    const reviewer = { id: MODERATOR, roles: ['moderator:senior'] };
+    expect(await run([1], reviewer)).toMatchObject({ refused: ['1'], scores: [] });
   });
 
   // Decision (Mod Lead): item-level only. An owner named on a CsamReport does not refuse their other,
@@ -581,10 +611,25 @@ describe('heads as chips', () => {
   };
   const setHeads = (...heads: unknown[]) => (process.env.V3_LAB_HEADS_JSON = JSON.stringify(heads));
 
+  // Decision (Mod Lead): fail closed. A head shows only when its config says `mature` or `none`; one
+  // with no role is withheld as if it were `minor`. Do not default a missing role to shown.
+  it('withholds a live head with no role, and shows a none head', async () => {
+    const { role: _role, ...unroled } = { ...RATING, name: 'style' };
+    setHeads(RATING, unroled);
+    const result = await run([1]);
+    if (!result.ok) throw new Error(result.reason);
+    const [score] = result.scores;
+    if (score.state !== 'scored') throw new Error(score.state);
+    expect(score.chips.map((c) => [c.name, c.withheld, c.probs === null])).toEqual([
+      ['rating', false, false],
+      ['style', true, true],
+    ]);
+  });
+
   it('scores every live head from one embedding and lists a pending head unscored', async () => {
     setHeads(
       RATING,
-      { name: 'rating-next', question: 'v3.rating', status: 'live', head: FLIPPED },
+      { name: 'rating-next', question: 'v3.rating', status: 'live', role: 'none', head: FLIPPED },
       { name: 'minor-scan', question: 'v3.minor', status: 'pending', head: FLIPPED }
     );
     const result = await run([1]);
@@ -614,13 +659,14 @@ describe('heads as chips', () => {
     await expect(run([1])).rejects.toThrow('V3_LAB_HEADS_JSON is malformed');
   });
 
-  const MATURE = { ...RATING, flag: { role: 'mature', classes: ['a'] } };
+  const MATURE = { ...RATING, role: 'mature', flag: { classes: ['a'] } };
   const MINOR_HEAD = {
     name: 'minor-scan',
     question: 'v3.minor',
     status: 'live',
     head: HEAD,
-    flag: { role: 'minor', classes: ['a'] },
+    role: 'minor',
+    flag: { classes: ['a'] },
   };
   const flags = async () =>
     (
@@ -776,11 +822,13 @@ describe('getDisagreements', () => {
   const filters = { days: 14, ref: `rating@${SHA}`, surface: '', page: 1 };
 
   // 🔴 The minor head's readings are withheld in the run view, so browse must not show them either.
-  it('browses only configured heads, never one in the minor role', async () => {
-    const MINOR = { ...RATING, name: 'age', flag: { role: 'minor', classes: ['a'] } };
-    process.env.V3_LAB_HEADS_JSON = JSON.stringify([RATING, MINOR]);
+  it('browses only configured heads, never one in the minor role or with no role', async () => {
+    const MINOR = { ...RATING, name: 'age', role: 'minor', flag: { classes: ['a'] } };
+    const { role: _role, ...UNROLED } = { ...RATING, name: 'style' };
+    process.env.V3_LAB_HEADS_JSON = JSON.stringify([RATING, MINOR, UNROLED]);
     h.producerRefs = [
       { ref: `age@${SHA}`, surfaces: ['uploads'] },
+      { ref: `style@${SHA}`, surfaces: ['uploads'] },
       { ref: 'other@000000000000', surfaces: ['uploads'] },
       { ref: `rating@${SHA}`, surfaces: ['uploads'] },
     ] as never;
@@ -788,7 +836,7 @@ describe('getDisagreements', () => {
       `rating@${SHA}`,
     ]);
     h.listRows = [row('1')];
-    for (const ref of [`age@${SHA}`, 'other@000000000000']) {
+    for (const ref of [`age@${SHA}`, `style@${SHA}`, 'other@000000000000']) {
       expect((await getDisagreements(USER, { ...filters, ref })).rows).toEqual([]);
       expect(await getDaily({ ...filters, ref })).toEqual([]);
       expect(await getAgreement({ ...filters, ref })).toEqual([]);

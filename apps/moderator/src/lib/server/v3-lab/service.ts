@@ -15,7 +15,7 @@ import {
 } from '$lib/v3-lab';
 import { readLabContext } from './context';
 import { csamRefused } from './csam-refusal';
-import { loadLabHeads, producerHeadSha, type LabHead } from './head';
+import { headShown, loadLabHeads, producerHeadSha, type LabHead } from './head';
 import {
   flagRun,
   isTripped,
@@ -80,12 +80,12 @@ export function scoreHeads(heads: LabHead[], vector: number[]) {
   for (const h of heads)
     if (h.status === 'live') tops.set(h, h.head.classes[argmax(scoreRatingHead(h.head, vector))]);
   const reads = (role: 'mature' | 'minor') =>
-    [...tops].some(([h, top]) => h.flag?.role === role && h.flag.classes.includes(top));
+    [...tops].some(([h, top]) => h.role === role && !!h.flagClasses?.includes(top));
   const flag = reads('mature') && reads('minor');
   const chips: LabChip[] = heads.map((h) => {
     // 🔴 While the flag has no alert path, no minor chip is shown at all: one withheld only on a
     // flagged reading would itself say the flag fired.
-    const withheld = h.status === 'live' && h.flag?.role === 'minor';
+    const withheld = h.status === 'live' && !headShown(h);
     if (h.status !== 'live' || withheld) return { name: h.name, probs: null, top: null, withheld };
     const probs = scoreRatingHead(h.head, vector);
     return {

@@ -8,9 +8,10 @@ export const V3_TABLE = 'v3ShadowPredictions';
 const NAME = /^[a-z0-9][a-z0-9.-]{0,39}$/;
 
 /**
- * One head the Lab scores with. `pending` heads are listed but never scored. `flag` names the classes
- * that count toward `csamClassFlag`: the flag is set when a live `mature` head and a live `minor`
- * head both read one of their flag classes as the top class. The class names are private config.
+ * One head the Lab scores with. `pending` heads are listed but never scored. `flagClasses` (a `mature`
+ * or `minor` head only) names the classes that count toward `csamClassFlag`: the flag is set when a
+ * live `mature` head and a live `minor` head both read one of theirs as the top class. The class
+ * names are private config. `role` is null when the config names none.
  */
 export type LabHead = {
   name: string;
@@ -18,8 +19,13 @@ export type LabHead = {
   status: 'live' | 'pending';
   head: RatingHead;
   sha: string;
-  flag: { role: 'mature' | 'minor'; classes: string[] } | null;
+  role: 'mature' | 'minor' | 'none' | null;
+  flagClasses: string[] | null;
 };
+
+/** 🔴 Fail closed: a head's readings show only when its config says `mature` or `none`. A `minor`
+ *  head, or one with no role, is withheld everywhere (chips and browse). */
+export const headShown = (h: LabHead) => h.role === 'mature' || h.role === 'none';
 
 let cached: { raw: string; heads: LabHead[] } | undefined;
 
@@ -31,18 +37,20 @@ function parseEntry(entry: unknown, dimensions: number): LabHead {
   if (e.status !== 'live' && e.status !== 'pending') throw new Error('bad status');
   const head = parseRatingHead(e.head);
   if (head.dimensions !== dimensions) throw new Error('bad dimensions');
-  let flag: LabHead['flag'] = null;
+  const role = e.role === undefined ? null : e.role;
+  if (role !== null && role !== 'mature' && role !== 'minor' && role !== 'none')
+    throw new Error('bad role');
+  let flagClasses: string[] | null = null;
   if (e.flag !== undefined) {
-    const f = e.flag as Record<string, unknown>;
-    const classes = f?.classes;
-    if (f?.role !== 'mature' && f?.role !== 'minor') throw new Error('bad flag role');
+    const classes = (e.flag as Record<string, unknown> | null)?.classes;
+    if (role !== 'mature' && role !== 'minor') throw new Error('flag needs a mature or minor role');
     if (
       !Array.isArray(classes) ||
       !classes.length ||
       !classes.every((c) => typeof c === 'string' && head.classes.includes(c))
     )
       throw new Error('bad flag classes');
-    flag = { role: f.role, classes: classes as string[] };
+    flagClasses = classes as string[];
   }
   return {
     name: e.name,
@@ -50,7 +58,8 @@ function parseEntry(entry: unknown, dimensions: number): LabHead {
     status: e.status,
     head,
     sha: ratingHeadSha(head),
-    flag,
+    role,
+    flagClasses,
   };
 }
 
