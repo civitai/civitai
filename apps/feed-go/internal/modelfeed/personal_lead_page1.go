@@ -421,8 +421,8 @@ func (p *PackedPersonalLeads) WriteLead(ctx context.Context, userID, browsingLev
 
 // PersonalLeadStore is computePersonalLead's reads (PersonalLeadSources): the candidate list and the
 // hidden-preferences hash from the cache Redis, the stake and the recent follows from the replica.
-// Read-only: it never refreshes the candidate
-// list nor fills a hidden-preferences field (a stale list or a missing field hands the page back).
+// Read-only: it never refreshes the candidate list nor fills a hidden-preferences field (a stale list or
+// a missing field hands the page back).
 type PersonalLeadStore struct {
 	Redis  redis.UniversalClient
 	Prefix string

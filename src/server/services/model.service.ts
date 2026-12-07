@@ -9485,8 +9485,8 @@ const PERSONAL_LEAD_FOLLOW_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000;
 // creators only) so the lead is still computed and cached for the hour, rather than timing out and
 // re-running the scan a minute later.
 const PERSONAL_LEAD_FOLLOWS_BUDGET_MS = 100;
-// The newest follows read: a heavy follower has 100k+ within the cap, and only creators with a
-// candidate matter.
+// Newest follows only: a heavy follower has far more follows than candidates, and only creators with
+// a candidate matter.
 const PERSONAL_LEAD_FOLLOWS_LIMIT = 1000;
 
 export type PersonalLeadCandidate = {
