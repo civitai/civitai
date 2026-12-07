@@ -4,6 +4,7 @@ import { IconDotsVertical, IconLayoutGrid, IconUser } from '@tabler/icons-react'
 import clsx from 'clsx';
 import cardClasses from '~/components/Cards/Cards.module.css';
 import { FeedCard } from '~/components/Cards/FeedCard';
+import { SongCardArt } from '~/components/Cards/SongCardArt';
 import { CollectionContextMenu } from '~/components/Collections/components/CollectionContextMenu';
 import { collectionTypeData } from '~/components/Collections/collection.utils';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
@@ -184,7 +185,19 @@ export function ImageCover({ data, coverImages }: { data: HeaderData; coverImage
             <>
               {/* TODO - update  ImageGuard2 to allow blurToggle to be given an image from outside of context */}
               {i === 0 && <CollectionCardHeader data={data} withinImageGuard />}
-              {safe ? (
+              {image.type === MediaType.audio ? (
+                <SongCardArt
+                  songId={image.id}
+                  showCover={safe}
+                  width={DEFAULT_EDGE_IMAGE_WIDTH / 2}
+                  iconSize={48}
+                  gradient
+                  className={clsx(
+                    isMultiImage ? 'w-1/2 min-w-[50%] grow' : 'w-full',
+                    coverImagesCount > 2 ? 'h-1/2' : 'h-full'
+                  )}
+                />
+              ) : safe ? (
                 <EdgeMedia
                   src={image.url}
                   type="image"

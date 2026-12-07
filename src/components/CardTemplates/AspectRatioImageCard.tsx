@@ -13,6 +13,7 @@ import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { OpenInViewerLink } from '~/components/CardTemplates/OpenInViewerLink';
+import { SongCardArt } from '~/components/Cards/SongCardArt';
 import type { VideoMetadata } from '~/server/schema/media.schema';
 import type { ContentDecorationCosmetic } from '~/server/selectors/cosmetic.selector';
 import type { MediaType } from '~/shared/utils/prisma/enums';
@@ -200,9 +201,40 @@ export function AspectRatioImageCard<T extends DialogKey>({
             {(safe) => {
               // Never for blurred media: that keeps its link, as on every other card.
               const inPlace = safe && playsInPlace;
-              const media = !safe ? (
-                image.hash ? (
-                  <MediaHash {...image} />
+              const media =
+                image.type === 'audio' ? (
+                  <SongCardArt
+                    songId={image.id}
+                    showCover={safe}
+                    // SongArt requests twice its width.
+                    width={mediaWidth / 2}
+                    iconSize={48}
+                    className="size-full"
+                    gradient
+                  />
+                ) : !safe ? (
+                  image.hash ? (
+                    <MediaHash {...image} />
+                  ) : (
+                    <EdgeMedia2
+                      metadata={image.metadata as MixedObject}
+                      src={image.url}
+                      name={image.name ?? image.id.toString()}
+                      alt={image.name ?? alt ?? undefined}
+                      type={image.type}
+                      imageId={image.id}
+                      thumbnailUrl={image.thumbnailUrl}
+                      placeholder="empty"
+                      className={clsx(styles.image, styles.blurred, {
+                        [styles.top]: originalAspectRatio < 1,
+                      })}
+                      wrapperProps={{ className: 'flex-1 h-full' }}
+                      width={mediaWidth}
+                      hiDpi={features.hiDpiPreviews}
+                      sourceWidth={image.width}
+                      contain
+                    />
+                  )
                 ) : (
                   <EdgeMedia2
                     metadata={image.metadata as MixedObject}
@@ -213,45 +245,25 @@ export function AspectRatioImageCard<T extends DialogKey>({
                     imageId={image.id}
                     thumbnailUrl={image.thumbnailUrl}
                     placeholder="empty"
-                    className={clsx(styles.image, styles.blurred, {
+                    className={clsx(styles.image, {
                       [styles.top]: originalAspectRatio < 1,
                     })}
                     wrapperProps={{ className: 'flex-1 h-full' }}
-                    width={mediaWidth}
+                    width={originalAspectRatio > 1 ? mediaWidth * originalAspectRatio : mediaWidth}
                     hiDpi={features.hiDpiPreviews}
                     sourceWidth={image.width}
+                    skip={
+                      image.type === 'video'
+                        ? getSkipValue({
+                            type: image.type,
+                            metadata: image.metadata as VideoMetadata,
+                          })
+                        : undefined
+                    }
                     contain
+                    videoProps={inPlace ? { tapToPlay: true, keepPlaying: true } : undefined}
                   />
-                )
-              ) : (
-                <EdgeMedia2
-                  metadata={image.metadata as MixedObject}
-                  src={image.url}
-                  name={image.name ?? image.id.toString()}
-                  alt={image.name ?? alt ?? undefined}
-                  type={image.type}
-                  imageId={image.id}
-                  thumbnailUrl={image.thumbnailUrl}
-                  placeholder="empty"
-                  className={clsx(styles.image, {
-                    [styles.top]: originalAspectRatio < 1,
-                  })}
-                  wrapperProps={{ className: 'flex-1 h-full' }}
-                  width={originalAspectRatio > 1 ? mediaWidth * originalAspectRatio : mediaWidth}
-                  hiDpi={features.hiDpiPreviews}
-                  sourceWidth={image.width}
-                  skip={
-                    image.type === 'video'
-                      ? getSkipValue({
-                          type: image.type,
-                          metadata: image.metadata as VideoMetadata,
-                        })
-                      : undefined
-                  }
-                  contain
-                  videoProps={inPlace ? { tapToPlay: true, keepPlaying: true } : undefined}
-                />
-              );
+                );
 
               return (
                 <>
