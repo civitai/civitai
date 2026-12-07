@@ -25,12 +25,13 @@ function Live({ topic, connected }: { topic: string | null; connected: boolean }
 }
 
 let root: ReturnType<typeof createRoot> | null = null;
-const render = (live: { topic: string | null; connected: boolean } | null) =>
+type Sub = { topic: string | null; connected: boolean };
+const render = (...subs: Sub[]) =>
   act(() => {
     root ??= createRoot(document.createElement('div'));
     root.render([
       createElement(Probe, { key: 'p' }),
-      live && createElement(Live, { key: 'l', ...live }),
+      ...subs.map((sub, i) => createElement(Live, { key: i, ...sub })),
     ]);
   });
 const isLive = () => seen[seen.length - 1];
@@ -54,17 +55,22 @@ describe('whether the line polls', () => {
     expect(isLive()).toBe(true);
   });
 
-  it('polls with no topic to subscribe to, or nothing subscribed', () => {
+  it('polls with no topic to subscribe to', () => {
     render({ topic: null, connected: true });
-    expect(isLive()).toBe(false);
-    render(null);
     expect(isLive()).toBe(false);
   });
 
   it('polls again once the subscriber leaves', () => {
     render({ topic: TOPIC, connected: true });
     expect(isLive()).toBe(true);
-    render(null);
+    render();
     expect(isLive()).toBe(false);
+  });
+
+  // The page's line section and the homepage banner can both be subscribed.
+  it('keeps polling stopped while another subscriber is still mounted', () => {
+    render({ topic: TOPIC, connected: true }, { topic: TOPIC, connected: true });
+    render({ topic: TOPIC, connected: true });
+    expect(isLive()).toBe(true);
   });
 });

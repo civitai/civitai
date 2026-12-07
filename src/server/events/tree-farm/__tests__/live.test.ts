@@ -59,8 +59,11 @@ describe('the hung push', () => {
 describe('the line push', () => {
   it('is read for this event only, with the shipped count it carries', () => {
     expect(
-      readLinePush({ event: TREE_FARM_2026_EVENT, treesShipped: 42 }, TREE_FARM_2026_EVENT)
-    ).toEqual({ event: TREE_FARM_2026_EVENT, treesShipped: 42 });
+      readLinePush(
+        { event: TREE_FARM_2026_EVENT, treesShipped: 42, rungOpened: false },
+        TREE_FARM_2026_EVENT
+      )
+    ).toEqual({ event: TREE_FARM_2026_EVENT, treesShipped: 42, rungOpened: false });
     expect(readLinePush({ event: 'other', treesShipped: 42 }, TREE_FARM_2026_EVENT)).toBeNull();
   });
 
@@ -72,6 +75,7 @@ describe('the line push', () => {
       ).toEqual({
         event: TREE_FARM_2026_EVENT,
         treesShipped: null,
+        rungOpened: true,
       });
   });
 });

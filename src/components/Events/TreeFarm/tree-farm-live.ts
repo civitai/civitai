@@ -138,13 +138,18 @@ export function applyShippedCount(queryClient: QueryClient, treesShipped: number
 }
 
 /**
- * After a ship or a stage: re-reads the line's trees, the goal and the viewer's milestones (a ship
- * can open a rung), and the shipped list. The first ship creates the list's collection, so with none
- * cached yet its id is re-read.
+ * After a ship or a stage: re-reads the line's trees and the shipped list, and the goal and the
+ * viewer's milestones only when a rung opened (the goal's count is taken from the line). The first
+ * ship creates the list's collection, so with none cached yet its id is re-read.
  */
-export function refreshAfterLinePush(queryClient: QueryClient) {
-  for (const query of [trpc.treeFarm.getLine, trpc.treeFarm.getGoal, trpc.treeFarm.getMyMilestones])
-    void queryClient.invalidateQueries({ queryKey: getQueryKey(query) });
+export function refreshAfterLinePush(
+  queryClient: QueryClient,
+  { rungOpened }: { rungOpened: boolean }
+) {
+  const queries = rungOpened
+    ? [trpc.treeFarm.getLine, trpc.treeFarm.getGoal, trpc.treeFarm.getMyMilestones]
+    : [trpc.treeFarm.getLine];
+  for (const query of queries) void queryClient.invalidateQueries({ queryKey: getQueryKey(query) });
   const shipped = queryClient.getQueryData<{ collectionId: number | null }>(
     getQueryKey(trpc.treeFarm.getShipped, undefined, 'query')
   );
@@ -157,7 +162,7 @@ export function refreshAfterLinePush(queryClient: QueryClient) {
 
 /**
  * Mount once on the line, with the line's `liveTopic`. Keeps the line, its shipped count and the
- * ornaments on its trees live, and slows the line's poll while connected. `onHung` sees a hang after it is applied to the cached line and
+ * ornaments on its trees live. `onHung` sees a hang after it is applied to the cached line and
  * placements (e.g. to animate a new ornament); `onLine` fires when the line's re-read is scheduled,
  * not after it lands. A hang on a tree this line does not show is dropped before `onHung`.
  */
@@ -196,7 +201,10 @@ export function useTreeFarmLive({
       const push = readLinePush(raw, TREE_FARM_EVENT);
       if (!push) return;
       if (push.treesShipped !== null) applyShippedCount(queryClient, push.treesShipped);
-      setTimeout(() => refreshAfterLinePush(queryClient), Math.random() * LINE_REFETCH_SPREAD_MS);
+      setTimeout(
+        () => refreshAfterLinePush(queryClient, push),
+        Math.random() * LINE_REFETCH_SPREAD_MS
+      );
       callbacks.current.onLine?.(push);
     },
     [queryClient]

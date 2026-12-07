@@ -25,8 +25,9 @@ export type TreeFarmHungPush = {
 /**
  * Trees shipped off the line or staged onto it: the line's set of trees changed. `treesShipped` is
  * the count after it; null when the server could not read it, or from a server that predates it.
+ * `rungOpened`: a milestone became claimable, so the goal changed too.
  */
-export type TreeFarmLinePush = { event: string; treesShipped: number | null };
+export type TreeFarmLinePush = { event: string; treesShipped: number | null; rungOpened: boolean };
 
 const isId = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0;
 
@@ -54,5 +55,10 @@ export function readHungPush(raw: unknown, event: string): TreeFarmHungPush | nu
 export function readLinePush(raw: unknown, event: string): TreeFarmLinePush | null {
   const push = (raw ?? {}) as Partial<TreeFarmLinePush>;
   if (push.event !== event) return null;
-  return { event, treesShipped: isId(push.treesShipped) ? push.treesShipped : null };
+  return {
+    event,
+    treesShipped: isId(push.treesShipped) ? push.treesShipped : null,
+    // Missing from a server that predates it: re-read the goal, as that server's clients did.
+    rungOpened: push.rungOpened !== false,
+  };
 }

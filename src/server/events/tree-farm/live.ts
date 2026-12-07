@@ -63,5 +63,5 @@ export const sendOrnamentHung = (hang: Parameters<typeof hungPush>[0]) =>
   send(SignalMessages.TreeFarmHung, hungPush(hang));
 
 /** The line's set of trees changed: viewers take the count and re-read the line. */
-export const sendLineChanged = (treesShipped: number | null) =>
-  send(SignalMessages.TreeFarmLine, { event: EVENT, treesShipped });
+export const sendLineChanged = (treesShipped: number | null, rungOpened = false) =>
+  send(SignalMessages.TreeFarmLine, { event: EVENT, treesShipped, rungOpened });

@@ -555,7 +555,7 @@ export async function refreshTreeFarmBoards(
   const opened =
     !preview && (await gates.launched()) ? await openReachedRungs(treesShipped, now) : [];
   // Live viewers do not poll the goal: tell them to re-read it, now that the rung is claimable.
-  if (opened.length) send(treesShipped);
+  if (opened.length) send(treesShipped, true);
   const owners = owned?.length ?? null;
   const ms = Date.now() - started;
   if (ms > 30_000) logToAxiom({ type: 'warning', name: 'tree-farm-boards-slow', payload: { ms } });

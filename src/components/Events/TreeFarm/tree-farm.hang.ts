@@ -41,8 +41,7 @@ export function isTreeHang(event: MutationCacheNotifyEvent, treeImageIds: Readon
 /**
  * Hanging goes through the ordinary sticker placement, which knows nothing about trees: watch for
  * its success on a tree's image and refresh the player's ornaments, and the tree counts unless the
- * line is live (the hang's own push patches them). The ornaments are re-read either way: the hang
- * push is fire-and-forget, and a stale tray offers an ornament the server then refuses.
+ * line is live. The ornaments are re-read always: a stale tray offers one the server then refuses.
  */
 export function useRefreshAfterHang(trees: TreeFarmTree[]) {
   const queryClient = useQueryClient();

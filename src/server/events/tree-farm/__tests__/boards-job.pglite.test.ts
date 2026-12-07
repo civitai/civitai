@@ -329,7 +329,7 @@ describe('refreshTreeFarmBoards gates', () => {
     expect(await refreshTreeFarmBoards(AFTER_START, gates(true), send)).toMatchObject({
       opened: [],
     });
-    expect(send.mock.calls).toEqual([[first.treesShipped]]);
+    expect(send.mock.calls).toEqual([[first.treesShipped, true]]);
   });
 });
 
