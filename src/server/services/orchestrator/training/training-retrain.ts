@@ -14,6 +14,7 @@ import {
   KOHYA_REPLAY_KEYS,
   replayKohyaInput,
 } from '@civitai/shared/training-kohya-replay';
+import { isMatureOrchestratorNsfwLevel } from '@civitai/shared/orchestrator-nsfw-level';
 
 // One-off: refunds a training run broken by a trainer bug and, in `retrain` mode, submits the same run
 // again on the owner's Buzz.
@@ -38,7 +39,6 @@ const MAX_ATTEMPTS = 3;
 /** A submit result created this long before the call began is an earlier call's run, not this one's
  *  (the orchestrator's clock is not ours). */
 const CLOCK_SKEW_MS = 60_000;
-const MATURE_NSFW_LEVELS = new Set(['r', 'x', 'xxx']);
 const BLOB_PROBE_CONCURRENCY = 8;
 /** The endpoint's audit action, and so the key of its audit rows. */
 export const RETRAIN_AUDIT_ACTION = 'training.retrainSource';
@@ -368,7 +368,7 @@ async function matureGreenRefusal(
   if (failed > 0)
     return { reason: 'rating-unavailable', detail: `${failed} dataset images could not be read` };
   const mature = levels.filter((level) =>
-    MATURE_NSFW_LEVELS.has(String(level).toLowerCase())
+    isMatureOrchestratorNsfwLevel(String(level).toLowerCase())
   ).length;
   return mature > 0 ? { reason: 'mature-reprice', detail: `${mature} mature images` } : null;
 }

@@ -127,6 +127,8 @@ export const withheldMedia = () => ({
   negativePrompt: null,
   tosReason: null,
   minor: false,
+  ownerAskedReview: false,
+  ownerSelfFlagged: false,
   poi: false,
   modelRestricted: false,
   removedAt: null,

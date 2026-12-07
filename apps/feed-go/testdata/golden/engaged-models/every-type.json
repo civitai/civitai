@@ -1,0 +1,61 @@
+{
+  "name": "every-type",
+  "userId": 7001,
+  "request": {
+    "input": "{\"json\":{\"modelIds\":[11,12,13,14,15]}}"
+  },
+  "expect": {
+    "statements": [
+      {
+        "name": "engagements",
+        "sql": "select \"modelId\", \"type\" from \"ModelEngagement\" where \"userId\" = $1 and \"modelId\" in ($2, $3, $4, $5, $6)",
+        "args": [
+          7001,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "rows": [
+          {
+            "modelId": 14,
+            "type": "Notify"
+          },
+          {
+            "modelId": 13,
+            "type": "Mute"
+          },
+          {
+            "modelId": 11,
+            "type": "Favorite"
+          },
+          {
+            "modelId": 12,
+            "type": "Hide"
+          },
+          {
+            "modelId": 15,
+            "type": "Notify"
+          }
+        ]
+      },
+      {
+        "name": "reviews",
+        "sql": "select \"ResourceReview\".\"modelId\", \"ResourceReview\".\"modelVersionId\" from \"ResourceReview\" where \"ResourceReview\".\"userId\" = $1 and \"ResourceReview\".\"recommended\" = $2 and \"ResourceReview\".\"modelId\" in ($3, $4, $5, $6, $7)",
+        "args": [
+          7001,
+          true,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "rows": []
+      }
+    ],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"Notify\":[14,15],\"Mute\":[13],\"Favorite\":[11],\"Hide\":[12],\"Recommended\":[]}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"Notify\\\":1,\\\"Mute\\\":4,\\\"Favorite\\\":6,\\\"Hide\\\":8,\\\"Recommended\\\":10},[2,3],14,15,[5],13,[7],11,[9],12,[]]\"}}"
+  }
+}

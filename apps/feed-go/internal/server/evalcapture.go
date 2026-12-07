@@ -331,6 +331,12 @@ func (s *Server) sampleServeCapture(r *http.Request, endpoint string, obs *viewe
 	if !e.on() || e.ServeRate <= 0 || !evalcapture.Supported(endpoint) {
 		return
 	}
+	if batchOriginal(r.Context()) != nil {
+		// A tRPC batch (FEED_GO_INFINITE_SERVE_BATCH): a corpus request holds one unbatched input, so
+		// neither the batch (its `input` is the batch object) nor the call computed in its place (whose
+		// fixed answers the batch never gets) replays as what production answered. Not captured.
+		return
+	}
 	random := e.Random
 	if random == nil {
 		random = rand.Float64

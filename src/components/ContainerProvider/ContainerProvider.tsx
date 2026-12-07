@@ -43,6 +43,8 @@ export const ContainerProvider = ({
       <div
         ref={innerRef}
         {...props}
+        // Named so a container query can target this provider rather than the nearest container.
+        style={{ containerName, ...props.style }}
         className={`relative flex h-full flex-col @container ${className ? className : ''}`}
       >
         {children}

@@ -62,7 +62,30 @@ type V1Deps struct {
 	// empty page with the feed's cursor, as the feed's own empty page) instead of the
 	// `feed-hydrate-empty` fallback.
 	ServeFeedHydrateEmpty bool
+	// Primary is the primary database (Node's dbWrite), read only by a `username` the replica misses
+	// (FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS sets it): a user there is the creator scope; none is the
+	// feed path's empty page and the legacy path's 404 (userIDByUsername). nil = that miss falls back
+	// (`v1-username-miss`).
+	Primary hydrate.Querier
+	// ObserveUsernameMiss, when set, is told how each primary read after a replica miss ended
+	// (UsernameMissOutcomes).
+	ObserveUsernameMiss func(outcome string)
 }
+
+// The outcomes of a `username` the replica misses, read on the primary (V1Deps.Primary).
+const (
+	// UsernameMissFound: the primary has the user; the page is computed for it.
+	UsernameMissFound = "found"
+	// UsernameMissEmpty: no user on the feed path: getImagesFromFeedServiceForRest's empty page.
+	UsernameMissEmpty = "empty"
+	// UsernameMissNotFound: no user on the legacy path: getAllImages' 404 `User not found`.
+	UsernameMissNotFound = "not-found"
+	// UsernameMissFailed: the primary read failed: handed back `v1-username-miss-failed`.
+	UsernameMissFailed = "failed"
+)
+
+// UsernameMissOutcomes are the outcomes, in the order the counter is seeded.
+var UsernameMissOutcomes = []string{UsernameMissFound, UsernameMissEmpty, UsernameMissNotFound, UsernameMissFailed}
 
 // V1Request is one call.
 type V1Request struct {
@@ -271,7 +294,7 @@ func nextCursorText(r *v1Result) (string, bool) {
 // v1Page is runImageSearch's feed-service arm: getImagesFromFeedServiceForRest, then the shaping.
 // viewer is the views' viewer (feedViewer), sessionUser the session user's id (`currentUserId`).
 func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, sessionUser, level int) (*v1Result, error) {
-	if err := AssertFeedOffsetCursor(in.Cursor); err != nil {
+	if err := AssertFeedOffsetCursorWith(in.Cursor, d.Ports.AnswerDateCursor); err != nil {
 		return nil, err
 	}
 	if in.Limit < 1 {
@@ -297,9 +320,14 @@ func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, sessionU
 	}
 	userID := in.UserID
 	if userID == 0 && in.Username != "" {
-		id, err := d.userIDByUsername(ctx, in.Username)
+		id, found, err := d.userIDByUsername(ctx, in.Username)
 		if err != nil {
 			return nil, err
+		}
+		if !found {
+			// getImagesFromFeedServiceForRest: "An unknown username is an empty page, not a 404".
+			d.observeUsernameMiss(UsernameMissEmpty)
+			return &v1Result{}, nil
 		}
 		userID = id
 	}
@@ -477,9 +505,14 @@ func v1LegacyPage(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, vi
 	}
 	userID := in.UserID
 	if userID == 0 && in.Username != "" {
-		id, err := d.userIDByUsername(ctx, in.Username)
+		id, found, err := d.userIDByUsername(ctx, in.Username)
 		if err != nil {
 			return nil, err
+		}
+		if !found {
+			// getAllImagesUncaptured: `if (!prefetchedTargetUser) throw throwNotFoundError('User not found')`.
+			d.observeUsernameMiss(UsernameMissNotFound)
+			return nil, v1UserNotFound()
 		}
 		userID = id
 	}
@@ -573,17 +606,45 @@ func publishedFor(rows []RawImage, viewer Viewer, now time.Time) []RawImage {
 	return out
 }
 
-// userIDByUsername is findUserIdByUsername's replica read. Not found there falls back: Node reads the
-// primary next, and answers an empty page only when that misses too.
-func (d *V1Deps) userIDByUsername(ctx context.Context, username string) (int, error) {
-	id, found, err := d.Sources.UserIDByUsername(ctx, username)
-	if err != nil {
-		return 0, err
+// userIDByUsername is findUserIdByUsername (the feed path) and getAllImagesUncaptured's lookup (the
+// legacy path): the replica, then on a miss the primary (`dbWrite.user.findUnique`). found is false
+// only when neither has the user, which each caller answers as its path does (an empty page, a 404).
+// Without the primary read (V1Deps.Primary nil: FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS off) a replica
+// miss falls back `v1-username-miss`; a failed primary read is `v1-username-miss-failed`.
+func (d *V1Deps) userIDByUsername(ctx context.Context, username string) (id int, found bool, err error) {
+	id, found, err = d.Sources.UserIDByUsername(ctx, username)
+	if err != nil || found {
+		return id, found, err
 	}
-	if !found {
-		return 0, fallback.New("v1-username-miss")
+	if d.Primary == nil {
+		return 0, false, fallback.New("v1-username-miss")
 	}
-	return id, nil
+	if id, found, err = hydrate.UserIDByUsername(ctx, d.Primary, username); err != nil {
+		d.observeUsernameMiss(UsernameMissFailed)
+		return 0, false, fallback.Wrap("v1-username-miss-failed", err)
+	}
+	if found {
+		d.observeUsernameMiss(UsernameMissFound)
+	}
+	return id, found, nil
+}
+
+// observeUsernameMiss reports one primary username read's outcome to ObserveUsernameMiss, if set.
+func (d *V1Deps) observeUsernameMiss(outcome string) {
+	if d.ObserveUsernameMiss != nil {
+		d.ObserveUsernameMiss(outcome)
+	}
+}
+
+// v1UserNotFound is the `v1-username-miss` fallback carrying the legacy path's answer to a username
+// neither database has: getAllImagesUncaptured's throwNotFoundError('User not found'), written by
+// handleEndpointError as `{"message":…}` with a 404 under noStore (nodeanswer.V1ImagesUserNotFound;
+// the server writes it only with FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS on).
+func v1UserNotFound() error {
+	return nodeanswer.Wrap(fallback.New("v1-username-miss"), nodeanswer.Answer{
+		Kind: nodeanswer.V1ImagesUserNotFound, Status: 404,
+		Body: []byte(`{"message":"User not found"}`), CacheControl: "no-store, max-age=0",
+	})
 }
 
 // v1Shaping is what of the request the shaping reads.
@@ -919,7 +980,7 @@ func publicVideoThumbnail(r RawImage, h V1Hydrated, level int, location string) 
 }
 
 // maxAnimationDurationSeconds is MAX_ANIMATION_DURATION_SECONDS.
-const maxAnimationDurationSeconds = 30
+const maxAnimationDurationSeconds = 60
 
 // The member types of videoMetadataSchema (src/server/schema/media.schema.ts): "number", "string",
 // "boolean"; a "?" suffix admits null too (nullish); height and width are required.

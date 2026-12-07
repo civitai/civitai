@@ -1,9 +1,9 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import * as z from 'zod';
 import { HAT_SORTS } from '~/shared/constants/hat-turf-feed.constants';
 import { imageSelectProfileFilterSchema } from '~/components/ImageGeneration/GenerationForm/resource-select.types';
 import { SearchIndexEntityTypes } from '~/components/Search/parsers/base';
-import { CacheTTL, constants } from '~/server/common/constants';
-import type { RateLimit } from '~/server/middleware.trpc';
+import { constants } from '~/server/common/constants';
 import {
   baseQuerySchema,
   infiniteQuerySchema,
@@ -307,6 +307,11 @@ export type ImageModerationSchema = z.infer<typeof imageModerationSchema>;
 export type ImageModerationUnblockSchema = {
   ids: number[];
   moderatorId?: number;
+  /**
+   * Logs only the minor-queue ruling as this moderator, without the other per-moderator rows
+   * `moderatorId` writes. Defaults to `moderatorId`.
+   */
+  minorRulingModeratorId?: number;
   removeMinorFlag?: boolean;
   /** The acting moderator's CSAM grant: an image withheld from them is not lifted. */
   csamReview: boolean;
@@ -754,10 +759,11 @@ export const updateImageAcceptableMinorSchema = z.object({
   acceptableMinor: z.boolean(),
 });
 
-/** Each change purges shared caches; moderators are not limited. */
-export const updateImageAcceptableMinorRateLimits: RateLimit[] = [
-  { limit: 30, period: CacheTTL.hour },
-];
+/** Moderators are not limited. */
+export const updateImageAcceptableMinorRateLimits = usageLimits('images.acceptable-minor-updates');
+
+export const ownerFlagMinorRateLimits = usageLimits('images.owner-minor-flags');
+export const requestMinorReviewRateLimits = usageLimits('images.minor-review-requests');
 
 export type SetTosViolationSchema = z.infer<typeof setTosViolationSchema>;
 export const setTosViolationSchema = z.object({

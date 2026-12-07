@@ -1,3 +1,4 @@
+import { CosmeticOffsetInputs } from '~/components/Cosmetics/CosmeticOffsetInputs';
 import {
   Anchor,
   Badge,
@@ -6,7 +7,6 @@ import {
   Group,
   Loader,
   MultiSelect,
-  NumberInput,
   Pagination,
   Paper,
   ScrollArea,
@@ -995,6 +995,7 @@ function CreatorShopReviewPage() {
                             previewCosmetic ?? (selected.cosmetic as unknown as PreviewCosmetic)
                           }
                           hideHeader
+                          sidebarSizingGuide
                         />
                       </div>
                     )}
@@ -1008,34 +1009,15 @@ function CreatorShopReviewPage() {
                           {MODERATOR_OFFSET_LIMIT}) — negative extends the frame outside the avatar.
                           The preview above updates live.
                         </Text>
-                        <Group gap="xs" grow>
-                          {(['top', 'bottom', 'left', 'right'] as const).map((side) => (
-                            <NumberInput
-                              key={side}
-                              size="xs"
-                              label={side.charAt(0).toUpperCase() + side.slice(1)}
-                              min={-MODERATOR_OFFSET_LIMIT}
-                              max={MODERATOR_OFFSET_LIMIT}
-                              step={1}
-                              allowDecimal={false}
-                              suffix="px"
-                              disabled={!fitEditable}
-                              value={modOffsets[side]}
-                              onChange={(v) =>
-                                setModOffsets((prev) => ({
-                                  ...prev,
-                                  [side]:
-                                    typeof v === 'number'
-                                      ? Math.max(
-                                          -MODERATOR_OFFSET_LIMIT,
-                                          Math.min(MODERATOR_OFFSET_LIMIT, Math.round(v))
-                                        )
-                                      : 0,
-                                }))
-                              }
-                            />
-                          ))}
-                        </Group>
+                        <CosmeticOffsetInputs
+                          size="xs"
+                          value={modOffsets}
+                          onChange={(side, px) =>
+                            setModOffsets((prev) => ({ ...prev, [side]: px }))
+                          }
+                          limit={MODERATOR_OFFSET_LIMIT}
+                          disabled={!fitEditable}
+                        />
                         {fitEditable ? (
                           <Button
                             size="compact-sm"

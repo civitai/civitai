@@ -72,6 +72,7 @@ const ITEM = {
   'sticker-wave': 5,
   'sticker-free': 6,
   halo: 7,
+  shield: 30,
 } as const;
 type ItemName = keyof typeof ITEM;
 const NO_SUCH_ITEM = 9999;
@@ -84,7 +85,8 @@ INSERT INTO "KnightsShopItem" ("id","kind","name","price","buzz","cosmeticId","t
  (4,'cosmetic','Seal badge',400,NULL,101,NULL,NULL,NULL,false),
  (5,'cosmetic','Wave stickers',300,NULL,102,NULL,NULL,NULL,false),
  (6,'cosmetic','Free stickers',300,NULL,103,NULL,NULL,NULL,false),
- (7,'cosmetic','Halo',2000,NULL,104,NULL,NULL,'Paladin',false);
+ (7,'cosmetic','Halo',2000,NULL,104,NULL,NULL,'Paladin',false),
+ (30,'shield','Shield',5000,NULL,NULL,NULL,NULL,NULL,false);
 INSERT INTO "Cosmetic" ("id","name","type","source","data") VALUES
  (101,'Seal','Badge','Purchase','{}'),
  (102,'Wave','Sticker','Purchase','{"uses":5}'),
@@ -134,6 +136,7 @@ const PRICES: Record<number, number> = {
   [ITEM['sticker-wave']]: 300,
   [ITEM['sticker-free']]: 300,
   [ITEM.halo]: 2000,
+  [ITEM.shield]: 5000,
 };
 
 const player = async (userId = 1) =>
@@ -156,7 +159,7 @@ afterAll(async () => {
 beforeEach(async () => {
   dealsToday.count = 0;
   await pg.exec(
-    `TRUNCATE "KnightsShopPurchase","KnightsShopItem","KnightsGoldConversion","UserCosmetic","Cosmetic","NewOrderPlayer","User","CustomerSubscription","Product" RESTART IDENTITY CASCADE`
+    `TRUNCATE "KnightsShopPurchase","KnightsShopItem","KnightsPlayer","KnightsGoldConversion","UserCosmetic","Cosmetic","NewOrderPlayer","User","CustomerSubscription","Product" RESTART IDENTITY CASCADE`
   );
   await pg.exec(ITEMS);
   await seedPlayer(pg, 1, 'Knight');
@@ -745,6 +748,93 @@ describe('a membership week', () => {
     expect(
       await retryPendingPurchases(db, mainApp.port, { now: new Date(NOW.getTime() + 5 * 60_000) })
     ).toMatchObject({ retried: 0 });
+  });
+});
+
+describe('a shield', () => {
+  const shields = async (id = 1) =>
+    (
+      await pg.query<{ shields: number }>(
+        `SELECT shields FROM "KnightsPlayer" WHERE "playerId"=$1`,
+        [id]
+      )
+    ).rows[0]?.shields;
+  const holdShields = (n: number, id = 1) =>
+    pg.query(
+      `INSERT INTO "KnightsPlayer" ("playerId", shields, "shieldWeek") VALUES ($1, $2, '2026-12-14')
+       ON CONFLICT ("playerId") DO UPDATE SET shields = $2, "shieldWeek" = '2026-12-14'`,
+      [id, n]
+    );
+  const promote = (rank: string) =>
+    pg.query(`UPDATE "NewOrderPlayer" SET "rankType"=$1 WHERE "userId"=1`, [rank]);
+
+  it('adds one shield below the rank cap, spends its gold and counts as spent', async () => {
+    await promote('Templar');
+    await holdShields(1);
+    const granted = { item_kind: 'shield', outcome: 'granted' };
+    const counted = await counterValue('knights_shop_purchases_total', granted);
+
+    expect(await buy('shield')).toMatchObject({ status: 'granted', kind: 'shield', gold: 5000 });
+    expect(await counterValue('knights_shop_purchases_total', granted)).toBe(counted + 1);
+    expect(await shields()).toBe(2);
+    expect(await player()).toMatchObject({ goldConverted: 5000 });
+    expect(await purchases()).toEqual([
+      expect.objectContaining({ kind: 'shield', status: 'granted', gold: 5000 }),
+    ]);
+    expect((await getGoldBalance(db, 1)).spent).toBe(5000);
+  });
+
+  it('is refused at the rank cap, with the gold untouched', async () => {
+    await holdShields(1);
+
+    expect(await buy('shield')).toEqual({ status: 'refused', reason: 'shields-full' });
+    expect(await shields()).toBe(1);
+    expect(await player()).toMatchObject({ goldConverted: 0 });
+  });
+
+  it('counts the shield the new week grants before checking the cap', async () => {
+    await pg.query(
+      `INSERT INTO "KnightsPlayer" ("playerId", shields, "shieldWeek") VALUES (1, 0, '2026-12-07')`
+    );
+    expect(await buy('shield')).toEqual({ status: 'refused', reason: 'shields-full' });
+  });
+
+  it('sells one a week: a second is refused until Monday, even below the cap', async () => {
+    await promote('Paladin');
+    await holdShields(0);
+    await buy('shield');
+
+    expect(await buy('shield')).toEqual({ status: 'refused', reason: 'shield-this-week' });
+    expect(await shields()).toBe(1);
+
+    const monday = new Date('2026-12-21T00:00:01Z');
+    expect(await buy('shield', { now: monday })).toMatchObject({ status: 'granted' });
+    expect(await shields()).toBe(3); // the new week's grant, then the bought one
+  });
+
+  it('is not sold to a rank that holds no shields', async () => {
+    await promote('Inquisitor');
+    await holdShields(0);
+    expect(await buy('shield')).toEqual({ status: 'refused', reason: 'shields-full' });
+  });
+
+  it('starts a player with no keeper row at the starting shield, so a Knight is already full', async () => {
+    expect(await buy('shield')).toEqual({ status: 'refused', reason: 'shields-full' });
+    expect(await shields()).toBe(1);
+  });
+
+  it('replays a repeated request key without adding a second shield', async () => {
+    await promote('Paladin');
+    await holdShields(0);
+    const first = await buy('shield', { key: 'same-key-1' });
+    const again = await buy('shield', { key: 'same-key-1' });
+
+    expect(again).toMatchObject({
+      status: 'granted',
+      replayed: true,
+      purchaseId: (first as { purchaseId: number }).purchaseId,
+    });
+    expect(await shields()).toBe(1);
   });
 });
 

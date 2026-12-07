@@ -29,7 +29,8 @@ const (
 	TableFeedEvents  = "feedEvents"
 )
 
-// IMPRESSION_ENTITY_TYPES, IMPRESSION_SURFACES and IMPRESSION_ENTITIES_MAX (track.schema.ts).
+// IMPRESSION_ENTITY_TYPES (track.schema.ts), IMPRESSION_SURFACES and IMPRESSION_ENTITIES_MAX
+// (src/shared/constants/track.constants.ts).
 var (
 	impressionEntityTypes = []string{"Image", "Model", "Post", "Article", "Collection", "Bounty", "BountyEntry", "User", "Announcement"}
 	impressionSurfaces    = []string{"home", "images", "videos", "posts", "models", "articles", "collections", "bounties", "search", "user", "hubs", "challenges", "3d-models", "ecosystems", "tag", "tools", "comics", "crucibles", "events", "other"}

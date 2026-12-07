@@ -1,6 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import { appBlocksAuthorAccount } from '~/server/auth/full-user-credential';
 import { isAppBlocksAuthorEnabled } from '~/server/services/app-blocks-flag';
+import { assertMayAuthorAppBlocks } from '~/server/services/oauth/enforce-token-scope';
 import { middleware } from '~/server/trpc';
 
 /**
@@ -11,6 +12,7 @@ import { middleware } from '~/server/trpc';
  * Reads the account via `appBlocksAuthorAccount`, not `ctx.user` (see there).
  */
 export const enforceAppBlocksAuthorFlag = middleware(async ({ ctx, next }) => {
+  assertMayAuthorAppBlocks(ctx);
   // A bare middleware's ctx is not narrowed by `isAuthed`; this refusal keeps it safe on a
   // `publicProcedure`.
   const account = appBlocksAuthorAccount(ctx);

@@ -1,3 +1,5 @@
+import { downloadNameShowsSfwFace } from '~/server/utils/browsing-level';
+import { showsSfwFace } from '~/shared/utils/model-sfw-face';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { recordBlockClaimsRateLimitRefusal } from '~/server/services/blocks/rate-limit-refusal.service';
 import { withAxiom } from '@civitai/next-axiom';
@@ -257,6 +259,8 @@ const baseHandler = withAxiom(async function handler(req: NextApiRequest, res: N
         // personalization the block never asked for.
         user: undefined,
         baseUrlOrigin,
+        // A token held to SFW gets the .com face in file names too, whatever the host and region.
+        fileShowSfwFace: showsSfwFace(browsingLevel) || downloadNameShowsSfwFace(req),
         // Ownership is a FILTER here, never a viewer: the owner's own Private
         // and unpublished versions stay out exactly as for anyone else.
         ownerUserId,

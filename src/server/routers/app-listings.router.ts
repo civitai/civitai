@@ -8,6 +8,8 @@ import {
   assetScanStatusesSchema,
   backfillListingAssetsSchema,
   listingAssetsQuerySchema,
+  getPublishedSourceSchema,
+  setAppSourcePublicSchema,
   removeListingScreenshotSchema,
   reorderListingScreenshotsSchema,
   setListingCoverSchema,
@@ -18,6 +20,9 @@ import {
 import {
   getAppListingDetailSchema,
   getForkSessionSchema,
+  getWorkTargetSchema,
+  toWorkListingRef,
+  workListingRefSchema,
   listAllListingsForModerationSchema,
   listAppListingsSchema,
   listListingForksSchema,
@@ -84,6 +89,7 @@ import {
   withdrawMyCatalogSubListingSchema,
 } from '~/server/schema/blocks/app-sub-listing.schema';
 import { rateLimit } from '~/server/middleware.trpc';
+import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 import {
   recordStoreScopeApplied,
   type StoreScopeEntrypoint,
@@ -108,6 +114,7 @@ import {
   guardedProcedure,
   isFlagProtected,
   middleware,
+  rejectImpersonation,
   moderatorProcedure,
   protectedProcedure,
   publicProcedure,
@@ -127,6 +134,14 @@ import {
   rateLimitMetaOfServiceError,
 } from '~/server/utils/app-rate-limit';
 import { usageLimits } from '~/shared/constants/usage-limits';
+
+const LISTING_REFUSED = "App listings can't be changed while impersonating";
+const TERMS_REFUSED = "The App Developer Terms can't be accepted while impersonating";
+const REVIEW_MESSAGE_REFUSED = "App review messages can't be sent while impersonating";
+const UNPUBLISH_REFUSED =
+  "App listings can't be unpublished or republished while impersonating; use the moderator delist or relist action";
+const VISIBILITY_REFUSED =
+  "App listing visibility can't be changed while impersonating; use the moderator visibility action";
 
 /**
  * App Store Listings (W13) — asset pipeline + off-site submission router (NEW
@@ -174,12 +189,11 @@ const enforceAppBlocksFlag = middleware(async ({ ctx, next }) => {
  * trap `startDevTunnel` faced). Annotating with `AppBlocksSubmit` (bit 25 — a bit the
  * CLI token already carries) makes them reachable by that token.
  *
- * 🔴 No regression to the Full-personal-key path: `enforceTokenScope` EARLY-RETURNS the
- * scope check for `ctx.tokenScope === TokenScope.Full`, so a Full personal API key (and
- * cookie session) STILL passes regardless of this meta — `Flags.hasFlag(Full,
- * AppBlocksSubmit)` (which is false, since `Full` deliberately excludes bit 25) is never
- * evaluated for a Full credential. So this meta only ADMITS the scoped CLI token; it
- * never gates a credential that works today.
+ * 🔴 No regression to the Full-personal-key path: `enforceTokenScope` skips the scope
+ * check for a cookie session or a Full personal API key (`isSessionOrFullUserKey`), so
+ * both STILL pass regardless of this meta — `hasScope(Full, AppBlocksSubmit)` (false,
+ * since `Full` deliberately excludes bit 25) is never evaluated for them. A Full OAuth
+ * token is not exempt: it needs bit 25 here, as the author gate requires anyway.
  *
  * ADDITIVE, never loosening: each proc keeps its `appDeveloperProcedure` /
  * `protectedProcedure + enforceAppBlocksAuthorFlag` author-cohort gate and the
@@ -405,6 +419,30 @@ function listingViewerFromCtx(ctx: {
   return { userId: ctx.user?.id ?? null, isModerator: ctx.user?.isModerator === true };
 }
 
+/**
+ * The listing `slug` names, when this request may see its store detail (the detail's own gates);
+ * `null` otherwise, as for a missing app.
+ */
+async function storeVisibleListingRef(
+  ctx: Context,
+  slug: string
+): Promise<{ id: string; slug: string } | null> {
+  const { scope, floor } = applyStoreGates(ctx, 'trpc-detail');
+  if (scope === 'none') return null;
+  const { resolveStoreVisibleListingRef } = await import(
+    '~/server/services/blocks/app-listing.service'
+  );
+  return resolveStoreVisibleListingRef(
+    { slug },
+    {
+      redCapable: isRedCapableRequest(ctx),
+      scope,
+      floor,
+      browsingLevel: getRequestBrowsingLevel(ctx),
+    }
+  );
+}
+
 /** Map a `SubListingError` (duck-typed, so the service stays a lazy import) to TRPC. */
 function mapSubListingError(err: unknown): TRPCError {
   if (err instanceof TRPCError) return err;
@@ -607,6 +645,7 @@ export const appListingsRouter = router({
   // -------------------------------------------------------------------------
 
   setIcon: protectedProcedure
+    .use(rejectImpersonation(LISTING_REFUSED))
     .meta(listingMediaCliScope)
     .use(enforceAppBlocksAuthorFlag)
     .input(setListingIconSchema)
@@ -622,6 +661,7 @@ export const appListingsRouter = router({
     }),
 
   setCover: protectedProcedure
+    .use(rejectImpersonation(LISTING_REFUSED))
     .meta(listingMediaCliScope)
     .use(enforceAppBlocksAuthorFlag)
     .input(setListingCoverSchema)
@@ -650,6 +690,7 @@ export const appListingsRouter = router({
    * no override back, so admitting the token discloses no civitai.red media.
    */
   setRedMedia: protectedProcedure
+    .use(rejectImpersonation(LISTING_REFUSED))
     .meta(listingMediaCliScope)
     .use(enforceAppBlocksAuthorFlag)
     .input(setListingRedMediaSchema)
@@ -665,6 +706,7 @@ export const appListingsRouter = router({
     }),
 
   addScreenshot: protectedProcedure
+    .use(rejectImpersonation(LISTING_REFUSED))
     .meta(listingMediaCliScope)
     .use(enforceAppBlocksAuthorFlag)
     .input(addListingScreenshotSchema)
@@ -680,6 +722,7 @@ export const appListingsRouter = router({
     }),
 
   reorderScreenshots: protectedProcedure
+    .use(rejectImpersonation(LISTING_REFUSED))
     .meta(listingMediaCliScope)
     .use(enforceAppBlocksAuthorFlag)
     .input(reorderListingScreenshotsSchema)
@@ -702,6 +745,7 @@ export const appListingsRouter = router({
    * keep working.
    */
   updateScreenshotCaption: protectedProcedure
+    .use(rejectImpersonation(LISTING_REFUSED))
     .meta(listingMediaCliScope)
     .use(enforceAppBlocksAuthorFlag)
     .input(updateListingScreenshotCaptionSchema)
@@ -722,6 +766,7 @@ export const appListingsRouter = router({
    * deleted, never the live parent's row). Treat it as the new id, not an echo.
    */
   removeScreenshot: protectedProcedure
+    .use(rejectImpersonation(LISTING_REFUSED))
     .meta(listingMediaCliScope)
     .use(enforceAppBlocksAuthorFlag)
     .input(removeListingScreenshotSchema)
@@ -775,6 +820,7 @@ export const appListingsRouter = router({
    * approves it. Owner-bound to the caller (no user-supplied owner).
    */
   submitExternalListing: appDeveloperProcedure
+    .use(rejectImpersonation(LISTING_REFUSED))
     .use(
       rateLimit(
         // A row-creating write reachable by non-mod dev-testers — heavier than
@@ -807,6 +853,7 @@ export const appListingsRouter = router({
    * (mirrors `blocks.withdrawPublishRequest`).
    */
   withdrawExternalRequest: appDeveloperProcedure
+    .use(rejectImpersonation(LISTING_REFUSED))
     .input(withdrawExternalRequestSchema)
     .mutation(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
@@ -889,6 +936,7 @@ export const appListingsRouter = router({
    * to a shadow, on an owner-unpublished `removed` it is refused.
    */
   updateListing: appDeveloperProcedure
+    .use(rejectImpersonation(LISTING_REFUSED))
     .meta(listingMediaCliScope)
     .use(rateLimit(usageLimits('apps.listing-edits')))
     .input(updateListingSchema)
@@ -978,6 +1026,7 @@ export const appListingsRouter = router({
    *       revision draft the caller owns. It cannot touch a live parent at all.
    */
   updateRevisionDraft: appDeveloperProcedure
+    .use(rejectImpersonation(LISTING_REFUSED))
     .meta(listingMediaCliScope)
     .use(rateLimit(usageLimits('apps.listing-edits')))
     .input(updateRevisionDraftSchema)
@@ -1062,6 +1111,7 @@ export const appListingsRouter = router({
    * (passing the shadow id) and calls `submitListingRevision`.
    */
   beginListingRevision: appDeveloperProcedure
+    .use(rejectImpersonation(LISTING_REFUSED))
     .meta(listingMediaCliScope)
     .input(beginListingRevisionSchema)
     .mutation(async ({ ctx, input }) => {
@@ -1088,6 +1138,7 @@ export const appListingsRouter = router({
    * `mapOffsiteError`.
    */
   submitListingRevision: appDeveloperProcedure
+    .use(rejectImpersonation(LISTING_REFUSED))
     .meta(listingMediaCliScope)
     .use(rateLimit(usageLimits('apps.listing-revision-submits')))
     .input(submitListingRevisionSchema)
@@ -1116,6 +1167,7 @@ export const appListingsRouter = router({
    * per-kind-image validation still bounds where/whether it can be used.
    */
   persistAssetImage: appDeveloperProcedure
+    .use(rejectImpersonation(LISTING_REFUSED))
     .meta(listingMediaCliScope)
     .use(rateLimit(usageLimits('apps.image-uploads')))
     .input(persistListingAssetImageSchema)
@@ -1156,6 +1208,7 @@ export const appListingsRouter = router({
    * CF upload per call). Ownership is bound to the caller.
    */
   ingestAssetFromUrl: appDeveloperProcedure
+    .use(rejectImpersonation(LISTING_REFUSED))
     .use(rateLimit(usageLimits('apps.image-imports')))
     .input(ingestListingAssetFromUrlSchema)
     .mutation(async ({ ctx, input }) => {
@@ -1176,6 +1229,7 @@ export const appListingsRouter = router({
    * rate-limit shape as the URL accept.
    */
   ingestAssetFromDataUri: appDeveloperProcedure
+    .use(rejectImpersonation(LISTING_REFUSED))
     .meta(listingMediaCliScope)
     .use(rateLimit(usageLimits('apps.image-imports')))
     .input(ingestListingAssetFromDataUriSchema)
@@ -1203,6 +1257,7 @@ export const appListingsRouter = router({
   }),
 
   acceptDeveloperTerms: appDeveloperProcedure
+    .use(rejectImpersonation(TERMS_REFUSED))
     .input(z.object({ version: z.string().min(1).max(32) }))
     .mutation(async ({ ctx, input }) => {
       if (input.version !== APP_DEVELOPER_TERMS_VERSION) {
@@ -1290,6 +1345,99 @@ export const appListingsRouter = router({
         appListingId: input.appListingId,
         userId: ctx.user.id,
         isModerator: actsAsModerator(ctx),
+      });
+    }),
+
+  /**
+   * OWNER (or moderator): whether the on-site app's source is published as its source view and
+   * linked as its Source, for the listing editor's Source panel (`app-source-publish.service`).
+   */
+  getSourcePublishState: protectedProcedure
+    .use(enforceAppBlocksAuthorFlag)
+    .input(appListingAuthoringContextSchema)
+    .query(async ({ ctx, input }) => {
+      const { getAppSourcePublishState } = await import(
+        '~/server/services/blocks/app-source-publish.service'
+      );
+      return getAppSourcePublishState({
+        appListingId: input.appListingId,
+        actor: { ...ctx.user!, isModerator: actsAsModerator(ctx) },
+      });
+    }),
+
+  /**
+   * Publish the on-site app's source as a read-only source view linked as the listing's Source
+   * (the OWNER only, after a secret scan of its files), or unpublish it (the owner or a
+   * moderator). Pressed by the user on the listing editor or on App Assistant's confirm card; never
+   * called by the assistant itself.
+   */
+  setSourcePublic: protectedProcedure
+    .use(rejectImpersonation(LISTING_REFUSED))
+    .use(enforceAppBlocksAuthorFlag)
+    // Each refused publish reads every file from the git host again: the listing-change bucket
+    // (publishes and unpublishes per hour) bounds that per user.
+    .use(rateLimit(usageLimits('apps.listing-changes')))
+    .input(setAppSourcePublicSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { publishAppSource, unpublishAppSource } = await import(
+        '~/server/services/blocks/app-source-publish.service'
+      );
+      const args = {
+        appListingId: input.appListingId,
+        actor: { ...ctx.user!, isModerator: actsAsModerator(ctx) },
+      };
+      return input.public
+        ? publishAppSource(args)
+        : unpublishAppSource({ ...args, reason: input.reason ?? null });
+    }),
+
+  /** MODERATOR: lift a source takedown, so the app's owner may publish its source again. */
+  liftSourceTakedown: protectedProcedure
+    .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))
+    .use(enforceAppBlocksAuthorFlag)
+    .input(appListingAuthoringContextSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { liftSourceTakedown } = await import(
+        '~/server/services/blocks/app-source-publish.service'
+      );
+      return liftSourceTakedown({
+        appListingId: input.appListingId,
+        actor: { ...ctx.user!, isModerator: actsAsModerator(ctx) },
+      });
+    }),
+
+  /**
+   * PUBLIC: the published source view of an app (`/apps/source/<slug>`): its file tree and, with
+   * `path`, one file. Readable exactly where the app's store detail is (the same gates,
+   * `resolveStoreVisibleListingRef`); an app with no published source answers NOT_FOUND.
+   */
+  getPublishedSource: publicProcedure
+    .use(enforceAppListingsReadFlag)
+    .use(rateLimit(usageLimits('apps.marketplace-reads')))
+    .input(getPublishedSourceSchema)
+    .query(async ({ ctx, input }) => {
+      const { getPublishedSourceView } = await import(
+        '~/server/services/blocks/app-source-view.service'
+      );
+      return getPublishedSourceView({
+        slug: input.slug,
+        path: input.path,
+        gate: (slug) => storeVisibleListingRef(ctx, slug),
+      });
+    }),
+
+  /** PUBLIC: a one-minute download link for the zip of an app's published source. */
+  getPublishedSourceDownload: publicProcedure
+    .use(enforceAppListingsReadFlag)
+    .use(rateLimit(usageLimits('apps.source-downloads')))
+    .input(getPublishedSourceSchema.pick({ slug: true }))
+    .mutation(async ({ ctx, input }) => {
+      const { createSourceZipTicket } = await import(
+        '~/server/services/blocks/app-source-view.service'
+      );
+      return createSourceZipTicket({
+        slug: input.slug,
+        gate: (slug) => storeVisibleListingRef(ctx, slug),
       });
     }),
 
@@ -1490,6 +1638,7 @@ export const appListingsRouter = router({
    * NOT_REPORTABLE(BAD_REQUEST) / NOT_FOUND. Unexpected infra → INTERNAL (no leak).
    */
   reportListing: protectedProcedure
+    .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))
     .use(
       rateLimit(
         // Report-spam guard (mirrors the submit rate-limit idiom). The DB
@@ -1696,6 +1845,7 @@ export const appListingsRouter = router({
    * request, which is the bound on a moderator.
    */
   postReviewMessage: guardedProcedure
+    .use(rejectImpersonation(REVIEW_MESSAGE_REFUSED))
     .use(isFlagProtected('appReviewReplies'))
     .use(rateLimit(usageLimits('apps.review-replies')))
     .input(postReviewMessageSchema)
@@ -1934,6 +2084,7 @@ export const appListingsRouter = router({
    * via `mapOffsiteError`.
    */
   unpublishOwnListing: appDeveloperProcedure
+    .use(rejectImpersonation(UNPUBLISH_REFUSED))
     .use(rateLimit(usageLimits('apps.listing-changes')))
     .input(unpublishOwnListingSchema)
     .mutation(async ({ ctx, input }) => {
@@ -1957,6 +2108,7 @@ export const appListingsRouter = router({
    * NOT_TRANSITIONABLE→BAD_REQUEST).
    */
   republishOwnListing: appDeveloperProcedure
+    .use(rejectImpersonation(UNPUBLISH_REFUSED))
     .use(rateLimit(usageLimits('apps.listing-changes')))
     .input(republishOwnListingSchema)
     .mutation(async ({ ctx, input }) => {
@@ -2034,6 +2186,7 @@ export const appListingsRouter = router({
 
   /** Withdraw one of the caller's own catalog items. Someone else's item is NOT_FOUND. */
   withdrawMyCatalogSubListing: protectedProcedure
+    .use(rejectImpersonation(LISTING_REFUSED))
     .input(withdrawMyCatalogSubListingSchema)
     .mutation(async ({ ctx, input }) => {
       const { withdrawMyCatalogSubListing } = await import(
@@ -2249,6 +2402,7 @@ export const appListingsRouter = router({
    * remediation, sending a maintainer to reconcile orphaned level changes that cannot exist.
    */
   setListingVisibility: appDeveloperProcedure
+    .use(rejectImpersonation(VISIBILITY_REFUSED))
     .use(rateLimit(usageLimits('apps.listing-visibility-changes')))
     .input(setListingVisibilitySchema)
     .mutation(async ({ ctx, input }) => {
@@ -2399,6 +2553,7 @@ export const appListingsRouter = router({
    * the per-user rate limit); the store scope comes from the same middleware every store read uses.
    */
   startFork: protectedProcedure
+    .use(rejectImpersonation(LISTING_REFUSED))
     .use(enforceAppListingsReadFlag)
     .input(startForkSchema)
     .mutation(async ({ ctx, input }) => {
@@ -2429,6 +2584,55 @@ export const appListingsRouter = router({
     );
     return getForkSessionForUser({ userId: ctx.user.id, forkSlug: input.forkSlug });
   }),
+
+  /**
+   * WORK ON THIS APP — the version the caller would open in App Assistant with "Work on this app"
+   * (`resolveWorkTarget`): the team's newest submit, for the owner and accepted editors only.
+   * `null` for anyone else (identical to a missing listing), with the `app-blocks-work-on-app`
+   * flag off, or when App Assistant refuses the caller.
+   */
+  getWorkTarget: protectedProcedure.input(getWorkTargetSchema).query(async ({ ctx, input }) => {
+    const { isAppBlocksWorkEnabled } = await import('~/server/services/app-blocks-flag');
+    if (!(await isAppBlocksWorkEnabled({ user: ctx.user }))) return null;
+    const { getAppAssistantRefusal } = await import(
+      '~/server/services/app-assistant/app-assistant.service'
+    );
+    if (await getAppAssistantRefusal({ user: ctx.user, req: ctx.req })) return null;
+    const [{ resolveWorkTarget }, { dbRead }] = await Promise.all([
+      import('~/server/services/blocks/app-work-target.service'),
+      import('~/server/db/client'),
+    ]);
+    return resolveWorkTarget(dbRead, { ...toWorkListingRef(input), userId: ctx.user.id });
+  }),
+
+  /**
+   * WORK ON THIS APP — build and stage the seed App Assistant creates the caller's workspace copy
+   * of the app from (`startAppWork`). Every gate lives there: App Assistant access, the
+   * `app-blocks-work-on-app` flag, the team check (NOT_FOUND for anyone else), the per-user rate
+   * limit. Writes nothing.
+   */
+  startWork: protectedProcedure
+    .use(rejectImpersonation(LISTING_REFUSED))
+    .input(workListingRefSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { startAppWork } = await import('~/server/services/blocks/app-work-start.service');
+      return startAppWork({ user: ctx.user, listing: toWorkListingRef(input), req: ctx.req });
+    }),
+
+  /**
+   * WORK ON THIS APP — the source fingerprint of the version the caller would load, for the App
+   * Assistant page's drift check on a `?work=` arrival (`getWorkFingerprint`). `null` for anyone
+   * `getWorkTarget` answers `null`.
+   */
+  getWorkFingerprint: protectedProcedure
+    .use(rateLimit(usageLimits('apps.work-fingerprints')))
+    .input(workListingRefSchema)
+    .query(async ({ ctx, input }) => {
+      const { getWorkFingerprint } = await import(
+        '~/server/services/blocks/app-work-start.service'
+      );
+      return getWorkFingerprint({ user: ctx.user, listing: toWorkListingRef(input), req: ctx.req });
+    }),
 
   /** Per-listing public detail, by EXACTLY ONE of slug or id (approved only). */
   getAppDetail: publicProcedure
@@ -2537,6 +2741,7 @@ export const appListingsRouter = router({
    * refusal (the listing is not merely un-writable to them, it is invisible).
    */
   upsertReview: protectedProcedure
+    .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))
     .use(enforceAppListingsWriteFlag)
     .use(rateLimit(usageLimits('apps.review-submits')))
     .input(upsertAppListingReviewSchema)

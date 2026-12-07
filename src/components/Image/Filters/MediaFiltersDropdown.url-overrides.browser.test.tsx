@@ -24,8 +24,13 @@ vi.mock('~/hooks/useIsMobile', async (importOriginal) => ({
 }));
 
 function StorePeriod() {
-  const period = useFiltersContext((state) => state.images.period);
-  return <span data-testid="store-period">{period}</span>;
+  const { period, withMeta } = useFiltersContext((state) => state.images);
+  return (
+    <>
+      <span data-testid="store-period">{period}</span>
+      <span data-testid="store-withMeta">{String(!!withMeta)}</span>
+    </>
+  );
 }
 
 const render = () =>
@@ -67,6 +72,17 @@ describe('a store-backed image feed dropdown under a ?period= link', () => {
     // Only the overriding filter goes; the search the link carried stays.
     expect(vi.mocked(Router.replace).mock.calls[0][0]).toMatchObject({ query: { query: 'cats' } });
     expect(vi.mocked(Router.replace).mock.calls[0][0]).not.toHaveProperty('query.period');
+  });
+
+  test("Apply of another filter keeps the link's period in the URL, not in the saved filters", async () => {
+    render();
+    await openFilters();
+    await page.getByRole('checkbox', { name: 'Metadata only' }).click();
+    await page.getByRole('button', { name: 'Apply filters' }).click();
+
+    await expect.element(page.getByTestId('store-withMeta')).toHaveTextContent('true');
+    expect(page.getByTestId('store-period').element().textContent).toBe('Week');
+    expect(Router.replace).not.toHaveBeenCalled();
   });
 
   test('Clear resets the store and drops the URL param that would outrank it', async () => {

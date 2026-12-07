@@ -235,3 +235,27 @@ describe('hero roster choice', () => {
     expect(box(page)).toBeNull();
   });
 });
+
+describe('hero survey call to action', () => {
+  const SURVEY = {
+    text: 'Tell us how Team Hats went and earn a badge.',
+    cta: 'Take the survey',
+    href: 'https://survey.civitai.com/s/team-hats-2026',
+  };
+  const link = (page: HTMLElement) =>
+    page.querySelector<HTMLAnchorElement>('[data-testid=hero-survey] a');
+
+  it('links to the survey in a new tab once the event has ended, with no winner named', () => {
+    const page = hero({ ended: true }, { survey: SURVEY });
+    expect(page.querySelector('[data-testid=hero-survey]')?.textContent).toContain(SURVEY.text);
+    expect(link(page)?.textContent).toBe(SURVEY.cta);
+    expect(link(page)?.getAttribute('href')).toBe(SURVEY.href);
+    expect(link(page)?.getAttribute('target')).toBe('_blank');
+    expect(link(page)?.getAttribute('rel')).toContain('noopener');
+  });
+
+  it('is absent while the event is running, or when the event sets no survey', () => {
+    expect(link(hero({ ended: false }, { survey: SURVEY }))).toBeNull();
+    expect(link(hero({ ended: true }))).toBeNull();
+  });
+});

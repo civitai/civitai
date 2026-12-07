@@ -19,6 +19,7 @@ vi.mock('~/server/services/mystery-box-odds-page.service', () => odds);
 import { creatorShopRouter } from '../creator-shop.router';
 import { mysteryBoxRouter } from '../mystery-box.router';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 
 const user = {
   id: 2,
@@ -123,6 +124,22 @@ describe('public pack reads', () => {
     await box(ALL_ON, { id: 41 }).getForSeller({ sellerId: 7 });
     expect(read.getMysteryPackViewsForSeller).toHaveBeenCalledWith(
       expect.objectContaining({ sellerId: 7, userId: 41 })
+    );
+  });
+
+  // "Show Mystery Boxes" off: no packs listed, but getForSeller keeps the viewer's held packs.
+  it('drops the pack listings for a viewer who hid boxes', async () => {
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([
+      { id: user.id, settings: { hideMysteryBoxes: true }, showNsfw: false, blurNsfw: true },
+    ] as never);
+    await reads.getForCreator(ALL_ON);
+    await reads.getForSeller(ALL_ON);
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([] as never);
+    expect(read.getCreatorMysteryPacks).toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: false })
+    );
+    expect(read.getMysteryPackViewsForSeller).toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: true, listingsShown: false })
     );
   });
 

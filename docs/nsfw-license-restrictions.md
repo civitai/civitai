@@ -49,7 +49,7 @@ restricts `images`, at any rating: by `flagImagesOnRestrictedVersions`
 (`src/server/services/restricted-images.service.ts`) when resources are written, and hourly by
 `reconcile-restricted-images` as the backstop, which also catches a version whose base model changes
 later. Nothing clears the flag. The restriction applies only while the image is rated R or above, so
-a re-rating below R lifts it.
+a re-rating below R lifts it, and a later re-rating to R or above hides the image again.
 
 The site's read paths (feeds, galleries, covers, entries, cards, search documents) hide a flagged mature
 image from everyone but its uploader, and from the uploader too where the result is shared between
@@ -62,7 +62,12 @@ anyone but its uploader and moderators, and entries and judging carry on; while 
 running and has passed its own review, its page asks its owner and moderators to change the cover.
 
 The Knights rating games (New Order and Knights of New Order v2) apply no restriction: their
-players rate these images too. The research rater's image feed does exclude them; its sanity-set editor
+players rate these images too. Knights of New Order reviews them on purpose: restricted R images are queued
+for players ahead of other work ([Knights queue sources](features/knights-sources.md), restricted review), and
+a consensus below R re-rates the image, which makes it public with no moderator step. That write is refused
+(and the item goes to the Inquisitors) when the image has a content hold (a review hold, a minor or real-person flag,
+a block marker or ToS flag, a CSAM listing), is not Scanned, or the vote was not a real consensus. Other reasons an
+image is hidden, such as a Private post or a muted owner, are not checked there, and they keep it hidden anyway; every unhide is logged and can be reverted. The research rater's image feed does exclude them; its sanity-set editor
 shows them, labelled.
 
 Moderators see one in these places:

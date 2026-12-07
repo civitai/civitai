@@ -60,8 +60,12 @@ const REMOVED_SYMBOLS = [
   'FeedGoV1ShapeClass',
   'v1ShapeCounter',
   'civitai_app_feed_go_v1_shape_total',
-  // feed-go-shadow-credential.ts: the route's credential description for its shadow sample
+  // feed-go-shadow-credential.ts: the route's credential description for its shadow sample. With
+  // `[id]`'s gone too (#11251), no REST sample is described any more, so the module and the
+  // sampler's credential header and options went with it.
   'apiCredentialDescriptor',
+  'FEED_GO_SAMPLE_CREDENTIAL_HEADER',
+  'RestSampleOptions',
   // feed-image-existence-check.metrics.ts: the route's timer bundle (images_search_*), no other caller
   'ensureRegisterFeedImageExistenceCheckMetrics',
 ];
@@ -74,6 +78,8 @@ const REMOVED_FILES = [
   'src/tests/api/v1/images/index-refactor.test.ts',
   'src/tests/api/v1/images/index.test.ts',
   'src/tests/api/v1/images/region-cache.test.ts',
+  'src/server/trpc/feed-go-shadow-credential.ts',
+  'src/server/trpc/__tests__/feed-go-shadow-credential.test.ts',
 ];
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -103,7 +109,7 @@ describe('the deleted Node implementation of GET /api/v1/images', () => {
     expect(scanned.length).toBeGreaterThan(1000);
     expect(scanned).toContain(ROUTE);
     expect(occurrences(scanned, /\brunImageSearch\b/).length).toBeGreaterThan(1);
-    expect(occurrences(scanned, /\bblockCredentialDescriptor\b/).length).toBeGreaterThan(1);
+    expect(occurrences(scanned, /\bserveFeedGoForwardRest\b/).length).toBeGreaterThan(1);
   });
 
   it.each(REMOVED_SYMBOLS)('%s is referenced nowhere', (symbol) => {

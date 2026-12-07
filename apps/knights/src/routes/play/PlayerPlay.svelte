@@ -1190,6 +1190,7 @@
     voteWeight={shown.progress.voteWeight}
     goldMultiplier={shown.progress.goldMultiplier}
     dailyGoldCap={shown.progress.dailyGoldCap}
+    shieldCap={shown.progress.shieldCap}
     badge={shown.badges.large[shown.progress.rank]}
     message={form?.progressFailed && progress.failed ? form.message : null}
     submit={progress.submit}

@@ -180,9 +180,29 @@ function tokenCtx(userId: number, scope: bigint) {
   return { ...authedCtx(userId, true), apiKeyId: 999, tokenScope: scope };
 }
 
+// A Full personal API key, as bearer-token resolves it.
+function fullKeyCtx(userId: number) {
+  return {
+    ...tokenCtx(userId, FULL),
+    apiKeyType: 'User',
+    subject: { type: 'apiKey', id: 999 },
+  };
+}
+
+// A third-party app's OAuth token carrying `scope`.
+function oauthCtx(userId: number, scope: bigint) {
+  return {
+    ...tokenCtx(userId, scope),
+    apiKeyType: 'Access',
+    subject: { type: 'oauth', id: 'third-party-app' },
+  };
+}
+
 const FULL = 33554431n; // TokenScope.Full — a Full personal API key
 const CLI = 1n | (1n << 25n) | (1n << 26n); // UserRead|AppBlocksSubmit|AppBlocksDevTunnel = 100663297
 const NO_SUBMIT = 1n | (1n << 26n); // UserRead|AppBlocksDevTunnel = 67108865 — scoped, lacks AppBlocksSubmit
+// A full-scope app token that also carries AppBlocksSubmit, so it reaches the author procs.
+const FULL_APP = FULL | (1n << 25n);
 
 // The listing-media authoring procs annotated for CLI reach + a schema-valid input +
 // the service mock each should reach once the scope gate passes.
@@ -283,8 +303,8 @@ describe('app-listings CLI scope gate — bitmask sanity', () => {
       CLI
     );
     expect(TokenScope.UserRead | TokenScope.AppBlocksDevTunnel).toBe(NO_SUBMIT);
-    // Full deliberately EXCLUDES AppBlocksSubmit — the reason the early-return, not
-    // hasFlag(Full, AppBlocksSubmit), is what preserves the Full-personal-key path.
+    // Full deliberately EXCLUDES AppBlocksSubmit — the reason the session / Full-personal-key
+    // skip, not hasScope(Full, AppBlocksSubmit), is what preserves the Full-personal-key path.
     expect((TokenScope.Full & TokenScope.AppBlocksSubmit) === TokenScope.AppBlocksSubmit).toBe(
       false
     );
@@ -351,11 +371,24 @@ describe('app-listings CLI scope gate — a Full personal API key still reaches 
   // Full-key path pass unnoticed.
   for (const { name, input, mock } of [...PROCS, ...UNANNOTATED_PROCS]) {
     it(`${name}: Full personal API key passes the scope gate (no regression)`, async () => {
-      const caller = appListingsRouter.createCaller(tokenCtx(100, FULL) as never);
+      const caller = appListingsRouter.createCaller(fullKeyCtx(100) as never);
       await expect(
         (caller as never as Record<string, (i: unknown) => Promise<unknown>>)[name](input)
       ).resolves.toBeDefined();
       expect(mock).toHaveBeenCalledTimes(1);
+    });
+  }
+});
+
+describe('app-listings — a Full OAuth token without AppBlocksSubmit is refused', () => {
+  for (const { name, input, mock } of [...PROCS, ...UNANNOTATED_PROCS]) {
+    it(`${name}: refused, and never reaches the service`, async () => {
+      mock.mockClear();
+      const caller = appListingsRouter.createCaller(oauthCtx(100, FULL) as never);
+      await expect(
+        (caller as never as Record<string, (i: unknown) => Promise<unknown>>)[name](input)
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(mock).not.toHaveBeenCalled();
     });
   }
 });
@@ -445,7 +478,7 @@ describe('moderator listing-edit authority needs a session or a full-access key'
   for (const { name, input, mock } of MOD_EDIT_PROCS) {
     it(`${name}: a moderator's full-scope app token (not a personal key) does not act as a moderator`, async () => {
       mock.mockClear();
-      const caller = appListingsRouter.createCaller(tokenCtx(100, FULL) as never);
+      const caller = appListingsRouter.createCaller(oauthCtx(100, FULL_APP) as never);
       await (caller as never as Record<string, (i: unknown) => Promise<unknown>>)[name](input);
       expect(mock).toHaveBeenCalledWith(expect.objectContaining({ isModerator: false }));
     });
@@ -507,7 +540,7 @@ describe('moderator listing-media authority needs a session or a full-access key
 
   for (const { name, input, mock } of MEDIA_PROCS) {
     it(`${name}: a moderator's full-scope app token (not a personal key) does not act as a moderator`, async () => {
-      await call(tokenCtx(100, FULL), name, input);
+      await call(oauthCtx(100, FULL_APP), name, input);
       expect(mock).toHaveBeenCalledWith(...actor(false));
     });
 
@@ -546,7 +579,7 @@ describe('submitExternalListing: linking any OAuth client needs a moderator sess
     appListingsRouter.createCaller(ctx as never).submitExternalListing(input);
 
   it("a moderator's full-scope app token (not a personal key) does not act as a moderator", async () => {
-    await submit(tokenCtx(100, FULL));
+    await submit(oauthCtx(100, FULL_APP));
     expect(mockSubmitExternalListing).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 100, isModerator: false })
     );

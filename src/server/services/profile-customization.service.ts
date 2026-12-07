@@ -7,6 +7,9 @@ import type {
 import * as z from 'zod';
 import type { ShowcaseItemSchema } from '~/server/schema/user-profile.schema';
 import {
+  visiblePageTheme,
+  pageThemeOrNull,
+  pageThemeSetsChange,
   profilePageThemeSchema,
   profilePinnedItemsLimit,
   showcaseItemSchema,
@@ -23,6 +26,8 @@ import {
 } from '~/shared/constants/browsingLevel.constants';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
+import { imageForViewer } from '~/shared/utils/image-blocked';
+import { hideForBannedOwner } from '~/shared/utils/banned-profile';
 
 const MEMBERS_ONLY = 'Page backgrounds and card colours are for members';
 
@@ -80,18 +85,8 @@ export async function assertPageCustomizationAllowed({
     image: UserProfileUpdateSchema['backgroundImage'],
     storedId: number | null | undefined
   ) => !!image && image.id !== storedId;
-  // A theme colour counts as set only where it differs from what is stored for that theme.
-  const setsTheme = (next: UserProfileUpdateSchema['pageTheme'], storedRaw: unknown) => {
-    const storedTheme = parsePageTheme(storedRaw);
-    return (
-      (['dark', 'light'] as const).some((mode) => {
-        const value = next?.[mode];
-        const prev = storedTheme?.[mode];
-        return !!value && (value.color !== prev?.color || value.opacity !== prev?.opacity);
-      }) ||
-      (!!next?.sidebar && next.sidebar.color !== storedTheme?.sidebar?.color)
-    );
-  };
+  const setsTheme = (next: UserProfileUpdateSchema['pageTheme'], storedRaw: unknown) =>
+    pageThemeSetsChange(next, parsePageTheme(storedRaw));
 
   const raises =
     setsImage(backgroundImage, stored?.backgroundImageId) ||
@@ -192,7 +187,10 @@ export async function getProfileCustomization({
     }
   >(
     image: T | null
-  ) => (image && ((!sameUser && isRestrictedImage(image)) || ownerWithheld(image)) ? null : image);
+  ) =>
+    image && ((!sameUser && isRestrictedImage(image)) || ownerWithheld(image))
+      ? null
+      : image && imageForViewer(image, !!isModerator);
   const stored = canEdit
     ? {
         backgroundImage: editable(profile.backgroundImage),
@@ -223,20 +221,38 @@ export async function getProfileCustomization({
   })();
 
   return {
-    background: visible,
-    pageTheme: green && sfwPageTheme ? sfwPageTheme : pageTheme,
+    background: visible && imageForViewer(visible, !!isModerator),
+    pageTheme: visiblePageTheme({ isMember: member, green, pageTheme, sfwPageTheme }),
     stored,
   };
 }
 
 /** The About tab's text and pinned items: kept out of the main profile read, which every visitor pays for. */
-export async function getProfileAbout({ userId, viewerId }: { userId: number; viewerId?: number }) {
+export async function getProfileAbout({
+  userId,
+  viewerId,
+  isModerator,
+}: {
+  userId: number;
+  viewerId?: number;
+  isModerator?: boolean;
+}) {
+  const sameUser = viewerId === userId;
   // primary: only for the owner, whose save is read back at once.
-  const profile = await (viewerId === userId ? dbWrite : dbRead).userProfile.findUnique({
+  const profile = await (sameUser ? dbWrite : dbRead).userProfile.findUnique({
     where: { userId },
-    select: { about: true, pinnedItems: true },
+    select: { about: true, pinnedItems: true, user: { select: { bannedAt: true } } },
   });
-  return { about: profile?.about ?? null, pinnedItems: parsePinnedItems(profile?.pinnedItems) };
+  // Pinned items stay visible for a banned user; only the About text is hidden.
+  const hideAbout = hideForBannedOwner({
+    bannedAt: profile?.user.bannedAt,
+    isOwner: sameUser,
+    isModerator,
+  });
+  return {
+    about: hideAbout ? null : profile?.about ?? null,
+    pinnedItems: parsePinnedItems(profile?.pinnedItems),
+  };
 }
 
 /**
@@ -269,8 +285,7 @@ export async function imagesHiddenFromModerator(userId: number) {
 /** A stored theme, or null when it is missing or not the shape the schema allows. */
 function parsePageTheme(value: unknown): ProfilePageTheme | null {
   const parsed = profilePageThemeSchema.safeParse(value);
-  const { dark, light, sidebar } = parsed.success ? parsed.data : {};
-  return parsed.success && (dark || light || sidebar) ? parsed.data : null;
+  return parsed.success ? pageThemeOrNull(parsed.data) : null;
 }
 
 /** A stored pinned list, keeping only entries of the allowed shape, at most the limit. */

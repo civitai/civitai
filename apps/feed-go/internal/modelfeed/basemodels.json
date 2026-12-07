@@ -363,9 +363,6 @@
     "Qwen3": [
       "Checkpoint"
     ],
-    "Reve": [
-      "Checkpoint"
-    ],
     "SD 1.4": [
       "Checkpoint",
       "DoRA",
@@ -972,7 +969,6 @@
     "MageFlow",
     "Ming Image Design 0.1",
     "MiniMax Music 3",
-    "Mochi",
     "Muse Image",
     "Nano Banana",
     "OpenAI",
@@ -981,7 +977,6 @@
     "Qwen 2",
     "Qwen 2.1",
     "Qwen 3",
-    "Reve",
     "Seedance",
     "Seedream",
     "Sonilo",
@@ -1001,6 +996,18 @@
     "Wan Video 2.7",
     "Wan Video 3.0",
     "YuE2"
+  ],
+  "nonCommercial": [
+    "Flux.1 Kontext",
+    "Flux.1 Krea",
+    "Flux.2 D",
+    "Flux.2 Klein 9B",
+    "Flux.2 Klein 9B-base",
+    "Flux.3 Klein",
+    "Flux.3 Klein-base",
+    "Ideogram 4.0",
+    "Qwen 2.1",
+    "Stable Cascade"
   ],
   "generationDisabled": [
     "Hunyuan3D",

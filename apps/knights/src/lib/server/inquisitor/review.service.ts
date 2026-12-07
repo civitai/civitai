@@ -9,7 +9,9 @@ import { ESCALATED_FROM_LEVEL_META_KEY, readWithoutJit } from '@civitai/db/knigh
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { KNIGHTS_NSFW_LEVEL_QUESTION } from '@civitai/shared/new-order';
+import { logToAxiom } from '../axiom';
 import { metrics, type ReviewOutcome } from '../metrics';
+import { MODERATOR_RULING_ACTIVITY } from '../moderation/activity';
 import { readImageState } from '../queue/image-state';
 import { hasBlockMarker, moderatorRuling, type ImageState } from '../queue/resolution';
 import { failClosed, skillCheckEligible, skillCheckLasting } from '../skill-check/eligible';
@@ -102,7 +104,6 @@ type PermanentExclusion = 'missing' | 'blocked' | 'moderator-ruled' | 'level-mov
  */
 type Exclusion = { permanent: PermanentExclusion } | 'held' | 'unreadable' | null;
 
-const MODERATOR_RULING_ACTIVITY = 'setNsfwLevel';
 const CLOCK_SKEW_MS = 30_000;
 
 /**
@@ -445,7 +446,7 @@ export const expireCandidates = (db: Executor, excess: number) =>
     .skipLocked();
 
 /**
- * Keeps the open backlog at `maxOpen` (`inquisitorMaxOpen`): the oldest open reviews no moderator voted on beyond it are
+ * Keeps the open backlog at `maxOpen`: the oldest open reviews no moderator voted on beyond it are
  * closed `expired`, at most `limit` per run. A review with a vote is never expired: the update repeats the check under
  * the candidates' row locks. Run by the tick. Returns how many.
  */
@@ -601,7 +602,7 @@ export type ReviewVoteResult =
 
 export type ReviewVoteDeps = {
   now: () => Date;
-  /** Mod-confirmed checks kept (`skillCheckPoolCap`). */
+  /** Mod-confirmed checks kept. */
   poolCap: number;
   /**
    * Writes the agreed level as the closing moderator's ruling (`setImageLevelAsModerator` with their session). Throws an
@@ -674,14 +675,25 @@ export async function castReviewVote(
     const image = await readImageState(db, first.review.imageId);
     const landed =
       !!image && String(image.nsfwLevel) === input.answer && moderatorRuling(image) !== null;
-    console.error("knights: could not confirm the moderators' level was written", {
-      reviewId: input.reviewId,
-      landed,
-      error,
+    const known = error instanceof OverrideWriteError;
+    const ambiguous = !known || error.ambiguous;
+    void logToAxiom({
+      type: landed ? 'info' : 'error',
+      name: 'knights-inquisitor-override-failed',
+      message: "The moderators' level could not be confirmed as written",
+      payload: {
+        reviewId: input.reviewId,
+        imageId: first.review.imageId,
+        moderatorId: input.moderatorId,
+        level: Number(input.answer),
+        status: known ? error.status : null,
+        ambiguous,
+        landed,
+        error: error instanceof Error ? error.message : String(error),
+      },
     });
     if (!landed) {
       await releaseClaim(db, input.reviewId, input.moderatorId);
-      const ambiguous = !(error instanceof OverrideWriteError) || error.ambiguous;
       return { status: 'rejected', reason: ambiguous ? 'override-uncertain' : 'override-failed' };
     }
   }

@@ -12,7 +12,10 @@ import {
   mayBeTextRated,
 } from '~/server/services/bounty-rated-level';
 import { getImageMetricsObject } from '~/server/services/image.service';
-import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
+import {
+  getIsSafeBrowsingLevel,
+  publicBrowsingLevelsFlag,
+} from '~/shared/constants/browsingLevel.constants';
 import { ArticleIngestionStatus, ArticleStatus, Availability } from '~/shared/utils/prisma/enums';
 import { getChallengeDetail } from '~/server/services/challenge.service';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
@@ -27,7 +30,10 @@ import {
 } from '~/server/services/report-listed-visibility';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import { abbreviateNumber } from '~/utils/number-helpers';
-import { removeTags } from '~/utils/string-helpers';
+import { getDisplayName, removeTags } from '~/utils/string-helpers';
+import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
+import { hasPurgeZone } from '~/server/cloudflare/client';
+import { modelFaceSite, servedModelFace, servedModelText } from '~/shared/utils/model-sfw-face';
 import { removeSpoilers } from '~/utils/html-sanitize-helpers';
 import { buildOgCoverEdgeUrl, fetchImageAsDataUri } from '~/server/utils/og-image-helpers';
 import { hasValidCreatorMembershipCached } from '~/server/services/creator-program.service';
@@ -51,7 +57,7 @@ import { Flags } from '~/shared/utils/flags';
 import { isDefined } from '~/utils/type-guards';
 import { getHubCardData } from '~/server/services/user-hub.service';
 import { getRequestImageFilter } from '~/server/services/blocked-browsing-tags.service';
-import { capNestedImages } from '~/server/utils/browsing-level';
+import { isRatingWithinCap } from '~/shared/utils/rating-cap';
 import { decodeHubId } from '~/server/utils/hub-id';
 import {
   BADGE_SIZE,
@@ -65,6 +71,7 @@ import {
   isImageNotFlagged,
   minorMatureHidden,
 } from '~/server/common/image-visibility';
+import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
 
 // --- Schema & Types ---
 
@@ -225,7 +232,7 @@ function sumReactions(metric: {
 
 // --- Data fetchers ---
 
-async function fetchModelData(id: number): Promise<EntityData | null> {
+async function fetchModelData(id: number, req: NextApiRequest): Promise<EntityData | null> {
   // The primary while a just-written minor or sfwOnly hold may not have reached the replica.
   const db = await getDbWithoutLag('model', id);
   const model = await db.model.findFirst({
@@ -238,6 +245,8 @@ async function fetchModelData(id: number): Promise<EntityData | null> {
       coverImageId: true,
       sfwCoverImageId: true,
       nsfw: true,
+      nsfwLevel: true,
+      type: true,
       meta: true,
       mode: true,
       userId: true,
@@ -367,15 +376,19 @@ async function fetchModelData(id: number): Promise<EntityData | null> {
       ].filter(isDefined)
     : [];
 
-  // Link previews have no signed-in viewer, so they always get the .com face when one is set.
-  const { sfwName } = model;
+  const served = servedModelFace(model, modelFaceSite(getRequestBoardDomainColor(req)), {
+    kind: 'linkPreview',
+  });
   const description =
-    sfwName != null
+    served === 'face'
       ? model.sfwDescription ?? ''
-      : publishedVersion.description || model.description || '';
+      : served === 'own'
+      ? publishedVersion.description || model.description || ''
+      : '';
+  const { name: title } = servedModelText(model, served, getDisplayName(model.type));
 
   return {
-    title: sfwName ?? model.name,
+    title,
     description: cleanDescription(
       communityCover?.authorUsername
         ? `Cover image by @${communityCover.authorUsername}. ${description}`
@@ -616,7 +629,7 @@ async function fetchBountyData(id: number, req: NextApiRequest): Promise<EntityD
     `,
     getFeatureFlagsAsync({ req }),
   ]);
-  if (!bounty) return null;
+  if (!bounty || !features.bounties) return null;
   const showsImage = await getRequestImageFilter({ user: undefined, features, req });
 
   // A flagged bounty's images are raised to its flag level, as the bounty list does (an unrated
@@ -624,17 +637,17 @@ async function fetchBountyData(id: number, req: NextApiRequest): Promise<EntityD
   const textRated = mayBeTextRated(bounty)
     ? await getTextRatedBountyLevels([id])
     : new Map<number, number>();
-  // The bounty page's filters for a signed-out visitor (getBountyHandler), in the same order.
-  const [shown] = capNestedImages(
-    images
-      .filter(showsImage)
-      .map((image) => ({
-        ...image,
-        nsfwLevel: bountyImageNsfwLevel(bounty, textRated.get(id), image.nsfwLevel),
-      }))
-      .filter((image) => !minorMatureHidden(image)),
-    { user: undefined, features, req }
-  );
+  // The bounty page's filters for a signed-out visitor (getBountyHandler), in the same order. The
+  // card is cached publicly, so it takes the signed-out cap even for a crawler, which the page lets
+  // past it on a mature domain.
+  const [shown] = images
+    .filter(showsImage)
+    .map((image) => ({
+      ...image,
+      nsfwLevel: bountyImageNsfwLevel(bounty, textRated.get(id), image.nsfwLevel),
+    }))
+    .filter((image) => !minorMatureHidden(image))
+    .filter((image) => isRatingWithinCap(image.nsfwLevel, publicBrowsingLevelsFlag));
   const image = shown && {
     url: shown.url,
     type: shown.type,
@@ -1202,7 +1215,7 @@ async function getMilestoneCardElement(raw: string) {
 
 // --- Main handler ---
 
-export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'GET') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
@@ -1271,7 +1284,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const buffer = Buffer.from(await imageResponse.arrayBuffer());
 
     res.setHeader('Content-Type', 'image/png');
-    if (data && !coverFetchFailed && REVOCABLE_TYPES.has(type)) {
+    // A takedown purges a card only on hosts with a Cloudflare zone; elsewhere it must expire.
+    const purgeable = hasPurgeZone(req.headers.host);
+    if (data && !coverFetchFailed && (REVOCABLE_TYPES.has(type) || !purgeable)) {
       // A hub's sharing can be switched back off, and the share dialog tells the
       // owner every link they handed out stops working. The long branch below would
       // keep serving that hub's name, description and owner from the CDN edge for a
@@ -1315,3 +1330,5 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
   }
 }
+
+export default withPreviewApiGate(handler);

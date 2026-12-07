@@ -40,9 +40,8 @@ import {
 import {
   createProfanityListReader,
   getServerProfanityFilter,
-  isProfaneSearch,
+  profaneSearchCheck,
   setProfanityListReaderForTests,
-  siteSearchQueries,
 } from '~/server/services/profanity-list.service';
 
 // The reader's one read, injected: the rows each test sets, or the error it throws.
@@ -219,25 +218,29 @@ describe('shared reads', () => {
   });
 });
 
-describe('isProfaneSearch', () => {
+// The search refusal's verdict (the tRPC searches' `refuse-profane-search.ts`).
+const refusesSearch = async (queries: string[]) =>
+  (await profaneSearchCheck(queries)) === 'profane';
+
+describe('profaneSearchCheck', () => {
   it('refuses a search that matches the managed list', async () => {
     setBlocked({ id: 1, data: MANAGED });
-    expect(await isProfaneSearch(['hello', `a ${MANAGED_WORD} b`])).toBe(true);
-    expect(await isProfaneSearch(['hello', SHIPPED_WORD])).toBe(false);
+    expect(await refusesSearch(['hello', `a ${MANAGED_WORD} b`])).toBe(true);
+    expect(await refusesSearch(['hello', SHIPPED_WORD])).toBe(false);
   });
 
   // The browser leaves these searches to the server whatever the flag says.
   it('checks against what the browser checks while profanity-managed-list is off', async () => {
     h.flagOn = false;
-    expect(await isProfaneSearch([SHIPPED_WORD])).toBe(true);
-    expect(await isProfaneSearch(['hello'])).toBe(false);
+    expect(await refusesSearch([SHIPPED_WORD])).toBe(true);
+    expect(await refusesSearch(['hello'])).toBe(false);
   });
 
   it("flag off: allows the moderators' benign words, from the shared read, not a read per search", async () => {
     h.flagOn = false;
     // A word that contains a shipped entry and is profane until the moderators allow it.
     const benignWord = `zq${SHIPPED_WORD}zq`;
-    expect(await isProfaneSearch([benignWord])).toBe(true);
+    expect(await refusesSearch([benignWord])).toBe(true);
     h.rows.set(BlocklistType.ProfanityBenignWord, { id: 2, data: [benignWord] });
     const readRow = vi.fn(async (type: string) => {
       const row = h.rows.get(type) ?? { data: [] };
@@ -246,9 +249,9 @@ describe('isProfaneSearch', () => {
     });
     setProfanityListReaderForTests(createProfanityListReader({ readRow: readRow as never }), 5_000);
     expect([
-      await isProfaneSearch([benignWord]),
-      await isProfaneSearch([benignWord]),
-      await isProfaneSearch([SHIPPED_WORD]),
+      await refusesSearch([benignWord]),
+      await refusesSearch([benignWord]),
+      await refusesSearch([SHIPPED_WORD]),
     ]).toEqual([false, false, true]);
     expect(readRow).toHaveBeenCalledTimes(1);
   });
@@ -262,7 +265,7 @@ describe('isProfaneSearch', () => {
         .reduce((sum, v) => sum + v.value, 0);
     h.flagOn = false;
     const shipped = await count('shipped');
-    expect([await isProfaneSearch([SHIPPED_WORD]), await isProfaneSearch(['hello'])]).toEqual([
+    expect([await refusesSearch([SHIPPED_WORD]), await refusesSearch(['hello'])]).toEqual([
       true,
       false,
     ]);
@@ -270,7 +273,7 @@ describe('isProfaneSearch', () => {
 
     setProfanityListReaderForTests({ read: () => Promise.reject(new Error('list down')) });
     const fallback = await count('fallback');
-    expect(await isProfaneSearch([SHIPPED_WORD])).toBe(true);
+    expect(await refusesSearch([SHIPPED_WORD])).toBe(true);
     expect(await count('fallback')).toBe(fallback + 1);
   });
 
@@ -285,7 +288,7 @@ describe('isProfaneSearch', () => {
           .map((v) => [v.labels.entry as string, v.value])
       );
     const before = await entries();
-    expect(await isProfaneSearch(['hello', query])).toBe(true);
+    expect(await refusesSearch(['hello', query])).toBe(true);
     const after = await entries();
     return [...after]
       .filter(([entry, value]) => value !== (before.get(entry) ?? 0))
@@ -319,15 +322,5 @@ describe('isProfaneSearch', () => {
   it('keys an entry id on the entry without its boundary markers or case', () => {
     expect(profanityEntryId('|Zqvox|')).toBe(profanityEntryId('zqvox'));
     expect(profanityEntryId('zqvox')).toMatch(/^[0-9a-f]{8}$/);
-  });
-
-  it('reads the query of a single search and of each search in a multi-search', () => {
-    expect(siteSearchQueries({ q: 'one' })).toEqual(['one']);
-    expect(siteSearchQueries({ queries: [{ q: 'a' }, { indexUid: 'x' }, { q: 'b' }] })).toEqual([
-      'a',
-      'b',
-    ]);
-    expect(siteSearchQueries(null)).toEqual([]);
-    expect(siteSearchQueries({ q: 7 })).toEqual([]);
   });
 });

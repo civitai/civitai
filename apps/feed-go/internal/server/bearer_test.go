@@ -228,10 +228,12 @@ func TestShadowAndProbeSamplesNeverResolveAPIKeys(t *testing.T) {
 }
 
 // image.getInfinite's viewer is Node's ownerId (feedViewer: the user only where credentialViews'
-// asOwner, a session or a full-access personal key). feed-go answers no other credential: a
-// narrow-scope key of the same user falls back before any viewer is set, so the owner terms the page
-// query binds (blockedMediaListConditions and the rest) never read a viewer Node would not treat as
-// the owner. An invariant guard: the fallback predates the owner terms.
+// asOwner, a session or a full-access personal key). With FEED_GO_INFINITE_SERVE_CREDENTIAL off (this
+// test's Server) feed-go answers no other credential: a narrow-scope key of the same user falls back
+// before any viewer is set, so the owner terms the page query binds (blockedMediaListConditions and the
+// rest) never read a viewer Node would not treat as the owner. With it on, such a key is never the
+// viewer either, only KeyUser (TestInfiniteServeCredentialViewer). An invariant guard: the fallback
+// predates the owner terms.
 func TestInfiniteViewerIsTheOwnerOnlyForAFullAccessCredential(t *testing.T) {
 	resolver, _ := bearerResolver(t)
 	s := &Server{Resolver: resolver, Infinite: &feed.InfiniteDeps{}}

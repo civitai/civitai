@@ -70,6 +70,16 @@ function sleep(ms: number, signal: AbortSignal) {
  *  path stays fixed per epoch, so keying on the full URL restarts the stream every ~5s. */
 export const tracePath = (url: string) => url.split('?')[0];
 
+/** How long a started run may go without a trace line before the panel stops calling it a normal
+ *  start-up. Loading a large base model takes minutes, not half an hour. */
+export const STARTUP_OVERDUE_MS = 30 * 60_000;
+
+/** Whether a run whose step started at `startedAt` has been silent for longer than a start-up takes. */
+export const startupOverdue = (startedAt: string | null | undefined, now: number): boolean => {
+  const started = startedAt ? Date.parse(startedAt) : NaN;
+  return Number.isFinite(started) && now - started > STARTUP_OVERDUE_MS;
+};
+
 /** How one tail attempt ended: the stream closed, it 404'd (not written yet), or it errored. */
 export type TraceAttempt = 'complete' | 'missing' | 'failed';
 

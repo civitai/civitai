@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import '~/__tests__/mocks/db.mock';
+import { setEnv } from '~/__tests__/mocks/env.mock';
 
 /**
  * 🔴 THE SEAM: does serving a scrape publish the document store's series?
@@ -47,5 +48,28 @@ describe('/api/metrics publishes the document-store series', () => {
       'civitai_app_block_doc_store_errors_total{endpoint="storage_read",code="storage_disabled"} 0'
     );
     expect(body).toMatch(/^civitai_app_block_doc_store_enabled 1$/m);
+  });
+
+  it('🔴 each scrape re-evaluates the read-hook-runner-configured gauge from the env', async () => {
+    // 1 then 0 on the same handler: a 0 alone could be the gauge's default, a 1 alone a value set
+    // once at import.
+    const mod = await import('~/pages/api/metrics');
+    const handler = mod.default as unknown as (
+      req: unknown,
+      res: { setHeader: (k: string, v: string) => void; send: (body: string) => void }
+    ) => Promise<void>;
+    const scrape = async () => {
+      let body = '';
+      await handler({}, { setHeader: () => undefined, send: (b: string) => (body = b) });
+      return body;
+    };
+    const GAUGE = 'civitai_app_block_storage_read_hook_runner_configured';
+    setEnv({
+      STORAGE_HOOK_READ_RUNNER_URL: 'http://read-runner.test:8080',
+      STORAGE_HOOK_READ_RUNNER_SECRET: 's'.repeat(32),
+    });
+    expect(await scrape()).toMatch(new RegExp(`^${GAUGE} 1$`, 'm'));
+    setEnv({ STORAGE_HOOK_READ_RUNNER_URL: '', STORAGE_HOOK_READ_RUNNER_SECRET: undefined });
+    expect(await scrape()).toMatch(new RegExp(`^${GAUGE} 0$`, 'm'));
   });
 });

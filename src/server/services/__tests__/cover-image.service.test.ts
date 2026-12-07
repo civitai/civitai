@@ -18,6 +18,7 @@ vi.mock('~/utils/s3-utils', () => ({
 
 import type { CoverImageDeps, ReusableCoverImageCandidate } from '../cover-image.service';
 import {
+  COVER_IMAGE_BLURHASH_TIMEOUT_MS,
   COVER_IMAGE_EXISTS_TIMEOUT_MS,
   COVER_IMAGE_UNAVAILABLE_MESSAGE,
   isReusableCoverImage,
@@ -42,6 +43,7 @@ function makeDeps(overrides: Partial<CoverImageDeps> = {}): CoverImageDeps {
     createImage: vi.fn().mockResolvedValue({ id: 999 }),
     logExistenceUnknown: vi.fn(),
     assertUsableAsCover: vi.fn().mockResolvedValue(undefined),
+    computeBlurhash: vi.fn().mockResolvedValue(null),
     ...overrides,
   };
 }
@@ -241,6 +243,59 @@ describe('resolveCoverImageId — no id (a raw upload key)', () => {
     expect(payload).not.toHaveProperty('id');
   });
 
+  it('computes the blurhash for a key that arrived without one, so a blurred cover has a placeholder', async () => {
+    const blur = { hash: 'LKO2?U%2Tw=w]~RBVZRi};RPxuwH', width: 640, height: 480 };
+    const deps = makeDeps({ computeBlurhash: vi.fn().mockResolvedValue(blur) });
+
+    await resolveCoverImageId(
+      { coverImage: { ...coverImage, metadata: { size: 1 } }, userId: 7 },
+      deps
+    );
+
+    expect(deps.computeBlurhash).toHaveBeenCalledWith(coverImage.url);
+    expect(vi.mocked(deps.createImage).mock.calls[0][0]).toMatchObject({
+      hash: blur.hash,
+      width: 640,
+      height: 480,
+      metadata: { size: 1, hash: blur.hash, width: 640, height: 480 },
+    });
+  });
+
+  it('keeps a size the client sent over the computed one', async () => {
+    const blur = { hash: 'LKO2?U%2Tw=w]~RBVZRi};RPxuwH', width: 640, height: 480 };
+    const deps = makeDeps({ computeBlurhash: vi.fn().mockResolvedValue(blur) });
+
+    await resolveCoverImageId(
+      { coverImage: { ...coverImage, width: 1280, height: 960 }, userId: 7 },
+      deps
+    );
+
+    expect(vi.mocked(deps.createImage).mock.calls[0][0]).toMatchObject({
+      width: 1280,
+      height: 960,
+      metadata: { width: 640, height: 480 },
+    });
+  });
+
+  it('keeps a client-computed hash and never hashes a video', async () => {
+    const deps = makeDeps({
+      computeBlurhash: vi.fn().mockResolvedValue({ hash: 'x', width: 1, height: 1 }),
+    });
+
+    await resolveCoverImageId({ coverImage: { ...coverImage, hash: 'client' }, userId: 7 }, deps);
+    await resolveCoverImageId({ coverImage: { ...coverImage, type: 'video' }, userId: 7 }, deps);
+
+    expect(deps.computeBlurhash).not.toHaveBeenCalled();
+    expect(vi.mocked(deps.createImage).mock.calls[0][0]).toMatchObject({ hash: 'client' });
+  });
+
+  it('still creates the cover when no blurhash could be computed', async () => {
+    const deps = makeDeps();
+
+    await expect(resolveCoverImageId({ coverImage, userId: 7 }, deps)).resolves.toBe(999);
+    expect(vi.mocked(deps.createImage).mock.calls[0][0]).not.toHaveProperty('hash');
+  });
+
   it('fails OPEN when the bucket could not be consulted at all', async () => {
     // `null` is "we do not know" (no credentials, 403 from a rotated key, network blip).
     // Treating it as absent would turn an infrastructure hiccup into a user-facing rejection.
@@ -360,6 +415,11 @@ describe('productionCoverImageDeps.objectExists', () => {
     expect(COVER_IMAGE_EXISTS_TIMEOUT_MS).toBeGreaterThan(0);
     expect(COVER_IMAGE_EXISTS_TIMEOUT_MS).toBeLessThanOrEqual(5000);
   });
+
+  it('keeps the blurhash read small enough to stack on the probe', () => {
+    expect(COVER_IMAGE_BLURHASH_TIMEOUT_MS).toBeGreaterThan(0);
+    expect(COVER_IMAGE_BLURHASH_TIMEOUT_MS).toBeLessThanOrEqual(5000);
+  });
 });
 
 describe('resolveCoverImageId with its production deps', () => {
@@ -370,6 +430,19 @@ describe('resolveCoverImageId with its production deps', () => {
     createImageMock.mockResolvedValue({ id: 31 });
   });
   afterEach(() => dbWriteMock.$queryRaw.mockReset());
+
+  it('creates the cover without a hash when the stored object cannot be read', async () => {
+    dbWriteMock.$queryRaw.mockImplementation(
+      imageUrlOwnersFake([{ url: coverImage.url, userId: 7 }])
+    );
+    getImageUploadBackendMock.mockResolvedValue({
+      s3: { send: vi.fn().mockRejectedValue(new Error('SlowDown')) },
+      bucket: 'uploads',
+    });
+
+    await expect(resolveCoverImageId({ coverImage, userId: 7 })).resolves.toBe(31);
+    expect(createImageMock.mock.calls[0][0]).not.toHaveProperty('hash');
+  });
 
   it('refuses a url owned by another user, and creates the row for one the caller owns', async () => {
     dbWriteMock.$queryRaw.mockImplementation(

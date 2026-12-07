@@ -9,6 +9,7 @@ import { CIVITAI_SHOP_ATTRIBUTION } from '~/server/schema/cosmetic-shop.schema';
 import type { CosmeticShopSort } from '~/server/common/enums';
 import { shopSectionAnchor } from '~/components/Shop/shop-section-anchor';
 import type { RouterOutput } from '~/types/router';
+import { shopItemCredit } from '~/shared/utils/cosmetic-shop-rotation';
 
 export type OfficialShopSectionData = RouterOutput['cosmeticShop']['getShop'][number];
 
@@ -76,7 +77,7 @@ export function OfficialShopSection({
             sectionItemCreatedAt={createdAt}
             alreadyOwned={shopItem.cosmeticId != null && ownedCosmeticIds.has(shopItem.cosmeticId)}
             wishlisted={wishlistedIds.has(shopItem.id)}
-            creator={shopItem.cosmetic?.creator ?? shopItem.addedBy}
+            creator={shopItemCredit(shopItem)}
             viaShopUserId={CIVITAI_SHOP_ATTRIBUTION}
           />
         ))}

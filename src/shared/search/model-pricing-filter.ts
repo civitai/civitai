@@ -1,4 +1,4 @@
-import { ModelVersionPricingSignal } from '@civitai/buzz';
+import { ModelVersionPricingSignal } from '@civitai/buzz/model-version-pricing';
 import type { FilterClause } from '~/shared/utils/meili-filter';
 import { eq, exists, not, or } from '~/shared/utils/meili-filter';
 

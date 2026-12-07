@@ -11,6 +11,7 @@ import { ShopItem } from '~/components/Shop/ShopItem';
 import { ShopSection } from '~/components/Shop/ShopSection';
 import type { CosmeticShopSort } from '~/server/common/enums';
 import type { CosmeticShopItemGetById } from '~/types/router';
+import { shopItemCredit } from '~/shared/utils/cosmetic-shop-rotation';
 
 // Global marketplace hub on /shop: every published community cosmetic across all
 // creator shops. Driven by the page's filter bar like every other section — it
@@ -102,7 +103,7 @@ export function CommunityCosmeticsSection({
                     alreadyOwned={item.cosmeticId != null && ownedCosmeticIds.has(item.cosmeticId)}
                     wishlisted={wishlistedIds.has(item.id)}
                     viaShopUserId={item.addedById ?? undefined}
-                    creator={item.cosmetic?.creator ?? item.addedBy}
+                    creator={shopItemCredit(item)}
                   />
                 ))}
               </div>

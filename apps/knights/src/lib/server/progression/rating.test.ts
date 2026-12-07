@@ -77,6 +77,7 @@ describe('rankTable', () => {
         voteWeight: 1,
         goldMultiplier: 1,
         dailyGoldCap: { from: 80_000, to: 120_000 },
+        shieldCap: 1,
       },
       {
         rank: 'Templar',
@@ -86,6 +87,7 @@ describe('rankTable', () => {
         voteWeight: 1.5,
         goldMultiplier: 1.25,
         dailyGoldCap: { from: 140_000, to: 180_000 },
+        shieldCap: 2,
       },
       {
         rank: 'Paladin',
@@ -95,6 +97,7 @@ describe('rankTable', () => {
         voteWeight: 2,
         goldMultiplier: 1.5,
         dailyGoldCap: { from: 200_000, to: 400_000 },
+        shieldCap: 3,
       },
     ]);
     expect(rankTable().map((r) => r.rank)).toEqual(RANK_LADDER.map((r) => r.rank));

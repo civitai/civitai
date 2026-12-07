@@ -1,15 +1,9 @@
 import { Badge, Group, Input, Stack, Text } from '@mantine/core';
 import type { DragEndEvent } from '@dnd-kit/core';
 import { DndContext, PointerSensor, closestCenter, useSensor, useSensors } from '@dnd-kit/core';
-import {
-  SortableContext,
-  arrayMove,
-  useSortable,
-  verticalListSortingStrategy,
-} from '@dnd-kit/sortable';
-import { CSS } from '@dnd-kit/utilities';
-import clsx from 'clsx';
+import { SortableContext, arrayMove, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { useRef, type ReactNode } from 'react';
+import { SortableHandleRow } from '~/components/ImageUpload/SortableHandleRow';
 import { RecentImagesButton } from '~/components/Generation/Input/RecentImagesPicker';
 import { SourceImageUploadMultiple } from '~/components/Generation/Input/SourceImageUploadMultiple';
 import type { SourceImageProps } from '~/server/orchestrator/infrastructure/base.schema';
@@ -176,7 +170,7 @@ export function ImageEntryListInput<T extends ImageEntry>({
                       const entryIndex = entries.findIndex((e) => e.image?.url === item.url);
                       const entry = entries[entryIndex];
                       return (
-                        <SortableRow
+                        <SortableHandleRow
                           key={item.id ?? item.url}
                           id={item.url}
                           disabled={!entry}
@@ -194,7 +188,7 @@ export function ImageEntryListInput<T extends ImageEntry>({
                             renderControl(entry, entryIndex, (patch, options) =>
                               updateEntry(entryIndex, patch, options)
                             )}
-                        </SortableRow>
+                        </SortableHandleRow>
                       );
                     })}
                   </Stack>
@@ -206,48 +200,5 @@ export function ImageEntryListInput<T extends ImageEntry>({
         )}
       </SourceImageUploadMultiple>
     </Input.Wrapper>
-  );
-}
-
-function SortableRow({
-  id,
-  disabled,
-  handle,
-  children,
-}: {
-  id: string;
-  disabled: boolean;
-  handle: ReactNode;
-  children: ReactNode;
-}) {
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    setActivatorNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({ id, disabled });
-  return (
-    <Group
-      ref={setNodeRef}
-      gap="sm"
-      wrap="nowrap"
-      align="center"
-      className={clsx(isDragging && 'relative z-10 opacity-80')}
-      style={{ transform: CSS.Transform.toString(transform), transition }}
-    >
-      {/* `touch-none` keeps a touch drag from scrolling the page instead of moving the row. */}
-      <div
-        ref={setActivatorNodeRef}
-        className={clsx('shrink-0 touch-none', !disabled && 'cursor-grab')}
-        {...attributes}
-        {...listeners}
-      >
-        {handle}
-      </div>
-      <div className="min-w-0 flex-1">{children}</div>
-    </Group>
   );
 }

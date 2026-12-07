@@ -76,8 +76,11 @@ const SERVER_SIDE_CODES = new Set([
   'CLIENT_CLOSED_REQUEST',
 ]);
 
-/** A refusal civitai answered over tRPC: the cover is surely not on the listing. */
-function isRefusal(error: unknown): boolean {
+/**
+ * A refusal civitai answered over tRPC: the image is surely not on the listing (the cover's attach,
+ * and a generated icon's, `listingMedia.ts`).
+ */
+export function isRefusal(error: unknown): boolean {
   const code = (error as { data?: { code?: unknown } } | null)?.data?.code;
   return typeof code === 'string' && !SERVER_SIDE_CODES.has(code);
 }

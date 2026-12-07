@@ -100,6 +100,62 @@ describe('checkAppStepResources', () => {
     }
   );
 
+  // @stopgap: app-step-ecosystem-cap (this describe block)
+  describe('a step naming no version is capped by its ecosystem', () => {
+    const fibo = { engine: 'comfy', ecosystem: 'fibo2', model: 'dev', prompt: 'a cat' };
+    const workflow = (ecosystem: unknown, eco = 'fibo2') => ({
+      arguments: { eco },
+      steps: [{ $type: 'imageGen', name: 'a', input: { ...fibo, ecosystem } }],
+    });
+    const fromArguments = { $ref: '$arguments', path: 'eco' };
+
+    it.each([
+      ['a pass-through step', () => check(fibo)],
+      [
+        'a pass-through step spelled the way our generator sends Ideogram',
+        () => check({ ...fibo, ecosystem: 'ideogram4' }),
+      ],
+      // Mixed case: the orchestrator spelling is matched to our key ignoring case.
+      ['a workflow step', () => checkWorkflow(workflow('Fibo2'))],
+      [
+        'a workflow step reading it from the arguments',
+        () => checkWorkflow(workflow(fromArguments)),
+      ],
+    ])('caps %s on a restricted ecosystem', async (_, run) => {
+      await expect(run()).resolves.toEqual({ capOutput: true });
+    });
+
+    it.each([
+      ['a pass-through step', () => check({ ...fibo, ecosystem: 'sdxl' })],
+      ['a workflow step', () => checkWorkflow(workflow('sdxl'))],
+      ['a step whose ecosystem is null', () => check({ ...fibo, ecosystem: null })],
+      [
+        'a workflow step reading it from the arguments',
+        () => checkWorkflow(workflow(fromArguments, 'sdxl')),
+      ],
+      [
+        'a workflow step whose unused arguments name a restricted ecosystem',
+        () => checkWorkflow({ ...workflow('sdxl'), arguments: { ecosystem: 'fibo2' } }),
+      ],
+    ])('leaves %s on an unrestricted ecosystem uncapped', async (_, run) => {
+      await expect(run()).resolves.toEqual({ capOutput: false });
+    });
+
+    it.each([
+      ["another step's output", { $ref: 'other', path: 'output.eco' }],
+      ['a formatted argument', { ...fromArguments, format: '{0}' }],
+      // The orchestrator falls back to the default when its reading of the path finds nothing.
+      ['an argument whose default is restricted', { ...fromArguments, default: 'fibo2' }],
+      ['a missing argument', { $ref: '$arguments', path: 'missing' }],
+      ['a value that is not a string', 42],
+      ['a name outside printable ASCII', 'fıbo2'],
+    ])('caps an ecosystem read from %s, whatever it resolves to', async (_, ecosystem) => {
+      await expect(checkWorkflow(workflow(ecosystem, 'sdxl'))).resolves.toEqual({
+        capOutput: true,
+      });
+    });
+  });
+
   it('allows a training-data zip from a Hugging Face dataset repo', async () => {
     await expect(
       check({

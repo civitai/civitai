@@ -3,20 +3,29 @@ import { chunk } from 'lodash-es';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { eventInGoodStandingSql } from '~/server/events/player-eligibility';
 import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
-import { isFliptPublic } from '~/server/flipt/tester-segment';
 import { leaderboardExcludedSql } from '~/server/jobs/leaderboard-board-query';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { cosmeticCache } from '~/server/redis/caches';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { cosmeticQueryPasses, isCosmeticWindowOpen } from '~/server/services/cosmetic.service';
+import type { TreeFarmMilestoneReason } from '~/shared/constants/treefarm2026.constants';
 import { toUtcTimestamp } from '~/server/services/creator-milestone-exclusions';
+import { ROSTER_SETTING, rosterOptedInSql } from '~/server/events/points/roster-sync';
 import { getEventUserMap } from '~/server/services/event.service';
-import { getFeatureFlagsAsync, getFeatureFliptKey } from '~/server/services/feature-flags.service';
+import { getUserSettings, patchUserSettings } from '~/server/services/user.service';
+import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import { keptOffPlacementIds } from '~/server/services/sticker-placement.service';
+import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { inlineSqlValues } from '~/server/utils/sql-inline';
+import { isTreeFarmLaunched } from './live';
+import { stickerOrnamentSql } from './ornament-row';
+import { SHOWCASE_SETTING } from '~/server/events/showcase-hat';
+import { getWithheldCosmeticIds } from '~/server/services/creator-shop-withheld';
 import { STICKER_PLACEMENT_RATING_MASK } from '~/shared/constants/cosmetic-flags.constants';
 import {
+  TREE_FARM_2026_ENDS_AT,
   TREE_FARM_2026_EVENT,
+  TREE_FARM_2026_MILESTONE_KEY,
   TREE_FARM_2026_STARTS_AT,
 } from '~/shared/constants/treefarm2026.constants';
 import { Flags } from '~/shared/utils/flags';
@@ -28,19 +37,37 @@ const START = TREE_FARM_2026_STARTS_AT;
 export const TREE_FARM_CLAIM_END = new Date('2027-01-08T00:00:00.000Z');
 
 /**
- * Community-goal ladder: each rung opens its cosmetic for claiming once that many trees have shipped
- * since the start. Cosmetics are found by exact name, never by id.
+ * Community-goal ladder, in unlock order: each rung opens its cosmetic for claiming once its target
+ * of trees has shipped since the start. Cosmetics are found by exact name, never by id. Targets are
+ * not here: each is picked when the rung before it unlocks and stored in KeyValue
+ * (MILESTONE_TARGETS_KEY), so players only ever see the next one.
  */
 export const TREE_FARM_MILESTONES = [
-  { id: 'badge', at: 50, cosmeticName: 'Tree Farm Badge' },
-  { id: 'background', at: 150, cosmeticName: 'Tree Farm Snowy Farm' },
-  { id: 'frame', at: 400, cosmeticName: 'Tree Farm Tinsel Frame' },
-  { id: 'badge-anim', at: 1000, cosmeticName: 'Tree Farm Badge (Animated)' },
-  { id: 'background-anim', at: 2500, cosmeticName: 'Tree Farm Snowy Farm (Animated)' },
-  { id: 'frame-anim', at: 5000, cosmeticName: 'Tree Farm Twinkle Frame (Animated)' },
+  { id: 'badge', cosmeticName: 'Tree Farm Ornament Badge' },
+  { id: 'garland', cosmeticName: 'Tree Farm Ornament Garland' },
+  { id: 'frame-anim', cosmeticName: 'Tree Farm Twinkle Frame (Animated)' },
+  { id: 'background-anim', cosmeticName: 'Tree Farm Snowy Farm (Animated)' },
+  { id: 'nameplate', cosmeticName: 'Tree Farm Evergreen Nameplate' },
+  { id: 'badge-anim', cosmeticName: 'Tree Farm Badge (Animated)' },
 ] as const;
 
+export type TreeFarmRungId = (typeof TREE_FARM_MILESTONES)[number]['id'];
+export const TREE_FARM_RUNG_IDS = TREE_FARM_MILESTONES.map((rung) => rung.id) as [
+  TreeFarmRungId,
+  ...TreeFarmRungId[]
+];
+
+/** `{ [rungId]: trees }`. Written only by setTreeFarmMilestoneTarget. */
+export const MILESTONE_TARGETS_KEY = `${EVENT}:milestone-targets`;
+// Only the first rung has a target before anyone sets one; a later default would reveal a number nobody picked.
+const FIRST_TARGET_DEFAULT = 50;
+
 export type TreeFarmBoard = 'ornaments' | 'trees';
+export type TreeFarmRosterSort = 'owned' | TreeFarmBoard;
+const ROSTER_STATS = ['owned', 'ornaments', 'trees'] as const;
+const ROSTER_PAGE_MAX = 48;
+/** Deepest offset a roster page may start at; the procedure's input cap. */
+export const ROSTER_CURSOR_MAX = 10_000;
 
 const BOARD_TTL_S = 10 * 60;
 const BOARD_LIMIT = 100;
@@ -51,6 +78,9 @@ export function boardKeys() {
   return {
     ornaments: `${root}:ornaments` as const,
     trees: `${root}:trees` as const,
+    owned: `${root}:owned` as const,
+    rosterOrnaments: `${root}:roster-ornaments` as const,
+    rosterTrees: `${root}:roster-trees` as const,
     goal: `${root}:goal` as const,
   };
 }
@@ -81,7 +111,15 @@ export function participationAvailableQuery() {
   )})) AS available`;
 }
 
-type BoardRow = { userId: number; ornaments: number; trees: number };
+type BoardRow = { userId: number; ornaments: number; trees: number; optedIn: boolean };
+
+/** `owned` has no public board; it exists only for the roster. */
+function rosterKeys() {
+  const keys = boardKeys();
+  return { owned: keys.owned, ornaments: keys.rosterOrnaments, trees: keys.rosterTrees };
+}
+
+const rosterOptedIn = () => rosterOptedInSql(EVENT);
 
 /** Ornament placements a moderator's sticker rating keeps off their tree; none unless an ornament is rated. */
 async function keptOffOrnamentIds(tx: Prisma.TransactionClient) {
@@ -95,9 +133,7 @@ async function keptOffOrnamentIds(tx: Prisma.TransactionClient) {
   `;
   if (!used.length) return [];
   const cosmetics = await cosmeticCache.fetch(used.map((row) => row.cosmeticId));
-  const rated = used
-    .map((row) => row.cosmeticId)
-    .filter((id) => Flags.intersects(cosmetics[id]?.flags ?? 0, STICKER_PLACEMENT_RATING_MASK));
+  const rated = used.map((row) => row.cosmeticId).filter((id) => isRatedOff(cosmetics[id]));
   if (!rated.length) return [];
 
   const rows = await tx.$queryRaw<{ id: number; targetId: number; cosmeticId: number }[]>`
@@ -124,7 +160,8 @@ export const boardRowsSql = (keptOff: number[]) => Prisma.sql`
   SELECT p."placerId" AS "userId",
          count(*)::int AS ornaments,
          (count(DISTINCT t.id) FILTER (
-           WHERE t.status = 'shipped' AND t."shippedAt" >= ${START}))::int AS trees
+           WHERE t.status = 'shipped' AND t."shippedAt" >= ${START}))::int AS trees,
+         bool_or(${rosterOptedIn()}) AS "optedIn"
   FROM "EventTree" t
   JOIN "Placement" p ON p.surface = 'sticker' AND p."targetType" = 'image'
     AND p."targetId" = t."imageId" AND p.status = 'approved'
@@ -134,6 +171,50 @@ export const boardRowsSql = (keptOff: number[]) => Prisma.sql`
   WHERE t.event = ${EVENT} AND t."imageId" IS NOT NULL AND t.status <> 'failed'
     AND ${treeFarmPlayerSql()} AND NOT ${Prisma.raw(leaderboardExcludedSql())}
   GROUP BY p."placerId"
+`;
+
+type OrnamentLookup = { name: string; data: unknown; flags?: number | null };
+
+/** Rated off the trees by a moderator's sticker rating. */
+const isRatedOff = (cosmetic: { flags?: number | null } | undefined) =>
+  Flags.intersects(cosmetic?.flags ?? 0, STICKER_PLACEMENT_RATING_MASK);
+
+/** Kept off every shelf, showcase and owned count: withheld from the shop, or rated off the trees. */
+const isOrnamentHidden = (
+  id: number,
+  cosmetics: Record<number, OrnamentLookup | undefined>,
+  withheld: Set<number>
+) => withheld.has(id) || isRatedOff(cosmetics[id]);
+
+async function loadOrnamentRules(ids: number[]) {
+  const [cosmetics, withheld] = await Promise.all([
+    cosmeticCache.fetch(ids, { bypassLocal: true }),
+    getWithheldCosmeticIds(ids),
+  ]);
+  return { cosmetics, withheld };
+}
+
+async function hiddenOrnamentIds(ids: number[]) {
+  if (!ids.length) return [];
+  const { cosmetics, withheld } = await loadOrnamentRules(ids);
+  return ids.filter((id) => isOrnamentHidden(id, cosmetics, withheld));
+}
+
+const ornamentIdsSql = () => Prisma.sql`
+  SELECT c.id FROM "Cosmetic" c WHERE ${stickerOrnamentSql()}
+`;
+
+/**
+ * Per player: how many of the `shown` ornaments they hold, from any source. UserCosmetic has no
+ * cosmeticId index; the planner skip-scans its (userId, cosmeticId) key instead.
+ */
+export const ownedRowsSql = (shown: number[]) => Prisma.sql`
+  SELECT uc."userId", count(DISTINCT uc."cosmeticId")::int AS owned
+  FROM "UserCosmetic" uc
+  JOIN "User" u ON u.id = uc."userId"
+  WHERE uc."cosmeticId" = ANY(${shown}::int[]) AND ${rosterOptedIn()}
+    AND ${treeFarmPlayerSql()} AND NOT ${Prisma.raw(leaderboardExcludedSql())}
+  GROUP BY uc."userId"
 `;
 
 async function readCounts() {
@@ -146,6 +227,19 @@ async function readCounts() {
       return { treesShipped: goal?.shipped ?? 0, rows };
     },
     { timeout: 60_000 }
+  );
+}
+
+async function readOwnedRows() {
+  const ornamentIds = (await dbRead.$queryRaw<{ id: number }[]>(ornamentIdsSql())).map((r) => r.id);
+  const hidden = new Set(await hiddenOrnamentIds(ornamentIds));
+  const shown = ornamentIds.filter((id) => !hidden.has(id));
+  return dbRead.$transaction(
+    async (tx) => {
+      await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '30s'`);
+      return tx.$queryRaw<{ userId: number; owned: number }[]>(ownedRowsSql(shown));
+    },
+    { timeout: 40_000 }
   );
 }
 
@@ -162,15 +256,17 @@ async function writeBoard(key: string, members: { score: number; value: string }
   await multi.exec();
 }
 
+/** The top-10 boards list only opted-in players; `treesShipped`, the goal and the rungs count everyone. */
 async function writeBoards(rows: BoardRow[], treesShipped: number) {
   const keys = boardKeys();
+  const listed = rows.filter((row) => row.optedIn);
   await writeBoard(
     keys.ornaments,
-    rows.map((row) => ({ score: row.ornaments, value: String(row.userId) }))
+    listed.map((row) => ({ score: row.ornaments, value: String(row.userId) }))
   );
   await writeBoard(
     keys.trees,
-    rows
+    listed
       .filter((row) => row.trees > 0)
       .map((row) => ({ score: row.trees, value: String(row.userId) }))
   );
@@ -179,32 +275,143 @@ async function writeBoards(rows: BoardRow[], treesShipped: number) {
   });
 }
 
+/**
+ * For a run whose owned read failed: the last owned counts, kept only for players in this run's
+ * rows, which passed the eligibility filters just now. Owners who placed nothing drop off until the
+ * read recovers.
+ */
+async function lastOwnedRows(rows: BoardRow[]) {
+  const eligible = new Set(rows.filter((row) => row.optedIn).map((row) => row.userId));
+  const entries = await redis.zRangeWithScores(boardKeys().owned, 0, -1);
+  return entries
+    .map((entry) => ({ userId: Number(entry.value), owned: entry.score }))
+    .filter((row) => eligible.has(row.userId));
+}
+
+/**
+ * The three roster sorts order one set of players, with 0 for what they lack: everyone opted in who
+ * placed or owns an ornament (both row sets are filtered to opted-in, eligible players).
+ */
+async function writeRosterBoards(rows: BoardRow[], owned: { userId: number; owned: number }[]) {
+  const counts = new Map<number, { ornaments: number; trees: number; owned: number }>();
+  for (const { userId, ornaments, trees, optedIn } of rows)
+    if (optedIn) counts.set(userId, { ornaments, trees, owned: 0 });
+  for (const { userId, owned: count } of owned) {
+    const c = counts.get(userId);
+    if (c) c.owned = count;
+    else counts.set(userId, { ornaments: 0, trees: 0, owned: count });
+  }
+  const board = (stat: 'ornaments' | 'trees' | 'owned') =>
+    [...counts].map(([userId, c]) => ({ score: c[stat], value: String(userId) }));
+  const keys = rosterKeys();
+  await writeBoard(keys.ornaments, board('ornaments'));
+  await writeBoard(keys.trees, board('trees'));
+  await writeBoard(keys.owned, board('owned'));
+}
+
 type RungCosmetic = {
   id: number;
   name: string;
+  type: string;
   availableStart: Date | null;
   availableEnd: Date | null;
   availableQuery: string | null;
+  data: unknown;
 };
+
+/**
+ * A target counts only if it is a whole number above the last valid one before it. An unset or
+ * invalid target on an unopened rung leaves every later rung unset too. On an opened rung it does
+ * not: that rung is past, and blocking on it would jam the ladder with no way to set the next.
+ */
+export function validTargets(raw: unknown[], opened: boolean[] = []): (number | null)[] {
+  let prev = 0;
+  let blocked = false;
+  return raw.map((value, index) => {
+    if (!blocked && typeof value === 'number' && Number.isInteger(value) && value > prev) {
+      prev = value;
+      return value;
+    }
+    if (!opened[index]) blocked = true;
+    return null;
+  });
+}
+
+async function getMilestoneTargets(db: typeof dbRead | typeof dbWrite) {
+  const [row] = await db.$queryRaw<{ value: unknown }[]>`
+    SELECT value FROM "KeyValue" WHERE key = ${MILESTONE_TARGETS_KEY}
+  `;
+  const stored =
+    row?.value && typeof row.value === 'object' && !Array.isArray(row.value)
+      ? (row.value as Record<string, unknown>)
+      : {};
+  return TREE_FARM_MILESTONES.map(
+    (rung, index) => stored[rung.id] ?? (index === 0 ? FIRST_TARGET_DEFAULT : undefined)
+  );
+}
 
 /** A name matching 2+ cosmetics yields null; openReachedRungs logs it. */
 async function getRungCosmetics(db: typeof dbRead | typeof dbWrite = dbRead) {
   const names = TREE_FARM_MILESTONES.map((rung) => rung.cosmeticName);
-  const rows = await db.$queryRaw<RungCosmetic[]>`
-    SELECT id, name, "availableStart", "availableEnd", "availableQuery" FROM "Cosmetic"
-    WHERE name = ANY(${names}::text[]) AND source = 'Claim' AND data->>'event' = ${EVENT}
-  `;
+  const [rows, rawTargets] = await Promise.all([
+    db.$queryRaw<RungCosmetic[]>`
+      SELECT id, name, type::text AS type, "availableStart", "availableEnd", "availableQuery", data FROM "Cosmetic"
+      WHERE name = ANY(${names}::text[]) AND source = 'Claim'
+        AND data->>${TREE_FARM_2026_MILESTONE_KEY} = ${EVENT}
+    `,
+    getMilestoneTargets(db),
+  ]);
   const byName = new Map<string, RungCosmetic[]>();
   for (const row of rows) byName.set(row.name, [...(byName.get(row.name) ?? []), row]);
-  return TREE_FARM_MILESTONES.map((rung) => {
+  const rungs = TREE_FARM_MILESTONES.map((rung) => {
     const matches = byName.get(rung.cosmeticName) ?? [];
     return { rung, cosmetic: matches.length === 1 ? matches[0] : null, matches: matches.length };
   });
+  const targets = validTargets(
+    rawTargets,
+    rungs.map((r) => hasOpened(r.cosmetic))
+  );
+  return rungs.map((r, index) => ({ ...r, at: targets[index] }));
 }
 
+type Rung = Awaited<ReturnType<typeof getRungCosmetics>>[number];
+
+/** Each rung's target and its cosmetic's start, from the primary: what the preview reset reports. */
+export async function getTreeFarmRungState() {
+  return (await getRungCosmetics(dbWrite)).map(({ rung, at, cosmetic }) => ({
+    rung: rung.id,
+    at,
+    availableStart: cosmetic?.availableStart ?? null,
+  }));
+}
+
+// A start set by hand for later does not count until it arrives.
+const hasOpened = (cosmetic: RungCosmetic | null, now = new Date()) =>
+  !!cosmetic?.availableStart && cosmetic.availableStart <= now;
+
+/** Index of the first rung whose cosmetic has not opened; -1 once every rung has. */
+const nextRungIndex = (rungs: Rung[]) => rungs.findIndex((r) => !hasOpened(r.cosmetic));
+
+/**
+ * The rungs players see in full: every opened rung and the next one. A later rung's target and
+ * reward never leave the server; getTreeFarmGoal sends only its id, name and cosmetic type.
+ */
+export function revealedRungs(rungs: Rung[]) {
+  const next = nextRungIndex(rungs);
+  return next === -1 ? rungs : rungs.slice(0, next + 1);
+}
+
+// An eventOnly cosmetic is meant to leave every holder at the event end; no job removes it yet, so
+// closing its claims then is all that is enforced today.
+const claimEnd = (cosmetic: RungCosmetic) =>
+  (cosmetic.data as { eventOnly?: unknown } | null)?.eventOnly === true
+    ? TREE_FARM_2026_ENDS_AT
+    : TREE_FARM_CLAIM_END;
+
+/** Opens rungs strictly in order: one opens only after the rung before it has. */
 export async function openReachedRungs(treesShipped: number, now: Date) {
   const opened: number[] = [];
-  for (const { rung, cosmetic, matches } of await getRungCosmetics(dbWrite)) {
+  for (const { rung, at, cosmetic, matches } of await getRungCosmetics(dbWrite)) {
     if (!cosmetic) {
       if (now >= START)
         logToAxiom({
@@ -212,34 +419,86 @@ export async function openReachedRungs(treesShipped: number, now: Date) {
           name: matches ? 'tree-farm-rung-ambiguous' : 'tree-farm-rung-missing',
           payload: { rung: rung.id, cosmeticName: rung.cosmeticName, matches },
         });
-      continue;
+      break;
     }
-    if (treesShipped < rung.at || cosmetic.availableStart) continue;
-    // Only a never-opened rung: a rung closed by hand (availableEnd moved to the past) stays closed.
+    // Opened before, or closed by hand (availableEnd moved to the past, which keeps it closed).
+    if (hasOpened(cosmetic, now)) continue;
+    if (cosmetic.availableStart) break; // Scheduled by hand for later: it opens itself then.
+    if (at === null || treesShipped < at) break;
     const updated = await dbWrite.$executeRaw`
       UPDATE "Cosmetic"
-      SET "availableStart" = now(), "availableEnd" = ${TREE_FARM_CLAIM_END},
+      SET "availableStart" = now(), "availableEnd" = ${claimEnd(cosmetic)},
           "availableQuery" = ${participationAvailableQuery()}
       WHERE id = ${cosmetic.id} AND source = 'Claim' AND "availableStart" IS NULL
     `;
-    if (!updated) continue;
+    if (!updated) break;
     opened.push(cosmetic.id);
     logToAxiom({
       type: 'info',
       name: 'tree-farm-rung-opened',
-      payload: { rung: rung.id, cosmeticId: cosmetic.id, treesShipped },
+      payload: { rung: rung.id, cosmeticId: cosmetic.id, treesShipped, at },
     });
   }
   if (opened.length) await cosmeticCache.refresh(opened);
   return opened;
 }
 
+/**
+ * Sets the next rung's target. Only the next unopened rung: setting a later one early would let a
+ * read or a reply reveal it. A target at or below the current count opens the rung on the job's next
+ * run (every 2 minutes once the event is public), so it needs `allowImmediateOpen`.
+ */
+export async function setTreeFarmMilestoneTarget({
+  rung: rungId,
+  at,
+  allowImmediateOpen = false,
+  moderatorId,
+}: {
+  rung: TreeFarmRungId;
+  at: number;
+  allowImmediateOpen?: boolean;
+  moderatorId: number;
+}) {
+  const rungs = await getRungCosmetics(dbWrite);
+  const index = rungs.findIndex((r) => r.rung.id === rungId);
+  const next = nextRungIndex(rungs);
+  if (next === -1) throw throwBadRequestError('Every milestone has already unlocked.');
+  if (index !== next)
+    throw throwBadRequestError(
+      `Only the next milestone can be set: "${rungs[next].rung.id}", not "${rungId}".`
+    );
+  // The last target set before this rung; an opened rung without one is skipped (validTargets).
+  const prevAt = rungs.slice(0, index).findLast((r) => r.at !== null)?.at ?? 0;
+  if (at <= prevAt)
+    throw throwBadRequestError(`The target must be above the previous milestone's ${prevAt}.`);
+  if (!allowImmediateOpen) {
+    // The live count from the primary, not the board's copy, which can be minutes behind.
+    const [count] = await dbWrite.$queryRaw<{ shipped: number }[]>(treesShippedSql());
+    const treesShipped = count?.shipped ?? 0;
+    if (at <= treesShipped)
+      throw throwBadRequestError(
+        `${treesShipped} trees have already shipped, so ${at} would unlock "${rungId}" on the next board run. Pass allowImmediateOpen to do that.`
+      );
+  }
+
+  await dbWrite.$executeRaw`
+    INSERT INTO "KeyValue" (key, value)
+    VALUES (${MILESTONE_TARGETS_KEY}, jsonb_build_object(${rungId}::text, ${at}::int))
+    ON CONFLICT (key) DO UPDATE SET value = CASE
+      WHEN jsonb_typeof("KeyValue".value) = 'object' THEN "KeyValue".value || EXCLUDED.value
+      ELSE EXCLUDED.value END
+  `;
+  logToAxiom({
+    type: 'info',
+    name: 'tree-farm-target-set',
+    payload: { rung: rungId, at, previous: rungs[index].at, moderatorId, allowImmediateOpen },
+  });
+  return getTreeFarmGoal();
+}
+
 const treeFarmGates = {
   machineryOn: async () => !!(await getFeatureFlagsAsync({})).treeFarm2026Line,
-  launched: async () => {
-    const fliptKey = getFeatureFliptKey('treeFarm2026');
-    return !!fliptKey && (await isFliptPublic(fliptKey));
-  },
+  launched: isTreeFarmLaunched,
 };
 
 /** Opening rungs needs treeFarm2026 fully on: a no-user Flipt evaluation never matches the tester segment. */
@@ -251,10 +510,17 @@ export async function refreshTreeFarmBoards(now = new Date(), gates = treeFarmGa
   const started = Date.now();
   const { treesShipped, rows } = await readCounts();
   await writeBoards(rows, treesShipped);
+  const owned = await readOwnedRows().catch((e) => {
+    logToAxiom({ type: 'error', name: 'tree-farm-owned-board', error: safeError(e) });
+    return null;
+  });
+  // Before the rungs, so a rung failure cannot leave the roster to expire.
+  await writeRosterBoards(rows, owned ?? (await lastOwnedRows(rows)));
   const opened = (await gates.launched()) ? await openReachedRungs(treesShipped, now) : [];
+  const owners = owned?.length ?? null;
   const ms = Date.now() - started;
   if (ms > 30_000) logToAxiom({ type: 'warning', name: 'tree-farm-boards-slow', payload: { ms } });
-  return { treesShipped, players: rows.length, opened, ms };
+  return { treesShipped, players: rows.length, owners, opened, ms };
 }
 
 type Degraded = { onDegraded?: () => void };
@@ -269,11 +535,14 @@ async function readOrEmpty<T>(name: string, empty: T, read: () => Promise<T>, op
   }
 }
 
+/** No rows unless the viewer is opted in. */
 export async function getTreeFarmLeaderboard({
   board,
   limit = 10,
+  viewerId,
   onDegraded,
-}: { board: TreeFarmBoard; limit?: number } & Degraded) {
+}: { board: TreeFarmBoard; limit?: number; viewerId?: number } & Degraded) {
+  if (!viewerId) return { updatedAt: null, rows: [] };
   const key = boardKeys()[board];
   const take = Math.min(Math.max(limit, 1), BOARD_LIMIT);
   const { entries, updatedAt } = await readOrEmpty(
@@ -290,21 +559,234 @@ export async function getTreeFarmLeaderboard({
   );
   if (!updatedAt) onDegraded?.();
 
-  const userMap = await readOrEmpty(
-    'tree-farm-leaderboard-users',
-    new Map() as Awaited<ReturnType<typeof getEventUserMap>>,
-    () => getEventUserMap(entries.map((entry) => Number(entry.value))),
+  // Empty on failure: an unread opt-in lists nobody, not everybody.
+  const listed = await readOrEmpty(
+    'tree-farm-leaderboard-listed',
+    new Set<number>(),
+    () => listedOnRoster([viewerId, ...entries.map((entry) => Number(entry.value))]),
     { onDegraded }
   );
+  if (!listed.has(viewerId)) return { updatedAt, rows: [] };
+  const shown = entries.filter((entry) => listed.has(Number(entry.value)));
+  const userIds = shown.map((entry) => Number(entry.value));
+  const [userMap, ornaments] = await Promise.all([
+    readOrEmpty(
+      'tree-farm-leaderboard-users',
+      new Map() as Awaited<ReturnType<typeof getEventUserMap>>,
+      () => getEventUserMap(userIds),
+      { onDegraded }
+    ),
+    readOrEmpty(
+      'tree-farm-leaderboard-ornaments',
+      new Map() as Awaited<ReturnType<typeof getShowcaseOrnaments>>,
+      () => getShowcaseOrnaments(userIds),
+      { onDegraded }
+    ),
+  ]);
   // Competition rank: equal counts share a rank, the next distinct count skips past them.
   let rank = 0;
   return {
     updatedAt,
-    rows: entries.map((entry, index) => {
-      if (index === 0 || entry.score !== entries[index - 1].score) rank = index + 1;
-      return { rank, count: entry.score, user: userMap.get(Number(entry.value)) ?? null };
+    rows: shown.map((entry, index) => {
+      if (index === 0 || entry.score !== shown[index - 1].score) rank = index + 1;
+      const userId = Number(entry.value);
+      return {
+        rank,
+        count: entry.score,
+        user: userMap.get(userId) ?? null,
+        ornament: ornaments.get(userId) ?? null,
+      };
     }),
   };
+}
+
+/** One page of the roster, best first, from the job's Redis boards. No rows unless the viewer is opted in. */
+export async function getTreeFarmRoster({
+  sort,
+  cursor = 0,
+  limit = 24,
+  viewerId,
+  onDegraded,
+}: { sort: TreeFarmRosterSort; cursor?: number; limit?: number; viewerId?: number } & Degraded) {
+  const hidden = { updatedAt: null, total: 0, nextCursor: null, items: [] };
+  if (!viewerId) return hidden;
+  const keys = rosterKeys();
+  const take = Math.min(Math.max(limit, 1), ROSTER_PAGE_MAX);
+  const page = await readOrEmpty(
+    'tree-farm-roster-read',
+    {
+      entries: [] as { score: number; value: string }[],
+      total: 0,
+      above: 0,
+      stats: ROSTER_STATS.map(() => [] as (number | null)[]),
+      updatedAt: null as Date | null,
+    },
+    async () => {
+      const [entries, total, goal] = await Promise.all([
+        redis.zRangeWithScores(keys[sort], cursor, cursor + take - 1, { REV: true }),
+        redis.zCard(keys[sort]),
+        redis.get(boardKeys().goal),
+      ]);
+      const members = entries.map((entry) => entry.value);
+      const [above, ...stats] = await Promise.all([
+        entries.length ? redis.zCount(keys[sort], `(${entries[0].score}`, '+inf') : 0,
+        ...ROSTER_STATS.map((stat) =>
+          members.length ? redis.zmScore(keys[stat], members) : Promise.resolve([])
+        ),
+      ]);
+      return {
+        entries,
+        total,
+        above,
+        stats,
+        updatedAt: goal ? (new Date(JSON.parse(goal).updatedAt) as Date | null) : null,
+      };
+    },
+    { onDegraded }
+  );
+  if (!page.updatedAt) onDegraded?.();
+
+  // Empty on failure: an unread opt-in lists nobody, not everybody.
+  const listed = await readOrEmpty(
+    'tree-farm-roster-listed',
+    new Set<number>(),
+    () => listedOnRoster([viewerId, ...page.entries.map((entry) => Number(entry.value))]),
+    { onDegraded }
+  );
+  if (!listed.has(viewerId)) return hidden;
+  const userIds = page.entries.map((entry) => Number(entry.value)).filter((id) => listed.has(id));
+  const [userMap, showcase, shelves] = await Promise.all([
+    readOrEmpty(
+      'tree-farm-roster-users',
+      new Map() as Awaited<ReturnType<typeof getEventUserMap>>,
+      () => getEventUserMap(userIds),
+      { onDegraded }
+    ),
+    readOrEmpty(
+      'tree-farm-roster-showcase',
+      new Map() as Awaited<ReturnType<typeof getShowcaseOrnaments>>,
+      () => getShowcaseOrnaments(userIds),
+      { onDegraded }
+    ),
+    readOrEmpty(
+      'tree-farm-roster-shelves',
+      new Map() as Awaited<ReturnType<typeof getOwnedOrnaments>>,
+      () => getOwnedOrnaments(userIds),
+      { onDegraded }
+    ),
+  ]);
+  const [owned, ornaments, trees] = page.stats;
+  // Competition rank: the first row from the players above it, later ones from their position.
+  let rank = page.above;
+  const next = cursor + page.entries.length;
+  return {
+    updatedAt: page.updatedAt,
+    total: page.total,
+    nextCursor: next > cursor && next < page.total && next <= ROSTER_CURSOR_MAX ? next : null,
+    items: page.entries
+      .map((entry, index) => {
+        if (index === 0) rank = page.above + 1;
+        else if (entry.score !== page.entries[index - 1].score) rank = cursor + index + 1;
+        const userId = Number(entry.value);
+        return {
+          rank,
+          userId,
+          user: userMap.get(userId) ?? null,
+          showcase: showcase.get(userId) ?? null,
+          owned: owned[index] ?? 0,
+          ornaments: ornaments[index] ?? 0,
+          trees: trees[index] ?? 0,
+          shelf: shelves.get(userId) ?? [],
+        };
+      })
+      .filter((item) => listed.has(item.userId)),
+  };
+}
+
+/**
+ * Of `userIds`, those opted in now, read from the primary: a board written by a job run that began
+ * before an opt-out, or from a lagging replica, can still hold them.
+ */
+async function listedOnRoster(userIds: number[]) {
+  if (!userIds.length) return new Set<number>();
+  const rows = await dbWrite.$queryRaw<{ id: number }[]>`
+    SELECT u.id FROM "User" u WHERE u.id = ANY(${userIds}::int[]) AND ${rosterOptedIn()}
+  `;
+  return new Set(rows.map((row) => row.id));
+}
+
+/** Each user's Tree Farm ornaments, oldest first, without the ones every shelf hides. */
+export async function getOwnedOrnaments(userIds: number[]) {
+  const shelves = new Map<number, TreeFarmShowcaseOrnament[]>();
+  if (!userIds.length) return shelves;
+  const rows = await dbRead.$queryRaw<
+    { userId: number; cosmeticId: number; name: string; url: string | null }[]
+  >`
+    SELECT uc."userId", c.id AS "cosmeticId", c.name, c.data ->> 'url' AS url
+    FROM "UserCosmetic" uc
+    JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
+    WHERE uc."userId" = ANY(${userIds}::int[])
+      AND ${stickerOrnamentSql()}
+    GROUP BY uc."userId", c.id
+    ORDER BY uc."userId", min(uc."obtainedAt"), c.id
+  `;
+  const hidden = new Set(await hiddenOrnamentIds([...new Set(rows.map((r) => r.cosmeticId))]));
+  for (const { userId, cosmeticId, name, url } of rows) {
+    if (!url || hidden.has(cosmeticId)) continue;
+    shelves.set(userId, [...(shelves.get(userId) ?? []), { cosmeticId, name, url }]);
+  }
+  return shelves;
+}
+
+/** Each user's picked showcase ornament that they still hold. */
+export const showcasePicksSql = (userIds: number[]) => {
+  const pick = Prisma.sql`(u.settings -> ${SHOWCASE_SETTING} ->> ${EVENT})`;
+  return Prisma.sql`
+    SELECT u.id AS "userId", c.id AS "cosmeticId"
+    FROM "User" u
+    -- Guard the cast: one user's non-numeric or out-of-int-range pick would otherwise fail the whole query.
+    JOIN "Cosmetic" c
+      ON c.id = CASE WHEN ${pick} ~ '^[0-9]{1,9}$' THEN (${pick})::int END
+    WHERE u.id = ANY(${userIds}::int[])
+      AND ${stickerOrnamentSql()}
+      AND EXISTS (
+        SELECT 1 FROM "UserCosmetic" uc WHERE uc."userId" = u.id AND uc."cosmeticId" = c.id
+      )
+  `;
+};
+
+export type TreeFarmShowcaseOrnament = { cosmeticId: number; name: string; url: string };
+
+/**
+ * Each user's showcase ornament: their pick in User.settings, only while they still hold it, and
+ * never one withheld from the shop or rated off the trees. No pick, no ornament: unlike the avatar
+ * hat there is no default.
+ */
+export async function getShowcaseOrnaments(userIds: number[]) {
+  if (!userIds.length) return new Map<number, TreeFarmShowcaseOrnament>();
+  const picks = await dbRead.$queryRaw<ShowcasePick[]>(showcasePicksSql(userIds));
+  if (!picks.length) return new Map<number, TreeFarmShowcaseOrnament>();
+  const { cosmetics, withheld } = await loadOrnamentRules([
+    ...new Set(picks.map((p) => p.cosmeticId)),
+  ]);
+  return shownOrnaments(picks, cosmetics, withheld);
+}
+
+type ShowcasePick = { userId: number; cosmeticId: number };
+export function shownOrnaments(
+  picks: ShowcasePick[],
+  cosmetics: Record<number, OrnamentLookup | undefined>,
+  withheld: Set<number>
+) {
+  const shown = new Map<number, TreeFarmShowcaseOrnament>();
+  for (const { userId, cosmeticId } of picks) {
+    const cosmetic = cosmetics[cosmeticId];
+    const url = (cosmetic?.data as { url?: unknown } | null)?.url;
+    if (!cosmetic || typeof url !== 'string') continue;
+    if (isOrnamentHidden(cosmeticId, cosmetics, withheld)) continue;
+    shown.set(userId, { cosmeticId, name: cosmetic.name, url });
+  }
+  return shown;
 }
 
 async function myRank(key: string, userId: number) {
@@ -312,6 +794,29 @@ async function myRank(key: string, userId: number) {
   if (score == null) return { rank: null, count: 0 };
   const above = await redis.zCount(key, `(${score}`, '+inf');
   return { rank: above + 1, count: score };
+}
+
+/**
+ * Lists or unlists the caller on the roster. The setting is the record; the next board refresh
+ * lists them. Unlisting also removes them from the roster and top-10 boards immediately.
+ */
+export async function setTreeFarmRosterOptIn(userId: number, optIn: boolean) {
+  await patchUserSettings(userId, {
+    mergeInto: { [ROSTER_SETTING]: { [EVENT]: optIn } },
+    location: 'tree-farm:setRosterOptIn',
+  });
+  if (!optIn) {
+    const value = String(userId);
+    const { ornaments, trees } = boardKeys();
+    const keys = [...Object.values(rosterKeys()), ornaments, trees];
+    await Promise.all(keys.map((key) => redis.zRem(key, value)));
+  }
+  return { optedIn: optIn };
+}
+
+export async function getMyTreeFarmRosterOptIn(userId: number) {
+  const settings = await getUserSettings(userId);
+  return { optedIn: settings[ROSTER_SETTING]?.[EVENT] === true };
 }
 
 export async function getMyTreeFarmRanks(userId: number) {
@@ -324,6 +829,7 @@ export async function getMyTreeFarmRanks(userId: number) {
       trees: { rank: number | null; count: number };
     },
     async () => {
+      if (!(await listedOnRoster([userId])).has(userId)) return { ornaments: none, trees: none };
       const [ornaments, trees] = await Promise.all([
         myRank(keys.ornaments, userId),
         myRank(keys.trees, userId),
@@ -346,19 +852,33 @@ export async function getTreeFarmGoal({ onDegraded }: Degraded = {}) {
   );
   if (treesShipped == null) onDegraded?.();
 
-  const rungs = await getRungCosmetics();
+  const all = await getRungCosmetics();
+  const rungs = revealedRungs(all);
   const ids = rungs.flatMap(({ cosmetic }) => (cosmetic ? [cosmetic.id] : []));
   const cosmetics = ids.length ? await cosmeticCache.fetch(ids) : {};
   return {
     treesShipped: treesShipped ?? 0,
+    /** Later rungs: no target or art, so the cosmetic id (in claimUrl) stays hidden too. */
+    lockedMilestones: all.slice(rungs.length).map(({ rung, cosmetic }) => ({
+      id: rung.id,
+      name: rung.cosmeticName,
+      type: cosmetic?.type ?? null,
+    })),
     claimsCloseAt: TREE_FARM_CLAIM_END,
-    milestones: rungs.map(({ rung, cosmetic }) => {
+    /** Opened rungs and the next one; the next one's `at` is null until its target is set. */
+    milestones: rungs.map(({ rung, at, cosmetic }) => {
       const lookup = cosmetic ? cosmetics[cosmetic.id] : undefined;
       return {
         id: rung.id,
-        at: rung.at,
-        reached: (treesShipped ?? 0) >= rung.at,
+        at,
+        reached: hasOpened(cosmetic),
         claimUrl: cosmetic ? `/claim/cosmetic/${cosmetic.id}` : null,
+        // Opened: its stored end. Not yet: the end openReachedRungs will stamp, whatever the row holds now.
+        claimsCloseAt: !cosmetic
+          ? TREE_FARM_CLAIM_END
+          : hasOpened(cosmetic)
+          ? cosmetic.availableEnd ?? claimEnd(cosmetic)
+          : claimEnd(cosmetic),
         cosmetic: lookup
           ? { id: lookup.id, name: lookup.name, type: lookup.type, data: lookup.data }
           : null,
@@ -373,14 +893,15 @@ export async function getTreeFarmGoal({ onDegraded }: Degraded = {}) {
  * even if the query text changes after a rung opened.
  */
 export async function getMyTreeFarmMilestones(userId: number) {
-  const rungs = await getRungCosmetics();
+  const rungs = revealedRungs(await getRungCosmetics());
   const ids = rungs.flatMap(({ cosmetic }) => (cosmetic ? [cosmetic.id] : []));
-  const owned = ids.length
-    ? await dbRead.userCosmetic.findMany({
-        where: { userId, cosmeticId: { in: ids } },
-        select: { cosmeticId: true },
-      })
-    : [];
+  const readOwned = () =>
+    // primary: read-your-write after a claim; the replica can still say unclaimed.
+    dbWrite.userCosmetic.findMany({
+      where: { userId, cosmeticId: { in: ids } },
+      select: { cosmeticId: true },
+    });
+  const owned = ids.length ? await readOwned() : [];
   const ownedIds = new Set(owned.map((row) => row.cosmeticId));
   const queryAnswers = new Map<string, Promise<boolean>>();
   const passes = (query: string | null) => {
@@ -394,13 +915,23 @@ export async function getMyTreeFarmMilestones(userId: number) {
   };
   return Promise.all(
     rungs.map(async ({ rung, cosmetic }) => {
-      const claimed = !!cosmetic && ownedIds.has(cosmetic.id);
-      const claimable =
-        !!cosmetic &&
-        !claimed &&
-        isCosmeticWindowOpen(cosmetic) &&
-        (await passes(cosmetic.availableQuery));
-      return { id: rung.id, cosmeticId: cosmetic?.id ?? null, claimed, claimable };
+      const reason: TreeFarmMilestoneReason =
+        !cosmetic || !hasOpened(cosmetic)
+          ? 'locked'
+          : ownedIds.has(cosmetic.id)
+          ? 'claimed'
+          : !isCosmeticWindowOpen(cosmetic)
+          ? 'closed'
+          : !(await passes(cosmetic.availableQuery))
+          ? 'not-eligible'
+          : 'claimable';
+      return {
+        id: rung.id,
+        cosmeticId: cosmetic?.id ?? null,
+        claimed: reason === 'claimed',
+        claimable: reason === 'claimable',
+        reason,
+      };
     })
   );
 }

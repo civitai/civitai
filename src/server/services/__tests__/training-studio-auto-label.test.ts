@@ -1,3 +1,4 @@
+import { rateLimitMetaOf } from '~/server/utils/rate-limit-error';
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -26,9 +27,11 @@ import {
   AUTO_LABEL_UNFINISHED,
   pollStudioAutoLabel,
   SENDS_PER_FAILED_ITEM,
-  STUDIO_AUTO_LABEL_DAILY_ITEMS,
   submitStudioAutoLabel,
 } from '~/server/services/training-studio-auto-label.service';
+import { getUsageLimitDef } from '~/shared/constants/usage-limits';
+
+const STUDIO_AUTO_LABEL_DAILY_ITEMS = getUsageLimitDef('auto-label.daily-items').base;
 
 const counters = new Map<string, number>();
 const quotaKey = () =>
@@ -282,9 +285,18 @@ describe('Training Studio auto-label', () => {
       { mediaUrl: 'https://orchestration.civitai.com/v2/consumer/blobs/a.png', key: 'a' },
       { mediaUrl: 'https://orchestration.civitai.com/v2/consumer/blobs/b.png', key: 'b' },
     ];
-    await expect(
-      submitStudioAutoLabel({ userId: 7, mode: 'tag', media: 'image', items: two })
-    ).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+    const refused = await submitStudioAutoLabel({
+      userId: 7,
+      mode: 'tag',
+      media: 'image',
+      items: two,
+    }).catch((e: unknown) => e);
+    expect(refused).toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+    expect(rateLimitMetaOf(refused)).toMatchObject({
+      id: 'auto-label.daily-items',
+      limit: STUDIO_AUTO_LABEL_DAILY_ITEMS,
+      used: STUDIO_AUTO_LABEL_DAILY_ITEMS - 1,
+    });
     expect(orch.submitWorkflow).not.toHaveBeenCalled();
     expect(counters.get(quotaKey())).toBe(STUDIO_AUTO_LABEL_DAILY_ITEMS - 1);
     // One more item still fits.

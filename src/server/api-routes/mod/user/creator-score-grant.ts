@@ -15,7 +15,7 @@ export default defineModeratorEndpoint('user.creator-score-grant', {
     'Requires the moderator app permission `user.creatorScore.grant`.',
     `Whole points from 1 to ${CREATOR_SCORE_GRANT_LIMITS.maxAmount}; a moderator cannot grant to their own account.`,
     `Up to ${CREATOR_SCORE_GRANT_LIMITS.largeMaxAmount} per grant also requires \`user.creatorScore.grantLarge\`.`,
-    `At most ${CREATOR_SCORE_GRANT_LIMITS.dailyPerModerator} grants per moderator in any 24 hours.`,
+    'Grants per moderator in any 24 hours are capped by usage limit `moderation.creator-score-grants`.',
     'The grant, a ModActivity row and the account’s new total are written together; tier milestones and their notifications follow as for any score rise.',
   ],
   rateLimit: { max: 5, windowSeconds: 60 },

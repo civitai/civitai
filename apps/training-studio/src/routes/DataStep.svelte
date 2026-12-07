@@ -124,6 +124,7 @@
     filter = $bindable('all'),
     reuseItems = [],
     findReplace = false,
+    name = '',
     onContinue,
     onBack,
   }: {
@@ -149,6 +150,8 @@
     findReplace?: boolean;
     /** A "Train again" hand-off: existing blobs (air + caption) to seed the dataset with, no re-upload. */
     reuseItems?: ReuseItem[];
+    /** The LoRA's name from Select — offered as the trigger word while none is set. */
+    name?: string;
     onContinue: () => void;
     onBack: () => void;
   } = $props();
@@ -243,13 +246,11 @@
   }
 
   const uploadedCount = $derived(images.filter(isTrainable).length);
-  // The estimate at the Review step's default step budget (fixed per base model — dataset size no
-  // longer moves it). Null (unpriced) hides the badge.
+  // Priced at each base model's full default step budget, the ceiling of Review's seed, so the badge says
+  // "up to". Null (unpriced) hides the badge.
   const estTotal = $derived(selectionFromTotal(prices, selection.runs));
-  const stepBudgets = $derived(selection.runs.map(defaultStepsForRun));
+  const stepBudgets = $derived(selection.runs.map((r) => defaultStepsForRun(r)));
   const estSteps = $derived(Math.max(...stepBudgets));
-  // A multi-run sweep can mix budgets (anima 1500 + LTX 3000) — "up to" keeps the badge honest.
-  const mixedStepBudgets = $derived(new Set(stepBudgets).size > 1);
   const busy = $derived(images.some((i) => i.status === 'uploading'));
   const blockedCount = $derived(images.filter((i) => i.status === 'blocked').length);
   const errorCount = $derived(images.filter((i) => i.status === 'error').length);
@@ -522,7 +523,7 @@
       }
       patch(t.id, { previewUrl: url, blobUrl: url, ...(nsfwLevel ? { nsfwLevel } : {}) });
     });
-    // A directly fetchable (https) item only becomes labelable once `blobUrl` exists — the add-time
+    // A directly fetchable (dev-preview) item only becomes labelable once `blobUrl` exists — the add-time
     // drain saw nothing to do, so run it again now.
     void maybeAutoLabel();
   }
@@ -961,6 +962,7 @@
   // This dataset's tags, casings folded and frequency-ranked — feeds the editor's autocomplete and the
   // Manage-tags panel.
   const tagGroups = $derived(groupTags(images));
+  const hasCaptions = $derived(images.some((i) => i.caption.trim().length > 0));
   const tagVocab = $derived(tagGroups.map((g) => g.tag));
 
   let manageOpen = $state(false);
@@ -1017,6 +1019,7 @@
 
   // For the tile previews' prepended trigger chip; the display rules live in trainingFlow.
   const triggerText = $derived(trigger.trim());
+  const suggestedTrigger = $derived(name.trim());
 </script>
 
 {#snippet ratingBadge(img: Img)}
@@ -1058,6 +1061,45 @@
       </button>
     {/if}
   </div>
+{/snippet}
+
+{#snippet triggerPanel()}
+  <div class="flex items-center gap-1.5">
+    <h3 class="m-0 text-sm font-semibold text-dark-0">Trigger word</h3>
+    <HelpTip
+      label="About the trigger word"
+      class="{TAP_TARGET} grid h-4 w-4 place-items-center rounded-full border border-dark-4 font-mono text-xs text-dark-2"
+    >
+      ?
+      {#snippet content()}
+        An optional word prepended to every label. The model learns to associate it with your
+        subject, so you type it in prompts to summon the LoRA. Less essential on modern caption
+        models; handy for characters. Some large/video models can't train it (no-op).
+      {/snippet}
+    </HelpTip>
+  </div>
+  <Input
+    bind:value={trigger}
+    placeholder="optional, e.g. my_character"
+    aria-label="Trigger word"
+    class="mt-2 font-mono"
+  />
+  {#if !triggerText && suggestedTrigger}
+    <button
+      type="button"
+      onclick={() => (trigger = suggestedTrigger)}
+      class="mt-2 font-mono text-xs text-primary underline decoration-dotted underline-offset-2 hover:text-primary/80"
+    >
+      Use "{suggestedTrigger}"
+    </button>
+  {/if}
+  <p class="mt-2 text-[12px] leading-snug text-dark-2">
+    Added to every image's {labelMode === 'tag' ? 'tags' : 'caption'} when missing, and
+    <span class="text-buzz">highlighted</span> where it already appears. Leave blank to skip.
+    To change an image's {labelMode === 'tag' ? 'tags' : 'caption'}, use its pencil button.
+    Several outfits or variants? Keep one trigger word, upload each separately (a zip counts as one
+    upload), and give each upload its own word with Manage {labelMode === 'tag' ? 'tags' : 'captions'}.
+  </p>
 {/snippet}
 
 {#snippet triggerTags(tags: string[], limit: number)}
@@ -1147,9 +1189,7 @@
           <IconBoltFilled size={15} stroke={2} class="mb-0.5 inline" />{estTotal.toLocaleString()}
         </div>
         <div class="mt-0.5 font-mono text-xs text-dark-2">
-          {mediaCount(uploadedCount, media)} · {mixedStepBudgets
-            ? 'up to '
-            : ''}~{estSteps.toLocaleString()} steps · adjust at Review
+          {mediaCount(uploadedCount, media)} · up to ~{estSteps.toLocaleString()} steps · adjust at Review
         </div>
       </div>
     {/if}
@@ -1360,6 +1400,10 @@
             <IconTag size={13} stroke={2} class="mr-1 inline" />Manage tags
           </Button>
         {/if}
+      {:else if hasCaptions}
+        <Button variant="outline" size="xs" class="ml-auto" onclick={() => (manageOpen = true)}>
+          <IconFileText size={13} stroke={2} class="mr-1 inline" />Manage captions
+        </Button>
       {/if}
     </div>
     {#if canAutoLabel && uploadedCount > 0 && handOnly === uploadedCount}
@@ -1437,37 +1481,40 @@
   </div>
 
   {#if images.length === 0}
-    <button
-      type="button"
-      onclick={() => fileInput.click()}
-      {...drop}
-      class="rounded-xl border-2 border-dashed p-9 text-center transition
-        {dragging ? 'border-primary bg-primary/[0.06]' : 'border-dark-4 bg-dark-6 hover:border-primary'}"
-    >
-      <svg
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.75"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        class="mx-auto h-8 w-8 text-dark-2"
-        aria-hidden="true"
+    <div class="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_280px]">
+      <button
+        type="button"
+        onclick={() => fileInput.click()}
+        {...drop}
+        class="rounded-xl border-2 border-dashed p-9 text-center transition
+          {dragging ? 'border-primary bg-primary/[0.06]' : 'border-dark-4 bg-dark-6 hover:border-primary'}"
       >
-        <path d="M12 13v8" />
-        <path d="m8 17 4-4 4 4" />
-        <path
-          d="M20 16.7A5 5 0 0 0 18 7h-1.26A8 8 0 1 0 4 15.25"
-        />
-      </svg>
-      <div class="mt-2 text-base font-semibold text-dark-0">
-        Drop your {media} files or a .zip here, or click to browse
-      </div>
-      <div class="mt-1 text-sm text-dark-2">
-        Accepts {acceptedExtsText}, or a .zip of them with matching .txt labels
-      </div>
-      <div class="mt-2 font-mono text-xs text-dark-2">Uploaded one by one · scanned on upload</div>
-    </button>
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.75"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="mx-auto h-8 w-8 text-dark-2"
+          aria-hidden="true"
+        >
+          <path d="M12 13v8" />
+          <path d="m8 17 4-4 4 4" />
+          <path
+            d="M20 16.7A5 5 0 0 0 18 7h-1.26A8 8 0 1 0 4 15.25"
+          />
+        </svg>
+        <div class="mt-2 text-base font-semibold text-dark-0">
+          Drop your {media} files or a .zip here, or click to browse
+        </div>
+        <div class="mt-1 text-sm text-dark-2">
+          Accepts {acceptedExtsText}, or a .zip of them with matching .txt labels
+        </div>
+        <div class="mt-2 font-mono text-xs text-dark-2">Uploaded one by one · scanned on upload</div>
+      </button>
+      <StickySummary>{@render triggerPanel()}</StickySummary>
+    </div>
   {:else}
     <!-- Drag-and-drop is pointer-only by nature; the keyboard path is the Add more button. -->
     <div
@@ -1913,34 +1960,14 @@
       </div>
 
       <!-- Below lg the trigger word comes before the image grid, not after an arbitrarily long one. -->
-      <StickySummary class="order-first lg:order-none">
-        <div class="flex items-center gap-1.5">
-          <h3 class="m-0 font-mono text-xs uppercase tracking-widest text-dark-2">Trigger word</h3>
-          <HelpTip
-            label="About the trigger word"
-            class="{TAP_TARGET} grid h-4 w-4 place-items-center rounded-full border border-dark-4 font-mono text-xs text-dark-2"
-          >
-            ?
-            {#snippet content()}
-              An optional word prepended to every label. The model learns to associate it with your
-              subject, so you type it in prompts to summon the LoRA. Less essential on modern caption
-              models; handy for characters. Some large/video models can't train it (no-op).
-            {/snippet}
-          </HelpTip>
-        </div>
-        <Input bind:value={trigger} placeholder="optional, e.g. my_character" class="mt-2 font-mono" />
-        <p class="mt-2 text-[12px] leading-snug text-dark-2">
-          Prepended to each label when missing, and <span class="text-buzz">highlighted</span> where
-          it already appears. Leave blank to skip.
-        </p>
-      </StickySummary>
+      <StickySummary class="order-first lg:order-none">{@render triggerPanel()}</StickySummary>
     </div>
   {/if}
 
   <!-- Below lg the actions float over a long image grid instead of waiting at its end. Embedded, they
-       clear the host's sticky footer (`--footer-height`); standalone the var is unset and adds 0. -->
+       clear the host's bottom chrome (`--training-studio-bottom-inset`); standalone it is unset and adds 0. -->
   <div
-    class="flex items-center justify-between gap-3 border-t border-dark-4 pt-5 max-lg:sticky max-lg:bottom-[calc(0.75rem+var(--footer-height,0px)+var(--safe-area-inset-bottom-unpaid,0px))] max-lg:z-20 max-lg:rounded-xl max-lg:border max-lg:bg-dark-6 max-lg:p-3 max-lg:shadow-lg"
+    class="flex items-center justify-between gap-3 border-t border-dark-4 pt-5 max-lg:sticky max-lg:bottom-[calc(0.75rem+var(--training-studio-bottom-inset,0px))] max-lg:z-20 max-lg:rounded-xl max-lg:border max-lg:bg-dark-6 max-lg:p-3 max-lg:shadow-lg"
   >
     <Button variant="outline" onclick={onBack}>
       <IconArrowLeft size={15} stroke={2} class="mr-1.5 inline" />Back
@@ -1991,6 +2018,7 @@
 
 <ManageTagsModal
   bind:open={manageOpen}
+  {labelMode}
   {tagGroups}
   {images}
   {media}

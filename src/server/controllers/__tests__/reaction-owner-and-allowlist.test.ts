@@ -104,7 +104,11 @@ vi.mock('~/server/db/prisma-sql-kysely', async (importOriginal) => ({
   ]),
 }));
 
+import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
+import { constants } from '~/server/common/constants';
 import { toggleReactionHandler } from '~/server/controllers/reaction.controller';
+import { hasEntityAccess } from '~/server/services/common.service';
+import { TokenScope, TokenScopePresets } from '~/shared/constants/token-scope.constants';
 import { toggleReactionSchema } from '~/server/schema/reaction.schema';
 
 function makeCtx() {
@@ -442,5 +446,67 @@ describe('toggleReactionHandler — a comment on a storyline', () => {
 
     expect(storylineGate).toHaveBeenCalledWith(17, expect.anything(), expect.any(Number));
     expect(mockToggleReaction).toHaveBeenCalled();
+  });
+});
+
+/**
+ * A moderator skips the paid/early-access gate and the owner-block check only on a session or a
+ * full-access key. The user is built as createContext builds it: on the system account's
+ * read-scoped key it keeps the moderator role, but does not act as moderator. civitai/civitai#11589.
+ */
+describe('toggleReactionHandler — a moderator reacting to a gated post', () => {
+  const MOD = { id: constants.system.user.id, isModerator: true };
+  const SESSION = { tokenScope: TokenScope.Full, apiKeyId: null };
+  const SCOPED_KEY = {
+    tokenScope: TokenScopePresets.ReadOnly,
+    apiKeyId: 7,
+    apiKeyType: 'User',
+    subject: { type: 'apiKey', id: 7 },
+  };
+
+  const react = (credential: typeof SESSION | typeof SCOPED_KEY) => {
+    // A gated post: only the moderator bypass grants access, as in hasEntityAccess.
+    vi.mocked(hasEntityAccess).mockImplementation(
+      async ({ isModerator }) => [{ hasAccess: !!isModerator }] as never
+    );
+    const ctx = {
+      ...makeCtx(),
+      ...credential,
+      user: withModeratorRightsFor(MOD, credential as never),
+    } as never;
+    return toggleReactionHandler({
+      ctx,
+      input: { entityType: 'post', entityId: 1, reaction: 'Like' },
+    });
+  };
+
+  it('keeps the moderator role on the scoped key', () => {
+    expect(withModeratorRightsFor(MOD, SCOPED_KEY as never)?.isModerator).toBe(true);
+  });
+
+  it('reacts on a session, skipping the owner-block check', async () => {
+    await react(SESSION);
+    expect(mockToggleReaction).toHaveBeenCalledWith(expect.objectContaining({ isModerator: true }));
+  });
+
+  it('is refused on a scoped key', async () => {
+    await expect(react(SCOPED_KEY)).rejects.toThrow('You cannot react to this entity.');
+    expect(mockToggleReaction).not.toHaveBeenCalled();
+  });
+
+  it('keeps the owner-block check on a scoped key', async () => {
+    vi.mocked(hasEntityAccess).mockResolvedValue([{ hasAccess: true }] as never);
+    const ctx = {
+      ...makeCtx(),
+      ...SCOPED_KEY,
+      user: withModeratorRightsFor(MOD, SCOPED_KEY as never),
+    } as never;
+    await toggleReactionHandler({
+      ctx,
+      input: { entityType: 'post', entityId: 1, reaction: 'Like' },
+    });
+    expect(mockToggleReaction).toHaveBeenCalledWith(
+      expect.objectContaining({ isModerator: false })
+    );
   });
 });

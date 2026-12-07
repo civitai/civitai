@@ -15,13 +15,13 @@ import { Tooltip } from '~/components/MantineOverlays';
 import { DndContext, PointerSensor, closestCenter, useSensor, useSensors } from '@dnd-kit/core';
 import type { DragEndEvent } from '@dnd-kit/core';
 import { SortableContext, arrayMove, rectSortingStrategy } from '@dnd-kit/sortable';
-import { IconEye, IconEyeOff, IconPhotoStar, IconX } from '@tabler/icons-react';
+import { IconEye, IconEyeOff, IconGripVertical, IconPhotoStar, IconX } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useEffect, useMemo, useState } from 'react';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
-import { SortableItem } from '~/components/ImageUpload/SortableItem';
+import { SortableItem, SortableItemHandle } from '~/components/ImageUpload/SortableItem';
 import {
   VERSION_SHOWCASE_LIMIT,
   type VersionShowcaseSite,
@@ -169,7 +169,7 @@ export default function VersionShowcaseEditor({
             >
               <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
                 {items.map((item) => (
-                  <SortableItem key={item.imageId} id={item.imageId}>
+                  <SortableItem key={item.imageId} id={item.imageId} withHandle>
                     <div
                       className={clsx(
                         'relative overflow-hidden rounded-md border-2 border-solid',
@@ -199,6 +199,12 @@ export default function VersionShowcaseEditor({
                           </Badge>
                         )}
                       </Group>
+                      <SortableItemHandle
+                        label={`Reorder image ${item.imageId}`}
+                        className="absolute right-1 top-1 rounded-full bg-black/60 p-1 text-white"
+                      >
+                        <IconGripVertical size={14} />
+                      </SortableItemHandle>
                       <Group gap={4} className="absolute bottom-1 right-1">
                         {canBeCover(data, site, item) && item.imageId !== cover && (
                           <Tooltip label="Make this the cover">

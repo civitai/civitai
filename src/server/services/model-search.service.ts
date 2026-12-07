@@ -16,7 +16,7 @@ import {
   withMeili,
 } from '~/server/meilisearch/client';
 import type { GetAllModelsOutput } from '~/server/schema/model.schema';
-import { getDownloadFilename } from '~/server/services/file.service';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 import { nextCoverageEnabled } from '~/server/services/generation/coverage-source';
 import { getModelsWithVersions } from '~/server/services/model.service';
 import { getPrimaryFile } from '~/server/utils/model-helpers';
@@ -25,6 +25,8 @@ import { isModelWithheld } from '~/shared/utils/model-withhold';
 import type { ModelHashType } from '~/shared/utils/prisma/enums';
 import { Flags } from '~/shared/utils/flags';
 import { inArray } from '~/shared/utils/meili-filter';
+import { apiModelFaceSite, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import { servedModelFileName } from '~/utils/model-file-naming';
 import { safeDecodeURIComponent } from '~/utils/string-helpers';
 import { isDefined } from '~/utils/type-guards';
 
@@ -109,6 +111,12 @@ export type RunModelSearchContext = {
   ownerUserId?: number;
   /** Keep only Public-availability versions on every path (see getModelsRaw). */
   publicVersionsOnly?: boolean;
+  /** `getModelsRaw`'s `ownerView`: whether `user` reads their own POI and taken-down models as
+   *  their owner (`isSessionOrFullUserKey`). Absent => true, as in `getModelsRaw`. */
+  ownerView?: boolean;
+  /** `downloadNameShowsSfwFace` of the request: files carry the name the download route serves.
+   *  Absent => the face `browsingLevel` serves. */
+  fileShowSfwFace?: boolean;
 };
 
 const modelTypeValues = new Set<string>(Object.values(ModelType));
@@ -275,7 +283,10 @@ export async function runModelSearch(
     redCapable = false,
     ownerUserId,
     publicVersionsOnly,
+    ownerView,
   } = ctx;
+  const showSfwFace = showsSfwFace(browsingLevel);
+  const fileShowSfwFace = ctx.fileShowSfwFace ?? showSfwFace;
   const {
     limit,
     skip,
@@ -316,6 +327,7 @@ export async function runModelSearch(
       disablePoi: true,
     } as Parameters<typeof getModelsWithVersions>[0]['input'],
     user,
+    ownerView,
     ownerUserId,
     publicVersionsOnly,
   });
@@ -355,11 +367,23 @@ export async function runModelSearch(
 
   const preferredFormat = { metadata: user?.filePreferences };
 
-  const listed = await trainingDataListing(
-    dbRead,
-    orderedItems.flatMap((m) => m.modelVersions),
-    { redCapable }
-  );
+  const modelIds = orderedItems.map((m) => m.id);
+  // The items carry the names the response's face serves; files named under the stored face
+  // while the response serves .com's need the stored ones.
+  const [fileServed, stored, listed] = await Promise.all([
+    getServedModelNames(modelIds, apiModelFaceSite(fileShowSfwFace), fileShowSfwFace),
+    showSfwFace && !fileShowSfwFace
+      ? readStoredNames(
+          modelIds,
+          orderedItems.flatMap((m) => m.modelVersions.map((v) => v.id))
+        )
+      : undefined,
+    trainingDataListing(
+      dbRead,
+      orderedItems.flatMap((m) => m.modelVersions),
+      { redCapable }
+    ),
+  ]);
   const shaped = orderedItems.map(({ modelVersions, tagsOnModels, user: modelUser, ...model }) => ({
     ...model,
     mode: model.mode == null ? undefined : model.mode,
@@ -397,14 +421,21 @@ export async function runModelSearch(
                 // it out of the response.
                 .map(({ hashes, modelVersionId: _ownerVersionId, ...file }) => ({
                   ...file,
+                  // Under a served face, `name` is the file's only name.
+                  ...(fileServed.models.has(model.id) ? { overrideName: null } : {}),
                   metadata: publicFileMetadata(file.type, file.metadata),
                   name: safeDecodeURIComponent(
-                    getDownloadFilename({
-                      model,
-                      modelVersion: version,
-                      file,
-                      versionFiles: castedFiles,
-                    })
+                    // Named as the download route names it.
+                    servedModelFileName(
+                      {
+                        modelId: model.id,
+                        model: { ...model, name: stored?.models.get(model.id) ?? model.name },
+                        modelVersion: { ...version, ...stored?.versions.get(version.id) },
+                        file,
+                        versionFiles: castedFiles,
+                      },
+                      fileServed
+                    )
                   ),
                   hashes: hashesAsObject(hashes),
                   downloadUrl: `${baseUrlOrigin}${createModelFileDownloadUrl({
@@ -448,4 +479,26 @@ export async function runModelSearch(
   }));
 
   return { items: shaped, nextCursor };
+}
+
+async function readStoredNames(modelIds: number[], versionIds: number[]) {
+  const rows = modelIds.length
+    ? await dbRead.model.findMany({
+        where: { id: { in: modelIds } },
+        select: {
+          id: true,
+          name: true,
+          modelVersions: {
+            where: { id: { in: versionIds } },
+            select: { id: true, name: true, trainedWords: true },
+          },
+        },
+      })
+    : [];
+  return {
+    models: new Map(rows.map((m) => [m.id, m.name])),
+    versions: new Map(
+      rows.flatMap((m) => m.modelVersions.map(({ id, ...naming }) => [id, naming] as const))
+    ),
+  };
 }

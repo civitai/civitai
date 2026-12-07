@@ -1,3 +1,4 @@
+import { readIntentValue } from 'form-graph';
 import { useMemo, useSyncExternalStore } from 'react';
 import {
   selectedResourceIds,
@@ -22,6 +23,16 @@ export function useOutputType(store: GenerationStore): 'image' | 'video' | 'audi
     () => (store.getSnapshot().state as { output?: string }).output as 'image',
     () => (store.getSnapshot().state as { output?: string }).output as 'image'
   );
+}
+
+/** A workflow's images: the live field when it is the active workflow, else its stored intent. */
+export function getStoreImages(store: GenerationStore, workflow: string) {
+  const state = store.getSnapshot().state as Record<string, unknown>;
+  const images =
+    state.workflow === workflow
+      ? state.images
+      : readIntentValue(store.getIntent(), 'images', workflow);
+  return (images ?? []) as Array<{ url: string }>;
 }
 
 /** The form's values as one string, so two moments of the form compare by value. */

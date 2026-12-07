@@ -1,4 +1,5 @@
 import { type ModelVersionTerms, acceptsBlueBuzz, generationPrice } from '@civitai/buzz';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import { generatorReadiness } from '~/shared/generation/generator-readiness';
 import { formatLicensingFee } from '~/utils/licensing-fee-display';
 import {
@@ -49,7 +50,7 @@ import type { TRPCDefaultErrorShape } from '@trpc/server';
 import clsx from 'clsx';
 import { useRouter } from 'next/router';
 import { forwardRef, useMemo, useRef, useState } from 'react';
-import { AdUnitSide_2 } from '~/components/Ads/AdUnit';
+import { AdSide, AdSideTallComOnly } from '~/components/Ads/AdPlacements';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
 import { DsTooltip } from '~/components/AppLayout/ShellDs/ContentDs';
 import { ShellButton } from '~/components/AppLayout/ShellDs/ShellDs';
@@ -111,6 +112,7 @@ import {
   useQueryModelVersionsEngagement,
 } from '~/components/Model/ModelVersions/model-version.utils';
 import {
+  getDownloadAvailability,
   getModelVersionActionLayout,
   showRequestReviewFor,
 } from '~/components/Model/ModelVersions/model-version-layout';
@@ -265,10 +267,8 @@ function ModelVersionDetailsContent({
     earnedAmount: version.rank?.earnedAmountAllTime ?? 0,
   });
 
-  // We'll use this flag mainly to let the owner know of the status, but the `isDownloadable` flag determines whether this user can download or not.
   const downloadsDisabled =
     !!version?.usageControl && version?.usageControl !== ModelUsageControl.Download;
-  const hideDownload = !isDownloadable || downloadsDisabled;
 
   const { collection, setShowcaseCollection, settingShowcase } = useModelShowcaseCollection({
     modelId: model.id,
@@ -279,6 +279,13 @@ function ModelVersionDetailsContent({
 
   const isOwner = model.user?.id === user?.id;
   const isOwnerOrMod = isOwner || user?.isModerator;
+  const { hideDownload, notice: generationOnlyNotice } = getDownloadAvailability({
+    isDownloadable: !!isDownloadable,
+    downloadsDisabled,
+    isOwner,
+    isModerator: !!user?.isModerator,
+    weightsLocked: isWeightsLocked(version.flags ?? 0),
+  });
   // Non-commercial bases can't be bought or charged a fee, so no price, fee or sale is shown. The
   // lock stays for a viewer without access: the file endpoint still refuses them.
   const isNonCommercial = isNonCommercialBaseModel(version.baseModel);
@@ -1115,15 +1122,27 @@ function ModelVersionDetailsContent({
               {downloadSection}
             </Stack>
           )}
+          {!model.poi && <AdSideTallComOnly />}
           {/* Outside the branch ternary on purpose: `publish-pending` is the branch a
               moderator reviewing an unpublished or draft model lands in. */}
           {user?.isModerator && (
             <ModelModerationCard modelId={model.id} versionFlags={version.flags} />
           )}
           {/* Download-related alert */}
-          {hideDownload && (
+          {generationOnlyNotice && (
             <AlertWithIcon color="blue" iconColor="blue" icon={<IconBrush size={16} />} size="sm">
-              {isDownloadable && !isLoadingAccess ? (
+              {generationOnlyNotice === 'locked' ? (
+                <Text>
+                  Weights locked: only Civitai&apos;s generation service can fetch this
+                  version&apos;s files. Nobody can download them, moderators and the owner included.
+                  It still generates.
+                </Text>
+              ) : generationOnlyNotice === 'moderator' ? (
+                <Text>
+                  The creator set this model to Generation-Only. Other users can&apos;t download it;
+                  as a moderator you can.
+                </Text>
+              ) : generationOnlyNotice === 'owner' && !isLoadingAccess ? (
                 <Text>
                   You&apos;ve set this model to Generation-Only. Other users will not be able to
                   download this model. Click{' '}
@@ -2016,7 +2035,8 @@ function ModelVersionDetailsContent({
             </AlertWithIcon>
           )}
           {model.poi && <PoiAlert />}
-          {!model.poi && <AdUnitSide_2 />}
+          {/* .com has the tall ad under the download section instead. */}
+          {!model.poi && features.isRed && <AdSide />}
         </Stack>
       </VersionDetailsCol>
 

@@ -9,6 +9,7 @@ import {
   upsertTagsOnImageNew,
   withTagRules,
   writeTagRows,
+  type WithheldFor,
 } from './tags-on-image.service';
 import { NsfwLevel } from '@civitai/shared';
 import type { MediaType } from '$lib/media/edge-url';
@@ -125,6 +126,7 @@ export async function moderateImageTags({
   activity = 'moderateTag',
   onlyIfFlagged = false,
   settledAtMinimum = false,
+  withheldFor,
 }: {
   imageId: number;
   tagIds?: number[];
@@ -133,8 +135,11 @@ export async function moderateImageTags({
   activity?: string;
   onlyIfFlagged?: boolean;
   settledAtMinimum?: boolean;
+  /** The moderator's grant, re-checked in the tag write (`upsertTagsOnImageNew`). Not taken with `onlyIfFlagged`. */
+  withheldFor?: WithheldFor;
 }): Promise<{ tagIds: number[] } & Partial<GuardedTagOutcome>> {
   if (onlyIfFlagged) {
+    if (withheldFor) throw new Error('A guarded tag write does not take withheldFor.');
     const [tagId] = tagIds ?? [];
     if (tagIds?.length !== 1) throw new Error('A guarded tag write takes exactly one tag.');
     const result = await writeFlaggedTag({
@@ -167,7 +172,8 @@ export async function moderateImageTags({
       automated: false,
       disabled: disable,
       needsReview: false,
-    }))
+    })),
+    { withheldFor }
   );
 
   await recordModActivity({

@@ -2,6 +2,7 @@
 // item id. Every counter is seeded with its full label set so each series exports 0 before its first event.
 import { Counter, Registry, collectDefaultMetrics } from 'prom-client';
 import type { RevocationOutcome } from '@civitai/auth';
+import { SHOP_KINDS } from '@civitai/shared/knights-shop';
 import {
   KNIGHTS_ESCALATION_REASONS,
   KNIGHTS_STAGE_RANKS,
@@ -18,7 +19,7 @@ const VOTE_KINDS = ['rating', 'yesno', 'hidden_check'] as const;
 const GOLD_SOURCES = ['vote', 'hidden_check', 'streak_bonus', 'acolyte_level'] as const;
 const RESET_TRIGGERS = ['smites', 'restart'] as const;
 const NOTIFY_KINDS = ['verdicts', 'streak', 'new-images'] as const;
-const SHOP_ITEM_KINDS = ['buzz_pack', 'cosmetic', 'membership'] as const;
+const SHOP_ITEM_KINDS = SHOP_KINDS;
 const SHOP_OUTCOMES = ['granted', 'pending', 'failed'] as const;
 const BUZZ_OUTCOMES = ['paid', 'failed', 'retry'] as const;
 const ESCALATION_REASONS = [
@@ -105,10 +106,6 @@ function counter(name: string, help: string, labels: LabelValues = {}) {
 const bounded = (value: string, allowed: readonly string[]) =>
   allowed.includes(value) ? value : 'other';
 
-const harvestSkipped = counter(
-  'knights_harvest_skipped_rulings_total',
-  'Moderator rulings the harvest passed over because they were older than its window when it reached them.'
-);
 const sessionCookieSlot = counter(
   'knights_session_cookie_slot_total',
   'Authenticated requests by the session cookie slot they were read from (host | shared).',
@@ -229,10 +226,6 @@ export const metrics = {
   revocationCheck: (outcome: RevocationOutcome) =>
     safely(() => revocationChecks.inc({ outcome: bounded(outcome, REVOCATION_OUTCOMES) })),
   vote: (kind: VoteKind) => safely(() => votes.inc({ kind })),
-  harvestSkipped: (count: number) =>
-    safely(() => {
-      if (count > 0) harvestSkipped.inc(count);
-    }),
   goldEarned: (source: GoldSource, gold: number) =>
     safely(() => {
       if (gold > 0) goldEarned.inc({ source }, gold);

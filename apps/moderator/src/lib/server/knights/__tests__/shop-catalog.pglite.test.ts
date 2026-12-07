@@ -107,9 +107,11 @@ beforeAll(async () => {
       "createdById" INTEGER, "flags" INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE "CosmeticShopItem" ("id" INTEGER PRIMARY KEY, "cosmeticId" INTEGER REFERENCES "Cosmetic"("id") ON DELETE CASCADE,
       "addedById" INTEGER, "status" TEXT NOT NULL DEFAULT 'Published', "meta" JSONB NOT NULL DEFAULT '{}', "rejectionReason" TEXT);`);
-  await db.exec(
-    readFileSync(path.join(MIGRATIONS, '20261210120000_knights_v2_tables', 'migration.sql'), 'utf8')
-  );
+  for (const migration of [
+    '20261210120000_knights_v2_tables',
+    '20271231220000_knights_shop_shield_kind',
+  ])
+    await db.exec(readFileSync(path.join(MIGRATIONS, migration, 'migration.sql'), 'utf8'));
   dbHandle.current = new Kysely({ dialect: pgliteDialect(db) });
 });
 
@@ -204,6 +206,21 @@ describe('createShopItem', () => {
       price: { from: null, to: 500 },
       tier: { from: null, to: 'gold' },
     });
+  });
+
+  it('adds a shield, which carries no Buzz, cosmetic, tier or length', async () => {
+    const input = newShopItemSchema.parse({ ...valid, kind: 'shield', buzz: '50', tier: 'gold' });
+    const created = await createShopItem(input, MOD);
+    expect(created).toEqual({ ok: true, id: expect.any(Number) });
+
+    const rows = (
+      await db.query(
+        `SELECT "kind","price","buzz","cosmeticId","tier","days" FROM "KnightsShopItem"`
+      )
+    ).rows;
+    expect(rows).toEqual([
+      { kind: 'shield', price: 500, buzz: null, cosmeticId: null, tier: null, days: null },
+    ]);
   });
 
   it('refuses a cosmetic that does not exist', async () => {

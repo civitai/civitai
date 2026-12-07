@@ -20,7 +20,6 @@ const SYS_KEY_LEDGER = [
   'clavata-policies',
   'client',
   'collection:random-seed',
-  'counters:chat-messages',
   'counters:email-verifications',
   'creator-program:bankable-snapshot',
   'creator-program:bankable-spent',
@@ -45,11 +44,9 @@ const SYS_KEY_LEDGER = [
   'dl:link',
   'dl:linkid',
   'dl:links:cred',
-  'download:count',
   'download:limits',
   'entities',
   'event',
-  'feed:image:exists',
   'generation:blocked-prompts',
   'generation:client',
   'generation:count',
@@ -79,6 +76,9 @@ const SYS_KEY_LEDGER = [
   'linked-account-review:filed',
   'message-as-civitai:idempotency',
   'metric-reconciliation:nightly-exactness',
+  // A used moderator-endpoint exchange token: an evicted marker would let the token, which names no
+  // image, be accepted again (src/server/auth/moderator-exchange-token.ts).
+  'moderator-endpoint:exchange-jti',
   'new-order:active-slot',
   'new-order:blessed-buzz',
   'new-order:config',
@@ -183,6 +183,9 @@ const SYS_KEY_LEDGER = [
   'system:pending-image-restores',
   'system:permissions',
   'system:pricing:fee-allowance-boost',
+  // Service self-registrations of the registry adapter, decided by the operator 2026-12-05: leases with no TTL,
+  // capped at 200 registrations.
+  'system:registry-adapter:registrations',
   'system:scanner-policy:run-cancel',
   'system:scanner-policy:run-counter',
   'system:semantic-search-audit',
@@ -253,7 +256,7 @@ describe('REDIS_SYS_KEYS ledger', () => {
   });
 
   // The ledger's size, written out: a change to it is a change to this number too.
-  it('holds 191 keys', () => {
-    expect(SYS_KEY_LEDGER.length).toBe(191);
+  it('holds 190 keys', () => {
+    expect(SYS_KEY_LEDGER.length).toBe(190);
   });
 });

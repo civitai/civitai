@@ -2,7 +2,11 @@ import { EventEmitter } from 'events';
 import { Writable } from 'stream';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { resetUsageLimitConfigCache } from '~/server/services/usage-limit-config.service';
+import type { OwnRetractedMediaDeps } from '~/server/utils/own-retracted-media';
 
 /**
  * `/api/retracted-media/own/[imageId]` around `getOwnRetractedMedia` (which images it serves is
@@ -20,9 +24,14 @@ vi.mock('~/utils/s3-utils', () => ({
   getGetUrlByKey,
 }));
 
-const { ownRetractedMediaViewer, serveOwnRetractedMedia } = await import(
-  '~/server/utils/own-retracted-media'
-);
+const rateLimit = vi.fn<OwnRetractedMediaDeps['rateLimit']>(async () => ({
+  allowed,
+  retryAfterSeconds: 3,
+  count: 601,
+}));
+
+const { ownRetractedMediaRateLimit, ownRetractedMediaViewer, serveOwnRetractedMedia } =
+  await import('~/server/utils/own-retracted-media');
 const { TokenScope } = await import('~/shared/constants/token-scope.constants');
 
 class FakeRes extends Writable {
@@ -83,7 +92,7 @@ async function call(query: Record<string, string> = { imageId: '9' }, signIn?: S
       : viewer,
     heldFor,
     enabled: async () => enabled,
-    rateLimit: async () => ({ allowed, retryAfterSeconds: 3 }),
+    rateLimit,
     readMedia,
   });
   return res;
@@ -146,11 +155,50 @@ describe('serveOwnRetractedMedia', () => {
     const limited = await call();
     expect(limited.statusCode).toBe(429);
     expect(limited.headers['retry-after']).toBe('3');
+    expect(JSON.parse(limited.body)).toMatchObject({
+      error: 'Too many requests',
+      rateLimit: { id: 'media.own-retracted-reads', retryAfterSeconds: 3 },
+    });
     expect(readMedia).not.toHaveBeenCalled();
+    // A counter that could not be read refuses without naming the owner's limit.
+    rateLimit.mockResolvedValueOnce({ allowed: false, retryAfterSeconds: 60, count: undefined });
+    expect(JSON.parse((await call()).body).rateLimit).not.toHaveProperty('id');
     allowed = true;
     readMedia.mockRejectedValueOnce(new Error('timeout'));
     expect((await call()).statusCode).toBe(503);
     expect(getGetUrlByKey).not.toHaveBeenCalled();
+  });
+
+  it("the route's limiter refuses past the max it is handed, failing closed", async () => {
+    redisMock.redis.ttl.mockResolvedValue(30);
+    redisMock.redis.incrBy.mockResolvedValue(5);
+    expect(await ownRetractedMediaRateLimit(7)(5)).toEqual({ allowed: true });
+    redisMock.redis.incrBy.mockResolvedValue(6);
+    expect(await ownRetractedMediaRateLimit(7)(5)).toMatchObject({
+      allowed: false,
+      retryAfterSeconds: 30,
+    });
+    expect(redisMock.redis.incrBy).toHaveBeenLastCalledWith(expect.stringContaining(':7'), 1);
+    redisMock.redis.incrBy.mockRejectedValue(new Error('down'));
+    expect(await ownRetractedMediaRateLimit(7)(5)).toMatchObject({ allowed: false });
+    redisMock.redis.incrBy.mockReset();
+  });
+
+  it('counts against the limit the usage-limits row sets', async () => {
+    await call();
+    expect(rateLimit).toHaveBeenLastCalledWith(600);
+
+    resetUsageLimitConfigCache();
+    dbMock.dbRead.keyValue.findUnique.mockResolvedValue({
+      value: { version: 1, limits: { 'media.own-retracted-reads': { base: 5 } } },
+    } as never);
+    try {
+      await call();
+      expect(rateLimit).toHaveBeenLastCalledWith(5);
+    } finally {
+      resetUsageLimitConfigCache();
+      dbMock.dbRead.keyValue.findUnique.mockResolvedValue(null);
+    }
   });
 
   it('answers a probe with eligibility alone', async () => {

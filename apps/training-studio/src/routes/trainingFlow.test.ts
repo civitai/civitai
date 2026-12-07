@@ -49,6 +49,7 @@ import {
   recommendedCardFor,
   kohyaSeedCard,
   cardSupportsKohya,
+  customOnlyOnKohya,
   runExtraCapabilities,
   runEngine,
   runParamsKey,
@@ -601,6 +602,7 @@ describe('optimizer learning-rate coupling', () => {
     'minimaxh3image',
     'ming',
     'qwen21',
+    'fibo2',
     'yue2',
     'acestep',
   ])('locks the text-encoder rate at 0, Prodigy included (%s)', (type) => {
@@ -981,6 +983,14 @@ describe('Kohya engine selection and options', () => {
     );
   });
 
+  it('points AI Toolkit users at Kohya only where Custom needs it', () => {
+    expect(customOnlyOnKohya(cardByType('chroma')!)).toBe(true);
+    expect(customOnlyOnKohya(cardByType('flux')!)).toBe(true);
+    // Custom on both engines, and no Kohya at all.
+    expect(customOnlyOnKohya(cardByType('sdxl')!)).toBe(false);
+    expect(customOnlyOnKohya(cardByType('qwen')!)).toBe(false);
+  });
+
   it('keeps Kohya resolution editable while AI Toolkit resolution is locked', () => {
     const original = run('sdxl');
     const kohya = { ...original, engine: 'kohya' };
@@ -1355,6 +1365,18 @@ describe('v2 verdicts on tiles', () => {
     expect(applyRatingAnswer([], { matureCount: 0, verdicts: {} })).toBe(0);
     // An answer from a server without verdicts changes nothing, rather than throwing.
     expect(applyRatingAnswer([tile], { matureCount: 1 })).toBe(1);
+  });
+
+  // The reported mismatch: the server counted 3 mature images, the Data step's Mature view showed 0.
+  it('an image the server counted mature by its upload rating counts mature on its tile too', () => {
+    const [unrated, pg, verdict] = [img('a', undefined), img('b', 'pg'), img('c', 'pg')];
+    applyRatingAnswer([unrated, pg, verdict], {
+      matureCount: 3,
+      verdicts: { c: true },
+      levels: { a: 'r', b: 'x', c: 'pg' },
+    });
+    expect([unrated, pg, verdict].filter(isImgMature)).toHaveLength(3);
+    expect(imgRatingLabel(pg)).toBe('X');
   });
 });
 

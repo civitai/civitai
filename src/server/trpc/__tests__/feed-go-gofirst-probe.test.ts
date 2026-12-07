@@ -29,7 +29,6 @@ function config(overrides: Partial<FeedGoShadowConfig> = {}): FeedGoShadowConfig
     modelAssociatedUrl:
       'http://feed-go.test:9090/internal/shadow/model.getAssociatedResourcesCardData',
     v1ModelsUrl: 'http://feed-go.test:9090/internal/shadow/api/v1/models',
-    v1ModelsIdUrl: 'http://feed-go.test:9090/internal/shadow/api/v1/models/id',
     rate: 1,
     timeoutMs: 500,
     maxInFlight: 4,

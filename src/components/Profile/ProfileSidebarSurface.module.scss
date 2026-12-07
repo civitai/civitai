@@ -1,0 +1,17 @@
+/* The redesign's sidebar on the theme's panel colour, fading darker downwards: on desktop once the
+   sidebar is the redesign's, on mobile always (the wrapper is only rendered for the redesign). A
+   member's colour replaces it (ProfilePageCustomization); themePanel and defaultSidebarFade are
+   the same values in TS. The base colour is an image layer because the
+   desktop column's unlayered `bg-gray-0 dark:bg-dark-6` would win over a layered background-color. */
+.desktop:has([data-profile-redesign]),
+.mobile {
+  :global([data-mantine-color-scheme='dark']) & {
+    background: linear-gradient(180deg, rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.45)),
+      linear-gradient(#25262b, #25262b);
+  }
+
+  :global([data-mantine-color-scheme='light']) & {
+    background: linear-gradient(180deg, rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.06)),
+      linear-gradient(#ffffff, #ffffff);
+  }
+}

@@ -1,8 +1,13 @@
 // A blob's scan rating (`NsfwLevel`), as users see it on civitai.com. `na` is unrated.
+import {
+  isMatureOrchestratorNsfwLevel,
+  ORCHESTRATOR_NSFW_LEVELS,
+  type OrchestratorNsfwLevel,
+} from '@civitai/shared/orchestrator-nsfw-level';
 
 /** The site's ratings, mildest first. */
-export const NSFW_RATINGS = ['pg', 'pg13', 'r', 'x', 'xxx'] as const;
-export type NsfwRating = (typeof NSFW_RATINGS)[number];
+export const NSFW_RATINGS = ORCHESTRATOR_NSFW_LEVELS;
+export type NsfwRating = OrchestratorNsfwLevel;
 
 const NSFW_LEVEL_LABELS: Record<NsfwRating, string> = {
   pg: 'PG',
@@ -11,9 +16,6 @@ const NSFW_LEVEL_LABELS: Record<NsfwRating, string> = {
   x: 'X',
   xxx: 'XXX',
 };
-
-// The main app's `isMature` (src/shared/constants/orchestrator.constants.ts).
-const MATURE_NSFW_LEVELS = new Set<string>(['r', 'x', 'xxx']);
 
 /** `level` as one of the site's ratings, matched case-insensitively like the mature probe's header read. */
 export function asNsfwRating(level: string | null | undefined): NsfwRating | undefined {
@@ -31,8 +33,18 @@ export const UNPUBLISHED_EPOCH_RATING_NOTE =
   'Generating with an unpublished epoch is limited to PG and PG-13.';
 
 export function isMatureNsfwLevel(level: string | null | undefined): boolean {
-  const rating = asNsfwRating(level);
-  return !!rating && MATURE_NSFW_LEVELS.has(rating);
+  return isMatureOrchestratorNsfwLevel(asNsfwRating(level));
+}
+
+/** The higher of two ratings, so a before/after pair counts at its stronger side; undefined when neither is rated. */
+export function higherNsfwRating(
+  a: string | null | undefined,
+  b: string | null | undefined
+): NsfwRating | undefined {
+  const ra = asNsfwRating(a);
+  const rb = asNsfwRating(b);
+  if (!ra || !rb) return ra ?? rb;
+  return NSFW_RATINGS.indexOf(ra) >= NSFW_RATINGS.indexOf(rb) ? ra : rb;
 }
 
 /** The display label for `level`; undefined when unrated or unknown. */
@@ -59,6 +71,6 @@ export function ratingBreakdown(levels: (string | null | undefined)[]): RatingCo
     rating,
     label: NSFW_LEVEL_LABELS[rating],
     count: counts.get(rating)!,
-    mature: MATURE_NSFW_LEVELS.has(rating),
+    mature: isMatureOrchestratorNsfwLevel(rating),
   }));
 }

@@ -13,7 +13,7 @@ import {
 } from '@mantine/core';
 import { IconStar, IconStarFilled, IconTrash } from '@tabler/icons-react';
 import clsx from 'clsx';
-import { chunk } from 'lodash-es';
+import { isEqual } from 'lodash-es';
 import { useEffect, useMemo, useState } from 'react';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { Tooltip } from '~/components/MantineOverlays';
@@ -23,7 +23,14 @@ import {
   folderItemKey,
   useFolderItems,
 } from '~/components/Profile/Folders/folder.utils';
-import { folderAddBatches } from '~/components/Profile/Folders/folder-rows';
+import { folderAddBatches, removeBatches } from '~/components/Profile/Folders/folder-rows';
+import { FolderCardOrder } from '~/components/Profile/Folders/FolderCardOrder';
+import type { ShowcaseStagedItem } from '~/components/Profile/Folders/folder-showcase';
+import {
+  moveShowcased,
+  showcaseIds,
+  toggleShowcased,
+} from '~/components/Profile/Folders/folder-showcase';
 import { FolderThumb } from '~/components/Profile/Folders/FolderThumb';
 import { ShowcaseOwnItemsPicker } from '~/components/Profile/ShowcaseOwnItemsPicker';
 import { profileFolderLimits } from '~/server/schema/profile-folders.schema';
@@ -42,8 +49,6 @@ export type FolderEditModalProps = {
   user: { id: number; username: string };
 };
 
-type StagedItem = FolderItemRef & { collectionItemId?: number; showcased: boolean };
-
 const privacyOptions = [
   { value: CollectionReadConfiguration.Public, label: 'Public: on your profile' },
   { value: CollectionReadConfiguration.Unlisted, label: 'Unlisted: only people with the link' },
@@ -54,7 +59,7 @@ const PAGE = 48;
 
 /**
  * Edit a folder: its name, description and privacy, what is in it, and which items its card
- * shows. Everything is staged and saved together.
+ * shows in what order (the first is the cover). Everything is staged and saved together.
  */
 export default function FolderEditModal({ folder, user }: FolderEditModalProps) {
   const dialog = useDialogContext();
@@ -62,7 +67,7 @@ export default function FolderEditModal({ folder, user }: FolderEditModalProps) 
   const [name, setName] = useState(folder.name);
   const [description, setDescription] = useState(folder.description ?? '');
   const [read, setRead] = useState(folder.read);
-  const [staged, setStaged] = useState<StagedItem[] | null>(null);
+  const [staged, setStaged] = useState<ShowcaseStagedItem[] | null>(null);
   const [shown, setShown] = useState(PAGE);
   const [saving, setSaving] = useState(false);
 
@@ -77,12 +82,13 @@ export default function FolderEditModal({ folder, user }: FolderEditModalProps) 
   const visibleRefs = useMemo(() => items.slice(0, shown), [items, shown]);
   const hydrated = useFolderItems(visibleRefs, { userId: user.id, username: user.username });
   const hydratedByKey = new Map(hydrated.items.map((item) => [folderItemKey(item), item]));
-  const showcasedCount = items.filter((item) => item.showcased).length;
+  const showcased = items.filter((item) => item.showcased);
+  const showcasedCount = showcased.length;
 
   const upsert = trpc.collection.upsert.useMutation();
   const bulkSave = trpc.collection.bulkSaveItems.useMutation();
   const remove = trpc.collection.removeFromCollection.useMutation();
-  const setShowcase = trpc.profileFolders.setItemShowcase.useMutation();
+  const setShowcase = trpc.profileFolders.setShowcase.useMutation();
 
   const toggleItem = (entry: { entityType: string; entityId: number }) =>
     setStaged((current) => {
@@ -96,12 +102,8 @@ export default function FolderEditModal({ folder, user }: FolderEditModalProps) 
         ...list,
       ];
     });
-  const toggleShowcase = (target: StagedItem) =>
-    setStaged((current) =>
-      (current ?? []).map((item) =>
-        item === target ? { ...item, showcased: !item.showcased } : item
-      )
-    );
+  const toggleShowcase = (target: ShowcaseStagedItem) =>
+    setStaged((current) => toggleShowcased(current ?? [], target));
 
   const save = async () => {
     if (!name.trim()) return;
@@ -126,29 +128,16 @@ export default function FolderEditModal({ folder, user }: FolderEditModalProps) 
           read,
         });
 
-      for (const type of ['Image', 'Model', 'Article'] as const) {
+      for (const type of ['Image', 'Model', 'Article', 'Post'] as const) {
         const ids = removed.filter((item) => item.type === type).map((item) => item.id);
-        for (const itemIds of chunk(ids, 100))
-          await remove.mutateAsync({
-            collectionId: folder.id,
-            itemIds,
-            type: CollectionType[type],
-          });
+        for (const batch of removeBatches(folder.id, CollectionType[type], ids))
+          await remove.mutateAsync(batch);
       }
       for (const batch of folderAddBatches(folder.id, added)) await bulkSave.mutateAsync(batch);
 
-      // Off before on, so a swap never needs a ninth slot.
-      const storedById = new Map(before.map((item) => [item.collectionItemId, item]));
-      const changed = items.filter(
-        (item) =>
-          item.collectionItemId != null &&
-          storedById.get(item.collectionItemId)?.showcased !== item.showcased
-      );
-      for (const item of [...changed].sort((a, b) => Number(a.showcased) - Number(b.showcased)))
-        await setShowcase.mutateAsync({
-          collectionItemId: item.collectionItemId as number,
-          showcased: item.showcased,
-        });
+      const nextShowcase = showcaseIds(items);
+      if (!isEqual(nextShowcase, showcaseIds(before)))
+        await setShowcase.mutateAsync({ folderId: folder.id, collectionItemIds: nextShowcase });
 
       await Promise.all([
         utils.profileFolders.getAll.invalidate({ userId: user.id }),
@@ -201,9 +190,29 @@ export default function FolderEditModal({ folder, user }: FolderEditModalProps) 
             </Text>
             <Text size="xs" c="dimmed">
               <IconStar size={12} className="inline align-[-2px]" /> picks what the folder card
-              shows ({showcasedCount}/{profileFolderLimits.showcase})
+              shows, the first as its cover ({showcasedCount}/{profileFolderLimits.showcase})
             </Text>
           </Group>
+          {showcasedCount > 0 && (
+            <FolderCardOrder
+              items={showcased}
+              onMove={(fromKey, toKey) =>
+                setStaged((current) => moveShowcased(current ?? [], fromKey, toKey))
+              }
+              renderThumb={(item) => {
+                const hydratedItem = hydratedByKey.get(folderItemKey(item));
+                return hydratedItem && folderItemCover(hydratedItem) ? (
+                  <FolderThumb item={hydratedItem} />
+                ) : (
+                  <Center className="size-full">
+                    <Text size="10px" c="dimmed">
+                      {item.type}
+                    </Text>
+                  </Center>
+                );
+              }}
+            />
+          )}
           <Text size="xs" c="dimmed">
             Removing an item only takes it out of this folder; nothing is deleted from your account.
           </Text>
@@ -251,7 +260,8 @@ export default function FolderEditModal({ folder, user }: FolderEditModalProps) 
           <ShowcaseOwnItemsPicker
             userId={user.id}
             username={user.username}
-            kinds={['Image', 'Model', 'Article']}
+            kinds={['Image', 'Model', 'Article', 'Post']}
+            listName="folder"
             selected={items.map((item) => ({ entityType: item.type, entityId: item.id }))}
             limit={profileFolderLimits.editorItems}
             fullMessage={`The editor holds up to ${profileFolderLimits.editorItems} items.`}
@@ -280,7 +290,7 @@ function StagedTile({
   onRemove,
   onToggleShowcase,
 }: {
-  item: StagedItem;
+  item: ShowcaseStagedItem;
   hydrated?: FolderItem;
   loading: boolean;
   showcaseFull: boolean;
@@ -294,6 +304,8 @@ function StagedTile({
       ? hydrated.data.name
       : hydrated.type === 'Article'
       ? hydrated.data.title
+      : hydrated.type === 'Post'
+      ? hydrated.data.title ?? `Post ${item.id}`
       : `Image ${item.id}`
     : `${item.type} ${item.id}`;
   return (

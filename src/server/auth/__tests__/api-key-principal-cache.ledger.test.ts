@@ -136,6 +136,8 @@ const LEDGER: Record<string, { count: number; why: string }> = {
   // Refresh-family revoke (Refresh + Access) and the offline-decline Refresh delete: OAuth rows.
   'apps/auth/src/lib/server/oauth/offline-grant.ts': { count: 3, why: NOT_CACHED },
   'apps/auth/src/routes/api/auth/oauth/revoke/+server.ts': { count: 2, why: NOT_CACHED },
+  // Removes the runner grant's own access tokens for that user and client once expired.
+  'apps/auth/src/lib/server/oauth/runner-grant.ts': { count: 1, why: NOT_CACHED },
   'apps/auth/src/lib/server/oauth/worker-grant.ts': { count: 2, why: WORKER_ONLY },
   'apps/auth/src/lib/server/oauth/worker-admin.ts': { count: 1, why: WORKER_ONLY },
   'apps/training-studio/src/lib/server/orchestrator-token.ts': {

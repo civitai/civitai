@@ -5,7 +5,7 @@ import {
   toApiType as buzzToApiType,
   toClientType as buzzToClientType,
   toApiTransaction as buzzToApiTransaction,
-} from '@civitai/buzz';
+} from '@civitai/buzz/account-types';
 import type {
   BuzzApiAccountType,
   BuzzAccountType,
@@ -13,7 +13,7 @@ import type {
   BuzzCreatorProgramType,
   BuzzCashType,
   LegacyBuzzType,
-} from '@civitai/buzz';
+} from '@civitai/buzz/account-types';
 import type { ColorDomain } from '~/shared/constants/domain.constants';
 
 // The account-type model + friendly↔API name map now live in @civitai/buzz (browser-safe,

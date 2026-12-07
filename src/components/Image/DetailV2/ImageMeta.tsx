@@ -7,11 +7,11 @@ import { LineClamp } from '~/components/LineClamp/LineClamp';
 import { CopyButton } from '~/components/CopyButton/CopyButton';
 import { useMetadataCopy } from '~/hooks/useMetadataCopy';
 import { ecosystemByKey } from '~/shared/constants/basemodel.constants';
-import { trpc } from '~/utils/trpc';
+import { useImageGenerationData } from '~/components/Image/DetailV2/useImageGenerationData';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 
 export function ImageMeta({ imageId }: { imageId: number }) {
-  const { data } = trpc.image.getGenerationData.useQuery({ id: imageId });
+  const { data } = useImageGenerationData(imageId);
   const { meta, onSite, process } = data ?? {};
   const { copy: copyAll, copied: copiedAll } = useMetadataCopy(meta);
 

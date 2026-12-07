@@ -9,8 +9,6 @@ import { Scheduler } from '@civitai/orchestration-client';
 import type { MantineColor } from '@mantine/core';
 import type { Sampler } from '~/server/common/constants';
 import { maxUpscaleSize, minDownscaleSize, maxRandomSeed } from '~/server/common/constants';
-import type { TextToImageParams } from '~/server/schema/orchestrator/textToImage.schema';
-import type { WorkflowDefinition } from '~/server/services/orchestrator/types';
 import type { BaseModelGroup } from '~/shared/constants/basemodel.constants';
 import {
   getBaseModelGroup,
@@ -31,6 +29,9 @@ export const GENERATION_UPDATE_HEADER = 'x-generation-update-required';
 
 /** Maximum seed value that can be input (unsigned 32-bit integer max) */
 export const MAX_SEED = 4294967295;
+
+/** Max blob ids per `orchestrator.getPostedOutputs` call. */
+export const POSTED_OUTPUTS_MAX_IDS = 500;
 
 /** Maximum seed value for random generation (signed 32-bit integer max) */
 export { maxRandomSeed as MAX_RANDOM_SEED };
@@ -241,6 +242,18 @@ export const samplersToSchedulers = {
 
 export const generationSamplers = Object.keys(samplersToSchedulers) as Sampler[];
 
+/** stable-diffusion.cpp sampler names the ZImage and Flux.2 Klein forms send as-is. */
+export const sdCppSampleMethods = [
+  'euler',
+  'heun',
+  'dpm++2s_a',
+  'dpm++2m',
+  'dpm++2mv2',
+  'ipndm',
+  'ipndm_v',
+  'lcm',
+] as const satisfies SdCppSampleMethod[];
+
 // !important - undefined maps to the same values as 'DPM++ 2M Karras'
 export const samplersToComfySamplers: Record<
   Sampler | 'undefined',
@@ -418,30 +431,6 @@ export function getResourceGenerationType(
   baseModel: ReturnType<typeof getBaseModelFromResourcesWithDefault>
 ) {
   return getBaseModelMediaType(baseModel);
-}
-
-export function getWorkflowDefinitionFeatures(workflow?: {
-  features?: WorkflowDefinition['features'];
-}) {
-  return {
-    draft: workflow?.features?.includes('draft') ?? false,
-    denoise: workflow?.features?.includes('denoise') ?? false,
-    upscaleWidth: workflow?.features?.includes('upscale') ?? false,
-    upscaleHeight: workflow?.features?.includes('upscale') ?? false,
-    image: workflow?.features?.includes('image') ?? false,
-  };
-}
-
-export function sanitizeParamsByWorkflowDefinition(
-  params: TextToImageParams,
-  workflow?: {
-    features?: WorkflowDefinition['features'];
-  }
-) {
-  const features = getWorkflowDefinitionFeatures(workflow);
-  for (const key in features) {
-    if (!features[key as keyof typeof features]) delete (params as any)[key];
-  }
 }
 
 // #endregion

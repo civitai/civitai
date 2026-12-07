@@ -201,11 +201,14 @@ export async function getMysteryPackViewsForSeller({
   sellerId,
   userId,
   enabled,
+  listingsShown = true,
   countryCode,
 }: {
   sellerId: number;
   userId: number;
   enabled: boolean;
+  /** False for a viewer who hid Mystery Boxes: only the packs they hold. */
+  listingsShown?: boolean;
   countryCode: string | null | undefined;
 }): Promise<MysteryBoxView[]> {
   if (!enabled || (await mysteryBoxesHiddenIn(countryCode))) return [];
@@ -214,7 +217,7 @@ export async function getMysteryPackViewsForSeller({
   const views = await buildBoxViews(boxes, {
     userId,
     team: undefined,
-    playable: true,
+    playable: listingsShown,
     withPack: false,
   });
   return views.map((view) => {

@@ -1508,7 +1508,7 @@ function rowAuthor(row: Record<string, unknown>, viewerUid: number | null): DocA
  * for an app's other readers. An app-authored document has no user author, so every reader gets
  * the redacted copy.
  */
-function redactSharedData(
+export function redactSharedData(
   appId: string,
   data: Record<string, unknown>,
   redact: PrivateMediaRedactor
@@ -1547,10 +1547,23 @@ function readerData(
 ): Record<string, unknown> {
   // Served first, redacted after: a step can move a value, and the redactor reads the served body.
   const data = servedData(row, serve);
-  if (!shared || REVIEW_NS.test(ctx.ns)) return data;
-  const author = rowAuthor(row, ctx.viewerUid);
-  if (author.kind === 'user' && author.isViewer) return data;
+  if (!readerGetsRedactedData(ctx, shared, rowAuthor(row, ctx.viewerUid))) return data;
   return redactSharedData(ctx.appId, data, redact);
+}
+
+/**
+ * THE rule for whose read of a document is redacted ({@link redactSharedData}): a shared
+ * document, outside a review namespace, read by anyone but its user author. One rule for the
+ * store's reads (`readerData`) and for a read hook's output (`doc-store-read-hook.ts`), which
+ * re-runs the redactor over what the hook returned.
+ */
+export function readerGetsRedactedData(
+  ctx: Pick<DocStoreContext, 'ns'>,
+  shared: boolean,
+  author: DocAuthor
+): boolean {
+  if (!shared || REVIEW_NS.test(ctx.ns)) return false;
+  return !(author.kind === 'user' && author.isViewer);
 }
 
 function toDocRecord(

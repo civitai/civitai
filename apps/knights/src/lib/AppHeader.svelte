@@ -29,6 +29,7 @@
     ladder,
     badges,
     inquisitor = false,
+    shields = null,
   }: {
     player: PlayerBadge | null;
     /** Keys this player's sound setting in the browser. */
@@ -46,6 +47,7 @@
     /** Rank badge image addresses by rank; a rank without one shows the crest. */
     badges: { small: Record<string, string> };
     inquisitor?: boolean;
+    shields?: { held: number; cap: number } | null;
   } = $props();
 
   let open = $state(false);
@@ -114,7 +116,7 @@
   {#if inquisitor}
     <span class="inquisitor-pill"><Icon name="scale" size={16} />Inquisitor</span>
   {:else if status}
-    <HeaderStats {status} {goldPerBuzz} {shopOpen} {ladder} />
+    <HeaderStats {status} {goldPerBuzz} {shopOpen} {ladder} {shields} />
   {/if}
 
   {#if player}

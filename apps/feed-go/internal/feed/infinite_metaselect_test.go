@@ -60,7 +60,7 @@ func TestHydrateRowsMetaSelect(t *testing.T) {
 	rows := []RawImage{{ID: 11, UserID: 100, Type: "image"}}
 	meta := map[int]any{11: superjson.Object{{Key: "id", Val: int64(11)}, {Key: "meta", Val: superjson.Object{{Key: "steps", Val: int64(9)}}}}}
 	h := &recordingHydrator{page: &hydrate.Page{Meta: meta}}
-	hy, err := hydrateRows(context.Background(), h, rows, Viewer{}, nil, includes{metaSelect: true})
+	hy, err := hydrateRows(context.Background(), h, rows, Viewer{}, 0, nil, includes{metaSelect: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestHydrateRowsMetaSelect(t *testing.T) {
 		t.Fatalf("on: asked %v, meta %v; want asked and kept", h.req.MetaSelect, hy.Meta)
 	}
 	h = &recordingHydrator{page: &hydrate.Page{Meta: meta}}
-	if hy, err = hydrateRows(context.Background(), h, rows, Viewer{}, nil, includes{}); err != nil {
+	if hy, err = hydrateRows(context.Background(), h, rows, Viewer{}, 0, nil, includes{}); err != nil {
 		t.Fatal(err)
 	}
 	if h.req.MetaSelect || hy.Meta != nil {

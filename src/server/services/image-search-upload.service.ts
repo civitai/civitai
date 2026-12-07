@@ -1,3 +1,5 @@
+import { SEARCH_UPLOAD_CAPACITY_MESSAGE } from '~/shared/constants/site-usage-limits';
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { TRPCError } from '@trpc/server';
 import { createHash, randomUUID } from 'crypto';
@@ -28,7 +30,7 @@ import type { SessionUser } from '~/types/session';
 export const SEARCH_UPLOAD_REFUSED_MESSAGE = "This image can't be used for search.";
 export const SEARCH_UPLOAD_BUSY_MESSAGE =
   'Your last image is still being checked. Try again shortly.';
-export const SEARCH_UPLOAD_CAPACITY_MESSAGE = 'Search by image is busy right now. Try again later.';
+export { SEARCH_UPLOAD_CAPACITY_MESSAGE };
 
 /** An upload can be searched from this long after it was prepared; the orchestrator expires the blob. */
 export const SEARCH_UPLOAD_TTL_MS = 60 * 60 * 1000;
@@ -38,7 +40,11 @@ export const SEARCH_UPLOAD_GLOBAL_DAILY_CAP = 5000;
 /** Site-wide upload search pages per day: each is an embed and a vector query. */
 export const SEARCH_UPLOAD_GLOBAL_DAILY_SEARCH_CAP = 10_000;
 /** Per user per day, moderators included: generous for case work, a ceiling on scan and embed spend. */
-export const SEARCH_UPLOAD_USER_DAILY_LIMITS = { prepare: 100, search: 1000 } as const;
+/** Each viewer's daily uploads and search pages, by action. */
+export const SEARCH_UPLOAD_USER_DAILY_LIMITS = {
+  prepare: usageLimits('search.image-uploads-user-daily'),
+  search: usageLimits('search.image-searches-user-daily'),
+} as const;
 // Every viewer draws from one bucket: the rate-limit engine keys a bucket by user id.
 const GLOBAL_BUCKET_USER = { id: 0 } as SessionUser;
 
@@ -52,6 +58,8 @@ export type SearchUploadRecord = {
   source: SearchUploadSource;
   /** A hash of the URL that was scanned: the search must embed that same URL. */
   urlHash: string;
+  /** The scanned URL's host and its query parameter names, sorted: a re-upload must match both. */
+  urlShape?: string;
   /** The scan once it ended, so later pages do not read the workflow again. */
   scan?: Exclude<SearchUploadScan, { state: 'pending' }>;
   /** The blob's verdict once rated, so a later page's failed read cannot undo a pass. */
@@ -61,12 +69,21 @@ export type SearchUploadRecord = {
 };
 
 const hashUrl = (url: string) => createHash('sha256').update(url).digest('hex');
+// Matches host and parameter names only: values vary per signing, but a new or foreign parameter or
+// host could serve different bytes. Safe while a blob URL carries only signature and expiry params.
+const urlShape = (url: string) => {
+  const parsed = new URL(url);
+  return JSON.stringify([parsed.host, [...parsed.searchParams.keys()].sort()]);
+};
 
 const recordKey = (uploadId: string) =>
   `${REDIS_KEYS.CACHES.SEARCH_UPLOAD}:${uploadId}` as RedisKeyTemplateCache;
 // Set apart from the record, and only once, so no save of an older copy of the record undoes it.
 const refusedKey = (uploadId: string) =>
   `${REDIS_KEYS.CACHES.SEARCH_UPLOAD}:${uploadId}:refused` as RedisKeyTemplateCache;
+// One key per re-signed url, apart from the record so a concurrent save of the record cannot drop it.
+const urlKey = (uploadId: string, urlHash: string) =>
+  `${REDIS_KEYS.CACHES.SEARCH_UPLOAD}:${uploadId}:url:${urlHash}` as RedisKeyTemplateCache;
 const refKey = (userId: number, blobId: string, source: SearchUploadSource) =>
   `${REDIS_KEYS.CACHES.SEARCH_UPLOAD_REF}:${userId}:${blobId}:${source.kind}:${source.id}` as RedisKeyTemplateCache;
 const pendingKey = (userId: number) =>
@@ -139,13 +156,7 @@ export async function claimSearchUploadUserDay({
   req: NextApiRequest;
 }) {
   const record = await claimRateLimitAttempt({
-    rules: [
-      {
-        limit: SEARCH_UPLOAD_USER_DAILY_LIMITS[action],
-        period: 24 * 60 * 60,
-        errorMessage: SEARCH_UPLOAD_CAPACITY_MESSAGE,
-      },
-    ],
+    rules: SEARCH_UPLOAD_USER_DAILY_LIMITS[action],
     keyName: `imageSearchUpload:user-${action}`,
     scope: `imageSearchUpload.${action}`,
     // Only the id: the moderator exemption must not apply here.
@@ -210,8 +221,14 @@ export async function prepareSearchUpload({
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'That is not an uploaded image.' });
 
   const existing = await redis.packed.get<string>(refKey(userId, blobId, source));
-  if (existing && (await redis.packed.get<SearchUploadRecord>(recordKey(existing))))
+  const reused = existing ? await redis.packed.get<SearchUploadRecord>(recordKey(existing)) : null;
+  // A record written before urlShape was kept is never reused.
+  if (existing && reused && reused.urlShape === urlShape(url)) {
+    const urlHash = hashUrl(url);
+    if (urlHash !== reused.urlHash)
+      await redis.set(urlKey(existing, urlHash), '1', { EX: secondsLeft(reused.createdAt) });
     return { uploadId: existing };
+  }
   const uploadId = randomUUID();
   // The scan timeout runs from before the submit, so a slow submit cannot stretch it.
   const createdAt = Date.now();
@@ -241,6 +258,7 @@ export async function prepareSearchUpload({
     createdAt,
     source: { kind: source.kind, id: source.id } as SearchUploadSource,
     urlHash: hashUrl(url),
+    urlShape: urlShape(url),
   };
   const ttl = secondsLeft(record.createdAt);
   await Promise.all([
@@ -366,7 +384,11 @@ export async function resolveSearchUploadAnchor({
   isModerator: boolean;
 }) {
   const record = await ownedUpload(userId, uploadId);
-  if (uploadedSourceBlobId(url) !== record.blobId || hashUrl(url) !== record.urlHash)
+  const urlHash = hashUrl(url);
+  if (
+    uploadedSourceBlobId(url) !== record.blobId ||
+    (urlHash !== record.urlHash && !(await redis.exists(urlKey(uploadId, urlHash))))
+  )
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'That is not the uploaded image.' });
   const { scan, decision } = await decide(uploadId, record, isModerator);
   if (decision.verdict !== 'ready' || scan?.state !== 'done')
@@ -377,5 +399,5 @@ export async function resolveSearchUploadAnchor({
           ? 'The image is still being checked.'
           : SEARCH_UPLOAD_REFUSED_MESSAGE,
     });
-  return { nsfwLevel: scan.nsfwLevel, imageUrl: url };
+  return { nsfwLevel: scan.nsfwLevel, imageUrl: url, pgOnly: scan.noHuman && !isModerator };
 }

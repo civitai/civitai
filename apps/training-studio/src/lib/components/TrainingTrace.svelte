@@ -1,10 +1,12 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
+  import { hostConfig } from '$lib/host';
   import { createTailFollower } from '$lib/tail-follow';
   import {
     followTrace,
     interpretTraceLine,
     PHASE_LABEL,
+    startupOverdue,
     traceLineNote,
     traceLineText,
     tracePath,
@@ -15,6 +17,7 @@
     traceUrl,
     plannedEpochs = null,
     currentEpoch = null,
+    startedAt = null,
   }: {
     traceUrl: string;
     /** The run's requested epoch count — lets the step bar read per-epoch instead of duplicating the
@@ -23,6 +26,8 @@
     /** The epoch being trained per the workflow poll — the label fallback until the trace's own
      *  attempt/phase events name one. */
     currentEpoch?: number | null;
+    /** When the training step started — times how long the trainer has gone without a first line. */
+    startedAt?: string | null;
   } = $props();
 
   const MAX_RAW = 400;
@@ -79,6 +84,14 @@
         break;
     }
   }
+
+  let now = $state(Date.now());
+  onMount(() => {
+    const timer = setInterval(() => (now = Date.now()), 60_000);
+    return () => clearInterval(timer);
+  });
+  const overdue = $derived(!started && startupOverdue(startedAt, now));
+  const supportUrl = $derived(hostConfig().supportUrl);
 
   const phaseLabel = $derived(phase ? PHASE_LABEL[phase] : null);
   // The worker's `step`/`maxSteps` are RUN-GLOBAL (the counter climbs across epoch boundaries), so a
@@ -174,6 +187,14 @@
         <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-dark-2"></span>
         Trainer is starting up — the live feed begins with the first training step.
       </div>
+      {#if overdue}
+        <p class="mt-2 text-sm text-dark-2">
+          This is taking longer than a normal start-up. If nothing changes, contact
+          {#if supportUrl}<a href={supportUrl} target="_blank" rel="noreferrer" class="text-primary hover:underline"
+              >support</a
+            >{:else}support{/if} with this page's workflow ID.
+        </p>
+      {/if}
     {:else if phase === 'training' && step !== null && maxSteps}
       <div class="mb-1.5 flex items-baseline justify-between gap-2 text-sm">
         {#if epochStep !== null && stepsPerEpoch !== null}

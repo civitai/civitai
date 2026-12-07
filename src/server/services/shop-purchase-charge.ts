@@ -105,8 +105,15 @@ const PURCHASE_PREFIX = {
   item: 'cosmetic-purchase-v2',
   pack: 'cosmetic-pack-v2',
   box: 'item-purchase-v1',
+  // A box paid in Blue under the daily allowance, found by this prefix to count it. Still starts
+  // with the box prefix, which the moderator purchase tools match on.
+  blueBox: 'item-purchase-v1-blue',
 } as const;
 export type ShopPurchaseKind = keyof typeof PURCHASE_PREFIX;
+
+/** The start every charge prefix of this buyer's purchases of this kind shares. */
+export const shopPurchaseUserPrefix = (kind: ShopPurchaseKind, userId: number) =>
+  `${PURCHASE_PREFIX[kind]}-${userId}-`;
 
 /**
  * The charge prefix for one purchase intent. With the buyer's key it is the
@@ -118,7 +125,7 @@ export function shopPurchaseTransactionId(
   shopItemId: number,
   idempotencyKey: string | undefined
 ) {
-  return `${PURCHASE_PREFIX[kind]}-${userId}-${shopItemId}-${idempotencyKey ?? randomUUID()}`;
+  return `${shopPurchaseUserPrefix(kind, userId)}${shopItemId}-${idempotencyKey ?? randomUUID()}`;
 }
 
 /** The claim an earlier request with this key made, if any. */

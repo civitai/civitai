@@ -5,8 +5,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 
 /**
- * Profile folders against real tables: the migration as written, the showcase cap, and the
- * collected count's folder exclusion. Ids are invented. The cap's row lock is not exercised: this
+ * Profile folders against real tables: the migration as written, the showcase order, and the
+ * collected count's folder exclusion. Ids are invented. The folder row lock is not exercised: this
  * harness runs each statement on its own, so two writes cannot contend for it here.
  */
 
@@ -15,7 +15,7 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 let pg: PGlite;
 vi.mock('~/server/db/kyselyDb', () => ({ kyselyWrite: pgliteKysely(() => pg) }));
 
-const { setItemShowcase } = await import('~/server/services/profile-folder-showcase.service');
+const { setFolderShowcase } = await import('~/server/services/profile-folder-showcase.service');
 const { collectionItemCountSql } = await import('~/server/metrics/collection-item-counts');
 
 const MIGRATION = readFileSync(
@@ -93,37 +93,68 @@ describe('the migration', () => {
   });
 });
 
-describe('setItemShowcase', () => {
-  it('showcases up to 8 items and refuses the 9th', async () => {
-    for (let id = 1; id <= 8; id++)
-      await setItemShowcase({ userId: OWNER, collectionItemId: id, showcased: true });
-    await expect(
-      setItemShowcase({ userId: OWNER, collectionItemId: 9, showcased: true })
-    ).rejects.toThrow(/up to 8/);
-    expect(await showcasedCount()).toBe(8);
+// Fails on a tie: the order lives only in distinct timestamps.
+const showcaseOrder = async () => {
+  const { rows } = await pg.query<{ id: number; at: Date }>(
+    `SELECT id, "showcasedAt" AS at FROM "CollectionItem"
+     WHERE "collectionId" = $1 AND "showcasedAt" IS NOT NULL ORDER BY "showcasedAt" ASC`,
+    [FOLDER]
+  );
+  for (let i = 1; i < rows.length; i++)
+    expect(new Date(rows[i].at).getTime()).toBeGreaterThan(new Date(rows[i - 1].at).getTime());
+  return rows.map(({ id }) => id);
+};
+
+describe('setFolderShowcase', () => {
+  it('saves the card in the order given, the first item as its cover', async () => {
+    await setFolderShowcase({ userId: OWNER, folderId: FOLDER, collectionItemIds: [7, 2, 5] });
+    expect(await showcaseOrder()).toEqual([7, 2, 5]);
   });
 
-  it('frees a slot when an item is un-showcased', async () => {
-    for (let id = 1; id <= 8; id++)
-      await setItemShowcase({ userId: OWNER, collectionItemId: id, showcased: true });
-    await setItemShowcase({ userId: OWNER, collectionItemId: 3, showcased: false });
-    await setItemShowcase({ userId: OWNER, collectionItemId: 9, showcased: true });
-    expect(await showcasedCount()).toBe(8);
+  it('reorders and replaces an earlier showcase whole', async () => {
+    await setFolderShowcase({ userId: OWNER, folderId: FOLDER, collectionItemIds: [1, 2, 3] });
+    await setFolderShowcase({ userId: OWNER, folderId: FOLDER, collectionItemIds: [3, 9, 1] });
+    expect(await showcaseOrder()).toEqual([3, 9, 1]);
+    await setFolderShowcase({ userId: OWNER, folderId: FOLDER, collectionItemIds: [] });
+    expect(await showcasedCount()).toBe(0);
   });
 
-  it("refuses an item in someone else's folder, or in a collection that is not a folder", async () => {
+  it("refuses someone else's folder, a collection that is not a folder, or another folder's item", async () => {
     await expect(
-      setItemShowcase({ userId: STRANGER, collectionItemId: 1, showcased: true })
+      setFolderShowcase({ userId: STRANGER, folderId: FOLDER, collectionItemIds: [1] })
     ).rejects.toThrow(/not found/i);
     await pg.query(
       `INSERT INTO "CollectionItem" (id, "collectionId", "addedById", "modelId") VALUES (99, $1, $2, 99)`,
       [COLLECTION, OWNER]
     );
+    await pg.query(
+      `INSERT INTO "CollectionItem" (id, "collectionId", "addedById", "modelId", status)
+       VALUES (98, $1, $2, 98, 'REJECTED')`,
+      [FOLDER, OWNER]
+    );
     await expect(
-      setItemShowcase({ userId: OWNER, collectionItemId: 99, showcased: true })
+      setFolderShowcase({ userId: OWNER, folderId: FOLDER, collectionItemIds: [98] })
     ).rejects.toThrow(/not found/i);
-    expect(await showcasedCount()).toBe(0);
+    await expect(
+      setFolderShowcase({ userId: OWNER, folderId: COLLECTION, collectionItemIds: [99] })
+    ).rejects.toThrow(/not found/i);
+    await setFolderShowcase({ userId: OWNER, folderId: FOLDER, collectionItemIds: [1] });
+    await expect(
+      setFolderShowcase({ userId: OWNER, folderId: FOLDER, collectionItemIds: [2, 99] })
+    ).rejects.toThrow(/not found/i);
+    expect(await showcaseOrder()).toEqual([1]);
   });
+});
+
+it('a folder card holds up to 8 items', async () => {
+  const { setFolderShowcaseInput } = await import('~/server/schema/profile-folders.schema');
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
+  expect(
+    setFolderShowcaseInput.safeParse({ folderId: FOLDER, collectionItemIds: ids(8) }).success
+  ).toBe(true);
+  expect(
+    setFolderShowcaseInput.safeParse({ folderId: FOLDER, collectionItemIds: ids(9) }).success
+  ).toBe(false);
 });
 
 describe('collected count', () => {

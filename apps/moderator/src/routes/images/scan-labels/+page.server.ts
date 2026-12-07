@@ -101,13 +101,15 @@ const HOLD_FAILED =
 
 const STALE_PAGE = 'This page is out of date. Reload it to keep voting.';
 
-const skipSchema = z.object({ token: z.string().uuid() });
+// `mediaError` is the moderator's browser saying the card's media failed to load: recorded as given.
+const skipSchema = z.object({ token: z.string().uuid(), mediaError: z.literal('1').optional() });
 
 export const actions: Actions = {
   skip: async ({ request, locals }) => {
     const input = parseForm(skipSchema, await request.formData());
     if (typeof input === 'string') return fail(400, { error: STALE_PAGE });
-    if (!(await skipCard(input.token, locals.user.id)))
+    const reason = input.mediaError ? 'media-error' : 'skip';
+    if (!(await skipCard(input.token, locals.user.id, reason)))
       return fail(409, { error: REFUSAL['not-yours'] });
     return { skipped: true };
   },

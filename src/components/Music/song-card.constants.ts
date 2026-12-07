@@ -1,3 +1,5 @@
+export const UNTITLED_SONG = 'Untitled song';
+
 // Pencil `AECSM`.
 export const SONG_COVER_RATIO = 200 / 213;
 /**
@@ -5,6 +7,11 @@ export const SONG_COVER_RATIO = 200 / 213;
  * (20 + 16 + 15 + 15), three 6px gaps and 12px padding above and below.
  */
 export const SONG_CARD_TEXT_HEIGHT = 108;
+
+/** A Song Card's height at `width`: its cover at the cover ratio, then the text. */
+export function songCardHeightForWidth(width: number) {
+  return Math.round(width * SONG_COVER_RATIO) + SONG_CARD_TEXT_HEIGHT;
+}
 /** Pencil `xNZ0Z`. */
 export const MUSIC_FEED_COLUMN_WIDTH = 213;
 /** Pencil `CaAoU`: 256 there, four across in a body with 24px sides. */

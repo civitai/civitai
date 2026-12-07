@@ -35,19 +35,21 @@ import { PAGE_ROUTE_NONE, PAGE_ROUTE_OTHER, readPageRoutes } from '~/server/util
 import { pagesManifestKeys } from '../../../../apps/beacon-go/testdata/golden/next-pages';
 import { ACTOR_META_FREE_ACTION_TYPES } from '~/server/clickhouse/tracker';
 import {
-  IMPRESSION_ENTITIES_MAX,
   IMPRESSION_ENTITY_TYPES,
-  IMPRESSION_SURFACES,
   PUSH_PROMPT_ACTIONS,
   PUSH_PROMPT_SURFACES,
   PUSH_PROMPT_VARIANTS,
-  TRACK_BATCH_MAX,
   TRACK_FREEFORM_MAX_CHARS,
   trackActionSchema,
   trackFeedSchema,
   trackImpressionSchema,
   trackSearchSchema,
 } from '~/server/schema/track.schema';
+import {
+  IMPRESSION_ENTITIES_MAX,
+  IMPRESSION_SURFACES,
+  TRACK_BATCH_MAX,
+} from '~/shared/constants/track.constants';
 import { trackedReasons } from '~/utils/login-helpers';
 import { USER_MENU_ITEM_IDS } from '~/shared/constants/user-menu.constants';
 import {

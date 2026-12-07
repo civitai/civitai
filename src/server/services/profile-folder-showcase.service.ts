@@ -1,56 +1,55 @@
-import { sql } from 'kysely';
 import { kyselyWrite } from '~/server/db/kyselyDb';
-import type { SetItemShowcaseInput } from '~/server/schema/profile-folders.schema';
-import { profileFolderLimits } from '~/server/schema/profile-folders.schema';
-import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
+import type { SetFolderShowcaseInput } from '~/server/schema/profile-folders.schema';
+import { throwNotFoundError } from '~/server/utils/errorHandling';
 import { CollectionMode } from '~/shared/utils/prisma/enums';
 
 /**
- * Showcase or un-showcase one item of the caller's own folder. The folder row is locked first, so
- * two writes cannot both take the last of its showcase slots.
+ * Sets what the caller's folder card shows, in order: the first item is its cover. Every other
+ * item of the folder stops being showcased. `showcasedAt` carries the order (`folderCardOrder`),
+ * so the items get one millisecond apart.
  */
-export async function setItemShowcase({
+export async function setFolderShowcase({
   userId,
-  collectionItemId,
-  showcased,
-}: SetItemShowcaseInput & { userId: number }) {
+  folderId,
+  collectionItemIds,
+}: SetFolderShowcaseInput & { userId: number }) {
   return kyselyWrite.transaction().execute(async (tx) => {
-    const item = await tx
-      .selectFrom('CollectionItem as ci')
-      .innerJoin('Collection as c', 'c.id', 'ci.collectionId')
-      .select(['ci.id', 'ci.collectionId', 'ci.showcasedAt', 'c.userId', 'c.mode'])
-      .where('ci.id', '=', collectionItemId)
+    // Locked, so two saves cannot interleave into a showcase holding both.
+    const folder = await tx
+      .selectFrom('Collection')
+      .select('id')
+      .where('id', '=', folderId)
+      .where('userId', '=', userId)
+      .where('mode', '=', CollectionMode.Folder)
+      .forUpdate()
       .executeTakeFirst();
-    if (!item || item.mode !== CollectionMode.Folder || item.userId !== userId)
-      throw throwNotFoundError('Item not found in your folders');
+    if (!folder) throw throwNotFoundError('Folder not found');
 
-    if (!showcased) {
-      await tx
-        .updateTable('CollectionItem')
-        .set({ showcasedAt: null })
-        .where('id', '=', item.id)
+    if (collectionItemIds.length) {
+      const found = await tx
+        .selectFrom('CollectionItem')
+        .select('id')
+        .where('collectionId', '=', folderId)
+        .where('id', 'in', collectionItemIds)
+        .where('status', '=', 'ACCEPTED')
         .execute();
-      return { showcased: false };
+      if (found.length !== collectionItemIds.length)
+        throw throwNotFoundError('Item not found in this folder');
     }
-    if (item.showcasedAt) return { showcased: true };
-
-    await sql`SELECT 1 FROM "Collection" WHERE id = ${item.collectionId} FOR UPDATE`.execute(tx);
-    const { count } = await tx
-      .selectFrom('CollectionItem')
-      .select((eb) => eb.fn.countAll<number>().as('count'))
-      .where('collectionId', '=', item.collectionId)
-      .where('showcasedAt', 'is not', null)
-      .executeTakeFirstOrThrow();
-    if (Number(count) >= profileFolderLimits.showcase)
-      throw throwBadRequestError(
-        `A folder can showcase up to ${profileFolderLimits.showcase} items`
-      );
 
     await tx
       .updateTable('CollectionItem')
-      .set({ showcasedAt: new Date() })
-      .where('id', '=', item.id)
+      .set({ showcasedAt: null })
+      .where('collectionId', '=', folderId)
+      .where('showcasedAt', 'is not', null)
       .execute();
-    return { showcased: true };
+    const start = Date.now();
+    for (const [index, id] of collectionItemIds.entries())
+      await tx
+        .updateTable('CollectionItem')
+        .set({ showcasedAt: new Date(start + index) })
+        .where('id', '=', id)
+        .execute();
+    return { collectionItemIds };
   });
 }

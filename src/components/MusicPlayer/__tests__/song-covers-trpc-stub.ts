@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 import { getSongCoversSchema } from '~/server/schema/image.schema';
 import type { PlayerSongCover } from '~/server/services/post.service';
 
@@ -110,9 +111,69 @@ function useSongLyricsQuery(input: { id: number }, options?: { enabled?: boolean
 }
 
 /**
+ * The viewer's Liked Songs. `ids` stays undefined until served, which the toggle treats as
+ * loading; `toggles` records every `toggleBookmarkedSong` call.
+ */
+export const savedSongs = {
+  ids: undefined as number[] | undefined,
+  toggles: [] as number[],
+  reset() {
+    savedSongs.set(undefined);
+    savedSongs.toggles = [];
+  },
+  set(ids: number[] | undefined) {
+    savedSongs.ids = ids;
+    savedSongListeners.forEach((listener) => listener());
+  },
+};
+const savedSongListeners = new Set<() => void>();
+const subscribeSavedSongs = (listener: () => void) => {
+  savedSongListeners.add(listener);
+  return () => savedSongListeners.delete(listener);
+};
+
+function useSavedSongsQuery(_input: undefined, options?: { enabled?: boolean }) {
+  const ids = useSyncExternalStore(subscribeSavedSongs, () => savedSongs.ids);
+  return { data: options?.enabled === false ? undefined : ids };
+}
+
+type ToggleOptions = {
+  onMutate?: (input: { id: number }) => unknown;
+  onSettled?: () => unknown;
+};
+function useToggleSavedSongMutation(options: ToggleOptions = {}) {
+  return {
+    mutate: async (input: { id: number }) => {
+      savedSongs.toggles.push(input.id);
+      await options.onMutate?.(input);
+      await options.onSettled?.();
+    },
+    isPending: false,
+  };
+}
+
+const noop = async () => undefined;
+const utils = {
+  // An image card's menu trigger reads the utils to prefetch its story item on hover.
+  placement: { getRemixGalleryVisibility: { prefetch: () => undefined } },
+  user: {
+    getBookmarkedSongs: {
+      cancel: noop,
+      getData: () => savedSongs.ids,
+      setData: (_input: undefined, update: (old: number[] | undefined) => number[] | undefined) =>
+        savedSongs.set(update(savedSongs.ids)),
+    },
+  },
+  collection: { getUserCollectionItemsByItem: { invalidate: noop } },
+  // No song has stored peaks, so waveforms decode the audio as without them.
+  image: { getInfinite: { invalidate: noop }, getSongPeaks: { fetch: async () => [] } },
+};
+
+/**
  * `trpc` with `image.getSongCovers` and `image.getSongPlays` (single and through `useQueries`)
  * answered by `songCovers` and `songPlays`, `image.get` and `image.getSongLyrics` by `songDetails`,
- * `image.getSongGenreTags` with no genre tags, and `commentv3.getTimed` by `timedComments`; for a
+ * `image.getSongGenreTags` with no genre tags, `commentv3.getTimed` by `timedComments`, and
+ * `user.getBookmarkedSongs` and `user.toggleBookmarkedSong` by `savedSongs`; for a
  * `vi.mock('~/utils/trpc')` factory.
  */
 export function withSongCoversStub<T extends object>(trpc: T): T {
@@ -126,9 +187,9 @@ export function withSongCoversStub<T extends object>(trpc: T): T {
     getSongGenreTags: { useQuery: () => ({ data: {} }) },
   };
   const commentv3 = { getTimed: { useQuery: useTimedCommentsQuery } };
-  // The sheet's like: inert, as no test here presses it.
-  const reaction = {
-    toggleWithPoints: { useMutation: () => ({ mutate: () => undefined, isPending: false }) },
+  const user = {
+    getBookmarkedSongs: { useQuery: useSavedSongsQuery },
+    toggleBookmarkedSong: { useMutation: useToggleSavedSongMutation },
   };
   // `trpc.useQueries` for chunked reads: each `t.image.getSongCovers(input)` is one read.
   const useQueries = (build: (t: unknown) => unknown[]) =>
@@ -146,10 +207,12 @@ export function withSongCoversStub<T extends object>(trpc: T): T {
         ? image
         : key === 'commentv3'
         ? commentv3
-        : key === 'reaction'
-        ? reaction
+        : key === 'user'
+        ? user
         : key === 'useQueries'
         ? useQueries
+        : key === 'useUtils'
+        ? () => utils
         : Reflect.get(target, key),
   });
 }

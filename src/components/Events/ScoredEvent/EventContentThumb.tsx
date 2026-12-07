@@ -1,10 +1,10 @@
 import { IconBox, IconFileText, IconPhoto, IconPlayerPlayFilled } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
+import { coverRequestWidth } from '~/components/EdgeMedia/EdgeMedia.util';
 import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
 import type { EventDecorationEntity } from '~/components/Cosmetics/EventDecoration/WornHatPopover';
-import { coverRequestWidth } from '~/components/Events/ScoredEvent/scored-event.utils';
 import type { ImageProps } from '~/components/ImageViewer/ImageViewer';
 import { TwCosmeticWrapper } from '~/components/TwCosmeticWrapper/TwCosmeticWrapper';
 import type { EventDecorationData } from '~/shared/constants/event-decoration.constants';
@@ -62,7 +62,7 @@ export function EventContentThumb({
                   alt=""
                   type={image.type}
                   metadata={image.metadata}
-                  width={coverRequestWidth(image, displayWidth)}
+                  width={coverRequestWidth(image, displayWidth, 4 / 5)}
                   className="size-full object-cover"
                 />
                 {onPlay && image.type === MediaType.video && (

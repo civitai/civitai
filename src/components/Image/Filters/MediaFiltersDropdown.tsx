@@ -2,6 +2,7 @@ import type { ButtonProps } from '@mantine/core';
 import { Chip, Divider, Drawer, Indicator, ScrollArea, Stack, Group, Text } from '@mantine/core';
 import { Popover, Tooltip } from '~/components/MantineOverlays';
 import { IconFilter } from '@tabler/icons-react';
+import { isEqual, omit } from 'lodash-es';
 import { useRouter } from 'next/router';
 import { useCallback, useMemo } from 'react';
 import { FilterButton } from '~/components/Buttons/FilterButton';
@@ -9,6 +10,7 @@ import { PeriodFilter } from '~/components/Filters';
 import { FilterChip } from '~/components/Filters/FilterChip';
 import { JumpToMonthFilter } from '~/components/Filters/JumpToMonthFilter';
 import { isJumpToSort, jumpToPatch, periodPatch } from '~/shared/utils/jump-to-month';
+import { fitDropdownStyle, fitPopoverMiddlewares } from '~/components/Filters/fitPopover';
 import { StagedFiltersFooter } from '~/components/Filters/StagedFiltersFooter';
 import { useStagedFilters } from '~/components/Filters/useStagedFilters';
 import type { ImagesQueryParamSchema } from '~/components/Image/image.utils';
@@ -51,7 +53,8 @@ const hatTurfKeys: MediaFilterKey[] = [
 ];
 
 // The URL params `useImageFilters` lets outrank the store that this dropdown edits. A store-backed
-// dropdown shows them, and moves them into the store on Apply or Clear so its change takes effect.
+// dropdown shows them, and moves them into the store on Clear, or on Apply once the viewer changes
+// one, so its change takes effect.
 const urlOverridableKeys = [
   'period',
   'types',
@@ -187,10 +190,10 @@ export function MediaFiltersDropdown({
   );
 
   const setStoreFilters = useCallback(
-    (next: Partial<typeof committedFilters>) => {
-      const { tags, ...storeFilters } = next as Partial<typeof filters> & { tags?: number[] };
-      setFilters(storeFilters);
-      const overridden = Object.keys(urlOverrides);
+    (next: Partial<typeof committedFilters>, keepInUrl: string[] = []) => {
+      const { tags, ...staged } = next as Partial<typeof filters> & { tags?: number[] };
+      setFilters(omit(staged, keepInUrl));
+      const overridden = Object.keys(urlOverrides).filter((key) => !keepInUrl.includes(key));
       // The raw router query, not the schema-parsed one: parsing drops dynamic route params
       // (`/models/[id]`), and Next throws on a pathname missing them.
       if (overridden.length || showTags)
@@ -213,10 +216,15 @@ export function MediaFiltersDropdown({
 
   const handleApply = useCallback(
     (next: typeof committedFilters) => {
-      if (onChange) onChange(next);
-      else setStoreFilters(next);
+      if (onChange) return onChange(next);
+      // A URL param still at the value the link set belongs to the link, not the viewer: saving it
+      // would make it their filter on every later visit.
+      const unchanged = Object.keys(urlOverrides).filter((key) =>
+        isEqual(next[key as keyof typeof next], urlOverrides[key as keyof typeof urlOverrides])
+      );
+      setStoreFilters(next, unchanged);
     },
-    [onChange, setStoreFilters]
+    [onChange, setStoreFilters, urlOverrides]
   );
 
   const handleClear = useCallback(() => {
@@ -781,12 +789,12 @@ export function MediaFiltersDropdown({
       onChange={(next) => {
         if (!next) close();
       }}
-      middlewares={{ flip: true, shift: true }}
+      middlewares={fitPopoverMiddlewares}
       withinPortal
     >
       <Popover.Target>{target}</Popover.Target>
-      <Popover.Dropdown maw={468} p={0} w="100%">
-        <ScrollArea.Autosize type="hover" mah={'calc(90vh - var(--header-height) - 156px)'}>
+      <Popover.Dropdown maw={468} p={0} w="100%" style={fitDropdownStyle}>
+        <ScrollArea.Autosize mih={0} type="hover" mah={'calc(90vh - var(--header-height) - 156px)'}>
           {dropdownBody}
         </ScrollArea.Autosize>
         {dropdownFooter}

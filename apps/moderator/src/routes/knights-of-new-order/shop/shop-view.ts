@@ -1,20 +1,28 @@
-import { DEAL_PERCENT, MEMBERSHIP_DAYS, isSellable } from '@civitai/shared/knights-shop';
+import {
+  DEAL_PERCENT,
+  MEMBERSHIP_DAYS,
+  SHOP_KINDS,
+  isSellable,
+  type ShopKind,
+} from '@civitai/shared/knights-shop';
 import type { ShopItemRow } from '$lib/server/knights/shop-catalog.service';
 
-export type Kind = 'buzz_pack' | 'membership' | 'cosmetic';
+export type Kind = ShopKind;
 export type StatusFilter = 'live' | 'retired' | 'all';
 export type TodayEntry = { id: number; price: number; deal: boolean; hidden: boolean };
 export type Today = ReadonlyMap<number, TodayEntry>;
 
 /** The order the Knights shop lays its sections out in. */
-export const KIND_ORDER: readonly Kind[] = ['buzz_pack', 'membership', 'cosmetic'];
+export const KIND_ORDER: readonly Kind[] = SHOP_KINDS;
 export const KIND_GROUP: Record<Kind, string> = {
   buzz_pack: 'Buzz packs',
+  shield: 'Shields',
   membership: 'Memberships',
   cosmetic: 'Cosmetics',
 };
 export const KIND_ONE: Record<Kind, string> = {
   buzz_pack: 'Buzz pack',
+  shield: 'Shield',
   membership: 'Membership',
   cosmetic: 'Cosmetic',
 };
@@ -85,6 +93,7 @@ type Describable = {
 /** What the item is, in a few words. */
 export function whatItIs(item: Describable) {
   if (item.kind === 'buzz_pack') return `${(item.buzz ?? 0).toLocaleString()} Buzz`;
+  if (item.kind === 'shield') return 'One shield, up to the rank cap; one a week';
   if (item.kind === 'membership')
     return `${titleCase(item.tier)} · ${
       item.days === MEMBERSHIP_DAYS ? '1 week' : `${item.days} days`

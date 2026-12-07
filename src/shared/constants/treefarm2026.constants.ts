@@ -3,6 +3,13 @@
 
 export const TREE_FARM_2026_EVENT = 'treefarm2026';
 
+/**
+ * Milestone cosmetics carry `data[TREE_FARM_2026_MILESTONE_KEY] = TREE_FARM_2026_EVENT`, never
+ * `data.event`: any string `data.event` makes a cosmetic an event decoration (a hat), which profiles
+ * hide and frames skip.
+ */
+export const TREE_FARM_2026_MILESTONE_KEY = 'treeFarmMilestone';
+
 // UTC. ENDS_AT is exclusive. Play before STARTS_AT needs the `treeFarm2026` flag (PREVIEW_FROM).
 // 9 AM North Pole time (America/Boise, MST) on Wednesday, December 9.
 export const TREE_FARM_2026_STARTS_AT = new Date('2026-12-09T16:00:00.000Z');
@@ -13,6 +20,14 @@ export const TREE_FARM_2026_PREVIEW_FROM = new Date('2026-11-30T00:00:00.000Z');
 export const TREE_CAPACITY = 20;
 /** Trees on the line at once. Matches the migration's slot CHECK (0..2). */
 export const TREE_LINE_SLOTS = 3;
+/**
+ * An ornament's size as a fraction of the tree image's width: where a new hang starts, and the most
+ * it may be resized to. Tunable without a deploy through the KeyValue row
+ * `TREE_ORNAMENT_SCALE_KEY` (`{ "default": number, "max": number }`); these are the fallbacks.
+ */
+export const TREE_ORNAMENT_SCALE_KEY = 'tree-farm:ornament-scale';
+export type TreeOrnamentScale = { default: number; max: number };
+export const TREE_ORNAMENT_SCALE: TreeOrnamentScale = { default: 0.09, max: 0.15 };
 /** How long a full tree waits before it ships. */
 export const TREE_LOAD_IN_MS = 60_000;
 
@@ -24,3 +39,11 @@ export const TREE_FARM_2026_NEW_ACCOUNTS_ALLOWED = true;
 
 /** Ornaments with a note one player may hang per hour. Notes themselves are the `treeFarm2026Notes` flag. */
 export const ORNAMENT_NOTES_PER_HOUR = 10;
+
+/** Why a milestone's Claim is or is not offered to this viewer. */
+export type TreeFarmMilestoneReason =
+  | 'locked'
+  | 'claimed'
+  | 'closed'
+  | 'not-eligible'
+  | 'claimable';

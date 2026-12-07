@@ -40,6 +40,7 @@ func TestScopeConstantsAreTheAppsValues(t *testing.T) {
 		"TokenScopePresets.ReadOnly":     {ScopeReadOnly, 10701093},
 		"CLIENT_CREDENTIALS_ONLY_SCOPES": {ScopeClientCredentialsOnly, 1342177280},
 		"RUNNER_ONLY_SCOPES":             {ScopeRunnerOnly, 8589934592},
+		"DELEGATE_ONLY_SCOPES":           {ScopeDelegateOnly, 34359738368},
 	} {
 		if c.got != c.want {
 			t.Errorf("%s = %d, want %d", name, c.got, c.want)
@@ -161,6 +162,10 @@ func TestResolveAPIKeysAsNodeDoes(t *testing.T) {
 		m["tokenScope"], m["tokenScopeWide"] = 1, int64(1|1<<33)
 		m["lastUsedAt"] = nil // refused before the lastUsedAt write
 	}))
+	f.principal(t, "k-delegate", row(45, func(m map[string]any) {
+		m["tokenScope"], m["tokenScopeWide"] = 1, int64(1|1<<35)
+		m["lastUsedAt"] = nil // refused before the lastUsedAt write
+	}))
 	f.principal(t, "k-never-used", row(45, func(m map[string]any) { m["lastUsedAt"] = nil }))
 	f.principal(t, "k-used-2h-ago", row(45, func(m map[string]any) { m["lastUsedAt"] = f.now.Add(-2 * time.Hour) }))
 	f.principal(t, "k-used-at-the-hour", row(45, func(m map[string]any) { m["lastUsedAt"] = f.now.Add(-time.Hour + 2*time.Second) }))
@@ -234,6 +239,7 @@ func TestResolveAPIKeysAsNodeDoes(t *testing.T) {
 		{"full scope plus an opt-in bit is not Full", B("k-full-plus-opt-in"), "/x", bearerWant{reason: "bearer-scoped-key"}},
 		{"client-credentials-only scope: signed out", B("k-download-link"), "/x", bearerWant{}},
 		{"runner-only scope: signed out", B("k-runner"), "/x", bearerWant{}},
+		{"delegate-only scope: signed out", B("k-delegate"), "/x", bearerWant{}},
 
 		// lastUsedAt: a write the app would make
 		{"never used", B("k-never-used"), "/x", bearerWant{reason: "bearer-last-used"}},

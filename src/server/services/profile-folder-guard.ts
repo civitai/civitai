@@ -10,6 +10,7 @@ export const folderItemTypes = [
   CollectionType.Model,
   CollectionType.Image,
   CollectionType.Article,
+  CollectionType.Post,
 ] as const;
 export type FolderItemType = (typeof folderItemTypes)[number];
 
@@ -27,8 +28,9 @@ type CollectionRow = { id: number; mode: CollectionMode | null; userId: number }
  * untouched, so collections behave as before. A caller that passes no `access` cannot write
  * folders at all: only the collection procedures, which pass it, reach them.
  *
- * Pass `collections` when the caller already holds the rows; a collection's mode never changes
- * after it is created, so a replica row answers this as well as the primary.
+ * Pass `collections` when the caller already holds the rows; whether a collection is a folder never
+ * changes after it is created (`upsertCollection` keeps a folder's mode and refuses to make one), so
+ * a replica row answers this as well as the primary.
  */
 export async function assertFolderWriteAllowed({
   collectionIds,
@@ -57,7 +59,7 @@ export async function assertFolderWriteAllowed({
 
   if (!items || !items.ids.length) return;
   if (!(folderItemTypes as readonly CollectionType[]).includes(items.type))
-    throw throwBadRequestError('Folders hold models, images and articles');
+    throw throwBadRequestError('Folders hold models, images, articles and posts');
 
   // No moderator exemption: a folder holds its owner's own work, whoever files it.
   const ownerIds = uniq(folders.map((folder) => folder.userId));
@@ -67,6 +69,7 @@ export async function assertFolderWriteAllowed({
     modelIds: items.type === CollectionType.Model ? items.ids : [],
     imageIds: items.type === CollectionType.Image ? items.ids : [],
     articleIds: items.type === CollectionType.Article ? items.ids : [],
+    postIds: items.type === CollectionType.Post ? items.ids : [],
   });
   if (!owned) throw throwAuthorizationError("A folder can only hold its owner's own content");
 }

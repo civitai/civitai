@@ -96,7 +96,7 @@ beforeAll(async () => {
     CREATE TABLE "Post" (id int PRIMARY KEY, "publishedAt" timestamptz, availability text);
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int, "postId" int, ingestion text DEFAULT 'Scanned',
-      "tosViolation" boolean DEFAULT false, "needsReview" text, "blockedFor" text
+      "tosViolation" boolean DEFAULT false, "acceptableMinor" boolean DEFAULT false, "needsReview" text, "blockedFor" text
     );
     CREATE TABLE "Cosmetic" (id int PRIMARY KEY, type text, data jsonb);
     CREATE TABLE "UserCosmetic" ("userId" int, "cosmeticId" int);

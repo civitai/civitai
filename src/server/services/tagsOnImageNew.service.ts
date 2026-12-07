@@ -6,6 +6,7 @@ import { tagIdsForImagesCache, refreshThumbnailCache, imageTagsCache } from '~/s
 import type { TagSource } from '~/shared/utils/prisma/enums';
 import { pgDbWrite } from '~/server/db/pgDb';
 import { Limiter } from '~/server/utils/concurrency-helpers';
+import { notWithheldImageSql } from '@civitai/shared/retracted-media-tier';
 import type { TagRule } from '~/server/services/system-cache';
 import { getModeratedTags, getTagRules } from '~/server/services/system-cache';
 import { createImageTagsForReview } from '~/server/services/image-review.service';
@@ -98,8 +99,26 @@ export async function insertTagsOnImageNew(args: TagsOnImageNewArgs[], tx?: TagW
   );
 }
 
-export async function upsertTagsOnImageNew(args: TagsOnImageNewArgs[]) {
+/**
+ * For an image withheld from the moderator: `skip` leaves the tag as it is; `review` keeps its
+ * disabled state and only marks it for review.
+ */
+type WithheldFence = { csamReview: boolean; then: 'skip' | 'review' };
+
+export async function upsertTagsOnImageNew(
+  args: TagsOnImageNewArgs[],
+  { withheld }: { withheld?: WithheldFence } = {}
+) {
   if (!args.length) return;
+  const open = withheld && notWithheldImageSql('t."imageId"', withheld);
+  const [disabled, needsReview] =
+    open && withheld.then === 'review'
+      ? [
+          `CASE WHEN ${open} THEN t."disabled"::boolean END`,
+          `CASE WHEN ${open} THEN t."needsReview"::boolean ELSE true END`,
+        ]
+      : ['t."disabled"::boolean', 't."needsReview"::boolean'];
+  const where = open && withheld.then === 'skip' ? `WHERE ${open}` : '';
 
   const withTagRules = await applyTagRules(args);
 
@@ -116,8 +135,9 @@ export async function upsertTagsOnImageNew(args: TagsOnImageNewArgs[]) {
       .join(', ');
 
     await pgDbWrite.query(`
-          SELECT upsert_tag_on_image(t."imageId", t."tagId", t."source"::"TagSource", t."confidence"::integer, t."automated"::boolean, t."disabled"::boolean, t."needsReview"::boolean)
-          FROM (VALUES ${values}) AS t("imageId", "tagId", "source", "confidence", "automated", "disabled", "needsReview");
+          SELECT upsert_tag_on_image(t."imageId", t."tagId", t."source"::"TagSource", t."confidence"::integer, t."automated"::boolean, ${disabled}, ${needsReview})
+          FROM (VALUES ${values}) AS t("imageId", "tagId", "source", "confidence", "automated", "disabled", "needsReview")
+          ${where};
         `);
 
     const imageIds = [...new Set(items.map((x) => x.imageId))];
@@ -137,14 +157,17 @@ export async function upsertTagsOnImageNew(args: TagsOnImageNewArgs[]) {
 
 export async function deleteTagsOnImageNew(
   args: { imageId: number; tagId: number }[],
-  tx?: TagWriteTransaction
+  tx?: TagWriteTransaction,
+  { withheld }: { withheld?: Pick<WithheldFence, 'csamReview'> } = {}
 ) {
+  const open = withheld ? `AND ${notWithheldImageSql('"TagsOnImageNew"."imageId"', withheld)}` : '';
   await Limiter().process(args, async (items) => {
     const values = items.map((item) => `(${item.imageId}, ${item.tagId})`).join(', ');
 
     await (tx?.client ?? pgDbWrite).query(`
       DELETE FROM "TagsOnImageNew"
-      WHERE ("imageId", "tagId") IN (SELECT * FROM (VALUES ${values}) AS t("imageId", "tagId"));
+      WHERE ("imageId", "tagId") IN (SELECT * FROM (VALUES ${values}) AS t("imageId", "tagId"))
+        ${open};
     `);
 
     if (!tx) await bustImageTagCaches(items);

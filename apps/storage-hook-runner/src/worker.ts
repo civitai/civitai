@@ -1,4 +1,6 @@
 import { parentPort } from 'node:worker_threads';
+import { evaluateReadOn } from './read.ts';
+import type { ReadArgs, ReadOutput } from './read.ts';
 import { evaluateRemix } from './remix.ts';
 import type { RemixArgs, RemixOutput } from './remix.ts';
 import { QuickJSInstance, compileQuickJS } from './sandbox.ts';
@@ -13,11 +15,15 @@ import type { EvaluateArgs, EvaluateOutput } from './sandbox.ts';
  * Loaded by Node directly (type stripping under test, the tsup bundle in production), so this
  * file and its imports use erasable TypeScript only and `.ts` import specifiers.
  */
-export type WorkerJob = ({ kind: 'hook' } & EvaluateArgs) | ({ kind: 'remix' } & RemixArgs);
+export type WorkerJob =
+  | ({ kind: 'hook' } & EvaluateArgs)
+  | ({ kind: 'remix' } & RemixArgs)
+  | ({ kind: 'read' } & ReadArgs);
 export type WorkerRequest = { id: number } & WorkerJob;
 export type WorkerResponse =
   | ({ id: number } & EvaluateOutput)
   | { id: number; remix: RemixOutput }
+  | { id: number; read: ReadOutput }
   | { id: number; crashed: string }
   | { ready: true };
 
@@ -35,6 +41,17 @@ port.on('message', (msg: WorkerRequest) => {
     evaluateRemix(compiled, msg)
       .then((remix) => port.postMessage({ id: msg.id, remix } satisfies WorkerResponse))
       .catch(crashed(msg.id));
+    return;
+  }
+  if (msg.kind === 'read') {
+    // One fresh runtime per page, inside the worker's shared instance (as a hook call).
+    instance
+      .use((qjs) => evaluateReadOn(qjs, msg))
+      .then(
+        ({ result, elapsedMs }) =>
+          port.postMessage({ id: msg.id, read: { result, elapsedMs } } satisfies WorkerResponse),
+        crashed(msg.id)
+      );
     return;
   }
   instance.evaluate(msg).then(

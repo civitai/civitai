@@ -15,9 +15,11 @@ type CachedKey = { key: string | undefined; refreshAt: number };
 let cached: CachedKey | undefined;
 let pending: Promise<string | undefined> | undefined;
 
-async function requestKey(): Promise<CachedKey> {
+/** `recheck`: the backend refused the last token, so the server re-checks its signing key first. */
+async function requestKey(recheck: boolean): Promise<CachedKey> {
   try {
-    const res = await fetch('/api/search/token', { credentials: 'same-origin', cache: 'no-store' });
+    const url = recheck ? '/api/search/token?recheck=1' : '/api/search/token';
+    const res = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
     if (res.ok) {
       const body = (await res.json()) as { token: string | null; expiresAt?: number };
       if (body.token && body.expiresAt)
@@ -30,9 +32,9 @@ async function requestKey(): Promise<CachedKey> {
   return { key: undefined, refreshAt: Date.now() + RETRY_AFTER_FAILURE_MS };
 }
 
-export function getSearchApiKey(): Promise<string | undefined> {
+export function getSearchApiKey({ recheck = false } = {}): Promise<string | undefined> {
   if (cached && Date.now() < cached.refreshAt) return Promise.resolve(cached.key);
-  pending ??= requestKey()
+  pending ??= requestKey(recheck)
     .then((next) => {
       cached = next;
       return next.key;
@@ -61,7 +63,7 @@ export async function searchFetch<T = any>(url: string, init: RequestInit = {}):
   // An expired or revoked key: drop it and retry once with a fresh one.
   if ((res.status === 401 || res.status === 403) && cached?.key === key) {
     cached = undefined;
-    const fresh = await getSearchApiKey();
+    const fresh = await getSearchApiKey({ recheck: true });
     if (fresh && fresh !== key) res = await sendWithKey(url, init, fresh);
   }
 

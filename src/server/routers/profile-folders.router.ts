@@ -5,7 +5,7 @@ import {
   getProfileFolderHandler,
   getProfileFoldersHandler,
   setFolderRowsHandler,
-  setItemShowcaseHandler,
+  setFolderShowcaseHandler,
 } from '~/server/controllers/profile-folders.controller';
 import {
   createFolderInput,
@@ -14,7 +14,7 @@ import {
   getProfileFolderInput,
   getProfileFoldersInput,
   setFolderRowsInput,
-  setItemShowcaseInput,
+  setFolderShowcaseInput,
 } from '~/server/schema/profile-folders.schema';
 import {
   guardedProcedure,
@@ -51,11 +51,11 @@ export const profileFoldersRouter = router({
     .meta({ requiredScope: TokenScope.UserWrite })
     .input(createFolderInput)
     .mutation(createFolderHandler),
-  setItemShowcase: guardedProcedure
+  setShowcase: guardedProcedure
     .use(isFlagProtected('profileFolders'))
     .meta({ requiredScope: TokenScope.UserWrite })
-    .input(setItemShowcaseInput)
-    .mutation(setItemShowcaseHandler),
+    .input(setFolderShowcaseInput)
+    .mutation(setFolderShowcaseHandler),
   setRows: guardedProcedure
     .use(isFlagProtected('profileFolders'))
     .meta({ requiredScope: TokenScope.UserWrite })

@@ -86,7 +86,7 @@ vi.mock('~/components/Consent/consent.context', async (importOriginal) => ({
 }));
 vi.mock('~/components/Consent/privacy-ui', async (importOriginal) => {
   const actual = await importOriginal<typeof PrivacyUiModule>();
-  actual.usePrivacyUiStore.setState({ visible: true });
+  actual.usePrivacyUiStore.setState({ gdpr: true, usStates: false });
   return actual;
 });
 vi.mock('~/utils/trpc', async (importOriginal) => {
@@ -563,7 +563,6 @@ describe('shell design-system markup: the literal contract', () => {
     const expected: Array<[string, string, string | null, string | null]> = [
       ['Terms of Service', '/content/tos', null, null],
       ['Privacy', '/content/privacy', null, null],
-      ['Remove Intimate Images', '/content/take-it-down', null, null],
       ['Safety', '/safety', null, null],
       ['API', 'https://developer.civitai.com/', '_blank', 'nofollow noreferrer'],
       ['Status', 'https://status.civitai.com', '_blank', 'nofollow noreferrer'],

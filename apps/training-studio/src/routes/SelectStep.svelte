@@ -48,6 +48,7 @@
     versionStatusKey,
     runCard,
     cardSupportsKohya,
+    customOnlyOnKohya,
     kohyaSeedCard,
     runEngine,
     runSupportsKohya,
@@ -70,6 +71,7 @@
     startInEdit = false,
     flowLabelMode = 'tag',
     datasetLabeled = false,
+    name = $bindable(''),
   }: {
     onContinue: (sel: Selection) => void;
     prices: Record<string, number>;
@@ -83,6 +85,8 @@
     startInEdit?: boolean;
     flowLabelMode?: LabelType;
     datasetLabeled?: boolean;
+    /** The LoRA's name — asked first so a character can be named up front; Review shows it again. */
+    name?: string;
   } = $props();
 
   // Derived so the seed and lists reflect the prop rather than a captured snapshot.
@@ -90,9 +94,12 @@
   const kohyaEnabled = $derived(enabledFlags.has(KOHYA_FLAG_KEY));
 
   // The "from" price for a card — the single source of truth lives in trainingFlow so Select/Data/Review
-  // can't drift. Null when the orchestrator hasn't quoted it (the caller shows a muted em-dash).
+  // can't drift. Null when the orchestrator hasn't quoted it (the caller shows a muted em-dash). Unfocused
+  // cards are priced on the grid's engine: in Kohya mode the grid lists Kohya cards.
   function price(cardType: string): number | null {
-    return focused.cardType === cardType ? runFromPrice(prices, focused) : cardFromPrice(prices, cardType, enabledFlags);
+    return focused.cardType === cardType
+      ? runFromPrice(prices, focused)
+      : cardFromPrice(prices, cardType, enabledFlags, kohyaMode ? 'kohya' : undefined);
   }
 
   // Seed from a restored selection (Back from Data) when present, else the defaults. untrack marks the
@@ -568,6 +575,21 @@
       {/if}
     </div>
 
+    <div>
+      <label for="training-name-select" class="block text-sm font-semibold text-dark-0">
+        Name your LoRA
+      </label>
+      <Input
+        id="training-name-select"
+        bind:value={name}
+        placeholder="e.g. the character's name"
+        class="mt-2 max-w-md"
+      />
+      <p class="mt-1.5 text-xs text-dark-2">
+        Optional — leave blank to use your trigger word. You can change it on Review.
+      </p>
+    </div>
+
     <!-- Media + Type gate everything below (media always resets the model; type does until the user
          picks one), so they stay full labeled rows rather than a dropdown or a quiet segmented strip
          that would under-sell them. -->
@@ -882,6 +904,8 @@
           {/if}
           {#if isCustom(primary)}
             {@render customAirInput(primary, 0)}
+          {:else if kohyaEnabled && runEngine(primary) !== 'kohya' && customOnlyOnKohya(card)}
+            <p class="mt-2 text-xs text-dark-2">To train on a custom {card.name} checkpoint, switch the engine to Kohya.</p>
           {/if}
         </div>
       {/if}
@@ -1060,8 +1084,10 @@
     {/snippet}
   </StickySummary>
 
+  <!-- An embedding host sets --training-studio-bottom-inset to the height of its own bottom chrome
+       (the main app's footer bar and floating buttons), which would otherwise cover this bar. -->
   <div
-    class="sticky bottom-3 z-20 rounded-xl border border-dark-4 bg-dark-6 p-3 shadow-lg lg:hidden"
+    class="sticky bottom-[calc(0.75rem+var(--training-studio-bottom-inset,0px))] z-20 rounded-xl border border-dark-4 bg-dark-6 p-3 shadow-lg lg:hidden"
   >
     <div class="flex items-center gap-3">
       <!-- No quote: drop the price and let the button take the row rather than show a bare dash. -->

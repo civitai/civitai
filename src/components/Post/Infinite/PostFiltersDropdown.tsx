@@ -1,5 +1,5 @@
 import type { ButtonProps } from '@mantine/core';
-import { Divider, Drawer, Indicator, Stack } from '@mantine/core';
+import { Divider, Drawer, Indicator, Stack, ScrollArea } from '@mantine/core';
 import { Popover, Tooltip } from '~/components/MantineOverlays';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { IconFilter } from '@tabler/icons-react';
@@ -8,6 +8,7 @@ import { PeriodFilter } from '~/components/Filters';
 import { FilterChip } from '~/components/Filters/FilterChip';
 import { JumpToMonthFilter } from '~/components/Filters/JumpToMonthFilter';
 import { isJumpToSort, jumpToPatch, periodPatch } from '~/shared/utils/jump-to-month';
+import { fitDropdownStyle, fitPopoverMiddlewares } from '~/components/Filters/fitPopover';
 import { StagedFiltersFooter } from '~/components/Filters/StagedFiltersFooter';
 import { useStagedFilters } from '~/components/Filters/useStagedFilters';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
@@ -180,11 +181,13 @@ export function PostFiltersDropdown({
       onChange={(next) => {
         if (!next) close();
       }}
-      middlewares={{ flip: true, shift: true }}
+      middlewares={fitPopoverMiddlewares}
     >
       <Popover.Target>{target}</Popover.Target>
-      <Popover.Dropdown maw={468} p={0} w="100%">
-        {dropdownBody}
+      <Popover.Dropdown maw={468} p={0} w="100%" style={fitDropdownStyle}>
+        <ScrollArea.Autosize mih={0} type="hover">
+          {dropdownBody}
+        </ScrollArea.Autosize>
         {dropdownFooter}
       </Popover.Dropdown>
     </Popover>

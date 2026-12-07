@@ -1,6 +1,8 @@
 import type { FC, Ref } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useComputedColorScheme } from '@mantine/core';
+import { Anchor, Text, useComputedColorScheme } from '@mantine/core';
+import { IconShieldOff } from '@tabler/icons-react';
+import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
 import { useRouter } from 'next/router';
 import { env } from '~/env/client';
 import { trainingStudioUrl } from '~/utils/training-studio-url';
@@ -88,6 +90,7 @@ function TrainingStudioEmbed({
   const orchestratorEndpoint = env.NEXT_PUBLIC_ORCHESTRATOR_ENDPOINT;
   const ref = useRef<HTMLElement>(null);
   const [error, setError] = useState<string | null>(null);
+  const [scriptBlocked, setScriptBlocked] = useState(false);
   const [elReady, setElReady] = useState(false);
   const router = useRouter();
   const routerRef = useRef(router);
@@ -147,7 +150,7 @@ function TrainingStudioEmbed({
       script.onerror = () => {
         // A failed tag would satisfy the reuse lookup forever; drop it so a later mount retries.
         script.remove();
-        setError('The Training Studio is unavailable right now.');
+        setScriptBlocked(true);
       };
       document.head.appendChild(script);
     }
@@ -335,10 +338,56 @@ function TrainingStudioEmbed({
   const classicTrainerUrl = isNew || !pastRunsUrl ? '/models/train' : pastRunsUrl;
 
   return (
-    <div className="mx-auto max-w-[1100px] p-4 sm:p-6">
+    // The Studio's mobile sticky bar clears this inset: the footer bar while it shows, plus the
+    // footer's floating help/scroll-to-top cluster (a 36px button and its 8px margin), which
+    // stays at the viewport bottom even after the bar slides out on scroll.
+    <div className="mx-auto max-w-[1100px] p-4 [--training-studio-bottom-inset:calc(var(--app-footer-offset,0px)+2.75rem)] sm:p-6">
       <SwitchToClassicTrainerAlert destination={classicTrainerUrl} pastRunsUrl={pastRunsUrl} />
-      {error ? <p>{error}</p> : <StudioTag ref={ref} />}
+      {scriptBlocked ? (
+        <StudioScriptBlockedNotice studioUrl={studioUrl} />
+      ) : error ? (
+        <p>{error}</p>
+      ) : (
+        <StudioTag ref={ref} />
+      )}
     </div>
+  );
+}
+
+// The script's onerror can't tell an outage from a blocked request, and testers read a bare
+// "unavailable" as an outage when an ad or content blocker had dropped the studio script.
+function StudioScriptBlockedNotice({ studioUrl }: { studioUrl: string }) {
+  const studio = new URL(studioUrl, window.location.href);
+  const siteHost = window.location.hostname;
+  // Previews serve the element same-origin (studioUrl is relative): no other host to name or open.
+  const crossOrigin = studio.origin !== window.location.origin;
+
+  return (
+    <AlertWithIcon
+      icon={<IconShieldOff size={16} />}
+      iconColor="yellow"
+      color="yellow"
+      size="sm"
+      title="The Training Studio could not load"
+    >
+      {crossOrigin ? (
+        <Text size="sm">
+          An ad blocker or content blocker may be blocking it, since it loads from {studio.host}.
+          Allow {siteHost} in your blocker and reload the page, or{' '}
+          <Anchor href={studio.origin} size="sm">
+            open {studio.host} directly
+          </Anchor>
+          . If nothing is blocking it, the studio may be unavailable right now; please try again
+          later.
+        </Text>
+      ) : (
+        <Text size="sm">
+          An ad blocker or content blocker may be blocking it. Allow {siteHost} in your blocker and
+          reload the page. If nothing is blocking it, the studio may be unavailable right now;
+          please try again later.
+        </Text>
+      )}
+    </AlertWithIcon>
   );
 }
 

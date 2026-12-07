@@ -1000,11 +1000,14 @@ cost up to 150, your limit for this app is 500`. Unlike the platform per-app cap
   as on the platform one — so a job that reserves 5,000 and bills 200 gives back 4,800
   when it reaches a terminal state.
 
-### Private and unpublished resources
+### Private and unpublished resources, and the `ecosystem` field
 
 An app-built step or workflow that names a Private or unpublished (not Published) version has its
 output capped at PG-13 with mature content refused, as `kind: 'textToImage'` is for any private
 generation; `checkAppStepResources` returns that cap as `capOutput`.
+
+<!-- @stopgap: app-step-ecosystem-cap (this paragraph and the heading's "and the `ecosystem` field") -->
+A step's `ecosystem` field can cap it the same way, whether or not the step names a version.
 
 ### Generation input images (`kind: 'textToImage'`, `kind: 'step'` and `kind: 'workflow'`)
 
@@ -1037,6 +1040,31 @@ answers `200` with the snapshot where it used to answer `400`:
 
 A stored refusal records the App Block that submitted it, so moderators reviewing it see that an
 app sent the prompt. The submit-failure metric counts these as `prompt_refused`.
+
+### Publishing to the shared grid (`PUBLISH_GENERATION_OUTPUTS`)
+
+An app can publish outputs of its own workflows to its shared grid, on the page host only. The
+host asks the viewer first, and only an explicit click publishes. For one workflow, request
+`PUBLISH_GENERATION_OUTPUTS { requestId, workflowId, imageIndexes? }`. On a host whose
+`BLOCK_INIT.capabilities` lists `publishBatch:v1`, request
+`PUBLISH_GENERATION_OUTPUTS { requestId, items: [{ workflowId, imageIndexes }] }` for up to 20
+workflows under one confirm, which states how many outputs it publishes. The answer is
+`PUBLISH_RESULT { requestId, result?, error? }`; the server half is
+`blocks.publishGenerationOutputs`.
+
+- **Indexes, not urls.** `imageIndexes` are positions in the `outputs` list
+  `queryAppWorkflows` returns. For a single workflow they may be omitted, which publishes every
+  available output that is not restricted; every batch item must name them. The server
+  resolves and fetches the media itself.
+- **All checks before any fetch.** Every workflow must be the app's own and every named output
+  usable. In a batch, one workflow that fails refuses the whole batch, and the error names it.
+  A batch publishes at most 20 outputs in total; more is refused, not truncated.
+- **Result.** `result.imageIds` lists the new images. A batch also returns
+  `result.items[i] = { workflowId, published: [{ index, imageId }], failedIndexes }`, in
+  request order. Fetching is best effort per output: the call fails only when every output
+  failed.
+- **Rows.** Each output becomes a bare image (no post) at default ingestion, so it is scanned.
+  The publish rate limit counts outputs, charged before anything is fetched.
 
 ### Private generation sources (`PERSIST_GENERATION_SOURCE`)
 

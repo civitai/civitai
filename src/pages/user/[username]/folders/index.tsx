@@ -4,8 +4,9 @@ import { useRouter } from 'next/router';
 import { useRef } from 'react';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { Page } from '~/components/AppLayout/Page';
+import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { FolderCard } from '~/components/Profile/Folders/FolderCard';
-import { openManageFoldersModal } from '~/components/Profile/Folders/folder-dialogs';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { useFolderCardActions } from '~/components/Profile/Folders/useFolderCardActions';
 import { UserProfileLayout } from '~/components/Profile/ProfileLayout2';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
@@ -38,8 +39,9 @@ function UserFoldersPage() {
     { username },
     { enabled: !!username }
   );
+  const browsingLevel = useBrowsingLevelDebounced();
   const { data, isLoading: foldersLoading } = trpc.profileFolders.getAll.useQuery(
-    { userId: user?.id ?? 0 },
+    { userId: user?.id ?? 0, browsingLevel },
     { enabled: !!user }
   );
   const isOwner = !!user && currentUser?.id === user.id;
@@ -73,7 +75,11 @@ function UserFoldersPage() {
             variant="default"
             radius="xl"
             leftSection={<IconPencil size={14} />}
-            onClick={() => openManageFoldersModal({ userId: user.id })}
+            onClick={() =>
+              openDialog(() => import('~/components/Profile/Folders/ManageFoldersModal'), {
+                userId: user.id,
+              })
+            }
           >
             Manage folders
           </Button>
@@ -81,7 +87,7 @@ function UserFoldersPage() {
       </Group>
 
       {folderCount === 0 ? (
-        <Stack align="center" gap="xs" py="xl">
+        <Stack align="center" gap="xs" py="xl" data-profile-panel>
           <Text c="dimmed" ta="center">
             {isOwner
               ? 'Folders gather your models, images and articles in one place on your profile.'
@@ -90,7 +96,11 @@ function UserFoldersPage() {
           {isOwner && (
             <Button
               leftSection={<IconFolderPlus size={16} />}
-              onClick={() => openManageFoldersModal({ userId: user.id })}
+              onClick={() =>
+                openDialog(() => import('~/components/Profile/Folders/ManageFoldersModal'), {
+                  userId: user.id,
+                })
+              }
             >
               Create your first folder
             </Button>

@@ -15,6 +15,7 @@ import type { Readable } from 'node:stream';
 import { paymentIntentMetadataSchema } from '~/server/schema/stripe.schema';
 import { completeStripeBuzzTransaction } from '~/server/services/buzz.service';
 import { constants, STRIPE_PROCESSING_AWAIT_TIME } from '~/server/common/constants';
+import { PAYMENT_REFUND_ACTIVITY_PREFIX } from '~/shared/constants/creator-program.constants';
 import { BanReasonCode } from '~/server/common/enums';
 import { notifyAir } from '~/server/services/integration.service';
 import { claimIdempotencyKey } from '~/server/services/idempotency-key.service';
@@ -22,7 +23,7 @@ import { isDev } from '~/env/other';
 import { trackWebhookEvent } from '~/server/clickhouse/client';
 import { logToAxiom } from '~/server/logging/client';
 import { syncFreshdeskMembership } from '~/server/services/subscriptions.service';
-import { dbWrite } from '~/server/db/client';
+import { dbRead, dbWrite } from '~/server/db/client';
 import {
   recordBuzzPurchaseKickback,
   recordMembershipPaymentReward,
@@ -148,6 +149,35 @@ async function settleLostDispute(userId: number, disputeId: string): Promise<Dis
     if (err instanceof AlreadyBannedError) return record('already-banned');
     throw err;
   }
+}
+
+/** Records a refunded payment on the payer's history, once per PaymentIntent; a redelivery is a no-op. */
+async function recordPayerRefund({
+  customerId,
+  paymentIntentId,
+}: {
+  customerId: string | undefined;
+  paymentIntentId: string;
+}) {
+  const payer = customerId
+    ? await dbRead.user.findUnique({ where: { customerId }, select: { id: true } })
+    : null;
+  if (!payer) return;
+  const key = `${PAYMENT_REFUND_ACTIVITY_PREFIX}${paymentIntentId}:`;
+  // primary: a redelivery must see the row the first delivery wrote.
+  const recorded = await dbWrite.modActivity.findFirst({
+    where: { entityType: 'user', entityId: payer.id, activity: { startsWith: key } },
+    select: { id: true },
+  });
+  if (recorded) return;
+  await dbWrite.modActivity.create({
+    data: {
+      userId: constants.system.user.id,
+      entityType: 'user',
+      entityId: payer.id,
+      activity: `${key}refund`,
+    },
+  });
 }
 
 // The payer is the Stripe customer on the PaymentIntent: every checkout creates it for the paying
@@ -643,6 +673,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
                 })
               );
             }
+            if (reason === 'refund' && paymentIntentLoaded)
+              await attempt('payer-refund-record', () =>
+                recordPayerRefund({ customerId, paymentIntentId })
+              );
             // After the revokes, so a failed ban never stops them.
             if (isLostDispute) {
               if (!event.livemode && !isDev) {

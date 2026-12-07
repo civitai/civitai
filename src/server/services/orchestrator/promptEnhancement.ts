@@ -1,4 +1,4 @@
-import type { PromptEnhancementStepTemplate } from '@civitai/orchestration-client';
+import type { PromptEnhancementStepTemplate, StepReference } from '@civitai/orchestration-client';
 import type { PromptEnhancementSchema } from '~/server/schema/orchestrator/promptEnhancement.schema';
 import { buildInstruction } from '~/server/services/orchestrator/promptInstruction';
 import { submitWorkflow } from '~/server/services/orchestrator/workflows';
@@ -52,7 +52,7 @@ export function createPromptEnhancementStep(
  * `$ref` objects for the enhanced prompt + negative prompt outputs. Use this
  * when chaining enhancement before a generation step so the downstream step
  * can read `output.enhancedPrompt` / `output.enhancedNegativePrompt` without
- * the caller having to compute the `$N` index or cast the refs to `string`.
+ * the caller having to compute the `$N` index.
  *
  * @example
  * const { step, prompt: promptRef, negativePrompt: negativePromptRef } =
@@ -65,10 +65,8 @@ export function createChainedPromptEnhancementStep(
   options: { stepIndex: number; name?: string; suppressOutput?: boolean }
 ): {
   step: PromptEnhancementStepTemplate;
-  /** $ref to `output.enhancedPrompt`, typed as string for direct use in step inputs. */
-  prompt: string;
-  /** $ref to `output.enhancedNegativePrompt`, typed as string for direct use in step inputs. */
-  negativePrompt: string;
+  prompt: StepReference;
+  negativePrompt: StepReference;
 } {
   const step = createPromptEnhancementStep(input, {
     name: options.name,
@@ -77,8 +75,8 @@ export function createChainedPromptEnhancementStep(
   const ref = `$${options.stepIndex}`;
   return {
     step,
-    prompt: { $ref: ref, path: 'output.enhancedPrompt' } as unknown as string,
-    negativePrompt: { $ref: ref, path: 'output.enhancedNegativePrompt' } as unknown as string,
+    prompt: { $ref: ref, path: 'output.enhancedPrompt' },
+    negativePrompt: { $ref: ref, path: 'output.enhancedNegativePrompt' },
   };
 }
 

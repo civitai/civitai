@@ -19,7 +19,7 @@ const (
 	TableActions = "actions"
 )
 
-// TrackBatchMax is TRACK_BATCH_MAX (src/server/schema/track.schema.ts): the most events one batch
+// TrackBatchMax is TRACK_BATCH_MAX (src/shared/constants/track.constants.ts): the most events one batch
 // carries.
 const TrackBatchMax = 100
 

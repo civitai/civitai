@@ -69,7 +69,7 @@
           <circle class="track" cx="112" cy="112" r="106" />
           <circle class="fill" cx="112" cy="112" r="106" pathLength="100" stroke-dasharray="100" stroke-dashoffset="0" />
         </svg>
-        <span class="crest inquisitor-crest" role="img" aria-label="Inquisitor badge"><Icon name="scale" size={79} /><span class="shimmer" aria-hidden="true"></span></span>
+        <span class="crest round inquisitor-crest" role="img" aria-label="Inquisitor badge"><Icon name="scale" size={79} /><span class="shimmer" aria-hidden="true"></span></span>
       </div>
 
       <h1 class="rank-name">Inquisitor</h1>
@@ -101,6 +101,7 @@
     </nav>
   </div>
 {:else if data.player && status && !data.needsConsent}
+  {@const badge = data.badges.large[status.rank]}
   <div class="page-wide home">
     <section class="hero" aria-label="Your standing in the Order">
       <p class="eyebrow">Welcome back{data.username ? `, ${data.username}` : ''}</p>
@@ -128,7 +129,11 @@
             stroke-dashoffset={100 - segment.confirmed * 100}
           />
         </svg>
-        <span class="crest"><RankBadge rank={status.rank} src={data.badges.large[status.rank]} size={176} /><span class="shimmer" aria-hidden="true"></span></span>
+        <span class="crest" class:round={!badge}><RankBadge rank={status.rank} src={badge} size={176} /><span
+            class="sheen"
+            style:mask-image={badge ? `url("${badge}")` : undefined}
+            aria-hidden="true"><span class="shimmer"></span></span
+          ></span>
         <span class="level-pill">Lv {status.level}</span>
       </div>
 
@@ -327,8 +332,21 @@
   .crest {
     position: relative;
     display: inline-flex;
+  }
+  /* The crest fallback is round; a badge image's shimmer takes the badge's shape from the mask on .sheen. */
+  .crest.round {
     overflow: hidden;
     border-radius: 50%;
+  }
+  /* Holds the mask still while the shimmer inside it slides across. */
+  .sheen {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    mask-position: center;
+    mask-size: contain;
+    mask-repeat: no-repeat;
   }
   .shimmer {
     position: absolute;

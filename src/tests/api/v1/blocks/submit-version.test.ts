@@ -170,12 +170,14 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 const MOD_SESSION = {
   user: { id: 7, isModerator: true },
   apiKeyId: 42,
+  apiKeyType: 'User',
   subject: { type: 'apiKey', id: 42 },
   tokenScope: TokenScope.Full,
 };
 const NONMOD_SESSION = {
   user: { id: 8, isModerator: false },
   apiKeyId: 43,
+  apiKeyType: 'User',
   subject: { type: 'apiKey', id: 43 },
   tokenScope: TokenScope.Full,
 };
@@ -323,6 +325,33 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
     expect(mockSubmitVersion).toHaveBeenCalledTimes(1);
     // Attribution is the resolved user, not the client.
     expect(mockSubmitVersion.mock.calls[0][0].submittedByUserId).toBe(7);
+    // A scoped token carries no moderator authority: the service's owner gate applies.
+    expect(mockSubmitVersion.mock.calls[0][0].submitterIsModerator).toBe(false);
+  });
+
+  it("a moderator's narrow personal key holding AppBlocksSubmit submits as no moderator", async () => {
+    mockGetSession.mockResolvedValueOnce({
+      ...MOD_SESSION,
+      tokenScope: TokenScope.UserRead | TokenScope.AppBlocksSubmit,
+    });
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer personal-key' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+    expect(mockSubmitVersion.mock.calls[0][0].submitterIsModerator).toBe(false);
+  });
+
+  it("a moderator's full-scope personal key submits as a moderator", async () => {
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer personal-key' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+    expect(mockSubmitVersion.mock.calls[0][0].submitterIsModerator).toBe(true);
   });
 
   it('403 for an OAuth key WITH the AppBlocksSubmit scope but a NON-moderator user (mod gate still holds)', async () => {
@@ -649,6 +678,7 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
     const problems = [
       {
         collection: 'cards',
+        kind: 'write' as const,
         file: 'hooks/cards.js',
         reason: 'sha_mismatch' as const,
         expected: 'a'.repeat(64),

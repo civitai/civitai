@@ -32,7 +32,7 @@ func TestInsertWriterWiresTheMetrics(t *testing.T) {
 	}))
 	defer ch.Close()
 	metrics := server.NewMetrics(prometheus.NewRegistry())
-	w := insertWriter(&config.Config{ClickHouseHost: ch.URL, ClickHouseUsername: "u", ClickHousePassword: "p", ClickHouseWorkers: 1, ClickHouseQueue: 2}, metrics)
+	w := insertWriter(&config.Config{ClickHouseHost: ch.URL, ClickHouseUsername: "u", ClickHousePassword: "p", ClickHouseWorkers: 1, ClickHouseQueue: 2}, metrics, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if !w.Enqueue(beacon.Write{Table: beacon.TableImpressions, Body: []byte("{\"userId\":0}\n{\"userId\":0}\n{\"userId\":0}"), Sink: beacon.SinkClickHouse, Rows: 3}) {
 		t.Fatal("insert refused")
 	}

@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/apipolicy"
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
@@ -56,8 +58,16 @@ func (s *Server) serveV1ImagesLabelled(w http.ResponseWriter, r *http.Request) {
 	)
 	if !s.ServeV1Images {
 		err = errV1ImagesOff
-	} else if err = s.apiRequestPolicy(r); err == nil {
+	} else if r, err = s.v1ImagesRequestPolicy(r); err == nil {
 		c, err = s.computeServe(r, endpoint, s.v1ImagesCompute(true))
+		if err == nil && c.v1Meta != nil {
+			// generationDataRequiresLogin: counted only here, where the answer is written, so a probe
+			// or a request handed back is never counted twice (chargeV1Meta).
+			if err = s.chargeV1Meta(ctx, r, c.v1Meta.user); err != nil {
+				c.release()
+				c = nil
+			}
+		}
 	}
 	if err == nil {
 		served := "served"
@@ -88,7 +98,57 @@ func (s *Server) serveV1ImagesLabelled(w http.ResponseWriter, r *http.Request) {
 	if !s.serveFallback(ctx, span, start, endpoint, err) {
 		return
 	}
+	// An input port's reason with its switch on: handed back all the same (a shape the port leaves).
+	if port, on := feed.V1InputPortOf(fallback.Reason(err), s.v1Ports()); on {
+		s.countV1ImagesPort(port, V1ImagesPortHandedBack)
+	}
 	s.handBack(s.V1ImagesFallback, w, r, endpoint, err)
+}
+
+// The ports counted by feed_go_v1_images_input_port_total besides feed.V1InputPorts: the other methods
+// (FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS) and the crawlers (FEED_GO_V1_IMAGES_SERVE_CRAWLERS).
+const (
+	V1ImagesPortOtherMethods = "other-methods"
+	V1ImagesPortCrawlers     = "crawlers"
+)
+
+// The outcomes: answered (the input ports: the app's answer written here; other-methods and crawlers:
+// decided here and computed, which may still hand back for a reason of its own) or handed-back.
+const (
+	V1ImagesPortAnswered   = "answered"
+	V1ImagesPortHandedBack = "handed-back"
+)
+
+// V1ImagesPorts are every port label, in the order the counter is seeded.
+func V1ImagesPorts() []string {
+	return append(append([]string(nil), feed.V1InputPorts...), V1ImagesPortOtherMethods, V1ImagesPortCrawlers)
+}
+
+// countV1ImagesPort counts one outcome of port.
+func (s *Server) countV1ImagesPort(port, outcome string) {
+	if s.Metrics == nil || s.Metrics.V1ImagesInputPort == nil {
+		return
+	}
+	s.Metrics.V1ImagesInputPort.WithLabelValues(EndpointV1Images, port, outcome).Inc()
+}
+
+// v1ImagesRequestPolicy is apiRequestPolicy for the public images route. With V1ImagesServeCrawlers the
+// verified-crawler header is decided here as resolveVerifiedBotHeader decides it on an `/api/v1` path
+// (crawlerRequestPolicy, the tRPC routes' decision) in place of the `crawler-user-agent` hand-back, and
+// a crawler user agent's decision is counted (answered, or handed back `crawler-unreadable`).
+func (s *Server) v1ImagesRequestPolicy(r *http.Request) (*http.Request, error) {
+	if !s.V1ImagesServeCrawlers {
+		return r, s.apiRequestPolicy(r)
+	}
+	out, err := s.crawlerRequestPolicy(r)
+	if !errors.Is(err, errRegionBlocked) && apipolicy.IsCrawlerUserAgent(r.Header.Get("User-Agent")) {
+		outcome := V1ImagesPortAnswered
+		if err != nil {
+			outcome = V1ImagesPortHandedBack
+		}
+		s.countV1ImagesPort(V1ImagesPortCrawlers, outcome)
+	}
+	return out, err
 }
 
 // v1ImagesCompute is the compute of the images route, the shadow's and the public route's alike
@@ -180,9 +240,21 @@ func (s *Server) v1ImagesBearer(serving bool) bool {
 // (header or `?token=`) is answered signed out with FEED_GO_V1_ANSWER_UNKNOWN_KEY (answerUnknownKey).
 func (s *Server) v1ImagesCredential(ctx context.Context, r *http.Request, serving bool) (auth.ImagesViewer, error) {
 	opts := auth.ImagesOptions{QueryToken: serving && s.ServeV1ImagesQueryToken}
+	if serving {
+		opts.KeyScope, opts.Uncacheable = s.v1ImagesKeyOptions()
+	}
 	kv, class, err := s.Resolver.ImagesCredentialWith(ctx, r, opts)
 	if class != "" && s.Metrics != nil {
 		s.Metrics.V1ImagesQueryToken.WithLabelValues(EndpointV1Images, class).Inc()
+	}
+	if serving {
+		// FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE / _OAUTH_KEY: each decision counted, answered or handed back.
+		if opts.KeyScope != "" && kv.ShortOfScope {
+			s.countV1ImagesKeyPort(V1ImagesKeyPortScope, err)
+		}
+		if opts.Uncacheable && kv.Uncacheable {
+			s.countV1ImagesKeyPort(V1ImagesKeyPortOAuth, err)
+		}
 	}
 	if err == nil && class == auth.ImagesQueryTokenSignedOut && v1models.HasSessionCookie(r.Header) {
 		return auth.ImagesViewer{}, fallback.New("v1-images-query-token-cookie")
@@ -194,6 +266,54 @@ func (s *Server) v1ImagesCredential(ctx context.Context, r *http.Request, servin
 		return auth.ImagesViewer{}, s.answerUnknownKey(EndpointV1Images, r, err)
 	}
 	return kv, err
+}
+
+// The ports of FEED_GO_V1_IMAGES_SERVE_KEY_NONE, _KEY_SCOPE and _OAUTH_KEY, the port label of
+// feed_go_v1_images_key_port_total.
+const (
+	V1ImagesKeyPortNone  = "key-none"
+	V1ImagesKeyPortScope = "key-scope"
+	V1ImagesKeyPortOAuth = "oauth-key"
+)
+
+// V1ImagesKeyPorts are the port labels, in the order the counter is seeded.
+var V1ImagesKeyPorts = []string{V1ImagesKeyPortNone, V1ImagesKeyPortScope, V1ImagesKeyPortOAuth}
+
+// The outcomes of a key port's decision: decided (the credential step answered: the request goes on
+// to the page, which may still hand back for a reason of its own) or handed-back (the credential step
+// fell back, under its own reason).
+const (
+	V1ImagesKeyPortDecided    = "decided"
+	V1ImagesKeyPortHandedBack = "handed-back"
+)
+
+// countV1ImagesKeyPort counts one decision of port: decided when err is nil, else handed-back.
+func (s *Server) countV1ImagesKeyPort(port string, err error) {
+	if s.Metrics == nil || s.Metrics.V1ImagesKeyPort == nil {
+		return
+	}
+	outcome := V1ImagesKeyPortDecided
+	if err != nil {
+		outcome = V1ImagesKeyPortHandedBack
+	}
+	s.Metrics.V1ImagesKeyPort.WithLabelValues(EndpointV1Images, port, outcome).Inc()
+}
+
+// v1ImagesKeyOptions are the public route's key switches as auth.ImagesOptions reads them: the app's
+// REST_SCOPE_ENFORCE with ServeV1ImagesKeyScope on (else "": a key short of the scope is handed back),
+// and ServeV1ImagesOAuthKey.
+func (s *Server) v1ImagesKeyOptions() (keyScope string, uncacheable bool) {
+	if s.ServeV1ImagesKeyScope {
+		keyScope = s.RestScopeEnforce
+	}
+	return keyScope, s.ServeV1ImagesOAuthKey
+}
+
+// v1ImagesKeyNone reports whether the public route reads r, an Authorization header with no token
+// part (auth.HeaderKeyNone), as resolveSession does: as a request with no API credential, whose
+// cookies decide the session (ServeV1ImagesKeyNone). Off, such a request is `v1-images-key-none`.
+func (s *Server) v1ImagesKeyNone(r *http.Request, serving bool) bool {
+	return serving && s.ServeV1ImagesKeyNone && auth.HeaderKeyNone(r)
 }
 
 // v1APICredential reports whether an images request carries an API credential, read as loosely as

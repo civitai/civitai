@@ -80,13 +80,13 @@ describe('the gate and the label store take their legs from one definition', () 
     );
     for (const leg of [
       "heldImageKnownSql('img')",
-      'NOT IN (${sql.raw(CSAM_REPORT_LISTED_IMAGE_IDS_SQL)})',
-      "sharedFileHeldImageSql('img')",
+      "notCsamReportListedImageSql('img', options)",
+      "sharedFileHeldImageSql('img', options)",
     ])
       expect(held).toContain(leg);
     expect(body).not.toMatch(/'img\.(minor|acceptableMinor|poi)'/);
     expect(body).not.toMatch(
-      /heldImageKnownSql|heldImageSql|sharedFileHeldImageSql|CSAM_REPORT_LISTED_IMAGE_IDS_SQL/
+      /heldImageKnownSql|heldImageSql|sharedFileHeldImageSql|notCsamReportListedImageSql|CSAM_REPORT_LISTED_IMAGE_IDS_SQL/
     );
   });
 
@@ -102,7 +102,7 @@ describe('the gate and the label store take their legs from one definition', () 
     for (const name of ['labelStoreHeldSql', 'imagePredicateSql'])
       expect(slice(source, `function ${name}`, '\n}\n')).not.toMatch(KYSELY_LEG);
     expect(legs(source, 'labelStoreHeldSql')).toBe(
-      "...imageNotCsamHeld(), sql<SqlBool>`NOT ${sql.raw(ownerHeldImageSql('img'))}`, ...LABEL_STORE_EXCLUSIONS.map((name) => skillCheckExclusion(name)(eb)), minorSignalScan(eb), minorSignalLevel(eb), sql<SqlBool>`NOT ${sql.raw(heldPHashTwinSql('img'))}`, ...notHeldByPostOrOwner(),"
+      "...imageNotCsamHeld({ probe }), sql<SqlBool>`NOT ${sql.raw(ownerHeldImageSql('img'))}`, ...LABEL_STORE_EXCLUSIONS.map((name) => skillCheckExclusion(name)(eb, { probe })), minorSignalScan(eb), minorSignalLevel(eb), sql<SqlBool>`NOT ${sql.raw((probe ? heldPHashTwinProbeSql : heldPHashTwinSql)('img'))}`, ...notHeldByPostOrOwner(),"
     );
   });
 

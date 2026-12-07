@@ -17,6 +17,8 @@ const schema = z.object({
   imageId: z.coerce.number().int().positive(),
   nsfwLevel: z.coerce.number().refine((level) => VOTABLE_LEVELS.includes(level)),
   userId: z.coerce.number().int().positive(),
+  // Optional: a Knights build that does not send it still writes every level but a lift (`held`).
+  itemId: z.coerce.number().int().positive().optional(),
 });
 
 // Records `setNsfwLevelKono`, not `setNsfwLevel`, so a player vote is not counted as a moderator ruling
@@ -27,9 +29,9 @@ export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse)
 
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Invalid request' });
-  const { imageId, nsfwLevel, userId } = parsed.data;
+  const { imageId, nsfwLevel, userId, itemId } = parsed.data;
 
-  const result = await setImageNsfwLevelFromKnights({ id: imageId, nsfwLevel, userId });
+  const result = await setImageNsfwLevelFromKnights({ id: imageId, nsfwLevel, userId, itemId });
   if (!result.applied) {
     return res.status(200).json({
       imageId,

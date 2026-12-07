@@ -21,6 +21,21 @@ scripts touch it; its CI is `.github/workflows/feed-go.yml`.
 | --------------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | `FEED_GO_ADDR` (`:8080`)          | `GET /api/trpc/image.getImagesAsPostsInfinite`         | the procedure; only listens when `FEED_GO_FALLBACK_URL` is set                                                                                  |
 |                                   | `GET /api/trpc/model.getAll`                           | computed only with `FEED_GO_SERVE_MODEL_GETALL=true` (default off: proxied to the Node app as the `model-getall-off` fallback; DESIGN.md §15.8) |
+|                                   | `GET /api/trpc/homeBlock.getHomeBlock`                 | computed only with `FEED_GO_SERVE_HOME_BLOCK=true` (default off: proxied to the Node app as the `home-block-off` fallback); answers only the shared cache entry's hit for an ungated, shared block, never writes the cache, and hands everything else back under its own reason (DESIGN.md §21); a user's own shared Collection block only with `FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS=true` (default off, §21.5); a `featureFlag` block is handed back for every viewer (`home-block-gated`) |
+|                                   | `GET /api/trpc/placement.getRemixGalleryCardSummaries` | computed only with `FEED_GO_REMIX_GALLERY_SERVE_CARDS=true` (default off: proxied to the Node app as the `remix-gallery-cards-off` fallback); signed out and signed-in sessions (not moderators, API keys or banned sessions), the storylines flags read per viewer from Flipt; reads the replica and the shared caches, writes nothing (DESIGN.md §22) |
+|                                   | `GET /api/trpc/placement.getRemixGalleryVisibility`     | computed only with `FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY=true` (default off: proxied to the Node app as the `remix-gallery-visibility-off` fallback); the host's owner and a viewer with a pending submission are handed back (DESIGN.md §25) |
+|                                   | `GET /api/trpc/commentv3.getSection`                   | computed only with `FEED_GO_SERVE_COMMENT_SECTION=true` (default off: proxied to the Node app as the `comment-section-off` fallback); image and model sections for signed-in sessions (not moderators, API keys or banned sessions), the music flag read per viewer from Flipt; reads the replica and the shared caches, writes nothing (DESIGN.md §24) |
+|                                   | `GET /api/trpc/user.getCreator`                        | computed only with `FEED_GO_SERVE_USER_CREATOR=true` (default off: proxied to the Node app as the `user-creator-off` fallback); an id lookup by a signed-in session (not moderators, API keys or banned sessions), answered from the creator-card cache entry with the private Cache-Control; a username, a miss and every other entry state handed back; reads the cache cluster, writes nothing (DESIGN.md §26) |
+|                                   | `GET /api/trpc/model.getActiveSales`                   | computed only with `FEED_GO_SERVE_ACTIVE_SALES=true` (default off: proxied to the Node app as the `active-sales-off` fallback); a signed-in session (not API keys or banned sessions), answered from the sale-window cache and, for its misses, the replica with Node's lookup statement; an id that is not a positive int4 and every entry this port does not read as Node does handed back; writes nothing (DESIGN.md §28) |
+|                                   | `GET /api/trpc/storyline.getForPosts`                  | computed only with `FEED_GO_SERVE_STORYLINE_POSTS=true` (default off: proxied to the Node app as the `storyline-posts-off` fallback); a signed-in session (not moderators, API keys or banned sessions) with the `storylines` flag on; reads the replica with Node's statements and the viewer's hidden-preferences hash, writes nothing (DESIGN.md §29) |
+|                                   | `GET /api/trpc/placement.getStickerPlacementsAndCounts` | computed only with `FEED_GO_SERVE_STICKER_PLACEMENTS=true` (default off: proxied to the Node app as the `sticker-placements-off` fallback); a signed-in session (not moderators, API keys or banned sessions), the listing read on the replica with Node's statement and the kept-off check from the cosmetic cache and the replica; an image id past int4 and every value this port does not read as Node does handed back; writes nothing (DESIGN.md §30) |
+|                                   | `GET /api/trpc/tag.getVotableTags`                     | computed only with `FEED_GO_SERVE_VOTABLE_TAGS=true` (default off: proxied to the Node app as the `votable-tags-off` fallback); an image's tags for a signed-in session (not moderators, API keys or banned sessions), the music flag read per viewer from Flipt: the image's visibility statement and owner block check, the image-tags cache and, for a miss, the replica with Node's lookup statement, the viewer's votes; the model type, a `take` and every entry this port does not read as Node does handed back; writes nothing (DESIGN.md §31) |
+|                                   | `GET /api/trpc/user.getEngagedModelsByIds`             | computed only with `FEED_GO_SERVE_ENGAGED_MODELS=true` (default off: proxied to the Node app as the `engaged-models-off` fallback); a signed-in session (not API keys, banned or deleted sessions), answered from the replica with Node's two statements (the viewer's engagements and recommended reviews among the ids) with the private Cache-Control; an id that is not an int4 and an engagement type outside the enum handed back; writes nothing (DESIGN.md §33) |
+|                                   | `GET /api/trpc/modelVersion.donationGoal`              | computed only with `FEED_GO_SERVE_DONATION_GOAL=true` (default off: proxied to the Node app as the `donation-goal-off` fallback); a signed-in session that neither owns the version's model nor moderates (not API keys or banned sessions), answered from the public donation-goal cache and, for its misses, the replica with the cache's own lookup statements; behind a goal, the paid-access entry, the goal owner's settings and membership entry; every shape this port does not read as Node does handed back under its own reason; writes nothing (DESIGN.md §34) |
+|                                   | `GET /api/trpc/placement.getSpace`                     | computed only with `FEED_GO_SERVE_PLACEMENT_SPACE=true` (default off: proxied to the Node app as the `placement-space-off` fallback); a sticker space on an image, signed out and signed in (not API keys or banned sessions), while Flipt `placement-space-read-cache` is known off: the target, space rows and owner's subscriptions on the primary, the config, score and reserved count on the replica; every other surface or target, and every settings value this port does not write as Node does, handed back; writes nothing (DESIGN.md §32) |
+|                                   | `GET /api/trpc/user.checkNotifications`                | computed only with `FEED_GO_SERVE_CHECK_NOTIFICATIONS=true` (default off: proxied to the Node app as the `check-notifications-off` fallback); a signed-in session (not moderators, API keys or banned sessions), the `mystery-box` and `user-menu-v2` flags read per viewer from Flipt: the unread counts from the notification service (`POST /notifications/count` only, its own timeout and retry) and the menu's box, prize, placement and review counts from the replica with Node's statements, each degraded to zero as Node degrades it; an event's box and every answer this port does not read as Node does handed back; writes nothing (DESIGN.md §35) |
+|                                   | `GET /api/trpc/image.getGenerationData`                | computed only with `FEED_GO_SERVE_GENERATION_DATA=true` (default off: proxied to the Node app as the `generation-data-off` fallback); an image's generation data for a signed-in session (not moderators, API keys or banned sessions), the music flag read per viewer from Flipt: the image's visibility statement and owner block check, the image-resources cache, the generation fields and the model faces with Node's statements; on-site generations, ComfyUI meta (served instead with `FEED_GO_GENERATION_DATA_COMFY=true`, default off), an external source, recorded source images, songs, an image whose media Node withholds, a resources-cache miss (looked up on the replica instead with `FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP=true`, default off), a model served neutral and every meta value this port does not read as Node does handed back; writes nothing (DESIGN.md §36) |
+|                                   | `GET /api/trpc/model.getResourceSelect`                | computed only with `FEED_GO_RESOURCE_SELECT_SERVE=true` (default off: proxied to the Node app as the `resource-select-off` fallback); the `all`, `official` and `mine` tabs and lookups, signed out and signed in, the search call Node makes; the pinned first page served only with `FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN=true` (default off), from Node's 60 s record cache; the featured tab and the other recent tabs handed back (DESIGN.md §23) |
 |                                   | `GET /api/trpc/image.getInfinite`                      | computed only with `FEED_GO_SERVE_INFINITE=true` (default off: proxied to the Node app as the `infinite-off` fallback; DESIGN.md §14.8); a collection's Random sort only with `FEED_GO_INFINITE_SERVE_SORT_RANDOM=true` too (default off, §14.9) |
 |                                   | `GET /api/v1/models`, `GET /api/v1/models/{id}`        | mounted only with `FEED_GO_V1_FALLBACK_URL`; computed only with `FEED_GO_SERVE_V1_MODELS=true` (default off: proxied as `v1-models-off`; §16.8) |
 |                                   | `GET /api/v1/images`                                   | mounted only with `FEED_GO_V1_IMAGES_FALLBACK_URL`, its one fallback upstream; computed only with `FEED_GO_SERVE_V1_IMAGES=true` (default off: proxied as `v1-images-off`; §13.8); an `imageId` only with `FEED_GO_V1_IMAGES_SERVE_IMAGE_ID=true` too, a `modelId` without a version only with `FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY=true` too, `tags` / `baseModels` / `withTags=true` only with `FEED_GO_V1_IMAGES_SERVE_TAGS` / `FEED_GO_V1_IMAGES_SERVE_BASE_MODELS` / `FEED_GO_V1_IMAGES_SERVE_WITH_TAGS=true` too (§13.2.2) (each default off, §13.2.1; the model one reads its page per version of the model, so its cost is the page's, §13.2.1 Cost); a query key outside the schema is the `input-unknown-key` fallback unless `FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS=true` (default off: then ignored and kept in `nextPage`, v1-models' policy, §5.1); a repeated `tags` / `ids` / `baseModels` only with `FEED_GO_V1_IMAGES_SERVE_REPEATED_FILTERS=true`, `sort=Random` / `Recently Added` handed to the feed mapper only with `FEED_GO_V1_IMAGES_SERVE_UNMAPPED_SORTS=true`, and the schema's and the cursor's 400s only with `FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY` / `_INPUT_BOOL` / `_SORT` / `_BASE_MODELS` / `_CURSOR=true` (each default off, DESIGN.md §6.3) |
@@ -31,8 +46,10 @@ scripts touch it; its CI is `.github/workflows/feed-go.yml`.
 |                                   | `POST /internal/shadow/api/v1/images`                  | not mounted: Node's implementation is deleted (DESIGN.md §20.5); was the shadow comparison of the REST images endpoint, body and response headers (DESIGN.md §13) |
 |                                   | `POST /internal/shadow/image.getInfinite`              | shadow comparison of `image.getInfinite` (DESIGN.md §14); a sample with `"source": "ssr"` (a page prefetch) is counted in the `feed_go_ssr_shadow_*` families instead (§14.12) |
 |                                   | `POST /internal/serve/image.getInfinite`               | SSR serve: a page prefetch (the shadow sample's body) answered with the superjson envelope, or handed back with its reason; no switch here, the Node app's flag gates it: `FEED_GO_SERVE_INFINITE` off does not stop it (DESIGN.md §14.12) |
+|                                   | `POST /internal/serve/user.getCreator`                 | SSR serve: the model page's creator-card prefetch, signed-out pages included, answered from the creator-card entry with the superjson envelope, or handed back with its reason; computed only with `FEED_GO_USER_CREATOR_SERVE_SSR=true` (default off: `user-creator-ssr-off`), and the Node app's flag gates it too (DESIGN.md §26.5) |
+|                                   | `POST /internal/serve/hiddenPreferences.getHidden`     | SSR serve: the pages' hidden-preferences prefetch (signed out and in), answered from the viewer's hidden-preferences hash and the moderated-tags entry, or handed back with its reason; computed only with `FEED_GO_HIDDEN_PREFS_SERVE_SSR=true` (default off: `hidden-prefs-ssr-off`), and the Node app's flag gates it too (DESIGN.md §27) |
 |                                   | `POST /internal/shadow/model.getAll`                   | shadow comparison of `model.getAll` (DESIGN.md §15)                                                                                             |
-|                                   | `POST /internal/shadow/api/v1/models`, `…/models/id`   | shadow comparison of the REST model endpoints, body and response headers (DESIGN.md §16)                                                        |
+|                                   | `POST /internal/shadow/api/v1/models`, `…/models/id`   | shadow comparison of `GET /api/v1/models`, body and response headers (DESIGN.md §16); `[id]`'s (`…/models/id`) is not mounted: its Node implementation is deleted (§20.7)                                                        |
 |                                   | `GET /debug/pprof/…`                                   | `net/http/pprof`, only with `FEED_GO_PPROF=true` (default off; DESIGN.md §10.2)                                                                 |
 |                                   | `GET /debug/heapdump/latest[/goroutine]`               | the heap-threshold dump's last heap (or goroutine) profile, only with `FEED_GO_HEAP_DUMP=true` (default off; 404 until a dump; "Heap-threshold dump" below, DESIGN.md §10.2) |
 
@@ -62,6 +79,8 @@ whose ids the replica hydrates none of is the `feed-hydrate-empty` fallback unle
 `FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY=true` (default off): then the same replica is read once more after
 a 150 ms pause, and a second empty read is the empty page with the feed's cursor Node answers after its
 own rescue read (`feed_go_feed_hydrate_retry_total`: `rescued`, `still_empty`, `error`). With
+`FEED_GO_V1_IMAGES_SERVE_CRAWLERS=true` (default off) `GET /api/v1/images` makes the decision described
+next, where it changes only the private Cache-Control (DESIGN.md §6.2). With
 `FEED_GO_SERVE_CRAWLERS=true` (default off) the three tRPC feed routes decide a crawler user agent's
 verified-crawler header as the app does (the user agent, the client address, the crawlers' published
 ranges) and compute a verified crawler's answer, instead of handing it to the app
@@ -85,11 +104,30 @@ each behind its own default-off switch (`FEED_GO_V1_MODELS_ANSWER_METHOD`,
 `FEED_GO_V1_MODELS_ID_SERVE_METHODS`, `FEED_GO_V1_IMAGES_SERVE_METHODS`,
 `FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY`, `FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT`,
 `FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT`, `FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED`,
+`FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS` (a bodyless PUT, PATCH or DELETE as a GET), the images route's
+schema 400s per kind of issue (`FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER`, `_INPUT_USERNAME`,
+`_INPUT_PERIOD`, `_INPUT_TYPE`, `_INPUT_IDS`, `_TAGS`, `_DATE_CURSOR` for a cursor in the Date
+spelling, and `_INPUT_FRACTION` / `_INPUT_SPELLING`, which widen the number and ids answers to a
+decimal fraction and to Infinity, an exponent or a 0x / 0o / 0b literal, and `_INPUT_ROUTING`, which
+lets a query that also takes a routing check (a `userId` / `imageId` reading as 0, NaN included)
+carry the 400;
+`feed_go_v1_images_input_port_total`),
 `FEED_GO_TRPC_ANSWER_ORIGIN`, and image.getInfinite's 400 to a GET with no input,
-`FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE`; outcome `fixed_answer`; DESIGN.md §6.3), and the tRPC routes'
+`FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE`; outcome `fixed_answer`; DESIGN.md §6.3), image.getInfinite's
+tRPC batch of one call computed as that call and, served, written as the app writes a batch (anything
+else about it handed back as it came), `FEED_GO_INFINITE_SERVE_BATCH` (default off: the `input-envelope`
+fallback; DESIGN.md §14.13), and the tRPC routes'
 answer to a request the app certainly refuses, `FEED_GO_TRPC_ANSWER_MALFORMED` (the app's status and
 code, this service's message; a malformed envelope 400, as the app, but for a primitive `json`, which the
 app answers 500 (measured); DESIGN.md §6.3.1).
+`FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED` (default off) hands back, on every tRPC route, an input whose
+nested superjson `undefined` annotation lies over a value that is not null (the `input-envelope`
+fallback); off, a nested annotation is not applied and the value is read as it is
+(DESIGN.md §6.3.1).
+`FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS` (default off; needs the primary open) reads a
+`GET /api/v1/images` `username` the replica misses on the primary, as Node reads dbWrite next: a user
+there is the creator scope, none is the feed path's empty page and the legacy path's 404 `User not
+found`, instead of the `v1-username-miss` hand-back (DESIGN.md §6.3; `feed_go_v1_images_username_miss_total`).
 
 Every answer on the public routes carries `X-Feed-Go-Served`: `go` when this service computed it
 (or answered the error itself), `node` when it was proxied to the Node app, including the proxy's own 502. The browser's shadow compare (`src/utils/faro/shadowCompare.ts`) reads it, so a proxied answer,
@@ -206,11 +244,35 @@ filter that may name the viewer and file preferences not read here are handed ba
 `v1-models-signed-in-*` reasons (DESIGN.md §16.14). `FEED_GO_V1_MODELS_SERVE_OWN_USERNAME` (default off;
 needs `FEED_GO_V1_MODELS_SERVE_SIGNED_IN`) answers a viewer whose `username` filter is their own, with
 the addons' tag exclusions left out as Node leaves them out, instead of handing it back
-(`v1-models-signed-in-own-username`). `FEED_GO_V1_MODELS_SERVE_OAUTH_KEY` (default
+(`v1-models-signed-in-own-username`). `FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER` and `_SERVE_KEY_NONE`
+(default off) answer a list bearer that stands for no session, and a credential with no token, as the
+app does (DESIGN.md §16.12); `FEED_GO_V1_MODELS_SERVE_TAG_UNICODE` makes the `tag` filter's blocked-name
+test with JS's lowercasing. `FEED_GO_V1_MODELS_SERVE_OAUTH_KEY` (default
 off; needs `FEED_GO_V1_MODELS_SERVE_CREDENTIAL` and `FEED_GO_BEARER_KEY_MISS_FILL`) answers a list key
 the app never caches (an OAuth client's key, an `Access` token) with the signed-out body, its row read
 from the primary as the app reads it, instead of handing it back `bearer-key-uncacheable` (DESIGN.md
-§16.12, "OAuth keys"; class `uncacheable`). On `GET /api/v1/images`,
+§16.12, "OAuth keys"; class `uncacheable`). `FEED_GO_V1_MODELS_SERVE_OWN_LIST` (default off; needs
+`FEED_GO_V1_MODELS_SERVE_SIGNED_IN` and the app's `REST_SCOPE_ENFORCE` set) answers the caller's own
+`hidden`, `followed` and `favorites` lists for a session, a full-scope key and a scoped key, the scoped
+key's 401 following `REST_SCOPE_ENFORCE` as the app's does; a favorites request whose bookmark
+collection the app would create first is handed back `v1-models-own-list-favorites-missing`
+(DESIGN.md §16.16; `feed_go_v1_models_own_list_total`, whose `reason` label names each hand-back's
+fallback reason). `FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT` (default off; needs
+`FEED_GO_V1_MODELS_SERVE_OWN_LIST` and `FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED`) also answers a
+favorites list sorted Recently Added (the CollectionItem join, ordered and paged by the item id) instead
+of handing it back `v1-models-own-list-favorites-recently-added`. `FEED_GO_V1_MODELS_ANSWER_MALFORMED` and
+`FEED_GO_V1_MODELS_ANSWER_CURSOR` (default off) answer a list query the schema certainly refuses, and a
+cursor parseCursor certainly refuses, with the app's own 400 body, byte for byte, instead of handing
+them back (DESIGN.md §16.3). `FEED_GO_V1_MODELS_SERVE_FILTERS`,
+`_SERVE_AVAILABILITY` and `_SERVE_USER` (default off) compute the list's `hidePaid`, `onSale`,
+`checkpointType`, `fileFormats`, `modelVersionIds`, `rating`, `availability` and `user` filters as the app
+computes them instead of handing them back (DESIGN.md §16.3). `FEED_GO_V1_MODELS_SERVE_IDS_NUMBER` and
+`FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING` (default off) read an `ids` part spelled as Number() spells an
+int4 integer, and a `%` not followed by two hex digits, as the app reads them, and
+`FEED_GO_V1_MODELS_SERVE_QUERY_UTF8` (default off; needs `_SERVE_QUERY_ENCODING`) escaped bytes that are
+not UTF-8, each maximal invalid subpart one U+FFFD as URLSearchParams reads it; on `[id]`,
+`FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED` (default off) answers the not-found 404 for a model whose lag flag is set too, as the app does; `FEED_GO_V1_MODELS_ID_ANSWER_ID` (default off) reads the path segment as its schema does and answers a
+refused one with the app's own 400 body (DESIGN.md §16.3). On `GET /api/v1/images`,
 `FEED_GO_V1_IMAGES_SERVE_BEARER` answers an Authorization key, and `FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN`
 (default off; needs `FEED_GO_V1_IMAGES_SERVE_BEARER` and `FEED_GO_BEARER_AUTH`) a `?token=` sent with
 no Authorization header: a principal-cache hit is decided as the same key in the header, a provider
@@ -219,12 +281,25 @@ or service token is answered signed out, a miss is filled from the primary as th
 this service does not hold), a failed read and every other shape are handed back under a
 `v1-images-query-token-*` reason
 (DESIGN.md §13.8.1; `feed_go_v1_images_query_token_total` counts the classes).
+Three more images key ports, each default off and needing `FEED_GO_V1_IMAGES_SERVE_BEARER`:
+`FEED_GO_V1_IMAGES_SERVE_KEY_NONE` reads an Authorization header with no token part as no credential
+(the cookies decide, as Node's `resolveSession`), `FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE` (needs
+`REST_SCOPE_ENFORCE` mirrored from the app) answers a key short of MediaRead and AIServicesRead as
+`applySessionScope` does (signed out under `enforce`, the key's user with neither view otherwise), and
+`FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY` (needs `FEED_GO_BEARER_KEY_MISS_FILL`) reads a key the app never
+caches from the primary and decides it as any non-full key (DESIGN.md §13.8.1, "Key ports";
+`feed_go_v1_images_key_port_total`).
 `FEED_GO_V1_ANSWER_UNKNOWN_KEY` (default off; needs `FEED_GO_BEARER_AUTH`, and acts only with
 `FEED_GO_BEARER_KEY_MISS_FILL`) answers an API key the primary has no ApiKey row for on all three v1
 routes as Node does, with the signed-out body and the credentialed headers, instead of handing it back
 (`bearer-key-unknown`); a `?token=` sent with a session cookie is still handed back
 (`v1-unknown-key-cookie`, it may be the webhook token) (DESIGN.md §16.15;
-`feed_go_v1_unknown_key_total`). A list request
+`feed_go_v1_unknown_key_total`). `FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY` (default off; needs
+`FEED_GO_BEARER_AUTH` and `FEED_GO_SEARCH_SERVE_CREDENTIAL`, and acts only with
+`FEED_GO_BEARER_KEY_MISS_FILL`) does the same on `POST /api/search/*`: the signed-out search with the
+credentialed headers, or a blocked region's 451 with them with `FEED_GO_SEARCH_ANSWER_REGION_BLOCKED`,
+instead of `bearer-key-unknown`; a `?token=` stays `bearer-query-token` (DESIGN.md §16.15). A refused
+key's fallback log line carries `key_hash8`, the first 8 hex characters of its hash, never the key. A list request
 with a text `query` is answered from the search index the Node app reads (`SEARCH_HOST`,
 `SEARCH_API_KEY`, `MEILI_CALL_TIMEOUT_MS` capped at 2.5 s, the `MEILI_CIRCUIT_*` breaker settings)
 only with `FEED_GO_V1_MODELS_SERVE_QUERY` on (default off: `v1-models-query`; DESIGN.md §16.11); a
@@ -234,22 +309,23 @@ search the breaker or the 4-call cap rejects is handed back as `v1-models-query`
 outcome `not_found`; DESIGN.md §16.8). A `GET /api/v1/models/{id}` request with an `Origin` is
 answered here, with the app's block-app CORS decision (`BLOCK_ALLOWED_ORIGINS`, the OauthClient
 allowed origins, `APPS_DOMAIN`, `APP_ASSISTANT_PREVIEW_DOMAIN`), only with
-`FEED_GO_V1_MODELS_SERVE_ORIGIN` on (default off: `v1-models-origin`; DESIGN.md §16.8). Credentialed
+`FEED_GO_V1_MODELS_SERVE_ORIGIN` on (default off: `v1-models-origin`; DESIGN.md §16.8); a CORS
+preflight (`OPTIONS`) with an `Origin` that decision does not accept gets the preflight's 200 only with
+`FEED_GO_V1_MODELS_ID_SERVE_ORIGIN_PREFLIGHT` on too (default off: `method`). Credentialed
 requests reach this service only once the deployment's routing sends them here: the bypass that
 sends them to the Node app is narrowed to the list path (not removed) when `[id]` serves them. The
 REST endpoint's shadow also needs
 `NEXT_PUBLIC_IMAGE_LOCATION` (the same edge URL prefix the Node app publishes); it builds
 `metadata.nextPage` as the production Node app does (`https://<host>`).
 
-The site search's serve-side parity replay (`POST /api/search/*`, under
-`FEED_GO_SERVE_PARITY_SAMPLE_RATE`) counts a replay whose only difference is a count over the same
-hits as `membership`. With `FEED_GO_SEARCH_PARITY_FACET_COUNTS=true` (default off) such a replay is
-`facet_counts` instead only when every index the request read moved between a read of its
-`updatedAt` just before the served backend call and one after Node's answer (the search backend's own
-host, read with `FEED_GO_SEARCH_METADATA_API_KEY` when set, else the search key; a key without the
-backend's `indexes.get` action counts `result="forbidden"`; `feed_go_search_parity_index_reads_total`, `feed_go_search_parity_churn_total`); a
-failed read, an index that did not move, a zero-hit query, a facet search, and a facet value or count
-on one side only stay `membership` (DESIGN.md §18.6).
+The site search's serve-side parity replay and shadow are deleted with its Node implementation
+(DESIGN.md §20.3): `site-search` is not in `ParityEndpoints`, `/internal/shadow/api/search` is not
+mounted, and `FEED_GO_SEARCH_PARITY_FACET_COUNTS` and `FEED_GO_SEARCH_METADATA_API_KEY` are read by
+nothing (a deployment that still sets them starts as before).
+
+The Node app counts every serve-side parity replay (it carries `X-Feed-Go-Parity-Replay`) in
+`civitai_app_api_route_requests_total` with `parity_replay="true"`, so a read of direct traffic to
+Node filters `parity_replay="false"` (its tRPC procedure and caller metrics skip replays entirely).
 
 Every `feed_go_*` series carries `feed_endpoint` (`as-posts` | `v1-images` | `infinite` |
 `model-getall` | `v1-models` | `v1-models-id` | `model-associated`), so parity and CPU per call read per endpoint (DESIGN.md §10, §13, §14, §15). The Node
@@ -291,7 +367,18 @@ behind `FEED_GO_GETALL_NULL_PARITY` (default off: a null reads as an absent key;
 `FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY` (default off: the `input-poiOnly` / `input-minorOnly`
 fallbacks; DESIGN.md §15.2.21), and a signed-in request with no `browsingLevel` is read at the
 viewer's saved level only behind `FEED_GO_GETALL_SERVE_LEVEL_ABSENT` (default off: the
-`model-level-absent` fallback; DESIGN.md §15.2.22). `image.getInfinite`'s
+`model-level-absent` fallback; DESIGN.md §15.2.22). The price range (`priceMin` / `priceMax`) is
+computed only behind `FEED_GO_GETALL_SERVE_PRICE` (default off: the `input-priceMin` /
+`input-priceMax` fallbacks; DESIGN.md §15.2.23), and the Download Available filter (`downloadable`)
+only behind `FEED_GO_GETALL_SERVE_INPUT_DOWNLOADABLE` (default off: the `input-downloadable`
+fallback; DESIGN.md §15.2.25). A creator's name query, a creator name only the primary has, and an
+API key with no ApiKey row are each answered only behind their own switch
+(`FEED_GO_GETALL_SERVE_INPUT_CREATOR_QUERY`, `FEED_GO_GETALL_SERVE_USERNAME_MISS`,
+`FEED_GO_GETALL_ANSWER_UNKNOWN_KEY`; default off: the `input-query`, `model-username-miss` and
+`bearer-key-unknown` fallbacks; DESIGN.md §15.2.26–§15.2.28). A `pending` page's showcase images are read with
+the app's review-hold rule only behind `FEED_GO_GETALL_SERVE_PENDING_HELD` (default off). With it off,
+`FEED_GO_GETALL_HANDBACK_PENDING_HELD` (default off) hands back a page that the rule changes
+(`model-getall-pending-held`; DESIGN.md §15.2.24). `image.getInfinite`'s
 `publishedOnly` input is computed only behind `FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY` (default
 off: the `input-publishedOnly` fallback; DESIGN.md §14.2.1), and its `postIds` input only behind `FEED_GO_INFINITE_SERVE_INPUT_POST_IDS`
 (default off: the `input-postIds` fallback; DESIGN.md §14.2.2), and its `hubId` input (a
@@ -307,7 +394,16 @@ main feed carrying them while no turf event can be running only behind
 keys outside its schema production sends (`deleted`, `id`, `imageIds`, `includeMeta`, `nsfw`; any other
 still falls back), are computed only behind `FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED`,
 `_SCHEDULED`, `_JUMP_TO`, `_INCLUDE_BASE_MODEL`, `_HIDDEN`, `_IMAGE_ID` and `_UNKNOWN_KEY` (each default
-off: the `input-<key>` / `input-unknown-key` fallback; DESIGN.md §14.2.7). On the model page's carousel
+off: the `input-<key>` / `input-unknown-key` fallback; DESIGN.md §14.2.7). A `nextCursor` key (outside
+the schema) is read as absent only behind `FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR` (default off: the
+`input-unknown-key` fallback), and `withTags` computed only behind
+`FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS` (default off: the `input-withTags` fallback; DESIGN.md §14.2.8).
+The `accept_types` and `deletedUser` keys (outside the schema, sent by a client outside this repo) are
+read as absent only behind `FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS` (default off: the
+`input-unknown-key` fallback; DESIGN.md §14.2.9).
+A JSON null is read as the schema reads it (its 400 where refused) only behind
+`FEED_GO_INFINITE_NULL_PARITY` (default off: a null reads as an absent key; DESIGN.md §14.2.10).
+On the model page's carousel
 (`prioritizedUserIds` with a `modelVersionId`) a version-showcase miss that is a bust's debounce marker
 or a lag-flagged version is decided as the app's lookup decides it (the flagged version on the primary)
 only behind `FEED_GO_INFINITE_SERVE_SHOWCASE_MISS` (default off: the `prioritized-showcase-miss`

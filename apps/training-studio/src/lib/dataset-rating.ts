@@ -43,4 +43,6 @@ export type DatasetRatingCount =
       unrated: number;
       /** Mature or not by blob id: the v2 verdict alone, never a level or why. */
       verdicts: Record<string, boolean>;
+      /** The upload rating (X-NSFW-Level) by blob id, which counted the `unrated` images. */
+      levels: Record<string, string>;
     };

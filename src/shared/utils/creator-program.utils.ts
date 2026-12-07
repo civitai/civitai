@@ -1,5 +1,6 @@
 import {
   CAP_DEFINITIONS,
+  MIN_BANK_AMOUNT,
   MIN_CAP,
   type CapDefinition,
 } from '~/shared/constants/creator-program.constants';
@@ -60,6 +61,14 @@ export function getBankableBreakdown({
   };
 }
 
+/**
+ * The smallest deposit allowed when at most `max` can be banked. Below `MIN_BANK_AMOUNT` the only
+ * deposit allowed is the whole remainder, so the last of a cap or bankable amount can still go in.
+ */
+export function getMinBankAmount(max: number) {
+  return Math.min(MIN_BANK_AMOUNT, max);
+}
+
 /** The bank card's limits, derived once so the Max button and the meter cannot disagree. */
 export function getBankCardLimits({
   accountBalances,
@@ -77,14 +86,19 @@ export function getBankCardLimits({
   hasActiveMembership: boolean;
 }) {
   const capRemaining = cap ? cap - bankedThisMonth : 0;
+  // A deposit draws on one account, so Max is bounded by that account alone.
+  const maxBankable = getBankableBreakdown({
+    balance: selectedBalance,
+    bankableRemaining: bankableRemaining ?? Infinity,
+    capRemaining,
+  }).bankableNow;
 
   return {
-    // A deposit draws on one account, so Max is bounded by that account alone.
-    maxBankable: getBankableBreakdown({
-      balance: selectedBalance,
-      bankableRemaining: bankableRemaining ?? Infinity,
-      capRemaining,
-    }).bankableNow,
+    maxBankable,
+    // From the limits the server checks, not the balance: a balance under the minimum can't bank.
+    minBankable: getMinBankAmount(
+      Math.max(0, Math.min(capRemaining, bankableRemaining ?? Infinity))
+    ),
     meterBalance: accountBalances.reduce((sum, balance) => sum + balance, 0),
     meterCapRemaining: hasActiveMembership && cap ? capRemaining : null,
   };

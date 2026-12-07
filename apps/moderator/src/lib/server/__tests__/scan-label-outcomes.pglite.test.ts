@@ -80,6 +80,7 @@ beforeEach(async () => {
   await pg.exec(migration('20261230140000_scan_label_csam_hold'));
   await pg.exec(migration('20261231170000_scan_label_school_nsfw_reason'));
   await pg.exec(migration('20271208120000_scan_label_claim_released'));
+  await pg.exec(migration('20271231210600_scan_label_claim_release_reason'));
   await pg.exec(migration('20260626120000_add_user_roles_and_oauth_access'));
   await pg.exec(migration('20260630140000_add_role_table'));
   await pg.exec(`INSERT INTO "Role" ("id") VALUES ('moderator:scan-labels')`);
@@ -421,6 +422,21 @@ describe('csam-realistic votes', () => {
     await castAs(it1, 11, CSAM);
     expect((await pg.query(`SELECT 1 FROM "ScanLabelClaim"`)).rows).toEqual([]);
     expect(await castAs(it1, 12, MINOR_SEXUAL)).toEqual({ ok: false, reason: 'not-open' });
+  });
+
+  // A skip is counted from the claim it released: a hold must not erase another moderator's skip.
+  it('keeps another moderator’s released claim, so their skip still counts', async () => {
+    const it1 = await seedItem(IMAGE);
+    await pg.query(
+      `INSERT INTO "ScanLabelClaim" ("itemId", "userId", "expiresAt", "releasedAt", "releaseReason")
+       VALUES ($1, 11, $2, NULL, NULL), ($1, 12, $2, NULL, NULL), ($1, 13, $3, $3, 'skip')`,
+      [it1, at('2026-10-13T11:00:00Z'), at('2026-10-13T09:00:00Z')]
+    );
+    await castAs(it1, 11, CSAM);
+    const { rows } = await pg.query<{ userId: number; releaseReason: string | null }>(
+      `SELECT "userId", "releaseReason" FROM "ScanLabelClaim" ORDER BY "userId"`
+    );
+    expect(rows).toEqual([{ userId: 13, releaseReason: 'skip' }]);
   });
 
   it('records a failed hold and retries it on the next sweep', async () => {

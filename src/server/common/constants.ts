@@ -332,7 +332,7 @@ export const constants = {
     maxImageFileSize: 50 * 1024 ** 2, // 50MB
     maxVideoFileSize: 750 * 1024 ** 2, // 750MB
     maxVideoDimension: 3840,
-    maxVideoDurationSeconds: 245,
+    maxVideoDurationSeconds: 900,
   },
   bounties: {
     engagementTypes: ['active', 'favorite', 'tracking', 'supporter', 'awarded'],
@@ -402,10 +402,16 @@ export const constants = {
   profile: {
     coverImageAspectRatio: 1 / 4,
     mobileCoverImageAspectRatio: 1 / 4,
+    // A phone-width 4:1 strip is under 100px tall; the redesign crops the cover's sides instead.
+    redesignMobileCoverImageAspectRatio: 1 / 2,
     coverImageHeight: 400,
     coverImageWidth: 1600,
     // The desktop profile sidebar (ProfileLayout2's w-[320px]).
     sidebarWidth: 320,
+    // Its background art's height, and the redesign's avatar size and top offset (without a hat).
+    sidebarArtHeight: 240,
+    sidebarAvatarSize: 170,
+    sidebarAvatarTop: 16,
     showcaseItemsLimit: 32,
     bioMaxLength: 400,
     messageMaxLength: 1200,
@@ -594,7 +600,6 @@ export const maxOrchestratorImageFileSize = 24 * 1024 ** 2; // 24MB
 export const maxImageFileSize = 50 * 1024 ** 2; // 50MB
 export const maxVideoFileSize = 64 * 1024 ** 2; // 64MB
 export const maxVideoDimension = 3840;
-export const maxVideoDurationSeconds = 245;
 
 export const ORCHESTRATOR_HOSTNAME_PATTERN = 'orchestration[a-z0-9-]*\\.civitai\\.com';
 
@@ -647,7 +652,7 @@ export const MAX_MANUAL_RESOURCES_PER_IMAGE = 10;
 export const MAX_MANUAL_CHECKPOINTS_PER_IMAGE = 3;
 export const CAROUSEL_LIMIT = 20;
 export const DEFAULT_EDGE_IMAGE_WIDTH = 450;
-export const MAX_ANIMATION_DURATION_SECONDS = 30;
+export const MAX_ANIMATION_DURATION_SECONDS = 60;
 export const MAX_POST_IMAGES_WIDTH = 800;
 
 export const CYBERTIP_CONTACT_EMAIL = 'compliance@civitai.com';

@@ -3,7 +3,7 @@ import { mainAppBase } from '../main-app-base';
 import { KNIGHTS_NSFW_LEVEL_QUESTION } from '@civitai/shared/new-order';
 import { type ApplyOutcome, type ConsensusApplication } from './queue.service';
 
-const SKIP_REASONS = ['missing', 'blocked', 'locked'] as const;
+const SKIP_REASONS = ['missing', 'blocked', 'locked', 'held'] as const;
 
 /** Writes through the main app so its caches and side effects run. Outcome semantics: see `ApplyOutcome`. */
 export async function applyConsensusToMainApp(
@@ -22,6 +22,7 @@ export async function applyConsensusToMainApp(
       imageId: application.imageId,
       nsfwLevel: Number(application.value),
       userId: application.actorId,
+      itemId: application.itemId,
     }),
     signal: AbortSignal.timeout(8000),
   });

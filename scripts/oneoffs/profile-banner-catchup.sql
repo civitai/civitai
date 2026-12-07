@@ -45,14 +45,17 @@
 -- NULL, not emptiness, picks the branch, as in August; '' sfwMessage hides green's banner.
 --
 -- ============================================================================
--- PENDING DECISIONS (product owner). Neither is decided; this file does not settle them.
+-- WHO IS CONVERTED. Items 1 and 2 are product calls tracked outside this repo; what follows is
+-- what the file does, not what was approved. Confirm both there before applying.
 -- ============================================================================
--- 1. Creators who DELETED their August announcement now show their banner again, so this file
---    recreates it for them; the same holds for one past its endsAt. Pending: whether those are
---    recreated or excluded; nothing here records who deleted what. A creator with ANY announcement
---    a moderator disabled (creators cannot set "disabled", creator-announcement.service.ts) is excluded outright: a catch-up must not route around a moderation action.
--- 2. HTML banners stay SKIPPED, by the same predicate. Pending.
--- Dropping the UserProfile message columns (tracked privately) waits for both decisions.
+-- 1. Creators who DELETED their August announcement, or whose announcement is past its endsAt,
+--    show their banner again, so this file recreates it for them; nothing here records who
+--    deleted what. A creator with ANY announcement a moderator disabled (creators cannot set
+--    "disabled", creator-announcement.service.ts) is excluded outright: a catch-up must not
+--    route around a moderation action.
+-- 2. HTML banners are SKIPPED, by the predicate below.
+-- Apply this file before the UserProfile message/sfwMessage columns are dropped: it reads them,
+-- and a banner it has not converted is lost with them.
 --
 -- HTML predicate, copied from August with its warnings: it over-matches on purpose, and do NOT
 -- use a backslash-b word boundary (Postgres reads it as a backspace, so the pattern silently

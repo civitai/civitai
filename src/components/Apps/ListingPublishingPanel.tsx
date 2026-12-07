@@ -305,6 +305,7 @@ export function ListingPublishingPanel({
       <ListingVisibilityModal
         target={visibilityOpen ? { id: appListingId, slug } : null}
         status={status}
+        kind={kind}
         currentVisibility={visibility}
         available={visibilityAvailable}
         onClose={() => setVisibilityOpen(false)}

@@ -53,7 +53,7 @@ function renderRequirement(req: Requirement, noun: string): { title: string; con
         content: (
           <Text size="sm" c="dimmed">
             You have {req.activeCount} of {req.limit} running or scheduled. How many can run at once
-            depends on membership: {describeActiveLimitsByTier()}.
+            depends on membership: {describeActiveLimitsByTier(req.limitsByTier)}.
           </Text>
         ),
       };

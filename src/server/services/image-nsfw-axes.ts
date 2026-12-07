@@ -92,6 +92,32 @@ const storedHighWater = Prisma.raw(
     .join(' ')} END`
 );
 
+const KEEP_MODERATOR = Prisma.sql`WHEN "nsfwAxes" & ${Prisma.raw(
+  String(MODERATOR_BIT)
+)} <> 0 THEN "nsfwAxes"`;
+
+/** Packed axes; sexual high-water = max(stored, new sexual level). */
+function scanAxesValue(axes: RatingAxes): Prisma.Sql {
+  const rated = packNsfwAxes({
+    sexual: axes.sexual,
+    violence: axes.violence,
+    language: null,
+    sexualHighWater: null,
+    moderator: false,
+  });
+  return Prisma.sql`${rated}::int | (1 << (${Prisma.raw(String(HW))} + GREATEST(${
+    axes.sexual
+  }::int, ${storedHighWater})))`;
+}
+
+/**
+ * The new `"nsfwAxes"` value for the shadow rater's own UPDATE: rules 1 and 3 of `nsfwAxesScanSet`.
+ * It has no workflow rule, because "scanJobs" names the main scan's workflow, not this one.
+ */
+export function nsfwAxesShadowValue(axes: RatingAxes): Prisma.Sql {
+  return Prisma.sql`CASE ${KEEP_MODERATOR} ELSE ${scanAxesValue(axes)} END`;
+}
+
 /**
  * The `"nsfwAxes"` SET term for a scan's verdict UPDATE on "Image"; Prisma.empty while the flag is
  * off, so the verdict SQL is then exactly what it is without axes.
@@ -115,20 +141,11 @@ export async function nsfwAxesScanSet({
   try {
     if (!(await isFlipt(FLIPT_FEATURE_FLAGS.IMAGE_AXIS_SHADOW_WRITE, String(imageId))))
       return Prisma.empty;
-    const rated = packNsfwAxes({
-      sexual: axes.sexual,
-      violence: axes.violence,
-      language: null,
-      sexualHighWater: null,
-      moderator: false,
-    });
     return Prisma.sql`,
       "nsfwAxes" = CASE
-        WHEN "nsfwAxes" & ${Prisma.raw(String(MODERATOR_BIT))} <> 0 THEN "nsfwAxes"
+        ${KEEP_MODERATOR}
         WHEN "scanJobs"->>'workflowId' = ${workflowId}
-          THEN ${rated}::int | (1 << (${Prisma.raw(String(HW))} + GREATEST(${
-      axes.sexual
-    }::int, ${storedHighWater})))
+          THEN ${scanAxesValue(axes)}
         ELSE "nsfwAxes"
       END`;
   } catch (error) {
@@ -168,7 +185,7 @@ export async function writeWithNsfwAxes(
   }
 }
 
-function logAxesFailure(imageId: number, workflowId: string, error: unknown) {
+export function logAxesFailure(imageId: number, workflowId: string, error: unknown) {
   logToAxiom(
     {
       name: 'image-nsfw-axes',

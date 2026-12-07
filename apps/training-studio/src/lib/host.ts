@@ -81,7 +81,8 @@ export interface HostContext {
     /** The host's membership-plans page, linked from the membership explanations (`hostLink` URL
      *  semantics). Absent => the explanation renders without a link. */
     pricingUrl?: string;
-    /** The host's support ticket portal, offered on a run held for review past the raise threshold.
+    /** The host's support ticket portal, offered on a run held for review past the raise threshold
+     *  and on a started run whose trainer has stayed silent past a normal start-up.
      *  Always opens in a new tab: it leaves for the external ticket portal. Absent => the panel
      *  asks for a ticket without a link. */
     supportUrl?: string;

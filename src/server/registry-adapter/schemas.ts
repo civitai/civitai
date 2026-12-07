@@ -89,6 +89,69 @@ export const ENTITY_SCHEMA_DOCUMENTS: ReadonlyArray<Record<string, unknown>> = [
       reads: { type: 'string', description: 'URN of the schema whose entities it answers about' },
       endpoint: { type: 'string', format: 'uri' },
       parameters: { type: 'object', additionalProperties: { type: 'string' } },
+      auth: {
+        type: 'object',
+        description:
+          'How a caller authenticates, machine-readable. Absent: not declared (read the description). The description stays the authority on per-operation detail.',
+        required: ['required'],
+        properties: {
+          required: {
+            type: 'boolean',
+            description:
+              'Whether every call needs a credential. False: a call without one is answered (as an anonymous caller).',
+          },
+          scheme: {
+            type: 'string',
+            examples: ['bearer'],
+            description: 'How a token is sent: bearer is `Authorization: Bearer <token>`.',
+          },
+          tokens: {
+            type: 'array',
+            items: { type: 'string' },
+            uniqueItems: true,
+            examples: [['app-block', 'oauth', 'api-key']],
+            description:
+              'The kinds of credential the service accepts: app-block (an App Block token), oauth (a Civitai OAuth access token), api-key (a Civitai API key). Each is sent under scheme.',
+          },
+          scopes: {
+            type: 'array',
+            items: { type: 'string' },
+            uniqueItems: true,
+            description:
+              'Scopes a scoped token (an App Block token or OAuth access token) must carry for any call; an operation may need more, as the description says. Where tokens includes api-key, a Full Access API key stands in for them.',
+          },
+        },
+      },
+      api: {
+        type: 'object',
+        description: "The version of the service's API.",
+        required: ['version'],
+        properties: {
+          version: {
+            type: 'string',
+            examples: ['v1'],
+            description: 'The API version the endpoint serves, as its path names it.',
+          },
+        },
+      },
+      health: {
+        type: 'object',
+        description:
+          'An unauthenticated health route of the service. Absent when it has none a caller can reach.',
+        required: ['url'],
+        properties: {
+          url: {
+            type: 'string',
+            format: 'uri',
+            description: 'Absolute https URL; answers 200 while the service is up.',
+          },
+        },
+      },
+      app: {
+        type: 'string',
+        description:
+          "URN of the app that provides this service, for a service an app registers. Absent on the platform's own services.",
+      },
     },
   },
 ];
@@ -151,6 +214,11 @@ export const STORE_LISTING_SCHEMA_DOCUMENT: Record<string, unknown> = {
           rating: { enum: ['pg', 'pg13', 'r', 'x', 'xxx'] },
           caption: { ...nullableString, description: 'Screenshot only' },
           coverUrl: { type: 'string', description: 'Screenshot only: its rendition as a cover' },
+          videoUrl: {
+            type: 'string',
+            description:
+              'A video cover only: its playable rendition, `url` being its still. Absent for an image',
+          },
         },
       },
     },

@@ -1,13 +1,15 @@
-import { Button, Center, Group, Paper, SimpleGrid, Stack, Text } from '@mantine/core';
-import { IconHanger, IconPlus } from '@tabler/icons-react';
+import { Button, Center, Group, Paper, Stack, Text } from '@mantine/core';
+import { IconHanger, IconPlus, IconX } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { dialogStore } from '~/components/Dialog/dialogStore';
+import { EventItemGrid } from '~/components/Events/ScoredEvent/EventItemCard';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import type { MyHat } from '~/components/Events/ScoredEvent/MyHatCard';
 import { MyHatCard } from '~/components/Events/ScoredEvent/MyHatCard';
 import PlaceHatModal from '~/components/Events/ScoredEvent/PlaceHatModal';
 import { ShowcaseHatButton } from '~/components/Events/ScoredEvent/ShowcaseHatPicker';
+import { useRemoveHats } from '~/components/Events/ScoredEvent/useRemoveHats';
 import { minutesUntilMovable } from '~/components/Events/ScoredEvent/scored-event.utils';
 import { MysteryBoxCard } from '~/components/MysteryBox/MysteryBoxCard';
 import { useEventMysteryBoxes } from '~/components/MysteryBox/useEventMysteryBoxes';
@@ -55,6 +57,8 @@ export function MyEventHats({
     });
   const minutesLeft = (hat: MyHat) =>
     minutesUntilMovable(hat.moveCooldownLeftMs, now.getTime() - fetchedAt);
+  const { confirmRemove, confirmRemoveAll } = useRemoveHats(event);
+  const placedCount = hats.filter((h) => h.placedOn).length;
   const idleHat =
     !ended && hats.every((h) => !h.placedOn) ? hats.find((h) => minutesLeft(h) === 0) : undefined;
 
@@ -74,7 +78,22 @@ export function MyEventHats({
           </>
         }
       >
-        {!ended && <ShowcaseHatButton event={event} color={teamColor} />}
+        {(placedCount > 0 || !ended) && (
+          <Group gap="xs">
+            {placedCount > 0 && (
+              <Button
+                variant="default"
+                size="xs"
+                leftSection={<IconX size={14} />}
+                onClick={() => confirmRemoveAll(placedCount)}
+                data-testid="remove-all-hats"
+              >
+                Remove all hats
+              </Button>
+            )}
+            {!ended && <ShowcaseHatButton event={event} color={teamColor} />}
+          </Group>
+        )}
       </EventSectionHeading>
 
       {idleHat && (
@@ -107,12 +126,9 @@ export function MyEventHats({
         <MysteryBoxCard key={box.boxDefinitionId} source={{ event }} view={box} color={teamColor} />
       ))}
 
-      {/* Equal rows, so the "Get another hat" card is a hat card's size even alone on its row. */}
-      <SimpleGrid
-        cols={{ base: 2, md: 3, lg: 4 }}
-        spacing="md"
-        style={{ gridAutoRows: '1fr', '--event-decoration-allowance': HAT_ROOM } as CSSProperties}
-        data-testid="my-hats-grid"
+      <EventItemGrid
+        testId="my-hats-grid"
+        style={{ '--event-decoration-allowance': HAT_ROOM } as CSSProperties}
       >
         {hats.slice(0, shown).map((hat) => (
           <MyHatCard
@@ -121,6 +137,7 @@ export function MyEventHats({
             color={teamColor}
             minutesLeft={minutesLeft(hat)}
             onPlace={() => openPicker(hat)}
+            onRemove={() => confirmRemove(hat)}
           />
         ))}
         {!ended && (
@@ -143,7 +160,7 @@ export function MyEventHats({
             )}
           </a>
         )}
-      </SimpleGrid>
+      </EventItemGrid>
       {hats.length > shown && (
         <Center>
           <Button variant="subtle" size="sm" onClick={() => setShown((n) => n + HATS_PAGE_SIZE)}>

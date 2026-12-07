@@ -18,7 +18,7 @@
 // whatever flush happens next, and on tab-hide via sendBeacon.
 import { generateToken } from '~/utils/string-helpers';
 import { enqueueTrackEvent, flushTrackEvents } from '~/components/TrackView/trackEventBuffer';
-import { IMPRESSION_ENTITIES_MAX, IMPRESSION_SURFACES } from '~/server/schema/track.schema';
+import { IMPRESSION_ENTITIES_MAX, IMPRESSION_SURFACES } from '~/shared/constants/track.constants';
 import type {
   ImpressionEntityType,
   ImpressionSurface,

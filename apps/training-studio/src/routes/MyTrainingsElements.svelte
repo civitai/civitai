@@ -315,7 +315,7 @@
                 <td class="whitespace-nowrap">
                   <span class="font-mono text-xs text-dark-2">{r.base}</span>
                 </td>
-                <td><RunStateBadge state={r.state} /></td>
+                <td><RunStateBadge state={r.state} waiting={r.waiting} /></td>
                 <td class="max-w-[32ch] whitespace-normal font-mono text-xs text-dark-2">
                   {#if r.state === 'training'}
                     {r.progressPct > 0 ? `${r.progressPct}% · ` : ''}{r.progress}
@@ -335,7 +335,6 @@
   {:else}
     <div class="grid grid-cols-[repeat(auto-fill,minmax(232px,1fr))] gap-4">
       {#each visibleRows as r (r.workflowId ?? r.name)}
-        {@const badge = RUN_STATE_BADGE[r.state]}
         <civitai-media-card
           class="group [--civitai-media-card-ratio:4/5] has-[a:focus-visible]:outline-2 has-[a:focus-visible]:outline-offset-2 has-[a:focus-visible]:outline-primary"
         >
@@ -353,12 +352,7 @@
             <div slot="media" class="size-full overflow-hidden">{@render cardCover(r)}</div>
           {/if}
 
-          <span
-            slot="top-start"
-            class="pointer-events-none inline-flex h-[26px] items-center gap-1.5 rounded-full bg-black/55 px-2.5 text-xs font-bold text-white backdrop-blur-sm"
-          >
-            <span class="size-1.5 rounded-full {badge.dot}"></span>{badge.label}
-          </span>
+          <span slot="top-start" class="pointer-events-none"><RunStateBadge state={r.state} waiting={r.waiting} /></span>
 
           {#if r.workflowId}
             <civitai-menu
@@ -409,15 +403,17 @@
               </div>
             {/if}
             {#if r.state === 'training'}
-              <civitai-progress
-                class="mt-1"
-                aria-label="Training progress"
-                size="sm"
-                color="warning"
-                value={r.progressPct}
-                max={100}
-                indeterminate={r.progressPct <= 0}
-              ></civitai-progress>
+              {#if !r.waiting}
+                <civitai-progress
+                  class="mt-1"
+                  aria-label="Training progress"
+                  size="sm"
+                  color="warning"
+                  value={r.progressPct}
+                  max={100}
+                  indeterminate={r.progressPct <= 0}
+                ></civitai-progress>
+              {/if}
               <div class="font-mono text-[11px] text-white/80">{r.progress}</div>
             {/if}
             {#if remixingId === r.workflowId}

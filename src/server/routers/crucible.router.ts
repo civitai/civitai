@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import {
   cancelCrucibleHandler,
   removeCrucibleEntryHandler,
@@ -72,6 +73,7 @@ import {
   protectedProcedure,
   publicProcedure,
   router,
+  refuseImpersonatedMoney,
 } from '~/server/trpc';
 
 export const crucibleRouter = router({
@@ -114,6 +116,7 @@ export const crucibleRouter = router({
     .query(getJudgeEligibilityHandler),
 
   create: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .use(isFlagProtected('crucible'))
     .input(createCrucibleInputSchema)
     .mutation(createCrucibleHandler),
@@ -129,42 +132,44 @@ export const crucibleRouter = router({
     .query(checkEntryEligibilityHandler),
 
   submitEntry: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .use(isFlagProtected('crucible'))
     .input(submitEntrySchema)
     .mutation(submitEntryHandler),
 
   getJudgingPair: guardedProcedure
     .use(isFlagProtected('crucible'))
-    .use(rateLimit({ limit: 120, period: 60 }))
+    .use(rateLimit(usageLimits('crucibles.judging-reads')))
     .input(getJudgingPairSchema)
     .query(getJudgingPairHandler),
 
   getJudgingProgress: guardedProcedure
     .use(isFlagProtected('crucible'))
-    .use(rateLimit({ limit: 120, period: 60 }))
+    .use(rateLimit(usageLimits('crucibles.judging-reads')))
     .input(getJudgingProgressSchema)
     .query(getJudgingProgressHandler),
 
   // protectedProcedure: a read on the feed, so a muted user must not get FORBIDDEN here.
   getJudgingStatuses: protectedProcedure
     .use(isFlagProtected('crucible'))
-    .use(rateLimit({ limit: 60, period: 60 }))
+    .use(rateLimit(usageLimits('crucibles.judging-statuses')))
     .input(getJudgingStatusesSchema)
     .query(getJudgingStatusesHandler),
 
   submitVote: guardedProcedure
     .use(isFlagProtected('crucible'))
-    .use(rateLimit({ limit: 60, period: 60 }))
+    .use(rateLimit(usageLimits('crucibles.judging-actions')))
     .input(submitVoteSchema)
     .mutation(submitVoteHandler),
 
   dismissJudgingPair: guardedProcedure
     .use(isFlagProtected('crucible'))
-    .use(rateLimit({ limit: 60, period: 60 }))
+    .use(rateLimit(usageLimits('crucibles.judging-actions')))
     .input(dismissJudgingPairSchema)
     .mutation(dismissJudgingPairHandler),
 
   cancel: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .use(isFlagProtected('crucible'))
     .input(cancelCrucibleSchema)
     .mutation(cancelCrucibleHandler),
@@ -185,11 +190,13 @@ export const crucibleRouter = router({
     .mutation(ownerRemoveCrucibleEntryHandler),
 
   withdrawEntry: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .use(isFlagProtected('crucible'))
     .input(withdrawCrucibleEntrySchema)
     .mutation(withdrawCrucibleEntryHandler),
 
   update: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .use(isFlagProtected('crucible'))
     .input(updateCrucibleSchema)
     .mutation(updateCrucibleHandler),

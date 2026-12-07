@@ -9,6 +9,7 @@ import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import { NsfwLevel } from '~/server/common/enums';
 import type * as ImageUrlOwnership from '~/server/services/image-url-ownership';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 const mockLogToAxiom = loggingMock.logToAxiom;
 
@@ -132,6 +133,7 @@ await pg.exec(`
   );
 `);
 await pg.exec(imageUseTablesSql);
+await applyCsamReportListing((sql) => pg.exec(sql));
 
 /** Stores `image` and answers each statement: the DELETE on PGlite, the report read from `reports`. */
 const storeImage = async (
@@ -202,7 +204,9 @@ const row = (id: number, url: string) => ({ id, url, postId: null, nsfwLevel: 1,
 
 beforeEach(async () => {
   vi.clearAllMocks();
-  await pg.exec(`TRUNCATE "Image", "JobQueue", "CsamQueueSetAside", "CsamReport"`);
+  await pg.exec(
+    `TRUNCATE "Image", "JobQueue", "CsamQueueSetAside", "CsamReport", "CsamReportListedImage"`
+  );
   vi.stubGlobal('fetch', mockFetch);
   mockFetch.mockResolvedValue({ ok: true, status: 202 } as any);
   setEnv({

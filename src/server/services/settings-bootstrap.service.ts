@@ -2,6 +2,7 @@ import type { IncomingMessage } from 'http';
 import { siteCookieHeader, siteCookieJar } from '@civitai/auth';
 import { getUserContentSettings } from '~/server/services/user.service';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
+import { pageRenderAuthContext } from '~/server/auth/page-render-auth-context';
 import { getTosMeta } from '~/server/services/content.service';
 import { getCurrentAnnouncements } from '~/server/services/announcement.service';
 import { getNavBanners } from '~/server/services/nav-banner.service';
@@ -275,14 +276,24 @@ const TIMED_OUT = Symbol('settings bootstrap timed out');
  * cached under different keys that went stale independently.
  *
  * No base URL rejects, as the fetch to `undefined/...` did: the render degrades.
+ *
+ * Parsed once per base URL rather than once per render; a failed parse is not kept.
  */
+let parsedBootstrapHost: { baseUrl: string | undefined; host: string } | undefined;
 function bootstrapHost(): string {
   const baseUrl = process.env.NEXTAUTH_URL_INTERNAL ?? clientEnv.NEXT_PUBLIC_BASE_URL;
+  // Not `parsedBootstrapHost?.baseUrl === baseUrl`: with no base URL and nothing parsed yet, that
+  // compares `undefined` with `undefined`.
+  if (parsedBootstrapHost && parsedBootstrapHost.baseUrl === baseUrl)
+    return parsedBootstrapHost.host;
+  let host: string;
   try {
-    return new URL(SETTINGS_BOOTSTRAP_PATH, baseUrl).host;
+    host = new URL(SETTINGS_BOOTSTRAP_PATH, baseUrl).host;
   } catch {
     throw new Error('settings bootstrap has no usable base URL');
   }
+  parsedBootstrapHost = { baseUrl, host };
+  return host;
 }
 
 type BootstrapSourceRequest = IncomingMessage & { cookies?: Partial<Record<string, string>> };
@@ -337,6 +348,16 @@ export function settingsBootstrapRequest(
 }
 
 /**
+ * The bootstrap request for a page render: `settingsBootstrapRequest` with the page-render context, so
+ * the API half of the preview gate does not judge the render by the bootstrap's `/api/` URL
+ * (`pageRenderAuthContext`). The page-data endpoints are real API requests and keep
+ * `settingsBootstrapRequest`.
+ */
+function settingsBootstrapRenderRequest(request: BootstrapSourceRequest): AuthArgs['req'] {
+  return settingsBootstrapRequest(request, { context: pageRenderAuthContext() });
+}
+
+/**
  * The bootstrap for a page that is being server-rendered, with no HTTP request to ourselves.
  *
  * It answers exactly what `_app`'s old `fetch` of `SETTINGS_BOOTSTRAP_PATH` at the internal
@@ -364,7 +385,7 @@ export async function resolveSettingsBootstrapForRender(
 ): Promise<unknown> {
   // Every other request field the bootstrap reads is the page's own, unchanged: `fetch`
   // forwarded `authorization` and `cookie` as-is.
-  const req = settingsBootstrapRequest(request);
+  const req = settingsBootstrapRenderRequest(request);
   const res = {
     getHeader: () => undefined,
     setHeader: () => undefined,

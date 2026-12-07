@@ -1,12 +1,17 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import {
   getMyTreeFarmMilestones,
+  getTreeFarmGoal,
+  MILESTONE_TARGETS_KEY,
   openReachedRungs,
   participationAvailableQuery,
+  setTreeFarmMilestoneTarget,
   TREE_FARM_CLAIM_END,
   TREE_FARM_MILESTONES,
+  validTargets,
 } from '~/server/events/tree-farm/boards.service';
 import {
   cosmeticQueryPasses,
@@ -14,7 +19,9 @@ import {
   isCosmeticWindowOpen,
 } from '~/server/services/cosmetic.service';
 import {
+  TREE_FARM_2026_ENDS_AT as ENDS_AT,
   TREE_FARM_2026_EVENT as EVENT,
+  TREE_FARM_2026_MILESTONE_KEY,
   TREE_FARM_2026_STARTS_AT as START,
 } from '~/shared/constants/treefarm2026.constants';
 
@@ -40,13 +47,15 @@ const SCHEMA = `
     "placerId" int NOT NULL, status text NOT NULL, data jsonb NOT NULL, "createdAt" timestamp(3) NOT NULL
   );
   CREATE TABLE "Cosmetic" (
-    id int PRIMARY KEY, name text NOT NULL, source text NOT NULL, data jsonb NOT NULL DEFAULT '{}',
+    id int PRIMARY KEY, name text NOT NULL, type text NOT NULL DEFAULT 'Badge',
+    source text NOT NULL, data jsonb NOT NULL DEFAULT '{}',
     "availableStart" timestamp(3), "availableEnd" timestamp(3), "availableQuery" text
   );
   CREATE TABLE "UserCosmetic" (
     "userId" int NOT NULL, "cosmeticId" int NOT NULL, "claimKey" text NOT NULL DEFAULT 'claimed',
     PRIMARY KEY ("userId", "cosmeticId", "claimKey")
   );
+  CREATE TABLE "KeyValue" (key text PRIMARY KEY, value jsonb NOT NULL);
 `;
 
 const AFTER_START = new Date(START.getTime() + 60 * 60 * 1000);
@@ -54,6 +63,26 @@ const PARTICIPANT = 1;
 const BYSTANDER = 2;
 const [FIRST, SECOND, THIRD] = TREE_FARM_MILESTONES;
 const idOf = (index: number) => 1000 + index;
+// Distinctive numbers, so a leaked one is found by searching the serialized payload.
+const AT = [50, 177, 433, 1999, 2777, 5333, 7919, 9431];
+const TARGETS = Object.fromEntries(TREE_FARM_MILESTONES.map((rung, i) => [rung.id, AT[i]]));
+const setTargets = (value: Record<string, unknown>) =>
+  h.pg.query(
+    `INSERT INTO "KeyValue" (key, value) VALUES ($1, $2)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+    [MILESTONE_TARGETS_KEY, JSON.stringify(value)]
+  );
+const storedTargets = async () =>
+  (
+    await h.pg.query<{ value: Record<string, number> }>(
+      `SELECT value FROM "KeyValue" WHERE key = $1`,
+      [MILESTONE_TARGETS_KEY]
+    )
+  ).rows[0]?.value ?? null;
+const shipped = (treesShipped: number | null) =>
+  redisMock.redis.get.mockResolvedValue(
+    treesShipped === null ? null : JSON.stringify({ treesShipped, updatedAt: new Date() })
+  );
 
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
 
@@ -68,7 +97,7 @@ const cosmetic = (row: {
   id: number;
   name: string;
   source?: string;
-  event?: string;
+  milestone?: string;
   start?: Date | null;
   end?: Date | null;
 }) =>
@@ -79,7 +108,7 @@ const cosmetic = (row: {
       row.id,
       row.name,
       row.source ?? 'Claim',
-      JSON.stringify({ event: row.event ?? EVENT }),
+      JSON.stringify({ [TREE_FARM_2026_MILESTONE_KEY]: row.milestone ?? EVENT }),
       row.start ?? null,
       row.end ?? null,
     ]
@@ -104,12 +133,15 @@ beforeEach(async () => {
     root.$queryRawUnsafe.mockImplementation(((...args: never[]) =>
       (h.prisma.$queryRawUnsafe as (...a: never[]) => unknown)(...args)) as never);
   }
-  dbMock.dbRead.userCosmetic.findMany.mockImplementation(((args: never) =>
-    h.prisma.userCosmetic.findMany(args)) as never);
+  for (const root of [dbMock.dbRead, dbMock.dbWrite])
+    root.userCosmetic.findMany.mockImplementation(((args: never) =>
+      h.prisma.userCosmetic.findMany(args)) as never);
   dbMock.dbRead.cosmetic.findUnique.mockImplementation(((args: never) =>
     h.prisma.cosmetic.findUnique(args)) as never);
 
-  await h.pg.exec(`TRUNCATE "User", "EventTree", "Placement", "Cosmetic", "UserCosmetic"`);
+  await h.pg.exec(
+    `TRUNCATE "User", "EventTree", "Placement", "Cosmetic", "UserCosmetic", "KeyValue"`
+  );
   await h.pg.exec(`INSERT INTO "User" (id) VALUES (${PARTICIPANT}), (${BYSTANDER})`);
   await h.pg.query(
     `INSERT INTO "EventTree" (id, event, status, "imageId", "shippedAt") VALUES (1, $1, 'shipped', 501, $2)`,
@@ -124,14 +156,29 @@ beforeEach(async () => {
     await cosmetic({ id: idOf(index), name: rung.cosmeticName });
 });
 
+describe('validTargets', () => {
+  it('drops a target not above the one before, and every target after an unset one', () => {
+    expect(validTargets([50, 150, 400])).toEqual([50, 150, 400]);
+    expect(validTargets([50, 40, 400])).toEqual([50, null, null]);
+    expect(validTargets([50, undefined, 400])).toEqual([50, null, null]);
+    expect(validTargets([50, 150.5, '400'])).toEqual([50, null, null]);
+  });
+  it('skips, rather than stops at, an opened rung with no valid target', () => {
+    expect(validTargets([50, undefined, 400], [true, true, false])).toEqual([50, null, 400]);
+    expect(validTargets([50, undefined, 400], [true, false, false])).toEqual([50, null, null]);
+  });
+});
+
 describe('openReachedRungs', () => {
-  it('opens nothing below the first threshold', async () => {
-    expect(await openReachedRungs(FIRST.at - 1, AFTER_START)).toEqual([]);
+  it('opens nothing below the first target, which defaults to 50 with no row', async () => {
+    expect(await openReachedRungs(49, AFTER_START)).toEqual([]);
     expect((await rungRow(idOf(0))).availableStart).toBeNull();
+    expect(await openReachedRungs(50, AFTER_START)).toEqual([idOf(0)]);
   });
 
   it('opens exactly the rungs reached, claimable until the claim end, with the participation check', async () => {
-    expect(await openReachedRungs(SECOND.at, AFTER_START)).toEqual([idOf(0), idOf(1)]);
+    await setTargets(TARGETS);
+    expect(await openReachedRungs(AT[1], AFTER_START)).toEqual([idOf(0), idOf(1)]);
     const opened = await rungRow(idOf(0));
     expect(opened.availableStart).not.toBeNull();
     expect(opened.availableEnd).toEqual(TREE_FARM_CLAIM_END);
@@ -142,43 +189,227 @@ describe('openReachedRungs', () => {
 
   // The brake: a rung closed by hand (availableEnd moved to the past) must stay closed.
   it('never reopens a rung closed by hand', async () => {
-    await openReachedRungs(FIRST.at, AFTER_START);
+    await setTargets(TARGETS);
+    await openReachedRungs(AT[0], AFTER_START);
     const closedAt = new Date(Date.now() - 60_000);
     await h.pg.query(`UPDATE "Cosmetic" SET "availableEnd" = $2 WHERE id = $1`, [
       idOf(0),
       closedAt,
     ]);
 
-    expect(await openReachedRungs(THIRD.at, AFTER_START)).toEqual([idOf(1), idOf(2)]);
+    expect(await openReachedRungs(AT[2], AFTER_START)).toEqual([idOf(1), idOf(2)]);
     expect((await rungRow(idOf(0))).availableEnd).toEqual(closedAt);
   });
 
-  it('skips a rung whose name matches two cosmetics, and ignores other sources and events', async () => {
+  // The end-of-event job is to remove an eventOnly cosmetic at ENDS_AT; a claim after that must be impossible.
+  it('closes an eventOnly rung at the event end and every other rung at the claim end', async () => {
+    await setTargets(TARGETS);
+    await h.pg.query(
+      `UPDATE "Cosmetic" SET data = data || '{"eventOnly": true}' WHERE id = ANY($1::int[])`,
+      [[idOf(0), idOf(2)]]
+    );
+    await openReachedRungs(AT[1], AFTER_START);
+    expect((await rungRow(idOf(0))).availableEnd).toEqual(ENDS_AT);
+    expect((await rungRow(idOf(1))).availableEnd).toEqual(TREE_FARM_CLAIM_END);
+
+    // The page shows each card's own date, including the date the next rung will close at, which
+    // is the one opening stamps, not whatever the unopened row holds.
+    await h.pg.query(`UPDATE "Cosmetic" SET "availableEnd" = $2 WHERE id = $1`, [
+      idOf(2),
+      TREE_FARM_CLAIM_END,
+    ]);
+    const goal = await getTreeFarmGoal();
+    expect(goal.milestones.map((m) => m.claimsCloseAt)).toEqual([
+      ENDS_AT,
+      TREE_FARM_CLAIM_END,
+      ENDS_AT,
+    ]);
+  });
+
+  // Rungs open in order: a rung whose target is unset, or not above the one before, stops the ladder.
+  it('stops at a rung with no target, and at a target not above the previous one', async () => {
+    await setTargets({ [FIRST.id]: 50, [THIRD.id]: 433 });
+    expect(await openReachedRungs(10_000, AFTER_START)).toEqual([idOf(0)]);
+    await setTargets({ [FIRST.id]: 50, [SECOND.id]: 40, [THIRD.id]: 433 });
+    expect(await openReachedRungs(10_000, AFTER_START)).toEqual([]);
+    expect((await rungRow(idOf(2))).availableStart).toBeNull();
+  });
+
+  it('opens nothing past a rung whose name matches two cosmetics, and ignores other sources and events', async () => {
+    await setTargets(TARGETS);
     await cosmetic({ id: 2000, name: FIRST.cosmeticName });
     await cosmetic({ id: 2001, name: SECOND.cosmeticName, source: 'Purchase' });
-    await cosmetic({ id: 2002, name: SECOND.cosmeticName, event: 'some-other-event' });
+    await cosmetic({ id: 2002, name: SECOND.cosmeticName, milestone: 'some-other-event' });
 
-    expect(await openReachedRungs(SECOND.at, AFTER_START)).toEqual([idOf(1)]);
-    for (const id of [idOf(0), 2000, 2001, 2002])
+    expect(await openReachedRungs(AT[1], AFTER_START)).toEqual([]);
+    for (const id of [idOf(0), idOf(1), 2000, 2001, 2002])
       expect((await rungRow(id)).availableStart).toBeNull();
   });
 });
 
+// Decision (2026-12-01, civitai/civitai#11208; widened 2026-12-04, docs/features/holiday-tree-farm.md
+// "Community goal milestones"): players see the next milestone in full, and later rungs by id, name
+// and cosmetic type only. A later rung's target or cosmetic id (which its claim link carries) in a
+// response is the failure, not a cosmetic one; do not widen these reads further.
+describe('only the next milestone leaves the server in full', () => {
+  const hidden = TREE_FARM_MILESTONES.slice(2);
+  const hiddenTargets = AT.slice(2, TREE_FARM_MILESTONES.length);
+
+  it('getGoal and getMyMilestones carry the opened rung and the next one; later rungs by name only', async () => {
+    await setTargets(TARGETS);
+    const [third, fourth, retyped, missing] = hidden;
+    await h.pg.query(`UPDATE "Cosmetic" SET type = 'ProfileBackground' WHERE name = $1`, [
+      retyped.cosmeticName,
+    ]);
+    // A rung whose cosmetic row is missing still shows by name, with no type.
+    await h.pg.query(`DELETE FROM "Cosmetic" WHERE name = $1`, [missing.cosmeticName]);
+    shipped(60);
+    await openReachedRungs(60, AFTER_START);
+
+    const goal = await getTreeFarmGoal();
+    expect(goal.milestones.map((m) => [m.id, m.at, m.reached])).toEqual([
+      [FIRST.id, AT[0], true],
+      [SECOND.id, AT[1], false],
+    ]);
+    expect(goal.lockedMilestones).toEqual([
+      { id: third.id, name: third.cosmeticName, type: 'Badge' },
+      { id: fourth.id, name: fourth.cosmeticName, type: 'Badge' },
+      { id: retyped.id, name: retyped.cosmeticName, type: 'ProfileBackground' },
+      { id: missing.id, name: missing.cosmeticName, type: null },
+    ]);
+    const mine = await getMyTreeFarmMilestones(PARTICIPANT);
+    expect(mine.map((m) => m.id)).toEqual([FIRST.id, SECOND.id]);
+
+    const full = JSON.stringify({ milestones: goal.milestones, mine });
+    for (const rung of hidden) {
+      expect(full).not.toContain(`"${rung.id}"`);
+      expect(full).not.toContain(rung.cosmeticName);
+    }
+    const payload = JSON.stringify({ goal, mine });
+    for (const at of hiddenTargets) expect(payload).not.toContain(String(at));
+    for (const index of hidden.keys()) expect(payload).not.toContain(String(idOf(index + 2)));
+  });
+
+  // A start set by hand for later is not an unlock: the rung after it stays hidden.
+  it('treats a rung scheduled for later as not yet open', async () => {
+    await setTargets(TARGETS);
+    await h.pg.query(`UPDATE "Cosmetic" SET "availableStart" = $2 WHERE id = $1`, [
+      idOf(0),
+      // Later than both clocks: the job's `now` (AFTER_START) and the reads' real one.
+      new Date(Math.max(Date.now(), AFTER_START.getTime()) + 86_400_000),
+    ]);
+    const goal = await getTreeFarmGoal();
+    expect(goal.milestones.map((m) => [m.id, m.reached])).toEqual([[FIRST.id, false]]);
+    expect(await openReachedRungs(10_000, AFTER_START)).toEqual([]);
+  });
+
+  it('shows the next rung with no target until one is set', async () => {
+    shipped(60);
+    await openReachedRungs(60, AFTER_START);
+    const goal = await getTreeFarmGoal();
+    expect(goal.milestones.map((m) => [m.id, m.at])).toEqual([
+      [FIRST.id, 50],
+      [SECOND.id, null],
+    ]);
+  });
+});
+
+describe('setTreeFarmMilestoneTarget', () => {
+  const set = (
+    rung: (typeof TREE_FARM_MILESTONES)[number]['id'],
+    at: number,
+    allowImmediateOpen?: boolean
+  ) => setTreeFarmMilestoneTarget({ rung, at, allowImmediateOpen, moderatorId: 9 });
+
+  // 60 trees shipped in Postgres; the board's Redis copy is set per test.
+  beforeEach(async () => {
+    await h.pg.query(
+      `INSERT INTO "EventTree" (id, event, status, "imageId", "shippedAt")
+       SELECT g, $1, 'shipped', NULL, $2 FROM generate_series(2, 60) g`,
+      [EVENT, AFTER_START]
+    );
+    shipped(60);
+    await openReachedRungs(60, AFTER_START);
+  });
+
+  it('sets the next rung, keeps the others, and answers with the revealed rungs only', async () => {
+    const goal = await set(SECOND.id, 180);
+    expect(await storedTargets()).toEqual({ [SECOND.id]: 180 });
+    expect(goal.milestones.map((m) => [m.id, m.at])).toEqual([
+      [FIRST.id, 50],
+      [SECOND.id, 180],
+    ]);
+    await set(SECOND.id, 200);
+    expect(await storedTargets()).toEqual({ [SECOND.id]: 200 });
+  });
+
+  // A rung opened by hand with no target must not jam the ladder: the next rung can still be set.
+  it('sets the rung after one opened by hand without a target', async () => {
+    await h.pg.query(`UPDATE "Cosmetic" SET "availableStart" = now() WHERE id = $1`, [idOf(1)]);
+    await set(THIRD.id, 433);
+    expect(await openReachedRungs(433, AFTER_START)).toEqual([idOf(2)]);
+  });
+
+  // A row written by hand as something other than an object would swallow every later set.
+  it('replaces a targets row that is not an object', async () => {
+    await setTargets([FIRST.id, 50] as never);
+    await set(SECOND.id, 180);
+    expect(await storedTargets()).toEqual({ [SECOND.id]: 180 });
+  });
+
+  it('refuses an opened rung, a rung past the next one, and a target not above the previous', async () => {
+    await expect(set(FIRST.id, 70)).rejects.toThrow(/Only the next milestone/);
+    await expect(set(THIRD.id, 500)).rejects.toThrow(/Only the next milestone/);
+    await expect(set(SECOND.id, 50)).rejects.toThrow(/above the previous/);
+    expect(await storedTargets()).toBeNull();
+  });
+
+  it('refuses a target already reached unless told to open it, judged on the live count', async () => {
+    await expect(set(SECOND.id, 60)).rejects.toThrow(/allowImmediateOpen/);
+    // The board's copy lags (10 trees); the job opens on the live count (60), so the guard must too.
+    shipped(10);
+    await expect(set(SECOND.id, 55)).rejects.toThrow(/allowImmediateOpen/);
+    expect(await storedTargets()).toBeNull();
+
+    await set(SECOND.id, 60, true);
+    expect(await openReachedRungs(60, AFTER_START)).toEqual([idOf(1)]);
+  });
+});
+
 describe('getMyTreeFarmMilestones', () => {
+  it('reads ownership from the primary: a claim the replica has not seen still says claimed', async () => {
+    await openReachedRungs(50, AFTER_START);
+    await h.pg.query(`INSERT INTO "UserCosmetic" ("userId", "cosmeticId") VALUES ($1, $2)`, [
+      PARTICIPANT,
+      idOf(0),
+    ]);
+    dbMock.dbRead.userCosmetic.findMany.mockResolvedValue([] as never);
+
+    const mine = await getMyTreeFarmMilestones(PARTICIPANT);
+    expect(mine[0].reason).toBe('claimed');
+  });
+
   it('says claimable only for an open rung and a participant, and claimed once owned', async () => {
-    await openReachedRungs(FIRST.at, AFTER_START);
+    await openReachedRungs(50, AFTER_START);
     await h.pg.query(`INSERT INTO "UserCosmetic" ("userId", "cosmeticId") VALUES ($1, $2)`, [
       BYSTANDER,
       idOf(0),
     ]);
 
     const mine = await getMyTreeFarmMilestones(PARTICIPANT);
-    expect(mine[0]).toEqual({ id: FIRST.id, cosmeticId: idOf(0), claimed: false, claimable: true });
+    expect(mine[0]).toEqual({
+      id: FIRST.id,
+      cosmeticId: idOf(0),
+      claimed: false,
+      claimable: true,
+      reason: 'claimable',
+    });
     expect(mine[1]).toEqual({
       id: SECOND.id,
       cosmeticId: idOf(1),
       claimed: false,
       claimable: false,
+      reason: 'locked',
     });
 
     const theirs = await getMyTreeFarmMilestones(BYSTANDER);
@@ -187,24 +418,43 @@ describe('getMyTreeFarmMilestones', () => {
       cosmeticId: idOf(0),
       claimed: true,
       claimable: false,
+      reason: 'claimed',
     });
+  });
+
+  it('says locked for every rung while none has opened', async () => {
+    await openReachedRungs(0, AFTER_START);
+    const mine = await getMyTreeFarmMilestones(PARTICIPANT);
+    expect(mine.length).toBeGreaterThan(0);
+    expect(mine.map((m) => m.reason)).toEqual(mine.map(() => 'locked'));
+  });
+
+  it('says closed once the claim window has passed', async () => {
+    await openReachedRungs(50, AFTER_START);
+    await h.pg.query(
+      `UPDATE "Cosmetic" SET "availableEnd" = now() - interval '1 minute' WHERE id = $1`,
+      [idOf(0)]
+    );
+    expect((await getMyTreeFarmMilestones(PARTICIPANT))[0].reason).toBe('closed');
   });
 
   // The claim runs the text stored on the cosmetic, not today's code: the page must answer the same.
   it("answers from the rung's stored query", async () => {
-    await openReachedRungs(FIRST.at, AFTER_START);
+    await openReachedRungs(50, AFTER_START);
     await h.pg.query(
       `UPDATE "Cosmetic" SET "availableQuery" = 'SELECT false AS available' WHERE id = $1`,
       [idOf(0)]
     );
-    expect((await getMyTreeFarmMilestones(PARTICIPANT))[0].claimable).toBe(false);
+    const [rung] = await getMyTreeFarmMilestones(PARTICIPANT);
+    expect(rung.claimable).toBe(false);
+    expect(rung.reason).toBe('not-eligible');
   });
 });
 
 // The claim itself (user.claimCosmetic's check) on an opened rung, and the page agreeing with it.
 describe('isCosmeticAvailable on an opened rung', () => {
   it('lets a participant claim and refuses a bystander', async () => {
-    await openReachedRungs(FIRST.at, AFTER_START);
+    await openReachedRungs(50, AFTER_START);
     expect(await isCosmeticAvailable(idOf(0), PARTICIPANT)).toBe(true);
     expect(await isCosmeticAvailable(idOf(0), BYSTANDER)).toBe(false);
     const [page] = await getMyTreeFarmMilestones(PARTICIPANT);

@@ -38,12 +38,14 @@ type ModelRow struct {
 	Poi                   bool
 	Nsfw                  bool
 	NsfwLevel             int
-	Status                string
-	Mode                  *string
-	Availability          string
-	Meta                  map[string]any
-	UserID                int
-	CursorID              *string
+	// ModelNsfwLevel is the model's own level (the face reads it); NsfwLevel is the metric copy.
+	ModelNsfwLevel int
+	Status         string
+	Mode           *string
+	Availability   string
+	Meta           map[string]any
+	UserID         int
+	CursorID       *string
 }
 
 // queryRows runs sql and collects every row as a column-name map (pgx's Values: an unregistered
@@ -98,6 +100,7 @@ func modelRowFrom(m map[string]any) (ModelRow, error) {
 	r.Poi, _ = m["poi"].(bool)
 	r.Nsfw, _ = m["nsfw"].(bool)
 	r.NsfwLevel, _ = intOf(m["nsfwLevel"])
+	r.ModelNsfwLevel, _ = intOf(m["modelNsfwLevel"])
 	r.Status = enumText(m["status"])
 	if s := enumText(m["mode"]); s != "" {
 		r.Mode = &s
@@ -105,8 +108,22 @@ func modelRowFrom(m map[string]any) (ModelRow, error) {
 	r.Availability = enumText(m["availability"])
 	r.Meta = jsonObject(m["meta"])
 	r.UserID, _ = intOf(m["userId"])
-	r.CursorID = strPtr(m["cursorId"])
+	r.CursorID = cursorIDOf(m["cursorId"])
 	return r, nil
+}
+
+// cursorIDOf reads the `cursorId` column: a CONCAT's text for a multi-field sort, or, for Recently
+// Added, the bare int column `ci."id"`, kept as its decimal text (nextCursorValue writes it back as a
+// number). NULL, or any other type, is no cursor.
+func cursorIDOf(v any) *string {
+	if s := strPtr(v); s != nil {
+		return s
+	}
+	if n := intPtr(v); n != nil {
+		s := strconv.Itoa(*n)
+		return &s
+	}
+	return nil
 }
 
 // intOf reads an integer column or cached number (hydrate.Int; a string is not a number here).

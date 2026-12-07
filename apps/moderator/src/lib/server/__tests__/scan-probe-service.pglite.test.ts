@@ -8,6 +8,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { freshPglite } from '../../../test/pglite';
 import { executableSchemaSql, pgliteDialect } from './abuse-detection-pglite.harness';
 import { INQUISITOR_IMAGE_SCHEMA } from '../knights/__tests__/inquisitor-schema';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * The probe's submit path against real tables: the main database's "Image" (cut to the columns the
@@ -80,12 +81,13 @@ const PROBE_DDL = executableSchemaSql(
 
 // The tables the eligibility read and the relabel exclusion touch: the shared withhold rule's, plus
 // the report tables that exclusion reads.
-const MAIN_DDL = `${INQUISITOR_IMAGE_SCHEMA}
+const MAIN_DDL =
+  `${INQUISITOR_IMAGE_SCHEMA}
 ALTER TABLE "CsamReport" ALTER COLUMN images SET DEFAULT '[]';
 CREATE TABLE "Report" (id int PRIMARY KEY, reason text NOT NULL, status text, details jsonb, "userId" int);
 CREATE TABLE "ImageReport" ("reportId" int NOT NULL, "imageId" int NOT NULL);
 CREATE TABLE "UserReport" ("reportId" int NOT NULL, "userId" int NOT NULL);
-`;
+` + csamReportListingSql();
 
 let mainPg: PGlite;
 let probePg: PGlite;
@@ -101,7 +103,9 @@ beforeAll(async () => {
 }, 60_000);
 
 beforeEach(async () => {
-  await mainPg.exec('TRUNCATE "Image", "Report", "ImageReport", "UserReport", "CsamReport"');
+  await mainPg.exec(
+    'TRUNCATE "Image", "Report", "ImageReport", "UserReport", "CsamReport", "CsamReportListedImage"'
+  );
   await probePg.exec('TRUNCATE image_scan_probe_run RESTART IDENTITY');
   h.submits = [];
   h.nextIds = [];

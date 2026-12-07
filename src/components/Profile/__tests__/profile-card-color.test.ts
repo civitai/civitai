@@ -4,7 +4,9 @@ import {
   profileBarBackground,
   profileCardBackground,
   profileCardInk,
+  profilePageCardBackground,
   suggestedCardColor,
+  themePanel,
 } from '~/components/Profile/profile-card-color';
 
 const solid = (r: number, g: number, b: number) => {
@@ -29,6 +31,23 @@ describe('profileCardBackground', () => {
     expect(profileCardBackground('#112233', 60)).toBe('#11223399');
     expect(profileCardBackground('#112233', null)).toBe('#112233cc');
     expect(profileCardBackground(null, 70)).toBeUndefined();
+  });
+});
+
+// Opacity works on the theme's own colour, with no colour picked (#9693).
+describe('profilePageCardBackground', () => {
+  it("paints the theme's panel colour at the opacity when no colour is picked", () => {
+    expect(profilePageCardBackground(null, 70, false, 'dark')).toBe(`${themePanel.dark}b3`);
+    expect(profilePageCardBackground(null, 70, false, 'light')).toBe(`${themePanel.light}b3`);
+  });
+
+  it('gives a page background theme-coloured panels, and leaves the theme alone otherwise', () => {
+    expect(profilePageCardBackground(null, null, true, 'dark')).toBe(`${themePanel.dark}cc`);
+    expect(profilePageCardBackground(null, null, false, 'dark')).toBeUndefined();
+  });
+
+  it('uses a picked colour over the theme', () => {
+    expect(profilePageCardBackground('#112233', 60, true, 'dark')).toBe('#11223399');
   });
 });
 

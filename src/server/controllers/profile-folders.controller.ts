@@ -1,4 +1,5 @@
 import { credentialViews } from '~/server/services/oauth/enforce-token-scope';
+import { relatedPostsBrowsingLevel } from '~/server/utils/browsing-level';
 import type { Context, ProtectedContext } from '~/server/createContext';
 import type {
   CreateFolderInput,
@@ -7,10 +8,10 @@ import type {
   GetProfileFolderInput,
   GetProfileFoldersInput,
   SetFolderRowsInput,
-  SetItemShowcaseInput,
+  SetFolderShowcaseInput,
 } from '~/server/schema/profile-folders.schema';
 import { createFolder } from '~/server/services/collection.service';
-import { setItemShowcase } from '~/server/services/profile-folder-showcase.service';
+import { setFolderShowcase } from '~/server/services/profile-folder-showcase.service';
 import { getProfileFolders, setFolderRows } from '~/server/services/profile-folders.service';
 import {
   getFolderItems,
@@ -32,13 +33,13 @@ export const createFolderHandler = ({
     ownerView: credentialViews(ctx).asOwner,
   });
 
-export const setItemShowcaseHandler = ({
+export const setFolderShowcaseHandler = ({
   input,
   ctx,
 }: {
-  input: SetItemShowcaseInput;
+  input: SetFolderShowcaseInput;
   ctx: ProtectedContext;
-}) => setItemShowcase({ ...input, userId: ctx.user.id });
+}) => setFolderShowcase({ ...input, userId: ctx.user.id });
 
 export const setFolderRowsHandler = ({
   input,
@@ -59,6 +60,7 @@ export const getProfileFoldersHandler = ({
     ...input,
     viewerId: ctx.user?.id,
     isModerator: ctx.user?.isModerator,
+    browsingLevel: relatedPostsBrowsingLevel(ctx, input.browsingLevel),
   });
 
 export const getProfileFolderHandler = ({
@@ -67,7 +69,13 @@ export const getProfileFolderHandler = ({
 }: {
   input: GetProfileFolderInput;
   ctx: Context;
-}) => getProfileFolder({ ...input, viewerId: ctx.user?.id, isModerator: ctx.user?.isModerator });
+}) =>
+  getProfileFolder({
+    ...input,
+    viewerId: ctx.user?.id,
+    isModerator: ctx.user?.isModerator,
+    browsingLevel: relatedPostsBrowsingLevel(ctx, input.browsingLevel),
+  });
 
 export const getFolderItemsHandler = ({
   input,

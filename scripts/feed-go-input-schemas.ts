@@ -22,6 +22,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as z from 'zod';
+import { IMAGE_IDS_BATCH_MAX } from '~/server/common/constants';
 import { getInfiniteImagesSchema } from '~/server/schema/image.schema';
 import { imagesEndpointSchema } from '~/server/schema/images-endpoint.schema';
 import { getAllModelsInputSchema, modelsEndpointSchema } from '~/server/schema/model.schema';
@@ -68,8 +69,9 @@ function project(schema: z.ZodType) {
 // accepts: each preprocess keeps an array as it is. Every other key rejects an array.
 const IMAGES_ENDPOINT_ARRAY_KEYS = new Set(['ids', 'tags', 'baseModels']);
 // `/api/v1/images` keys whose rejection of a string is the same issue whatever the string: an enum, a
-// booleanString, or `nsfw`'s union of both (no issue names the value it received).
+// booleanString, `nsfw`'s union of both, or `username`'s pattern (no issue names the value it received).
 const IMAGES_ENDPOINT_STRING_KEYS = [
+  'username',
   'period',
   'sort',
   'nsfw',
@@ -91,7 +93,22 @@ const IMAGES_ENDPOINT_STRING_KEYS = [
  *     two strings, the shortest req.query holds for a repeated key; the issue names no value);
  *   - `invalid`: per IMAGES_ENDPOINT_STRING_KEYS key, its one issue for a string it rejects;
  *   - `item`: `baseModels`' issue for an element that is no base model name, at index 0 (Go writes
- *     the element's own index into `path`).
+ *     the element's own index into `path`);
+ *   - `nan`: per numeric key, its issue for a string Number() reads as NaN (sent 'feed-go-invalid'):
+ *     numericString's custom issue names the value (Go writes the request's value in its place),
+ *     `browsingLevel`'s z.coerce issue does not;
+ *   - `range`: `limit`'s and `browsingLevel`'s issues below their minimum (`<key>.min`, sent -1) and
+ *     above their maximum (`<key>.max`, sent one past it);
+ *   - `element`: per kind of rejected element, its issue at index 0 (`ids.nan`, `ids.min` for 0,
+ *     `ids.int` for 1.5, `ids.infinity` and `ids.negInfinity` for the strings Number() reads as
+ *     Infinity and -Infinity, `tags.nan`; Go writes the element's own index into `path`);
+ *   - `tooMany`: `ids`' issue for more parts than IMAGE_IDS_BATCH_MAX (the only issue zod reports
+ *     then, whatever the parts hold);
+ *   - `infinite`: per numeric key, its issue for a string Number() reads as Infinity
+ *     (`<key>.infinity`, sent 'Infinity') and as -Infinity (`<key>.negInfinity`, sent '-Infinity'):
+ *     z.number() refuses a non-finite number, and the issue names no value but its sign;
+ *   - `fraction`: `browsingLevel`'s issue for a finite number that is no integer (sent 1.5; its
+ *     `.int()` reports only that, whatever the value's sign or size).
  *
  * Each is checked to be exactly one issue on that key's path, or the projection throws.
  */
@@ -111,8 +128,52 @@ function imagesEndpointIssues() {
   const invalid: Record<string, unknown> = {};
   for (const key of IMAGES_ENDPOINT_STRING_KEYS) invalid[key] = one(key, 'feed-go-invalid', [key]);
   const item = { baseModels: one('baseModels', ['feed-go-invalid'], ['baseModels', 0]) };
-  return { order, repeated, invalid, item };
+  const nan: Record<string, unknown> = {};
+  for (const key of IMAGES_ENDPOINT_NUMBER_KEYS) nan[key] = one(key, 'feed-go-invalid', [key]);
+  const range = {
+    'limit.min': one('limit', '-1', ['limit']),
+    'limit.max': one('limit', '201', ['limit']),
+    'browsingLevel.min': one('browsingLevel', '-1', ['browsingLevel']),
+    'browsingLevel.max': one('browsingLevel', '2147483648', ['browsingLevel']),
+  };
+  const element = {
+    'ids.nan': one('ids', 'feed-go-invalid', ['ids', 0]),
+    'ids.min': one('ids', '0', ['ids', 0]),
+    'ids.int': one('ids', '1.5', ['ids', 0]),
+    'ids.infinity': one('ids', 'Infinity', ['ids', 0]),
+    'ids.negInfinity': one('ids', '-Infinity', ['ids', 0]),
+    'tags.nan': one('tags', 'feed-go-invalid', ['tags', 0]),
+  };
+  const tooMany = {
+    ids: one(
+      'ids',
+      Array(IMAGE_IDS_BATCH_MAX + 1)
+        .fill('1')
+        .join(','),
+      ['ids']
+    ),
+  };
+  const infinite: Record<string, unknown> = {};
+  for (const key of IMAGES_ENDPOINT_NUMBER_KEYS) {
+    infinite[`${key}.infinity`] = one(key, 'Infinity', [key]);
+    infinite[`${key}.negInfinity`] = one(key, '-Infinity', [key]);
+  }
+  const fraction = { browsingLevel: one('browsingLevel', '1.5', ['browsingLevel']) };
+  return { order, repeated, invalid, item, nan, range, element, tooMany, infinite, fraction };
 }
+
+// `/api/v1/images` keys read as numbers: numericString's (a NaN is its custom issue) and
+// `browsingLevel` (z.coerce.number(): a NaN is an invalid_type issue).
+const IMAGES_ENDPOINT_NUMBER_KEYS = [
+  'limit',
+  'page',
+  'postId',
+  'modelId',
+  'modelVersionId',
+  'imageId',
+  'userId',
+  'browsingLevel',
+];
 
 // `/api/v1/models` keys whose rejection of a string is the same issue whatever the string: an enum
 // (`types` and `status` are a union of the enum and its array, whose issue names no value either), or a
@@ -131,16 +192,70 @@ const MODELS_ENDPOINT_STRING_KEYS = [
   'primaryFileOnly',
 ];
 
+// `/api/v1/models` keys whose rejection of ANY string is the same issue whatever the string, for
+// FEED_GO_V1_MODELS_ANSWER_MALFORMED (apps/feed-go/internal/v1models/malformed.go): z.number() and
+// z.boolean() keys, the array keys (a string is not an array), `limit`, `page` and `rating` (Number() of a
+// non-number string is NaN), and the enums and booleanStrings the list above leaves out.
+const MODELS_ENDPOINT_TYPED_KEYS = [
+  'browsingLevel',
+  'collectionId',
+  'collectionTagId',
+  'allowNoCredit',
+  'allowDerivatives',
+  'allowDifferentLicense',
+  'pending',
+  'disablePoi',
+  'disableMinor',
+  'isFeatured',
+  'poiOnly',
+  'minorOnly',
+  'excludedModelIds',
+  'excludedUserIds',
+  'excludedTagIds',
+  'excludedImageIds',
+  'fileFormats',
+  'collectionItemStatus',
+  'limit',
+  'page',
+  'rating',
+  'checkpointType',
+  'availability',
+  'favorites',
+  'hidden',
+  'needsReview',
+  'hidePaid',
+  'onSale',
+  'fromPlatform',
+  'followed',
+  'newCreators',
+];
+
+// `/api/v1/models` array keys and the element Go answers an issue for at its index: a value outside
+// the enum, a NaN number part, a string where a number is wanted.
+const MODELS_ENDPOINT_ITEM_PROBES: [string, unknown][] = [
+  ['allowCommercialUse', ['feed-go-invalid']],
+  ['ids', ['feed-go-invalid']],
+  ['modelVersionIds', ['feed-go-invalid']],
+  ['fileFormats', ['feed-go-invalid']],
+  ['collectionItemStatus', ['feed-go-invalid']],
+  ['excludedModelIds', ['feed-go-invalid']],
+  ['excludedUserIds', ['feed-go-invalid']],
+  ['excludedTagIds', ['feed-go-invalid']],
+  ['excludedImageIds', ['feed-go-invalid']],
+];
+
 /**
  * The issues modelsEndpointSchema reports for the inputs feed-go answers `/api/v1/models`' 400 to
  * (`res.status(400).json({ error: parsedParams.error })`; apps/feed-go/internal/v1models/issues.go), in
  * imagesEndpointIssues' shape:
  *
  *   - `order`: the shape's keys in declaration order;
- *   - `repeated`: `query`'s issue for a repeated query key (an array where the schema takes a string);
- *   - `invalid`: per MODELS_ENDPOINT_STRING_KEYS key, its one issue for a string it rejects;
- *   - `item`: per array key Go answers an element of, its issue for a bad element at index 0 (an
- *     `allowCommercialUse` value outside CommercialUse, an `ids` part Number() reads as NaN).
+ *   - `repeated`: per key that refuses an array, its issue for a repeated query key;
+ *   - `invalid`: per MODELS_ENDPOINT_STRING_KEYS and MODELS_ENDPOINT_TYPED_KEYS key, its one issue for a
+ *     string it rejects;
+ *   - `item`: per MODELS_ENDPOINT_ITEM_PROBES key, its issue for a bad element at index 0;
+ *   - `bounds`: `limit`'s issues above 100 and below 0, `page`'s below 1;
+ *   - `enumArray`: `types`' and `status`' union issue for an array holding one bad element.
  */
 function modelsEndpointIssues() {
   const order = Object.keys(modelsEndpointSchema.shape);
@@ -151,14 +266,34 @@ function modelsEndpointIssues() {
       throw new Error(`modelsEndpointSchema ${key}: expected one issue at ${JSON.stringify(path)}`);
     return issues[0];
   };
-  const repeated = { query: one('query', ['', ''], ['query']) };
+  // Every key that refuses an array: its one issue for a repeated query key (Number() of an array of
+  // two is NaN, so `limit`, `page` and `rating` report their NaN issue here).
+  const repeated: Record<string, unknown> = {};
+  for (const key of order) {
+    const r = modelsEndpointSchema.safeParse({ [key]: ['', ''] });
+    const issues = r.success ? [] : r.error.issues;
+    if (issues.length === 1 && JSON.stringify(issues[0].path) === JSON.stringify([key]))
+      repeated[key] = issues[0];
+  }
+  if (!repeated.query) throw new Error('modelsEndpointSchema query: expected a repeated-key issue');
   const invalid: Record<string, unknown> = {};
-  for (const key of MODELS_ENDPOINT_STRING_KEYS) invalid[key] = one(key, 'feed-go-invalid', [key]);
-  const item = {
-    allowCommercialUse: one('allowCommercialUse', ['feed-go-invalid'], ['allowCommercialUse', 0]),
-    ids: one('ids', ['feed-go-invalid'], ['ids', 0]),
+  for (const key of [...MODELS_ENDPOINT_STRING_KEYS, ...MODELS_ENDPOINT_TYPED_KEYS])
+    invalid[key] = one(key, 'feed-go-invalid', [key]);
+  const item: Record<string, unknown> = {};
+  for (const [key, value] of MODELS_ENDPOINT_ITEM_PROBES) item[key] = one(key, value, [key, 0]);
+  // A number outside the schema's bounds: `limit` above 100 or below 0, `page` below 1.
+  const bounds = {
+    limitTooBig: one('limit', '101', ['limit']),
+    limitTooSmall: one('limit', '-1', ['limit']),
+    pageTooSmall: one('page', '0', ['page']),
   };
-  return { order, repeated, invalid, item };
+  // A repeated `types` / `status` with an element outside the enum: the union's issue, its array arm
+  // listing the one bad element at index 0 (Go lists each bad element at its own index).
+  const enumArray = {
+    types: one('types', ['feed-go-invalid'], ['types']),
+    status: one('status', ['feed-go-invalid'], ['status']),
+  };
+  return { order, repeated, invalid, item, bounds, enumArray };
 }
 
 export function buildFeedGoInputSchemas() {

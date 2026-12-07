@@ -39,6 +39,7 @@ vi.mock('~/server/jobs/job', () => ({
 }));
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import {
   clickhouseLeaderboardPopulation,
   leaderboardJobs,
@@ -222,5 +223,18 @@ describe('moderators are kept off public leaderboards without the exclusion flag
       ['mod-only-board', MODERATOR],
       ['public-board', PLAIN],
     ]);
+  });
+});
+
+describe('populateLeaderboard shrink check', () => {
+  it('warns when the date it just populated collapsed against the previous one', async () => {
+    await q(
+      `INSERT INTO "LeaderboardResult" ("leaderboardId", date, "userId", position)
+       SELECT 'public-board', current_date - 1, g, g FROM generate_series(1, 1000) g`
+    );
+    await pgBoard('public-board');
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'leaderboard-shrank', id: 'public-board', count: 2 })
+    );
   });
 });

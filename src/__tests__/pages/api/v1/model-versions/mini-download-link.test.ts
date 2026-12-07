@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import type * as LinkStore from '~/server/services/download-link/download-link.store';
@@ -384,5 +385,86 @@ describe('mini/[id] downloadLink', () => {
       h.check.mockResolvedValue({ ok: false, error: 'no-access' });
       await expectToday();
     });
+  });
+});
+
+describe('mini/[id] on a weights-locked version', () => {
+  const locked = {
+    versionFlags: ModelVersionFlag.WeightsLocked,
+    usageControl: 'Generation',
+  } as Partial<typeof baseRow>;
+  const ownerKey = sessionFor(OWNER_ID, false, 13);
+  beforeEach(() => {
+    h.bearerSession.mockImplementation(async (token: string) =>
+      token === 'owner-key' ? ownerKey : KEYS[token] ?? null
+    );
+    setEnv({ LOCKED_WEIGHTS_API_KEY_IDS: [String(ORCH_KEY_ID)] });
+  });
+
+  it('hands a provider-list key that is not on the locked list no url', async () => {
+    const { body } = await call({ authorization: 'Bearer orch-plain-key', row: locked });
+    expect(body?.weightsLocked).toBe(true);
+    expect(body?.downloadUrls).toEqual([]);
+  });
+
+  it('hands no key a url while the locked list is unset', async () => {
+    setEnv({ LOCKED_WEIGHTS_API_KEY_IDS: [] });
+    const { body } = await call({ authorization: 'Bearer orch-key', row: locked });
+    expect(body?.downloadUrls).toEqual([]);
+  });
+
+  it("hands the orchestrator's service token the url", async () => {
+    setEnv({ ORCHESTRATOR_SERVICE_TOKEN: 'svc-token-0123456789abcdef0123456789' });
+    const { body } = await call({
+      authorization: 'Bearer svc-token-0123456789abcdef0123456789',
+      row: locked,
+    });
+    expect(body?.downloadUrls).toEqual([expect.stringContaining(`/download/models/${VERSION_ID}`)]);
+  });
+
+  it.each([
+    ['provider links on', new Set(['provider'])],
+    ['provider links off', new Set<string>()],
+  ])('hands the allowlisted key the download url only (%s)', async (_label, modes) => {
+    h.flagModes = modes;
+    const { body, headers } = await call({ authorization: 'Bearer orch-key', row: locked });
+    expect(body?.weightsLocked).toBe(true);
+    expect(body?.downloadUrls).toEqual([expect.stringContaining(`/download/models/${VERSION_ID}`)]);
+    expect(headers['cache-control']).toBe('private, no-store');
+  });
+
+  it('hands the allowlisted key the epoch url of a locked run, and the owner none', async () => {
+    const epochUrl =
+      'https://orchestration.example/v2/consumer/jobs/j1/assets/epoch-10.safetensors';
+    const trainingResults = { epochs: [{ epoch_number: 10, model_url: epochUrl }] };
+    const epochArm = {
+      row: { ...locked, availability: 'Private' } as Partial<typeof baseRow>,
+      file: { metadata: { format: 'SafeTensor', trainingResults } },
+    };
+    const service = await call({ authorization: 'Bearer orch-key', ...epochArm });
+    expect(service.body?.downloadUrls).toEqual([epochUrl]);
+    const owner = await call({ authorization: 'Bearer owner-key', ...epochArm });
+    expect(JSON.stringify(owner.body)).not.toContain(epochUrl);
+  });
+
+  it.each([
+    ['a moderator', 'Bearer mod-key'],
+    ['the owner', 'Bearer owner-key'],
+    ['another user', 'Bearer other-key'],
+    ['an anonymous caller', undefined],
+  ])('hands %s no url', async (_label, authorization) => {
+    const { body, headers } = await call({ authorization, row: locked });
+    expect(body?.weightsLocked).toBe(true);
+    expect(body?.downloadUrls).toEqual([]);
+    expect(headers['cache-control']).toBe('private, no-store');
+  });
+
+  it('still hands an unlocked version its url', async () => {
+    const { body } = await call({
+      authorization: 'Bearer other-key',
+      row: { usageControl: 'Generation' } as Partial<typeof baseRow>,
+    });
+    expect(body?.weightsLocked).toBe(false);
+    expect(body?.downloadUrls).toHaveLength(1);
   });
 });

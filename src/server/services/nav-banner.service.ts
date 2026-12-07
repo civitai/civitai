@@ -117,6 +117,7 @@ function eventBanner(event: BannerEvent, banner: EventBannerCopy, joined = false
     cta: joined ? banner.joinedCta : banner.cta,
     image: banner.image ?? event.page?.heroImage,
     background: banner.background,
+    imageFade: banner.imageFade,
     dismissible: banner.dismissible ?? true,
     priority: banner.priority ?? 0,
     promo: eventPromo(event, banner),

@@ -30,17 +30,17 @@ import { caseIntake, defaultCaseIntakeDeps } from '../cases/case-intake-action';
 import { casePartyAction, casePartyView, defaultCasePartyDeps } from '../cases/case-party';
 import { caseTick, defaultCaseTickDeps } from '../cases/case-tick';
 import { enabledDefinitions, publicDefinition } from '../cases/definitions';
-import { applyGrants } from '../access';
 import { civitaiAppUrl } from '../civitai-url';
 import { dbRead, dbWrite } from '../db';
 import { triageFeedback } from '../feedback.service';
 import { getModeratorDb } from '../moderator-db';
-import { loadPageAccessGrants } from '../page-access';
 import { relabelBuildBatchAction } from '../relabel-batch-build';
 import { heldRemovalMessage, type HeldRemoval } from '../removal-hold';
 import { withheldRefusal } from '../retracted-media';
 import { moderateImageTags } from '../image-tags.service';
 import { SYSTEM_USER_ID } from '../users.service';
+import { blocklistAdd, blocklistRemove } from './blocklist';
+import { moderatorById } from './moderator';
 
 // The cross-app moderator-action registry. Each entry maps an action the main app invokes over
 // `/api/mod/[action]` to a spoke handler. The input SCHEMA is the shared `@civitai/moderation` contract
@@ -83,26 +83,13 @@ const notRestoredMessage = (notRestored: number[], notFound: number[], restored:
     .filter(Boolean)
     .join(' ');
 
-/** The moderator a trusted caller acts for by id, with the roles a session would carry (the auth hub
- *  reads them from `UserRole`). A token-authenticated request has no session and loads no page grants,
- *  so both are read here; the roles from the primary, so a role just revoked no longer counts. */
-async function moderatorById(userId: number) {
-  applyGrants(await loadPageAccessGrants());
-  const rows = await dbWrite
-    .selectFrom('UserRole')
-    .select('role')
-    .where('userId', '=', userId)
-    .execute();
-  return { id: userId, roles: rows.map((r) => r.role) };
-}
-
 // Backs the main app's `image.moderate` (block/unblock over one or more ids). Single-image verdicts loop
 // the spoke services; the moderator UI always sends one id, but the batch shape is preserved.
 const imageModerate: ModAction<z.infer<typeof imageModerateInput>> = {
   schema: imageModerateInput,
   handler: async ({ ids, reviewAction, userId, ip, userAgent, canConfirmReRemoval }) => {
-    // A block only protects, so it is never refused; an unblock of a batch with a withheld image
-    // acts on none of it.
+    // A block only protects, so it is never refused for a withheld image; an unblock of a batch with
+    // one acts on none of it.
     const moderator = await moderatorById(userId);
     const csamReview = holdsCsamReview(moderator);
     if (reviewAction === 'unblock') {
@@ -307,4 +294,6 @@ export const modActions: Record<string, ModAction> = {
   [MOD_ACTION.casePartyView]: casePartyViewAction,
   [MOD_ACTION.casePartyAction]: casePartyActionAction,
   [MOD_ACTION.caseTick]: caseTickAction,
+  [MOD_ACTION.blocklistAdd]: blocklistAdd,
+  [MOD_ACTION.blocklistRemove]: blocklistRemove,
 };

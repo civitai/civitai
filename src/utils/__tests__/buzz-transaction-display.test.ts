@@ -64,4 +64,13 @@ describe('transaction display type', () => {
     );
     expect(option).toEqual({ value: 'Fee', label: 'Fee' });
   });
+
+  it('offers License Fee and Service Escrow, whose rows the page badges by those names', () => {
+    for (const type of [TransactionType.LicenseFee, TransactionType.ServiceEscrow]) {
+      const option = TRANSACTION_TYPE_FILTER_OPTIONS.find(
+        (o) => getServerTransactionType(o.value) === type
+      );
+      expect(option?.label, TransactionType[type]).toBe(getTransactionBadgeLabel({ type }));
+    }
+  });
 });

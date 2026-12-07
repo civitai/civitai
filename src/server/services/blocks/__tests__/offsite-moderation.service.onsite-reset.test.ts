@@ -159,6 +159,47 @@ beforeEach(() => {
   live.takeDown.mockReset().mockResolvedValue({});
 });
 
+// THE BUILD GATE: the clone re-reviews the approved version's exact bytes. When that version's
+// production build went live, they already passed a build, so the clone is approvable at once.
+describe('resetOnsiteListingToPending: the build gate', () => {
+  const LIVE_SHA = 'e'.repeat(40);
+  const reset = () =>
+    resetOnsiteListingToPending({
+      input: { appListingId: 'apl_1', reason: 'needs another look' },
+      reviewerUserId: MOD,
+    });
+  const cloned = () => mockWrite.appBlockPublishRequest.create.mock.calls[0][0].data;
+
+  it('a version that went live: the clone is verified by that build, at its commit', async () => {
+    mockRead.appBlockPublishRequest.findFirst
+      .mockReset()
+      .mockResolvedValueOnce({
+        ...lastApprovedReq,
+        forgejoCommitSha: LIVE_SHA,
+        deployState: 'live',
+      })
+      .mockResolvedValueOnce(null);
+    await reset();
+    expect(JSON.parse(cloned().deployDetail)).toMatchObject({
+      verifiedSha: LIVE_SHA,
+      verifiedBy: 'production-build',
+    });
+  });
+
+  it.each([
+    ['its production build failed', 'failed', LIVE_SHA],
+    ['its build never started', null, LIVE_SHA],
+    ['no full commit sha recorded', 'live', 'sha_abc'],
+  ])('%s: no verification, so the clone waits for a build', async (_l, deployState, sha) => {
+    mockRead.appBlockPublishRequest.findFirst
+      .mockReset()
+      .mockResolvedValueOnce({ ...lastApprovedReq, forgejoCommitSha: sha, deployState })
+      .mockResolvedValueOnce(null);
+    await reset();
+    expect(cloned().deployDetail).toBeUndefined();
+  });
+});
+
 describe('resetOnsiteListingToPending', () => {
   it('happy path: flips listing→pending, SUSPENDS the block, clones a fresh pending request, writes reset-to-pending, notifies', async () => {
     const res = await resetOnsiteListingToPending({

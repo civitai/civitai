@@ -59,7 +59,7 @@ Automatically integrated in:
 
 ### Managed blocked list
 
-- **Where moderators edit it**: the `ProfanityWord` tab of the moderator app's Blocklists page (a `Blocklist` row, seeded by hand from `blocked-words.json`; the tab refuses edits until the row exists).
+- **Where moderators edit it**: the `ProfanityWord` tab of the moderator app's Blocklists page (a `Blocklist` row, seeded by hand from `blocked-words.json`; the tab refuses edits until the row exists). A script edits it, or any other tab, with a moderator's API key at `/api/mod/blocklist/list|add|remove` (`.claude/skills/mod-actions/blocklists.mjs`), which runs the page's own checks and write in the moderator app.
 - **Who reads it**: the server only, through `getServerProfanityFilter`, while `profanity-managed-list` is on. The browser never receives it:
   - comment, review and chat responses carry `maskedContent` / `maskedDetails` for other viewers: a string when masking changed the text, `null` when it is clean, absent when it was not computed (the browser then masks with the shipped list). The author's own write response carries none;
   - `/api/search` and the model, article, bounty, comic and image semantic search procedures refuse a profane query themselves (`search_refused`, verdict only, `refuse-profane-search.ts`);

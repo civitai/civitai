@@ -196,6 +196,12 @@ export type ListingThumbProps = {
   size?: ListingThumbSize;
   /** `data-testid` for the wrapping button, when `onOpen` is given. */
   buttonTestId?: string;
+  /**
+   * Cover only: a VIDEO cover's playable rendition (`url` is then its still). Rendered as a muted
+   * `<video>` with native controls and `url` as its poster, so a reviewer can play the motion they
+   * are approving — playing is the viewer's own click, so it is not autoplay.
+   */
+  videoUrl?: string | null;
 };
 
 export function ListingIconThumb({
@@ -269,8 +275,28 @@ export function ListingCoverThumb({
   onOpen,
   buttonTestId,
   size = 'row',
+  videoUrl = null,
 }: ListingThumbProps) {
   const box = COVER_BOX[size];
+  if (url && videoUrl) {
+    return (
+      <video
+        data-testid={imgTestId}
+        data-cover-video=""
+        src={videoUrl}
+        poster={url}
+        width={box.w}
+        height={box.h}
+        controls
+        muted
+        loop
+        playsInline
+        preload="metadata"
+        aria-label={`Cover video for ${name}`}
+        style={{ ...coverBoxStyle(box), objectFit: 'cover' }}
+      />
+    );
+  }
   if (!url) {
     return (
       <div

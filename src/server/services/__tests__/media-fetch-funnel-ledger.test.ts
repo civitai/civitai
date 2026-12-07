@@ -92,6 +92,10 @@ const GATED_FUNNELS: [string, string][] = [
     'server/services/audio-scan/lyrics-alignment.ts',
     'alignTrackLyrics → orchestrator lyricsAlignment (lyrics-alignment.test.ts)',
   ],
+  [
+    'server/services/song-peaks.service.ts',
+    'getSongPeaks → orchestrator audioPeaks (song-peaks.test.ts, nextSongPeaksStep)',
+  ],
   ['server/services/creator-shop.service.ts', 'validateArtwork → fetch() from the WEB pod'],
   ['server/controllers/user.controller.ts', 'verifyAvatar'],
   ['pages/api/media/ingest/[mediaId].ts', 'the ingest route maps the refusal to a status'],

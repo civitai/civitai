@@ -11,8 +11,15 @@ import {
   saveModTagReview,
   saveSourcesConfig,
 } from '$lib/server/knights/sources-config.service';
+import {
+  getLastVoteLimitsChange,
+  getVoteLimitsSettings,
+  saveVoteLimitsConfig,
+} from '$lib/server/knights/vote-limits-config.service';
 import { parseGameForm } from './game-form';
+import { cleanInt } from './number-text';
 import { percentToRate } from './rates';
+import { parseVoteLimitsForm } from './vote-limits-form';
 
 const percent = (label: string) =>
   z.string().transform((text, ctx) => {
@@ -24,36 +31,51 @@ const percent = (label: string) =>
     return rate;
   });
 
+/** A blank or absent box leaves the stored value as it is; the service checks the range. */
+const wholeNumberBox = (label: string) =>
+  z
+    .string()
+    .optional()
+    .transform((text, ctx) => {
+      if (text === undefined || text.trim() === '') return undefined;
+      const trimmed = cleanInt(text);
+      if (!/^\d+$/.test(trimmed)) {
+        ctx.addIssue({ code: 'custom', message: `${label} must be a whole number.` });
+        return z.NEVER;
+      }
+      return Number(trimmed);
+    });
+
 // The form posts percentages; the transforms turn them into the stored 0–1 rates.
 const sourcesForm = z.object({
   enabled: z.enum(['true', 'false']).transform((value) => value === 'true'),
   sfwPercent: percent('The SFW rate'),
   nsfwPercent: percent('The NSFW rate'),
-  // Yes/no questions on (share 1), off (0) or back to Knights' environment default (cleared). Absent keeps what is stored.
+  // Absent keeps the stored share; on/off store 1/0, default removes it (Knights only checks the share against 0).
   yesNo: z.enum(['on', 'off', 'default']).optional(),
-  // A blank or absent box leaves the stored cap as it is; the service checks the range.
-  maxOpen: z
-    .string()
-    .optional()
-    .transform((text, ctx) => {
-      if (text === undefined || text.trim() === '') return undefined;
-      const trimmed = text.trim().replaceAll(',', '');
-      if (!/^\d+$/.test(trimmed)) {
-        ctx.addIssue({ code: 'custom', message: 'The open-item cap must be a whole number.' });
-        return z.NEVER;
-      }
-      return Number(trimmed);
-    }),
+  maxOpen: wholeNumberBox('The open-item cap'),
+  restrictedReviewDrip: wholeNumberBox('The restricted-review drip'),
 });
 
 export const load: PageServerLoad = async ({ url, locals }) => {
   requireAccess(locals.user, url.pathname);
-  const [settings, lastChange, context] = await Promise.all([
+  const [settings, lastChange, context, voteLimits, lastVoteLimitsChange] = await Promise.all([
     getSourcesSettings(),
     getLastSourcesChange(),
     getSourcesContext(),
+    // Its own section: an unreadable system store shows there instead of failing the page.
+    getVoteLimitsSettings().catch((error: unknown) => {
+      console.error('knights vote limits: could not read the config', { error });
+      return null;
+    }),
+    getLastVoteLimitsChange(),
   ]);
-  return { settings, lastChange, context };
+  return {
+    settings,
+    lastChange,
+    context,
+    voteLimits: { settings: voteLimits, lastChange: lastVoteLimitsChange },
+  };
 };
 
 export const actions: Actions = {
@@ -68,6 +90,9 @@ export const actions: Actions = {
           sfwRate: input.sfwPercent,
           nsfwRate: input.nsfwPercent,
           ...(input.maxOpen === undefined ? {} : { maxOpen: input.maxOpen }),
+          ...(input.restrictedReviewDrip === undefined
+            ? {}
+            : { restrictedReviewDrip: input.restrictedReviewDrip }),
           ...(input.yesNo === undefined
             ? {}
             : { yesNoShare: input.yesNo === 'default' ? null : input.yesNo === 'on' ? 1 : 0 }),
@@ -112,6 +137,22 @@ export const actions: Actions = {
       console.error('knights game settings: could not save', { error });
       return fail(500, {
         error: 'The settings could not be saved. Nothing was changed; try again.',
+      });
+    }
+  },
+  voteLimits: async ({ request, locals, url }) => {
+    requireAccess(locals.user, url.pathname);
+    const parsed = parseVoteLimitsForm(await request.formData());
+    if (!parsed.ok) return fail(400, { error: parsed.error });
+    try {
+      const result = await saveVoteLimitsConfig(parsed.input, locals.user.id);
+      return result.ok
+        ? { success: true, changed: result.changed }
+        : fail(400, { error: result.error });
+    } catch (error) {
+      console.error('knights vote limits: could not save', { error });
+      return fail(500, {
+        error: 'The vote limits could not be saved. Nothing was changed; try again.',
       });
     }
   },

@@ -8,6 +8,7 @@ import { REASON_PATTERN } from '~/server/prom/feed-go-ssr-prefetch.metrics';
 //
 // Loaded lazily by that module. Every label is from a fixed set, except `reason`, the Go service's own
 // hand-back reason (a code-defined set there), checked against REASON_PATTERN and `other` otherwise.
+// `status` is the Go status from a fixed code set (`other` otherwise, never the raw code) or `none`.
 // Nothing is derived from the URL, the input or the viewer.
 
 /** What became of one forwarded call. */
@@ -53,6 +54,21 @@ export function forwardReasonLabel(outcome: FeedGoForwardOutcome, reason?: strin
   return reason && REASON_PATTERN.test(reason) ? reason : 'other';
 }
 
+/** The Go statuses `status` names itself; any other is `other`. Never a raw code. */
+export const FEED_GO_FORWARD_STATUS_CODES = [
+  200, 304, 400, 401, 403, 404, 410, 429, 451, 500, 503,
+] as const;
+const STATUS_CODES = new Set<number>(FEED_GO_FORWARD_STATUS_CODES);
+
+/**
+ * `status`: the Go status the client received (the fixed set, else `other`), or `none` when no Go
+ * status was passed on (the app's own 503: rejected, timeout, error, off).
+ */
+export function forwardStatusLabel(status?: number): string {
+  if (status === undefined) return 'none';
+  return STATUS_CODES.has(status) ? String(status) : 'other';
+}
+
 const OUTCOMES = 'civitai_app_feed_go_forward_total';
 const SECONDS = 'civitai_app_feed_go_forward_call_seconds';
 
@@ -64,9 +80,13 @@ const outcomeCounter = registerInstrumentationMetric(
       help:
         'Calls forwarded to the Go feed service by a route whose Node implementation is deleted, by ' +
         'route, outcome (served, go_status, handed_back, rejected, timeout, error, off) and, for ' +
-        "handed_back, the Go service's reason (other when unreadable; none otherwise). served is a 200 (or " +
-        '304); go_status passes on the status the Go route wrote; every other outcome is a 503.',
-      labelNames: ['route', 'outcome', 'reason'],
+        "handed_back, the Go service's reason (other when unreadable; none otherwise), and status: the " +
+        'Go status the client received (200, 304, 400, 401, 403, 404, 410, 429, 451, 500, 503, else ' +
+        "other), or none for the app's own 503 (rejected, timeout, error, off). served is a 200 (or " +
+        '304); go_status passes on the status the Go route wrote; every other outcome is a 503. Bound ' +
+        'per route: 16 series without a reason (served 2, go_status 10, the 503 outcomes 1 each) plus ' +
+        'handed_back reason x status.',
+      labelNames: ['route', 'outcome', 'reason', 'status'],
       registers: [instrumentationRegistry],
     })
 );
@@ -85,25 +105,48 @@ const callSeconds = registerInstrumentationMetric(
     })
 );
 
-// Seed every fixed series at 0 so "none" reads as 0 rather than as an absent series.
+/**
+ * The zero series seeded per route, so "none" reads as 0 rather than as an absent series: every outcome
+ * but handed_back (whose reason is the Go service's), at its own status: served at 200, go_status at
+ * 404 and 451 (the before/after comparison the label is for), the app's own 503s at none.
+ */
+const SEEDED_STATUSES: Record<Exclude<FeedGoForwardOutcome, 'handed_back'>, readonly string[]> = {
+  served: ['200'],
+  go_status: ['404', '451'],
+  rejected: ['none'],
+  timeout: ['none'],
+  error: ['none'],
+  off: ['none'],
+};
+
 try {
   for (const route of FEED_GO_FORWARD_ROUTE_LABELS) {
-    for (const outcome of FEED_GO_FORWARD_OUTCOMES) {
-      if (outcome !== 'handed_back') outcomeCounter.inc({ route, outcome, reason: 'none' }, 0);
+    for (const [outcome, statuses] of Object.entries(SEEDED_STATUSES)) {
+      for (const status of statuses)
+        outcomeCounter.inc({ route, outcome, reason: 'none', status }, 0);
     }
   }
 } catch {
   /* never throw from telemetry */
 }
 
-/** Count one forwarded call's outcome. Never throws. */
+/**
+ * Count one forwarded call's outcome; `status` is the Go status the client received, undefined when
+ * it received the app's own 503. Never throws.
+ */
 export function recordFeedGoForward(
   route: FeedGoForwardRouteLabel,
   outcome: FeedGoForwardOutcome,
-  reason?: string
+  reason?: string,
+  status?: number
 ): void {
   try {
-    outcomeCounter.inc({ route, outcome, reason: forwardReasonLabel(outcome, reason) });
+    outcomeCounter.inc({
+      route,
+      outcome,
+      reason: forwardReasonLabel(outcome, reason),
+      status: forwardStatusLabel(status),
+    });
   } catch {
     /* never throw from telemetry */
   }

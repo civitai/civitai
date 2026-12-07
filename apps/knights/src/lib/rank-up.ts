@@ -5,6 +5,7 @@ export type RankPerks = {
   voteWeight: number;
   goldMultiplier: number;
   dailyGoldCap: { from: number; to: number };
+  shieldCap: number;
 };
 
 /** What the new rank brings, as the rank-up dialog prints it. Only the new values: what the rank below had is not shown. */
@@ -16,4 +17,5 @@ export const rankBenefits = (perks: RankPerks) => [
     label: 'Daily gold cap',
     value: `${count(perks.dailyGoldCap.from)}–${count(perks.dailyGoldCap.to)}`,
   },
+  { key: 'shields', label: 'Shields', value: `Up to ${perks.shieldCap}` },
 ];

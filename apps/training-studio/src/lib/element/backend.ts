@@ -67,7 +67,7 @@ export interface StudioElementHost {
     imageLocation?: string | null;
     /** The host page's Buzz color (green domain vs yellow). When set, the element locks the Buzz
      *  mode to it — no user toggle, and nothing persisted to localStorage. Omit to leave the
-     *  user's own toggle in charge. */
+     *  user's own toggle in charge. `yellow` also reads dataset items unblurred (`datasetBlob`). */
     buzzMode?: 'yellow' | 'green';
     /** Whether this user may generate with UNPUBLISHED training results — the main app gates that
      *  on membership (member or moderator). Pass `false` for a non-member: the per-epoch Generate
@@ -185,7 +185,19 @@ export function elementBackend(host: StudioElementHost): StudioBackend {
     getRunDataset: (workflowId) => call((client) => orch.getRunDataset(client, workflowId)),
 
     datasetBlob: (air, workflowId) =>
-      call(async (_client, token) => {
+      call(async (client, token) => {
+        // Off the green domain, the user's own dataset is never blurred: read it outside the run,
+        // whose mature restriction would serve a mature item as the blocked placeholder. Any failure
+        // there (e.g. the signed URL's CORS) falls back to the run's read: blurred, never missing.
+        if (host.config.buzzMode === 'yellow') {
+          try {
+            const { url, nsfwLevel } = await orch.signedBlobUrl(client, air);
+            const res = await fetch(url);
+            if (res.ok) return { blob: await res.blob(), nsfwLevel };
+          } catch {
+            // fall through
+          }
+        }
         const res = await fetch(
           orch.consumerBlobUrl(host.config.orchestratorEndpoint, air, workflowId),
           { headers: { Authorization: `Bearer ${token}` } }

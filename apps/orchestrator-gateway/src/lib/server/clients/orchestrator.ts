@@ -1,6 +1,6 @@
 // The external orchestrator SDK client (@civitai/orchestration-client). Mirrors the monolith's
 // services/orchestrator/client.ts: submit/get/cancel workflow on the EXTERNAL orchestrator. A per-user
-// client is minted with that user's orchestrator token; the internal client uses the system access token.
+// client is minted with that user's orchestrator token.
 //
 // P0: the factory is wired to prove the @civitai/orchestration-client import + connection config (baseUrl/env/auth). No
 // generation feature calls it yet — workflows.ts / orchestration-new.service.ts move in P2.
@@ -14,10 +14,4 @@ export function createOrchestratorClient(token: string) {
     env: process.env.ORCHESTRATOR_MODE === 'dev' ? 'dev' : 'prod',
     auth: token,
   });
-}
-
-/** The system-user orchestrator client (internal operations). Lazy so it doesn't build at module load. */
-let _internal: ReturnType<typeof createOrchestratorClient> | undefined;
-export function getInternalOrchestratorClient() {
-  return (_internal ??= createOrchestratorClient(process.env.ORCHESTRATOR_ACCESS_TOKEN ?? ''));
 }
