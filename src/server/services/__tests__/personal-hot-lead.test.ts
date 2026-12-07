@@ -325,6 +325,27 @@ describe('computePersonalLead', () => {
     expect(result !== 'no-candidates' && result.ids.sort()).toEqual([10, 11, 20]);
   });
 
+  it('keeps an old Notify engagement undecayed, ahead of a fresher like', async () => {
+    const result = await computePersonalLead(VIEWER, PG, {
+      getCandidates: async () => [
+        candidate({ modelId: 11, userId: 51, hotScore: 150 }), // liked 60 days ago: 150 x 0.25
+        candidate({ modelId: 10, userId: 50, hotScore: 100 }), // Notify 300 days ago: 100 x 1
+      ],
+      listStake: async () => ({
+        likes: [{ modelId: 11, userId: 51, touchedAt: ago(60) }],
+        engagements: [{ modelId: 10, userId: 50, type: 'Notify' as const, touchedAt: ago(300) }],
+      }),
+      listFollows: async () => [],
+      getHidden: async () => ({
+        hiddenModels: [],
+        hiddenUsers: [],
+        blockedUsers: [],
+        blockedByUsers: [],
+      }),
+    });
+    expect(result !== 'no-candidates' && result.ids).toEqual([10, 11]);
+  });
+
   it('drops a follow read past its budget and still picks from the stake', async () => {
     vi.useFakeTimers();
     try {
