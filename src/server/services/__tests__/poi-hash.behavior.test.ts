@@ -84,7 +84,9 @@ const {
   revertPoiHashAutoFlag,
   sweepPoiHashMatches,
 } = await import('~/server/services/poi-hash.service');
-const { moderatorSetMinorSinceTextScanFlag } = await import('~/server/services/minor-hash.service');
+const { minorRevertRefusal, moderatorSetMinorSinceTextScanFlag } = await import(
+  '~/server/services/minor-hash.service'
+);
 
 const MOD_SEED = 10; // owner 1, set by a moderator: no text-scan entry, no setPoi row
 const SCAN_SEED = 20; // owner 2, an unruled text-scan verdict
@@ -580,6 +582,29 @@ describe('the moderator queue rules only a flag still as the hash match applied 
     });
     expect(await confirmPoiHashAutoFlag({ modelId: MODEL, userId: 99 })).toEqual({
       confirmed: 0,
+    });
+  });
+
+  // On the snapshot clock a ruling counts only strictly after the flag, for poi and minor alike: a
+  // set at the flag's own instant leaves the queue free to rule it.
+  it.each([
+    ["at the flag's exact time", '2026-10-01T00:00:00Z', false],
+    ['after the flag', '2026-10-01T00:00:01Z', true],
+  ])('a moderator set %s, on poi and minor snapshots alike', async (_, ruledAt, counts) => {
+    await flagged({ source: 'auto' });
+    await pg.query(
+      `UPDATE "Model" SET meta = meta || '{"minorFlagSnapshot":{"source":"auto","at":"2026-10-01T00:00:00Z"}}'
+       WHERE id = $1`,
+      [MODEL]
+    );
+    await pg.query(
+      `INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId", "createdAt")
+       VALUES (5, 'setPoi', 'model', $1, $2), (5, 'setMinor', 'model', $1, $2)`,
+      [MODEL, ruledAt]
+    );
+    expect(!!(await minorRevertRefusal(MODEL))).toBe(counts);
+    expect(await confirmPoiHashAutoFlag({ modelId: MODEL, userId: 99 })).toEqual({
+      confirmed: counts ? 0 : 1,
     });
   });
 
