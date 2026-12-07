@@ -249,7 +249,7 @@ describe('refreshTreeFarmBoards gates', () => {
     expect(fake.zsets.size).toBe(0);
   });
 
-  // Justin's call: the preview counts tester play so testers see the board and goal move; the
+  // The preview counts tester play so testers see the board and goal move; the
   // preview reset zeroes them by unpublishing the trees and taking the ornaments down.
   describe('in the preview, before the start', () => {
     const PREVIEW = new Date(PREVIEW_FROM.getTime() + DAY_MS);
@@ -283,7 +283,7 @@ describe('refreshTreeFarmBoards gates', () => {
       expect(result).toMatchObject({ treesShipped: 0, players: 0 });
     });
 
-    // The event lead's call: tester names never show on the public board at launch, even before
+    // Tester names never show on the public board at launch, even before
     // the job's first run after the start rewrites the boards.
     it('reads what the preview wrote as empty once the start passes', async () => {
       await refreshTreeFarmBoards(PREVIEW, gates(false));

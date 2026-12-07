@@ -194,7 +194,7 @@ describe('tree farm boards', () => {
     expect(await raw.queryRaw(treesShippedSql(false))).toEqual([{ shipped: 1 }]);
   });
 
-  // The preview counts tester play, so the board and goal move before launch (Justin's call).
+  // The preview counts tester play, so the board and goal move before launch.
   it('counts preview hangs and every tree still public, before the start', async () => {
     expect(await board([], true)).toEqual([
       { userId: USERS.player, ornaments: 3, trees: 1, optedIn: false },
