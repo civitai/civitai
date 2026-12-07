@@ -3413,10 +3413,9 @@ async function getJudgePairKeys(crucibleId: number, userId: number) {
       : clusterOutcomes;
   const withDismissed = (decided: string[]) =>
     dismissed.length ? [...new Set([...decided, ...dismissed])] : decided;
-  // A counted vote adds one voted pair and one outcome. Fewer outcomes than voted pairs means some
-  // are missing (a rating update or outcome write that failed, an eviction), and a partial set can
-  // break a cycle and decide a pair the full set leaves open, so it is not used.
-  if (!outcomes || outcomes.length < voted.length) return { voted, decided: withDismissed(voted) };
+  // Outcomes can be lost (best-effort cache write, eviction); a partial set can hide a cycle and skip
+  // one re-ask. Accepted: ranking reads every vote, not this set.
+  if (!outcomes) return { voted, decided: withDismissed(voted) };
   return { voted, decided: withDismissed(decidedPairKeys(voted, outcomes)) };
 }
 
