@@ -62,7 +62,6 @@
         : ''
   );
 
-  // Hot rank over time: the top 5 by current rank to start, any model ranked in the window on pick.
   const SERIES_COLORS = ['#4dabf7', '#f783ac', '#ffa94d', '#69db7c', '#a78bfa', '#63e6be', '#ff8787', '#ffd43b'];
   const history = $derived(data.hotRanks?.history ?? {});
   const historyDays = $derived(data.hotRanks?.days ?? []);

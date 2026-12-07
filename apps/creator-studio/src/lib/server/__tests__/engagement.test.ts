@@ -1,6 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import {
   Kysely,
+  sql,
   PostgresAdapter,
   PostgresIntrospector,
   PostgresQueryCompiler,
@@ -190,6 +191,26 @@ describe('getHotRanks', () => {
     // Models never ranked in the window get no line.
     expect(Object.keys(history).map(Number).sort()).toEqual([12, 13]);
     expect(ranks).toEqual({ 12: 500 });
+  });
+
+  it('keeps the 100 models with the best rank in the window, while the table keeps every rank', async () => {
+    const BIG = 3;
+    const ids = Array.from({ length: 102 }, (_, i) => 1000 + i);
+    const rows = ids.map((id) => `(${id}, ${BIG}, 'm${id}', 'Published', false, 1)`).join(',');
+    await sql.raw(`INSERT INTO "Model" VALUES ${rows}`).execute(holder.db as Kysely<unknown>);
+    holder.ch.days = ['2026-11-19', '2026-11-20'];
+    // Rank = id, so 1100 and 1101 are the two worst; 1101's earlier rank of 5 keeps it in.
+    holder.ch.ranks = [
+      ...ids.map((id) => ({ day: '2026-11-20', modelId: id, rank: id })),
+      { day: '2026-11-19', modelId: 1101, rank: 5 },
+    ];
+
+    const { history, ranks } = await getHotRanks({ userId: BIG });
+
+    expect(Object.keys(history)).toHaveLength(100);
+    expect(history[1101]).toEqual([5, 1101]);
+    expect(history[1100]).toBeUndefined();
+    expect(Object.keys(ranks)).toHaveLength(102);
   });
 
   it('reads no ranks when no snapshot day is complete yet', async () => {
