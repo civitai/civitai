@@ -6,8 +6,7 @@ import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHa
 import { defineModeratorEndpoint } from '~/server/utils/moderator-endpoint';
 import { MediaType } from '~/shared/utils/prisma/enums';
 
-/** Exported for its test: `rerate` is the scan pipeline's, which reads verdicts and signals the
- *  orchestrator. */
+/** Exported so a test can pass a stub `rerate`. */
 export async function rerateSongById(songId: number, rerate: (songId: number) => Promise<void>) {
   // primary: the lift that precedes this call just wrote the row
   const song = await dbWrite.image.findUnique({ where: { id: songId }, select: { type: true } });

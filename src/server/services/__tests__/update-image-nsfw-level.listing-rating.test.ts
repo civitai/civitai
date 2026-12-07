@@ -537,8 +537,9 @@ describe("policy: a rating write doesn't move a blocked row's level; re-blocking
   });
 });
 
-// A moderator rates a song as an article: their rating is set and locked, and a locked level is
-// one the song's own re-rates and scans leave alone (`rateSong`, `loadImageForScan`).
+// A moderator rates a song as they do an article (the user's "same as articles" decision, PR #11931):
+// their rating is set and locked, and a locked level is one the song's own re-rates and scans leave
+// alone (`rateSong`, `loadImageForScan`).
 describe("a moderator's rating of a song", () => {
   const seedSong = async (ingestion: string) => {
     await holder.pg.exec(`DELETE FROM "Image"`);
@@ -577,7 +578,7 @@ describe("a moderator's rating of a song", () => {
       isModerator: true,
     } as never);
 
-  it('sets and locks a reviewed song at the rating, either way, and logs it', async () => {
+  it("sets and locks a reviewed song's rating, even below its own, and logs it", async () => {
     await seedSong('Scanned');
     expect(await rate(NsfwLevel.PG)).toBe(NsfwLevel.PG);
     expect(await songRow()).toEqual({ nsfwLevel: NsfwLevel.PG, nsfwLevelLocked: true });
@@ -587,6 +588,26 @@ describe("a moderator's rating of a song", () => {
   it('refuses a song its own scans have not reviewed yet, writing nothing', async () => {
     await seedSong('Pending');
     await expect(rate(NsfwLevel.PG)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(await songRow()).toEqual({ nsfwLevel: NsfwLevel.PG13, nsfwLevelLocked: false });
+    expect(loggedActivities()).toHaveLength(0);
+  });
+
+  // A rescan started after the read: the write itself refuses the unreviewed song.
+  it('refuses a song that went back to its scan since the read, writing nothing', async () => {
+    await seedSong('Pending');
+    dbMock.dbWrite.image.findUnique.mockResolvedValue({
+      type: 'audio',
+      metadata: {},
+      postId: 50,
+      nsfwLevel: NsfwLevel.PG13,
+      ingestion: 'Scanned',
+      blockedFor: null,
+      modelRestricted: false,
+    } as never);
+    await expect(rate(NsfwLevel.PG)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: expect.stringContaining('This song has not been reviewed yet'),
+    });
     expect(await songRow()).toEqual({ nsfwLevel: NsfwLevel.PG13, nsfwLevelLocked: false });
     expect(loggedActivities()).toHaveLength(0);
   });

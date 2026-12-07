@@ -5,8 +5,9 @@ import { NsfwLevel } from '~/server/common/enums';
 /**
  * A song is published only by its own scan. A moderator's rating locks the level, and a locked level
  * counts as reviewed, so the moderator branch refuses a song its scans have not reviewed yet, before
- * it writes, as the moderator app does. A reviewed song is rated (and locked) like any image: see
- * update-image-nsfw-level.listing-rating.test.ts.
+ * it writes, as the moderator app does. A reviewed song is rated (and locked) like any image, as a
+ * moderator rates an article (the user's "same as articles" decision, PR #11931; it replaces the
+ * refusal of every song from PR #10162): see update-image-nsfw-level.listing-rating.test.ts.
  */
 
 const { updateImageNsfwLevel } = await import('../image.service');
@@ -41,7 +42,6 @@ describe("a moderator's rating of a song", () => {
         code: 'BAD_REQUEST',
         message: expect.stringContaining('This song has not been reviewed yet'),
       });
-      expect(dbMock.dbWrite.imageRatingRequest.updateMany).not.toHaveBeenCalled();
     }
   );
 

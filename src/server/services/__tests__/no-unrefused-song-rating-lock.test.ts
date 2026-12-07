@@ -6,8 +6,9 @@ import { describe, expect, it } from 'vitest';
  * Every file that sets `Image."nsfwLevelLocked"` to true has been reviewed for songs.
  *
  * A rating lock counts as the image's review, and a song is published only by its own scan: a lock
- * written on a song without that scan would publish it. So each writer refuses a song (`audio`),
- * and this ledger is what makes a new writer get that review.
+ * written on a song its own scans have not reviewed would publish it. So each writer refuses a song
+ * (`audio`) that is unreviewed, or whose rating is a Knights consensus, and this ledger is what
+ * makes a new writer get that review.
  *
  * Checked as source text across `src/`, `apps/`, `packages/` and `scripts/`, tests and fixtures
  * excluded. Every literal `nsfwLevelLocked: true` (a Prisma `data` or Kysely `set`, and also a
@@ -28,7 +29,7 @@ const LOCK_TRUE = /\bnsfwLevelLocked\s*:\s*true\b|"nsfwLevelLocked"\s*=\s*true\b
 const SONG_REFUSAL = /MediaType\.audio|['"]audio['"]/;
 
 type Decision =
-  /** Writes the lock, and refuses a song before or in the write. */
+  /** Writes the lock, and refuses an unreviewed song (or a Knights consensus on one) before or in the write. */
   | { kind: 'refuses' }
   /** Only reads the lock. */
   | { kind: 'reads'; why: string };
