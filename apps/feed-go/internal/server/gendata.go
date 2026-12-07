@@ -152,6 +152,9 @@ func errV1MetaViewer() error { return fallback.New("generation-data-viewer") }
 // (chargeV1Meta).
 func (s *Server) v1MetaDecision(ctx context.Context, r *http.Request, user *auth.SessionUser, full bool) (bool, error) {
 	signedIn := user != nil && !user.Banned
+	if signedIn && s.V1ImagesServeMetaViewer && s.GenerationDataViewer != nil {
+		return s.v1MetaViewerDecision(ctx, r, user, full)
+	}
 	state := s.generationDataStateFor(r.Host)
 	if state == generationDataOff {
 		return false, nil
@@ -251,7 +254,7 @@ func (s *Server) precheckV1Meta(ctx context.Context, r *http.Request, user *auth
 	if err != nil || n < max {
 		return true, nil
 	}
-	if true {
+	if !s.V1ImagesAnswerMetaRateLimited {
 		return false, fallback.New("v1-images-meta-rate-limited")
 	}
 	count, err := s.countV1Meta(ctx, key)
@@ -291,6 +294,9 @@ func (s *Server) chargeV1Meta(ctx context.Context, r *http.Request, user *auth.S
 	count, err := s.countV1Meta(ctx, key)
 	if err != nil || count <= max {
 		return nil
+	}
+	if s.V1ImagesAnswerMetaRateLimited {
+		return s.v1MetaRefusal(ctx, key)
 	}
 	s.refundV1Meta(ctx, key)
 	return fallback.New("v1-images-meta-rate-limited")
@@ -354,6 +360,8 @@ func v1MetaRateLimitedAnswer(secs int64, now time.Time) nodeanswer.Answer {
 	retryAt := now.Add(time.Duration(secs) * time.Second).UTC().Format("2006-01-02T15:04:05.000Z")
 	body := `{"error":"` + v1MetaRateLimitedMessage + `","message":"` + v1MetaRateLimitedMessage +
 		`","code":"TOO_MANY_REQUESTS","rateLimit":{"retryAfterSeconds":` + n + `,"retryAt":"` + retryAt + `"}}`
-	_, _ = n, body
-	return nodeanswer.Answer{}
+	return nodeanswer.Answer{
+		Kind: nodeanswer.V1ImagesMetaRateLimited, Status: http.StatusTooManyRequests, Body: []byte(body),
+		CacheControl: "no-store, max-age=0", RetryAfter: n,
+	}
 }
