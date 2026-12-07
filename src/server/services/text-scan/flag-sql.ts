@@ -22,8 +22,12 @@ export const flagSetAtSql = (label: LabelRef) =>
 
 // A moderator set the label by hand after `since`: a model `ModActivity` row with that activity.
 // `orAt` counts a tie as after, the rule on the text-scan clock; the snapshot clocks stay strict.
+const RULING_ACTIVITY = {
+  setMinor: Prisma.raw(`'setMinor'`),
+  setPoi: Prisma.raw(`'setPoi'`),
+} as const;
 export const moderatorSetSince = (
-  activity: 'setMinor' | 'setPoi',
+  activity: keyof typeof RULING_ACTIVITY,
   since: Prisma.Sql,
   { orAt = false } = {}
 ) => Prisma.sql`
@@ -31,7 +35,7 @@ export const moderatorSetSince = (
     SELECT 1 FROM "ModActivity" ma
     WHERE ma."entityType" = 'model'
       AND ma."entityId" = m.id
-      AND ma.activity = ${Prisma.raw(`'${activity}'`)}
+      AND ma.activity = ${RULING_ACTIVITY[activity]}
       AND ma."createdAt" ${orAt ? Prisma.sql`>=` : Prisma.sql`>`} ${since}
   )
 `;
