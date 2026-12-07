@@ -12,6 +12,7 @@ import { useVisitPinnedLastViewed } from '~/components/CosmeticShop/useVisitPinn
  * cache before the server answers (`live` below). The tag has to survive the rest of that visit
  * and be gone on the next one.
  */
+// React only batches `act()` updates when this flag is set.
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const OLD = new Date('2026-12-01T00:00:00Z');
@@ -19,15 +20,16 @@ const NOW = new Date('2026-12-07T00:00:00Z');
 const roots: Root[] = [];
 const seen = new Map<string, unknown>();
 
-function mount(id: string, live: Date, startsVisit = false) {
+function mount(id: string, live: Date | null, startsVisit = false, ready = true) {
   const root = createRoot(document.createElement('div'));
   roots.push(root);
   // One component type, new props: a fresh type per render would remount and drop the pin.
-  function Probe({ value }: { value: Date }) {
-    seen.set(id, useVisitPinnedLastViewed(value, { startsVisit, ready: true }));
+  function Probe({ value, isReady }: { value: Date | null; isReady: boolean }) {
+    seen.set(id, useVisitPinnedLastViewed(value, { startsVisit, ready: isReady }));
     return null;
   }
-  const render = (value: Date) => act(() => root.render(createElement(Probe, { value })));
+  const render = (value: Date | null, isReady = ready) =>
+    act(() => root.render(createElement(Probe, { value, isReady })));
   render(live);
   return { root, render };
 }
@@ -60,6 +62,27 @@ describe('useVisitPinnedLastViewed', () => {
     expect(seen.get('item')).toEqual(NOW);
   });
 
+  it('stops pinning once the shop page is left, even with no new visit started', () => {
+    const page = mount('page', OLD, true);
+    page.render(NOW);
+    act(() => page.root.unmount());
+
+    mount('creator-shop-item', NOW);
+    expect(seen.get('creator-shop-item')).toEqual(NOW);
+  });
+
+  it('pins nothing before the settings have loaded, then the value found once they do', () => {
+    const page = mount('page', null, true, false);
+    const item = mount('item', null);
+    page.render(OLD, true); // settings arrive
+    item.render(OLD);
+    page.render(NOW, true); // the optimistic write
+    item.render(NOW);
+
+    expect(seen.get('page')).toEqual(OLD);
+    expect(seen.get('item')).toEqual(OLD);
+  });
+
   it('reads the live value when no shop page is open', () => {
     mount('creator-shop-item', OLD);
     expect(seen.get('creator-shop-item')).toEqual(OLD);
@@ -67,6 +90,8 @@ describe('useVisitPinnedLastViewed', () => {
 });
 
 describe('the shop page', () => {
+  // Source check, since rendering the page needs the whole shop: without the option every NEW tag
+  // switches off mid-visit again, and no hook test notices.
   it('starts the visit, so the pin exists for its items', () => {
     const page = fs.readFileSync(path.resolve(__dirname, '../../../pages/shop/index.tsx'), 'utf-8');
     expect(page).toMatch(/=\s*useShopLastViewed\(\{\s*startsVisit:\s*true\s*\}\)/);
