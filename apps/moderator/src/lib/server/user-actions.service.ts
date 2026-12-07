@@ -280,6 +280,7 @@ export type ModEndpoint =
   | 'creator-services/review-report'
   | 'csam/training-data-report'
   | 'image/report-csam'
+  | 'image/rerate-song'
   | 'image/tag-vote'
   | 'membership-gift/comp'
   | 'model/resolve-restricted-nsfw-verdict'
