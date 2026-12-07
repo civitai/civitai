@@ -47,6 +47,7 @@ import {
 import { collectStepWarnings } from './step-warnings';
 import type { GenerationData, LooseGenerationData } from './form-graph/types';
 import { AVATAR_WORKFLOW } from '~/shared/constants/avatar-styles.constants';
+import { exceedsRelayVsrSource } from '~/shared/form-graph/generation/workflows/image-upscale.graph';
 import { capsGenerationOutput, outputRestrictions } from './form-graph/output-restrictions';
 import {
   getInputTypeForWorkflow,
@@ -130,7 +131,11 @@ import { includesPoi, isBlankAuditInput } from '~/utils/metadata/audit';
 import { BlocklistType } from '~/server/common/enums';
 import { stripBenignPhrases } from '~/server/services/blocklist.service';
 import { normalizeText } from '~/utils/normalize-text';
-import { ecosystemByKey } from '~/shared/constants/basemodel.constants';
+import {
+  ecosystemByKey,
+  RELAYVSR_UPSCALER,
+  RELAYVSR_UPSCALER_MODEL,
+} from '~/shared/constants/basemodel.constants';
 import {
   toStepMetadata,
   asResourceValue,
@@ -970,9 +975,9 @@ function createVideoUpscaleInput(data: LooseGenerationData): VideoUpscalerStepTe
  * Handle img2img:upscale workflow.
  * Returns an array of step inputs — one per non-excluded image in the batch.
  */
-function createImageUpscaleSteps(
+export function createImageUpscaleSteps(
   data: LooseGenerationData,
-  handlerCtx: GenerationHandlerCtx,
+  handlerCtx: Pick<GenerationHandlerCtx, 'airs'>,
   sourceCtx?: SourceCtx
 ): StepInput[] {
   const images = data.images ?? [];
@@ -982,6 +987,7 @@ function createImageUpscaleSteps(
   // `workflowKind` discriminant from emitted data, so the standalone arms are not narrowable.
   if (!data.upscaler) throw throwBadRequestError('An upscaler is required for img2img:upscale');
   const upscalerAir = handlerCtx.airs.getOrThrow(data.upscaler.id);
+  const isRelayVsr = data.upscaler.id === RELAYVSR_UPSCALER.versionId;
 
   // Build steps for non-null entries (images that can be upscaled)
   const steps: StepInput[] = [];
@@ -993,13 +999,18 @@ function createImageUpscaleSteps(
     if (!image?.url) {
       throw throwBadRequestError(`Invalid image data at index ${i}`);
     }
+    if (isRelayVsr && exceedsRelayVsrSource(image)) {
+      throw throwBadRequestError(
+        `Image ${i + 1} is too large for RelayVSR: pick another upscaler or a smaller image`
+      );
+    }
 
     const step: ImageUpscalerStepTemplateWritable = {
       $type: 'imageUpscaler',
       input: removeEmpty({
         engine: 'comfy',
         image: image.url,
-        model: upscalerAir,
+        model: isRelayVsr ? RELAYVSR_UPSCALER_MODEL : upscalerAir,
         scale: dims.effectiveMultiplier,
         outputFormat: data.outputFormat,
       }),

@@ -17,7 +17,11 @@ import type {
   Sd1CreateImageGenInput,
   SdxlCreateImageGenInput,
 } from '@civitai/orchestration-client';
-import { DEFAULT_UPSCALER_AIR } from '~/shared/constants/basemodel.constants';
+import {
+  DEFAULT_UPSCALER_AIR,
+  RELAYVSR_UPSCALER_MODEL,
+} from '~/shared/constants/basemodel.constants';
+import { exceedsRelayVsrSource } from '~/shared/form-graph/generation/workflows/image-upscale.graph';
 import {
   clampToRange,
   DRAFT_WORKFLOW,
@@ -165,7 +169,7 @@ export const createStableDiffusionInput = defineHandler<
     const input: ImageUpscalerInputWritable = {
       engine: 'comfy',
       image,
-      model: DEFAULT_UPSCALER_AIR,
+      model: exceedsRelayVsrSource(source) ? DEFAULT_UPSCALER_AIR : RELAYVSR_UPSCALER_MODEL,
       scale: target.width / source.width,
       outputFormat: hiddenFormat,
     };

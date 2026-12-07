@@ -1,5 +1,8 @@
 import { z } from 'zod';
-import { DEFAULT_UPSCALER } from '~/shared/constants/basemodel.constants';
+import {
+  RELAYVSR_MAX_SOURCE_PIXELS,
+  RELAYVSR_UPSCALER,
+} from '~/shared/constants/basemodel.constants';
 import { defineGraph } from 'form-graph';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { imagesDef, resourceSchema, resourceInputSchema, type ResourceData } from '../defs';
@@ -81,6 +84,10 @@ function computeUpscaleDimensions(
   };
 }
 
+export function exceedsRelayVsrSource(image: { width?: number; height?: number }): boolean {
+  return !!image.width && !!image.height && image.width * image.height > RELAYVSR_MAX_SOURCE_PIXELS;
+}
+
 function isMultiplierValid(sourceWidth: number, sourceHeight: number, multiplier: number): boolean {
   const target = Math.max(sourceWidth, sourceHeight) * multiplier;
   const dims = computeUpscaleDimensions(sourceWidth, sourceHeight, target);
@@ -114,7 +121,7 @@ const upscaleSelectionInput = upscaleSelectionSchema.optional();
 const UPSCALER = {
   input: resourceInputSchema.optional(),
   output: resourceSchema,
-  default: { id: DEFAULT_UPSCALER.versionId, model: { type: 'Upscaler' } } as ResourceData,
+  default: { id: RELAYVSR_UPSCALER.versionId, model: { type: 'Upscaler' } } as ResourceData,
   meta: (value: ResourceData | undefined) => ({
     // The workflow can't run without one, so the form offers no remove.
     required: true,
@@ -218,14 +225,16 @@ export const imageUpscale = defineGraph<GenerationCtx>()
       } satisfies UpscaleSelectionMeta,
     };
   })
-  .computed('targetDimensions', ({ images, upscaleSelection }) => {
+  .computed('targetDimensions', ({ images, upscaleSelection, upscaler }) => {
     const batch = images ?? [];
     const selection = upscaleSelection;
     if (!selection || batch.length === 0) return [];
+    const isRelayVsr = upscaler?.id === RELAYVSR_UPSCALER.versionId;
 
     return batch.map(
       (image): { width: number; height: number; effectiveMultiplier: number } | null => {
         if (!image.width || !image.height) return null;
+        if (isRelayVsr && exceedsRelayVsrSource(image)) return null;
 
         if (selection.type === 'resolution') {
           const maxDim = Math.max(image.width, image.height);
@@ -248,14 +257,22 @@ export const imageUpscale = defineGraph<GenerationCtx>()
       }
     );
   })
-  .computed('annotations', ({ images, upscaleSelection }): (ImageAnnotation | null)[] => {
+  .computed('annotations', ({ images, upscaleSelection, upscaler }): (ImageAnnotation | null)[] => {
     const batch = images ?? [];
     const selection = upscaleSelection;
     if (!selection || batch.length === 0) return [];
+    const isRelayVsr = upscaler?.id === RELAYVSR_UPSCALER.versionId;
 
     return batch.map((image) => {
       if (!image.width || !image.height) {
         return { label: 'No dims', color: 'red' as const, tooltip: 'Missing dimensions' };
+      }
+      if (isRelayVsr && exceedsRelayVsrSource(image)) {
+        return {
+          label: 'Excluded',
+          color: 'red' as const,
+          tooltip: 'Too large for RelayVSR (over 2048x2048 pixels)',
+        };
       }
 
       if (selection.type === 'resolution') {

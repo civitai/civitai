@@ -38,3 +38,32 @@ describe('image upscale target size', () => {
     ]);
   });
 });
+
+describe('image upscale with RelayVSR', () => {
+  const RELAYVSR_VERSION = 3506190;
+  const REMACRI_VERSION = 3432055;
+  const parse = (upscalerId: number, width: number, height: number) => {
+    const result = generationHub.parse(
+      {
+        workflow: 'img2img:upscale',
+        images: [{ url: 'https://example.com/a.png', width, height }],
+        upscaler: { id: upscalerId, model: { type: 'Upscaler' } },
+        upscaleSelection: { type: 'multiplier', multiplier: 1.5 },
+      },
+      EXT
+    );
+    if (!result.success) throw new Error(`parse failed: ${JSON.stringify(result.errors)}`);
+    return result.data as { targetDimensions: unknown[]; annotations: unknown[] };
+  };
+
+  it('excludes a source over 2048x2048 pixels, which the orchestrator refuses for RelayVSR', () => {
+    expect(parse(RELAYVSR_VERSION, 2048, 2048).targetDimensions[0]).not.toBeNull();
+    const over = parse(RELAYVSR_VERSION, 2049, 2048);
+    expect(over.targetDimensions).toEqual([null]);
+    expect(over.annotations[0]).toMatchObject({ label: 'Excluded', color: 'red' });
+  });
+
+  it('keeps that source for other upscalers', () => {
+    expect(parse(REMACRI_VERSION, 2049, 2048).targetDimensions[0]).not.toBeNull();
+  });
+});
