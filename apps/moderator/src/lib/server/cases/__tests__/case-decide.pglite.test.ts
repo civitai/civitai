@@ -241,6 +241,15 @@ describe('decideCase', () => {
 });
 
 describe('reopenCase', () => {
+  it('keeps a case closed that a party ended, while clearing the decision', async () => {
+    const c = await fileCase();
+    await partyAct(c, 'withdraw', '2026-11-21T09:00:00Z');
+    const ended = (await record(c.publicRef)).decided_at;
+    await decideCase(c.publicRef, 'withdrawn', { actorId: MOD, db });
+    await reopenCase(c.publicRef, 'wrong outcome', { actorId: MOD, db });
+    expect(await record(c.publicRef)).toMatchObject({ decision: null, decided_at: ended });
+  });
+
   it('refuses a case with no decision', async () => {
     const c = await fileCase();
     await expect(reopenCase(c.publicRef, 'wrong case', { actorId: MOD, db })).rejects.toMatchObject(

@@ -64,10 +64,7 @@ export async function decideCase(
   logToAxiom({ name: 'cases.decide', payload: { publicRef, decision, actorId } });
 }
 
-/**
- * Clears a decision so the case's clocks run again. The `decided` event stays; the reason is kept only
- * in the `undecided` event. `partyNotified` is whether a notice went out after the decision.
- */
+/** Clears a decision so the case's clocks run again. The reason is kept only in the `undecided` event. */
 export async function reopenCase(
   publicRef: string,
   reason: string,
@@ -85,7 +82,16 @@ export async function reopenCase(
 
     const updated = await tx
       .updateTable('case_record')
-      .set({ decision: null, decided_at: null, updated_at: sql`now()` })
+      .set({
+        decision: null,
+        // A case a party moved to a terminal state stays closed.
+        decided_at: sql`CASE WHEN EXISTS (
+          SELECT 1 FROM process_definition_version v
+          WHERE v.id = case_record.definition_version_id
+            AND v.definition->'states' @> jsonb_build_array(jsonb_build_object('id', case_record.state, 'terminal', true))
+        ) THEN decided_at END`,
+        updated_at: sql`now()`,
+      })
       .where('id', '=', c.id)
       .where('decision', 'is not', null)
       .executeTakeFirst();

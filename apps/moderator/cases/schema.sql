@@ -286,7 +286,7 @@ BEGIN
     CHECK (attempt IS NULL OR case_target_id IS NOT NULL);
 END $$;
 
--- CASE_DECISIONS in packages/civitai-moderation/src/schema.ts.
+-- Must list the same values as CASE_DECISIONS in packages/civitai-moderation/src/schema.ts, or decideCase fails here.
 DO $$
 BEGIN
   ALTER TABLE case_record DROP CONSTRAINT IF EXISTS case_record_decision_check;
