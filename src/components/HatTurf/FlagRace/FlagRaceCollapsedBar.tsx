@@ -1,6 +1,5 @@
 import type { ReactNode } from 'react';
-import { ActionIcon, Badge, Button, Group, Text } from '@mantine/core';
-import { IconX } from '@tabler/icons-react';
+import { Badge, Button, Group, Text } from '@mantine/core';
 import clsx from 'clsx';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { useTeamColor } from '~/components/Events/events.utils';
@@ -11,7 +10,6 @@ import { useNavBannersDismissed } from '~/components/AppLayout/NavAnnouncementSl
 import { HomeBlockWrapper } from '~/components/HomeBlocks/HomeBlockWrapper';
 import {
   eventHomeBlockCollapseId,
-  eventHomeBlockDismissId,
   eventHomeBlockDisplay,
   flagRaceHomeKey,
 } from '~/components/HomeBlocks/scored-event-home-block.utils';
@@ -23,8 +21,8 @@ import partyClasses from '~/components/HomeBlocks/ScoredEventHomeBlock.module.sc
 import type { FlagSummary } from '~/server/events/turf/turf.service';
 
 /**
- * The home Flag Race row: full, shrunk to a bar, or hidden, as the event's own home block does. The
- * panel's X shrinks it, the bar's X hides it, and the event page's ShowEventHomeBlock brings it back.
+ * The home Flag Race row: full or shrunk to a bar, as the event's own home block does. The panel's X
+ * shrinks it and the bar's Show opens it again.
  */
 export function FlagRaceHomeRow({
   event,
@@ -37,16 +35,13 @@ export function FlagRaceHomeRow({
 }) {
   const { dismissed, dismiss, restore } = useNavBannersDismissed();
   const key = flagRaceHomeKey(event);
-  const display = eventHomeBlockDisplay(key, dismissed);
-  if (display === 'hidden') return null;
-  if (display === 'collapsed')
+  if (eventHomeBlockDisplay(key, dismissed) === 'collapsed')
     return (
       <HomeBlockWrapper py={16}>
         <FlagRaceCollapsedBar
           event={event}
           summary={summary}
           onExpand={() => restore(eventHomeBlockCollapseId(key))}
-          onClose={() => dismiss(eventHomeBlockDismissId(key), eventHomeBlockCollapseId(key))}
         />
       </HomeBlockWrapper>
     );
@@ -70,12 +65,10 @@ function FlagRaceCollapsedBar({
   event,
   summary,
   onExpand,
-  onClose,
 }: {
   event: string;
   summary: FlagSummary;
   onExpand: () => void;
-  onClose: () => void;
 }) {
   const teamColor = useTeamColor();
   const held = summary.closed ? [] : flagsHeld(summary.flags);
@@ -126,15 +119,6 @@ function FlagRaceCollapsedBar({
       >
         Show
       </Button>
-      <ActionIcon
-        variant="subtle"
-        color="gray"
-        className="relative z-[3]"
-        aria-label="Hide the Flag Race"
-        onClick={onClose}
-      >
-        <IconX size={16} />
-      </ActionIcon>
     </div>
   );
 }

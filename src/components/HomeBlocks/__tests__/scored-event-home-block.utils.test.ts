@@ -145,9 +145,13 @@ describe('closing: collapse, then hide', () => {
     priority: 0,
   };
 
-  it('reads full, collapsed and hidden from the cookie entries', () => {
+  it('reads full and collapsed from the cookie entries', () => {
     expect(eventHomeBlockDisplay('birthday2026', [])).toBe('full');
     expect(eventHomeBlockDisplay('birthday2026', [eventHomeBlockCollapseId('birthday2026')])).toBe(
+      'collapsed'
+    );
+    // the bar's old close wrote the dismiss id; that viewer gets the bar back
+    expect(eventHomeBlockDisplay('birthday2026', [eventHomeBlockDismissId('birthday2026')])).toBe(
       'collapsed'
     );
     expect(
@@ -155,7 +159,7 @@ describe('closing: collapse, then hide', () => {
         eventHomeBlockCollapseId('birthday2026'),
         eventHomeBlockDismissId('birthday2026'),
       ])
-    ).toBe('hidden');
+    ).toBe('collapsed');
     // another event's entries, and the strip's own id, change nothing
     expect(eventHomeBlockDisplay('birthday2026', ['home:event:other', strip.id])).toBe('full');
   });
