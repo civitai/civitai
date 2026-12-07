@@ -58,9 +58,10 @@ const (
 	personalLeadFollowsLimit = 1000
 )
 
-// PersonalLeadMissCases are the cases PersonalLeadStore answers with its miss switches on, counted by
-// Observe (feed_go_personal_lead_miss_total): a stale candidate list served, a missing or unreadable
-// one answered with no lead, and a hidden-preferences field read from the database.
+// PersonalLeadMissCases are the cases counted in feed_go_personal_lead_miss_total: a stale candidate
+// list served, a missing or unreadable one answered with no lead, a hidden-preferences field read from
+// the database, a compute or lead read failure answered as Node does (ServePersonalLeadFailed), and a
+// follow read past its budget.
 var PersonalLeadMissCases = []string{"candidates-stale", "candidates-missing", "candidates-unavailable", "hidden-filled",
 	"compute-failed", "follows-timeout", "lead-unavailable"}
 
