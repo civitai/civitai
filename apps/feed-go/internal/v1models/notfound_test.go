@@ -11,9 +11,9 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
 )
 
-// A not-found `[id]` answer is Absent (the public route may write Node's 404) exactly when it is a
-// public request with Config.AnswerNotFound, the model statement returned no row, and the model's lag
-// flag reads clean. Each case below differs from the first in one of those, so each condition is the
+// With Config.IDAnswerRowsDropped off (the default), a not-found `[id]` answer is Absent (the public
+// route may write Node's 404) exactly when it is a public request with Config.AnswerNotFound, the model
+// statement returned no row, and the model's lag flag reads clean. Each case below differs from the first in one of those, so each condition is the
 // one deciding; the fixtures are Node's own 404s (detail-not-found*, expect.status), and the last is
 // a found model, the control that a statement row is answered as before.
 func TestServeDetailAbsentOnlyWhenTheStatementFindsNoRow(t *testing.T) {
