@@ -41,24 +41,26 @@ export default AuthedEndpoint(
     }
     const search = params.size ? `?${params}` : '';
 
-    const { status, body } = await forwardToStudio({
+    const { status, body, upstreamStatus } = await forwardToStudio({
       route,
       method: req.method!,
       search,
       body: req.method === 'POST' ? req.body : undefined,
       sessionCookies,
     });
-    // The Studio's own log of a refusal is not shipped anywhere readable.
-    if (status >= 400 && status < 500 && status !== 401) {
+    // The Studio logs neither its own 5xx answers nor a call that never reached it.
+    const failed = status >= 500;
+    if (failed || (status >= 400 && status !== 401)) {
       const { message, code } = (body ?? {}) as { message?: unknown; code?: unknown };
       logToAxiom({
-        name: 'training-studio-forward-refused',
-        type: 'warning',
+        name: failed ? 'training-studio-forward-failed' : 'training-studio-forward-refused',
+        type: failed ? 'error' : 'warning',
         userId: user.id,
         route,
         status,
         message: typeof message === 'string' ? message : undefined,
         code: typeof code === 'string' ? code : undefined,
+        payload: upstreamStatus === undefined ? undefined : { upstreamStatus },
       });
     }
     return res.status(status).json(body);
