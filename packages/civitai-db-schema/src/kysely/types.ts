@@ -158,6 +158,7 @@ import type {
   CrucibleIngestionStatus,
   CrucibleEngagementType,
   PrizeSourceType,
+  LandingSpotlightSurface,
 } from './enums';
 
 export type AccessToken = {
@@ -4307,6 +4308,22 @@ export type KnightsYesNoReference = {
   createdAt: Generated<Timestamp>;
   updatedAt: Timestamp;
 };
+export type LandingSpotlight = {
+  id: Generated<number>;
+  surface: Generated<LandingSpotlightSurface>;
+  position: number;
+  title: string;
+  hook: string | null;
+  coverImageId: number | null;
+  modelId: number;
+  modelVersionId: number | null;
+  articleId: number | null;
+  isLaunch: Generated<boolean>;
+  enabled: Generated<boolean>;
+  createdById: number | null;
+  createdAt: Generated<Timestamp>;
+  updatedAt: Timestamp;
+};
 export type Leaderboard = {
   id: string;
   index: number;
@@ -7576,6 +7593,7 @@ export type DB = {
   KnightsUnsure: KnightsUnsure;
   KnightsVote: KnightsVote;
   KnightsYesNoReference: KnightsYesNoReference;
+  LandingSpotlight: LandingSpotlight;
   Leaderboard: Leaderboard;
   LeaderboardResult: LeaderboardResult;
   License: License;

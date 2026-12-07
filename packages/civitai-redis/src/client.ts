@@ -3492,6 +3492,7 @@ const REDIS_KEYS_UNPREFIXED = {
     PERSONAL_HOT_LEAD_CANDIDATES: 'packed:caches:personal-hot-lead-candidates',
     // Per domain and browsing level: the /models landing's Hot row, as a signed-out viewer sees it.
     MODELS_LANDING_HOT: 'packed:caches:models-landing-hot',
+    LANDING_SPOTLIGHT: 'packed:caches:landing-spotlight',
     HOME_BLOCKS_PERMANENT: 'packed:caches:home-blocks-permanent',
     HOME_BLOCKS_SYSTEM: 'packed:caches:home-blocks-system',
     IMAGE_META: 'packed:caches:image-meta',
