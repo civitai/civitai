@@ -1476,7 +1476,8 @@ The shadow comparison needs Node to serve the request. Once a route is served fr
 user, Node answers only the fallbacks, and the body parity of what Go serves goes dark. The
 serve-side sampler (`internal/server/serveparity.go`) keeps it lit from the Go side: for a sampled
 fraction of the requests this service **served** (`served` / `served_empty`; on `v1-models-id` also
-`served_cached` and `not_found`) on `as-posts`, `infinite`, `model-getall`, `v1-models`,
+`served_cached` and `not_found`) on `as-posts`, `infinite`, `model-getall`, `remix-gallery-visibility`
+(§25: no Node shadow, so its replays are the only body parity it has), `v1-models`,
 `v1-models-id` and `v1-images` (only with `FEED_GO_SERVE_PARITY_V1_IMAGES`), it replays the same request to the Node app and compares Node's body
 with what Go served. Not `site-search` any more: its Node implementation is deleted (§20.3), so a
 replay would reach the app's forwarder and compare this service with itself (§18.6 "Serve-side parity"
@@ -1527,7 +1528,12 @@ is the record of how it was replayed).
   `upstream_error` (Node unreachable or the connection broken), `upstream_status` (a status other
   than 200, e.g. Node's own bulkhead's 429, or site search's rate-limit 429 for a request Go served at
   its window's last slot; on `v1-models-id` a 404 is its not-found answer and is compared),
-  `timeout`, `bad_body` (not a tRPC result; on a REST route, not JSON). A body
+  `timeout`, `bad_body` (not a tRPC result; on a REST route, not JSON), `node_not_found`
+  (`remix-gallery-visibility` only: Node answered the replay 404 with a tRPC error whose `data.code` is
+  `NOT_FOUND`, where Go served an answer, i.e. a host the router's host check refuses, §25; also counted
+  as the comparison result `node_not_found` under `source="serve-parity"`. Not in the body-parity ratio,
+  which counts match against fields, order and membership: read it directly. Every other route's 404
+  stays `upstream_status`). A body
   that is a tRPC result but not a superjson envelope (Node answered devalue: a web release without
   the marker) is `compared` with result `bad_request`.
 - **Same comparator, same series.** A compared replay runs `compareAnswer`, the function the shadow
@@ -7131,6 +7137,13 @@ and blocked-by lists, and requires the same statements, pools and bytes, or the 
 `TestRemixVisibilityGolden` requires the same of this route, the reserved counts Node reads and shows to
 nobody excepted, and for the fixtures Node answers otherwise (a refused host, the owner, a moderator) the
 fixture's hand-back reason after the statements this route sends for it.
+
+Served answers are also replayed to the Node app by the serve-side parity sampler (§7.2,
+`FEED_GO_SERVE_PARITY_SAMPLE_RATE`): the body is compared as `shadow.Compare` compares it (a differing
+answer is `fields`), and a replay Node answers with its `NOT_FOUND` is counted apart as
+`node_not_found` (`feed_go_serve_parity_total` and `feed_go_shadow_compare_total{source="serve-parity"}`):
+a host the router's check refuses that this route served. It is the evidence the transport flag's ramp
+reads: hold while any `node_not_found` or `fields` is counted.
 
 Known divergences, each accepted:
 
