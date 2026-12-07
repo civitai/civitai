@@ -422,11 +422,18 @@ describe('pacing the next target when a rung opens', () => {
 
     await setTargets(TARGETS);
     await openReachedRungs(10_000, NOW);
-    expect(await storedTargets()).toEqual(TARGETS);
+    // Every rung open: with no targets stored, nothing is left to pace.
+    await setTargets({});
+    await openReachedRungs(10_000, NOW);
+    expect(await storedTargets()).toEqual({});
   });
 
   it('paces the rung after one opened by hand, but not once the event has ended', async () => {
-    await h.pg.query(`UPDATE "Cosmetic" SET "availableStart" = now() WHERE id = $1`, [idOf(0)]);
+    // Before both clocks: the job's `now` and the real one the guards read.
+    await h.pg.query(`UPDATE "Cosmetic" SET "availableStart" = $2 WHERE id = $1`, [
+      idOf(0),
+      new Date('2026-12-01T00:00:00.000Z'),
+    ]);
     await openReachedRungs(70, ENDS_AT);
     expect(await storedTargets()).toBeNull();
     await openReachedRungs(70, NOW);

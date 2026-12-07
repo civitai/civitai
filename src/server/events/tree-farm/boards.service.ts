@@ -494,8 +494,8 @@ async function paceNextTarget(snapshot: Rung[], openedIds: number[], now: Date) 
     (!!r.cosmetic && openedIds.includes(r.cosmetic.id)) || hasOpened(r.cosmetic, now);
   // Decided on the snapshot first, so a run with nothing to pace makes no query.
   const candidate = snapshot.findIndex((r) => !isOpen(r));
-  if (candidate <= 0 || snapshot[candidate].stored || snapshot[candidate].cosmetic?.availableStart)
-    return;
+  const c = snapshot[candidate];
+  if (candidate <= 0 || c.stored || !c.cosmetic || c.cosmetic.availableStart) return;
 
   const rungs = await getRungCosmetics(dbWrite);
   const index = nextRungIndex(rungs);
@@ -532,7 +532,7 @@ async function paceNextTarget(snapshot: Rung[], openedIds: number[], now: Date) 
       payload: { rung: next.rung.id, ...inputs, ...result },
     });
   } catch (e) {
-    // The guard refused (e.g. a tree shipped since our count); the next run tries again.
+    // The guard refused (e.g. trees shipped past the target since our count); the next run tries again.
     logToAxiom({
       type: 'warning',
       name: 'tree-farm-target-auto-refused',
