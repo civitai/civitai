@@ -43,7 +43,6 @@ export async function decideCase(
       .updateTable('case_record')
       .set({
         decision,
-        decided_at: sql`COALESCE(decided_at, now())`,
         handled_by_id: actorId,
         updated_at: sql`now()`,
       })
