@@ -60,7 +60,6 @@ export function TreeFarmLeaderboardPreview({ signedIn }: { signedIn: boolean }) 
           >
             See everyone
           </Button>
-          {/* The only opt-out: the board page has none. */}
           <BoardSwitch on />
         </div>
       </CelebrationOptInGate>
@@ -83,10 +82,7 @@ export function CelebrationOptInGate({
   return status?.optedIn ? <>{children}</> : <Invitation signedIn={signedIn} />;
 }
 
-/**
- * The Celebration board page body. Until the viewer opts in it is only the invitation card; after,
- * the hero with the showcase picker, then everyone. No opt-out here: that is on the event page.
- */
+/** A product decision: no opt-out on this page; opting out is on the event page only. */
 export function TreeFarmCheerBoard({ header }: { header?: ReactNode }) {
   const currentUser = useCurrentUser();
   const { data: status } = trpc.treeFarm.getMyRosterOptIn.useQuery(undefined, {
