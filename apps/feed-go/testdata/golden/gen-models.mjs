@@ -53,6 +53,7 @@ async function repo(path) {
 }
 const images = await repo('src/server/utils/model-getall-images.ts');
 const face = await repo('src/shared/utils/model-sfw-face.ts');
+const { getDisplayName } = await repo('src/utils/string-helpers.ts');
 const privacy = await repo('src/server/utils/model-metric-privacy.ts');
 const { isGenerationEligible } = await repo(
   'packages/civitai-shared/src/generation-eligibility.ts'
@@ -81,13 +82,69 @@ const { commaDelimitedNumberArray, booleanString } = await repo('src/utils/zod-h
 const { publishedDateSchema, publishedRangeBounds, publishedRangeError } = await repo(
   'src/shared/utils/published-range.ts'
 );
-const { subscriptionProductMetadataSchema } = await repo('src/server/schema/subscriptions.schema.ts');
+// getAllModelsSchema's `priceMin` / `priceMax` (src/server/schema/model.schema.ts, civitai#11385):
+// numericString over a bounded int. The member is rebuilt here from the real numericString and zod,
+// with MAX_PRICE_FILTER (10_000_000) copied: the schema module's import graph reaches workspace
+// package subpaths a worktree's linked node_modules may not export. modelfeed's
+// TestPriceNodeSourcePinned fails if the schema's lines change.
+const { numericString } = await repo('src/utils/zod-helpers.ts');
+const { z } = await importDep('zod');
+const priceBoundSchema = numericString(z.number().int().min(0).max(10_000_000)).optional();
+const { subscriptionProductMetadataSchema } = await repo(
+  'src/server/schema/subscriptions.schema.ts'
+);
 const { constants } = await repo('src/server/common/constants.ts');
+// getModelsRaw's creator name match (`m."name" ILIKE ${ilikeContains(nameQuery)}`): the real escaper.
+const { ilikeContains } = await repo('src/server/utils/ilike.ts');
 
 // ---------------------------------------------------------------------------------------------
 // The synthetic world
 // ---------------------------------------------------------------------------------------------
 const NOW = new Date('2026-06-15T12:00:00.000Z');
+
+/** getModelsRaw's served face (servedNamesForModels + servedModelText): the model's name and
+ *  description, and a neutral model's version names, numbered among its listed versions
+ *  (publicModelVersionWhere at NOW). */
+function servedFace(rawModel, meta, versions, site, showSfwFace, modelNsfwLevel) {
+  const model = { ...rawModel, meta };
+  // The face reads the model's own level (modelNsfwLevel), not the metric copy (nsfwLevel).
+  const served = face.servedModelFace({ ...model, nsfwLevel: modelNsfwLevel }, site, {
+    kind: 'viewer',
+    showSfwFace,
+  });
+  const text = face.servedModelText(model, served, getDisplayName(model.type));
+  const listed =
+    served === 'neutral'
+      ? versions
+          .filter(
+            (v) =>
+              v.status === 'Published' &&
+              model.status === 'Published' &&
+              (v.publishedAt == null || new Date(v.publishedAt) <= NOW)
+          )
+          .map((v) => v.id)
+      : [];
+  const { sfwName: _n, sfwDescription: _d, ...rest } = rawModel;
+  return {
+    served,
+    model: {
+      ...rest,
+      name: text.name,
+      ...('description' in rawModel ? { description: text.description } : {}),
+    },
+    versions: (vs) =>
+      served === 'own'
+        ? vs
+        : vs.map((v) => ({
+            ...v,
+            description: '',
+            ...(served === 'neutral' && {
+              name: face.neutralVersionName(listed, v.id),
+              trainedWords: [],
+            }),
+          })),
+  };
+}
 const CACHED_AT = new Date('2026-06-15T11:55:00.000Z');
 const HOST = { green: 'green.example.test', blue: 'blue.example.test', red: 'red.example.test' };
 const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -98,6 +155,11 @@ const USERS = {
   1002: { id: 1002, username: 'artist_two', image: null, deletedAt: null },
   1003: { id: 1003, username: 'viewer_three', image: null, deletedAt: null },
   1004: { id: 1004, username: 'mod_four', image: null, deletedAt: null },
+};
+// Users only the primary has (a creator just created: the replica has not caught up), read by
+// getModelsRaw's `?? (await dbWrite.user.findUnique(userFindArgs))` after a replica miss.
+const PRIMARY_USERS = {
+  1009: { id: 1009, username: 'fresh_artist' },
 };
 const SESSIONS = {
   1001: { id: 1001, username: 'artist_one', isModerator: false, bannedAt: null, tier: null },
@@ -580,6 +642,7 @@ class Trace {
       coverImages: new Map(),
       tags: new Map(),
       usernames: new Map(),
+      primaryUsernames: new Map(),
       privacy: new Map(),
       collections: new Map(),
       userFollows: new Map(),
@@ -813,13 +876,25 @@ function boundCursor(cursor) {
  *  viewer its in-review items are kept for, the collection tag), which the harness checks feed-go
  *  binds too; likewise a non-empty `ids` (`mm."modelId" IN (…)`), a signed-in `followed`'s follow
  *  list (`mm."userId" IN (…)`, or `1 = 0` for none), the `newCreators` board (`mm."userId" IN (…)`,
- *  or `1 = 0` for an empty board) and a published range's bounds (`m."publishedAt" >= gte AND
- *  m."publishedAt" < lt`, and the `ranged` CTE over the same bounds). */
+ *  or `1 = 0` for an empty board), a published range's bounds (`m."publishedAt" >= gte AND
+ *  m."publishedAt" < lt`, and the `ranged` CTE over the same bounds), a price range's (`price >=
+ *  min`, `price <= max`, the free-version arm and the Public hold) and the Download Available
+ *  filter's Public hold. */
 function pageQuery(
   input,
   take,
   viewerId,
-  { onlyModelIds, excludeModelIds, followedUserIds, newCreatorUserIds, published } = {}
+  {
+    onlyModelIds,
+    excludeModelIds,
+    followedUserIds,
+    newCreatorUserIds,
+    published,
+    price,
+    downloadable,
+    creatorUserId,
+    nameQuery,
+  } = {}
 ) {
   const listed = T.pages.shift();
   if (!listed) throw new Error(`${T.name}: Node asks for a page the fixture does not list`);
@@ -834,6 +909,7 @@ function pageQuery(
     const m = MODELS[id];
     return {
       ...structuredClone(m.row),
+      modelNsfwLevel: m.row.modelNsfwLevel ?? m.row.nsfwLevel,
       cursorId: SORT_FIELDS[input.sort](m).map(pgText).join('|'),
     };
   });
@@ -857,6 +933,14 @@ function pageQuery(
     if (!published.gte || !published.lt) throw new Error(`${T.name}: one published bound`);
     page.published = mark({ gte: published.gte, lt: published.lt });
   }
+  // The price range's binds and arms (getModelsRaw's `if (priceMin || priceMax != null)`).
+  if (price) page.price = price;
+  // The Download Available filter (getModelsRaw's `if (downloadable)`): its Public hold.
+  if (downloadable) page.downloadable = downloadable;
+  // The creator filter's user (`mm."userId" = ${id}`) and the name match's pattern
+  // (`m."name" ILIKE ${ilikeContains(nameQuery)}`), as Node binds them.
+  if (creatorUserId != null) page.creatorUserId = creatorUserId;
+  if (nameQuery != null) page.nameQuery = nameQuery;
   if (input.collectionId)
     page.collection = {
       collectionId: input.collectionId,
@@ -924,7 +1008,11 @@ function getModelsRaw({
     isModerator: sessionUser?.isModerator,
   });
   if (enforcement.emptyResult) return { items: [], isPrivate: false };
-  const { take, username, user, baseModels, modelVersionIds, status, ids, followed } = input;
+  const { take, username, user, baseModels, modelVersionIds, status, ids, followed, query } = input;
+  // A creator's own list matches the name in SQL, not in the index (civitai#11695).
+  const nameQuery = query && (username || user) && !ids ? query : undefined;
+  if (query && !nameQuery && (!ids || ids.length === 0))
+    throw new Error('the search index call is not modelled');
   const includeDetails = !!include?.includes('details');
   const tagName = input.tagname ?? input.tag;
   if (tagName)
@@ -932,13 +1020,22 @@ function getModelsRaw({
       tagName,
       Object.values(TAGS).find((t) => t.name.toLowerCase() === tagName.toLowerCase())?.id ?? null
     );
+  // `(await dbRead.user.findUnique(userFindArgs)) ?? (await dbWrite.user.findUnique(userFindArgs))`,
+  // then throwNotFoundError('User not found') when both miss.
+  let creatorUserId;
   if (username || user) {
     const name = username || user;
-    const target = Object.values(USERS).find(
-      (u) => u.username.toLowerCase() === name.toLowerCase()
-    );
-    if (!target) throw new Error('a username Node would look up on the primary is not modelled');
-    T.db.usernames.set(name, target.id);
+    const byName = (u) => u.username.toLowerCase() === name.toLowerCase();
+    const target = Object.values(USERS).find(byName);
+    if (target) {
+      T.db.usernames.set(name, target.id);
+      creatorUserId = target.id;
+    } else {
+      const primary = Object.values(PRIMARY_USERS).find(byName);
+      T.db.primaryUsernames.set(name, primary?.id ?? null);
+      if (!primary) throw new Error('User not found');
+      creatorUserId = primary.id;
+    }
   }
   let isPrivate = false;
   // `followed && sessionUser?.id`: the viewer's Follow rows on dbRead, on every getModelsRaw call.
@@ -965,12 +1062,34 @@ function getModelsRaw({
     isPrivate = !permissions.publicCollection;
   }
   const hidePrivateModels = !ids && !username && !user && !followed && !input.collectionId;
+  // The price range (civitai#11385): `if (priceMin || priceMax != null)`, each bound bound only when
+  // set (`priceMin ?`, `priceMax != null`), the free-version arm only without a minimum, and both arms
+  // held to Public versions with `publicOnly` (hidePrivateModels; model.getAll never sets
+  // publicVersionsOnly).
+  const { priceMin, priceMax } = input;
+  const price =
+    priceMin || priceMax != null
+      ? {
+          min: priceMin ? priceMin : null,
+          max: priceMax != null ? priceMax : null,
+          freeArm: !priceMin,
+          publicOnly: hidePrivateModels,
+        }
+      : undefined;
+  // Download Available (civitai#11689): `if (downloadable)`, an EXISTS over the model's Published
+  // versions with usageControl Download, held to Public versions with `hidePrivateModels ||
+  // publicVersionsOnly` (model.getAll never sets publicVersionsOnly).
+  const downloadable = input.downloadable ? { publicOnly: hidePrivateModels } : undefined;
   const models = pageQuery(input, take ?? 100, sessionUser?.id, {
     onlyModelIds,
     excludeModelIds,
     followedUserIds,
     newCreatorUserIds,
     published,
+    price,
+    downloadable,
+    creatorUserId,
+    nameQuery: nameQuery ? ilikeContains(nameQuery) : undefined,
   });
   const userIds = [...new Set(models.map((m) => m.userId))];
   const modelIds = models.map((m) => m.id);
@@ -1018,22 +1137,29 @@ function getModelsRaw({
     models.pop();
   }
   const showSfwFace = face.showsSfwFace(input.browsingLevel);
+  // getModelsRaw's site: modelFaceSite(domain), or apiModelFaceSite without one.
+  const site = domain ? face.modelFaceSite(domain) : face.apiModelFaceSite(showSfwFace);
   const items = models
-    .map(({ rank: r, cursorId: _c, meta, ...rawModel }) => {
+    .map(({ rank: r, cursorId: _c, meta, modelNsfwLevel, ...rawModel }) => {
+      const data = modelData[rawModel.id.toString()];
+      const shown = servedFace(
+        rawModel,
+        meta,
+        data?.versions ?? [],
+        site,
+        showSfwFace,
+        modelNsfwLevel
+      );
       const model = {
-        ...face.resolveModelFace(rawModel, showSfwFace),
-        hasSfwFace: face.hasCompleteSfwFace(rawModel),
+        ...shown.model,
+        hasSfwFace: face.hasCompleteSfwFace({ ...rawModel, nsfwLevel: modelNsfwLevel }),
       };
-      const data = modelData[model.id.toString()];
       if (!data) return null;
       const publicVersions = data.versions.map((v) => ({
         ...v,
         flags: toPublicApiVersionFlags(v.flags),
       }));
-      let modelVersions =
-        showSfwFace && rawModel.sfwName != null
-          ? publicVersions.map((v) => ({ ...v, description: '' }))
-          : publicVersions;
+      let modelVersions = shown.versions(publicVersions);
       if (!sessionUser?.isModerator || !status?.length)
         modelVersions = modelVersions.filter((mv) => mv.status === 'Published');
       modelVersions = modelVersions.filter(
@@ -1157,7 +1283,8 @@ const isMinorMatureImage = (image) =>
 function getImagesForModelVersionCache(versionIds) {
   return cacheFetch(K.versionImages, versionIds, {
     appendFn: (records) => {
-      for (const r of Object.values(records)) r.images = r.images.filter((i) => !isMinorMatureImage(i));
+      for (const r of Object.values(records))
+        r.images = r.images.filter((i) => !isMinorMatureImage(i));
       const tagIds = cacheFetch(
         K.tagIds,
         Object.values(records).flatMap((r) => r.images.map((i) => i.id))
@@ -1543,8 +1670,12 @@ function runModels(spec) {
   if ('followed' in raw) input.followed = booleanString().optional().parse(raw.followed);
   if ('hidePaid' in raw) input.hidePaid = booleanString().optional().parse(raw.hidePaid);
   if ('newCreators' in raw) input.newCreators = booleanString().optional().parse(raw.newCreators);
+  if ('downloadable' in raw)
+    input.downloadable = booleanString().optional().parse(raw.downloadable);
   for (const key of ['publishedFrom', 'publishedTo'])
     if (key in raw) input[key] = publishedDateSchema.optional().parse(raw[key]);
+  for (const key of ['priceMin', 'priceMax'])
+    if (key in raw) input[key] = priceBoundSchema.parse(raw[key]);
   const features = {
     getAllModelImagesSlim: spec.config.modelImagesSlim,
     coverageNext: spec.config.coverageNext,
@@ -1896,7 +2027,13 @@ const SPECS = [
     host: HOST.blue,
     viewer: 1003,
     config: { serveInputIds: true },
-    input: { ids: '5005, 5002', username: 'artist_two', period: 'AllTime', limit: 2, browsingLevel: 31 },
+    input: {
+      ids: '5005, 5002',
+      username: 'artist_two',
+      period: 'AllTime',
+      limit: 2,
+      browsingLevel: 31,
+    },
     pages: [{ cursor: null, ids: [5002, 5005] }],
   },
   {
@@ -1943,7 +2080,8 @@ const SPECS = [
   },
   {
     name: 'followed-no-follows',
-    description: 'Followed creators only, for a viewer who follows no one: `1 = 0`, an empty answer.',
+    description:
+      'Followed creators only, for a viewer who follows no one: `1 = 0`, an empty answer.',
     host: HOST.blue,
     viewer: 1001,
     config: { serveInputFollowed: true },
@@ -2006,7 +2144,8 @@ const SPECS = [
   },
   {
     name: 'fallback-membership-miss',
-    description: 'The same membership entries absent with the switch off (the default): not served.',
+    description:
+      'The same membership entries absent with the switch off (the default): not served.',
     host: HOST.blue,
     viewer: 1003,
     input: { sort: 'Highest Rated', limit: 3, browsingLevel: 31 },
@@ -2035,7 +2174,11 @@ const SPECS = [
   ...[
     [1001, 'owner', 'its owner'],
     [1004, 'moderator', 'a moderator'],
-    [1003, 'stranger', 'another signed-in viewer (whose addons also hide every minor-flagged image)'],
+    [
+      1003,
+      'stranger',
+      'another signed-in viewer (whose addons also hide every minor-flagged image)',
+    ],
   ].map(([viewer, who, what]) => ({
     name: `minor-mature-cover-${who}`,
     alsoCached: [`${K.tagIds}:8150`],
@@ -2078,8 +2221,187 @@ const SPECS = [
     host: HOST.blue,
     viewer: 1003,
     config: { serveHidePaid: true },
-    input: { sort: 'Highest Rated', limit: 10, browsingLevel: 1, username: 'artist_two', hidePaid: 'true' },
+    input: {
+      sort: 'Highest Rated',
+      limit: 10,
+      browsingLevel: 1,
+      username: 'artist_two',
+      hidePaid: 'true',
+    },
     pages: [{ cursor: null, ids: [5022, 5023, 5024] }],
+  },
+  // The price range (civitai#11385), served only behind FEED_GO_GETALL_SERVE_PRICE; off, the
+  // input-priceMin / input-priceMax fallback. The page query's rows are the fixture's (the clause's
+  // effect on them is pinned by TestIntegrationModelPriceRange); these pin the binds and the arms.
+  {
+    name: 'fallback-price-off',
+    description: 'A price range with its switch off: handed back to Node (input-priceMin).',
+    host: HOST.green,
+    input: { sort: 'Highest Rated', limit: 10, browsingLevel: 1, priceMin: 100, priceMax: 500 },
+    fallback: 'input-priceMin',
+  },
+  {
+    name: 'price-range-signed-out',
+    description:
+      'A price range signed out: both bounds bound, no free-version arm, the gated versions held to Public; the cards are as without a price (the range filters rows only).',
+    host: HOST.green,
+    config: { servePrice: true },
+    input: { sort: 'Highest Rated', limit: 10, browsingLevel: 1, priceMin: 100, priceMax: 500 },
+    pages: [{ cursor: null, ids: [5021, 5022] }],
+  },
+  {
+    name: 'price-max-zero-creator',
+    description:
+      'A maximum of "" (numericString reads 0: free models only) on a creator’s page, signed in: the free-version arm beside the gated one, neither held to Public (private models are shown there).',
+    host: HOST.blue,
+    viewer: 1003,
+    config: { servePrice: true },
+    input: {
+      sort: 'Highest Rated',
+      limit: 10,
+      browsingLevel: 1,
+      username: 'artist_two',
+      priceMax: '',
+    },
+    pages: [{ cursor: null, ids: [5023, 5024] }],
+  },
+  {
+    name: 'fallback-price-invalid',
+    description:
+      'A negative minimum: the schema’s min(0) refuses it, Node’s BAD_REQUEST, handed back.',
+    host: HOST.green,
+    config: { servePrice: true },
+    input: { browsingLevel: 1, priceMin: -1 },
+    node400: () => !priceBoundSchema.safeParse(-1).success,
+    fallback: 'input-price-invalid',
+  },
+  // Download Available (civitai#11689), served only behind FEED_GO_GETALL_SERVE_INPUT_DOWNLOADABLE;
+  // off, a truthy one is the input-downloadable fallback. The page query's rows are the fixture's (the
+  // clause's effect on them is pinned by TestIntegrationModelDownloadable); these pin the clause and
+  // its Public hold.
+  {
+    name: 'fallback-downloadable-off',
+    description:
+      '`downloadable: true` with its switch off: handed back to Node (input-downloadable).',
+    host: HOST.green,
+    input: { sort: 'Highest Rated', limit: 10, browsingLevel: 1, downloadable: true },
+    fallback: 'input-downloadable',
+  },
+  {
+    name: 'downloadable-signed-out',
+    description:
+      'Download Available signed out: the page query holds the models with a Published Download version, that version held to Public; the cards are as without the filter (it filters rows only).',
+    host: HOST.green,
+    config: { serveInputDownloadable: true },
+    input: { sort: 'Highest Rated', limit: 10, browsingLevel: 1, downloadable: true },
+    pages: [{ cursor: null, ids: [5021, 5023] }],
+  },
+  {
+    name: 'downloadable-creator',
+    description:
+      'Download Available as the string "true" on a creator’s page, signed in: the clause without the Public hold (private versions are shown there).',
+    host: HOST.blue,
+    viewer: 1003,
+    config: { serveInputDownloadable: true },
+    input: {
+      sort: 'Highest Rated',
+      limit: 10,
+      browsingLevel: 1,
+      username: 'artist_two',
+      downloadable: 'true',
+    },
+    pages: [{ cursor: null, ids: [5022, 5023, 5024] }],
+  },
+  {
+    name: 'downloadable-false-string',
+    description:
+      '`downloadable: "false"` with its switch on: booleanString reads false, so no clause (off, the string is truthy and handed back).',
+    host: HOST.green,
+    config: { serveInputDownloadable: true },
+    input: { sort: 'Highest Rated', limit: 10, browsingLevel: 1, downloadable: 'false' },
+    pages: [{ cursor: null, ids: [5021, 5022, 5023] }],
+  },
+  {
+    name: 'fallback-downloadable-invalid',
+    description:
+      '`downloadable: "maybe"`: booleanString refuses it, Node’s BAD_REQUEST, handed back (input-invalid).',
+    host: HOST.green,
+    config: { serveInputDownloadable: true },
+    input: { browsingLevel: 1, downloadable: 'maybe' },
+    node400: () => !booleanString().optional().safeParse('maybe').success,
+    fallback: 'input-invalid',
+  },
+  // A creator name only the primary has (behind FEED_GO_GETALL_SERVE_USERNAME_MISS): getModelsRaw reads
+  // dbWrite after a dbRead miss; a user there is the creator filter, none is its 404 `User not found`.
+  {
+    name: 'fallback-username-miss-off',
+    description:
+      'A creator name the replica misses, with the switch off: handed back to Node (model-username-miss).',
+    host: HOST.green,
+    input: { sort: 'Highest Rated', limit: 10, browsingLevel: 1, username: 'fresh_artist' },
+    fallback: 'model-username-miss',
+  },
+  {
+    name: 'username-primary-only',
+    description:
+      'A creator name only the primary has: the replica misses, the primary finds user 1009, and the page is filtered to that creator (`mm."userId"` bound to 1009).',
+    host: HOST.green,
+    config: { serveUsernameMiss: true },
+    input: { sort: 'Highest Rated', limit: 10, browsingLevel: 1, username: 'Fresh Artist' },
+    pages: [{ cursor: null, ids: [5023] }],
+  },
+  {
+    name: 'fallback-username-not-found',
+    description:
+      'A creator name neither database has: Node’s 404 `User not found` (written by the server behind the switch; the compute hands back model-username-miss, marked with it).',
+    host: HOST.green,
+    config: { serveUsernameMiss: true },
+    input: { sort: 'Highest Rated', limit: 10, browsingLevel: 1, username: 'nobody_here' },
+    pages: [],
+    nodeThrows: /^User not found$/,
+    fallback: 'model-username-miss',
+  },
+  // A text `query` beside a creator name and no `ids` (behind FEED_GO_GETALL_SERVE_INPUT_CREATOR_QUERY,
+  // with FEED_GO_GETALL_SERVE_INPUT_QUERY): getModelsRaw's nameQuery, `m."name" ILIKE` after the
+  // creator filter, no search index call.
+  {
+    name: 'fallback-creator-query-off',
+    description:
+      'A creator query with the creator-query switch off (the query switch on): handed back to Node (input-query).',
+    host: HOST.green,
+    config: { serveInputQuery: true },
+    input: {
+      sort: 'Highest Rated',
+      limit: 10,
+      browsingLevel: 1,
+      username: 'artist_two',
+      query: 'Model',
+    },
+    fallback: 'input-query',
+  },
+  {
+    name: 'creator-query-signed-out',
+    description:
+      'A creator query signed out: no search call, the name pattern bound as ilikeContains escapes it (`%`, `_`), after the creator filter; the cards are as without the query (it filters rows only).',
+    host: HOST.green,
+    config: { serveInputQuery: true, serveInputCreatorQuery: true },
+    input: {
+      sort: 'Highest Rated',
+      limit: 10,
+      browsingLevel: 1,
+      user: 'artist_two',
+      query: 'Model 5%_x',
+    },
+    pages: [{ cursor: null, ids: [5022, 5023] }],
+  },
+  {
+    name: 'fallback-query-replacement-char',
+    description:
+      'A creator query holding U+FFFD (a lone surrogate the JSON decoder replaced may stand behind it): still handed back (input-query).',
+    host: HOST.green,
+    config: { serveInputQuery: true, serveInputCreatorQuery: true },
+    input: { browsingLevel: 1, username: 'artist_two', query: 'ca\uFFFDt' },
+    fallback: 'input-query',
   },
   // `newCreators` (behind FEED_GO_GETALL_SERVE_INPUT_NEW_CREATORS): the "new & upcoming" models board of
   // the request's board color (new_creators: [1002]; new_creators-red: [1001, 1002]), and the addons
@@ -2213,7 +2535,11 @@ const SPECS = [
   },
   ...[
     ['one-end', { publishedFrom: '2026-06-01' }, 'only one end'],
-    ['reversed', { publishedFrom: '2026-06-02', publishedTo: '2026-06-01' }, 'the end before the start'],
+    [
+      'reversed',
+      { publishedFrom: '2026-06-02', publishedTo: '2026-06-01' },
+      'the end before the start',
+    ],
     ['too-wide', { publishedFrom: '2026-05-14', publishedTo: '2026-06-15' }, '32 days'],
   ].map(([what, range, desc]) => ({
     name: `fallback-published-range-${what}`,
@@ -2290,6 +2616,11 @@ function dbTables() {
     tables.userCosmetics = T.db.userCosmetics;
   // Only a fixture with a cold membership key lists the subscription rows its origin read.
   if (T.db.subscriptions.length) tables.subscriptions = T.db.subscriptions;
+  // Only a fixture whose creator the replica missed lists the primary's users it found.
+  const primaryCreators = m2o(T.db.primaryUsernames, ([username, id]) => ({ username, id })).filter(
+    (c) => c.id != null
+  );
+  if (primaryCreators.length) tables.primaryCreators = primaryCreators;
   // Only a fixture that reads a collection lists the table (a missing collection is no row).
   if (T.db.collections.size)
     tables.collections = m2o(T.db.collections, ([, c]) => c)

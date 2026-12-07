@@ -247,7 +247,8 @@ async function requestRuns(
   // read would resend for every report: request nothing this tick. A full window is read as is.
   if (!runs.complete && runs.urns.length < RUN_SCAN) return 0;
   const runBodies = await deps.reader.getRecords(RECIPE_RUNS_SCHEMAS.run, runs.urns);
-  if (!runBodies.complete) return 0;
+  // A pending run body may be the run of any report, so with one pending no report is known runless.
+  if (!runBodies.complete || runBodies.pending.size > 0) return 0;
   const hasRun = new Set([...runBodies.records.values()].map((r) => String(r.report)));
 
   const noRun = (await reports.list()).urns.filter((u) => !hasRun.has(u));
@@ -300,7 +301,8 @@ async function submitRun(
   // Only the recipe the pipe pins. A run requested under another one (the pipe was re-pinned) will
   // never be submitted, so it is closed rather than left to hold its place at the head of the queue.
   if (recipe?.urn !== pipe.recipe.urn || recipe?.digest !== pipe.recipe.digest) {
-    // The tick's pipe read may predate a re-pin: close only against a fresh, complete read.
+    // The tick's pipe read may predate a re-pin: close only against a fresh, complete read that has
+    // the pipe (one pending its key is not in `records`), else leave it for the next tick.
     const read = await deps.reader.getRecords(RECIPE_RUNS_SCHEMAS.pipe, [pipe.urn]);
     const now = read.complete
       ? readPipe(pipe.slug, pipe.authorizationId, read.records.get(pipe.urn))
@@ -401,8 +403,9 @@ async function link(deps: RecipeRunnerLoopDeps, runId: string, runUrn: string) {
 }
 
 /**
- * Mirrors here too, not only in the reconciler: the reconciler mirrors once, and finds nothing to
- * mirror when it settles an attempt before its link, or loses the mirror to a failed call.
+ * Per served pipe, reads its `submitting`, `unknown` and `submitted` runs (newest `RECONCILE_SCAN`
+ * of each): links each to its ledger attempt, mirrors a final attempt onto the run, and recovers a
+ * run stuck in `submitting`. The reconciler mirrors only once, so this retries any mirror it missed.
  */
 async function reconcileInFlight(
   deps: RecipeRunnerLoopDeps,
@@ -538,28 +541,34 @@ export async function readAttemptLink(
   return rows[0] ?? null;
 }
 
-async function liveStillShadow(runUrn: string): Promise<boolean> {
+/** `unread` when the run or its pipe could not be read this time: ask again next tick. */
+export type ShadowCheck = 'shadow' | 'not_shadow' | 'unread';
+
+async function liveStillShadow(runUrn: string): Promise<ShadowCheck> {
   const reader = recipeRunsReader();
-  return !!reader && stillShadow(runUrn, reader, pipeAuthorizationsFromEnv());
+  return reader ? stillShadow(runUrn, reader, pipeAuthorizationsFromEnv()) : 'unread';
 }
 
 /**
- * Whether the run's pipe is still listed, enabled and in shadow. A run or pipe the read did not
- * return is a no.
+ * Whether the run's pipe is still listed, enabled and in shadow. `not_shadow` only on what was read:
+ * the pipe is not in the authorization map, or its record says live or disabled. A run or pipe the
+ * read did not return (incomplete, pending its key, or left out) is `unread`, never a no.
  */
 export async function stillShadow(
   runUrn: string,
   reader: RecipeRunsReader,
   pipeAuthorizations: Record<string, string>
-): Promise<boolean> {
-  const run = await reader.getRecords(RECIPE_RUNS_SCHEMAS.run, [runUrn]);
-  const pipeUrn = String(run.records.get(runUrn)?.pipe ?? '');
+): Promise<ShadowCheck> {
+  const run = (await reader.getRecords(RECIPE_RUNS_SCHEMAS.run, [runUrn])).records.get(runUrn);
+  if (!run) return 'unread';
+  const pipeUrn = String(run.pipe ?? '');
   const slug = pipeUrn.startsWith(PIPE_PREFIX) ? pipeUrn.slice(PIPE_PREFIX.length) : '';
   const authorizationId = pipeAuthorizations[slug];
-  if (!authorizationId) return false;
+  if (!authorizationId) return 'not_shadow';
   const read = await reader.getRecords(RECIPE_RUNS_SCHEMAS.pipe, [pipeUrn]);
   const pipe = readPipe(slug, authorizationId, read.records.get(pipeUrn));
-  return !!pipe && pipe.enabled && pipe.mode === 'shadow';
+  if (!pipe) return 'unread';
+  return pipe.enabled && pipe.mode === 'shadow' ? 'shadow' : 'not_shadow';
 }
 
 const pipeAuthorizationsSchema = z.record(
@@ -598,7 +607,10 @@ const verdictOutput = (workflow: Workflow) =>
 /**
  * Called by the reconciler once an attempt is final: mirrors its state, cost and duration to the
  * recipe-run it serves, then posts the verdict a settled run's output states. An attempt with no
- * recipe-run (made before the loop, or linked by a tick that died) is skipped. Never throws.
+ * recipe-run (made before the loop, or linked by a tick that died) is skipped. A settled attempt whose
+ * pipe cannot be read writes nothing, so the run stays in flight and the loop's next tick retries it:
+ * once the run is mirrored final it leaves that scan, and a verdict not posted then is lost. Never
+ * throws.
  */
 export async function mirrorFinalAttempt(
   attemptId: string,
@@ -608,7 +620,7 @@ export async function mirrorFinalAttempt(
     readAttempt?: typeof readAttemptLink;
     call?: typeof callRecipeRuns;
     on?: () => Promise<boolean>;
-    stillShadow?: (runUrn: string) => Promise<boolean>;
+    stillShadow?: (runUrn: string) => Promise<ShadowCheck>;
   } = {}
 ) {
   const call = deps.call ?? callRecipeRuns;
@@ -619,6 +631,12 @@ export async function mirrorFinalAttempt(
     const runUrn = attempt?.urn;
     if (!runUrn) {
       log('info', 'final attempt not mirrored: no recipe-run', { attemptId });
+      return;
+    }
+    // The pipe may have gone live or been disabled since the run was submitted.
+    const shadow = state === 'settled' ? await (deps.stillShadow ?? liveStillShadow)(runUrn) : null;
+    if (shadow === 'unread') {
+      log('warning', 'final attempt left for the next tick: pipe not read', { run: runUrn });
       return;
     }
     const started = workflow.startedAt ? Date.parse(workflow.startedAt) : NaN;
@@ -644,8 +662,7 @@ export async function mirrorFinalAttempt(
       return;
     }
     if (state !== 'settled') return;
-    // The pipe may have gone live or been disabled since the run was submitted.
-    if (!(await (deps.stillShadow ?? liveStillShadow)(runUrn))) {
+    if (shadow !== 'shadow') {
       log('warning', 'verdict not posted: pipe no longer served in shadow', { run: runUrn });
       return;
     }
@@ -802,12 +819,60 @@ export async function readWorkflowOrNull(workflowId: string): Promise<Workflow |
 
 const WORKFLOW_UNREAD: unique symbol = Symbol('workflow unread');
 
+/** A second NOT_FOUND must be at least this far on: one `recipe-runner-loop` tick after the first. */
+export const GONE_CONFIRM_MS = 2 * 60_000;
+/** Short, so a marker a failed clear left behind cannot confirm a NOT_FOUND long after. */
+const GONE_MARKER_TTL_S = 30 * 60;
+
+/**
+ * When the attempt's workflow was first read as NOT_FOUND: sets it to `now` if unset (`SET NX`), and
+ * answers the stored time. Null when Redis cannot answer, so nothing is mirrored on its word.
+ */
+export async function noteWorkflowGone(attemptId: string, now: number): Promise<number | null> {
+  try {
+    const { redis, REDIS_KEYS } = await import('~/server/redis/client');
+    const key = `${REDIS_KEYS.BLOCKS.RECIPE_RUNNER_WORKFLOW_GONE}:${attemptId}` as const;
+    const set = await redis.set(key, String(now), { NX: true, EX: GONE_MARKER_TTL_S });
+    if (set === 'OK') return now;
+    const stored = Number(await redis.get(key));
+    return Number.isFinite(stored) && stored > 0 ? stored : null;
+  } catch (error) {
+    logToAxiom({
+      name: 'recipe-runner-loop',
+      type: 'warning',
+      message: 'workflow-gone marker not read',
+      payload: { attemptId },
+      error: safeError(error),
+    });
+    return null;
+  }
+}
+
+/** Clears the attempt's NOT_FOUND marker once its workflow is read again, so a later miss starts over. */
+export async function clearWorkflowGone(attemptId: string): Promise<void> {
+  try {
+    const { redis, REDIS_KEYS } = await import('~/server/redis/client');
+    await redis.del(`${REDIS_KEYS.BLOCKS.RECIPE_RUNNER_WORKFLOW_GONE}:${attemptId}` as const);
+  } catch (error) {
+    // A marker left behind can confirm a later NOT_FOUND until its TTL lapses.
+    logToAxiom({
+      name: 'recipe-runner-loop',
+      type: 'warning',
+      message: 'workflow-gone marker not cleared',
+      payload: { attemptId },
+      error: safeError(error),
+    });
+  }
+}
+
 /**
  * Mirrors a final attempt from the ledger, re-reading its workflow for the output and timings. A
  * settled attempt whose workflow read fails is left for the next tick: mirroring it without the
  * output would post the final state with no verdict, and the run would then leave the scan for good.
- * A workflow the orchestrator no longer has is mirrored without its output, since no retry can
- * bring the verdict back.
+ * For a settled attempt, a workflow the orchestrator no longer has is mirrored without its output,
+ * since no retry can bring the verdict back, but only once a later tick, at least `GONE_CONFIRM_MS`
+ * on, reads NOT_FOUND again: the first NOT_FOUND only records when it was seen (`noteGone`). Other
+ * final states mirror at once.
  */
 export async function mirrorFinalFromLedger(
   attemptId: string,
@@ -816,6 +881,9 @@ export async function mirrorFinalFromLedger(
   deps: {
     fetchWorkflow?: (workflowId: string) => Promise<Workflow | null>;
     mirror?: Parameters<typeof mirrorFinalAttempt>[3];
+    noteGone?: (attemptId: string, now: number) => Promise<number | null>;
+    clearGone?: (attemptId: string) => Promise<void>;
+    now?: () => number;
   } = {}
 ) {
   let workflow: Workflow | null = null;
@@ -834,12 +902,30 @@ export async function mirrorFinalFromLedger(
     );
     if (read === WORKFLOW_UNREAD && state === 'settled') return;
     if (read === null) {
+      if (state === 'settled') {
+        // Only a settled attempt has a verdict to lose. No marker (Redis down) or a fresh one:
+        // leave it for a later tick.
+        const now = (deps.now ?? Date.now)();
+        const firstSeen = await (deps.noteGone ?? noteWorkflowGone)(attemptId, now);
+        if (firstSeen === null || now - firstSeen < GONE_CONFIRM_MS) return;
+      }
       logToAxiom({
         name: 'recipe-runner-loop',
         type: 'warning',
         message: 'workflow gone; final mirror has no output',
         payload: { attemptId, workflowId, state },
       });
+    }
+    if (read !== null && read !== WORKFLOW_UNREAD && state === 'settled') {
+      void (deps.clearGone ?? clearWorkflowGone)(attemptId).catch((error) =>
+        logToAxiom({
+          name: 'recipe-runner-loop',
+          type: 'warning',
+          message: 'workflow-gone marker not cleared',
+          payload: { attemptId },
+          error: safeError(error),
+        })
+      );
     }
     workflow = read === WORKFLOW_UNREAD ? null : read;
   }
@@ -857,14 +943,32 @@ export async function linkAttempt(db: Kysely<DB>, runId: string, runUrn: string)
     WHERE run_id = ${runId} AND pd_run_urn IS NULL`.execute(db);
 }
 
+let loggedConfig = false;
+
+/**
+ * Once per process, which of the loop's settings are present: presence and a count, never a value.
+ * Logged set or unset alike, so a config change shows as a changed line, not as a warning going quiet.
+ */
+function logConfigOnce(pipeAuthorizations: Record<string, string>) {
+  if (loggedConfig) return;
+  loggedConfig = true;
+  log('info', 'recipe runner configured', {
+    index: env.RECIPE_RUNS_INDEX_URL ? 'set' : 'unset',
+    registry: env.RECIPE_RUNS_REGISTRY_URL ? 'set' : 'unset',
+    allowList: Object.keys(pipeAuthorizations).length,
+  });
+}
+
 /** The live loop's dependencies, or null when reads are not configured. */
 export function liveRecipeRunnerLoopDeps(db: Kysely<DB>): RecipeRunnerLoopDeps | null {
+  const pipeAuthorizations = pipeAuthorizationsFromEnv();
+  logConfigOnce(pipeAuthorizations);
   const reader = recipeRunsReader();
   if (!reader) return null;
   return {
     reader,
     call: callRecipeRuns,
-    pipeAuthorizations: pipeAuthorizationsFromEnv(),
+    pipeAuthorizations,
     authorizationUser: (id) => authorizationUser(db, id),
     resolveRecipeWorkflow,
     runnerAccessToken,

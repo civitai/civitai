@@ -65,36 +65,63 @@ export type RunState =
   | 'unreviewed'
   | 'failed';
 
+/** A `civitai-badge` intent, plus `neutral` for the grey states the kit has no intent for. */
+export type RunStateIntent = 'info' | 'success' | 'warning' | 'error' | 'neutral';
+
+export interface RunStateBadgeStyle {
+  label: string;
+  cls: string;
+  dot: string;
+  intent: RunStateIntent;
+  pulse?: boolean;
+}
+
 /** Badge presentation per run state, shared by the My-trainings list and the run detail page so the
  * two can't drift when a state is added or recolored. */
-export const RUN_STATE_BADGE: Record<RunState, { label: string; cls: string; dot: string }> = {
-  ready: { label: 'Ready', cls: 'text-emerald-400 bg-emerald-500/15', dot: 'bg-emerald-400' },
+export const RUN_STATE_BADGE: Record<RunState, RunStateBadgeStyle> = {
+  ready: {
+    label: 'Ready',
+    cls: 'text-emerald-400 bg-emerald-500/15',
+    dot: 'bg-emerald-400',
+    intent: 'success',
+  },
   training: {
     label: 'Training',
     cls: 'text-primary bg-primary/15',
-    dot: 'bg-primary animate-pulse',
+    dot: 'bg-primary',
+    intent: 'info',
+    pulse: true,
   },
   review: {
     label: TRAINING_REVIEW_COPY.pendingLabel,
     cls: 'text-buzz bg-buzz/15',
     dot: 'bg-buzz',
+    intent: 'warning',
   },
   published: {
     label: 'Published',
     cls: 'text-emerald-400 bg-emerald-500/15',
     dot: 'bg-emerald-400',
+    intent: 'success',
   },
   rejected: {
     label: TRAINING_REVIEW_COPY.notApprovedLabel,
     cls: 'text-red-400 bg-red-500/15',
     dot: 'bg-red-400',
+    intent: 'error',
   },
   unreviewed: {
     label: TRAINING_REVIEW_COPY.unreviewedLabel,
     cls: 'text-dark-1 bg-dark-4',
     dot: 'bg-dark-2',
+    intent: 'neutral',
   },
-  failed: { label: 'Failed', cls: 'text-red-400 bg-red-500/15', dot: 'bg-red-400' },
+  failed: {
+    label: 'Failed',
+    cls: 'text-red-400 bg-red-500/15',
+    dot: 'bg-red-400',
+    intent: 'error',
+  },
 };
 
 /** Why a `training` run hasn't started training: waiting for a worker, or a worker is still fetching
@@ -102,9 +129,14 @@ export const RUN_STATE_BADGE: Record<RunState, { label: string; cls: string; dot
 export type TrainingWaiting = 'queued' | 'preparing';
 
 /** Static dot: nothing is progressing yet. */
-const WAITING_BADGE: Record<TrainingWaiting, { label: string; cls: string; dot: string }> = {
-  queued: { label: 'Queued', cls: 'text-dark-1 bg-dark-4', dot: 'bg-primary' },
-  preparing: { label: 'Preparing', cls: 'text-dark-1 bg-dark-4', dot: 'bg-primary' },
+const WAITING_BADGE: Record<TrainingWaiting, RunStateBadgeStyle> = {
+  queued: { label: 'Queued', cls: 'text-dark-1 bg-dark-4', dot: 'bg-primary', intent: 'neutral' },
+  preparing: {
+    label: 'Preparing',
+    cls: 'text-dark-1 bg-dark-4',
+    dot: 'bg-primary',
+    intent: 'neutral',
+  },
 };
 
 export const runStateBadge = (state: RunState, waiting?: TrainingWaiting) =>
@@ -204,7 +236,7 @@ const STATE_BY_STATUS: Record<WorkflowStatus, RunState> = {
 
 /** Missing fields are valid when reading older or foreign workflows. */
 type TrainingStepInput = Partial<
-  Omit<AiToolkitTrainingInput, 'engine' | 'optimizerType' | 'lrScheduler'>
+  Omit<AiToolkitTrainingInput, 'engine' | 'ecosystem' | 'optimizerType' | 'lrScheduler'>
 > &
   Partial<
     Omit<
@@ -213,6 +245,7 @@ type TrainingStepInput = Partial<
     >
   > & {
     engine?: string;
+    ecosystem?: string;
     optimizerType?: AiToolkitTrainingInput['optimizerType'] | KohyaTrainingInput['optimizerType'];
     lrScheduler?: AiToolkitTrainingInput['lrScheduler'] | KohyaTrainingInput['lrScheduler'];
     /** Base checkpoint AIR, when the run pinned one. */

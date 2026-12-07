@@ -400,6 +400,10 @@ export const mayMintProviderLinks = (credential: DownloadLinkCredential) =>
   isAllowlistedMinter(credential) &&
   listed(env.DOWNLOAD_LINK_PROVIDER_API_KEY_IDS, credential.id);
 
+/** Also on `LOCKED_WEIGHTS_API_KEY_IDS`: its provider links may fetch a weights-locked version. */
+export const mayFetchLockedWeights = (credential: DownloadLinkCredential) =>
+  mayMintProviderLinks(credential) && listed(env.LOCKED_WEIGHTS_API_KEY_IDS, credential.id);
+
 /**
  * Revokes the links of any allowlisted credential among `credentials`, for the paths that revoke
  * or rotate one. Best-effort: the use-time liveness check refuses them anyway (a rotation through

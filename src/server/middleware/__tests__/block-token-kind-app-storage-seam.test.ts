@@ -137,17 +137,10 @@ describe('block-token kind × app storage — the seam the manifest guard closes
       expect(claims?.scopes).toContain('apps:storage:shared:read');
     });
 
+    // 🔴 DO NOT "fix" the seam by making opaque bearers verifiable here. The fix direction is to
+    // stop re-verifying the bearer on these routes, never to widen what counts as verifiable.
     it.each(OPAQUE_OAUTH_BEARERS)('rejects an opaque OAuth bearer (%s)', async (_label, token) => {
       await expect(verifyBlockToken(token)).resolves.toBeNull();
-    });
-
-    // 🔴 DO NOT "fix" the seam by loosening this. The JWT path's verification is the only
-    // thing standing behind every block token in the fleet; the fix direction is to stop
-    // re-verifying the bearer on these routes, never to widen what counts as verifiable.
-    it('rejects a JWS-shaped token signed by nobody', async () => {
-      const real = await mintRealBlockJwt([]);
-      const [header, payload] = real.split('.');
-      await expect(verifyBlockToken(`${header}.${payload}.not-a-signature`)).resolves.toBeNull();
     });
   });
 

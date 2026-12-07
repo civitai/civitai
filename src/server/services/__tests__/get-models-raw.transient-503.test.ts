@@ -47,7 +47,10 @@ redisMock.redis.packed.set.mockImplementation(async () => undefined);
  * the throw path under test (the catch fires before either is reached).
  */
 
-const { mockSearch } = vi.hoisted(() => ({ mockSearch: vi.fn() }));
+const { mockSearch, capturedQueries } = vi.hoisted(() => ({
+  mockSearch: vi.fn(),
+  capturedQueries: [] as { sql: string; values: unknown[] }[],
+}));
 
 // Keep the REAL isTransientMeiliError + MeiliCallTimeoutError (the classifier the
 // widened catch calls); only drive the connection surface. withMeili is a
@@ -89,7 +92,16 @@ vi.mock('~/server/services/blocked-browsing-tags.service', () => ({
 
 // All three pools: kyselyDb builds a client per tier at module load, so a
 // missing one fails the import rather than the code under test.
-vi.mock('~/server/db/pgDb', () => ({ pgDbRead: {}, pgDbWrite: {}, pgDbReadLong: {} }));
+vi.mock('~/server/db/pgDb', () => ({
+  pgDbRead: {
+    cancellableQuery: vi.fn(async (query: { sql: string; values: unknown[] }) => {
+      capturedQueries.push(query);
+      return { result: async () => [], cancel: async () => undefined };
+    }),
+  },
+  pgDbWrite: {},
+  pgDbReadLong: {},
+}));
 const makeCommunicationError = (statusCode: number) => {
   const e = new Error(statusCode === 408 ? 'Request Timeout' : 'Service Unavailable') as Error & {
     name: string;
@@ -146,5 +158,48 @@ describe('getModelsRaw — transient Meili error → TRPCError SERVICE_UNAVAILAB
     mockSearch.mockRejectedValue(original);
     await expect(callGetModelsRaw()).rejects.toBe(original);
     await expect(callGetModelsRaw()).rejects.not.toBeInstanceOf(TRPCError);
+  });
+});
+
+/**
+ * The search box over a creator's own models (folder editor, showcase picker) sends `username` +
+ * `query`. The index answers the site-wide top `take` hits, so that creator's models were mostly
+ * missing, and an index brownout failed the picker with a toast on every keystroke.
+ */
+describe('getModelsRaw — query on a creator list', () => {
+  beforeEach(() => {
+    capturedQueries.length = 0;
+    mockSearch.mockReset().mockRejectedValue(makeCommunicationError(503));
+    dbMock.dbRead.user.findUnique.mockResolvedValue({ id: 42 } as never);
+  });
+
+  it.each(['username', 'user'])(
+    'matches the name in SQL, escaped, without asking the index (%s)',
+    async (creatorKey) => {
+      await getModelsRaw({
+        input: { browsingLevel: 1, take: 10, [creatorKey]: 'maker', query: '50%_off' } as never,
+      });
+      expect(mockSearch).not.toHaveBeenCalled();
+      expect(capturedQueries).toHaveLength(1);
+      expect(capturedQueries[0].sql).toContain(`m."name" ILIKE ?`);
+      expect(capturedQueries[0].values).toContain('%50\\%\\_off%');
+    }
+  );
+
+  it('applies no name match when the caller passes the index hits as ids', async () => {
+    await getModelsRaw({
+      input: { browsingLevel: 1, take: 10, username: 'maker', query: 'cat', ids: [7] } as never,
+    });
+    expect(capturedQueries).toHaveLength(1);
+    expect(capturedQueries[0].sql).not.toContain('ILIKE');
+  });
+
+  // /api/v1/models sends `ids: []` for a search with no hits and discards the page.
+  it('runs no name-match query for an empty ids list', async () => {
+    mockSearch.mockResolvedValue({ hits: [] });
+    await getModelsRaw({
+      input: { browsingLevel: 1, take: 10, username: 'maker', query: 'cat', ids: [] } as never,
+    });
+    expect(capturedQueries).toHaveLength(0);
   });
 });

@@ -1,6 +1,6 @@
-import { Alert, Button, Code, Loader, Paper, Stack, Text } from '@mantine/core';
+import { Alert, Button, Code, Collapse, Loader, Paper, Stack, Text } from '@mantine/core';
 import { IconAlertTriangle } from '@tabler/icons-react';
-import { useMemo, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { AppStorageCard } from '~/components/Account/AppStorageCard';
 import { UsageLimitCard } from '~/components/Account/usage/UsageLimitCard';
 import { memberLimitNote } from '~/components/Account/usage/usage-limit-tiers';
@@ -85,11 +85,29 @@ export function UsageLimitsView({
   memberNotes,
   freeUsage,
 }: UsageLimitsViewProps) {
-  const areas = useMemo(() => {
-    const byArea = new Map<string, UsageLimitRow[]>();
-    for (const row of limits ?? []) byArea.set(row.area, [...(byArea.get(row.area) ?? []), row]);
-    return [...byArea];
+  const [shown, more] = useMemo(() => {
+    const byArea = (rows: UsageLimitRow[]) => {
+      const areas = new Map<string, UsageLimitRow[]>();
+      for (const row of rows) areas.set(row.area, [...(areas.get(row.area) ?? []), row]);
+      return [...areas];
+    };
+    const rows = limits ?? [];
+    return [
+      byArea(rows.filter((row) => row.display !== 'more')),
+      byArea(rows.filter((row) => row.display === 'more')),
+    ];
   }, [limits]);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const areaCard = ([area, rows]: [string, UsageLimitRow[]]) => (
+    <UsageLimitCard
+      key={area}
+      area={area}
+      rows={rows}
+      now={now}
+      timeZone={timeZone}
+      notes={memberNotes}
+    />
+  );
 
   return (
     <Stack gap="md">
@@ -112,26 +130,29 @@ export function UsageLimitsView({
         <Text size="sm" c="red">
           Couldn&apos;t load your usage limits. Try again in a moment.
         </Text>
-      ) : areas.length === 0 && !appBuzz && !freeUsage?.length ? (
+      ) : shown.length === 0 && more.length === 0 && !appBuzz && !freeUsage?.length ? (
         <Text size="sm" c="dimmed">
           No limits apply to you right now.
         </Text>
       ) : (
-        areas.map(([area, rows]) => (
-          <UsageLimitCard
-            key={area}
-            area={area}
-            rows={rows}
-            now={now}
-            timeZone={timeZone}
-            notes={memberNotes}
-          />
-        ))
+        shown.map(areaCard)
       )}
       {appBuzz && <UsageLimitCard area="apps" rows={[appBuzz]} now={now} timeZone={timeZone} />}
       {appStorage}
       {freeUsage && freeUsage.length > 0 && (
         <UsageLimitCard area="generation" rows={freeUsage} now={now} timeZone={timeZone} />
+      )}
+      {status === 'ready' && more.length > 0 && (
+        <div>
+          <Button variant="subtle" size="compact-sm" onClick={() => setMoreOpen((o) => !o)}>
+            {moreOpen ? 'Fewer limits' : 'More limits'}
+          </Button>
+          <Collapse in={moreOpen}>
+            <Stack gap="md" mt="sm">
+              {more.map(areaCard)}
+            </Stack>
+          </Collapse>
+        </div>
       )}
       <Paper withBorder radius="md" p="sm" className="bg-gray-0 dark:bg-dark-7">
         <Text size="xs" c="dimmed">

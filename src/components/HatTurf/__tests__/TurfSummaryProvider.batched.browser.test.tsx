@@ -70,6 +70,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
   };
 });
 
+import { act } from 'react';
 import { cleanup } from 'vitest-browser-react';
 import { TurfSummaryProvider, useTurfFeed } from '~/components/HatTurf/TurfSummaryProvider';
 import { retainTurfWatchHub } from '~/components/HatTurf/turf-watch-hub';
@@ -77,7 +78,18 @@ import { renderWithProviders } from '../../../../test/component-setup';
 
 const probes: Record<string, ReturnType<typeof useTurfFeed>> = {};
 function Probe({ name }: { name: string }) {
-  probes[name] = useTurfFeed();
+  const feed = useTurfFeed();
+  // A card's watch and stop reach the hub through a state update and an effect. `act` commits that
+  // effect before the test moves the fake clock; otherwise React's real-time scheduler can run it
+  // after the advance, on a loaded runner.
+  probes[name] = feed && {
+    ...feed,
+    watch: (imageId) => {
+      let stop = () => undefined as void;
+      act(() => void (stop = feed.watch(imageId)));
+      return () => act(() => stop());
+    },
+  };
   return null;
 }
 
@@ -122,16 +134,13 @@ const currentHub = (event: string) => {
   return held.hub;
 };
 
-const setVisibility = async (state: 'visible' | 'hidden') => {
-  // Pinned, so the test does not depend on whether the test browser's page counts as visible.
-  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
-  try {
-    document.dispatchEvent(new Event('visibilitychange'));
-    await vi.advanceTimersByTimeAsync(100);
-  } finally {
-    // Back to the prototype's getter.
-    delete (document as { visibilityState?: unknown }).visibilityState;
-  }
+// Pinned for every test (see beforeEach): the hub skips its refresh while the page is hidden, and a
+// CI browser tab is not reliably visible.
+let visibility: DocumentVisibilityState = 'visible';
+const setVisibility = async (state: DocumentVisibilityState) => {
+  visibility = state;
+  document.dispatchEvent(new Event('visibilitychange'));
+  await vi.advanceTimersByTimeAsync(100);
 };
 
 const calls = (fn: { mock: { calls: unknown[][] } }) =>
@@ -147,6 +156,8 @@ beforeEach(() => {
   h.hubMark.mockImplementation(async () => 0);
   h.fetchSummaries.mockClear();
   h.fetchStickers.mockClear();
+  visibility = 'visible';
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility });
   vi.useFakeTimers();
   // Two minutes old: past both catch-up thresholds (30s counts, 90s stickers).
   h.stamp = Date.now() - 120_000;
@@ -154,6 +165,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  // Back to the prototype's getter.
+  delete (document as { visibilityState?: unknown }).visibilityState;
 });
 
 describe('TurfSummaryProvider watch marks', () => {

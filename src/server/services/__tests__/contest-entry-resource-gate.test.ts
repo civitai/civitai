@@ -126,6 +126,7 @@ describe('contest entry resource gate (Task 11)', () => {
 
     await expect(
       validateContestCollectionEntry({
+        impersonatedBy: null,
         collectionId: COLLECTION_ID,
         userId: USER_ID,
         // These cases enter a User-source challenge, which is behind the `userChallenges` flag.
@@ -157,6 +158,7 @@ describe('contest entry resource gate (Task 11)', () => {
 
     await expect(
       validateContestCollectionEntry({
+        impersonatedBy: null,
         collectionId: COLLECTION_ID,
         userId: USER_ID,
         canAccessUserChallenges: true,
@@ -184,6 +186,7 @@ describe('contest entry resource gate (Task 11)', () => {
 
     await expect(
       validateContestCollectionEntry({
+        impersonatedBy: null,
         collectionId: COLLECTION_ID,
         userId: USER_ID,
         canAccessUserChallenges: true,
@@ -208,6 +211,7 @@ describe('contest entry resource gate (Task 11)', () => {
         : []) as never);
 
     await validateContestCollectionEntry({
+      impersonatedBy: null,
       collectionId: COLLECTION_ID,
       userId: USER_ID,
       canAccessUserChallenges: true,
@@ -223,6 +227,7 @@ describe('contest entry resource gate (Task 11)', () => {
 
     await expect(
       validateContestCollectionEntry({
+        impersonatedBy: null,
         collectionId: COLLECTION_ID,
         userId: USER_ID,
         // These cases enter a User-source challenge, which is behind the `userChallenges` flag.
@@ -240,6 +245,7 @@ describe('contest entry resource gate (Task 11)', () => {
 
     await expect(
       validateContestCollectionEntry({
+        impersonatedBy: null,
         collectionId: COLLECTION_ID,
         userId: USER_ID,
         // These cases enter a User-source challenge, which is behind the `userChallenges` flag.
@@ -259,6 +265,7 @@ describe('contest entry resource gate (Task 11)', () => {
 
     await expect(
       validateContestCollectionEntry({
+        impersonatedBy: null,
         collectionId: COLLECTION_ID,
         userId: USER_ID,
         // These cases enter a User-source challenge, which is behind the `userChallenges` flag.
@@ -277,6 +284,7 @@ describe('contest entry resource gate (Task 11)', () => {
 
     await expect(
       validateContestCollectionEntry({
+        impersonatedBy: null,
         collectionId: COLLECTION_ID,
         userId: USER_ID,
         canAccessUserChallenges: true,
@@ -308,6 +316,7 @@ describe('validateContestCollectionEntry — creator block gate', () => {
 
     await expect(
       validateContestCollectionEntry({
+        impersonatedBy: null,
         collectionId: COLLECTION_ID,
         userId: USER_ID,
         imageIds: [IMAGE_ID],
@@ -332,6 +341,7 @@ describe('validateContestCollectionEntry — creator block gate', () => {
 
     await expect(
       validateContestCollectionEntry({
+        impersonatedBy: null,
         collectionId: COLLECTION_ID,
         userId: USER_ID,
         imageIds: [IMAGE_ID],
@@ -353,6 +363,7 @@ describe('validateContestCollectionEntry — model-restricted mature images', ()
 
   const enter = (isModerator = false) =>
     validateContestCollectionEntry({
+      impersonatedBy: null,
       collectionId: COLLECTION_ID,
       userId: USER_ID,
       isModerator,

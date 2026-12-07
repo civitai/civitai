@@ -8,11 +8,13 @@ import { allowsModeratorWriteKeys, isSystemAccountMeta } from '@civitai/auth';
 import { refuseModerationAccountSession } from '~/server/auth/moderation-account';
 import { holdsModeratorAccess } from '~/server/auth/moderator-access';
 import { isOrchestratorServiceToken } from '~/server/auth/orchestrator-service-token';
+import { isPreviewBearerUserAllowed } from '~/server/auth/preview-access';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
 import {
   CLIENT_CREDENTIALS_ONLY_SCOPES,
   readApiKeyScope,
   RUNNER_ONLY_SCOPES,
+  DELEGATE_ONLY_SCOPES,
   SESSION_EXCHANGE_ONLY_SCOPES,
   TokenScopePresets,
 } from '~/shared/constants/token-scope.constants';
@@ -29,12 +31,15 @@ export type BearerTokenOptions = {
   allowClientCredentialsOnly?: boolean;
   /** Accept a recipe-runner token. Only the runner mint passes this (guard `no-runner-mint-bearer-outside-mint`). */
   allowRunnerMint?: boolean;
+  /** Accept a delegate agent token. Only the delegate mint passes this (guard `no-delegate-mint-bearer-outside-mint`). */
+  allowDelegateMint?: boolean;
 };
 
 /**
  * The session user a bearer credential for `userId`, holding `tokenScope`, may act as, or null when
  * the user may not use one: unknown or deleted, banned, a refused moderation account, or a system
- * account with moderator access holding a write scope it has not been allowed. Every bearer path
+ * account with moderator access holding a write scope it has not been allowed, or, on a dev-database
+ * preview, a user the preview gate refuses. Every bearer path
  * reads its user through this, so they refuse the same users.
  */
 export async function getBearerTokenUser(
@@ -70,6 +75,7 @@ export async function getBearerTokenUser(
     )
       return null;
   }
+  if (!(await isPreviewBearerUserAllowed(user))) return null;
   return user;
 }
 
@@ -133,7 +139,7 @@ export async function getSessionFromBearerToken(key: string, options: BearerToke
     return null;
   }
   if (!options.allowRunnerMint && (tokenScope & RUNNER_ONLY_SCOPES) !== 0n) return null;
-  // Only an exchanged JWT carries these, and only the moderator endpoint that opts in reads it.
+  if (!options.allowDelegateMint && (tokenScope & DELEGATE_ONLY_SCOPES) !== 0n) return null;
   if ((tokenScope & SESSION_EXCHANGE_ONLY_SCOPES) !== 0n) return null;
 
   // Update lastUsedAt (debounced — at most once per hour per key, fire-and-forget)

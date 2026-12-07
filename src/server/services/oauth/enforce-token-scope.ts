@@ -22,6 +22,7 @@ import { maybeRecordOauthScopeUsage } from '~/server/services/oauth/oauth-scope-
 import {
   credentialViews,
   isSessionOrFullUserKey,
+  mayAuthorAppBlocks,
   type BearerCredential,
 } from '~/server/auth/full-user-credential';
 import type { ApiKeyType } from '~/shared/utils/prisma/enums';
@@ -57,6 +58,21 @@ export function assertSessionOrFullUserKey(
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'This action requires a signed-in session or a full-access personal API key.',
+    });
+  }
+}
+
+/**
+ * Throws FORBIDDEN unless `mayAuthorAppBlocks`: an app's token, Full or not, needs
+ * `AppBlocksSubmit` to act as an App Blocks author.
+ */
+export function assertMayAuthorAppBlocks(
+  ctx: BearerCredential & { apiKeyId?: number | null }
+): void {
+  if (!mayAuthorAppBlocks(ctx)) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'This app needs the Apps submit permission to manage your apps.',
     });
   }
 }
@@ -119,15 +135,15 @@ export function runEnforceTokenScope<T>(opts: {
 
   // The scope this call exercises — the declared requiredScope, the first anyOfScopes bit the
   // token carries, or Full for an unannotated endpoint (which implicitly requires Full).
-  // `undefined` when no anyOfScopes bit matched; the audit below then records Full.
+  // `undefined` when no anyOfScopes bit matched, which the check below refuses.
   const requiredScope = meta?.anyOfScopes
     ? matchedScope(ctx.tokenScope, meta.anyOfScopes)
     : meta?.requiredScope ?? TokenScope.Full;
 
-  // Session auth (cookies) and full-access API keys pass through the scope check;
-  // a scoped token must carry the required bit. A scope-denied call throws HERE,
-  // before the emit block → it records nothing.
-  if (ctx.tokenScope !== TokenScope.Full) {
+  // A session (Full in createContext) and a full-scope personal key skip the scope check. Every
+  // other credential, a Full OAuth token or system key included, must carry the bit: Full holds
+  // no opt-in bit. A scope-denied call throws HERE, before the emit block → it records nothing.
+  if (ctx.tokenScope !== TokenScope.Full || !isSessionOrFullUserKey(ctx)) {
     if (requiredScope === undefined || !hasScope(ctx.tokenScope, requiredScope)) {
       throw new TRPCError({
         code: 'FORBIDDEN',
@@ -147,7 +163,8 @@ export function runEnforceTokenScope<T>(opts: {
   if (ctx.subject?.type !== 'oauth' || ctx.user?.id == null) {
     return next();
   }
-  // A Full token passes an anyOfScopes route that lists nothing it can match; audit it as Full.
+  // An OAuth token that got here matched a scope, so `requiredScope` is set; the fallback only
+  // narrows the type.
   const auditScope = requiredScope ?? TokenScope.Full;
   const subject = ctx.subject;
   const userId = ctx.user.id;

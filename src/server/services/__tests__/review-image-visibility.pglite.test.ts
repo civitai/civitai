@@ -7,6 +7,7 @@ import { Prisma } from '@prisma/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * A postless image a buyer attached to a service review opens by id only through the image page's
@@ -121,6 +122,7 @@ beforeAll(async () => {
     ${postModelTablesSql};
     CREATE TABLE "Report" (id serial PRIMARY KEY, status text NOT NULL DEFAULT 'Pending');
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
   await db.exec(WITHHELD_RULE_TABLES_SQL);
   await db.exec(childSafetyCaseTablesSql);
   const triggers = readFileSync(
@@ -639,7 +641,7 @@ describe('the image page on a report-listed image', () => {
       vi.spyOn(cache, 'fetch').mockResolvedValue({});
     await db.exec(`INSERT INTO "CsamReport" (images) VALUES ('[{"id": ${IMAGE}}]')`);
   });
-  afterEach(() => db.exec(`TRUNCATE "CsamReport"`));
+  afterEach(() => db.exec(`TRUNCATE "CsamReport", "CsamReportListedImage"`));
 
   const page = async (viewer: Viewer & { seesReportListed?: boolean; ownerSeesHeld?: boolean }) => {
     const { getImage } = await import('~/server/services/image.service');

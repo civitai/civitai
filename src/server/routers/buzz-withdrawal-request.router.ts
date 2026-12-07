@@ -15,7 +15,13 @@ import {
   getPaginatedOwnedBuzzWithdrawalRequestSchema,
   updateBuzzWithdrawalRequestSchema,
 } from '../schema/buzz-withdrawal-request.schema';
-import { isFlagProtected, moderatorProcedure, protectedProcedure, router } from '../trpc';
+import {
+  isFlagProtected,
+  moderatorProcedure,
+  protectedProcedure,
+  router,
+  refuseImpersonatedMoney,
+} from '../trpc';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 export const buzzWithdrawalRequestRouter = router({
@@ -29,11 +35,13 @@ export const buzzWithdrawalRequestRouter = router({
     .use(isFlagProtected('creatorsProgram'))
     .query(getPaginatedBuzzWithdrawalRequestsHandler),
   create: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.UserWrite })
     .input(createBuzzWithdrawalRequestSchema)
     .use(isFlagProtected('creatorsProgram'))
     .mutation(createBuzzWithdrawalRequestHandler),
   cancel: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.UserWrite })
     .input(getByIdStringSchema)
     .use(isFlagProtected('creatorsProgram'))

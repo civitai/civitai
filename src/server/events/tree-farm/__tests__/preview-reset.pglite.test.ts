@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { constants } from '~/server/common/constants';
+import { SignalMessages } from '~/server/common/enums';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import {
   resetSteps as realSteps,
@@ -14,6 +15,12 @@ import {
   TREE_FARM_2026_MILESTONE_KEY,
   TREE_FARM_2026_STARTS_AT as START,
 } from '~/shared/constants/treefarm2026.constants';
+
+// The reset busts the line, which tells viewers over signals: the request is answered and kept here.
+const signalsSent = vi.fn<(url: string) => Promise<Response>>(
+  async () => new Response(null, { status: 200 })
+);
+vi.stubGlobal('fetch', signalsSent);
 
 /**
  * The reset before launch, on a real Postgres: what it selects, what it keeps, and the read-back
@@ -41,7 +48,8 @@ const SCHEMA = `
     "takenDownAt" timestamp(3), "takenDownById" int
   );
   CREATE TABLE "Cosmetic" (
-    id int PRIMARY KEY, name text NOT NULL, source text NOT NULL, data jsonb NOT NULL DEFAULT '{}',
+    id int PRIMARY KEY, name text NOT NULL, type text NOT NULL DEFAULT 'Badge',
+    source text NOT NULL, data jsonb NOT NULL DEFAULT '{}',
     "availableStart" timestamp(3), "availableEnd" timestamp(3), "availableQuery" text
   );
   CREATE TABLE "KeyValue" (key text PRIMARY KEY, value jsonb NOT NULL);
@@ -187,6 +195,7 @@ describe('resetTreeFarmPreview', () => {
   });
 
   it('a real run empties the open trees and unpublishes preview trees, keeping the ready buffer and live trees', async () => {
+    signalsSent.mockClear();
     const result = await resetTreeFarmPreview({
       moderatorId: MOD,
       dryRun: false,
@@ -194,6 +203,12 @@ describe('resetTreeFarmPreview', () => {
       steps: steps(),
     });
     expect(result.after?.unstampedTrees).toBe(0);
+    // Viewers on the line are told to re-read it.
+    await vi.waitFor(() =>
+      expect(signalsSent.mock.calls.map(([url]) => url)).toContainEqual(
+        expect.stringMatching(new RegExp(`/signals/${SignalMessages.TreeFarmLine}$`))
+      )
+    );
     expect(await rows(`SELECT id, status, "fullAt" FROM "EventTree" ORDER BY id`)).toEqual([
       { id: 1, status: 'shipped', fullAt: null },
       { id: 2, status: 'failed', fullAt: null },

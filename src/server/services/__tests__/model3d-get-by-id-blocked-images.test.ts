@@ -248,6 +248,27 @@ describe('getModel3DById images held by a rule', () => {
     expectHeldOnly(items[0].images);
   });
 
+  it("come back from a write as null without the owner's view", async () => {
+    dbMock.dbWrite.model3D.findUnique.mockResolvedValue({
+      id: 9,
+      userId: UPLOADER,
+      status: Model3DStatus.Published,
+      deletedAt: null,
+    } as never);
+    dbMock.dbWrite.model3D.update.mockResolvedValue({
+      id: 9,
+      userId: UPLOADER,
+      thumbnailImage: heldImage,
+      sourceImage: heldImage,
+    } as never);
+    const updated = await unpublishModel3D({
+      input: { id: 9 } as never,
+      user: { id: UPLOADER } as never,
+      asOwner: false,
+    });
+    expect([updated.thumbnailImage, updated.sourceImage]).toEqual([null, null]);
+  });
+
   it('come back from a write with only that they are held', async () => {
     dbMock.dbWrite.model3D.findUnique.mockResolvedValue({
       id: 9,
@@ -264,6 +285,7 @@ describe('getModel3DById images held by a rule', () => {
     const updated = await unpublishModel3D({
       input: { id: 9 } as never,
       user: { id: UPLOADER } as never,
+      asOwner: true,
     });
     expectHeldOnly([updated.thumbnailImage, updated.sourceImage]);
   });

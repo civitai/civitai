@@ -21,6 +21,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
+	"github.com/civitai/civitai/apps/feed-go/internal/modelface"
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
@@ -49,9 +50,6 @@ type Config struct {
 	// lookup on the replica instead of falling back; the other v1 misses are computed only under it,
 	// a public request's each behind its own switch (Deps.misses).
 	ComputeMisses bool
-	// ResponseCacheTTL is the `[id]` origin cache's logical TTL (CacheTTL.sm where the Node app runs
-	// with IS_DATAPACKET); 0 = Node does not read it.
-	ResponseCacheTTL time.Duration
 	// Production is isProd: `nextPage`'s origin is https://<host> (else http://localhost:3000).
 	Production bool
 	// RedHosts are the red domain's hosts, lowercased (RedHosts): a request on one is red-capable,
@@ -396,6 +394,10 @@ type item struct {
 	// typ and mode are the model's own, read by the shapers.
 	typ  string
 	mode *string
+	// files, storedName and sfwName name the files (fileFace).
+	files      fileFace
+	storedName string
+	sfwName    *string
 }
 
 // withVersions is getModelsWithVersions' answer.
@@ -410,6 +412,10 @@ type withVersions struct {
 // resolvedAddons is loadBlockedBrowsingContext's resolution: the addons at `onlySelectableLevels(level
 // || PG) || PG`, for a signed-out viewer (no moderator bypass, no scope).
 func (d *Deps) resolvedAddons(ctx context.Context, level int) browsing.Resolved {
+	return resolveAt(d.addons(ctx), level)
+}
+
+func resolveAt(addons []browsing.Addon, level int) browsing.Resolved {
 	if level == 0 {
 		level = browsing.PublicLevels
 	}
@@ -417,11 +423,14 @@ func (d *Deps) resolvedAddons(ctx context.Context, level int) browsing.Resolved 
 	if l == 0 {
 		l = browsing.PublicLevels
 	}
-	addons := browsing.DefaultAddons
-	if d.Addons != nil {
-		addons = d.Addons(ctx)
-	}
 	return browsing.ResolveAddons(addons, l, false, "")
+}
+
+func (d *Deps) addons(ctx context.Context) []browsing.Addon {
+	if d.Addons != nil {
+		return d.Addons(ctx)
+	}
+	return browsing.DefaultAddons
 }
 
 // rawItem is a getModelsRaw item after its transform.
@@ -432,8 +441,18 @@ type rawItem struct {
 	tags          []modelTag
 	gated         bool
 	creator       creator
-	// sfwFace: the .com face is shown (showsSfwFace of the request's level and a face set).
-	sfwFace bool
+	// face is the face the response serves the model with (servedModelFace).
+	face modelface.Face
+	// files is how the model's files are named (RawInput.FileShowSfwFace).
+	files fileFace
+}
+
+// fileFace is the face a model's files are named under: the download route's, which reads the model
+// row (its own nsfwLevel). stored is each version's stored name and trigger words, by version id: a
+// version's served ones differ under a neutral response face.
+type fileFace struct {
+	face   modelface.Face
+	stored map[int]nameVersion
 }
 
 // getModelsWithVersions runs getModelsRaw (include ['details']) and getModelsWithVersions.
@@ -544,13 +563,39 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 		if md == nil {
 			continue
 		}
+		face := modelface.Model{
+			Nsfw: r.Nsfw, NsfwLevel: r.ModelNsfwLevel, SfwName: r.SfwName, SfwCoverImageID: r.SfwCoverImageID,
+			ComFaceRemoved: modelface.Truthy(r.Meta["comFaceRemoved"]),
+		}
+		// apiModelFaceSite: .red unless the request shows .com faces.
+		served := modelface.Served(face, !showSfwFace, showSfwFace)
+		files := fileFace{stored: make(map[int]nameVersion, len(md.versions))}
+		if in.FileShowSfwFace {
+			files.face = modelface.Served(face, false, true)
+		}
+		var listed []int
+		for _, v := range md.versions {
+			id, _ := intOf(getVal(v, "id"))
+			files.stored[id] = versionNaming(v)
+			status, _ := getVal(v, "status").(string)
+			if served == modelface.Neutral && modelface.Listed(r.Status, status, getVal(v, "publishedAt"), in.Now) {
+				listed = append(listed, id)
+			}
+		}
 		versions := make([]superjson.Object, 0, len(md.versions))
 		for _, v := range md.versions {
 			nv := cloneObject(v)
 			flags, _ := intOf(getVal(v, "flags"))
 			nv.Set("flags", int64(flags&^partnerFlags))
-			if showSfwFace && r.SfwName != nil {
+			if served != modelface.Own {
+				// Neither the .com face nor the neutral name has a per-version description, and the
+				// neutral name hides version names and trigger words too.
 				nv.Set("description", "")
+				if served == modelface.Neutral {
+					id, _ := intOf(getVal(v, "id"))
+					nv.Set("name", modelface.NeutralVersionName(listed, id))
+					nv.Set("trainedWords", []any{})
+				}
 			}
 			if s, _ := getVal(nv, "status").(string); s != "Published" {
 				continue
@@ -623,13 +668,19 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 		items = append(items, &rawItem{
 			// Under Hide Paid the model-level chip is never set (the card shows free versions only).
 			row: r, versions: versions, allBaseModels: allBaseModels, tags: md.tags, gated: !in.HidePaid && gated[r.ID] != nil, creator: c,
-			sfwFace: showSfwFace,
+			face: served, files: files,
 		})
 	}
 	return items, nextCursor, statementRows, nil
 }
 
-// showsSfwFace is showsSfwFace: a level with no mature bits.
+// fileShowSfwFace is downloadNameShowsSfwFace: in a restricted region (apiBrowsingLevel shows .com
+// faces), or on a request whose board color is not red.
+func fileShowSfwFace(regionRestricted, redHost bool) bool {
+	return regionRestricted || !redHost
+}
+
+// Port of Node showsSfwFace.
 func showsSfwFace(level int) bool {
 	return level != 0 && level&browsing.NSFWLevels == 0
 }
@@ -692,11 +743,15 @@ func baseObject(r *rawItem, supportsGeneration bool, stats superjson.Object) sup
 	row := r.row
 	name := any(row.Name)
 	desc := nullable(row.Description)
-	if r.sfwFace && row.SfwName != nil {
+	switch r.face {
+	case modelface.Com:
 		name = *row.SfwName
 		desc = nullable(row.SfwDescription)
+	case modelface.Neutral:
+		name = modelface.NeutralModelName(modelface.DisplayName(row.Type))
+		desc = nil
 	}
-	hasSfwFace := row.SfwName != nil && row.SfwCoverImageID != nil && row.NsfwLevel&browsing.SFWLevels != 0
+	hasSfwFace := modelface.HasComplete(row.SfwName, row.SfwCoverImageID, row.ModelNsfwLevel)
 	var acu any
 	if row.AllowCommercialUse != nil {
 		acu = stringsToAny(row.AllowCommercialUse)

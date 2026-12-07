@@ -17,12 +17,16 @@ import type { SessionUser } from '~/types/session';
 import {
   TREE_CAPACITY,
   TREE_FARM_2026_ENDS_AT,
+  TREE_FARM_2026_STARTS_AT,
   TREE_FARM_2026_EVENT,
   TREE_LINE_SLOTS,
   TREE_LOAD_IN_MS,
 } from '~/shared/constants/treefarm2026.constants';
 import { areOrnamentNotesOn, countOrnaments, isTreeLineOn, shipsAt } from './tree-farm.service';
+import { treeFarmLineTopic } from '~/shared/utils/tree-farm-live';
+import { lineTopicId, sendLineChanged } from './live';
 import { ornamentOnImageSql, utcDayStartSql } from './ornament-row';
+import { getOrnamentScale } from './ornament-scale';
 import { ACTIVE_TREE_RECIPE, recipeLabel } from './recipes';
 import type { SkyBand } from '~/shared/utils/north-pole-time';
 import {
@@ -553,6 +557,7 @@ type LineTreeRow = {
   postId: number;
   status: 'line' | 'full';
   fullAt: Date | null;
+  number: number;
   url: string;
   width: number | null;
   height: number | null;
@@ -562,12 +567,34 @@ type LineTreeRow = {
 };
 
 /**
+ * Tree N for the line tree aliased `t`: its place among every tree ever staged, so a replacement
+ * continues the count. Stable by the event lead's call: a tree that fails after it was shown (pulled,
+ * gate at ship or publish) keeps its number and leaves a gap; a tree never staged takes none. From the
+ * start a preview tree counts only if it was still on the line then, so launch day reads Tree 1 to 3
+ * however many the preview shipped or pulled. Shortcut: a pull stores no time, so a launch tree pulled
+ * before it ships also leaves the count and the trees after it shift down one (accepted by the event
+ * lead over a failedAt migration this close to launch).
+ */
+export const treeNumberSql = (now = new Date()) => Prisma.sql`(
+  SELECT COUNT(*)::int FROM "EventTree" s
+  WHERE s.event = t.event
+    ${
+      now >= TREE_FARM_2026_STARTS_AT
+        ? Prisma.sql`AND (s."stagedAt" >= ${TREE_FARM_2026_STARTS_AT}
+            OR s.status IN ('line', 'full') OR s."shippedAt" >= ${TREE_FARM_2026_STARTS_AT})`
+        : Prisma.empty
+    }
+    AND (s."stagedAt", s.id) <= (t."stagedAt", t.id)
+)`;
+
+/**
  * The line, viewer-free so it can be shared: the browsing-level mask and the moderator health are
  * applied per viewer by the router after this read.
  */
 async function readLine() {
   const trees = await dbWrite.$queryRaw<LineTreeRow[]>`
     SELECT t.id AS "treeId", t.slot, t."imageId", t."postId", t.status, t."fullAt",
+      ${treeNumberSql()} AS number,
       i.url, i.width, i.height, i."nsfwLevel", i.type::text AS type,
       (SELECT COUNT(*)::int FROM "Placement" p
        WHERE ${ornamentOnImageSql(Prisma.raw('t."imageId"'))}) AS ornaments
@@ -583,8 +610,18 @@ async function readLine() {
   return { trees: trees.filter((_, i) => passing[i]), treesShipped: shipped?.n ?? 0 };
 }
 
+/** After the line's set of trees changes: the shared read is dropped and viewers are told to re-read. */
 export async function bustLineCache() {
   await bustFetchThroughCache(LINE_CACHE_KEY).catch(() => null);
+  sendLineChanged();
+}
+
+async function liveLineTopic() {
+  try {
+    return treeFarmLineTopic(EVENT, await lineTopicId());
+  } catch {
+    return null; // No server secret to key the preview topic: the line still polls.
+  }
 }
 
 /** Fleet-wide, so ship-on-read costs the primary one pass per window, not one per poll. */
@@ -617,12 +654,15 @@ export async function getLine() {
     : { trees: [], treesShipped: 0 };
   return {
     capacity: TREE_CAPACITY,
+    liveTopic: await liveLineTopic(),
     notesEnabled: areOrnamentNotesOn(),
+    ornamentScale: await getOrnamentScale(),
     northPole: { ...northPoleClock(), band: skyBandAt(), timeZone: NORTH_POLE_TIME_ZONE },
     treesShipped: line.treesShipped,
     trees: line.trees.map((t) => ({
       treeId: t.treeId,
       slot: t.slot,
+      number: t.number,
       imageId: t.imageId,
       postId: t.postId,
       status: t.status,

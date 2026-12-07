@@ -135,7 +135,19 @@ export type ListingHistoryEntry = {
    * current owner, on a decided request. An editor sees this history but not the thread.
    */
   canConverse?: boolean;
+  /**
+   * The newer version its submitter sent while this one waited for review, which replaced it
+   * (status `withdrawn`). Optional: absent reads as not replaced.
+   */
+  replacedBy?: { publishRequestId: string; version: string } | null;
 };
+
+/** The status badge's text: a replaced version says so, rather than a bare `withdrawn`. */
+export function historyStatusLabel(e: Pick<ListingHistoryEntry, 'status' | 'replacedBy'>): string {
+  return e.status === 'withdrawn' && e.replacedBy
+    ? `replaced by v${e.replacedBy.version}`
+    : e.status;
+}
 
 function formatWhen(value: string | Date | null | undefined): string {
   if (!value) return '—';
@@ -380,7 +392,7 @@ export function ListingHistoryEntryRow({
         color={historyStatusColor(e.status)}
         data-testid={`apps-history-status-${e.id}`}
       >
-        {e.status}
+        {historyStatusLabel(e)}
       </Badge>
       <Text size="xs" c="dimmed">
         {formatWhen(e.submittedAt)}

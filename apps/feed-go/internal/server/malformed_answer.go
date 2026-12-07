@@ -65,7 +65,7 @@ func envelopeFallback(r *http.Request, err error) error {
 // input schema refuses `undefined` with a 400 whose message is infiniteNoInputError's. Only with
 // TRPCAnswerMalformed on (the viewer is not read for it otherwise) and the input read as the app reads
 // it; a verified crawler or a viewer not decided here keeps the plain fallback, and enforceTokenScope's
-// 403 (image.getInfinite, infiniteCredentialPaths) is the answer instead of the 400.
+// 403 (image.getInfinite and model.getAll with keyScopePaths) is the answer instead of the 400.
 func (s *Server) noInputAfterViewer(ctx context.Context, r *http.Request, endpoint string, fb error) error {
 	if !s.TRPCAnswerMalformed || s.Resolver == nil || !inputReadAsNode(r) {
 		return fb
@@ -79,27 +79,28 @@ func (s *Server) noInputAfterViewer(ctx context.Context, r *http.Request, endpoi
 	return malformedAnswer(fb, http.StatusBadRequest, "BAD_REQUEST", infiniteNoInputError.Message)
 }
 
-// keyScopeOr is err when it is infiniteViewer's 403 to a key without MediaRead (the app's answer ahead
-// of the input validator), fb for any other viewer error.
+// keyScopeOr is err when it is keyScopeViewer's 403 to a key without the procedure's requiredScope
+// (isKeyScope: the app's answer ahead of the input validator), fb for any other viewer error.
 func keyScopeOr(err, fb error) error {
-	if isKind(err, nodeanswer.InfiniteKeyScope) {
+	if isKeyScope(err) {
 		return err
 	}
 	return fb
 }
 
 // inputEnvelopeError is endpoint's answer to a ParseInput refusal err: an absent input
-// (noInputAfterViewer), a `json` that is not an object on image.getInfinite's refused-Origin path with
-// a scoped key (originKeyEnvelope), any other refusal envelopeFallback's.
+// (noInputAfterViewer), a `json` that is not an object on a refused-Origin path with a scoped key
+// (image.getInfinite's and model.getAll's, keyScopePaths: originKeyEnvelope), any other refusal
+// envelopeFallback's.
 func (s *Server) inputEnvelopeError(ctx context.Context, r *http.Request, endpoint string, err error) error {
 	fb := envelopeFallback(r, err)
 	branch, _ := trpc.EnvelopeBranch(err)
 	switch {
 	case branch == "no-input":
 		return s.noInputAfterViewer(ctx, r, endpoint, fb)
-	case branch == "json-not-object" && endpoint == EndpointInfinite && refusedOriginKey(ctx) &&
+	case branch == "json-not-object" && s.keyScopePaths(endpoint) && refusedOriginKey(ctx) &&
 		isKind(fb, nodeanswer.TRPCMalformed):
-		return s.originKeyEnvelope(ctx, r, fb)
+		return s.originKeyEnvelope(ctx, r, endpoint, fb)
 	}
 	return fb
 }
@@ -143,12 +144,54 @@ const InputSortMessage = "Invalid input: sort is not an image sort"
 // noInputAfterViewer. Like the malformed envelope, the app's bulkhead 429 is not weighed (operator
 // decision 2026-12-01). Otherwise fb stands.
 func (s *Server) inputSortAfterViewer(ctx context.Context, r *http.Request, fb error) error {
+	return s.schemaAfterViewer(ctx, r, fb, nodeanswer.InfiniteInputSort, InputSortMessage)
+}
+
+// schemaAfterViewer is image.getInfinite's answer to an input its schema certainly refuses (fb, the
+// fallback the parser returned): the schema's 400 BAD_REQUEST of kind with message, once everything
+// ahead of the validator runs as the app runs it (inputSortAfterViewer's conditions). Otherwise fb.
+func (s *Server) schemaAfterViewer(ctx context.Context, r *http.Request, fb error, kind nodeanswer.Kind, message string) error {
 	if s.Resolver == nil || !inputReadAsNode(r) || s.verifiedBotFallback(r) != nil {
 		return fb
 	}
 	if err := s.viewerAheadOfInput(ctx, r, EndpointInfinite); err != nil {
 		return keyScopeOr(err, fb)
 	}
-	return nodeanswer.Wrap(fb, nodeanswer.Answer{Kind: nodeanswer.InfiniteInputSort, Status: http.StatusBadRequest,
-		TRPCCode: "BAD_REQUEST", TRPCMessage: InputSortMessage})
+	return nodeanswer.Wrap(fb, nodeanswer.Answer{Kind: kind, Status: http.StatusBadRequest,
+		TRPCCode: "BAD_REQUEST", TRPCMessage: message})
+}
+
+// InputNullMessage is this service's message for image.getInfinite's 400 to a JSON null its input
+// schema refuses at path (a schema key, `key.N` or `key.N.field`; the app's message is the ZodError's).
+func InputNullMessage(path string) string {
+	return "Invalid input: " + path + " does not accept null"
+}
+
+// inputNullAfterViewer is image.getInfinite's answer to an input holding a JSON null its schema refuses
+// at path (fb, the `input-invalid` fallback feed.NullRefusedPath marks), with
+// InfiniteNullParity: the schema's 400 under schemaAfterViewer's conditions, otherwise fb,
+// the hand-back (never the page the null would be computed as).
+func (s *Server) inputNullAfterViewer(ctx context.Context, r *http.Request, fb error, path string) error {
+	return s.schemaAfterViewer(ctx, r, fb, nodeanswer.InfiniteInputNull, InputNullMessage(path))
+}
+
+// levelNullAnswer decides an image.getInfinite input whose level key (`browsingLevel` or
+// `preCapBrowsingLevel`) is a JSON null (feed.InfiniteNullRefused's levelNull), once the viewer
+// resolved and its domain cap (cap, the one the page is computed under) is known: applyDomainFeature
+// rewrites the null to the cap where there is one (nil: the page is computed, the level read as
+// absent, which is the cap too), and where there is none (cap 0) the schema refuses it: the 400 here
+// for an input the app reads as ParseInput read it and no verified crawler (whose cap is decided
+// apart); otherwise the `input-invalid` hand-back, never the computed page. A banned viewer needs no
+// case of its own: trpcViewer moves it off ctx.user, so its cap is a signed-out one in the app, as it
+// is here.
+func levelNullAnswer(r *http.Request, key string, cap int, crawler bool) error {
+	if cap != 0 {
+		return nil
+	}
+	fb := fallback.NewfSafe("input-invalid", "null", "a level null the schema refuses")
+	if crawler || !inputReadAsNode(r) {
+		return fb
+	}
+	return nodeanswer.Wrap(fb, nodeanswer.Answer{Kind: nodeanswer.InfiniteInputNull, Status: http.StatusBadRequest,
+		TRPCCode: "BAD_REQUEST", TRPCMessage: InputNullMessage(key)})
 }

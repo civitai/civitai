@@ -112,6 +112,16 @@ export const CRUCIBLE_MAX_STARTING_IMAGES = 4;
  */
 export const CRUCIBLE_STARTING_IMAGE_MODES = ['shadow', 'flag', 'enforce'] as const;
 export type CrucibleStartingImageMode = (typeof CRUCIBLE_STARTING_IMAGE_MODES)[number];
+/**
+ * Only moderators may switch a crucible to enforce until the judge has a track record; a crucible a
+ * moderator already set to enforce stays so.
+ */
+export const canChooseStartingImageMode = (
+  mode: CrucibleStartingImageMode | null,
+  { isModerator, currentMode }: { isModerator: boolean; currentMode: string | null }
+) => mode !== 'enforce' || isModerator || currentMode === 'enforce';
+export const STARTING_IMAGE_ENFORCE_MOD_ONLY =
+  'Only moderators can set a crucible to remove entries that miss its starting images.';
 
 export const CRUCIBLE_MAX_ALLOWED_BASE_MODELS = 10;
 

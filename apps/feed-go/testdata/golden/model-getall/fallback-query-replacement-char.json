@@ -1,0 +1,37 @@
+{
+  "name": "fallback-query-replacement-char",
+  "description": "A creator query holding U+FFFD (a lone surrogate the JSON decoder replaced may stand behind it): still handed back (input-query).",
+  "now": "2026-06-15T12:00:00.000Z",
+  "config": {
+    "baseModelMetrics": true,
+    "modelImagesSlim": true,
+    "coverageNext": true,
+    "loadingOpenToAll": true,
+    "decorationEvents": [],
+    "serveInputQuery": true,
+    "serveInputCreatorQuery": true
+  },
+  "request": {
+    "input": "{\"json\":{\"browsingLevel\":1,\"username\":\"artist_two\",\"query\":\"ca�t\"}}",
+    "headers": {
+      "host": "green.example.test"
+    },
+    "session": null
+  },
+  "redis": {},
+  "sysRedis": {
+    "system:browsing-setting-addons": {
+      "raw": "[{\"type\":\"some\",\"nsfwLevels\":[4,8,16],\"disableMinor\":true,\"excludedTagIds\":[9911]},{\"type\":\"some\",\"nsfwLevels\":[1,2,4,8,16],\"disablePoi\":true,\"excludedTagIds\":[9901]}]"
+    }
+  },
+  "db": {
+    "modelPages": [],
+    "paidAccess": [],
+    "coverImages": [],
+    "tags": [],
+    "creators": []
+  },
+  "expect": {
+    "fallback": "input-query"
+  }
+}

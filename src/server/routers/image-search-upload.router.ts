@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { timeSemanticSearch } from '~/server/metrics/semantic-search.metrics';
 import { countSearchUpload } from '~/server/metrics/semantic-search.metrics';
 import { TRPCError } from '@trpc/server';
@@ -32,12 +33,7 @@ const imageSearchUploadProcedure = protectedProcedure
 
 export const imageSearchUploadRouter = router({
   prepare: imageSearchUploadProcedure
-    .use(
-      rateLimit([
-        { limit: 10, period: 10 * 60 },
-        { limit: 50, period: 24 * 60 * 60 },
-      ])
-    )
+    .use(rateLimit(usageLimits('search.image-uploads-ten-minutes', 'search.image-uploads-daily')))
     .input(prepareImageSearchUploadSchema)
     .mutation(({ input, ctx }) =>
       prepareSearchUpload({
@@ -49,7 +45,7 @@ export const imageSearchUploadRouter = router({
     ),
 
   status: imageSearchUploadProcedure
-    .use(rateLimit({ limit: 120, period: 60 }))
+    .use(rateLimit(usageLimits('search.image-upload-status')))
     .input(imageSearchUploadStatusSchema)
     .query(({ input, ctx }) =>
       getSearchUploadStatus({
@@ -61,7 +57,7 @@ export const imageSearchUploadRouter = router({
 
   search: imageSearchUploadProcedure
     .use(timeSemanticSearch('images'))
-    .use(rateLimit({ limit: 60, period: 60 }))
+    .use(rateLimit(usageLimits('search.image-upload-search')))
     .input(imageSearchUploadSearchSchema)
     .query(async ({ input, ctx }) => {
       // A GET puts the upload URL in the query string, where access logs keep it.

@@ -1,5 +1,6 @@
 import { poiWords } from '@civitai/mod-utils/prompt-audit/lists';
 import { blockedForNamesCsam } from '@civitai/shared/csam-blocked-for';
+import { RULE_BLOCK_STATE } from '@civitai/shared/rule-hold-review';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { ownerIngestionSignalData } from '~/server/common/image-block-marker';
 import type { TagType } from '~/shared/utils/prisma/enums';
@@ -13,7 +14,6 @@ import {
 import {
   BlockedReason,
   BlocklistType,
-  NotificationCategory,
   NsfwLevel,
   SearchIndexUpdateQueueAction,
   SignalMessages,
@@ -97,11 +97,16 @@ import { isV1KnightsLive } from '~/server/games/new-order/v1-gate';
 import { addImageToQueue } from '~/server/services/games/new-order.service';
 import { logToAxiom } from '~/server/logging/client';
 import {
+  moderatorWithheldLegSql,
+  notWithheldTargetSql,
+  type ModeratorWithheldLeg,
+} from '@civitai/shared/retracted-media-tier';
+import {
   logShadowSexualPromptError,
   submitShadowSexualPromptScan,
 } from '~/server/services/shadow-sexual-prompt.service';
 import { evaluateRules } from '~/server/utils/mod-rules';
-import { createNotification } from '~/server/services/notification.service';
+import { notifyImageAutoBlocked } from '~/server/services/image-rule-block-notice';
 import { decreaseDate } from '~/utils/date-helpers';
 import { getIsImageBlocked } from '~/server/services/blocked-image-hash';
 import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
@@ -559,6 +564,12 @@ export type ScanOutcome = {
   reviewKey: string | null;
   /** Present only when the image was audited (i.e. not the `blocked` short-circuit). */
   audit?: Awaited<ReturnType<typeof auditScanResults>>;
+  /** The withheld leg that refused this verdict's lift (`unknown` when it could not be read): the
+   *  row is reported as stored, with only the flags and a higher level the verdict adds (none on
+   *  `unknown`). */
+  refused?: ModeratorWithheldLeg | 'unknown';
+  /** A refused verdict changed the row's level or flags; `minor` when it set the minor flag. */
+  tightened?: { minor: boolean };
 };
 
 /** The `needsReview` a skipped verdict leaves: it fills only an empty one. */
@@ -643,6 +654,34 @@ async function logScanAfterReview(image: ScanImage, toUpdate: Prisma.ImageUpdate
   } catch {
     /* empty */
   }
+}
+
+/**
+ * The withheld leg that kept a lifting verdict off the row, with the row as stored.
+ * - undefined: no row, `skippedOtherwise` (SQL over "Image") skipped it, or it is not withheld.
+ * - null: the read failed.
+ */
+async function withheldLegOfSkippedLift(imageId: number, skippedOtherwise: Prisma.Sql) {
+  const row = await dbWrite.$queryRaw<
+    {
+      leg: ModeratorWithheldLeg | null;
+      ingestion: ImageIngestionStatus;
+      blockedFor: string | null;
+      nsfwLevel: number;
+      needsReview: string | null;
+      minor: boolean;
+      poi: boolean;
+    }[]
+  >`
+    SELECT CASE WHEN ${skippedOtherwise} THEN NULL ELSE (
+        SELECT ${Prisma.raw(moderatorWithheldLegSql('i', { csamReview: false }))}
+        FROM (SELECT "Image".*) i
+      ) END AS leg,
+      ingestion, "blockedFor", "nsfwLevel", "needsReview", minor, poi
+    FROM "Image" WHERE id = ${imageId}
+  `.catch(() => null);
+  if (row === null) return null;
+  return row?.[0]?.leg ? { ...row[0], leg: row[0].leg } : undefined;
 }
 
 /** Never throws: the block has landed, and a failure leaves the song as it was. */
@@ -860,6 +899,25 @@ export async function resolveScanOutcome({
   // Blocked/Error/NotFound rows a block marker keeps: the verdict skips them (CSAM is left to csamBlocked below).
   const keptFromScan = Prisma.sql`(COALESCE("ingestion" IN ('Blocked'::"ImageIngestionStatus", 'Error'::"ImageIngestionStatus", 'NotFound'::"ImageIngestionStatus"), false)
     AND ${scanKeepsRowSql('Image')} AND NOT ${csamBlocked})`;
+  // Only a moderator with the CSAM grant lifts what is withheld from moderators without it. A
+  // stored CSAM block is not lifted by this write (csamBlocked above), so it still lands.
+  const notWithheld = Prisma.sql`(${csamBlocked} OR ${Prisma.raw(
+    notWithheldTargetSql({ csamReview: false })
+  )})`;
+  // A missing hash is filled first, so the fence below reads the one this scan found; a stored
+  // hash is never replaced on a row the fence may refuse.
+  if (lifting && pHash != null)
+    await dbWrite.$executeRaw`
+      UPDATE "Image" SET "pHash" = COALESCE("pHash", ${pHash}) WHERE id = ${image.id} AND "pHash" IS NULL
+    `.catch((error: Error) => {
+      logToAxiom({
+        type: 'error',
+        name: 'scan-fill-phash',
+        imageId: image.id,
+        message: error.message,
+      });
+      return 0;
+    });
   let rowsWritten: number | undefined;
   await writeWithNsfwAxes(
     async (axesTerm) =>
@@ -898,18 +956,82 @@ export async function resolveScanOutcome({
       )}::jsonb)${axesTerm}
     WHERE id = ${image.id}${blocking ? Prisma.empty : Prisma.sql` AND NOT ${graceBlockedSql}`}${
         lifting
-          ? Prisma.sql` AND NOT ${blockKeptByBanSql('Image')} AND NOT ${keptFromScan}`
+          ? Prisma.sql` AND NOT ${blockKeptByBanSql(
+              'Image'
+            )} AND NOT ${keptFromScan} AND ${notWithheld}`
           : Prisma.empty
       }
   `),
     axesSet,
     axesTarget
   );
+  const refusal =
+    lifting && rowsWritten === 0
+      ? await withheldLegOfSkippedLift(
+          image.id,
+          Prisma.sql`(${graceBlockedSql} OR ${blockKeptByBanSql('Image')} OR ${keptFromScan})`
+        )
+      : undefined;
+  if (refusal !== undefined)
+    logToAxiom(
+      {
+        type: 'warning',
+        name: 'scan-lift-withheld',
+        imageId: image.id,
+        leg: refusal?.leg ?? 'unknown',
+        webhook: log.name,
+      },
+      'webhooks'
+    );
+  if (refusal) {
+    // A refused verdict still takes what only tightens: the flags, and a higher level on a rated,
+    // unlocked row (an unrated row stays out of every feed until it is rated).
+    const [tightened] = await dbWrite.$queryRaw<
+      {
+        ingestion: ImageIngestionStatus;
+        blockedFor: string | null;
+        nsfwLevel: number;
+        minor: boolean;
+        poi: boolean;
+      }[]
+    >`
+      UPDATE "Image" SET
+        "minor" = "minor" OR ${(toUpdate.minor as boolean) ?? false},
+        "poi" = "poi" OR ${(toUpdate.poi as boolean) ?? false},
+        "nsfwLevel" = CASE WHEN "nsfwLevelLocked" OR "nsfwLevel" = 0 THEN "nsfwLevel"
+          ELSE GREATEST("nsfwLevel", ${scanLevel}::int) END
+      WHERE id = ${image.id}
+      RETURNING ingestion, "blockedFor", "nsfwLevel", minor, poi
+    `.catch((error: Error) => {
+      logToAxiom({
+        type: 'error',
+        name: 'scan-refused-tighten',
+        imageId: image.id,
+        message: error.message,
+      });
+      return [];
+    });
+    const row = tightened ?? refusal;
+    const changed =
+      row.nsfwLevel !== refusal.nsfwLevel || row.minor !== refusal.minor || row.poi !== refusal.poi;
+    return {
+      ingestion: row.ingestion,
+      nsfwLevel: row.nsfwLevel,
+      blockedFor: row.blockedFor,
+      reviewKey: refusal.needsReview,
+      refused: refusal.leg,
+      ...(changed && { tightened: { minor: row.minor && !refusal.minor } }),
+    };
+  }
   if (!blocking && rowsWritten === 0) {
     // Skipped as grace-blocked, kept from the scan, or blocked by a ban or hold since the read: the hash is still kept (a later block reads it), and the outcome is
     // the row as it stands, so no Scanned effects run.
     await dbWrite.$executeRaw`
-      UPDATE "Image" SET "pHash" = COALESCE(${pHash ?? null}, "pHash") WHERE id = ${image.id}
+      UPDATE "Image" SET "pHash" = ${
+        refusal === null
+          ? Prisma.sql`COALESCE("pHash", ${pHash ?? null})`
+          : Prisma.sql`COALESCE(${pHash ?? null}, "pHash")`
+      } WHERE id = ${image.id}
     `.catch((error: Error) => {
       logToAxiom({
         type: 'error',
@@ -956,6 +1078,15 @@ export async function resolveScanOutcome({
       toUpdate.blockedFor = kept.blockedFor;
       toUpdate.nsfwLevel = scanLevel = kept.nsfwLevel;
     }
+    // The row may be withheld: it is reported as it stands, and nothing that follows a lift runs.
+    if (refusal === null)
+      return {
+        ingestion: toUpdate.ingestion as ImageIngestionStatus,
+        nsfwLevel: toUpdate.nsfwLevel as number,
+        blockedFor: (toUpdate.blockedFor as string | null) ?? null,
+        reviewKey: image.needsReview,
+        refused: 'unknown',
+      };
   }
   if (!blocking && rowsWritten && hasBlockMarker(image))
     await queueCdnAccessSyncWhen(
@@ -990,7 +1121,7 @@ export async function resolveScanOutcome({
       imageId: image.id,
       userId: image.userId,
       reason: modRule?.ruleReason,
-      log,
+      logName: log.name,
       type: image.type,
     });
 
@@ -1376,57 +1507,15 @@ async function evaluateImageModRules(
   };
 
   if (appliedRule.action === ModerationRuleAction.Block) {
-    result.ingestion = ImageIngestionStatus.Blocked;
-    result.nsfwLevel = NsfwLevel.Blocked;
-    result.blockedFor = BlockedReason.Moderated;
-    result.needsReview = null;
+    result.ingestion = RULE_BLOCK_STATE.ingestion;
+    result.nsfwLevel = RULE_BLOCK_STATE.nsfwLevel;
+    result.blockedFor = RULE_BLOCK_STATE.blockedFor;
+    result.needsReview = RULE_BLOCK_STATE.needsReview;
   } else if (appliedRule.action === ModerationRuleAction.Hold) {
     result.needsReview = 'modRule';
   }
 
   return result;
-}
-
-async function notifyImageAutoBlocked({
-  imageId,
-  userId,
-  reason,
-  log,
-  type,
-}: {
-  imageId: number;
-  userId: number;
-  reason?: string | null;
-  log: ScanLog;
-  type?: string;
-}) {
-  if (isFeedbackCaptureOwner(userId)) return;
-  await createNotification({
-    category: NotificationCategory.System,
-    key: `image-block:${imageId}`,
-    type: 'system-message',
-    userId,
-    details: {
-      message: `One of your ${
-        type === 'audio' ? 'songs' : 'images'
-      } has been blocked due to a moderation rule violation${
-        reason ? ` by the following reason: ${reason}` : ''
-      }. If you believe this is a mistake, you can appeal this decision.`,
-      url: `/images/${imageId}`,
-    },
-  }).catch((error) =>
-    logToAxiom({
-      name: log.name,
-      type: 'error',
-      message: 'Could not create notification when blocking image',
-      data: {
-        imageId,
-        error: error.message,
-        cause: error.cause,
-        stack: error.stack,
-      },
-    })
-  );
 }
 
 // Post-update side effects
@@ -1479,6 +1568,10 @@ export async function applyIngestionSideEffects({
   image: ScanImage;
   outcome: ScanOutcome;
 }) {
+  if (outcome.refused) {
+    if (outcome.tightened) await followRefusedTightening(image, outcome.tightened);
+    return;
+  }
   if (image.type === MediaType.image && image.postId == null) await rerateSongOfCover(image.id);
 
   // handle blocked image updates
@@ -1582,6 +1675,22 @@ export async function applyIngestionSideEffects({
       }
     }
   }
+}
+
+async function followRefusedTightening(image: ScanImage, { minor }: { minor: boolean }) {
+  await queueImageSearchIndexUpdate({
+    ids: [image.id],
+    action: SearchIndexUpdateQueueAction.Update,
+  });
+  if (image.postId) {
+    await updatePostNsfwLevel(image.postId);
+    await bustCachesForPosts(image.postId);
+  }
+  if (!minor) await queueArticlesAndComicsForImages([image.id]);
+  await queueDocumentsForImageMinorChanges({
+    levelImageIds: [image.id],
+    ...(minor && { minorImageIds: [image.id] }),
+  });
 }
 
 const KONO_NSFW_SAMPLING_RATE = 0.3; // 30%

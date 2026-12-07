@@ -10,18 +10,9 @@ import (
 
 func TestLoadV1Models(t *testing.T) {
 	t.Setenv("NEXTAUTH_URL", "https://site.example.test")
-	t.Setenv("FEED_GO_MODEL_RESPONSE_CACHE", "")
 	c := LoadV1Models()
 	if c.BaseURL != "https://site.example.test" {
 		t.Errorf("BaseURL = %q", c.BaseURL)
-	}
-	// Default on: the origin cache is read with CacheTTL.sm.
-	if c.ResponseCacheTTL != 180*time.Second {
-		t.Errorf("ResponseCacheTTL (default) = %v, want 180s", c.ResponseCacheTTL)
-	}
-	t.Setenv("FEED_GO_MODEL_RESPONSE_CACHE", "false")
-	if got := LoadV1Models().ResponseCacheTTL; got != 0 {
-		t.Errorf("ResponseCacheTTL (off) = %v, want 0", got)
 	}
 }
 
@@ -80,8 +71,12 @@ func TestLoadV1ModelsServeQuery(t *testing.T) {
 	}
 	t.Setenv("SEARCH_HOST", " http://search.example.test:7700 ")
 	t.Setenv("SEARCH_API_KEY", "k")
+	t.Setenv("SEARCH_API_KEY_NEXT", "k-next")
 	t.Setenv("MEILI_CALL_TIMEOUT_MS", "")
 	c := LoadV1Models()
+	if c.SearchAPIKeyNext != "k-next" {
+		t.Errorf("SEARCH_API_KEY_NEXT read as %q", c.SearchAPIKeyNext)
+	}
 	if c.SearchHost != "http://search.example.test:7700" || c.SearchAPIKey != "k" || c.SearchTimeout != 2500*time.Millisecond {
 		t.Errorf("search settings %q %q %v", c.SearchHost, c.SearchAPIKey, c.SearchTimeout)
 	}

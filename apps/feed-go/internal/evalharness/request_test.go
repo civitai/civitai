@@ -2,11 +2,54 @@ package evalharness
 
 import (
 	"bytes"
+	"reflect"
 	"testing"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/evalcapture"
 	"github.com/civitai/civitai/apps/feed-go/internal/evalcorpus"
 )
+
+// liftNodeDeleted lets a test drive the REST replay path with `[id]` cases: v1-models-id is the
+// corpus's only REST endpoint, and its Node implementation is deleted, so production refuses its cases
+// (nodeDeleted; TestPrepareRefusesNodeDeletedEndpoints). The machinery it exercises is unchanged.
+// Only `[id]` is lifted: model.getAll stays node-deleted, so its cases are still refused.
+func liftNodeDeleted(t *testing.T) {
+	t.Helper()
+	saved := nodeDeleted
+	lifted := map[string]bool{}
+	for k, v := range saved {
+		if k != evalcorpus.EndpointV1ModelsID {
+			lifted[k] = v
+		}
+	}
+	nodeDeleted = lifted
+	t.Cleanup(func() { nodeDeleted = saved })
+}
+
+// v1-models-id's and model.getAll's Node implementations are deleted: the Node app forwards them to
+// the Go service, so a replay "to Node" would compare the Go service with itself. Their cases are
+// not_replayable (`node-deleted`), refused before anything else is read (a case that would otherwise be
+// path-not-stored, or a full one that would be sent, alike); the other tRPC endpoints are still prepared.
+func TestPrepareRefusesNodeDeletedEndpoints(t *testing.T) {
+	if want := map[string]bool{evalcorpus.EndpointModelGetAll: true, evalcorpus.EndpointV1ModelsID: true}; !reflect.DeepEqual(nodeDeleted, want) {
+		t.Fatalf("nodeDeleted = %v, want %v", nodeDeleted, want)
+	}
+	anon := Credentials{ViewerUsed: ViewerAnon}
+	for _, c := range []Case{
+		{Endpoint: evalcorpus.EndpointV1ModelsID},
+		{Endpoint: evalcorpus.EndpointV1ModelsID, Request: evalcapture.StoredRequest{Path: "/api/v1/models/1", Query: "nsfw=false",
+			Headers: map[string]string{"host": testHost}}},
+		{Endpoint: evalcorpus.EndpointModelGetAll, Request: evalcapture.StoredRequest{Input: `{"json":{"limit":20}}`}},
+	} {
+		if p, why := Prepare(c, anon); p != nil || why != "node-deleted" {
+			t.Errorf("%+v: %+v %q, want node-deleted", c, p, why)
+		}
+	}
+	// Control: a tRPC case is prepared.
+	if p, why := Prepare(Case{Endpoint: evalcorpus.EndpointInfinite, Request: evalcapture.StoredRequest{Headers: map[string]string{}}}, anon); p == nil || why != "" {
+		t.Errorf("infinite: %+v %q, want prepared", p, why)
+	}
+}
 
 func restCase(credential string) Case {
 	return Case{ID: 0x3301, Endpoint: evalcorpus.EndpointV1ModelsID, Request: evalcapture.StoredRequest{
@@ -20,6 +63,7 @@ func restCase(credential string) Case {
 // presented: `header` as Authorization: Bearer, `query` as an escaped `token` pair after the stored
 // query, the owner's cookie only when the class also holds `session`.
 func TestPrepareAPIKeyCredentials(t *testing.T) {
+	liftNodeDeleted(t)
 	a, err := LoadAccounts(writeAccounts(t, nil, RoleFiltered), testNow, &bytes.Buffer{})
 	if err != nil {
 		t.Fatal(err)
@@ -70,6 +114,7 @@ func TestPrepareAPIKeyCredentials(t *testing.T) {
 }
 
 func TestPrepareNotReplayable(t *testing.T) {
+	liftNodeDeleted(t) // the `[id]` rows below exercise the REST checks behind the node-deleted refusal
 	anon := Credentials{ViewerUsed: ViewerAnon}
 	for _, c := range []struct {
 		cs   Case

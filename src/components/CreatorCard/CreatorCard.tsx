@@ -71,6 +71,7 @@ export function CreatorCard({
               withUsername
               linkToProfile
               withShowcaseHat
+              modPictureLink
             />
             {withActions && (
               <Group gap={8} wrap="nowrap">

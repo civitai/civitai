@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ECO, ecosystemSettings } from '~/shared/constants/basemodel.constants';
 import { createVideoEnhancementStep } from '~/server/orchestrator/video-enhancement/video-enhancement';
-import { workflowDefinitions } from '~/server/services/orchestrator/comfy/comfy.types';
+import { createStableDiffusionInput } from '~/server/services/orchestrator/form-graph/stable-diffusion.handler';
 
 // The default upscaler must be the CivitaiOfficial copy of Remacri: the community upload it replaced
 // charged its uploader's per-image fee on every upscale that left the picker at its default.
@@ -18,13 +18,25 @@ describe('default upscaler', () => {
     expect(step.input.upscaler?.model).toBe(OFFICIAL_REMACRI_AIR);
   });
 
-  it('is what every comfy workflow loads as its upscale model', () => {
-    // Templates carry unquoted mustache placeholders, so they are not JSON until rendered.
-    const loaders = workflowDefinitions.flatMap(
-      (definition) => definition.template.match(/urn:air:other:upscaler:[^"]+/g) ?? []
+  it('is what SD hires fix upscales with', async () => {
+    const steps = await createStableDiffusionInput(
+      {
+        ecosystem: 'SDXL',
+        workflow: 'img2img:hires-fix',
+        model: { id: 1 },
+        prompt: 'a cat',
+        images: [{ url: 'https://example.test/a.png', width: 1024, height: 1024 }],
+        upscaleWidth: 1536,
+        upscaleHeight: 1536,
+      } as Parameters<typeof createStableDiffusionInput>[0],
+      {
+        airs: { getOrThrow: (id: number) => `urn:air:test:${id}` },
+        user: { id: 1, isModerator: false, isMember: false },
+        baseStepIndex: 0,
+      } as Parameters<typeof createStableDiffusionInput>[1]
     );
-    expect(loaders.length).toBeGreaterThan(0);
-    expect(new Set(loaders)).toEqual(new Set([OFFICIAL_REMACRI_AIR]));
+    const upscaler = steps.find((step) => step.$type === 'imageUpscaler');
+    expect((upscaler?.input as { model?: string }).model).toBe(OFFICIAL_REMACRI_AIR);
   });
 
   it('is the default model of the upscaler ecosystem', () => {

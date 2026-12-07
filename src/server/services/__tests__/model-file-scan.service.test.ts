@@ -186,6 +186,7 @@ import {
 import { ModelHashType, ScanResultCode } from '~/shared/utils/prisma/enums';
 import { findOfficialFileByHash } from '~/server/services/model-file.service';
 import { addLinkedComponent } from '~/server/services/model-version.service';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { constants } from '~/server/common/constants';
 
 // Every hash writer runs through normalizeScanHashes, which DERIVES rows (SHA256_12 from SHA256,
@@ -458,6 +459,65 @@ describe('model-file-scan.service', () => {
       expect(updateCall.data.scannedAt).toBeInstanceOf(Date);
       expect(updateCall.data.virusScanResult).toBe(ScanResultCode.Success);
       expect(updateCall.data.virusScanMessage).toBeNull();
+    });
+
+    it('fills the tensor summary of a file pricing reads once its scan has run', async () => {
+      // Purged bytes, so the fill stores its marker without reading from storage.
+      setupFileFound({
+        ...baseFile,
+        name: 'a.safetensors',
+        metadata: { format: 'SafeTensor' },
+        dataPurged: true,
+        replacedAt: null,
+      } as typeof baseFile);
+      const scannedAt = new Date();
+      mockDbWrite.modelFile.update.mockResolvedValue({
+        scannedAt,
+        pickleScanResult: ScanResultCode.Success,
+        virusScanResult: ScanResultCode.Success,
+      });
+      mockDbWrite.modelFile.updateMany.mockResolvedValue({ count: 1 });
+
+      await applyScanOutcome({
+        fileId: 1,
+        virusScan: { result: ScanResultCode.Success, message: null },
+      });
+
+      await vi.waitFor(() =>
+        expect(mockDbWrite.modelFile.updateMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({ id: 1, scannedAt }),
+            data: { tensorSummary: { error: 'file no longer stored', version: 1 } },
+          })
+        )
+      );
+    });
+
+    it('reads no tensor summary for a file whose scan found danger', async () => {
+      setupFileFound({
+        ...baseFile,
+        name: 'a.safetensors',
+        metadata: { format: 'SafeTensor' },
+        dataPurged: true,
+        replacedAt: null,
+      } as typeof baseFile);
+      mockDbWrite.modelFile.update.mockResolvedValue({
+        scannedAt: new Date(),
+        pickleScanResult: ScanResultCode.Success,
+        virusScanResult: ScanResultCode.Danger,
+      });
+      mockDbWrite.modelFile.updateMany.mockResolvedValue({ count: 1 });
+
+      await applyScanOutcome({
+        fileId: 1,
+        virusScan: { result: ScanResultCode.Danger, message: 'found' },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      const summaryWrites = mockDbWrite.modelFile.updateMany.mock.calls.filter(
+        ([args]) => args?.data && 'tensorSummary' in args.data
+      );
+      expect(summaryWrites).toEqual([]);
     });
 
     it('does NOT advance scannedAt for hash-only or metadata-only updates', async () => {
@@ -2532,8 +2592,36 @@ describe('model-file-scan.service', () => {
           componentType: 'VAE',
           userId: OFFICIAL,
           isModerator: true,
+          housekeeping: true,
         })
       );
+    });
+
+    it('🔴 leaves a file on a weights-locked version alone', async () => {
+      mockDbWrite.modelFile.findUnique.mockResolvedValue({
+        id: 504,
+        type: 'VAE',
+        modelVersionId: 14,
+        modelVersion: { modelId: 5, flags: ModelVersionFlag.WeightsLocked, model: { userId: 999 } },
+      });
+      vi.mocked(findOfficialFileByHash).mockResolvedValue({
+        versionId: 42,
+        fileId: 900,
+        modelId: 7,
+        modelName: 'Boogu VAE',
+        versionName: 'v1',
+        fileName: 'boogu.vae.safetensors',
+        sizeKB: 300_000,
+        componentType: 'VAE',
+      });
+
+      await applyScanOutcome({
+        fileId: 504,
+        hashes: { SHA256: 'abc' },
+        virusScan: { result: ScanResultCode.Success, message: null },
+      });
+
+      expect(addLinkedComponent).not.toHaveBeenCalled();
     });
 
     it('does nothing when the uploader IS official', async () => {

@@ -1,4 +1,5 @@
 import type { Logger } from '@civitai/next-axiom';
+import { replacedByOf } from '~/shared/utils/publish-request-replaced';
 import { withAxiom } from '@civitai/next-axiom';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import type { SessionUser } from '~/types/session';
@@ -129,6 +130,8 @@ type SubmissionRow = {
   submittedAt: Date;
   reviewedAt: Date | null;
   updatedAt: Date;
+  /** Read for its replaced marker only (`replacedByOf`); never returned. */
+  fileSummary: unknown;
 };
 
 /**
@@ -178,6 +181,9 @@ function shapeRow(
     appBlockId: row.appBlockId,
     version: row.version,
     status: row.status, // 'pending' | 'approved' | 'rejected' | 'withdrawn'
+    // A `withdrawn` version its author replaced by submitting a newer one while it waited for
+    // review: `{ publishRequestId, version }` of that newer one. Null otherwise.
+    replacedBy: row.status === 'withdrawn' ? replacedByOf(row.fileSummary) : null,
     rejectionReason: row.rejectionReason,
     approvalNotes: row.approvalNotes,
     // Approved rows: null | 'building' | 'deploying' | 'live' | 'failed'. A PENDING row carries its
@@ -246,6 +252,8 @@ const SELECT = {
   submittedAt: true,
   reviewedAt: true,
   updatedAt: true,
+  // Only its replaced marker is projected (`replacedBy`), never the file list.
+  fileSummary: true,
 } as const;
 
 export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {

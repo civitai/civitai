@@ -1,22 +1,24 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// rate-limiting.createLimiter wraps a small set of sysRedis ops behind a download/
-// generation/chat rate limiter. Two contracts matter operationally:
-//   (a) it must FAIL OPEN on any sysRedis error/timeout (serve, don't throw / don't
-//       block) — a wedged sys half-open otherwise 429/500s every download for the
-//       pod's lifetime; and
-//   (b) the happy-path counting/limit semantics must be unchanged after the
-//       fan-out reduction (GET+TTL and INCRBY+HMGET batched into MULTI pipelines).
+// rate-limiting.createLimiter wraps a small set of redis ops behind the download and
+// chat rate limiters. The per-user counter lives on sysRedis (chat) or on the cache
+// client (download, `counterStore: 'cache'`); the limit hash is on sysRedis either way.
+// Three contracts matter operationally:
+//   (a) it must FAIL OPEN on any error/timeout from either client (serve, don't throw /
+//       don't block) — a wedged half-open otherwise 429/500s every download for the
+//       pod's lifetime;
+//   (b) the happy-path counting/limit semantics (GET+TTL in one MULTI); and
+//   (c) a cache counter never touches sysRedis for the count, and a sys counter
+//       never touches the cache client.
 //
 // We mock the redis client module so no real connection is constructed. The
 // fail-open logger is mocked to assert it fires (and to keep Axiom out of the test).
 
 // vi.mock factories are hoisted above the imports, so any value they reference must
 // be created with vi.hoisted (also hoisted) — not a plain top-level const.
-const { failOpenSpy, sysRedis } = vi.hoisted(() => ({
-  failOpenSpy: vi.fn(),
-  // Mock the sys redis client surface used by the limiter.
-  sysRedis: {
+const { failOpenSpy, guardCall, sysRedis, redis } = vi.hoisted(() => {
+  // The client surface the limiter uses, once for the sys client and once for the cache client.
+  const clientSurface = () => ({
     get: vi.fn(),
     set: vi.fn(),
     ttl: vi.fn(),
@@ -25,8 +27,16 @@ const { failOpenSpy, sysRedis } = vi.hoisted(() => ({
     hmGet: vi.fn(),
     del: vi.fn(),
     multi: vi.fn(),
-  },
-}));
+  });
+  return {
+    failOpenSpy: vi.fn(),
+    guardCall: vi.fn((_fn: string, op: () => Promise<unknown>, _opts?: { deadlineMs?: number }) =>
+      op()
+    ),
+    sysRedis: clientSurface(),
+    redis: clientSurface(),
+  };
+});
 
 vi.mock('~/server/redis/fail-open-log', () => ({
   logSysRedisFailOpen: (...args: unknown[]) => failOpenSpy(...args),
@@ -38,11 +48,19 @@ vi.mock('~/server/redis/sys-read-deadline', () => ({
   withSysReadDeadline: <T>(p: Promise<T>) => p,
 }));
 
+// The cluster guard (deadline + breaker) runs the op as-is, so a rejecting mock propagates;
+// it is a spy so the deadline each cache command is given can be asserted.
+vi.mock('~/server/redis/cluster-cache-guard', () => ({
+  clusterCacheGuard: { call: guardCall },
+}));
+
 vi.mock('~/server/redis/client', () => ({
   sysRedis,
+  redis,
   // The limiter imports these key-string types but they're type-only; the runtime
   // values are supplied by the test directly as plain strings.
   REDIS_SYS_KEYS: {},
+  REDIS_KEYS: {},
 }));
 
 import { createLimiter } from '../rate-limiting';
@@ -62,14 +80,29 @@ function makeMulti(execResult: unknown[] | Error) {
 beforeEach(() => {
   vi.clearAllMocks();
   sysRedis.set.mockResolvedValue(undefined);
+  redis.set.mockResolvedValue(undefined);
 });
 
+// A sys-store limiter (the chat limiter's shape).
 function buildLimiter(fetchCount = vi.fn().mockResolvedValue(0)) {
   return {
     fetchCount,
     limiter: createLimiter({
-      counterKey: 'download:count' as any,
-      limitKey: 'download:limits' as any,
+      counterKey: 'counters:chat-messages' as any,
+      limitKey: 'limits:chat-messages' as any,
+      fetchCount,
+    }),
+  };
+}
+
+// A cache-store limiter (the download limiter's shape).
+function buildCacheLimiter(fetchCount = vi.fn().mockResolvedValue(0)) {
+  return {
+    fetchCount,
+    limiter: createLimiter({
+      counterStore: 'cache',
+      counterKey: 'download:count' as never,
+      limitKey: 'download:limits' as never,
       fetchCount,
     }),
   };
@@ -84,7 +117,7 @@ describe('createLimiter — happy-path counting (semantics unchanged)', () => {
 
     const { limiter } = buildLimiter();
     await expect(limiter.hasExceededLimit('42', 'authed')).resolves.toBe(false);
-    expect(sysRedis.hmGet).toHaveBeenCalledWith('download:limits', ['42', 'authed']);
+    expect(sysRedis.hmGet).toHaveBeenCalledWith('limits:chat-messages', ['42', 'authed']);
   });
 
   it('hasExceededLimit: count > limit → true (exceeded)', async () => {
@@ -119,27 +152,27 @@ describe('createLimiter — happy-path counting (semantics unchanged)', () => {
     const { limiter } = buildLimiter(fetchCount);
     await expect(limiter.getCount('42')).resolves.toBe(99);
     expect(fetchCount).toHaveBeenCalledWith('42');
-    expect(sysRedis.set).toHaveBeenCalledWith('download:count:42', 99, { EX: 60 * 60 });
+    expect(sysRedis.set).toHaveBeenCalledWith('counters:chat-messages:42', 99, { EX: 60 * 60 });
   });
 
   it('increment: INCRBY result returned; sets limit-hit time when exceeded', async () => {
     sysRedis.exists.mockResolvedValueOnce(1); // key exists, no populate
-    // MULTI: [incrBy → 11, hmGet → [10, 20]]  → limit 10, newCount 11 → exceeded
-    sysRedis.multi.mockReturnValueOnce(makeMulti([11, ['10', '20']]));
+    // incrBy → 11, hmGet → [10, 20]  → limit 10, newCount 11 → exceeded
+    sysRedis.incrBy.mockResolvedValueOnce(11);
+    sysRedis.hmGet.mockResolvedValueOnce(['10', '20']);
 
     const { limiter } = buildLimiter();
     await expect(limiter.increment('42')).resolves.toBe(11);
     // setLimitHitTime → sysRedis.set on the limit key
-    expect(sysRedis.set).toHaveBeenCalledWith(
-      'download:limits:42',
-      expect.any(Number),
-      { EX: 60 * 60 }
-    );
+    expect(sysRedis.set).toHaveBeenCalledWith('limits:chat-messages:42', expect.any(Number), {
+      EX: 60 * 60,
+    });
   });
 
   it('increment: does NOT set limit-hit time when under the limit', async () => {
     sysRedis.exists.mockResolvedValueOnce(1);
-    sysRedis.multi.mockReturnValueOnce(makeMulti([3, ['10', '20']])); // newCount 3 < limit 10
+    sysRedis.incrBy.mockResolvedValueOnce(3); // newCount 3 < limit 10
+    sysRedis.hmGet.mockResolvedValueOnce(['10', '20']);
 
     const { limiter } = buildLimiter();
     await expect(limiter.increment('42')).resolves.toBe(3);
@@ -170,9 +203,9 @@ describe('createLimiter — fail-open on sysRedis error', () => {
     expect(failOpenSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('increment fails OPEN (returns the increment, logs, does not throw) when the pipeline rejects', async () => {
+  it('increment fails OPEN (returns the increment, logs, does not throw) when INCRBY rejects', async () => {
     sysRedis.exists.mockResolvedValueOnce(1);
-    sysRedis.multi.mockReturnValueOnce(makeMulti(new Error('redis down')));
+    sysRedis.incrBy.mockRejectedValueOnce(new Error('redis down'));
 
     const { limiter } = buildLimiter();
     await expect(limiter.increment('42', 1)).resolves.toBe(1);
@@ -227,10 +260,10 @@ describe('createLimiter — malformed MULTI reply fails OPEN WITH A LOG (M2: not
     }
   );
 
-  it('increment: pipeline MULTI returns a malformed shape → logged fail-open (returns the increment)', async () => {
+  it('increment: a non-numeric INCRBY reply → logged fail-open (returns the increment)', async () => {
     sysRedis.exists.mockResolvedValueOnce(1);
-    // arity-1 reply where 2 entries (INCRBY + HMGET) are expected
-    sysRedis.multi.mockReturnValueOnce(makeMulti([11] as any));
+    sysRedis.incrBy.mockResolvedValueOnce('11x' as never);
+    sysRedis.hmGet.mockResolvedValueOnce(['10', '20']);
 
     const { limiter } = buildLimiter();
     await expect(limiter.increment('42', 1)).resolves.toBe(1);
@@ -242,7 +275,7 @@ describe('createLimiter — malformed MULTI reply fails OPEN WITH A LOG (M2: not
     );
     // setLimitHitTime must NOT have run off a NaN newCount.
     expect(sysRedis.set).not.toHaveBeenCalledWith(
-      'download:limits:42',
+      'limits:chat-messages:42',
       expect.any(Number),
       expect.anything()
     );
@@ -275,5 +308,113 @@ describe('createLimiter — public getCount fail-open (M1)', () => {
       expect.any(Error),
       expect.objectContaining({ userKey: '42' })
     );
+  });
+});
+
+describe('createLimiter — a cache counter (counterStore: cache)', () => {
+  it('reads the count and its TTL from the cache client, the limit from sysRedis', async () => {
+    const pipeline = makeMulti(['25', 3600]);
+    redis.multi.mockReturnValueOnce(pipeline);
+    sysRedis.hmGet.mockResolvedValueOnce(['10', '20']);
+
+    const { limiter } = buildCacheLimiter();
+    await expect(limiter.hasExceededLimit('42', 'authed')).resolves.toBe(true);
+    expect(pipeline.get).toHaveBeenCalledWith('download:count:42');
+    expect(pipeline.ttl).toHaveBeenCalledWith('download:count:42');
+    expect(sysRedis.multi).not.toHaveBeenCalled();
+    expect(sysRedis.hmGet).toHaveBeenCalledWith('download:limits', ['42', 'authed']);
+  });
+
+  it('repopulates an expired count on the cache client with the refetch TTL', async () => {
+    redis.multi.mockReturnValueOnce(makeMulti(['7', -1]));
+    const fetchCount = vi.fn().mockResolvedValue(99);
+
+    const { limiter } = buildCacheLimiter(fetchCount);
+    await expect(limiter.getCount('42')).resolves.toBe(99);
+    expect(redis.set).toHaveBeenCalledWith('download:count:42', 99, { EX: 60 * 60 });
+    expect(sysRedis.set).not.toHaveBeenCalled();
+  });
+
+  it('increments on the cache client and records the limit hit on sysRedis', async () => {
+    redis.exists.mockResolvedValueOnce(0); // missing → seeded from fetchCount first
+    redis.incrBy.mockResolvedValueOnce(11);
+    sysRedis.hmGet.mockResolvedValueOnce(['10', '20']);
+    const fetchCount = vi.fn().mockResolvedValue(10);
+
+    const { limiter } = buildCacheLimiter(fetchCount);
+    await expect(limiter.increment('42')).resolves.toBe(11);
+    expect(redis.exists).toHaveBeenCalledWith('download:count:42');
+    expect(redis.set).toHaveBeenCalledWith('download:count:42', 10, { EX: 60 * 60 });
+    expect(redis.incrBy).toHaveBeenCalledWith('download:count:42', 1);
+    expect(sysRedis.exists).not.toHaveBeenCalled();
+    expect(sysRedis.incrBy).not.toHaveBeenCalled();
+    expect(sysRedis.set).toHaveBeenCalledTimes(1);
+    expect(sysRedis.set).toHaveBeenCalledWith('download:limits:42', expect.any(Number), {
+      EX: 60 * 60,
+    });
+  });
+
+  it('fails OPEN with a log when the cache read rejects', async () => {
+    redis.multi.mockReturnValueOnce(makeMulti(new Error('cluster cache unavailable')));
+
+    const { limiter } = buildCacheLimiter();
+    await expect(limiter.hasExceededLimit('42', 'authed')).resolves.toBe(false);
+    expect(failOpenSpy).toHaveBeenCalledWith(
+      'rate-limit-write-degraded',
+      'createLimiter.hasExceededLimit',
+      expect.any(Error),
+      expect.objectContaining({ counterKey: 'download:count', userKey: '42' })
+    );
+    expect(sysRedis.hmGet).not.toHaveBeenCalled();
+  });
+
+  it('reset deletes the count from the cache client and the limit-hit time from sysRedis', async () => {
+    const { limiter } = buildCacheLimiter();
+    await limiter.reset('42');
+    expect(redis.del).toHaveBeenCalledWith('download:count:42');
+    expect(sysRedis.del).toHaveBeenCalledTimes(1);
+    expect(sysRedis.del).toHaveBeenCalledWith('download:limits:42');
+  });
+});
+
+describe('createLimiter — every cache counter command runs under the cluster guard', () => {
+  it('gives each one a 1s deadline', async () => {
+    redis.multi.mockReturnValueOnce(makeMulti(['7', -1]));
+    redis.exists.mockResolvedValueOnce(0);
+    redis.incrBy.mockResolvedValueOnce(1);
+    sysRedis.hmGet.mockResolvedValueOnce([null, null]);
+
+    const { limiter } = buildCacheLimiter(vi.fn().mockResolvedValue(5));
+    await limiter.getCount('42');
+    await limiter.increment('42');
+    await limiter.reset('42');
+
+    expect(guardCall).toHaveBeenCalled();
+    for (const [, , opts] of guardCall.mock.calls) expect(opts).toEqual({ deadlineMs: 1000 });
+  });
+
+  it('a sys counter never goes through it', async () => {
+    sysRedis.multi.mockReturnValueOnce(makeMulti(['7', 3600]));
+    const { limiter } = buildLimiter();
+    await limiter.getCount('42');
+    expect(guardCall).not.toHaveBeenCalled();
+  });
+});
+
+describe('createLimiter — a sys counter never touches the cache client', () => {
+  it('keeps every counter command on sysRedis', async () => {
+    sysRedis.multi.mockReturnValueOnce(makeMulti(['7', -1]));
+    sysRedis.exists.mockResolvedValueOnce(1);
+    sysRedis.incrBy.mockResolvedValueOnce(1);
+    sysRedis.hmGet.mockResolvedValueOnce([null, null]);
+
+    const { limiter } = buildLimiter(vi.fn().mockResolvedValue(5));
+    await limiter.getCount('42');
+    await limiter.increment('42');
+    await limiter.reset('42');
+
+    for (const fn of Object.values(redis)) expect(fn).not.toHaveBeenCalled();
+    expect(sysRedis.set).toHaveBeenCalledWith('counters:chat-messages:42', 5, { EX: 60 * 60 });
+    expect(sysRedis.incrBy).toHaveBeenCalledWith('counters:chat-messages:42', 1);
   });
 });

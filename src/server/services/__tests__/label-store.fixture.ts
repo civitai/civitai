@@ -1,6 +1,7 @@
 import type { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'fs';
 import path from 'path';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 export const LABEL_STORE_MIGRATION = path.resolve(
   __dirname,
@@ -29,6 +30,46 @@ export const IMAGE_FLAGS_MIGRATION = path.resolve(
 export const HELD_LEGS_MIGRATION = path.resolve(
   __dirname,
   '../../../../packages/civitai-db-schema/prisma/migrations/20271231210200_label_store_post_owner_holds/migration.sql'
+);
+
+/** The V3 allow-list, owners, deletes and feed filters. */
+export const V3_SHADOW_MIGRATION = path.resolve(
+  __dirname,
+  '../../../../packages/civitai-db-schema/prisma/migrations/20280103120000_label_store_v3_shadow/migration.sql'
+);
+
+/** The three migrations that make v3_image_held probe per image. */
+export const LISTED_IDS_MIGRATION = path.resolve(
+  __dirname,
+  '../../../../packages/civitai-db-schema/prisma/migrations/20280108120000_csam_report_listed_ids_idx/migration.sql'
+);
+export const IMAGE_PHASH_MIGRATION = path.resolve(
+  __dirname,
+  '../../../../packages/civitai-db-schema/prisma/migrations/20280108120100_image_phash_idx/migration.sql'
+);
+export const V3_HELD_PROBE_MIGRATION = path.resolve(
+  __dirname,
+  '../../../../packages/civitai-db-schema/prisma/migrations/20280108120200_label_store_v3_held_probe/migration.sql'
+);
+/** training_examples, v3_image_held, v3_owner_media_held and image_row_excluded read the listing table. */
+export const LISTED_IMAGE_TABLE_MIGRATION = path.resolve(
+  __dirname,
+  '../../../../packages/civitai-db-schema/prisma/migrations/20280108130200_label_store_listed_image_table/migration.sql'
+);
+/** v3_owner_media_held and image_row_excluded read the listing table. */
+export const LISTED_IMAGE_FUNCTIONS_MIGRATION = path.resolve(
+  __dirname,
+  '../../../../packages/civitai-db-schema/prisma/migrations/20280108130250_label_store_listed_image_functions/migration.sql'
+);
+
+/** v3_image_held's pHash-twin leg probes the users a CsamReport names through these indexes. */
+export const CSAM_REPORT_USER_IDX_MIGRATION = path.resolve(
+  __dirname,
+  '../../../../packages/civitai-db-schema/prisma/migrations/20261227140000_evidence_hold_owner_held_indexes/migration.sql'
+);
+export const V3_HELD_TWIN_PROBE_MIGRATION = path.resolve(
+  __dirname,
+  '../../../../packages/civitai-db-schema/prisma/migrations/20280108120300_label_store_v3_held_twin_probe/migration.sql'
 );
 
 /** Re-runnable, so a suite that applies it again after booting the store gets the same table. */
@@ -92,7 +133,8 @@ const SOURCE_TABLES = `
   );
   -- A suite may create "User" with its own columns before booting the store.
   CREATE TABLE IF NOT EXISTS "User" ("id" integer PRIMARY KEY);
-  ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "bannedAt" timestamp, ADD COLUMN IF NOT EXISTS "meta" jsonb;
+  ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "bannedAt" timestamp, ADD COLUMN IF NOT EXISTS "meta" jsonb,
+    ADD COLUMN IF NOT EXISTS "deletedAt" timestamp;
   CREATE TABLE "ImageResourceNew" (
     "imageId" integer NOT NULL,
     "modelVersionId" integer NOT NULL,
@@ -153,10 +195,22 @@ const SOURCE_TABLES = `
 
 export async function bootLabelStore(db: PGlite) {
   await db.exec(SOURCE_TABLES);
+  await applyCsamReportListing((sql) => db.exec(sql));
   await db.exec(readFileSync(TEXT_SCAN_HOLD_MIGRATION, 'utf8'));
   await db.exec(readFileSync(LABEL_STORE_MIGRATION, 'utf8'));
   await db.exec(readFileSync(CSAM_COMMA_LIST_MIGRATION, 'utf8'));
   await db.exec(readFileSync(SCALAR_LISTING_MIGRATION, 'utf8'));
   await db.exec(readFileSync(IMAGE_FLAGS_MIGRATION, 'utf8'));
   await db.exec(readFileSync(HELD_LEGS_MIGRATION, 'utf8'));
+  // exec runs the file as one transaction, which CONCURRENTLY refuses.
+  await db.exec(readFileSync(V3_SHADOW_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
+  await db.exec(readFileSync(LISTED_IDS_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
+  await db.exec(readFileSync(IMAGE_PHASH_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
+  await db.exec(readFileSync(V3_HELD_PROBE_MIGRATION, 'utf8'));
+  await db.exec(
+    readFileSync(CSAM_REPORT_USER_IDX_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', '')
+  );
+  await db.exec(readFileSync(V3_HELD_TWIN_PROBE_MIGRATION, 'utf8'));
+  await db.exec(readFileSync(LISTED_IMAGE_TABLE_MIGRATION, 'utf8'));
+  await db.exec(readFileSync(LISTED_IMAGE_FUNCTIONS_MIGRATION, 'utf8'));
 }

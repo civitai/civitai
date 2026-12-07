@@ -1,11 +1,19 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { TRPCError } from '@trpc/server';
 import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
-import { withholdTrainingOutputs } from '~/server/services/orchestrator/training/studio-withheld-outputs';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
+import {
+  withholdTrainingOutputs,
+  withoutTrainingWeightHandlesFor,
+} from '~/server/services/orchestrator/training/studio-withheld-outputs';
 import { acceptGenerationLicense } from '~/server/services/generation-license.service';
 import { generatorAcceptsBoostRequired } from '~/server/services/generation/coverage-source';
 import { assertSourceMetadataWithinCap } from '~/server/services/orchestrator/source-metadata-cap';
 import { assertGenerationInputsUsable } from '~/server/services/generation-input-urls';
 import * as z from 'zod';
+import { getPostedOutputBlobIds } from '~/server/services/generated-image-source.service';
+import { getKyselyWithoutLag } from '~/server/db/db-lag-helpers';
+import { POSTED_OUTPUTS_MAX_IDS } from '~/shared/constants/generation.constants';
 import {
   boostWorkflow,
   buildGenerationContext,
@@ -63,7 +71,6 @@ import {
   patchWorkflowTags,
   queryWorkflows,
 } from '~/server/services/orchestrator/workflows';
-import { withoutTrainingWeightHandles } from '~/server/services/orchestrator/training/workflow-epoch-urls';
 import { enhancePrompt } from '~/server/services/orchestrator/promptEnhancement';
 import { promptEnhancementSchema } from '~/server/schema/orchestrator/promptEnhancement.schema';
 import { getRequiredFeatureFlagForWorkflow } from '~/shared/generation/config/workflows';
@@ -275,7 +282,7 @@ export const orchestratorRouter = router({
     }),
   expandServiceDealPrompt: orchestratorEnhanceProcedure
     .use(isFlagProtected('creatorServices'))
-    .use(rateLimit({ limit: 60, period: 3600 }))
+    .use(rateLimit(usageLimits('service-deals.prompt-expansions')))
     .meta({ requiredScope: TokenScope.AIServicesWrite })
     .input(expandServiceDealPromptSchema)
     .mutation(({ ctx, input }) =>
@@ -300,12 +307,7 @@ export const orchestratorRouter = router({
         hideMatureContent: ctx.hideMatureContent,
       });
       const items = await withholdTrainingOutputs(ctx.user, result.items);
-      return {
-        ...result,
-        items: items.map((workflow) =>
-          withoutTrainingWeightHandles(workflow, { isModerator: ctx.user.isModerator })
-        ),
-      };
+      return { ...result, items: await withoutTrainingWeightHandlesFor(ctx.user, items) };
     }),
   getWorkflow: orchestratorOwnWorkProcedure
     .meta({ requiredScope: TokenScope.AIServicesRead })
@@ -316,7 +318,8 @@ export const orchestratorRouter = router({
         path: { workflowId: input.workflowId },
       });
       const [gated] = await withholdTrainingOutputs(ctx.user, [workflow]);
-      return withoutTrainingWeightHandles(gated, { isModerator: ctx.user.isModerator });
+      const [visible] = await withoutTrainingWeightHandlesFor(ctx.user, [gated]);
+      return visible;
     }),
   // #endregion
 
@@ -362,9 +365,7 @@ export const orchestratorRouter = router({
   getBoostCost: orchestratorProcedure
     // Each call is a whatif PUT to the orchestrator, and a window focus re-prices every boostable
     // card at once.
-    .use(
-      rateLimit([{ limit: 120, period: 60 }], undefined, { sharedKey: 'orchestrator:boost-cost' })
-    )
+    .use(rateLimit(usageLimits('generation.boost-cost-reads')))
     .input(workflowIdSchema)
     .query(({ ctx, input }) =>
       getWorkflowBoostCost({ token: ctx.token, workflowId: input.workflowId })
@@ -471,6 +472,15 @@ export const orchestratorRouter = router({
         // Self-serve feed: token belongs to ctx.user, so the per-user cache is safe.
         cache: true,
       })
+    ),
+  getPostedOutputs: protectedProcedure
+    .meta({ requiredScope: TokenScope.AIServicesRead })
+    .input(z.object({ blobIds: z.array(z.string().max(64)).max(POSTED_OUTPUTS_MAX_IDS) }))
+    .query(async ({ ctx, input }) =>
+      getPostedOutputBlobIds(
+        { userId: ctx.user.id, blobIds: input.blobIds },
+        await getKyselyWithoutLag('userPostedOutputs', ctx.user.id)
+      )
     ),
   // #region [Generation Graph V2 endpoints]
   acceptGenerationLicense: protectedProcedure
@@ -661,10 +671,8 @@ export const orchestratorRouter = router({
       assertGenerationStatusAllows(status, { isModerator: ctx.user.isModerator, tier: userTier });
 
       // Rides alongside the graph input rather than inside it — it is not a graph node.
-      const { downloadPriority, acceptBoostRequired, ...graphInput } = (input ?? {}) as Record<
-        string,
-        unknown
-      >;
+      const { downloadPriority, acceptBoostRequired, civitaiTip, creatorTip, ...graphInput } =
+        (input ?? {}) as Record<string, unknown>;
 
       try {
         return await whatIfFromGraph({
@@ -678,6 +686,8 @@ export const orchestratorRouter = router({
           downloadPriority: downloadPriority === 'high' ? 'high' : undefined,
           acceptBoostRequired: generatorAcceptsBoostRequired(acceptBoostRequired, ctx),
           inputGate: { entry: 'whatIfFromGraph', isApiCaller: ctx.apiKeyId != null },
+          civitaiTip: typeof civitaiTip === 'number' ? civitaiTip : undefined,
+          creatorTip: typeof creatorTip === 'number' ? creatorTip : undefined,
         });
       } catch (e) {
         // ~94% of failures here are EXPECTED client-fault validation (BAD_REQUEST
@@ -744,7 +754,7 @@ export const orchestratorRouter = router({
       const image = await getImage({
         id: input.imageId,
         userId: ownerOrModeratorViewer(ctx)?.id,
-        isModerator: ctx.user.isModerator,
+        isModerator: actsAsModerator(ctx),
       });
       if (!image) throw new TRPCError({ code: 'NOT_FOUND', message: 'Image not found' });
 
@@ -781,7 +791,7 @@ export const orchestratorRouter = router({
       const image = await assertImageVisibleToViewer({
         id: input.imageId,
         userId: ownerOrModeratorViewer(ctx)?.id,
-        isModerator: ctx.user.isModerator,
+        isModerator: actsAsModerator(ctx),
         music: !!ctx.features?.music,
         // The mint is a write: a cache "not blocked" is confirmed on the primary.
         confirmBlockOnPrimary: true,
@@ -894,6 +904,7 @@ export const orchestratorRouter = router({
       getWorkflowStatusUpdate({
         token: ctx.token,
         workflowId: input.workflowId,
+        userId: ctx.user.id,
         isModerator: ctx.user.isModerator,
       })
     ),

@@ -8,6 +8,7 @@ import {
   parseTokenScope,
   readApiKeyScope,
   RUNNER_ONLY_SCOPES,
+  DELEGATE_ONLY_SCOPES,
   SESSION_EXCHANGE_ONLY_SCOPES,
   TokenScope,
   tokenScopeLabels,
@@ -28,6 +29,11 @@ export function carriesClientCredentialsOnlyScope(requested: bigint): boolean {
 /** Whether `scope` carries a recipe-runner-only scope; refused wherever a path does not admit it. */
 export function carriesRunnerOnlyScope(scope: bigint): boolean {
   return (scope & RUNNER_ONLY_SCOPES) !== 0n;
+}
+
+/** Whether `scope` carries a delegate-agent-only scope; refused wherever a path does not admit it. */
+export function carriesDelegateOnlyScope(scope: bigint): boolean {
+  return (scope & DELEGATE_ONLY_SCOPES) !== 0n;
 }
 
 /** Whether `requested` carries a scope no grant acting for a user may mint. */

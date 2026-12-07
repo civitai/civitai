@@ -8,7 +8,6 @@ vi.mock('~/server/services/blocklist.service', () => ({
 vi.mock('~/server/services/image.service', () => ({
   checkEntityImageKeys: vi.fn(async () => []),
   createEntityImages: vi.fn(async () => []),
-  invalidateManyImageExistence: vi.fn(),
   updateEntityImages: vi.fn(async () => []),
   enqueueImageIngestion: vi.fn(),
 }));

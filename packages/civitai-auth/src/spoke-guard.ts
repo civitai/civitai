@@ -16,6 +16,7 @@ import {
   type CookieSlot,
 } from './cookies';
 import { spokeAuthorizeUrl, spokeSessionCookies } from './spoke-signin';
+import { withoutModeratorPowers } from './impersonated-view';
 import type { SessionUser, SessionClaims } from './types';
 
 // SPOKE GUARD — the framework-agnostic request gate every FIRST-PARTY app (Next or SvelteKit) uses to protect
@@ -42,8 +43,8 @@ export type SpokeGuardResult =
       status: 'ok';
       user: SessionUser;
       setCookies: string[];
-      /** The cookie slot whose session signed the request in: relay that one, not a dead cookie in the other slot. */
-      slot?: CookieSlot;
+      /** The session token that signed the request in, exactly as verified (never a dead cookie in the other slot). */
+      sessionToken: string;
     }
   /** Sign-in needed (see `reason`) — redirect the browser to `redirect` (it returns to `returnUrl` after). */
   | { status: 'login'; redirect: string; reason: SpokeSignInReason }
@@ -58,8 +59,11 @@ export type SpokeGuardResult =
   | { status: 'unavailable' };
 
 export interface SpokeGuardConfig {
-  /** Extra authorization beyond "is logged in" — e.g. `(u) => u.isModerator`. Omit to allow any signed-in user. */
-  require?: (user: SessionUser) => boolean;
+  /**
+   * Extra authorization beyond "is logged in" — e.g. `(u) => u.isModerator`. Omit to allow any signed-in user.
+   * `session.impersonatedBy` is set when the session is an impersonation, whose `user` is the impersonated account.
+   */
+  require?: (user: SessionUser, session: { impersonatedBy?: number }) => boolean;
   /**
    * Revocation check (`createRevocationCheck`). Required: without it a signed-out or banned session still
    * resolves on a cache hit. Its `confirmElevated`, when present, refuses a moderator or impersonation request
@@ -90,6 +94,19 @@ export interface SpokeGuard {
     returnUrl: string,
     opts?: SpokeGuardCheckOptions
   ): Promise<SpokeGuardResult>;
+}
+
+/**
+ * The impersonator's id on a session token the guard (`resolveSessionUser`) has already verified, as in
+ * an ok result's `sessionToken`. Set means the session's user is the impersonated account.
+ */
+export function impersonatorOf(token: string): number | undefined {
+  try {
+    const { impersonatedBy } = decodeJwt(token);
+    return typeof impersonatedBy === 'number' ? impersonatedBy : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function issuedAtMs(token: string): number | undefined {
@@ -181,13 +198,16 @@ export function createSpokeGuard(config: SpokeGuardConfig): SpokeGuard {
       if (resolved.reason === 'unconfirmed') return { status: 'unavailable' };
       return signIn(returnUrl, navigation, resolved.reason);
     }
-    const { user } = resolved;
+    // An impersonation carries the user's view, never a moderator's, in every app (impersonated-view.ts).
+    const impersonatedBy = impersonatorOf(read.value);
+    const user = impersonatedBy != null ? withoutModeratorPowers(resolved.user) : resolved.user;
     try {
       config.onSessionSlot?.(read.slot);
     } catch {
       // Observability only: a failing callback never changes the decision.
     }
-    if (config.require && !config.require(user)) return { status: 'forbidden', user };
+    if (config.require && !config.require(user, { impersonatedBy }))
+      return { status: 'forbidden', user };
 
     const mode = sessionCookieMode(null);
     // A host-mode page load carrying only the shared cookie signs in on this host, so it gets its own cookie.
@@ -199,7 +219,7 @@ export function createSpokeGuard(config: SpokeGuardConfig): SpokeGuard {
       rollSlot(read, mode) === 'host'
         ? await roll(read.value, jar, readDeviceId(jar, { host: null }))
         : [];
-    return { status: 'ok', user, setCookies, slot: read.slot };
+    return { status: 'ok', user, setCookies, sessionToken: read.value };
   }
 
   return { check };

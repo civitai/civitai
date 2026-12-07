@@ -1,4 +1,5 @@
 import type { PGlite } from '@electric-sql/pglite';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import {
@@ -163,6 +164,20 @@ describe('deleteVersionById', () => {
     ]);
   });
 
+  it("refuses the owner's delete of a weights-locked version, and lets a moderator remove it", async () => {
+    const id = stubVersion(OWNER);
+    await db.exec(
+      `UPDATE "ModelVersion" SET flags = ${ModelVersionFlag.WeightsLocked} WHERE id = ${id}`
+    );
+
+    await expect(deleteVersionById({ id, isModerator: false })).rejects.toThrow(/locked/i);
+    expect(await versionIds(db)).toContain(id);
+    expect(mockDeleteModelFileObjects).not.toHaveBeenCalled();
+
+    await deleteVersionById({ id, isModerator: true });
+    expect(await versionIds(db)).not.toContain(id);
+  });
+
   it('reports a database error and deletes nothing', async () => {
     const id = stubVersion(OWNER);
     await failDeletesFrom(db, 'ModelVersion');
@@ -307,6 +322,21 @@ describe('mergeVersions', () => {
     expect(deleted).toBe(true);
     if (at === 'FOR UPDATE') expect(await versionIds(db)).toContain(kept);
     expect(mockDeleteModelFileObjects).not.toHaveBeenCalled();
+  });
+
+  it('refuses to merge when a source or the target is weights-locked, and moves nothing', async () => {
+    for (const n of [1, 2]) {
+      await seedModelDb(db);
+      const locked = versionOf(OWNER, n);
+      await db.exec(
+        `UPDATE "ModelVersion" SET flags = ${ModelVersionFlag.WeightsLocked} WHERE id = ${locked}`
+      );
+
+      await expect(merge(OWNER)).rejects.toThrow(/locked/i);
+
+      expect(await versionIds(db)).toContain(versionOf(OWNER, 2));
+      expect(await fileIds(db)).toContain(fileOf(versionOf(OWNER, 2)));
+    }
   });
 
   it('merges a source listed twice, as once', async () => {

@@ -105,8 +105,8 @@ export function UserMediaInfinite({ type = MediaType.image }: { type: MediaType 
 
   const isSameUser = isViewer(currentUser, user?.id);
   const isModerator = currentUser?.isModerator ?? false;
-  const section = isSameUser ? query.section ?? 'images' : 'images';
-  const viewingReactions = section === 'reactions';
+  const viewingReactions = isSameUser && query.section === 'reactions';
+  const section: ImageSections = viewingReactions ? 'reactions' : ownMediaSection(type);
 
   const isVideo = type === 'video';
   const jumpToEmpty = viewingReactions ? undefined : jumpToEmptyMessage(query.jumpTo, sort);
@@ -281,6 +281,12 @@ export function UserMediaInfinite({ type = MediaType.image }: { type: MediaType 
   );
 }
 
+function ownMediaSection(type: MediaType): ImageSections {
+  if (type === MediaType.video) return 'videos';
+  if (type === MediaType.audio) return 'songs';
+  return 'images';
+}
+
 function ContentToggle({
   value,
   onChange,
@@ -299,7 +305,7 @@ function ContentToggle({
       data={[
         {
           label: type === MediaType.audio ? 'My Songs' : `My ${titleCase(type)}s`,
-          value: 'images',
+          value: ownMediaSection(type),
         },
         { label: MY_REACTIONS, value: 'reactions' },
       ]}

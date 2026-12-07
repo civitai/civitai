@@ -120,6 +120,30 @@ describe('image page getServerSideProps — ssrSignedInSkipPrefetchImages', () =
     expect(cohort).toBeUndefined();
   });
 
+  // Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
+  // `generationDataRequiresLogin` on: the procedure would refuse a signed-out viewer, so its public
+  // part (tools, techniques, external source, remix sources) is prefetched in its place. A signed-in
+  // viewer is unaffected.
+  it('generationDataRequiresLogin + anonymous: the public process data in its place', async () => {
+    const { result, procs } = await run({
+      features: { generationDataRequiresLogin: true },
+      viewer: 'anonymous',
+    });
+
+    expect(procs).toEqual([
+      'fetch image.get',
+      'prefetch hiddenPreferences.getHidden',
+      'prefetch image.getPublicProcessData',
+    ]);
+    expect(result).toEqual(page(false));
+  });
+
+  it('generationDataRequiresLogin + signed in: the full prefetch set', async () => {
+    const { procs } = await run({ features: { generationDataRequiresLogin: true } });
+
+    expect(procs).toEqual(FULL_SIGNED_IN);
+  });
+
   it.each(OUTSIDE_TRIAL)('ON + signed in, but $name: the full prefetch set', async (outside) => {
     const { result, procs, cohort } = await run({ features: ON, ...outside });
 

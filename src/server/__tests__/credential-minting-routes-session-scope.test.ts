@@ -426,3 +426,33 @@ describe('apps/assistant/token POST (turn the assistant on), through the real Au
     expect(enableAppAssistant).not.toHaveBeenCalled();
   });
 });
+
+// Joining the Creator Program is a money step, refused for an impersonation like its tRPC twin. The
+// refusal sentence goes in `error`, the field the Creator Studio join page shows.
+const joinRoute = {
+  name: 'POST /api/v1/creator-program/join',
+  path: '/api/v1/creator-program/join',
+  handler: (await import('~/pages/api/v1/creator-program/join')).default as unknown as Handler,
+  minted: () => vi.fn(),
+} as (typeof routes)[number];
+
+describe('POST /api/v1/creator-program/join, through the real AuthedEndpoint', () => {
+  it('refuses an impersonation', async () => {
+    hubSession.current = { user: USER, impersonatedBy: 9 };
+    const { status, body } = await call(joinRoute, { method: 'POST' });
+    expect(status).toBe(403);
+    expect(body).toEqual({ error: "This action isn't available while impersonating." });
+  });
+
+  it('control: the same session without the impersonation joins', async () => {
+    hubSession.current = { user: USER };
+    // An eligible member: the requirements read, then the banned-from-the-program read.
+    dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([
+      { score: 1_000_000, membership: 'gold', onboarding: 0 },
+    ]);
+    dbMock.dbWrite.user.findFirstOrThrow.mockResolvedValueOnce({ id: USER.id, onboarding: 0 });
+    const { status, body } = await call(joinRoute, { method: 'POST' });
+    expect({ status, body }).toEqual({ status: 200, body: { success: true } });
+    expect(dbMock.dbWrite.$executeRaw).toHaveBeenCalledTimes(1);
+  });
+});

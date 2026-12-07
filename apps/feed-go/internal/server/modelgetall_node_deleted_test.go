@@ -26,7 +26,7 @@ func modelsRequest() *http.Request {
 
 // The replayed routes, as a literal: a route added or removed must be named here.
 func TestServeParityEndpointsWithoutModelGetAll(t *testing.T) {
-	want := []string{"as-posts", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search"}
+	want := []string{"as-posts", "infinite", "v1-models", "v1-images", "site-search"}
 	if !reflect.DeepEqual(ParityEndpoints, want) {
 		t.Fatalf("ParityEndpoints = %v, want %v", ParityEndpoints, want)
 	}
