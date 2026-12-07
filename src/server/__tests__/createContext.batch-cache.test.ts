@@ -67,9 +67,10 @@ describe('createContext cache settings', () => {
   it('is never null for an HTTP call, so no client call takes the server-side exemption', async () => {
     for (const signedIn of [null, { user: { id: 1 } }]) {
       session.mockResolvedValue(signedIn);
-      for (const query of [{}, { batch: '1' }])
-        for (const headers of [{}, { 'x-civitai-verified-bot': 'googlebot' }])
-          expect(await cacheFor(query, headers)).not.toBeNull();
+      const queries: Record<string, string>[] = [{}, { batch: '1' }];
+      const headerSets: Record<string, string>[] = [{}, { 'x-civitai-verified-bot': 'googlebot' }];
+      for (const query of queries)
+        for (const headers of headerSets) expect(await cacheFor(query, headers)).not.toBeNull();
     }
     session.mockResolvedValue(null);
   });

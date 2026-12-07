@@ -24,7 +24,9 @@ describe('retryAfterHeader', () => {
 
   it('is absent for a batch with a call answered, or refused without retry meta', () => {
     const bare = new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'x' });
-    expect(retryAfterHeader({ errors: [limited, bare], info: { calls: [{}, {}] } })).toBeUndefined();
+    expect(
+      retryAfterHeader({ errors: [limited, bare], info: { calls: [{}, {}] } })
+    ).toBeUndefined();
   });
 
   it('is absent for a batch, an unknown call count, a 429 without meta, or another error', () => {

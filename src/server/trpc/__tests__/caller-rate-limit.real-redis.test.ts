@@ -15,7 +15,6 @@ if (process.env.CI && !url)
   throw new Error('ROSTER_REDIS_URL is not set: CI runs a Redis for this');
 
 vi.mock('~/env/other', () => ({ isDev: false, isProd: true, isTest: false, isPreview: false }));
-vi.mock('~/server/logging/client', () => ({ logToAxiom: vi.fn() }));
 
 const { redisMock } = await import('~/__tests__/mocks/redis.mock');
 const { countCallerCall, callerLimitCounters } = await import('~/server/trpc/caller-rate-limit');

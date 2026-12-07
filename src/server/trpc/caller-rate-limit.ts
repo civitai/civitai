@@ -2,7 +2,7 @@ import { isDev, isPreview, isTest } from '~/env/other';
 import { FLIPT_FEATURE_FLAGS, getFliptVariantDetailSync } from '~/server/flipt/client';
 import { logToAxiom } from '~/server/logging/client';
 import { countTrpcCallerLimited } from '~/server/prom/trpc-caller-limit.metrics';
-import { redis, REDIS_KEYS } from '~/server/redis/client';
+import { prefixCacheKey, redis } from '~/server/redis/client';
 import { boundedClusterCall } from '~/server/utils/cluster-window-count';
 import { rateLimitMetaFor, throwRateLimited } from '~/server/utils/rate-limit-error';
 import type { SessionUser } from '~/types/session';
@@ -82,6 +82,12 @@ export const CALLER_RATE_LIMIT_MESSAGE =
 const ENFORCE_DEADLINE_MS = 250;
 /** A window's counter outlives its window by this much, so a late call never re-creates it. */
 const COUNTER_TTL_SLACK_SECONDS = 10;
+/**
+ * The counters' namespace. A literal, not a REDIS_KEYS entry, so it carries the environment
+ * namespace only through `prefixCacheKey` (as `public-api-rate-limit.ts` does): without it a
+ * non-production deployment would count against production callers' windows.
+ */
+const COUNTER_KEY_PREFIX = 'trpc:caller-limit';
 
 type CallerContext = {
   user?: SessionUser;
@@ -160,7 +166,9 @@ export function callerLimitCounters(
       for (const { max, windowSeconds } of CALLER_RATE_LIMITS[group][scope]) {
         const index = Math.floor(nowSec / windowSeconds);
         counters.push({
-          key: `${REDIS_KEYS.TRPC.CALLER_LIMIT}:{u:${subject.userId}}:${bucket}:${group}:${windowSeconds}:${index}`,
+          key: prefixCacheKey(
+            `${COUNTER_KEY_PREFIX}:{u:${subject.userId}}:${bucket}:${group}:${windowSeconds}:${index}`
+          ),
           group,
           scope,
           max,
@@ -204,39 +212,26 @@ export type CallerLimitVerdict = { limited: false } | { limited: true; retryAfte
  * Counts one call against every counter, reports the ones it took over their limit, and answers
  * whether any did. Never throws: a store failure answers not limited.
  */
-export async function countCallerCall(_args: {
+/** RED-FIRST STUB: counts nothing. Replaced by the implementation in the next commit. */
+export async function countCallerCall(args: {
   subject: CallerSubject;
   path: string;
   mode: Exclude<CallerRateLimitMode, 'off'>;
   nowMs?: number;
   deadlineMs?: number;
 }): Promise<CallerLimitVerdict> {
-  // RED-FIRST STUB: counts nothing. Replaced by the implementation in the next commit.
-  void reportOver;
+  void args;
+  void [countTrpcCallerLimited, boundedClusterCall, redis];
+  void [rateLimitMetaFor, throwRateLimited, ENFORCE_DEADLINE_MS, COUNTER_TTL_SLACK_SECONDS];
   return { limited: false };
 }
 
-function reportOver() {
-  void countTrpcCallerLimited;
-  void logToAxiom;
-  void boundedClusterCall;
-  void redis;
-  void rateLimitMetaFor;
-  void throwRateLimited;
-  void ENFORCE_DEADLINE_MS;
-  void COUNTER_TTL_SLACK_SECONDS;
-}
-
 /** RED-FIRST STUB: never counts, never refuses. */
-export async function runCallerRateLimit<T>({
-  next,
-}: {
+export async function runCallerRateLimit<T>(args: {
   ctx: CallerContext;
   path: string;
   next: () => Promise<T>;
 }): Promise<T> {
-  void isDev;
-  void isTest;
-  void isPreview;
-  return next();
+  void [isDev, isTest, isPreview];
+  return args.next();
 }

@@ -3717,9 +3717,6 @@ const REDIS_KEYS_UNPREFIXED = {
     },
     // `<bucket>:<userId>` sorted sets of in-flight request slots (`inFlightLimit`).
     IN_FLIGHT: 'trpc:in-flight',
-    // `{u:<userId>}:<bucket>:<group>:<windowSeconds>:<windowIndex>` fixed-window call counters
-    // of a signed-in caller (`src/server/trpc/caller-rate-limit.ts`).
-    CALLER_LIMIT: 'trpc:caller-limit',
   },
   MODEL: {
     GALLERY_SETTINGS: 'model:gallery-settings',

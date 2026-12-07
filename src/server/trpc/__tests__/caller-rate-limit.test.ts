@@ -17,14 +17,9 @@ vi.mock('~/server/flipt/client', () => ({
   FLIPT_FEATURE_FLAGS: { TRPC_CALLER_RATE_LIMIT: 'trpc-caller-rate-limit' },
   getFliptVariantDetailSync: vi.fn(),
 }));
-vi.mock('~/server/logging/client', () => ({ logToAxiom: vi.fn() }));
 vi.mock('~/server/prom/trpc-caller-limit.metrics', () => ({ countTrpcCallerLimited: vi.fn() }));
-vi.mock('~/server/utils/cluster-window-count', () => ({
-  boundedClusterCall: (_fn: string, op: () => Promise<unknown>) => op(),
-}));
 
 import { getFliptVariantDetailSync } from '~/server/flipt/client';
-import { logToAxiom } from '~/server/logging/client';
 import { countTrpcCallerLimited } from '~/server/prom/trpc-caller-limit.metrics';
 import {
   CALLER_LIMIT_SCRIPT,
@@ -33,6 +28,7 @@ import {
   runCallerRateLimit,
 } from '~/server/trpc/caller-rate-limit';
 import { rateLimitMetaOf } from '~/server/utils/rate-limit-error';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 // Pairwise distinct, and distinct from every limit and window in the module.
@@ -245,8 +241,8 @@ describe('a call over a limit, log-only', () => {
       { group: 'image_detail', caller: 'api_key', scope: 'caller', mode: 'log' },
       true
     );
-    expect(logToAxiom).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(logToAxiom).mock.calls[0][0]).toEqual({
+    expect(loggingMock.logToAxiom).toHaveBeenCalledTimes(1);
+    expect(loggingMock.logToAxiom.mock.calls[0][0]).toEqual({
       name: 'trpc-caller-rate-limit',
       type: 'warning',
       mode: 'log',
@@ -266,16 +262,16 @@ describe('a call over a limit, log-only', () => {
     await call(keyCtx, 'image.getDetail');
     expect(countTrpcCallerLimited).toHaveBeenCalledTimes(2);
     expect(vi.mocked(countTrpcCallerLimited).mock.calls[1][1]).toBe(false);
-    expect(logToAxiom).toHaveBeenCalledTimes(1);
+    expect(loggingMock.logToAxiom).toHaveBeenCalledTimes(1);
   });
 
   it('never waits on the store', async () => {
     let release: (v: unknown) => void = () => undefined;
     evalMock.mockImplementation(() => new Promise((resolve) => (release = resolve)));
     const next = vi.fn(async () => 'answered');
-    await expect(runCallerRateLimit({ ctx: keyCtx as never, path: 'image.get', next })).resolves.toBe(
-      'answered'
-    );
+    await expect(
+      runCallerRateLimit({ ctx: keyCtx as never, path: 'image.get', next })
+    ).resolves.toBe('answered');
     release([1, 1, 1, 1, 1, 1]);
   });
 });
