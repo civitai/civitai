@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import Router from 'next/router';
 import type * as Filters from '~/providers/FiltersProvider';
+import type * as FeatureFlags from '~/providers/FeatureFlagsProvider';
 import { ImageFeedSearchSummary } from '~/components/Image/Infinite/ImageFeedSearchSummary';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
@@ -17,6 +18,13 @@ vi.mock('~/providers/FiltersProvider', async (importOriginal) => ({
 
 const viewer = vi.hoisted(() => ({ value: null as { id: number } | null }));
 vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => viewer.value }));
+
+// `renderWithProviders` mounts no FeatureFlagsProvider, and `useFeatureFlags` throws outside one.
+// Resource search stays off, so the chips are the ones these tests assert.
+vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
+  ...(await importOriginal<typeof FeatureFlags>()),
+  useFeatureFlags: () => ({ imageSearchResources: false }),
+}));
 
 // The shared stub's singleton, the same object `useRouter()` returns.
 const router = Router as unknown as {
