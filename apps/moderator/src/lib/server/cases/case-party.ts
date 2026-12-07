@@ -165,7 +165,8 @@ export async function casePartyAction(input: CasePartyActionInput, deps: CasePar
           .execute()
       ).map((t) => t.url)
     );
-    for (const t of added.filter((t) => !existing.has(t.url)))
+    const fresh = added.filter((t) => !existing.has(t.url));
+    for (const t of fresh)
       await tx
         .insertInto('case_target')
         .values({
@@ -174,6 +175,13 @@ export async function casePartyAction(input: CasePartyActionInput, deps: CasePar
           entity_type: t.entityType,
           entity_id: t.entityId,
         })
+        .execute();
+    // /api/cases/feed pages on updated_at, so a new target is a change even without a state move.
+    if (fresh.length)
+      await tx
+        .updateTable('case_record')
+        .set({ updated_at: sql`now()` })
+        .where('id', '=', party.caseId)
         .execute();
     await tx
       .insertInto('case_event')
