@@ -650,7 +650,7 @@ describe('sweepWithdrawnShopRefunds, run against Postgres', () => {
 });
 
 // Policy: refund the top-up uses still held, in the colours paid; spent uses stay paid; the creator
-// gives back only the payout on the refunded uses.
+// gives back only the payout on the refunded uses (civitai#11863).
 describe('refundWithdrawnShopItem and sticker top-ups', () => {
   let db: PGlite;
   const TOPUP = 'sticker-topup';

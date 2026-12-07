@@ -11,7 +11,7 @@ import { getBuzzApiStatus } from '~/server/utils/buzz-error';
 import { withRetries } from '~/server/utils/errorHandling';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { TransactionType } from '~/shared/constants/buzz.constants';
-import { CosmeticShopItemStatus } from '~/shared/utils/prisma/enums';
+import { stickerListingWhere } from '~/server/services/sticker-listing';
 import { STICKER_TOPUP_CLAIM_KEY } from '~/shared/utils/sticker-token';
 
 /**
@@ -20,8 +20,7 @@ import { STICKER_TOPUP_CLAIM_KEY } from '~/shared/utils/sticker-token';
  *
  * Top-ups have no purchase row: every top-up of one sticker merges into a single holding under
  * `STICKER_TOPUP_CLAIM_KEY`, and the charges live only on the ledger, under
- * `sticker-topup-<buyer>-<cosmetic>-<uuid>`. The spend drains the fullest holding first, so that
- * holding's `remaining` is the buyer's unspent top-up uses.
+ * `sticker-topup-<buyer>-<cosmetic>-<uuid>`. What is left on that holding is what is refunded.
  *
  * Each holding is frozen before money moves (no uses left, the unspent count stamped in `data`), then
  * given a plan of exact ledger legs, also stamped, so a retry pays what the first run decided. Every
@@ -307,17 +306,10 @@ export type TopUpOutcome = {
 };
 export type TopUpFailure = { userId: number; error: string; refunded?: number };
 
-/**
- * Whether a top-up can still be bought: a published listing sells the sticker itself or a pack with
- * it in. Top-ups are refunded only once none does.
- */
 async function stillSold(cosmeticId: number) {
   // primary: decides whether to freeze holdings; a listing restored inside the replica lag must count.
   const listing = await dbWrite.cosmeticShopItem.findFirst({
-    where: {
-      status: CosmeticShopItemStatus.Published,
-      OR: [{ cosmeticId }, { members: { some: { cosmeticId } } }],
-    },
+    where: stickerListingWhere(cosmeticId),
     select: { id: true },
   });
   return !!listing;
@@ -359,6 +351,7 @@ export async function settleStickerTopUps({
     `;
   }
 
+  // primary: holdings this run froze a moment ago, read under the item's refund lock.
   const owed = await dbWrite.$queryRaw<{ userId: number; stamp: TopUpStamp }[]>`
     SELECT "userId", data->'topUpRefund' AS stamp
     FROM "UserCosmetic"

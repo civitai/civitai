@@ -14,6 +14,7 @@ import {
   createMultiAccountBuzzTransaction,
   refundMultiAccountTransaction,
 } from '~/server/services/buzz.service';
+import { stickerListingWhere } from '~/server/services/sticker-listing';
 import { getBlockedPairIds } from '~/server/services/user-preferences.service';
 import {
   throwBadRequestError,
@@ -417,10 +418,7 @@ export async function purchaseStickerUses({
   // top it up would make "packs inherit per-use pricing" decorative. The pack
   // that sells it authorises the top-up in its place.
   const listing = await dbWrite.cosmeticShopItem.findFirst({
-    where: {
-      status: CosmeticShopItemStatus.Published,
-      OR: [{ cosmeticId }, { members: { some: { cosmeticId } } }],
-    },
+    where: stickerListingWhere(cosmeticId),
     // Own listing first: its meta is the sticker's own terms, and a pack's
     // Blue Buzz opt-in is the pack's, not this creator's.
     orderBy: [{ cosmeticId: 'asc' }, { id: 'asc' }],

@@ -540,8 +540,7 @@ export async function sweepWithdrawnShopRefunds({ limit = 50 }: { limit?: number
   `;
 
   // Sticker top-ups have no purchase row: a holding frozen for an item and not yet settled, or one a
-  // standing marker still owes. Driven from the holdings, so it reads the few top-up rows once
-  // rather than probing them per item.
+  // standing marker still owes.
   const topUpDue = await dbRead.$queryRaw<{ id: number }[]>`
     SELECT DISTINCT i.id
     FROM "UserCosmetic" uc
@@ -555,7 +554,7 @@ export async function sweepWithdrawnShopRefunds({ limit = 50 }: { limit?: number
           NOT coalesce(uc.data ? 'topUpRefund', false)
           AND NOT coalesce(i.meta ? 'takedown', false)
           AND i.meta ? 'withdrawnRefund'
-          -- Still sold elsewhere, so not withdrawn: the run would freeze nothing.
+          -- Still sold elsewhere (stickerListingWhere), so not withdrawn: the run would freeze nothing.
           AND NOT EXISTS (
             SELECT 1 FROM "CosmeticShopItem" live
             LEFT JOIN "CosmeticShopItemCosmetic" m ON m."shopItemId" = live.id
