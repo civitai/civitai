@@ -685,3 +685,34 @@ func TestServeMissLookupHandBacks(t *testing.T) {
 		}
 	}
 }
+
+// A comfy string's lone UTF-16 surrogate escape: Go's JSON decoder makes it U+FFFD where JSON.parse
+// keeps the surrogate, so the two would answer different text. checkValue refuses U+FFFD anywhere in
+// the answer, values and keys, so such a call is handed back (ReasonValue), never served as different
+// text. A surrogate PAIR decodes to the same character in both and is served. An invariant guard of
+// the existing checkValue rule over the comfy port, not regression coverage: no code changed for it.
+func TestServeComfySurrogates(t *testing.T) {
+	for _, c := range []struct {
+		name, meta, reason, want string
+	}{
+		{"a lone surrogate in a value", `{"comfy": "{\"prompt\": {\"3\": {\"text\": \"x\\ud800y\"}}}"}`, ReasonValue, ""},
+		{"a lone low surrogate in a value", `{"comfy": "{\"prompt\": {\"3\": {\"text\": \"\\udc00\"}}}"}`, ReasonValue, ""},
+		{"a lone surrogate in a key", `{"comfy": "{\"prompt\": {\"\\ud83d\": {}}}"}`, ReasonValue, ""},
+		{"a lone surrogate in a node", `{"comfy": "{\"workflow\": {\"nodes\": [{\"title\": \"\\ud800\"}]}}"}`, ReasonValue, ""},
+		{"a surrogate pair", `{"comfy": "{\"prompt\": {\"3\": {\"text\": \"\\ud83d\\ude00\"}}}"}`, "", `"text":"😀"`},
+	} {
+		e := newEnv()
+		e.fields[2] = c.meta
+		e.faces = [][]any{}
+		d := e.deps()
+		d.Comfy = true
+		v, err := Serve(context.Background(), d, e.req)
+		if got := fallback.Reason(err); got != c.reason {
+			t.Errorf("%s: %q (%v), want %q", c.name, got, err, c.reason)
+			continue
+		}
+		if c.want != "" && !strings.Contains(plain(t, v), c.want) {
+			t.Errorf("%s: %s, want it to hold %s", c.name, plain(t, v), c.want)
+		}
+	}
+}

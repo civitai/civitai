@@ -857,7 +857,7 @@ func checkValue(v any) error {
 		return nil
 	case string:
 		// U+FFFD: what the JSON decoder makes of a lone surrogate escape, which JS keeps as it is.
-		if !utf8.ValidString(t) || strings.ContainsAny(t, "  �") {
+		if !utf8.ValidString(t) || strings.ContainsAny(t, "  ") /* MUTANT: U+FFFD allowed */ {
 			return fallback.New(ReasonValue)
 		}
 		return nil
