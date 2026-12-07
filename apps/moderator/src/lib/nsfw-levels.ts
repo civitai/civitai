@@ -28,5 +28,5 @@ export const deprecatedNsfwName = (level: number) => DEPRECATED_NAMES[level] ?? 
  */
 export function modelLevelBadge(level: number) {
   const shown = level === NsfwLevel.Blocked ? level : onlySelectableLevels(level);
-  return { label: getBrowsingLevelLabel(shown), nsfw: shown > NsfwLevel.PG };
+  return { level: shown, label: getBrowsingLevelLabel(shown), nsfw: shown > NsfwLevel.PG };
 }

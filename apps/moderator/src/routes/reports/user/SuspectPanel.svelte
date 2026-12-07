@@ -8,7 +8,6 @@
   import { Tabs, TabsList, TabsTrigger } from '@civitai/ui/components/ui/tabs/index.js';
   import { SelectionSet } from '@civitai/ui/hooks/selection-set.svelte.js';
   import { BlockedIds } from '$lib/blocked-ids.svelte';
-  import { onlySelectableLevels } from '@civitai/shared';
   import { modelLevelBadge } from '$lib/nsfw-levels';
   import ImageQueueGrid from '$lib/components/ImageQueueGrid.svelte';
   import ImageFlagBadges from '$lib/components/ImageFlagBadges.svelte';
@@ -263,12 +262,9 @@
                 {#if m.minor}<Badge variant="destructive">minor</Badge>{/if}
                 {#if m.poi}<Badge variant="destructive">POI</Badge>{/if}
                 {#if m.nsfwLevel}
-                  <Badge
-                    variant={m.nsfwLevel === 32 || onlySelectableLevels(m.nsfwLevel) >= 8
-                      ? 'destructive'
-                      : 'secondary'}
-                  >
-                    {modelLevelBadge(m.nsfwLevel).label}
+                  {@const level = modelLevelBadge(m.nsfwLevel)}
+                  <Badge variant={level.level >= 8 ? 'destructive' : 'secondary'}>
+                    {level.label}
                   </Badge>
                 {/if}
               </div>
