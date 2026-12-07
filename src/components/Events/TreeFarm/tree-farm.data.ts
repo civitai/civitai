@@ -50,12 +50,13 @@ const EMPTY_LINE: TreeFarmLine = {
 };
 export function useTreeFarmLine() {
   const browsingLevel = useBrowsingLevelDebounced();
+  const currentUser = useCurrentUser();
   // Live, the poll is only a backstop: pushes are fire-and-forget, and pulling a tree for
-  // moderation sends none.
+  // moderation sends none. Signed out, the answer is edge-cached, so a faster poll buys nothing.
   const live = useTreeFarmLineIsLive();
   const query = trpc.treeFarm.getLine.useQuery(
     { browsingLevel },
-    { refetchInterval: live ? 60_000 : 15_000 }
+    { refetchInterval: live ? 60_000 : currentUser ? 15_000 : 30_000 }
   );
   return {
     data: query.data ?? EMPTY_LINE,

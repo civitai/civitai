@@ -5,13 +5,13 @@ import {
   getLine,
   getLineHealth,
 } from '~/server/events/tree-farm/line.service';
-import { eventViewerOf } from '~/server/events/event-viewer';
 import { setTreeFarmRosterOptIn } from '~/server/events/tree-farm/boards.service';
 import { getMyTreeFarm } from '~/server/events/tree-farm/tree-farm.service';
-import { rateLimit } from '~/server/middleware.trpc';
+import { edgeCacheIt, rateLimit } from '~/server/middleware.trpc';
 import { protectedProcedure, publicProcedure, router } from '~/server/trpc';
 import { domainServableLevels, viewerBrowsingLevel } from '~/server/utils/browsing-level';
 import {
+  assertLineReadable,
   assertTreeFarmReadable,
   treeFarmBoardProcedures,
 } from '~/server/routers/tree-farm-board.procedures';
@@ -37,8 +37,10 @@ export const treeFarmRouter = router({
   getLine: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(z.object({ browsingLevel: z.number().int() }))
+    // Short: a signed-out viewer only polls it, and each ship changes it.
+    .use(edgeCacheIt({ ttl: 10 }))
     .query(async ({ ctx, input }) => {
-      await assertTreeFarmReadable(ctx);
+      const { isModerator } = await assertLineReadable(ctx);
       const line = await getLine();
       const domainLevels = domainServableLevels(ctx);
       const viewerLevels = viewerBrowsingLevel(ctx, input.browsingLevel);
@@ -48,7 +50,7 @@ export const treeFarmRouter = router({
           ...tree,
           image: toQueueImage(tree.image, domainLevels, viewerLevels),
         })),
-        health: eventViewerOf(ctx).isModerator ? await getLineHealth() : undefined,
+        health: isModerator ? await getLineHealth() : undefined,
       };
     }),
   getShipped: publicProcedure

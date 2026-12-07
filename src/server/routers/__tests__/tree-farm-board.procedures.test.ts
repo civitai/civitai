@@ -23,7 +23,9 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
 }));
 
 const { createCallerFactory, router } = await import('~/server/trpc');
-const { treeFarmBoardProcedures } = await import('~/server/routers/tree-farm-board.procedures');
+const { assertLineReadable, treeFarmBoardProcedures } = await import(
+  '~/server/routers/tree-farm-board.procedures'
+);
 const { treeFarmRouter } = await import('~/server/routers/tree-farm.router');
 const createCaller = createCallerFactory(router(treeFarmBoardProcedures));
 
@@ -92,6 +94,34 @@ describe('reads', () => {
     const { caller, cache } = ctxFor(TESTER);
     await expect(caller.getStarters()).resolves.toEqual([]);
     expect(cache.skip).toBeUndefined();
+  });
+});
+
+describe('getLine edge cache', () => {
+  const ctxWith = (user: Record<string, unknown>) => {
+    const cache: { skip?: boolean } = {};
+    const ctx = {
+      user: { onboarding: 15, emailVerified: new Date('2026-01-01T00:00:00Z'), meta: {}, ...user },
+      cache,
+    };
+    return { ctx, cache };
+  };
+  beforeEach(() => {
+    flipt.isPublic = true;
+    vi.setSystemTime(AFTER_START);
+  });
+
+  it('is edge-cached for a viewer who sees what a signed-out one sees', async () => {
+    const { ctx, cache } = ctxWith({ id: OUTSIDER });
+    await expect(assertLineReadable(ctx as never)).resolves.toEqual({ isModerator: false });
+    expect(cache.skip).toBeUndefined();
+  });
+
+  // The line health is moderator-only, and the edge keys only on the URL.
+  it('keeps a moderator answer out of the edge cache', async () => {
+    const { ctx, cache } = ctxWith({ id: OUTSIDER, isModerator: true });
+    await expect(assertLineReadable(ctx as never)).resolves.toEqual({ isModerator: true });
+    expect(cache.skip).toBe(true);
   });
 });
 

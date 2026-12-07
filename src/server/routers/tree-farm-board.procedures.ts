@@ -46,6 +46,14 @@ async function assertReadable(ctx: Ctx) {
   if (ctx.user && access !== (await getEventAccess(treefarm2026, undefined))) skipEdgeCache(ctx);
 }
 
+/** getLine's gate: as assertReadable, and a moderator's answer carries the line health. */
+export async function assertLineReadable(ctx: Ctx) {
+  await assertReadable(ctx);
+  const isModerator = eventViewerOf(ctx).isModerator;
+  if (isModerator) skipEdgeCache(ctx);
+  return { isModerator };
+}
+
 async function assertPlayable(ctx: Ctx) {
   if (!canPlayEvent(await getEventAccess(treefarm2026, eventViewerOf(ctx))))
     throw throwNotFoundError();
