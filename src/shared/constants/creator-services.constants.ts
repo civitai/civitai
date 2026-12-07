@@ -151,7 +151,7 @@ export const SERVICE_FINAL_VIDEO_EXTENSIONS = ['mp4', 'webm'] as const;
 /**
  * A video Final has the site's video length limit and goes through the same scan, but a lower size
  * cap than a post upload: completing an upload copies the whole object server-side in one request,
- * and at ~2 GB that copy fails, so the file is refused at completion after it has uploaded.
+ * which fails at ~2 GB. Refusing at upload start spares a seller an upload that cannot complete.
  */
 export const SERVICE_FINAL_VIDEO_MAX_BYTES = 750 * 1024 ** 2;
 const { maxVideoDurationSeconds } = constants.mediaUpload;
