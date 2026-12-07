@@ -91,11 +91,13 @@ describe('recordModelUnpublish', () => {
   });
 
   it.each([
-    ['the owner unpublishing their own model', OWNER, false],
-    ['a moderator unpublishing their own model without a reason', OWNER, true],
-  ])('writes nothing for %s', async (_, actorId, isModerator) => {
+    ['the owner unpublishing their own model', OWNER, false, undefined],
+    ['a moderator unpublishing their own model without a reason', OWNER, true, undefined],
+    // unpublish-all-models: the owner asked, so it runs as the owner with a reason.
+    ["a bulk unpublish at the owner's request", OWNER, true, 'other'],
+  ])('writes nothing for %s', async (_, actorId, isModerator, reason) => {
     const wrote = await recordModelUnpublish(
-      { modelId: MODEL, ownerId: OWNER, actorId, isModerator },
+      { modelId: MODEL, ownerId: OWNER, actorId, isModerator, reason },
       client
     );
     expect(wrote).toBe(false);

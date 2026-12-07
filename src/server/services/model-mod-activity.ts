@@ -6,10 +6,11 @@ import { trackModActivity } from '~/server/services/moderator.service';
 type Client = Parameters<typeof trackModActivity>[2];
 
 /**
- * Records a model unpublish that was a moderation action: one carrying a reason (only a moderator or
- * the system can give one), or a moderator taking down someone else's model without one. An owner's
- * own unpublish is not recorded, nor is one that kept a moderator's status in place (`preservedModStatus`):
- * that changes nothing, so it is not a new moderation action. Returns whether a row was written.
+ * Records a model unpublish that was a moderation action: someone other than the owner taking it down
+ * with a reason (only a moderator or the system can give one), or a moderator doing so without one.
+ * Not recorded: anything done as the owner, including the bulk unpublish an owner requests (it runs
+ * with a reason but as the owner), and an unpublish that kept a moderator's status in place
+ * (`preservedModStatus`), which changes nothing. Returns whether a row was written.
  */
 export async function recordModelUnpublish(
   {
@@ -29,8 +30,8 @@ export async function recordModelUnpublish(
   },
   client: Client = dbWrite
 ) {
-  if (preservedModStatus) return false;
-  if (!reason && !(isModerator && actorId !== ownerId)) return false;
+  if (preservedModStatus || actorId === ownerId) return false;
+  if (!reason && !isModerator) return false;
   await trackModActivity(
     actorId,
     {
