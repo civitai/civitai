@@ -3749,6 +3749,15 @@ export type ImageCdnAccessClaim = {
   token: string;
   claimedUntil: Timestamp;
 };
+export type ImageCdnHardDelete = {
+  imageId: number;
+  url: string;
+  userId: number;
+  deletedAt: Generated<Timestamp>;
+  retractedAt: Timestamp | null;
+  nextAttemptAt: Generated<Timestamp>;
+  attempts: Generated<number>;
+};
 export type ImageCdnModeratorDelete = {
   imageId: number;
   url: string;
@@ -7574,6 +7583,7 @@ export type DB = {
   ImageCaption: ImageCaption;
   ImageCdnAccess: ImageCdnAccess;
   ImageCdnAccessClaim: ImageCdnAccessClaim;
+  ImageCdnHardDelete: ImageCdnHardDelete;
   ImageCdnModeratorDelete: ImageCdnModeratorDelete;
   ImageCdnShopTakedown: ImageCdnShopTakedown;
   ImageConnection: ImageConnection;

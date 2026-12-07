@@ -36,6 +36,12 @@ import { PRIOR_INGESTION_KEY } from '~/server/utils/image-removal-mode';
  * `blob-retraction-writer-reachability.test.ts`. This file's job is the ACCOUNT-DELETION half of
  * it, end to end across the two jobs that hand off to each other.
  *
+ * Scope: this pins the retention purge's own retraction request. When that purge then hard deletes
+ * the grace images, `deleteImageRows` records them in `ImageCdnHardDelete`, and `retractHardDeletes`
+ * (cdn-access.service.ts) retracts their derived public copies on its own rule: no live row,
+ * takedown, shop artwork or second owner on the url. That is a hard delete, not a block, and is
+ * pinned in cdn-access.behavior.test.ts under "hard deletes".
+ *
  * The contrast case in the same run is what stops the trivial "fix" of never retracting at all:
  * a genuinely moderator-blocked image, in the same batch, MUST still be retracted.
  */

@@ -20,7 +20,7 @@ import {
 } from '@civitai/shared/held-url';
 import { CloudflarePurgeBusyError, purgeUrlsOrThrow } from '~/server/cloudflare/client';
 import { getImageEdgePurgeUrls } from '~/server/services/image-edge-purge';
-import { keyIn, keyIssueRecords } from '~/server/services/image-url-ownership';
+import { keyIn, keyIssueRecords, shopArtworkUrls } from '~/server/services/image-url-ownership';
 import {
   HELD_BACK,
   IMAGE_CACHER_WAIT_MS,
@@ -242,6 +242,37 @@ export class ClaimLostError extends RetractionHeldBackError {
   }
 }
 
+/** What the image server says a 2xx retraction deleted; null when its body does not say. */
+export type PublicBlobRetraction = {
+  candidates: number;
+  retracted: number;
+  unverified: number;
+  /** Deleted blobs found by their image-key tag. 0 on a fresh delete means untagged blobs or an old server. */
+  tagged: number;
+  notCovered: number;
+};
+
+async function readRetraction(res: Response): Promise<PublicBlobRetraction | null> {
+  try {
+    const body = (await res.json()) as {
+      retracted?: { variant?: string }[] | null;
+      notCovered?: string[] | null;
+      publicBlobRetraction?: { candidates: number; retracted: number; unverified: number } | null;
+    };
+    const counts = body?.publicBlobRetraction;
+    if (!counts) return null;
+    return {
+      candidates: counts.candidates,
+      retracted: counts.retracted,
+      unverified: counts.unverified,
+      tagged: (body.retracted ?? []).filter((b) => b.variant === 'tagged').length,
+      notCovered: body.notCovered?.length ?? 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
 const isTimeout = (error: unknown) =>
   ['TimeoutError', 'AbortError'].includes((error as Error | undefined)?.name ?? '');
 
@@ -294,7 +325,7 @@ export async function callCdnAccess(url: string, call: CdnCall, options: CdnCall
     if (attempt > 0) await sleep(CALL_BACKOFF_MS[attempt - 1] ?? 2000);
     try {
       const res = retract ? await sendRetraction() : await send();
-      if (res.ok) return;
+      if (res.ok) return retract ? await readRetraction(res) : undefined;
       if (res.status === 429) throw new ImageServerBusyError(res.headers.get('retry-after'));
       lastError = new Error(`image server answered ${res.status}`);
     } catch (error) {
@@ -1737,6 +1768,145 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
   };
 }
 
+// ── hard deletes ────────────────────────────────────────────────────────────────────────────────
+
+/** What a hard-deleted url gets: a retraction, or why not. */
+export type HardDeleteStep =
+  | 'retract'
+  | 'already-retracted'
+  | 'live-row'
+  | 'takedown'
+  | 'shop-artwork'
+  | 'shared';
+
+/**
+ * Whether a url whose image rows were hard deleted has its derived public copies retracted. Only when
+ * nothing else stands on the url: no live image row (a row re-added with the key keeps it), no
+ * moderator delete or shop takedown (the takedown path decides those), no shop artwork, and one owner.
+ *
+ * 🔴 Holds are not read here, on purpose: a hard delete's bytes are purged even when `heldUrlSql` or an
+ * owner hold would cap a takedown at deny. Preservation is the evidence archiver's job. Pinned by
+ * "retracts a hard delete whose owner is held". Do not add a hold check without the moderation lead.
+ */
+export function hardDeleteStep({
+  facts,
+  owners,
+  shopArtwork,
+  state,
+}: {
+  facts: UrlAccessFacts | undefined;
+  /** The owner of every hard delete recorded on the url. */
+  owners: number[];
+  shopArtwork: boolean;
+  state: StateRow['state'] | undefined;
+}): HardDeleteStep {
+  if (facts?.images.length) return 'live-row';
+  if (facts?.deletes.length) return 'takedown';
+  if (shopArtwork) return 'shop-artwork';
+  if (new Set(owners).size > 1) return 'shared';
+  if (state === 'Retracted') return 'already-retracted';
+  return 'retract';
+}
+
+/**
+ * Retracts the derived public copies of hard-deleted urls (`ImageCdnHardDelete`), at most `limit` urls
+ * a run, due first. A url `hardDeleteStep` turns down is looked at again a day later; a failed call
+ * backs off. Run after the takedown drain, so its retractions never wait on these.
+ */
+export async function retractHardDeletes({
+  limit = env.CDN_ACCESS_SYNC_MAX_HARD_DELETE_RETRACTS_PER_RUN,
+} = {}) {
+  const due = await dbWrite.$queryRaw<{ url: string }[]>`
+    SELECT url FROM "ImageCdnHardDelete"
+    WHERE "retractedAt" IS NULL AND "nextAttemptAt" <= now()
+    GROUP BY url ORDER BY min("nextAttemptAt"), url LIMIT ${limit}
+  `;
+  const totals: Record<HardDeleteStep | 'failed' | 'busy', number> = {
+    retract: 0,
+    'already-retracted': 0,
+    'live-row': 0,
+    takedown: 0,
+    'shop-artwork': 0,
+    shared: 0,
+    failed: 0,
+    busy: 0,
+  };
+  const markRetracted = (url: string) => dbWrite.$executeRaw`
+    UPDATE "ImageCdnHardDelete" SET "retractedAt" = now()
+    WHERE url = ${url} AND "retractedAt" IS NULL`;
+  const gate = newRetractionGate();
+
+  await limitConcurrency(
+    due.map(({ url }) => async () => {
+      try {
+        const result = await withUrlClaim(url, async (claim) => {
+          // Read under the claim, just before the call: a row re-added with the key since keeps it.
+          const [facts, state, owners, shop] = await Promise.all([
+            loadFacts([url]),
+            loadState([url]),
+            dbWrite.$queryRaw<{ userId: number }[]>`
+              SELECT DISTINCT "userId" FROM "ImageCdnHardDelete" WHERE url = ${url}`,
+            shopArtworkUrls([url]),
+          ]);
+          const step = hardDeleteStep({
+            facts: facts.get(url),
+            owners: owners.map((o) => o.userId),
+            shopArtwork: shop.has(url),
+            state: state.get(url)?.state,
+          });
+          if (step === 'retract') {
+            const retraction = await callCdnAccess(url, 'retract', {
+              gate,
+              beforeSend: claim.renew,
+            });
+            logToAxiom({
+              type: 'info',
+              name: 'cdn-access-retraction',
+              message: 'retracted the public copies of a hard-deleted image',
+              imageKey: url,
+              payload: { requestedBy: 'hard-delete', ...retraction },
+            });
+          }
+          if (step === 'retract' || step === 'already-retracted') await markRetracted(url);
+          else
+            await dbWrite.$executeRaw`
+              UPDATE "ImageCdnHardDelete" SET "nextAttemptAt" = now() + interval '1 day'
+              WHERE url = ${url} AND "retractedAt" IS NULL`;
+          totals[step]++;
+        });
+        if (!result.claimed) totals.busy++;
+      } catch (error) {
+        // Held back unsent, a lost claim and load shedding wait for the next run as they are.
+        const notSent =
+          error instanceof RetractionHeldBackError ||
+          error instanceof ImageServerBusyError ||
+          error instanceof CloudflarePurgeBusyError;
+        if (notSent) totals.busy++;
+        else {
+          totals.failed++;
+          const [row] = await dbWrite.$queryRaw<{ attempts: number }[]>`
+            UPDATE "ImageCdnHardDelete"
+            SET attempts = attempts + 1,
+              "nextAttemptAt" = now() + make_interval(mins => LEAST(1440, power(2, attempts + 1)::int))
+            WHERE url = ${url} AND "retractedAt" IS NULL
+            RETURNING attempts
+          `;
+          logToAxiom({
+            type: row?.attempts === RETRACT_FAILING_ALERT_COUNT ? 'error' : 'warning',
+            name: 'cdn-access-hard-delete-retract-failed',
+            message: 'hard-delete retraction failed; will retry',
+            imageKey: url,
+            attempts: row?.attempts,
+            error: safeError(error),
+          });
+        }
+      }
+    }),
+    CALL_CONCURRENCY
+  );
+  return { looked: due.length, ...totals };
+}
+
 // ── reconciler ──────────────────────────────────────────────────────────────────────────────────
 
 /** The image server's deny lasts 31 days; re-assert well inside that. */
@@ -1828,6 +1998,9 @@ export async function reconcileCdnAccess({
               AND NOT EXISTS (SELECT 1 FROM "Image" i WHERE i.url = a.url)
               AND NOT EXISTS (SELECT 1 FROM "ImageCdnModeratorDelete" d WHERE d.url = a.url)
               AND NOT EXISTS (SELECT 1 FROM "ImageCdnShopTakedown" t WHERE t.url = a.url)
+              AND NOT EXISTS (
+                SELECT 1 FROM "ImageCdnHardDelete" h WHERE h.url = a.url AND h."retractedAt" IS NULL
+              )
           `;
           return;
         }

@@ -258,6 +258,9 @@ export enum FLIPT_FEATURE_FLAGS {
   IMAGE_INDEX_FEED = 'image-index-feed',
   // Takedown CDN sync: the `cdn-access-sync` and `cdn-access-reconcile` jobs. Ships dark.
   CDN_ACCESS_SYNC = 'cdn-access-sync',
+  // Within it, the retraction of hard-deleted urls' derived public copies. Ships dark; off, the
+  // deletes are still recorded and retracted once it is on.
+  CDN_ACCESS_RETRACT_HARD_DELETES = 'cdn-access-retract-hard-deletes',
   // Every push of a Feature Pages comment or its moderation state to the data.civitai.com platform,
   // inline at post time and from the mirror jobs. Read with no user everywhere, so a segment rollout
   // never matches: on is `enabled` true, the brake is `enabled` false.

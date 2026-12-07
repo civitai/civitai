@@ -4796,6 +4796,16 @@ export interface ImageCdnModeratorDelete {
   deletedAt: Date;
 }
 
+export interface ImageCdnHardDelete {
+  imageId: number;
+  url: string;
+  userId: number;
+  deletedAt: Date;
+  retractedAt: Date | null;
+  nextAttemptAt: Date;
+  attempts: number;
+}
+
 export interface ShopArtworkKeyOwner {
   key: string;
   userId: number;

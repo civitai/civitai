@@ -390,8 +390,9 @@ const POST_RECOUNT_UPSERT = sql`
 /**
  * Deletes image rows and, in the same statement, queues what can wait: each stored file for the main
  * app's `image-storage-deletes` job (unless `files` is absent, when the files stay); with
- * `recountPosts`, each post's rating recount for `update-nsfw-levels`; and with `cdnTakedown`, a
- * moderator's takedown of each url for `cdn-access-sync`. So a deleted row always leaves its
+ * `recountPosts`, each post's rating recount for `update-nsfw-levels`; with `cdnTakedown`, a
+ * moderator's takedown of each url for `cdn-access-sync`; otherwise, when `files` is set, each url in
+ * `ImageCdnHardDelete` for that job to retract its derived public copies. So a deleted row always leaves its
  * follow-ups queued by the same statement. A delete that hides an image no moderator decided on runs a
  * second statement, so run that one in a transaction. Returns what became of each listed id.
  */
@@ -449,6 +450,15 @@ export async function deleteImageRows(
       FROM deleted WHERE url IS NOT NULL AND ${cdnTakedown}
       ON CONFLICT ("entityType", "entityId", "type") DO UPDATE
         SET "data" = COALESCE("JobQueue"."data", '{}'::jsonb) || EXCLUDED."data"
+    ),
+    hard AS (
+      -- For cdn-access-sync to retract the url's derived public copies once no live row uses it. A
+      -- takedown goes through the takedown path above instead. Only keys the image server serves.
+      INSERT INTO "ImageCdnHardDelete" ("imageId", url, "userId")
+      SELECT id, url, "userId" FROM deleted
+      WHERE ${!!files} AND NOT ${cdnTakedown}
+        AND url ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      ON CONFLICT ("imageId") DO NOTHING
     )
     SELECT id, url, "userId", "postId", "nsfwLevel", ingestion::text AS ingestion, "needsReview",
       "blockedFor", "parentId", "allVersions", NULL AS outcome

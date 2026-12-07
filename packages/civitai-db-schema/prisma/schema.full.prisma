@@ -8383,6 +8383,21 @@ model ImageCdnModeratorDelete {
   @@index([url])
 }
 
+/// A hard-deleted image whose url the image server serves, kept after its Image row is gone so the
+/// cdn-access-sync job can retract the url's derived public copies. Written by `deleteImageRows`;
+/// `retractedAt` is set by that job. The partial index on `nextAttemptAt` lives only in the migration.
+model ImageCdnHardDelete {
+  imageId       Int       @id
+  url           String
+  userId        Int
+  deletedAt     DateTime  @default(now())
+  retractedAt   DateTime?
+  nextAttemptAt DateTime  @default(now())
+  attempts      Int       @default(0)
+
+  @@index([url])
+}
+
 /// The user an upload key's issue record named, kept when the key is saved as shop artwork so the
 /// proof outlives the record. Written only by `assertShopArtworkKeysIssued`.
 model ShopArtworkKeyOwner {
