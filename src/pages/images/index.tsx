@@ -28,7 +28,7 @@ export default Page(
           {hidden && <Title>Your Hidden Images</Title>}
           <div className="flex flex-col gap-2.5">
             <ImageFeedTagBar feed="images" />
-            <ImagesInfinite showEof showAds landscapeSpan searchable />
+            <ImagesInfinite showEof showAds landscapeSpan searchable creatorAttribution />
           </div>
         </MasonryContainer>
       </>

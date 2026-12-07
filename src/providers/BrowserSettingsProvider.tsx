@@ -73,6 +73,8 @@ export function BrowserSettingsProvider({ children }: { children: React.ReactNod
         changedSettings.autoplayGifs = variables.autoplayGifs;
       if (variables.showEventCosmetics !== undefined)
         changedSettings.showEventCosmetics = variables.showEventCosmetics;
+      if (variables.showGalleryCreators !== undefined)
+        changedSettings.showGalleryCreators = variables.showGalleryCreators;
       if (variables.eventPointPops !== undefined)
         changedSettings.eventPointPops = variables.eventPointPops;
 
@@ -127,14 +129,15 @@ export function BrowserSettingsProvider({ children }: { children: React.ReactNod
     }
   }, [settings]);
 
-  // Event cosmetics are hidden on this device by its cookie too: the only place a signed-out
-  // viewer's choice lives, and the first paint's answer before an account is read.
+  // Cookies preserve these choices for signed-out viewers and before account settings load.
   useEffect(() => {
     const store = storeRef.current;
     if (!store) return;
     return store.subscribe((curr, prev) => {
       if (curr.showEventCosmetics !== prev.showEventCosmetics)
         setCookie('showEventCosmetics', curr.showEventCosmetics);
+      if (curr.showGalleryCreators !== prev.showGalleryCreators)
+        setCookie('showGalleryCreators', curr.showGalleryCreators === true);
       if (curr.eventPointPops !== prev.eventPointPops)
         setCookie('eventPointPops', curr.eventPointPops);
     });
@@ -182,6 +185,13 @@ export function useBrowsingSettings<T>(selector: (state: StoreState & StoreState
 }
 
 const noSubscription = () => () => undefined;
+
+export function useShowGalleryCreators() {
+  const store = useContext(Context);
+  const getSnapshot = () => store?.getState().showGalleryCreators === true;
+  return useSyncExternalStore(store?.subscribe ?? noSubscription, getSnapshot, getSnapshot);
+}
+
 /** `autoplayGifs` for components that can mount outside the provider, where it reads true. */
 export function useAutoplayGifs() {
   const store = useContext(Context);
@@ -197,6 +207,7 @@ type StoreState = {
   allowAds: boolean;
   autoplayGifs: boolean;
   showEventCosmetics: boolean;
+  showGalleryCreators?: boolean;
   eventPointPops: EventPointPops;
   domain: ColorDomain;
 };

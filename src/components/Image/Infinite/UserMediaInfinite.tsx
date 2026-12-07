@@ -263,6 +263,7 @@ export function UserMediaInfinite({ type = MediaType.image }: { type: MediaType 
                 // Under a jump the feed is empty on one side of a month, not empty.
                 showEmptyCta={isSameUser && !jumpToEmpty}
                 emptyMessage={jumpToEmpty}
+                creatorAttribution={viewingReactions && type === MediaType.image}
                 // Reactions span other creators; the header bar filters only the images tab.
                 searchable={!viewingReactions && !isVideo && !isAudio}
                 songListName={

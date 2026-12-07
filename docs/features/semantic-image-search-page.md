@@ -109,6 +109,11 @@ share `FeedSearchSummary` and `SearchSortLock`. Articles read `?query=` only on 
 index to the viewer's follows, and bookmarks, hidden and collection to their article ids (each up to
 1,000; a longer list applies at hydration only).
 
+**Show creators** in the browsing menu is off by default. Turn it on to show creator names and
+avatars on eligible cards in the Images feed and its search results, as well as on profile image
+reactions. Profile upload galleries still omit the repeated creator badge. Supported views request
+profile pictures only while **Show creators** is enabled.
+
 ## Search by uploaded image
 
 `/search/by-image` (and a file dropped on the Images search bar) finds images like one the viewer
