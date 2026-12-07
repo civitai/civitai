@@ -9524,8 +9524,9 @@ export function leadDecay(ageMs: number) {
  * they followed within PERSONAL_LEAD_FOLLOW_MAX_AGE_MS or whose model they hold a stake in, one per
  * creator. Muted, hidden and blocked models and users, the viewer's own models, and versions outside
  * their browsing level are dropped. Stake arm first. Each arm orders by hotScore × recency weight: a
- * model's weight is its strongest touch (leadDecay of a like or favourite's age, 1 for Notify); a
- * creator's is the strongest of the follow's decayed age and their touches on that creator's models.
+ * model's weight is the highest weight among its touches (leadDecay of a like or favourite's age, 1
+ * for Notify); a creator's is the highest of leadDecay(follow age) and the weights of the viewer's
+ * touches on that creator's models.
  */
 export function pickPersonalLead({
   viewerId,

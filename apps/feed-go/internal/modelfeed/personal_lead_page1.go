@@ -596,14 +596,14 @@ func (s *PersonalLeadStore) Stake(ctx context.Context, userID int) ([]PersonalLe
 	stmts := []struct {
 		sql   string
 		args  []any
-		muted bool
+		muted  bool
+		notify bool
 	}{
-		{sqlLeadLikes, []any{userID, true, false, false, personalLeadStakeLimit}, false},
-		{sqlLeadFavorites, []any{userID, personalLeadStakeLimit}, false},
-		{sqlLeadNotifies, []any{userID, personalLeadStakeLimit}, false},
-		{sqlLeadMutes, []any{userID}, true},
+		{sqlLeadLikes, []any{userID, true, false, false, personalLeadStakeLimit}, false, false},
+		{sqlLeadFavorites, []any{userID, personalLeadStakeLimit}, false, false},
+		{sqlLeadNotifies, []any{userID, personalLeadStakeLimit}, false, true},
+		{sqlLeadMutes, []any{userID}, true, false},
 	}
-	const notifyStmt = 2
 	parts := make([][]PersonalLeadStake, len(stmts))
 	g, gctx := errgroup.WithContext(ctx)
 	for i, st := range stmts {
@@ -622,7 +622,7 @@ func (s *PersonalLeadStore) Stake(ctx context.Context, userID int) ([]PersonalLe
 					return err
 				}
 				parts[i] = append(parts[i], PersonalLeadStake{ModelID: int(modelID), UserID: int(owner),
-					TouchedMs: touched.UnixMilli(), Muted: st.muted, Notify: i == notifyStmt})
+					TouchedMs: touched.UnixMilli(), Muted: st.muted, Notify: st.notify})
 			}
 			return rows.Err()
 		})
