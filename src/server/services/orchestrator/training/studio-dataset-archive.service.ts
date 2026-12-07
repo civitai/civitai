@@ -67,6 +67,7 @@ export const STUDIO_DATASET_MAX_ATTEMPTS = 3;
 export const DATASET_UNAVAILABLE_REASONS = {
   noBlobDataset: 'run has no blob dataset',
   workflowGone: 'workflow no longer exists',
+  notStudioModel: 'not a Training Studio model',
 } as const;
 export const failedReason = (message: string) => `failed: ${message}`;
 const BLOB_FETCH_TIMEOUT_MS = 2 * 60 * 1000;
@@ -582,7 +583,7 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
   };
 
   const workflowId = studioRunOfVersion(file.modelVersion.meta, model.meta);
-  if (!workflowId) return markUnavailable('not a Training Studio model');
+  if (!workflowId) return markUnavailable(DATASET_UNAVAILABLE_REASONS.notStudioModel);
 
   // A banned or deleted owner cannot be minted a token, so their run is read with the service token.
   const ownerClosed = !!(model.user.bannedAt || model.user.deletedAt);
