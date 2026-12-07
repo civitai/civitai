@@ -221,8 +221,7 @@ func TestReadMetaHandBacksAndNoMeta(t *testing.T) {
 	}
 }
 
-// API-only audio ecosystems record no civitaiResources; txt2music plus an audio ecosystem makes the song on site (isOnSiteSongMeta).
-// Decided in PR #11929.
+// Songs record no civitaiResources, so txt2music plus an audio ecosystem marks them on site (PR #11929).
 func TestReadMetaOnSiteSong(t *testing.T) {
 	for _, ecosystem := range []string{"Ace", "MiniMaxMusic3", "YuE2", "Sonilo", "SeedAudio"} {
 		meta := `{"seed": 1, "prompt": "a song", "workflow": "txt2music", "ecosystem": "` + ecosystem + `"}`

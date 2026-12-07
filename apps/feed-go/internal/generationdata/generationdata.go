@@ -671,7 +671,7 @@ func onSite(m superjson.Object) bool {
 	return true
 }
 
-// onSiteSong is isOnSiteSongMeta: workflow `txt2music` and an ecosystem in onSiteAudioEcosystems.
+// Mirrors isOnSiteSongMeta (src/server/utils/image-onsite.ts).
 func onSiteSong(m superjson.Object) bool {
 	workflow, _ := m.Get("workflow")
 	ecosystem, _ := m.Get("ecosystem")

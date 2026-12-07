@@ -40,7 +40,6 @@ describe('isImageMetaOnSite', () => {
   });
 });
 
-// feed-go's onSiteAudioEcosystems copies this list; a new audio ecosystem fails here first.
 it('knows every audio ecosystem the generator offers (mirror it in apps/feed-go/internal/generationdata)', () => {
   expect([...ON_SITE_AUDIO_ECOSYSTEMS].sort()).toEqual(
     getGenerationEcosystemsForMediaType(MediaType.audio).sort()

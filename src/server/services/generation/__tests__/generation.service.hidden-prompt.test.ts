@@ -332,7 +332,6 @@ describe('getGenerationData - source media', () => {
   });
 });
 
-// Remix on a song opens the generator with `{ type: 'audio', id }`.
 describe('getGenerationData - songs', () => {
   const minimaxCustom = {
     workflow: 'txt2music',

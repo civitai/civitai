@@ -402,8 +402,6 @@ export const getGenerationData = async ({
         site,
       });
     default:
-      // A client error: a plain `Error` would reach `handleEndpointError` as a server fault
-      // and collapse into a generic 500.
       throw throwBadRequestError('unsupported generation data type');
   }
 };
