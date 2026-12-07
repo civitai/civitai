@@ -344,7 +344,7 @@ async function selectResourceForDate(
     if (!resourceIds.length) continue;
 
     const randomResourceId = getRandom(resourceIds);
-    // primary, not dbRead: an empty read here stored challenges with no model (#11848).
+    // primary: an empty read here stored challenges with modelVersionIds = [] (#11848).
     modelVersionRows = await dbWrite.$queryRaw<{ id: number; trainedWords: string[] }[]>`
       SELECT mv.id, mv."trainedWords"
       FROM "ModelVersion" mv
