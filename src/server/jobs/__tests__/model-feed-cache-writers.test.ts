@@ -104,21 +104,19 @@ describe('the personal hot-lead candidate list: the job is its one writer (model
     // model.getAll's Node implementation; these are the literals it wrote (pinned on #11065 against
     // it), which the job must keep writing.
     expect(await refreshPersonalLeadCandidates()).toBe('wrote');
-    const [job] = setsFor(CANDIDATES_KEY);
+    const [write] = setsFor(CANDIDATES_KEY);
 
-    for (const write of [job]) {
-      expect(write[0]).toBe(CANDIDATES_KEY);
-      expect(write[2]).toEqual({ EX: 3600 });
-      expect(Object.keys(write[1]).sort()).toEqual(['cachedAt', 'data']);
-      expect(
-        (write[1].data as { modelId: number; userId: number; versionNsfwLevel: number }[]).map(
-          (c) => [c.modelId, c.userId, c.versionNsfwLevel]
-        )
-      ).toEqual([
-        [32, 71, 1],
-        [31, 70, 4],
-      ]);
-    }
+    expect(write[0]).toBe(CANDIDATES_KEY);
+    expect(write[2]).toEqual({ EX: 3600 });
+    expect(Object.keys(write[1]).sort()).toEqual(['cachedAt', 'data']);
+    expect(
+      (write[1].data as { modelId: number; userId: number; versionNsfwLevel: number }[]).map(
+        (c) => [c.modelId, c.userId, c.versionNsfwLevel]
+      )
+    ).toEqual([
+      [32, 71, 1],
+      [31, 70, 4],
+    ]);
     expect(lock.mock.calls).toEqual([[`cache-lock:${CANDIDATES_KEY}`, '1', 60]]);
   });
 
