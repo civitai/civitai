@@ -90,21 +90,21 @@ export function loadLabHeads(): LabHead[] {
   return cached.heads;
 }
 
-export type ProducerSha =
-  | { kind: 'one'; sha: string }
-  /** No image producer has written in the window. */
-  | { kind: 'none' }
-  /** Two image producers write with different heads: "the V3 in shadow" is not one head. */
-  | { kind: 'split' };
-
 const PRODUCER_WINDOW_DAYS = 2;
 
+/** A sourceRef, `<head>@<sha>` or `<head>@<sha>/<surface>`, as its head and sha. */
+export function parseHeadRef(ref: string) {
+  const [name, rest = ''] = ref.split('@');
+  return { name, sha: rest.split('/')[0] };
+}
+
 /**
- * The head sha in every image producer's newest sourceRef (`<head>@<sha>`). Each surface writes its
- * own `v3.<surface>.<head>` question. A producer with no write in `PRODUCER_WINDOW_DAYS` counts as
- * retired, so a head one left behind does not block the Lab until its rows expire.
+ * Each head's shas in the image producers' newest sourceRefs. Each surface writes its own
+ * `v3.<surface>.<head>` question, so a head two surfaces run at different shas has two. A producer
+ * with no write in `PRODUCER_WINDOW_DAYS` counts as retired, so a head one left behind does not
+ * linger until its rows expire.
  */
-export async function producerHeadSha(): Promise<ProducerSha> {
+export async function producerHeadShas(): Promise<Map<string, Set<string>>> {
   const result = await getClickhouse().query({
     query: `SELECT question, argMax(sourceRef, createdAt) AS latestRef FROM ${V3_TABLE}
       WHERE subjectType = 'image' AND startsWith(question, 'v3.')
@@ -112,10 +112,10 @@ export async function producerHeadSha(): Promise<ProducerSha> {
       GROUP BY question`,
     format: 'JSONEachRow',
   });
-  const rows = await result.json<{ question: string; latestRef: string }>();
-  // `<head>@<sha>` or, from #11538 on, `<head>@<sha>/<surface>`.
-  const shas = new Set(rows.map((r) => r.latestRef.split('@').at(-1)?.split('/')[0] ?? ''));
-  if (!shas.size) return { kind: 'none' };
-  const [sha] = shas;
-  return shas.size === 1 && sha ? { kind: 'one', sha } : { kind: 'split' };
+  const byHead = new Map<string, Set<string>>();
+  for (const { latestRef } of await result.json<{ question: string; latestRef: string }>()) {
+    const { name, sha } = parseHeadRef(latestRef);
+    byHead.set(name, (byHead.get(name) ?? new Set()).add(sha));
+  }
+  return byHead;
 }

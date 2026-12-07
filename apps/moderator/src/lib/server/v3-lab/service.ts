@@ -15,7 +15,7 @@ import {
 } from '$lib/v3-lab';
 import { readLabContext } from './context';
 import { csamRefused } from './csam-refusal';
-import { headShown, loadLabHeads, producerHeadSha, type LabHead } from './head';
+import { headShown, loadLabHeads, producerHeadShas, type LabHead } from './head';
 import {
   flagRun,
   isTripped,
@@ -41,7 +41,7 @@ const TERMINAL = new Set(['succeeded', 'failed', 'expired', 'canceled']);
 /** 🔴 Off unless set to exactly `true`: every run is a paid orchestrator job. */
 export const labEnabled = () => env.V3_LAB_ENABLED === 'true';
 /** 🔴 Off unless exactly `true`. The orchestrator re-fetches a link outside our fetch guard, so links
- *  stay off until it embeds bytes we send. */
+ *  stay off until it embeds bytes we send. Turning it on needs the Mod Lead's GO. */
 export const labLinksEnabled = () => env.V3_LAB_URL_SOURCES === 'true';
 
 export type LabRefusal =
@@ -53,20 +53,17 @@ export type LabRefusal =
 
 export type RunLabResult = ({ ok: true } & LabRunView) | { ok: false; reason: LabRefusal };
 
-/** The loaded heads as the page lists them, each marked when it is the head the producers run. */
+/** The loaded heads as the page lists them, each marked when every producer of it runs its sha. */
 export async function labHeadViews(heads: LabHead[]): Promise<LabHeadView[]> {
-  const producer = await producerHeadSha().catch((e) => {
+  const producers = await producerHeadShas().catch((e) => {
     console.error('[v3-lab] producer sha read failed', e);
     return null;
   });
-  const shadow = producer?.kind === 'one' ? producer.sha : null;
-  return heads.map(({ name, question, status, sha }) => ({
-    name,
-    question,
-    status,
-    sha,
-    inShadow: sha === shadow,
-  }));
+  return heads.map(({ name, question, status, sha }) => {
+    const shadowShas = producers && [...(producers.get(name) ?? [])].sort();
+    const inShadow = shadowShas?.length === 1 && shadowShas[0] === sha;
+    return { name, question, status, sha, shadowShas, inShadow };
+  });
 }
 
 const argmax = (p: number[]) => p.reduce((best, v, k) => (v > p[best] ? k : best), 0);
@@ -245,10 +242,16 @@ export async function runLab(
       const { chips, flag } = scoreHeads(heads, result.vector);
       // A failed flag write must not change what the moderator sees, or a 500 tells them it flagged.
       if (flag)
-        // Code and constraint only: a pg error's detail carries the failing row, hash included.
+        // Code (or a non-pg error's name) and constraint only: a pg error's detail carries the
+        // failing row, hash included.
         await flagRun(db, result.runId, result.sha256).catch(
-          (e: { code?: string; constraint?: string }) =>
-            console.error('[v3-lab] flag write failed', result.runId, e?.code, e?.constraint)
+          (e: { code?: string; name?: string; constraint?: string }) =>
+            console.error(
+              '[v3-lab] flag write failed',
+              result.runId,
+              e?.code ?? e?.name,
+              e?.constraint
+            )
         );
       const ctx = p.imageId === null ? null : context.get(p.imageId) ?? null;
       scores.push({ ...base, state: 'scored', chips, context: ctx });

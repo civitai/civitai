@@ -61,17 +61,24 @@ export function parseSources(raw: string, max: number): LabSource[] | string {
   return out.size > max ? `Paste at most ${max} images at a time.` : [...out.values()];
 }
 
-/** One loaded head, as the page lists it. `inShadow`: its sha is the one the V3 producers run. */
+/** One loaded head, as the page lists it. `shadowShas`: the shas the producers of this head run, none
+ *  when no producer writes it, null when they could not be read. `inShadow`: they run exactly its sha. */
 export type LabHeadView = {
   name: string;
   question: string;
   status: 'live' | 'pending';
   sha: string;
+  shadowShas: string[] | null;
   inShadow: boolean;
 };
 
-/** Said in words both ways: a missing "in shadow" tag is not something a moderator notices. */
-export const shadowLabel = (h: LabHeadView) => (h.inShadow ? 'in shadow' : 'not in shadow');
+/** Said in words every way: a missing "in shadow" tag is not something a moderator notices. */
+export const shadowLabel = (h: LabHeadView) => {
+  if (h.inShadow) return 'in shadow';
+  if (!h.shadowShas) return 'not in shadow · producers unread';
+  const other = h.shadowShas.filter((s) => s !== h.sha);
+  return other.length ? `not in shadow · sha ${other.join(', ')}` : 'not in shadow · no producer';
+};
 
 /** One head's reading of one image. `probs` is null for a pending head and for a withheld chip. */
 export type LabChip = {

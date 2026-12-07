@@ -264,7 +264,14 @@ describe('runLab', () => {
     const result = await run([1]);
     if (!result.ok) throw new Error(result.reason);
     expect(result.heads).toEqual([
-      { name: 'rating', question: 'v3.rating', status: 'live', sha: SHA, inShadow: true },
+      {
+        name: 'rating',
+        question: 'v3.rating',
+        status: 'live',
+        sha: SHA,
+        shadowShas: [SHA],
+        inShadow: true,
+      },
     ]);
     const [score] = result.scores;
     if (score.state !== 'scored') throw new Error(score.state);
@@ -444,7 +451,9 @@ describe('runLab', () => {
     const drifted = await run([2]);
     expect(drifted).toMatchObject({ ok: true, heads: [{ inShadow: false }] });
     // Decision (Mod v3 lead): a head not in shadow says so in words, never by a missing tag.
-    expect(drifted.ok && drifted.heads.map(shadowLabel)).toEqual(['not in shadow']);
+    expect(drifted.ok && drifted.heads.map(shadowLabel)).toEqual([
+      'not in shadow · sha 000000000000',
+    ]);
     expect(h.submits).toHaveLength(2);
   });
 
@@ -676,6 +685,27 @@ describe('heads as chips', () => {
       ['rating', false, false],
       ['style', true, true],
     ]);
+  });
+
+  // Decision (Mod v3 lead): "in shadow" is read per head, keyed by head name, so a second head shown
+  // beside the first never makes a correct one read as mismatched.
+  it('says per head whether shadow runs it, at another sha, or not at all', async () => {
+    const next = { ...RATING, name: 'rating-next', head: FLIPPED };
+    setHeads(RATING, next, { ...RATING, name: 'style' });
+    h.producerRefs = [
+      { question: 'v3.uploads.rating', latestRef: `rating@${SHA}/uploads` },
+      { question: 'v3.uploads.rating-next', latestRef: 'rating-next@000000000000/uploads' },
+    ];
+    const result = await run([1]);
+    expect(result.ok && result.heads.map((x) => [x.name, shadowLabel(x)])).toEqual([
+      ['rating', 'in shadow'],
+      ['rating-next', 'not in shadow · sha 000000000000'],
+      ['style', 'not in shadow · no producer'],
+    ]);
+    // Two surfaces running one head at different shas: not in shadow, naming the other.
+    h.producerRefs.push({ question: 'v3.held.rating', latestRef: 'rating@111111111111/held' });
+    const split = await run([2]);
+    expect(split.ok && split.heads.map(shadowLabel)[0]).toBe('not in shadow · sha 111111111111');
   });
 
   it('scores every live head from one embedding and lists a pending head unscored', async () => {

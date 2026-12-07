@@ -12,7 +12,7 @@ import {
 } from '$lib/v3-lab';
 import type { RoleUser } from '../access';
 import { csamRefused } from './csam-refusal';
-import { V3_TABLE, headShown, loadLabHeads } from './head';
+import { V3_TABLE, headShown, loadLabHeads, parseHeadRef } from './head';
 
 type Query = { query: string; query_params: Record<string, unknown> };
 type Scoped = Pick<Browse, 'days' | 'surface'> & { ref: string };
@@ -29,8 +29,7 @@ const WINDOW = `subjectType = 'image' AND startsWith(question, 'v3.')
  *  `scoreHeads` does, at its configured sha (an older sha may have had another role).
  *  `ref` is `<head>@<sha>[/<surface>]`. */
 const browsable = (ref: string) => {
-  const [name, rest = ''] = ref.split('@');
-  const sha = rest.split('/')[0];
+  const { name, sha } = parseHeadRef(ref);
   return loadLabHeads().some((h) => h.name === name && h.sha === sha && headShown(h));
 };
 
