@@ -145,3 +145,21 @@ describe('upsertModelVersionHandler — a moderator-set control on an existing v
     expect(mockUpsertModelVersion).not.toHaveBeenCalled();
   });
 });
+
+describe('upsertModelVersionHandler — an impersonated save', () => {
+  it('hands the service the impersonating moderator, for the moderation log', async () => {
+    await upsertModelVersionHandler({
+      input: { modelId: MODEL, name: 'v1.0', baseModel: 'SDXL 1.0', licensingFee: null },
+      ctx: {
+        user: freeCreator,
+        impersonatedBy: 9,
+        features: getFeatureFlags({ user: freeCreator }),
+        track: { modelVersionEvent: vi.fn().mockResolvedValue(undefined) },
+      },
+    } as never);
+
+    expect(mockUpsertModelVersion).toHaveBeenCalledWith(
+      expect.objectContaining({ actorUserId: 7, isModerator: false, impersonatedBy: 9 })
+    );
+  });
+});

@@ -209,6 +209,18 @@ describe('casePartyAction', () => {
     ]);
   });
 
+  it('moves updated_at when an action adds an item, and not when it adds none', async () => {
+    const c = await fileCase();
+    const stamp = async () =>
+      (await pg.query<{ t: string }>('SELECT updated_at::text AS t FROM case_record')).rows[0].t;
+    await pg.query("UPDATE case_record SET updated_at = '2026-01-01T00:00:00Z'");
+    const old = await stamp();
+    await act(c, 'add-info', { urls: ['https://civitai.com/images/7'] });
+    expect(await stamp()).toBe(old);
+    await act(c, 'add-info', { urls: ['https://civitai.com/images/9'] });
+    expect(await stamp()).not.toBe(old);
+  });
+
   it("refuses a field outside the action, another role's action, and a closed case", async () => {
     const c = await fileCase();
     await expect(

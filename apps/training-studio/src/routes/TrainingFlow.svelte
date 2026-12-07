@@ -97,11 +97,14 @@
   let labelMode = $state<LabelType>('tag');
   // Auto-label behavior, owned here like labelMode/trigger so it survives Back/Continue:
   // 'auto' labels each upload batch as it settles (the historical behavior); 'manual' waits for the
-  // explicit Auto-label button. `excludeTags` are never applied by auto-label results (tag mode).
+  // explicit Auto-label button. `excludeTags` are never applied by auto-label results (tag mode);
+  // `maxTags` caps the tagger's tags per image and `prependTags` lead every tag-mode result.
   let autoLabel = $state<'auto' | 'manual'>('auto');
   let excludeTags = $state<string[]>([...JUNK_TAGS]);
   let excludeCharacter = $state(true);
   let excludeSource = $state(true);
+  let prependTags = $state<string[]>([]);
+  let maxTags = $state<number | null>(null);
   // Review-step fields (the name is also asked on Select), owned here for the same reason. Name and
   // prompts remember what they were seeded from: while unedited they follow a changed trigger /
   // dataset, once edited they're kept. Empty
@@ -194,6 +197,8 @@
         excludeTags,
         excludeCharacter,
         excludeSource,
+        prependTags,
+        maxTags,
         reviewName,
         samplePrompts,
         runParams,
@@ -233,6 +238,8 @@
     excludeTags = s.excludeTags;
     excludeCharacter = s.excludeCharacter;
     excludeSource = s.excludeSource;
+    prependTags = s.prependTags ?? [];
+    maxTags = s.maxTags ?? null;
     reviewName = s.reviewName;
     reviewNameSeed = s.reviewNameSeed;
     samplePrompts = s.samplePrompts;
@@ -298,8 +305,12 @@
   let ratedMature = $state<{ key: string; count: number } | null>(null);
   // Whether the server answered with the v2 rating on, so the Data step offers its filters.
   let ratingV2 = $state(false);
+  // The server is not rating this dataset's unrated images for now, so "Not rated yet" says why.
+  let ratingPaused = $state(false);
   const RATING_POLLS = 6;
   const RATING_POLL_MS = 5000;
+  // While paused: slower, and past the longest all-users pause (5 min), so the note lifts with it.
+  const RATING_PAUSED_POLL_MS = 60_000;
   // On the Data step, after uploads stop landing, so new images are rated before Review.
   const RATING_SETTLE_MS = 3000;
   $effect(() => {
@@ -323,8 +334,12 @@
         if (untrack(() => dataFilter).startsWith('rating:')) dataFilter = 'all';
         const count = applyRatingAnswer(untrack(() => images), res);
         if (count !== undefined) ratedMature = { key, count };
+        ratingPaused = res.paused;
         if (res.unrated > 0 && poll < RATING_POLLS)
-          timer = setTimeout(() => void ask(poll + 1), RATING_POLL_MS);
+          timer = setTimeout(
+            () => void ask(poll + 1),
+            res.paused ? RATING_PAUSED_POLL_MS : RATING_POLL_MS
+          );
       } catch {
         // the upload rating's count stands
       }
@@ -681,6 +696,7 @@
       {selection}
       {prices}
       {ratingV2}
+      {ratingPaused}
       findReplace={enabledModelFlags.includes(TAG_FIND_REPLACE_FLAG_KEY)}
       {reuseItems}
       bind:images
@@ -692,6 +708,8 @@
       bind:excludeTags
       bind:excludeCharacter
       bind:excludeSource
+      bind:prependTags
+      bind:maxTags
       onContinue={enterReview}
       onBack={() => {
         leaveData();

@@ -1002,7 +1002,7 @@ func run(log *slog.Logger) error {
 				UnknownKeys: cfg.GetAllServeInputUnknownKey, Pending: cfg.GetAllServeInputPending,
 				NullParity: cfg.GetAllNullParity, PoiMinorOnly: cfg.GetAllServeInputPoiMinorOnly,
 				Price: cfg.GetAllServePrice, Downloadable: cfg.GetAllServeInputDownloadable,
-				CreatorQuery: cfg.GetAllServeInputCreatorQuery},
+				CreatorQuery: cfg.GetAllServeInputCreatorQuery, CollectionQuery: cfg.GetAllServeInputCollectionQuery},
 			ServeUserCosmeticsMiss:   cfg.GetAllServeUserCosmeticsMiss,
 			ServeMembershipMiss:      cfg.GetAllServeMembershipMiss,
 			ServeGallerySettingsMiss: cfg.GetAllServeGallerySettingsMiss,
@@ -1026,6 +1026,8 @@ func run(log *slog.Logger) error {
 		PersonalLeads: &modelfeed.PackedPersonalLeads{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED's cases, counted with the store's.
 		ObservePersonalLead: metrics.ObservePersonalLeadMiss,
+		// Page 1's lead compute wall time by outcome, and its budget exits.
+		ObservePersonalLeadCompute: metrics.ObservePersonalLeadCompute,
 		// A flagged viewer's page 1 lead (FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1): the same cache entry,
 		// written as Node writes it; the candidate list and hidden preferences from the cache, the stake
 		// from the replica, the follows as the image feed reads them. Read only when the switch marks a page.
@@ -1757,6 +1759,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GETALL_SERVE_PRICE", cfg.GetAllServePrice,
 		"FEED_GO_GETALL_SERVE_INPUT_DOWNLOADABLE", cfg.GetAllServeInputDownloadable,
 		"FEED_GO_GETALL_SERVE_INPUT_CREATOR_QUERY", cfg.GetAllServeInputCreatorQuery,
+		"FEED_GO_GETALL_SERVE_INPUT_COLLECTION_QUERY", cfg.GetAllServeInputCollectionQuery,
 		"FEED_GO_GETALL_SERVE_USERNAME_MISS", cfg.GetAllServeUsernameMiss,
 		"FEED_GO_GETALL_ANSWER_UNKNOWN_KEY", cfg.GetAllAnswerUnknownKey,
 		"FEED_GO_GETALL_SERVE_PENDING_HELD", cfg.GetAllServePendingHeld,

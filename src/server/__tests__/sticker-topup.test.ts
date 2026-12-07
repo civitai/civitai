@@ -202,6 +202,17 @@ describe('purchaseStickerUses', () => {
     expect(createMultiAccountBuzzTransaction).not.toHaveBeenCalled();
   });
 
+  // A top-up pays the creator, and a deleted account sells nothing (hq:creator_shop_keeps_t91v).
+  it('refuses a top-up of a sticker whose creator deleted their account, without charging', async () => {
+    findCosmetic.mockResolvedValue({
+      ...(await findCosmetic()),
+      creator: { deletedAt: new Date('2026-11-18') },
+    });
+
+    await expect(call()).rejects.toThrow('This sticker is no longer available');
+    expect(createMultiAccountBuzzTransaction).not.toHaveBeenCalled();
+  });
+
   it('refuses a cosmetic that is not a sticker', async () => {
     findCosmetic.mockResolvedValue({
       id: COSMETIC_ID,

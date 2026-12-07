@@ -95,7 +95,17 @@ import type {
   UpdateModelVersionPaidAccessInput,
   UpsertExplorationPromptInput,
 } from '~/server/schema/model-version.schema';
-import { TURBO_VARIANT_MODEL_TYPES } from '~/server/schema/model-version.schema';
+import {
+  modelVersionUpsertSchema2,
+  TURBO_VARIANT_MODEL_TYPES,
+} from '~/server/schema/model-version.schema';
+import { trackModActivity } from '~/server/services/moderator.service';
+import {
+  htmlEdited,
+  moderatorActor,
+  nameEdited,
+  wordsEdited,
+} from '~/server/utils/moderator-edit-activity';
 import type { ModelMeta, UnpublishModelSchema } from '~/server/schema/model.schema';
 import { imagesMetricsSearchIndex, modelsSearchIndex } from '~/server/search-index';
 import { deleteBidsForModelVersion } from '~/server/services/auction.service';
@@ -770,6 +780,18 @@ function sameVersionText(a: VersionText, b: VersionText) {
   );
 }
 
+function versionTextEditActivities(
+  stored: { name: string; description: string | null; trainedWords: string[] },
+  data: { name?: string; description?: string | null; trainedWords?: string[] }
+) {
+  const activities: Array<'editName' | 'editDescription' | 'editTrainedWords'> = [];
+  if (nameEdited(stored.name, data.name)) activities.push('editName');
+  if (htmlEdited(modelVersionUpsertSchema2.shape.description, stored.description, data.description))
+    activities.push('editDescription');
+  if (wordsEdited(stored.trainedWords, data.trainedWords)) activities.push('editTrainedWords');
+  return activities;
+}
+
 export const upsertModelVersion = async ({
   id,
   monetization,
@@ -784,6 +806,7 @@ export const upsertModelVersion = async ({
   tracker,
   actorUserId,
   isModerator,
+  impersonatedBy,
   licensingSourceCoercedReason,
   ...data
 }: Omit<ModelVersionUpsertInput, 'trainingDetails'> & {
@@ -792,6 +815,7 @@ export const upsertModelVersion = async ({
   tracker?: Tracker;
   actorUserId?: number;
   isModerator?: boolean;
+  impersonatedBy?: number | null;
   /**
    * Why the controller cleared `licensingSourceVersionId` — `model-type-mismatch`,
    * `base-model-mismatch`, `not-a-root` or `model-not-found`. A rule acting, not the actor, and the
@@ -801,6 +825,10 @@ export const upsertModelVersion = async ({
   licensingSourceCoercedReason?: LicensingSourceRejection;
 }) => {
   const patternLogIds = { entityType: 'ModelVersion', entityId: id, userId: actorUserId };
+  const modActor =
+    actorUserId != null
+      ? moderatorActor({ id: actorUserId, isModerator, impersonatedBy })
+      : undefined;
   await throwOnBlockedUserContent(data.description, {
     isModerator,
     surface: 'modelVersion',
@@ -830,10 +858,7 @@ export const upsertModelVersion = async ({
   });
   // Version names and trigger words show on .com unchanged: the .com face re-check rates them
   // (queued after commit).
-  const trainedWordsChanged =
-    data.trainedWords !== undefined &&
-    [...new Set(data.trainedWords)].sort().join('\n') !==
-      [...new Set(storedText?.trainedWords ?? [])].sort().join('\n');
+  const trainedWordsChanged = wordsEdited(storedText?.trainedWords, data.trainedWords);
   const comTextChanged =
     trainedWordsChanged || (data.name !== undefined && data.name !== storedText?.name);
 
@@ -1093,6 +1118,13 @@ export const upsertModelVersion = async ({
         for (const [index, { id: existingId }] of existingVersions.entries())
           await tx.modelVersion.update({ where: { id: existingId }, data: { index: index + 1 } });
 
+        if (modActor && modActor !== model.userId)
+          await trackModActivity(
+            modActor,
+            { entityType: 'modelVersion', entityId: created.id, activity: 'createVersion' },
+            tx
+          );
+
         if (descriptionSupplied && expansion.evaluated)
           await reconcileBlurbReferences({
             entityType: 'ModelVersion',
@@ -1122,6 +1154,7 @@ export const upsertModelVersion = async ({
       where: { id },
       select: {
         id: true,
+        name: true,
         status: true,
         trainingStatus: true,
         description: true,
@@ -1246,13 +1279,14 @@ export const upsertModelVersion = async ({
         const [locked] = await tx.$queryRaw<
           ({
             name: string;
+            description: string | null;
             trainedWords: string[];
             trainingStatus: TrainingStatus | null;
             usageControl: ModelUsageControl;
             availability: Availability;
           } & PublishState & { baseModel: string })[]
         >`
-          SELECT name, "trainedWords", "trainingStatus", "baseModel", "usageControl", status,
+          SELECT name, description, "trainedWords", "trainingStatus", "baseModel", "usageControl", status,
             "publishedAt", "initialPublishedAt", availability
           FROM "ModelVersion" WHERE id = ${id} FOR UPDATE
         `;
@@ -1359,6 +1393,15 @@ export const upsertModelVersion = async ({
             uses: expansion.uses,
             tx,
           });
+
+        // In the transaction, so a moderator's edit cannot commit without its log row.
+        if (modActor && locked)
+          for (const activity of versionTextEditActivities(locked, data))
+            await trackModActivity(
+              modActor,
+              { entityType: 'modelVersion', entityId: updated.id, activity },
+              tx
+            );
 
         return updated;
       },

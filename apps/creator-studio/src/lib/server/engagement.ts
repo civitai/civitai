@@ -75,12 +75,14 @@ const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 async function fetchHotRanks({ userId }: { userId: number }): Promise<HotRanks> {
   const ch = getClickhouse();
-  const runs = await ch.$query<{ day: string }>(
-    `SELECT DISTINCT toString(day) AS day FROM default.model_hot_rank_runs
-     ORDER BY day DESC LIMIT ${HOT_RANK_DAYS}`
+  // Never alias toString(day) AS day: ClickHouse substitutes a SELECT alias into WHERE, so
+  // `day IN (toDate(...))` would compare strings to dates and match no rows.
+  const runs = await ch.$query<{ d: string }>(
+    `SELECT DISTINCT toString(day) AS d FROM default.model_hot_rank_runs
+     ORDER BY d DESC LIMIT ${HOT_RANK_DAYS}`
   );
   const days = runs
-    .map((r) => r.day)
+    .map((r) => r.d)
     .filter((d) => ISO_DAY.test(d))
     .reverse();
   const day = days.at(-1);
@@ -98,8 +100,8 @@ async function fetchHotRanks({ userId }: { userId: number }): Promise<HotRanks> 
   const dayList = days.map((d) => `toDate('${d}')`).join(',');
   const results = await Promise.all(
     chunks.map((chunk) =>
-      ch.$query<{ day: string; modelId: number | string; rank: number | string }>(
-        `SELECT toString(day) AS day, modelId, rank FROM default.model_hot_rank_daily
+      ch.$query<{ d: string; modelId: number | string; rank: number | string }>(
+        `SELECT toString(day) AS d, modelId, rank FROM default.model_hot_rank_daily
          WHERE day IN (${dayList}) AND modelId IN (${chunk.join(',')})`
       )
     )
@@ -108,7 +110,7 @@ async function fetchHotRanks({ userId }: { userId: number }): Promise<HotRanks> 
   const dayIndex = new Map(days.map((d, i) => [d, i]));
   const all = new Map<number, (number | null)[]>();
   for (const r of results.flat()) {
-    const i = dayIndex.get(r.day);
+    const i = dayIndex.get(r.d);
     if (i === undefined) continue;
     const id = Number(r.modelId);
     let row = all.get(id);

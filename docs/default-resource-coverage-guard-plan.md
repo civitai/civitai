@@ -39,13 +39,13 @@ edit can take out. A prod replica read confirmed neither is in `EcosystemCheckpo
   step to owner and moderator edits for a hypothetical. New defaults are covered by C, and by a
   separate scheduled probe that reads each default's `canGenerate`.
 - **C:** `add-generation-support` and `onboard-generator-model` now require an `EcosystemCheckpoints`
-  row for any non-`ExternalGeneration` version set as an ecosystem default. The reviewed prod
-  data-change checklist gains: "Touches licence/permission fields on a generator-default version?
+  row for any non-`ExternalGeneration` version set as an ecosystem default. The `postgres-query`
+  skill's write rules gain: "Touches licence/permission fields on a generator-default version?
   Check it is in `EcosystemCheckpoints` or `ExternalGeneration` first; after the write, bust the
   version cache and read signed-out `/api/v1/model-versions/mini/<id>` `canGenerate`."
 - **One default list:** `allEcosystemDefaultVersionIds` (it already includes `DEFAULT_UPSCALER`
-  through `ECO.Other`, pinned by `default-upscaler.test.ts:42`) is the list the probe and the
-  checklist use.
+  through `ECO.Other`, pinned by `default-upscaler.test.ts:42`) is the list the probe uses. The
+  `postgres-query` rule also names a graph's `defaultModelId`, which that list does not include.
 
 ## Existing systems checked
 

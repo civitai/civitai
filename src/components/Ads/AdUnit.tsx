@@ -65,6 +65,25 @@ export const BANNER_SIZES: AdSizeLUT[] = [
   ],
 ];
 
+export const STICKY_FOOTER_SIZES: AdSizeLUT[] = [
+  [
+    [0, 759],
+    [
+      [320, 50],
+      [300, 50],
+    ],
+  ],
+  [[760, 1023], [[728, 90]]],
+  [
+    [1024],
+    [
+      [728, 90],
+      [970, 90],
+      [980, 90],
+    ],
+  ],
+];
+
 export const AdUnitIncontent_1 = adUnitFactory({ adUnit: 'incontent_1', sizes: FEED_SIZES });
 export const AdUnitSide_1 = adUnitFactory({ adUnit: 'side_1', lutSizes: SIDE_TALL_SIZES });
 export const AdUnitSide_2 = adUnitFactory({ adUnit: 'side_2', lutSizes: SIDE_SIZES });

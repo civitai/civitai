@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { useVisitPinnedLastViewed } from '~/components/CosmeticShop/useVisitPinnedLastViewed';
 import {
   isPurchaseAlreadyCompleted,
   withPurchaseIntentKey,
@@ -357,15 +358,16 @@ export const useToggleWishlistShopItem = () => {
   };
 };
 
-export const useShopLastViewed = () => {
+export const useShopLastViewed = ({ startsVisit = false }: { startsVisit?: boolean } = {}) => {
   const currentUser = useCurrentUser();
   const { data, isLoading, isFetched, ...rest } = trpc.user.getSettings.useQuery(undefined, {
     enabled: !!currentUser,
   });
 
-  const { cosmeticStoreLastViewed: lastViewed } = data ?? {
-    cosmeticStoreLastViewed: null,
-  };
+  const lastViewed = useVisitPinnedLastViewed(data?.cosmeticStoreLastViewed ?? null, {
+    startsVisit,
+    ready: isFetched,
+  });
 
   const updateUserSettings = useMutateUserSettings({
     onError(_error, _payload, context) {

@@ -1,8 +1,13 @@
+import { keepPreviousData } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { canPlayEvent, canReadEvent } from '~/shared/constants/event-access.constants';
-import { TREE_ORNAMENT_SCALE } from '~/shared/constants/treefarm2026.constants';
+import {
+  TREE_FARM_SHIPPED_NUMBERS_MAX,
+  TREE_ORNAMENT_SCALE,
+} from '~/shared/constants/treefarm2026.constants';
+import { imageWithStickersUrl } from '~/components/Placement/queue-routes';
 import { skyBlendAt } from '~/shared/utils/north-pole-time';
 import { useQueryImages } from '~/components/Image/image.utils';
 import { ImageSort } from '~/server/common/enums';
@@ -58,7 +63,14 @@ const EMPTY_GOAL: TreeFarmGoal = {
 };
 export function useTreeFarmGoal() {
   const query = trpc.treeFarm.getGoal.useQuery(undefined, { refetchInterval: 60_000 });
-  return { data: query.data ?? EMPTY_GOAL, isLoading: query.isLoading };
+  const { data: line } = useTreeFarmLine();
+  const goal = query.data ?? EMPTY_GOAL;
+  // The goal's count is rebuilt by a job every 2 minutes; the line re-reads on every ship.
+  const treesShipped = Math.max(goal.treesShipped, line.treesShipped);
+  return {
+    data: treesShipped === goal.treesShipped ? goal : { ...goal, treesShipped },
+    isLoading: query.isLoading,
+  };
 }
 export function useTreeFarmMyMilestones() {
   const currentUser = useCurrentUser();
@@ -119,11 +131,18 @@ export function useTreeFarmShipped() {
     { collectionId, limit: SHIPPED_PAGE, sort: ImageSort.Newest },
     { enabled: !!collectionId }
   );
+  const imageIds = images.slice(0, TREE_FARM_SHIPPED_NUMBERS_MAX).map((image) => image.id);
+  const { data: numbers } = trpc.treeFarm.getShippedNumbers.useQuery(
+    { imageIds },
+    { enabled: imageIds.length > 0, placeholderData: keepPreviousData }
+  );
   return {
     data: images.map((image) => ({
       id: image.id,
       url: image.url,
-      href: `/images/${image.id}`,
+      number: numbers?.[image.id] ?? null,
+      // Ornaments are the point of a shipped tree: open it with stickers showing.
+      href: imageWithStickersUrl(image.id),
     })),
     isLoading,
     fetchNextPage,
