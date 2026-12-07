@@ -95,16 +95,14 @@ export const ARTICLE_RERATE_BATCH_SIZE = 200;
 export const ARTICLE_RERATE_MAX_ATTEMPTS = 3;
 
 /** What a failed re-rate does with its row: a lock miss waits for a later run; others retry, then drop. */
-export function rerateFailureStep(error: unknown, attempts: number): 'redate' | 'retry' | 'drop' {
+function rerateFailureStep(error: unknown, attempts: number): 'redate' | 'retry' | 'drop' {
   if (isPrismaLockTimeout(error)) return 'redate';
   return attempts >= ARTICLE_RERATE_MAX_ATTEMPTS ? 'drop' : 'retry';
 }
 
 /**
  * Re-rates the articles the "Image" triggers queued for an image deleted or blocked outside the
- * editor (`queue_articles_for_image`). Never takes an article out of Blocked. A lock miss re-dates
- * the row for a later run; a failure keeps it for up to `ARTICLE_RERATE_MAX_ATTEMPTS` attempts, then drops it with an error.
- * Never throws: one article's failure does not stop the others or the job.
+ * editor (`queue_articles_for_image`). Never takes an article out of Blocked. Never throws.
  */
 export async function rerateQueuedArticles() {
   const type = JobQueueType.UpdateArticleImages;

@@ -3224,8 +3224,9 @@ type ArticleRatingState = { nsfwLevel: number; ingestion: ArticleIngestionStatus
 /**
  * Re-rates an article after one of its images was deleted or blocked outside the editor (the
  * `UpdateArticleImages` queue): rating and ingestion as `updateArticleImageScanStatus` sets them,
- * except that an article at Blocked stays there and an image a kept delete hid counts as deleted. Waits at most 5s for a lock, then throws a lock
- * timeout (`isPrismaLockTimeout`). Undefined when the article no longer exists.
+ * except that an article at Blocked stays there and an image a kept delete hid counts as deleted.
+ * Throws a lock timeout (`isPrismaLockTimeout`) when the article is locked. Undefined when the
+ * article no longer exists.
  */
 export async function rerateArticleForImageChange(
   articleId: number

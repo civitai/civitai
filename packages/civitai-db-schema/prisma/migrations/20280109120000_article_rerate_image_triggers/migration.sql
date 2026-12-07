@@ -6,16 +6,17 @@
 -- itself is in 20280109115900_job_queue_update_article_images). Rows queue from the moment this
 -- is applied; they wait until the `article-rerate-on-image-change` flag is on.
 --
--- Additive: three new triggers and three new functions; no existing function is replaced.
+-- Additive: four new triggers and three new functions; no existing function is replaced.
 -- CREATE TRIGGER takes a SHARE ROW EXCLUSIVE lock on "Image": apply off-peak, and retry if the
 -- lock timeout is hit.
 --
 -- Readback: SELECT tgname, tgenabled FROM pg_trigger WHERE tgrelid = '"Image"'::regclass
 --   AND tgname IN ('trg_image_delete_queue_articles', 'trg_image_block_queue_articles',
---     'trg_image_lift_queue_articles');
---   -- expect 3 rows, tgenabled 'O'
+--     'trg_image_lift_queue_articles', 'trg_image_kept_block_queue_articles');
+--   -- expect 4 rows, tgenabled 'O'
 --
 -- Rollback (rows already queued wait harmlessly while the flag is off):
+--   DROP TRIGGER IF EXISTS trg_image_kept_block_queue_articles ON "Image";
 --   DROP TRIGGER IF EXISTS trg_image_lift_queue_articles ON "Image";
 --   DROP TRIGGER IF EXISTS trg_image_block_queue_articles ON "Image";
 --   DROP TRIGGER IF EXISTS trg_image_delete_queue_articles ON "Image";
@@ -66,7 +67,8 @@ FOR EACH ROW
 EXECUTE FUNCTION queue_articles_for_deleted_image();
 
 -- Only a move onto Blocked (32): a vote, re-rate or unblock keeps the rating-only path. A kept
--- delete's hide (metadata.keptHide, set in the same write) is skipped; its lift is queued below.
+-- delete's hide (metadata.keptHide, set in the same write) is skipped; its lift or real block is
+-- queued below.
 CREATE OR REPLACE TRIGGER trg_image_block_queue_articles
 AFTER UPDATE OF "nsfwLevel" ON "Image"
 FOR EACH ROW
@@ -81,6 +83,16 @@ AFTER UPDATE OF "nsfwLevel" ON "Image"
 FOR EACH ROW
 WHEN (OLD."nsfwLevel" = 32 AND NEW."nsfwLevel" IS DISTINCT FROM 32
   AND COALESCE(OLD."metadata", '{}'::jsonb) ? 'keptHide')
+EXECUTE FUNCTION queue_articles_for_blocked_image();
+
+-- A kept delete's hide made a real block (the marker dropped, the level left at Blocked: a later
+-- block or review write, through trg_image_kept_hide_drop_marker): its articles may have been rated
+-- without it, so they are re-rated with it as a block. Fires on the columns that drop the marker.
+CREATE OR REPLACE TRIGGER trg_image_kept_block_queue_articles
+AFTER UPDATE OF ingestion, "nsfwLevel", "blockedFor", "needsReview", "metadata" ON "Image"
+FOR EACH ROW
+WHEN (NEW."nsfwLevel" = 32 AND COALESCE(OLD."metadata", '{}'::jsonb) ? 'keptHide'
+  AND NOT (COALESCE(NEW."metadata", '{}'::jsonb) ? 'keptHide'))
 EXECUTE FUNCTION queue_articles_for_blocked_image();
 
 COMMIT;

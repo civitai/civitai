@@ -166,14 +166,24 @@ describe("a kept delete's hide", () => {
     expect(await queued()).toEqual([]);
   });
 
-  it('queues no article when its hide is lifted or the image is blocked again', async () => {
+  it.each([
+    ['a block write', `"nsfwLevel" = 32, "blockedFor" = 'moderated'`],
+    ['a review write', `"needsReview" = NULL`],
+  ])('queues its articles when %s makes the hide a real block', async (_, set) => {
     await pg.exec(`UPDATE "Image" SET "needsReview" = 'csam' WHERE id = ${IMAGE}`);
     await hide();
 
-    // A later block write names nsfwLevel and drops the marker, the level staying Blocked.
-    await pg.exec(
-      `UPDATE "Image" SET "nsfwLevel" = 32, "blockedFor" = 'moderated' WHERE id = ${IMAGE}`
-    );
+    // trg_image_kept_hide_drop_marker drops the marker; the level stays Blocked.
+    await pg.exec(`UPDATE "Image" SET ${set} WHERE id = ${IMAGE}`);
+
+    expect(await queued()).toEqual([CONNECTED, COVERED, BANNERED]);
+  });
+
+  it('queues no article for a write that keeps the marker', async () => {
+    await pg.exec(`UPDATE "Image" SET "needsReview" = 'csam' WHERE id = ${IMAGE}`);
+    await hide();
+
+    await pg.exec(`UPDATE "Image" SET metadata = metadata || '{"note": 1}' WHERE id = ${IMAGE}`);
 
     expect(await queued()).toEqual([]);
   });

@@ -1,6 +1,6 @@
--- An image deleted, blocked or released from a kept delete's hide outside the article editor
--- queues the articles that show it for a re-rate (`UpdateArticleImages`, drained by the `update-nsfw-levels` job, which never takes an
--- article out of Blocked). Applied by migration 20280109120000_article_rerate_image_triggers.
+-- An image deleted or blocked outside the article editor, or whose kept delete's hide is lifted or
+-- made a real block, queues the articles that show it for a re-rate (`UpdateArticleImages`).
+-- Applied by migration 20280109120000_article_rerate_image_triggers.
 
 -- The articles that show the image: content connections, cover and banner, the same set as
 -- `fanOutArticleImageUpdates` (src/server/utils/webhook-debounce.ts). A row already queued is
@@ -46,7 +46,8 @@ FOR EACH ROW
 EXECUTE FUNCTION queue_articles_for_deleted_image();
 
 -- Only a move onto Blocked (32): a vote, re-rate or unblock keeps the rating-only path. A kept
--- delete's hide (metadata.keptHide, set in the same write) is skipped; its lift is queued below.
+-- delete's hide (metadata.keptHide, set in the same write) is skipped; its lift or real block is
+-- queued below.
 CREATE OR REPLACE TRIGGER trg_image_block_queue_articles
 AFTER UPDATE OF "nsfwLevel" ON "Image"
 FOR EACH ROW
@@ -61,4 +62,14 @@ AFTER UPDATE OF "nsfwLevel" ON "Image"
 FOR EACH ROW
 WHEN (OLD."nsfwLevel" = 32 AND NEW."nsfwLevel" IS DISTINCT FROM 32
   AND COALESCE(OLD."metadata", '{}'::jsonb) ? 'keptHide')
+EXECUTE FUNCTION queue_articles_for_blocked_image();
+
+-- A kept delete's hide made a real block (the marker dropped, the level left at Blocked: a later
+-- block or review write, through trg_image_kept_hide_drop_marker): its articles may have been rated
+-- without it, so they are re-rated with it as a block. Fires on the columns that drop the marker.
+CREATE OR REPLACE TRIGGER trg_image_kept_block_queue_articles
+AFTER UPDATE OF ingestion, "nsfwLevel", "blockedFor", "needsReview", "metadata" ON "Image"
+FOR EACH ROW
+WHEN (NEW."nsfwLevel" = 32 AND COALESCE(OLD."metadata", '{}'::jsonb) ? 'keptHide'
+  AND NOT (COALESCE(NEW."metadata", '{}'::jsonb) ? 'keptHide'))
 EXECUTE FUNCTION queue_articles_for_blocked_image();

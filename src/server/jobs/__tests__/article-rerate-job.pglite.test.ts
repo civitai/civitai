@@ -21,7 +21,6 @@ import {
   ARTICLE_RERATE_BATCH_SIZE,
   ARTICLE_RERATE_MAX_ATTEMPTS,
   jobQueueJobs,
-  rerateFailureStep,
   rerateQueuedArticles,
 } from '~/server/jobs/job-queue';
 import { logToAxiom } from '~/server/logging/client';
@@ -119,14 +118,15 @@ beforeEach(async () => {
 const article = async ({
   images = [PG_IMAGE, X_IMAGE],
   coverId = null as number | null,
+  bannerId = null as number | null,
   status = 'Published',
   ingestion = 'Scanned',
   nsfwLevel = 8,
 } = {}) => {
   await h.pg.query(
-    `INSERT INTO "Article" (id, status, ingestion, "coverId", "nsfwLevel", "publishedAt")
-     VALUES ($1, $2, $3, $4, $5, now())`,
-    [ARTICLE, status, ingestion, coverId, nsfwLevel]
+    `INSERT INTO "Article" (id, status, ingestion, "coverId", "bannerId", "nsfwLevel", "publishedAt")
+     VALUES ($1, $2, $3, $4, $5, $6, now())`,
+    [ARTICLE, status, ingestion, coverId, bannerId, nsfwLevel]
   );
   for (const image of images)
     await h.pg.exec(`INSERT INTO "ImageConnection" VALUES (${image}, ${ARTICLE}, 'Article')`);
@@ -184,17 +184,6 @@ describe('an image deleted outside the editor', () => {
     expect(await state()).toMatchObject({ nsfwLevel: 1, ingestion: 'Scanned' });
   });
 
-  it('keeps an article Blocked by its blocked cover when an X content image goes', async () => {
-    await h.pg.exec(`INSERT INTO "Image" (id, "nsfwLevel", ingestion, "blockedFor")
-      VALUES (${COVER}, 32, 'Blocked', 'moderated')`);
-    await article({ coverId: COVER, ingestion: 'Blocked', nsfwLevel: 32 });
-
-    await deleteImage(X_IMAGE);
-    await rerateQueuedArticles();
-
-    expect(await state()).toMatchObject({ ingestion: 'Blocked' });
-  });
-
   it('keeps an article Blocked when its blocked cover is purged', async () => {
     await h.pg.exec(`INSERT INTO "Image" (id, "nsfwLevel", ingestion, "blockedFor")
       VALUES (${COVER}, 32, 'Blocked', 'moderated')`);
@@ -232,6 +221,36 @@ describe('an image deleted outside the editor', () => {
     expect(await state()).toMatchObject({ nsfwLevel: 1, ingestion: 'Scanned' });
   });
 
+  it.each(['coverId', 'bannerId'] as const)(
+    'rates an article whose kept-hidden %s as if that image were deleted',
+    async (slot) => {
+      await h.pg.exec(`INSERT INTO "Image" (id, "nsfwLevel", ingestion, "blockedFor", metadata)
+        VALUES (${KEPT_HIDDEN}, 32, 'Blocked', 'moderated', '{"keptHide": "h1"}')`);
+      await article({ [slot]: KEPT_HIDDEN });
+
+      await deleteImage(X_IMAGE);
+      await rerateQueuedArticles();
+
+      expect(await state()).toMatchObject({ nsfwLevel: 1, ingestion: 'Scanned' });
+    }
+  );
+
+  it('blocks an article rated without a hidden cover once the hide is made a real block', async () => {
+    await h.pg.exec(`INSERT INTO "Image" (id, "nsfwLevel", ingestion, "blockedFor", metadata)
+      VALUES (${KEPT_HIDDEN}, 32, 'Blocked', 'moderated', '{"keptHide": "h1"}')`);
+    await article({ coverId: KEPT_HIDDEN });
+    await deleteImage(X_IMAGE);
+    await rerateQueuedArticles();
+    expect(await state()).toMatchObject({ nsfwLevel: 1, ingestion: 'Scanned' });
+
+    // A later block write: the marker dropped, the level left at Blocked.
+    await h.pg.exec(`UPDATE "Image" SET "blockedFor" = 'moderated', metadata = metadata - 'keptHide'
+      WHERE id = ${KEPT_HIDDEN}`);
+    await rerateQueuedArticles();
+
+    expect(await state()).toMatchObject({ ingestion: 'Blocked' });
+  });
+
   it('raises the rating back when a hide it was rated without is lifted', async () => {
     await h.pg.exec(`INSERT INTO "Image" (id, "nsfwLevel", ingestion, "blockedFor", metadata)
       VALUES (${KEPT_HIDDEN}, 32, 'Blocked', 'moderated', '{"keptHide": "h1"}')`);
@@ -259,19 +278,16 @@ describe('an image deleted outside the editor', () => {
 
   it('never unblocks an article when a hide is lifted', async () => {
     await h.pg.exec(`INSERT INTO "Image" (id, "nsfwLevel", ingestion, "blockedFor", metadata)
-      VALUES (${KEPT_HIDDEN}, 32, 'Blocked', 'moderated', '{"keptHide": "h1"}'),
-        (${COVER}, 32, 'Blocked', 'moderated', '{}')`);
-    await article({
-      images: [PG_IMAGE, KEPT_HIDDEN],
-      coverId: COVER,
-      ingestion: 'Blocked',
-      nsfwLevel: 32,
-    });
+      VALUES (${KEPT_HIDDEN}, 32, 'Blocked', 'moderated', '{"keptHide": "h1"}')`);
+    await article({ images: [PG_IMAGE, KEPT_HIDDEN], ingestion: 'Blocked', nsfwLevel: 32 });
 
     await liftHide(KEPT_HIDDEN, 1);
     await rerateQueuedArticles();
 
     expect(await state()).toMatchObject({ ingestion: 'Blocked' });
+    // Control: the recompute a save runs would unblock the same article.
+    await h.prisma.$transaction((tx) => recomputeArticleIngestionInTx(tx, ARTICLE));
+    expect(await state()).toMatchObject({ ingestion: 'Scanned' });
   });
 
   it('drops the row of an article deleted before the run', async () => {
@@ -418,23 +434,31 @@ describe('a failed re-rate', () => {
     ]);
   });
 
-  it('re-dates the row on a lock miss, its count untouched', async () => {
-    await queueFailed({ attempts: 1 });
+  it.each([
+    ['a retry', null],
+    ['a drop', { attempts: ARTICLE_RERATE_MAX_ATTEMPTS - 1 }],
+  ])('keeps a row queued again during the failed run, its count cleared (%s)', async (_, data) => {
+    await queueFailed(data);
+    dbMock.dbWrite.$transaction.mockImplementationOnce(async () => {
+      // The trigger's upsert, from an image change landing mid-run.
+      await h.pg.exec(`UPDATE "JobQueue" SET "createdAt" = clock_timestamp(), data = NULL
+        WHERE "entityId" = ${ARTICLE}`);
+      throw new Error('boom');
+    });
+
+    await rerateQueuedArticles();
+
+    expect(await row()).toMatchObject({ data: null });
+  });
+
+  it('re-dates the row on a lock miss, its count untouched, however often it has failed', async () => {
+    await queueFailed({ attempts: ARTICLE_RERATE_MAX_ATTEMPTS - 1 });
     dbMock.dbWrite.$transaction.mockRejectedValueOnce(lockTimeout);
 
     await rerateQueuedArticles();
 
     const after = await row();
-    expect(after.data).toEqual({ attempts: 1 });
+    expect(after.data).toEqual({ attempts: ARTICLE_RERATE_MAX_ATTEMPTS - 1 });
     expect(after.createdAt.getUTCFullYear()).toBeGreaterThan(2020);
-  });
-
-  it('waits for a later run on a lock miss, however often it has failed', () => {
-    expect(rerateFailureStep(lockTimeout, ARTICLE_RERATE_MAX_ATTEMPTS + 5)).toBe('redate');
-  });
-
-  it(`retries any other failure, and drops it on attempt ${ARTICLE_RERATE_MAX_ATTEMPTS}`, () => {
-    const steps = [1, 2, 3].map((attempt) => rerateFailureStep(new Error('boom'), attempt));
-    expect(steps).toEqual(['retry', 'retry', 'drop']);
   });
 });
