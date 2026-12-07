@@ -61,17 +61,4 @@ describe('createContext cache settings', () => {
     expect(await cacheFor({ batch: '1' })).toMatchObject(none);
     session.mockResolvedValue(null);
   });
-
-  // The caller rate limit (trpc/caller-rate-limit.ts) exempts `cache: null`, the server-side
-  // contexts' mark. A client's HTTP call must never carry it, signed in or out, batched or not.
-  it('is never null for an HTTP call, so no client call takes the server-side exemption', async () => {
-    for (const signedIn of [null, { user: { id: 1 } }]) {
-      session.mockResolvedValue(signedIn);
-      const queries: Record<string, string>[] = [{}, { batch: '1' }];
-      const headerSets: Record<string, string>[] = [{}, { 'x-civitai-verified-bot': 'googlebot' }];
-      for (const query of queries)
-        for (const headers of headerSets) expect(await cacheFor(query, headers)).not.toBeNull();
-    }
-    session.mockResolvedValue(null);
-  });
 });

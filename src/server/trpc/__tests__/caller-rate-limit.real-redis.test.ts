@@ -70,4 +70,30 @@ describe.skipIf(!url)('the caller rate limit counters on a real Redis', () => {
     const over = await countCallerCall({ subject, path, mode: 'enforce', nowMs });
     expect(over.limited).toBe(true);
   });
+
+  it('a call over a caller limit reads the account counters without adding to them', async () => {
+    const nowMs = Date.now();
+    const path = 'image.get';
+    const other = { ...subject, bucket: `key:${randomUUID().slice(0, 8)}` };
+    const counters = callerLimitCounters(other, path, nowMs);
+    const callerImage = counters.find(
+      (c) => c.group === 'image_detail' && c.scope === 'caller' && c.windowSeconds === 60
+    )!;
+    const accountKeys = counters.filter((c) => c.scope === 'account').map((c) => c.key);
+    const before = await Promise.all(
+      accountKeys.map(async (k) => Number((await real.get(k)) ?? 0))
+    );
+    written.add(callerImage.key);
+    await real.set(callerImage.key, String(callerImage.max), { EX: 70 });
+    const verdict = await countCallerCall({ subject: other, path, mode: 'enforce', nowMs });
+    expect(verdict.limited).toBe(true);
+    expect(Number(await real.get(callerImage.key))).toBe(callerImage.max + 1);
+    const after = await Promise.all(accountKeys.map(async (k) => Number((await real.get(k)) ?? 0)));
+    expect(after).toEqual(before);
+    // Under the limit, the same call adds to the account.
+    await real.set(callerImage.key, '0', { EX: 70 });
+    await countCallerCall({ subject: other, path, mode: 'enforce', nowMs });
+    const added = await Promise.all(accountKeys.map(async (k) => Number((await real.get(k)) ?? 0)));
+    expect(added).toEqual(before.map((n) => n + 1));
+  });
 });

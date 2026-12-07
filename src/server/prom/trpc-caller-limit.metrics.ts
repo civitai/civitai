@@ -11,6 +11,8 @@ declare global {
   var __civitaiTrpcCallerLimitedCounter: client.Counter<string> | undefined;
   // eslint-disable-next-line no-var
   var __civitaiTrpcCallerLimitCrossedCounter: client.Counter<string> | undefined;
+  // eslint-disable-next-line no-var
+  var __civitaiTrpcCallerLimitStoreFailureCounter: client.Counter<string> | undefined;
 }
 
 const LABELS = ['group', 'caller', 'scope', 'mode'] as const;
@@ -31,6 +33,14 @@ const crossedCounter: client.Counter<string> =
     labelNames: LABELS,
   }));
 
+const storeFailureCounter: client.Counter<string> =
+  globalThis.__civitaiTrpcCallerLimitStoreFailureCounter ??
+  (globalThis.__civitaiTrpcCallerLimitStoreFailureCounter = new client.Counter({
+    name: 'civitai_trpc_caller_limit_store_failures_total',
+    help: 'Signed-in tRPC calls the caller rate limit could not count, by mode and reason (timeout, error, bad_reply). Each was admitted uncounted. UNSAMPLED.',
+    labelNames: ['mode', 'reason'],
+  }));
+
 export type TrpcCallerLimitLabels = {
   group: string;
   caller: string;
@@ -43,6 +53,18 @@ export function countTrpcCallerLimited(labels: TrpcCallerLimitLabels, crossed: b
   try {
     limitedCounter.inc(labels);
     if (crossed) crossedCounter.inc(labels);
+  } catch {
+    // metrics never fail a request
+  }
+}
+
+/** Never throws. */
+export function countTrpcCallerLimitStoreFailure(
+  mode: string,
+  reason: 'timeout' | 'error' | 'bad_reply'
+) {
+  try {
+    storeFailureCounter.inc({ mode, reason });
   } catch {
     // metrics never fail a request
   }

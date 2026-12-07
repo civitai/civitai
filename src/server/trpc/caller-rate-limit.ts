@@ -1,9 +1,11 @@
 import { isDev, isPreview, isTest } from '~/env/other';
 import { FLIPT_FEATURE_FLAGS, getFliptVariantDetailSync } from '~/server/flipt/client';
 import { logToAxiom } from '~/server/logging/client';
-import { countTrpcCallerLimited } from '~/server/prom/trpc-caller-limit.metrics';
+import {
+  countTrpcCallerLimited,
+  countTrpcCallerLimitStoreFailure,
+} from '~/server/prom/trpc-caller-limit.metrics';
 import { prefixCacheKey, redis } from '~/server/redis/client';
-import { boundedClusterCall } from '~/server/utils/cluster-window-count';
 import { rateLimitMetaFor, throwRateLimited } from '~/server/utils/rate-limit-error';
 import type { SessionUser } from '~/types/session';
 
@@ -13,8 +15,7 @@ import type { SessionUser } from '~/types/session';
  * procedure is counted, and since tRPC runs the chain once per call, each procedure in a batch
  * counts on its own: batching cannot dodge it.
  *
- * Signed-out callers are not counted here: they have no account to key on, and the per-IP limits
- * cover them.
+ * Signed-out callers are not counted here: they have no account to key on.
  *
  * Mode, from the `trpc-caller-rate-limit` Flipt variant (see FLIPT_FEATURE_FLAGS):
  * - `off`: nothing is counted.
@@ -28,11 +29,22 @@ import type { SessionUser } from '~/types/session';
  *
  * Counters are fixed windows on the cache cluster, keyed by window index, written by one script
  * per call. Every key of one caller carries the account's hash tag, so the script runs in one slot.
- * A store failure or timeout admits the call: this is abuse control on reads, not authorization.
+ * A call that takes one of its caller's own counters over its limit does not add to the account's
+ * counters, so a runaway key's refused calls cannot lock the rest of the account out.
  *
- * Exempt: moderators (as `rateLimit()` exempts them), server-side calls (`cache: null`, the
- * contexts page prefetches build; the HTTP route's `createContext` always sets a cache object), and
- * dev, test and preview (as `rateLimit()`; preview shares a few CI smoke accounts).
+ * A store failure or timeout admits the call: this is abuse control on reads, not authorization.
+ * The script is called with a bare deadline, not through the cluster-cache guard, as
+ * `claimInStore` in rate-limit-bucket.ts is: one call per signed-in request must neither feed the
+ * shared breaker nor write a log line per failure. Failures are counted in
+ * `civitai_trpc_caller_limit_store_failures_total`.
+ *
+ * Server-side calls made FOR a signed-in viewer (page prefetches, `/api/page-data/*`, which build
+ * `cache: null` contexts) are counted like any other: they serve the viewer's own requests, so
+ * exempting them would let a script read through them uncounted. A call with no user (a job) is
+ * not counted.
+ *
+ * Exempt: moderators (as `rateLimit()` exempts them), and dev, test and preview (as
+ * `rateLimit()`; preview shares a few CI smoke accounts).
  */
 
 export type CallerRateLimitMode = 'off' | 'log' | 'enforce';
@@ -80,6 +92,8 @@ export const CALLER_RATE_LIMIT_MESSAGE =
 
 /** How long the enforcing count may wait on the store before the call is admitted uncounted. */
 const ENFORCE_DEADLINE_MS = 250;
+/** The same for a log-only count, which runs off the request path. */
+const LOG_DEADLINE_MS = 1000;
 /** A window's counter outlives its window by this much, so a late call never re-creates it. */
 const COUNTER_TTL_SLACK_SECONDS = 10;
 /**
@@ -95,7 +109,6 @@ type CallerContext = {
   apiKeyId?: number;
   apiKeyType?: string;
   subject?: { type: 'apiKey'; id: number } | { type: 'oauth'; id: string };
-  cache?: unknown;
 };
 
 export type CallerSubject = {
@@ -110,7 +123,6 @@ export type CallerSubject = {
 
 /** Who a call is counted against, or `null` when it is not counted. */
 export function callerLimitSubject(ctx: CallerContext): CallerSubject | null {
-  if (ctx.cache === null) return null;
   const user = ctx.user ?? ctx.bannedUser;
   if (!user || user.id == null) return null;
   if (ctx.user?.isModerator) return null;
@@ -182,18 +194,59 @@ export function callerLimitCounters(
 }
 
 /**
- * Adds one to each key and answers the totals. A counter's TTL is set by the call that creates it,
- * in the same script, so no counter is ever left without one.
+ * Counts one call and answers every counter's total. ARGV holds three values per key, in KEYS
+ * order: its TTL in seconds, its limit, and its scope (`c` caller, `a` account).
+ *
+ * The caller's own counters are added to first. If any of them is now over its limit, the call is
+ * one an enforced limit refuses, so the account's counters are left alone and answered as 0: a
+ * runaway key cannot use up its account's budget with calls that are refused anyway, and a call
+ * that did not count against the account is never reported over the account's limit. A counter's
+ * TTL is set by the call that creates it, in the same script, so no counter is left without one.
  */
 export const CALLER_LIMIT_SCRIPT = `
 local out = {}
+local over = false
 for i, key in ipairs(KEYS) do
-  local c = redis.call('INCR', key)
-  if c == 1 then redis.call('EXPIRE', key, tonumber(ARGV[i])) end
-  out[i] = c
+  if ARGV[3 * i] == 'c' then
+    local c = redis.call('INCR', key)
+    if c == 1 then redis.call('EXPIRE', key, tonumber(ARGV[3 * i - 2])) end
+    if c > tonumber(ARGV[3 * i - 1]) then over = true end
+    out[i] = c
+  end
+end
+for i, key in ipairs(KEYS) do
+  if ARGV[3 * i] == 'a' then
+    if over then
+      out[i] = 0
+    else
+      local c = redis.call('INCR', key)
+      if c == 1 then redis.call('EXPIRE', key, tonumber(ARGV[3 * i - 2])) end
+      out[i] = c
+    end
+  end
 end
 return out
 `;
+
+/** The script's ARGV for `counters`: see CALLER_LIMIT_SCRIPT. */
+export function callerLimitScriptArgs(counters: readonly CallerLimitCounter[]): string[] {
+  return counters.flatMap((c) => [
+    String(c.windowSeconds + COUNTER_TTL_SLACK_SECONDS),
+    String(c.max),
+    c.scope === 'caller' ? 'c' : 'a',
+  ]);
+}
+
+class CallerLimitDeadlineError extends Error {}
+
+/** Rejects after `ms`; the call itself runs on, with a handler so its late rejection is quiet. */
+function withDeadline<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new CallerLimitDeadlineError()), ms);
+  });
+  return Promise.race([p, deadline]).finally(() => clearTimeout(timer));
+}
 
 /** The `trpc-caller-rate-limit` mode. Anything but `off` or `enforce` is log-only. */
 export function callerRateLimitMode(): CallerRateLimitMode {
@@ -217,7 +270,7 @@ export async function countCallerCall({
   path,
   mode,
   nowMs = Date.now(),
-  deadlineMs,
+  deadlineMs = mode === 'enforce' ? ENFORCE_DEADLINE_MS : LOG_DEADLINE_MS,
 }: {
   subject: CallerSubject;
   path: string;
@@ -225,18 +278,31 @@ export async function countCallerCall({
   nowMs?: number;
   deadlineMs?: number;
 }): Promise<CallerLimitVerdict> {
+  let reply: unknown;
+  let counters: CallerLimitCounter[] = [];
   try {
-    const counters = callerLimitCounters(subject, path, nowMs);
-    const reply: unknown = await boundedClusterCall(
-      'trpc-caller-rate-limit',
-      () =>
+    counters = callerLimitCounters(subject, path, nowMs);
+    reply = await withDeadline(
+      Promise.resolve().then(() =>
         redis.eval(CALLER_LIMIT_SCRIPT, {
           keys: counters.map((c) => c.key) as never,
-          arguments: counters.map((c) => String(c.windowSeconds + COUNTER_TTL_SLACK_SECONDS)),
-        }),
-      deadlineMs === undefined ? {} : { deadlineMs }
+          arguments: callerLimitScriptArgs(counters),
+        })
+      ),
+      deadlineMs
     );
-    if (!Array.isArray(reply) || reply.length !== counters.length) return { limited: false };
+  } catch (error) {
+    countTrpcCallerLimitStoreFailure(
+      mode,
+      error instanceof CallerLimitDeadlineError ? 'timeout' : 'error'
+    );
+    return { limited: false };
+  }
+  try {
+    if (!Array.isArray(reply) || reply.length !== counters.length) {
+      countTrpcCallerLimitStoreFailure(mode, 'bad_reply');
+      return { limited: false };
+    }
     const nowSec = Math.floor(nowMs / 1000);
     let retryAfterSeconds = 0;
     counters.forEach((counter, i) => {
@@ -266,21 +332,25 @@ function reportOver(
   );
   if (!crossed) return;
   try {
-    // Ids only: never the key, a token, an email or an address.
+    // Ids only: never the key, a token, an email or an address. Under `payload`, since the main
+    // dataset drops a top-level key it has no field for (no-new-axiom-field.test.ts).
     void logToAxiom({
       name: 'trpc-caller-rate-limit',
       type: 'warning',
-      mode,
-      group: counter.group,
-      scope: counter.scope,
-      callerKind: subject.kind,
-      limit: counter.max,
-      windowSeconds: counter.windowSeconds,
-      path,
-      userId: subject.userId,
-      apiKeyId: subject.apiKeyId ?? null,
-      apiKeyType: subject.apiKeyType ?? null,
-      oauthClientId: subject.oauthClientId ?? null,
+      message: `${subject.kind} over the ${counter.group} ${counter.scope} limit (${mode})`,
+      payload: {
+        mode,
+        group: counter.group,
+        scope: counter.scope,
+        callerKind: subject.kind,
+        limit: counter.max,
+        windowSeconds: counter.windowSeconds,
+        path,
+        userId: subject.userId,
+        apiKeyId: subject.apiKeyId ?? null,
+        apiKeyType: subject.apiKeyType ?? null,
+        oauthClientId: subject.oauthClientId ?? null,
+      },
     });
   } catch {
     // logging never fails a request
@@ -307,7 +377,7 @@ export async function runCallerRateLimit<T>({
     void countCallerCall({ subject, path, mode });
     return next();
   }
-  const verdict = await countCallerCall({ subject, path, mode, deadlineMs: ENFORCE_DEADLINE_MS });
+  const verdict = await countCallerCall({ subject, path, mode });
   if (verdict.limited)
     throwRateLimited(rateLimitMetaFor(verdict.retryAfterSeconds), CALLER_RATE_LIMIT_MESSAGE);
   return next();

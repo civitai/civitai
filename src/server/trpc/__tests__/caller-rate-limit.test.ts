@@ -17,10 +17,16 @@ vi.mock('~/server/flipt/client', () => ({
   FLIPT_FEATURE_FLAGS: { TRPC_CALLER_RATE_LIMIT: 'trpc-caller-rate-limit' },
   getFliptVariantDetailSync: vi.fn(),
 }));
-vi.mock('~/server/prom/trpc-caller-limit.metrics', () => ({ countTrpcCallerLimited: vi.fn() }));
+vi.mock('~/server/prom/trpc-caller-limit.metrics', () => ({
+  countTrpcCallerLimited: vi.fn(),
+  countTrpcCallerLimitStoreFailure: vi.fn(),
+}));
 
 import { getFliptVariantDetailSync } from '~/server/flipt/client';
-import { countTrpcCallerLimited } from '~/server/prom/trpc-caller-limit.metrics';
+import {
+  countTrpcCallerLimited,
+  countTrpcCallerLimitStoreFailure,
+} from '~/server/prom/trpc-caller-limit.metrics';
 import {
   CALLER_LIMIT_SCRIPT,
   CALLER_RATE_LIMIT_MESSAGE,
@@ -87,16 +93,32 @@ beforeEach(() => {
   store.clear();
   ttls.clear();
   seed = () => 0;
+  // CALLER_LIMIT_SCRIPT's contract, in JS: caller counters first, and the account counters are
+  // left alone (answered 0) when a caller counter went over. The script itself runs on a real Redis in
+  // caller-rate-limit.real-redis.test.ts.
   evalMock.mockImplementation((async (
     _script: string,
     { keys, arguments: args }: { keys: string[]; arguments: string[] }
-  ) =>
-    keys.map((key, i) => {
-      const count = (store.get(key) ?? seed(key)) + 1;
-      store.set(key, count);
-      if (count === 1) ttls.set(key, Number(args[i]));
+  ) => {
+    const out: number[] = [];
+    const add = (i: number) => {
+      const count = (store.get(keys[i]) ?? seed(keys[i])) + 1;
+      store.set(keys[i], count);
+      if (count === 1) ttls.set(keys[i], Number(args[3 * i]));
       return count;
-    })) as never);
+    };
+    let over = false;
+    keys.forEach((_, i) => {
+      if (args[3 * i + 2] !== 'c') return;
+      out[i] = add(i);
+      if (out[i] > Number(args[3 * i + 1])) over = true;
+    });
+    keys.forEach((_, i) => {
+      if (args[3 * i + 2] !== 'a') return;
+      out[i] = over ? 0 : add(i);
+    });
+    return out;
+  }) as never);
   mode('log');
 });
 
@@ -189,9 +211,15 @@ describe('who is not counted', () => {
     expect(evalMock).not.toHaveBeenCalled();
   });
 
-  it('a server-side call (cache: null)', async () => {
-    await call({ user, cache: null }, 'image.get');
+  it('a server-side call with no user (a job)', async () => {
+    await call({ cache: null }, 'image.get');
     expect(evalMock).not.toHaveBeenCalled();
+  });
+
+  it('but a server-side call for a signed-in viewer (cache: null) IS counted', async () => {
+    // Page prefetches and /api/page-data build these for the viewer's own requests.
+    await call({ user, cache: null }, 'image.get');
+    expect(keysOfCall()[0]).toBe('{u:41}:session:general:60');
   });
 
   it('a banned account is still counted, as its session', async () => {
@@ -245,17 +273,20 @@ describe('a call over a limit, log-only', () => {
     expect(loggingMock.logToAxiom.mock.calls[0][0]).toEqual({
       name: 'trpc-caller-rate-limit',
       type: 'warning',
-      mode: 'log',
-      group: 'image_detail',
-      scope: 'caller',
-      callerKind: 'api_key',
-      limit: 600,
-      windowSeconds: 60,
-      path: 'image.get',
-      userId: 41,
-      apiKeyId: 977,
-      apiKeyType: 'User',
-      oauthClientId: null,
+      message: 'api_key over the image_detail caller limit (log)',
+      payload: {
+        mode: 'log',
+        group: 'image_detail',
+        scope: 'caller',
+        callerKind: 'api_key',
+        limit: 600,
+        windowSeconds: 60,
+        path: 'image.get',
+        userId: 41,
+        apiKeyId: 977,
+        apiKeyType: 'User',
+        oauthClientId: null,
+      },
     });
 
     // The next call over is counted, not logged again: one line per bucket per window.
@@ -337,14 +368,28 @@ describe('a call over a limit, enforced', () => {
     const { next, error } = await refusal(keyCtx, 'image.get');
     expect(error).toBe('answered');
     expect(next).toHaveBeenCalledTimes(1);
-    // The enforce deadline is 250 ms; the default cache-call deadline is a second.
+    // The enforce deadline is 250 ms; the log-only one is a second.
     expect(performance.now() - started).toBeLessThan(900);
+    expect(countTrpcCallerLimitStoreFailure).toHaveBeenCalledWith('enforce', 'timeout');
   });
 
-  it('a store failure admits the call', async () => {
+  it('a store failure admits the call, and is counted', async () => {
     evalMock.mockRejectedValue(new Error('cluster down'));
     const { next, error } = await refusal(keyCtx, 'image.get');
     expect(error).toBe('answered');
     expect(next).toHaveBeenCalledTimes(1);
+    expect(countTrpcCallerLimitStoreFailure).toHaveBeenCalledWith('enforce', 'error');
+  });
+
+  it("a key's refused calls do not use up its account: the account counter is not added to", async () => {
+    seed = (key) => (key.includes(':key:977:image_detail:60:') ? 600 : 0);
+    for (let i = 0; i < 5; i++) await refusal(keyCtx, 'image.get');
+    expect(countOf('account:image_detail:60')).toBe(0);
+    expect(countOf('account:general:60')).toBe(0);
+    // The same account's session is still answered.
+    const { next, error } = await refusal(sessionCtx, 'image.get');
+    expect(error).toBe('answered');
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(countOf('account:image_detail:60')).toBe(1);
   });
 });
