@@ -1903,7 +1903,6 @@ describe('createFeedGoShadow — POST /api/search/* is never sampled', () => {
       'as-posts',
       'v1-images',
       'infinite',
-      'model-getall',
       'v1-models',
       'model-associated',
     ]);
