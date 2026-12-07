@@ -298,8 +298,12 @@
   let ratedMature = $state<{ key: string; count: number } | null>(null);
   // Whether the server answered with the v2 rating on, so the Data step offers its filters.
   let ratingV2 = $state(false);
+  // The server is not rating this dataset's unrated images for now, so "Not rated yet" says why.
+  let ratingPaused = $state(false);
   const RATING_POLLS = 6;
   const RATING_POLL_MS = 5000;
+  // While paused: slower, and past the longest all-users pause (5 min), so the note lifts with it.
+  const RATING_PAUSED_POLL_MS = 60_000;
   // On the Data step, after uploads stop landing, so new images are rated before Review.
   const RATING_SETTLE_MS = 3000;
   $effect(() => {
@@ -323,8 +327,12 @@
         if (untrack(() => dataFilter).startsWith('rating:')) dataFilter = 'all';
         const count = applyRatingAnswer(untrack(() => images), res);
         if (count !== undefined) ratedMature = { key, count };
+        ratingPaused = res.paused;
         if (res.unrated > 0 && poll < RATING_POLLS)
-          timer = setTimeout(() => void ask(poll + 1), RATING_POLL_MS);
+          timer = setTimeout(
+            () => void ask(poll + 1),
+            res.paused ? RATING_PAUSED_POLL_MS : RATING_POLL_MS
+          );
       } catch {
         // the upload rating's count stands
       }
@@ -681,6 +689,7 @@
       {selection}
       {prices}
       {ratingV2}
+      {ratingPaused}
       findReplace={enabledModelFlags.includes(TAG_FIND_REPLACE_FLAG_KEY)}
       {reuseItems}
       bind:images

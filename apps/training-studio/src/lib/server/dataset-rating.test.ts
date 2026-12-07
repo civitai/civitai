@@ -42,6 +42,10 @@ vi.mock('./redis', () => {
       return 'OK';
     },
     del: async (k: string) => Number(store.delete(k)),
+    get: async (k: string) => {
+      if (redisDown.value) throw new Error('redis down');
+      return store.has(k) ? String(store.get(k)) : null;
+    },
     mGet: async (keys: string[]) => keys.map((k) => (store.get(k) as string | undefined) ?? null),
     multi: () => {
       const queued: (() => unknown)[] = [];
@@ -104,6 +108,7 @@ const {
   rateImage,
   DATASET_RATING_SYS_FALLBACK_UNTIL,
   logSubmitMatureCount,
+  ratingPaused,
   runRatingJob,
   warmDatasetRating,
 } = await import('./dataset-rating');
@@ -647,6 +652,59 @@ it('🔴 after the all-users limit refuses, the pod sends nothing for any user u
   } finally {
     vi.useRealTimers();
   }
+});
+
+describe('whether rating is paused', () => {
+  it("is paused once the user's sends for today are spent, and only for that user", async () => {
+    expect(await ratingPaused(40)).toBe(false);
+    await claimDaily('calls', 40, DATASET_RATING_DAILY_CALLS - 1);
+    expect(await ratingPaused(40)).toBe(false);
+    await claimDaily('calls', 40, 1);
+    expect(await ratingPaused(40)).toBe(true);
+    expect(await ratingPaused(41)).toBe(false);
+  });
+
+  it("is not paused while the job that took the day's last sends is still sending them", async () => {
+    await claimDaily('calls', 45, DATASET_RATING_DAILY_CALLS - 1);
+    let release!: () => void;
+    scan.mockImplementation(() => new Promise((r) => (release = () => r(false))));
+    warmDatasetRating('t', 45, 1, ['a.png'], 'c');
+    await vi.waitFor(() => expect(scan).toHaveBeenCalledTimes(1));
+    expect(await ratingPaused(45)).toBe(false);
+    release();
+    await vi.waitFor(() =>
+      expect(store.get('rating:radio-alpha:m1:a.png')).toEqual({ mature: false })
+    );
+    await vi.waitFor(async () => expect(await ratingPaused(45)).toBe(true));
+  });
+
+  it('reads as not paused when Redis is down', async () => {
+    await claimDaily('calls', 42, DATASET_RATING_DAILY_CALLS);
+    redisDown.value = true;
+    expect(await ratingPaused(42)).toBe(false);
+  });
+
+  it('is paused for every user while the pod waits out the all-users limit', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // Before every other test's clock, so the pause it leaves behind has ended for them.
+      vi.setSystemTime(new Date('2001-01-01T00:00:00Z'));
+      scan.mockImplementation(async () =>
+        Response.json({ global: true }, { status: 429, headers: { 'retry-after': '60' } })
+      );
+      warmDatasetRating('t', 43, 1, ['a.png'], 'c', 30);
+      await vi.waitFor(() =>
+        expect(axiomLog.mock.calls.some(([d]) => (d as { userId?: number }).userId === 43)).toBe(
+          true
+        )
+      );
+      expect(await ratingPaused(44)).toBe(true);
+      vi.setSystemTime(new Date('2001-01-01T00:01:01Z'));
+      expect(await ratingPaused(44)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 it('gives the allowance back to the day it was claimed on, across UTC midnight', async () => {
