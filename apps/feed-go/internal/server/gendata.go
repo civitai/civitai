@@ -365,3 +365,45 @@ func v1MetaRateLimitedAnswer(secs int64, now time.Time) nodeanswer.Answer {
 		CacheControl: "no-store, max-age=0", RetryAfter: n,
 	}
 }
+
+// v1MetaChargedError is an error computeV1For returns after it marked the request for the
+// `images-meta` count (v1MetaDecision): Node's handler counts the request before its paging guard and
+// before the page is read, so an answer of Node's own that comes after the count (the paging 429, the
+// cursor and feed-refused 400s, the username 404) is a counted request there. The public route counts
+// it here when it writes that answer itself (chargeV1MetaFixed); a hand-back is counted by Node.
+type v1MetaChargedError struct {
+	err    error
+	charge v1MetaCharge
+}
+
+func (e *v1MetaChargedError) Error() string { return e.err.Error() }
+
+// Unwrap is the error itself, so fallback.Reason and nodeanswer.From read through the mark.
+func (e *v1MetaChargedError) Unwrap() error { return e.err }
+
+// withV1MetaCharge marks err (non-nil) as returned after the count was decided for user; err itself
+// when the request was not marked.
+func withV1MetaCharge(err error, marked bool, user *auth.SessionUser) error {
+	if !marked {
+		return err
+	}
+	return &v1MetaChargedError{err: err, charge: v1MetaCharge{user: user}}
+}
+
+// chargeV1MetaFixed counts a marked request (v1MetaChargedError) whose fixed answer the public route is
+// about to write (v1FixedAnswer), as chargeV1Meta counts a served one. Past the ceiling Node answers
+// its 429 instead of the fixed answer: chargeV1Meta's own result (the 429, or the hand-back) replaces
+// err. An unmarked error, or one the route hands back, is returned as it is.
+func (s *Server) chargeV1MetaFixed(ctx context.Context, r *http.Request, err error) error {
+	var marked *v1MetaChargedError
+	if !errors.As(err, &marked) {
+		return err
+	}
+	if _, ok := s.v1FixedAnswer(r, EndpointV1Images, err); !ok {
+		return err
+	}
+	if cerr := s.chargeV1Meta(ctx, r, marked.charge.user); cerr != nil {
+		return cerr
+	}
+	return err
+}
