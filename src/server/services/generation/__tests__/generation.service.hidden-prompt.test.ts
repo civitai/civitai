@@ -416,8 +416,14 @@ describe('getGenerationData - songs', () => {
   // Hide prompt promises to hide the seed and remove the remix too, so non-owners get nothing (PR #11929).
   it('refuses a hidden song to everyone but its owner and moderators', async () => {
     mockSong(minimaxCustom, { hideMeta: true });
-    await expect(fetchSong(otherUser)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
-    await expect(fetchSong()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    for (const type of ['audio', 'image'] as const) {
+      await expect(fetchSong(otherUser, type as never)).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+      await expect(fetchSong(undefined, type as never)).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+    }
 
     for (const viewer of [owner, moderator]) {
       const params = (await fetchSong(viewer)).params;
@@ -429,10 +435,17 @@ describe('getGenerationData - songs', () => {
     expect((await fetchSong(owner)).params.prompt).toBe(seedAudio.prompt);
   });
 
+  // The owner decides who may remix their song (PR #11929).
   it('refuses a song whose owner turned remixing off, except to its owner and moderators', async () => {
     mockSong(minimaxCustom, { metadata: { allowRemix: false } });
-    await expect(fetchSong(otherUser)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
-    await expect(fetchSong()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    for (const type of ['audio', 'image'] as const) {
+      await expect(fetchSong(otherUser, type as never)).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+      await expect(fetchSong(undefined, type as never)).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+    }
     expect((await fetchSong(owner)).params.ecosystem).toBe('MiniMaxMusic3');
     expect((await fetchSong(moderator)).params.ecosystem).toBe('MiniMaxMusic3');
   });
