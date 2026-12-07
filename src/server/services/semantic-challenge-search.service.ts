@@ -13,6 +13,7 @@ import {
   withRefusal,
   type QueryRefusal,
   type QueryTracker,
+  searchViewer,
 } from '~/server/services/semantic-query-guard';
 import {
   auditedTextCandidates,
@@ -51,14 +52,18 @@ const searchServiceCandidates = searchServiceSource('challenges', {
 export async function challengeTextQueryLevel({
   query,
   level,
-  user,
+  user: sessionUser,
+  asModerator,
   track,
 }: {
   query: string;
   level: number;
   user?: SessionUser;
+  /** `actsAsModerator(ctx)`: the moderator view comes from the credential, not the account's role. */
+  asModerator: boolean;
   track?: QueryTracker;
 }): Promise<{ level: number; narrowed: boolean } | 'refuse'> {
+  const user = searchViewer(sessionUser, asModerator);
   const browsingLevel = level || allBrowsingLevelsFlag;
   const addonData = await getBrowsingSettingAddons();
   const { disablePoi } = resolveBrowsingSettingsAddons(addonData, browsingLevel, {
@@ -78,7 +83,8 @@ export async function challengeTextQueryLevel({
 
 export async function searchSemanticChallenges({
   input,
-  user,
+  user: sessionUser,
+  asModerator,
   isGreen,
   canAccessUserChallenges,
   browsingLevelCap,
@@ -88,6 +94,8 @@ export async function searchSemanticChallenges({
 }: {
   input: SemanticChallengeSearchInput;
   user?: SessionUser;
+  /** `actsAsModerator(ctx)`: the moderator view comes from the credential, not the account's role. */
+  asModerator: boolean;
   isGreen: boolean;
   canAccessUserChallenges: boolean;
   /** The site's cap (requestDomainBrowsingLevelCap); undefined on an uncapped site. */
@@ -96,6 +104,7 @@ export async function searchSemanticChallenges({
   candidateSource?: CandidateSource;
   now?: () => Date;
 }) {
+  const user = searchViewer(sessionUser, asModerator);
   const none = {
     items: [] as HydratedChallenge[],
     nextCursor: undefined,

@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buzzPurchaseTypes } from '~/shared/constants/buzz.constants';
 import { STICKER_TOPUP_CLAIM_KEY, STICKER_TOPUP_MAX_QUANTITY } from '~/shared/utils/sticker-token';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { PGlite } from '@electric-sql/pglite';
+import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 
 const findCosmetic = vi.fn();
 const findListing = vi.fn();
@@ -482,6 +484,37 @@ describe('purchaseStickerUses', () => {
     expect(refundMultiAccountTransaction.mock.calls[0][0].externalTransactionIdPrefix).toBe(
       charged
     );
+  });
+
+  // A holding frozen for a withdrawn-sticker refund is paid out and then deleted, so uses added to
+  // it would be deleted with it: the charge is refunded instead. The charge records the quantity
+  // that refund splits its amount by (sticker-topup-refund.service). Runs the real upsert.
+  it('refunds the charge rather than add uses to a holding frozen for a refund', async () => {
+    const db = new PGlite();
+    await db.exec(`
+      CREATE TABLE "UserCosmetic" (
+        "userId" int, "cosmeticId" int, "claimKey" text, remaining int, data jsonb,
+        PRIMARY KEY ("userId", "cosmeticId", "claimKey")
+      );
+      INSERT INTO "UserCosmetic" VALUES
+        (${BUYER}, ${COSMETIC_ID}, '${STICKER_TOPUP_CLAIM_KEY}', 0, '{"topUpRefund": {"unspent": 3}}');
+    `);
+    queryRaw.mockImplementation(pgliteRaw(db, { intParams: true }).queryRaw);
+    const remaining = async () =>
+      (await db.query<{ remaining: number }>('SELECT remaining FROM "UserCosmetic"')).rows;
+
+    await expect(call({ quantity: 2 })).rejects.toThrow(/Failed to buy/i);
+    expect(refundMultiAccountTransaction).toHaveBeenCalledTimes(1);
+    expect(await remaining()).toEqual([{ remaining: 0 }]);
+
+    // Once the refund has settled and the holding is unfrozen, the same top-up adds its uses.
+    await db.exec('UPDATE "UserCosmetic" SET data = NULL');
+    await call({ quantity: 2 });
+    expect(await remaining()).toEqual([{ remaining: 2 }]);
+    expect(createMultiAccountBuzzTransaction.mock.calls.at(-1)![0].details).toEqual({
+      quantity: 2,
+      pricePerUse: PRICE_PER_USE,
+    });
   });
 
   // The one path where the buyer is genuinely out of pocket. Retried, and it

@@ -2,6 +2,7 @@ import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import {
   confirmMinorHashAutoFlag,
+  moderatorSetMinorSinceTextScanFlag,
   revertMinorHashAutoFlag,
 } from '~/server/services/minor-hash.service';
 import { MINOR_FLAG_SNAPSHOT_KEY, setModelMinor } from '~/server/services/model.service';
@@ -111,7 +112,8 @@ async function rule({
       keptMinor = report.keptMinor === 1;
       if (report.rolledBack !== 1 && !keptMinor)
         throw throwBadRequestError('The flag could not be lifted. Reload and try again.');
-    } else
+    } else if (await moderatorSetMinorSinceTextScanFlag(modelId)) keptMinor = true;
+    else
       await setModelMinor({
         id: modelId,
         minor: false,

@@ -2056,22 +2056,14 @@ func BuildInfiniteImages(rows []RawImage, hy *Hydrated, viewer Viewer, now time.
 		if r := byID[img.ID]; r != nil {
 			availability, item = r.Availability, r.Collection
 		}
-		// `includeBaseModel`: the detected and the uploader-asserted resources' version ids, in cached
-		// order, and getBaseModelFromResources (as image.service.ts imports it, from
+		// `includeBaseModel`: getBaseModelFromResources (as image.service.ts imports it, from
 		// src/server/redis/caches.ts: the first Checkpoint's raw baseModel, else null; an image with no
-		// entry null too). Without it, `[]`, `[]` and undefined.
+		// entry null too). Without it, undefined. buildImage has set the resources' version ids.
 		var baseModel any = superjson.Undefined{}
-		resourced := hy != nil && hy.Resources != nil
-		versionIDs := map[string][]any{"modelVersionIds": {}, "modelVersionIdsManual": {}}
-		if resourced {
+		if hy != nil && hy.Resources != nil {
 			baseModel = nil
 			checkpoint := false
 			for _, res := range hy.Resources[img.ID] {
-				key := "modelVersionIdsManual"
-				if res.Detected {
-					key = "modelVersionIds"
-				}
-				versionIDs[key] = append(versionIDs[key], int64(res.ModelVersionID))
 				if !checkpoint && res.ModelType == "Checkpoint" {
 					// `resources.find(Checkpoint)?.baseModel ?? null`: the first one only.
 					checkpoint, baseModel = true, res.BaseModel
@@ -2096,10 +2088,6 @@ func BuildInfiniteImages(rows []RawImage, hy *Hydrated, viewer Viewer, now time.
 				wire = append(wire, superjson.Field{Key: "meta", Val: meta})
 			case "user":
 				wire = append(wire, superjson.Field{Key: "baseModel", Val: baseModel})
-			case "modelVersionIds", "modelVersionIdsManual":
-				if resourced {
-					f.Val = versionIDs[f.Key]
-				}
 			}
 			wire = append(wire, f)
 			if item != nil && f.Key == "restricted" {

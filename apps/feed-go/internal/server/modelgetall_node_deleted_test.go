@@ -26,7 +26,7 @@ func modelsRequest() *http.Request {
 
 // The replayed routes, as a literal: a route added or removed must be named here.
 func TestServeParityEndpointsWithoutModelGetAll(t *testing.T) {
-	want := []string{"as-posts", "infinite", "v1-models", "v1-images"}
+	want := []string{"as-posts", "infinite", "v1-models", "v1-images", "remix-gallery-visibility"}
 	if !reflect.DeepEqual(ParityEndpoints, want) {
 		t.Fatalf("ParityEndpoints = %v, want %v", ParityEndpoints, want)
 	}
@@ -78,8 +78,10 @@ func TestServeParityNeverReplaysModelGetAll(t *testing.T) {
 func TestServeParitySeriesWithoutModelGetAll(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := NewMetrics(reg)
-	if n := testutil.CollectAndCount(m.ServeParity); n != len(ParityEndpoints)*len(ServeParityOutcomes) {
-		t.Fatalf("feed_go_serve_parity_total has %d series, want %d", n, len(ParityEndpoints)*len(ServeParityOutcomes))
+	// 5 replayed routes x 10 outcomes, less node_not_found on the 4 that are not
+	// remix-gallery-visibility.
+	if n := testutil.CollectAndCount(m.ServeParity); n != 5*10-4 {
+		t.Fatalf("feed_go_serve_parity_total has %d series, want 46", n)
 	}
 	mfs, err := reg.Gather()
 	if err != nil {
@@ -104,8 +106,9 @@ func TestServeParitySeriesWithoutModelGetAll(t *testing.T) {
 			}
 		}
 	}
-	if infinite != len(ServeParityOutcomes) {
-		t.Fatalf("control: %d infinite serve-parity series, want %d", infinite, len(ServeParityOutcomes))
+	// Every outcome but node_not_found (remix-gallery-visibility's alone).
+	if infinite != len(ServeParityOutcomes)-1 {
+		t.Fatalf("control: %d infinite serve-parity series, want %d", infinite, len(ServeParityOutcomes)-1)
 	}
 	// Nor a serve-parity comparison series (source="serve-parity" of feed_go_shadow_compare_total).
 	for _, r := range []string{"match", "fields", "order", "membership", "match_empty"} {

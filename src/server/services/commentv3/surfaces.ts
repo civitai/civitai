@@ -174,7 +174,7 @@ async function assertArticleCommentsVisible(articleId: number, ctx: CommentReadC
   // `edgeCacheIt` on a commentv3 read would rewrite ctx.cache after this and undo it.
   if (ctx.cache)
     Object.assign(ctx.cache, { skip: true, canCache: false, edgeTTL: 0, browserTTL: 0 });
-  if (ctx.user?.isModerator || article.userId === ctx.user?.id) return;
+  if (actsAsModerator(ctx) || article.userId === ctx.user?.id) return;
   // Follows the article availability rule for comments: owner and moderators only, no share link.
   if (published) throw throwNotFoundError('Article not found');
   const shared = await getArticleByShareToken({
@@ -367,7 +367,7 @@ export const commentSurfaces: Record<CommentEntityType, CommentSurface> = {
   // which also keeps the platform mirror); here only moderators reach them, to moderate.
   featurePage: {
     assertVisible: async (_id, ctx) => {
-      if (!ctx.user?.isModerator) throw throwNotFoundError('No comments on featurePage');
+      if (!actsAsModerator(ctx)) throw throwNotFoundError('No comments on featurePage');
     },
     assertWritable: async () => {
       throw throwBadRequestError('Feature page comments are written from the feature page.');

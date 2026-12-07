@@ -369,7 +369,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, []string{"table", "reason"}),
 		ServeParity: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_serve_parity_total",
-			Help: "Serve-side parity replays (a served answer re-asked of the Node app after the response), by outcome: compared, dropped_queue, skipped_bulkhead, skipped_credential, skipped_closing, upstream_error, upstream_status, timeout, bad_body.",
+			Help: "Serve-side parity replays (a served answer re-asked of the Node app after the response), by outcome: compared, dropped_queue, skipped_bulkhead, skipped_credential, skipped_closing, upstream_error, upstream_status, timeout, bad_body, node_not_found (remix-gallery-visibility: Node answered NOT_FOUND where Go served).",
 		}, []string{EndpointLabel, "outcome"}),
 		ShadowResponseViewer: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_shadow_response_viewer_total",

@@ -1053,8 +1053,9 @@ type computed struct {
 	// when absent is also set, and falls back on every other one (v1models_serve.go).
 	notFound bool
 	// absent: a notFound answer the public route may write as Node's 404 (v1models.Answer.Absent:
-	// FEED_GO_V1_MODELS_ANSWER_NOT_FOUND on, no statement row, the lag flag clean). Recorded as outcome
-	// not_found (OutcomeNotFound).
+	// FEED_GO_V1_MODELS_ANSWER_NOT_FOUND on, and no statement row with the lag flag clean, or a dropped
+	// row with FEED_GO_V1_MODELS_ID_ANSWER_ROWS_DROPPED on). Recorded as outcome not_found
+	// (OutcomeNotFound).
 	absent bool
 	// notFoundWhy: v1models.Answer.NotFoundWhy, the `v1-models-not-found` hand-back's logged detail.
 	notFoundWhy string

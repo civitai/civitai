@@ -82,7 +82,7 @@ vi.mock('~/server/services/challenge.service', () => ({
   },
 }));
 
-const { searchSemanticChallenges } = await import(
+const { searchSemanticChallenges, challengeTextQueryLevel } = await import(
   '~/server/services/semantic-challenge-search.service'
 );
 
@@ -96,9 +96,11 @@ const run = (
     cap,
     correctedQuery,
     guard,
+    asModerator = true,
   }: {
     input?: Record<string, unknown>;
     user?: SessionUser;
+    asModerator?: boolean;
     isGreen?: boolean;
     cap?: number;
     correctedQuery?: string;
@@ -111,6 +113,7 @@ const run = (
     return { ids: ranked.slice(offset, offset + limit), correctedQuery, guard };
   };
   const result = searchSemanticChallenges({
+    asModerator,
     input: {
       query: 'neon cities',
       browsingLevel: 31,
@@ -312,6 +315,23 @@ describe('searchSemanticChallenges', () => {
     const { result, filters } = run([1], { user: { id: 1, isModerator: true } as SessionUser });
     expect((await result).items).toEqual([]);
     expect(filters).toHaveLength(0);
+  });
+
+  it('judges a moderator without the moderator view (a scoped key) as anyone', async () => {
+    h.includesInappropriate.mockReturnValue('minor');
+    const mod = { id: 1, isModerator: true } as SessionUser;
+    const { result, filters } = run([1], { user: mod, asModerator: false });
+    expect((await result).items.map((c) => c.id)).toEqual([1]);
+    expect(filters).toHaveLength(1);
+  });
+
+  it("the feed's text query judges a moderator without the moderator view as anyone", async () => {
+    h.includesInappropriate.mockReturnValue('minor');
+    const mod = { id: 1, isModerator: true } as SessionUser;
+    const level = (asModerator: boolean) =>
+      challengeTextQueryLevel({ query: 'neon cities', level: 31, user: mod, asModerator });
+    expect(await level(true)).toBe('refuse');
+    expect(await level(false)).toMatchObject({ narrowed: true });
   });
 
   it('a refused spelling correction returns nothing', async () => {

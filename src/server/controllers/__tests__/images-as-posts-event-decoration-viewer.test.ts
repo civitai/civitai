@@ -123,6 +123,30 @@ describe('getImagesAsPostsInfiniteHandler on a narrow-scope key', () => {
 });
 
 /**
+ * The post card's auto-detected and manually-added resource icons read each image's
+ * modelVersionIds/modelVersionIdsManual, which getAllImages fills only with includeBaseModel.
+ */
+describe('getImagesAsPostsInfiniteHandler resource icons', () => {
+  it.each([false, true])(
+    'asks every fetch of a version gallery for image resources (index feed: %s)',
+    async (imageIndexFeed) => {
+      await getImagesAsPostsInfiniteHandler({
+        input,
+        ctx: { user: undefined, features: { imageIndexFeed }, req: { headers: {} } } as never,
+      });
+      const calls = fetches.mock.calls.map(
+        (c) => (c as unknown as [{ postIds?: number[]; includeBaseModel?: boolean }])[0]
+      );
+      expect(calls.some((c) => c.postIds?.includes(100))).toBe(true);
+      expect(calls.some((c) => c.postIds?.includes(200))).toBe(true);
+      expect(calls.some((c) => !c.postIds)).toBe(true);
+      for (const call of calls)
+        expect(call.includeBaseModel, `fetch for postIds ${call.postIds ?? '(page)'}`).toBe(true);
+    }
+  );
+});
+
+/**
  * Naming the viewer is safe only while this route caches nothing per URL: `edgeCacheIt` sets an
  * edge TTL even for a signed-in caller, which would serve one viewer's preview hats to everyone.
  * Drop the viewer before adding a cache here.
