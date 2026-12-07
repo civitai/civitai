@@ -851,6 +851,16 @@ describe('comments on a shared draft', () => {
     ).resolves.toBeUndefined();
   });
 
+  it("hides an unpublished article's comments from a moderator's scoped key", async () => {
+    status(ArticleStatus.Unpublished);
+    const scopedModerator = {
+      ...as(MODERATOR, { cookie: false, isModerator: true }),
+      apiKeyId: 9,
+      tokenScope: 1n,
+    };
+    await expect(gate(scopedModerator)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
   it('follows the article availability rule for comments: owner and moderator, no link', async () => {
     // Answers availability only when the gate selects it.
     dbMock.dbRead.article.findUnique.mockImplementation((async ({

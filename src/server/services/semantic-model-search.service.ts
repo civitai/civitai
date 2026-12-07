@@ -16,6 +16,7 @@ import {
   semanticQueryRefusal,
   type QueryStage,
   type QueryTracker,
+  searchViewer,
 } from '~/server/services/semantic-query-guard';
 import {
   auditedTextCandidates,
@@ -51,7 +52,8 @@ const dayEnd = (day?: string) => (day ? `${day}T23:59:59.999Z` : undefined);
 
 export async function searchSemanticModels({
   input,
-  user,
+  user: sessionUser,
+  asModerator,
   queryOptions,
   track,
   onViewerDependent,
@@ -59,6 +61,8 @@ export async function searchSemanticModels({
 }: {
   input: SemanticModelSearchInput;
   user?: SessionUser;
+  /** `actsAsModerator(ctx)`: the moderator view comes from the credential, not the account's role. */
+  asModerator: boolean;
   /** The models feed's own read options (`modelFeedQueryOptions`), so hydration is the feed's query. */
   queryOptions: FeedQueryOptions;
   track?: QueryTracker;
@@ -66,6 +70,7 @@ export async function searchSemanticModels({
   onViewerDependent?: () => void;
   candidateSource?: CandidateSource;
 }) {
+  const user = searchViewer(sessionUser, asModerator);
   const none = {
     items: [] as HydratedModel[],
     nextCursor: undefined,

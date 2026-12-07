@@ -125,6 +125,7 @@ const run = (
   correctedQuery?: string
 ) =>
   searchSemanticModels({
+    asModerator: true,
     input: input(over),
     user,
     queryOptions: OPTIONS,
@@ -197,6 +198,7 @@ describe('hydration through the models feed', () => {
     h.isPrivate = true;
     const onViewerDependent = vi.fn();
     await searchSemanticModels({
+      asModerator: true,
       input: input(),
       user: VIEWER,
       queryOptions: OPTIONS,
@@ -251,6 +253,7 @@ describe('name and keyword matches', () => {
   it('rank a model whose text holds every query word ahead of closer meanings', async () => {
     h.visible = new Set([1, 2, 3, 9]);
     const result = await searchSemanticModels({
+      asModerator: true,
       input: input({ query: 'civetai' }),
       user: VIEWER,
       queryOptions: OPTIONS,
@@ -275,6 +278,7 @@ describe('name and keyword matches', () => {
       [5, { name: 'Lucyon Style v2', thumbsUpCount: 10, downloadCount: 900 }],
     ]);
     const result = await searchSemanticModels({
+      asModerator: true,
       input: input({ query: 'Lucyon Style' }),
       user: VIEWER,
       queryOptions: OPTIONS,
@@ -294,6 +298,7 @@ describe('name and keyword matches', () => {
       [4, { name: 'Kuro', thumbsUpCount: 0, downloadCount: 0 }],
     ]);
     const result = await searchSemanticModels({
+      asModerator: true,
       input: input({ query: 'kuro' }),
       user: VIEWER,
       queryOptions: OPTIONS,
@@ -310,6 +315,7 @@ describe('name and keyword matches', () => {
       [3, { name: 'Kuro', thumbsUpCount: 0, downloadCount: 0 }],
     ]);
     const result = await searchSemanticModels({
+      asModerator: true,
       input: input({ query: '\u201ckuro\u201d' }),
       user: VIEWER,
       queryOptions: OPTIONS,
@@ -327,6 +333,7 @@ describe('name and keyword matches', () => {
       [3, { name: 'Syrup Village Scenery', thumbsUpCount: 0, downloadCount: 0 }],
     ]);
     const result = await searchSemanticModels({
+      asModerator: true,
       input: input({ query: 'Syrup Village' }),
       user: VIEWER,
       queryOptions: OPTIONS,
@@ -354,6 +361,7 @@ describe('name and keyword matches', () => {
       downloadCount: 0,
     });
     const result = await searchSemanticModels({
+      asModerator: true,
       input: input({ query: 'wai', limit: 5 }),
       user: VIEWER,
       queryOptions: OPTIONS,
@@ -373,6 +381,7 @@ describe('name and keyword matches', () => {
     const ids = Array.from({ length: 250 }, (_, i) => i + 1);
     h.visible = new Set(ids);
     const result = await searchSemanticModels({
+      asModerator: true,
       input: input({ query: 'wia' }),
       user: VIEWER,
       queryOptions: OPTIONS,
@@ -388,6 +397,7 @@ describe('name and keyword matches', () => {
     h.visible = new Set([1, 2, 3]);
     dbMock.dbRead.$queryRaw.mockRejectedValue(new Error('replica timeout'));
     const result = await searchSemanticModels({
+      asModerator: true,
       input: input({ query: 'wai' }),
       user: VIEWER,
       queryOptions: OPTIONS,
@@ -451,6 +461,7 @@ describe('the query audit', () => {
   it('searched as typed, asks the index for the text with its spelling correction off', async () => {
     const queries: unknown[] = [];
     await searchSemanticModels({
+      asModerator: true,
       input: input({ query: 'Shikata nee', spellcheck: false }),
       user: VIEWER,
       queryOptions: OPTIONS,
@@ -474,6 +485,23 @@ describe('the query audit', () => {
   it('searches the safe levels for a minor-meaning query from a non-moderator', async () => {
     h.includesInappropriate.mockReturnValue('minor');
     await run([], { browsingLevel: PG | PG13 | R });
+    expect(sent[0].gate.nsfwLevels).toEqual([PG, PG13]);
+  });
+
+  it('judges a moderator without the moderator view (a scoped key) as anyone', async () => {
+    h.includesInappropriate.mockReturnValue('minor');
+    const MOD = { id: 501, isModerator: true } as SessionUser;
+    const asMod = (asModerator: boolean) =>
+      searchSemanticModels({
+        asModerator,
+        input: input({ browsingLevel: PG | PG13 | R }),
+        user: MOD,
+        queryOptions: OPTIONS,
+        candidateSource: ranking([]),
+      });
+    await asMod(true);
+    expect(sent).toHaveLength(0);
+    await asMod(false);
     expect(sent[0].gate.nsfwLevels).toEqual([PG, PG13]);
   });
 });
@@ -586,6 +614,7 @@ describeSemanticAuditContract({
   run: ({ source, user, cursor }) => {
     h.visible = new Set([1, 2]);
     return searchSemanticModels({
+      asModerator: true,
       input: input({ cursor }),
       user,
       queryOptions: OPTIONS,

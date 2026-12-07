@@ -148,7 +148,7 @@ const search = (ids: number[], browsingLevel = 1, user?: SessionUser) =>
   searchSemanticArticles({
     input: { query: 'guide', browsingLevel, limit: 10 },
     user,
-    asModerator: false,
+    asModerator: true,
     candidateSource: ranking(ids),
   });
 
@@ -203,7 +203,7 @@ describe('semantic article search refinements', () => {
   const refined = (input: { usernames?: string[]; tagNames?: string[] }) =>
     searchSemanticArticles({
       input: { query: 'guide', browsingLevel: 1, limit: 10, ...input },
-      asModerator: false,
+      asModerator: true,
       candidateSource: ranking([10]),
     });
 
@@ -232,7 +232,7 @@ describe("the articles feed's filters", () => {
     searchSemanticArticles({
       input: { query: 'guide', browsingLevel: 1, limit: 10, ...input },
       user: { id: 5, isModerator: false } as SessionUser,
-      asModerator: false,
+      asModerator: true,
       candidateSource: ranking([10, 11]),
     });
 
@@ -340,7 +340,7 @@ describe("the articles feed's filters", () => {
     lists({ engaged: [10] });
     await searchSemanticArticles({
       input: { query: 'guide', browsingLevel: 1, limit: 10, favorites: true, hidden: true },
-      asModerator: false,
+      asModerator: true,
       candidateSource: ranking([10]),
     });
     expect(dbMock.dbRead.articleEngagement.findMany).not.toHaveBeenCalled();
@@ -383,7 +383,7 @@ describe('semantic article search: the query audit and the browsing level', () =
         ...(over.spellcheck === false && { spellcheck: false }),
       },
       user: 'user' in over ? over.user : VIEWER,
-      asModerator: false,
+      asModerator: true,
       track,
       candidateSource: ranking([10], over.correctedQuery),
     }).then((result) => ({ result, track }));
@@ -400,6 +400,18 @@ describe('semantic article search: the query audit and the browsing level', () =
       refusedBy: 'minor',
     });
     expect(sent).toHaveLength(0);
+  });
+
+  it('judges a moderator without the moderator view (a scoped key) as anyone', async () => {
+    h.includesInappropriate.mockReturnValue('minor');
+    const result = await searchSemanticArticles({
+      input: { query: 'guide', browsingLevel: 31, limit: 10 },
+      user: MOD,
+      asModerator: false,
+      candidateSource: ranking([10]),
+    });
+    expect(result.items.map((a) => a.id)).toEqual([10]);
+    expect(sent).toHaveLength(1);
   });
 
   it('searches a minor query for a non-moderator instead of refusing it, and records it', async () => {
@@ -557,7 +569,7 @@ describe('semantic article search: the query audit and the browsing level', () =
     await searchSemanticArticles({
       input: { query: 'Shikata nee', browsingLevel: 1, limit: 10, spellcheck: false },
       user: VIEWER,
-      asModerator: false,
+      asModerator: true,
       candidateSource: async ({ query }) => {
         queries.push(query);
         return { ids: [] };
@@ -624,7 +636,7 @@ describeSemanticAuditContract({
     searchSemanticArticles({
       input: { query: 'guide', browsingLevel: 1, limit: 10, cursor },
       user,
-      asModerator: false,
+      asModerator: true,
       candidateSource: source,
     }),
   ids: [10, 20],

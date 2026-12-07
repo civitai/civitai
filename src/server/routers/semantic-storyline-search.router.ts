@@ -1,3 +1,4 @@
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { usageLimits } from '~/shared/constants/usage-limits';
 import { timeSemanticSearch } from '~/server/metrics/semantic-search.metrics';
 import { rateLimit } from '~/server/middleware.trpc';
@@ -21,6 +22,7 @@ export const semanticStorylineSearchRouter = router({
       const result = await searchSemanticStorylines({
         input: { ...input, browsingLevel: storylineReaderLevel(ctx, input.browsingLevel) },
         user: ctx.user,
+        asModerator: actsAsModerator(ctx),
         track: ctx.track,
       });
       const latencyMs = Date.now() - started;

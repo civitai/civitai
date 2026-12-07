@@ -1,3 +1,4 @@
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { usageLimits } from '~/shared/constants/usage-limits';
 import { timeSemanticSearch } from '~/server/metrics/semantic-search.metrics';
 import { rateLimit } from '~/server/middleware.trpc';
@@ -20,6 +21,7 @@ export const semanticComicSearchRouter = router({
       const result = await searchSemanticComics({
         input,
         user: ctx.user,
+        asModerator: actsAsModerator(ctx),
         browsingLevelCap: requestDomainBrowsingLevelCap(ctx),
         track: ctx.track,
       });

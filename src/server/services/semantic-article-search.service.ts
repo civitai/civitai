@@ -19,6 +19,7 @@ import {
   queryVerdictLevel,
   refusedTextCandidates,
   resolveSemanticBrowsingLevel,
+  searchViewer,
 } from '~/server/services/semantic-query-guard';
 import { resolveBrowsingSettingsAddons } from '~/shared/constants/browsing-settings-addons';
 import {
@@ -100,7 +101,7 @@ const searchServiceCandidates = searchServiceSource('articles', {
 
 export async function searchSemanticArticles({
   input,
-  user,
+  user: sessionUser,
   asModerator,
   track,
   candidateSource = searchServiceCandidates,
@@ -112,6 +113,7 @@ export async function searchSemanticArticles({
   track?: QueryTracker;
   candidateSource?: CandidateSource;
 }) {
+  const user = searchViewer(sessionUser, asModerator);
   const none = {
     items: [] as HydratedArticle[],
     nextCursor: undefined,
@@ -242,7 +244,7 @@ export async function searchSemanticArticles({
         hidden: input.hidden,
         collectionId: input.collectionId,
       }),
-      sessionUser: user,
+      sessionUser,
       asModerator,
       include: ['cosmetics'],
     });

@@ -96,6 +96,10 @@ describe('visibility', () => {
     await expect(
       commentSurface('featurePage').assertVisible?.(1, moderator)
     ).resolves.toBeUndefined();
+    const scopedModerator = { user: { id: 9, isModerator: true }, apiKeyId: 9, tokenScope: 1n };
+    await expect(
+      commentSurface('featurePage').assertVisible?.(1, scopedModerator as never)
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 });
 
