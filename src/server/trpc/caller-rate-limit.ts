@@ -51,9 +51,9 @@ export const IMAGE_DETAIL_PROCEDURES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Sized from 7 days of production traffic (see the PR that added this): well above the heaviest
- * signed-in users, well below a script. The account limit is twice the caller limit, so a second
- * key or a key beside a session cannot double an account's budget.
+ * Each caller limit sits well above the heaviest signed-in users and well below a script; the
+ * sizing data is in civitai#11904. The account limit is twice the caller limit, so a second key
+ * or a key beside a session cannot double an account's budget.
  */
 export const CALLER_RATE_LIMITS: Record<
   CallerLimitGroup,
@@ -212,26 +212,103 @@ export type CallerLimitVerdict = { limited: false } | { limited: true; retryAfte
  * Counts one call against every counter, reports the ones it took over their limit, and answers
  * whether any did. Never throws: a store failure answers not limited.
  */
-/** RED-FIRST STUB: counts nothing. Replaced by the implementation in the next commit. */
-export async function countCallerCall(args: {
+export async function countCallerCall({
+  subject,
+  path,
+  mode,
+  nowMs = Date.now(),
+  deadlineMs,
+}: {
   subject: CallerSubject;
   path: string;
   mode: Exclude<CallerRateLimitMode, 'off'>;
   nowMs?: number;
   deadlineMs?: number;
 }): Promise<CallerLimitVerdict> {
-  void args;
-  void [countTrpcCallerLimited, boundedClusterCall, redis];
-  void [rateLimitMetaFor, throwRateLimited, ENFORCE_DEADLINE_MS, COUNTER_TTL_SLACK_SECONDS];
-  return { limited: false };
+  try {
+    const counters = callerLimitCounters(subject, path, nowMs);
+    const reply: unknown = await boundedClusterCall(
+      'trpc-caller-rate-limit',
+      () =>
+        redis.eval(CALLER_LIMIT_SCRIPT, {
+          keys: counters.map((c) => c.key) as never,
+          arguments: counters.map((c) => String(c.windowSeconds + COUNTER_TTL_SLACK_SECONDS)),
+        }),
+      deadlineMs === undefined ? {} : { deadlineMs }
+    );
+    if (!Array.isArray(reply) || reply.length !== counters.length) return { limited: false };
+    const nowSec = Math.floor(nowMs / 1000);
+    let retryAfterSeconds = 0;
+    counters.forEach((counter, i) => {
+      const count = Number(reply[i]);
+      if (!Number.isFinite(count) || count <= counter.max) return;
+      // The first call over is the one that logs, so a script logs once per window, not per call.
+      const crossed = count === counter.max + 1;
+      reportOver(subject, counter, path, mode, crossed);
+      retryAfterSeconds = Math.max(retryAfterSeconds, Math.max(1, counter.windowEndsAt - nowSec));
+    });
+    return retryAfterSeconds > 0 ? { limited: true, retryAfterSeconds } : { limited: false };
+  } catch {
+    return { limited: false };
+  }
 }
 
-/** RED-FIRST STUB: never counts, never refuses. */
-export async function runCallerRateLimit<T>(args: {
+function reportOver(
+  subject: CallerSubject,
+  counter: CallerLimitCounter,
+  path: string,
+  mode: Exclude<CallerRateLimitMode, 'off'>,
+  crossed: boolean
+) {
+  countTrpcCallerLimited(
+    { group: counter.group, caller: subject.kind, scope: counter.scope, mode },
+    crossed
+  );
+  if (!crossed) return;
+  try {
+    // Ids only: never the key, a token, an email or an address.
+    void logToAxiom({
+      name: 'trpc-caller-rate-limit',
+      type: 'warning',
+      mode,
+      group: counter.group,
+      scope: counter.scope,
+      callerKind: subject.kind,
+      limit: counter.max,
+      windowSeconds: counter.windowSeconds,
+      path,
+      userId: subject.userId,
+      apiKeyId: subject.apiKeyId ?? null,
+      apiKeyType: subject.apiKeyType ?? null,
+      oauthClientId: subject.oauthClientId ?? null,
+    });
+  } catch {
+    // logging never fails a request
+  }
+}
+
+/** The middleware body. `next` runs unless an enforced limit refuses the call. */
+export async function runCallerRateLimit<T>({
+  ctx,
+  path,
+  next,
+}: {
   ctx: CallerContext;
   path: string;
   next: () => Promise<T>;
 }): Promise<T> {
-  void [isDev, isTest, isPreview];
-  return args.next();
+  if (isDev || isTest || isPreview) return next();
+  const subject = callerLimitSubject(ctx);
+  if (!subject) return next();
+  const mode = callerRateLimitMode();
+  if (mode === 'off') return next();
+  if (mode === 'log') {
+    // Off the request path: the call never waits on the store.
+    void countCallerCall({ subject, path, mode });
+    return next();
+  }
+  const verdict = await countCallerCall({ subject, path, mode, deadlineMs: ENFORCE_DEADLINE_MS });
+  if (verdict.limited)
+    throwRateLimited(rateLimitMetaFor(verdict.retryAfterSeconds), CALLER_RATE_LIMIT_MESSAGE);
+  return next();
 }

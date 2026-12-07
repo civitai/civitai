@@ -331,6 +331,16 @@ describe('a call over a limit, enforced', () => {
     expect(countTrpcCallerLimited).not.toHaveBeenCalled();
   });
 
+  it('a store that does not answer admits the call within the enforce deadline', async () => {
+    evalMock.mockImplementation(() => new Promise(() => undefined));
+    const started = performance.now();
+    const { next, error } = await refusal(keyCtx, 'image.get');
+    expect(error).toBe('answered');
+    expect(next).toHaveBeenCalledTimes(1);
+    // The enforce deadline is 250 ms; the default cache-call deadline is a second.
+    expect(performance.now() - started).toBeLessThan(900);
+  });
+
   it('a store failure admits the call', async () => {
     evalMock.mockRejectedValue(new Error('cluster down'));
     const { next, error } = await refusal(keyCtx, 'image.get');
