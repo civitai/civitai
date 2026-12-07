@@ -184,6 +184,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   process.env.V3_LAB_ENABLED = 'true';
+  process.env.V3_LAB_URL_SOURCES = 'true';
   process.env.V3_LAB_HEADS_JSON = HEADS_JSON;
   applyGrants({});
   await mainPg.exec(
@@ -448,6 +449,19 @@ describe('runLab', () => {
     arrange();
     expect(await run([1])).toMatchObject({ ok: false, reason });
     expect(h.submits).toHaveLength(0);
+  });
+
+  // Decision (Mod Lead ruling): links stay off, refused by the server and not only hidden, until the
+  // orchestrator embeds bytes we send. Do not relax this to a UI-only switch.
+  it('refuses a run with a link while links are off, reserving and sending nothing', async () => {
+    delete process.env.V3_LAB_URL_SOURCES;
+    expect(await run([1, 'https://img.example.org/a.png'])).toMatchObject({
+      ok: false,
+      reason: 'links-disabled',
+    });
+    expect(h.submits).toHaveLength(0);
+    expect((await labPg.query('SELECT 1 FROM v3_lab_run')).rows).toHaveLength(0);
+    expect(await run([1])).toMatchObject({ ok: true });
   });
 
   it.each(['NO_ID', 'THROW', 'REQUEST_TIMEOUT'] as const)(

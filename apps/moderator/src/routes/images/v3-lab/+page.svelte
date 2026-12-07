@@ -140,7 +140,7 @@
 
   {#if data.enabled && data.canBrowse && data.stopped === false && live}
     <form method="POST" action="?/run" class="rounded-xl border border-dark-4 bg-dark-6 p-5" use:enhance={runAndKeep}>
-      <Label for="ids">Civitai image links, image ids or https image links</Label>
+      <Label for="ids">Civitai image links or image ids{data.linksEnabled ? ', or https image links' : ''}</Label>
       <Textarea id="ids" name="ids" rows={2} placeholder="123, https://civitai.com/images/456" class="mt-1" />
       <Button type="submit" class="mt-3" disabled={submitting}>
         {submitting ? 'Scoring…' : 'Score'}

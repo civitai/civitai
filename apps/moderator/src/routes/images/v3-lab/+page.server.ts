@@ -6,7 +6,13 @@ import { parseForm, parseQueryKeys } from '$lib/server/query';
 import { getAgreement, getBrowseOptions, getDaily } from '$lib/server/v3-lab/browse';
 import { loadLabHeads } from '$lib/server/v3-lab/head';
 import { labDb, resetBreaker, trippedRuns } from '$lib/server/v3-lab/runs';
-import { labEnabled, labHeadViews, runLab, type LabRefusal } from '$lib/server/v3-lab/service';
+import {
+  labEnabled,
+  labHeadViews,
+  labLinksEnabled,
+  runLab,
+  type LabRefusal,
+} from '$lib/server/v3-lab/service';
 import {
   V3_LAB_LIMITS,
   V3_LAB_RUN,
@@ -60,6 +66,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
     tripped: admin ? tripped : null,
     canReset: admin,
     enabled: labEnabled(),
+    linksEnabled: labLinksEnabled(),
     canBrowse,
     limits: V3_LAB_LIMITS,
     options,
@@ -80,6 +87,8 @@ const runIdsSchema = z.object({
 
 const REFUSAL: Record<LabRefusal, string> = {
   disabled: 'The Lab is turned off.',
+  'links-disabled':
+    'Links to images outside Civitai are turned off. Paste Civitai image links or ids.',
   'orchestrator-not-configured': 'The orchestrator is not configured for this app.',
   'head-not-configured': 'No live V3 head is configured for this app.',
   breaker: 'The Lab is stopped after a submit with an unknown outcome. An admin must reset it.',

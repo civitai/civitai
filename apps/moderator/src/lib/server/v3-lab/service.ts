@@ -40,9 +40,13 @@ const TERMINAL = new Set(['succeeded', 'failed', 'expired', 'canceled']);
 
 /** 🔴 Off unless set to exactly `true`: every run is a paid orchestrator job. */
 export const labEnabled = () => env.V3_LAB_ENABLED === 'true';
+/** 🔴 Off unless exactly `true`. The orchestrator re-fetches a link outside our fetch guard, so links
+ *  stay off until it embeds bytes we send; turning this on needs the Mod Lead's GO. */
+export const labLinksEnabled = () => env.V3_LAB_URL_SOURCES === 'true';
 
 export type LabRefusal =
   | 'disabled'
+  | 'links-disabled'
   | 'orchestrator-not-configured'
   | 'head-not-configured'
   | ReserveRefusal;
@@ -114,6 +118,8 @@ export async function runLab(
   sources: LabSource[]
 ): Promise<RunLabResult> {
   if (!labEnabled()) return { ok: false, reason: 'disabled' };
+  if (!labLinksEnabled() && sources.some((s) => s.kind === 'url'))
+    return { ok: false, reason: 'links-disabled' };
   if (!isOrchestratorConfigured()) return { ok: false, reason: 'orchestrator-not-configured' };
   const heads = loadLabHeads();
   const live = heads.filter((h) => h.status === 'live');
