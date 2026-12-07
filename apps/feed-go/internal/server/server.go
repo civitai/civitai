@@ -1076,6 +1076,11 @@ type computed struct {
 	absent bool
 	// notFoundWhy: v1models.Answer.NotFoundWhy, the `v1-models-not-found` hand-back's logged detail.
 	notFoundWhy string
+	// trainingDataOmitted: a public model answer with every Training Data file left out on a rules
+	// drift (v1models.Answer.TrainingDataOmitted, FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT). Recorded
+	// as outcome training_data_omitted (OutcomeTrainingDataOmitted), never served, and never replayed
+	// for parity (ParitySkippedTrainingDataOmitted).
+	trainingDataOmitted bool
 	// headers are a REST answer's response headers (v1models.ResponseHeaders): what the public route
 	// writes and what the shadow compares. nil for the tRPC answers and for /api/v1/images.
 	headers []v1models.Header

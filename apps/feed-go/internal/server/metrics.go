@@ -802,8 +802,10 @@ var ShadowResultValues = []string{"match", "match_empty", "match_cached", "field
 // (OutcomeFixedAnswer) is, the same way, a fixed Node response written here without computing an
 // answer: one the request alone decides (a 405, a CORS preflight, a 401, a paging 429, a refused feed
 // cursor's 400; fixed_answer.go), and on site search the profanity refusal's 422, whose verdict also
-// reads the moderators' lists (writeSearchRefusal).
-var RequestOutcomes = []string{"served", "served_empty", "served_cached", "fallback", "error", OutcomeRegionBlocked, OutcomeFeedUnavailable, OutcomeNotFound, OutcomeFixedAnswer}
+// reads the moderators' lists (writeSearchRefusal). training_data_omitted (OutcomeTrainingDataOmitted)
+// is a public model answer written here with every Training Data file left out on a rules drift: an
+// answer, but not one counted as served, since it is not Node's while Node lists one of those files.
+var RequestOutcomes = []string{"served", "served_empty", "served_cached", "fallback", "error", OutcomeRegionBlocked, OutcomeFeedUnavailable, OutcomeNotFound, OutcomeFixedAnswer, OutcomeTrainingDataOmitted}
 
 // computeFallbackReasons are the fallback reasons every compute can end in, whatever its endpoint
 // (Server.within: a panic, a gone client, the budget), so feed_go_fallback_total is seeded with them
@@ -1019,6 +1021,8 @@ func outcomeReachable(endpoint, mode, outcome string) bool {
 		return mode == "serve" && endpoint == EndpointInfinite
 	case OutcomeNotFound:
 		return mode == "serve" && endpoint == EndpointV1ModelsID
+	case OutcomeTrainingDataOmitted:
+		return mode == "serve" && (endpoint == EndpointV1Models || endpoint == EndpointV1ModelsID)
 	case OutcomeFixedAnswer:
 		// Every public route (site search's is the profanity refusal, FEED_GO_SEARCH_SERVE_PROFANITY).
 		return mode == "serve"
