@@ -56,14 +56,17 @@ describe('image upscale with RelayVSR', () => {
     return result.data as { targetDimensions: unknown[]; annotations: unknown[] };
   };
 
-  it('excludes a source over 2048x2048 pixels, which the orchestrator refuses for RelayVSR', () => {
-    expect(parse(RELAYVSR_VERSION, 2048, 2048).targetDimensions[0]).not.toBeNull();
+  it('keeps a source over 2048x2048 pixels and flags that Remacri upscales it', () => {
+    expect(parse(RELAYVSR_VERSION, 2048, 2048).annotations[0]).toMatchObject({ color: 'green' });
     const over = parse(RELAYVSR_VERSION, 2049, 2048);
-    expect(over.targetDimensions).toEqual([null]);
-    expect(over.annotations[0]).toMatchObject({ label: 'Excluded', color: 'red' });
+    expect(over.targetDimensions[0]).not.toBeNull();
+    expect(over.annotations[0]).toMatchObject({
+      color: 'yellow',
+      tooltip: expect.stringMatching(/Remacri/),
+    });
   });
 
-  it('keeps that source for other upscalers', () => {
-    expect(parse(REMACRI_VERSION, 2049, 2048).targetDimensions[0]).not.toBeNull();
+  it('flags nothing for other upscalers', () => {
+    expect(parse(REMACRI_VERSION, 2049, 2048).annotations[0]).toMatchObject({ color: 'green' });
   });
 });

@@ -132,6 +132,7 @@ import { BlocklistType } from '~/server/common/enums';
 import { stripBenignPhrases } from '~/server/services/blocklist.service';
 import { normalizeText } from '~/utils/normalize-text';
 import {
+  DEFAULT_UPSCALER_AIR,
   ecosystemByKey,
   RELAYVSR_UPSCALER,
   RELAYVSR_UPSCALER_MODEL,
@@ -999,18 +1000,17 @@ export function createImageUpscaleSteps(
     if (!image?.url) {
       throw throwBadRequestError(`Invalid image data at index ${i}`);
     }
-    if (isRelayVsr && exceedsRelayVsrSource(image)) {
-      throw throwBadRequestError(
-        `Image ${i + 1} is too large for RelayVSR: pick another upscaler or a smaller image`
-      );
-    }
 
     const step: ImageUpscalerStepTemplateWritable = {
       $type: 'imageUpscaler',
       input: removeEmpty({
         engine: 'comfy',
         image: image.url,
-        model: isRelayVsr ? RELAYVSR_UPSCALER_MODEL : upscalerAir,
+        model: !isRelayVsr
+          ? upscalerAir
+          : exceedsRelayVsrSource(image)
+          ? DEFAULT_UPSCALER_AIR
+          : RELAYVSR_UPSCALER_MODEL,
         scale: dims.effectiveMultiplier,
         outputFormat: data.outputFormat,
       }),

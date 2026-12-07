@@ -225,16 +225,14 @@ export const imageUpscale = defineGraph<GenerationCtx>()
       } satisfies UpscaleSelectionMeta,
     };
   })
-  .computed('targetDimensions', ({ images, upscaleSelection, upscaler }) => {
+  .computed('targetDimensions', ({ images, upscaleSelection }) => {
     const batch = images ?? [];
     const selection = upscaleSelection;
     if (!selection || batch.length === 0) return [];
-    const isRelayVsr = upscaler?.id === RELAYVSR_UPSCALER.versionId;
 
     return batch.map(
       (image): { width: number; height: number; effectiveMultiplier: number } | null => {
         if (!image.width || !image.height) return null;
-        if (isRelayVsr && exceedsRelayVsrSource(image)) return null;
 
         if (selection.type === 'resolution') {
           const maxDim = Math.max(image.width, image.height);
@@ -263,16 +261,9 @@ export const imageUpscale = defineGraph<GenerationCtx>()
     if (!selection || batch.length === 0) return [];
     const isRelayVsr = upscaler?.id === RELAYVSR_UPSCALER.versionId;
 
-    return batch.map((image) => {
+    const annotate = (image: { width?: number; height?: number }): ImageAnnotation => {
       if (!image.width || !image.height) {
         return { label: 'No dims', color: 'red' as const, tooltip: 'Missing dimensions' };
-      }
-      if (isRelayVsr && exceedsRelayVsrSource(image)) {
-        return {
-          label: 'Excluded',
-          color: 'red' as const,
-          tooltip: 'Too large for RelayVSR (over 2048x2048 pixels)',
-        };
       }
 
       if (selection.type === 'resolution') {
@@ -311,5 +302,22 @@ export const imageUpscale = defineGraph<GenerationCtx>()
         };
       }
       return { label: `x${effective}`, color: 'green' as const };
+    };
+
+    return batch.map((image) => {
+      const annotation = annotate(image);
+      if (!isRelayVsr || !exceedsRelayVsrSource(image) || annotation.color === 'red') {
+        return annotation;
+      }
+      return {
+        label: annotation.label,
+        color: 'yellow' as const,
+        tooltip: [
+          annotation.tooltip,
+          'Over 2048x2048 pixels, too large for RelayVSR: upscaled with Remacri',
+        ]
+          .filter(Boolean)
+          .join('. '),
+      };
     });
   });

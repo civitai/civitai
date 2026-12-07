@@ -93,16 +93,13 @@ describe('RelayVSR is the default image upscaler', () => {
     });
   });
 
-  it('standalone: refuses a RelayVSR source over 2048x2048 pixels, which the orchestrator rejects', () => {
+  it('standalone: falls back to Remacri for a RelayVSR source over 2048x2048 pixels', () => {
     expect(standaloneUpscalerInput(RELAYVSR_VERSION, { width: 2048, height: 2048 })).toMatchObject({
       model: 'relayvsr',
     });
-    expect(() => standaloneUpscalerInput(RELAYVSR_VERSION, { width: 2049, height: 2048 })).toThrow(
-      /too large for RelayVSR/
-    );
-    expect(
-      standaloneUpscalerInput(OFFICIAL_REMACRI_VERSION, { width: 2049, height: 2048 })
-    ).toMatchObject({ model: OFFICIAL_REMACRI_AIR });
+    expect(standaloneUpscalerInput(RELAYVSR_VERSION, { width: 2049, height: 2048 })).toMatchObject({
+      model: OFFICIAL_REMACRI_AIR,
+    });
   });
 
   it('SD hires fix upscales with RelayVSR', async () => {
