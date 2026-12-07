@@ -2,8 +2,8 @@ import { afterEach, describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
 import { installTrpcWire, renderWithTrpcWire } from '../../../../test/trpcWireHarness';
 import { TreeFarmCelebrationBoard } from '~/components/Events/TreeFarm/TreeFarmCelebrationBoard';
-import { TreeFarmCheerBoard } from '~/components/Events/TreeFarm/TreeFarmCheerBoard';
 import {
+  TreeFarmCheerBoard,
   TreeFarmFullBoards,
   TreeFarmLeaderboardPreview,
 } from '~/components/Events/TreeFarm/TreeFarmLeaderboardPreview';
@@ -63,23 +63,28 @@ describe('the Celebration board', () => {
   // A product decision for the Tree Farm launch (civitai/civitai#11740), not a default: the
   // competitive part is optional. Change it only with the event owner's say-so. The board stays
   // hidden, and is not even fetched, until the viewer opts in themselves.
-  test('stays hidden until you opt in, shows everyone, and hides again when you opt out', async () => {
+  //
+  // The 12/07 design pass: the page is only the opt-in card until you join, then the hero with
+  // the showcase picker and the board, with no opt-out (that lives on the event page).
+  test('is only the opt-in card until you opt in, then the picker and everyone, with no opt-out', async () => {
     await renderBoard(false);
-    await expect.element(page.getByTestId('cheer-locked')).toBeVisible();
+    await expect.element(page.getByText('Want a spot on the celebration board?')).toBeVisible();
     expect(page.getByText('snowmaker').all()).toHaveLength(0);
+    expect(page.getByTestId('showcase-hat-button').all()).toHaveLength(0);
     expect(wire?.callsTo('treeFarm.getRoster')).toHaveLength(0);
+    expect(page.getByRole('heading', { level: 1 }).all()).toHaveLength(1);
 
-    await page.getByRole('switch', { name: 'Show me on the Celebration board' }).click();
+    await page.getByRole('switch', { name: 'Show me the celebration board' }).click();
     await expect.element(page.getByText('snowmaker')).toBeVisible();
     await expect.element(page.getByText(VIEWER.username)).toBeVisible();
     await expect.element(page.getByText('2 players', { exact: true })).toBeVisible();
+    await expect.element(page.getByTestId('showcase-hat-button')).toBeVisible();
     expect(
       wire?.callsTo('treeFarm.setRosterOptIn').map((c) => (c.input as { optIn: boolean }).optIn)
     ).toEqual([true]);
-
-    await page.getByRole('switch', { name: 'Show me on the Celebration board' }).click();
-    await expect.element(page.getByTestId('cheer-locked')).toBeVisible();
-    expect(page.getByText('snowmaker').all()).toHaveLength(0);
+    expect(page.getByRole('switch').all()).toHaveLength(0);
+    // The title moves into the hero: once, not twice.
+    expect(page.getByRole('heading', { level: 1 }).all()).toHaveLength(1);
   });
 
   // Each page is an offset into a board that can rebuild between fetches, so a player can come
@@ -105,13 +110,13 @@ describe('the Celebration board', () => {
     expect(page.getByText('snowmaker').all()).toHaveLength(1);
   });
 
-  test('shows the locked prompt and an enabled switch when the opt-in status cannot be read', async () => {
+  test('shows the opt-in card and an enabled switch when the opt-in status cannot be read', async () => {
     // getMyRosterOptIn is left unscripted, so the wire answers it with a 500.
     wire = installTrpcWire({ 'treeFarm.getRoster': () => roster });
     mounted = await renderWithTrpcWire(<TreeFarmCheerBoard />, { viewer: VIEWER, flags: {} });
-    await expect.element(page.getByTestId('cheer-locked')).toBeVisible();
+    await expect.element(page.getByText('Want a spot on the celebration board?')).toBeVisible();
     await expect
-      .element(page.getByRole('switch', { name: 'Show me on the Celebration board' }))
+      .element(page.getByRole('switch', { name: 'Show me the celebration board' }))
       .toBeEnabled();
   });
 
@@ -151,6 +156,8 @@ describe('the event page celebration board', () => {
     await page.getByRole('switch', { name: 'Show me the celebration board' }).click();
     await expect.element(page.getByText('snowmaker')).toBeVisible();
     await expect.element(page.getByRole('link', { name: 'View all' })).toBeVisible();
+    await expect.element(page.getByTestId('showcase-hat-button')).toBeVisible();
+    await expect.element(page.getByText("You're in.", { exact: true })).toBeVisible();
 
     await page.getByRole('switch', { name: 'Show me the celebration board' }).click();
     await expect.element(page.getByText('Want a spot on the celebration board?')).toBeVisible();
