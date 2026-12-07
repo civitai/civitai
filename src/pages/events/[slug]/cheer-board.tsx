@@ -1,5 +1,5 @@
 import { Button, Container } from '@mantine/core';
-import { TreeFarmCheerBoard } from '~/components/Events/TreeFarm/TreeFarmCheerBoard';
+import { TreeFarmCheerBoard } from '~/components/Events/TreeFarm/TreeFarmLeaderboardPreview';
 import { TreeFarmGate } from '~/components/Events/TreeFarm/TreeFarmGate';
 import { TREE_FARM_EVENT } from '~/components/Events/TreeFarm/tree-farm.types';
 import { Meta } from '~/components/Meta/Meta';

@@ -22,6 +22,7 @@ import { botAccountDetection } from '~/server/jobs/bot-account-detection';
 import { linkedAccountReview } from '~/server/jobs/linked-account-review';
 import { relabelBuildBatchJob } from '~/server/jobs/relabel-build-batch';
 import { caseTickJob } from '~/server/jobs/case-tick';
+import { v3LabHashPurgeJob } from '~/server/jobs/v3-lab-hash-purge';
 import { feedbackHqSyncJob } from '~/server/jobs/feedback-hq-sync';
 import { pushSubscriptionCleanupJob } from '~/server/jobs/push-subscription-cleanup';
 import { reactionWithdrawalDetection } from '~/server/jobs/reaction-withdrawal-detection';
@@ -358,6 +359,7 @@ export const jobs: Job[] = [
   linkedAccountReview,
   relabelBuildBatchJob,
   caseTickJob,
+  v3LabHashPurgeJob,
   feedbackHqSyncJob,
   reactionWithdrawalDetection,
   bluePaidAccessDetection,

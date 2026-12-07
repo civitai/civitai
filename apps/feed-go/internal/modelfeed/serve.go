@@ -136,6 +136,9 @@ type Deps struct {
 	// ObservePersonalLead, when set, counts each PersonalLeadMissCases case Config.ServePersonalLeadFailed
 	// answers (feed_go_personal_lead_miss_total).
 	ObservePersonalLead func(miss string)
+	// ObservePersonalLeadCompute, when set, times each page 1 lead compute by its
+	// PersonalLeadComputeOutcomes outcome (feed_go_personal_lead_compute_seconds).
+	ObservePersonalLeadCompute func(outcome string, took time.Duration)
 	// Primary is the primary database (Node's dbWrite), read only by a creator name (`username ||
 	// user`) the replica has no user for (FEED_GO_GETALL_SERVE_USERNAME_MISS sets it): a user there is
 	// the creator filter, none getModelsRaw's 404 (userNotFound, written by the server behind the same
@@ -1772,6 +1775,12 @@ func stringPtr(p *string) any {
 func (d *Deps) observePersonalLead(miss string) {
 	if d.ObservePersonalLead != nil {
 		d.ObservePersonalLead(miss)
+	}
+}
+
+func (d *Deps) observePersonalLeadCompute(outcome string, took time.Duration) {
+	if d.ObservePersonalLeadCompute != nil {
+		d.ObservePersonalLeadCompute(outcome, took)
 	}
 }
 

@@ -1187,7 +1187,7 @@ describe('Pick of four', () => {
           engine: 'comfy',
           image: takes[2],
           scale: 2,
-          model: expect.stringMatching(/@3432055$/),
+          model: 'relayvsr',
         }),
       }),
     ]);

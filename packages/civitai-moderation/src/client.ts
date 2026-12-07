@@ -20,6 +20,7 @@ import {
   imageTagModerateInput,
   imageTagModerateResponse,
   relabelBuildBatchInput,
+  v3LabHashPurgeInput,
   type AbuseReportInput,
   type FeedbackTriageInput,
   type ImageModerateInput,
@@ -143,6 +144,9 @@ export function createModeratorClient(config: ModeratorClientConfig = {}) {
       call(MOD_ACTION.casePartyAction, casePartyActionInput.parse(input), {
         timeoutMs: CASE_TIMEOUT_MS,
       }),
+    /** Clear the V3 Lab's kept upload hashes past their year. */
+    v3LabHashPurge: (): Promise<unknown> =>
+      call(MOD_ACTION.v3LabHashPurge, v3LabHashPurgeInput.parse({})),
     /** Evaluate every open case's clocks and alert on the thresholds crossed. */
     caseTick: (): Promise<unknown> =>
       call(MOD_ACTION.caseTick, caseTickInput.parse({}), { timeoutMs: 2 * 60_000 }),

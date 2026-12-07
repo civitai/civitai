@@ -113,6 +113,13 @@ type Config struct {
 	// getModelsWithVersions with that 404, dropped rows included (golden
 	// detail-not-found-no-published-version).
 	IDAnswerRowsDropped bool
+	// TrainingDataDriftOmit is FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT (default off): on a public
+	// request whose fallback the route answers with the hand-back-off 503 (DetailRequest.HandBackOff,
+	// ListRequest.HandBackOff), a body with a Training Data candidate whose rules nothing vouches for
+	// (`v1-models-training-data-drift`) is answered with every Training Data file left out instead
+	// (omitTrainingData; Answer.TrainingDataOmitted). Off, or on a route that hands back to the Node
+	// app, it still falls back.
+	TrainingDataDriftOmit bool
 	// ServeAllowCommercialUse is FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE (default off): a list
 	// request with `allowCommercialUse` is computed (getModelsRaw's `m."allowCommercialUse" && ARRAY[…]`
 	// clause) instead of falling back (`v1-models-allowCommercialUse`) on a

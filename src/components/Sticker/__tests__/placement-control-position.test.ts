@@ -126,3 +126,16 @@ describe('placementControlPosition', () => {
     expect(position).toEqual({ left: 0, top: 0 });
   });
 });
+
+describe('placementControlPosition with a bottom reserve (a video control strip)', () => {
+  // Centre 0.93 * 986 = 917; below = 917 + 40 + 14 = 971, which ends at 993 > 986 - 64.
+  it('flips above a sticker whose controls would land on the reserved strip', () => {
+    const position = at(0.5, 0.93, { bottomReserve: 64 });
+    expect(position!.top + CONTROL.height).toBeLessThanOrEqual(BOX.height - 64);
+  });
+
+  it('keeps the controls off the strip when neither side fits, and changes nothing without one', () => {
+    expect(at(0.5, 0.93, { bottomReserve: 5000 })!.top).toBe(0);
+    expect(at(0.5, 0.5, { bottomReserve: 0 })).toEqual(at(0.5, 0.5));
+  });
+});

@@ -59,6 +59,8 @@ const caseViewSchema = z.object({
   receivedAt: z.string(),
   items: z.array(z.object({ url: z.string(), state: z.string() })),
   actions: z.array(z.object({ id: z.string(), label: z.string(), fields: z.array(fieldSchema) })),
+  // Nullish: the moderator app may be a release behind.
+  decided: z.object({ decision: z.string(), at: z.string() }).nullish(),
 });
 export type CaseView = z.infer<typeof caseViewSchema>;
 
