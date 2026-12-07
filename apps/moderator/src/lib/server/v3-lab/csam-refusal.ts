@@ -12,6 +12,19 @@ import { holdsCsamReview } from '../held-media';
 const INT4_MAX = 2_147_483_647;
 
 /**
+ * The CSAM legs of the refusal for the "Image" row aliased `i`: in CSAM review or blocked as CSAM,
+ * listed on a CsamReport, sharing its stored file with a held row or a CSAM-review moderator delete,
+ * or `withheld` (the moderator-withheld rule). The first three are each a subset of that rule, kept so
+ * a regression there still refuses (Mod Lead ruling, defence in depth). May be NULL for a clean row.
+ */
+export function csamLegsSql(withheld: string): string {
+  return `(${heldItemImageSql('i')}
+      OR (i.id)::text IN (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL})
+      OR ${sharedFileHeldImageSql('i')}
+      OR ${withheld})`;
+}
+
+/**
  * 🔴 The ids the Lab will not show to `user`: an image in CSAM review or blocked as CSAM, one listed on
  * a CsamReport, one whose stored file is held through another row, one the moderator views withhold,
  * or one whose owner is deleted (a deleted owner's image is never served). The CSAM legs are
@@ -27,10 +40,7 @@ export async function csamRefused(user: RoleUser, imageIds: number[]): Promise<S
   // The CSAM review grant lifts the CSAM legs only, never the deleted-owner one.
   const csam = holdsCsamReview(user)
     ? 'false'
-    : `(${heldItemImageSql('i')}
-      OR (i.id)::text IN (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL})
-      OR ${sharedFileHeldImageSql('i')}
-      OR ${moderatorWithheldSql('i', { csamReview: false })})`;
+    : csamLegsSql(moderatorWithheldSql('i', { csamReview: false }));
   const { rows } = await sql<{ id: number }>`
     SELECT i.id FROM "Image" i
     WHERE i.id = ANY(${ids}::int[]) AND NOT COALESCE(

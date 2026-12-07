@@ -133,6 +133,7 @@ const RATING = { name: 'rating', question: 'v3.rating', status: 'live', role: 'n
 const HEADS_JSON = JSON.stringify([RATING]);
 
 const { runLab } = await import('../v3-lab/service');
+const { csamLegsSql } = await import('../v3-lab/csam-refusal');
 const { purgeExpiredUploadHashes, labDb } = await import('../v3-lab/runs');
 const { applyGrants } = await import('../access');
 const { parseSources, shadowLabel } = await import('$lib/v3-lab');
@@ -519,23 +520,33 @@ describe('runLab', () => {
 });
 
 describe('the CSAM refusal (P4)', () => {
+  // Decision (Mod Lead): one row per withheld leg, the hash block inside on-row, and the deleted owner,
+  // each fixture caught by that one alone, so turning it off turns its row red (on-row also the hash
+  // block's). Do not swap a fixture for one another leg also catches: the row would pass with it gone.
   it.each([
     [
-      'blocked as CSAM in its comma list',
-      `UPDATE "Image" SET "blockedFor" = 'tos, csam' WHERE id = 1`,
-    ],
-    ['listed on a CsamReport', `INSERT INTO "CsamReport" (images) VALUES ('[{"id": 1}]')`],
-    [
-      'sharing its stored file with a row in CSAM review',
-      `INSERT INTO "Image" (id, url, "needsReview") VALUES (9, 'key-1.png', 'csam')`,
+      'withheld on its own row (a CSAM vote)',
+      `INSERT INTO "ScanLabelItem" VALUES (50, 1); INSERT INTO "ScanLabelVote" VALUES (50, 'csam-realistic')`,
     ],
     [
-      'sharing its stored file with one a moderator deleted into CSAM review',
-      `INSERT INTO "ImageCdnModeratorDelete" (url, "imageId") VALUES ('key-1.png', 9)`,
+      'withheld through a url sibling (a CSAM vote on another row on its url)',
+      `INSERT INTO "Image" (id, url) VALUES (9, 'key-1.png');
+       INSERT INTO "ScanLabelItem" VALUES (50, 9); INSERT INTO "ScanLabelVote" VALUES (50, 'csam-realistic')`,
     ],
-    // Only the moderator-withheld leg reads a CSAM hash block.
     [
-      'withheld from the moderator views',
+      'withheld through a CsamReport (its pHash is on a listed image at another url)',
+      `UPDATE "Image" SET "pHash" = 77 WHERE id = 1;
+       INSERT INTO "Image" (id, url, "pHash") VALUES (9, 'key-9.png', 77);
+       INSERT INTO "CsamReport" (images) VALUES ('[{"id": 9}]')`,
+    ],
+    [
+      // Unreachable in production (a delete is recorded only once its row is gone); any reachable
+      // held url is also a shared-file hold. Kept to pin the leg's wiring.
+      'withheld through a held url (a CSAM-review delete recorded against its own id)',
+      `INSERT INTO "ImageCdnModeratorDelete" (url, "imageId") VALUES ('key-1.png', 1)`,
+    ],
+    [
+      'withheld by a CSAM hash block',
       `UPDATE "Image" SET "pHash" = 42 WHERE id = 1; INSERT INTO "BlockedImage" VALUES (42, 'CSAM')`,
     ],
     [
@@ -551,6 +562,36 @@ describe('the CSAM refusal (P4)', () => {
     });
     expect(h.submits).toHaveLength(1);
   });
+
+  // Decision (Mod Lead), defence in depth: the Lab's own legs each repeat a part of the withheld rule,
+  // and stay so that a regression in that shared rule still refuses these. Do not delete them from
+  // csamLegsSql as redundant; this test is what fails if they go.
+  it.each([
+    ['in CSAM review', `UPDATE "Image" SET "needsReview" = 'csam' WHERE id = 1`],
+    [
+      'blocked as CSAM in its comma list',
+      `UPDATE "Image" SET "blockedFor" = 'tos, csam' WHERE id = 1`,
+    ],
+    ['listed on a CsamReport', `INSERT INTO "CsamReport" (images) VALUES ('[{"id": 1}]')`],
+    [
+      'sharing its stored file with a row in CSAM review',
+      `INSERT INTO "Image" (id, url, "needsReview") VALUES (9, 'key-1.png', 'csam')`,
+    ],
+    [
+      'sharing its stored file with one a moderator deleted into CSAM review',
+      `INSERT INTO "ImageCdnModeratorDelete" (url, "imageId") VALUES ('key-1.png', 9)`,
+    ],
+  ])(
+    'refuses an image %s on the Lab legs alone, with the withheld rule off',
+    async (_, arrange) => {
+      await mainPg.exec(arrange);
+      const { rows } = await mainPg.query<{ id: number }>(
+        `SELECT id FROM "Image" i WHERE ${csamLegsSql('false')} ORDER BY id`
+      );
+      expect(rows.map((r) => r.id)).toContain(1);
+      expect(rows.map((r) => r.id)).not.toContain(2);
+    }
+  );
 
   // Decision (Mod Lead): the CSAM review grant lifts the CSAM legs only. A deleted owner's image is
   // never served, to anyone.
