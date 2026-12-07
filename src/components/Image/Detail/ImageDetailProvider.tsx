@@ -1,6 +1,6 @@
 import produce from 'immer';
 import { useRouter } from 'next/router';
-import { createContext, Fragment, useContext, useMemo, useRef, useState } from 'react';
+import { createContext, Fragment, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { useBrowserRouter } from '~/components/BrowserRouter/BrowserRouterProvider';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
@@ -64,6 +64,8 @@ type ImageDetailState = {
   /** A link to the comments as a whole (`?comments=1`): the detail opens on its Discussion. */
   comments: boolean;
 };
+
+const MAX_PAGES_TO_FIND_SONG = 10;
 
 const ImageDetailContext = createContext<ImageDetailState | null>(null);
 export const useImageDetailContext = () => {
@@ -175,12 +177,23 @@ export function ImageDetailProvider({
     browsingLevel,
   };
   const {
+    data: creatorSongPages,
     images: creatorSongs = [],
     fetchNextPage: fetchNextSongs,
     hasNextPage: hasNextSong,
     isFetchingNextPage: isFetchingNextSongs,
   } = useQueryImages(songFilters, { enabled: !!songCreatorId });
   const songsLoaded = !!songCreatorId && creatorSongs.some((x) => x.id === imageId);
+  // An older song is further down the list: page on to it, but not through a whole catalogue for a
+  // song the list never holds (one hidden from it), which stays on its own.
+  const findingSong =
+    !!songCreatorId &&
+    !songsLoaded &&
+    !!hasNextSong &&
+    (creatorSongPages?.pages.length ?? 0) < MAX_PAGES_TO_FIND_SONG;
+  useEffect(() => {
+    if (findingSong && !isFetchingNextSongs) fetchNextSongs();
+  }, [findingSong, isFetchingNextSongs, fetchNextSongs, creatorSongPages?.pages.length]);
   const baseImages = songsLoaded ? creatorSongs : feedImages;
 
   // Seeded from a feed card, `images` is a fixed window the feed handed us — only

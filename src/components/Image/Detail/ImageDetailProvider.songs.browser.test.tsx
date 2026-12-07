@@ -1,6 +1,7 @@
 // A song's detail opened with no feed behind it (a reload of a song opened from a user's music
 // tab: the URL is `/images/<id>`) steps through the creator's songs; an image or video doesn't.
 import Router from 'next/router';
+import { useState } from 'react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type * as TrpcModule from '~/utils/trpc';
@@ -30,8 +31,10 @@ const state = vi.hoisted(() => ({
   type: 'audio' as 'image' | 'video' | 'audio',
   music: true,
   feedInputs: [] as { input: Record<string, unknown>; enabled?: boolean }[],
+  // The creator's songs, page by page, newest first.
+  pages: [[301, 302, 303]] as number[][],
+  pagesFetched: 0,
 }));
-const CREATOR_SONGS = [301, 302, 303];
 
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcModule>()),
@@ -47,20 +50,26 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
       useInfiniteQuery: (input: Record<string, unknown>, options?: { enabled?: boolean }) => {
         state.feedInputs.push({ input, enabled: options?.enabled });
         const enabled = options?.enabled !== false;
+        // A hook in a hook: the stub runs in the provider's render, so paging re-renders it.
+        const [loaded, setLoaded] = useState(1);
         return {
           data: enabled
             ? {
-                pages: [
-                  { items: CREATOR_SONGS.map((id) => media(id, 'audio')), nextCursor: undefined },
-                ],
+                pages: state.pages.slice(0, loaded).map((ids) => ({
+                  items: ids.map((id) => media(id, 'audio')),
+                  nextCursor: undefined,
+                })),
               }
             : undefined,
           isLoading: false,
           isInitialLoading: false,
           isFetching: false,
-          hasNextPage: false,
+          hasNextPage: enabled && loaded < state.pages.length,
           isFetchingNextPage: false,
-          fetchNextPage: vi.fn(),
+          fetchNextPage: () => {
+            state.pagesFetched++;
+            setLoaded((n) => n + 1);
+          },
           refetch: vi.fn(),
         };
       },
@@ -131,6 +140,8 @@ beforeEach(() => {
   state.type = 'audio';
   state.music = true;
   state.feedInputs = [];
+  state.pages = [[301, 302, 303]];
+  state.pagesFetched = 0;
 });
 
 describe('a detail with no feed behind it', () => {
@@ -140,6 +151,26 @@ describe('a detail with no feed behind it', () => {
     await expect.element(page.getByTestId('current')).toHaveTextContent('302');
     const asked = state.feedInputs.filter((f) => f.enabled !== false).map((f) => f.input);
     expect(asked.at(-1)).toMatchObject({ userId: CREATOR, types: ['audio'], sort: 'Newest' });
+  });
+
+  test("a song past the first page of its creator's songs pages on until it is found", async () => {
+    state.pages = [
+      [301, 302, 303],
+      [304, 305],
+      [306, 307],
+    ];
+    await renderReloaded(305);
+    await expect.element(page.getByTestId('items')).toHaveTextContent('301,302,303,304,305');
+    await expect.element(page.getByTestId('current')).toHaveTextContent('305');
+    expect(state.pagesFetched).toBe(1);
+  });
+
+  test("a song not among its creator's songs stops paging after a bounded number of pages", async () => {
+    state.pages = Array.from({ length: 30 }, (_, i) => [1000 + i]);
+    await renderReloaded(302);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(state.pagesFetched).toBeLessThan(30);
+    await expect.element(page.getByTestId('items')).toHaveTextContent(/^302$/);
   });
 
   test.each(['image', 'video'] as const)(
