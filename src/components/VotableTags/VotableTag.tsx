@@ -39,6 +39,7 @@ import { useToggleHiddenPreferences } from '~/hooks/hidden-preferences';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { getTagFeedHref } from '~/components/VotableTags/tagFeedHref';
+import { useImageSidebarEvent } from '~/components/Image/DetailV2/ImageSidebarEvents';
 import classes from './VotableTag.module.scss';
 
 type VotableTagProps = VotableTagConnectorInput & {
@@ -101,6 +102,7 @@ export function VotableTag({
   mediaType,
 }: VotableTagProps) {
   const currentUser = useCurrentUser();
+  const sendSidebarEvent = useImageSidebarEvent();
   const clickedRef = useRef(false);
   const key = getKey({ entityType, entityId, name });
   const vote = useVotableTagStore(useCallback((state) => state.votes[key] ?? initialVote, [key])); //eslint-disable-line
@@ -242,6 +244,8 @@ export function VotableTag({
           component={Link}
           href={getTagFeedHref(tagId, mediaType)}
           data-activity="tag-click:image"
+          // A tag still being voted in has id 0.
+          onClick={() => sendSidebarEvent('tags', 'click', tagId > 0 ? { targetId: tagId } : {})}
           title={!isVoting ? `Score: ${score}` : undefined}
           style={{ zIndex: 10 }}
           inherit

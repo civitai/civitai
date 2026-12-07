@@ -1158,15 +1158,53 @@ export const trackFeedSchema = z.object({
 });
 export type TrackFeedInput = z.infer<typeof trackFeedSchema>;
 
+export const IMAGE_SIDEBAR_CARDS = [
+  'tags',
+  'post',
+  'howMade',
+  'explore',
+  'discussion',
+  'generationData',
+  'process',
+  'remixGallery',
+] as const;
+export type ImageSidebarCard = (typeof IMAGE_SIDEBAR_CARDS)[number];
+export const IMAGE_SIDEBAR_ACTIONS = [
+  'open',
+  'close',
+  'tab',
+  'copyAll',
+  'expandTags',
+  'click',
+] as const;
+export type ImageSidebarAction = (typeof IMAGE_SIDEBAR_ACTIONS)[number];
+
+// A reader's interaction with a card of the image detail sidebar. userId is never taken from here:
+// the server stamps it from the session.
+export const trackImageSidebarSchema = z.object({
+  imageId: z.number().int().positive().max(PG_INT4_MAX),
+  card: z.enum(IMAGE_SIDEBAR_CARDS),
+  action: z.enum(IMAGE_SIDEBAR_ACTIONS),
+  tab: z
+    .string()
+    .max(32)
+    .regex(/^[a-zA-Z0-9-]+$/)
+    .optional(),
+  // The tag or image clicked.
+  targetId: z.number().int().positive().max(PG_INT4_MAX).optional(),
+});
+export type TrackImageSidebarInput = z.infer<typeof trackImageSidebarSchema>;
+
 // One coalesced telemetry event in a /api/track/batch payload. `kind` selects the
 // destination. For search, action and impression, `data` is the EXACT existing per-event input
 // of that Tracker method: no field is added, dropped, or reshaped. `feed` has no Tracker method;
-// it goes to the feed events recorder.
+// it goes to the feed events recorder. `imageSidebar` events of one batch become one insert.
 export const trackBatchEventSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('search'), data: trackSearchSchema }),
   z.object({ kind: z.literal('action'), data: trackActionSchema }),
   z.object({ kind: z.literal('impression'), data: trackImpressionSchema }),
   z.object({ kind: z.literal('feed'), data: trackFeedSchema }),
+  z.object({ kind: z.literal('imageSidebar'), data: trackImageSidebarSchema }),
 ]);
 export type TrackBatchEvent = z.infer<typeof trackBatchEventSchema>;
 

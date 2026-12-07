@@ -5,6 +5,7 @@ import { CollapsibleCard } from '~/components/Image/DetailV2/CollapsibleCard';
 import { ImageMeta } from '~/components/Image/DetailV2/ImageMeta';
 import { ImageResources } from '~/components/Image/DetailV2/ImageResources';
 import { GenerationDataSignIn } from '~/components/Image/DetailV2/GenerationDataSignIn';
+import { useImageSidebarEvent } from '~/components/Image/DetailV2/ImageSidebarEvents';
 import { useImageGenerationData } from '~/components/Image/DetailV2/useImageGenerationData';
 import { encodeMetadata } from '~/utils/metadata';
 
@@ -20,6 +21,9 @@ export function ImageGenerationData({
   collapsible?: boolean;
 }) {
   const { data, signInRequired } = useImageGenerationData(imageId);
+  const sendSidebarEvent = useImageSidebarEvent();
+  const handleToggle = (open: boolean) =>
+    sendSidebarEvent('generationData', open ? 'open' : 'close');
 
   if (signInRequired) {
     const signIn = <GenerationDataSignIn />;
@@ -29,6 +33,7 @@ export function ImageGenerationData({
         icon={<IconForms />}
         storageKey="generation-data"
         rounded={rounded}
+        onToggle={handleToggle}
       >
         {signIn}
       </CollapsibleCard>
@@ -57,7 +62,10 @@ export function ImageGenerationData({
           // section away instead of copying (Freshdesk 73048).
           className="flex cursor-pointer items-center gap-1 rounded px-2 py-1.5 text-xs hover:bg-gray-1 dark:hover:bg-dark-5"
           color={color}
-          onClick={copy}
+          onClick={() => {
+            copy();
+            sendSidebarEvent('generationData', 'copyAll');
+          }}
           data-activity="copy:image-meta"
           c="blue.4"
         >
@@ -84,6 +92,7 @@ export function ImageGenerationData({
         actions={copyAll}
         storageKey="generation-data"
         rounded={rounded}
+        onToggle={handleToggle}
       >
         {body}
       </CollapsibleCard>

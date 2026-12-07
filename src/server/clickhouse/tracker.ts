@@ -16,6 +16,7 @@ import type { AddImageRatingInput } from '~/server/schema/games/new-order.schema
 import type {
   ImpressionEntityType,
   ImpressionSurface,
+  TrackImageSidebarInput,
   VIEW_ENTITY_TYPES,
   VIEW_TYPES,
 } from '~/server/schema/track.schema';
@@ -793,6 +794,21 @@ export class Tracker {
       // It also means impressions carry no IP. Anything wanting per-viewer
       // forensics on this data needs a deliberate decision to start collecting it,
       // rather than finding it already there.
+      { skipActorMeta: true }
+    );
+  }
+
+  // One insert per beacon batch, like impressions (migrations/2026-12-07-image-sidebar-interactions.sql).
+  public imageSidebarInteractions(values: TrackImageSidebarInput[]) {
+    return this.trackMany(
+      'imageSidebarInteractions',
+      values.map(({ imageId, card, action, tab, targetId }) => ({
+        imageId,
+        card,
+        action,
+        tab: tab ?? '',
+        targetId: targetId ?? 0,
+      })),
       { skipActorMeta: true }
     );
   }

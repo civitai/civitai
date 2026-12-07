@@ -90,6 +90,7 @@ import {
 import { isImageDetailPoiHidden } from '~/components/Image/DetailV2/image-detail-main-media';
 import { ImageExternalMeta } from '~/components/Image/DetailV2/ImageExternalMeta';
 import { ImageGenerationData } from '~/components/Image/DetailV2/ImageGenerationData';
+import { ImageSidebarEventsProvider } from '~/components/Image/DetailV2/ImageSidebarEvents';
 import { ImagePublishedWithApp } from '~/components/Image/DetailV2/ImagePublishedWithApp';
 import { RemixGalleryCard } from '~/components/RemixGallery/RemixGalleryCard';
 import { ImageProcess } from '~/components/Image/DetailV2/ImageProcess';
@@ -1031,7 +1032,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                           </CollapsibleCard>
                         </>
                       ) : (
-                        <>
+                        <ImageSidebarEventsProvider imageId={image.id}>
                           <VotableTags
                             entityType="image"
                             entityId={image.id}
@@ -1067,7 +1068,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                             userId={currentUser?.id}
                           />
                           <ImageExternalMeta imageId={image.id} />
-                        </>
+                        </ImageSidebarEventsProvider>
                       )}
                     </ClientOnlySection>
                   </div>

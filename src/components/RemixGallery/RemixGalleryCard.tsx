@@ -50,6 +50,7 @@ import { Currency } from '~/shared/utils/prisma/enums';
 import { REMIX_GALLERY_ROW_WIDTH } from '~/shared/utils/remix-gallery';
 import { formatDate } from '~/utils/date-helpers';
 import { trpc } from '~/utils/trpc';
+import { useImageSidebarEvent } from '~/components/Image/DetailV2/ImageSidebarEvents';
 
 // Loaded with the hover, not with the page. The creator card drags in profile
 // cosmetics, live metrics and edge media, and this gallery renders on image
@@ -156,6 +157,7 @@ function GalleryEntryHoverCard({
 export function RemixGalleryCard({ imageId }: { imageId: number }) {
   const features = useFeatureFlags();
   const currentUser = useCurrentUser();
+  const sendSidebarEvent = useImageSidebarEvent();
   const enabled = !!features.remixGallery;
   // Gallery entries are other people's images, so the viewer's own browsing
   // level has to travel with the request. It is also what resolves their
@@ -310,7 +312,11 @@ export function RemixGalleryCard({ imageId }: { imageId: number }) {
             <GalleryEntryHoverCard key={item.placementId} item={item}>
               {/* A wrapper because `AspectRatioImageCard` does not forward a
                   ref, and `HoverCard.Target` needs one on its child. */}
-              <div>
+              <div
+                onClick={() =>
+                  sendSidebarEvent('remixGallery', 'click', { targetId: item.image.id })
+                }
+              >
                 <AspectRatioImageCard
                   aspectRatio="square"
                   image={item.image}

@@ -9,6 +9,7 @@ import { VotableTag } from '~/components/VotableTags/VotableTag';
 import { VotableTagAdd } from '~/components/VotableTags/VotableTagAdd';
 import { VotableTagMature } from '~/components/VotableTags/VotableTagMature';
 import { useVoteForTags } from '~/components/VotableTags/votableTag.utils';
+import { useImageSidebarEvent } from '~/components/Image/DetailV2/ImageSidebarEvents';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import type { TagVotableEntityType, VotableTagModel } from '~/libs/tags';
 import { getIsPublicBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
@@ -41,6 +42,7 @@ export function VotableTags({
   const canAddModerated = (canAdd || _canAddModerated) && !!currentUser?.isModerator;
 
   const handleVote = useVoteForTags({ entityType: type, entityId: id });
+  const sendSidebarEvent = useImageSidebarEvent();
 
   const [showAll, setShowAll] = useLocalStorage({ key: 'showAllTags', defaultValue: false });
   const displayedTags = useMemo(() => {
@@ -151,7 +153,11 @@ export function VotableTags({
         <LegacyActionIcon
           variant="transparent"
           size="sm"
-          onClick={() => setShowAll((prev) => !prev)}
+          aria-label={showAll ? 'Show fewer tags' : 'Show all tags'}
+          onClick={() => {
+            setShowAll((prev) => !prev);
+            sendSidebarEvent('tags', showAll ? 'close' : 'expandTags');
+          }}
         >
           {showAll ? <IconChevronUp strokeWidth={3} /> : <IconChevronDown strokeWidth={3} />}
         </LegacyActionIcon>
