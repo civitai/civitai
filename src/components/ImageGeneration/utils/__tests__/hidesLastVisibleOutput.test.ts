@@ -1,0 +1,87 @@
+import { describe, expect, it } from 'vitest';
+import { hidesLastVisibleOutput } from '~/components/ImageGeneration/utils/hidesLastVisibleOutput';
+
+type Args = Parameters<typeof hidesLastVisibleOutput>[0];
+
+const step = (
+  name: string,
+  outputIds: string[],
+  over: { status?: string; suppressOutput?: boolean; output?: Args['stepMeta'] } = {}
+) =>
+  ({
+    $type: 'imageGen',
+    name,
+    status: over.status ?? 'succeeded',
+    metadata: { suppressOutput: over.suppressOutput, output: over.output },
+    output: outputIds.map((id) => ({ id, type: 'image' })),
+  } as unknown as Args['steps'][number]);
+
+// An intermediate step (Wan 2.2's first pass, a ControlNet preprocess) whose later step failed:
+// the queue shows the intermediate outputs, since they are all the user got.
+const shownIntermediate = () => [
+  step('first', ['a', 'b'], { suppressOutput: true }),
+  step('final', [], { status: 'failed' }),
+];
+
+// Deleting the workflow is permanent on the orchestrator, so only a hide may ever trigger it.
+describe('hidesLastVisibleOutput', () => {
+  it('never deletes on a like of a shown intermediate output', () => {
+    expect(
+      hidesLastVisibleOutput({
+        steps: shownIntermediate(),
+        stepName: 'first',
+        stepMeta: { a: { feedback: 'liked' } },
+        hiddenIds: [],
+      })
+    ).toBe(false);
+  });
+
+  it('never deletes from a cached copy that predates the outputs', () => {
+    expect(
+      hidesLastVisibleOutput({
+        steps: [step('0', [], { status: 'processing' })],
+        stepName: '0',
+        stepMeta: { a: { feedback: 'liked' } },
+        hiddenIds: [],
+      })
+    ).toBe(false);
+    expect(
+      hidesLastVisibleOutput({
+        steps: [step('0', [], { status: 'processing' })],
+        stepName: '0',
+        stepMeta: { a: { hidden: true } },
+        hiddenIds: ['a'],
+      })
+    ).toBe(false);
+  });
+
+  it('keeps the workflow when one of two shown intermediate outputs is deleted', () => {
+    expect(
+      hidesLastVisibleOutput({
+        steps: shownIntermediate(),
+        stepName: 'first',
+        stepMeta: { a: { hidden: true } },
+        hiddenIds: ['a'],
+      })
+    ).toBe(false);
+  });
+
+  it('deletes once every shown output is hidden', () => {
+    expect(
+      hidesLastVisibleOutput({
+        steps: [step('0', ['a', 'b'], { output: { a: { hidden: true } } })],
+        stepName: '0',
+        stepMeta: { a: { hidden: true }, b: { hidden: true } },
+        hiddenIds: ['b'],
+      })
+    ).toBe(true);
+    expect(
+      hidesLastVisibleOutput({
+        steps: shownIntermediate(),
+        stepName: 'first',
+        stepMeta: { a: { hidden: true }, b: { hidden: true } },
+        hiddenIds: ['a', 'b'],
+      })
+    ).toBe(true);
+  });
+});
