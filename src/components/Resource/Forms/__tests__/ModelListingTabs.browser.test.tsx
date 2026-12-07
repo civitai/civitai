@@ -38,8 +38,6 @@ function renderOnGreen(sfwName: string | null) {
 const tab = (site: 'civitai.com' | 'civitai.red') =>
   page.getByRole('tab', { name: new RegExp(site.replace('.', '\\.')) });
 
-// Creators on civitai.com landed on a .com tab with no title field and could not find where to
-// name their model. Without a .com override the title lives only on the .red tab.
 test('on civitai.com a model with no .com override opens on the civitai.red tab', async () => {
   renderOnGreen(null);
   await expect.element(tab('civitai.red')).toHaveAttribute('aria-selected', 'true');
