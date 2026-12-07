@@ -1,28 +1,19 @@
-import { describe, expect, test, vi } from 'vitest';
+import { describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
-import type * as TrpcModule from '~/utils/trpc';
 import { renderWithProviders } from '../../../test/component-setup';
-import { makeTrpcProxy } from '../../../test/trpcProxyStub';
+import { ScriptedTrpcNetwork } from '../../../test/scriptedTrpcNetwork';
+import { Files } from '~/components/Resource/Files';
+import { FilesProvider } from '~/components/Resource/FilesProvider';
 
 /**
  * Manage Files on a trained version whose training data the 30-day job already deleted
  * (`ModelFile.dataPurged`). The row stays as a record, so it is still listed; it must say the
  * data is gone instead of presenting a live file with an editable type and Required switch.
  *
- * Every file here already has an id and no `File`, so the auto-start upload effect has nothing
- * to start: no bytes move and no S3 is touched.
+ * Real tRPC hooks over a network that answers nothing: no procedure is measured, and the file
+ * options fall back to the constants they use until their query resolves. Every file already has
+ * an id and no `File`, so the auto-start upload effect has nothing to start.
  */
-
-// No procedure is measured here, so every one answers with the stub's inert hooks.
-vi.mock('~/utils/trpc', async (importOriginal) => ({
-  ...(await importOriginal<typeof TrpcModule>()),
-  trpc: makeTrpcProxy(),
-}));
-vi.mock('~/hooks/useFileHash', () => ({ useFileHash: () => ({ hashFile: vi.fn() }) }));
-vi.mock('~/components/Resource/official-match', () => ({ resolveOfficialFileHash: vi.fn() }));
-
-import { Files } from '~/components/Resource/Files';
-import { FilesProvider } from '~/components/Resource/FilesProvider';
 
 function trainingDataFile(id: number, dataPurged: boolean) {
   return {
@@ -45,9 +36,11 @@ function renderManageFiles(dataPurged: boolean) {
     files: [trainingDataFile(10, dataPurged)],
   } as unknown as React.ComponentProps<typeof FilesProvider>['version'];
   return renderWithProviders(
-    <FilesProvider model={{ id: 1, type: 'LORA' }} version={version}>
-      <Files />
-    </FilesProvider>
+    <ScriptedTrpcNetwork answer={() => undefined}>
+      <FilesProvider model={{ id: 1, type: 'LORA' }} version={version}>
+        <Files />
+      </FilesProvider>
+    </ScriptedTrpcNetwork>
   );
 }
 
