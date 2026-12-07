@@ -101,3 +101,24 @@ func TestIntegrationPersonalLeadFollows(t *testing.T) {
 		t.Fatalf("%+v, want %+v", got, want)
 	}
 }
+
+// The follow read is newest first and capped at personalLeadFollowsLimit: of 1001 recent follows the
+// oldest is dropped, and a follow before the cutoff never counts.
+func TestIntegrationPersonalLeadFollowsCap(t *testing.T) {
+	pool := integtest.Postgres(t)
+	integtest.Exec(t, pool, `
+		DELETE FROM "UserEngagement" WHERE "userId" BETWEEN 3105900 AND 3105999;
+		INSERT INTO "UserEngagement" ("userId", "targetUserId", type, "createdAt")
+		  SELECT 3105906, 3110000 + g, 'Follow', timestamp '2026-06-01' + g * interval '1 minute' FROM generate_series(1, 1001) g;
+		INSERT INTO "UserEngagement" ("userId", "targetUserId", type, "createdAt") VALUES
+		  (3105906, 3109999, 'Follow', '2026-05-01 00:00:00');
+	`)
+	// 2026-05-15T00:00:00Z.
+	got, err := (&PersonalLeadStore{DB: pool}).Follows(integtest.Ctx(t), 3105906, 1778803200000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != personalLeadFollowsLimit || got[0].UserID != 3111001 || got[len(got)-1].UserID != 3110002 {
+		t.Fatalf("%d rows, first %v last %v; want %d, 3111001 .. 3110002", len(got), got[:1], got[len(got)-1:], personalLeadFollowsLimit)
+	}
+}

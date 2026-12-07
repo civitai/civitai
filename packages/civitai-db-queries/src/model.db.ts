@@ -122,16 +122,22 @@ export async function listRecentlyVersionedModels(
 }
 
 /**
- * The creators a viewer followed after `since`, with when, for the personalised Hot lead's creator
- * arm (older follows no longer feed it). Served by the (userId, targetUserId) primary key: it reads
- * every follow row the user has and filters on createdAt, so the caller bounds it with a timeout.
+ * The creators a viewer followed after `since`, with when, newest first and capped at `limit`, for the
+ * personalised Hot lead's creator arm (older follows no longer feed it; the newest weigh the most). The
+ * (type, userId) index serves it with createdAt as a filter, so a heavy follower's read sorts every
+ * recent follow before the cap applies; the caller also bounds it with a timeout.
  */
-export async function listRecentFollows(db: Kysely<DB>, input: { userId: number; since: Date }) {
+export async function listRecentFollows(
+  db: Kysely<DB>,
+  input: { userId: number; since: Date; limit: number }
+) {
   return db
     .selectFrom('UserEngagement')
     .select(['targetUserId as userId', 'createdAt as followedAt'])
     .where('userId', '=', input.userId)
     .where('type', '=', 'Follow')
     .where('createdAt', '>', input.since)
+    .orderBy('createdAt', 'desc')
+    .limit(input.limit)
     .execute();
 }

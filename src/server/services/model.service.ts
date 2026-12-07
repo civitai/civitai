@@ -9485,6 +9485,9 @@ const PERSONAL_LEAD_FOLLOW_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000;
 // creators only) so the lead is still computed and cached for the hour, rather than timing out and
 // re-running the scan a minute later.
 const PERSONAL_LEAD_FOLLOWS_BUDGET_MS = 100;
+// The newest follows read: a heavy follower has 100k+ within the cap, and only creators with a
+// candidate matter.
+const PERSONAL_LEAD_FOLLOWS_LIMIT = 1000;
 
 export type PersonalLeadCandidate = {
   modelId: number;
@@ -9691,7 +9694,11 @@ const personalLeadSources = {
   listStake: async (userId: number) =>
     listModelStake((await loadKyselyDb()).kyselyRead, { userId, limit: PERSONAL_LEAD_STAKE_LIMIT }),
   listFollows: async (userId: number, since: Date) =>
-    listRecentFollows((await loadKyselyDb()).kyselyRead, { userId, since }),
+    listRecentFollows((await loadKyselyDb()).kyselyRead, {
+      userId,
+      since,
+      limit: PERSONAL_LEAD_FOLLOWS_LIMIT,
+    }),
   getHidden: (userId: number) => getAllHiddenForUser({ userId }),
 };
 

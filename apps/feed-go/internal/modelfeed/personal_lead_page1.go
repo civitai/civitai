@@ -54,6 +54,8 @@ const (
 	// "follows-timeout") so the lead is still computed and cached for personalLeadTTL, rather than timing
 	// out and re-running the scan after personalLeadTimeoutTTL.
 	personalLeadFollowsBudget = 100 * time.Millisecond
+	// personalLeadFollowsLimit is PERSONAL_LEAD_FOLLOWS_LIMIT: the newest follows read.
+	personalLeadFollowsLimit = 1000
 )
 
 // PersonalLeadMissCases are the cases PersonalLeadStore answers with its miss switches on, counted by
@@ -639,7 +641,7 @@ func (s *PersonalLeadStore) Stake(ctx context.Context, userID int) ([]PersonalLe
 
 // sqlLeadFollows is listRecentFollows (packages/civitai-db-queries/src/model.db.ts).
 const sqlLeadFollows = `select "targetUserId" as "userId", "createdAt" as "followedAt" from "UserEngagement" ` +
-	`where "userId" = $1 and "type" = 'Follow' and "createdAt" > $2`
+	`where "userId" = $1 and "type" = 'Follow' and "createdAt" > $2 order by "createdAt" desc limit $3`
 
 // Follows implements PersonalLeadSources: listRecentFollows on the replica, bounded by
 // personalLeadFollowsBudget. Past the budget it answers no follows ("follows-timeout"), as Node does.
@@ -658,7 +660,7 @@ func (s *PersonalLeadStore) Follows(ctx context.Context, userID int, sinceMs int
 }
 
 func (s *PersonalLeadStore) queryFollows(ctx context.Context, userID int, sinceMs int64) ([]PersonalLeadFollow, error) {
-	rows, err := s.DB.Query(ctx, sqlLeadFollows, userID, time.UnixMilli(sinceMs))
+	rows, err := s.DB.Query(ctx, sqlLeadFollows, userID, time.UnixMilli(sinceMs), personalLeadFollowsLimit)
 	if err != nil {
 		return nil, err
 	}

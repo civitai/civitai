@@ -3509,7 +3509,7 @@ Node's whichever are on.
   version new in 14 days, hottest first, at most 5000; kept in process for 60 s as Node's
   `candidatesL1`), then together the viewer's stake (`listModelStake` on the replica: recommended
   reviews and the Favorite and Notify engagements, each capped at 500, Notify newest first, and every
-  Mute), their follows of the last 180 days with when (`listRecentFollows` on the replica, bounded at
+  Mute), their follows of the last 180 days with when (`listRecentFollows` on the replica, the newest 1000, bounded at
   100 ms: past it the pick runs with no follows, counted `follows-timeout`, so the lead is still cached
   for the hour) and their hidden preferences
   (`getAllHiddenForUser`'s hidden models and hidden / blocked / blocked-by users, from

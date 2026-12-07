@@ -423,18 +423,20 @@ describe('listRecentFollows', () => {
       INSERT INTO "UserEngagement" VALUES
         (9, 50, 'Follow', now() - interval '1 day'),
         (9, 51, 'Follow', now() - interval '200 days'),
+        (9, 54, 'Follow', now() - interval '3 days'),
+        (9, 55, 'Follow', now() - interval '2 days'),
         (9, 52, 'Hide', now() - interval '1 day'),
         (8, 53, 'Follow', now() - interval '1 day');
     `);
   });
   afterAll(() => pg.close());
 
-  it('reads the viewer’s follows after the cutoff only', async () => {
-    const rows = await listRecentFollows(
-      pgliteKysely(() => pg),
-      { userId: 9, since: ago(180) }
-    );
-    expect(rows.map((r) => r.userId)).toEqual([50]);
+  it('reads the viewer’s follows after the cutoff, newest first, capped', async () => {
+    const db = pgliteKysely(() => pg);
+    const all = await listRecentFollows(db, { userId: 9, since: ago(180), limit: 10 });
+    expect(all.map((r) => r.userId)).toEqual([50, 55, 54]);
+    const capped = await listRecentFollows(db, { userId: 9, since: ago(180), limit: 2 });
+    expect(capped.map((r) => r.userId)).toEqual([50, 55]);
   });
 });
 
