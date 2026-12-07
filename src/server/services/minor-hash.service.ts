@@ -801,8 +801,8 @@ export async function revertMinorHashAutoFlag({
 }
 
 /**
- * Whether a moderator set or confirmed minor after the model's text-scan minor flag: the ruling a
- * lift with no flag snapshot must not undo. A flag with no recorded time counts every such ruling.
+ * Whether a moderator set or confirmed minor at or after the model's text-scan minor flag. A flag
+ * with no recorded time counts every such ruling.
  */
 export async function moderatorSetMinorSinceTextScanFlag(modelId: number): Promise<boolean> {
   const [row] = await dbWrite.$queryRaw<{ since: boolean }[]>`
