@@ -65,7 +65,7 @@ export async function decideCase(
   logToAxiom({ name: 'cases.decide', payload: { publicRef, decision, actorId } });
 }
 
-/** Clears a decision so the case's clocks run again. The reason is kept only in the `undecided` event. */
+/** Clears a decision; the clocks run again unless a party ended the case. The reason is kept only in the `undecided` event. */
 export async function reopenCase(
   publicRef: string,
   reason: string,
