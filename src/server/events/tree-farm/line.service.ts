@@ -6,7 +6,11 @@ import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { redis } from '~/server/redis/client';
 import { claimOnce } from '~/server/redis/claim-once';
-import { bustFetchThroughCache, fetchThroughCache } from '~/server/utils/cache-helpers';
+import {
+  bustFetchThroughCache,
+  fetchThroughCache,
+  setFetchThroughCache,
+} from '~/server/utils/cache-helpers';
 import { publishedPlacementImageWhere } from '~/server/selectors/placement-image.selector';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import { uploadImageFromUrl } from '~/server/services/image.service';
@@ -560,6 +564,7 @@ export async function getLineHealth() {
 }
 
 const LINE_CACHE_KEY = `${EVENT}:line:view` as const;
+const LINE_CACHE_OPTIONS = { ttl: 5 };
 
 type LineTreeRow = {
   treeId: number;
@@ -628,12 +633,14 @@ async function readTreesShipped() {
 }
 
 /**
- * After the line's set of trees changes: the shared read is dropped, and viewers get the new count in
- * the push and re-read the trees.
+ * After the line's set of trees changes: the shared read is rewritten before the push, so the
+ * viewers it sends to re-read the new line, not one a refill that lost the lock still serves.
  */
-export async function bustLineCache() {
-  await bustFetchThroughCache(LINE_CACHE_KEY).catch(() => null);
-  sendLineChanged(await readTreesShipped().catch(() => null));
+export async function bustLineCache(read = readLine, send = sendLineChanged) {
+  const line = await read().catch(() => null);
+  if (line) await setFetchThroughCache(LINE_CACHE_KEY, line, LINE_CACHE_OPTIONS).catch(() => null);
+  else await bustFetchThroughCache(LINE_CACHE_KEY).catch(() => null);
+  send(line?.treesShipped ?? null);
 }
 
 async function liveLineTopic() {
@@ -670,7 +677,7 @@ export async function getLine() {
 
   // Switch off: no line to show, and no read of EventTree at all.
   const line: Awaited<ReturnType<typeof readLine>> = isTreeLineOn()
-    ? await fetchThroughCache(LINE_CACHE_KEY, readLine, { ttl: 5 })
+    ? await fetchThroughCache(LINE_CACHE_KEY, readLine, LINE_CACHE_OPTIONS)
     : { trees: [], treesShipped: 0 };
   return {
     capacity: TREE_CAPACITY,

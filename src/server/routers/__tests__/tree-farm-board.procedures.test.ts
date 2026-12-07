@@ -49,7 +49,7 @@ const ctxFor = (userId?: number) => {
     req: undefined,
     res: undefined,
   };
-  return { caller: createCaller(ctx as never), cache };
+  return { caller: createCaller(ctx as never), cache, ctx };
 };
 
 beforeEach(() => {
@@ -85,6 +85,13 @@ describe('reads', () => {
   it('answers a tester in preview, and keeps that answer out of the edge cache', async () => {
     const { caller, cache } = ctxFor(TESTER);
     await expect(caller.getStarters()).resolves.toEqual([]);
+    expect(cache.skip).toBe(true);
+  });
+
+  it("keeps a tester's preview answer to getShipped out of the edge cache", async () => {
+    const { ctx, cache } = ctxFor(TESTER);
+    const caller = createCallerFactory(treeFarmRouter)(ctx as never);
+    await expect(caller.getShipped()).resolves.toEqual({ collectionId: null });
     expect(cache.skip).toBe(true);
   });
 

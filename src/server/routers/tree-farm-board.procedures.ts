@@ -41,7 +41,7 @@ export async function assertTreeFarmReadable(ctx: Ctx) {
 }
 
 /** A viewer who sees more than a signed-out one is not edge-cached. */
-async function assertReadable(ctx: Ctx) {
+export async function assertReadable(ctx: Ctx) {
   const access = await assertTreeFarmReadable(ctx);
   if (ctx.user && access !== (await getEventAccess(treefarm2026, undefined))) skipEdgeCache(ctx);
 }

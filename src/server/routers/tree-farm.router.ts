@@ -7,11 +7,13 @@ import {
 } from '~/server/events/tree-farm/line.service';
 import { setTreeFarmRosterOptIn } from '~/server/events/tree-farm/boards.service';
 import { getMyTreeFarm } from '~/server/events/tree-farm/tree-farm.service';
+import { CacheTTL } from '~/server/common/constants';
 import { edgeCacheIt, rateLimit } from '~/server/middleware.trpc';
 import { protectedProcedure, publicProcedure, router } from '~/server/trpc';
 import { domainServableLevels, viewerBrowsingLevel } from '~/server/utils/browsing-level';
 import {
   assertLineReadable,
+  assertReadable,
   assertTreeFarmReadable,
   treeFarmBoardProcedures,
 } from '~/server/routers/tree-farm-board.procedures';
@@ -53,10 +55,12 @@ export const treeFarmRouter = router({
         health: isModerator ? await getLineHealth() : undefined,
       };
     }),
+  // Null until the first ship creates the collection, and a replica read each time until then.
   getShipped: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
+    .use(edgeCacheIt({ ttl: CacheTTL.xs }))
     .query(async ({ ctx }) => {
-      await assertTreeFarmReadable(ctx);
+      await assertReadable(ctx);
       return { collectionId: await getFreshTreesCollectionId() };
     }),
   // Tree N under each shipped tree the list has loaded.

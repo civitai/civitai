@@ -7,6 +7,11 @@ import { leaderboardExcludedSql } from '~/server/jobs/leaderboard-board-query';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { cosmeticCache } from '~/server/redis/caches';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
+import {
+  bustFetchThroughCache,
+  fetchThroughCache,
+  setFetchThroughCache,
+} from '~/server/utils/cache-helpers';
 import { cosmeticQueryPasses, isCosmeticWindowOpen } from '~/server/services/cosmetic.service';
 import type { TreeFarmMilestoneReason } from '~/shared/constants/treefarm2026.constants';
 import { toUtcTimestamp } from '~/server/services/creator-milestone-exclusions';
@@ -380,7 +385,7 @@ async function getMilestoneTargets(db: typeof dbRead | typeof dbWrite) {
 }
 
 /** A name matching 2+ cosmetics yields null; openReachedRungs logs it. */
-async function getRungCosmetics(db: typeof dbRead | typeof dbWrite = dbRead) {
+async function readRungCosmetics(db: typeof dbRead | typeof dbWrite) {
   const names = TREE_FARM_MILESTONES.map((rung) => rung.cosmeticName);
   const [rows, rawTargets] = await Promise.all([
     db.$queryRaw<RungCosmetic[]>`
@@ -403,11 +408,24 @@ async function getRungCosmetics(db: typeof dbRead | typeof dbWrite = dbRead) {
   return rungs.map((r, index) => ({ ...r, at: targets[index] }));
 }
 
-type Rung = Awaited<ReturnType<typeof getRungCosmetics>>[number];
+const RUNG_CACHE_KEY = `${EVENT}:rungs:view` as const;
+/** For page reads, up to 30 s stale; the job's writes read the primary through readRungCosmetics. */
+const RUNG_CACHE_OPTIONS = { ttl: 30 };
+const getRungCosmetics = () =>
+  fetchThroughCache(RUNG_CACHE_KEY, () => readRungCosmetics(dbRead), RUNG_CACHE_OPTIONS);
+
+const refreshRungCache = async () => {
+  const rungs = await readRungCosmetics(dbWrite).catch(() => null);
+  if (rungs)
+    await setFetchThroughCache(RUNG_CACHE_KEY, rungs, RUNG_CACHE_OPTIONS).catch(() => null);
+  else await bustFetchThroughCache(RUNG_CACHE_KEY).catch(() => null);
+};
+
+type Rung = Awaited<ReturnType<typeof readRungCosmetics>>[number];
 
 /** Each rung's target and its cosmetic's start, from the primary: what the preview reset reports. */
 export async function getTreeFarmRungState() {
-  return (await getRungCosmetics(dbWrite)).map(({ rung, at, cosmetic }) => ({
+  return (await readRungCosmetics(dbWrite)).map(({ rung, at, cosmetic }) => ({
     rung: rung.id,
     at,
     availableStart: cosmetic?.availableStart ?? null,
@@ -440,7 +458,7 @@ const claimEnd = (cosmetic: RungCosmetic) =>
 /** Opens rungs strictly in order: one opens only after the rung before it has. */
 export async function openReachedRungs(treesShipped: number, now: Date) {
   const opened: number[] = [];
-  for (const { rung, at, cosmetic, matches } of await getRungCosmetics(dbWrite)) {
+  for (const { rung, at, cosmetic, matches } of await readRungCosmetics(dbWrite)) {
     if (!cosmetic) {
       if (now >= START)
         logToAxiom({
@@ -488,7 +506,7 @@ export async function setTreeFarmMilestoneTarget({
   allowImmediateOpen?: boolean;
   moderatorId: number;
 }) {
-  const rungs = await getRungCosmetics(dbWrite);
+  const rungs = await readRungCosmetics(dbWrite);
   const index = rungs.findIndex((r) => r.rung.id === rungId);
   const next = nextRungIndex(rungs);
   if (next === -1) throw throwBadRequestError('Every milestone has already unlocked.');
@@ -554,8 +572,12 @@ export async function refreshTreeFarmBoards(
   // Never on a preview count: a rung makes cosmetics claimable, and the preview reset cannot un-claim them.
   const opened =
     !preview && (await gates.launched()) ? await openReachedRungs(treesShipped, now) : [];
-  // Live viewers do not poll the goal: tell them to re-read it, now that the rung is claimable.
-  if (opened.length) send(treesShipped, true);
+  // Live viewers do not poll the goal: tell them to re-read it, now that the rung is claimable, after
+  // the cached rungs the re-read serves show it open.
+  if (opened.length) {
+    await refreshRungCache();
+    send(treesShipped, true);
+  }
   const owners = owned?.length ?? null;
   const ms = Date.now() - started;
   if (ms > 30_000) logToAxiom({ type: 'warning', name: 'tree-farm-boards-slow', payload: { ms } });

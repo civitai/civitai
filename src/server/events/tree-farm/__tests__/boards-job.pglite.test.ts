@@ -113,6 +113,14 @@ function installFakeBoardRedis() {
     return 'OK';
   });
   r.get.mockImplementation(async (key: string) => strings.get(key) ?? null);
+  // fetchThroughCache: its refill lock and its entries.
+  const packed = new Map<string, unknown>();
+  r.setNxKeepTtlWithEx.mockImplementation(async () => true);
+  r.packed.get.mockImplementation(async (key: string) => packed.get(key) ?? null);
+  r.packed.set.mockImplementation(async (key: string, value: unknown) => {
+    packed.set(key, value);
+    return 'OK';
+  });
   r.zAdd.mockImplementation(async (key: string, members: { score: number; value: string }[]) => {
     const zset = zsets.get(key) ?? new Map<string, number>();
     for (const { score, value } of members) zset.set(value, score);
@@ -330,6 +338,14 @@ describe('refreshTreeFarmBoards gates', () => {
       opened: [],
     });
     expect(send.mock.calls).toEqual([[first.treesShipped, true]]);
+  });
+
+  // The push makes live viewers re-read the goal, which reads the rungs through a 30 s cache.
+  it('shows the rung open to the re-read the push asks for, though the goal was cached before', async () => {
+    const reached = async () => (await getTreeFarmGoal()).milestones[0]?.reached;
+    expect(await reached()).toBe(false);
+    await refreshTreeFarmBoards(AFTER_START, gates(true), vi.fn());
+    expect(await reached()).toBe(true);
   });
 });
 
