@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { musicAccentFromHash } from '~/components/MusicPlayer/music-accent';
 import type { PlayerSongCover } from '~/server/services/post.service';
@@ -8,6 +8,7 @@ import {
   useSongListReads,
 } from '~/components/MusicPlayer/useSongListReads';
 import { Flags } from '~/shared/utils/flags';
+import { chunkIds } from '~/utils/array-helpers';
 import { trpc } from '~/utils/trpc';
 
 /**
@@ -44,6 +45,63 @@ export function useSongListCovers(songIds: number[]) {
       ),
     [chunks, browsingLevel]
   );
+}
+
+// The songs shown outside any song list (a notification, a collection cover, a post card), one
+// entry per mounted card, in mount order so a newly mounted card leaves the earlier chunks' reads alone.
+let looseSongIds: number[] = [];
+const looseSongListeners = new Set<() => void>();
+const NO_SONG_IDS: number[] = [];
+
+function setLooseSongIds(next: number[]) {
+  looseSongIds = next;
+  looseSongListeners.forEach((listener) => listener());
+}
+
+function subscribeLooseSongIds(listener: () => void) {
+  looseSongListeners.add(listener);
+  return () => {
+    looseSongListeners.delete(listener);
+  };
+}
+
+/**
+ * The cover of a song shown outside any song list. Every such song on screen is read together, so a
+ * page of song cards sends one `getSongCovers` request rather than one per card.
+ */
+export function useLooseSongCover(songId: number, { enabled }: { enabled: boolean }) {
+  useEffect(() => {
+    if (!enabled) return;
+    setLooseSongIds([...looseSongIds, songId]);
+    return () => {
+      const index = looseSongIds.lastIndexOf(songId);
+      if (index >= 0) setLooseSongIds(looseSongIds.filter((_, i) => i !== index));
+    };
+  }, [songId, enabled]);
+  const songIds = useSyncExternalStore(
+    subscribeLooseSongIds,
+    () => looseSongIds,
+    () => NO_SONG_IDS
+  );
+  const browsingLevel = useBrowsingLevelDebounced();
+  const chunks = useMemo(
+    () => (enabled ? chunkIds(songIds, MAX_SONG_IDS_PER_READ) : []),
+    [enabled, songIds]
+  );
+  // Read here rather than through `useSongListReads`, whose memo keeps its first, empty result
+  // when the chunk count grows from zero.
+  const queries = trpc.useQueries((t) =>
+    chunks.map((ids) =>
+      t.image.getSongCovers(
+        { ids },
+        { staleTime: SONG_LIST_STALE_MS, placeholderData: (previous) => previous }
+      )
+    )
+  );
+  const cover = queries
+    .flatMap((query) => query.data ?? [])
+    .find((candidate) => candidate.songId === songId);
+  return cover && Flags.intersects(browsingLevel, cover.nsfwLevel) ? cover : undefined;
 }
 
 /** The cover the player shows for `songId` and the accent taken from it. */

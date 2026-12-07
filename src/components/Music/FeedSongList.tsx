@@ -6,10 +6,7 @@ import { ImagesProvider, useImagesContext } from '~/components/Image/Providers/I
 import { Tooltip } from '~/components/MantineOverlays';
 import type { SongImage, SongList } from '~/components/MusicPlayer/PostSong';
 import { playSongFromList, SongMenuItems } from '~/components/MusicPlayer/PostSong';
-import {
-  useMusicPlayerCovers,
-  useSongListCovers,
-} from '~/components/MusicPlayer/useMusicPlayerCover';
+import { useLooseSongCover, useSongListCovers } from '~/components/MusicPlayer/useMusicPlayerCover';
 import { useSongListPlays } from '~/components/Music/useSongPlays';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
@@ -98,10 +95,11 @@ export function FeedSongGenresProvider({
   );
 }
 
+/** A song's cover: from its feed's read, else read with the other songs on screen. */
 export function useFeedSongCover(songId: number) {
   const feedCovers = useContext(SongCoversContext);
-  const ownCovers = useMusicPlayerCovers(feedCovers ? [] : [songId]);
-  return (feedCovers ?? ownCovers).get(songId);
+  const ownCover = useLooseSongCover(songId, { enabled: !feedCovers });
+  return feedCovers ? feedCovers.get(songId) : ownCover;
 }
 
 /**

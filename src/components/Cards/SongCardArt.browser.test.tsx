@@ -1,6 +1,7 @@
-import { describe, expect, test, vi } from 'vitest';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { AspectRatioImageCard } from '~/components/CardTemplates/AspectRatioImageCard';
+import { SelectableImageCard } from '~/components/Collections/AddUserContentModal';
 import { IntersectionObserverProvider } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 import { NotificationThumbnail } from '~/components/Notifications/NotificationThumbnail';
 import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
@@ -19,31 +20,47 @@ import { ImageCover } from './CollectionCard';
 // Nothing serves an image in the test browser, so a rendered cover fails to load and its failed
 // request is the trace that it rendered.
 /* eslint-disable local-rules/no-unloadable-image-fixture -- the cover's failed load is what is asserted */
-const COVER_URL = 'a1b2c3d4-0000-4000-8000-000000000007';
-const SONG_URL = 'a1b2c3d4-0000-4000-8000-000000000008';
+const coverUrl = (songId: number) => `a1b2c3d4-0000-4000-8000-${String(songId).padStart(12, '0')}`;
+const SONG_URL = 'a1b2c3d4-0000-4000-8000-ffffffffffff';
 /* eslint-enable local-rules/no-unloadable-image-fixture */
 
 const failedSrcs = recordImageLoadErrors();
+const coverRequests: number[][] = [];
+beforeEach(() => {
+  coverRequests.length = 0;
+});
 
-const SONG_ID = 7;
-const song = {
-  id: SONG_ID,
-  url: SONG_URL,
-  type: MediaType.audio,
-  name: 'song.mp3',
-  metadata: null,
-  nsfwLevel: NsfwLevel.PG,
-  userId: 2,
-  hash: null,
-  width: null,
-  height: null,
-};
-const cover = { songId: SONG_ID, url: COVER_URL, nsfwLevel: NsfwLevel.PG } as PlayerSongCover;
+function songAt(id: number, nsfwLevel = NsfwLevel.PG) {
+  return {
+    id,
+    url: SONG_URL,
+    type: MediaType.audio,
+    name: 'song.mp3',
+    metadata: null,
+    nsfwLevel,
+    userId: 2,
+    hash: null,
+    width: null,
+    height: null,
+  };
+}
+const song = songAt(7);
+// A song the viewer has blurred (R, with every mature level blurred) whose cover is PG, so only the
+// blur, not the browsing-level filter on covers, keeps the cover hidden.
+const blurredSong = songAt(9, NsfwLevel.R);
 
-function renderOnNetwork(ui: React.ReactElement, covers: PlayerSongCover[] = [cover]) {
+function renderOnNetwork(ui: React.ReactElement, { music = true } = {}) {
+  const answer = (path: string, input: unknown) => {
+    if (path !== 'image.getSongCovers') return undefined;
+    const { ids } = input as { ids: number[] };
+    coverRequests.push(ids);
+    return ids.map(
+      (songId) => ({ songId, url: coverUrl(songId), nsfwLevel: NsfwLevel.PG } as PlayerSongCover)
+    );
+  };
   return renderWithProviders(
-    <ScriptedTrpcNetwork answer={(path) => (path === 'image.getSongCovers' ? covers : undefined)}>
-      <FeatureFlagsProvider flags={{} as FeatureAccess}>
+    <ScriptedTrpcNetwork answer={answer}>
+      <FeatureFlagsProvider flags={{ music } as FeatureAccess}>
         <IntersectionObserverProvider>
           <div style={{ width: 300 }}>{ui}</div>
         </IntersectionObserverProvider>
@@ -52,9 +69,19 @@ function renderOnNetwork(ui: React.ReactElement, covers: PlayerSongCover[] = [co
   );
 }
 
-async function expectCoverRendered() {
-  await expect.poll(() => failedSrcs.some((src) => src.includes(COVER_URL))).toBe(true);
+const coverLoaded = (songId: number) => failedSrcs.some((src) => src.includes(coverUrl(songId)));
+
+async function expectCoverRendered(songId = song.id) {
+  await expect.poll(() => coverLoaded(songId)).toBe(true);
   expect(document.querySelector('audio')).toBeNull();
+}
+
+// The visible song's cover arrives in the same read as the blurred one's, so once it has rendered
+// the blurred cover would have too.
+async function expectBlurredCoverHidden() {
+  await expectCoverRendered(song.id);
+  expect(coverLoaded(blurredSong.id)).toBe(false);
+  expect(coverRequests.flat()).toContain(blurredSong.id);
 }
 
 describe('a song on a card built for images', () => {
@@ -76,6 +103,17 @@ describe('a song on a card built for images', () => {
     expect(toggle).toHaveBeenCalledTimes(1);
   });
 
+  test('a blurred song card shows the default art, not its cover', async () => {
+    renderOnNetwork(
+      <>
+        <AspectRatioImageCard href="/posts/1" image={song} />
+        <AspectRatioImageCard href="/posts/2" image={blurredSong} />
+      </>
+    );
+
+    await expectBlurredCoverHidden();
+  });
+
   test('a collection cover shows the cover', async () => {
     renderOnNetwork(
       <ImageCover data={{ id: 1, userId: 2, type: null, mode: null }} coverImages={[song]} />
@@ -90,11 +128,52 @@ describe('a song on a card built for images', () => {
     await expectCoverRendered();
   });
 
-  test('a song with no cover shows the default song art', async () => {
-    renderOnNetwork(<NotificationThumbnail image={song as never} />, []);
+  test('a blurred notification thumbnail shows the default art, not its cover', async () => {
+    renderOnNetwork(
+      <>
+        <NotificationThumbnail image={song as never} />
+        <NotificationThumbnail image={blurredSong as never} />
+      </>
+    );
 
-    await expect.element(page.getByTestId('music-cover-placeholder')).toBeVisible();
-    expect(document.querySelector('audio')).toBeNull();
-    expect(failedSrcs).toEqual([]);
+    await expectBlurredCoverHidden();
+  });
+
+  test('an add-to-collection picker card shows the cover and toggles on click', async () => {
+    renderOnNetwork(<SelectableImageCard data={song as never} />);
+
+    await expectCoverRendered();
+    const checkbox = page.getByRole('checkbox');
+    await expect.element(checkbox).not.toBeChecked();
+    await userEvent.click(page.getByTestId('music-cover-placeholder'));
+    await expect.element(checkbox).toBeChecked();
+  });
+
+  test('a blurred add-to-collection picker card shows the default art, not its cover', async () => {
+    renderOnNetwork(
+      <>
+        <SelectableImageCard data={song as never} />
+        <SelectableImageCard data={blurredSong as never} />
+      </>
+    );
+
+    await expectBlurredCoverHidden();
+  });
+
+  test('song cards outside a song feed read their covers in one request', async () => {
+    renderOnNetwork(
+      <>
+        <NotificationThumbnail image={songAt(7) as never} />
+        <NotificationThumbnail image={songAt(8) as never} />
+        <ImageCover
+          data={{ id: 1, userId: 2, type: null, mode: null }}
+          coverImages={[songAt(10), songAt(11)]}
+        />
+      </>
+    );
+
+    await expect.poll(() => [7, 8, 10, 11].every(coverLoaded)).toBe(true);
+    expect(coverRequests).toHaveLength(1);
+    expect([...coverRequests[0]].sort((a, b) => a - b)).toEqual([7, 8, 10, 11]);
   });
 });

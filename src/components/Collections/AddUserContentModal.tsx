@@ -245,7 +245,7 @@ export function AddUserContentModal({ collectionId }: Props) {
 
 type Props = { collectionId: number };
 
-function SelectableImageCard({ data: image }: { data: ImageGetInfinite[number] }) {
+export function SelectableImageCard({ data: image }: { data: ImageGetInfinite[number] }) {
   const toggleSelected = useStore((state) => state.toggleSelected);
   const selected = useStore(useCallback((state) => !!state.selected[image.id], [image.id]));
 
