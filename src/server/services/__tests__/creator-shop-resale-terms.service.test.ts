@@ -41,6 +41,7 @@ vi.mock('~/server/services/user-preferences.service', () => ({
 import {
   addResoldItem,
   archiveCreatorShopItem,
+  assertCreatorShopVisible,
   getCreatorShop,
   getCreatorShopResaleStats,
   getResoldItemsForManage,
@@ -724,5 +725,26 @@ describe('withdrawing an item ends its resale listings', () => {
     await setCreatorShopItemListed({ id: SHOP_ITEM_ID, userId: CREATOR_ID, listed: false });
 
     expect(savedData()).toEqual({ listed: false });
+  });
+});
+
+// A deleted account keeps its shop settings, so its storefront, own items and resales would stay
+// open and keep selling (hq:creator_shop_keeps_t91v).
+describe('assertCreatorShopVisible', () => {
+  const OWNER = 300;
+  const open = { creatorShop: { enabled: true } };
+  beforeEach(() => {
+    Object.values(mocks).forEach((m) => m.mockReset());
+    mocks.getBlockedPairIds.mockResolvedValue([]);
+  });
+
+  it('shows an open shop and hides the same shop once its owner deleted their account', async () => {
+    mocks.userFindUnique.mockResolvedValue({ deletedAt: null, settings: open });
+    await expect(assertCreatorShopVisible({ userId: OWNER, viewerId: 1 })).resolves.toEqual([]);
+
+    mocks.userFindUnique.mockResolvedValue({ deletedAt: new Date(), settings: open });
+    await expect(assertCreatorShopVisible({ userId: OWNER, viewerId: 1 })).rejects.toThrow(
+      'Shop not found'
+    );
   });
 });

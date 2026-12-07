@@ -186,7 +186,6 @@ describe('getShopSectionsWithItems viewer gating', () => {
     expect(where.listed).toBeUndefined();
   });
 
-  // What the clause keeps is pinned against Postgres in live-seller-shop-item-where.pglite.test.ts.
   it('leaves out items whose seller deleted their account, for everyone but moderators', async () => {
     await getShopSectionsWithItems({ creatorShopEnabled: true, userId: 5 });
     expect(capturedShopItemWhere().AND).toContainEqual(LIVE_SELLER_SHOP_ITEM_WHERE);

@@ -1532,7 +1532,13 @@ export async function assertCreatorShopVisible({
   settings?: CreatorShopSettings;
 }): Promise<number[]> {
   if (viewerId === userId || isModerator) return [];
-  const { enabled } = settings ?? (await getCreatorShopSettings({ userId }));
+  const owner = await dbRead.user.findUnique({
+    where: { id: userId },
+    select: { deletedAt: true, settings: true },
+  });
+  // A deleted account keeps its settings, so its shop would otherwise stay open and keep selling.
+  if (!owner || owner.deletedAt) throw throwNotFoundError('Shop not found');
+  const { enabled } = settings ?? ((owner.settings ?? {}) as UserSettingsSchema).creatorShop ?? {};
   if (enabled !== true) throw throwNotFoundError('Shop not found');
   // Same NotFound as a private shop so the block isn't revealed.
   const viewerPairIds = viewerId ? await getBlockedPairIds(viewerId) : [];

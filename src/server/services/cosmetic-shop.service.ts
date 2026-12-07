@@ -1585,10 +1585,13 @@ export const purchaseCosmeticShopItem = async ({
     viaShopUserId &&
     viaShopUserId > 0 &&
     viaShopUserId !== shopItem.cosmetic.createdById
-      ? await dbRead.userCosmeticShopItemResale.findUnique({
-          where: { userId_shopItemId: { userId: viaShopUserId, shopItemId } },
-          select: { sellerShare: true },
-        })
+      ? await dbRead.userCosmeticShopItemResale
+          .findUnique({
+            where: { userId_shopItemId: { userId: viaShopUserId, shopItemId } },
+            select: { sellerShare: true, user: { select: { deletedAt: true } } },
+          })
+          // A reseller who deleted their account sells nothing: the sale pays the creator in full.
+          .then((row) => (row && !row.user?.deletedAt ? row : null))
       : null;
 
   // Confirms user has enough buzz across the chosen accounts. The bank credit

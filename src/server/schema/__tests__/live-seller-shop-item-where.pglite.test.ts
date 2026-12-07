@@ -19,6 +19,9 @@ beforeAll(async () => {
     CREATE TABLE "CosmeticShopItem" (
       id int PRIMARY KEY, "cosmeticId" int REFERENCES "Cosmetic"(id), "addedById" int REFERENCES "User"(id)
     );
+    CREATE TABLE "CosmeticShopItemCosmetic" (
+      "shopItemId" int REFERENCES "CosmeticShopItem"(id), "cosmeticId" int REFERENCES "Cosmetic"(id)
+    );
     INSERT INTO "User" VALUES (${LIVE}, NULL), (${DELETED}, '2026-11-18'), (${MOD}, NULL);
     INSERT INTO "Cosmetic" VALUES (10, NULL), (11, ${LIVE}), (12, ${DELETED});
     INSERT INTO "CosmeticShopItem" VALUES
@@ -28,7 +31,10 @@ beforeAll(async () => {
       (4, NULL, ${LIVE}),   -- a live creator's pack
       (5, NULL, ${DELETED}),-- a deleted creator's pack
       (6, NULL, NULL),      -- a pack with no lister on record
-      (7, 10, ${DELETED});  -- official item listed by a moderator who has since left
+      (7, 10, ${DELETED}),  -- official item listed by a moderator who has since left
+      (8, NULL, ${LIVE}),   -- a live creator's pack holding a deleted creator's cosmetic
+      (9, NULL, ${LIVE});   -- a live creator's pack of official and live creators' cosmetics
+    INSERT INTO "CosmeticShopItemCosmetic" VALUES (8, 11), (8, 12), (9, 10), (9, 11);
   `);
 });
 afterAll(() => h?.stop());
@@ -43,14 +49,14 @@ const onSale = async () =>
   ).map((i) => i.id);
 
 describe('LIVE_SELLER_SHOP_ITEM_WHERE', () => {
-  it("takes a deleted seller's items and packs off sale, and keeps official items and live sellers' items", async () => {
-    expect(await onSale()).toEqual([1, 2, 4, 6, 7]);
+  it("takes a deleted seller's items and packs, and packs paying a deleted member creator, off sale; keeps the rest", async () => {
+    expect(await onSale()).toEqual([1, 2, 4, 6, 7, 9]);
   });
 
   it('puts them back when the account is restored', async () => {
     await h.pg.exec(`UPDATE "User" SET "deletedAt" = NULL WHERE id = ${DELETED}`);
     try {
-      expect(await onSale()).toEqual([1, 2, 3, 4, 5, 6, 7]);
+      expect(await onSale()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
     } finally {
       await h.pg.exec(`UPDATE "User" SET "deletedAt" = '2026-11-18' WHERE id = ${DELETED}`);
     }

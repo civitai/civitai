@@ -194,6 +194,14 @@ describe('purchaseCosmeticShopItem payouts', () => {
     expect(mocks.createMultiTx).not.toHaveBeenCalled();
   });
 
+  it('a resale through a reseller who deleted their account pays the creator the full pool', async () => {
+    mocks.resaleFindUnique.mockResolvedValue({ sellerShare: 20, user: { deletedAt: new Date() } });
+
+    await purchase(RESELLER_ID);
+
+    expect(sellCalls().map((c) => [c.toAccountId, c.amount])).toEqual([[CREATOR_ID, 7000]]);
+  });
+
   it('official items (no creator) skip the block lookup entirely', async () => {
     mocks.shopItemFindUnique.mockResolvedValue(shopItemRow({ createdById: null, meta: {} }));
 
@@ -302,7 +310,7 @@ describe('purchaseCosmeticShopItem payouts', () => {
     // One indexed lookup on the resale table — no settings blob involved.
     expect(mocks.resaleFindUnique).toHaveBeenCalledWith({
       where: { userId_shopItemId: { userId: RESELLER_ID, shopItemId: SHOP_ITEM_ID } },
-      select: { sellerShare: true },
+      select: { sellerShare: true, user: { select: { deletedAt: true } } },
     });
     expect(mocks.userFindUnique).not.toHaveBeenCalled();
     const sells = sellCalls();
