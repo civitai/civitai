@@ -3,11 +3,11 @@ import { numberWithCommas } from '~/utils/number-helpers';
 import type { EventPromo } from '~/shared/constants/nav-banner.constants';
 
 // Entries in the strip's dismiss cookie, so the server render already knows, and closing the strip
-// and the block stay independent. The block's X collapses it to a bar; nothing hides it.
+// and the block stay independent.
 export const eventHomeBlockCollapseId = (event: string) => `home:event:${event}:collapsed`;
 /** Written by the bar's old X, which hid the block. Still in viewers' cookies, so read as collapsed. */
 export const eventHomeBlockDismissId = (event: string) => `home:event:${event}`;
-/** Key for the Flag Race row's dismiss and collapse ids, distinct from the event's own so the two hide independently. */
+/** Key for the Flag Race row's collapse id, distinct from the event's own so the two collapse independently. */
 export const flagRaceHomeKey = (event: string) => `${event}:flags`;
 
 export type EventHomeBlockDisplay = 'full' | 'collapsed';

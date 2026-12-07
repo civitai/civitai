@@ -26,10 +26,7 @@ import { firstOpenTree, goalProgress } from './tree-farm.utils';
 
 const BULB_COLORS = ['#fa5252', '#fab005', '#40c057', '#4dabf7'];
 
-/**
- * The Tree Farm's home block: the event banner alone, at the Birthday block's footprint. Its X
- * shrinks it to a bar and the bar's Show opens it again; it has no hidden state.
- */
+/** The Tree Farm's home block: the event banner alone. It collapses to a bar and has no hidden state. */
 export function TreeFarmHomeHeader() {
   const { dismissed, dismiss, restore } = useNavBannersDismissed();
   const collapseId = eventHomeBlockCollapseId(TREE_FARM_EVENT);
@@ -149,7 +146,7 @@ function TreeFarmHomeBanner({ onCollapse }: { onCollapse: () => void }) {
         </div>
       </div>
       <div className="relative h-[130px] overflow-hidden @md:h-auto @max-md:order-first">
-        {/* Faded out by its own alpha, so it melts into the surface's gradient behind it. */}
+        {/* Faded out by a CSS mask, so it melts into the surface's gradient behind it. */}
         <EdgeMedia
           src={TREE_FARM_ART.homeSlice}
           width={900}

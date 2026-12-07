@@ -136,7 +136,7 @@ describe('collapsedLine', () => {
   });
 });
 
-describe('closing: collapse, then hide', () => {
+describe('closing: collapse, and the old hide entry reads as collapsed', () => {
   const strip: NavBanner = {
     id: 'event:birthday2026',
     title: 't',
