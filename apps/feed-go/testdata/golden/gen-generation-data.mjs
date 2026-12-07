@@ -13,8 +13,9 @@
 //     ownerSeesHeld: true, music: false }` (every fixture's viewer holds no `music` flag: canSeeSongs
 //     reads it from the user's feature flags, which the app test cannot set without mocking a module
 //     of its own; the statement with the flag on is held by comment-section-route and votable-tags), amIBlockedByUser over the blocked-by list, viewerCanSeeImageMedia
-//     (no block, the owner or a rating within the domain cap), imageResourcesCache's read (an entry or a
-//     notFound marker), imageMetaOutput's parse for the values the fixtures hold, servedModelFace and
+//     (no block, the owner or a rating within the domain cap), imageResourcesCache's read (an entry, a
+//     notFound marker, or a miss its lookupFn answers from the replica with imageResourcesQuery's
+//     text), imageMetaOutput's parse for the values the fixtures hold, servedModelFace and
 //     withServedModelNames, and the rest of getImageGenerationData (the clipSkip fold, removeEmpty, the
 //     process rule, the resource strengths, the tools and techniques, the remix fields).
 //
@@ -189,6 +190,47 @@ function facesStatement(ids) {
     .compile();
   return { sql: q.sql, args: [...q.parameters] };
 }
+// imageResourcesCache's lookupFn on a miss (src/server/redis/caches.ts), image-resource-use-write off and
+// no lag flag: dbRead.$queryRaw(imageResourcesQuery([id])) (src/server/redis/image-resources.sql.ts), its
+// Prisma.sql text for one id. Node then writes the entry back; feed-go reads the replica with its own text
+// of the same query (hydrate's sqlImageResources, pinned to this one by
+// src/server/redis/__tests__/image-resources.sql.behavior.test.ts) and writes nothing.
+function resourcesStatement(id) {
+  const sql = `
+    SELECT
+      ir."imageId",
+      ir."modelVersionId",
+      ir.strength,
+      ir.detected,
+      m.id as "modelId",
+      m.name as "modelName",
+      m.type as "modelType",
+      mv.name as "versionName",
+      mv."baseModel",
+      m.poi,
+      m.minor
+    FROM "ImageResourceNew" ir
+    JOIN "ModelVersion" mv ON ir."modelVersionId" = mv.id
+    JOIN "Model" m ON mv."modelId" = m.id
+    WHERE ir."imageId" IN ($1)
+    ORDER BY ir."imageId", ir."modelVersionId"
+  `;
+  return { sql, args: [id] };
+}
+const RESOURCES_COLUMNS = [
+  'imageId',
+  'modelVersionId',
+  'strength',
+  'detected',
+  'modelId',
+  'modelName',
+  'modelType',
+  'versionName',
+  'baseModel',
+  'poi',
+  'minor',
+];
+
 const FACES_COLUMNS = [
   'id',
   'name',
@@ -631,6 +673,52 @@ const fixtures = [
     techniques: [],
   },
   {
+    // An image-resources miss (no key): Node looks the image's resources up on the replica (the flag
+    // off, no lag flag) and answers from the rows, in their order (by model version). A LoRA (strength
+    // 45 -> 0.45) and a checkpoint; the faces are read and rename the checkpoint for an SFW viewer.
+    name: 'resources-miss-lookup',
+    imageId: 5310009,
+    owner: 9111,
+    nsfwLevel: 1,
+    viewer: SFW_ONLY,
+    canViewNsfw: true,
+    music: false,
+    blockedBy: [9112],
+    meta: { prompt: 'a red fox in snow', steps: 25, cfgScale: 5, sampler: 'Euler a' },
+    generationProcess: 'txt2img',
+    type: 'image',
+    hideMeta: false,
+    cache: null,
+    lookup: [
+      res(5310009, 61031, 51031, 'Fox Style', 'LORA', 'v4', { strength: 45, detected: true }),
+      res(5310009, 61032, 51032, 'Base Real', 'Checkpoint', 'v2', { baseModel: 'Pony' }),
+    ],
+    faces: [face(51032, 'Base Real', 'Checkpoint', { sfwName: 'Base Real .com' })],
+    tools: [],
+    techniques: [technique(403, 'txt2img', 'base pass')],
+  },
+  {
+    // An image-resources miss the lookup finds no row for: no resources (Node caches a notFound
+    // marker), so no faces read. The viewer's own image.
+    name: 'resources-miss-no-rows',
+    imageId: 5310010,
+    owner: VIEWER,
+    nsfwLevel: 4,
+    viewer: MATURE,
+    canViewNsfw: true,
+    music: false,
+    blockedBy: null,
+    meta: { prompt: 'abstract shapes', seed: 42 },
+    generationProcess: null,
+    type: 'image',
+    hideMeta: false,
+    cache: null,
+    lookup: [],
+    faces: null,
+    tools: [tool(304, 'Blender', 3)],
+    techniques: [],
+  },
+  {
     // Not visible (the statement returns no row): NOT_FOUND, nothing else read.
     name: 'not-visible',
     imageId: 5310007,
@@ -719,7 +807,24 @@ for (const spec of fixtures) {
         ],
       ],
     });
-    let resources = spec.cache.notFound ? [] : spec.cache.resources;
+    let resources;
+    if (spec.cache) {
+      if (spec.lookup) throw new Error(`${spec.name}: a cached entry and lookup rows`);
+      resources = spec.cache.notFound ? [] : spec.cache.resources;
+    } else {
+      // A miss: the lookup's rows are the resources, in row order.
+      if (!spec.lookup) throw new Error(`${spec.name}: a miss without lookup rows`);
+      const st = resourcesStatement(spec.imageId);
+      statements.push({
+        name: 'resources',
+        sql: st.sql,
+        args: st.args,
+        columns: RESOURCES_COLUMNS,
+        json: [],
+        rows: spec.lookup.map((r) => RESOURCES_COLUMNS.map((c) => r[c])),
+      });
+      resources = spec.lookup;
+    }
     if (resources.length) {
       if (!spec.faces) throw new Error(`${spec.name}: resources without face rows`);
       const ids = [...new Set(resources.map((r) => r.modelId))];

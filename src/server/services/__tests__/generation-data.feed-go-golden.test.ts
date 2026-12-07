@@ -19,6 +19,10 @@
  * parsed from the text Postgres prints, as pg parses it), the cache cluster (the shared mock: the
  * fixture's image-resources entry answers the packed MGET, its blocked-by field the packed HGET;
  * anything else is absent) and Flipt's kysely-hot-reads-7 (on, so the faces are read through Kysely).
+ * An image-resources miss (a fixture with no entry) runs imageResourcesCache's lookupFn: its
+ * `$queryRaw` is answered on the replica client from the fixture's `resources` statement after its
+ * text and arguments are checked; a read on the primary client is a failure (the test environment
+ * holds image-resource-use-write off and no lag flag, so Node reads the replica).
  * The clock is the fixture's instant. The viewer's `music` flag is the test environment's: off, as
  * every fixture holds it. Each fixture
  * names its own image, so imageResourcesCache's per-pod L1 never answers one fixture from another.
@@ -28,6 +32,7 @@ import path from 'path';
 import * as devalue from 'devalue';
 import superjson from 'superjson';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import type * as KyselyDb from '~/server/db/kyselyDb';
 import type * as FliptClient from '~/server/flipt/client';
@@ -154,9 +159,49 @@ afterAll(() => {
   vi.useRealTimers();
 });
 
+/**
+ * A Prisma `$queryRaw` call's Postgres text (`$1` placeholders) and values: a `Prisma.sql` object
+ * (its `.text`; `.sql` holds `?` placeholders), or a tagged template.
+ */
+function prismaQuery(args: unknown[]): { sql: string; values: unknown[] } {
+  const [first, ...rest] = args;
+  if (first && typeof first === 'object' && 'text' in first && 'values' in first) {
+    const q = first as { text: string; values: unknown[] };
+    return { sql: q.text, values: q.values };
+  }
+  const strings = first as readonly string[];
+  return {
+    sql: strings.reduce((acc, piece, i) => acc + (i ? `$${i}` : '') + piece, ''),
+    values: rest,
+  };
+}
+
 beforeEach(() => {
   state.used = [];
   state.failures = [];
+  // imageResourcesCache's lookupFn on a miss: the replica, answered from the fixture's `resources`.
+  dbMock.dbRead.$queryRaw.mockImplementation((async (...args: unknown[]) => {
+    const { sql, values } = prismaQuery(args);
+    // Any other raw read answers as the shared mock's default does (no rows).
+    if (!sql.includes('"ImageResourceNew"')) return [];
+    const st = state.fixture.statements.find((s) => s.name === 'resources' && s.sql === sql);
+    if (!st) {
+      state.failures.push(`an image-resources lookup the fixture does not hold:\n${sql}`);
+      return [];
+    }
+    state.used.push(st.name);
+    if (JSON.stringify(values) !== JSON.stringify(st.args))
+      state.failures.push(
+        `${st.name} args ${JSON.stringify(values)}, fixture ${JSON.stringify(st.args)}`
+      );
+    return st.rows.map((row) => Object.fromEntries(st.columns.map((c, i) => [c, row[i]])));
+  }) as never);
+  dbMock.dbWrite.$queryRaw.mockImplementation((async (...args: unknown[]) => {
+    const { sql } = prismaQuery(args);
+    if (sql.includes('"ImageResourceNew"'))
+      state.failures.push(`an image-resources lookup on the primary:\n${sql}`);
+    return [];
+  }) as never);
   redisMock.redis.packed.mGet.mockImplementation(async (keys: string[]) =>
     keys.map((key) => {
       const entry = state.fixture.redis.packed[key];
@@ -183,6 +228,8 @@ describe('feed-go generation-data golden: the procedure over each fixture', () =
       fixtures.filter((f) => Object.keys(f.redis.packed).length).length
     ).toBeGreaterThanOrEqual(6);
     expect(fixtures.filter((f) => f.expect.error).length).toBeGreaterThanOrEqual(2);
+    // An image-resources miss looked up on the replica: one with rows, one without.
+    expect(names.filter((n) => n === 'resources').length).toBeGreaterThanOrEqual(2);
     expect(fixtures.every((f) => f.music === false)).toBe(true);
   });
 

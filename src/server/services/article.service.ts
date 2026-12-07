@@ -2668,15 +2668,19 @@ export async function orphanedArticleImageIds(
       select: { imageId: true },
     })
   ).map((conn) => conn.imageId);
-  if (!linked.length) return [];
   // A deleted image (no foreign key in production) has no row here, so its connection is pruned.
+  const heldIds = new Set(await csamHeldImageIds(db, linked));
+  return linked.filter((imageId) => !heldIds.has(imageId));
+}
+
+async function csamHeldImageIds(db: Pick<Prisma.TransactionClient, '$queryRaw'>, ids: number[]) {
+  if (!ids.length) return [];
   const held = await db.$queryRaw<{ id: number }[]>`
     SELECT i.id FROM "Image" i
-    WHERE i.id IN (${Prisma.join(linked)})
+    WHERE i.id IN (${Prisma.join(ids)})
       AND (${Prisma.raw(csamHeldImageSql('i'))} OR i."needsReview" = ${CSAM_HELD_REVIEW})
   `;
-  const heldIds = new Set(held.map((row) => row.id));
-  return linked.filter((imageId) => !heldIds.has(imageId));
+  return held.map((row) => row.id);
 }
 
 /**
@@ -3205,6 +3209,139 @@ export async function updateArticleImageScanStatus(articleIds: number[]): Promis
 
     await dispatchArticleIngestionPostCommit(result);
   }
+}
+
+type ArticleRatingState = { nsfwLevel: number; ingestion: ArticleIngestionStatus };
+
+/**
+ * Drops an article's connections to images no longer in its body, cover or banner, then recomputes
+ * its rating and ingestion, as a save would have. For connections a save left behind: it neither
+ * queues the pruned images for deletion nor touches the body.
+ */
+export async function pruneArticleOrphanConnectionsInTx(
+  tx: Prisma.TransactionClient,
+  articleId: number
+): Promise<
+  | {
+      pruned: number[];
+      before: ArticleRatingState;
+      after: ArticleRatingState;
+      /** Connections it keeps to csam-held images. */
+      csamHeld: number;
+      postCommit?: RecomputeIngestionResult;
+    }
+  | undefined
+> {
+  // The order every share-link writer takes them in, then the row, so a save waits for this.
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${articleId})`;
+  await lockAccessTokens(tx, articleId);
+  const read = async () =>
+    (
+      await tx.$queryRaw<
+        (ArticleRatingState & {
+          content: string | null;
+          userId: number;
+          coverId: number | null;
+          bannerId: number | null;
+        })[]
+      >`SELECT content, "userId", "coverId", "bannerId", "nsfwLevel", ingestion
+        FROM "Article" WHERE id = ${articleId} FOR UPDATE`
+    )[0];
+  const article = await read();
+  if (!article) return undefined;
+  const urls = getContentMedia(article.content ?? '').map((media) => media.url);
+  const inBody = await tx.image.findMany({
+    where: { url: { in: urls }, userId: article.userId },
+    select: { id: true },
+  });
+  const pruned = await orphanedArticleImageIds(tx, articleId, [
+    ...inBody.map((image) => image.id),
+    ...articleOwnImageIds(article),
+  ]);
+  const before = { nsfwLevel: article.nsfwLevel, ingestion: article.ingestion };
+  if (!pruned.length) return { pruned, before, after: before, csamHeld: 0 };
+
+  await tx.imageConnection.deleteMany({
+    where: {
+      entityType: ImageConnectionType.Article,
+      entityId: articleId,
+      imageId: { in: pruned },
+    },
+  });
+  await updateArticleNsfwLevels([articleId], tx);
+  const postCommit = await recomputeArticleIngestionInTx(tx, articleId);
+  const after = (await read()) ?? article;
+  const kept = await tx.imageConnection.findMany({
+    where: { entityType: ImageConnectionType.Article, entityId: articleId },
+    select: { imageId: true },
+  });
+  return {
+    pruned,
+    before,
+    after: { nsfwLevel: after.nsfwLevel, ingestion: after.ingestion },
+    csamHeld: (
+      await csamHeldImageIds(
+        tx,
+        kept.map((conn) => conn.imageId)
+      )
+    ).length,
+    postCommit,
+  };
+}
+
+/**
+ * `pruneArticleOrphanConnectionsInTx` in its own transaction. `dryRun` rolls it back, so its
+ * `after` is what a real run would leave; only the rating's (idempotent) search-index queue entry
+ * survives the rollback.
+ */
+export async function pruneArticleOrphanConnections(
+  articleId: number,
+  { dryRun }: { dryRun: boolean }
+) {
+  const rollback = Symbol('dry run');
+  let outcome: Awaited<ReturnType<typeof pruneArticleOrphanConnectionsInTx>>;
+  try {
+    await dbWrite.$transaction(
+      async (tx) => {
+        outcome = await pruneArticleOrphanConnectionsInTx(tx, articleId);
+        if (dryRun) throw rollback;
+      },
+      { timeout: 30000, maxWait: 10000 }
+    );
+  } catch (e) {
+    if (e !== rollback) throw e;
+  }
+  if (!outcome) return undefined;
+  const { postCommit, ...result } = outcome;
+  if (!dryRun && postCommit) await dispatchArticleIngestionPostCommit(postCommit);
+  return result;
+}
+
+/** The backfill's totals, split by whether pruning takes each article out of Blocked. */
+export function summarizeArticleOrphanPrune(
+  articles: {
+    pruned: number[];
+    before: ArticleRatingState;
+    after: ArticleRatingState;
+    csamHeld: number;
+  }[]
+) {
+  const tally = (group: typeof articles) => ({
+    articles: group.length,
+    connections: group.reduce((sum, a) => sum + a.pruned.length, 0),
+  });
+  const leaves = (a: (typeof articles)[number]) =>
+    a.before.ingestion === ArticleIngestionStatus.Blocked &&
+    a.after.ingestion !== ArticleIngestionStatus.Blocked;
+  return {
+    ...tally(articles),
+    leavesBlocked: tally(articles.filter(leaves)),
+    // Expected 0: a csam-held connection is never pruned, so its article stays Blocked.
+    leavesBlockedWithCsamHeld: articles.filter((a) => leaves(a) && a.csamHeld > 0).length,
+    otherwise: tally(articles.filter((a) => !leaves(a))),
+    ratingLowered: articles.filter((a) => a.after.nsfwLevel < a.before.nsfwLevel).length,
+    ingestionChanged: articles.filter((a) => a.after.ingestion !== a.before.ingestion).length,
+  };
 }
 
 /**
