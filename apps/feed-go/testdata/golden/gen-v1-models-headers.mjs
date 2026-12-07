@@ -101,6 +101,16 @@ const cases = [
     headers: {},
     expect: { ...BASE, 'cache-control': NO_STORE },
   },
+  {
+    // The same 404 for a model the statement finds but getModelsWithVersions drops (its only version
+    // a Draft): the handler answers every empty result alike, so the headers are detail-not-found's
+    // over this body. Added after the [id] handler's deletion, so it was never run against that
+    // handler: the headers are the wrapper path detail-not-found pins, the ETag Next's generateETag.
+    name: 'detail-not-found-no-published-version',
+    fixture: 'detail-not-found-no-published-version.json',
+    headers: {},
+    expect: { ...BASE, 'cache-control': NO_STORE },
+  },
 ];
 
 rmSync(OUT, { recursive: true, force: true });
