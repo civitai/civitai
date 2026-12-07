@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => ({
   invalidateHiddenImageMetadata: vi.fn(async () => undefined),
   /** Runs once, right after `updatePostImage` reads the row. */
   afterRead: undefined as undefined | (() => Promise<unknown>),
+  /** The song's post: a draft unless a test publishes it. */
+  publishedAt: null as Date | null,
 }));
 
 vi.mock('~/server/services/blocklist.service', async (importOriginal) => ({
@@ -41,7 +43,7 @@ vi.mock('~/server/redis/caches', async (importOriginal) => {
   };
 });
 
-import { updatePostImage } from '~/server/services/post.service';
+import { afterPostsPublish, updatePostImage } from '~/server/services/post.service';
 
 const SONG = 9;
 const IMAGE = 10;
@@ -91,6 +93,7 @@ afterAll(() => db.close());
 beforeEach(async () => {
   vi.clearAllMocks();
   mocks.afterRead = undefined;
+  mocks.publishedAt = null;
   mocks.throwOnBlockedUserContent.mockResolvedValue(undefined);
   await db.exec(`DELETE FROM "Image";`);
   await insert(SONG, 'audio', stored);
@@ -110,7 +113,14 @@ beforeEach(async () => {
     const hook = mocks.afterRead;
     mocks.afterRead = undefined;
     await hook?.();
-    return { ...rows[0], ingestion: 'Scanned', blockedFor: null, nsfwLevel: 1, meta: null };
+    return {
+      ...rows[0],
+      ingestion: 'Scanned',
+      blockedFor: null,
+      nsfwLevel: 1,
+      meta: null,
+      post: { publishedAt: mocks.publishedAt },
+    };
   }) as never);
   // Applies the columns these tests read, as Prisma would.
   dbMock.dbWrite.image.update.mockImplementation((async ({
@@ -135,6 +145,17 @@ beforeEach(async () => {
     const paramTypes = sql.values.map((v) => (Number.isInteger(v) ? INT4_OID : 0));
     return (await db.query(sql.text, sql.values, { paramTypes })).affectedRows ?? 0;
   }) as never);
+  dbMock.dbWrite.$queryRaw.mockImplementation((async (
+    strings: TemplateStringsArray,
+    ...values: unknown[]
+  ) => {
+    const sql = Prisma.sql(strings, ...values);
+    return (await db.query(sql.text, sql.values)).rows;
+  }) as never);
+  // The post's images, for a publish.
+  dbMock.dbWrite.image.findMany.mockImplementation(
+    (async () => (await db.query<{ id: number }>(`SELECT id FROM "Image"`)).rows) as never
+  );
 });
 
 /** Through the procedure's own input schema, as the router hands it over. */
@@ -165,22 +186,60 @@ describe("updatePostImage — a song's title and remix setting", () => {
     );
   });
 
-  // The editor saves a title as it is typed and commits it on blur or publish: only the commit scans.
-  it('scans a typed title once, when it is committed, not on each save while typing', async () => {
-    dbMock.dbWrite.trackLyrics.findUnique.mockResolvedValue({ text: 'la la' } as never);
+  // The editor saves a draft's title as it is typed; the server scans a title once per change, when
+  // it is committed (blur), at publish, or on any save once the song is public.
+  describe('when the title is scanned', () => {
     const scans = () =>
       dbMock.dbWrite.entityModeration.upsert.mock.calls.filter(
         ([args]) =>
           (args as { where: { entityType_entityId: { entityType: string } } }).where
             .entityType_entityId.entityType === 'TrackLyrics'
       );
+    // The scan is not awaited: let a submitted one land before counting.
+    const settled = async (count: number) => {
+      await vi.waitFor(() => expect(scans()).toHaveLength(count));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(scans()).toHaveLength(count);
+    };
+    const publish = () => afterPostsPublish([{ postId: 1, userId: 5 }]);
 
-    await update({ title: 'Night' });
-    await update({ title: 'Night Dr' });
-    await update({ title: 'Night Drive', scanTitle: true });
+    beforeEach(() => {
+      dbMock.dbWrite.trackLyrics.findUnique.mockResolvedValue({ text: 'la la' } as never);
+    });
 
-    await vi.waitFor(() => expect(scans()).toHaveLength(1));
-    expect(await storedMetadata()).toEqual({ ...stored, title: 'Night Drive' });
+    it('does not scan a draft title saved while typing', async () => {
+      await update({ title: 'Night' });
+      await update({ title: 'Night Dr' });
+      await settled(0);
+      expect(await storedMetadata()).toEqual({ ...stored, title: 'Night Dr' });
+    });
+
+    it('scans a draft title once when it is committed', async () => {
+      await update({ title: 'Night' });
+      await update({ title: 'Night Drive', scanTitle: true });
+      await update({ title: 'Night Drive', scanTitle: true });
+      await settled(1);
+    });
+
+    it('scans a title never committed once, at publish', async () => {
+      await update({ title: 'Night Drive' });
+      await publish();
+      await settled(1);
+    });
+
+    it('does not scan again at publish a title already scanned', async () => {
+      await update({ title: 'Night Drive', scanTitle: true });
+      await settled(1);
+      await publish();
+      await settled(1);
+    });
+
+    it('scans a title saved on a published song, once per change', async () => {
+      mocks.publishedAt = new Date('2026-12-01');
+      await update({ title: 'Night Drive' });
+      await update({ title: 'Night Drive' });
+      await settled(1);
+    });
   });
 
   // Before the handler's re-rate: a song with no lyrics loses the title's verdict with its title.

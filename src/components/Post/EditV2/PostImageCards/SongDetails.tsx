@@ -61,11 +61,12 @@ function SongTitleInput({ id, title: savedTitle }: { id: number; title: string }
   const updateImage = usePostEditStore((state) => state.updateImage);
   const registerPendingSave = usePostEditStore((state) => state.registerPendingSave);
   const debounce = useDebouncer(1000);
-  // A save while typing stores the title; only a committed one (blur, publish, save as draft) is
-  // scanned, so a pause mid-word doesn't scan a fragment.
+  // A save while typing stores a draft's title unscanned, so a pause mid-word doesn't scan a
+  // fragment; blur and save as draft commit it (`scanTitle`). The server scans a changed title once,
+  // and at publish scans one never committed.
   const typedRef = useRef(savedTitle.trim());
   const sentRef = useRef(savedTitle.trim());
-  const scannedRef = useRef<string | null>(savedTitle.trim());
+  const committedRef = useRef<string | null>(savedTitle.trim());
 
   const setStoredTitle = (value: string) =>
     updateImage(id, (image) => {
@@ -80,7 +81,7 @@ function SongTitleInput({ id, title: savedTitle }: { id: number; title: string }
     },
     onError: (error, { scanTitle }) => {
       // The next commit sends it again.
-      if (scanTitle) scannedRef.current = null;
+      if (scanTitle) committedRef.current = null;
       setStoredTitle(savedTitle);
       showErrorNotification({
         title: 'Failed to save song title',
@@ -92,18 +93,17 @@ function SongTitleInput({ id, title: savedTitle }: { id: number; title: string }
   const save = useCallback(
     (title: string, scanTitle: boolean) => {
       sentRef.current = title;
-      if (scanTitle) scannedRef.current = title;
+      if (scanTitle) committedRef.current = title;
       mutate({ id, title, scanTitle });
     },
     [id, mutate]
   );
 
-  // Sends what a save while typing has not: the title unsaved, or saved but not yet scanned.
+  // Sends the title unless it was already sent as committed.
   const commit = useCallback(() => {
     debounce.cancel();
     const title = typedRef.current;
-    const scanTitle = title !== scannedRef.current;
-    if (scanTitle || title !== sentRef.current) save(title, scanTitle);
+    if (title !== sentRef.current || title !== committedRef.current) save(title, true);
   }, [debounce, save]);
 
   useEffect(

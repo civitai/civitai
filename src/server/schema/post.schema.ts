@@ -200,8 +200,8 @@ export const updatePostImageSchema = z.object({
   hideMeta: z.boolean().optional(),
   /** Songs only. An empty title clears it. */
   title: z.string().trim().max(POST_TITLE_MAX_LENGTH).optional(),
-  /** With `title`: the title is committed (blur or publish), so it is scanned. A save while typing
-   *  stores the title without scanning it. */
+  /** With `title`: the editor committed a draft's title (blur), so it is scanned if it changed. A
+   *  draft's other saves store it unscanned until publish; a published song's always scan a change. */
   scanTitle: z.boolean().optional(),
   /** Songs only. */
   allowRemix: z.boolean().optional(),
