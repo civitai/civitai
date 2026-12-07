@@ -291,6 +291,7 @@ export type TopUpFailure = { userId: number; error: string; refunded?: number };
  * it in. Top-ups are refunded only once none does.
  */
 async function stillSold(cosmeticId: number) {
+  // primary: decides whether to freeze holdings; a listing restored inside the replica lag must count.
   const listing = await dbWrite.cosmeticShopItem.findFirst({
     where: {
       status: CosmeticShopItemStatus.Published,
