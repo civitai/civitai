@@ -268,8 +268,7 @@ describe('runProbe: images it refuses, with no reason given', () => {
     expect(h.submits).toHaveLength(1);
   });
 
-  // A refused id is recorded and costs a slot like a sent one. Dropping that (refusing before the
-  // reservation) would make a refusal free and unrecorded again.
+  // A refused id is recorded and costs a slot like a sent one, so learning a refusal is never free.
   it('counts a fully refused paste toward the limits, and it does not hold the next batch', async () => {
     await probePg.exec(`INSERT INTO image_scan_probe_run (moderator_id, image_id, status, workflow_id, workflow_status)
       SELECT ${MODERATOR}, g, 'submitted', '0-x' || g, 'succeeded' FROM generate_series(1, 96) g`);
@@ -283,11 +282,14 @@ describe('runProbe: images it refuses, with no reason given', () => {
     expect((await recentOwnRuns(h.probe as never, MODERATOR)).map((r) => r.status)).not.toContain(
       'refused'
     );
-    // 99 of 100 used: one more fits, two do not.
-    expect(await runProbe(MODERATOR, [990100014, 990100015])).toMatchObject({
+    // 99 of 100 used: one more fits, two do not. Over the cap nothing is recorded, so the
+    // refused id in the paste is not named either.
+    expect(await runProbe(MODERATOR, [990100016, 990100015])).toEqual({
       ok: false,
       reason: 'moderator-hourly',
+      refused: [],
     });
+    expect(await rows()).toHaveLength(99);
     h.nextIds = ['0-wf-1'];
     expect(await runProbe(MODERATOR, [990100014])).toMatchObject({ ok: true, submitted: 1 });
   });
@@ -348,11 +350,13 @@ describe('runProbe: the breaker', () => {
     h.nextIds = ['7-wf-1'];
     await runProbe(MODERATOR, [990100014]);
     h.nextIds = ['0-wf-2'];
-    expect(await runProbe(OTHER_MODERATOR, [990100015])).toMatchObject({
+    expect(await runProbe(OTHER_MODERATOR, [990100016, 990100015])).toEqual({
       ok: false,
       reason: 'breaker',
+      refused: [],
     });
     expect(h.submits).toHaveLength(1);
+    expect(await rows()).toHaveLength(1);
 
     const { resetBreaker } = await import('../scan-probe/runs');
     expect(await resetBreaker(h.probe as never, 1, ['1'])).toBe(1);
@@ -381,10 +385,12 @@ describe('runProbe: the breaker', () => {
     h.nextIds = ['0-wf-1'];
     await runProbe(MODERATOR, [990100014]);
     h.workflows.set('0-wf-1', { status: 'processing', steps: [] });
-    expect(await runProbe(OTHER_MODERATOR, [990100015])).toMatchObject({
+    expect(await runProbe(OTHER_MODERATOR, [990100016, 990100015])).toEqual({
       ok: false,
       reason: 'in-flight',
+      refused: [],
     });
+    expect(await rows()).toHaveLength(1);
   });
 
   it('lets the next batch through once the last one finished clean', async () => {

@@ -118,7 +118,8 @@ export async function runProbe(moderatorId: number, imageIds: number[]): Promise
     moderatorId,
     imageIds.map((imageId) => ({ imageId, refused: refusedIds.has(imageId) }))
   );
-  if (!reserved.ok) return { ok: false, reason: reserved.reason, refused };
+  // Nothing was recorded, so the refusal list stays unanswered.
+  if (!reserved.ok) return { ok: false, reason: reserved.reason, refused: [] };
   if (!eligible.length) return { ok: false, reason: 'nothing-eligible', refused };
 
   const urlByImage = new Map(eligible.map((c) => [c.imageId, c.mediaUrl]));
