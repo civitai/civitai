@@ -125,6 +125,14 @@ const rungRow = async (id: number) =>
   ).rows[0];
 
 beforeEach(async () => {
+  // fetchThroughCache (the rung cache): its refill lock and its entries, empty per test.
+  const packed = new Map<string, unknown>();
+  redisMock.redis.setNxKeepTtlWithEx.mockImplementation(async () => true as never);
+  redisMock.redis.packed.get.mockImplementation(async (key: string) => packed.get(key) ?? null);
+  redisMock.redis.packed.set.mockImplementation(async (key: string, value: unknown) => {
+    packed.set(key, value);
+    return 'OK' as never;
+  });
   for (const root of [dbMock.dbRead, dbMock.dbWrite]) {
     root.$queryRaw.mockImplementation(((...args: never[]) =>
       (h.prisma.$queryRaw as (...a: never[]) => unknown)(...args)) as never);
@@ -339,8 +347,10 @@ describe('setTreeFarmMilestoneTarget', () => {
       [FIRST.id, 50],
       [SECOND.id, 180],
     ]);
-    await set(SECOND.id, 200);
+    // The first answer cached the rungs: the second must not come back with 180.
+    const again = await set(SECOND.id, 200);
     expect(await storedTargets()).toEqual({ [SECOND.id]: 200 });
+    expect(again.milestones.find((m) => m.id === SECOND.id)?.at).toBe(200);
   });
 
   // A rung opened by hand with no target must not jam the ladder: the next rung can still be set.

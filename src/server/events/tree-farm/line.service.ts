@@ -634,7 +634,7 @@ async function readTreesShipped() {
 
 /**
  * After the line's set of trees changes: the shared read is rewritten before the push, so the
- * viewers it sends to re-read the new line, not one a refill that lost the lock still serves.
+ * viewers it sends re-read the new line rather than the old one a bust leaves to lock losers.
  */
 export async function bustLineCache(read = readLine, send = sendLineChanged) {
   const line = await read().catch(() => null);

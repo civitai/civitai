@@ -105,10 +105,15 @@ describe('reads', () => {
 });
 
 describe('getLine edge cache', () => {
-  const ctxWith = (user: Record<string, unknown>) => {
+  const ctxWith = (user?: Record<string, unknown>) => {
     const cache: { skip?: boolean } = {};
     const ctx = {
-      user: { onboarding: 15, emailVerified: new Date('2026-01-01T00:00:00Z'), meta: {}, ...user },
+      user: user && {
+        onboarding: 15,
+        emailVerified: new Date('2026-01-01T00:00:00Z'),
+        meta: {},
+        ...user,
+      },
       cache,
     };
     return { ctx, cache };
@@ -118,16 +123,20 @@ describe('getLine edge cache', () => {
     vi.setSystemTime(AFTER_START);
   });
 
-  it('is edge-cached for a viewer who sees what a signed-out one sees', async () => {
-    const { ctx, cache } = ctxWith({ id: OUTSIDER });
+  it('is edge-cached signed out', async () => {
+    const { ctx, cache } = ctxWith();
     await expect(assertLineReadable(ctx as never)).resolves.toEqual({ isModerator: false });
     expect(cache.skip).toBeUndefined();
   });
 
-  // The line health is moderator-only, and the edge keys only on the URL.
-  it('keeps a moderator answer out of the edge cache', async () => {
-    const { ctx, cache } = ctxWith({ id: OUTSIDER, isModerator: true });
-    await expect(assertLineReadable(ctx as never)).resolves.toEqual({ isModerator: true });
+  // The edge keys only on the URL: a session lifts the browsing-level clamp, and a moderator gets
+  // the line health.
+  it.each([
+    ['a member', { id: OUTSIDER }, false],
+    ['a moderator', { id: OUTSIDER, isModerator: true }, true],
+  ])('keeps the answer to %s out of the edge cache', async (_label, user, isModerator) => {
+    const { ctx, cache } = ctxWith(user);
+    await expect(assertLineReadable(ctx as never)).resolves.toEqual({ isModerator });
     expect(cache.skip).toBe(true);
   });
 });

@@ -35,7 +35,8 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 const SCHEMA = `
   CREATE TABLE "EventTree" (
     id int PRIMARY KEY, event text NOT NULL, status text NOT NULL, "imageId" int, "postId" int,
-    "fullAt" timestamp(3), "shippedAt" timestamp(3), "shipDoneAt" timestamp(3)
+    "fullAt" timestamp(3), "shippedAt" timestamp(3), "shipDoneAt" timestamp(3),
+    slot int, "stagedAt" timestamp(3)
   );
   CREATE TABLE "Post" (id int PRIMARY KEY, "publishedAt" timestamp(3));
   CREATE TABLE "CollectionItem" (
@@ -53,6 +54,10 @@ const SCHEMA = `
     "availableStart" timestamp(3), "availableEnd" timestamp(3), "availableQuery" text
   );
   CREATE TABLE "KeyValue" (key text PRIMARY KEY, value jsonb NOT NULL);
+  -- Read by the line refresh the reset ends with.
+  CREATE TABLE "Image" (
+    id int PRIMARY KEY, url text, width int, height int, "nsfwLevel" int, type text
+  );
 `;
 
 const MOD = 7;

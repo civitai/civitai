@@ -409,10 +409,13 @@ async function readRungCosmetics(db: typeof dbRead | typeof dbWrite) {
 }
 
 const RUNG_CACHE_KEY = `${EVENT}:rungs:view` as const;
-/** For page reads, up to 30 s stale; the job's writes read the primary through readRungCosmetics. */
 const RUNG_CACHE_OPTIONS = { ttl: 30 };
+/**
+ * For page reads, up to 30 s stale. The refill reads the primary: a replica read finishing after
+ * refreshRungCache would put a just-opened rung back to closed for 30 s.
+ */
 const getRungCosmetics = () =>
-  fetchThroughCache(RUNG_CACHE_KEY, () => readRungCosmetics(dbRead), RUNG_CACHE_OPTIONS);
+  fetchThroughCache(RUNG_CACHE_KEY, () => readRungCosmetics(dbWrite), RUNG_CACHE_OPTIONS);
 
 const refreshRungCache = async () => {
   const rungs = await readRungCosmetics(dbWrite).catch(() => null);
@@ -541,6 +544,7 @@ export async function setTreeFarmMilestoneTarget({
     name: 'tree-farm-target-set',
     payload: { rung: rungId, at, previous: rungs[index].at, moderatorId, allowImmediateOpen },
   });
+  await refreshRungCache();
   return getTreeFarmGoal();
 }
 

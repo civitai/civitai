@@ -46,12 +46,14 @@ export async function assertReadable(ctx: Ctx) {
   if (ctx.user && access !== (await getEventAccess(treefarm2026, undefined))) skipEdgeCache(ctx);
 }
 
-/** getLine's gate: as assertReadable, and a moderator's answer carries the line health. */
+/**
+ * getLine's gate: edge-cached only signed out. A signed-in answer can differ at the same URL: the
+ * browsing-level clamp depends on the session (applyDomainFeature), and moderators get the health.
+ */
 export async function assertLineReadable(ctx: Ctx) {
-  await assertReadable(ctx);
-  const isModerator = eventViewerOf(ctx).isModerator;
-  if (isModerator) skipEdgeCache(ctx);
-  return { isModerator };
+  await assertTreeFarmReadable(ctx);
+  if (ctx.user) skipEdgeCache(ctx);
+  return { isModerator: eventViewerOf(ctx).isModerator };
 }
 
 async function assertPlayable(ctx: Ctx) {
