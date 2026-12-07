@@ -4,7 +4,7 @@ import { requiresGrant } from '$lib/server/access';
 import { importBatch, undoImport } from '$lib/server/cases/backlog-import';
 import { caseDecision } from '@civitai/moderation';
 import { pauseSends, readBrake, resumeSends } from '$lib/server/cases/brake';
-import { CaseDecideRefusedError, decideCase, reopenCase } from '$lib/server/cases/case-decide';
+import { decideCase, reopenCase } from '$lib/server/cases/case-decide';
 import { caseActionFailure, withCaseData } from '$lib/server/cases/case-routes';
 import { BATCH_ID } from '$lib/server/cases/cases.db';
 import { PUBLIC_REF_PATTERN } from '$lib/server/cases/public-ref';
@@ -39,11 +39,6 @@ const reopenSchema = z.object({
   publicRef,
   reason: z.string().trim().min(1, 'Give a reason.').max(300),
 });
-
-const decisionFailure = (scope: string, e: unknown) =>
-  e instanceof CaseDecideRefusedError
-    ? fail(e.status, { scope, error: e.message })
-    : caseActionFailure(scope, e);
 
 export const actions: Actions = {
   pause: requiresGrant('cases.act', async ({ request, locals }) => {
@@ -94,7 +89,7 @@ export const actions: Actions = {
       await decideCase(input.publicRef, input.decision, { actorId: locals.user.id });
       return { scope: 'decide', publicRef: input.publicRef };
     } catch (e) {
-      return decisionFailure('decide', e);
+      return caseActionFailure('decide', e);
     }
   }),
   reopen: requiresGrant('cases.act', async ({ request, locals }) => {
@@ -103,12 +98,12 @@ export const actions: Actions = {
     try {
       const blocked = await caseDataBlocked();
       if (blocked) return fail(503, { scope: 'reopen', error: blocked });
-      const { partyNotified } = await reopenCase(input.publicRef, input.reason, {
+      const { partyNotified, partyEnded } = await reopenCase(input.publicRef, input.reason, {
         actorId: locals.user.id,
       });
-      return { scope: 'reopen', publicRef: input.publicRef, partyNotified };
+      return { scope: 'reopen', publicRef: input.publicRef, partyNotified, partyEnded };
     } catch (e) {
-      return decisionFailure('reopen', e);
+      return caseActionFailure('reopen', e);
     }
   }),
 };

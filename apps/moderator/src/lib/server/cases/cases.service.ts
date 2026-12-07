@@ -3,7 +3,7 @@ import { moderatorDbStatus, storeUnavailableMessage } from '$lib/moderator-db-st
 import { logAxiomError } from '../axiom';
 import { getSysRedis } from '../redis';
 import { exportState, exportUnsent } from './backlog-import';
-import { partyNotifiedSql } from './case-decide';
+import { decisionAtSql, partyNotifiedSql } from './case-decide';
 import { pauseSends } from './brake';
 import { acquireRunLock, releaseRunLock, renewRunLock, runLockKey } from './run-lock';
 import { casesDb, noticesOfBatch, type CasesDb } from './cases.db';
@@ -73,7 +73,7 @@ export async function listFiledCases({
       'c.minor_flag as minor',
       'c.is_test as isTest',
       'c.decision',
-      'c.decided_at as decidedAt',
+      decisionAtSql(sql.ref('c.id')).as('decidedAt'),
       partyNotifiedSql(sql.ref('c.id')).as('partyNotified'),
       sql<
         string | null

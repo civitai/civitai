@@ -8,6 +8,7 @@ import {
 } from '@civitai/moderation/process-definition';
 import type { DB } from '@civitai/db-schema/kysely';
 import { resolveAccessToken } from '@civitai/db-queries/access-token';
+import { decisionAtSql } from './case-decide';
 import { casesDb, type CasesDb } from './cases.db';
 import { publicDefinition } from './definitions';
 import { IntakeRefusedError, submitterRole } from './intake';
@@ -50,6 +51,7 @@ async function openParty(input: CasePartyViewInput, deps: CasePartyDeps) {
       'c.due_at',
       'c.decision',
       'c.decided_at',
+      decisionAtSql(sql.ref('c.id')).as('decision_at'),
       'v.definition',
     ])
     .where('p.id', '=', token.resourceId)
@@ -108,11 +110,8 @@ export async function casePartyView(input: CasePartyViewInput, deps: CasePartyDe
     items: await partyTargets(deps.db, party),
     actions: partyActions(party.def, party.role, party.state),
     decided:
-      party.decision && party.decided_at
-        ? {
-            decision: party.decision,
-            at: new Date(party.decided_at as unknown as string).toISOString(),
-          }
+      party.decision && party.decision_at
+        ? { decision: party.decision, at: new Date(party.decision_at).toISOString() }
         : null,
   };
 }

@@ -26,6 +26,7 @@
     notices?: number;
     publicRef?: string;
     partyNotified?: boolean;
+    partyEnded?: boolean;
   };
   const PANEL = 'rounded-xl border border-dark-4 bg-dark-6 p-5';
   const result = $derived(form as Result | null);
@@ -77,6 +78,9 @@
   {:else if result?.scope === 'reopen'}
     <p class="text-sm text-dark-0">
       Reopened {result.publicRef}.
+      {#if result.partyEnded}
+        A party had ended this case, so its clocks stay stopped.
+      {/if}
       {#if result.partyNotified}
         A notice was sent after the decision: the parties may need to be told it is reopened.
       {/if}

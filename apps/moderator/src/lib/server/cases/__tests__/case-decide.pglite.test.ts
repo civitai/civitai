@@ -201,6 +201,15 @@ describe('decideCase', () => {
     expect(before).not.toBeNull();
     await decideCase(c.publicRef, 'withdrawn', { actorId: MOD, db });
     expect(await record(c.publicRef)).toMatchObject({ decision: 'withdrawn', decided_at: before });
+
+    // Shown with the time of the decision, not the party's.
+    const [listed] = await listFiledCases({ db });
+    const view = await casePartyView(
+      { publicRef: c.publicRef, token: c.token, ip: '203.0.113.9' },
+      { db, mainDb, rateLimit: () => undefined }
+    );
+    expect(new Date(listed.decidedAt!).getTime()).toBeGreaterThan(before!.getTime());
+    expect(new Date(view.decided!.at).getTime()).toBeGreaterThan(before!.getTime());
   });
 
   it('accepts only the decision values, in the form and in the table', async () => {
@@ -246,7 +255,9 @@ describe('reopenCase', () => {
     await partyAct(c, 'withdraw', '2026-11-21T09:00:00Z');
     const ended = (await record(c.publicRef)).decided_at;
     await decideCase(c.publicRef, 'withdrawn', { actorId: MOD, db });
-    await reopenCase(c.publicRef, 'wrong outcome', { actorId: MOD, db });
+    expect(await reopenCase(c.publicRef, 'wrong outcome', { actorId: MOD, db })).toMatchObject({
+      partyEnded: true,
+    });
     expect(await record(c.publicRef)).toMatchObject({ decision: null, decided_at: ended });
   });
 
@@ -264,6 +275,7 @@ describe('reopenCase', () => {
     await decideCase(c.publicRef, 'removed', { actorId: MOD, db });
     expect(await reopenCase(c.publicRef, 'closed the wrong case', { actorId: 7, db })).toEqual({
       partyNotified: false,
+      partyEnded: false,
     });
     expect(await record(c.publicRef)).toMatchObject({ decision: null, decided_at: null });
     expect(await events(c.publicRef)).toEqual([
@@ -283,6 +295,7 @@ describe('reopenCase', () => {
     expect(listed).toMatchObject({ decision: 'partial', partyNotified: true });
     expect(await reopenCase(c.publicRef, 'new evidence', { actorId: MOD, db })).toEqual({
       partyNotified: true,
+      partyEnded: false,
     });
   });
 });

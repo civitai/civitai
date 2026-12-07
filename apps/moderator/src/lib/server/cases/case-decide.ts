@@ -114,15 +114,20 @@ export async function reopenCase(
         data: JSON.stringify({ reason }),
       })
       .execute();
-    return { decision: c.decision, partyNotified: notified.notified };
+    return { decision: c.decision, partyNotified: notified.notified, partyEnded };
   });
   logToAxiom({ name: 'cases.reopen', payload: { publicRef, decision: result.decision, actorId } });
-  return { partyNotified: result.partyNotified };
+  return { partyNotified: result.partyNotified, partyEnded: result.partyEnded };
 }
+
+/** When the moderator decided: `decided_at` may be older, kept from a party ending the case. */
+export const decisionAtSql = (caseId: unknown) =>
+  sql<
+    string | null
+  >`(SELECT max(e.at) FROM case_event e WHERE e.case_id = ${caseId} AND e.type = 'decided')`;
 
 /** Whether a notice to anyone was sent at or after the case's latest `decided` event. */
 export const partyNotifiedSql = (caseId: unknown) => sql<boolean>`EXISTS (
   SELECT 1 FROM case_notice n
-  WHERE n.case_id = ${caseId} AND n.sent_at IS NOT NULL
-    AND n.sent_at >= (SELECT max(e.at) FROM case_event e WHERE e.case_id = ${caseId} AND e.type = 'decided')
+  WHERE n.case_id = ${caseId} AND n.sent_at IS NOT NULL AND n.sent_at >= ${decisionAtSql(caseId)}
 )`;
