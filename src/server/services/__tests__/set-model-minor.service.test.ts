@@ -1539,7 +1539,7 @@ describe('setModelMinor — lift restore on a real row', () => {
         nsfw bool NOT NULL DEFAULT false, minor bool NOT NULL DEFAULT false,
         "sfwOnly" bool NOT NULL DEFAULT false, poi bool NOT NULL DEFAULT false,
         "gallerySettings" jsonb, "nsfwLevel" int NOT NULL DEFAULT 1,
-        "sfwName" text, "sfwCoverImageId" int);
+        "sfwName" text, "sfwDescription" text, "sfwCoverImageId" int);
       CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int);
       CREATE TABLE "EntityModeration" ("entityType" text NOT NULL, "entityId" int NOT NULL,
         "triggeredLabels" text[] NOT NULL DEFAULT '{}', result jsonb, "contentHash" text,
