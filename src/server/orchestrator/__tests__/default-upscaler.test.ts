@@ -62,9 +62,8 @@ function standaloneUpscalerInput(upscalerId: number, source = { width: 1024, hei
   return step.input;
 }
 
-// RelayVSR is sent as the orchestrator's model name "relayvsr" on the comfy engine, the input staff
-// warm runs proved clean. Before swapping the name for the version's AIR, check with the
-// orchestrator owners.
+// Before swapping "relayvsr" for the version's AIR, check with the orchestrator owners: the worker
+// loads an AIR as a plain upscale model, which RelayVSR is not.
 describe('RelayVSR is the default image upscaler', () => {
   it('is what the standalone upscaler picks when the user picks nothing', () => {
     const result = generationHub.parse(

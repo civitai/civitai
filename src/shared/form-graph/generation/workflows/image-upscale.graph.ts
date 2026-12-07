@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import {
+  DEFAULT_UPSCALER_AIR,
   RELAYVSR_MAX_SOURCE_PIXELS,
   RELAYVSR_UPSCALER,
+  RELAYVSR_UPSCALER_MODEL,
 } from '~/shared/constants/basemodel.constants';
 import { defineGraph } from 'form-graph';
 import type { GenerationCtx } from '~/shared/generation/context';
@@ -86,6 +88,11 @@ function computeUpscaleDimensions(
 
 export function exceedsRelayVsrSource(image: { width?: number; height?: number }): boolean {
   return !!image.width && !!image.height && image.width * image.height > RELAYVSR_MAX_SOURCE_PIXELS;
+}
+
+/** The imageUpscaler model for a RelayVSR upscale of this source: Remacri past RelayVSR's limit. */
+export function relayVsrStepModel(source: { width?: number; height?: number }): string {
+  return exceedsRelayVsrSource(source) ? DEFAULT_UPSCALER_AIR : RELAYVSR_UPSCALER_MODEL;
 }
 
 function isMultiplierValid(sourceWidth: number, sourceHeight: number, multiplier: number): boolean {

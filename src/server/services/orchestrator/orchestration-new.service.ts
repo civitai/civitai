@@ -47,7 +47,7 @@ import {
 import { collectStepWarnings } from './step-warnings';
 import type { GenerationData, LooseGenerationData } from './form-graph/types';
 import { AVATAR_WORKFLOW } from '~/shared/constants/avatar-styles.constants';
-import { exceedsRelayVsrSource } from '~/shared/form-graph/generation/workflows/image-upscale.graph';
+import { relayVsrStepModel } from '~/shared/form-graph/generation/workflows/image-upscale.graph';
 import { capsGenerationOutput, outputRestrictions } from './form-graph/output-restrictions';
 import {
   getInputTypeForWorkflow,
@@ -131,12 +131,7 @@ import { includesPoi, isBlankAuditInput } from '~/utils/metadata/audit';
 import { BlocklistType } from '~/server/common/enums';
 import { stripBenignPhrases } from '~/server/services/blocklist.service';
 import { normalizeText } from '~/utils/normalize-text';
-import {
-  DEFAULT_UPSCALER_AIR,
-  ecosystemByKey,
-  RELAYVSR_UPSCALER,
-  RELAYVSR_UPSCALER_MODEL,
-} from '~/shared/constants/basemodel.constants';
+import { ecosystemByKey, RELAYVSR_UPSCALER } from '~/shared/constants/basemodel.constants';
 import {
   toStepMetadata,
   asResourceValue,
@@ -1006,11 +1001,7 @@ export function createImageUpscaleSteps(
       input: removeEmpty({
         engine: 'comfy',
         image: image.url,
-        model: !isRelayVsr
-          ? upscalerAir
-          : exceedsRelayVsrSource(image)
-          ? DEFAULT_UPSCALER_AIR
-          : RELAYVSR_UPSCALER_MODEL,
+        model: isRelayVsr ? relayVsrStepModel(image) : upscalerAir,
         scale: dims.effectiveMultiplier,
         outputFormat: data.outputFormat,
       }),
