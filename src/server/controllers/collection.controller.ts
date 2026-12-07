@@ -371,6 +371,7 @@ export const saveItemHandler = async ({
         isModerator: user.isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        impersonatedBy: ctx.impersonatedBy,
         canUseMusic: ctx.features?.music,
         folderAccess: folderAccessFrom(ctx),
         ownerView: credentialViews(ctx).asOwner,
@@ -463,6 +464,7 @@ export const bulkSaveItemsHandler = async ({
         isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        impersonatedBy: ctx.impersonatedBy,
         canUseMusic: ctx.features?.music,
         folderAccess: folderAccessFrom(ctx),
         ownerView: credentialViews(ctx).asOwner,
@@ -510,6 +512,7 @@ export const upsertCollectionHandler = async ({
         isMember: isMemberSessionTier(user.tier),
         canUseMusic: ctx.features?.music,
         ownerView: credentialViews(ctx).asOwner,
+        csamReview: !!ctx.features?.csamReports,
       },
       // Read without the owner's view, the editor saw a hidden cover as none; an image: null keeps it.
       coverViewer: credentialViews(ctx).asOwner ? undefined : {},
@@ -766,6 +769,7 @@ export const addSimpleImagePostHandler = async ({
         userId,
         isModerator,
         canAccessUserChallenges: ctx.features.userChallenges,
+        impersonatedBy: ctx.impersonatedBy,
         deferEntryFeeCharge: true,
       });
     }
@@ -808,6 +812,7 @@ export const addSimpleImagePostHandler = async ({
           userId,
           isModerator,
           canAccessUserChallenges: ctx.features.userChallenges,
+          impersonatedBy: ctx.impersonatedBy,
           imageIds,
           deferEntryFeeCharge: true,
         });
@@ -838,6 +843,7 @@ export const addSimpleImagePostHandler = async ({
         isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        impersonatedBy: ctx.impersonatedBy,
         canUseMusic: ctx.features?.music,
         ownerView: credentialViews(ctx).asOwner,
       },

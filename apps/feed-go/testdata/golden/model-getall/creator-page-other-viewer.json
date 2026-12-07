@@ -750,6 +750,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1001,
+            "modelNsfwLevel": 1,
             "cursorId": "2026-06-12 10:00:00.25|5001"
           },
           {
@@ -791,6 +792,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1001,
+            "modelNsfwLevel": 1,
             "cursorId": "2026-06-08 10:00:00|5004"
           },
           {
@@ -828,9 +830,11 @@
               "tippedAmountCount": 5
             },
             "userId": 1001,
+            "modelNsfwLevel": 5,
             "cursorId": "2026-06-06 10:00:00|5006"
           }
-        ]
+        ],
+        "creatorUserId": 1001
       }
     ],
     "paidAccess": [
@@ -1142,7 +1146,7 @@
           },
           {
             "id": 5006,
-            "name": "Spicy model",
+            "name": "Checkpoint on Civitai",
             "coverImageId": 8061,
             "sfwCoverImageId": 8062,
             "type": "Checkpoint",
@@ -1227,7 +1231,7 @@
             "version": {
               "id": 6009,
               "index": 0,
-              "name": "v6009",
+              "name": "V1",
               "earlyAccessTimeFrame": 0,
               "baseModel": "Ernie",
               "baseModelType": "Standard",
@@ -1238,10 +1242,8 @@
               "flags": 0,
               "availability": "Public",
               "nsfwLevel": 1,
-              "description": "<p>about 6009</p>",
-              "trainedWords": [
-                "word"
-              ],
+              "description": "",
+              "trainedWords": [],
               "vaeId": null,
               "covered": false,
               "coveredNext": true

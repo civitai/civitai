@@ -1,6 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /** remove-old-drafts against a Postgres stand-in, so the keep predicate inside its DELETE decides. */
 
@@ -16,6 +17,7 @@ vi.mock('~/server/jobs/job', () => ({ createJob: (_n: string, _c: string, fn: un
 import { removeOldDrafts } from '~/server/jobs/remove-old-drafts';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 
 const FREE_OWNER = 2;
 const MODELS = [{ id: 20, userId: FREE_OWNER, versionId: 200 }];
@@ -59,7 +61,8 @@ beforeAll(async () => {
     CREATE TABLE "ModelVersion" (
       id int PRIMARY KEY, "modelId" int NOT NULL REFERENCES "Model"(id) ON DELETE CASCADE,
       "createdAt" timestamp(3) NOT NULL, "updatedAt" timestamp(3) NOT NULL,
-      status text NOT NULL DEFAULT 'Draft', meta jsonb NOT NULL DEFAULT '{}'
+      status text NOT NULL DEFAULT 'Draft', meta jsonb NOT NULL DEFAULT '{}',
+      flags int NOT NULL DEFAULT 0
     );
     CREATE TABLE "ModelFile" (
       id serial PRIMARY KEY,
@@ -73,6 +76,7 @@ beforeAll(async () => {
       images jsonb NOT NULL DEFAULT '[]', details jsonb NOT NULL DEFAULT '{}'
     );
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
 });
 afterAll(() => db.close());
 
@@ -378,5 +382,35 @@ describe("remove-old-drafts and a draft holding a published version's only datas
   ])('reaps the draft when %s', async (_name, setup) => {
     await seed(setup);
     expect(await reap()).toBe(false);
+  });
+});
+
+describe('remove-old-drafts and weights-locked versions', () => {
+  const LOCKED = 290; // one of its versions is weights-locked
+  const UNLOCKED = 291; // control: the same draft, nothing locked
+
+  beforeEach(async () => {
+    await db.exec(`
+      DELETE FROM "Model";
+      INSERT INTO "Model" (id, "userId") VALUES (${LOCKED}, ${FREE_OWNER}), (${UNLOCKED}, ${FREE_OWNER});
+      INSERT INTO "ModelVersion" (id, "modelId", "createdAt", "updatedAt", flags) VALUES
+        (${LOCKED}0, ${LOCKED}, now() - interval '200 days', now() - interval '200 days', 0),
+        (${LOCKED}1, ${LOCKED}, now() - interval '200 days', now() - interval '200 days', ${ModelVersionFlag.WeightsLocked}),
+        (${UNLOCKED}0, ${UNLOCKED}, now() - interval '200 days', now() - interval '200 days', 0);
+    `);
+    dbMock.dbRead.$queryRaw.mockResolvedValue([
+      { id: LOCKED, userId: FREE_OWNER },
+      { id: UNLOCKED, userId: FREE_OWNER },
+    ]);
+  });
+
+  it('keeps a draft with a locked version and its files, and reaps the unlocked one', async () => {
+    await (removeOldDrafts as unknown as () => Promise<void>)();
+    expect(await remainingModels()).toEqual([LOCKED]);
+    expect(mockDeregisterBatch).toHaveBeenCalledWith([UNLOCKED * 10]);
+    expect(axiomEvents('Kept old draft models with a weights-locked version')).toEqual([
+      expect.objectContaining({ modelIds: [LOCKED] }),
+    ]);
+    expect(axiomEvents('Kept old draft models tied to a CsamReport')).toEqual([]);
   });
 });

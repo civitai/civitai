@@ -1218,7 +1218,12 @@ export function projectAppWorkflow(
  * `output` is restricted, so it must NEVER be handed to a block — callers check
  * `output` first and refuse a restricted position.
  */
-export type AppWorkflowOutputPosition = { image: AppWorkflowImage; output: BlockWorkflowOutput };
+export type AppWorkflowOutputPosition = {
+  image: AppWorkflowImage;
+  output: BlockWorkflowOutput;
+  /** The orchestrator blob's media type (`'image'`, `'video'`, …), or null when it declared none. */
+  mediaType: string | null;
+};
 
 /**
  * {@link projectAppWorkflow}, plus the server-side media at each output position.
@@ -1335,7 +1340,11 @@ export function projectAppWorkflowWithPositions(
       ...(outputs.length > 0 ? { outputs } : {}),
       ...(anyPending(outputs) ? { ratingPending: true as const } : {}),
     },
-    positions: available.map((m, i) => ({ image: toAppWorkflowImage(m), output: outputs[i] })),
+    positions: available.map((m, i) => ({
+      image: toAppWorkflowImage(m),
+      output: outputs[i],
+      mediaType: m.type,
+    })),
   };
 }
 

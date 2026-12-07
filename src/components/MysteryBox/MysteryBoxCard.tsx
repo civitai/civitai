@@ -171,7 +171,7 @@ export function MysteryBoxPackCard({
       }}
       data-testid="mystery-box-pack-card"
     >
-      <MysteryBoxArt art={view.art} color={color} size={140} className="mx-auto" />
+      <MysteryBoxArt art={view.packArt ?? view.art} color={color} size={140} className="mx-auto" />
       <Stack gap={6}>
         <Group gap="xs">
           <Badge variant="filled" color="yellow">
@@ -193,7 +193,7 @@ export function MysteryBoxPackCard({
       </Stack>
       <Stack gap="xs">
         <Button variant="light" onClick={() => show()} data-testid="box-pack-odds">
-          See the odds
+          Look inside
         </Button>
         {actions.canBuyPack ? (
           <BuzzTransactionButton

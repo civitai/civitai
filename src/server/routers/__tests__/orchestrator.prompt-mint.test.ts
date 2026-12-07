@@ -4,8 +4,10 @@ import type { Prisma } from '@prisma/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
+import { WITHHELD_RULE_TABLES_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import type * as ImageService from '~/server/services/image.service';
 import type * as UserService from '~/server/services/user.service';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * `orchestrator.mintPromptProvenance` refuses every image `image.get` refuses for the viewer,
@@ -39,6 +41,8 @@ import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-tok
 import { getImage } from '~/server/services/image.service';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { constants } from '~/server/common/constants';
+import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 
 // assertImageVisibleToViewer reads through Kysely, not Prisma's `$queryRaw`. Its statements get the
 // answers this file's `$queryRaw` fakes give, without counting as `$queryRaw` calls (answerLike).
@@ -54,10 +58,11 @@ vi.mock('~/server/db/kyselyDb.lazy', async () => {
 const OWNER = 10;
 const VIEWER = 20;
 
-const caller = (userId = VIEWER, credential: object = {}) =>
+const caller = (userId = VIEWER, credential: object = {}, isModerator = false) =>
   orchestratorRouter.createCaller({
     user: {
       id: userId,
+      isModerator,
       onboarding: OnboardingSteps.Buzz,
       emailVerified: new Date('2020-01-01'),
       muted: false,
@@ -73,8 +78,8 @@ const caller = (userId = VIEWER, credential: object = {}) =>
     ...credential,
   } as never);
 
-const mint = (userId = VIEWER, imageId = 1, credential: object = {}) =>
-  caller(userId, credential)
+const mint = (userId = VIEWER, imageId = 1, credential: object = {}, isModerator = false) =>
+  caller(userId, credential, isModerator)
     .mintPromptProvenance({ imageId })
     .then(
       (result) => ({ ok: true as const, token: result.provenance }),
@@ -123,6 +128,8 @@ beforeAll(async () => {
     ${postModelTablesSql};
     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
+  await db.exec(WITHHELD_RULE_TABLES_SQL);
   const raw = pgliteRaw(db);
   (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(
     async (first: TemplateStringsArray | Prisma.Sql, ...values: unknown[]) =>
@@ -134,7 +141,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await db.exec(
-    `TRUNCATE "Image", "Post", "CollectionContributor", "Article", "Bounty", "BountyEntry", "ImageConnection", "CsamReport";`
+    `TRUNCATE "Image", "Post", "CollectionContributor", "Article", "Bounty", "BountyEntry", "ImageConnection", "CsamReport", "CsamReportListedImage";`
   );
   vi.mocked(amIBlockedByUser).mockReset().mockResolvedValue(false);
 });
@@ -206,6 +213,20 @@ describe('orchestrator.mintPromptProvenance', () => {
     expect((await mint(OWNER, 1, { ...key, tokenScope: TokenScope.Full })).ok).toBe(true);
   });
 
+  it("mints for a moderator on another's unpublished image on a session, and not on a scoped key", async () => {
+    const systemMod = { id: constants.system.user.id, isModerator: true };
+    const scoped = {
+      apiKeyId: 7,
+      apiKeyType: 'User',
+      subject: { type: 'apiKey', id: 7 },
+      tokenScope: TokenScope.AIServicesRead,
+    } as const;
+    expect(withModeratorRightsFor(systemMod, scoped)?.isModerator).toBe(true);
+    await seed({ post: { '"publishedAt"': 'NULL' } });
+    expect((await mint(systemMod.id, 1, {}, true)).ok).toBe(true);
+    expect(await mint(systemMod.id, 1, scoped, true)).toEqual({ ok: false, code: 'NOT_FOUND' });
+  });
+
   const refusals: [string, Parameters<typeof seed>[0]][] = [
     ['an image awaiting review', { image: { '"needsReview"': `'minor'` } }],
     ['an image not yet scanned', { image: { ingestion: `'Pending'` } }],
@@ -246,18 +267,24 @@ describe('orchestrator.mintPromptProvenance', () => {
 describe("orchestrator.mintRemixProvenance on the owner's unpublished image", () => {
   // The full image read stands in as its visibility check, run for real against this database,
   // so the viewer the procedure passes decides the answer.
-  const mintRemix = (credential: object) => {
+  const mintRemix = (
+    credential: object,
+    viewer: { id: number; isModerator?: boolean } = { id: OWNER }
+  ) => {
     vi.mocked(getOrchestratorToken).mockResolvedValueOnce('token');
-    vi.mocked(getImage).mockImplementationOnce((async (args: { id: number; userId?: number }) =>
-      assertImageVisibleToViewer({ id: args.id, userId: args.userId })) as never);
-    return caller(OWNER, credential)
+    vi.mocked(getImage).mockImplementationOnce((async (args: {
+      id: number;
+      userId?: number;
+      isModerator?: boolean;
+    }) => assertImageVisibleToViewer(args)) as never);
+    return caller(viewer.id, credential, viewer.isModerator)
       .mintRemixProvenance({ imageId: 1 })
       .then(
         (result) => ({ ok: true as const, token: result.provenance }),
         (error: { code?: string }) => ({ ok: false as const, code: error.code })
       );
   };
-  const key = { apiKeyId: 7, apiKeyType: 'User', subject: { type: 'apiKey', id: 7 } };
+  const key = { apiKeyId: 7, apiKeyType: 'User', subject: { type: 'apiKey', id: 7 } } as const;
 
   it('mints for the owner on a full-access key', async () => {
     await seed({ post: { '"publishedAt"': 'NULL' } });
@@ -308,5 +335,14 @@ describe("orchestrator.mintRemixProvenance on the owner's unpublished image", ()
       ok: false,
       code: 'NOT_FOUND',
     });
+  });
+
+  it('mints for a moderator on a session, and not on a scoped AI-services key', async () => {
+    const systemMod = { id: constants.system.user.id, isModerator: true };
+    const scoped = { ...key, tokenScope: TokenScope.AIServicesRead };
+    expect(withModeratorRightsFor(systemMod, scoped)?.isModerator).toBe(true);
+    await seed({ post: { '"publishedAt"': 'NULL' } });
+    expect((await mintRemix({}, systemMod)).ok).toBe(true);
+    expect(await mintRemix(scoped, systemMod)).toEqual({ ok: false, code: 'NOT_FOUND' });
   });
 });

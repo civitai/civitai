@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { ImageSort } from '~/server/common/enums';
-import { imageForViewer } from '~/shared/utils/image-blocked';
+import { moderatorEditorCover, type EditorViewer } from '~/server/common/image-visibility';
+import { strangerCoverPicker } from '~/server/services/collection-cover-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import {
@@ -515,7 +516,7 @@ export async function applyCosmeticShopItemContentChange({
   return true;
 }
 
-export const getShopSections = async (input: GetAllCosmeticShopSections) => {
+export const getShopSections = async (input: GetAllCosmeticShopSections, viewer: EditorViewer) => {
   const where: Prisma.CosmeticShopSectionFindManyArgs['where'] = {};
 
   if (input.title) {
@@ -550,19 +551,22 @@ export const getShopSections = async (input: GetAllCosmeticShopSections) => {
     },
   });
 
-  return sections.map((section) => ({
-    ...section,
-    image: !!section.image
-      ? {
-          ...section.image,
-          meta: section.image.meta as ImageMetaProps,
-          metadata: section.image.metadata as MixedObject,
-        }
-      : section.image,
-  }));
+  return sections.map((section) => {
+    const image = moderatorEditorCover(section.image, viewer);
+    return {
+      ...section,
+      image: image
+        ? {
+            ...image,
+            meta: image.meta as ImageMetaProps,
+            metadata: image.metadata as MixedObject,
+          }
+        : image,
+    };
+  });
 };
 
-export const getSectionById = async ({ id }: GetByIdInput) => {
+export const getSectionById = async ({ id }: GetByIdInput, viewer: EditorViewer) => {
   const sectionFindArgs = {
     where: { id },
     select: {
@@ -589,6 +593,7 @@ export const getSectionById = async ({ id }: GetByIdInput) => {
     return dbWrite.cosmeticShopSection.findUniqueOrThrow(sectionFindArgs);
   });
   const sold = await getSoldCounts(section.items.map((i) => i.shopItem.id));
+  const image = moderatorEditorCover(section.image, viewer);
 
   return {
     ...section,
@@ -596,13 +601,13 @@ export const getSectionById = async ({ id }: GetByIdInput) => {
       ...i,
       shopItem: withSoldCount(i.shopItem, sold.get(i.shopItem.id) ?? 0),
     })),
-    image: !!section.image
+    image: image
       ? {
-          ...section.image,
-          meta: section.image.meta as ImageMetaProps,
-          metadata: section.image.metadata as MixedObject,
+          ...image,
+          meta: image.meta as ImageMetaProps,
+          metadata: image.metadata as MixedObject,
         }
-      : section.image,
+      : image,
   };
 };
 
@@ -631,12 +636,13 @@ async function assertSectionPlaceable(items: number[]) {
 
 export const upsertCosmeticShopSection = async ({
   userId,
+  asOwner,
   tracker,
   id,
   items,
   image, // TODO
   ...cosmeticShopSection
-}: UpsertCosmeticShopSectionInput & { userId: number; tracker?: Tracker }) => {
+}: UpsertCosmeticShopSectionInput & { userId: number; asOwner: boolean; tracker?: Tracker }) => {
   if (items?.length) await assertSectionPlaceable(items);
 
   const shouldCreateImage = image && !image.id;
@@ -727,7 +733,7 @@ export const upsertCosmeticShopSection = async ({
     });
   }
 
-  return getSectionById({ id });
+  return getSectionById({ id }, { userId, asOwner });
 };
 
 /** The sections a shop item is placed in, for the review drawer's section picker. */
@@ -1017,6 +1023,9 @@ export const getShopSectionsWithItems = async ({
 } & GetShopInput = {}) => {
   // 'Pack' rides in the same filter but is not a CosmeticType.
   const realTypes = (cosmeticTypes ?? []).filter((t): t is CosmeticType => t !== PACK_FILTER_VALUE);
+  // Event shelves read Stickers even with `stickers` off; the shelf filter below keeps only
+  // ornaments (Tree Farm).
+  const stickersInQuery = stickersEnabled || !!event;
   // Creator items are only visible to flagged viewers, so blocks only matter
   // there; official items (createdById null) are never block-filtered.
   const blockedPairIds =
@@ -1059,14 +1068,14 @@ export const getShopSectionsWithItems = async ({
                 // overwrite the caller's requested types — with the flag off (the
                 // default for everyone), /shop?cosmeticTypes=Badge would return
                 // every non-sticker type instead of badges.
-                ...(realTypes.length > 0 || !stickersEnabled
+                ...(realTypes.length > 0 || !stickersInQuery
                   ? {
                       type: {
                         ...(realTypes.length > 0 ? { in: realTypes } : {}),
-                        // Stickers stay out of the official shop until the flag is
-                        // on. Rendering is unaffected — this hides the storefront
-                        // entry only.
-                        ...(stickersEnabled ? {} : { not: CosmeticType.Sticker }),
+                        // Stickers stay out of the shop query until the flag is on,
+                        // except on an event shelf (stickersInQuery). Hides the
+                        // storefront entry only; rendering is unaffected.
+                        ...(stickersInQuery ? {} : { not: CosmeticType.Sticker }),
                       },
                     }
                   : {}),
@@ -1152,8 +1161,12 @@ export const getShopSectionsWithItems = async ({
         sectionsWithTagged
           .filter((s) => !(s.meta as CosmeticShopSectionMeta | null)?.communityHub)
           .map(async (section) => {
-            const items = section.items.filter((item) =>
-              isItemOfEvent(item.shopItem.cosmetic?.data, event)
+            const items = section.items.filter(
+              (item) =>
+                isItemOfEvent(item.shopItem.cosmetic?.data, event) &&
+                (stickersEnabled ||
+                  item.shopItem.cosmetic?.type !== CosmeticType.Sticker ||
+                  isOrnamentData(item.shopItem.cosmetic.data))
             );
             // Filtered here rather than in the query: the viewer's team comes from the event, not
             // the database. The shelf is the viewer's own colour, moderators included.
@@ -1167,9 +1180,10 @@ export const getShopSectionsWithItems = async ({
         ...section,
         items: section.items.filter((item) => !isEventShopItemData(item.shopItem.cosmetic?.data)),
       }));
-  const sold = await getSoldCounts(
-    visibleSections.flatMap((s) => s.items.map((i) => i.shopItem.id))
-  );
+  const [sold, strangerCover] = await Promise.all([
+    getSoldCounts(visibleSections.flatMap((s) => s.items.map((i) => i.shopItem.id))),
+    strangerCoverPicker(visibleSections.map((s) => s.image)),
+  ]);
 
   return (
     visibleSections
@@ -1189,16 +1203,13 @@ export const getShopSectionsWithItems = async ({
             ),
           },
         })),
-        image: !!section.image
-          ? imageForViewer(
-              {
-                ...section.image,
-                meta: section.image.meta as ImageMetaProps,
-                metadata: section.image.metadata as MixedObject,
-              },
-              false
-            )
-          : section.image,
+        image: section.image
+          ? strangerCover({
+              ...section.image,
+              meta: section.image.meta as ImageMetaProps,
+              metadata: section.image.metadata as MixedObject,
+            })
+          : null,
       }))
   );
 };
@@ -1381,7 +1392,13 @@ export const purchaseCosmeticShopItem = async ({
       // from a list is not the same as refused: with an item id in hand a buyer
       // could otherwise pay for a sticker they can't place, since the picker is
       // gated too. Refuse at the mutation, where the cosmetic is already loaded.
-      if (shopItem.cosmetic.type === CosmeticType.Sticker && !stickersEnabled) {
+      // A Tree Farm ornament is the exception: it is an event item, so
+      // assertEventShopItemPurchasable below refuses it to anyone who cannot play.
+      if (
+        shopItem.cosmetic.type === CosmeticType.Sticker &&
+        !stickersEnabled &&
+        !isOrnamentData(shopItem.cosmetic.data)
+      ) {
         throw throwBadRequestError(`This ${noun} is not available`);
       }
 

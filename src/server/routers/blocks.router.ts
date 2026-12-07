@@ -1,3 +1,4 @@
+import pLimit from 'p-limit';
 import { getRequestBrowsingLevel } from '~/server/utils/browsing-level';
 import { APP_BLOCK_TAG_PREFIX } from '~/shared/utils/app-block-tags';
 import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
@@ -499,6 +500,7 @@ import {
   protectedProcedure,
   middleware,
   publicProcedure,
+  rejectImpersonation,
   router,
   type TRPCMeta,
 } from '~/server/trpc';
@@ -534,6 +536,16 @@ import {
   MEDIA_UPLOAD_BATCH_MAX_ITEMS,
   MEDIA_UPLOAD_BATCH_TOO_LARGE_ERROR,
 } from '~/shared/constants/media-upload-batch.constants';
+
+/** `publishGenerationOutputs`: most outputs one call publishes, single workflow or batch. */
+const PUBLISH_MAX_OUTPUTS = 20;
+/** `publishGenerationOutputs`: outputs fetched and re-uploaded at once. */
+const PUBLISH_FETCH_CONCURRENCY = 4;
+const publishImageIndexesSchema = z.number().int().nonnegative().array().max(50);
+type PublishRequest = { workflowId: string; imageIndexes?: number[] };
+
+const APP_SETTINGS_REFUSED = "App settings can't be changed while impersonating";
+const APP_PERMISSIONS_REFUSED = "App permissions can't be changed while impersonating";
 
 // G6 — the terminal orchestrator states (as mapped onto the block-contract
 // status by snapshotFromWorkflow). A block-workflow read-model row only ever
@@ -2883,7 +2895,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
+      assertNotImpersonating(ctx, APP_PERMISSIONS_REFUSED);
       await assertCanManageBlocks(ctx, input.modelId);
       // PAGE-ONLY LAUNCH GATE: installOnModel only ever targets a MODEL slot
       // (KNOWN_SLOT_IDS is the 3 model slots; the page slot never flows here),
@@ -2907,7 +2919,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
+      assertNotImpersonating(ctx, APP_SETTINGS_REFUSED);
       const modelId = await resolveModelIdFromBlockInstance(input.blockInstanceId);
       await assertCanManageBlocks(ctx, modelId);
       // B3: forward modelId so the write pins on (blockInstanceId, modelId).
@@ -2929,7 +2941,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
+      assertNotImpersonating(ctx, APP_SETTINGS_REFUSED);
       // Post kill_per_model_installs: the per-model-pinned shape lives on
       // block_user_subscriptions (block_instance_id is UNIQUE there for
       // pinned rows).
@@ -2963,7 +2975,7 @@ export const blocksRouter = router({
     .use(enforceAppBlocksFlag)
     .input(z.object({ blockInstanceId: z.string().min(1).max(64) }))
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
+      assertNotImpersonating(ctx, APP_SETTINGS_REFUSED);
       const sub = await dbWrite.blockUserSubscription.findUnique({
         where: { blockInstanceId: input.blockInstanceId },
         select: { appBlockId: true, slotId: true, targetModelIds: true },
@@ -3001,6 +3013,7 @@ export const blocksRouter = router({
     .mutation(async ({ ctx, input }) => {
       const { withdrawRequest } = await import('~/server/services/blocks/publish-request.service');
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
+      assertNotImpersonating(ctx, APP_SETTINGS_REFUSED);
       try {
         await withdrawRequest({
           publishRequestId: input.publishRequestId,
@@ -3137,6 +3150,7 @@ export const blocksRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
+      assertNotImpersonating(ctx);
       const { isAppBlocksDevTunnelEnabled } = await import('~/server/services/app-blocks-flag');
       if (!(await isAppBlocksDevTunnelEnabled({ user: flagAccount(ctx) }))) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Dev tunnels are not available' });
@@ -4469,7 +4483,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
+      assertNotImpersonating(ctx, APP_SETTINGS_REFUSED);
       const { setSubscriptionPinnedVersion } = await import(
         '~/server/services/blocks/user-app-surface.service'
       );
@@ -4555,7 +4569,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
+      assertNotImpersonating(ctx, APP_PERMISSIONS_REFUSED);
       if (!ctx.features.appBlocks) {
         throw new TRPCError({
           code: 'FORBIDDEN',
@@ -4830,7 +4844,7 @@ export const blocksRouter = router({
         })
     )
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
+      assertNotImpersonating(ctx, APP_PERMISSIONS_REFUSED);
       const userId = ctx.user!.id;
       const { isAppConfirmedStepWithinLimitEnabled } = await import(
         '~/server/services/app-blocks-flag'
@@ -4930,7 +4944,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
+      assertNotImpersonating(ctx, APP_PERMISSIONS_REFUSED);
       const userId = ctx.user!.id;
       const { isAppDailyLimitRaiseEnabled } = await import('~/server/services/app-blocks-flag');
       if (!ctx.features.appBlocks || !(await isAppDailyLimitRaiseEnabled({ user: ctx.user }))) {
@@ -5369,7 +5383,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
+      assertNotImpersonating(ctx, APP_SETTINGS_REFUSED);
       const { revokeStorageImportGrant } = await import(
         '~/server/services/apps/storage-import-grant.service'
       );
@@ -5900,7 +5914,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
+      assertNotImpersonating(ctx, APP_PERMISSIONS_REFUSED);
       // Resolve the appBlock once for both status check and manifest-driven
       // settings validation. Need the manifest + approvedScopes here.
       const block = await dbRead.appBlock.findUnique({
@@ -5958,7 +5972,7 @@ export const blocksRouter = router({
     .use(enforceAppBlocksFlag)
     .input(z.object({ subscriptionId: z.string().min(1).max(64) }))
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
+      assertNotImpersonating(ctx, APP_SETTINGS_REFUSED);
       await BlockRegistry.deleteSubscription({
         subscriptionId: input.subscriptionId,
         userId: ctx.user!.id,
@@ -6847,15 +6861,40 @@ export const blocksRouter = router({
   publishGenerationOutputs: protectedProcedure
     .meta({ blockApiKeys: true })
     .input(
-      z.object({
-        blockToken: z.string().min(1),
-        workflowId: z.string().min(1).max(64),
-        // Positions in the workflow's `outputs` (as queryAppWorkflows returns them).
-        // Absent ⇒ publish every available output that is not restricted.
-        imageIndexes: z.number().int().nonnegative().array().max(50).optional(),
-        // Advisory label (reserved; bare Image rows carry no title today).
-        title: z.string().max(255).optional(),
-      })
+      z
+        .object({
+          blockToken: z.string().min(1),
+          workflowId: z.string().min(1).max(64).optional(),
+          // Positions in the workflow's `outputs` (as queryAppWorkflows returns them).
+          // Absent ⇒ publish every available output that is not restricted.
+          imageIndexes: publishImageIndexesSchema.optional(),
+          // Several of the app's workflows under ONE consent. Either this or `workflowId`.
+          items: z
+            .array(
+              z.object({
+                workflowId: z.string().min(1).max(64),
+                // Required in a batch: the one confirm states exactly how many are published.
+                imageIndexes: publishImageIndexesSchema.min(1),
+              })
+            )
+            .min(1)
+            .max(PUBLISH_MAX_OUTPUTS)
+            .optional(),
+          // Advisory label (reserved; bare Image rows carry no title today).
+          title: z.string().max(255).optional(),
+        })
+        .superRefine((value, refinement) => {
+          const issue = (message: string) =>
+            refinement.addIssue({ code: z.ZodIssueCode.custom, message });
+          if ((value.workflowId === undefined) === (value.items === undefined)) {
+            issue('send either workflowId or items');
+          }
+          if (value.items !== undefined && value.imageIndexes !== undefined) {
+            issue('imageIndexes belongs inside each item');
+          }
+          const ids = value.items?.map((item) => item.workflowId) ?? [];
+          if (new Set(ids).size !== ids.length) issue('items name the same workflow twice');
+        })
     )
     .mutation(async ({ ctx, input }) => {
       const claims = await authorizeBlockBridgeToken(input.blockToken);
@@ -6877,7 +6916,11 @@ export const blocksRouter = router({
       // read bucket. Charge a base token per call up front (bounds call frequency
       // + the getWorkflow read); the per-image remainder is charged below, once
       // the selection is known, BEFORE the heavy fetch/upload/scan loop.
-      const rate = await checkBlockPublishRateLimit(claims.blockInstanceId, 1);
+      const batch = input.items !== undefined;
+      const requests: PublishRequest[] = input.items ?? [
+        { workflowId: input.workflowId as string, imageIndexes: input.imageIndexes },
+      ];
+      const rate = await checkBlockPublishRateLimit(claims.blockInstanceId, requests.length);
       if (!rate.allowed) {
         recordBridgeRateLimitRefusal(
           'publishGenerationOutputs',
@@ -6887,135 +6930,167 @@ export const blocksRouter = router({
         );
         throwAppRateLimited('apps.publish', rate.retryAfterSeconds);
       }
-      // GUARD (a): durable user+app-bound ownership proof — fail-closed.
       const { blockWorkflowOwnedByAppUser } = await import(
         '~/server/services/blocks/block-workflows.service'
       );
-      const owned = await blockWorkflowOwnedByAppUser({
-        userId,
-        appBlockId: claims.appBlockId,
-        workflowId: input.workflowId,
-      });
-      // EPHEMERAL DEV-TUNNEL STAND-IN for the row. The row's `app_block_id` FK to `app_blocks`
-      // cannot hold a synthetic `ephemeral-<slug>` id (and most submit sites also skip the write
-      // for `claims.dev === true` — not all: the post-paid customComfy arm does not), so for a
-      // dev-tunnel / App Assistant preview app on an ephemeral id the row can never exist, and
-      // guard (a) refused every publish — after the viewer had accepted the consent dialog.
-      // For THAT token class only (`isEphemeralDevTunnelToken` — not every dev token; see its
-      // docblock for the moderator review token it excludes) and only with NO
-      // row, the same (viewer, app block, workflow) binding is proven from facts no block can
-      // write: the orchestrator-minted id names the viewer (checked HERE, before any upstream
-      // read), and the orchestrator record carries the server-stamped app tag (guard b) AND the
-      // calling token's per-instance tag (below). Every other token keeps the row as its only
-      // proof, exactly as before.
-      const devTokenProof = !owned && isEphemeralDevTunnelToken(claims);
-      if (!owned && !devTokenProof) {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'workflow is not in this app subqueue' });
-      }
-      if (devTokenProof) {
-        assertBlockWorkflowMintedForViewer({ workflowId: input.workflowId, userId });
-      }
-      const token = await getOrchestratorToken(userId, ctx);
-      // GUARD (b): re-read + assert the orchestrator's own app-tag (defense in depth).
-      const workflow = await getWorkflow({ token, path: { workflowId: input.workflowId } });
-      assertBlockWorkflowTaggedForApp({ tags: workflow.tags, appId: claims.appId });
-      if (devTokenProof) {
-        assertBlockWorkflowTaggedForInstance({
-          tags: workflow.tags,
-          blockInstanceId: claims.blockInstanceId,
+      // Fetched after the first ownership check passes, as the single path always did.
+      let token: Awaited<ReturnType<typeof getOrchestratorToken>> | undefined;
+      // Every guard and every refusal for EVERY workflow runs here, before any byte is
+      // fetched: one workflow that is not this app's, or one named position that is
+      // restricted or still being rated, refuses the whole batch.
+      const selectOutputs = async ({ workflowId, imageIndexes }: PublishRequest) => {
+        // GUARD (a): durable user+app-bound ownership proof — fail-closed.
+        const owned = await blockWorkflowOwnedByAppUser({
+          userId,
+          appBlockId: claims.appBlockId,
+          workflowId: workflowId,
         });
-      }
+        // EPHEMERAL DEV-TUNNEL STAND-IN for the row. The row's `app_block_id` FK to `app_blocks`
+        // cannot hold a synthetic `ephemeral-<slug>` id (and most submit sites also skip the write
+        // for `claims.dev === true` — not all: the post-paid customComfy arm does not), so for a
+        // dev-tunnel / App Assistant preview app on an ephemeral id the row can never exist, and
+        // guard (a) refused every publish — after the viewer had accepted the consent dialog.
+        // For THAT token class only (`isEphemeralDevTunnelToken` — not every dev token; see its
+        // docblock for the moderator review token it excludes) and only with NO
+        // row, the same (viewer, app block, workflow) binding is proven from facts no block can
+        // write: the orchestrator-minted id names the viewer (checked HERE, before any upstream
+        // read), and the orchestrator record carries the server-stamped app tag (guard b) AND the
+        // calling token's per-instance tag (below). Every other token keeps the row as its only
+        // proof, exactly as before.
+        const devTokenProof = !owned && isEphemeralDevTunnelToken(claims);
+        if (!owned && !devTokenProof) {
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'workflow is not in this app subqueue',
+          });
+        }
+        if (devTokenProof) {
+          assertBlockWorkflowMintedForViewer({ workflowId: workflowId, userId });
+        }
+        // GUARD (b): re-read + assert the orchestrator's own app-tag (defense in depth).
+        token ??= await getOrchestratorToken(userId, ctx);
+        const workflow = await getWorkflow({ token, path: { workflowId } });
+        assertBlockWorkflowTaggedForApp({ tags: workflow.tags, appId: claims.appId });
+        if (devTokenProof) {
+          assertBlockWorkflowTaggedForInstance({
+            tags: workflow.tags,
+            blockInstanceId: claims.blockInstanceId,
+          });
+        }
 
-      // The SAME output positions queryAppWorkflows hands the block as `outputs` — so
-      // the block's `imageIndexes` name exactly the output it saw. Only `available`
-      // outputs with a non-null url have a position (dead/pending blobs are dropped).
-      //
-      // 🔴 UNWRAPPED BY `attachModeratedStepTextOutputs`, and this is the
-      // HIGHEST-CONSEQUENCE of the three unwrapped `projectAppWorkflow`
-      // consumers (see the enumeration at `pollWorkflow`): the urls below are
-      // not merely returned, they are FETCHED and re-uploaded into public
-      // civitai `Image` rows. ⚠️ THE POSTURE GATE IS NO LONGER THE WHOLE ANSWER
-      // HERE — the PASS-THROUGH arm contributes to `images` with no registry
-      // entry and no posture (see the enumeration at `pollWorkflow`). What holds
-      // for EVERY url on this path, registered or not, is the ingestion belt
-      // below: `persistBlockWorkflowOutputImage` host-allowlists each url
-      // (`isAllowedOutputHost`, re-validated per redirect hop), sniffs magic
-      // bytes, and creates the row at default ingestion so it meets a REAL scan.
-      // For a registered step the posture gate still applies on top —
-      // `projectAppWorkflow` calls a registered entry's `extractOutput` only when
-      // `postureProducesMedia(...)`, and a
-      // text-posture entry may not declare one at all
-      // (`TextOutputSurface.extractOutput?: never`, registry clause 8-ii) — so a
-      // `'textOutput'` step contributes NO url here to be ingested. If that gate
-      // ever loosens, THIS is the call site that turns a smuggled string into
-      // published content.
-      //
-      // 🔴 THE INDEX SPACE IS THE STABLE OUTPUT POSITIONS (`AppWorkflow.outputs`),
-      // restricted outputs included, so an index never moves when a rating lands
-      // late. A NAMED restricted position is refused before anything is fetched —
-      // never replaced by the next output. An omitted `imageIndexes` means every
-      // available output that is not restricted.
-      // No mint: publish fetches each position's media itself.
-      const { positions } = projectAppWorkflowWithPositions(workflow, {
-        ...(await resolveBlockOutputRules(claims)),
-        mint: null,
-      });
-      const shape = (idx: number) => {
-        const output = positions[idx]?.output;
-        if (!output) return 'missing';
-        if ('restricted' in output) return 'restricted';
-        if ('pending' in output) return 'pending';
-        if ('blocked' in output) return 'blocked';
-        return 'usable';
+        // The SAME output positions queryAppWorkflows hands the block as `outputs` — so
+        // the block's `imageIndexes` name exactly the output it saw. Only `available`
+        // outputs with a non-null url have a position (dead/pending blobs are dropped).
+        //
+        // 🔴 UNWRAPPED BY `attachModeratedStepTextOutputs`, and this is the
+        // HIGHEST-CONSEQUENCE of the three unwrapped `projectAppWorkflow`
+        // consumers (see the enumeration at `pollWorkflow`): the urls below are
+        // not merely returned, they are FETCHED and re-uploaded into public
+        // civitai `Image` rows. ⚠️ THE POSTURE GATE IS NO LONGER THE WHOLE ANSWER
+        // HERE — the PASS-THROUGH arm contributes to `images` with no registry
+        // entry and no posture (see the enumeration at `pollWorkflow`). What holds
+        // for EVERY url on this path, registered or not, is the ingestion belt
+        // below: `persistBlockWorkflowOutputImage` host-allowlists each url
+        // (`isAllowedOutputHost`, re-validated per redirect hop), sniffs magic
+        // bytes, and creates the row at default ingestion so it meets a REAL scan.
+        // For a registered step the posture gate still applies on top —
+        // `projectAppWorkflow` calls a registered entry's `extractOutput` only when
+        // `postureProducesMedia(...)`, and a
+        // text-posture entry may not declare one at all
+        // (`TextOutputSurface.extractOutput?: never`, registry clause 8-ii) — so a
+        // `'textOutput'` step contributes NO url here to be ingested. If that gate
+        // ever loosens, THIS is the call site that turns a smuggled string into
+        // published content.
+        //
+        // 🔴 THE INDEX SPACE IS THE STABLE OUTPUT POSITIONS (`AppWorkflow.outputs`),
+        // restricted outputs included, so an index never moves when a rating lands
+        // late. A NAMED restricted position is refused before anything is fetched —
+        // never replaced by the next output. An omitted `imageIndexes` means every
+        // available output that is not restricted.
+        // No mint: publish fetches each position's media itself.
+        const { positions } = projectAppWorkflowWithPositions(workflow, {
+          ...(await resolveBlockOutputRules(claims)),
+          mint: null,
+        });
+        const shape = (idx: number) => {
+          const output = positions[idx]?.output;
+          if (!output) return 'missing';
+          if ('restricted' in output) return 'restricted';
+          if ('pending' in output) return 'pending';
+          if ('blocked' in output) return 'blocked';
+          return 'usable';
+        };
+        const refuse = (message: string): never => {
+          throw new TRPCError({ code: 'BAD_REQUEST', message });
+        };
+        const publishable = positions.map((_, i) => i).filter((i) => shape(i) === 'usable');
+        if (imageIndexes === undefined) {
+          // "Every available output" is not knowable while one is still being rated.
+          const pending = positions.findIndex((_, i) => shape(i) === 'pending');
+          if (pending !== -1) refuse(pendingOutputMessage(pending));
+        }
+        if (positions.length === 0 || (imageIndexes === undefined && publishable.length === 0)) {
+          refuse('workflow has no available outputs to publish');
+        }
+        // A NAMED position that is not usable is refused before anything is fetched —
+        // never skipped past to the next output.
+        for (const idx of imageIndexes ?? []) {
+          const kind = shape(idx);
+          if (kind === 'restricted') refuse(restrictedOutputMessage(idx));
+          if (kind === 'pending') refuse(pendingOutputMessage(idx));
+          if (kind === 'blocked') refuse(`output ${idx} is not available`);
+        }
+        // Resolve the selection: given indexes (validated in-range) or all outputs.
+        // Dedupe + cap so a block can't drive an unbounded fetch/upload fan-out.
+        // A batch is strict instead: a named position out of range is refused, and nothing is
+        // capped here, so the batch total below refuses an over-long batch rather than
+        // quietly dropping its tail.
+        const rawIndexes = imageIndexes ?? publishable;
+        const selected: Array<(typeof positions)[number] & { index: number }> = [];
+        const seenIdx = new Set<number>();
+        for (const idx of rawIndexes) {
+          if (batch && idx >= positions.length) refuse(`output ${idx} does not exist`);
+          if (idx < 0 || idx >= positions.length || seenIdx.has(idx)) continue;
+          seenIdx.add(idx);
+          selected.push({ ...positions[idx], index: idx });
+          if (!batch && selected.length >= PUBLISH_MAX_OUTPUTS) break;
+        }
+        if (selected.length === 0) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'no valid output indexes to publish',
+          });
+        }
+        return selected;
       };
-      const refuse = (message: string): never => {
-        throw new TRPCError({ code: 'BAD_REQUEST', message });
-      };
-      const publishable = positions.map((_, i) => i).filter((i) => shape(i) === 'usable');
-      if (input.imageIndexes === undefined) {
-        // "Every available output" is not knowable while one is still being rated.
-        const pending = positions.findIndex((_, i) => shape(i) === 'pending');
-        if (pending !== -1) refuse(pendingOutputMessage(pending));
+      const selections: Array<Awaited<ReturnType<typeof selectOutputs>>> = [];
+      for (const request of requests) {
+        try {
+          selections.push(await selectOutputs(request));
+        } catch (err) {
+          // A batch names the workflow it refused; a single publish keeps its message.
+          if (!batch || !(err instanceof TRPCError)) throw err;
+          throw new TRPCError({
+            code: err.code,
+            message: `workflow ${request.workflowId}: ${err.message}`,
+            cause: err,
+          });
+        }
       }
-      if (
-        positions.length === 0 ||
-        (input.imageIndexes === undefined && publishable.length === 0)
-      ) {
-        refuse('workflow has no available outputs to publish');
-      }
-      // A NAMED position that is not usable is refused before anything is fetched —
-      // never skipped past to the next output.
-      for (const idx of input.imageIndexes ?? []) {
-        const kind = shape(idx);
-        if (kind === 'restricted') refuse(restrictedOutputMessage(idx));
-        if (kind === 'pending') refuse(pendingOutputMessage(idx));
-        if (kind === 'blocked') refuse(`output ${idx} is not available`);
-      }
-      // Resolve the selection: given indexes (validated in-range) or all outputs.
-      // Dedupe + cap so a block can't drive an unbounded fetch/upload fan-out.
-      const PUBLISH_MAX_IMAGES = 20;
-      const rawIndexes = input.imageIndexes ?? publishable;
-      const selected: Array<(typeof positions)[number]['image']> = [];
-      const seenIdx = new Set<number>();
-      for (const idx of rawIndexes) {
-        if (idx < 0 || idx >= positions.length || seenIdx.has(idx)) continue;
-        seenIdx.add(idx);
-        selected.push(positions[idx].image);
-        if (selected.length >= PUBLISH_MAX_IMAGES) break;
-      }
-      if (selected.length === 0) {
+      const outputCount = selections.reduce((sum, selected) => sum + selected.length, 0);
+      if (batch && outputCount > PUBLISH_MAX_OUTPUTS) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
-          message: 'no valid output indexes to publish',
+          message: `a batch publishes at most ${PUBLISH_MAX_OUTPUTS} outputs; this one names ${outputCount}`,
         });
       }
 
-      // Charge the per-image REMAINDER (the base token was charged up front) so a
-      // 20-image publish spends 20 tokens, not 1 — BEFORE the heavy loop below.
-      if (selected.length > 1) {
+      // Charge the per-output REMAINDER (one token per workflow was charged up front) so a
+      // 20-output publish spends 20 tokens, not 1 — BEFORE the heavy loop below.
+      if (outputCount > requests.length) {
         const imageRate = await checkBlockPublishRateLimit(
           claims.blockInstanceId,
-          selected.length - 1
+          outputCount - requests.length
         );
         if (!imageRate.allowed) {
           recordBridgeRateLimitRefusal(
@@ -7031,30 +7106,56 @@ export const blocksRouter = router({
       const { persistBlockWorkflowOutputImage } = await import(
         '~/server/services/blocks/block-image-upload.service'
       );
-      // Best-effort per image: collect the ids that publish, so one bad blob
-      // never blanks the whole grid. Only throw when EVERY selected output failed.
-      const imageIds: number[] = [];
-      let lastError: unknown;
-      for (const out of selected) {
-        try {
-          const { imageId } = await persistBlockWorkflowOutputImage({
-            imageUrl: out.url,
-            width: out.width,
-            height: out.height,
-            userId,
-            appId: claims.appId,
-          });
-          imageIds.push(imageId);
-        } catch (err) {
-          lastError = err;
-        }
-      }
+      // Best-effort per output: one bad blob never blanks the whole grid. Only throw when
+      // EVERY selected output failed. A few at a time, so a 20-output batch is not 20
+      // whole-body fetches in a row nor 20 at once.
+      const limit = pLimit(PUBLISH_FETCH_CONCURRENCY);
+      const outcomes = await Promise.all(
+        selections.map((selected) =>
+          Promise.all(
+            selected.map(({ image: out, mediaType, index }) =>
+              limit(async () => {
+                try {
+                  const { imageId } = await persistBlockWorkflowOutputImage({
+                    imageUrl: out.url,
+                    width: out.width,
+                    height: out.height,
+                    mediaType,
+                    userId,
+                    appId: claims.appId,
+                  });
+                  return { index, imageId, error: undefined };
+                } catch (error) {
+                  return { index, imageId: null, error };
+                }
+              })
+            )
+          )
+        )
+      );
+      const imageIds = outcomes
+        .flat()
+        .flatMap(({ imageId }) => (imageId === null ? [] : [imageId]));
       if (imageIds.length === 0) {
+        // The LAST output's error, in request order, as the sequential loop reported it.
+        const lastError = outcomes.flat().at(-1)?.error;
         throw lastError instanceof TRPCError
           ? lastError
           : new TRPCError({ code: 'BAD_REQUEST', message: 'failed to publish any output' });
       }
-      return { imageIds };
+      if (!batch) return { imageIds };
+      return {
+        imageIds,
+        items: requests.map(({ workflowId }, i) => ({
+          workflowId,
+          published: outcomes[i].flatMap(({ index, imageId }) =>
+            imageId === null ? [] : [{ index, imageId }]
+          ),
+          failedIndexes: outcomes[i].flatMap(({ index, imageId }) =>
+            imageId === null ? [index] : []
+          ),
+        })),
+      };
     }),
 
   /**
@@ -7450,8 +7551,8 @@ export const blocksRouter = router({
    * feed-visible, reward-earning content under the viewer's byline.
    *
    * It is a SIBLING and not a flag on that op for six reasons, of which two are
-   * decisive: `PUBLISH_GENERATION_OUTPUTS`' payload carries a SINGLE required
-   * `workflowId` and cannot express multi-source images at all; and its consent
+   * decisive: `PUBLISH_GENERATION_OUTPUTS`' payload names only workflows and
+   * cannot express previously-published images at all; and its consent
    * copy ("Publish to the shared grid? … become visible to other viewers of this
    * app") is FALSE for a profile post, and that sentence is the security control.
    *
@@ -10462,6 +10563,7 @@ export const blocksRouter = router({
    * appBlocks flag, and the credential is write-on-their-own-repo-only.
    */
   getMyAppRepo: protectedProcedure
+    .use(rejectImpersonation("App repository access can't be granted while impersonating"))
     .use(enforceAppBlocksFlag)
     .input(z.object({ appBlockId: z.string().min(1).max(64) }))
     .query(async ({ ctx, input }) => {
@@ -10734,6 +10836,7 @@ export const blocksRouter = router({
           message: 'Apps are not available to this account',
         });
       }
+      assertNotImpersonating(ctx, APP_SETTINGS_REFUSED);
 
       const block = await dbRead.appBlock.findUnique({
         where: { id: input.appBlockId },
@@ -10963,6 +11066,7 @@ export const blocksRouter = router({
    * too, before anything is provisioned.
    */
   getMyForgejoCloneInfo: protectedProcedure
+    .use(rejectImpersonation("App repository access can't be granted while impersonating"))
     // Same SCOPE gate and same bit as getMyAppAnalytics above — but note the base
     // procedures differ: that one is `appDeveloperProcedure` (author cohort), this one is
     // `protectedProcedure` plus an inline appBlocks-feature check below, so its audience

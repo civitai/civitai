@@ -19,15 +19,17 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 const {
   mockGetServerAuthSession,
   mockGetFileForModelVersion,
-  mockHasExceededLimit,
+  mockGetCount,
   mockIncrement,
   mockModelVersionEvent,
+  limiterConfigs,
 } = vi.hoisted(() => ({
   mockGetServerAuthSession: vi.fn(),
   mockGetFileForModelVersion: vi.fn(),
-  mockHasExceededLimit: vi.fn(),
+  mockGetCount: vi.fn(),
   mockIncrement: vi.fn(),
   mockModelVersionEvent: vi.fn(),
+  limiterConfigs: [] as unknown[],
 }));
 
 vi.mock('~/server/auth/get-server-auth-session', () => ({
@@ -57,7 +59,7 @@ vi.mock('~/server/logging/client', () => ({
 
 vi.mock('~/server/redis/client', () => {
   // Recursive key proxy so module-eval-time dereferences like
-  // REDIS_SYS_KEYS.DOWNLOAD.COUNT resolve without a real redis client. The
+  // REDIS_KEYS.DOWNLOAD.COUNT resolve without a real redis client. The
   // return type is genuinely recursive-any; same shape as the sibling
   // adjust-tag-level test.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -67,18 +69,20 @@ vi.mock('~/server/redis/client', () => {
 
 // Capture the exact userKey the quota is charged against.
 vi.mock('~/server/utils/rate-limiting', () => ({
-  createLimiter: () => ({
-    hasExceededLimit: mockHasExceededLimit,
-    increment: mockIncrement,
-    getCount: vi.fn(),
-  }),
+  createLimiter: (config: unknown) => {
+    limiterConfigs.push(config);
+    return { increment: mockIncrement, getCount: mockGetCount };
+  },
 }));
 
-vi.mock('~/server/utils/endpoint-helpers', () => ({
+vi.mock('~/server/utils/endpoint-helpers', async (importOriginal) => ({
   PublicEndpoint: (handler: (req: NextApiRequest, res: NextApiResponse) => unknown) => handler,
+  sendRestRateLimited: (await importOriginal<typeof EndpointHelpers>()).sendRestRateLimited,
 }));
 
+import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
 import handler from '~/pages/api/download/models/[modelVersionId]';
+import { resetUsageLimitConfigCache } from '~/server/services/usage-limit-config.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 // The handler reads the blocklist from the REPLICA only (`dbRead.keyValue.findUnique` in
 // the route). The old fixture aliased dbRead and dbWrite to one spy, so a read routed to
@@ -115,16 +119,17 @@ function blocklist(...ips: string[]) {
   mockFindUnique.mockResolvedValue({ value: ips.join(',') });
 }
 
-/** The userKey the download quota was charged against on the last request. */
+/** The userKey the download count was charged to on the last request. */
 function chargedKey(): string {
-  const calls = mockHasExceededLimit.mock.calls;
+  const calls = mockIncrement.mock.calls;
   return calls[calls.length - 1][0] as string;
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   mockGetServerAuthSession.mockResolvedValue(null);
-  mockHasExceededLimit.mockResolvedValue(false);
+  mockGetCount.mockResolvedValue(undefined);
+  resetUsageLimitConfigCache();
   mockIncrement.mockResolvedValue(undefined);
   mockModelVersionEvent.mockResolvedValue(undefined);
   mockGetFileForModelVersion.mockResolvedValue({
@@ -236,6 +241,10 @@ describe('/api/download/models/[modelVersionId] — IP blocklist', () => {
 });
 
 describe('/api/download/models/[modelVersionId] — anonymous download quota bucket', () => {
+  it('keeps the download count on the cache client (moved off sysRedis in #11685)', () => {
+    expect(limiterConfigs).toEqual([expect.objectContaining({ counterStore: 'cache' })]);
+  });
+
   it('charges the quota to the edge-attested address for an anonymous caller', async () => {
     mockFindUnique.mockResolvedValue(null);
     const { promise } = run({ 'cf-ray': CF_RAY, 'cf-connecting-ip': BLOCKED });
@@ -337,5 +346,86 @@ describe('/api/download/models/[modelVersionId] — user blocklist', () => {
       res.status,
       'the second and subsequent entries of a spaced user-blacklist never matched'
     ).toHaveBeenCalledWith(403);
+  });
+});
+
+describe('/api/download/models/[modelVersionId] — downloads.daily', () => {
+  const SIGNED_IN = { user: { id: 4242 } };
+  /** The blocklist reads find nothing; the `usage-limits` row is `limits`, when given. */
+  function usageLimits(limits?: object) {
+    mockFindUnique.mockImplementation((async ({ where }: { where: { key: string } }) =>
+      where.key === 'usage-limits' && limits ? { value: { version: 1, limits } } : null) as never);
+  }
+
+  it('refuses no download while the entry is off, whatever the count', async () => {
+    usageLimits();
+    mockGetServerAuthSession.mockResolvedValue(SIGNED_IN);
+    mockGetCount.mockResolvedValue(1_000_000);
+    const { promise, res } = run({ 'cf-ray': CF_RAY, 'cf-connecting-ip': BLOCKED });
+    await promise;
+    expect(res.status).not.toHaveBeenCalledWith(429);
+    expect(res.redirect).toHaveBeenCalledWith('https://example.invalid/model.safetensors');
+  });
+
+  it('refuses a signed-in caller over the limit once the usage-limits row enables it', async () => {
+    usageLimits({ 'downloads.daily': { disabled: false, base: 10 } });
+    mockGetServerAuthSession.mockResolvedValue(SIGNED_IN);
+    mockGetCount.mockResolvedValue(11);
+    const { promise, res } = run({ 'cf-ray': CF_RAY, 'cf-connecting-ip': BLOCKED });
+    await promise;
+    expect(mockGetCount).toHaveBeenCalledWith('4242');
+    expect(res.status).toHaveBeenCalledWith(429);
+    // The counter is re-seeded from the last 24 hours each hour, so the wait is the whole day.
+    expect(res.setHeader).toHaveBeenCalledWith('Retry-After', '86400');
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        rateLimit: expect.objectContaining({
+          id: 'downloads.daily',
+          kind: 'product',
+          limit: 10,
+          used: 11,
+          retryAfterSeconds: 86400,
+        }),
+      })
+    );
+    expect(res.redirect).not.toHaveBeenCalled();
+  });
+
+  it('answers a browser in text, with Retry-After', async () => {
+    usageLimits({ 'downloads.daily': { disabled: false, base: 10 } });
+    mockGetServerAuthSession.mockResolvedValue(SIGNED_IN);
+    mockGetCount.mockResolvedValue(11);
+    const { promise, res } = run({
+      'cf-ray': CF_RAY,
+      'cf-connecting-ip': BLOCKED,
+      'user-agent': 'Mozilla/5.0 (Windows NT 10.0) Chrome/120.0',
+    });
+    await promise;
+    expect(res.status).toHaveBeenCalledWith(429);
+    expect(res.setHeader).toHaveBeenCalledWith('Retry-After', '86400');
+    expect(res.send).toHaveBeenCalledWith(expect.stringContaining('unusual amount of downloading'));
+    expect(res.json).not.toHaveBeenCalled();
+  });
+
+  it('serves a signed-in caller whose count could not be read', async () => {
+    // createLimiter.getCount answers undefined on a store error (pinned in rate-limiting.test.ts).
+    usageLimits({ 'downloads.daily': { disabled: false, base: 10 } });
+    mockGetServerAuthSession.mockResolvedValue(SIGNED_IN);
+    mockGetCount.mockResolvedValue(undefined);
+    const { promise, res } = run({ 'cf-ray': CF_RAY, 'cf-connecting-ip': BLOCKED });
+    await promise;
+    expect(mockGetCount).toHaveBeenCalledWith('4242');
+    expect(res.status).not.toHaveBeenCalledWith(429);
+    expect(res.redirect).toHaveBeenCalledWith('https://example.invalid/model.safetensors');
+  });
+
+  it('still serves an anonymous caller with the entry enabled', async () => {
+    usageLimits({ 'downloads.daily': { disabled: false, base: 10 } });
+    mockGetCount.mockResolvedValue(1_000_000);
+    const { promise, res } = run({ 'cf-ray': CF_RAY, 'cf-connecting-ip': BLOCKED });
+    await promise;
+    expect(mockGetCount).not.toHaveBeenCalled();
+    expect(res.status).not.toHaveBeenCalledWith(429);
+    expect(res.redirect).toHaveBeenCalledWith('https://example.invalid/model.safetensors');
   });
 });

@@ -563,8 +563,9 @@ function worldOf(posts: WorldPost[] = []) {
         images: post.urls.map((url) => ({ url })),
       }));
   }) as never);
-  redisMock.sysRedis.get.mockImplementation(async (key: string) => store.get(key) ?? null);
-  redisMock.sysRedis.set.mockImplementation(async (key: string, value: string) => {
+  // The created-post markers live on the cache client; sysRedis keeps only the batch lock.
+  redisMock.redis.get.mockImplementation(async (key: string) => store.get(key) ?? null);
+  redisMock.redis.set.mockImplementation(async (key: string, value: string) => {
     store.set(key, value);
     return 'OK';
   });
@@ -602,6 +603,49 @@ describe('scheduleBatch: an attempt repeated after the client gave up on it', ()
     const input = keyed(batchOf([at(0, 20)]), KEYS);
     const first = await scheduleBatch({ input, ctx: ctxFor() });
     vi.setSystemTime(at(1));
+
+    const retry = await scheduleBatch({ input, ctx: ctxFor() });
+
+    expect(retry.created).toEqual([{ ...first.created[0], alreadyCreated: true }]);
+    expect(world).toHaveLength(1);
+  });
+
+  it('records the created post on the cache client with a 6h TTL, not on sysRedis', async () => {
+    worldOf();
+    await scheduleBatch({ input: keyed(batchOf([at(24)]), KEYS), ctx: ctxFor() });
+
+    expect(redisMock.redis.set).toHaveBeenCalledWith(
+      'post-batch:created:7:11111111-1111-4111-8111-111111111111',
+      '500',
+      { EX: 21600 }
+    );
+    expect(redisMock.redis.get).toHaveBeenCalledWith(
+      'post-batch:created:7:11111111-1111-4111-8111-111111111111'
+    );
+    const sysKeys = [
+      ...redisMock.sysRedis.set.mock.calls,
+      ...redisMock.sysRedis.get.mock.calls,
+    ].map(([key]) => String(key));
+    expect(sysKeys.filter((key) => key.includes('post-batch:created'))).toEqual([]);
+  });
+
+  it('still creates and publishes the post when the marker write fails', async () => {
+    const world = worldOf();
+    redisMock.redis.set.mockRejectedValueOnce(new Error('cache down'));
+
+    const result = await scheduleBatch({ input: keyed(batchOf([at(24)]), KEYS), ctx: ctxFor() });
+
+    expect(result).toEqual({ created: [{ postId: 500, publishedAt: at(24).toISOString() }] });
+    expect(world).toHaveLength(1);
+    expect(world[0].publishedAt).toEqual(at(24));
+    expect(redisMock.redis.set).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to the first upload when the cache cannot answer', async () => {
+    const world = worldOf();
+    const input = keyed(batchOf([at(24)]), KEYS);
+    const first = await scheduleBatch({ input, ctx: ctxFor() });
+    redisMock.redis.get.mockRejectedValueOnce(new Error('cache down'));
 
     const retry = await scheduleBatch({ input, ctx: ctxFor() });
 
@@ -720,7 +764,7 @@ describe('scheduleBatch: the step breakdown a slow call logs', () => {
     vi.stubEnv('TRPC_SLOW_LOG_MS', '1');
     // Nothing from an earlier attempt: the world fakes above outlive their own tests.
     dbMock.dbWrite.post.findMany.mockReset().mockResolvedValue([]);
-    redisMock.sysRedis.get.mockReset().mockResolvedValue(null);
+    redisMock.redis.get.mockReset().mockResolvedValue(null);
   });
   afterEach(() => {
     vi.unstubAllEnvs();

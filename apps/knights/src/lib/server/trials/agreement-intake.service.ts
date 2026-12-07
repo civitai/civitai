@@ -10,7 +10,7 @@ import {
 } from '@civitai/db/knights';
 import { servableImage } from '../image-gate';
 import { BUCKET_LEVELS } from '../queue/feed';
-import { MODERATOR_RULING_ACTIVITY } from './harvest.service';
+import { MODERATOR_RULING_ACTIVITY } from '../moderation/activity';
 
 const DAY_MS = 86_400_000;
 

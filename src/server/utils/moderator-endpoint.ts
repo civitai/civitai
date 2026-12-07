@@ -6,6 +6,7 @@ import * as z from 'zod';
 import { isAccessTokenJwt } from '@civitai/auth';
 import { getBearerTokenUser, getSessionFromBearerToken } from '~/server/auth/bearer-token';
 import { refuseModerationAccountSession } from '~/server/auth/moderation-account';
+import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 import { isFullScopeUserKey, type BearerCredential } from '~/server/auth/full-user-credential';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
 import {
@@ -17,6 +18,7 @@ import { Tracker } from '~/server/clickhouse/client';
 import { dbWrite } from '~/server/db/client';
 import { sysRedis, REDIS_SYS_KEYS } from '~/server/redis/client';
 import { handleEndpointError } from '~/server/utils/endpoint-helpers';
+import { rateLimitMetaFor } from '~/server/utils/rate-limit-error';
 import {
   FULL_SCOPE_SESSION_REQUIRED,
   isFullScopeSession,
@@ -191,8 +193,14 @@ async function resolveActor(
     };
   }
 
-  const session = await getServerAuthSession({ req, res });
+  // `defer`: the moderator flag as the credential's user holds it, so a moderator's scoped key is
+  // refused for its credential (fullCredential) rather than as a non-moderator.
+  const session = await getServerAuthSession({ req, res, scope: 'defer' });
   if (!session?.user) return { status: 401, error: 'Not signed in' };
+  // The session's user is the impersonated account; whoever impersonates acts as them, never as a
+  // moderator. (API keys belong to their own user, and the hub never exchanges an impersonation.)
+  if (session.impersonatedBy != null)
+    return { status: 403, error: ACTION_UNAVAILABLE_WHILE_IMPERSONATING };
   return {
     actor: session.user as SessionUser,
     fullCredential: isFullScopeSession(req),
@@ -258,6 +266,7 @@ async function withinActorRateLimit(
     retryAfterSeconds: retryAfter,
     limit: limit.max,
     windowSeconds: limit.windowSeconds,
+    rateLimit: rateLimitMetaFor(Math.max(retryAfter, 1)),
   });
   return false;
 }

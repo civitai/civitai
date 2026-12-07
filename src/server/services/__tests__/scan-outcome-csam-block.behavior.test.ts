@@ -7,6 +7,7 @@ import type * as Blocklist from '~/server/services/blocklist.service';
 import type * as ImageService from '~/server/services/image.service';
 import type * as ModRules from '~/server/utils/mod-rules';
 import type * as NotificationService from '~/server/services/notification.service';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * A CSAM block is lifted or re-labelled only by a moderator's CSAM review. No scan verdict does it:
@@ -150,6 +151,7 @@ beforeAll(async () => {
       status "AppealStatus" NOT NULL DEFAULT 'Pending'
     );
   `);
+  await applyCsamReportListing((sql) => holder.db.exec(sql));
 });
 
 const runOnPglite = async (strings: TemplateStringsArray, values: unknown[]) => {
@@ -216,7 +218,7 @@ beforeEach(async () => {
   holder.csamLandsAfterRead = null;
   holder.banLandsAfterRead = null;
   await holder.db.exec(`
-    TRUNCATE "Image", "User", "CsamReport";
+    TRUNCATE "Image", "User", "CsamReport", "CsamReportListedImage";
     INSERT INTO "User" (id, "bannedAt") VALUES (${OWNER}, NULL), (${OTHER_OWNER}, NULL);
     INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel") VALUES
       (${CSAM}, ${OWNER}, 'Blocked', 'CSAM', 32),

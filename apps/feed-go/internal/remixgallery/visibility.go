@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 
 	"golang.org/x/sync/errgroup"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/placement"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
 
@@ -32,16 +34,35 @@ var (
 	// errSettings is a space whose settings carry a `__proto__` key: Object.assign would set the merged
 	// object's prototype, which is not modelled.
 	errSettings = fallback.New("remix-visibility-settings")
+	// errHostNotVisible is a host this port cannot show the viewer may open under the router's host check
+	// (assertImageMediaVisible): the visibility statement returns no row, the host's owner blocked the
+	// viewer, the host carries a block marker, or its rating is outside the request's domain cap. Node
+	// answers each with its NOT_FOUND (or, for a song the viewer's music flag shows, or a capped host in a
+	// post-collection the viewer manages, with the gallery).
+	errHostNotVisible = fallback.New("remix-visibility-host-not-visible")
+	// errPrefsMiss is a signed-in viewer whose blocked-by list is not cached (or no reader is wired): Node
+	// reads the database for amIBlockedByUser and fills it.
+	errPrefsMiss = fallback.New("remix-visibility-prefs-miss")
 )
 
+// ReasonPrefsUnread is the hand-back for a blocked-by list that could not be read (Node's read throws).
+const ReasonPrefsUnread = "remix-visibility-prefs-unread"
+
+// BlockedBy reads the viewer's BlockedByUsers cache (modelfeed.PackedHiddenPrefs.BlockedByUserIDs): ok
+// false when it is not cached.
+type BlockedBy interface {
+	BlockedByUserIDs(ctx context.Context, userID int) (ids []int, ok bool, err error)
+}
+
 // ParseVisibilityInput reads the input getRemixGalleryVisibilitySchema accepts, as ParseCardsInput
-// does: `input-unknown-key` for a key outside it, `input-invalid` for an `imageId` that is not a
-// positive safe integer or a `browsingLevel` that is not an integer from 0 to 2^31-1 (the schema takes
-// any number at or above 0; a fraction is not modelled), and `input-invalid` too for an id past int4
-// (the schema accepts it; Node's primary read of the target then fails).
+// does: `input-unknown-key` for a key outside it other than `authed` (transportKeys, ignored),
+// `input-invalid` for an `imageId` that is not a positive safe integer or a `browsingLevel` that is
+// not an integer from 0 to 2^31-1 (the schema takes any number at or above 0; a fraction is not
+// modelled), and `input-invalid` too for an id past int4 (the schema accepts it; Node's primary read
+// of the target then fails).
 func ParseVisibilityInput(raw map[string]any) (VisibilityInput, error) {
 	for k := range raw {
-		if k != "imageId" && k != "browsingLevel" {
+		if k != "imageId" && k != "browsingLevel" && !transportKeys[k] {
 			return VisibilityInput{}, fallback.Newf("input-unknown-key", "%s", k)
 		}
 	}
@@ -78,6 +99,9 @@ type VisibilityRequest struct {
 	// ViewerID is the signed-in viewer (0: none). A moderator, an API key's user and a banned session
 	// are the caller's to hand back.
 	ViewerID int
+	// Cap is the request's domain cap (requestDomainBrowsingLevelCap: browsing.DomainCap, PG for a request
+	// with no Host); 0 is no cap. The host check holds the host's rating to it (canViewImageMedia).
+	Cap int
 }
 
 // space is the part of resolvePlacementSpaceFor's answer the visibility reads.
@@ -98,18 +122,23 @@ type hostImage struct {
 	minor, showable bool
 }
 
-// ServeVisibility answers the call as getRemixGalleryVisibility does, for a viewer who is not the
-// host's owner: the space (resolvePlacementSpaceFor: the target and space rows from the primary, the
+// ServeVisibility answers the call as the router does, for a viewer who is not the host's owner: first
+// the host check (hostVisible: Node answers NOT_FOUND for a host the viewer could not open, before the
+// service reads anything), then getRemixGalleryVisibility: the space (resolvePlacementSpaceFor: the target and space rows from the primary, the
 // placement config and the owner's score from the replica, the owner's subscriptions from the
 // primary), whether the gallery has visible entries and the host's rating, concurrently as Node's
-// Promise.all; then, for a signed-in viewer, their pending submissions. Handed back: errNoImage,
-// errOwner, errViewerPending, errSettings, errProductMetadata, errTier, and `remix-gallery-value` for a username
-// the writer here would not write as JSON.stringify does.
+// Promise.all; then, for a signed-in viewer, their pending submissions. Handed back: errHostNotVisible,
+// errPrefsMiss, ReasonPrefsUnread, errNoImage, errOwner, errViewerPending, errSettings,
+// errProductMetadata, errTier, and `remix-gallery-value` for a username the writer here would not write as
+// JSON.stringify does.
 //
 // The reserved free-slot count is read only where it is shown (a signed-in viewer who may submit
 // here): Node reads it for every caller whenever the space has free slots, and shows it to none but
 // that one.
 func ServeVisibility(ctx context.Context, d *Deps, req VisibilityRequest) (superjson.Object, error) {
+	if err := hostVisible(ctx, d, req); err != nil {
+		return nil, err
+	}
 	id := req.Input.ImageID
 	var (
 		sp         space
@@ -187,6 +216,96 @@ func ServeVisibility(ctx context.Context, d *Deps, req VisibilityRequest) (super
 	}, nil
 }
 
+// hostVisible is the router's host check (assertImageMediaVisible, image-media-visibility.ts) for a
+// viewer who is not a moderator, as far as this port can show it passes: nil only when the host is one
+// Node's check admits. The visibility statement (hostVisibleSQL, the replica) and, for a signed-in viewer,
+// their blocked-by list are read together; then:
+//
+//   - no row: errHostNotVisible (Node: NOT_FOUND);
+//   - the viewer owns the host: errOwner (the owner's view is not modelled; nothing else is read);
+//   - the owner blocked the viewer (amIBlockedByUser): errHostNotVisible; the list not cached or not
+//     read: errPrefsMiss, ReasonPrefsUnread;
+//   - a block marker (a blockedFor, a Blocked scan: ownerMediaAllowed refuses it to anyone but a
+//     moderator and, on an exempt block, its owner): errHostNotVisible;
+//   - a rating outside the request's domain cap (canViewImageMedia's isRatingWithinCap; unrated and
+//     mixed ratings reaching above it fail closed): errHostNotVisible. Node then asks, for a session, the
+//     post's collection managers (managesPostCollection), which this port does not.
+func hostVisible(ctx context.Context, d *Deps, req VisibilityRequest) error {
+	var (
+		row       *visibleHost
+		blockedBy []int
+		prefsOK   bool
+		prefsErr  error
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		var err error
+		row, err = readVisibleHost(gctx, d, req.Input.ImageID, req.ViewerID)
+		return err
+	})
+	if req.ViewerID != 0 && d.BlockedBy != nil {
+		g.Go(func() error {
+			blockedBy, prefsOK, prefsErr = d.BlockedBy.BlockedByUserIDs(gctx, req.ViewerID)
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return err
+	}
+	if row == nil {
+		return errHostNotVisible
+	}
+	if req.ViewerID != 0 {
+		// amIBlockedByUser: the viewer's own image is never blocked, and its cache is not read.
+		if row.userID == req.ViewerID {
+			return errOwner
+		}
+		switch {
+		case d.BlockedBy == nil || (prefsErr == nil && !prefsOK):
+			return errPrefsMiss
+		case prefsErr != nil:
+			return fallback.Wrap(ReasonPrefsUnread, prefsErr)
+		case slices.Contains(blockedBy, row.userID):
+			return errHostNotVisible
+		}
+	}
+	if row.blockedFor != nil || row.ingestion == ingestionBlocked {
+		return errHostNotVisible
+	}
+	if req.Cap != 0 && (row.nsfwLevel == 0 || row.nsfwLevel&req.Cap != row.nsfwLevel) {
+		return errHostNotVisible
+	}
+	return nil
+}
+
+// visibleHost is hostVisibleSQL's row: the host's owner, rating, scan state and block reason.
+type visibleHost struct {
+	userID, nsfwLevel int
+	ingestion         string
+	blockedFor        *string
+}
+
+// readVisibleHost runs hostVisibleSQL (nil: no row).
+func readVisibleHost(ctx context.Context, d *Deps, hostID, viewerID int) (*visibleHost, error) {
+	sql, args := hostVisibleSQL(hostID, viewerID)
+	var (
+		id, userID       int
+		level            int32
+		postID           *int
+		ingestion        string
+		blockedFor       *string
+		visibleSignedOut *bool
+	)
+	err := placement.QueryRow(ctx, d.Replica, sql, args, &id, &userID, &level, &postID, &ingestion, &blockedFor, &visibleSignedOut)
+	if errors.Is(err, placement.ErrNoRow) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &visibleHost{userID: userID, nsfwLevel: int(level), ingestion: ingestion, blockedFor: blockedFor}, nil
+}
+
 // resolveSpace is resolvePlacementSpaceFor({ surface: remixGallery, targetType: image, targetId: id })
 // as far as the visibility reads it. The viewer is checked against the owner as soon as the target is
 // read: the owner's view is errOwner.
@@ -197,8 +316,8 @@ func resolveSpace(ctx context.Context, d *Deps, id, viewerID int) (space, error)
 		username        *string
 		imgID           int
 	)
-	err := queryRow(ctx, d.Primary, targetSQL, []any{id}, &imgID, &ownerID, &postID, &typ, &username)
-	if errors.Is(err, errNoRow) {
+	err := placement.QueryRow(ctx, d.Primary, placement.ImageTargetSQL, []any{id}, &imgID, &ownerID, &postID, &typ, &username)
+	if errors.Is(err, placement.ErrNoRow) {
 		return space{}, errNoImage
 	}
 	if err != nil {
@@ -210,11 +329,11 @@ func resolveSpace(ctx context.Context, d *Deps, id, viewerID int) (space, error)
 	if viewerID != 0 && viewerID == *ownerID {
 		return space{}, errOwner
 	}
-	levels := []spaceLevel{{"image", id}}
+	levels := []placement.Level{{EntityType: "image", EntityID: id}}
 	if postID != nil && *postID != 0 {
-		levels = append(levels, spaceLevel{"post", *postID})
+		levels = append(levels, placement.Level{EntityType: "post", EntityID: *postID})
 	}
-	levels = append(levels, spaceLevel{"user", *ownerID})
+	levels = append(levels, placement.Level{EntityType: "user", EntityID: *ownerID})
 	rows, err := spaceRows(ctx, d, levels)
 	if err != nil {
 		return space{}, err
@@ -226,28 +345,14 @@ func resolveSpace(ctx context.Context, d *Deps, id, viewerID int) (space, error)
 	)
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
-		var raw []byte
-		var key string
-		err := queryRow(gctx, d.Replica, configSQL, []any{configKey}, &key, &raw)
-		if err != nil && !errors.Is(err, errNoRow) {
-			return err
-		}
-		if string(raw) == "null" {
-			raw = nil
-		}
-		cfg = parseConfig(raw)
-		return nil
+		c, err := placement.ReadConfig(gctx, d.Replica, Surface)
+		cfg = fromConfig(c)
+		return err
 	})
 	g.Go(func() error {
-		var s *int32
-		err := queryRow(gctx, d.Replica, scoreSQL, []any{*ownerID}, &s)
-		if err != nil && !errors.Is(err, errNoRow) {
-			return err
-		}
-		if s != nil {
-			score = int(*s)
-		}
-		return nil
+		var err error
+		score, err = placement.ReadScore(gctx, d.Replica, *ownerID)
+		return err
 	})
 	g.Go(func() error {
 		var err error
@@ -306,38 +411,17 @@ type spaceRow struct {
 	settings         []byte
 }
 
-// spaceRows reads the levels' rows, keyed by entityType.
-func spaceRows(ctx context.Context, d *Deps, levels []spaceLevel) (map[string]spaceRow, error) {
-	sql, args := spacesSQL(levels)
-	rows, err := d.Primary.Query(ctx, sql, args...)
+// spaceRows is placement.SpaceRows for this surface on the primary, keyed by entityType.
+func spaceRows(ctx context.Context, d *Deps, levels []placement.Level) (map[string]spaceRow, error) {
+	rows, err := placement.SpaceRows(ctx, d.Primary, Surface, levels)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := map[string]spaceRow{}
-	for rows.Next() {
-		var (
-			entity string
-			r      spaceRow
-			p, f   *int32
-		)
-		if err := rows.Scan(&entity, &r.mode, &p, &f, &r.settings); err != nil {
-			return nil, err
-		}
-		if p != nil {
-			v := int(*p)
-			r.price = &v
-		}
-		if f != nil {
-			v := int(*f)
-			r.freeSlots = &v
-		}
-		// rows.find(entityType): the first row of a type (the triple is unique, so the only one).
-		if _, seen := out[entity]; !seen {
-			out[entity] = r
-		}
+	out := make(map[string]spaceRow, len(rows))
+	for k, r := range rows {
+		out[k] = spaceRow{mode: r.Mode, price: r.Price, freeSlots: r.FreeSlots, settings: r.Settings}
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // mergedContentRule is remixGalleryContentRule's input, `Object.assign({}, user, post, image)
@@ -368,31 +452,9 @@ func mergedContentRule(rows map[string]spaceRow) (any, error) {
 	return rule, nil
 }
 
-// ownerCapTiers is the tiers placementPriceRange's tier may be: getCapTierViaKysely's rows (the primary)
-// through capTiers.
+// ownerCapTiers is placement.OwnerCapTiers on the primary with no tier key (errTier decides).
 func ownerCapTiers(ctx context.Context, d *Deps, ownerID int) ([]string, error) {
-	sql, args := subscriptionsSQL(ownerID)
-	rows, err := d.Primary.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var subs []subscriptionRow
-	for rows.Next() {
-		vals, err := rows.Values()
-		if err != nil {
-			return nil, err
-		}
-		if len(vals) != 23 {
-			return nil, errProductMetadata
-		}
-		status, _ := vals[1].(string)
-		subs = append(subs, subscriptionRow{status: status, metadata: vals[9], productMetadata: vals[14]})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return capTiers(subs)
+	return remixTiers(placement.OwnerCapTiers(ctx, d.Primary, ownerID, ""))
 }
 
 // galleryHasEntries is galleryHasEntries({ hostImageId: id, browsingLevel }) with levels already
@@ -408,7 +470,7 @@ func galleryHasEntries(ctx context.Context, d *Deps, id, levels int) (bool, erro
 	}
 	sql, args := hasEntriesSQL(id, levels)
 	var exists bool
-	if err := queryRow(ctx, d.Replica, sql, args, &exists); err != nil && !errors.Is(err, errNoRow) {
+	if err := placement.QueryRow(ctx, d.Replica, sql, args, &exists); err != nil && !errors.Is(err, placement.ErrNoRow) {
 		return false, err
 	}
 	return exists, nil
@@ -421,8 +483,8 @@ func readHostImage(ctx context.Context, d *Deps, id int) (*hostImage, error) {
 		level           int32
 		minor, showable bool
 	)
-	err := queryRow(ctx, d.Replica, sql, args, &level, &minor, &showable)
-	if errors.Is(err, errNoRow) {
+	err := placement.QueryRow(ctx, d.Replica, sql, args, &level, &minor, &showable)
+	if errors.Is(err, placement.ErrNoRow) {
 		return nil, nil
 	}
 	if err != nil {
@@ -444,52 +506,7 @@ func hasPending(ctx context.Context, d *Deps, id, viewerID int) (bool, error) {
 	return found, rows.Err()
 }
 
-// reservedFreeSlots is displayedReservedFreeSlots: countFreeTier over reservedFreeSlotsWhere, net of
-// team- and event-waived rows, read in sequence and skipped past an empty base count.
+// reservedFreeSlots is placement.ReservedFreeSlots for this surface on the replica.
 func reservedFreeSlots(ctx context.Context, d *Deps, id int) (int, error) {
-	count := func(waiver string) (int, error) {
-		sql, args := reservedSQL(id, waiver)
-		var n int64
-		if err := queryRow(ctx, d.Replica, sql, args, &n); err != nil {
-			return 0, err
-		}
-		return int(n), nil
-	}
-	all, err := count("")
-	if err != nil || all == 0 {
-		return 0, err
-	}
-	team, err := count("team")
-	if err != nil {
-		return 0, err
-	}
-	event, err := count("event")
-	if err != nil {
-		return 0, err
-	}
-	return all - team - event, nil
-}
-
-// errNoRow is queryRow's answer for a statement returning no row (never a fallback: each caller
-// decides what no row means).
-var errNoRow = errors.New("remixgallery: no row")
-
-// queryRow runs a statement and scans its first row.
-func queryRow(ctx context.Context, q Querier, sql string, args []any, dest ...any) error {
-	rows, err := q.Query(ctx, sql, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		return errNoRow
-	}
-	if err := rows.Scan(dest...); err != nil {
-		return err
-	}
-	rows.Close()
-	return rows.Err()
+	return placement.ReservedFreeSlots(ctx, d.Replica, Surface, TargetType, id)
 }

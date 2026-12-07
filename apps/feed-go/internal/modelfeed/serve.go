@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +18,8 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
+	"github.com/civitai/civitai/apps/feed-go/internal/modelface"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
@@ -133,6 +136,11 @@ type Deps struct {
 	// ObservePersonalLead, when set, counts each PersonalLeadMissCases case Config.ServePersonalLeadFailed
 	// answers (feed_go_personal_lead_miss_total).
 	ObservePersonalLead func(miss string)
+	// Primary is the primary database (Node's dbWrite), read only by a creator name (`username ||
+	// user`) the replica has no user for (FEED_GO_GETALL_SERVE_USERNAME_MISS sets it): a user there is
+	// the creator filter, none getModelsRaw's 404 (userNotFound, written by the server behind the same
+	// switch); nil = that miss falls back (`model-username-miss`).
+	Primary hydrate.Querier
 	// Search answers the text search (`query`, Ports.Query): the search index the Node app's
 	// searchClient reads. nil = not configured (such a request falls back, `input-query`).
 	Search v1models.ModelSearcher
@@ -448,17 +456,19 @@ type modelRow struct {
 	Poi             bool
 	Nsfw            bool
 	NsfwLevel       int
-	Status          string
-	CreatedAt       time.Time
-	LastVersionAt   *time.Time
-	PublishedAt     *time.Time
-	Locked          bool
-	Meta            []byte
-	Mode            *string
-	Availability    string
-	Rank            []byte
-	UserID          int
-	CursorID        *string
+	// ModelNsfwLevel is the model's own level (the face reads it); NsfwLevel is the metric copy.
+	ModelNsfwLevel int
+	Status         string
+	CreatedAt      time.Time
+	LastVersionAt  *time.Time
+	PublishedAt    *time.Time
+	Locked         bool
+	Meta           []byte
+	Mode           *string
+	Availability   string
+	Rank           []byte
+	UserID         int
+	CursorID       *string
 }
 
 func scanModelRows(rows pgx.Rows) ([]modelRow, error) {
@@ -467,7 +477,7 @@ func scanModelRows(rows pgx.Rows) ([]modelRow, error) {
 	for rows.Next() {
 		var r modelRow
 		if err := rows.Scan(&r.ID, &r.Name, &r.SfwName, &r.CoverImageID, &r.SfwCoverImageID, &r.Type, &r.Minor,
-			&r.SfwOnly, &r.Poi, &r.Nsfw, &r.NsfwLevel, &r.Status, &r.CreatedAt, &r.LastVersionAt, &r.PublishedAt,
+			&r.SfwOnly, &r.Poi, &r.Nsfw, &r.NsfwLevel, &r.ModelNsfwLevel, &r.Status, &r.CreatedAt, &r.LastVersionAt, &r.PublishedAt,
 			&r.Locked, &r.Meta, &r.Mode, &r.Availability, &r.Rank, &r.UserID, &r.CursorID); err != nil {
 			return nil, err
 		}
@@ -537,8 +547,9 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 
 	// The text search, on every page (getModelsRaw searches on each call), before the tag and creator
 	// lookups: no hit is an empty page with no other read.
+	// A creator's name query (nameQuery) is matched in SQL instead: no search call.
 	var searchIDs []int
-	if in.Query != "" && (!in.HasIDs || len(in.IDs) == 0) {
+	if in.Query != "" && in.NameQuery == "" && (!in.HasIDs || len(in.IDs) == 0) {
 		var err error
 		if searchIDs, err = d.searchModelIDs(ctx, in.Query, level, scope.take); err != nil {
 			return nil, err
@@ -568,8 +579,17 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 			return nil, err
 		}
 		if !found {
-			// Node reads the primary next, and answers 404 for a name neither holds.
-			return nil, fallback.New("model-username-miss")
+			// `?? (await dbWrite.user.findUnique(userFindArgs))`: the primary next (with
+			// FEED_GO_GETALL_SERVE_USERNAME_MISS), and the 404 for a name neither holds.
+			if d.Primary == nil {
+				return nil, fallback.New("model-username-miss")
+			}
+			if id, found, err = hydrate.UserIDByUsername(ctx, d.Primary, name); err != nil {
+				return nil, err
+			}
+			if !found {
+				return nil, userNotFound()
+			}
 		}
 		targetUserID = id
 	}
@@ -624,8 +644,8 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		}
 	}
 	// `!ids && !username && !user && !followed && !collectionId`: `ids` present at all, `[]` included,
-	// and `followed` signed out too. The page query reads it under Hide Paid and a price range
-	// (PageQuery.HidePrivate), the per-row transform for the versions it lists.
+	// and `followed` signed out too. The page query reads it under Hide Paid, a price range and
+	// Download Available (PageQuery.HidePrivate), the per-row transform for the versions it lists.
 	hidePrivateModels := !in.HasIDs && in.Username == "" && in.User == "" && !in.Followed && in.CollectionID == 0
 	q := PageQuery{
 		Take: scope.take, Cursor: cursor, Sort: in.Sort, BrowsingLevel: level, ViewerID: viewerID,
@@ -643,7 +663,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		SearchIDs: searchIDs, Hidden: in.Hidden && viewerID != 0,
 		Availability: in.Availability, SupportsGeneration: in.SupportsGeneration, FeaturedModelIDs: featuredIDs,
 		Pending: in.Pending, PoiOnly: in.PoiOnly, MinorOnly: in.MinorOnly,
-		PriceMin: in.PriceMin, PriceMax: in.PriceMax,
+		PriceMin: in.PriceMin, PriceMax: in.PriceMax, Downloadable: in.Downloadable, NameQuery: in.NameQuery,
 	}
 	// getModelsRaw's `ownerView` (modelFeedQueryOptions' heldViewer): false for a key user.
 	q.KeyUser = viewer != nil && viewer.KeyUser
@@ -704,13 +724,14 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		rows = rows[:len(rows)-1]
 	}
 	showSfwFace := level != 0 && level&table.Levels.NSFW == 0
+	face := faceOptions{red: scope.board != nil && scope.board.color == "red", now: now}
 	// The build phase: the per-row transform and finishItems (whose version-image and membership
 	// reads are their own child spans).
 	bctx, phase := tracing.StartPhase(ctx, tracing.PhaseBuild)
 	phase.SetInt(tracing.AttrItems, len(rows))
 	items := make([]*feedItem, 0, len(rows))
 	for i := range rows {
-		if it := buildFeedItem(&rows[i], in, raw, hy, gates, showSfwFace, hidePrivateModels); it != nil {
+		if it := buildFeedItem(&rows[i], in, raw, hy, gates, showSfwFace, hidePrivateModels, face); it != nil {
 			items = append(items, it)
 		}
 	}
@@ -809,16 +830,33 @@ func paidAccessGates(ctx context.Context, db Querier, modelIDs []int) (map[int]*
 
 // buildFeedItem is getModelsRaw's per-row transform: the face, the visible versions, the selection
 // filters and the excluded-tag drop. nil = the row is left out.
-func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, gates map[int]*paidGate, showSfwFace, hidePrivate bool) *feedItem {
+//
+// face is the served face's options: red is the site (modelFaceSite of the board color), now the
+// clock the neutral version numbering reads publishedAt against.
+func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, gates map[int]*paidGate, showSfwFace, hidePrivate bool, face faceOptions) *feedItem {
 	data, ok := hy.Data[r.ID]
 	if !ok {
 		return nil
 	}
 	it := &feedItem{row: r, name: r.Name, showSfwFace: showSfwFace}
-	it.hasSfwFace = r.SfwName != nil && r.SfwCoverImageID != nil && r.NsfwLevel&table.Levels.SFW != 0
-	faceOn := showSfwFace && r.SfwName != nil
-	if faceOn {
+	it.hasSfwFace = modelface.HasComplete(r.SfwName, r.SfwCoverImageID, r.ModelNsfwLevel)
+	served := modelface.Served(modelface.Model{
+		Nsfw: r.Nsfw, NsfwLevel: r.ModelNsfwLevel, SfwName: r.SfwName, SfwCoverImageID: r.SfwCoverImageID,
+		ComFaceRemoved: metaComFaceRemoved(r.Meta),
+	}, face.red, showSfwFace)
+	var listed []int
+	switch served {
+	case modelface.Com:
 		it.name = *r.SfwName
+	case modelface.Neutral:
+		it.name = modelface.NeutralModelName(modelface.DisplayName(r.Type))
+		for _, v := range data.Versions {
+			id, _ := hydrate.Int(recField(v, "id"))
+			status, _ := recField(v, "status").(string)
+			if modelface.Listed(r.Status, status, recField(v, "publishedAt"), face.now) {
+				listed = append(listed, id)
+			}
+		}
 	}
 	var versions []superjson.Object
 	for _, v := range data.Versions {
@@ -883,9 +921,14 @@ func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, 
 	it.versionID, _ = hydrate.Int(recField(it.version, "id"))
 	it.hashes = data.Hashes
 	it.tagIDs = data.TagIDs
-	if faceOn {
-		// A .com face has no per-version description.
+	if served != modelface.Own {
+		// Neither the .com face nor the neutral name has a per-version description, and the neutral
+		// name hides version names and trigger words too.
 		it.version = withField(it.version, "description", "")
+		if served == modelface.Neutral {
+			it.version = withField(it.version, "name", modelface.NeutralVersionName(listed, it.versionID))
+			it.version = withField(it.version, "trainedWords", []any{})
+		}
 	}
 	it.user = userWire(r.UserID, hy)
 	if f, ok := hy.Frames[r.ID]; ok {
@@ -960,6 +1003,21 @@ type metaPrivacy struct {
 
 var privacyKeys = [3]string{"buzz", "downloads", "generations"}
 var legacyHideKeys = [3]string{"hideBuzz", "hideDownloads", "hideGenerations"}
+
+// metaComFaceRemoved is `!!meta.comFaceRemoved`.
+func metaComFaceRemoved(raw []byte) bool {
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return false
+	}
+	return modelface.Truthy(m["comFaceRemoved"])
+}
+
+// faceOptions is what buildFeedItem's served face reads from the request.
+type faceOptions struct {
+	red bool
+	now time.Time
+}
 
 func parseMetaPrivacy(raw []byte) metaPrivacy {
 	var p metaPrivacy
@@ -1715,4 +1773,13 @@ func (d *Deps) observePersonalLead(miss string) {
 	if d.ObservePersonalLead != nil {
 		d.ObservePersonalLead(miss)
 	}
+}
+
+// userNotFound is getModelsRaw's 404 to a creator name neither database has a user for
+// (throwNotFoundError('User not found'), rethrown by getModelsFeed as the TRPCError it is), on the
+// `model-username-miss` fallback. The server writes it only with FEED_GO_GETALL_SERVE_USERNAME_MISS
+// (nodeanswer.GetAllUserNotFound); off, it is handed back.
+func userNotFound() error {
+	return nodeanswer.Wrap(fallback.New("model-username-miss"), nodeanswer.Answer{Kind: nodeanswer.GetAllUserNotFound,
+		Status: http.StatusNotFound, TRPCCode: "NOT_FOUND", TRPCMessage: "User not found"})
 }

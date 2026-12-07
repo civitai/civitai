@@ -7,7 +7,7 @@ import { PLATFORM_REVENUE_SOURCES_SQL } from '@civitai/buzz';
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import { isGenerationEligible } from '@civitai/shared/generation-eligibility';
 import { minorContentBrowsingLevelsFlag } from '@civitai/shared/minor-content-gate';
-import { ownerSelfFlagHeldSql } from '@civitai/shared/minor-review-activity';
+import { minorFlagHeldOnLiftSql } from '@civitai/shared/minor-review-activity';
 import { moderatorWithheldSql } from '@civitai/shared/retracted-media-tier';
 import { queueModelCollectionsReindex } from '~/server/services/collection-index-sync';
 import { queueModelArticlesReindex } from '~/server/services/article-cover-reindex';
@@ -368,6 +368,7 @@ import { prepareFile } from '~/utils/file-helpers';
 import { fromJson, toJson } from '~/utils/json-helpers';
 import { deleteModelFileObjects } from '~/utils/s3-utils';
 import { deregisterFileLocationsBatch } from '~/utils/storage-resolver';
+import { getDisplayName } from '~/utils/string-helpers';
 import { isDefined } from '~/utils/type-guards';
 import type {
   GetAssociatedResourcesInput,
@@ -381,10 +382,15 @@ import {
   hoistCoverImage,
   imagesForFace,
   normalizeSfwFaceInput,
+  apiModelFaceSite,
+  modelFaceSite,
   pickCoverImageId,
-  resolveModelFace,
+  servedFaceOf,
+  servedModelFace,
+  servedModelText,
+  servedVersionName,
   showsSfwFace,
-  type ModelSfwFaceSource,
+  type ModelFaceSite,
 } from '~/shared/utils/model-sfw-face';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
 import { ownerViewOrModerator } from '~/server/auth/full-user-credential';
@@ -398,7 +404,11 @@ import {
   showcaseSiteForBrowsingLevel,
   siteForCoverId,
 } from '~/shared/constants/version-showcase.constants';
-import { assertSfwFaceSafe } from '~/server/services/model-sfw-face.service';
+import {
+  assertSfwFaceSafe,
+  type ModelFaceRow,
+  servedNamesForModels,
+} from '~/server/services/model-sfw-face.service';
 import {
   hasSfwFaceParts,
   losesSfwFace,
@@ -411,7 +421,9 @@ import {
   rescanTextAfterFaceLoss,
 } from '~/server/services/model-com-face-recheck.service';
 import {
+  ModelVersionFlag,
   isGenerationDisabled,
+  isWeightsLocked,
   toPublicApiVersionFlags,
 } from '~/shared/constants/model-version-flags.constants';
 import {
@@ -468,6 +480,8 @@ type ModelRaw = {
   sfwOnly?: boolean;
   nsfw: boolean;
   nsfwLevel: number;
+  // The model's own level; `nsfwLevel` is the metric table's copy, per base model on one path.
+  modelNsfwLevel: number;
   allowNoCredit?: boolean;
   allowCommercialUse?: CommercialUse[];
   allowDerivatives?: boolean;
@@ -588,6 +602,7 @@ export const getModelsRaw = async ({
   include,
   user: sessionUser,
   domain,
+  site,
   ignoreBrowsingAddons,
   ownerUserId,
   publicVersionsOnly,
@@ -611,6 +626,8 @@ export const getModelsRaw = async ({
   };
   // Request color, used to pick which "new & upcoming" board backs `newCreators`.
   domain?: DomainColor;
+  /** The request's face site (`modelFaceReader`), which an unknown host resolves to .com. */
+  site?: ModelFaceSite;
   include?: Array<'details' | 'cosmetics'>;
   user?: { id: number; isModerator?: boolean; username?: string };
   /**
@@ -1480,6 +1497,7 @@ export const getModelsRaw = async ({
       ${pSql}."poi",
       m."nsfw",
       ${pSql}."nsfwLevel",
+      m."nsfwLevel" as "modelNsfwLevel",
       ${pSql}."status",
       m."createdAt",
       mm."lastVersionAt",
@@ -1612,13 +1630,26 @@ export const getModelsRaw = async ({
   }
 
   const showSfwFace = showsSfwFace(faceBrowsingLevel ?? input.browsingLevel);
+  const served = await servedNamesForModels(
+    models.map((model) => ({ ...model, nsfwLevel: model.modelNsfwLevel })),
+    site ?? (domain ? modelFaceSite(domain) : apiModelFaceSite(showSfwFace)),
+    showSfwFace
+  );
   return {
     items: withSpan('model:getAll:transform', () =>
       models
-        .map(({ rank, cursorId, meta, ...rawModel }) => {
+        .map(({ rank, cursorId, meta, sfwName, sfwDescription, modelNsfwLevel, ...rawModel }) => {
+          const face = servedFaceOf(served, rawModel.id);
+          const text = servedModelText(
+            { ...rawModel, sfwName, sfwDescription },
+            face,
+            getDisplayName(rawModel.type)
+          );
           const model = {
-            ...resolveModelFace(rawModel, showSfwFace),
-            hasSfwFace: hasCompleteSfwFace(rawModel),
+            ...rawModel,
+            name: text.name,
+            ...('description' in rawModel ? { description: text.description } : {}),
+            hasSfwFace: hasCompleteSfwFace({ ...rawModel, sfwName, nsfwLevel: modelNsfwLevel }),
           };
           const data = modelData[model.id.toString()];
           if (!data) return null;
@@ -1628,11 +1659,19 @@ export const getModelsRaw = async ({
             ...version,
             flags: toPublicApiVersionFlags(version.flags),
           }));
-          // A .com face has no per-version description; the .red one is not shown in its place.
+          // Neither the .com face nor the neutral name has a per-version description, and the
+          // neutral name hides version names and trigger words too.
           let modelVersions =
-            showSfwFace && rawModel.sfwName != null
-              ? publicVersions.map((version) => ({ ...version, description: '' }))
-              : publicVersions;
+            face === 'own'
+              ? publicVersions
+              : publicVersions.map((version) => ({
+                  ...version,
+                  description: '',
+                  ...(face === 'neutral' && {
+                    name: servedVersionName(served, model.id, version.id, version.name),
+                    trainedWords: [],
+                  }),
+                }));
 
           // Visibility filters first, so the badge's base-model list reflects only
           // versions the viewer can actually see (no Private/license-restricted leaks).
@@ -2137,6 +2176,7 @@ export const getModelsWithImagesAndModelVersions = async ({
   // skipped and raw metrics are emitted (pre-#3266 visibility).
   metricPrivacyEnabled = true,
   domain,
+  site,
   eventDecorationViewer,
   faceBrowsingLevel,
   onlyModelIds,
@@ -2162,6 +2202,8 @@ export const getModelsWithImagesAndModelVersions = async ({
   biasImageSlice?: boolean;
   metricPrivacyEnabled?: boolean;
   domain?: DomainColor;
+  /** See `getModelsRaw`. */
+  site?: ModelFaceSite;
   /** See `getModelsRaw`. */
   faceBrowsingLevel?: number;
   /** See `getModelsRaw`. */
@@ -2199,6 +2241,7 @@ export const getModelsWithImagesAndModelVersions = async ({
     user,
     ownerView,
     domain,
+    site,
     include: ['cosmetics'],
     eventDecorationViewer,
     faceBrowsingLevel,
@@ -2602,6 +2645,17 @@ export const deleteModelById = async ({
         'Cannot unpublish a model with early access purchases. You may still unpublish individual versions.'
       );
     }
+
+    // primary: a lock a moderator just set must stop the delete.
+    const [locked] = await dbWrite.$queryRaw<{ id: number }[]>`
+      SELECT id FROM "ModelVersion"
+      WHERE "modelId" = ${id} AND (flags & ${ModelVersionFlag.WeightsLocked}) <> 0
+      LIMIT 1
+    `;
+    if (locked)
+      throw throwBadRequestError(
+        "One of this model's versions has its weights locked, so it can't be deleted until a moderator unlocks them."
+      );
   }
 
   const deletedModel = await dbWrite.$transaction(async (tx) => {
@@ -2840,7 +2894,12 @@ export const permaDeleteModelById = async ({
   // primary: these reads pick what the deletes below remove.
   const model = await dbWrite.model.findUnique({
     where: { id },
-    select: { id: true, userId: true, nsfwLevel: true, modelVersions: { select: { id: true } } },
+    select: {
+      id: true,
+      userId: true,
+      nsfwLevel: true,
+      modelVersions: { select: { id: true } },
+    },
   });
   if (!model) throw new TRPCError({ code: 'NOT_FOUND', message: `No model with id ${id}` });
   // The ModelFile urls and version ids, read before the cascade removes them, for the storage
@@ -3054,15 +3113,16 @@ export async function applyModelFlagSideEffects({
       // binding one parameter per image id blows past Postgres' 65535 parameter limit.
       // The value guard keeps a re-toggle from rewriting every row (and re-queueing every
       // id into the search index) when the flags already match.
-      // Whoever lifts the model, `minor` stays on withheld images and on owner self-flags no
-      // moderator has released. Setting `minor` and writing `poi` stay unguarded.
+      // Whoever lifts the model, `minor` stays on withheld images, on owner self-flags and on
+      // flags a moderator kept, until a moderator releases them on the image. Setting `minor` and
+      // writing `poi` stay unguarded.
       const minorWrite = !syncMinor
         ? Prisma.sql`false`
         : after.minor
         ? Prisma.sql`true`
         : Prisma.sql`NOT ${Prisma.raw(
             moderatorWithheldSql('i', { csamReview: false })
-          )} AND NOT ${Prisma.raw(ownerSelfFlagHeldSql('i'))}`;
+          )} AND NOT ${Prisma.raw(minorFlagHeldOnLiftSql('i'))}`;
       const updatedImages = !syncImageFlags
         ? []
         : await dbWrite.$queryRaw<{ id: number }[]>`
@@ -5312,6 +5372,8 @@ export const upsertModel = async (
             modelId: id,
             type: 'Model',
             ownerView: false,
+            // A removal enters nothing, so no entry fee can apply.
+            impersonatedBy: null,
           },
         }).catch((error) =>
           logToAxiom({
@@ -6570,7 +6632,13 @@ export async function shownAssociatedArticleIds(
 }
 
 export const getAssociatedResourcesSimple = async (
-  { fromId, type, browsingLevel, ...addons }: GetAssociatedResourcesInput & AssociatedModelAddons,
+  {
+    fromId,
+    type,
+    browsingLevel,
+    site,
+    ...addons
+  }: GetAssociatedResourcesInput & AssociatedModelAddons & { site: ModelFaceSite },
   reader: ArticleRegionReader,
   viewer: ArticleReader
 ) => {
@@ -6580,7 +6648,14 @@ export const getAssociatedResourcesSimple = async (
     select: {
       id: true,
       toModel: {
-        select: { ...associatedResourceSelect, ...associatedModelVisibilitySelect, sfwName: true },
+        select: {
+          ...associatedResourceSelect,
+          ...associatedModelVisibilitySelect,
+          nsfw: true,
+          sfwName: true,
+          sfwCoverImageId: true,
+          meta: true,
+        },
       },
       toArticle: {
         select: {
@@ -6601,7 +6676,7 @@ export const getAssociatedResourcesSimple = async (
   );
   const items = associations
     .map(({ id, toModel, toArticle }) => {
-      if (toModel) return associatedModelItem(id, toModel, viewer, browsingLevel, addons);
+      if (toModel) return associatedModelItem(id, toModel, viewer, browsingLevel, site, addons);
       if (!toArticle || !shown.has(toArticle.id)) return null;
       const { userId, publishedAt, status, ingestion, availability, ...item } = toArticle;
       return { id, item, resourceType: 'article' as const };
@@ -6611,17 +6686,35 @@ export const getAssociatedResourcesSimple = async (
   return { items, regionDependent };
 };
 
-function associatedModelItem<T extends AssociatedModelVisibility & ModelSfwFaceSource>(
+function associatedModelItem<T extends AssociatedModelVisibility & ModelFaceRow>(
   id: number,
   model: T,
   viewer: ArticleReader,
   browsingLevel: number,
+  site: ModelFaceSite,
   addons: AssociatedModelAddons
 ) {
   if (!canListAssociatedModel(model, viewer, browsingLevel, addons)) return null;
-  const { userId, status, availability, mode, poi, minor, tagsOnModels, ...item } =
-    resolveModelFace(model, showsSfwFace(browsingLevel));
-  return { id, item, resourceType: 'model' as const };
+  const face = servedModelFace(model, site, {
+    kind: 'viewer',
+    showSfwFace: showsSfwFace(browsingLevel),
+  });
+  const {
+    userId,
+    status,
+    availability,
+    mode,
+    poi,
+    minor,
+    tagsOnModels,
+    nsfw,
+    sfwName,
+    sfwCoverImageId,
+    meta,
+    ...item
+  } = model;
+  const { name } = servedModelText(model, face, getDisplayName(model.type));
+  return { id, item: { ...item, name }, resourceType: 'model' as const };
 }
 
 export const setAssociatedResources = async (
@@ -7917,6 +8010,8 @@ async function addModelToShowcaseCollection({
       userId,
       isModerator,
       ownerView: false,
+      // A showcase add enters a model, never an image, and entry fees are charged per image.
+      impersonatedBy: null,
     },
   });
   if (status !== 'added') throw refused();

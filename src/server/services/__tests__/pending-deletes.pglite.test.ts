@@ -26,6 +26,7 @@ import { sql } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { postUnpublishContextOf } from '~/server/utils/post-unpublish-context';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000 });
 
@@ -56,6 +57,7 @@ beforeAll(async () => {
     );
   `);
   await pg.exec(imageUseTablesSql);
+  await applyCsamReportListing((sql) => pg.exec(sql));
   // Returned by the deletes.
   await pg.exec(`ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS metadata jsonb`);
   await pg.exec(`ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS index int`);
@@ -69,7 +71,7 @@ afterAll(() => pg.close());
 
 beforeEach(async () => {
   await pg.exec(`TRUNCATE "JobQueue", "Image", "Post", "Report", "ImageReport", "PostReport", "ModActivity", "User",
-    "CsamReport", "CsamQueueSetAside", "ImageConnection", "ServiceDealReviewImage",
+    "CsamReport", "CsamReportListedImage", "CsamQueueSetAside", "ImageConnection", "ServiceDealReviewImage",
     "ServiceDealReviewReport", "Appeal"`);
   await pg.exec(`INSERT INTO "Image" (id, "userId") VALUES (${PLAIN}, ${OWNER})`);
 });

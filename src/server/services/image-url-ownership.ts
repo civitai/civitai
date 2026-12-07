@@ -29,6 +29,9 @@ export const COVER_IMAGE_UNAVAILABLE_MESSAGE =
 export const ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE =
   'One of the images in this article is no longer available. Please re-upload it.';
 
+export const ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE =
+  'One of the links in this article points to an image that is no longer available. Please remove it.';
+
 export const imageUrlUnavailableError = (message = COVER_IMAGE_UNAVAILABLE_MESSAGE) =>
   new TRPCError({ code: 'BAD_REQUEST', message });
 

@@ -11,7 +11,13 @@ import {
   getUserSubscriptionHandler,
   getAllUserSubscriptionsHandler,
 } from './../controllers/subscriptions.controller';
-import { publicProcedure, protectedProcedure, moderatorProcedure, router } from '~/server/trpc';
+import {
+  publicProcedure,
+  protectedProcedure,
+  moderatorProcedure,
+  router,
+  refuseImpersonatedMoney,
+} from '~/server/trpc';
 import {
   claimPrepaidToken,
   claimAllPrepaidTokens,
@@ -46,12 +52,14 @@ export const subscriptionsRouter = router({
     .meta({ requiredScope: TokenScope.UserRead })
     .query(({ ctx }) => getUserMembershipHistory({ userId: ctx.user.id })),
   claimPrepaidToken: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.UserWrite })
     .input(claimPrepaidTokenSchema)
     .mutation(async ({ input, ctx }) => {
       return claimPrepaidToken({ tokenId: input.tokenId, userId: ctx.user.id });
     }),
   purchaseWithBuzz: buzzMembershipProcedure
+    .use(refuseImpersonatedMoney)
     .input(purchaseMembershipWithBuzzSchema)
     .mutation(async ({ input, ctx }) => {
       // Domain decides the currency: green on .com, yellow on .red. Resolved here rather
@@ -65,6 +73,7 @@ export const subscriptionsRouter = router({
       });
     }),
   claimAllPrepaidTokens: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.UserWrite })
     .mutation(async ({ ctx }) => {
       return claimAllPrepaidTokens({ userId: ctx.user.id });

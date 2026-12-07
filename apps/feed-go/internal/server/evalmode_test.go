@@ -77,20 +77,28 @@ func testEvalModeStubsEveryPublicRoute(t *testing.T, upstreams bool) {
 	// Every serve switch is off (the zero Server), so each route hands back for its own off reason;
 	// the gallery procedure has no switch and hands back a request with no Origin (`origin`).
 	want := map[string]string{
-		"/api/trpc/" + Procedure:                "origin",
-		"/api/trpc/" + ProcedureModelGetAll:     "model-getall-off",
-		"/api/trpc/" + ProcedureInfinite:        "infinite-off",
-		V1ModelsPath:                            "v1-models-off",
-		V1ModelsPath + "/":                      "v1-models-off",
-		V1ImagesPath:                            "v1-images-off",
-		SearchPath + "/":                        "search-off",
-		"/api/trpc/" + ProcedureHomeBlock:       "home-block-off",
-		"/api/trpc/" + ProcedureRemixCards:      "remix-gallery-cards-off",
-		"/api/trpc/" + ProcedureResourceSelect:  "resource-select-off",
-		"/api/trpc/" + ProcedureCommentSection:  "comment-section-off",
-		"/api/trpc/" + ProcedureRemixVisibility: "remix-gallery-visibility-off",
-		"/api/trpc/" + ProcedureUserCreator:     "user-creator-off",
-		"/api/trpc/" + ProcedureActiveSales:     "active-sales-off",
+		"/api/trpc/" + Procedure:                   "origin",
+		"/api/trpc/" + ProcedureModelGetAll:        "model-getall-off",
+		"/api/trpc/" + ProcedureInfinite:           "infinite-off",
+		V1ModelsPath:                               "v1-models-off",
+		V1ModelsPath + "/":                         "v1-models-off",
+		V1ImagesPath:                               "v1-images-off",
+		SearchPath + "/":                           "search-off",
+		"/api/trpc/" + ProcedureHomeBlock:          "home-block-off",
+		"/api/trpc/" + ProcedureRemixCards:         "remix-gallery-cards-off",
+		"/api/trpc/" + ProcedureResourceSelect:     "resource-select-off",
+		"/api/trpc/" + ProcedureCommentSection:     "comment-section-off",
+		"/api/trpc/" + ProcedureRemixVisibility:    "remix-gallery-visibility-off",
+		"/api/trpc/" + ProcedureUserCreator:        "user-creator-off",
+		"/api/trpc/" + ProcedureActiveSales:        "active-sales-off",
+		"/api/trpc/" + ProcedureStorylinePosts:     "storyline-posts-off",
+		"/api/trpc/" + ProcedureStickerPlacements:  "sticker-placements-off",
+		"/api/trpc/" + ProcedureVotableTags:        "votable-tags-off",
+		"/api/trpc/" + ProcedureEngagedModels:      "engaged-models-off",
+		"/api/trpc/" + ProcedureDonationGoal:       "donation-goal-off",
+		"/api/trpc/" + ProcedurePlacementSpace:     "placement-space-off",
+		"/api/trpc/" + ProcedureCheckNotifications: "check-notifications-off",
+		"/api/trpc/" + ProcedureGenerationData:     "generation-data-off",
 	}
 	got := make([]string, 0, len(want))
 	for _, rt := range publicRoutes(s) {
@@ -203,8 +211,8 @@ func TestEvalModeUnmountsShadowAndProbe(t *testing.T) {
 		"/internal/shadow/" + Procedure, "/internal/shadow" + V1ImagesPath, "/internal/shadow" + V1ModelsPath,
 		"/internal/shadow/" + ProcedureInfinite,
 		"/internal/shadow/" + ProcedureModelGetAll, "/internal/shadow/" + ProcedureAssociated,
-		"/internal/shadow" + SearchPath, ProbePathPrefix + Procedure,
-	}
+		ProbePathPrefix + Procedure,
+	} // not site search's: its shadow endpoint is not mounted at all (sitesearch_node_deleted_test.go)
 	for _, eval := range []bool{false, true} {
 		s := muxServer()
 		s.EvalMode = eval

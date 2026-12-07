@@ -62,7 +62,14 @@ describe('section saves record what was featured', () => {
       { shopItemId: 2 },
     ]);
 
-    await upsertCosmeticShopSection({ id: 5, title: 'Picks', items: [2, 3], userId: 1, tracker });
+    await upsertCosmeticShopSection({
+      id: 5,
+      title: 'Picks',
+      items: [2, 3],
+      userId: 1,
+      asOwner: true,
+      tracker,
+    });
 
     expect(summary()).toEqual([
       { id: 3, from: '', to: '5' },
@@ -84,14 +91,28 @@ describe('section saves record what was featured', () => {
     dbMock.dbRead.cosmeticShopItem.findMany.mockRejectedValueOnce(new Error('replica down'));
 
     await expect(
-      upsertCosmeticShopSection({ id: 5, title: 'Picks', items: [3], userId: 1, tracker })
+      upsertCosmeticShopSection({
+        id: 5,
+        title: 'Picks',
+        items: [3],
+        userId: 1,
+        asOwner: true,
+        tracker,
+      })
     ).resolves.toBeDefined();
   });
 
   it('a save that leaves the items alone logs nothing', async () => {
     dbMock.dbWrite.cosmeticShopSectionItem.findMany.mockResolvedValueOnce([{ shopItemId: 2 }]);
 
-    await upsertCosmeticShopSection({ id: 5, title: 'Picks', items: [2], userId: 1, tracker });
+    await upsertCosmeticShopSection({
+      id: 5,
+      title: 'Picks',
+      items: [2],
+      userId: 1,
+      asOwner: true,
+      tracker,
+    });
 
     expect(entityChanges).not.toHaveBeenCalled();
   });

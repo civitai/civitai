@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -48,17 +47,26 @@ const (
 const ParityReplayHeader = "X-Feed-Go-Parity-Replay"
 
 // ParityEndpoints are the routes the sampler replays: the public tRPC routes whose answers the shadow
-// comparison describes, the public model list and the images route (REST: Node's plain-JSON body and
-// the REST header list are compared, as their shadow samples are), and site search (REST: Node's body
-// against the body served, not the shadow's call-and-answer document, CompareSearch;
-// SearchComparedHeaders). The images route is replayed only with its own upstream
-// (ServeParity.V1ImagesUpstream, FEED_GO_SERVE_PARITY_V1_IMAGES). Not `GET /api/v1/models/[id]`
-// (EndpointV1ModelsID): the Node app's implementation of it is deleted, so a replay would only reach
-// the app's forwarder back to this service and compare this service with itself. Its replay code
-// (parityReplaysCredential's and parityReplaysQueryToken's `[id]` classes, the v1-models upstream it
-// shared with the list) stays for the list and the unit tests that drive it, and is never reached
-// for `[id]`.
-var ParityEndpoints = []string{EndpointAsPosts, EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1Images, EndpointSearch}
+// comparison describes, and the public model list and the images route (REST: Node's plain-JSON body
+// and the REST header list are compared, as their shadow samples are). The images route is replayed
+// only with its own upstream (ServeParity.V1ImagesUpstream, FEED_GO_SERVE_PARITY_V1_IMAGES).
+//
+// Not `GET /api/v1/models/[id]` (EndpointV1ModelsID): the Node app's implementation of it is deleted,
+// so a replay would only reach the app's forwarder back to this service and compare this service with
+// itself. Its replay code (parityReplaysCredential's and parityReplaysQueryToken's `[id]` classes, the
+// v1-models upstream it shared with the list) stays for the list and the unit tests that drive it, and
+// is never reached for `[id]`.
+//
+// Not site search (EndpointSearch) either, for the same reason (DESIGN.md §20.3); a replay would also
+// charge the viewer's rate-limit window a second time. Its replay code (the replay, its rate-limit
+// refund, the churn check behind FEED_GO_SEARCH_PARITY_FACET_COUNTS) is deleted.
+//
+// placement.getRemixGalleryVisibility (EndpointRemixVisibility) has no Node shadow at all, so its
+// replays are the only evidence that a served answer is Node's; the one that matters most is a host
+// Node refuses (the router's host check, NOT_FOUND) that Go served, counted apart as ParityNodeNotFound.
+// If its Node implementation is ever deleted, take it out of this list as `[id]` and site search were:
+// tRPC answers a procedure it does not have with a 404 NOT_FOUND too, which would read as node_not_found.
+var ParityEndpoints = []string{EndpointAsPosts, EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1Images, EndpointRemixVisibility}
 
 // Outcomes of feed_go_serve_parity_total. Every sampled served request ends in exactly one.
 const (
@@ -71,26 +79,47 @@ const (
 	ParityUpstreamStatus    = "upstream_status"    // the Node app answered a status other than 200 (on v1-models-id, other than 200 or 404)
 	ParityTimeout           = "timeout"            // the replay ran past its deadline
 	ParityBadBody           = "bad_body"           // Node's body was not a tRPC result (a REST route: not JSON) or over maxParityBody, or a devalue answer would not re-encode as superjson
+	// ParityNodeNotFound: on placement.getRemixGalleryVisibility only, Node answered the replay with its
+	// NOT_FOUND (a 404 whose body is a tRPC error with data.code NOT_FOUND) where Go served an answer: a
+	// host Node's router check refuses. A mismatch, counted here and as the comparison result of the same
+	// name (feed_go_shadow_compare_total{source="serve-parity"}), never as upstream_status. Every other
+	// route's 404 stays upstream_status.
+	ParityNodeNotFound = "node_not_found"
 )
 
 // ServeParityOutcomes is every outcome, seeded at 0 per ParityEndpoints.
 var ServeParityOutcomes = []string{ParityCompared, ParityDroppedQueue, ParitySkippedBulkhead, ParitySkippedCredential,
-	ParitySkippedClosing, ParityUpstreamError, ParityUpstreamStatus, ParityTimeout, ParityBadBody}
+	ParitySkippedClosing, ParityUpstreamError, ParityUpstreamStatus, ParityTimeout, ParityBadBody, ParityNodeNotFound}
+
+// parityOutcomeReachable reports whether a replay of endpoint can end in outcome: node_not_found on
+// remix-gallery-visibility only.
+func parityOutcomeReachable(endpoint, outcome string) bool {
+	if outcome == ParityNodeNotFound {
+		return endpoint == EndpointRemixVisibility
+	}
+	return true
+}
 
 // parityResults are the comparison results a replay can count (a served answer is never a fallback,
 // so never unsupported, deadline or go_error); the seeded series, where parityResultReachable.
-var parityResults = []string{"match", "match_empty", "match_cached", "fields", "order", "membership", SearchFacetCountsResult, "bad_request"}
+var parityResults = []string{"match", "match_empty", "match_cached", "fields", "order", "membership", "bad_request", ParityNodeNotFound}
 
 // parityResultReachable reports whether a replay of endpoint can count result: match_cached only on
 // the single-model route (the one with a cached answer, served_cached); order not there (one model:
 // ClassifyV1ModelID has none); match_empty where a served answer can be trivial (emptyReachable), and
 // on the single-model route, whose trivial answer is the not-found body it serves as Node's 404
-// (not_found) and replays like any other answer; facet_counts on site search only (seeded whatever
-// FEED_GO_SEARCH_PARITY_FACET_COUNTS reads, so the series is there at 0 before the switch is turned on).
+// (not_found) and replays like any other answer.
 func parityResultReachable(endpoint, result string) bool {
+	if endpoint == EndpointRemixVisibility {
+		// One object, no item list: a differing body is `fields` (shadow.Classify finds no items).
+		switch result {
+		case "order", "membership", "match_empty", "match_cached":
+			return false
+		}
+	}
 	switch result {
-	case SearchFacetCountsResult:
-		return endpoint == EndpointSearch
+	case ParityNodeNotFound:
+		return parityOutcomeReachable(endpoint, ParityNodeNotFound)
 	case "match_cached":
 		return cachedEndpoint(endpoint)
 	case "order":
@@ -111,8 +140,8 @@ const DefaultServeParityWorkers = 4
 const maxParityBody = maxShadowBody
 
 // ServeParity configures the sampler. A nil *ServeParity or a Rate of 0 is off; so is a route whose
-// upstream is nil (Upstream for the tRPC routes, V1Upstream for the model routes, SearchUpstream for
-// site search).
+// upstream is nil (Upstream for the tRPC routes, V1Upstream for the model routes, V1ImagesUpstream for
+// the images route).
 type ServeParity struct {
 	// Rate is FEED_GO_SERVE_PARITY_SAMPLE_RATE: the fraction of served requests replayed (0 = off).
 	Rate float64
@@ -128,15 +157,6 @@ type ServeParity struct {
 	// FEED_GO_SERVE_PARITY_V1_IMAGES. nil: the route is not replayed. Its API-key answers are replayed
 	// too, as are the list's answered keys and `[id]`'s `?token=` answers (parityReplaysCredential).
 	V1ImagesUpstream http.Handler
-	// SearchUpstream answers the replay of `POST /api/search/*`: its own proxy to the Node app the
-	// route hands back to (FEED_GO_SEARCH_FALLBACK_URL). nil: the route is not replayed.
-	SearchUpstream http.Handler
-	// SearchFacetCounts is FEED_GO_SEARCH_PARITY_FACET_COUNTS (default off): a site-search replay whose
-	// only difference is a churnable count over the same hits (searchChurnable) is result `facet_counts`
-	// (SearchFacetCountsResult) instead of `membership` only when every index the request read moved
-	// between a read just before Go's backend call and one after Node's answer (searchChurnClassifier;
-	// the reads need SearchDeps.IndexStamps). Every other result is unchanged.
-	SearchFacetCounts bool
 	// Queue holds one slot per replay in flight (DefaultServeParityWorkers); a full queue drops the
 	// replay (dropped_queue). Never waited on.
 	Queue chan struct{}
@@ -148,7 +168,7 @@ type ServeParity struct {
 
 // upstream is the Node app a replay of endpoint goes to: the one the route hands its fallbacks to
 // (V1Upstream for the public model routes, whose hand-backs go to V1Fallback; V1ImagesUpstream for
-// the images route; SearchUpstream for site search, SearchFallback; Upstream for the tRPC ones,
+// the images route; Upstream for the tRPC ones,
 // Fallback), never another, so a replay reaches no app the request would not have reached as a
 // hand-back. nil for any other endpoint.
 func (p *ServeParity) upstream(endpoint string) http.Handler {
@@ -157,9 +177,7 @@ func (p *ServeParity) upstream(endpoint string) http.Handler {
 		return p.V1Upstream
 	case EndpointV1Images:
 		return p.V1ImagesUpstream
-	case EndpointSearch:
-		return p.SearchUpstream
-	case EndpointAsPosts, EndpointInfinite, EndpointModelGetAll:
+	case EndpointAsPosts, EndpointInfinite, EndpointModelGetAll, EndpointRemixVisibility:
 		return p.Upstream
 	}
 	return nil
@@ -199,7 +217,9 @@ func (s *Server) parityQueueLen() int {
 func (m *Metrics) seedServeParity() {
 	for _, e := range ParityEndpoints {
 		for _, o := range ServeParityOutcomes {
-			m.ServeParity.WithLabelValues(e, o)
+			if parityOutcomeReachable(e, o) {
+				m.ServeParity.WithLabelValues(e, o)
+			}
 		}
 		for _, r := range parityResults {
 			if parityResultReachable(e, r) {
@@ -210,15 +230,8 @@ func (m *Metrics) seedServeParity() {
 			m.ParityResponse.WithLabelValues(e, r)
 		}
 	}
-	// The site-search churn check's series, whatever FEED_GO_SEARCH_PARITY_FACET_COUNTS reads.
-	for _, phase := range []string{searchStampBefore, searchStampAfter} {
-		for _, r := range []string{"ok", "error", "forbidden"} {
-			m.SearchParityIndexReads.WithLabelValues(EndpointSearch, phase, r)
-		}
-	}
-	for _, v := range SearchChurnVerdicts {
-		m.SearchParityChurn.WithLabelValues(EndpointSearch, v)
-	}
+	// No site-search churn-check series (feed_go_search_parity_index_reads_total,
+	// feed_go_search_parity_churn_total): site search is not replayed (ParityEndpoints).
 }
 
 // parityReplay is what a replay needs, taken from the served request before the handler returns: the
@@ -246,17 +259,6 @@ type parityReplay struct {
 	// headers are a REST route's served response headers (computed.headers), for the REST header
 	// comparison; nil on the tRPC routes.
 	headers []v1models.Header
-	// body is the served request's body, replayed as it came (site search's POST; nil elsewhere: the
-	// GET routes have none).
-	body []byte
-	// indexBefore is the site-search churn check's first read: each index the served request's backend
-	// call read, with its updatedAt just before that call (readIndexStamps; nil when not read or a read
-	// failed). Read only with FEED_GO_SEARCH_PARITY_FACET_COUNTS on.
-	indexBefore []indexStamp
-	// rateKey is the site-search rate-limit window the served request was counted in (searchCharge;
-	// "" elsewhere, or when the store failed open and nothing was counted). Node's handler counts the
-	// replay in the same window, so a replay Node answered is refunded here (refundReplayCharge).
-	rateKey string
 	// viewer is the served request's viewer, for the eval capture (viewerKnown false: none observed,
 	// or the capture is off; viewerErr then the resolve's error, if one was observed).
 	viewer      evalcorpus.Viewer
@@ -275,9 +277,8 @@ func (s *Server) sampleParity(r *http.Request, endpoint string, c *computed, vie
 	return s.sampledParity(r, endpoint, c, viewer)
 }
 
-// sampledParity is sampleParity for an answer already drawn for the sample (site search draws before
-// its compute with the churn check on: searchParityDraw): the skips after the draw, each counted, and
-// the replay's copy.
+// sampledParity is sampleParity once the answer is drawn for the sample: the skips after the draw,
+// each counted, and the replay's copy.
 func (s *Server) sampledParity(r *http.Request, endpoint string, c *computed, viewer *viewerObs) *parityReplay {
 	// A credential Node treats as its own viewer (an API key, a `?token=`) is never replayed: the
 	// replay would present it again, and its answer can depend on the key's scopes. The images route's
@@ -439,11 +440,7 @@ func (s *Server) startParity(rep *parityReplay) {
 func (s *Server) replay(ctx context.Context, rep *parityReplay) string {
 	// The served request's own target, sent only to the fixed upstream (the fallback proxy rewrites
 	// scheme and host to FEED_GO_FALLBACK_URL), never to a host the request names.
-	var body io.Reader
-	if rep.body != nil {
-		body = bytes.NewReader(rep.body)
-	}
-	req, err := http.NewRequestWithContext(ctx, rep.method, rep.url.String(), body) //nolint:gosec // G704: see above; the upstream is fixed
+	req, err := http.NewRequestWithContext(ctx, rep.method, rep.url.String(), nil) //nolint:gosec // G704: see above; the upstream is fixed
 	if err != nil {
 		return ParityBadBody
 	}
@@ -472,7 +469,6 @@ func (s *Server) replay(ctx context.Context, rep *parityReplay) string {
 	req.Header.Set(ParityReplayHeader, "1")
 	rec := &replayRecorder{header: http.Header{}}
 	status := s.serveReplay(rec, s.Parity.upstream(rep.endpoint), req)
-	s.refundReplayCharge(ctx, rep, status, rec)
 	switch {
 	case s.isClosing():
 		// Shutdown cancelled it (Close cancels the background context): a rollout, not a slow Node.
@@ -481,6 +477,11 @@ func (s *Server) replay(ctx context.Context, rep *parityReplay) string {
 		return ParityTimeout
 	case status != "":
 		return status
+	case rec.status == http.StatusNotFound && parityOutcomeReachable(rep.endpoint, ParityNodeNotFound) && !rec.over && nodeNotFound(rec.body.Bytes()):
+		// Go served an answer; Node refuses the same request as missing (on remix-gallery-visibility, a
+		// host its router's check refuses). Its own mismatch, readable apart from any other status.
+		s.Metrics.ParityResults.WithLabelValues(rep.endpoint, ParityNodeNotFound).Inc()
+		return ParityNodeNotFound
 	case rec.status != http.StatusOK && (rep.endpoint != EndpointV1ModelsID || rec.status != http.StatusNotFound):
 		// `[id]`'s 404 is an answer (its not-found body), compared like a 200.
 		if rec.status == http.StatusBadGateway && rec.body.Len() == 0 {
@@ -490,10 +491,6 @@ func (s *Server) replay(ctx context.Context, rep *parityReplay) string {
 		return ParityUpstreamStatus
 	case rec.over:
 		return ParityBadBody
-	}
-	if rep.endpoint == EndpointSearch && s.Parity.SearchFacetCounts {
-		// Node has answered: the churn check's second read, if it is needed, is taken from here on.
-		sel.Classify = s.searchChurnClassifier(ctx, rep)
 	}
 	sink := compareSink{source: SourceServeParity, results: s.Metrics.ParityResults, diffs: s.Metrics.ParityDiffs, response: s.Metrics.ParityResponse}
 	// Node's headers picked from the list a sampler of the endpoint picks (the REST list on the model
@@ -530,6 +527,24 @@ func (s *Server) replay(ctx context.Context, rep *parityReplay) string {
 	out := s.compareAnswer(ctx, sel, sink, c, env.Result.Data, nodeHeaders, sel.HeaderSet(), nil)
 	s.captureParity(rep, env.Result.Data, nodeHeaders, out)
 	return ParityCompared
+}
+
+// nodeNotFound reports whether body is a tRPC error whose code is NOT_FOUND, as the Node app writes
+// one unbatched query's error to a replay (superjson: `{"error":{"json":{…,"data":{"code":"NOT_FOUND"}}}}`).
+func nodeNotFound(body []byte) bool {
+	var env struct {
+		Error *struct {
+			JSON *struct {
+				Data *struct {
+					Code string `json:"code"`
+				} `json:"data"`
+			} `json:"json"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &env) != nil || env.Error == nil || env.Error.JSON == nil || env.Error.JSON.Data == nil {
+		return false
+	}
+	return env.Error.JSON.Data.Code == "NOT_FOUND"
 }
 
 // replayStrippedTraceHeaders are the W3C trace-context and baggage headers a replay never forwards.

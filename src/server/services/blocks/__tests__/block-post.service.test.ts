@@ -56,6 +56,7 @@ function imageRow(over: Partial<Record<string, unknown>> = {}) {
   return {
     id: 7001,
     url: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+    type: 'image',
     nsfwLevel: BROWSING,
     ingestion: 'Scanned',
     width: 512,
@@ -309,6 +310,20 @@ describe('resolveAppPublishedImages', () => {
     // width-clamped url — never as the whole value.
     expect(out[0].url).not.toBe(imageRow().url);
     expect(out[0].url).toContain('width=450');
+  });
+
+  it('previews a video as its still frame, and an image unchanged', async () => {
+    dbMock.dbRead.$queryRaw.mockResolvedValue([
+      imageRow({ id: 7001, type: 'video' }),
+      imageRow({ id: 7002 }),
+    ]);
+    const [video, image] = await call([7001, 7002]);
+
+    // The consent preview is an <img>: a video key needs the transcoded still frame.
+    expect(video.url).toMatch(/[,/]anim=false[,/]/);
+    expect(video.url).toMatch(/[,/]transcode=true[,/]/);
+    expect(image.url).not.toContain('transcode=true');
+    expect(image.url).toContain('width=450');
   });
 
   it('REFUSES (does not silently skip) an id the scoped query did not return', async () => {

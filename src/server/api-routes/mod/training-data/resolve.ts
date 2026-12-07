@@ -4,7 +4,8 @@ import { logToAxiom } from '~/server/logging/client';
 import { pickBestTrainingFile } from '~/server/schema/model-file.schema';
 import { defineModeratorEndpoint } from '~/server/utils/moderator-endpoint';
 import { isTrustedOrchestratorUrl } from '~/server/services/orchestrator/trusted-blob-url';
-import { throwNotFoundError } from '~/server/utils/errorHandling';
+import { throwAuthorizationError, throwNotFoundError } from '~/server/utils/errorHandling';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import { resolveDownloadUrl } from '~/utils/delivery-worker';
 import { resolveActorFor } from '~/utils/resolve-attribution';
 import { studioRunOfVersion } from '~/server/services/orchestrator/training/studio-run-link';
@@ -32,7 +33,8 @@ export default defineModeratorEndpoint('trainingData.resolve', {
         url: true,
         name: true,
         metadata: true,
-        modelVersion: { select: { meta: true, model: { select: { meta: true } } } },
+        deletedAt: true,
+        modelVersion: { select: { meta: true, flags: true, model: { select: { meta: true } } } },
       },
     });
 
@@ -41,6 +43,9 @@ export default defineModeratorEndpoint('trainingData.resolve', {
     // Thrown, not returned: the wrapper maps a TRPCError to its status, and a returned `{error}` would
     // be sent as a 200 with an error-shaped body.
     if (!file) throw throwNotFoundError('No training data on this version');
+    // A weights-locked version's files reach no one, moderators included.
+    if (isWeightsLocked(file.modelVersion.flags))
+      throw throwAuthorizationError("This version's weights are locked.");
     // A Training Studio `Training Data` row points at the trained epoch until the dataset archive job
     // swaps in the zip. Keyed on the server-owned version and model meta and the url itself because
     // the row's own metadata is the owner's to edit.

@@ -7690,6 +7690,16 @@ model CsamReport {
   // modelVersionIds  Int[]     @default([])
 }
 
+/// What each CsamReport lists, kept by triggers on CsamReport (migration 20280108130000). Never written by app code.
+model CsamReportListedImage {
+  reportId   Int
+  imageId    String
+  imageIdNum    BigInt?
+  imageIdDigits BigInt?
+
+  @@ignore
+}
+
 enum CsamQueueSetAsideOutcome {
   AfterReport
   Dismissed
@@ -8721,6 +8731,48 @@ model AppealDecisionRecord {
 model AppealTrainingObjectDeletion {
   key       String   @id
   createdAt DateTime @default(now()) @db.Timestamptz(3)
+}
+
+/// The moderation review vector set, kept by event-engine's review-set process: one row per image in
+/// the set. Its open rows with no vector are the embed queue. lane is recomputed from Image and
+/// ModActivity, and a lane change clears the stored vector; the other columns are written at insert
+/// or by the drain. CHECKs live in migration 20280107120000_review_vector_set.
+model ReviewVector {
+  imageId     Int                    @id
+  userId      Int
+  /// 'open' or 'blocked'. A blocked row never holds a vector.
+  lane        String
+  enqueuedAt  DateTime               @default(now()) @db.Timestamptz(3)
+  vector      Unsupported("real[]")?
+  embeddedAt  DateTime?              @db.Timestamptz(3)
+  expiresAt   DateTime?              @db.Timestamptz(3)
+  /// The orchestrator's stored copy of the vector; moved to ReviewVectorBlobDeletion when the row goes.
+  orchBlobKey String?
+  skipReason  String?
+  skippedAt   DateTime?              @db.Timestamptz(3)
+
+  @@index([userId])
+}
+
+/// Orchestrator blob keys of removed ReviewVector rows, kept until a read-back confirms each is gone.
+model ReviewVectorBlobDeletion {
+  key       String    @id
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+  /// 'pending' or 'never-visible' (re-read weekly). A confirmed key is deleted from the table.
+  state     String    @default("pending")
+  checkedAt DateTime? @db.Timestamptz(3)
+}
+
+/// One row per UTC day of the review vector set: its counts and the daily proof.
+model ReviewVectorDay {
+  day              DateTime  @id @db.Date
+  counts           Json      @default("{}")
+  lastEventAt      DateTime? @db.Timestamptz(3)
+  /// The Image topic's summed high-water offset at the day's proof, to tell a quiet topic from a stalled consumer.
+  topicOffset      BigInt?
+  sweepCompletedAt DateTime? @db.Timestamptz(3)
+  proofAt          DateTime? @db.Timestamptz(3)
+  proofFailures    String[]  @default([])
 }
 
 /// A removal held for a second moderator because it repeats the reason an approved appeal overturned.

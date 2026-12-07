@@ -1,5 +1,10 @@
 import { constants } from '~/server/common/constants';
-import { hasScope, TokenScope } from '~/shared/constants/token-scope.constants';
+import {
+  hasScope,
+  parseTokenScope,
+  TokenScope,
+  TokenScopePresets,
+} from '~/shared/constants/token-scope.constants';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
 
 export type BearerCredential = {
@@ -53,6 +58,13 @@ export function credentialViews(
   return { asModerator: !!ctx.user?.isModerator && full, asOwner: full };
 }
 
+/** The moderator a moderator-only editor read is for, with the owner view `credentialViews` gives. */
+export function editorViewer(
+  ctx: BearerCredential & { apiKeyId?: number | null; user: { id: number } }
+) {
+  return { userId: ctx.user.id, asOwner: isSessionOrFullUserKey(ctx) };
+}
+
 /**
  * The viewer an owner-or-moderator check reads: the request's user on a session or a full-access
  * key, or a moderator whose rights the credential kept (`withModeratorRightsFor` already ran in
@@ -86,15 +98,23 @@ export function ownerViewerId(userId: number | undefined, ownerView: boolean) {
 
 /**
  * Whether a moderator presenting this bearer credential loses moderator rights: they come only
- * through a full-scope personal key. The internal system account's keys are limited to read scopes
- * and keep its rights by id.
+ * through a full-scope personal key. The internal system account keeps its rights by id on its own
+ * keys only while their scope is a non-empty part of `TokenScopePresets.ReadOnly`: any bit outside
+ * it, or no bit at all, takes them away.
  */
 export function withholdsModerator(
   user: { id: number; isModerator?: boolean | null },
   credential: BearerCredential | null | undefined
 ): boolean {
   if (!user.isModerator || isFullScopeUserKey(credential)) return false;
-  return !(user.id === constants.system.user.id && credential?.subject?.type === 'apiKey');
+  const scope = parseTokenScope(credential?.tokenScope);
+  return !(
+    user.id === constants.system.user.id &&
+    credential?.subject?.type === 'apiKey' &&
+    scope != null &&
+    scope !== TokenScope.None &&
+    hasScope(TokenScopePresets.ReadOnly, scope)
+  );
 }
 
 /**

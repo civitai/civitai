@@ -51,7 +51,9 @@ import { rerateSong } from '~/server/services/image-scan-pipeline';
 import { getSongGenreTagIds } from '~/server/services/song-genre.service';
 import { getRisingSongIds } from '~/server/services/song-rising.service';
 import { searchSongs } from '~/server/services/song-search.service';
-import { searchSongsSchema } from '~/server/schema/song-search.schema';
+import { searchSongsAsYouTypeSchema, searchSongsSchema } from '~/server/schema/song-search.schema';
+import type { MediaCredentialViewer } from '~/server/utils/image-media-visibility';
+import { refuseProfaneSearch } from '~/server/utils/refuse-profane-search';
 import { getSongLyrics } from '~/server/services/track-lyrics.service';
 import { rescanImageById } from '~/server/services/image-rescan.service';
 import {
@@ -142,6 +144,13 @@ const isOwnerOrModerator = middleware(async ({ ctx, next, input = {} }) => {
   });
 });
 
+const songSearchViewer = (ctx: MediaCredentialViewer) => ({
+  features: ctx.features,
+  user: ctx.user,
+  ownerView: credentialViews(ctx).asOwner,
+  servableLevels: requestServableLevels(ctx),
+});
+
 // TODO.cleanup - remove unused router methods
 export const imageRouter = router({
   moderate: moderatorProcedure.input(imageModerationSchema).mutation(moderateImageHandler),
@@ -167,7 +176,7 @@ export const imageRouter = router({
       const detail = await getImageDetail({
         ...input,
         userId: ownerOrModeratorViewer(ctx)?.id,
-        isModerator: ctx.user?.isModerator,
+        isModerator: actsAsModerator(ctx),
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         music: canSeeSongs(ctx.user ?? undefined),
       });
@@ -253,11 +262,11 @@ export const imageRouter = router({
   get404Images: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     // invalidateImageVisibilityCaches purges both by tag. The key's version drops entries cached
-    // before they carried the tag.
+    // before they carried the tag, and (v5) before the alt text stopped being a prompt.
     .use(edgeCacheIt({ ttl: CacheTTL.day, tags: () => [IMAGE_404_CACHE_TAG] }))
     .use(
       cacheIt({
-        key: 'image:get404Images:v4',
+        key: 'image:get404Images:v5',
         ttl: CacheTTL.day,
         tags: () => [IMAGE_404_CACHE_TAG],
       })
@@ -412,15 +421,27 @@ export const imageRouter = router({
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(searchSongsSchema)
     .use(rateLimit(usageLimits('music.search')))
+    .use(refuseProfaneSearch)
     .query(({ input, ctx }) =>
       searchSongs({
         input,
-        features: ctx.features,
-        user: ctx.user,
-        ownerView: credentialViews(ctx).asOwner,
-        servableLevels: requestServableLevels(ctx),
+        ...songSearchViewer(ctx),
         isGreen: !!ctx.features.isGreen,
         track: ctx.track,
+      })
+    ),
+  // The search bar's keystroke search; text matches only.
+  searchSongsAsYouType: publicProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(searchSongsAsYouTypeSchema)
+    .use(rateLimit(usageLimits('music.search-as-you-type')))
+    .use(refuseProfaneSearch)
+    .query(({ input, ctx }) =>
+      searchSongs({
+        input: searchSongsSchema.parse({ ...input, sort: 'relevance' }),
+        ...songSearchViewer(ctx),
+        textOnly: true,
+        songCovers: (ids) => getSongCoversForPlayer({ ids, ctx }),
       })
     ),
   // Per viewer (the music flag), so no `edgeCacheIt`.

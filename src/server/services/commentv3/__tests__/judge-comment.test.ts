@@ -51,6 +51,14 @@ describe('writeJudgeComment', () => {
     expect(m.onCommentCreated).not.toHaveBeenCalled();
   });
 
+  it("adds 1 to the image's comment metric, as its delete takes 1 off", async () => {
+    const emit = vi.fn(async () => undefined);
+    await writeJudgeComment({ userId: JUDGE, imageId: 40, content: 'hi' }, emit);
+    expect(emit.mock.calls).toEqual([
+      [{ entityType: 'Image', metricType: 'Comment', entityId: 40, userId: JUDGE, amount: 1 }],
+    ]);
+  });
+
   it('writes nothing when the image owner blocked the judge', async () => {
     m.blocked.mockRejectedValueOnce(new Error('blocked'));
     await expect(writeJudgeComment({ userId: JUDGE, imageId: 40, content: 'hi' })).rejects.toThrow(

@@ -38,10 +38,18 @@ import {
   imageVisibilityConditions,
 } from '~/server/services/image-visibility.service';
 import type { MediaViewer } from '~/server/utils/image-media-visibility';
+import {
+  assertImageMediaVisible,
+  imageMediaVisibleColumn,
+  imageMediaVisibleFields,
+  mediaVisibleImageIds,
+} from '~/server/utils/image-media-visibility';
 import { amIBlockedByUser } from '~/server/services/user.service';
 import { getImageGenerationFields } from '@civitai/db-queries/image';
 import { kyselyRead } from '~/server/db/kyselyDb';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { constants } from '~/server/common/constants';
+import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 
 // assertImageVisibleToViewer reads through Kysely, not Prisma's `$queryRaw`. Its statements get the
 // answers this file's `$queryRaw` fakes give, without counting as `$queryRaw` calls (answerLike).
@@ -241,6 +249,22 @@ describe('getImageGenerationData visibility', () => {
     await seed({});
     expect(await sees(ANON)).toBe(true);
     expect(await sees(OTHER)).toBe(true);
+  });
+
+  it('serves a held image to a moderator on a session, and not on a scoped key', async () => {
+    const systemMod = { id: constants.system.user.id, isModerator: true };
+    expect(
+      withModeratorRightsFor(systemMod, {
+        apiKeyId: 9,
+        apiKeyType: 'User',
+        subject: { type: 'apiKey', id: 9 },
+        tokenScope: TokenScope.ModelsRead,
+      })?.isModerator
+    ).toBe(true);
+    await seed({ image: { '"needsReview"': `'minor'` } });
+    const viewer = { userId: systemMod.id, isModerator: true };
+    expect(await sees(viewer)).toBe(true);
+    expect(await sees(viewer, { scopedToken: true })).toBe(false);
   });
 
   it('serves a postless image only to its owner unless something shows it publicly', async () => {
@@ -472,6 +496,103 @@ describe('getImageGenerationData visibility', () => {
     expect(await sees(MOD)).toBe(true);
     expect(await sees(ANON)).toBe(true);
     expect(amIBlockedByUser).not.toHaveBeenCalled();
+  });
+});
+
+// What a sticker or a remix gallery submission may be put on: the same rows image.get would open.
+describe('assertImageMediaVisible', () => {
+  const opens = (viewer: Viewer) =>
+    assertImageMediaVisible(ctxFor(viewer), 1).then(
+      () => true,
+      (e: { code?: string }) => {
+        if (e.code === 'NOT_FOUND') return false;
+        throw e;
+      }
+    );
+
+  it('admits an image in a published public post', async () => {
+    await seed({});
+    expect(await opens(OTHER)).toBe(true);
+  });
+
+  it.each([
+    ['in an unpublished post', { post: { '"publishedAt"': 'NULL' } }],
+    ['in a Private post', { post: { availability: `'Private'` } }],
+  ] as const)('refuses an image %s to anyone but its owner', async (_, state) => {
+    await seed(state);
+    expect(await opens(OTHER)).toBe(false);
+    expect(await opens(SELF)).toBe(true);
+  });
+});
+
+/** The batch form (`getRemixSourcesForImage`'s source hosts) answers as the single-image check does. */
+describe('mediaVisibleImageIds', () => {
+  const batchAdmits = async (viewer: Viewer, opts?: Parameters<typeof ctxFor>[1]) => {
+    const ctx = ctxFor(viewer, opts);
+    const sql = Prisma.sql`
+      SELECT i.id, ${imageMediaVisibleFields}, ${imageMediaVisibleColumn(ctx)} AS visible
+      FROM "Image" i LEFT JOIN "Post" p ON p.id = i."postId"
+      WHERE i.id = 1`;
+    const { rows } = await db.query<Parameters<typeof mediaVisibleImageIds>[1][number]>(
+      sql.text,
+      sql.values
+    );
+    return (await mediaVisibleImageIds(ctx, rows)).has(1);
+  };
+  const opens = (viewer: Viewer, opts?: Parameters<typeof ctxFor>[1]) =>
+    assertImageMediaVisible(ctxFor(viewer, opts), 1).then(
+      () => true,
+      () => false
+    );
+  const VIEWERS = [
+    ['OTHER', OTHER],
+    ['SELF', SELF],
+    ['MOD', MOD],
+  ] as const;
+
+  it.each([
+    ['in a published public post', {}, {}, { OTHER: true, SELF: true, MOD: true }],
+    [
+      'in an unpublished post',
+      { post: { '"publishedAt"': 'NULL' } },
+      {},
+      { OTHER: false, SELF: true, MOD: true },
+    ],
+    [
+      'in a Private post',
+      { post: { availability: `'Private'` } },
+      {},
+      { OTHER: false, SELF: true, MOD: true },
+    ],
+    // Signed-in viewers here hold no `music` flag.
+    ['that is a song', { image: { type: `'audio'` } }, {}, { OTHER: false, SELF: true, MOD: true }],
+    [
+      'rated above the domain',
+      { image: { '"nsfwLevel"': '4' } },
+      { canViewNsfw: false },
+      { OTHER: false, SELF: true, MOD: true },
+    ],
+  ] as const)('an image %s', async (_, state, opts, expected) => {
+    await seed(state);
+    for (const [name, viewer] of VIEWERS) {
+      expect(await batchAdmits(viewer, opts), name).toBe(expected[name]);
+      expect(await opens(viewer, opts), `${name}: the single-image check`).toBe(expected[name]);
+    }
+  });
+
+  it('refuses an image to a viewer its owner blocked, but not to a moderator', async () => {
+    await seed({});
+    vi.mocked(amIBlockedByUser).mockImplementation(
+      async ({ userId, targetUserId }) => userId === VIEWER && targetUserId === OWNER
+    );
+    for (const [name, viewer, expected] of [
+      ['OTHER', OTHER, false],
+      ['UNBLOCKED', { userId: VIEWER + 1 }, true],
+      ['MOD', MOD, true],
+    ] as const) {
+      expect(await batchAdmits(viewer), name).toBe(expected);
+      expect(await opens(viewer), `${name}: the single-image check`).toBe(expected);
+    }
   });
 });
 
@@ -1023,5 +1144,68 @@ describe('a flagged image on a single-image read', () => {
       expect(await visibleTo({ userId: MANAGER })).toBe(true);
       expect(await visibleTo({ userId: VIEWER + 1 })).toBe(true);
     });
+  });
+});
+
+describe('getImageGenerationData: the resource names the model page serves', () => {
+  const MATURE_MODEL = 500;
+  const resource = (modelId: number, modelVersionId: number) => ({
+    imageId: 1,
+    modelId,
+    modelVersionId,
+    modelName: 'Red title',
+    versionName: 'Red version',
+    modelType: 'LORA',
+    strength: 1,
+    baseModel: 'SDXL 1.0',
+  });
+  const unlisted = {
+    id: MATURE_MODEL,
+    name: 'Red title',
+    type: 'LORA',
+    nsfw: true,
+    nsfwLevel: 28,
+    sfwName: null,
+    sfwCoverImageId: null,
+    meta: null,
+  };
+
+  beforeEach(async () => {
+    await seed({});
+    vi.spyOn(imageResourcesCache, 'fetch').mockResolvedValue({
+      1: { resources: [resource(MATURE_MODEL, 52)] },
+    } as never);
+    // Display order, newest first: version 52 is the second of three listed.
+    dbMock.dbRead.modelVersion.findMany.mockResolvedValue([
+      { id: 53, modelId: MATURE_MODEL },
+      { id: 52, modelId: MATURE_MODEL },
+      { id: 51, modelId: MATURE_MODEL },
+    ] as never);
+  });
+
+  const resourcesOn = async (viewer: Viewer, canViewNsfw: boolean) =>
+    (await getImageGenerationData({ id: 1, viewer: ctxFor(viewer, { canViewNsfw }) })).resources;
+
+  it('civitai.com names a mature model not listed there, and its version, neutrally', async () => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([unlisted] as never);
+    expect(await resourcesOn(ANON, false)).toEqual([
+      expect.objectContaining({ modelName: 'LoRA on Civitai', versionName: 'V2' }),
+    ]);
+  });
+
+  it('civitai.com shows a model whose .com face lists it there by its .com title', async () => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([
+      { ...unlisted, nsfwLevel: 29, sfwName: 'Com title', sfwCoverImageId: 5 },
+    ] as never);
+    expect(await resourcesOn(ANON, false)).toEqual([
+      expect.objectContaining({ modelName: 'Com title', versionName: 'Red version' }),
+    ]);
+  });
+
+  it('control: a model that is not mature and has no .com face keeps its stored names', async () => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([{ ...unlisted, nsfw: false }] as never);
+    expect(await resourcesOn(ANON, false)).toEqual([
+      expect.objectContaining({ modelName: 'Red title', versionName: 'Red version' }),
+    ]);
   });
 });

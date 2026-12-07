@@ -313,6 +313,7 @@ describe('appReviewReplyDetailFetcher', () => {
       findMany,
       ctx: {
         db: { appReviewMessage: { findMany } },
+        site: 'com',
         showSfwFace: true,
       } as unknown as DetailFetcherContext,
     };

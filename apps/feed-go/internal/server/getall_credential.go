@@ -37,3 +37,16 @@ import (
 func (s *Server) getAllViewer(ctx context.Context, r *http.Request) (user *auth.SessionUser, keyUser bool, err error) {
 	return s.keyScopeViewer(ctx, r, EndpointModelGetAll)
 }
+
+// getAllUnknownKey reports whether err, a resolve on endpoint, is an API key the primary has no ApiKey
+// row for (auth.UnknownKey) that model.getAll reads as no session (FEED_GO_GETALL_ANSWER_UNKNOWN_KEY).
+// In the app, getSessionFromBearerToken answers such a key null; resolveSession keeps that null without
+// reading a cookie, and createContext's isBearerAuth is false (no `apiKeyId`), so the request is a
+// signed-out one whose Origin is checked as any caller's (src/server/createContext.ts,
+// src/server/auth/get-server-auth-session.ts, src/server/auth/bearer-token.ts). On an allowed Origin
+// that is the signed-out answer (keyScopeViewer, viewerAheadOfInput); elsewhere, the origin refusal
+// (bearerOrigin). A `?token=` never gets here: bearerToken hands it back unread (`bearer-query-token`).
+// Any other err, and any other endpoint, is not decided here.
+func (s *Server) getAllUnknownKey(endpoint string, err error) bool {
+	return endpoint == EndpointModelGetAll && s.GetAllAnswerUnknownKey && auth.UnknownKey(err)
+}

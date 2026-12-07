@@ -1,9 +1,9 @@
-import type { PrismaClient } from '@prisma/client';
+import type { Prisma, PrismaClient } from '@prisma/client';
 import type { Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import {
   countHeldItemsByDefinitionId,
-  listModelSfwNames,
+  listModelFaces,
   listPostModelVersionIds,
 } from '@civitai/db-queries/hot-reads-7';
 import { countHeldItemsByDefinition, USER_HOLDER } from '~/server/services/item.service';
@@ -16,20 +16,31 @@ import { countHeldItemsByDefinition, USER_HOLDER } from '~/server/services/item.
  * Prisma does.
  */
 
-// The .com titles of a set of models (`getSfwModelNames`, model-sfw-face.service.ts).
+// What decides the served face of a set of models (`getServedModelNames`, model-sfw-face.service.ts).
 
-export async function readSfwModelNamesViaPrisma(db: PrismaClient, ids: number[]) {
-  const models = await db.model.findMany({
-    where: { id: { in: ids }, sfwName: { not: null } },
-    select: { id: true, sfwName: true },
+export function readModelFacesViaPrisma(db: PrismaClient, ids: number[]) {
+  return db.model.findMany({
+    where: { id: { in: ids }, OR: [{ sfwName: { not: null } }, { nsfw: true }] },
+    select: {
+      id: true,
+      name: true,
+      type: true,
+      nsfw: true,
+      nsfwLevel: true,
+      sfwName: true,
+      sfwCoverImageId: true,
+      meta: true,
+    },
   });
-  return new Map(models.map((model) => [model.id, model.sfwName as string]));
 }
 
-export async function readSfwModelNamesViaKysely(db: Kysely<DB>, ids: number[]) {
-  if (!ids.length) return new Map<number, string>();
-  const models = await listModelSfwNames(db, ids);
-  return new Map(models.map((model) => [model.id, model.sfwName as string]));
+export async function readModelFacesViaKysely(
+  db: Kysely<DB>,
+  ids: number[]
+): Promise<Awaited<ReturnType<typeof readModelFacesViaPrisma>>> {
+  if (!ids.length) return [];
+  const models = await listModelFaces(db, ids);
+  return models.map((model) => ({ ...model, meta: model.meta as Prisma.JsonValue }));
 }
 
 // A set of posts' model versions (the post-version cache's lookup, model.service.ts).

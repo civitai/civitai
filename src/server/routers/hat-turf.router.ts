@@ -22,6 +22,7 @@ import { getComebackPace, getEventMedia } from '~/server/events/scoring/comeback
 import { eventViewerOf } from '~/server/events/event-viewer';
 import { edgeCacheIt, rateLimit } from '~/server/middleware.trpc';
 import { CacheTTL } from '~/server/common/constants';
+import { assertImageMediaVisible } from '~/server/utils/image-media-visibility';
 import {
   placeFlagHatsSchema,
   placeTurfStickerSchema,
@@ -88,7 +89,10 @@ export const hatTurfRouter = router({
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(placeTurfStickerSchema)
     .use(rateLimit(usageLimits('hat-turf.actions')))
-    .mutation(({ ctx, input }) => placeTurfSticker({ ...input, userId: ctx.user.id })),
+    .mutation(async ({ ctx, input }) => {
+      await assertImageMediaVisible(ctx, input.imageId);
+      return placeTurfSticker({ ...input, userId: ctx.user.id });
+    }),
   // Hats on one of today's flags, 1, 5 or 10 at a time. guarded, as place.
   placeFlagHats: guardedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })

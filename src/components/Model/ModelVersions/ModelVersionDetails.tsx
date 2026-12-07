@@ -1,4 +1,5 @@
 import { type ModelVersionTerms, acceptsBlueBuzz, generationPrice } from '@civitai/buzz';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import { generatorReadiness } from '~/shared/generation/generator-readiness';
 import { formatLicensingFee } from '~/utils/licensing-fee-display';
 import {
@@ -283,6 +284,7 @@ function ModelVersionDetailsContent({
     downloadsDisabled,
     isOwner,
     isModerator: !!user?.isModerator,
+    weightsLocked: isWeightsLocked(version.flags ?? 0),
   });
   // Non-commercial bases can't be bought or charged a fee, so no price, fee or sale is shown. The
   // lock stays for a viewer without access: the file endpoint still refuses them.
@@ -1129,7 +1131,13 @@ function ModelVersionDetailsContent({
           {/* Download-related alert */}
           {generationOnlyNotice && (
             <AlertWithIcon color="blue" iconColor="blue" icon={<IconBrush size={16} />} size="sm">
-              {generationOnlyNotice === 'moderator' ? (
+              {generationOnlyNotice === 'locked' ? (
+                <Text>
+                  Weights locked: only Civitai&apos;s generation service can fetch this
+                  version&apos;s files. Nobody can download them, moderators and the owner included.
+                  It still generates.
+                </Text>
+              ) : generationOnlyNotice === 'moderator' ? (
                 <Text>
                   The creator set this model to Generation-Only. Other users can&apos;t download it;
                   as a moderator you can.

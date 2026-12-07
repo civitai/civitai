@@ -140,6 +140,9 @@ export async function insertModActivityBatch(
     entityType: string | null;
     entityIds: readonly number[];
     activity: string;
+    details?: Record<string, unknown>;
+    /** Stamp each row when it is written, not at transaction start: after a row lock it waited on. */
+    stampOnWrite?: boolean;
   }
 ): Promise<void> {
   if (!input.entityIds.length) return;
@@ -151,6 +154,8 @@ export async function insertModActivityBatch(
         entityType: input.entityType,
         entityId,
         activity: input.activity,
+        ...(input.details ? { details: JSON.stringify(input.details) } : {}),
+        ...(input.stampOnWrite ? { createdAt: sql<Date>`clock_timestamp()` } : {}),
       }))
     )
     .onConflict((oc) => oc.doNothing())

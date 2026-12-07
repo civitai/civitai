@@ -2,8 +2,8 @@ import { registerCounterWithLabels } from '@civitai/telemetry/client';
 import type { SiteSearchOutcome } from '~/server/prom/site-search.metrics';
 
 /**
- * site_search_backend_calls_total's outcomes, where `timeout` is only a connect timeout, plus
- * `canceled`: the caller's own signal aborted the call.
+ * The search backend call outcomes (`SiteSearchOutcome`), where `timeout` is only a connect timeout,
+ * plus `canceled`: the caller's own signal aborted the call.
  */
 export type MeiliClientOutcome = SiteSearchOutcome | 'canceled';
 

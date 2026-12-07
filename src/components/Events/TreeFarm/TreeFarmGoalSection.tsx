@@ -1,7 +1,8 @@
 import { Button, Text } from '@mantine/core';
-import { IconCheck, IconGift, IconTree, IconTruckDelivery } from '@tabler/icons-react';
+import { IconCheck, IconGift, IconLock } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useEffect, useRef } from 'react';
+import { HEXAGON } from '~/components/CreatorJourney/tier-badge';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { CosmeticSample } from '~/components/Shop/CosmeticSample';
@@ -9,9 +10,15 @@ import { formatDate } from '~/utils/date-helpers';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 import styles from './TreeFarm.module.scss';
+import { IconTreeFarmPine } from './TreeFarmPineIcon';
 import { useNameplateSampleName } from './tree-farm.data';
-import type { TreeFarmGoal, TreeFarmMilestone, TreeFarmMyMilestone } from './tree-farm.types';
-import { goalProgress } from './tree-farm.utils';
+import type {
+  TreeFarmGoal,
+  TreeFarmLockedMilestone,
+  TreeFarmMilestone,
+  TreeFarmMyMilestone,
+} from './tree-farm.types';
+import { goalProgress, rewardLabel } from './tree-farm.utils';
 
 export function TreeFarmGoalSection({
   goal,
@@ -39,7 +46,7 @@ export function TreeFarmGoalSection({
     onError: (error) =>
       showErrorNotification({ title: 'Unable to claim', error: new Error(error.message) }),
   });
-  const { next, remaining } = goalProgress(goal.treesShipped, goal.milestones);
+  const { next } = goalProgress(goal.treesShipped, goal.milestones);
   const targets = goal.milestones.flatMap((m) => (m.at === null ? [] : [m.at]));
   const railMax = Math.max(1, ...targets);
   const railPct = Math.min(100, (goal.treesShipped / railMax) * 100);
@@ -54,7 +61,11 @@ export function TreeFarmGoalSection({
       />
       <div className={clsx(styles.surface, 'flex flex-col gap-3 rounded-2xl p-4 @sm:p-5')}>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <IconTree size={32} aria-hidden className="shrink-0 text-green-300" />
+          <IconTreeFarmPine
+            size={44}
+            aria-hidden
+            className="shrink-0 text-yellow-4 drop-shadow-[0_2px_4px_rgb(0_0_0/0.5)]"
+          />
           <div className="text-5xl font-semibold leading-none tracking-tight">
             {goal.treesShipped}
             {next?.at != null && (
@@ -62,13 +73,6 @@ export function TreeFarmGoalSection({
             )}
             {next?.at == null && <span className="ml-2 text-2xl text-gray-300">trees shipped</span>}
           </div>
-          <div className="flex-1" />
-          {remaining != null && remaining > 0 && (
-            <span className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/10 px-4 py-1.5 text-base font-semibold">
-              <IconTruckDelivery size={22} aria-hidden />
-              {remaining} {remaining === 1 ? 'tree' : 'trees'} to go
-            </span>
-          )}
         </div>
         <Rail pct={railPct} milestones={goal.milestones} railMax={railMax} />
         <div className="flex flex-col gap-2">
@@ -85,6 +89,9 @@ export function TreeFarmGoalSection({
               }
               onClaim={(cosmeticId) => claim.mutate({ id: cosmeticId })}
             />
+          ))}
+          {goal.lockedMilestones.map((m) => (
+            <LockedMilestoneRow key={m.id} milestone={m} />
           ))}
         </div>
       </div>
@@ -155,6 +162,7 @@ function MilestoneRow({
   const claimable = signedIn && !!state?.claimable && state.cosmeticId != null;
   const toGo = m.at === null ? null : Math.max(0, m.at - treesShipped);
   const sampleName = useNameplateSampleName();
+  const label = m.cosmetic ? rewardLabel(m.cosmetic.name, m.cosmetic.type, m.id) : null;
   return (
     <div
       className={clsx(styles.tile, 'flex items-center gap-4 rounded-xl px-4 py-2.5')}
@@ -164,13 +172,18 @@ function MilestoneRow({
         {m.cosmetic ? (
           <CosmeticSample cosmetic={m.cosmetic as never} size="md" sampleText={sampleName} />
         ) : (
-          <IconGift size={32} aria-hidden />
+          <RewardPlaceholder type={null} />
         )}
       </div>
       <div className="flex min-w-0 flex-1 flex-col">
         <Text fw={600} className="truncate">
-          {m.cosmetic?.name ?? 'Reward coming soon'}
+          {label?.title ?? 'Reward coming soon'}
         </Text>
+        {label?.kind && (
+          <Text size="xs" c="gray.3">
+            {label.kind}
+          </Text>
+        )}
         <Text size="xs" c="gray.4" className="flex items-center gap-1.5">
           {m.reached ? (
             <>
@@ -208,5 +221,88 @@ function MilestoneRow({
         </span>
       ) : null}
     </div>
+  );
+}
+
+function LockedMilestoneRow({ milestone: m }: { milestone: TreeFarmLockedMilestone }) {
+  const { title, kind } = rewardLabel(m.name, m.type, m.id);
+  return (
+    <div
+      className={clsx(styles.tile, 'flex items-center gap-4 rounded-xl px-4 py-2.5')}
+      style={{ opacity: 0.85 }}
+      data-testid="locked-milestone"
+    >
+      <div className="flex h-16 min-w-16 shrink-0 items-center justify-center">
+        <RewardPlaceholder type={m.type} />
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <Text fw={600} className="truncate">
+          {title}
+        </Text>
+        {kind && (
+          <Text size="xs" c="gray.3">
+            {kind}
+          </Text>
+        )}
+      </div>
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-white/20 bg-white/10 px-3 py-1 text-sm font-semibold">
+        <IconLock size={14} aria-hidden />
+        Locked
+      </span>
+    </div>
+  );
+}
+
+const STRIPE = 'repeating-linear-gradient(135deg, #a51d2d 0 8px, #c92a2a 8px 16px)';
+const GOLD = '#ffe066';
+
+/**
+ * A holiday "?" in the shape of a reward: hexagon badge, round avatar frame, wide background.
+ * Spans, not divs: MilestoneRow's art slot forces its child divs to `w-auto`.
+ */
+function RewardPlaceholder({ type }: { type: string | null }) {
+  const mark = (
+    <span
+      className="text-xl font-black"
+      style={{ color: GOLD, textShadow: '0 0 8px rgba(252, 196, 25, 0.55)' }}
+    >
+      ?
+    </span>
+  );
+  if (type === 'Badge')
+    return (
+      <span
+        className="block h-[58px] w-[52px] p-0.5"
+        style={{ background: GOLD, clipPath: HEXAGON }}
+        aria-hidden
+      >
+        <span
+          className="grid size-full place-items-center"
+          style={{ background: STRIPE, clipPath: HEXAGON }}
+        >
+          {mark}
+        </span>
+      </span>
+    );
+  const shape =
+    type === 'ProfileDecoration'
+      ? 'size-14 rounded-full'
+      : type === 'ProfileBackground'
+      ? 'h-[52px] w-[92px] rounded-md'
+      : type === 'NamePlate'
+      ? 'h-[30px] w-[92px] rounded-full'
+      : 'size-[52px] rounded-lg';
+  return (
+    <span
+      className={clsx('grid place-items-center border-2 border-solid', shape)}
+      style={{
+        background: STRIPE,
+        borderColor: GOLD,
+        boxShadow: '0 0 12px -2px rgba(252, 196, 25, 0.4)',
+      }}
+      aria-hidden
+    >
+      {mark}
+    </span>
   );
 }
