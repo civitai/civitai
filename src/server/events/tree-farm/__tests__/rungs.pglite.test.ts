@@ -379,13 +379,12 @@ describe('setTreeFarmMilestoneTarget', () => {
   });
 });
 
-// Decision (2026-12-07, Justin, "Build it, auto-set"): when a rung opens, the job sets the next
-// target from the shipping pace (milestone-pace.ts) unless one is already stored.
+// Pins docs/features/holiday-tree-farm.md "Community goal milestones": pacing the next target.
 describe('pacing the next target when a rung opens', () => {
   const hoursIn = (hours: number) => new Date(START.getTime() + hours * 60 * 60 * 1000);
   const NOW = hoursIn(72);
-  // 70 trees since the start, 60 of them inside the 48 h window: 30/day. The window decides
-  // (175); pace since the start (70 over 3 days) would give 150.
+  // 70 shipped, 60 of them inside the 48 h window. The window decides: pace since the start would
+  // give a lower target.
   beforeEach(async () => {
     await h.pg.query(`DELETE FROM "EventTree"`);
     await h.pg.query(
@@ -404,7 +403,6 @@ describe('pacing the next target when a rung opens', () => {
       [SECOND.id, 175],
     ]);
 
-    // A moderator's target replaces the paced one, and later runs leave it alone.
     await setTreeFarmMilestoneTarget({ rung: SECOND.id, at: 400, moderatorId: 9 });
     expect(await openReachedRungs(70, NOW)).toEqual([]);
     expect(await storedTargets()).toEqual({ [SECOND.id]: 400 });

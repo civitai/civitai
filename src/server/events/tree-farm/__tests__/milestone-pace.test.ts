@@ -25,9 +25,8 @@ const input = (over: Partial<NextMilestoneTargetInput> & { hours: number }) => {
 };
 
 describe('computeNextMilestoneTarget', () => {
-  // The worked example in the manual procedure (hub memory "set the next milestone target from
-  // shipping pace"): 399 shipped, 299 in the last 48 h, two days in, five rungs left. 149.5/day
-  // over 4.07 days is 1007 by hand; the procedure rounded up to 1010, the nearest-100 step gives 1000.
+  // Worked example from the manual pacing procedure: 399 shipped, 299 in the last 48 h, two days in,
+  // five rungs left. By hand it is 1007; the procedure rounded up to 1010, the nearest-100 step gives 1000.
   it('reproduces the worked example from the manual procedure', () => {
     const result = computeNextMilestoneTarget(
       input({ hours: 48, shipped: 399, shippedLast48h: 299, prevTarget: 250, prevPrevTarget: 50 })

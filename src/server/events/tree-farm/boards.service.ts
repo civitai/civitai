@@ -484,9 +484,9 @@ export async function openReachedRungs(treesShipped: number, now: Date) {
 }
 
 /**
- * Once a rung has opened, by this run or by hand, sets the next rung's target from the shipping pace
- * if nothing is stored for it. A stored target, a moderator's included, is never replaced. Several
- * rungs opening in one run pace only the rung after the last of them.
+ * Sets the next rung's target from the shipping pace once a rung has opened (this run or by hand),
+ * unless one is stored; a moderator's is never replaced. Rungs opened together pace only the one
+ * after the last.
  */
 async function paceNextTarget(snapshot: Rung[], openedIds: number[], now: Date) {
   if (now >= TREE_FARM_2026_ENDS_AT) return;
@@ -502,7 +502,7 @@ async function paceNextTarget(snapshot: Rung[], openedIds: number[], now: Date) 
   const next = rungs[index];
   if (index <= 0 || next.stored || !next.cosmetic || next.cosmetic.availableStart) return;
 
-  // The live count from the primary, as the moderator's guard judges it.
+  // Primary count; the board's copy can lag.
   const [count] = await dbWrite.$queryRaw<{ shipped: number; recent: number }[]>(
     treesShippedPaceSql(paceWindowStart(now))
   );
@@ -532,7 +532,7 @@ async function paceNextTarget(snapshot: Rung[], openedIds: number[], now: Date) 
       payload: { rung: next.rung.id, ...inputs, ...result },
     });
   } catch (e) {
-    // A tree shipped between the count and the guard's own count: the next run tries again.
+    // The guard refused (e.g. a tree shipped since our count); the next run tries again.
     logToAxiom({
       type: 'warning',
       name: 'tree-farm-target-auto-refused',
