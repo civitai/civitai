@@ -40,7 +40,10 @@ func rowsDroppedV1Server(t *testing.T, reg *prometheus.Registry, answerNotFound,
 		World struct {
 			Models []map[string]any `json:"models"`
 		} `json:"world"`
-		Redis  map[string]struct{ Packed string } `json:"redis"`
+		Redis map[string]struct {
+			Packed string  `json:"packed"`
+			Raw    *string `json:"raw"`
+		} `json:"redis"`
 		Expect struct {
 			Status int    `json:"status"`
 			Body   string `json:"body"`
@@ -58,9 +61,14 @@ func rowsDroppedV1Server(t *testing.T, reg *prometheus.Registry, answerNotFound,
 	}
 	cache := testkit.NewRedis()
 	for key, e := range fx.Redis {
+		if e.Raw != nil {
+			// A plain string value (the blocked-browsing-tags list), as the v1models golden harness sets it.
+			cache.SetString(key, []byte(*e.Raw))
+			continue
+		}
 		b, err := base64.StdEncoding.DecodeString(e.Packed)
 		if err != nil || len(b) == 0 {
-			t.Fatalf("redis %s: %v", key, err)
+			t.Fatalf("redis %s: no packed or raw value (%v)", key, err)
 		}
 		cache.SetString(key, b)
 	}
