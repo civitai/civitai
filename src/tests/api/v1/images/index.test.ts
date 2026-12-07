@@ -905,7 +905,12 @@ describe('/api/v1/images?withMeta=true and generationDataRequiresLogin', () => {
     await handler(req, res);
     expect(res._getStatusCode()).toBe(429);
     expect(res._getHeader('retry-after')).toBe('17');
-    expect(res._getHeader('cache-control')).toBe('no-store');
+    expect(res._getHeader('cache-control')).toBe('no-store, max-age=0');
+    expect(res._getJSONData()).toMatchObject({
+      error: 'Rate limit exceeded, please retry shortly.',
+      rateLimit: { retryAfterSeconds: 17 },
+    });
+    expect(res._getJSONData().rateLimit).not.toHaveProperty('id');
     expect(mockGetImagesFromFeed).not.toHaveBeenCalled();
     expect(mockImageMetaCacheFetch).not.toHaveBeenCalled();
   });

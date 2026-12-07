@@ -26,7 +26,8 @@ vi.mock('@civitai/next-axiom', () => ({
 vi.mock('~/server/auth/get-server-auth-session', () => ({ getServerAuthSession: vi.fn() }));
 vi.mock('~/server/prom/http-errors', () => ({ instrumentApiResponse: vi.fn() }));
 
-import '~/__tests__/mocks/db.mock';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { resetUsageLimitConfigCache } from '~/server/services/usage-limit-config.service';
 import { TokenScope } from '@civitai/auth/token-scope';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
 import { InvalidCursorError } from '~/server/services/creator-engagement.service';
@@ -107,10 +108,31 @@ describe('GET /api/v1/creator/engagement', () => {
 
   it('answers 429 once the caller is over the window', async () => {
     mockWindow.mockResolvedValue({ allowed: false, retryAfterSeconds: 12 });
-    const { statusCode, header } = await call({});
+    const { statusCode, header, body } = await call({});
     expect(statusCode).toBe(429);
     expect(header('Retry-After')).toBe('12');
+    expect(body).toMatchObject({
+      error: 'Rate limit exceeded, please retry shortly.',
+      rateLimit: { id: 'api.v1.creator-engagement', retryAfterSeconds: 12 },
+    });
     expect(mockGetEngagement).not.toHaveBeenCalled();
+  });
+
+  it('counts against the limit the usage-limits row sets', async () => {
+    await call({});
+    expect(mockWindow).toHaveBeenLastCalledWith(expect.any(String), 30, 60);
+
+    resetUsageLimitConfigCache();
+    dbMock.dbRead.keyValue.findUnique.mockResolvedValue({
+      value: { version: 1, limits: { 'api.v1.creator-engagement': { base: 5 } } },
+    } as never);
+    try {
+      await call({});
+      expect(mockWindow).toHaveBeenLastCalledWith(expect.any(String), 5, 60);
+    } finally {
+      resetUsageLimitConfigCache();
+      dbMock.dbRead.keyValue.findUnique.mockResolvedValue(null);
+    }
   });
 
   it('answers 400 for a cursor the service rejects', async () => {
