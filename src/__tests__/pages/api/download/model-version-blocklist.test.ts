@@ -407,6 +407,18 @@ describe('/api/download/models/[modelVersionId] — downloads.daily', () => {
     expect(res.json).not.toHaveBeenCalled();
   });
 
+  it('serves a signed-in caller whose count could not be read', async () => {
+    // createLimiter.getCount answers undefined on a store error (pinned in rate-limiting.test.ts).
+    usageLimits({ 'downloads.daily': { disabled: false, base: 10 } });
+    mockGetServerAuthSession.mockResolvedValue(SIGNED_IN);
+    mockGetCount.mockResolvedValue(undefined);
+    const { promise, res } = run({ 'cf-ray': CF_RAY, 'cf-connecting-ip': BLOCKED });
+    await promise;
+    expect(mockGetCount).toHaveBeenCalledWith('4242');
+    expect(res.status).not.toHaveBeenCalledWith(429);
+    expect(res.redirect).toHaveBeenCalledWith('https://example.invalid/model.safetensors');
+  });
+
   it('still serves an anonymous caller with the entry enabled', async () => {
     usageLimits({ 'downloads.daily': { disabled: false, base: 10 } });
     mockGetCount.mockResolvedValue(1_000_000);

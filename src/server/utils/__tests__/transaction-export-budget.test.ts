@@ -33,6 +33,16 @@ describe('takeExportBudget', () => {
     }
   );
 
+  it.each([true, false])(
+    'lets the export through when the counter cannot be read (probe %s)',
+    async (probe) => {
+      // Deliberate: a read-only export of the caller's own data fails open.
+      redisMock.redis.get.mockRejectedValue(new Error('down'));
+      redisMock.redis.incrBy.mockRejectedValue(new Error('down'));
+      expect(await takeExportBudget(USER, 11, { probe })).toBeUndefined();
+    }
+  );
+
   it('reads the budget from the usage-limits row', async () => {
     dbMock.dbRead.keyValue.findUnique.mockResolvedValue({
       value: { version: 1, limits: { 'account.transaction-exports': { base: 100 } } },
