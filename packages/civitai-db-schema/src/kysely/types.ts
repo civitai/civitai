@@ -4315,7 +4315,15 @@ export type LandingSpotlight = {
   title: string;
   hook: string | null;
   coverImageId: number | null;
-  modelId: number;
+  /**
+   * What the row features: a Model now; Image (songs, videos), Article and the rest as their
+   * landing pages ship. No foreign key, so the read path skips a row whose entity is gone.
+   */
+  entityType: EntityType;
+  entityId: number;
+  /**
+   * Only for entityType Model.
+   */
   modelVersionId: number | null;
   articleId: number | null;
   isLaunch: Generated<boolean>;

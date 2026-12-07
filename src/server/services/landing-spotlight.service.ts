@@ -25,6 +25,7 @@ import {
   ArticleIngestionStatus,
   ArticleStatus,
   Availability,
+  EntityType,
   ModelStatus,
 } from '~/shared/utils/prisma/enums';
 import type { ColorDomain } from '~/shared/constants/domain.constants';
@@ -49,28 +50,8 @@ const rowSelect = {
   enabled: true,
   createdById: true,
   updatedAt: true,
-  model: {
-    select: {
-      id: true,
-      name: true,
-      type: true,
-      status: true,
-      deletedAt: true,
-      userId: true,
-      poi: true,
-      minor: true,
-      tosViolation: true,
-      nsfw: true,
-      unlisted: true,
-      availability: true,
-      modelVersions: {
-        where: { status: ModelStatus.Published, availability: { not: Availability.Private } },
-        orderBy: { index: 'asc' },
-        take: 1,
-        select: { id: true },
-      },
-    },
-  },
+  entityType: true,
+  entityId: true,
   modelVersion: { select: { id: true, modelId: true, status: true, availability: true } },
   article: {
     select: {
@@ -89,9 +70,48 @@ const rowSelect = {
   },
 } as const;
 
-type SpotlightRow = Awaited<
+const modelSelect = {
+  id: true,
+  name: true,
+  type: true,
+  status: true,
+  deletedAt: true,
+  userId: true,
+  poi: true,
+  minor: true,
+  tosViolation: true,
+  nsfw: true,
+  unlisted: true,
+  availability: true,
+  modelVersions: {
+    where: { status: ModelStatus.Published, availability: { not: Availability.Private } },
+    orderBy: { index: 'asc' },
+    take: 1,
+    select: { id: true },
+  },
+} as const;
+
+type StoredRow = Awaited<
   ReturnType<typeof dbRead.landingSpotlight.findMany<{ select: typeof rowSelect }>>
 >[number];
+type SpotlightModel = Awaited<
+  ReturnType<typeof dbRead.model.findMany<{ select: typeof modelSelect }>>
+>[number];
+/** A row with its featured entity loaded; null when the entity is gone or of another type. */
+type SpotlightRow = StoredRow & { model: SpotlightModel | null };
+
+/** entityId has no foreign key, so the entities are read in one query per type. */
+async function withEntities(db: Db, rows: StoredRow[]): Promise<SpotlightRow[]> {
+  const modelIds = rows.filter((r) => r.entityType === EntityType.Model).map((r) => r.entityId);
+  const models = modelIds.length
+    ? await db.model.findMany({ where: { id: { in: modelIds } }, select: modelSelect })
+    : [];
+  const byId = new Map(models.map((m) => [m.id, m]));
+  return rows.map((row) => ({
+    ...row,
+    model: row.entityType === EntityType.Model ? byId.get(row.entityId) ?? null : null,
+  }));
+}
 
 type Visibility = { availability: Availability };
 const isPublicModel = (m: Visibility & { nsfw: boolean; unlisted: boolean }) =>
@@ -125,6 +145,8 @@ const isPublicCover = (image: Parameters<typeof isPublicCoverImage>[0]) =>
  */
 export function spotlightSkipReason(row: SpotlightRow, now = new Date()): string | null {
   const { model, modelVersion, article, coverImage } = row;
+  if (row.entityType !== EntityType.Model) return `${row.entityType} is not supported yet`;
+  if (!model) return 'model not found';
   if (model.status !== ModelStatus.Published || model.deletedAt) return 'model not published';
   if (model.userId !== constants.system.officialUserId)
     return 'model not owned by the official account';
@@ -140,15 +162,16 @@ export function spotlightSkipReason(row: SpotlightRow, now = new Date()): string
 }
 
 function toItem(row: SpotlightRow): LandingSpotlightItem {
-  // spotlightSkipReason has already required the cover.
+  // spotlightSkipReason has already required the model and the cover.
+  const model = row.model!;
   const cover = row.coverImage!;
   return {
     id: row.id,
     title: row.title,
     hook: row.hook,
     isLaunch: row.isLaunch,
-    model: { id: row.model.id, name: row.model.name, type: row.model.type },
-    modelVersionId: row.modelVersion?.id ?? row.model.modelVersions[0]?.id ?? null,
+    model: { id: model.id, name: model.name, type: model.type },
+    modelVersionId: row.modelVersion?.id ?? model.modelVersions[0]?.id ?? null,
     article: row.article ? { id: row.article.id, title: row.article.title } : null,
     cover: {
       id: cover.id,
@@ -168,7 +191,7 @@ async function buildSpotlight(surface: Surface, db: Db) {
     orderBy: [{ position: 'asc' }, { id: 'asc' }],
     select: rowSelect,
   });
-  return rows
+  return (await withEntities(db, rows))
     .filter((row) => spotlightSkipReason(row) === null)
     .slice(0, SPOTLIGHT_LIMIT)
     .map(toItem);
@@ -222,10 +245,11 @@ async function bustSpotlight(surface: Surface, affected: Record<string, unknown>
   }
 }
 
+// A stored row's entityType may be any EntityType, not only what the input schema accepts today.
 type SpotlightContent = Pick<
   CreateSpotlightInput,
-  'modelId' | 'modelVersionId' | 'articleId' | 'coverImageId'
->;
+  'entityId' | 'modelVersionId' | 'articleId' | 'coverImageId'
+> & { entityType: EntityType };
 /** The official account's own published image on this model, or one in its .com showcase; PG. */
 async function assertCover({ modelId, coverImageId }: { modelId: number; coverImageId: number }) {
   await assertCoverImagesValid({
@@ -243,8 +267,12 @@ async function assertCover({ modelId, coverImageId }: { modelId: number; coverIm
 
 async function assertSpotlightContent(
   db: Db,
-  { modelId, modelVersionId, articleId, coverImageId }: SpotlightContent
+  { entityType, entityId: modelId, modelVersionId, articleId, coverImageId }: SpotlightContent
 ) {
+  if (entityType !== EntityType.Model)
+    throw throwBadRequestError(
+      `${entityType} is not supported yet; only Model rows can be written.`
+    );
   const model = await db.model.findUnique({
     where: { id: modelId },
     select: {
@@ -293,14 +321,15 @@ export async function listSpotlights({ surface }: { surface: Surface }, db: Db =
     orderBy: [{ position: 'asc' }, { id: 'asc' }],
     select: rowSelect,
   });
-  return rows.map((row) => ({
+  return (await withEntities(db, rows)).map((row) => ({
     id: row.id,
     position: row.position,
     enabled: row.enabled,
     title: row.title,
     hook: row.hook,
     isLaunch: row.isLaunch,
-    modelId: row.model.id,
+    entityType: row.entityType,
+    entityId: row.entityId,
     modelVersionId: row.modelVersion?.id ?? null,
     articleId: row.article?.id ?? null,
     coverImageId: row.coverImage?.id ?? null,
@@ -327,7 +356,8 @@ export async function createSpotlight(
         position: 0,
         title: content.title,
         hook: content.hook ?? null,
-        modelId: content.modelId,
+        entityType: content.entityType,
+        entityId: content.entityId,
         modelVersionId: content.modelVersionId ?? null,
         articleId: content.articleId ?? null,
         coverImageId: content.coverImageId,
@@ -349,7 +379,8 @@ async function findRow(db: Db, id: number) {
     select: {
       surface: true,
       enabled: true,
-      modelId: true,
+      entityType: true,
+      entityId: true,
       modelVersionId: true,
       articleId: true,
       coverImageId: true,
@@ -366,7 +397,8 @@ export async function updateSpotlight(
 ) {
   const row = await findRow(db, id);
   const content = {
-    modelId: changes.modelId ?? row.modelId,
+    entityType: changes.entityType ?? row.entityType,
+    entityId: changes.entityId ?? row.entityId,
     modelVersionId:
       changes.modelVersionId !== undefined ? changes.modelVersionId : row.modelVersionId,
     articleId: changes.articleId !== undefined ? changes.articleId : row.articleId,

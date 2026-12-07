@@ -31,7 +31,9 @@ that scrolls sideways. The feed controls (audience, sort, filters) stay in the s
 ## Spotlight (the hero)
 
 - Rows live in the `LandingSpotlight` table (`surface` Models | Music; only Models is accepted until
-  a music hero exists). The hero shows the first 7 enabled rows, by position, that pass the read-time
+  a music hero exists). A row features one entity by `entityType` + `entityId`, so other landing pages
+  can reuse the table; only `Model` is accepted so far. There is no foreign key: a row whose entity is
+  deleted stays, and the list shows it skipped as "model not found". The hero shows the first 7 enabled rows, by position, that pass the read-time
   checks: model published, public (not private, unlisted or marked mature), owned by the Civitai
   official account and not POI / minor / ToS-removed; version and article (when set) public, the
   article scanned and rated SFW; cover scanned, visible, rated PG, with its post published.

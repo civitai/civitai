@@ -1,5 +1,6 @@
 import * as z from 'zod';
 import type { MediaType, ModelType } from '~/shared/utils/prisma/enums';
+import { EntityType } from '~/shared/utils/prisma/enums';
 
 export const SPOTLIGHT_TITLE_MAX = 80;
 export const SPOTLIGHT_HOOK_MAX = 160;
@@ -23,7 +24,14 @@ const spotlightContentShape = {
     .max(SPOTLIGHT_HOOK_MAX)
     .nullish()
     .describe('One line under the title, plain text.'),
-  modelId: id.describe('A published model owned by the Civitai official account.'),
+  entityType: z
+    .literal(EntityType.Model)
+    .describe(
+      'What the row features. Only `Model` for now; other entity types come with their landing pages.'
+    ),
+  entityId: id.describe(
+    'The featured entity: a published model owned by the Civitai official account.'
+  ),
   modelVersionId: id.nullish().describe('A published version of that model.'),
   coverImageId: id.describe(
     "The official account's published PG image on this model, or one featured in its civitai.com showcase."

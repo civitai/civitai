@@ -13,6 +13,7 @@ import {
   disableSpotlight,
   enableSpotlight,
   getLandingSpotlight,
+  listSpotlights,
   reorderSpotlights,
   updateSpotlight,
 } from '~/server/services/landing-spotlight.service';
@@ -38,6 +39,7 @@ const SCHEMA = `
   CREATE TYPE "ModelStatus" AS ENUM ('Draft', 'Published', 'Unpublished');
   CREATE TYPE "ArticleStatus" AS ENUM ('Draft', 'Published', 'Unpublished');
   CREATE TYPE "MediaType" AS ENUM ('image', 'video', 'audio');
+  CREATE TYPE "EntityType" AS ENUM ('Image', 'Post', 'Article', 'Model');
   CREATE TYPE "Availability" AS ENUM ('Public', 'Unsearchable', 'Private', 'EarlyAccess');
  CREATE TYPE "ArticleIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Blocked', 'Error', 'Rescan');
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
@@ -127,18 +129,22 @@ async function seedModel(
     overrides.needsReview ? `'${overrides.needsReview}'` : 'NULL'
   }, ${id}, ${overrides.coverTosViolation ?? false});
   `);
-  return { modelId: id, modelVersionId: id, coverImageId: id };
+  return { entityType: 'Model' as const, entityId: id, modelVersionId: id, coverImageId: id };
 }
 
 /** A row inserted directly, bypassing the write checks, as a row whose model changed later is. */
 async function seedRow(
-  model: { modelId: number; coverImageId: number },
-  { enabled = true, position = 0 }: { enabled?: boolean; position?: number } = {}
+  model: { entityId: number; coverImageId: number },
+  {
+    enabled = true,
+    position = 0,
+    entityType = 'Model',
+  }: { enabled?: boolean; position?: number; entityType?: string } = {}
 ) {
   const [row] = (
     await harness.pg.query<{ id: number }>(
-      `INSERT INTO "LandingSpotlight" (position, title, "modelId", "coverImageId", enabled, "updatedAt")
-       VALUES (${position}, 'Row ${model.modelId}', ${model.modelId}, ${model.coverImageId}, ${enabled}, now())
+      `INSERT INTO "LandingSpotlight" (position, title, "entityType", "entityId", "coverImageId", enabled, "updatedAt")
+       VALUES (${position}, 'Row ${model.entityId}', '${entityType}', ${model.entityId}, ${model.coverImageId}, ${enabled}, now())
        RETURNING id`
     )
   ).rows;
@@ -239,7 +245,7 @@ describe('writes by any moderator credential', () => {
     const other = await seedModel();
     // A second PG image of the official account on the same model.
     await sql(`INSERT INTO "Image" (id, url, "nsfwLevel", "userId", "postId")
-               VALUES (900, 'second', ${PG}, ${OFFICIAL}, ${model.modelId})`);
+               VALUES (900, 'second', ${PG}, ${OFFICIAL}, ${model.entityId})`);
     const byTitle = await seedRow(model, { position: 0 });
     const byCover = await seedRow(model, { position: 1 });
     const untouched = await seedRow(other, { position: 2 });
@@ -263,9 +269,28 @@ describe('writes by any moderator credential', () => {
 
   it('refuses surface Music while Models is accepted', async () => {
     const { createSpotlightSchema } = await import('~/server/schema/landing-spotlight.schema');
-    const base = { title: 'T', modelId: 1, coverImageId: 1 };
+    const base = { title: 'T', entityType: 'Model', entityId: 1, coverImageId: 1 };
     expect(createSpotlightSchema.safeParse({ ...base, surface: 'Music' }).success).toBe(false);
     expect(createSpotlightSchema.safeParse({ ...base, surface: 'Models' }).success).toBe(true);
+    expect(createSpotlightSchema.safeParse({ ...base, entityType: 'Image' }).success).toBe(false);
+  });
+
+  it('skips and explains a row whose entity is gone or of a type the hero cannot show yet', async () => {
+    const gone = await seedModel();
+    const live = await seedModel();
+    const goneRow = await seedRow(gone, { position: 0 });
+    const imageRow = await seedRow(await seedModel(), { position: 1, entityType: 'Image' });
+    await seedRow(live, { position: 2 });
+    // No foreign key: deleting the model leaves its row behind.
+    await sql(`DELETE FROM "ModelVersion" WHERE "modelId" = ${gone.entityId};
+               DELETE FROM "Model" WHERE id = ${gone.entityId};`);
+
+    expect(await titlesShown()).toEqual([`Row ${live.entityId}`]);
+    const reasons = Object.fromEntries(
+      (await listSpotlights({ surface: 'Models' }, db)).map((row) => [row.id, row.skipReason])
+    );
+    expect(reasons[goneRow]).toBe('model not found');
+    expect(reasons[imageRow]).toBe('Image is not supported yet');
   });
 
   it.each([['green' as const], [undefined]])(

@@ -1002,7 +1002,6 @@ export interface HuggingFaceImport {
 
 export interface Model {
   id: number;
-  landingSpotlights?: LandingSpotlight[];
   name: string;
   description: string | null;
   type: ModelType;
@@ -7880,8 +7879,8 @@ export interface LandingSpotlight {
   hook: string | null;
   coverImageId: number | null;
   coverImage?: Image | null;
-  modelId: number;
-  model?: Model;
+  entityType: EntityType;
+  entityId: number;
   modelVersionId: number | null;
   modelVersion?: ModelVersion | null;
   articleId: number | null;

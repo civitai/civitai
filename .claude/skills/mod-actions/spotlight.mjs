@@ -58,7 +58,8 @@ function content() {
   const fields = {
     title: flags.title,
     hook: flags.hook,
-    modelId: int('model'),
+    // --model is the only entity type the API accepts so far.
+    ...(flags.model !== undefined && { entityType: 'Model', entityId: requiredInt('model') }),
     modelVersionId: int('version'),
     coverImageId: int('cover'),
     articleId: int('article'),
@@ -81,14 +82,14 @@ cli.dispatch(
       if (!items.length) return console.log('No spotlight rows.');
       for (const row of items)
         console.log(
-          `#${row.id} pos ${row.position} ${row.enabled ? 'LIVE' : 'off '} "${row.title}" model ${row.modelId} cover ${row.coverImageId}${
+          `#${row.id} pos ${row.position} ${row.enabled ? 'LIVE' : 'off '} "${row.title}" ${row.entityType} ${row.entityId} cover ${row.coverImageId}${
             row.skipReason ? `  (skipped: ${row.skipReason})` : ''
           }`
         );
     },
     create: async () => {
       const payload = { surface: 'Models', ...content() };
-      for (const [field, flag] of [['title', 'title'], ['modelId', 'model'], ['coverImageId', 'cover']])
+      for (const [field, flag] of [['title', 'title'], ['entityId', 'model'], ['coverImageId', 'cover']])
         if (payload[field] === undefined) fail(`--${flag} is required`);
       await write('create', payload);
     },
