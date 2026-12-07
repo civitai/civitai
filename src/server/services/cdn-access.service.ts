@@ -1810,8 +1810,8 @@ export function hardDeleteStep({
 
 /**
  * Retracts the derived public copies of hard-deleted urls (`ImageCdnHardDelete`), at most `limit` urls
- * a run, due first. A url `hardDeleteStep` turns down is looked at again a day later; a failed call
- * backs off. Run after the takedown drain, so its retractions never wait on these.
+ * a run, due first. A url still used as shop artwork or by two owners is looked at again a day later;
+ * a failed call backs off. Run after the takedown drain, so its retractions never wait on these.
  */
 export async function retractHardDeletes({
   limit = env.CDN_ACCESS_SYNC_MAX_HARD_DELETE_RETRACTS_PER_RUN,
@@ -1841,16 +1841,17 @@ export async function retractHardDeletes({
       try {
         const result = await withUrlClaim(url, async (claim) => {
           // Read under the claim, just before the call: a row re-added with the key since keeps it.
-          const [facts, state, owners, shop] = await Promise.all([
+          const [facts, state, recorded, shop] = await Promise.all([
             loadFacts([url]),
             loadState([url]),
-            dbWrite.$queryRaw<{ userId: number }[]>`
-              SELECT DISTINCT "userId" FROM "ImageCdnHardDelete" WHERE url = ${url}`,
+            dbWrite.$queryRaw<{ imageId: number; userId: number }[]>`
+              SELECT "imageId", "userId" FROM "ImageCdnHardDelete"
+              WHERE url = ${url} AND "retractedAt" IS NULL`,
             shopArtworkUrls([url]),
           ]);
           const step = hardDeleteStep({
             facts: facts.get(url),
-            owners: owners.map((o) => o.userId),
+            owners: recorded.map((r) => r.userId),
             shopArtwork: shop.has(url),
             state: state.get(url)?.state,
           });
@@ -1868,10 +1869,19 @@ export async function retractHardDeletes({
             });
           }
           if (step === 'retract' || step === 'already-retracted') await markRetracted(url);
-          else
-            await dbWrite.$executeRaw`
-              UPDATE "ImageCdnHardDelete" SET "nextAttemptAt" = now() + interval '1 day'
-              WHERE url = ${url} AND "retractedAt" IS NULL`;
+          else {
+            // Only the rows this look read: one recorded since (the live row's own delete) is new.
+            const seen = recorded.map((r) => r.imageId);
+            // Settled elsewhere: a later delete of the live row records its own, and the takedown
+            // path owns a taken-down url. Dropped, so they never crowd out fresh deletes.
+            if (step === 'live-row' || step === 'takedown')
+              await dbWrite.$executeRaw`
+                DELETE FROM "ImageCdnHardDelete" WHERE "imageId" = ANY(${seen}::int[])`;
+            else
+              await dbWrite.$executeRaw`
+                UPDATE "ImageCdnHardDelete" SET "nextAttemptAt" = now() + interval '1 day'
+                WHERE "imageId" = ANY(${seen}::int[])`;
+          }
           totals[step]++;
         });
         if (!result.claimed) totals.busy++;
@@ -1887,7 +1897,8 @@ export async function retractHardDeletes({
           const [row] = await dbWrite.$queryRaw<{ attempts: number }[]>`
             UPDATE "ImageCdnHardDelete"
             SET attempts = attempts + 1,
-              "nextAttemptAt" = now() + make_interval(mins => LEAST(1440, power(2, attempts + 1)::int))
+              -- Capped before the cast, so a long run of failures never overflows an int.
+              "nextAttemptAt" = now() + make_interval(mins => LEAST(1440, power(2, LEAST(attempts + 1, 11)))::int)
             WHERE url = ${url} AND "retractedAt" IS NULL
             RETURNING attempts
           `;

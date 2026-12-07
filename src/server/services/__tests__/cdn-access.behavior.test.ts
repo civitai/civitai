@@ -3622,7 +3622,7 @@ describe('hard deletes', () => {
       await sql`SELECT "retractedAt" IS NULL AS owed, attempts,
                    "nextAttemptAt" > now() AS "backedOff"
                  FROM "ImageCdnHardDelete" WHERE url = ${url} ORDER BY "imageId" LIMIT 1`
-    ).rows[0] as { owed: boolean; attempts: number; backedOff: boolean };
+    ).rows[0] as { owed: boolean; attempts: number; backedOff: boolean } | undefined;
   const hardDeletesFlag = (on: boolean) =>
     isFlipt.mockImplementation(async (flag: string) =>
       flag === 'cdn-access-retract-hard-deletes' ? on : true
@@ -3647,7 +3647,8 @@ describe('hard deletes', () => {
     await hardDelete(1);
     await retractHardDeletes();
     expect(callsFor(u(1))).toEqual([]);
-    expect(await owed(u(1))).toMatchObject({ owed: true, backedOff: true });
+    // Dropped: the live row's own delete records it again.
+    expect(await owed(u(1))).toBeUndefined();
   });
 
   // 🔴 No holds, on purpose (moderation lead, policy of 11/24): preservation is the evidence
@@ -3677,7 +3678,8 @@ describe('hard deletes', () => {
     await hardDelete(4, { url: u(3), userId: OTHER_OWNER });
     await retractHardDeletes();
     expect(calls).toEqual([]);
-    for (const n of [1, 2, 3]) expect(await owed(u(n))).toMatchObject({ owed: true });
+    expect(await owed(u(1))).toBeUndefined();
+    for (const n of [2, 3]) expect(await owed(u(n))).toMatchObject({ owed: true, backedOff: true });
   });
 
   it('retracts a url denied before its hard delete', async () => {
@@ -3713,6 +3715,14 @@ describe('hard deletes', () => {
     await retractHardDeletes();
     expect(calls.map(kind)).toEqual(['retract']);
     expect(callsFor(u(4))).toEqual(['retract']);
+  });
+
+  it('keeps backing off a url that has failed for weeks', async () => {
+    await hardDelete(1);
+    await sql`UPDATE "ImageCdnHardDelete" SET attempts = 40`;
+    scripted = [500, 500, 500];
+    await expect(retractHardDeletes()).resolves.toMatchObject({ failed: 1 });
+    expect(await owed(u(1))).toEqual({ owed: true, attempts: 41, backedOff: true });
   });
 
   it('logs what the image server says it deleted', async () => {

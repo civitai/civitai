@@ -450,16 +450,21 @@ export async function deleteImageRows(
       FROM deleted WHERE url IS NOT NULL AND ${cdnTakedown}
       ON CONFLICT ("entityType", "entityId", "type") DO UPDATE
         SET "data" = COALESCE("JobQueue"."data", '{}'::jsonb) || EXCLUDED."data"
-    ),
+    )${
+      // Only in a statement that records one, so no other delete reads the table.
+      files && !cdnTakedown
+        ? sql`,
     hard AS (
       -- For cdn-access-sync to retract the url's derived public copies once no live row uses it. A
-      -- takedown goes through the takedown path above instead. Only keys the image server serves.
+      -- takedown goes through the takedown path above instead. Only keys as the image server stores
+      -- them: lowercase uuids, so the url compares exactly with the live rows it is checked against.
       INSERT INTO "ImageCdnHardDelete" ("imageId", url, "userId")
       SELECT id, url, "userId" FROM deleted
-      WHERE ${!!files} AND NOT ${cdnTakedown}
-        AND url ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      WHERE url ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
       ON CONFLICT ("imageId") DO NOTHING
-    )
+    )`
+        : sql``
+    }
     SELECT id, url, "userId", "postId", "nsfwLevel", ingestion::text AS ingestion, "needsReview",
       "blockedFor", "parentId", "allVersions", NULL AS outcome
     FROM deleted

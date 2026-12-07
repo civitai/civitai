@@ -11,8 +11,6 @@ import { cleanupBlocked, readDueDeletes, settleDeletes } from '@civitai/db-queri
 import { imageUseTablesSql } from '@civitai/db-queries/test/image-uses';
 import { Prisma } from '@prisma/client';
 import { sql } from 'kysely';
-import { readFileSync } from 'fs';
-import path from 'path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
@@ -42,15 +40,6 @@ beforeAll(async () => {
   await applyCsamReportListing((sql) => pg.exec(sql));
   // Returned by `deleteImageRows`.
   await pg.exec(`ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS metadata jsonb`);
-  await pg.exec(
-    readFileSync(
-      path.resolve(
-        __dirname,
-        '../../../../packages/civitai-db-schema/prisma/migrations/20280108160000_image_cdn_hard_delete/migration.sql'
-      ),
-      'utf8'
-    )
-  );
 });
 afterAll(() => pg.close());
 
@@ -416,7 +405,8 @@ describe('deleteImageRows', () => {
   it('records a hard delete that removes files for the CDN retraction, and only that', async () => {
     for (const id of [1, 2, 3]) await addImage(id);
     await addImage(4, { url: 'https://example.com/legacy.png' });
-    await deleteImageRows(db, { ids: [1, 4], actor: { system: 'test' }, files: {} });
+    await addImage(5, { url: '0A0B0C0D-0000-4000-8000-000000000005' });
+    await deleteImageRows(db, { ids: [1, 4, 5], actor: { system: 'test' }, files: {} });
     await deleteImageRows(db, { ids: [2], actor: { system: 'test' } });
     await deleteImageRows(db, {
       ids: [3],
