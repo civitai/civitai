@@ -649,10 +649,15 @@ func removeEmpty(o superjson.Object) superjson.Object {
 	return out
 }
 
-// onSite is isImageMetaOnSite: civitaiResources present, no Version key, and no Model key unless it
-// is an AIR string.
+// onSiteAudioEcosystems is ON_SITE_AUDIO_ECOSYSTEMS (src/server/utils/image-onsite.ts).
+var onSiteAudioEcosystems = map[string]bool{
+	"Ace": true, "MiniMaxMusic3": true, "YuE2": true, "Sonilo": true, "SeedAudio": true,
+}
+
+// onSite is isImageMetaOnSite: civitaiResources present, or a song's `txt2music` workflow with an
+// audio ecosystem (isOnSiteSongMeta); no Version key, and no Model key unless it is an AIR string.
 func onSite(m superjson.Object) bool {
-	if _, ok := m.Get("civitaiResources"); !ok {
+	if _, ok := m.Get("civitaiResources"); !ok && !onSiteSong(m) {
 		return false
 	}
 	if _, ok := m.Get("Version"); ok {
@@ -663,6 +668,14 @@ func onSite(m superjson.Object) bool {
 		return isString && strings.HasPrefix(s, "urn:air:")
 	}
 	return true
+}
+
+// onSiteSong is isOnSiteSongMeta: workflow `txt2music` and an ecosystem in onSiteAudioEcosystems.
+func onSiteSong(m superjson.Object) bool {
+	workflow, _ := m.Get("workflow")
+	ecosystem, _ := m.Get("ecosystem")
+	e, isString := ecosystem.(string)
+	return workflow == "txt2music" && isString && onSiteAudioEcosystems[e]
 }
 
 // answer is getImageGenerationData's return value.
