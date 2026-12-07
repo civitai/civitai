@@ -307,6 +307,11 @@ type Config struct {
 	// and no `ids` is matched against the model name in SQL, as getModelsRaw's nameQuery is
 	// (modelfeed.Ports.CreatorQuery). Off, the `input-query` fallback (detail `creator`).
 	GetAllServeInputCreatorQuery bool
+	// GetAllServeInputCollectionQuery is FEED_GO_GETALL_SERVE_INPUT_COLLECTION_QUERY (default off; acts only
+	// with FEED_GO_GETALL_SERVE_INPUT_QUERY): a text `query` beside a `collectionId` (no creator) and no
+	// `ids` is matched against the model name in SQL, as getModelsRaw's nameQuery is
+	// (modelfeed.Ports.CollectionQuery). Off, the `input-query` fallback (detail `collection`).
+	GetAllServeInputCollectionQuery bool
 	// GetAllServeUsernameMiss is FEED_GO_GETALL_SERVE_USERNAME_MISS (default off; needs the primary
 	// database open, ValidateGetAllUsernameMiss): on model.getAll, a creator name (`username || user`)
 	// the replica has no user for is read on the primary, as getModelsRaw reads its dbWrite fallback; a

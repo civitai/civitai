@@ -234,6 +234,11 @@ type Ports struct {
 	// a creator name and no `ids` (getModelsRaw's `nameQuery`: `m."name" ILIKE`, no search index). Off,
 	// it is the `input-query` fallback (detail `creator`).
 	CreatorQuery bool
+	// CollectionQuery is FEED_GO_GETALL_SERVE_INPUT_COLLECTION_QUERY: with Query, compute a text `query`
+	// beside a `collectionId` (no creator) and no `ids` (getModelsRaw's `nameQuery` since civitai#11864:
+	// the same `m."name" ILIKE`, no search index). Off, it is the `input-query` fallback (detail
+	// `collection`).
+	CollectionQuery bool
 }
 
 // modelsSchema is model.getAll's allow-list and defaults (why: the inputschema package doc).
