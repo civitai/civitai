@@ -83,5 +83,26 @@ describe('hidesLastVisibleOutput', () => {
         hiddenIds: ['a', 'b'],
       })
     ).toBe(true);
+    // A succeeded intermediate is never shown, so its outputs cannot be hidden and must not block.
+    expect(
+      hidesLastVisibleOutput({
+        steps: [step('first', ['a'], { suppressOutput: true }), step('final', ['b'])],
+        stepName: 'final',
+        stepMeta: { b: { hidden: true } },
+        hiddenIds: ['b'],
+      })
+    ).toBe(true);
+  });
+
+  it('judges every step of a batch upscale, legacy metadata included', () => {
+    const steps = (otherMeta: Record<string, unknown>) => [
+      step('0', ['a']),
+      { ...step('1', ['b']), metadata: otherMeta } as unknown as Args['steps'][number],
+    ];
+    const hideA = { stepName: '0', stepMeta: { a: { hidden: true } }, hiddenIds: ['a'] };
+    expect(hidesLastVisibleOutput({ steps: steps({}), ...hideA })).toBe(false);
+    expect(
+      hidesLastVisibleOutput({ steps: steps({ images: { b: { hidden: true } } }), ...hideA })
+    ).toBe(true);
   });
 });
