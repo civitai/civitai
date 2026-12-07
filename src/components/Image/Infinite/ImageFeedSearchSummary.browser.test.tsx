@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
+import type { ReactElement } from 'react';
 import Router from 'next/router';
 import type * as Filters from '~/providers/FiltersProvider';
-import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
+import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { ImageFeedSearchSummary } from '~/components/Image/Infinite/ImageFeedSearchSummary';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
-import { renderWithProviders } from '../../../../test/component-setup';
+import { renderWithProviders as renderBase } from '../../../../test/component-setup';
+import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
 
 const setImageFilters = vi.hoisted(() => vi.fn());
 const saved = vi.hoisted(() => ({ images: {} as Record<string, unknown> }));
@@ -14,14 +17,6 @@ vi.mock('~/providers/FiltersProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof Filters>()),
   useFiltersContext: (select: (state: Record<string, unknown>) => unknown) =>
     select({ setImageFilters, images: saved.images }),
-}));
-
-// The summary reads `useFeatureFlags()` (#11704: `imageSearchResources`), which throws outside
-// FeatureFlagsCtx; renderWithProviders does not mount that provider. Flag off: the chips this
-// suite asserts are the ones shown without resource search.
-vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlagsModule>()),
-  useFeatureFlags: () => ({ imageSearchResources: false }),
 }));
 
 const viewer = vi.hoisted(() => ({ value: null as { id: number } | null }));
@@ -34,6 +29,17 @@ const router = Router as unknown as {
   replace: ReturnType<typeof vi.fn>;
   push: ReturnType<typeof vi.fn>;
 };
+
+// The summary reads `useFeatureFlags()` (#11704: `imageSearchResources`), which throws outside
+// FeatureFlagsProvider; the shared renderWithProviders does not mount it. Every case renders inside
+// the real provider with no flags (as CrucibleStartingImagesFields' test mounts it): resource search
+// off, the default ignoredWhileSearching takes, so the chips this suite asserts are unchanged.
+const renderWithProviders = (ui: ReactElement) =>
+  renderBase(
+    <ScriptedTrpcNetwork answer={() => undefined}>
+      <FeatureFlagsProvider flags={{} as FeatureAccess}>{ui}</FeatureFlagsProvider>
+    </ScriptedTrpcNetwork>
+  );
 
 // Base model came in on the URL; the period is the viewer's saved feed filter.
 const renderSummary = () =>
