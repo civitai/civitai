@@ -451,6 +451,11 @@ describe('runLab', () => {
       'head-not-configured',
       () => (process.env.V3_LAB_HEADS_JSON = JSON.stringify([{ ...RATING, status: 'pending' }])),
     ],
+    // A paid run whose every reading would be withheld.
+    [
+      'head-not-configured',
+      () => (process.env.V3_LAB_HEADS_JSON = JSON.stringify([{ ...RATING, role: 'minor' }])),
+    ],
     ['disabled', () => delete process.env.V3_LAB_ENABLED],
     ['orchestrator-not-configured', () => (h.configured = false)],
   ])('refuses with no submit: %s', async (reason, arrange) => {
@@ -654,10 +659,20 @@ describe('heads as chips', () => {
     );
   });
 
-  it('refuses a malformed head list loudly rather than calling it unconfigured', async () => {
-    setHeads(RATING, { ...RATING, status: 'live' });
-    await expect(run([1])).rejects.toThrow('V3_LAB_HEADS_JSON is malformed');
-  });
+  it.each([
+    ['a duplicate head', [RATING, { ...RATING, status: 'live' }]],
+    // An old inner role beside the new top-level one could contradict it unseen.
+    [
+      'a flag still carrying a role',
+      [{ ...RATING, role: 'mature', flag: { role: 'minor', classes: ['a'] } }],
+    ],
+  ])(
+    'refuses a malformed head list loudly rather than calling it unconfigured: %s',
+    async (_, heads) => {
+      setHeads(...heads);
+      await expect(run([1])).rejects.toThrow('V3_LAB_HEADS_JSON is malformed');
+    }
+  );
 
   const MATURE = { ...RATING, role: 'mature', flag: { classes: ['a'] } };
   const MINOR_HEAD = {
@@ -832,10 +847,19 @@ describe('getDisagreements', () => {
       { ref: 'other@000000000000', surfaces: ['uploads'] },
       { ref: `rating@${SHA}`, surfaces: ['uploads'] },
     ] as never;
-    expect((await getBrowseOptions({ days: 14, ref: '', surface: '' })).refs).toEqual([
-      `rating@${SHA}`,
-    ]);
+    expect(await getBrowseOptions({ days: 14, ref: '', surface: '' })).toMatchObject({
+      refs: [`rating@${SHA}`],
+      hiddenOnly: false,
+    });
     h.listRows = [row('1')];
+    // Predictions that exist but may not be shown must not read as no predictions at all.
+    const hidden = h.producerRefs;
+    h.producerRefs = hidden.slice(0, 2);
+    expect(await getBrowseOptions({ days: 14, ref: '', surface: '' })).toMatchObject({
+      refs: [],
+      hiddenOnly: true,
+    });
+    h.producerRefs = hidden;
     for (const ref of [`age@${SHA}`, `style@${SHA}`, 'other@000000000000']) {
       expect((await getDisagreements(USER, { ...filters, ref })).rows).toEqual([]);
       expect(await getDaily({ ...filters, ref })).toEqual([]);

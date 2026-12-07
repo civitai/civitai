@@ -55,11 +55,18 @@ export async function getBrowseOptions(
       FROM ${V3_TABLE} WHERE ${WINDOW} GROUP BY sourceRef ORDER BY newest DESC`,
     query_params: { days: filters.days },
   });
-  const refs = rows.map((r) => String(r.ref)).filter(browsable);
+  const all = rows.map((r) => String(r.ref));
+  const refs = all.filter(browsable);
   const ref = refs.includes(filters.ref) ? filters.ref : refs[0] ?? null;
   const surfaces = (rows.find((r) => r.ref === ref)?.surfaces ?? []) as string[];
   const surface = surfaces.includes(filters.surface) ? filters.surface : '';
-  return { refs, surfaces: [...surfaces].sort(), ref, surface };
+  return {
+    refs,
+    surfaces: [...surfaces].sort(),
+    ref,
+    surface,
+    hiddenOnly: !refs.length && !!all.length,
+  };
 }
 
 // ClickHouse's JSON format quotes 64-bit integers, so counts arrive as strings.

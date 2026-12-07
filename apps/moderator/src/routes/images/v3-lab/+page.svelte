@@ -256,7 +256,11 @@
   {:else if data.options === null}
     {@render failed('the V3 predictions')}
   {:else if !data.options.ref}
-    <p class="text-sm text-dark-2">No V3 predictions in this window.</p>
+    <p class="text-sm text-dark-2">
+      {data.options.hiddenOnly
+        ? 'V3 predictions in this window are only from heads the Lab does not show. Check each head has a role in its config.'
+        : 'No V3 predictions in this window.'}
+    </p>
   {:else}
     <BrowseFilters filters={browse} options={data.options} />
 

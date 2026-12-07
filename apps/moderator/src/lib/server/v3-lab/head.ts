@@ -42,7 +42,10 @@ function parseEntry(entry: unknown, dimensions: number): LabHead {
     throw new Error('bad role');
   let flagClasses: string[] | null = null;
   if (e.flag !== undefined) {
-    const classes = (e.flag as Record<string, unknown> | null)?.classes;
+    const f = (e.flag ?? {}) as Record<string, unknown>;
+    // An old `flag.role` beside a new top-level role could contradict it unseen.
+    if (Object.keys(f).some((k) => k !== 'classes')) throw new Error('flag takes only classes');
+    const classes = f.classes;
     if (role !== 'mature' && role !== 'minor') throw new Error('flag needs a mature or minor role');
     if (
       !Array.isArray(classes) ||

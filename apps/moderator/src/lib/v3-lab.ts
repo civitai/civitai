@@ -136,6 +136,8 @@ export type BrowseOptions = {
   ref: string | null;
   /** The surface the panels show; '' = every surface. */
   surface: string;
+  /** Predictions exist in the window only for heads the Lab may not show. */
+  hiddenOnly: boolean;
 };
 export type DailyRow = { day: string; predicted: number; compared: number; agreed: number };
 /** One cell of V1 × V3: how many predictions had this pair. */

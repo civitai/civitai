@@ -123,7 +123,8 @@ export async function runLab(
   if (!isOrchestratorConfigured()) return { ok: false, reason: 'orchestrator-not-configured' };
   const heads = loadLabHeads();
   const live = heads.filter((h) => h.status === 'live');
-  if (!live.length) return { ok: false, reason: 'head-not-configured' };
+  // Every run is paid: refuse one whose readings would all be withheld.
+  if (!live.some(headShown)) return { ok: false, reason: 'head-not-configured' };
 
   const ids = sources.flatMap((s) => (s.kind === 'civitai' ? [s.imageId] : []));
   const refusedIds = await csamRefused(user, ids);

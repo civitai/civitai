@@ -90,7 +90,7 @@ const REFUSAL: Record<LabRefusal, string> = {
   'links-disabled':
     'Links to images outside Civitai are turned off. Paste Civitai image links or ids.',
   'orchestrator-not-configured': 'The orchestrator is not configured for this app.',
-  'head-not-configured': 'No live V3 head is configured for this app.',
+  'head-not-configured': 'No live V3 head the Lab may show is configured for this app.',
   breaker: 'The Lab is stopped after a submit with an unknown outcome. An admin must reset it.',
   'moderator-hourly': `You can score at most ${V3_LAB_LIMITS.perModeratorPerHour} images an hour. Nothing was submitted.`,
   'global-daily': `The Lab's daily limit of ${V3_LAB_LIMITS.globalPerDay} images is reached. Nothing was submitted.`,
