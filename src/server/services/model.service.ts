@@ -1,4 +1,8 @@
 import type { withCuratedShowcases } from '~/server/services/version-showcase.service';
+import {
+  MINOR_FLAG_SNAPSHOT_KEY,
+  refuseWhileMinorRevertLive,
+} from '~/server/services/minor-revert-claim';
 import { queueLeftPrivateForKnights } from '~/server/services/knights/sources';
 import { deletePostRows } from '@civitai/db-queries/content-deletion';
 import { modelNotTakenDownWhere, modelNotWithheldSql } from '~/server/utils/model-withheld';
@@ -3205,7 +3209,7 @@ export type ModelMinorActivity =
   | 'setMinorTextScan'
   | 'rollbackMinorAutoHash';
 
-export const MINOR_FLAG_SNAPSHOT_KEY = 'minorFlagSnapshot';
+export { MINOR_FLAG_SNAPSHOT_KEY };
 
 // Flagging minor overwrites nsfw/sfwOnly/gallerySettings.level and propagates
 // `minor` to every image, keeping no record of what was there before — so without
@@ -3358,12 +3362,28 @@ export async function setModelMinor({
   const heldVerdict = await import('~/server/services/text-scan/actions/model-nsfw');
   const { before, data, result, snapshotError } = await dbWrite.$transaction(async (tx) => {
     const before = await lockFlagRow(tx, id);
+    if (minor && minorFlagSource(activity) === 'manual') await refuseWhileMinorRevertLive(tx, id);
 
     // Must run before the update below and before side effects propagate `minor`
     // to images, or the snapshot records post-flag state.
     const snapshotError = minor
       ? await captureMinorFlagSnapshot(tx, id, minorFlagSource(activity))
       : null;
+    // The setMinor audit lands after the commit, so a revert claim in between would not see it. Only
+    // an already-minor model keeps the automation's snapshot; any other set has just replaced it.
+    const kept = (before.meta as ModelMeta | null)?.[MINOR_FLAG_SNAPSHOT_KEY]?.source;
+    if (
+      minor &&
+      minorFlagSource(activity) === 'manual' &&
+      before.minor &&
+      (kept === 'auto' || kept === 'text-scan')
+    )
+      await tx.$executeRaw`
+        UPDATE "Model" m
+        SET meta = jsonb_set(m.meta, ARRAY[${MINOR_FLAG_SNAPSHOT_KEY}, 'manualSetAt'], to_jsonb(now()))
+        WHERE m.id = ${id}
+          AND m.meta->${MINOR_FLAG_SNAPSHOT_KEY}->>'source' IN ('auto', 'text-scan')
+      `;
 
     const prevLockedProperties = before.lockedProperties ?? [];
     const lockedProperties = minor

@@ -502,6 +502,52 @@ describe('a moderator revert of a minor flag', () => {
     expect(await row()).toMatchObject({ minor: false });
   });
 
+  it("🔴 refuses once a keep's ruling is stamped, before its confirm lands", async () => {
+    await seed({
+      snapshot: { ...mature, prevMinor: false },
+      meta: { textScanFlags: { minor: { appealUpheld: { at: '2020-01-02T00:00:00Z' } } } },
+    });
+
+    await expect(
+      revertMinorHashAutoFlag({ modelId: MODEL_ID, userId: MODERATOR_ID })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(await row()).toMatchObject({ minor: true });
+  });
+
+  it('🔴 refuses a keep that lands while a revert is writing, leaving no kept ruling', async () => {
+    await seed({ snapshot: { ...mature, prevMinor: false } });
+    // The stamp's own WHERE, run against the row as it stands.
+    mockStampAppeal.mockImplementationOnce(async ({ andWhere }: { andWhere?: Prisma.Sql }) => {
+      const where = andWhere ? Prisma.sql`AND ${andWhere}` : Prisma.empty;
+      const sql = Prisma.sql`SELECT 1 FROM "Model" m WHERE m.id = ${MODEL_ID} ${where}`;
+      return (await run(sql.strings as unknown as TemplateStringsArray, sql.values)).rows.length;
+    });
+    let kept: Promise<unknown> | undefined;
+    const unset = mockSetModelMinor.getMockImplementation()!;
+    mockSetModelMinor.mockImplementationOnce(async (args: { id: number }) => {
+      kept = ruleModelTextScanFlag({
+        modelId: MODEL_ID,
+        label: 'minor',
+        keep: true,
+        textHash: SCANNED_HASH,
+        userId: MODERATOR_ID,
+      }).then(
+        () => 'kept',
+        (e: { code?: string }) => e.code
+      );
+      await kept;
+      return unset(args);
+    });
+
+    expect(
+      await revertMinorHashAutoFlag({ modelId: MODEL_ID, userId: MODERATOR_ID })
+    ).toMatchObject({ rolledBack: 1 });
+    expect(await kept).toBe('BAD_REQUEST');
+    // The kept ruling never landed: the stamp's WHERE refused it.
+    expect(await mockStampAppeal.mock.results[0].value).toBe(0);
+    expect(await setMinorRows()).toBe(0);
+  });
+
   it('lets a moderator confirm right after a revert that failed to write', async () => {
     await seed({ snapshot: { ...mature, prevMinor: false } });
     mockSetModelMinor.mockRejectedValueOnce(new Error('write failed'));

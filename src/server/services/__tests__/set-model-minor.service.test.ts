@@ -171,10 +171,13 @@ function mockBefore(overrides: Partial<typeof baseModelRow> & { meta?: unknown }
 }
 
 const sqlOf = (call: unknown[]) => (call[0] as TemplateStringsArray).join('?');
-/** The fan-out's raw reads, without the row lock the setter takes first or the collection reindex's cover-index probe. */
+/** The fan-out's raw reads, without the row lock and revert-claim check the setter takes first or the collection reindex's cover-index probe. */
 const fanOutQueries = () =>
   mockDbWrite.$queryRaw.mock.calls.filter(
-    (call) => !sqlOf(call).includes('FOR NO KEY UPDATE') && !sqlOf(call).includes('pg_index')
+    (call) =>
+      !sqlOf(call).includes('FOR NO KEY UPDATE') &&
+      !sqlOf(call).includes('AS reverting') &&
+      !sqlOf(call).includes('pg_index')
   );
 
 function mockTracker() {
@@ -1585,6 +1588,51 @@ describe('setModelMinor — lift restore on a real row', () => {
 
   const flag = () => setModelMinor({ id: MODEL_ID, minor: true, userId: MODERATOR_ID });
   const lift = () => setModelMinor({ id: MODEL_ID, minor: false, userId: MODERATOR_ID });
+
+  // Mod Lead ruling on civitai/civitai#11857 r1: a moderator's manual minor set must not be undone
+  // by a revert, so it refuses while one holds the flag, the same as a confirm.
+  it.each([
+    ['🔴 refuses', 'now()', true],
+    ['still sets once the claim is stale', "now() - interval '1 hour'", false],
+  ])("a moderator's manual set during a revert claim %s", async (_, claimAt, refused) => {
+    await pg.query(
+      `UPDATE "Model" SET minor = true, "sfwOnly" = true, nsfw = false,
+         meta = jsonb_build_object('minorFlagSnapshot', jsonb_build_object(
+           'source', 'auto', 'at', now() - interval '1 day',
+           'revertClaim', jsonb_build_object('token', 't', 'at', ${claimAt})))
+       WHERE id = $1`,
+      [MODEL_ID]
+    );
+
+    if (refused) await expect(flag()).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    else await flag();
+
+    const audits = await pg.query(`SELECT 1 FROM "ModActivity" WHERE activity = 'setMinor'`);
+    expect(audits.rows).toHaveLength(refused ? 0 : 1);
+  });
+
+  it('🔴 a revert refuses a manual set that committed before its setMinor audit landed', async () => {
+    await pg.query(
+      `UPDATE "Model" SET minor = true, "sfwOnly" = true, nsfw = false,
+         meta = jsonb_build_object('minorFlagSnapshot', jsonb_build_object(
+           'source', 'auto', 'at', now() - interval '1 day'))
+       WHERE id = $1`,
+      [MODEL_ID]
+    );
+    mockTrackModActivity.mockImplementation(async () => undefined);
+    await flag();
+    // The revert reads outside the set's transaction, between its commit and its audit.
+    const db = client(pg);
+    mockDbWrite.$queryRaw.mockImplementation(db.$queryRaw as never);
+    mockDbWrite.$executeRaw.mockImplementation(db.$executeRaw as never);
+    const { minorRevertRefusal, claimMinorRevert } = await import(
+      '~/server/services/minor-hash.service'
+    );
+
+    expect(await minorRevertRefusal(MODEL_ID)).toBeDefined();
+    expect(await claimMinorRevert(MODEL_ID)).toBeUndefined();
+  });
+
   const restored = {
     minor: false,
     nsfw: true,

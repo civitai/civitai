@@ -17,6 +17,11 @@ import {
   setModelMinor,
 } from '~/server/services/model.service';
 import { trackModActivity } from '~/server/services/moderator.service';
+import {
+  liveRevertClaimPredicate,
+  refuseWhileMinorRevertLive,
+  REVERT_CLAIM_KEY,
+} from '~/server/services/minor-revert-claim';
 import { resolveEntityAppeal } from '~/server/services/report.service';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
@@ -685,13 +690,7 @@ export async function confirmMinorHashAutoFlag({
       AND m.meta ? ${MINOR_FLAG_SNAPSHOT_KEY}
       AND NOT ${liveRevertClaimPredicate}
   `;
-  if (!promoted) {
-    const [row] = await dbWrite.$queryRaw<{ reverting: boolean }[]>`
-      SELECT ${liveRevertClaimPredicate} AS reverting FROM "Model" m WHERE m.id = ${modelId}
-    `;
-    if (row?.reverting)
-      throw throwBadRequestError('This minor flag is being reverted. Reload and try again.');
-  }
+  if (!promoted) await refuseWhileMinorRevertLive(dbWrite, modelId);
 
   await trackModActivity(userId, {
     entityType: 'model',
@@ -769,8 +768,8 @@ export async function revertMinorHashAutoFlag({
   if (!skipRefusal) {
     const refusal = await minorRevertRefusal(modelId);
     if (refusal) return refuse(refusal);
-    // The check above can be overtaken by a confirm before any write lands, so the claim re-applies
-    // it in its own WHERE, and a confirm refuses while the claim stands.
+    // A confirm can land between this check and the first write, so the claim re-applies the check
+    // in its WHERE and confirms refuse while it is live.
     claim = await claimMinorRevert(modelId);
     if (!claim) {
       const since = await minorRevertRefusal(modelId);
@@ -843,19 +842,20 @@ async function revertClaimed({
   return report;
 }
 
-const REVERT_CLAIM_KEY = 'revertClaim';
-
-// Expires so a revert that died mid-write cannot block confirms on the model for good.
-const liveRevertClaimPredicate = Prisma.sql`
+// Human sign-off the setMinor audit row does not show yet: a text-scan keep stamps its ruling before
+// it confirms, and a manual set stamps manualSetAt in its transaction but audits after the commit.
+const affirmedSinceSnapshotPredicate = Prisma.sql`
   COALESCE(
-    (m.meta->${MINOR_FLAG_SNAPSHOT_KEY}->${REVERT_CLAIM_KEY}->>'at')::timestamptz
-      > now() - interval '5 minutes',
+    GREATEST(
+      (m.meta->${TEXT_SCAN_FLAGS_KEY}->'minor'->'appealUpheld'->>'at')::timestamptz,
+      (m.meta->${MINOR_FLAG_SNAPSHOT_KEY}->>'manualSetAt')::timestamptz
+    ) > (m.meta->${MINOR_FLAG_SNAPSHOT_KEY}->>'at')::timestamptz,
     false
   )
 `;
 
 /** The claim's token, or undefined when the flag is not one a revert may undo. */
-async function claimMinorRevert(modelId: number): Promise<string | undefined> {
+export async function claimMinorRevert(modelId: number): Promise<string | undefined> {
   const token = randomUUID();
   const claimed = await dbWrite.$executeRaw`
     UPDATE "Model" m
@@ -867,6 +867,7 @@ async function claimMinorRevert(modelId: number): Promise<string | undefined> {
     WHERE m.id = ${modelId}
       AND m.meta->${MINOR_FLAG_SNAPSHOT_KEY}->>'source' IN ('auto', 'text-scan')
       AND NOT ${humanConfirmedPredicate}
+      AND NOT ${affirmedSinceSnapshotPredicate}
   `;
   return claimed ? token : undefined;
 }
@@ -906,7 +907,7 @@ export async function moderatorSetMinorSinceTextScanFlag(modelId: number): Promi
 export async function minorRevertRefusal(modelId: number): Promise<string | undefined> {
   const [row] = await dbWrite.$queryRaw<{ source: string | null; humanSince: boolean }[]>`
     SELECT m.meta->${MINOR_FLAG_SNAPSHOT_KEY}->>'source' AS source,
-           ${humanConfirmedPredicate} AS "humanSince"
+           (${humanConfirmedPredicate} OR ${affirmedSinceSnapshotPredicate}) AS "humanSince"
     FROM "Model" m
     WHERE m.id = ${modelId}
   `;
@@ -914,7 +915,7 @@ export async function minorRevertRefusal(modelId: number): Promise<string | unde
   if (row.source !== 'auto' && row.source !== 'text-scan')
     return 'This minor flag was set by a moderator, not by automation, so it cannot be reverted. Unset it by hand.';
   if (row.humanSince)
-    return 'A moderator has set or confirmed this minor flag since it was applied, so it cannot be reverted. Unset it by hand.';
+    return 'A moderator has set, confirmed or kept this minor flag since it was applied, so it cannot be reverted. Unset it by hand.';
 }
 
 export type MinorFlagAppealRow = {
