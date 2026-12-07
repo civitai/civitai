@@ -274,7 +274,7 @@ async function writeBoard(key: string, members: { score: number; value: string }
 }
 
 /** The top-10 boards list only opted-in players; `treesShipped`, the goal and the rungs count everyone. */
-async function writeBoards(rows: BoardRow[], treesShipped: number) {
+async function writeBoards(rows: BoardRow[], treesShipped: number, preview: boolean) {
   const keys = boardKeys();
   const listed = rows.filter((row) => row.optedIn);
   await writeBoard(
@@ -287,9 +287,21 @@ async function writeBoards(rows: BoardRow[], treesShipped: number) {
       .filter((row) => row.trees > 0)
       .map((row) => ({ score: row.trees, value: String(row.userId) }))
   );
-  await redis.set(keys.goal, JSON.stringify({ treesShipped, updatedAt: new Date() }), {
+  await redis.set(keys.goal, JSON.stringify({ treesShipped, updatedAt: new Date(), preview }), {
     EX: BOARD_TTL_S,
   });
+}
+
+/**
+ * The goal record the job writes beside the boards, or null. `stale` once the start has passed on
+ * a run the preview wrote: until the job's first run after the start, every board still holds
+ * tester play, so the boards, roster, ranks and goal read as not yet written.
+ */
+async function readGoalRecord(now = new Date()) {
+  const raw = await redis.get(boardKeys().goal);
+  if (!raw) return null;
+  const goal = JSON.parse(raw) as { treesShipped: number; updatedAt: string; preview?: boolean };
+  return { ...goal, stale: !!goal.preview && !isTreeFarmPreview(now) };
 }
 
 /**
@@ -528,7 +540,7 @@ export async function refreshTreeFarmBoards(now = new Date(), gates = treeFarmGa
   const started = Date.now();
   const preview = isTreeFarmPreview(now);
   const { treesShipped, rows } = await readCounts(preview);
-  await writeBoards(rows, treesShipped);
+  await writeBoards(rows, treesShipped, preview);
   const owned = await readOwnedRows().catch((e) => {
     logToAxiom({ type: 'error', name: 'tree-farm-owned-board', error: safeError(e) });
     return null;
@@ -572,9 +584,10 @@ export async function getTreeFarmLeaderboard({
     async () => {
       const [entries, goal] = await Promise.all([
         redis.zRangeWithScores(key, 0, take - 1, { REV: true }),
-        redis.get(boardKeys().goal),
+        readGoalRecord(),
       ]);
-      return { entries, updatedAt: goal ? new Date(JSON.parse(goal).updatedAt) : null };
+      if (goal?.stale) return { entries: [], updatedAt: null };
+      return { entries, updatedAt: goal ? new Date(goal.updatedAt) : null };
     },
     { onDegraded }
   );
@@ -646,8 +659,16 @@ export async function getTreeFarmRoster({
       const [entries, total, goal] = await Promise.all([
         redis.zRangeWithScores(keys[sort], cursor, cursor + take - 1, { REV: true }),
         redis.zCard(keys[sort]),
-        redis.get(boardKeys().goal),
+        readGoalRecord(),
       ]);
+      if (goal?.stale)
+        return {
+          entries: [],
+          total: 0,
+          above: 0,
+          stats: ROSTER_STATS.map(() => [] as (number | null)[]),
+          updatedAt: null,
+        };
       const members = entries.map((entry) => entry.value);
       const [above, ...stats] = await Promise.all([
         entries.length ? redis.zCount(keys[sort], `(${entries[0].score}`, '+inf') : 0,
@@ -660,7 +681,7 @@ export async function getTreeFarmRoster({
         total,
         above,
         stats,
-        updatedAt: goal ? (new Date(JSON.parse(goal).updatedAt) as Date | null) : null,
+        updatedAt: goal ? (new Date(goal.updatedAt) as Date | null) : null,
       };
     },
     { onDegraded }
@@ -851,6 +872,7 @@ export async function getMyTreeFarmRanks(userId: number) {
     },
     async () => {
       if (!(await listedOnRoster([userId])).has(userId)) return { ornaments: none, trees: none };
+      if ((await readGoalRecord())?.stale) return { ornaments: none, trees: none };
       const [ornaments, trees] = await Promise.all([
         myRank(keys.ornaments, userId),
         myRank(keys.trees, userId),
@@ -866,8 +888,8 @@ export async function getTreeFarmGoal({ onDegraded }: Degraded = {}) {
     'tree-farm-goal-read',
     null,
     async () => {
-      const goal = await redis.get(boardKeys().goal);
-      return goal ? (JSON.parse(goal).treesShipped as number) : null;
+      const goal = await readGoalRecord();
+      return goal && !goal.stale ? goal.treesShipped : null;
     },
     { onDegraded }
   );

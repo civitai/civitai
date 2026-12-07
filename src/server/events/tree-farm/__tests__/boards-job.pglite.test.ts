@@ -8,6 +8,7 @@ import {
   getMyTreeFarmRanks,
   getTreeFarmLeaderboard,
   getOwnedOrnaments,
+  getTreeFarmGoal,
   getTreeFarmRoster,
   getMyTreeFarmRosterOptIn,
   setTreeFarmRosterOptIn,
@@ -280,6 +281,27 @@ describe('refreshTreeFarmBoards gates', () => {
     it('counts from the start once it passes, leaving preview play out', async () => {
       const result = await refreshTreeFarmBoards(AFTER_START, gates(false));
       expect(result).toMatchObject({ treesShipped: 0, players: 0 });
+    });
+
+    // The event lead's call: tester names never show on the public board at launch, even before
+    // the job's first run after the start rewrites the boards.
+    it('reads what the preview wrote as empty once the start passes', async () => {
+      await refreshTreeFarmBoards(PREVIEW, gates(false));
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime(PREVIEW);
+        expect(await boardCounts()).toEqual(WRITTEN);
+        vi.setSystemTime(AFTER_START);
+        expect(await boardCounts()).toEqual({ ornaments: [], trees: [] });
+        expect(await getMyTreeFarmRanks(1)).toEqual({
+          ornaments: { rank: null, count: 0 },
+          trees: { rank: null, count: 0 },
+        });
+        expect((await getTreeFarmRoster({ sort: 'ornaments', viewerId: 1 })).items).toEqual([]);
+        expect((await getTreeFarmGoal()).treesShipped).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
