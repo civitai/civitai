@@ -22,8 +22,11 @@ export type TreeFarmHungPush = {
   placement: PlacedSticker;
 };
 
-/** Trees shipped off the line or staged onto it: the line's set of trees changed. */
-export type TreeFarmLinePush = { event: string };
+/**
+ * Trees shipped off the line or staged onto it: the line's set of trees changed. `treesShipped` is
+ * the count after it; null when the server could not read it, or from a server that predates it.
+ */
+export type TreeFarmLinePush = { event: string; treesShipped: number | null };
 
 const isId = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0;
 
@@ -50,5 +53,6 @@ export function readHungPush(raw: unknown, event: string): TreeFarmHungPush | nu
 /** A line push for this event, or null for anything else. */
 export function readLinePush(raw: unknown, event: string): TreeFarmLinePush | null {
   const push = (raw ?? {}) as Partial<TreeFarmLinePush>;
-  return push.event === event ? { event } : null;
+  if (push.event !== event) return null;
+  return { event, treesShipped: isId(push.treesShipped) ? push.treesShipped : null };
 }

@@ -24,7 +24,7 @@ export const lineTopicId = async (launched: () => Promise<boolean> = isTreeFarmL
   (await launched()) ? LIVE_LINE_TOPIC_ID : previewTopicId(EVENT, 'tree-farm:line');
 
 // One send per change, never awaited by the caller: a slow or down signals service costs the hang
-// nothing, and a dropped push is caught up by the line's poll.
+// nothing. The line's backstop poll catches up a dropped push.
 function send(target: SignalMessages, data: TreeFarmHungPush | TreeFarmLinePush) {
   // previewTopicId throws without a server secret: no preview push, never a failed hang.
   void lineTopicId()
@@ -62,5 +62,6 @@ export function hungPush(hang: {
 export const sendOrnamentHung = (hang: Parameters<typeof hungPush>[0]) =>
   send(SignalMessages.TreeFarmHung, hungPush(hang));
 
-/** The line's set of trees changed: viewers re-read it. */
-export const sendLineChanged = () => send(SignalMessages.TreeFarmLine, { event: EVENT });
+/** The line's set of trees changed: viewers take the count and re-read the line. */
+export const sendLineChanged = (treesShipped: number | null) =>
+  send(SignalMessages.TreeFarmLine, { event: EVENT, treesShipped });

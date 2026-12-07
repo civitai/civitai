@@ -17,7 +17,7 @@ import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import { keptOffPlacementIds } from '~/server/services/sticker-placement.service';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { inlineSqlValues } from '~/server/utils/sql-inline';
-import { isTreeFarmLaunched } from './live';
+import { isTreeFarmLaunched, sendLineChanged } from './live';
 import { stickerOrnamentSql } from './ornament-row';
 import { SHOWCASE_SETTING } from '~/server/events/showcase-hat';
 import { getWithheldCosmeticIds } from '~/server/services/creator-shop-withheld';
@@ -532,7 +532,11 @@ const treeFarmGates = {
 };
 
 /** Opening rungs needs treeFarm2026 fully on: a no-user Flipt evaluation never matches the tester segment. */
-export async function refreshTreeFarmBoards(now = new Date(), gates = treeFarmGates) {
+export async function refreshTreeFarmBoards(
+  now = new Date(),
+  gates = treeFarmGates,
+  send: typeof sendLineChanged = sendLineChanged
+) {
   if (now < TREE_FARM_2026_PREVIEW_FROM || now >= TREE_FARM_CLAIM_END)
     return { skipped: 'outside window' };
   if (!(await gates.machineryOn())) return { skipped: 'machinery off' };
@@ -550,6 +554,8 @@ export async function refreshTreeFarmBoards(now = new Date(), gates = treeFarmGa
   // Never on a preview count: a rung makes cosmetics claimable, and the preview reset cannot un-claim them.
   const opened =
     !preview && (await gates.launched()) ? await openReachedRungs(treesShipped, now) : [];
+  // Live viewers do not poll the goal: tell them to re-read it, now that the rung is claimable.
+  if (opened.length) send(treesShipped);
   const owners = owned?.length ?? null;
   const ms = Date.now() - started;
   if (ms > 30_000) logToAxiom({ type: 'warning', name: 'tree-farm-boards-slow', payload: { ms } });

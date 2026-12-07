@@ -320,12 +320,16 @@ describe('refreshTreeFarmBoards gates', () => {
     expect(await boardCounts()).toEqual(WRITTEN);
   });
 
-  it('opens a reached rung once the flag is public, and only once', async () => {
-    expect(await refreshTreeFarmBoards(AFTER_START, gates(true))).toMatchObject({
-      opened: [FIRST_RUNG_ID],
-    });
+  // Live viewers do not poll the goal, so the push is how they see the rung become claimable.
+  it('opens a reached rung once the flag is public, and only once, telling live viewers', async () => {
+    const send = vi.fn();
+    const first = await refreshTreeFarmBoards(AFTER_START, gates(true), send);
+    expect(first).toMatchObject({ opened: [FIRST_RUNG_ID] });
     expect(await firstRungStart()).not.toBeNull();
-    expect(await refreshTreeFarmBoards(AFTER_START, gates(true))).toMatchObject({ opened: [] });
+    expect(await refreshTreeFarmBoards(AFTER_START, gates(true), send)).toMatchObject({
+      opened: [],
+    });
+    expect(send.mock.calls).toEqual([[first.treesShipped]]);
   });
 });
 

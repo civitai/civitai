@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   applyHungPush,
   applyHungToLine,
+  applyShippedCount,
   refreshAfterLinePush,
 } from '~/components/Events/TreeFarm/tree-farm-live';
 import { trpc } from '~/utils/trpc';
@@ -182,10 +183,45 @@ describe('refreshAfterLinePush', () => {
     ]);
   });
 
+  it('re-reads the goal and the viewer’s milestones, since a ship can open a rung', () => {
+    const client = new QueryClient();
+    const goalKey = [...getQueryKey(trpc.treeFarm.getGoal), { type: 'query' }];
+    const milestonesKey = [...getQueryKey(trpc.treeFarm.getMyMilestones), { type: 'query' }];
+    client.setQueryData(goalKey, { treesShipped: 0 });
+    client.setQueryData(milestonesKey, []);
+    refreshAfterLinePush(client);
+    expect([stale(client, goalKey), stale(client, milestonesKey)]).toEqual([true, true]);
+  });
+
   it('re-reads the collection id before the first ship has made one', () => {
     const client = new QueryClient();
     client.setQueryData(shippedKey, { collectionId: null });
     refreshAfterLinePush(client);
     expect(stale(client, shippedKey)).toBe(true);
+  });
+});
+
+describe('applyShippedCount', () => {
+  const lineKey = (browsingLevel: number) => [
+    ...getQueryKey(trpc.treeFarm.getLine),
+    { input: { browsingLevel }, type: 'query' },
+  ];
+  const count = (client: QueryClient, key: unknown[]) =>
+    client.getQueryData<{ treesShipped: number }>(key)?.treesShipped;
+
+  it('puts the pushed count on every cached line', () => {
+    const client = new QueryClient();
+    client.setQueryData(lineKey(1), { ...line(), treesShipped: 40 });
+    client.setQueryData(lineKey(31), { ...line(), treesShipped: 40 });
+    applyShippedCount(client, 41);
+    expect([count(client, lineKey(1)), count(client, lineKey(31))]).toEqual([41, 41]);
+  });
+
+  // Pushes can arrive out of order, and a re-read can land before an older push.
+  it('never lowers a count a fresher read has', () => {
+    const client = new QueryClient();
+    client.setQueryData(lineKey(1), { ...line(), treesShipped: 45 });
+    applyShippedCount(client, 41);
+    expect(count(client, lineKey(1))).toBe(45);
   });
 });

@@ -26,6 +26,7 @@ import type {
   TreeFarmMyRanks,
 } from './tree-farm.types';
 import { TREE_FARM_EVENT } from './tree-farm.types';
+import { useTreeFarmLineIsLive } from './tree-farm-live';
 
 /** Read/play access for the viewer; both false until the query resolves. */
 export function useTreeFarmAccess({ enabled = true } = {}) {
@@ -49,7 +50,13 @@ const EMPTY_LINE: TreeFarmLine = {
 };
 export function useTreeFarmLine() {
   const browsingLevel = useBrowsingLevelDebounced();
-  const query = trpc.treeFarm.getLine.useQuery({ browsingLevel }, { refetchInterval: 15_000 });
+  // Live, the poll is only a backstop: pushes are fire-and-forget, and pulling a tree for
+  // moderation sends none.
+  const live = useTreeFarmLineIsLive();
+  const query = trpc.treeFarm.getLine.useQuery(
+    { browsingLevel },
+    { refetchInterval: live ? 60_000 : 15_000 }
+  );
   return {
     data: query.data ?? EMPTY_LINE,
     isLoading: query.isLoading,
@@ -62,10 +69,14 @@ const EMPTY_GOAL: TreeFarmGoal = {
   lockedMilestones: [],
 };
 export function useTreeFarmGoal() {
-  const query = trpc.treeFarm.getGoal.useQuery(undefined, { refetchInterval: 60_000 });
+  // Live, a line push re-reads it: one is sent on each ship and when the job opens a rung.
+  const live = useTreeFarmLineIsLive();
+  const query = trpc.treeFarm.getGoal.useQuery(undefined, {
+    refetchInterval: live ? false : 60_000,
+  });
   const { data: line } = useTreeFarmLine();
   const goal = query.data ?? EMPTY_GOAL;
-  // The goal's count is rebuilt by a job every 2 minutes; the line re-reads on every ship.
+  // The goal's count is rebuilt by a job every 2 minutes; the line's is pushed on every ship.
   const treesShipped = Math.max(goal.treesShipped, line.treesShipped);
   return {
     data: treesShipped === goal.treesShipped ? goal : { ...goal, treesShipped },

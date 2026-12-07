@@ -57,11 +57,22 @@ describe('the hung push', () => {
 });
 
 describe('the line push', () => {
-  it('is read for this event only', () => {
-    expect(readLinePush({ event: TREE_FARM_2026_EVENT }, TREE_FARM_2026_EVENT)).toEqual({
-      event: TREE_FARM_2026_EVENT,
-    });
-    expect(readLinePush({ event: 'other' }, TREE_FARM_2026_EVENT)).toBeNull();
+  it('is read for this event only, with the shipped count it carries', () => {
+    expect(
+      readLinePush({ event: TREE_FARM_2026_EVENT, treesShipped: 42 }, TREE_FARM_2026_EVENT)
+    ).toEqual({ event: TREE_FARM_2026_EVENT, treesShipped: 42 });
+    expect(readLinePush({ event: 'other', treesShipped: 42 }, TREE_FARM_2026_EVENT)).toBeNull();
+  });
+
+  // A push from a server that predates the count, or a bad one, still triggers the re-read.
+  it('reads a missing or malformed count as none', () => {
+    for (const treesShipped of [undefined, null, -1, 1.5, '42'])
+      expect(
+        readLinePush({ event: TREE_FARM_2026_EVENT, treesShipped }, TREE_FARM_2026_EVENT)
+      ).toEqual({
+        event: TREE_FARM_2026_EVENT,
+        treesShipped: null,
+      });
   });
 });
 

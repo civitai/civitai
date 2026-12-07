@@ -613,19 +613,27 @@ async function readLine() {
     WHERE t.event = ${EVENT} AND t.status IN ('line', 'full')
     ORDER BY t.slot
   `;
-  // The goal's count, live: the page shows the larger of this and the job's.
+  const treesShipped = await readTreesShipped();
+  // A tree pulled for moderation since the job last ran is left off rather than shown.
+  const passing = await Promise.all(trees.map((t) => treeImagePasses(t.imageId)));
+  return { trees: trees.filter((_, i) => passing[i]), treesShipped };
+}
+
+/** The goal's count, live: the page shows the larger of this and the job's. */
+async function readTreesShipped() {
   const [shipped] = await dbWrite.$queryRaw<{ shipped: number }[]>(
     treesShippedSql(isTreeFarmPreview(new Date()))
   );
-  // A tree pulled for moderation since the job last ran is left off rather than shown.
-  const passing = await Promise.all(trees.map((t) => treeImagePasses(t.imageId)));
-  return { trees: trees.filter((_, i) => passing[i]), treesShipped: shipped?.shipped ?? 0 };
+  return shipped?.shipped ?? 0;
 }
 
-/** After the line's set of trees changes: the shared read is dropped and viewers are told to re-read. */
+/**
+ * After the line's set of trees changes: the shared read is dropped, and viewers get the new count in
+ * the push and re-read the trees.
+ */
 export async function bustLineCache() {
   await bustFetchThroughCache(LINE_CACHE_KEY).catch(() => null);
-  sendLineChanged();
+  sendLineChanged(await readTreesShipped().catch(() => null));
 }
 
 async function liveLineTopic() {
