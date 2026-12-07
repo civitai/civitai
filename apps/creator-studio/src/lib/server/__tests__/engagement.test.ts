@@ -60,15 +60,22 @@ vi.mock('$lib/server/clickhouse', () => ({
     async $query(sql: string) {
       holder.ch.queries.push(sql);
       if (holder.ch.fail) throw new Error('clickhouse down');
+      // The day column comes back under whatever the SELECT aliases toString(day) as.
+      const alias = sql.match(/toString\(day\) AS (\w+)/)?.[1] ?? 'day';
       if (sql.includes('model_hot_rank_runs')) {
         const days = [...holder.ch.days].sort();
-        if (/ORDER BY day DESC/.test(sql)) days.reverse();
+        if (new RegExp(`ORDER BY ${alias} DESC`).test(sql)) days.reverse();
         const limit = Number(sql.match(/LIMIT (\d+)/)?.[1] ?? days.length);
-        return days.slice(0, limit).map((day) => ({ day }));
+        return days.slice(0, limit).map((day) => ({ [alias]: day }));
       }
+      // As in ClickHouse (checked on 26.12, both analyzers): an alias named `day` is substituted into
+      // WHERE, so `day IN (toDate(...))` compares strings to dates and matches nothing.
+      if (alias === 'day' && /WHERE day IN/.test(sql)) return [];
       const wantDays = [...sql.matchAll(/toDate\('([\d-]+)'\)/g)].map((m) => m[1]);
       const wantIds = (sql.match(/modelId IN \(([^)]*)\)/)?.[1] ?? '').split(',').map(Number);
-      return holder.ch.ranks.filter((r) => wantDays.includes(r.day) && wantIds.includes(r.modelId));
+      return holder.ch.ranks
+        .filter((r) => wantDays.includes(r.day) && wantIds.includes(r.modelId))
+        .map(({ day, ...r }) => ({ ...r, [alias]: day }));
     },
   }),
 }));
