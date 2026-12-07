@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { error, type RequestEvent } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
+import { logAxiomError } from './axiom';
 
 // WEBHOOK ENDPOINTS — the spoke's equivalent of the main app's WebhookEndpoint
 // (src/server/utils/endpoint-helpers.ts). Wrap any `/api/*` handler to make it callable by a service
@@ -19,8 +20,9 @@ import { env } from '$env/dynamic/private';
 // There is NO USER behind the token. `locals.user` is deliberately never populated here, so anything
 // reached this way cannot attribute a write — which is what keeps `human_judgement` human-only.
 //
-// THREE CREDENTIALS ARE ACCEPTED INBOUND: MOD_INBOUND_TOKEN (general), MOD_CASES_TOKEN (case actions
-// only, below) and KNIGHTS_TAG_REVIEW_TOKEN (Knights' tag write-back only). MOD_INBOUND_TOKEN is
+// FOUR CREDENTIALS ARE ACCEPTED INBOUND: MOD_INBOUND_TOKEN (general), MOD_CASES_TOKEN (case actions
+// only, below), KNIGHTS_TAG_REVIEW_TOKEN (Knights' tag write-back only) and MOD_CASES_READ_TOKEN (the
+// case feed only). MOD_INBOUND_TOKEN is
 // inbound-only — this app never presents it outbound — which is what lets a service that only calls IN
 // hold something narrower than the shared token it used to need. KNIGHTS_TAG_REVIEW_TOKEN is a candidate
 // only on the exact path in `CREDENTIAL_SCOPE`, compared for equality, never as a prefix; on any other
@@ -63,12 +65,16 @@ import { env } from '$env/dynamic/private';
 export const SEND_A_TOKEN =
   'Send a valid service token as `?token=` or `Authorization: Bearer <token>`.';
 
+function bearerToken(request: Request): Buffer {
+  const header = (request.headers.get('authorization') ?? '').trim();
+  const scheme = header.slice(0, 7).toLowerCase();
+  return Buffer.from(scheme === 'bearer ' ? header.slice(7).trim() : '');
+}
+
 function presentedToken(event: { url: URL; request: Request }): Buffer {
   const query = event.url.searchParams.get('token');
   if (query) return Buffer.from(query.trim());
-  const header = (event.request.headers.get('authorization') ?? '').trim();
-  const scheme = header.slice(0, 7).toLowerCase();
-  return Buffer.from(scheme === 'bearer ' ? header.slice(7).trim() : '');
+  return bearerToken(event.request);
 }
 
 /**
@@ -87,6 +93,7 @@ export const ACCEPTED_CREDENTIALS = [
   'MOD_INBOUND_TOKEN',
   'MOD_CASES_TOKEN',
   'KNIGHTS_TAG_REVIEW_TOKEN',
+  'MOD_CASES_READ_TOKEN',
 ] as const;
 
 export type AcceptedCredential = (typeof ACCEPTED_CREDENTIALS)[number];
@@ -99,7 +106,11 @@ export const CREDENTIAL_SCOPE: Record<AcceptedCredential, string | null> = {
   MOD_INBOUND_TOKEN: null,
   MOD_CASES_TOKEN: null,
   KNIGHTS_TAG_REVIEW_TOKEN: '/api/mod/image-tag-moderate',
+  // Bearer only; a request on this path carrying `?token=` as well is refused.
+  MOD_CASES_READ_TOKEN: '/api/cases/feed',
 };
+
+const BEARER_ONLY: ReadonlySet<AcceptedCredential> = new Set(['MOD_CASES_READ_TOKEN']);
 
 /** One accepted credential: the class that identifies it, and the bytes to compare against. */
 type AcceptedToken = { credential: AcceptedCredential; secret: Buffer };
@@ -126,13 +137,22 @@ function acceptedTokens(path: string): AcceptedToken[] {
     MOD_INBOUND_TOKEN: env.MOD_INBOUND_TOKEN,
     MOD_CASES_TOKEN: env.MOD_CASES_TOKEN,
     KNIGHTS_TAG_REVIEW_TOKEN: env.KNIGHTS_TAG_REVIEW_TOKEN,
+    MOD_CASES_READ_TOKEN: env.MOD_CASES_READ_TOKEN,
   };
+  const valueOf = (credential: AcceptedCredential) => (values[credential] ?? '').trim();
   return inScope(path)
-    .map((credential) => ({
-      credential,
-      value: (values[credential] ?? '').trim(),
-    }))
+    .map((credential) => ({ credential, value: valueOf(credential) }))
     .filter(({ value }) => value.length > 0)
+    .filter(({ credential, value }) => {
+      if (!BEARER_ONLY.has(credential)) return true;
+      const shared = ACCEPTED_CREDENTIALS.filter((c) => c !== credential && valueOf(c) === value);
+      if (shared.length === 0) return true;
+      void logAxiomError(new Error(`${credential} shares its value with ${shared.join(', ')}`), {
+        event: 'webhook credential unconfigured',
+        credential,
+      });
+      return false;
+    })
     .map(({ credential, value }) => ({ credential, secret: Buffer.from(value) }));
 }
 
@@ -183,7 +203,15 @@ export function authenticateWebhookToken(event: { url: URL; request: Request }):
     };
   }
 
+  if (
+    inScope(event.url.pathname).some((c) => BEARER_ONLY.has(c)) &&
+    event.url.searchParams.has('token') &&
+    event.request.headers.has('authorization')
+  )
+    return { kind: 'refused', response: Response.json({ message: SEND_A_TOKEN }, { status: 401 }) };
+
   const provided = presentedToken(event);
+  const bearer = bearerToken(event.request);
   // Every candidate is compared with no early exit on a match, so WHICH credential matched is not
   // revealed by how long the comparison takes. (It does not hide how many candidates share the
   // presented token's LENGTH — that is not a property being claimed here.) Length is checked first
@@ -197,9 +225,14 @@ export function authenticateWebhookToken(event: { url: URL; request: Request }):
   // attributes to the LAST class, MOD_CASES_TOKEN. One shared value is indistinguishable on the wire,
   // and resolving it to the narrower scope fails closed (the general endpoints then refuse it).
   let matched: AcceptedCredential | null = null;
-  for (const candidate of accepted)
-    if (provided.length === candidate.secret.length && timingSafeEqual(provided, candidate.secret))
+  for (const candidate of accepted) {
+    const presented = BEARER_ONLY.has(candidate.credential) ? bearer : provided;
+    if (
+      presented.length === candidate.secret.length &&
+      timingSafeEqual(presented, candidate.secret)
+    )
       matched = candidate.credential;
+  }
 
   if (matched === null)
     return { kind: 'refused', response: Response.json({ message: SEND_A_TOKEN }, { status: 401 }) };

@@ -28,7 +28,10 @@ import type { EndpointDoc } from './api-guard';
 // There is no separate guard to remember: defining an endpoint is what authenticates it.
 
 /** Set by the builder, never by the author — the catalog reports how an endpoint authenticates. */
-export type EndpointAuth = { kind: 'webhook' } | { kind: 'session'; page: string };
+export type EndpointAuth =
+  | { kind: 'webhook' }
+  | { kind: 'cases-read' }
+  | { kind: 'session'; page: string };
 
 export type EndpointSpec = {
   auth: EndpointAuth;
@@ -106,6 +109,16 @@ export function defineWebhookEndpoint<S extends z.ZodType, E extends RequestEven
 ) {
   return build(def, { kind: 'webhook' }, (event) => {
     if (event.locals.tokenClient !== 'webhook') error(401, SEND_A_TOKEN);
+  });
+}
+
+/** The case feed's read credential, GET only. No user. */
+export function defineCasesReadEndpoint<S extends z.ZodType, E extends RequestEvent>(
+  def: Definition<S, E>
+) {
+  return build(def, { kind: 'cases-read' }, (event) => {
+    if (event.locals.tokenClient !== 'cases-read' || event.request.method !== 'GET')
+      error(401, SEND_A_TOKEN);
   });
 }
 

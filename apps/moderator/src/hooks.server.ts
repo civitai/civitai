@@ -13,6 +13,7 @@ import { movedViewTarget } from '$lib/moved-pages';
 import { loadPageAccessGrants } from '$lib/server/page-access';
 import { authenticateWebhookToken, type AcceptedCredential } from '$lib/server/webhook-endpoint';
 import { logAxiomError, logToAxiom } from '$lib/server/axiom';
+import { callerLabel, getActorMeta } from '$lib/server/request-meta';
 import { registerEmailSendRecorder } from '$lib/server/emails/send-recorder';
 import { registerEmailLinkTracker } from '$lib/server/emails/link-tracker';
 import {
@@ -147,6 +148,10 @@ function logCredentialAttribution(
       path: event.url.pathname,
       method: event.request.method,
       userAgent: event.request.headers.get('user-agent'),
+      payload:
+        credential === 'MOD_CASES_READ_TOKEN'
+          ? { ip: getActorMeta(event).ip, caller: callerLabel(event.request) }
+          : undefined,
     });
   } catch {
     /* see above: a logging fault must not surface as a failed moderation call */
@@ -192,7 +197,12 @@ export const handle: Handle = async ({ event, resolve }) => {
       logCredentialAttribution(event, token.credential);
       // 'cases' is a distinct value so the existing wrappers don't admit it; only /api/mod/[action]
       // does, and only for case actions.
-      event.locals.tokenClient = token.credential === 'MOD_CASES_TOKEN' ? 'cases' : 'webhook';
+      event.locals.tokenClient =
+        token.credential === 'MOD_CASES_TOKEN'
+          ? 'cases'
+          : token.credential === 'MOD_CASES_READ_TOKEN'
+          ? 'cases-read'
+          : 'webhook';
       event.locals.grants = {};
       return resolve(event);
     }
