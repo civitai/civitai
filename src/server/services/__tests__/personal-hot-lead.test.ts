@@ -226,7 +226,7 @@ describe('pickPersonalLead parity with feed-go', () => {
 
 describe('getPersonalLeadModelIds', () => {
   const args = { userId: VIEWER, browsingLevel: PG, firstPage: true };
-  const lead = { ids: [10], stakeArm: 1, creatorArm: 0 };
+  const lead = { ids: [10], stakeArm: 1, creatorArm: 0, followsTimedOut: false };
   const packedGet = redisMock.redis.packed.get;
   const packedSet = redisMock.redis.packed.set;
   beforeEach(() => {
