@@ -1203,6 +1203,9 @@ func run(log *slog.Logger) error {
 				IDAnswerLagFlagged: mc.IDAnswerLagFlagged,
 				// FEED_GO_V1_MODELS_ID_ANSWER_ROWS_DROPPED: a dropped statement row's 404 (off: `rows-dropped`).
 				IDAnswerRowsDropped: mc.IDAnswerRowsDropped,
+				// FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT: a rules drift on a hand-back-off route
+				// answered with every Training Data file left out (off: `v1-models-training-data-drift`).
+				TrainingDataDriftOmit: mc.TrainingDataDriftOmit,
 				// FEED_GO_V1_MODELS_SERVE_OWN_USERNAME: a viewer's own username filter.
 				ServeOwnUsername: mc.ServeOwnUsername,
 				// FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT: a favorites list sorted Recently Added.
@@ -1819,6 +1822,7 @@ func run(log *slog.Logger) error {
 	log.Info("public /api/v1/models", "FEED_GO_SERVE_V1_MODELS", mc.Serve, "mounted", srv.V1Fallback != nil,
 		"FEED_GO_V1_BEARER_AUTH", mc.BearerAuth, "FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", mc.AnswerNotFound,
 		"FEED_GO_V1_MODELS_ID_ANSWER_ROWS_DROPPED", mc.IDAnswerRowsDropped,
+		"FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT", mc.TrainingDataDriftOmit,
 		"FEED_GO_V1_MODELS_SERVE_ORIGIN", mc.ServeOrigin, "FEED_GO_V1_MODELS_SERVE_CREDENTIAL", mc.ServeCredential,
 		"FEED_GO_V1_MODELS_ID_SERVE_OTHER_METHODS", mc.IDServeOtherMethods, "FEED_GO_V1_MODELS_ID_SERVE_ORIGIN_PREFLIGHT", mc.IDServeOriginPreflight,
 		"FEED_GO_V1_MODELS_SERVE_SESSION_ANON", mc.ServeSessionAnon,

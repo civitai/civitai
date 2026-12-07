@@ -4328,6 +4328,7 @@ The public model API: `src/pages/api/v1/models/index.ts` (a `MixedAuthEndpoint`)
 | `FEED_GO_V1_MODELS_ID_ANSWER_ID` (feed-go only, default off; `[id]` only) | the `[id]` handler's `z.coerce.number().int().gt(0).lte(2147483647)` over the path segment and its 400 (`{ error: z.prettifyError(err) }`, before it sets `private, no-store`: PublicEndpoint's Cache-Control) | read as the schema reads it (`v1models.ParseIDAnswered`): an integer in 1 .. INT4_MAX in any spelling Number() takes is served, a refused segment is answered with zod's own text, byte for byte (fixed answer `v1-models-id-invalid`: NaN, ±Infinity, a fraction, below 1, above INT4_MAX, past Number.MAX_SAFE_INTEGER either way); a non-ASCII segment and one ParseFloat cannot read are handed back as `v1-models-id-unread` |
 | `FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED` (feed-go only, default off; `[id]` only; needs `FEED_GO_V1_MODELS_ANSWER_NOT_FOUND`) | the `[id]` handler's model statement reads the replica whatever the model's lag flag (`lag-helper:model:<id>`) says, so an id it finds no row for is its 404 even while the flag is set | answered with the same 404 instead of handed back (`v1-models-not-found`, logged detail `lag-flagged`; operator decision 2026-12-02, "Go answers 404 too"). Both services read a replica, so for a moment after a write they may disagree; a flag this service cannot read (`lag-unread`) is still handed back |
 | `FEED_GO_V1_MODELS_ID_ANSWER_ROWS_DROPPED` (feed-go only, default off; `[id]` only; needs `FEED_GO_V1_MODELS_ANSWER_NOT_FOUND`) | the deleted `[id]` handler answered every empty `getModelsWithVersions` with its 404 (`items.length === 0`), a statement row the transform then drops included: no model data (`if (!data) return null`), or no version left after `isCardVisibleVersion` (none Published, or only mature ones on a base model restricted for models) | answered with the same 404 instead of handed back (`v1-models-not-found`, logged detail `rows-dropped`). Node's own answer for such a row is the golden `detail-not-found-no-published-version` (body and status, recorded from the handler before its deletion; its header case was added after, from the same wrapper path). It reads nothing new: the drop is decided by the caches Node read, the data-cache miss already gated by the model's lag flag as Node's lookup is |
+| `FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT` (feed-go only, default off; both model routes, a public request on a hand-back-off route only) | the Training Data listing, which feed-go answers only while the Node app's published rule set is exactly this build's (`v1-models-training-data-drift`, §16.8); on a hand-back-off route (`FEED_GO_HANDBACK_OFF`, or a request carrying `X-Feed-Go-No-Handback`) that fallback is the hand-back-off 503 (§20) | a body with a Training Data candidate while nothing vouches for this build's rules is answered with every Training Data file left out (by no rule, nothing read: Node's own fail-closed `none`, `file.type !== 'Training Data'`), counted `training_data_omitted`, never replayed for parity (`skipped_training_data_omitted`). A route that hands back to the app, a shadow sample, and the switch off keep the fallback. See §16.8, "A rules drift on a hand-back-off route" |
 | `FEED_GO_V1_MODELS_SERVE_USERNAME_MISS` (feed-go only, default off; needs the primary open: `FEED_GO_COMPUTE_MISSES` and a `FEED_GO_CACHE_WRITEBACK` cache that reads it) | getModelsRaw reads the username on dbRead, then dbWrite, and throws its 404 when neither has it | the primary is read after a replica miss: a user found there is listed, none found is the 404 (fixed answer `v1-models-user-not-found`); with a text query that 404 is `v1-models-username-miss-query` |
 
 ### 16.4 The Node sampler (flag `feed-go-shadow-v1-models`, default OFF)
@@ -4604,6 +4605,32 @@ deployment config. Every answer carries `X-Feed-Go-Served` (`go` or `node`), as 
    mismatch exposes at most listing entries (name, size, hashes, and a link that returns not-found)
    under rules one release apart. No deployment setting: the hash is read on the
    cache cluster feed-go already reads, under its `CACHE_KEY_NAMESPACE` prefix.
+
+   **A rules drift on a hand-back-off route** (`FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT`, default
+   off). On a route in `FEED_GO_HANDBACK_OFF` (`v1-models-id` since §20.7), or a request carrying
+   `X-Feed-Go-No-Handback`, the drift fallback above is not Node's answer but this service's 503: every
+   model with a Training Data file 503s for as long as the published rules are not exactly this build's,
+   which a release that changes the rules makes the default whenever the app ships before feed-go. With the
+   switch on, such a request is answered instead with every Training Data file left out
+   (`v1models.omitTrainingData`): no Training Data row is read and no rule decides it, so no file is
+   listed by rules the Node app no longer has, under any published state (another build's, none, two,
+   an unreadable read, no reader configured). The predicate is Node's own fail-closed one
+   (`trainingDataListings`, `none = (file) => file.type !== 'Training Data'`, the answer Node gives
+   when its read fails), applied exactly where the rules' predicate is (the list's shaper, `[id]`'s
+   `withListableTrainingData`), and it tests the same `type === 'Training Data'` the candidates are
+   found by, so every file that made its version a candidate is left out, its id read or not.
+   Everything else is the body Go writes with those files absent, which is Node's body when its listing
+   refuses every Training Data file: the other files and their names (named over every file, before the
+   listing), each version's primary file and type-less `downloadUrl` (picked before the listing, as
+   Node picks it), and `files: []` when nothing is left. The golden
+   `testdata/golden/v1-models-training-data-omit.json` holds the five Training Data fixtures' omitted
+   answers to Node's recorded bodies with the Training Data entries cut out. It is a short, more
+   restrictive divergence from Node (a Training Data download missing from the listing until the
+   rules agree again; the download route still decides every download), so it is counted apart:
+   `feed_go_requests_total{outcome="training_data_omitted"}` (neither `served` nor a fallback), and the
+   serve-side parity sampler never replays it (`feed_go_serve_parity_total{outcome="skipped_training_data_omitted"}`).
+   A route that still hands back to the app keeps the fallback (Node answers by its own rules), and so
+   does a shadow sample. Turn it on before any release that changes the listing rules.
 5. The body as `JSON.stringify` writes it (`v1models.NodeBody`: the plain writer's `\u2028` /
    `\u2029` escapes written raw); a body holding an escaped U+FFFD (an invalid UTF-8 byte) has no
    known `JSON.stringify` text and falls back (`v1-models-invalid-utf8`).
@@ -6612,7 +6639,9 @@ cache read ships before the app's release that drops the bust, so no stale cache
 after its bust stops. The keys whose writer this
 deletion changes are pinned in `src/server/__tests__/v1-models-id-node-deleted.ledger.test.ts`. With
 hand-back off, every fallback of §16.2 and §16.10 on `[id]` is a 503, except the credential and
-credentialed-Origin reasons above, which are handed back to the app.
+credentialed-Origin reasons above, which are handed back to the app. A Training Data rules drift (`v1-models-training-data-drift`) is answered without its Training
+Data files instead of the 503 with `FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT` (§16.8, "A rules drift on a
+hand-back-off route").
 
 ## 21. `homeBlock.getHomeBlock` (tRPC; served only behind `FEED_GO_SERVE_HOME_BLOCK`, default off)
 
