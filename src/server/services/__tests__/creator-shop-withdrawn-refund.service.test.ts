@@ -647,6 +647,23 @@ describe('sweepWithdrawnShopRefunds, run against Postgres', () => {
 
     expect(picked.sort((a, b) => a - b)).toEqual([1, 2, 4, 7, 8]);
   });
+
+  it('takes the newest withdrawn stickers first when more top-ups are owed than it takes', async () => {
+    await db.exec(`
+      INSERT INTO "Cosmetic" VALUES (70, ${CREATOR}), (80, ${CREATOR});
+      INSERT INTO "CosmeticShopItem" (id, "cosmeticId", "addedById", meta) VALUES
+        (7, 70, ${CREATOR}, '{"withdrawnRefund": {"at": "2026-10-01T00:00:00.000Z"}}'),
+        (8, 80, ${CREATOR}, '{"withdrawnRefund": {"at": "2026-10-20T00:00:00.000Z"}}');
+      INSERT INTO "UserCosmetic" VALUES
+        (101, 70, 'sticker-topup', 0, '{"topUpRefund": {"shopItemId": 7, "unspent": 2}}'),
+        (102, 70, 'sticker-topup', 0, '{"topUpRefund": {"shopItemId": 7, "unspent": 1}}'),
+        (101, 80, 'sticker-topup', 3, NULL);
+    `);
+
+    await sweepWithdrawnShopRefunds({ limit: 1 });
+
+    expect(picked).toEqual([8]);
+  });
 });
 
 // Policy: refund the top-up uses still held, in the colours paid; spent uses stay paid; the creator
@@ -686,17 +703,19 @@ describe('refundWithdrawnShopItem and sticker top-ups', () => {
       payouts = [],
       quantity,
       day = 5,
+      at,
       recordedOn = 'charge' as 'charge' | 'payout' | 'nowhere',
     }: {
       debits: [string, number][];
       payouts?: [string, number][];
       quantity: number;
       day?: number;
+      at?: string;
       recordedOn?: 'charge' | 'payout' | 'nowhere';
     }
   ) => {
     const P = `${TOPUP}-${buyer}-${COSMETIC}-${uuid(n)}`;
-    const date = `2026-10-${String(day).padStart(2, '0')}T00:00:00.000Z`;
+    const date = at ?? `2026-10-${String(day).padStart(2, '0')}T00:00:00.000Z`;
     ledger.rows.set(P, [
       ...debits.map(([colour, amount]) => ({
         transactionId: `${P}-tx-${colour}`,
@@ -974,6 +993,34 @@ describe('refundWithdrawnShopItem and sticker top-ups', () => {
       { from: 0, to: 101, colour: 'yellow', amount: 40 },
     ]);
     expect(await holding(101)).toBeUndefined();
+  });
+
+  it('waits for a top-up bought moments before the withdrawal to settle before planning', async () => {
+    const P = topUp(101, 1, { debits: [['yellow', 100]], quantity: 5, day: 1 });
+    // Debited just now: its payout, or a refused grant's whole refund, may still be landing.
+    const fresh = topUp(101, 2, {
+      debits: [['yellow', 40]],
+      quantity: 4,
+      at: new Date().toISOString(),
+    });
+    await hold(101, 3);
+
+    expect((await refundWithdrawnShopItem(ITEM))!.failures).toBe(1);
+    expect(sent()).toEqual([]);
+    expect(await holding(101)).toMatchObject({
+      remaining: 0,
+      data: { topUpRefund: { unspent: 3 } },
+    });
+
+    // Its grant was refused by the freeze and the charge refunded whole: no uses came of it.
+    ledger.refunded.add(`${fresh}-tx-yellow`);
+    ledger.byExternalId.get(`${fresh}-yellow`)!.date = '2026-10-02T00:00:00.000Z';
+    await refundWithdrawnShopItem(ITEM);
+
+    expect(sent()).toEqual([{ from: 0, to: 101, colour: 'yellow', amount: 60 }]);
+    expect(mocks.createBuzzTransaction.mock.calls[0][0].externalTransactionId).toBe(
+      `sticker-topup-refund:${P}-yellow`
+    );
   });
 
   it('leaves top-ups alone while another listing still sells the sticker', async () => {

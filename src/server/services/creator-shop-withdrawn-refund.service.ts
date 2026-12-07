@@ -542,7 +542,7 @@ export async function sweepWithdrawnShopRefunds({ limit = 50 }: { limit?: number
   // Sticker top-ups have no purchase row: a holding frozen for an item and not yet settled, or one a
   // standing marker still owes.
   const topUpDue = await dbRead.$queryRaw<{ id: number }[]>`
-    SELECT DISTINCT i.id
+    SELECT i.id
     FROM "UserCosmetic" uc
     JOIN "CosmeticShopItem" i ON i."cosmeticId" = uc."cosmeticId"
     LEFT JOIN "Cosmetic" c ON c.id = i."cosmeticId"
@@ -563,6 +563,9 @@ export async function sweepWithdrawnShopRefunds({ limit = 50 }: { limit?: number
           )
         )
       )
+    GROUP BY i.id, i.meta
+    -- Newest first, as above: a holding that can never be planned stays due on every run.
+    ORDER BY (i.meta->'withdrawnRefund'->>'at') DESC NULLS LAST
     LIMIT ${limit}
   `;
   const ids = [...new Set([...due, ...topUpDue].map((row) => row.id))];

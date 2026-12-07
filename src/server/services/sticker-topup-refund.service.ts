@@ -38,6 +38,12 @@ export const TOPUP_CLAIM_KEY_SQL = Prisma.raw(`'${STICKER_TOPUP_CLAIM_KEY}'`);
 const MONEY_RETRIES = 3;
 const MONEY_RETRY_DELAY_MS = 1000;
 const REFUND_ID_PREFIX = 'sticker-topup-refund:';
+/**
+ * How long a top-up charge is left to settle before it is planned. One bought as the sticker was
+ * withdrawn may still be posting its payout, or about to have its grant refused by the freeze and
+ * be refunded whole; planning it then would price uses against a charge that is still moving.
+ */
+const TOPUP_SETTLE_MS = 5 * 60 * 1000;
 
 /** The item's `withdrawnRefund` marker: who started the refund, why, and whether payouts reverse. */
 export type TopUpRefundTerms = NonNullable<CosmeticPurchaseMeta['withdrawnRefund']>;
@@ -243,6 +249,9 @@ async function readTopUpCharges(
     if (!debit?.date) return { error: `charge ${prefix}: not found on the ledger` };
     dated.push({ prefix, date: new Date(debit.date), details: debit.details, debits, payouts });
   }
+
+  if (dated.some((charge) => Date.now() - charge.date.getTime() < TOPUP_SETTLE_MS))
+    return { error: 'a top-up bought moments ago is still settling' };
 
   const charges: TopUpCharge[] = [];
   let left = unspent;
