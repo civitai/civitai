@@ -23,14 +23,16 @@ gh run list --branch <branch> --json headSha,name,conclusion
 **A healthy internal PR here has a `success` combined status** carrying `tekton / typecheck` and
 `tekton / fixture-bootstrap`, and these `Lint` check-runs at head (the PR tier, lint.yml's header,
 "THE PER-PR TIER"): `ESLint + Prettier (changed files)`, `Typecheck test files (ratchet)`,
-`Package unit tests` and `Related unit tests + smoke (PR)`. `Typecheck` (Tekton's covers an internal
+`Package unit tests`, `Related unit tests + smoke (PR)` and `Colocated browser tests (PR)`. `Typecheck` (Tekton's covers an internal
 PR), `Unit tests` and `Component + geometry tests` are `skipped` by design: the unit, component and
 geometry suites run in the main batch and on dispatch, including the `full-ci` label's (skipped,
 each is one check, not its shards; skipped on a labelled PR too). `Related unit tests + smoke (PR)` (the verdict of two shards,
 `Related unit tests + smoke (PR) (1/2)` and `(2/2)`, each of which plans for itself) runs the unit tests related to
 the PR's changes plus the smoke set (repo-scan names and the tree-scanning tests listed in `scripts/ci/smoke-scanners.txt`); when its step summary says **Deferred to batch** it
 ran the smoke set only (the change was one the import graph cannot follow, or the selection was over
-its cap), and the PR's unit coverage is the next main batch. With the `full-ci` label the PR's own
+its cap), and the PR's unit coverage is the next main batch. `Colocated browser tests (PR)` runs the
+browser tests beside the changed files (`scripts/ci/colocated-browser-tests.mjs`); with none it installs
+nothing and passes, and over its cap its summary says **Deferred to batch** and it ran none. With the `full-ci` label the PR's own
 run is unchanged (`Related unit tests + smoke (PR)` included; the shards never run in a PR run):
 the full run is the dispatched one, once, on the commit the label was added on. Adding the label leaves a
 `Start full CI on label` check; the Lint run it dispatches (and the batch suite runs) is NOT in the PR's
