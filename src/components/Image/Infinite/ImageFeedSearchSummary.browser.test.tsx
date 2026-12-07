@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import Router from 'next/router';
 import type * as Filters from '~/providers/FiltersProvider';
+import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
 import { ImageFeedSearchSummary } from '~/components/Image/Infinite/ImageFeedSearchSummary';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
@@ -13,6 +14,14 @@ vi.mock('~/providers/FiltersProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof Filters>()),
   useFiltersContext: (select: (state: Record<string, unknown>) => unknown) =>
     select({ setImageFilters, images: saved.images }),
+}));
+
+// The summary reads `useFeatureFlags()` (#11704: `imageSearchResources`), which throws outside
+// FeatureFlagsCtx; renderWithProviders does not mount that provider. Flag off: the chips this
+// suite asserts are the ones shown without resource search.
+vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
+  ...(await importOriginal<typeof FeatureFlagsModule>()),
+  useFeatureFlags: () => ({ imageSearchResources: false }),
 }));
 
 const viewer = vi.hoisted(() => ({ value: null as { id: number } | null }));
