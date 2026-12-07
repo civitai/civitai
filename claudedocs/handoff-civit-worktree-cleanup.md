@@ -1,4 +1,4 @@
-# Handoff: civit-worktree-cleanup — 2026-12-06
+# Handoff: civit-worktree-cleanup — 2026-12-07
 
 ## Run this first — the repo's candidate list
 
@@ -12,20 +12,21 @@ Read the SAFE TO REMOVE and KEEP sections before removing anything. The command 
 
 Reduce accumulated Civitai worktrees safely and improve the repo-owned cleanup tool. Cleanup remains manual at work-completion time; no scheduled auto-deletion.
 
-- **closing-condition:** `check` — The worktree self-tests pass; after cleanup resumes against a stable report, a final `wt stale` has no in-scope SAFE TO REMOVE candidates, with every removal done through `wt rm`.
+- **closing-condition:** MET — The worktree self-tests passed; the latest read-only `wt stale` report has no SAFE TO REMOVE candidates in the approved Civit workspace, and all 309 approved removals were performed through `wt rm`.
 
 ## State now
 
 - Branch: `docs/civit-worktree-cleanup`; draft PR [#11787](https://github.com/civitai/civitai/pull/11787) is open on `main`. The fail-closed fix is in `5627097c9d`.
 - The batched PR lookup, locked-worktree protection, and fail-closed unknown-status handling are implemented. Targeted worktree, removal-integration, and CLI-verb self-tests pass.
 - PR checks passed for changed-file ESLint/Prettier, gitleaks, and officer-pr-check; Tekton typecheck passed on the code-fix commit. Full/unit/component suites were skipped because the PR remains a draft.
-- Final read-only `wt stale` report is stable: its 585 candidate paths exactly match `git worktree list --porcelain` before and after the scan (586 registrations including primary); 271 SAFE TO REMOVE, 314 KEEP. Four trees with unavailable or changing git status remain in KEEP.
-- Removed 56 approved in-scope workspace worktrees through `wt rm` in batches of 25, 25, and 6, with no refusal or unexpected registry change. One branch with two commits on no remote was kept by the CLI.
-- The preservation inventory found 258 remaining SAFE rows with ignored non-cache/config/output or unclassified data, plus 13 cache-only candidates outside the workspace scope. These were left untouched. Under the approved scope (workspace paths with only regenerable caches/generated hooks or no ignored data), no SAFE candidates remain.
+- The initial stable read-only `wt stale` report had 641 candidates (327 SAFE TO REMOVE, 314 KEEP; 642 registrations including the primary checkout). After the first 56 approved removals through `wt rm` (batches of 25, 25, and 6), a fresh stable report had 585 candidates (271 SAFE TO REMOVE, 314 KEEP).
+- On 2026-12-07, removed 253 more approved Civit workspace worktrees through `wt rm` in 11 batches. No force flags were used; the cleanup worktree and draft PR were preserved.
+- The latest read-only `wt stale` report has 18 SAFE candidates: 17 under temporary roots and one separate checkout, all outside the approved Civit workspace. None were removed. The 271-to-18 change accounts for the 253 additional removals; no SAFE candidates remain in the Civit workspace. KEEP entries, ignored state, and other worktrees were preserved.
+- A separate owner-approved cache audit was read-only. It identified generated build output for possible future review; no cache or additional worktree was removed.
 
 ## Next steps
 
-No further cleanup is in scope for this arc. Keep the PR draft until the owner decides it is ready. Do not remove the remaining ignored-data or out-of-scope temporary-root worktrees without a new owner decision.
+No further cleanup is in scope for this arc. Keep the PR draft until the owner decides it is ready. Do not remove the remaining ignored-data or out-of-scope temporary-root worktrees, or generated caches, without a new owner decision.
 
 ## Defects (batched)
 
