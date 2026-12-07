@@ -458,6 +458,24 @@ export const blocklistEditResponse = z.object({ result: blocklistEditResult });
 const processKey = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/);
 /** A case's public reference, e.g. TD-26-AJEDE5. */
 export const casePublicRef = z.string().regex(/^[A-Z]{2}-\d{2}-[A-Z0-9]{6}$/);
+
+/** A moderator's outcome for a case. The same set is the CHECK on `case_record.decision` in apps/moderator/cases/schema.sql. */
+export const CASE_DECISIONS = {
+  removed: 'Removed',
+  partial: 'Partly removed',
+  restricted: 'Restricted',
+  rejected: 'Rejected',
+  not_actionable: 'Not actionable',
+  withdrawn: 'Withdrawn',
+} as const;
+export type CaseDecision = keyof typeof CASE_DECISIONS;
+export const caseDecision = z.enum(
+  Object.keys(CASE_DECISIONS) as [CaseDecision, ...CaseDecision[]]
+);
+/** The label for a stored decision; a value this build doesn't know shows as itself. */
+export const caseDecisionLabel = (decision: string) =>
+  (CASE_DECISIONS as Record<string, string>)[decision] ?? decision;
+
 const fieldValue = z.union([
   z.string().max(20_000),
   z.array(z.string().max(2_000)).max(200),

@@ -2,9 +2,12 @@ import { fail } from '@sveltejs/kit';
 import { z } from 'zod';
 import { requiresGrant } from '$lib/server/access';
 import { importBatch, undoImport } from '$lib/server/cases/backlog-import';
+import { caseDecision } from '@civitai/moderation';
 import { pauseSends, readBrake, resumeSends } from '$lib/server/cases/brake';
+import { CaseDecideRefusedError, decideCase, reopenCase } from '$lib/server/cases/case-decide';
 import { caseActionFailure, withCaseData } from '$lib/server/cases/case-routes';
 import { BATCH_ID } from '$lib/server/cases/cases.db';
+import { PUBLIC_REF_PATTERN } from '$lib/server/cases/public-ref';
 import { caseDataBlocked, listBatches, listFiledCases } from '$lib/server/cases/cases.service';
 import { parseForm } from '$lib/server/query';
 import type { Actions, PageServerLoad } from './$types';
@@ -30,6 +33,17 @@ export const load: PageServerLoad = async ({ locals }) => {
 
 const pauseSchema = z.object({ reason: z.string().trim().min(1, 'Give a reason.').max(300) });
 const batchSchema = z.object({ batchId: z.string().regex(BATCH_ID, 'Unknown batch.') });
+const publicRef = z.string().regex(PUBLIC_REF_PATTERN, 'Unknown case.');
+const decideSchema = z.object({ publicRef, decision: caseDecision });
+const reopenSchema = z.object({
+  publicRef,
+  reason: z.string().trim().min(1, 'Give a reason.').max(300),
+});
+
+const decisionFailure = (scope: string, e: unknown) =>
+  e instanceof CaseDecideRefusedError
+    ? fail(e.status, { scope, error: e.message })
+    : caseActionFailure(scope, e);
 
 export const actions: Actions = {
   pause: requiresGrant('cases.act', async ({ request, locals }) => {
@@ -69,6 +83,32 @@ export const actions: Actions = {
       return { scope: 'undo', ...(await undoImport(input.batchId, { actorId: locals.user.id })) };
     } catch (e) {
       return caseActionFailure('undo', e);
+    }
+  }),
+  decide: requiresGrant('cases.act', async ({ request, locals }) => {
+    const input = parseForm(decideSchema, await request.formData());
+    if (typeof input === 'string') return fail(400, { scope: 'decide', error: input });
+    try {
+      const blocked = await caseDataBlocked();
+      if (blocked) return fail(503, { scope: 'decide', error: blocked });
+      await decideCase(input.publicRef, input.decision, { actorId: locals.user.id });
+      return { scope: 'decide', publicRef: input.publicRef };
+    } catch (e) {
+      return decisionFailure('decide', e);
+    }
+  }),
+  reopen: requiresGrant('cases.act', async ({ request, locals }) => {
+    const input = parseForm(reopenSchema, await request.formData());
+    if (typeof input === 'string') return fail(400, { scope: 'reopen', error: input });
+    try {
+      const blocked = await caseDataBlocked();
+      if (blocked) return fail(503, { scope: 'reopen', error: blocked });
+      const { partyNotified } = await reopenCase(input.publicRef, input.reason, {
+        actorId: locals.user.id,
+      });
+      return { scope: 'reopen', publicRef: input.publicRef, partyNotified };
+    } catch (e) {
+      return decisionFailure('reopen', e);
     }
   }),
 };

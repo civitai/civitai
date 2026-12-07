@@ -48,6 +48,8 @@ async function openParty(input: CasePartyViewInput, deps: CasePartyDeps) {
       'c.state',
       'c.received_at',
       'c.due_at',
+      'c.decision',
+      'c.decided_at',
       'v.definition',
     ])
     .where('p.id', '=', token.resourceId)
@@ -105,6 +107,13 @@ export async function casePartyView(input: CasePartyViewInput, deps: CasePartyDe
     receivedAt: new Date(party.received_at as unknown as string).toISOString(),
     items: await partyTargets(deps.db, party),
     actions: partyActions(party.def, party.role, party.state),
+    decided:
+      party.decision && party.decided_at
+        ? {
+            decision: party.decision,
+            at: new Date(party.decided_at as unknown as string).toISOString(),
+          }
+        : null,
   };
 }
 
@@ -134,7 +143,7 @@ export async function casePartyAction(input: CasePartyActionInput, deps: CasePar
     // the action is recorded against.
     const current = await tx
       .selectFrom('case_record')
-      .select('state')
+      .select(['state', 'decision'])
       .where('id', '=', party.caseId)
       .forUpdate()
       .executeTakeFirstOrThrow();
@@ -182,16 +191,20 @@ export async function casePartyAction(input: CasePartyActionInput, deps: CasePar
       })
       .execute();
     if (action.moveTo) {
-      // case-tick stops the clocks of a case once decided_at is set.
+      // case-tick stops the clocks of a case once decided_at is set. A moderator's decision owns
+      // decided_at: only a moderator reopen clears it.
       const terminal = isTerminalState(def, action.moveTo);
       const reopened = !terminal && isTerminalState(def, current.state);
+      const decidedAt = current.decision
+        ? {}
+        : terminal
+        ? { decided_at: at.toISOString() }
+        : reopened
+        ? { decided_at: null }
+        : {};
       await tx
         .updateTable('case_record')
-        .set({
-          state: action.moveTo,
-          updated_at: sql`now()`,
-          ...(terminal ? { decided_at: at.toISOString() } : reopened ? { decided_at: null } : {}),
-        })
+        .set({ state: action.moveTo, updated_at: sql`now()`, ...decidedAt })
         .where('id', '=', party.caseId)
         .execute();
     }

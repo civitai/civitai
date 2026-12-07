@@ -1,5 +1,6 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
+  import { CASE_DECISIONS, caseDecisionLabel } from '@civitai/moderation/schema';
   import { Badge } from '@civitai/ui/components/ui/badge/index.js';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import { Input } from '@civitai/ui/components/ui/input/index.js';
@@ -17,7 +18,14 @@
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
 
-  type Result = { scope?: string; error?: string; cases?: number; notices?: number };
+  type Result = {
+    scope?: string;
+    error?: string;
+    cases?: number;
+    notices?: number;
+    publicRef?: string;
+    partyNotified?: boolean;
+  };
   const PANEL = 'rounded-xl border border-dark-4 bg-dark-6 p-5';
   const result = $derived(form as Result | null);
 </script>
@@ -63,6 +71,15 @@
     <p class="text-sm text-dark-0">Sends paused.</p>
   {:else if result?.scope === 'resume'}
     <p class="text-sm text-dark-0">Sends resumed.</p>
+  {:else if result?.scope === 'decide'}
+    <p class="text-sm text-dark-0">Closed {result.publicRef}.</p>
+  {:else if result?.scope === 'reopen'}
+    <p class="text-sm text-dark-0">
+      Reopened {result.publicRef}.
+      {#if result.partyNotified}
+        A notice was sent after the decision: the parties may need to be told it is reopened.
+      {/if}
+    </p>
   {/if}
 
   <Table>
@@ -115,6 +132,7 @@
         <TableHead>Received</TableHead>
         <TableHead>Due</TableHead>
         <TableHead>Receipt</TableHead>
+        <TableHead>Decision</TableHead>
       </TableRow>
     </TableHeader>
     <TableBody>
@@ -130,9 +148,63 @@
           <TableCell>{dateTime(new Date(c.receivedAt))}</TableCell>
           <TableCell>{c.dueAt ? dateTime(new Date(c.dueAt)) : '—'}</TableCell>
           <TableCell>{c.receiptUnsent ? 'not sent' : (c.receipt ?? '—')}</TableCell>
+          <TableCell>
+            {#if c.decision}
+              <div>{caseDecisionLabel(c.decision)}</div>
+              {#if c.decidedAt}<div class="text-xs text-dark-2">{dateTime(new Date(c.decidedAt))}</div>{/if}
+              {#if data.grants.act}
+                <form
+                  method="POST"
+                  action="?/reopen"
+                  class="mt-1 flex gap-1"
+                  use:enhance={({ cancel }) => {
+                    const warn = c.partyNotified
+                      ? ' A notice has been sent since the decision, so the parties may need to be told.'
+                      : '';
+                    if (!confirm(`Reopen ${c.publicRef}? Its clocks run again.${warn}`)) cancel();
+                  }}
+                >
+                  <input type="hidden" name="publicRef" value={c.publicRef} />
+                  <Input
+                    name="reason"
+                    placeholder="Why reopen? No names or personal details"
+                    required
+                    maxlength={300}
+                    class="h-8 w-56"
+                  />
+                  <Button type="submit" variant="outline" size="sm">Reopen</Button>
+                </form>
+              {/if}
+            {:else if data.grants.act}
+              <form
+                method="POST"
+                action="?/decide"
+                class="flex gap-1"
+                use:enhance={({ formData, cancel }) => {
+                  const label = caseDecisionLabel(String(formData.get('decision')));
+                  if (!confirm(`Close ${c.publicRef} as "${label}"? Its clocks stop.`)) cancel();
+                }}
+              >
+                <input type="hidden" name="publicRef" value={c.publicRef} />
+                <select
+                  name="decision"
+                  required
+                  class="rounded bg-dark-5 px-1 py-0.5 text-sm text-dark-0"
+                >
+                  <option value="" selected disabled>Decision…</option>
+                  {#each Object.entries(CASE_DECISIONS) as [value, label] (value)}
+                    <option {value}>{label}</option>
+                  {/each}
+                </select>
+                <Button type="submit" variant="outline" size="sm">Close</Button>
+              </form>
+            {:else}
+              —
+            {/if}
+          </TableCell>
         </TableRow>
       {:else}
-        <TableRow><TableCell colspan={6} class="text-dark-2">No filed requests.</TableCell></TableRow>
+        <TableRow><TableCell colspan={7} class="text-dark-2">No filed requests.</TableCell></TableRow>
       {/each}
     </TableBody>
   </Table>
