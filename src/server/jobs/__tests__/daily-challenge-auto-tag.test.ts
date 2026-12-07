@@ -69,6 +69,7 @@ import { createChallengesBatch } from '../daily-challenge-processing';
 import { dailyChallengeConfig } from '~/server/games/daily-challenge/daily-challenge.utils';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 const mockDbReadQueryRaw = dbMock.dbRead.$queryRaw;
+const mockDbWriteQueryRaw = dbMock.dbWrite.$queryRaw;
 const mockDbWriteQueryRawUnsafe = dbMock.dbWrite.$queryRawUnsafe;
 const mockDbWriteExecuteRaw = dbMock.dbWrite.$executeRaw;
 const mockDbWriteExecuteRawUnsafe = dbMock.dbWrite.$executeRawUnsafe;
@@ -83,7 +84,7 @@ dbMock.dbWrite.collection.create.mockResolvedValue({ id: 4242 });
 // pass against the exact code it exists to reject.
 const CHALLENGE_TAG_ID = 676575;
 
-// Routes each dbRead.$queryRaw by a fragment unique to that query.
+// Routes each $queryRaw by a fragment unique to that query.
 function routeQuery(strings: TemplateStringsArray | string[]) {
   const sql = Array.isArray(strings) ? strings.join(' ') : String(strings);
   if (sql.includes('DISTINCT m."userId"')) return [{ userId: 11 }]; // source-collection creators
@@ -94,7 +95,7 @@ function routeQuery(strings: TemplateStringsArray | string[]) {
   if (sql.includes('as creator')) return [{ modelId: 555, creator: 'someone', title: 'A model' }];
   if (sql.includes('FROM "ModelVersion" mv')) return [{ id: 777 }];
   if (sql.includes('JOIN "Post" p')) return [{ id: 999, url: 'cover-url' }]; // cover image
-  throw new Error(`Unrouted dbRead.$queryRaw in test: ${sql.slice(0, 120)}`);
+  throw new Error(`Unrouted $queryRaw in test: ${sql.slice(0, 120)}`);
 }
 
 // preComputeContext throws unless defaultJudge is populated.
@@ -121,6 +122,9 @@ describe('daily challenge creation applies the challenge auto-tag', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockDbReadQueryRaw.mockImplementation((strings: TemplateStringsArray) =>
+      Promise.resolve(routeQuery(strings))
+    );
+    mockDbWriteQueryRaw.mockImplementation((strings: TemplateStringsArray) =>
       Promise.resolve(routeQuery(strings))
     );
     mockCollectionCreate.mockResolvedValue({ id: 4242 });
@@ -155,12 +159,15 @@ describe('daily challenge creation applies the challenge auto-tag', () => {
   });
 });
 
-describe('daily challenge creation applies the day\'s plan', () => {
+describe("daily challenge creation applies the day's plan", () => {
   const dec1 = new Date('2026-12-01T00:00:00Z');
 
   beforeEach(() => {
     vi.clearAllMocks();
     mockDbReadQueryRaw.mockImplementation((strings: TemplateStringsArray) =>
+      Promise.resolve(routeQuery(strings))
+    );
+    mockDbWriteQueryRaw.mockImplementation((strings: TemplateStringsArray) =>
       Promise.resolve(routeQuery(strings))
     );
     mockCollectionCreate.mockResolvedValue({ id: 4242 });
@@ -203,5 +210,48 @@ describe('daily challenge creation applies the day\'s plan', () => {
     expect(record.judgingCategories).toBeUndefined();
     expect(record.metadata).not.toHaveProperty('dailyPlan');
     expect(mockGenerateArticle.mock.calls[0][0].occasion).toBeUndefined();
+  });
+});
+
+// #11848: challenges for 12-05..12-31 were stored with modelVersionIds = [] while the picked model
+// had Published versions. A pick whose version read comes back empty must be replaced, not stored.
+describe('daily challenge creation needs a featured model version', () => {
+  const EMPTY_MODEL = 555;
+  const GOOD_MODEL = 556;
+
+  function routeWithEmptyModel(strings: TemplateStringsArray, ...values: unknown[]) {
+    const sql = strings.join(' ');
+    const flat = JSON.stringify(values);
+    // The empty model is offered first; the good one only once the empty one is excluded.
+    if (sql.includes('DISTINCT(ci."modelId")'))
+      return [{ id: flat.includes(String(EMPTY_MODEL)) ? GOOD_MODEL : EMPTY_MODEL }];
+    if (sql.includes('as creator'))
+      return [{ modelId: values[0], creator: 'someone', title: 'A model' }];
+    if (sql.includes('FROM "ModelVersion" mv'))
+      return values[0] === EMPTY_MODEL ? [] : [{ id: 778, trainedWords: [] }];
+    return routeQuery(strings);
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fliptFlagsOn.value = false;
+    mockDbReadQueryRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>
+      Promise.resolve(routeWithEmptyModel(s, ...v))) as never);
+    mockDbWriteQueryRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>
+      Promise.resolve(routeWithEmptyModel(s, ...v))) as never);
+    mockCollectionCreate.mockResolvedValue({ id: 4242 });
+    mockCreateChallengeRecord.mockResolvedValue(31337);
+    mockGetChallengeConfig.mockResolvedValue(configWithJudge());
+  });
+
+  it('skips a model with no published versions and features one that has them', async () => {
+    expect(await createChallengesBatch([new Date('2026-12-08T00:00:00Z')])).toMatchObject({
+      created: 1,
+      failed: 0,
+    });
+
+    const record = mockCreateChallengeRecord.mock.calls[0][0];
+    expect(record.modelVersionIds).toEqual([778]);
+    expect(record.metadata.resourceModelId).toBe(GOOD_MODEL);
   });
 });

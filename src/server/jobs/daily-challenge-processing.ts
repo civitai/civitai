@@ -309,6 +309,7 @@ async function selectResourceForDate(
 
   let resource: SelectedResource | undefined;
   let randomUser: { userId: number } | undefined;
+  let modelVersionRows: { id: number; trainedWords: string[] }[] = [];
   let attempts = 0;
   while (!resource) {
     attempts++;
@@ -343,20 +344,27 @@ async function selectResourceForDate(
     if (!resourceIds.length) continue;
 
     const randomResourceId = getRandom(resourceIds);
+    // primary: an empty list here ships a challenge with no featured model (#11848).
+    modelVersionRows = await dbWrite.$queryRaw<{ id: number; trainedWords: string[] }[]>`
+      SELECT mv.id, mv."trainedWords"
+      FROM "ModelVersion" mv
+      WHERE mv."modelId" = ${randomResourceId.id}
+      AND mv.status = 'Published'
+      ORDER BY mv.index ASC
+    `;
+    if (!modelVersionRows.length) {
+      log(`Model ${randomResourceId.id} has no published versions, picking another`);
+      allExcludedModelIds.push(randomResourceId.id);
+      continue;
+    }
     resource = await getChallengeResource(randomResourceId.id);
   }
   if (!randomUser || !resource) throw new Error('Failed to pick resource');
 
-  const [modelVersionRows, showcaseImages] = await Promise.all([
-    dbRead.$queryRaw<{ id: number; trainedWords: string[] }[]>`
-      SELECT mv.id, mv."trainedWords"
-      FROM "ModelVersion" mv
-      WHERE mv."modelId" = ${resource.modelId}
-      AND mv.status = 'Published'
-      ORDER BY mv.index ASC
-    `,
-    getShowcaseImagesOfModel(resource.modelId, RESOURCE_CONCEPT_IMAGE_COUNT),
-  ]);
+  const showcaseImages = await getShowcaseImagesOfModel(
+    resource.modelId,
+    RESOURCE_CONCEPT_IMAGE_COUNT
+  );
 
   return {
     targetDate,
