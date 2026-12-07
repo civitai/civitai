@@ -1,4 +1,4 @@
-import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL } from '@civitai/shared/held-media';
+import { CSAM_REPORT_LISTED_IMAGE_IDS_FROM_REPORTS_SQL } from '@civitai/shared/held-media';
 import { childSafetyImageCase } from '@civitai/db-queries/child-safety-case';
 import { sql, type Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
@@ -775,7 +775,9 @@ export const entryOnlyOverLevel = (e: Prisma.Sql) => Prisma.sql`(
       AND EXISTS (SELECT 1 FROM "Image" oi WHERE oi."id" = ${e}."imageId"
         AND oi."ingestion" = 'Scanned'::"ImageIngestionStatus" AND oi."needsReview" IS NULL
         AND NOT oi."poi" AND NOT oi."minor" AND oi."blockedFor" IS NULL
-        AND ((oi."id")::text IN (${Prisma.raw(CSAM_REPORT_LISTED_IMAGE_IDS_SQL)})) IS NOT TRUE
+        AND ((oi."id")::text IN (${Prisma.raw(
+          CSAM_REPORT_LISTED_IMAGE_IDS_FROM_REPORTS_SQL
+        )})) IS NOT TRUE
         AND ${toPrismaSql(childSafetyImageCase('oi'))} IS NOT TRUE))
     -- Or the purge already deleted its copy, so a run that stops part-way does not strand the file.
     OR (${e}."imageId" IS NULL

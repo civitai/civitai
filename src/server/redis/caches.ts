@@ -352,13 +352,47 @@ export async function lookupProfilePictures(ids: (number | undefined)[], fromWri
   return Object.fromEntries(profilePictures.map((x) => [x.userId, imageForViewer(x, false)]));
 }
 
-const profilePictureRawCache = createCachedObject<ProfileImage>({
-  key: REDIS_KEYS.CACHES.PROFILE_PICTURES,
-  idKey: 'userId',
-  staleWhileRevalidate: false, // To avoid delay in creator seeing their new profile picture
-  lookupFn: (ids, fromWrite) => lookupProfilePictures(ids as (number | undefined)[], fromWrite),
-  ttl: CacheTTL.day,
-});
+/**
+ * `cache`, whose bust, refresh and update also delete the ids' entries under `previousKey`: the key
+ * version an app released before the bump still reads and fills (`REDIS_KEYS.CACHES.*_PREVIOUS`).
+ */
+function clearingPreviousKey<T extends object>(
+  cache: CachedObject<T>,
+  previousKey: string
+): CachedObject<T> {
+  // Best-effort: an entry it misses expires with its TTL.
+  const clearPrevious = async (id: number | number[]) => {
+    const ids = (Array.isArray(id) ? id : [id]).filter(isDefined);
+    if (!ids.length) return;
+    await redis
+      .del(ids.map((x) => `${previousKey}:${x}` as RedisKeyTemplateCache))
+      .catch(() => undefined);
+  };
+  return {
+    ...cache,
+    bust: async (id, options) => {
+      await Promise.all([cache.bust(id, options), clearPrevious(id)]);
+    },
+    refresh: async (id) => {
+      await Promise.all([cache.refresh(id), clearPrevious(id)]);
+    },
+    update: async (id, updater) => {
+      const [updated] = await Promise.all([cache.update(id, updater), clearPrevious(id)]);
+      return updated;
+    },
+  };
+}
+
+const profilePictureRawCache = clearingPreviousKey(
+  createCachedObject<ProfileImage>({
+    key: REDIS_KEYS.CACHES.PROFILE_PICTURES,
+    idKey: 'userId',
+    staleWhileRevalidate: false, // To avoid delay in creator seeing their new profile picture
+    lookupFn: (ids, fromWrite) => lookupProfilePictures(ids as (number | undefined)[], fromWrite),
+    ttl: CacheTTL.day,
+  }),
+  REDIS_KEYS.CACHES.PROFILE_PICTURES_PREVIOUS
+);
 /** Strips on read as well as on fill, so what it serves does not depend on how the entry was filled. */
 export const profilePictureCache = {
   ...profilePictureRawCache,

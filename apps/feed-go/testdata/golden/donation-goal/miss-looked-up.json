@@ -1,0 +1,106 @@
+{
+  "name": "miss-looked-up",
+  "now": "2026-12-04T10:00:00.000Z",
+  "viewer": {
+    "id": 7001
+  },
+  "request": {
+    "input": "{\"json\":{\"id\":503,\"authed\":true}}"
+  },
+  "redis": {
+    "packed:caches:creator-membership-valid:9103": {
+      "value": false,
+      "packed": "wg=="
+    }
+  },
+  "rows": {
+    "visibility": {
+      "id": 503,
+      "status": "Published",
+      "publishedAt": "2026-11-20T00:00:00.000Z",
+      "availability": "Public",
+      "model": {
+        "userId": 9103,
+        "status": "Published",
+        "availability": "Public",
+        "poi": false
+      }
+    },
+    "paidAccess": [
+      {
+        "entityId": 503,
+        "ownerId": 9103,
+        "endsAt": "2026-12-08T00:00:00.000Z",
+        "timeframeDays": 10,
+        "terms": {
+          "download": {
+            "price": 300
+          }
+        }
+      }
+    ],
+    "users": [
+      {
+        "id": 9103,
+        "settings": {
+          "hideDonationGoals": true
+        }
+      }
+    ]
+  },
+  "expect": {
+    "statements": [
+      {
+        "name": "exists",
+        "client": "kysely",
+        "sql": "select \"ModelVersion\".\"id\" from \"ModelVersion\" where \"ModelVersion\".\"id\" in ($1)",
+        "args": [
+          503
+        ],
+        "rows": [
+          {
+            "id": 503
+          }
+        ]
+      },
+      {
+        "name": "goals",
+        "client": "kysely",
+        "sql": "select \"DonationGoal\".\"id\", \"DonationGoal\".\"goalAmount\", \"DonationGoal\".\"title\", \"DonationGoal\".\"active\", \"DonationGoal\".\"userId\", \"DonationGoal\".\"createdAt\", \"DonationGoal\".\"description\", \"DonationGoal\".\"entityId\" from \"DonationGoal\" where \"DonationGoal\".\"entityType\" = $1 and \"DonationGoal\".\"entityId\" in ($2) and \"DonationGoal\".\"active\" = $3",
+        "args": [
+          "ModelVersion",
+          503,
+          true
+        ],
+        "rows": [
+          {
+            "id": 803,
+            "goalAmount": 2000,
+            "title": "Dataset cleanup",
+            "active": true,
+            "userId": 9103,
+            "createdAt": "2026-11-25T12:00:00.000Z",
+            "description": null,
+            "entityId": 503
+          }
+        ]
+      },
+      {
+        "name": "totals",
+        "client": "prisma",
+        "sql": "\n      SELECT\n        \"donationGoalId\",\n        SUM(\"amount\")::int as total\n      FROM \"Donation\"\n      WHERE \"donationGoalId\" IN ($1)\n      GROUP BY \"donationGoalId\"\n    ",
+        "args": [
+          803
+        ],
+        "rows": [
+          {
+            "donationGoalId": 803,
+            "total": 640
+          }
+        ]
+      }
+    ],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"id\":803,\"goalAmount\":2000,\"title\":\"Dataset cleanup\",\"active\":true,\"userId\":9103,\"createdAt\":\"2026-11-25T12:00:00.000Z\",\"description\":null,\"total\":640},\"meta\":{\"values\":{\"createdAt\":[\"Date\"]},\"v\":1}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"id\\\":1,\\\"goalAmount\\\":2,\\\"title\\\":3,\\\"active\\\":4,\\\"userId\\\":5,\\\"createdAt\\\":6,\\\"description\\\":7,\\\"total\\\":8},803,2000,\\\"Dataset cleanup\\\",true,9103,[\\\"Date\\\",\\\"2026-11-25T12:00:00.000Z\\\"],null,640]\"}}"
+  }
+}

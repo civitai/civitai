@@ -45,6 +45,7 @@ vi.mock('~/components/MusicPlayer/MusicPlayerAudio', async (importOriginal) => (
 }));
 
 import {
+  savedSongs,
   songCovers,
   songDetails,
   timedComments,
@@ -100,6 +101,7 @@ beforeEach(async () => {
   await page.viewport(1440, 800);
   vi.clearAllMocks();
   songCovers.reset();
+  savedSongs.reset();
   mocks.browsingLevel = 1;
   window.isAuthed = true;
   player().close();
@@ -772,7 +774,7 @@ describe('on a phone', () => {
     expect(document.querySelector('[data-testid="now-playing-lyrics"]')).toBeNull();
   });
 
-  test('the bottom row counts the song’s comments, which open the song, beside the like and Up next', async () => {
+  test('the bottom row counts the song’s comments, which open the song, beside Up next', async () => {
     songDetails.images = {
       [SONG_ID]: {
         id: SONG_ID,
@@ -792,8 +794,8 @@ describe('on a phone', () => {
       .element(sheet().getByRole('link', { name: '56 comments' }))
       .toHaveAttribute('href', expect.stringContaining(`/images/${SONG_ID}`));
     await expect.element(inSheet('Up next')).toBeVisible();
-    // Signed out: shown, but it cannot be pressed.
-    await expect.element(inSheet('Like')).toBeDisabled();
+    // Signed out: nothing to save songs to.
+    await expect.element(inSheet('Add to Liked Songs')).not.toBeInTheDocument();
     await expect.element(inSheet('Remix this')).not.toBeInTheDocument();
   });
 
@@ -810,5 +812,73 @@ describe('on a phone', () => {
     const above = art.top - grab.bottom;
     const below = title.top - art.bottom;
     expect(Math.abs(below - above)).toBeLessThanOrEqual(4);
+  });
+});
+
+describe('the Liked Songs heart', () => {
+  // No flags are provided here, so only the moderator half of the music gate can open it.
+  const moderator = { user: { id: 5, username: 'listener', isModerator: true } };
+  const heart = (name: string) =>
+    page.getByRole('region', { name: 'Music player' }).getByRole('button', { name, exact: true });
+  const precedes = (a: Element, b: Element) =>
+    !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+  test('on the bar, after the song and before the transport, it shows and flips the saved state', async () => {
+    savedSongs.set([SONG_ID]);
+    await renderWithProviders(<MusicPlayerBar />, moderator);
+
+    const saved = heart('Remove from Liked Songs');
+    await expect.element(saved).toHaveAttribute('aria-pressed', 'true');
+    expect(precedes(page.getByText('neonwave').element(), saved.element())).toBe(true);
+    expect(precedes(saved.element(), button('Shuffle').element())).toBe(true);
+
+    await saved.click();
+    await expect.element(heart('Add to Liked Songs')).toHaveAttribute('aria-pressed', 'false');
+    expect(savedSongs.toggles).toEqual([SONG_ID]);
+  });
+
+  test('ignores a click before the saved list arrives, so a saved song is not removed', async () => {
+    await renderWithProviders(<MusicPlayerBar />, moderator);
+    await heart('Add to Liked Songs').click();
+    expect(savedSongs.toggles).toEqual([]);
+
+    savedSongs.set([SONG_ID]);
+    await expect.element(heart('Remove from Liked Songs')).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  test('is not offered without music', async () => {
+    savedSongs.set([]);
+    await renderWithProviders(<MusicPlayerBar />, { user: { id: 5, username: 'listener' } });
+    await expect.element(button('Save')).toBeInTheDocument();
+    await expect.element(heart('Add to Liked Songs')).not.toBeInTheDocument();
+  });
+
+  test('on the phone bar it sits between the comments and play', async () => {
+    await page.viewport(390, 800);
+    savedSongs.set([]);
+    await renderWithProviders(<MusicPlayerBar />, moderator);
+    await expect.element(heart('Add to Liked Songs')).toBeInTheDocument();
+    const controls = [
+      ...bar().querySelectorAll<HTMLElement>('button[aria-label], a[aria-label]'),
+    ].map((el) => el.getAttribute('aria-label'));
+    expect(controls).toEqual(['Open now playing', 'Comments', 'Add to Liked Songs', 'Pause']);
+
+    await heart('Add to Liked Songs').click();
+    await expect.element(heart('Remove from Liked Songs')).toHaveAttribute('aria-pressed', 'true');
+    expect(savedSongs.toggles).toEqual([SONG_ID]);
+  });
+
+  test('the now-playing sheet has the heart in place of a reaction', async () => {
+    await page.viewport(390, 800);
+    savedSongs.set([SONG_ID]);
+    await renderWithProviders(<MusicPlayerBar />, moderator);
+    await button('Open now playing').click();
+    const sheet = page.getByRole('dialog', { name: 'Now playing' });
+    await expect
+      .element(sheet.getByRole('button', { name: 'Remove from Liked Songs', exact: true }))
+      .toHaveAttribute('aria-pressed', 'true');
+    await expect
+      .element(sheet.getByRole('button', { name: 'Like', exact: true }))
+      .not.toBeInTheDocument();
   });
 });

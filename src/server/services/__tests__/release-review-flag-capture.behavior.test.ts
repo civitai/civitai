@@ -4,6 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { FEEDBACK_CAPTURE_OWNER_ID } from '@civitai/shared/feedback-capture';
 import { releaseReviewFlagsToReportHold } from '~/server/services/image-appeal-flag';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * A report never names the capture account, so a report that lists a feedback page capture takes the
@@ -37,6 +38,7 @@ beforeAll(async () => {
       "archivedAt" timestamp(3)
     );
   `);
+  await applyCsamReportListing((sql) => holder.db.exec(sql));
 });
 
 const run = async (strings: TemplateStringsArray, ...values: unknown[]) => {
@@ -53,7 +55,7 @@ beforeEach(async () => {
   dbMock.dbWrite.$transaction.mockImplementation((async (fn: (t: typeof tx) => unknown) =>
     fn(tx)) as never);
   await holder.db.exec(`
-    TRUNCATE "Image", "CsamReport", "ImageDeferredBlockEffect";
+    TRUNCATE "Image", "CsamReport", "CsamReportListedImage", "ImageDeferredBlockEffect";
     INSERT INTO "Image" (id, "userId", ingestion, "needsReview") VALUES
       (1, ${CAPTURE}, 'Blocked', 'csam'),
       (2, ${CAPTURE}, 'Blocked', 'csam'),

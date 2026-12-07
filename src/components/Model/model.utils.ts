@@ -27,6 +27,7 @@ import type {
 import {
   Availability,
   CheckpointType,
+  CommercialUse,
   MetricTimeframe,
   ModelStatus,
   ModelType,
@@ -42,6 +43,7 @@ import { booleanString } from '~/utils/zod-helpers';
 import { baseModels } from '~/shared/constants/basemodel.constants';
 import { usernameSchema } from '~/shared/zod/username.schema';
 import { pageRefusal } from '~/components/Search/search-refusal';
+import { hashMatchOf } from '~/components/Model/hash-match';
 
 export const modelQueryParamSchema = z
   .object({
@@ -54,7 +56,8 @@ export const modelQueryParamSchema = z
     user: z.string(),
     username: usernameSchema.transform(postgresSlugify),
     tagname: z.string(),
-    tag: z.string(),
+    // A repeated `?tag=` is several tags, all required.
+    tag: z.union([z.string(), z.string().array()]),
     favorites: booleanString(),
     hidden: booleanString(),
     archived: booleanString(),
@@ -74,11 +77,19 @@ export const modelQueryParamSchema = z
     paidAccess: booleanString().optional(),
     hidePaid: booleanString().optional(),
     onSale: booleanString().optional(),
+    priceMin: z.coerce.number().int().min(0).optional(),
+    priceMax: z.coerce.number().int().min(0).optional(),
+    allowCommercialUse: z
+      .preprocess((val) => (Array.isArray(val) ? val : [val]), z.enum(CommercialUse).array())
+      .optional(),
+    allowDerivatives: booleanString().optional(),
+    allowNoCredit: booleanString().optional(),
     types: z
       .preprocess((val) => (Array.isArray(val) ? val : [val]), z.enum(ModelType).array())
       .optional(),
     checkpointType: z.enum(CheckpointType).optional(),
     supportsGeneration: booleanString().optional(),
+    downloadable: booleanString().optional(),
     status: z
       .preprocess((val) => (Array.isArray(val) ? val : [val]), z.enum(ModelStatus).array())
       .optional(),
@@ -137,10 +148,16 @@ const MODEL_BROWSE_FILTER_KEYS = [
   'fileFormats',
   'availability',
   'supportsGeneration',
+  'downloadable',
   'earlyAccess',
   'paidAccess',
   'hidePaid',
   'onSale',
+  'priceMin',
+  'priceMax',
+  'allowCommercialUse',
+  'allowDerivatives',
+  'allowNoCredit',
   'fromPlatform',
   'isFeatured',
 ] as const satisfies readonly (keyof ModelFilterSchema & keyof ModelQueryParams)[];
@@ -156,6 +173,8 @@ function compactBrowseFilters(filters: Partial<ModelBrowseFilters>) {
   for (const key of MODEL_BROWSE_FILTER_KEYS) {
     const value = filters[key];
     if (value === undefined || value === false || (Array.isArray(value) && !value.length)) continue;
+    // No minimum is 0; a maximum of 0 is "free only" and stays.
+    if (key === 'priceMin' && value === 0) continue;
     if (key === 'sort' || key === 'period') {
       if (value === modelSortPeriodDefaults[key]) continue;
     }
@@ -192,17 +211,20 @@ export const useModelBrowseFilters = () => {
     [hasUrlFilters, stored, urlFilters]
   );
 
-  const setFilters = (next: Partial<ModelFilterSchema>) => {
+  // `tag` lives in the URL only, like the category chips that set it, so it never sticks.
+  const setFilters = (next: Partial<ModelFilterSchema> & { tag?: string | string[] }) => {
     // A key absent from `next` keeps its value: the dropdown's Clear leaves the sort alone.
     const browse: Partial<ModelBrowseFilters> = { ...filters };
     const storeOnly: Partial<ModelFilterSchema> = {};
+    const urlOnly = 'tag' in next ? { tag: next.tag } : {};
     for (const [key, value] of Object.entries(next)) {
+      if (key === 'tag') continue;
       if (isBrowseKey(key)) (browse as Record<string, unknown>)[key] = value;
       else (storeOnly as Record<string, unknown>)[key] = value;
     }
     const compact = compactBrowseFilters(browse);
     setStored({ ...storeOnly, ...unsetBrowseFilters, ...modelSortPeriodDefaults, ...compact });
-    params.set({ ...unsetBrowseFilters, ...compact });
+    params.set({ ...unsetBrowseFilters, ...compact, ...urlOnly });
   };
 
   return {
@@ -383,6 +405,7 @@ export const useSemanticModelFeed = (
     isLoading: rest.isLoading || loadingPreferences,
     serverRefusal: pageRefusal(data?.pages[0], rest.isPlaceholderData),
     correctedQuery: data?.pages[0]?.correctedQuery,
+    hashMatch: hashMatchOf(data?.pages[0], rest.isPlaceholderData),
     // Identifies the search, so the feed can scroll to the top when it changes.
     searchKey: query ? JSON.stringify(input) : undefined,
   };

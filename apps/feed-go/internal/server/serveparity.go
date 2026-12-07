@@ -47,15 +47,20 @@ const (
 const ParityReplayHeader = "X-Feed-Go-Parity-Replay"
 
 // ParityEndpoints are the routes the sampler replays: the public tRPC routes whose answers the shadow
-// comparison describes, and the two public model routes and the images route (REST: Node's plain-JSON
-// body and the REST header list are compared, as their shadow samples are). The images route is
-// replayed only with its own upstream (ServeParity.V1ImagesUpstream, FEED_GO_SERVE_PARITY_V1_IMAGES).
+// comparison describes, and the public model list and the images route (REST: Node's plain-JSON body
+// and the REST header list are compared, as their shadow samples are). The images route is replayed
+// only with its own upstream (ServeParity.V1ImagesUpstream, FEED_GO_SERVE_PARITY_V1_IMAGES).
 //
-// Not site search (EndpointSearch): the Node app's implementation of it is deleted (DESIGN.md §20.3),
-// so a replay would only reach the app's forwarder back to this service, compare this service with
-// itself and charge the viewer's rate-limit window a second time. Its replay code (the replay, its
-// rate-limit refund, the churn check behind FEED_GO_SEARCH_PARITY_FACET_COUNTS) is deleted.
-var ParityEndpoints = []string{EndpointAsPosts, EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1ModelsID, EndpointV1Images}
+// Not `GET /api/v1/models/[id]` (EndpointV1ModelsID): the Node app's implementation of it is deleted,
+// so a replay would only reach the app's forwarder back to this service and compare this service with
+// itself. Its replay code (parityReplaysCredential's and parityReplaysQueryToken's `[id]` classes, the
+// v1-models upstream it shared with the list) stays for the list and the unit tests that drive it, and
+// is never reached for `[id]`.
+//
+// Not site search (EndpointSearch) either, for the same reason (DESIGN.md §20.3); a replay would also
+// charge the viewer's rate-limit window a second time. Its replay code (the replay, its rate-limit
+// refund, the churn check behind FEED_GO_SEARCH_PARITY_FACET_COUNTS) is deleted.
+var ParityEndpoints = []string{EndpointAsPosts, EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1Images}
 
 // Outcomes of feed_go_serve_parity_total. Every sampled served request ends in exactly one.
 const (

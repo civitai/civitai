@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type * as EdgeUrlModule from '~/client-utils/edge-url';
 
 import { NsfwLevel } from '~/server/common/enums';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
@@ -7,8 +8,10 @@ const queryRaw = dbMock.dbRead.$queryRaw;
 // Deterministic edge-url so the assertion is stable and we never import the real
 // CF util (which pulls env). The gated url embeds the raw key so we can assert it
 // is ONLY ever produced for a visible image.
-vi.mock('~/client-utils/edge-url', () => ({
+// A video row's url is the real `resolveEdgeUrl`, so the test sees the variant a player gets.
+vi.mock('~/client-utils/edge-url', async (importOriginal) => ({
   getEdgeUrl: (url: string, opts?: { width?: number }) => `edge:${url}@${opts?.width}`,
+  resolveEdgeUrl: (await importOriginal<typeof EdgeUrlModule>()).resolveEdgeUrl,
 }));
 // Viewer hidden-preferences — default: nothing blocked. Overridden per test.
 const getAllHiddenForUser = vi.fn(async () => ({
@@ -24,6 +27,7 @@ import {
   getBlockGatedImagesByIds,
   resolveViewerBrowsingLevel,
 } from '~/server/services/blocks/block-gated-images.service';
+import { hiddenTagsExclusionSql } from '~/server/services/blocks/block-gated-images.logic';
 import {
   allBrowsingLevelsFlag,
   publicBrowsingLevelsFlag,
@@ -286,6 +290,21 @@ describe('getBlockGatedImagesByIds', () => {
     expect(images).toEqual([{ imageId: 1, status: 'hidden' }]);
   });
 
+  it("exempts the viewer's own rows from their hidden tags, keyed on the viewer", async () => {
+    getAllHiddenForUser.mockResolvedValue({
+      hiddenUsers: [],
+      blockedUsers: [],
+      blockedByUsers: [],
+      hiddenTags: [{ id: 100, hidden: true }],
+    });
+    queryRaw.mockResolvedValue([]);
+    await getBlockGatedImagesByIds({ imageIds: [1], browsingLevel: SFW, appId: APP, userId: 42 });
+    const expected = hiddenTagsExclusionSql([100], 42);
+    expect(rawSubstitutions()).toContainEqual(
+      expect.objectContaining({ sql: expected.sql, values: expected.values })
+    );
+  });
+
   it('OMITS ids that resolve to no in-scope row (wrong app / blocked / nonexistent)', async () => {
     queryRaw.mockResolvedValue([clean(1)]); // id 99 not returned by the scoped query
     const { images } = await getBlockGatedImagesByIds({
@@ -362,5 +381,60 @@ describe('resolveViewerBrowsingLevel', () => {
         viewerBrowsingLevel: allBrowsingLevelsFlag,
       })
     ).toBe(publicBrowsingLevelsFlag);
+  });
+});
+
+describe('getBlockGatedImagesByIds — video rows', () => {
+  it('serves a video row as a playable MP4', async () => {
+    queryRaw.mockResolvedValue([clean(1, { type: 'video' }), clean(2, { type: 'image' })]);
+    const { images } = await getBlockGatedImagesByIds({
+      imageIds: [1, 2],
+      browsingLevel: SFW,
+      appId: APP,
+      userId: VIEWER,
+    });
+    const [video, image] = images as Array<{ url: string }>;
+    expect(video).toMatchObject({ imageId: 1, status: 'visible' });
+    expect(video.url).toMatch(/(^|\/)key-1\/[^/]*transcode=true[^/]*\/key-1\.mp4$/);
+    expect(video.url).not.toContain('anim=false');
+    // An image row's wire shape is unchanged.
+    expect(image.url).toBe('edge:key-2@1200');
+  });
+
+  it('serves the viewer their own unrated video, and their own generation-source video, as video', async () => {
+    queryRaw.mockResolvedValue([
+      clean(1, {
+        type: 'video',
+        userId: VIEWER,
+        nsfwLevel: 0,
+        ingestion: ImageIngestionStatus.Pending,
+      }),
+      clean(2, { type: 'video', userId: VIEWER, viaPublished: false, viaSource: true }),
+    ]);
+    const { images } = await getBlockGatedImagesByIds({
+      imageIds: [1, 2],
+      browsingLevel: SFW,
+      appId: APP,
+      userId: VIEWER,
+    });
+    expect(images).toHaveLength(2);
+    for (const [i, img] of (images as Array<{ url: string }>).entries()) {
+      expect(img).toMatchObject({ status: 'visible' });
+      expect(img.url).toMatch(
+        new RegExp(`(^|/)key-${i + 1}/[^/]*transcode=true[^/]*/key-${i + 1}\\.mp4$`)
+      );
+    }
+    expect(images[0]).toMatchObject({ ratingPending: true });
+  });
+
+  it('still hides a video row above the viewer ceiling', async () => {
+    queryRaw.mockResolvedValue([clean(1, { type: 'video', nsfwLevel: NsfwLevel.X })]);
+    const { images } = await getBlockGatedImagesByIds({
+      imageIds: [1],
+      browsingLevel: SFW,
+      appId: APP,
+      userId: VIEWER,
+    });
+    expect(images).toEqual([{ imageId: 1, status: 'hidden' }]);
   });
 });

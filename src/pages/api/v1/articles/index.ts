@@ -6,7 +6,11 @@ import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { ArticleSort } from '~/server/common/enums';
 import { getArticles } from '~/server/services/article.service';
 import { withPublicAvatar } from '~/server/utils/public-avatar';
-import { MixedAuthEndpoint, handleEndpointError } from '~/server/utils/endpoint-helpers';
+import {
+  MixedAuthEndpoint,
+  handleEndpointError,
+  sendRestRateLimited,
+} from '~/server/utils/endpoint-helpers';
 import { getNextPage } from '~/server/utils/pagination-helpers';
 import { checkPublicApiRateLimit } from '~/server/utils/public-api-rate-limit';
 import {
@@ -82,11 +86,12 @@ async function handler(
   // limiter keys on CF-Connecting-IP / userId — it only guards the cache-MISS
   // path (varied-query scraping); the response body itself never varies by user.
   const rateLimit = await checkPublicApiRateLimit({ req, family: 'articles', userId: user?.id });
-  if (!rateLimit.allowed) {
-    res.setHeader('Retry-After', String(rateLimit.retryAfterSeconds));
-    res.setHeader('Cache-Control', 'no-store');
-    return res.status(429).json({ error: 'Rate limit exceeded, please retry shortly.' });
-  }
+  if (!rateLimit.allowed)
+    return sendRestRateLimited(
+      res,
+      'Rate limit exceeded, please retry shortly.',
+      rateLimit.rateLimit
+    );
 
   const parsedParams = articlesEndpointSchema.safeParse(req.query);
   if (!parsedParams.success) return res.status(400).json({ error: parsedParams.error });

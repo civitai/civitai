@@ -1,8 +1,12 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { getQueryKey } from '@trpc/react-query';
 import { useCallback, useMemo } from 'react';
-import { useIsTreeFarmImage } from '~/components/Events/TreeFarm/tree-farm.store';
-import { TREE_PLACEMENT_SPACE } from '~/components/Events/TreeFarm/tree-farm.utils';
+import {
+  useIsTreeFarmImage,
+  useTreeFarmImagesStore,
+} from '~/components/Events/TreeFarm/tree-farm.store';
+import { TREE_ORNAMENT_SCALE } from '~/shared/constants/treefarm2026.constants';
+import { treePlacementSpace } from '~/components/Events/TreeFarm/tree-farm.utils';
 import { freeRefusalMessage, freeRefusalOutcome } from '~/components/Sticker/free-offer';
 import { useStickerPlacementDraftStore } from '~/store/sticker-placement-draft.store';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
@@ -241,6 +245,30 @@ export function dropPlacementFromBundle(
 }
 
 /**
+ * One cached combined response with a placement that arrived live added and counted — or `undefined`
+ * when this entry does not cover its image or already holds it, so the write is skipped, as in
+ * `dropPlacementFromBundle`.
+ */
+export function addPlacementToBundle(
+  bundle: StickerPlacementBundle | undefined,
+  imageIds: unknown,
+  placement: PlacedSticker
+) {
+  if (!bundle || !Array.isArray(imageIds) || !imageIds.includes(placement.imageId))
+    return undefined;
+  if (bundle.placements.some((p) => p.id === placement.id)) return undefined;
+  return {
+    placements: [...bundle.placements, placement],
+    counts: incrementPlacementCount(bundle.counts, placement.imageId),
+  };
+}
+
+export const incrementPlacementCount = (counts: Record<number, number>, imageId: number) => ({
+  ...counts,
+  [imageId]: (counts[imageId] ?? 0) + 1,
+});
+
+/**
  * Drops one placement out of whatever is already cached, without refetching.
  *
  * `utils.placement.invalidate()` is the obvious call and the wrong one on a
@@ -296,8 +324,12 @@ export function useForgetStickerPlacement() {
 export const placementReadsServer = (imageId: number | undefined, isTree: boolean) =>
   !!imageId && !isTree;
 
-export function placementSpaceFor<T>(isTree: boolean, serverSpace: T | undefined) {
-  return isTree ? (TREE_PLACEMENT_SPACE as unknown as T) : serverSpace;
+export function placementSpaceFor<T>(
+  isTree: boolean,
+  serverSpace: T | undefined,
+  treeMaxScale = TREE_ORNAMENT_SCALE.max
+) {
+  return isTree ? (treePlacementSpace(treeMaxScale) as unknown as T) : serverSpace;
 }
 
 /**
@@ -322,12 +354,17 @@ export function useFreePlacementStanding(imageId?: number, enabled = true) {
 
 export function useImagePlacementSpace(imageId?: number) {
   const isTree = useIsTreeFarmImage(imageId);
+  const treeMaxScale = useTreeFarmImagesStore((s) => s.ornamentScale.max);
   const { data, isLoading } = trpc.placement.getSpace.useQuery(
     { surface: 'sticker', targetType: 'image', targetId: imageId as number },
     { enabled: placementReadsServer(imageId, isTree), staleTime: 60_000 }
   );
+  const space = useMemo(
+    () => placementSpaceFor(isTree, data, treeMaxScale),
+    [isTree, data, treeMaxScale]
+  );
 
-  return { space: placementSpaceFor(isTree, data), isLoading: isTree ? false : isLoading };
+  return { space, isLoading: isTree ? false : isLoading };
 }
 
 /**

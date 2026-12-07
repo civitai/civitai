@@ -532,7 +532,11 @@ describe('serveRest', () => {
       expect([...FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES]).toEqual(['site-search']);
     });
 
+    // [id]'s Node handler never read `?token=` as a credential (only PublicEndpoint's Vary did), and
+    // its Go route decides it the same way with FEED_GO_V1_BEARER_AUTH on (an answer for any caller).
+    // Converting it to a bearer would make the Go route look the token up as an API key instead.
     it('passes v1-models-id ?token= through unchanged, adding no Authorization (default opt-in set)', async () => {
+      expect(FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES.has('v1-models-id')).toBe(false);
       const { call } = await forwarded(
         '/api/v1/models/42?token=abc123',
         {},
@@ -618,6 +622,101 @@ describe('serveRest', () => {
         ['v1-models', 'answered'],
       ]);
       expect(JSON.stringify([recorded, observed])).not.toContain('tok-9d2e');
+    });
+  });
+
+  // The options a route that answered the credential itself passes (/api/v1/models/[id]'s
+  // block-scoped calls). Without them every caller's forward is unchanged (the cases above).
+  describe('anonymous and keepResponseHeaders', () => {
+    const KEY = 'eyJhbGciOiJSUzI1NiJ9.e30.sig-7731'; // gitleaks:allow synthetic test key
+    const keyed = {
+      host: 'civitai.example',
+      authorization: `Bearer ${KEY}`,
+      origin: 'https://app-7731.example',
+      cookie: 'theme=dark',
+      'cf-ipcountry': 'DE',
+    };
+
+    async function serve(
+      opts: { anonymous?: boolean; keepResponseHeaders?: readonly string[] },
+      url = `/api/v1/models/42?token=${KEY}&nsfw=true&%74oken=x`,
+      preset: Record<string, string> = {}
+    ) {
+      const h = harness();
+      h.send.mockResolvedValueOnce(
+        goAnswer(200, '{"id":42}', {
+          'cache-control': 'private, no-store',
+          vary: 'Authorization',
+          etag: '"go-etag"',
+          'access-control-expose-headers': 'Retry-After',
+        })
+      );
+      const { res, out } = recorder();
+      for (const [k, v] of Object.entries(preset)) out.headers[k] = v;
+      const withGet = { ...res, getHeader: (name: string) => out.headers[name.toLowerCase()] };
+      Object.defineProperty(withGet, 'statusCode', {
+        get: () => out.status,
+        set: (v: number) => (out.status = v),
+      });
+      await h.fwd.serveRest({
+        route: 'v1-models-id',
+        req: { method: 'GET', url, headers: keyed, query: {} },
+        res: withGet,
+        ...opts,
+      });
+      return { ...h, out };
+    }
+
+    it('anonymous: no Authorization, no Origin, no token pair (any spelling); everything else as received', async () => {
+      const { call, out } = await serve({ anonymous: true });
+      expect(call().url).toBe('http://feed-go.test:8080/api/v1/models/42?nsfw=true');
+      expect(call().headers).toEqual({
+        host: 'civitai.example',
+        cookie: 'theme=dark',
+        'cf-ipcountry': 'DE',
+        'x-feed-go-no-handback': '1',
+      });
+      expect(JSON.stringify(call())).not.toContain(KEY);
+      expect(out.status).toBe(200);
+      expect(out.body).toEqual(Buffer.from('{"id":42}'));
+    });
+
+    it('anonymous with only a token pair in the query leaves no `?`', async () => {
+      const { call } = await serve({ anonymous: true }, `/api/v1/models/42?token=${KEY}`);
+      expect(call().url).toBe('http://feed-go.test:8080/api/v1/models/42');
+    });
+
+    it('control: without the option the same request is forwarded as received', async () => {
+      const { call } = await serve({});
+      expect(call().url).toBe(
+        `http://feed-go.test:8080/api/v1/models/42?token=${KEY}&nsfw=true&%74oken=x`
+      );
+      expect(call().headers.authorization).toBe(`Bearer ${KEY}`);
+      expect(call().headers.origin).toBe('https://app-7731.example');
+    });
+
+    it("keepResponseHeaders: a kept header the app already set wins; one it did not set is the Go answer's", async () => {
+      const { out } = await serve(
+        { keepResponseHeaders: ['cache-control', 'access-control-expose-headers', 'vary'] },
+        '/api/v1/models/42',
+        {
+          'cache-control': 'private, no-store, no-cache, must-revalidate, max-age=0',
+          'access-control-expose-headers': 'Retry-After, Deprecation, Link',
+        }
+      );
+      expect(out.headers['cache-control']).toBe(
+        'private, no-store, no-cache, must-revalidate, max-age=0'
+      );
+      expect(out.headers['access-control-expose-headers']).toBe('Retry-After, Deprecation, Link');
+      // Kept, but not set by the app: the Go answer's.
+      expect(out.headers.vary).toBe('Authorization');
+      // Not kept: the Go answer's, as always.
+      expect(out.headers.etag).toBe('"go-etag"');
+    });
+
+    it("control: without keepResponseHeaders the Go answer's headers replace the app's", async () => {
+      const { out } = await serve({}, '/api/v1/models/42', { 'cache-control': 'app-value' });
+      expect(out.headers['cache-control']).toBe('private, no-store');
     });
   });
 });

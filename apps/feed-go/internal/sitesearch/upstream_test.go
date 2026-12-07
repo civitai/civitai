@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -262,5 +263,115 @@ func TestClientSpans(t *testing.T) {
 	root.End()
 	if n := len(rec3.Ended()); n != 0 {
 		t.Errorf("unsampled: %d spans, want 0", n)
+	}
+}
+
+// rotatingBackend knows only the keys in known; any other key is answered with refusal (status, body).
+// keys records the bearer key of every call.
+type rotatingBackend struct {
+	srv   *httptest.Server
+	known map[string]bool
+	keys  []string
+	// refusal is the answer to a key the backend does not know.
+	refusalStatus int
+	refusalBody   string
+}
+
+func newRotatingBackend(t *testing.T, refusalStatus int, refusalBody string, known ...string) *rotatingBackend {
+	t.Helper()
+	b := &rotatingBackend{known: map[string]bool{}, refusalStatus: refusalStatus, refusalBody: refusalBody}
+	b.knows(known...)
+	b.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		b.keys = append(b.keys, key)
+		if !b.known[key] {
+			w.WriteHeader(b.refusalStatus)
+			_, _ = io.WriteString(w, b.refusalBody)
+			return
+		}
+		_, _ = io.WriteString(w, `{"results":[]}`)
+	}))
+	t.Cleanup(b.srv.Close)
+	return b
+}
+
+func (b *rotatingBackend) knows(keys ...string) {
+	clear(b.known)
+	for _, k := range keys {
+		b.known[k] = true
+	}
+}
+
+const refusedAsUnknown = `{"message":"The provided API key is invalid.","code":"invalid_api_key","type":"auth"}`
+
+// While the keys are rotated, a call the backend refuses with invalid_api_key is resent once with the
+// other key, which then holds for the next call; a rollback goes back the same way.
+func TestClientRotatedKeys(t *testing.T) {
+	ctx := context.Background()
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		b := newRotatingBackend(t, status, refusedAsUnknown, "k-new")
+		c, err := NewClient(b.srv.URL, "k-old", ClientOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetNextAPIKey("k-new", nil)
+
+		for i := range 2 {
+			res, err := c.Post(ctx, "/multi-search", []byte(`{"queries":[]}`))
+			if err != nil || res.Status != http.StatusOK {
+				t.Fatalf("%d: Post #%d = %v, %v; want a 200", status, i+1, res, err)
+			}
+		}
+		if want := []string{"k-old", "k-new", "k-new"}; !slices.Equal(b.keys, want) {
+			t.Fatalf("%d: keys sent %v, want %v", status, b.keys, want)
+		}
+
+		b.knows("k-old")
+		b.keys = nil
+		for i := range 2 {
+			res, err := c.Post(ctx, "/multi-search", []byte(`{"queries":[]}`))
+			if err != nil || res.Status != http.StatusOK {
+				t.Fatalf("%d: Post #%d after a rollback = %v, %v; want a 200", status, i+1, res, err)
+			}
+		}
+		if want := []string{"k-new", "k-old", "k-old"}; !slices.Equal(b.keys, want) {
+			t.Fatalf("%d: keys sent after a rollback %v, want %v", status, b.keys, want)
+		}
+	}
+}
+
+// Any other answer is final: no resend, the pair unmoved. With no next key nothing is ever resent, and
+// a backend that refuses both keys leaves the pair on the current one.
+func TestClientRotatedKeysNoResend(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		next   string
+		want   []string
+	}{
+		{"a 500", 500, `{"code":"internal"}`, "k-new", []string{"k-old", "k-old"}},
+		{"a 404", 404, `{"code":"index_not_found"}`, "k-new", []string{"k-old", "k-old"}},
+		{"a 403 with another code", 403, `{"code":"invalid_search_filter"}`, "k-new", []string{"k-old", "k-old"}},
+		{"a 401 missing header", 401, `{"code":"missing_authorization_header"}`, "k-new", []string{"k-old", "k-old"}},
+		{"no next key", 403, refusedAsUnknown, "", []string{"k-old", "k-old"}},
+		{"both keys refused", 403, refusedAsUnknown, "k-new", []string{"k-old", "k-new", "k-old", "k-new"}},
+	} {
+		b := newRotatingBackend(t, tc.status, tc.body)
+		c, err := NewClient(b.srv.URL, "k-old", ClientOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetNextAPIKey(tc.next, nil)
+		for range 2 {
+			res, err := c.Post(ctx, "/multi-search", []byte(`{"queries":[]}`))
+			if err != nil || res.Status != tc.status {
+				t.Fatalf("%s: Post = %v, %v; want the backend's %d as it came", tc.name, res, err, tc.status)
+			}
+		}
+		if !slices.Equal(b.keys, tc.want) {
+			t.Fatalf("%s: keys sent %v, want %v", tc.name, b.keys, tc.want)
+		}
 	}
 }

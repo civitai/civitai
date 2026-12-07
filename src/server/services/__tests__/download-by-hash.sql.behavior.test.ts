@@ -65,7 +65,8 @@ CREATE TABLE "ModelVersion" (
 CREATE TABLE "ModelFile" (
   id int PRIMARY KEY, "modelVersionId" int NOT NULL, "sizeKB" double precision NOT NULL,
   visibility text NOT NULL DEFAULT 'Public', "pickleScanResult" text NOT NULL DEFAULT 'Success',
-  "virusScanResult" text NOT NULL DEFAULT 'Success', type text NOT NULL DEFAULT 'Model'
+  "virusScanResult" text NOT NULL DEFAULT 'Success', type text NOT NULL DEFAULT 'Model',
+  "deletedAt" timestamp(3)
 );
 CREATE TABLE "ModelFileHash" ("fileId" int NOT NULL, type text NOT NULL, hash text NOT NULL);
 CREATE INDEX ON "ModelFileHash" (hash);
@@ -404,6 +405,17 @@ describe('the pre-filter only drops copies the gate would refuse this caller', (
 
     expect(tried(gate).sort()).toEqual([1, 2, 3]);
   });
+
+  it('never offers anyone a file that was replaced, not even its owner or a moderator', async () => {
+    await copy(1, { ownerId: OWNER, file: { deletedAt: new Date() } });
+    await copy(2, { ownerId: OWNER });
+
+    for (const viewer of [{ id: OWNER }, { id: STRANGER, isModerator: true }, { id: STRANGER }]) {
+      const gate = fakeGate([]);
+      await pick(gate, viewer);
+      expect(tried(gate)).toEqual([2]);
+    }
+  });
 });
 
 describe('copies whose sizes disagree carry a wrong hash', () => {
@@ -537,6 +549,7 @@ describe('a provider token holder', () => {
     ['a failed pickle scan', { scan: 'Danger' }],
     ['a failed virus scan', { file: { virusScanResult: 'Danger' } }],
     ['a training dataset', { file: { type: 'Training Data' } }],
+    ['a replaced file', { file: { deletedAt: new Date() } }],
   ] as [string, Copy][])('is never offered a copy on %s', async (_, excluded) => {
     await copy(1, excluded);
     await copy(2);

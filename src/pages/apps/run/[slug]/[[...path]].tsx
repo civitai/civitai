@@ -32,6 +32,7 @@ import {
 import { isAppSubListingId } from '~/shared/constants/app-sub-listing.constants';
 import { APP_SURFACE_PARAM, resolveAppOpenSurface } from '~/shared/utils/app-store-telemetry';
 import { canOpenAppRunPages } from '~/shared/utils/app-blocks-access';
+import { resolveStorePageGate } from '~/components/Apps/resolveStorePageGate';
 import { Page } from '~/components/AppLayout/Page';
 import {
   APPS_RUN_FROM_PARAM,
@@ -195,10 +196,18 @@ export const getServerSideProps = createServerSideProps<PageProps>({
         ? { props: { hiddenByBrowsingLevel: { contentRating: hidden, signedIn: !!session?.user } } }
         : null;
     };
-    // GATE FIRST, fail-closed. Both flags required. A viewer without them gets
-    // a 404 — the page is invisible/un-enumerable until W10 launch widens the
-    // `app-blocks-pages-enabled` segment. The approved-app notification asks the
-    // submitter the same question at send time, so it never links here for them.
+    // GATE FIRST, fail-closed. A viewer without STORE access is sent to Request access (signed
+    // in) or sign-in (signed out) by `resolveStorePageGate`, which reads no slug — so the redirect
+    // is the same for a public app, a restricted one and a slug that does not exist. Banned: 404.
+    const storeGate = resolveStorePageGate({
+      features,
+      user: session?.user,
+      resolvedUrl: ctx.resolvedUrl,
+    });
+    if (!('props' in storeGate)) return storeGate;
+    // Then both runtime flags. A viewer WITH store access but without them gets a 404, as
+    // before. The approved-app notification asks the submitter the same question at send time,
+    // so it never links here for them.
     if (!canOpenAppRunPages(features)) {
       return { notFound: true };
     }

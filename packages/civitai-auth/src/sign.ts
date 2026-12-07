@@ -107,6 +107,23 @@ export interface AccessTokenJwtClaims {
    * `civitai_viewer_browsing_level` ({@link BLOCK_EXCHANGE_TOKEN_KIND}). Absent, none is.
    */
   block?: BlockExchangeBinding;
+  /** A session-exchange token's one image: the resource acts on this image only. */
+  image_id?: number;
+  /** RFC 9396: what a payment voucher lets its audience take from `sub`, once. */
+  authorization_details?: BuzzPaymentAuthorization[];
+}
+
+/** The `type` of a Buzz payment voucher's authorization detail. */
+export const BUZZ_PAYMENT_AUTHORIZATION_TYPE = 'civitai_buzz_payment';
+
+/** A Buzz payment voucher's terms: `pay_to` may take at most `max_amount` of `asset` from the subject. */
+export interface BuzzPaymentAuthorization {
+  type: typeof BUZZ_PAYMENT_AUTHORIZATION_TYPE;
+  /** `buzz:yellow`, `buzz:blue` or `buzz:green`. */
+  asset: string;
+  /** Whole Buzz, as a decimal string. */
+  max_amount: string;
+  pay_to: string;
 }
 
 /** What a block-exchange token carries of the App Block token it was exchanged from. */
@@ -227,6 +244,10 @@ export function createSessionSigner(config: SessionSignerConfig = {}): SessionSi
             civitai_max_browsing_level: claims.block.maxBrowsingLevel,
             civitai_viewer_browsing_level: claims.block.viewerBrowsingLevel,
           }
+        : {}),
+      ...(claims.image_id !== undefined ? { image_id: claims.image_id } : {}),
+      ...(claims.authorization_details
+        ? { authorization_details: claims.authorization_details.map((detail) => ({ ...detail })) }
         : {}),
     })
       .setProtectedHeader({ alg: ALG, kid: cfg.kid, typ: ACCESS_TOKEN_JWT_TYP })

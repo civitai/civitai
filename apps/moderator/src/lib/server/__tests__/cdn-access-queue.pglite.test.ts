@@ -14,6 +14,7 @@ import type * as Effects from '../image-moderation-effects';
 import type * as Axiom from '../axiom';
 import type * as ProfilePictureCache from '../profile-picture-cache';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 /** What this app hands the main app's takedown CDN sync, on the committed queue function. */
 
@@ -69,7 +70,8 @@ const CDN_ACCESS_MIGRATION = path.resolve(
   '../../../../../../packages/civitai-db-schema/prisma/migrations/20261111120000_cdn_access_sync/migration.sql'
 );
 
-const SCHEMA = `
+const SCHEMA =
+  `
 CREATE DOMAIN "ImageIngestionStatus" AS TEXT;
 CREATE TYPE "EntityType" AS ENUM ('Image', 'Post');
 CREATE TYPE "JobQueueType" AS ENUM ('BlockedImageDelete', 'ImageStorageDelete', 'UpdateNsfwLevel', 'PendingDelete');
@@ -85,6 +87,8 @@ CREATE TABLE "Post" ("id" INTEGER PRIMARY KEY, "publishedAt" TIMESTAMP(3), "meta
 CREATE TABLE "ModActivity" (
   "id" SERIAL PRIMARY KEY, "activity" TEXT, "entityType" TEXT, "entityId" INTEGER
 );
+CREATE TABLE IF NOT EXISTS "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
+CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id SERIAL PRIMARY KEY, "ruleId" INTEGER NOT NULL, action TEXT NOT NULL);
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY,
   "type" TEXT NOT NULL DEFAULT 'image',
@@ -139,7 +143,7 @@ CREATE FUNCTION update_nsfw_levels_new(ids INTEGER[]) RETURNS VOID LANGUAGE SQL 
   UPDATE "Image" SET "nsfwLevel" = 1
   WHERE id = ANY(ids) AND NOT "nsfwLevelLocked" AND "ingestion" = 'Scanned' AND "blockedFor" IS NULL;
 $$;
-`;
+` + csamReportListingSql();
 
 const OWNER = 7;
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;

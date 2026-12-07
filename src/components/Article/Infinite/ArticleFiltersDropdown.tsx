@@ -1,10 +1,11 @@
 import type { ButtonProps } from '@mantine/core';
-import { Divider, Drawer, Indicator, Stack, useMantineTheme } from '@mantine/core';
+import { Divider, Drawer, Indicator, Stack, useMantineTheme, ScrollArea } from '@mantine/core';
 import { Popover } from '~/components/MantineOverlays';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { IconFilter } from '@tabler/icons-react';
 import { useCallback, useMemo } from 'react';
 import { PeriodFilter } from '~/components/Filters';
+import { fitDropdownStyle, fitPopoverMiddlewares } from '~/components/Filters/fitPopover';
 import { StagedFiltersFooter } from '~/components/Filters/StagedFiltersFooter';
 import { useStagedFilters } from '~/components/Filters/useStagedFilters';
 import { useIsMobile } from '~/hooks/useIsMobile';
@@ -159,11 +160,13 @@ export function ArticleFiltersDropdown({ query, onChange, ...buttonProps }: Prop
         onChange={(next) => {
           if (!next) close();
         }}
-        middlewares={{ flip: true, shift: true }}
+        middlewares={fitPopoverMiddlewares}
       >
         <Popover.Target>{target}</Popover.Target>
-        <Popover.Dropdown maw={468} p={0} w="100%">
-          {dropdownBody}
+        <Popover.Dropdown maw={468} p={0} w="100%" style={fitDropdownStyle}>
+          <ScrollArea.Autosize mih={0} type="hover">
+            {dropdownBody}
+          </ScrollArea.Autosize>
           {dropdownFooter}
         </Popover.Dropdown>
       </Popover>

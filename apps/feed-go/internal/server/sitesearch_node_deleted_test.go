@@ -20,7 +20,7 @@ import (
 
 // The replayed routes, as a literal: a route added or removed must be named here.
 func TestServeParityEndpointsWithoutSiteSearch(t *testing.T) {
-	want := []string{"as-posts", "infinite", "model-getall", "v1-models", "v1-models-id", "v1-images"}
+	want := []string{"as-posts", "infinite", "model-getall", "v1-models", "v1-images"}
 	if !reflect.DeepEqual(ParityEndpoints, want) {
 		t.Fatalf("ParityEndpoints = %v, want %v", ParityEndpoints, want)
 	}

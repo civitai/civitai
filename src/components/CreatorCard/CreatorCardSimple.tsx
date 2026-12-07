@@ -204,23 +204,26 @@ const CreatorCardSimpleContent = ({
                 <Box
                   style={{ minWidth: 0, flex: `1 1 ${NAME_SIDE_MIN_WIDTH}px`, overflow: 'hidden' }}
                 >
-                  <UserProfileLink user={creator} linkToProfile>
-                    <Group wrap="nowrap">
-                      <Box className={classes.avatar}>
-                        <UserAvatarBase
-                          size="lg"
-                          avatarProps={{
-                            size: 60,
-                            style: {
-                              minHeight: '100%',
-                              objectFit: 'cover',
-                            },
-                          }}
-                          user={creatorWithCosmetics}
-                          withShowcaseHat
-                        />
-                      </Box>
-                      <Stack gap={0} ml={70} style={{ minWidth: 0 }}>
+                  {/* Avatar and name link separately: a mod's avatar click opens the profile picture. */}
+                  <Group wrap="nowrap">
+                    <Box className={classes.avatar}>
+                      <UserAvatarBase
+                        size="lg"
+                        avatarProps={{
+                          size: 60,
+                          style: {
+                            minHeight: '100%',
+                            objectFit: 'cover',
+                          },
+                        }}
+                        user={creatorWithCosmetics}
+                        withShowcaseHat
+                        linkToProfile
+                        modPictureLink
+                      />
+                    </Box>
+                    <Stack gap={0} ml={70} style={{ minWidth: 0 }}>
+                      <UserProfileLink user={creator} linkToProfile>
                         <Username
                           username={creator?.username}
                           deletedAt={creator?.deletedAt}
@@ -228,20 +231,20 @@ const CreatorCardSimpleContent = ({
                           size="md"
                           badgeSize={0}
                         />
-                        {!!subText ? (
-                          <>{subText}</>
-                        ) : (
-                          <>
-                            {creator.createdAt && (
-                              <Text size="xs" lh={1} lineClamp={1} className="text-white/75">
-                                Joined {formatDate(creator.createdAt)}
-                              </Text>
-                            )}
-                          </>
-                        )}
-                      </Stack>
-                    </Group>
-                  </UserProfileLink>
+                      </UserProfileLink>
+                      {!!subText ? (
+                        <>{subText}</>
+                      ) : (
+                        <>
+                          {creator.createdAt && (
+                            <Text size="xs" lh={1} lineClamp={1} className="text-white/75">
+                              Joined {formatDate(creator.createdAt)}
+                            </Text>
+                          )}
+                        </>
+                      )}
+                    </Stack>
+                  </Group>
                 </Box>
                 {actions ? (
                   <Box style={{ flexShrink: 0, marginLeft: 'auto' }}>{actions(creator)}</Box>

@@ -16,6 +16,7 @@ import {
 import { modelVersionUpsertSchema } from '~/server/schema/model-version.schema';
 import { tagSchema } from '~/server/schema/tag.schema';
 import { publishedDateSchema } from '~/shared/utils/published-range';
+import { MAX_MODEL_FEED_TAGS } from '~/shared/utils/model-feed-tags';
 import { getSanitizedStringSchema } from '~/server/schema/utils.schema';
 import {
   AssociationType,
@@ -36,7 +37,7 @@ import {
   metricVisibilityMetaFromChoices,
   type MetricVisibilitySettings,
 } from '~/server/utils/model-metric-privacy';
-import { booleanString, commaDelimitedNumberArray } from '~/utils/zod-helpers';
+import { booleanString, commaDelimitedNumberArray, numericString } from '~/utils/zod-helpers';
 import type { ProfanityEvaluation } from '~/libs/profanity-simple';
 import type { MatureLockAttribution } from '~/shared/constants/mature-lock-reason.constants';
 import { MODEL_NAME_MAX_LENGTH } from '~/shared/constants/model-name.constants';
@@ -45,6 +46,9 @@ import {
   SFW_DESCRIPTION_TOO_LONG_MESSAGE,
   SFW_NAME_TOO_LONG_MESSAGE,
 } from '~/shared/utils/model-sfw-face';
+
+/** Above any price a gate can hold; bounds the price filter's inputs. */
+const MAX_PRICE_FILTER = 10_000_000;
 
 const licensingSchema = z.object({
   allowNoCredit: z.boolean().optional(),
@@ -75,7 +79,8 @@ export const getAllModelsSchema = z.object({
   page: z.preprocess((val) => Number(val), z.number().min(1)).optional(),
   cursor: keysetCursorSchema.optional(),
   query: z.string().optional(),
-  tag: z.string().optional(),
+  /** One tag name, or several that a model must all carry. */
+  tag: z.union([z.string(), z.string().array().max(MAX_MODEL_FEED_TAGS)]).optional(),
   tagname: z.string().optional(),
   user: z.string().optional(),
   username: z
@@ -126,9 +131,17 @@ export const getAllModelsSchema = z.object({
   hidePaid: booleanString().optional(),
   /** Models with a live scheduled sale on a permanent paid-access version. */
   onSale: booleanString().optional(),
+  /**
+   * Buzz list price of any live gate on a published version, both inclusive. Without a minimum, a
+   * free published version counts as 0; a minimum of 1 is paid only.
+   */
+  priceMin: numericString(z.number().int().min(0).max(MAX_PRICE_FILTER)).optional(),
+  priceMax: numericString(z.number().int().min(0).max(MAX_PRICE_FILTER)).optional(),
   ids: commaDelimitedNumberArray().optional(),
   modelVersionIds: commaDelimitedNumberArray().optional(),
   supportsGeneration: booleanString().optional(),
+  /** Models with a published version whose creator allows downloads (usageControl Download). */
+  downloadable: booleanString().optional(),
   fromPlatform: booleanString().optional(),
   followed: booleanString().optional(),
   // Restrict to creators currently on the "new & upcoming" board. Server resolves
@@ -164,6 +177,8 @@ export const modelsEndpointSchema = getAllModelsSchema
   // Not part of the documented public contract.
   .omit({ publishedFrom: true, publishedTo: true })
   .extend({
+    // The public contract takes one tag.
+    tag: z.string().optional(),
     limit: z.preprocess((val) => Number(val), z.number().min(0).max(100)).default(100),
     nsfw: booleanString().optional(),
     primaryFileOnly: booleanString().optional(),

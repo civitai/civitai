@@ -2373,6 +2373,19 @@ export async function getListingHiddenByBrowsingLevel(
 }
 
 /**
+ * The listing a public read may serve under exactly the public detail's gates, as its id and slug,
+ * or null (missing and not-visible alike). For a surface that hangs off a listing's detail, such as
+ * its published source view (`app-source-view.service`).
+ */
+export async function resolveStoreVisibleListingRef(
+  input: GetAppListingDetailInput,
+  opts: Parameters<typeof loadStoreVisibleListingRow>[1]
+): Promise<{ id: string; slug: string } | null> {
+  const gated = await loadStoreVisibleListingRow(input, opts);
+  return gated ? { id: gated.row.id, slug: gated.row.slug } : null;
+}
+
+/**
  * The one approved, store-visible listing row a public detail read may serve, with its
  * visibility level — or null for a row this request may not see, indistinguishable from a
  * missing one. Every gate of the public detail lives here, shared by {@link getListingDetail}

@@ -123,6 +123,10 @@ const (
 	ScopeClientCredentialsOnly int64 = 1<<28 | 1<<30
 	// ScopeRunnerOnly is RUNNER_ONLY_SCOPES: RunnerMint.
 	ScopeRunnerOnly int64 = 1 << 33
+	// ScopeDelegateOnly is DELEGATE_ONLY_SCOPES: BlockDelegate.
+	ScopeDelegateOnly int64 = 1 << 35
+	// scopeMintOnly: the bits whose token Node resolves only at a mint that opts in; here, nowhere.
+	scopeMintOnly = ScopeClientCredentialsOnly | ScopeRunnerOnly | ScopeDelegateOnly
 )
 
 // ApiKeyType values (packages/civitai-db-schema/src/enums.ts) this service tells apart.
@@ -414,8 +418,9 @@ type cachedAPIKey struct {
 
 // resolveBearer is getSessionFromBearerToken for an API key, followed by the parts of createContext and
 // enforceTokenScope that decide the viewer. (nil, nil) is signed out: the app's session is null, and
-// its cookies are not read.
-func (r *Resolver) resolveBearer(ctx context.Context, key string) (*SessionUser, error) {
+// its cookies are not read. With uncacheable (ResolveOptions.Uncacheable) a key the app never caches is
+// read from its primary row (readPrincipalWith) and handed back as a scoped key marked Uncacheable.
+func (r *Resolver) resolveBearer(ctx context.Context, key string, uncacheable bool) (*SessionUser, error) {
 	k := r.APIKeys
 	if strings.TrimSpace(k.Secret) == "" {
 		return nil, fallback.New("bearer-unconfigured")
@@ -431,23 +436,25 @@ func (r *Resolver) resolveBearer(ctx context.Context, key string) (*SessionUser,
 		return nil, nil
 	}
 	now := k.now()
-	apiKey, err := k.readPrincipal(ctx, SecretHash(key, k.Secret), now)
+	hash := SecretHash(key, k.Secret)
+	apiKey, err := k.readPrincipalWith(ctx, hash, now, uncacheable)
 	if err != nil {
 		return nil, err
 	}
-	// Unlike the Node app, nothing here opts in to a client-credentials or runner token.
-	if apiKey.scope&(ScopeClientCredentialsOnly|ScopeRunnerOnly) != 0 {
+	// Unlike the Node app, nothing here opts in to a client-credentials, runner or delegate token.
+	if apiKey.scope&scopeMintOnly != 0 {
 		return nil, nil
 	}
 	u, err := r.keyUser(ctx, apiKey)
 	if err != nil || u == nil {
-		return nil, err
+		return nil, withKeyHash(err, hash)
 	}
 	// The one credential with a cookie session's views (isFullScopeUserKey): a full-scope personal key
 	// not issued to an OAuth client (the cache holds no OAuth key). Any other key changes the moderator
-	// and owner views (withModeratorRightsFor, credentialViews) and is held to each procedure's scope.
+	// and owner views (withModeratorRightsFor, credentialViews) and is held to each procedure's scope:
+	// handed back, carrying the key for a procedure that decides it (ScopedKeyOf).
 	if !apiKey.fullUserKey() {
-		return nil, fallback.New("bearer-scoped-key")
+		return nil, withKeyHash(scopedKeyError{error: fallback.New("bearer-scoped-key"), key: ScopedKey{User: u, Scope: apiKey.scope, Uncacheable: apiKey.uncacheable}}, hash)
 	}
 	return u, nil
 }
@@ -514,7 +521,15 @@ func (k *APIKeys) readPrincipal(ctx context.Context, hash string, now time.Time)
 // (decidePrincipal: expiry, scope, the due lastUsedAt write) and marked cachedAPIKey.uncacheable, so
 // it is never a full-scope personal key. A cached entry outside the cacheable set is still
 // `bearer-key-uncacheable` (the app never writes one, and reads one as a miss it does not fill).
+//
+// Every refusal carries the key's hash prefix (withKeyHash) for the fallback log line.
 func (k *APIKeys) readPrincipalWith(ctx context.Context, hash string, now time.Time, allowUncacheable bool) (*cachedAPIKey, error) {
+	apiKey, err := k.readPrincipalUnmarked(ctx, hash, now, allowUncacheable)
+	return apiKey, withKeyHash(err, hash)
+}
+
+// readPrincipalUnmarked is readPrincipalWith without the hash mark.
+func (k *APIKeys) readPrincipalUnmarked(ctx context.Context, hash string, now time.Time, allowUncacheable bool) (*cachedAPIKey, error) {
 	if k.Cache == nil || k.Cache.Redis == nil {
 		return nil, fallback.New("bearer-unconfigured")
 	}
@@ -618,7 +633,7 @@ func (k *APIKeys) decidePrincipal(ctx context.Context, b []byte, now time.Time, 
 		return nil, fallback.New("bearer-key-cache-shape")
 	}
 	out := &cachedAPIKey{userID: userID, scope: scope, typ: typ, uncacheable: uncacheableRow}
-	if scope&(ScopeClientCredentialsOnly|ScopeRunnerOnly) != 0 {
+	if scope&scopeMintOnly != 0 {
 		return out, nil // refused before the lastUsedAt write
 	}
 	// claimLastUsedWrite: no write while the cached lastUsedAt is within the hour; otherwise the app
@@ -865,6 +880,39 @@ func (e unknownKeyError) Unwrap() error { return e.error }
 func UnknownKey(err error) bool {
 	var u unknownKeyError
 	return errors.As(err, &u)
+}
+
+// keyHashError carries, on a refusal of one API key, the first 8 hex characters of that key's hash
+// (SecretHash: the hash the principal cache and the primary are read by), for the fallback log line
+// (KeyHash8), so a hand-back can be told apart per key without logging the key. Never the key, never
+// the whole hash. Error(), fallback.Reason, SafeDetail, UnknownKey and ScopedKeyOf read through it.
+type keyHashError struct {
+	error
+	hash8 string
+}
+
+func (e keyHashError) Unwrap() error { return e.error }
+
+// keyHashLen is how much of the hash keyHashError keeps.
+const keyHashLen = 8
+
+// withKeyHash marks err (nil stays nil) with hash's first keyHashLen characters, once.
+func withKeyHash(err error, hash string) error {
+	if err == nil || len(hash) < keyHashLen || KeyHash8(err) != "" {
+		return err
+	}
+	return keyHashError{error: err, hash8: hash[:keyHashLen]}
+}
+
+// KeyHash8 is the first 8 hex characters of the hash (SecretHash) of the API key err refused, for the
+// fallback log line (`key_hash8`); "" when err carries none (a refusal made before any key was read,
+// or not about a key). Never the key, never the whole hash.
+func KeyHash8(err error) string {
+	var e keyHashError
+	if errors.As(err, &e) {
+		return e.hash8
+	}
+	return ""
 }
 
 // readKeyRow runs sqlAPIKeyByHash on the primary: nil, nil when no row matches. now is the app's

@@ -38,7 +38,9 @@ const ALLOWED_PREFIXES = ['apps/feed-go/'];
  * Not listed, because another feature spells the same word: `SITE_SEARCH_INDEXES` (a local constant
  * of search-token.ts), `isProfaneSearch` (a local of AutocompleteSearch.tsx), and the sampler's
  * `beginSiteSearch` / `captureSiteSearch` / `siteSearchUrl` (feed-go-shadow.test.ts asserts their
- * absence by name).
+ * absence by name). Nor `SEARCH_INTERNAL_HOST`: the deleted route no longer reads it, but
+ * /api/search/token's signing-key probe (`probeSearchTokenKey`, search-token.ts) does, so it stays in
+ * the env schema.
  */
 const REMOVED_SYMBOLS = [
   // src/pages/api/search/[...path].ts
@@ -85,8 +87,8 @@ const REMOVED_SYMBOLS = [
   'enabledSiteSearch',
   // site-search.metrics.ts: site_search_backend_calls_total
   'siteSearchBackendCalls',
-  // env: the route's own backend address
-  'SEARCH_INTERNAL_HOST',
+  // search-key-pair.ts: the deleted backend client's key pair
+  'siteSearchKeys',
 ];
 
 const REMOVED_FILES = [

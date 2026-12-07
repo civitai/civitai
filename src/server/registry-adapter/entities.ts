@@ -66,6 +66,8 @@ export const BLOCK_TOKEN_EXCHANGE_URN = registryUrn({
   name: 'block-token-exchange',
   major: 1,
 });
+/** The service registration API (`registrations.ts`): the entity of the endpoint itself. */
+export const REGISTRATION_URN = registryUrn({ kind: 'service', name: 'registration', major: 1 });
 
 /** One listed app, as the catalog read found it. */
 export type CatalogApp = {
@@ -281,11 +283,56 @@ export function readableBy(sets: EntitySets, schema: string, audience: Audience)
   });
 }
 
+/**
+ * A `service@v1` entity of `urn` with `body`, built exactly as the platform's own service entities
+ * are: a registered service (`registrations.ts`) whose body equals an env-built one has the same
+ * `rev`, so replacing one with the other is no change on the stream.
+ */
+export const serviceEntity = (urn: string, body: unknown): Entity =>
+  entity(urn, SERVICE_SCHEMA, body);
+
 function entity(urn: string, schema: string, body: unknown): Entity {
   const schemas = [schema];
   return { urn, schemas, rev: sha256Hex(sortedKeyJson({ schemas, body })).slice(0, 16), body };
 }
 
+/*
+ * The machine-readable fields of a service body (`auth`, `api`, `health`), read from the route
+ * code each describes, not from its prose. None names an owning `app`: these are the platform's
+ * own services. A field is left out where the code does not settle it.
+ */
+
+/**
+ * The site's unauthenticated health route: `src/pages/api/readyz.ts`, 200 once the server is
+ * warm. (`/api/live`, `/api/ready` and `/api/health` need the probe token.)
+ */
+// The site's readiness route says whether a web server is warm; it is the runtime's health. The
+// /api/v1 services carry no health URL: that route is not served by the servers they run on.
+const siteHealth = (baseUrl: string) => ({ url: `${baseUrl}/api/readyz` });
+
+// The version segment of an endpoint path (…/data/v1 → v1), so api.version cannot disagree with
+// an endpoint set from the environment. No segment, no api field.
+function pathApi(endpoint: string): { api?: { version: string } } {
+  const version = new URL(endpoint).pathname.split('/').find((s) => /^v\d+$/.test(s));
+  return version ? { api: { version } } : {};
+}
+
+/** The hub's token endpoint path, under its issuer ({@link blockTokenExchangeEndpoint}). */
+const HUB_TOKEN_PATH = '/api/auth/oauth/token';
+
+/**
+ * The hub's unauthenticated health route (`apps/auth/src/routes/api/health/+server.ts`), beside
+ * its token endpoint under the issuer; none when `endpoint` is not the hub's token endpoint.
+ */
+function hubHealth(endpoint: string): { url: string } | undefined {
+  if (!endpoint.endsWith(HUB_TOKEN_PATH)) return undefined;
+  return { url: `${endpoint.slice(0, -HUB_TOKEN_PATH.length)}/api/health` };
+}
+
+/**
+ * The runtime record has no `auth` or `api`: its endpoint is the site's app pages, not an API a
+ * client calls with a token.
+ */
 export function runtimeEntity(baseUrl: string): Entity {
   return entity(RUNTIME_URN, SERVICE_SCHEMA, {
     name: 'Civitai app runtime',
@@ -299,6 +346,7 @@ export function runtimeEntity(baseUrl: string): Entity {
       launch: `${baseUrl}/apps/run/{slug}`,
       submit: `${baseUrl}/apps/submit`,
     },
+    health: siteHealth(baseUrl),
   });
 }
 
@@ -321,6 +369,9 @@ export function appSearchEntity(endpoint: string): Entity {
       category: 'Only apps of this category.',
       limit: 'How many results at most, 1 to 50. 20 unless given.',
     },
+    // `GET /search` reads no credential (apps/app-index-go/internal/api). No `api`: its path names
+    // no version. No `health`: its health routes are not part of its public API.
+    auth: { required: false },
   });
 }
 
@@ -354,10 +405,16 @@ export function appDataEntity(endpoint: string): Entity {
       sort: "Shared collection's list only: key or -key. key unless given.",
       author: "Shared collection's list only: me, for the viewer's own records only.",
     },
+    // No `scopes`: none holds for every call and token kind (an OAuth token's reads need
+    // AppDataRead; its writes, and a block token's calls, the app's storage scope). No `health`:
+    // its health routes are not part of its public API.
+    auth: { required: true, scheme: 'bearer', tokens: ['app-block', 'oauth'] },
+    ...pathApi(endpoint),
   });
 }
 
-// The site's app APIs at {baseUrl}/api/v1; entities.routes.test.ts pins every route a body names to a route file.
+// The site's app APIs at {baseUrl}/api/v1; entities.routes.test.ts pins every route a body names,
+// and every health URL, to a route file.
 
 /**
  * The store catalog: `src/pages/api/v1/apps/index.ts` (list) and `[slug].ts` (detail), the public
@@ -379,6 +436,14 @@ export function appCatalogEntity(baseUrl: string): Entity {
       limit: 'List only: apps per page, 1 to 50. 20 unless given.',
       cursor: "List only: the previous page's metadata.nextCursor.",
     },
+    // `MixedAuthEndpoint`: a bearer API key or OAuth token, or the site's session cookie, and
+    // without one the caller reads anonymously. No scope is required to call it.
+    auth: {
+      required: false,
+      scheme: 'bearer',
+      tokens: ['api-key', 'oauth'],
+    },
+    api: { version: 'v1' },
   });
 }
 
@@ -406,6 +471,15 @@ export function appStorageEntity(baseUrl: string): Entity {
       author: "List only: me, for the viewer's own documents only.",
       'where[field]': 'List only: only the documents whose declared index field equals this.',
     },
+    // `withBlockScope` with `requiredScope: 'apps:storage'`: a block JWT, or a hub OAuth token of
+    // an app's own client; the store refuses a call with no block claims.
+    auth: {
+      required: true,
+      scheme: 'bearer',
+      tokens: ['app-block', 'oauth'],
+      scopes: ['apps:storage'],
+    },
+    api: { version: 'v1' },
   });
 }
 
@@ -429,6 +503,15 @@ export function appWorkflowsEntity(baseUrl: string): Entity {
       cursor: "query only: the previous page's cursor.",
       limit: 'query only: workflows per page, 1 to 50. 20 unless given.',
     },
+    // `withBlockScope` with `requiredScope: 'ai:write:budgeted'`; the procedures then verify the
+    // bearer as a block JWT (`authorizeBlockBridgeToken`), so an OAuth token is refused.
+    auth: {
+      required: true,
+      scheme: 'bearer',
+      tokens: ['app-block'],
+      scopes: ['ai:write:budgeted'],
+    },
+    api: { version: 'v1' },
   });
 }
 
@@ -452,6 +535,15 @@ export function appSubmitEntity(baseUrl: string): Entity {
       id: 'GET /submissions: one submission, by its publishRequestId.',
       blockId: "GET /submissions: only this app's submissions, by its slug.",
     },
+    // `getSessionFromBearerToken` then `checkAppBlocksCliCredential`: a personal API key, or an
+    // OAuth token only with AppBlocksSubmit (a Full Access key passes without it).
+    auth: {
+      required: true,
+      scheme: 'bearer',
+      tokens: ['api-key', 'oauth'],
+      scopes: ['AppBlocksSubmit'],
+    },
+    api: { version: 'v1' },
   });
 }
 
@@ -462,6 +554,7 @@ export function appSubmitEntity(baseUrl: string): Entity {
  * adapter's private feed reads with (`auth.jwt.ts`).
  */
 export function blockTokenExchangeEntity(endpoint: string): Entity {
+  const health = hubHealth(endpoint);
   return entity(BLOCK_TOKEN_EXCHANGE_URN, SERVICE_SCHEMA, {
     name: 'Block token exchange',
     kind: 'token-exchange',
@@ -476,8 +569,37 @@ export function blockTokenExchangeEntity(endpoint: string): Entity {
       scope: 'AppDataRead, the only scope minted. AppDataRead unless given.',
       requested_token_type: 'urn:ietf:params:oauth:token-type:access_token if given; nothing else.',
     },
+    // No `auth`: its caller authenticates as a confidential OAuth client, which no bearer token
+    // kind describes. No `api`: an OAuth token endpoint, its path names no version.
+    ...(health === undefined ? {} : { health }),
   });
 }
+
+/**
+ * The service registration API (`registrations.ts`, `serve.ts`): `{endpoint}/services/{urn}`. The
+ * text describes what those routes do, so a change to them changes this body too.
+ */
+export function registrationEntity(endpoint: string): Entity {
+  return entity(REGISTRATION_URN, SERVICE_SCHEMA, {
+    name: 'Service registration',
+    kind: 'registration',
+    description:
+      "Where Civitai's own allowlisted platform services register their service@v1 entity on this registry, under a lease they renew. Bearer: a Civitai OAuth access token the service holds as itself, with the ServiceRegistrant role. Routes are under the endpoint: PUT, POST .../heartbeat and DELETE /services/{urn}.",
+    endpoint,
+    parameters: {
+      urn: 'Path: the URN of the service entity, urn:apps.civitai.com:service/{name}@{major}.',
+    },
+    auth: { required: true, scheme: 'bearer', tokens: ['oauth'] },
+    ...pathApi(endpoint),
+  });
+}
+
+/**
+ * `REGISTRY_ADAPTER_REGISTRATION_URL`, the registration API's public endpoint
+ * ({@link parseServiceUrl}): https only, so it stays unset until a public route to the API exists.
+ */
+export const parseRegistrationUrl = (raw: string | undefined): string | undefined =>
+  parseServiceUrl('REGISTRY_ADAPTER_REGISTRATION_URL', raw);
 
 /**
  * The hub's token endpoint, to advertise the block token exchange at, from its issuer
@@ -492,7 +614,7 @@ export function blockTokenExchangeEndpoint(issuer: string | undefined): string |
   const checked = checkServiceUrl(issuer.trim());
   if (!checked.ok) return undefined;
   const { url } = checked;
-  return `${url.origin}${url.pathname.replace(/\/+$/, '')}/api/auth/oauth/token`;
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}${HUB_TOKEN_PATH}`;
 }
 
 /**
@@ -500,7 +622,9 @@ export function blockTokenExchangeEndpoint(issuer: string | undefined): string |
  * {@link blockTokenExchangeEndpoint} publishes nothing): an absolute `https:` URL with no
  * credentials, query or fragment. A refusal's `reason` follows the variable's name in a message.
  */
-function checkServiceUrl(raw: string): { ok: true; url: URL } | { ok: false; reason: string } {
+export function checkServiceUrl(
+  raw: string
+): { ok: true; url: URL } | { ok: false; reason: string } {
   let url: URL;
   try {
     url = new URL(raw);
@@ -595,6 +719,8 @@ export function buildEntities(
     appSearchUrl?: string;
     appDataUrl?: string;
     blockTokenExchangeUrl?: string;
+    /** The registration API's endpoint ({@link registrationEntity}); set only while it is on. */
+    registrationUrl?: string;
     onSkip?: (reason: string) => void;
     features?: Readonly<Record<AppStorageFeature, boolean>>;
     listings?: boolean;
@@ -624,6 +750,7 @@ export function buildEntities(
   if (opts.blockTokenExchangeUrl) {
     add(SERVICE_SCHEMA, blockTokenExchangeEntity(opts.blockTokenExchangeUrl));
   }
+  if (opts.registrationUrl) add(SERVICE_SCHEMA, registrationEntity(opts.registrationUrl));
 
   for (const app of apps) {
     const { listing, block } = app;
@@ -828,19 +955,99 @@ export function listingBody(
 }
 
 /**
+ * The registered service entities of one read of the registration store (`registrations.ts`):
+ * the live ones, and a `key` that is equal for two reads exactly when their entities are.
+ */
+export type RegisteredServices = { entities: readonly Entity[]; key: string };
+
+/**
+ * `sets` with the registered service entities on the `service` stream: one whose URN an env-built
+ * entity has REPLACES it in place (a service moving from its env setting to registering itself, a
+ * byte-identical body being no change at all), and the rest follow. `isReserved` URNs (the
+ * platform's own) are never taken from the registrations, whatever the store holds. A new map;
+ * `sets` is never changed.
+ */
+export function withRegisteredServices(
+  sets: EntitySets,
+  registered: readonly Entity[],
+  isReserved: (urn: string) => boolean
+): EntitySets {
+  const byUrn = new Map<string, Entity>();
+  for (const e of registered) if (!isReserved(e.urn) && !byUrn.has(e.urn)) byUrn.set(e.urn, e);
+  const out: EntitySets = new Map(sets);
+  if (sets.unavailable) out.unavailable = sets.unavailable;
+  if (byUrn.size === 0) return out;
+  const merged = (sets.get(SERVICE_SCHEMA) ?? []).map((e) => {
+    const replacement = byUrn.get(e.urn);
+    if (!replacement) return e;
+    byUrn.delete(e.urn);
+    return replacement;
+  });
+  out.set(SERVICE_SCHEMA, [...merged, ...byUrn.values()]);
+  return out;
+}
+
+/** `sets` with the `service` stream unavailable: its registrations could not be read. */
+function serviceUnavailable(sets: EntitySets): EntitySets {
+  const out: EntitySets = new Map(sets);
+  out.unavailable = new Set([...(sets.unavailable ?? []), SERVICE_SCHEMA]);
+  return out;
+}
+
+/**
  * {@link buildEntities} once per catalog read: while `readApps` returns the same apps (a shared
  * read, `sharedRead` in `cursor.ts`), every call returns the same sets, so the polls of every
  * subscription share one build and one narrowing per audience (`createReadableMemo`). Only the
  * latest build is held.
+ *
+ * `sign`, when given, signs each build once (`createEntitySigner` in `signing.ts`, which never
+ * rejects); calls during the signing wait for it rather than sign again.
+ *
+ * `registered`, when given (registration on, `registrations.ts`), is read on every call too, and
+ * its live entities join the `service` stream ({@link withRegisteredServices}) before signing, so
+ * a registered entity is signed exactly as an env-built one. The build is shared while both the
+ * apps and the registrations' `key` are unchanged. A registration read that FAILS makes the
+ * `service` stream unavailable for that read (`EntitySets.unavailable`, so its subscriptions end
+ * `unavailable`), never empty: an empty set would send every registered service as a delete.
  */
 export function buildEntitiesPerRead(
   readApps: () => Promise<readonly CatalogApp[]>,
-  opts: Parameters<typeof buildEntities>[1]
+  opts: Parameters<typeof buildEntities>[1],
+  sign?: (sets: EntitySets) => Promise<EntitySets>,
+  registered?: {
+    read: () => Promise<RegisteredServices>;
+    isReserved: (urn: string) => boolean;
+    onError?: (err: unknown) => void;
+  }
 ): () => Promise<EntitySets> {
-  let last: { apps: readonly CatalogApp[]; sets: EntitySets } | null = null;
+  let last: {
+    apps: readonly CatalogApp[];
+    key: string | null;
+    sets: Promise<EntitySets>;
+  } | null = null;
   return async () => {
     const apps = await readApps();
-    if (last?.apps !== apps) last = { apps, sets: buildEntities(apps, opts) };
+    let services: RegisteredServices | null = null;
+    // null: no registration read (registration off), or a failed one (marked `unavailable`).
+    let key: string | null = null;
+    if (registered) {
+      try {
+        services = await registered.read();
+        key = `ok\n${services.key}`;
+      } catch (err) {
+        registered.onError?.(err);
+        key = 'failed';
+      }
+    }
+    if (last?.apps !== apps || last.key !== key) {
+      let built = buildEntities(apps, opts);
+      if (registered) {
+        built = services
+          ? withRegisteredServices(built, services.entities, registered.isReserved)
+          : serviceUnavailable(built);
+      }
+      last = { apps, key, sets: sign ? sign(built).catch(() => built) : Promise.resolve(built) };
+    }
     return last.sets;
   };
 }

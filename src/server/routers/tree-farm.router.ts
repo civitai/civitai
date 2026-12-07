@@ -4,7 +4,10 @@ import {
   getLine,
   getLineHealth,
 } from '~/server/events/tree-farm/line.service';
+import { eventViewerOf } from '~/server/events/event-viewer';
+import { setTreeFarmRosterOptIn } from '~/server/events/tree-farm/boards.service';
 import { getMyTreeFarm } from '~/server/events/tree-farm/tree-farm.service';
+import { rateLimit } from '~/server/middleware.trpc';
 import { protectedProcedure, publicProcedure, router } from '~/server/trpc';
 import { domainServableLevels, viewerBrowsingLevel } from '~/server/utils/browsing-level';
 import {
@@ -13,16 +16,27 @@ import {
 } from '~/server/routers/tree-farm-board.procedures';
 import { toQueueImage } from '~/server/utils/queue-image';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { usageLimits } from '~/shared/constants/usage-limits';
 
 // Holiday Tree Farm (events/tree-farm). Hanging an ornament is the sticker placement mutation.
 export const treeFarmRouter = router({
   ...treeFarmBoardProcedures,
+  // protectedProcedure, not guardedProcedure: anyone must be able to take themself off. Who may be
+  // listed is the board's own player filter.
+  setRosterOptIn: protectedProcedure
+    .meta({ requiredScope: TokenScope.UserWrite })
+    .input(z.object({ optIn: z.boolean() }))
+    .use(rateLimit(usageLimits('events.settings')))
+    .mutation(async ({ ctx, input }) => {
+      await assertTreeFarmReadable(ctx);
+      return setTreeFarmRosterOptIn(ctx.user.id, input.optIn);
+    }),
   // The three trees on the line, masked per viewer; moderators also get the line job's health.
   getLine: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(z.object({ browsingLevel: z.number().int() }))
     .query(async ({ ctx, input }) => {
-      await assertTreeFarmReadable(ctx.user);
+      await assertTreeFarmReadable(ctx);
       const line = await getLine();
       const domainLevels = domainServableLevels(ctx);
       const viewerLevels = viewerBrowsingLevel(ctx, input.browsingLevel);
@@ -32,20 +46,20 @@ export const treeFarmRouter = router({
           ...tree,
           image: toQueueImage(tree.image, domainLevels, viewerLevels),
         })),
-        health: ctx.user?.isModerator ? await getLineHealth() : undefined,
+        health: eventViewerOf(ctx).isModerator ? await getLineHealth() : undefined,
       };
     }),
   getShipped: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .query(async ({ ctx }) => {
-      await assertTreeFarmReadable(ctx.user);
+      await assertTreeFarmReadable(ctx);
       return { collectionId: await getFreshTreesCollectionId() };
     }),
   // The viewer's ornaments of this event and which already hung today.
   getMine: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .query(async ({ ctx }) => {
-      await assertTreeFarmReadable(ctx.user);
+      await assertTreeFarmReadable(ctx);
       return getMyTreeFarm(ctx.user.id);
     }),
 });

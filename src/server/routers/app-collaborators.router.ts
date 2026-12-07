@@ -1,6 +1,9 @@
 import { TRPCError } from '@trpc/server';
 
-import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
+import {
+  ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
+  assertNotImpersonating,
+} from '~/server/auth/refuse-while-impersonating';
 import {
   getAppEarningsSchema,
   getPendingAppTransferSchema,
@@ -16,7 +19,12 @@ import {
 } from '~/server/schema/blocks/app-collaborator.schema';
 import { enforceAppBlocksAuthorFlag } from '~/server/trpc/app-blocks-author.middleware';
 import { rateLimit } from '~/server/middleware.trpc';
-import { appDeveloperProcedure, middleware, protectedProcedure, router } from '~/server/trpc';
+import {
+  appDeveloperProcedure,
+  protectedProcedure,
+  rejectImpersonation,
+  router,
+} from '~/server/trpc';
 import type { SessionUser } from '~/types/session';
 import { usageLimits } from '~/shared/constants/usage-limits';
 
@@ -105,13 +113,6 @@ function assertNotBanned(user: SessionUser | undefined): void {
 const COLLABORATORS_REFUSED = "App collaborators can't be changed while impersonating";
 const TRANSFER_REFUSED = "App ownership can't be transferred while impersonating";
 
-/** Ahead of the rate limit, so a refused impersonated call is not counted against the user. */
-const rejectImpersonation = (message: string) =>
-  middleware(({ ctx, next }) => {
-    assertNotImpersonating(ctx, message);
-    return next();
-  });
-
 export const appCollaboratorsRouter = router({
   // -------------------------------------------------------------------------
   // OWNER: seat management.
@@ -172,6 +173,7 @@ export const appCollaboratorsRouter = router({
 
   /** OWNER: remove a collaborator (any status). Revokes their repo write. */
   remove: appDeveloperProcedure
+    .use(rejectImpersonation(COLLABORATORS_REFUSED))
     .input(removeAppCollaboratorSchema)
     .mutation(async ({ ctx, input }) => {
       const { removeCollaborator } = await import(
@@ -217,6 +219,7 @@ export const appCollaboratorsRouter = router({
     .use(enforceAppBlocksAuthorFlag)
     .input(leaveAppSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, COLLABORATORS_REFUSED);
       const { leaveApp } = await import('~/server/services/blocks/app-collaborator.service');
       return run(() => leaveApp({ appListingId: input.appListingId, userId: ctx.user!.id }));
     }),
@@ -242,6 +245,7 @@ export const appCollaboratorsRouter = router({
     .use(enforceAppBlocksAuthorFlag)
     .input(setCollaboratorDisplayedSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, COLLABORATORS_REFUSED);
       const { setCollaboratorDisplayed } = await import(
         '~/server/services/blocks/app-collaborator.service'
       );
@@ -409,6 +413,7 @@ export const appCollaboratorsRouter = router({
     .use(enforceAppBlocksAuthorFlag)
     .input(transferIdSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, ACTION_UNAVAILABLE_WHILE_IMPERSONATING);
       const { cancelTransfer } = await import(
         '~/server/services/blocks/app-ownership-transfer.service'
       );

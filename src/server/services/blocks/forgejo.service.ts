@@ -23,6 +23,7 @@
 import { randomBytes } from 'crypto';
 import { env } from '~/env/server';
 import { logToAxiom } from '~/server/logging/client';
+import { outboundFetch } from '~/server/utils/fetch-timeout';
 import { MAX_FILES_IN_BUNDLE } from '~/server/schema/blocks/publish-request.schema';
 import {
   decideVersionTag,
@@ -679,7 +680,20 @@ export async function listRepoTreeAtRef(
   ref: string,
   org: string = FORGEJO_ORG
 ): Promise<Map<string, string>> {
-  const result = new Map<string, string>();
+  const entries = await listRepoTreeEntriesAtRef(slug, ref, org);
+  return new Map([...entries].map(([path, entry]) => [path, entry.sha]));
+}
+
+/**
+ * {@link listRepoTreeAtRef} with each blob's size as the host reports it (`null` when it reports
+ * none), so a caller can refuse an oversized tree before reading any blob.
+ */
+export async function listRepoTreeEntriesAtRef(
+  slug: string,
+  ref: string,
+  org: string = FORGEJO_ORG
+): Promise<Map<string, { sha: string; size: number | null }>> {
+  const result = new Map<string, { sha: string; size: number | null }>();
   let seen = 0;
   let complete = false;
 
@@ -692,7 +706,7 @@ export async function listRepoTreeAtRef(
     const tree = await unwrap<{
       // Past the end of the tree the API answers with a null/absent list, so
       // this is not guaranteed to be an array.
-      tree?: Array<{ path: string; type: string; sha: string }> | null;
+      tree?: Array<{ path: string; type: string; sha: string; size?: number }> | null;
       truncated?: boolean;
       total_count?: number;
     } | null>(treeRes);
@@ -707,7 +721,11 @@ export async function listRepoTreeAtRef(
 
     const entries = tree.tree ?? [];
     for (const item of entries) {
-      if (item.type === 'blob') result.set(item.path, item.sha);
+      if (item.type === 'blob')
+        result.set(item.path, {
+          sha: item.sha,
+          size: typeof item.size === 'number' ? item.size : null,
+        });
     }
     seen += entries.length;
 
@@ -1039,7 +1057,9 @@ export async function getPlatformAccountLogin(): Promise<string> {
 // developer so they can `git push` to their own civitai-apps/<slug> repo. The
 // admin token (createForgejoUser / getForgejoUser) creates/looks up the user;
 // the user's OWN HTTP-Basic creds (mintForgejoUserToken) mint their token —
-// Forgejo refuses to mint a user token via the admin PAT.
+// Forgejo refuses to mint a user token via the admin PAT. When the internal
+// token minter is configured, mintForgejoUserTokenViaMinter mints it instead
+// and no user password is used.
 //
 // Isolation: the created user is `restricted:true` + `visibility:'private'`, so
 // it has NO ambient access; write on a specific repo comes only from an explicit
@@ -1162,6 +1182,54 @@ export async function mintForgejoUserToken(opts: {
     throw new Error('Forgejo token mint returned no sha1');
   }
   return token.sha1;
+}
+
+/** True when both FORGEJO_TOKEN_MINTER_URL and FORGEJO_TOKEN_MINTER_SECRET are set. */
+export function isForgejoTokenMinterConfigured(): boolean {
+  return !!env.FORGEJO_TOKEN_MINTER_URL && !!env.FORGEJO_TOKEN_MINTER_SECRET;
+}
+
+/**
+ * Mint a dev user's Forgejo access token through the internal token minter,
+ * without the user's password. Any failure throws, as mintForgejoUserToken does.
+ * The secret is never put in an error message.
+ */
+export async function mintForgejoUserTokenViaMinter(opts: {
+  username: string;
+  name: string;
+  scopes: string[];
+}): Promise<string> {
+  const base = env.FORGEJO_TOKEN_MINTER_URL;
+  const secret = env.FORGEJO_TOKEN_MINTER_SECRET;
+  if (!base || !secret) {
+    throw new Error('Forgejo token minter not configured');
+  }
+  const res = await outboundFetch(`${base.replace(/\/+$/, '')}/mint`, {
+    method: 'POST',
+    headers: {
+      'X-Minter-Secret': secret,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({ username: opts.username, name: opts.name, scopes: opts.scopes }),
+    timeoutMs: apiTimeoutMs(),
+  });
+  if (!res.ok) {
+    // The body reaches logs: never let an echoed secret through.
+    const body = (await res.text().catch(() => '')).split(secret).join('[redacted]');
+    throw new Error(`Forgejo token minter ${res.status} ${res.statusText}: ${body.slice(0, 240)}`);
+  }
+  const text = await res.text();
+  let parsed: { token?: unknown } | null = null;
+  try {
+    parsed = text ? (JSON.parse(text) as { token?: unknown }) : null;
+  } catch {
+    throw new Error('Forgejo token minter returned a non-JSON body');
+  }
+  if (typeof parsed?.token !== 'string' || !parsed.token) {
+    throw new Error('Forgejo token minter returned no token');
+  }
+  return parsed.token;
 }
 
 /**
@@ -1461,6 +1529,58 @@ export async function syncForkBranch(opts: {
   }
   await unwrap<unknown>(res);
   return 'synced';
+}
+
+/** `civitai-apps-src/<slug>`: the `*SourceRepo*` read helpers below take no org and never write. */
+const sourceRepoPath = (slug: string) =>
+  `/api/v1/repos/${FORGEJO_SOURCE_ORG}/${encodeURIComponent(slug)}`;
+
+/**
+ * The raw bytes of file `path` of a source repo at commit `sha` (the raw endpoint: no base64
+ * envelope, and none of the blob API's size limit). Throws when the host does not answer with them.
+ */
+export async function getSourceRepoRawFile(
+  slug: string,
+  sha: string,
+  path: string
+): Promise<Buffer> {
+  const encoded = path.split('/').map(encodeURIComponent).join('/');
+  const res = await fjFetch(
+    `${sourceRepoPath(slug)}/raw/${encoded}?ref=${encodeURIComponent(sha)}`,
+    undefined,
+    commitTimeoutMs()
+  );
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`Forgejo raw ${res.status}: ${body.slice(0, 240)}`);
+  }
+  return Buffer.from(await res.arrayBuffer());
+}
+
+/**
+ * The zip of a source repo at commit `sha` (the host's archive endpoint), as the raw response so the
+ * caller can stream it; `null` when the repo or the commit does not exist.
+ */
+export async function getSourceRepoArchive(
+  slug: string,
+  sha: string,
+  /** Covers reading the body too: a download streamed to a slow client needs far longer. */
+  timeoutMs: number = commitTimeoutMs()
+): Promise<Response | null> {
+  const res = await fjFetch(
+    `${sourceRepoPath(slug)}/archive/${encodeURIComponent(sha)}.zip`,
+    undefined,
+    timeoutMs
+  );
+  if (res.status === 404) {
+    await res.text().catch(() => '');
+    return null;
+  }
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`Forgejo archive ${res.status}: ${body.slice(0, 240)}`);
+  }
+  return res;
 }
 
 function fetchCommit(org: string, slug: string, sha: string): Promise<Response> {

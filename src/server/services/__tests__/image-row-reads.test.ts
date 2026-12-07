@@ -1,5 +1,5 @@
 import { PGlite } from '@electric-sql/pglite';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { IMAGE_WRITE_TABLES_SQL } from '~/__tests__/pglite-image-writes';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
@@ -63,6 +63,10 @@ beforeEach(() => {
 });
 
 describe('image rows returned to non-moderators', () => {
+  afterAll(async () => {
+    await holder.db?.close();
+  });
+
   it("a collection's cover image keeps the cover gate flags and carries no scanJobs", async () => {
     dbMock.dbRead.$queryRaw.mockResolvedValueOnce([
       { id: 1, name: 'c', userId: 5, imageId: IMAGE.id, read: 'Public', write: 'Public' },
@@ -102,6 +106,5 @@ describe('image rows returned to non-moderators', () => {
 
     expect(image).toMatchObject({ id: IMAGE.id, acceptableMinor: true });
     expect(image).not.toHaveProperty('scanJobs');
-    await holder.db.close();
   });
 });

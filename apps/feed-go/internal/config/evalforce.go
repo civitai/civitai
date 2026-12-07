@@ -71,6 +71,9 @@ var evalNeeds = []evalNeed{
 	{"FEED_GO_INFINITE_SERVE_USERNAME_MISS", "ValidateInfiniteUsernameMiss",
 		func(c *Config, _ *V1Models) *bool { return &c.InfiniteServeUsernameMiss },
 		func(c *Config, _ *V1Models, a bool) error { return c.ValidateInfiniteUsernameMiss(a) }},
+	{"FEED_GO_GETALL_SERVE_USERNAME_MISS", "ValidateGetAllUsernameMiss",
+		func(c *Config, _ *V1Models) *bool { return &c.GetAllServeUsernameMiss },
+		func(c *Config, _ *V1Models, a bool) error { return c.ValidateGetAllUsernameMiss(a) }},
 	{"FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS", "ValidateV1ImagesUsernameMiss",
 		func(c *Config, _ *V1Models) *bool { return &c.V1ImagesServeUsernameMiss },
 		func(c *Config, _ *V1Models, a bool) error { return c.ValidateV1ImagesUsernameMiss(a) }},
@@ -89,17 +92,24 @@ var evalNeeds = []evalNeed{
 			return v1Switch(mc, func(m *V1Models) *bool { return &m.ImagesServeOAuthKey })
 		},
 		func(_ *Config, mc *V1Models, a bool) error { return mc.ValidateImagesOAuthKey(a) }},
+	{"FEED_GO_SEARCH_SERVE_OAUTH_KEY", "ValidateSearchOAuthKey",
+		func(_ *Config, mc *V1Models) *bool {
+			return v1Switch(mc, func(m *V1Models) *bool { return &m.SearchServeOAuthKey })
+		},
+		func(_ *Config, mc *V1Models, a bool) error { return mc.ValidateSearchOAuthKey(a) }},
 }
 
 // evalIndependent are the exported Validate* methods whose refusal does not come from a closed primary
 // or an unwired fill, so eval mode leaves their switches alone: each reads other settings, which eval
 // mode does not change.
 var evalIndependent = []string{
-	"Validate",              // V1Models, SiteSearch: fallback URLs, bearer auth
-	"ValidateOrigin",        // block-app origin settings
-	"ValidateOwnList",       // sibling serve switches
-	"ValidateMisses",        // FEED_GO_COMPUTE_MISSES, which eval mode leaves as set (replica reads)
-	"ValidateV1ImagesInput", // images input switch pairs (tags, date cursor, other methods)
+	"Validate",                 // V1Models, SiteSearch: fallback URLs, bearer auth
+	"ValidateOrigin",           // block-app origin settings
+	"ValidateOwnList",          // sibling serve switches
+	"ValidateMisses",           // FEED_GO_COMPUTE_MISSES, which eval mode leaves as set (replica reads)
+	"ValidateV1ImagesInput",    // images input switch pairs (tags, date cursor, other methods)
+	"ValidateUnknownKey",       // SiteSearch: bearer auth and the route's credential switch (the miss fill only makes it act)
+	"ValidateGetAllUnknownKey", // model.getAll: bearer auth (the miss fill only makes it act)
 }
 
 func v1Switch(mc *V1Models, f func(*V1Models) *bool) *bool {

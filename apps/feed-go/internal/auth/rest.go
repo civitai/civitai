@@ -236,8 +236,9 @@ type ListKey struct {
 // takes its session from getSessionFromBearerToken alone: the cookies are not read. The handler then
 // hands runModelSearch searchViewer's viewer, which is undefined for every credential other than a
 // session or a full-scope personal key, unless the viewer kept moderator rights (only the system
-// user, id -1, on its own keys: withholdsModerator) or the query names the caller's own `hidden`,
-// `followed` or `favorites` list (the route hands those back after this read: ListOwnListKeys). So:
+// user, id -1, on its own read-only keys: withholdsModerator) or the query names the caller's own
+// `hidden`, `followed` or `favorites` list (the route hands those back after this read:
+// ListOwnListKeys). So:
 //
 //   - a full-scope personal key: `v1-models-key-full` (its search runs as the user; served only by
 //     ListCredentialViewer's caller, FEED_GO_V1_MODELS_SERVE_SIGNED_IN);
@@ -286,7 +287,8 @@ func (r *Resolver) ListCredentialViewer(ctx context.Context, req *http.Request) 
 // OauthConsent row it reads after is the spend limit alone) is never isFullScopeUserKey (an OAuth
 // client's key has an `oauth` subject; an `Access` token is no `User` key), so searchViewer gives the
 // search no viewer: withModeratorRightsFor withholds a moderator's rights from it (withholdsModerator
-// keeps them only for the system user's `apiKey` subject, and readPrincipal refuses that user). Node's
+// keeps them only for the system user's read-only `apiKey` subject, and readPrincipal refuses that
+// user). Node's
 // body is the signed-out one, whatever its user, as for a scoped key: class ListKeyUncacheable, nil.
 func (r *Resolver) ListCredentialWith(ctx context.Context, req *http.Request, opts ListOptions) (class string, viewer *SessionUser, err error) {
 	opts.ScopedUser = false
@@ -308,7 +310,7 @@ func (r *Resolver) ListCredentialKey(ctx context.Context, req *http.Request, opt
 			return ListKey{Class: class}, nil
 		}
 		k := ListKey{Class: class, Scope: apiKey.scope, ScopedRead: true}
-		if apiKey.scope&(ScopeClientCredentialsOnly|ScopeRunnerOnly) != 0 {
+		if apiKey.scope&scopeMintOnly != 0 {
 			return k, nil
 		}
 		u, err := r.keyUser(ctx, apiKey)
@@ -406,28 +408,49 @@ func ListKeyNone(req *http.Request) bool {
 	return fallback.Reason(err) == "v1-models-key-none"
 }
 
+// ListHeaderBearer reports whether readRequestBearerToken reads the list request's token from its
+// Authorization header (listToken's fromHeader): one header line, not empty, whose second
+// space-separated part (`header.split(' ')[1]`, whatever the scheme) is not empty. resolveSession then
+// takes the session from getSessionFromBearerToken alone and never reads the cookies, so a session
+// cookie beside such a header changes nothing Node answers. Every other shape is false: no header, or
+// an empty one (the `?token=` is read then, and a webhook token there is no bearer, so the cookies are
+// read), a header with no token part (the cookies are read), and several lines (not decided here:
+// listBearer's `bearer-multiple-headers`).
+func ListHeaderBearer(req *http.Request) bool {
+	_, fromHeader, err := listToken(req)
+	return err == nil && fromHeader
+}
+
 // listBearer is readRequestBearerToken for the list: the Authorization header when it is set and not
 // empty (its second space-separated part, `header.split(' ')[1]`, whatever the scheme; a header with
 // no second part, or an empty one, gives no token and the query is NOT read), else the first `token`
 // query value as URLSearchParams.get reads it (firstQueryValue). An empty one, or none, is no bearer:
 // `v1-models-key-none`.
 func listBearer(req *http.Request) (string, error) {
+	token, _, err := listToken(req)
+	return token, err
+}
+
+// listToken is listBearer, also reporting whether the token came from the Authorization header
+// (fromHeader) rather than the `?token=` query: the one reading both listBearer and ListHeaderBearer
+// derive from, so the served shapes cannot drift from the parsed token.
+func listToken(req *http.Request) (token string, fromHeader bool, err error) {
 	values := req.Header.Values("Authorization")
 	if len(values) > 1 {
 		// Node keeps the first and discards the rest; a proxy in between may not. Not decided here.
-		return "", fallback.New("bearer-multiple-headers")
+		return "", false, fallback.New("bearer-multiple-headers")
 	}
 	if len(values) == 1 && values[0] != "" {
 		parts := strings.Split(values[0], " ")
 		if len(parts) < 2 || parts[1] == "" {
-			return "", fallback.New("v1-models-key-none")
+			return "", false, fallback.New("v1-models-key-none")
 		}
-		return parts[1], nil
+		return parts[1], true, nil
 	}
 	if v, _ := firstQueryValue(req.URL.RawQuery, "token"); v != "" {
-		return v, nil
+		return v, false, nil
 	}
-	return "", fallback.New("v1-models-key-none")
+	return "", false, fallback.New("v1-models-key-none")
 }
 
 // blockBearer is withBlockScope's bearer: the header lowercased starts with `bearer `, and the bearer

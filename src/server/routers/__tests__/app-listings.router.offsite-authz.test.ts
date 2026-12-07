@@ -106,6 +106,7 @@ vi.mock('~/server/utils/server-domain', () => ({
 }));
 
 import { appListingsRouter } from '../app-listings.router';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /** Faithful per-user author gate: ON iff the caller is a mod OR in the tester cohort. */
@@ -465,5 +466,78 @@ describe('setIcon — widened author flag gate + service owner check', () => {
     await expect(caller.setIcon({ listingId: 'own-1', imageId: 5 })).resolves.toEqual({
       iconId: 5,
     });
+  });
+});
+
+describe('source publishing procs — author flag gate, and the actor handed down', () => {
+  // The real `app-source-publish.service` runs on the db mock. A listing whose app belongs to
+  // user 99 makes each branch answer differently: publishing refuses a non-owner (moderator
+  // included) with the publish message, unpublishing refuses a non-owner with its own message,
+  // and a moderator's unpublish passes the gate and stops at "no source repo".
+  const LISTING_ID = 'apl_someone_elses';
+  beforeEach(() => {
+    dbMock.dbWrite.appListing.findUnique.mockResolvedValue({
+      id: LISTING_ID,
+      slug: 'their-app',
+      kind: 'onsite',
+      status: 'approved',
+      appBlockId: 'ab_theirs',
+      revisionOfId: null,
+    } as never);
+    dbMock.dbRead.appBlock.findUnique.mockResolvedValue({ app: { userId: 99 } } as never);
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([] as never);
+    dbMock.dbWrite.keyValue.deleteMany.mockResolvedValue({ count: 1 } as never);
+  });
+  const PUBLISH_REFUSED = "Only the app's owner can make its source public.";
+  const UNPUBLISH_REFUSED = "Only the app's owner or a moderator can make its source private.";
+  const NO_REPO =
+    'This app has no source repository on Civitai to publish. One is made when App Assistant saves the app or when it is forked.';
+
+  it('non-author → refused before the service reads anything', async () => {
+    const caller = appListingsRouter.createCaller(fakeCtx(nonAuthor) as never);
+    await expect(
+      caller.setSourcePublic({ appListingId: LISTING_ID, public: true })
+    ).rejects.toBeInstanceOf(TRPCError);
+    await expect(caller.getSourcePublishState({ appListingId: LISTING_ID })).rejects.toBeInstanceOf(
+      TRPCError
+    );
+    expect(dbMock.dbWrite.appListing.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('public: true publishes and public: false unpublishes, as the caller', async () => {
+    const caller = appListingsRouter.createCaller(fakeCtx(tester) as never);
+    await expect(
+      caller.setSourcePublic({ appListingId: LISTING_ID, public: true })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: PUBLISH_REFUSED });
+    await expect(
+      caller.setSourcePublic({ appListingId: LISTING_ID, public: false })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: UNPUBLISH_REFUSED });
+  });
+
+  it('a moderator is handed down as one: may not publish, may unpublish, lift and read the state', async () => {
+    const caller = appListingsRouter.createCaller(fakeCtx(mod) as never);
+    await expect(
+      caller.setSourcePublic({ appListingId: LISTING_ID, public: true })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: PUBLISH_REFUSED });
+    await expect(
+      caller.setSourcePublic({ appListingId: LISTING_ID, public: false, reason: 'abuse' })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: NO_REPO });
+    await expect(caller.liftSourceTakedown({ appListingId: LISTING_ID })).resolves.toEqual({
+      lifted: true,
+    });
+    expect(dbMock.dbWrite.keyValue.deleteMany).toHaveBeenCalledExactlyOnceWith({
+      where: { key: `app-source-takedown:${LISTING_ID}` },
+    });
+    await expect(caller.getSourcePublishState({ appListingId: LISTING_ID })).resolves.toMatchObject(
+      { hasSourceRepo: false }
+    );
+  });
+
+  it('a non-moderator cannot lift a takedown', async () => {
+    const caller = appListingsRouter.createCaller(fakeCtx(tester) as never);
+    await expect(caller.liftSourceTakedown({ appListingId: LISTING_ID })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(dbMock.dbWrite.keyValue.deleteMany).not.toHaveBeenCalled();
   });
 });

@@ -210,20 +210,33 @@ describe('the profile shows event hats only to viewers the event is open to', ()
     expect(await profileHats({ sessionUserId: OWNER })).toHaveLength(2);
   });
 
-  it("treats a moderator's scoped token as the user alone", async () => {
-    const hatsFor = async (bearer: object) =>
-      hatsIn(
-        (
-          (await getUserProfileHandler({
-            input: { username: 'owner' },
-            ctx: { user: { id: 99, isModerator: true }, ...bearer },
-          } as never)) as { cosmetics: Row[] }
-        ).cosmetics
-      );
-    const key = { apiKeyId: 1, apiKeyType: 'User', subject: { type: 'apiKey', id: 1 } };
-    expect(await hatsFor({})).toHaveLength(2);
-    expect(await hatsFor({ ...key, tokenScope: TokenScope.Full })).toHaveLength(2);
-    expect(await hatsFor({ ...key, tokenScope: TokenScope.UserRead })).toHaveLength(0);
+  const handlerHats = async (user: { id: number; isModerator?: boolean }, bearer: object) =>
+    hatsIn(
+      (
+        (await getUserProfileHandler({
+          input: { username: 'owner' },
+          ctx: { user, ...bearer },
+        } as never)) as { cosmetics: Row[] }
+      ).cosmetics
+    );
+  const key = { apiKeyId: 1, apiKeyType: 'User', subject: { type: 'apiKey', id: 1 } };
+  const oauth = { ...key, subject: { type: 'oauth', id: 'client' }, tokenScope: TokenScope.Full };
+
+  it("treats a moderator's scoped or OAuth token as the user alone", async () => {
+    const moderator = { id: 99, isModerator: true };
+    expect(await handlerHats(moderator, {})).toHaveLength(2);
+    expect(await handlerHats(moderator, { ...key, tokenScope: TokenScope.Full })).toHaveLength(2);
+    expect(await handlerHats(moderator, { ...key, tokenScope: TokenScope.UserRead })).toHaveLength(
+      0
+    );
+    expect(await handlerHats(moderator, oauth)).toHaveLength(0);
+  });
+
+  it('still shows them to a tester on a scoped or OAuth token', async () => {
+    expect(
+      await handlerHats({ id: TESTER }, { ...key, tokenScope: TokenScope.UserRead })
+    ).toHaveLength(2);
+    expect(await handlerHats({ id: TESTER }, oauth)).toHaveLength(2);
   });
 
   it('hides them from everyone, testers and moderators too, once the launch is armed', async () => {
@@ -399,5 +412,63 @@ describe('a held profile cover', () => {
     const cover = await coverFor({ id: OWNER, isModerator: true }, scopedKey);
     expect(cover).toMatchObject({ url: 'cover-held', needsReview: 'review' });
     expect(JSON.stringify(cover)).not.toMatch(/csam|ruleId|ruleReason|blockPublishedAppId/i);
+  });
+});
+
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
+// While the flag is on, a signed-out viewer gets the profile's cover image without `meta`
+// (prompt, settings). Off, or signed in, unchanged.
+describe('the profile cover and generationDataRequiresLogin', () => {
+  const META = { prompt: 'a lighthouse at dusk', seed: 42 };
+  const cover = {
+    id: 500,
+    url: 'cover-key',
+    nsfwLevel: 1,
+    ingestion: 'Scanned',
+    needsReview: null,
+    blockedFor: null,
+    modelRestricted: false,
+    poi: false,
+    minor: false,
+    meta: { ...META },
+    metadata: {},
+    tags: [],
+  };
+
+  beforeEach(() => {
+    const row = {
+      id: OWNER,
+      username: 'owner',
+      meta: {},
+      settings: null,
+      profile: { userId: OWNER, coverImageId: 500, coverImage: cover },
+      cosmetics: [],
+    } as never;
+    dbMock.dbWrite.user.findUniqueOrThrow.mockResolvedValue(row);
+    dbMock.dbRead.user.findUniqueOrThrow.mockResolvedValue(row);
+    dbMock.dbRead.userStat.findFirst.mockResolvedValue(null as never);
+  });
+
+  const coverMeta = async (
+    user: { id: number; isModerator?: boolean } | undefined,
+    on: boolean
+  ) => {
+    const result = (await getUserProfileHandler({
+      input: { username: 'owner' },
+      ctx: { user, features: on ? { generationDataRequiresLogin: true } : {} },
+    } as never)) as { profile: { coverImage: { url: string; meta: unknown } | null } };
+    expect(result.profile.coverImage?.url).toBe('cover-key');
+    return result.profile.coverImage?.meta;
+  };
+
+  it('ON, signed out: no cover meta', async () => {
+    expect(await coverMeta(undefined, true)).toBeNull();
+  });
+
+  it.each([
+    ['OFF, signed out', undefined, false],
+    ['ON, signed in', { id: 99, isModerator: true }, true],
+  ] as const)('%s: unchanged', async (_l, user, on) => {
+    expect(await coverMeta(user, on)).toEqual(META);
   });
 });

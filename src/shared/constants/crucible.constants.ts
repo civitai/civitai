@@ -112,6 +112,16 @@ export const CRUCIBLE_MAX_STARTING_IMAGES = 4;
  */
 export const CRUCIBLE_STARTING_IMAGE_MODES = ['shadow', 'flag', 'enforce'] as const;
 export type CrucibleStartingImageMode = (typeof CRUCIBLE_STARTING_IMAGE_MODES)[number];
+/**
+ * Only moderators may switch a crucible to enforce until the judge has a track record; a crucible a
+ * moderator already set to enforce stays so.
+ */
+export const canChooseStartingImageMode = (
+  mode: CrucibleStartingImageMode | null,
+  { isModerator, currentMode }: { isModerator: boolean; currentMode: string | null }
+) => mode !== 'enforce' || isModerator || currentMode === 'enforce';
+export const STARTING_IMAGE_ENFORCE_MOD_ONLY =
+  'Only moderators can set a crucible to remove entries that miss its starting images.';
 
 export const CRUCIBLE_MAX_ALLOWED_BASE_MODELS = 10;
 
@@ -160,11 +170,7 @@ export type CrucibleContentType = (typeof CRUCIBLE_CONTENT_TYPES)[number];
  */
 export const CRUCIBLE_MAX_SEEDED_PRIZE_POOL = 10_000_000;
 
-/**
- * The only values a crucible's `maxClipSeconds` may take. Topped just under
- * `constants.mediaUpload.maxVideoDurationSeconds`: a longer limit could never reject anything,
- * since no uploaded video can exceed that cap.
- */
+/** The only values a crucible's `maxClipSeconds` may take, all within the site's video length cap. */
 export const CRUCIBLE_MAX_CLIP_SECONDS_OPTIONS = [10, 15, 30, 60, 120, 240] as const;
 
 /**

@@ -113,6 +113,14 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.InfiniteServeUsernameMiss
 	case nodeanswer.InfiniteInputSort:
 		return s.InfiniteAnswerInputSort
+	case nodeanswer.InfiniteInputNull:
+		return s.InfiniteNullParity
+	case nodeanswer.InfiniteKeyScope:
+		return s.InfiniteServeCredential
+	case nodeanswer.GetAllKeyScope:
+		return s.GetAllServeCredential
+	case nodeanswer.GetAllUserNotFound:
+		return s.GetAllServeUsernameMiss
 	case nodeanswer.SearchBanned:
 		return s.SearchAnswerBanned
 	}
@@ -232,9 +240,10 @@ func errMethod() error { return fallback.New("method") }
 //   - `/api/v1/models/{id}` (PublicEndpoint, no method gate, under withBlockScope),
 //     V1ModelsIDServeMethods: HEAD and a POST run the handler as a GET does, so they
 //     are computed as a GET (a clone of r with that method; net/http drops a HEAD's body); OPTIONS is
-//     the preflight's 200 when withBlockScope passes it through without a read: no Origin (an allowed
-//     origin's preflight is the middleware's 204, decided from the database) and no Authorization (a
-//     bearer is a block token the middleware verifies first);
+//     the preflight's 200 when withBlockScope passes it through: no Authorization (a bearer is a block
+//     token the middleware verifies first) and no Origin (an allowed origin's preflight is the
+//     middleware's 204, decided from the database), or with V1ModelsIDServeOriginPreflight an Origin
+//     the block-app allow-list does not accept (v1ModelsIDPreflightOrigin);
 //   - `/api/v1/images` (PublicEndpoint, no method gate, no middleware), V1ImagesServeMethods: HEAD and
 //     an empty POST as a GET; OPTIONS is the preflight's 200 whatever the request carries.
 //
@@ -277,8 +286,13 @@ func (s *Server) v1Method(r *http.Request, endpoint string) (*http.Request, erro
 		return nil, nodeanswer.Wrap(errMethod(), v1MethodNotAllowed(nodeanswer.V1ModelsMethod))
 	case EndpointV1ModelsID:
 		if r.Method == http.MethodOptions {
-			if len(r.Header.Values("Origin")) > 0 || len(r.Header.Values("Authorization")) > 0 {
+			if len(r.Header.Values("Authorization")) > 0 {
 				return nil, errMethod()
+			}
+			if origins := r.Header.Values("Origin"); len(origins) > 0 {
+				if err := s.v1ModelsIDPreflightOrigin(r, origins); err != nil {
+					return nil, err
+				}
 			}
 			return nil, nodeanswer.Wrap(errMethod(), v1MethodPreflight(nodeanswer.V1ModelsIDMethod))
 		}
@@ -306,6 +320,31 @@ func (s *Server) v1Method(r *http.Request, endpoint string) (*http.Request, erro
 		}
 	}
 	return nil, errMethod()
+}
+
+// v1ModelsIDPreflightOrigin decides an `[id]` preflight (OPTIONS, no Authorization) that carries an
+// Origin, with V1ModelsIDServeOriginPreflight on: withBlockScope's setBlockCors answers it itself (a
+// 204 with its own CORS headers) only for an origin its originAllowed accepts, and otherwise passes it
+// through untouched to PublicEndpoint, whose addCorsHeaders writes the preflight's 200 without reading
+// the Origin (allowCredentials is off): the same answer a preflight with no Origin gets. So nil (that
+// 200) for an origin the block-app allow-list does not accept (v1models.BlockOrigins.Allowed, the
+// decision GET makes under FEED_GO_V1_MODELS_SERVE_ORIGIN); an accepted origin's 204 is not written
+// here (`method`), and an Origin that decision does not make is handed back under its own reason
+// (`v1-models-origin-unparsed`, `-list`, `-session`). With the switch off, or the decision not
+// available, every such preflight is `method`, as before.
+func (s *Server) v1ModelsIDPreflightOrigin(r *http.Request, origins []string) error {
+	if !s.V1ModelsIDServeOriginPreflight || !s.V1ModelsServeOrigin || s.BlockOrigins == nil {
+		return errMethod()
+	}
+	allowed, err := s.BlockOrigins.Allowed(r.Context(), origins)
+	if err != nil {
+		return err
+	}
+	if allowed {
+		// setBlockCors's own 204: not written here.
+		return errMethod()
+	}
+	return nil
 }
 
 // bodyless reports whether Next's body parser cannot refuse r: it declares no body (no Content-Length
@@ -510,9 +549,17 @@ func (s *Server) answerTRPCFixed(ctx context.Context, span trace.Span, start tim
 		// The app's status and code, this service's message (malformedAnswer).
 		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
 	case endpoint == EndpointInfinite && (a.Kind == nodeanswer.InfiniteFeedRefused ||
-		a.Kind == nodeanswer.InfiniteUserNotFound || a.Kind == nodeanswer.InfiniteInputSort):
-		// The app's own BAD_REQUEST / NOT_FOUND (answerWithoutFeed's, getAllImagesIndex's), and the
-		// input schema's BAD_REQUEST with this service's message.
+		a.Kind == nodeanswer.InfiniteUserNotFound || a.Kind == nodeanswer.InfiniteInputSort ||
+		a.Kind == nodeanswer.InfiniteInputNull || a.Kind == nodeanswer.InfiniteKeyScope):
+		// The app's own BAD_REQUEST / NOT_FOUND (answerWithoutFeed's, getAllImagesIndex's), the input
+		// schema's BAD_REQUEST with this service's message, and enforceTokenScope's FORBIDDEN (its own
+		// message).
+		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
+	case a.Kind == nodeanswer.GetAllKeyScope && endpoint == EndpointModelGetAll:
+		// enforceTokenScope's FORBIDDEN, its own message, ahead of model.getAll's input schema.
+		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
+	case a.Kind == nodeanswer.GetAllUserNotFound && endpoint == EndpointModelGetAll:
+		// getModelsRaw's NOT_FOUND `User not found`, rethrown by getModelsFeed as the TRPCError it is.
 		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
 	case a.Kind == nodeanswer.GallerySort && endpoint == EndpointAsPosts:
 		// The app's own BAD_REQUEST, message included (answerWithoutFeed's throwBadRequestError).

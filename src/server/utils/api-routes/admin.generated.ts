@@ -94,6 +94,8 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/model-nsfw-lock-backfill'),
   'temp/model-text-moderation-backfill': () =>
     import('~/server/api-routes/admin/temp/model-text-moderation-backfill'),
+  'temp/prune-article-orphan-connections': () =>
+    import('~/server/api-routes/admin/temp/prune-article-orphan-connections'),
   'temp/queue-accelerator-models-reindex': () =>
     import('~/server/api-routes/admin/temp/queue-accelerator-models-reindex'),
   'temp/queue-held-cover-collections-reindex': () =>
@@ -120,6 +122,8 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/reprocess-exempt-blocked-images'),
   'temp/republish-orphaned-drafts': () =>
     import('~/server/api-routes/admin/temp/republish-orphaned-drafts'),
+  'temp/requeue-studio-zip-datasets': () =>
+    import('~/server/api-routes/admin/temp/requeue-studio-zip-datasets'),
   'temp/rescan-judge-collection-images': () =>
     import('~/server/api-routes/admin/temp/rescan-judge-collection-images'),
   'temp/reset-training-model': () => import('~/server/api-routes/admin/temp/reset-training-model'),

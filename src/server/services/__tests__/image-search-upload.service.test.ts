@@ -155,9 +155,7 @@ describe("the viewer's daily limit", () => {
       expect.objectContaining({
         user: { id: 5 },
         scope: 'imageSearchUpload.search',
-        rules: [
-          expect.objectContaining({ limit: SEARCH_UPLOAD_USER_DAILY_LIMITS.search, period: 86400 }),
-        ],
+        rules: SEARCH_UPLOAD_USER_DAILY_LIMITS.search,
       })
     );
     expect(isFailClosedRateLimitScope('imageSearchUpload.search')).toBe(true);
@@ -390,11 +388,45 @@ describe('search upload status and search anchor', () => {
   });
 
   it("gives a passed upload's level and its own blob url, read from its workflow", async () => {
-    await expect(anchor()).resolves.toEqual({ nsfwLevel: 1, imageUrl: BLOB_URL });
+    await expect(anchor()).resolves.toEqual({ nsfwLevel: 1, imageUrl: BLOB_URL, pgOnly: false });
     expect(wf.getWorkflow).toHaveBeenCalledWith(
       expect.objectContaining({ path: { workflowId: 'wf-1' } })
     );
     expect(blob.readBlobState).toHaveBeenCalledWith('blob-1');
+  });
+
+  describe('an upload the age check skipped because the recognizer found no person', () => {
+    // The no-person rule was decided in civitai/civitai#11556.
+    const noPerson = (label = 'no_human') =>
+      wf.getWorkflow.mockResolvedValue(
+        scanned({
+          jointAgeClassification: {
+            ran: false,
+            status: 'skipped',
+            skipReason: 'no_human_detection',
+            detections: [],
+          },
+          humanRecognition: { ran: true, label },
+        })
+      );
+
+    it('passes a non-moderator, who searches from it at PG only', async () => {
+      noPerson();
+      await expect(status()).resolves.toEqual({ status: 'ready' });
+      await expect(anchor()).resolves.toEqual({ nsfwLevel: 1, imageUrl: BLOB_URL, pgOnly: true });
+    });
+
+    it("keeps a moderator's levels", async () => {
+      noPerson();
+      await expect(status(true)).resolves.toEqual({ status: 'ready' });
+      await expect(anchor(true)).resolves.toMatchObject({ pgOnly: false });
+    });
+
+    it('refuses it when the recognizer saw a person', async () => {
+      noPerson('human');
+      await expect(status()).resolves.toMatchObject({ status: 'refused' });
+      await expect(anchor()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    });
   });
 
   it('reads the workflow once it has ended, not again on later pages', async () => {
@@ -414,6 +446,70 @@ describe('search upload status and search anchor', () => {
       anchor(false, 'https://orchestration.civitai.com/v2/consumer/blobs/blob-2')
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     await expect(anchor(false, `${BLOB_URL}?v=2`)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  describe('a later upload of the same blob, which comes back with a new signed url', () => {
+    const signed = (sig: string, host = 'orchestration.civitai.com', extra = '') =>
+      `https://${host}/v2/consumer/blobs/blob-1?sig=${sig}${extra}`;
+    const prep = (url: string) =>
+      prepareSearchUpload({ userId: 5, url, source: SOURCE, req: {} as never });
+
+    beforeEach(async () => {
+      store.clear();
+      ({ uploadId } = await prep(signed('a')));
+      await expect(status()).resolves.toMatchObject({ status: 'ready' });
+    });
+
+    it('reuses the upload when only the values differ, and searches from the new url', async () => {
+      await expect(prep(signed('b'))).resolves.toEqual({ uploadId });
+      await expect(anchor(false, signed('b'))).resolves.toMatchObject({ imageUrl: signed('b') });
+      await expect(anchor(false, signed('a'))).resolves.toMatchObject({ imageUrl: signed('a') });
+      await expect(anchor(false, signed('c'))).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
+    it('keeps the new url no longer than the upload itself', async () => {
+      await prep(signed('b'));
+      const urlKeySet = vi
+        .mocked(redisMock.redis.set)
+        .mock.calls.find(([key]) => String(key).includes(`search-upload:${uploadId}:url:`));
+      const ex = (urlKeySet?.[2] as { EX?: number } | undefined)?.EX;
+      expect(ex).toBeGreaterThan(0);
+      expect(ex).toBeLessThanOrEqual(SEARCH_UPLOAD_TTL_MS / 1000);
+    });
+
+    it('reuses the upload when the same parameters come back in another order', async () => {
+      store.clear();
+      ({ uploadId } = await prep(signed('a', undefined, '&se=1')));
+      await expect(status()).resolves.toMatchObject({ status: 'ready' });
+      const reordered = 'https://orchestration.civitai.com/v2/consumer/blobs/blob-1?se=2&sig=b';
+      await expect(prep(reordered)).resolves.toEqual({ uploadId });
+      await expect(anchor(false, reordered)).resolves.toMatchObject({ imageUrl: reordered });
+    });
+
+    it('scans it afresh when it adds a query parameter', async () => {
+      const extra = signed('b', undefined, '&w=64');
+      await expect(prep(extra)).resolves.not.toEqual({ uploadId });
+      await expect(anchor(false, extra)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
+    it('scans it afresh on another trusted host', async () => {
+      const other = signed('b', 'orchestration-new.civitai.com');
+      await expect(prep(other)).resolves.not.toEqual({ uploadId });
+      await expect(anchor(false, other)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
+    it('scans it afresh when the upload was kept before its url shape was', async () => {
+      const key = [...store.keys()].find((k) => k.endsWith(`search-upload:${uploadId}`))!;
+      const { urlShape: _, ...older } = store.get(key) as Record<string, unknown>;
+      store.set(key, older);
+      await expect(prep(signed('b'))).resolves.not.toEqual({ uploadId });
+    });
+
+    it('keeps a refused upload refused', async () => {
+      store.set(`packed:caches:search-upload:${uploadId}:refused`, 'blocked');
+      await expect(prep(signed('b'))).resolves.toEqual({ uploadId });
+      await expect(anchor(false, signed('b'))).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    });
   });
 
   it('refuses a scan that finished after the timeout, read for the first time later', async () => {

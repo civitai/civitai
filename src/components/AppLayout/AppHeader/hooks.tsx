@@ -27,6 +27,7 @@ import {
   IconSword,
   IconShoppingBag,
   IconStairsUp,
+  IconHeart,
   IconSticker,
   IconThumbUp,
   IconTrophy,
@@ -103,6 +104,7 @@ export function useGetMenuItems(): UserMenuItemGroup[] {
     groupedCollections: {
       Article: bookmarkedArticlesCollection,
       Model: bookmarkedModelsCollection,
+      Music: likedSongsCollection,
     },
   } = useSystemCollections();
 
@@ -228,6 +230,14 @@ export function useGetMenuItems(): UserMenuItemGroup[] {
           icon: IconBookmarkEdit,
           color: theme.colors.pink[getPrimaryShade(theme, colorScheme ?? 'dark')],
           label: 'Bookmarked Articles',
+        },
+        {
+          id: 'liked-songs',
+          href: `/collections/${likedSongsCollection?.id}`,
+          visible: !!likedSongsCollection && (!!features.music || !!currentUser?.isModerator),
+          icon: IconHeart,
+          color: theme.colors.pink[getPrimaryShade(theme, colorScheme ?? 'dark')],
+          label: 'Liked Songs',
         },
         {
           id: 'bounties',

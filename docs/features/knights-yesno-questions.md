@@ -95,8 +95,8 @@ graded, as with "Not sure").
   the migration holds the limit too). The reporter is never dealt that item again (`pickYesNo`), and the report counts as
   a question served for the run cadence, like a "Not sure". A report from a player whose vote would not count (held, so weighing
   0, or due a career reset) is stored with `counted` false and does not count toward the threshold.
-- `recordReport` takes the item row lock, as a vote does, and no player lock. When the item's counted, unresolved reports reach the Config
-  page's `yesNoReportThreshold` distinct players, the item becomes `Reported`: serving and voting read only `Open`, so nobody is dealt
+- `recordReport` takes the item row lock, as a vote does, and no player lock. When the item's counted, unresolved reports reach
+  5 distinct players (`DEFAULT_YESNO.reportThreshold`), the item becomes `Reported`: serving and voting read only `Open`, so nobody is dealt
   it, and the sweep, which reads only `Open`, never closes it. Below the threshold nothing changes for anyone else.
 - When most of those reports name the image, the image is pulled too: an open `KnightsImagePull` row (one per image) naming the
   item that caused it (`itemId`). The yes/no
@@ -144,9 +144,9 @@ votes, never player rows.
   never re-rolls. A due burst comes before the hidden-check roll; a hidden check rides only on a rating slot. When no question is
   left, the slot is a rating; with no rating to show, a question is shown whenever there is one. A share of 0 switches questions
   off; any other value leaves the cadence as it is. The share comes from `yesNoShare` on `system:knights-v2-sources`, set by the
-  "Yes/no questions" switch on the moderator app's Knights of New Order Config page (On stores 1, Off 0, Default clears it; read by
-  Knights at most every 30 s), else from `KNIGHTS_YESNO_SHARE`.
-  The stretch and the max age below work the same way ([game settings](knights-sources.md#game-settings)).
+  "Yes/no questions" switch on the moderator app's Knights of New Order Config page (stored as 1 or 0, off turns questions off,
+  Reset clears it; read by Knights at most every 30 s), else `KNIGHTS_YESNO_DEFAULT_SHARE` (`@civitai/shared/new-order`).
+  The stretch and the max age below are code constants in `yesno/config.ts` ([game settings](knights-sources.md#game-settings)).
 - Players can turn questions off on `/settings` ("Yes/no questions", labelled beta; `KnightsPlayer.yesNoQuestions`, migration
   `20271128120000_knights_player_question_settings`, by hand). The switch is read in `pickItem` (`playerPrefs`, on every pick, no
   cache), the one place a queue yes/no becomes due, so it covers the generated questions, the Paladin tag review source and
@@ -165,7 +165,7 @@ votes, never player rows.
   those axes for a player who hides it, whatever the image is tagged, since their images often carry none of the group's tags.
   No group is a browsing level, a whole kind of sexual content or an orientation tag alone (unit tests pin it): Knights is where mature content gets rated. A
   player's own hidden tags on the site never apply, and Acolyte practice is not filtered.
-- A stretch is `KNIGHTS_YESNO_STRETCH` questions of one axis in a row (default 8); the next axis starts with a banner. The player's
+- A stretch is 8 questions of one axis in a row (`DEFAULT_YESNO.stretch`); the next axis starts with a banner. The player's
   latest yes/no answers in the ledger say where they are in a stretch, so no state is kept. `GET /play/next` hands out up to 10 items at once, so each pick also counts the yes/no questions already handed out ahead of it and not yet on the ledger (`ahead` in `pickYesNo`): the stretch cap and the new-category banner hold across the buffer, and the banner is on the first question of a stretch only.
 - A question is offered only to a rank that may judge Knight items, on an image `yesNoServableImage` accepts, if it is `Open`, if the
   player has not answered or reported it, and if they have not answered the same words about the same image under another id. Questions under
@@ -206,7 +206,7 @@ At the close, in the same transaction:
 ## Closing without an answer
 
 The tick (`sweep.ts`) closes, with no outcome, answered players' questions that cannot finish on their own: their image is no longer
-shown or their axis is switched off (`unplayable`), or nobody has answered for `KNIGHTS_YESNO_MAX_AGE_DAYS` (default 14, `stale`).
+shown or their axis is switched off (`unplayable`), or nobody has answered for 14 days (`DEFAULT_YESNO.maxAgeDays`, `stale`).
 Votes become `inconclusive`, their gold is dropped, the vote XP stays, labels already written stay. The sweep walks every answered
 question in id order a page at a time within a time budget and steps over one it cannot close, so a few cannot hold back the rest. Questions with no answers hold nothing
 and are left open. Moderators' questions are not swept. A vote locks its own player row first, then the item row; a close, whether in a vote or in the sweep, locks the item row, then the voters' player rows in id order.
@@ -261,7 +261,7 @@ action: no pay, no smite, plus a `KnightsUnsure` row, best effort), with a quiet
 pair is graded, and abstaining would keep a wrong answer out of the promotion window (`?/apprentice` refuses `unsure` as an answer
 not on offer). A run of questions opens with "Question time" and ends with a "Questions done"
 banner ([motion](knights-motion-and-sound.md)). A hidden check is rolled only on a rating slot, at its own rate
-(`KNIGHTS_HIDDEN_CHECK_RATE`).
+(the skill check rate on the Config page).
 
 The rules the questions test are shown as "Question rules" below the rating levels, in the Codex rating guide and in the guide
 window on `/play` (`apps/knights/src/lib/question-rules.ts`; change the text there). A yes/no question shows the guide button,

@@ -525,7 +525,7 @@ func (s *Server) searchCompute() func(context.Context, *http.Request) (*computed
 		if s.Resolver == nil {
 			return nil, fallback.New("search-unconfigured")
 		}
-		user, err := s.Resolver.Resolve(ctx, r)
+		user, keyUser, err := s.searchResolve(ctx, r)
 		if err != nil {
 			return nil, err
 		}
@@ -559,7 +559,7 @@ func (s *Server) searchCompute() func(context.Context, *http.Request) (*computed
 		if user != nil {
 			sess = sitesearch.Session{
 				SignedIn: true, ID: user.ID, IsModerator: user.IsModerator,
-				BrowsingLevel: user.BrowsingLevel, ShowNsfw: user.ShowNsfw,
+				BrowsingLevel: user.BrowsingLevel, ShowNsfw: user.ShowNsfw, KeyUser: keyUser,
 			}
 		}
 		sess.CanViewNsfw = browsing.CanViewNsfw(color, restricted, sess.IsModerator)

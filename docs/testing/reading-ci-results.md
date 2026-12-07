@@ -25,14 +25,14 @@ gh run list --branch <branch> --json headSha,name,conclusion
 "THE PER-PR TIER"): `ESLint + Prettier (changed files)`, `Typecheck test files (ratchet)`,
 `Package unit tests` and `Related unit tests + smoke (PR)`. `Typecheck` (Tekton's covers an internal
 PR), `Unit tests` and `Component + geometry tests` are `skipped` by design: the unit, component and
-geometry suites run in the main batch, on dispatch, and on a PR with the `full-ci` label (skipped,
-each is one check, not its shards). `Related unit tests + smoke (PR)` (the verdict of two shards,
+geometry suites run in the main batch and on dispatch, including the `full-ci` label's (skipped,
+each is one check, not its shards; skipped on a labelled PR too). `Related unit tests + smoke (PR)` (the verdict of two shards,
 `Related unit tests + smoke (PR) (1/2)` and `(2/2)`, each of which plans for itself) runs the unit tests related to
 the PR's changes plus the smoke set (repo-scan names and the tree-scanning tests listed in `scripts/ci/smoke-scanners.txt`); when its step summary says **Deferred to batch** it
 ran the smoke set only (the change was one the import graph cannot follow, or the selection was over
-its cap), and the PR's unit coverage is the next main batch. With the `full-ci` label the
-`Unit tests` check expands to 6 shard check-runs (`Unit tests (1)` .. `(6)`) and the component
-shards run too, and `Related unit tests + smoke (PR)` is skipped. Adding the label leaves a
+its cap), and the PR's unit coverage is the next main batch. With the `full-ci` label the PR's own
+run is unchanged (`Related unit tests + smoke (PR)` included; the shards never run in a PR run):
+the full run is the dispatched one, once, on the commit the label was added on. Adding the label leaves a
 `Start full CI on label` check; the Lint run it dispatches (and the batch suite runs) is NOT in the PR's
 checks list (`gh pr checks` lists pull_request runs only). Dispatched runs are on the head commit's
 check-runs and in the Actions tab, and that check's summary links them. Adding any other label leaves only a
@@ -58,15 +58,24 @@ marked ready (`gh pr ready <pr>`). To get a full verdict while it is still a dra
 label (`gh pr edit <pr> --add-label full-ci`) — only when the change touches code the unit or
 component suites cover and the PR is near merge-ready, not on every PR. The label runs the batch on
 the branch: adding it dispatches Lint (`only: all`, every job but ESLint, so the unit, component
-and geometry suites) on the branch head straight away, and every main batch suite (the
+and geometry suites) on the branch head once the PR's fast checks on that commit have passed
+(below), and every main batch suite (the
 `BATCH_WORKFLOWS` list in `scripts/ci/unit-batched.mjs`, `apps.yml` among them) whose paths the PR
-reaches, ready or draft (`.github/workflows/full-ci.yml`; nothing is dispatched when the PR's own
-run on that commit already started the unit shards). The `Start full CI on label` summary says, per workflow, whether it was
-dispatched and why. The label stays on
-until the full unit suite has passed once on the PR (on some commit, not necessarily the head):
-lint.yml's `full-ci-done` job then removes it,
-so later pushes run the normal PR suites (a cancelled or red unit run leaves it on); re-add it to
-ask again. Same-repo PRs only; it does not lift the draft
+reaches, ready or draft (`.github/workflows/full-ci.yml`). The `Start full CI on label` summary says, per workflow, whether it was
+dispatched and why. **It waits for the PR's fast checks first**: `ESLint + Prettier (changed
+files)`, `Typecheck test files (ratchet)`, `Package unit tests` and `Related unit tests + smoke
+(PR)` of the PR's Lint run on the head commit (`scripts/ci/full-ci-gate.mjs`). It dispatches only
+when they passed on a commit that is still the PR's head; a push while it waits moves it to the
+new head; a failed or cancelled check sets `full-ci / unit` to `failure` / `error` naming it and
+dispatches nothing (fix, push, add the label again); checks unfinished after 25 minutes set
+`error`. Pushes after the dispatch do not re-run it. The label is a trigger: `full-ci.yml`
+removes it as soon as its run starts, so its presence says nothing about a verdict; add it again
+to ask again, for a later commit or after a red (that replaces a run still waiting). **The verdict is the
+`full-ci / unit` commit status** (`pending` while the gate waits and the dispatched Lint run
+runs, then `success`, `failure`, or `error` when cancelled or not dispatched), which
+`gh pr checks` does list; the green `Start full CI on label` check only says the gate decided. The dispatched unit and
+component shards run at most half at a time (`max-parallel`), so the full run takes roughly two
+shard durations. Same-repo PRs only; it does not lift the draft
 gate on schema drift or tRPC parity. Or dispatch one on the branch, which
 runs against the branch head rather than the merge with `main` — only a suite the PR's own run on
 that commit did not run (read `gh pr checks <pr>`; with the label on, the full run may be a dispatched one that `gh pr checks` does not list, linked from the `Start full CI on label` check's summary):
@@ -187,7 +196,9 @@ head SHA and check whether one has a `Unit tests (<n>)` job that was not skipped
 
 Over 2026-10-30..11-13 the dispatcher started 1,388 Lint runs. A skipped `unit` job is listed as
 plain `Unit tests`, and a run one as `Unit tests (<n>)`: no exception among the 1,931 `unit` jobs
-(78 of them skipped) of the 552 Lint runs read for those two days.
+(78 of them skipped) of the 552 Lint runs read for those two days. (That check was removed in
+2026-12, when PR runs stopped running the unit and component shards: it could only answer
+"dispatch". See `.github/workflows/full-ci.yml`.)
 
 **Suites a `full-ci` Lint dispatch ran that the PR run had passed** (`skip_passed`, the `passed`
 job in lint.yml). The dispatcher's 19 Lint dispatches in the 24 h after the change above

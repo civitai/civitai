@@ -70,8 +70,9 @@ type Input struct {
 	Period        string // AllTime, Day, Week, Month, Year
 	PeriodMode    string // published, stats
 	BrowsingLevel *int   // raw, before the domain cap; nil = absent (the schema has no default)
-	// Tag is `tagname ?? tag`: one tag name. "" = none.
-	Tag string
+	// Tags is `tagname ?? tag` as modelFeedTagNames reads it: the names a model must all carry, without
+	// empty or repeated ones. nil = none.
+	Tags []string
 	// Username is the `username` input after its postgresSlugify transform ("" when it slugifies to
 	// nothing); User is the raw `user` input. The creator filter reads `username || user`.
 	Username string
@@ -146,6 +147,21 @@ type Input struct {
 	// marked POI / minor; for anyone else they change nothing (getModelsRaw's `if (isModerator)`).
 	PoiOnly   bool
 	MinorOnly bool
+	// PriceMin / PriceMax are `priceMin` / `priceMax` (numericString over an integer 0–10,000,000; read
+	// only with Ports.Price, otherwise a value getModelsRaw filters on falls back): the price range.
+	// PriceMin 0 is no lower bound (getModelsRaw's `priceMin ?`), a nil PriceMax no upper bound
+	// (`priceMax != null`); a maximum of 0 is a bound (free models only).
+	PriceMin int
+	PriceMax *int
+	// Downloadable is `downloadable` (booleanString; read only with Ports.Downloadable, otherwise a
+	// truthy value falls back): the page is held to the models with a Published version whose
+	// usageControl is Download (civitai#11689).
+	Downloadable bool
+	// NameQuery is getModelsRaw's `nameQuery` (read only with Ports.CreatorQuery, otherwise it falls
+	// back as `input-query`): a non-empty `query` beside a creator name (`username || user`) and no
+	// `ids`, matched against the model's name in SQL instead of the search index. Query keeps the same
+	// text, as every other reader of `query` reads it. "" = none.
+	NameQuery string
 }
 
 // Ports are the input shapes ported behind their own serve switch, each off by default: off, the
@@ -206,6 +222,18 @@ type Ports struct {
 	// `minorOnly` (a moderator's POI / minor filter). Off, a truthy one is the `input-poiOnly` /
 	// `input-minorOnly` fallback.
 	PoiMinorOnly bool
+	// Price is FEED_GO_GETALL_SERVE_PRICE: compute a request with `priceMin` / `priceMax` (the price
+	// range, DESIGN.md §15.2.23). Off, a bound getModelsRaw filters on is the `input-priceMin` /
+	// `input-priceMax` fallback.
+	Price bool
+	// Downloadable is FEED_GO_GETALL_SERVE_INPUT_DOWNLOADABLE: compute a request with `downloadable`
+	// (the Download Available filter, DESIGN.md §15.2.25). Off, a truthy one is the
+	// `input-downloadable` fallback.
+	Downloadable bool
+	// CreatorQuery is FEED_GO_GETALL_SERVE_INPUT_CREATOR_QUERY: with Query, compute a text `query` beside
+	// a creator name and no `ids` (getModelsRaw's `nameQuery`: `m."name" ILIKE`, no search index). Off,
+	// it is the `input-query` fallback (detail `creator`).
+	CreatorQuery bool
 }
 
 // modelsSchema is model.getAll's allow-list and defaults (why: the inputschema package doc).
@@ -247,10 +275,11 @@ var unsupportedKeys = []string{
 	// Meilisearch (`query`, ported behind Ports.Query), the viewer's engagements (`hidden`, behind
 	// Ports.Hidden) and follows, the new-creators board, id lists,
 	// moderator filters, drafts and pending images, the coverage filter, the featured list, a
-	// published-date range, an availability filter, page-based paging.
+	// published-date range, an availability filter, page-based paging, a price range, the
+	// downloadable filter (behind Ports.Downloadable).
 	"query", "hidden", "followed", "newCreators", "ids", "modelVersionIds", "status",
 	"needsReview", "pending", "supportsGeneration", "isFeatured", "availability", "publishedFrom",
-	"publishedTo", "poiOnly", "minorOnly", "page",
+	"publishedTo", "poiOnly", "minorOnly", "page", "priceMin", "priceMax", "downloadable",
 }
 
 // UnsupportedInputKeys are the keys ParseWith falls back on (with every port off) as `input-<key>` (a copy; `ids` among them).
@@ -282,10 +311,13 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 			((k == "publishedFrom" || k == "publishedTo") && p.PublishedRange) || (k == "query" && p.Query) ||
 			(k == "hidden" && p.Hidden) || (k == "supportsGeneration" && p.SupportsGeneration) ||
 			(k == "isFeatured" && p.IsFeatured) || (k == "availability" && p.Availability) ||
-			(k == "pending" && p.Pending) || ((k == "poiOnly" || k == "minorOnly") && p.PoiMinorOnly) {
+			(k == "pending" && p.Pending) || ((k == "poiOnly" || k == "minorOnly") && p.PoiMinorOnly) ||
+			((k == "priceMin" || k == "priceMax") && p.Price) || (k == "downloadable" && p.Downloadable) {
 			continue
 		}
-		if v, ok := m[k]; ok && !isEmpty(v) {
+		// priceMax: 0 is a filter (free models only), and "" coerces to it, so any non-null priceMax
+		// falls back; priceMin: 0 filters nothing in getModelsRaw.
+		if v, ok := m[k]; ok && (!isEmpty(v) || (k == "priceMax" && v != nil)) {
 			if k == "page" {
 				// `page: z.never()`: any value is the validator's 400.
 				return nil, schemaRefused(fallback.New("input-page"), "page")
@@ -385,14 +417,14 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 	if err != nil {
 		return nil, err
 	}
-	tag, _, err := optString(m, "tag")
+	tags, err := tagNames(m["tag"])
 	if err != nil {
 		return nil, err
 	}
-	in.Tag = tag
 	if hasTagname {
-		in.Tag = tagname
+		tags = []string{tagname}
 	}
+	in.Tags = uniqueNonEmpty(tags)
 	username, _, err := optString(m, "username")
 	if err != nil {
 		return nil, err
@@ -501,7 +533,15 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 			return nil, schemaRefused(fallback.NewfSafe("input-invalid", "query", "query %T", v), "query")
 		}
 		if strings.ContainsRune(s, utf8.RuneError) {
-			return nil, fallback.New("input-query")
+			return nil, fallback.NewfSafe("input-query", "replacement-char", "query holds U+FFFD")
+		}
+		// getModelsRaw's `nameQuery = query && (username || user) && !ids ? query : undefined`: with a
+		// creator and no `ids` (present at all), Node matches the name in SQL instead of the index search.
+		if s != "" && in.creatorName() != "" && !in.HasIDs {
+			if !p.CreatorQuery {
+				return nil, fallback.NewfSafe("input-query", "creator", "query beside a creator")
+			}
+			in.NameQuery = s
 		}
 		in.Query = s
 	}
@@ -518,6 +558,17 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		}
 		if in.SupportsGeneration, err = booleanString(v); err != nil {
 			return nil, fallback.NewfSafe("input-invalid", "supportsGeneration", "supportsGeneration: %v", err)
+		}
+	}
+	// `downloadable: booleanString().optional()` (civitai#11689), in the schema's key order after
+	// supportsGeneration: present, it must be a boolean, a z.stringbool string or a number (true only
+	// for 1); null is the schema's 400 (optional admits only an absent key).
+	if v, ok := m["downloadable"]; ok && p.Downloadable {
+		if v == nil {
+			return nil, fallback.NewfSafe("input-invalid", "downloadable", "downloadable: null")
+		}
+		if in.Downloadable, err = booleanString(v); err != nil {
+			return nil, fallback.NewfSafe("input-invalid", "downloadable", "downloadable: %v", err)
 		}
 	}
 	// `isFeatured: z.boolean().optional()`: present, only a JSON boolean (null included is the 400).
@@ -561,6 +612,21 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		}
 		in.Availability = s
 	}
+	// `priceMin` / `priceMax`, in the schema's key order.
+	if p.Price {
+		if v, ok := m["priceMin"]; ok {
+			if in.PriceMin, err = priceBound("priceMin", v); err != nil {
+				return nil, err
+			}
+		}
+		if v, ok := m["priceMax"]; ok {
+			n, err := priceBound("priceMax", v)
+			if err != nil {
+				return nil, err
+			}
+			in.PriceMax = &n
+		}
+	}
 	// getModelsRaw's first throw, after every schema check: Recently Added without a collection is
 	// Node's 400 (`Recently Added sort requires a collectionId`), never answered here.
 	if in.Sort == SortRecentlyAdded && in.CollectionID == 0 {
@@ -586,6 +652,54 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		return nil, fallback.New("input-hidePaid")
 	}
 	return in, nil
+}
+
+// maxPriceFilter is MAX_PRICE_FILTER (src/server/schema/model.schema.ts), the price bounds' maximum.
+const maxPriceFilter = 10_000_000
+
+// plainDigits is a string JS Number reads as the decimal integer it spells.
+var plainDigits = regexp.MustCompile(`^[0-9]+$`)
+
+// priceBound reads a present `priceMin` / `priceMax` through
+// numericString(z.number().int().min(0).max(MAX_PRICE_FILTER)): a string is JS `Number(val)` ("" is 0),
+// any other value goes to z.number as it is. Read here: a JSON number, "" and a string of decimal
+// digits, each an integer from 0 to maxPriceFilter (-0 is 0, as Node binds it). A value the schema
+// certainly refuses (null, a boolean, an array or object, a fraction, below 0, above the maximum, not
+// finite) is `input-price-invalid`: Node's ZodError 400, whose body this service does not write. Any
+// other string (blanks, a sign, a hex, exponent or fractional spelling, words) is
+// `input-price-unread`: JS Number may read it as a number this parser does not.
+func priceBound(key string, v any) (int, error) {
+	invalid := func() error {
+		return fallback.NewfSafe("input-price-invalid", fallback.Token(key), "%s %T", key, v)
+	}
+	var f float64
+	switch t := v.(type) {
+	case json.Number:
+		n, err := t.Float64()
+		if err != nil {
+			return 0, invalid() // beyond float64: JSON.parse reads ±Infinity, which z.number refuses
+		}
+		f = n
+	case string:
+		if t != "" && !plainDigits.MatchString(t) {
+			return 0, fallback.NewfSafe("input-price-unread", fallback.Token(key), "%s string", key)
+		}
+		if t != "" {
+			n, err := strconv.ParseFloat(t, 64)
+			if err != nil {
+				return 0, invalid() // a digit string beyond float64: Number reads Infinity
+			}
+			f = n
+		}
+	case nil, bool, []any, map[string]any:
+		return 0, invalid()
+	default:
+		return 0, fallback.NewfSafe("input-price-unread", fallback.Token(key), "%s %T", key, v)
+	}
+	if f != math.Trunc(f) || f < 0 || f > maxPriceFilter {
+		return 0, invalid()
+	}
+	return int(f), nil
 }
 
 // publishedDayPattern is publishedDateSchema's DATE_RE (src/shared/utils/published-range.ts): JS `\d`
@@ -796,6 +910,48 @@ func oneOrMany(v any, ok func(string) bool) ([]string, error) {
 		return out, nil
 	}
 	return nil, fallback.Safef("input-invalid", "%T", v)
+}
+
+// maxTags is MAX_MODEL_FEED_TAGS (src/shared/utils/model-feed-tags.ts): the schema's
+// `z.string().array().max(…)` on `tag`.
+const maxTags = 5
+
+// tagNames reads `tag`: `z.union([z.string(), z.string().array().max(maxTags)])`, untransformed.
+func tagNames(v any) ([]string, error) {
+	switch t := v.(type) {
+	case nil:
+		return nil, nil
+	case string:
+		return []string{t}, nil
+	case []any:
+		if len(t) > maxTags {
+			return nil, schemaRefused(fallback.NewfSafe("input-invalid", "tag", "tag: %d names", len(t)), "tag")
+		}
+		out := make([]string, 0, len(t))
+		for _, e := range t {
+			s, isStr := e.(string)
+			if !isStr {
+				return nil, schemaRefused(fallback.NewfSafe("input-invalid", "tag", "tag %v", e), "tag")
+			}
+			out = append(out, s)
+		}
+		return out, nil
+	}
+	return nil, schemaRefused(fallback.Safef("input-invalid", "tag %T", v), "tag")
+}
+
+// uniqueNonEmpty is modelFeedTagNames' `[...new Set(names.filter(Boolean))]`: first-seen order.
+func uniqueNonEmpty(names []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, n := range names {
+		if n == "" || seen[n] {
+			continue
+		}
+		seen[n] = true
+		out = append(out, n)
+	}
+	return out
 }
 
 // booleanString is booleanString() (src/utils/zod-helpers.ts): a boolean, a z.stringbool() string,

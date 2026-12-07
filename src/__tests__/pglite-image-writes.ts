@@ -11,6 +11,8 @@ export const IMAGE_WRITE_TABLES_SQL = `
 ${CSAM_LINK_TABLES_SQL}
 ${WITHHELD_TABLES_SQL}
 ALTER TABLE "User" ADD "bannedAt" timestamp, ADD "deletedAt" timestamp;
+-- Block-marker SQL (hasBlockMarkerSql) casts to the enum; text is enough here.
+CREATE DOMAIN "ImageIngestionStatus" AS text;
 CREATE TABLE "Image" (
   id int PRIMARY KEY, url text NOT NULL DEFAULT 'img', type text NOT NULL DEFAULT 'image',
   ingestion text NOT NULL DEFAULT 'Scanned', "needsReview" text, "blockedFor" text,

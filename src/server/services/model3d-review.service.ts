@@ -206,9 +206,12 @@ export const upsertModel3DReview = async ({
 export const getModel3DReviews = async ({
   input,
   user,
+  asModerator = false,
 }: {
   input: GetModel3DReviewsInput;
   user?: SessionUser | null;
+  /** `actsAsModerator(ctx)`: excluded reviews are listed. */
+  asModerator?: boolean;
 }) => {
   try {
     const { model3dId, username, hasDetails } = input;
@@ -220,9 +223,7 @@ export const getModel3DReviews = async ({
       ...(hasDetails ? { details: { not: null } } : {}),
       // Hide reviews that were excluded by a mod, unless the requester is the
       // mod or the review's author.
-      ...(user?.isModerator
-        ? {}
-        : { OR: [{ exclude: false }, ...(user ? [{ userId: user.id }] : [])] }),
+      ...(asModerator ? {} : { OR: [{ exclude: false }, ...(user ? [{ userId: user.id }] : [])] }),
     };
 
     const [items, count] = await Promise.all([

@@ -545,7 +545,9 @@ describe('user token exchange — rate limits', () => {
   it("a listed app exchanging a token that isn't its own spends no client budget, and is a miss", async () => {
     expect((await exchange({ caller: OTHER_APP })).body.error).toBe('unauthorized_client');
     expect(h.rate.get(`oauth:token-exchange:${OTHER_APP}`)).toBeUndefined();
-    expect(h.rateCalls.filter((k) => k.startsWith(`oauth:token-exchange-miss:${OTHER_APP}:`))).toHaveLength(1);
+    expect(
+      h.rateCalls.filter((k) => k.startsWith(`oauth:token-exchange-miss:${OTHER_APP}:`))
+    ).toHaveLength(1);
     // Control: the token's own app spends one.
     expect((await exchange({ caller: APP })).status).toBe(200);
     expect(h.rate.get(`oauth:token-exchange:${APP}`)).toBe(1);
@@ -875,6 +877,40 @@ describe('user token exchange — the JWT', () => {
 });
 
 // ─── Introspection ────────────────────────────────────────────
+
+describe('user token exchange — Buzz payment voucher', () => {
+  const PAYMENT = {
+    type: 'civitai_buzz_payment',
+    asset: 'buzz:yellow',
+    max_amount: '25',
+    pay_to: 'merchant-1',
+  };
+  const voucher = (detail: Row = PAYMENT) =>
+    exchange({ params: { authorization_details: JSON.stringify([detail]) } });
+
+  it('signs the payment terms into a short-lived token that can only pay', async () => {
+    const res = await voucher();
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.authorization_details).toEqual([PAYMENT]);
+    const claims = decodeJwt(res.body.access_token as string);
+    expect(claims.authorization_details).toEqual([PAYMENT]);
+    expect(claims.scope).toBe('AIServicesWrite');
+    expect(claims.exp! - claims.iat!).toBeLessThanOrEqual(5 * 60);
+  });
+
+  it('is refused for a token that may not spend Buzz', async () => {
+    subjectRow().tokenScope = TokenScope.AIServicesRead | TokenScope.UserRead;
+    const res = await voucher();
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('invalid_scope');
+  });
+
+  it('signs no term it has not checked', async () => {
+    const res = await voucher({ ...PAYMENT, refund_to: 'someone-else' });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('invalid_authorization_details');
+  });
+});
 
 describe('introspection of an exchanged JWT', () => {
   it('answers active with the token claims and scope names', async () => {

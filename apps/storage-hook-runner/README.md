@@ -171,8 +171,13 @@ caller to refuse.
 ### Read hooks: `POST /v1/read`
 
 Runs an app's read hook over ONE page of stored documents: a get is a page of one, a list page up
-to 100. Signed, timestamped and answered exactly as `/v1/check` is (same header, same `ts` and
-`req`, same non-2xx codes), except that a call the backstop terminates answers 423 `quarantined`
+to 100. The site applies a `readHook` stored in an approved manifest regardless of its `readHooks`
+storage switch (that switch only gates declaring one at submit), and fails closed when no read
+runner is configured: every read of a present document of that collection answers 503
+`hook_unavailable`, never the unhooked document.
+
+Signed, timestamped and answered exactly as `/v1/check` is (same header, same `ts` and `req`, same
+non-2xx codes), except that a call the backstop terminates answers 423 `quarantined`
 and quarantines its `appId` and `sha256` for 10 minutes, as a remix call does (below). Body
 (strict: unknown or missing fields are a 400):
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptrace"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/klauspost/compress/gzip"
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/searchkey"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
 )
 
@@ -45,9 +47,11 @@ type Upstream interface {
 // (v1models.MeiliClient) Node puts no circuit or limiter on this backend, and neither is one here: the
 // serve slots bound the calls in flight.
 type Client struct {
-	host   string
-	apiKey string
-	http   *http.Client
+	host string
+	// keys is the bearer key, with its next value while the backend's keys are rotated
+	// (SetNextAPIKey).
+	keys *searchkey.Pair
+	http *http.Client
 	// acceptEncoding is the Accept-Encoding this client asks and decodes itself ("": net/http asks
 	// `gzip` and decodes it).
 	acceptEncoding string
@@ -87,7 +91,7 @@ func newClient(host, apiKey string, opts ClientOptions, tr *http.Transport) (*Cl
 		return nil, errors.New("sitesearch: no search host")
 	}
 	tr.MaxIdleConnsPerHost = 16
-	c := &Client{host: host, apiKey: apiKey}
+	c := &Client{host: host, keys: searchkey.New("site-search", apiKey, "", nil)}
 	switch {
 	case opts.AcceptBrotli:
 		c.acceptEncoding = acceptBrotliGzip
@@ -117,6 +121,14 @@ func newClient(host, apiKey string, opts ClientOptions, tr *http.Transport) (*Cl
 	return c, nil
 }
 
+// SetNextAPIKey sets the value the client's key takes once the backend's master key is rotated ("" =
+// none). Set, a call the backend refuses with `invalid_api_key` is resent once with the other key, and
+// the client keeps the key the backend accepts (searchkey.Pair), logging each switch to log. Call it
+// before the client is used.
+func (c *Client) SetNextAPIKey(next string, log *slog.Logger) {
+	c.keys = searchkey.New("site-search", c.keys.Key(), next, log)
+}
+
 // Upstream span attributes (the `search upstream` phase).
 var (
 	attrStatus      = attribute.Key("http.response.status_code")
@@ -133,6 +145,21 @@ var (
 // is the `search upstream` phase (the time to the first response byte, the connection's reuse, the
 // protocol and encoding on its span), with the body's transfer and decode its `search read body` child.
 func (c *Client) Post(ctx context.Context, path string, body []byte) (*Response, error) {
+	status, raw, err := c.keys.Send(func(key string) (int, []byte, error) {
+		res, err := c.post(ctx, path, body, key)
+		if err != nil {
+			return 0, nil, err
+		}
+		return res.Status, res.Body, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &Response{Status: status, Body: raw}, nil
+}
+
+// post is one call of Post's, with apiKey as its bearer key.
+func (c *Client) post(ctx context.Context, path string, body []byte, apiKey string) (*Response, error) {
 	ctx, phase := tracing.StartPhase(ctx, tracing.PhaseSearchUpstream)
 	defer phase.End()
 	var ct *callTrace
@@ -145,8 +172,8 @@ func (c *Client) Post(ctx context.Context, path string, body []byte) (*Response,
 		return nil, err
 	}
 	hr.Header.Set("Content-Type", "application/json")
-	if c.apiKey != "" {
-		hr.Header.Set("Authorization", "Bearer "+c.apiKey)
+	if apiKey != "" {
+		hr.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 	if c.acceptEncoding != "" {
 		hr.Header.Set("Accept-Encoding", c.acceptEncoding)

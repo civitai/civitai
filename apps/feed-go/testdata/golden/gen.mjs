@@ -301,7 +301,7 @@ image(8007, 7007);
 image(8008, 7009, { minor: true });
 image(8009, 7010, {
   type: 'video',
-  metadata: { width: 1280, height: 720, duration: 45, thumbnailId: 8909 },
+  metadata: { width: 1280, height: 720, duration: 75, thumbnailId: 8909 },
 });
 // Three videos whose cached thumbnails are not servable: one marked under a block that refuses its
 // owner the media, one cached before either field existed, one marked under a hold that leaves its
@@ -667,7 +667,7 @@ const K = {
   basic: 'packed:caches:basic-users',
   userCosmetics: 'packed:caches:user-cosmetics',
   cosmetics: 'packed:caches:cosmetics2',
-  profile: 'packed:caches:profile-pictures:v4',
+  profile: 'packed:caches:profile-pictures:v5',
   frames: 'packed:caches:cosmetics2:Image',
   events: 'packed:caches:cosmetics2:event:v2:Image',
   thumbs: 'packed:caches:thumbnails',
@@ -2559,7 +2559,7 @@ const getStillUrl = (src, options) => getEdgeUrl(src, { ...options, original: fa
 function getSkipValue({ type, metadata }) {
   if (!metadata || typeof metadata.height !== 'number' || typeof metadata.width !== 'number') return undefined;
   if (type !== 'video' || !metadata.duration) return undefined;
-  return metadata.duration > 30 ? metadata.thumbnailFrame ?? 4 : undefined;
+  return metadata.duration > 60 ? metadata.thumbnailFrame ?? 4 : undefined;
 }
 function getPublicVideoThumbnail({ image, customThumbnail, browsingLevel }) {
   if (image.type !== 'video') return null;
@@ -3983,6 +3983,19 @@ const INFINITE = [
     host: HOST.green,
     input: { sort: 'Newest', browsingLevel: 1, limit: 2, nextCursor: 'feed:1717000000000:8006' },
     unknownKeys: ['nextCursor'],
+    replies: {
+      'levels=1&excludedTags=9901&excludePoi=1&sort=newest&limit=2': { body: { items: [8007, 8006], ...fc('1717000000000', '8006') } },
+    },
+  },
+  // `accept_types` / `deletedUser` (FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS): a client outside this repo.
+  {
+    name: 'client-keys-ignored',
+    description: 'The `accept_types` and `deletedUser` keys (outside getInfiniteImagesSchema, sent by a client outside this repo): zod strips them, so the answer is the first page without them, whatever they hold.',
+    goConfig: { serveClientKeys: true },
+    viewer: null,
+    host: HOST.green,
+    input: { sort: 'Newest', browsingLevel: 1, limit: 2, accept_types: ['image', 'video'], deletedUser: true },
+    unknownKeys: ['accept_types', 'deletedUser'],
     replies: {
       'levels=1&excludedTags=9901&excludePoi=1&sort=newest&limit=2': { body: { items: [8007, 8006], ...fc('1717000000000', '8006') } },
     },

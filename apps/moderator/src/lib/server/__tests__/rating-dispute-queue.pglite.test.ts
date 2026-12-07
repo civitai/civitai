@@ -8,6 +8,7 @@ import {
   seedEntity,
   seedUser,
 } from './rating-review-pglite.harness';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 const { dbHandle, resolve } = vi.hoisted(() => ({
   dbHandle: { current: null as unknown },
@@ -726,8 +727,8 @@ describe('resolveRatingDisputeAction', () => {
 
 describe('ratingDisputeTriageLoad withheld images', () => {
   // The moderator-view rule's tables, which the rating-review schema does not carry.
-  beforeEach(() =>
-    db.exec(`
+  beforeEach(async () => {
+    await db.exec(`
       ALTER TABLE "Image" ADD COLUMN "blockedFor" TEXT, ADD COLUMN "pHash" BIGINT,
         ADD COLUMN "userId" INTEGER;
       CREATE TABLE "ImageCdnModeratorDelete" ("imageId" INTEGER PRIMARY KEY, url TEXT NOT NULL, "userId" INTEGER, "csamReview" BOOLEAN NOT NULL DEFAULT true);
@@ -736,8 +737,9 @@ describe('ratingDisputeTriageLoad withheld images', () => {
       CREATE TABLE "ScanLabelFlag" ("itemId" INTEGER, snapshot JSONB);
       CREATE TABLE "ScanLabelVote" ("itemId" INTEGER, reason TEXT);
       CREATE TABLE "CsamReport" (id SERIAL PRIMARY KEY, "userId" INTEGER, details JSONB, images JSONB, "reportSentAt" TIMESTAMP);
-    `)
-  );
+    `);
+    await applyCsamReportListing((sql) => db.exec(sql));
+  });
 
   it('sends a withheld preview image and cover with no key to a moderator without the grant, and the rest as they are', async () => {
     const postId = await seedEntity(db, 'Post', { userId: alice });

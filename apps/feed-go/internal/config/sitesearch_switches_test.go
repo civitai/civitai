@@ -35,6 +35,7 @@ func TestSiteSearchSwitches(t *testing.T) {
 func TestSiteSearchRetiredParityVariablesAreInert(t *testing.T) {
 	t.Setenv("FEED_GO_SEARCH_PARITY_FACET_COUNTS", "")
 	t.Setenv("FEED_GO_SEARCH_METADATA_API_KEY", "")
+	t.Setenv("FEED_GO_SEARCH_METADATA_API_KEY_NEXT", "")
 	t.Setenv("FEED_GO_SERVE_SEARCH", "true")
 	t.Setenv("FEED_GO_SEARCH_FALLBACK_URL", "http://node.test:3000")
 	t.Setenv("NEXT_PUBLIC_SEARCH_HOST", "http://search.test")
@@ -44,6 +45,7 @@ func TestSiteSearchRetiredParityVariablesAreInert(t *testing.T) {
 	}
 	t.Setenv("FEED_GO_SEARCH_PARITY_FACET_COUNTS", "true")
 	t.Setenv("FEED_GO_SEARCH_METADATA_API_KEY", "metadata-key")
+	t.Setenv("FEED_GO_SEARCH_METADATA_API_KEY_NEXT", "metadata-key-next")
 	set := LoadSiteSearch()
 	if !reflect.DeepEqual(set, unset) {
 		t.Fatalf("with the retired variables set: %+v, want %+v", set, unset)

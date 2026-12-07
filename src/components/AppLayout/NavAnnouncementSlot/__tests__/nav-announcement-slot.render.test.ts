@@ -90,6 +90,19 @@ describe('NavBannerStrip', () => {
     expect(html).toContain('aria-label="Dismiss Hello"');
   });
 
+  it('fades the image at both ends only when the banner opts in', () => {
+    const render = (b: object) =>
+      renderToStaticMarkup(
+        React.createElement(NavBannerStrip, {
+          banner: { ...banner, image: 'abc', ...b },
+          onDismiss: () => undefined,
+        })
+      );
+    expect(render({ imageFade: 'both' })).toContain('black_72%,transparent');
+    expect(render({})).not.toContain('black_72%,transparent');
+    expect(render({})).toContain('transparent,black_45%');
+  });
+
   it('offers no dismiss button when the banner is not dismissible', () => {
     const html = renderToStaticMarkup(
       React.createElement(NavBannerStrip, {

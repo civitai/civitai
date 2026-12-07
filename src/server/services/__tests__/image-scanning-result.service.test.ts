@@ -552,7 +552,7 @@ describe('parseImageScanningSteps', () => {
   );
 });
 
-// The fields of the orchestrator's ImageScanningRatingV2 that are stored; the client predates them.
+// The fields of the orchestrator's ImageScanningRatingV2 that are stored.
 const ratingV2 = (overrides: Record<string, unknown> = {}) => ({
   status: 'ok',
   modelRef: 'radio-alpha',

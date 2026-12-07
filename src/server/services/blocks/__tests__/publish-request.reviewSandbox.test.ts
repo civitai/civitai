@@ -98,6 +98,8 @@ const {
 const mockTx = {
   $executeRawUnsafe: vi.fn(async () => 0),
   $executeRaw: vi.fn(async () => 0),
+  // The withdraw's approve-claim read under the app lock: none running.
+  $queryRaw: vi.fn(async () => []),
   appBlockPublishRequest: {
     // Build slots held: none by default.
     count: vi.fn(async () => 0),
@@ -269,6 +271,7 @@ describe('previewRequest', () => {
     expect(mockTriggerReviewBuild).not.toHaveBeenCalled();
   });
 
+  // A moderator's own start: not retried automatically (the moderator is looking at it).
   it('flips to preview-failed and re-throws when the trigger fails', async () => {
     mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
       id: PUBREQ,
@@ -597,9 +600,11 @@ describe('getReviewStatus', () => {
     expect(r.detail.url).toBe('https://review-x.civit.ai/my-app');
   });
 
-  // The MODERATOR read keeps the whole boot-check record: the author redaction is applied only at
-  // author-facing exits, never here.
-  it('returns the full boot-check record to the moderator, app output included', async () => {
+  // The MODERATOR read keeps the boot check's result, mode and timing but never the page output
+  // (`firstError`, `messagesSeen`): an enforced failure's browser error is the author's alone, like
+  // a build log's excerpt (operator decision "Author only", #11384). The old pin here returned
+  // the whole record, which would hand moderators the author-only error.
+  it("returns the boot check's result to the moderator, never the app's page output", async () => {
     const MARKER = 'zq-bootcheck-marker-5e1d0a7c93';
     const bootCheck = {
       result: 'failed',
@@ -617,7 +622,13 @@ describe('getReviewStatus', () => {
       deployUpdatedAt: new Date(),
     });
     const r = await getReviewStatus({ publishRequestId: PUBREQ });
-    expect(r.detail.bootCheck).toEqual(bootCheck);
+    expect(r.detail.bootCheck).toEqual({
+      result: 'failed',
+      ms: 4000,
+      checkedAt: '2026-01-01T00:00:00.000Z',
+      mode: 'enforce',
+    });
+    expect(JSON.stringify(r.detail.bootCheck)).not.toContain(MARKER);
     expect(r.detail.error).toBe(`First error: ${MARKER}-err.`);
   });
 
@@ -689,6 +700,48 @@ describe('getReviewStatus', () => {
 // getReviewStatus mint surface (#2847 auth bridge): a live preview + a calling
 // mod id → a FRESH mod-bound, host-bound, short-TTL `previewUrl` (?mr=<token>).
 // ---------------------------------------------------------------------------
+// Operator decision: the build-log excerpt is the AUTHOR's. The moderator read of a failed review
+// build returns its structured fields only; the author's view of the same row carries the excerpt.
+describe('getReviewStatus: the moderator never receives the build-log excerpt', () => {
+  const MARKER = 'zq-excerpt-marker-4d81';
+  const row = {
+    id: PUBREQ,
+    status: 'pending',
+    deployState: 'preview-build-failed',
+    deployDetail: JSON.stringify({
+      sha: SHA,
+      error: 'Review build failed at build: a problem in the app.',
+      buildFailure: {
+        cause: 'app',
+        rule: 'build-app-pattern',
+        failedStep: 'build',
+        excerpt: `npm error Missing: ${MARKER} from lock file`,
+        attempt: 1,
+        at: '2026-12-02T00:00:00.000Z',
+      },
+    }),
+    deployUpdatedAt: new Date(),
+  };
+
+  it('the moderator read: structured fields, no excerpt anywhere in it', async () => {
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(row);
+    const res = await getReviewStatus({ publishRequestId: PUBREQ, modUserId: 7 });
+    expect(JSON.stringify(res)).not.toContain(MARKER);
+    expect(res.detail.buildFailure).toEqual({
+      cause: 'app',
+      rule: 'build-app-pattern',
+      failedStep: 'build',
+      attempt: 1,
+      at: '2026-12-02T00:00:00.000Z',
+    });
+  });
+
+  it("POSITIVE CONTROL: the author's view of the same row carries it", async () => {
+    const { reviewBuildAuthorView } = await import('~/shared/utils/review-build-author-view');
+    expect(reviewBuildAuthorView(row)?.excerpt).toContain(MARKER);
+  });
+});
+
 describe('getReviewStatus previewUrl mint surface', () => {
   const SECRET = 'test-nextauth-secret-cccccccccccccccccccc';
   const HOST = 'review-aaaaaaaaaaaaaaaa.civit.ai';
@@ -1174,6 +1227,23 @@ describe('teardownPreview', () => {
   it('throws when the request is not found', async () => {
     mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(null);
     await expect(teardownPreview({ publishRequestId: PUBREQ })).rejects.toThrow(/not found/);
+  });
+
+  // THE BUILD GATE: a passed build outlives its preview, so tearing the preview down never takes
+  // a request out of the moderator queue or makes it unapprovable again.
+  it('a VERIFIED request torn down keeps only its verification (still reviewable)', async () => {
+    const verifiedAt = '2026-11-30T00:00:00.000Z';
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
+      id: PUBREQ,
+      status: 'pending',
+      deployState: 'preview-live',
+      deployDetail: JSON.stringify({ sha: SHA, host: 'h', verifiedSha: SHA, verifiedAt }),
+      slug: 'my-app',
+    });
+    await teardownPreview({ publishRequestId: PUBREQ });
+    const updateArg = mockDbWrite.appBlockPublishRequest.update.mock.calls[0][0];
+    expect(updateArg.data.deployState).toBeNull();
+    expect(JSON.parse(updateArg.data.deployDetail)).toEqual({ verifiedSha: SHA, verifiedAt });
   });
 });
 

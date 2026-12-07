@@ -98,4 +98,36 @@ describe('UserBuzz gradient', () => {
     const clipped = container.querySelector(`.${classes.buzzText}.${classes.withGradient}`);
     expect(clipped?.textContent).toBe('12.3m');
   });
+
+  // The rolling digits paint these (CustomNumberFlow.module.css): the tile as an image and the
+  // gradient's first and last colour for the bleed.
+  const paintVars = () => {
+    const root = container.querySelector<HTMLElement>(`.${classes.userBuzz}`)!;
+    return {
+      image: root.style.getPropertyValue('--buzz-gradient-image'),
+      top: root.style.getPropertyValue('--buzz-gradient-top'),
+      bottom: root.style.getPropertyValue('--buzz-gradient-bottom'),
+    };
+  };
+
+  it('gives a single account a flat-gradient image and the same colour at both edges', () => {
+    balances.yellow = 20_000;
+    balances.blue = 0;
+    render(true);
+
+    const { image, top, bottom } = paintVars();
+    expect(top).toBeTruthy();
+    expect(bottom).toBe(top);
+    expect(image).toBe(`linear-gradient(${top}, ${top})`);
+  });
+
+  it('gives two accounts their own colour at each edge', () => {
+    balances.yellow = 20_000;
+    balances.blue = 48_210;
+    render(true);
+
+    const { image, top, bottom } = paintVars();
+    expect(top).not.toBe(bottom);
+    expect(image.startsWith('linear-gradient(to bottom,')).toBe(true);
+  });
 });

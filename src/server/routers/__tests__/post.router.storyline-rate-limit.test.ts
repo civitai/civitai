@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type * as MiddlewareTrpc from '~/server/middleware.trpc';
-import { STORYLINE_SUBMIT_RATE_LIMIT } from '~/shared/utils/storyline-placement';
+import { codeRulesOf } from '~/__tests__/usage-limit-rules';
+import { isUsageLimitRef } from '~/shared/constants/usage-limits';
 
 /**
  * Publishing a drafted continuation submits it, so `post.update` carries the submit procedure's
@@ -38,19 +39,19 @@ const limitersOf = (name: string) =>
     .map((middleware) => built.get(middleware))
     .filter(Boolean) as Parameters<typeof MiddlewareTrpc.rateLimit>[];
 
+/** A limiter counting on the bucket `placement.submitStorylineContinuation` counts on. */
+const onStorylineBucket = ([rules]: Parameters<typeof MiddlewareTrpc.rateLimit>) =>
+  isUsageLimitRef(rules) && rules.bucketKey === 'storyline:submitContinuation';
+
 describe('post.update counts a continuation it submits against the submit quota', () => {
   it('carries the storyline submit limit, on the shared key', () => {
-    const storyline = limitersOf('update').filter(
-      ([, , options]) => options?.sharedKey === STORYLINE_SUBMIT_RATE_LIMIT.rateLimitKey
-    );
+    const storyline = limitersOf('update').filter(onStorylineBucket);
     expect(storyline).toHaveLength(1);
-    expect(storyline[0][0]).toMatchObject({ limit: 30, period: 3600 });
+    expect(codeRulesOf(storyline[0][0] as never)).toMatchObject([{ limit: 30, period: 3600 }]);
   });
 
   it('counts only a publish that names a price, which every submitting publish does', () => {
-    const [[, condition]] = limitersOf('update').filter(
-      ([, , options]) => options?.sharedKey === STORYLINE_SUBMIT_RATE_LIMIT.rateLimitKey
-    );
+    const [[, condition]] = limitersOf('update').filter(onStorylineBucket);
     const ctx = {} as Parameters<NonNullable<typeof condition>>[1];
     expect(condition?.({ id: 1, publishedAt: new Date(), expectedPrice: 0 }, ctx)).toBe(true);
     expect(condition?.({ id: 1, publishedAt: new Date() }, ctx)).toBe(false);

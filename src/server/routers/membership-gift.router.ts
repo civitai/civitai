@@ -13,7 +13,7 @@ import {
   getRecipientGiftability,
   keepGiftMembership,
 } from '~/server/services/membership-gift.service';
-import { protectedProcedure, router } from '~/server/trpc';
+import { protectedProcedure, router, refuseImpersonatedMoney } from '~/server/trpc';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 const giftProcedure = protectedProcedure
@@ -28,6 +28,7 @@ export const membershipGiftRouter = router({
     .input(getRecipientGiftabilitySchema)
     .query(({ input }) => getRecipientGiftability(input)),
   createCheckout: giftProcedure
+    .use(refuseImpersonatedMoney)
     .input(createMembershipGiftCheckoutSchema)
     .mutation(({ input, ctx }) => {
       if (!ctx.user.email) throw throwAuthorizationError('email required');
@@ -42,9 +43,12 @@ export const membershipGiftRouter = router({
     .input(membershipGiftIdSchema)
     .query(({ input, ctx }) => getGiftOffer({ giftId: input.giftId, userId: ctx.user.id })),
   accept: giftProcedure
+    .use(refuseImpersonatedMoney)
     .input(membershipGiftIdSchema)
     .mutation(({ input, ctx }) =>
       acceptMembershipGift({ giftId: input.giftId, userId: ctx.user.id })
     ),
-  keepMembership: giftProcedure.mutation(({ ctx }) => keepGiftMembership({ userId: ctx.user.id })),
+  keepMembership: giftProcedure
+    .use(refuseImpersonatedMoney)
+    .mutation(({ ctx }) => keepGiftMembership({ userId: ctx.user.id })),
 });

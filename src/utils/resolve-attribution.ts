@@ -18,6 +18,7 @@ export const RESOLVE_CALLERS = [
   'training-data',
   'model3d',
   'wildcard',
+  'tensor-summary',
   'other',
 ] as const;
 export type ResolveCaller = (typeof RESOLVE_CALLERS)[number];

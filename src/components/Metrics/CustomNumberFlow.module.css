@@ -48,7 +48,10 @@
   height: calc(var(--cnf-row) + 2 * var(--cnf-bleed));
   margin-block: calc(-1 * var(--cnf-bleed));
   line-height: var(--cnf-row);
+  /* clip, not just hidden: hidden is still a scroll container, which focus and find-in-page scroll
+     and nothing scrolls back, leaving the digits shifted until a refresh. */
   overflow: hidden;
+  overflow: clip;
   vertical-align: baseline;
   font-variant-numeric: inherit;
 }
@@ -81,10 +84,25 @@
 }
 
 .gradient .row {
-  background-size: 100% var(--cnf-row);
-  /* The tile sits on the line itself; the padding is there so background-clip: text, which paints
-     only inside the row's box, also paints the part of a glyph that reaches into the bleed. */
-  background-origin: content-box;
+  /* no-repeat: a wrapped tile would paint the far end's colour along the top of a glyph that reaches
+     above its row; the bleed uses the gradient's first and last colour instead. The tile must be an
+     image (a lone colour makes every layer invalid), so UserBuzz sets --buzz-gradient-image. */
+  background-image:
+    linear-gradient(var(--buzz-gradient-top, transparent), var(--buzz-gradient-top, transparent)),
+    linear-gradient(
+      var(--buzz-gradient-bottom, transparent),
+      var(--buzz-gradient-bottom, transparent)
+    ),
+    var(--buzz-gradient-image, var(--buzz-gradient));
+  background-size:
+    100% var(--cnf-bleed),
+    100% var(--cnf-bleed),
+    100% var(--cnf-row);
+  background-position:
+    0 0,
+    0 100%,
+    0 var(--cnf-bleed);
+  background-repeat: no-repeat;
 }
 
 .row {

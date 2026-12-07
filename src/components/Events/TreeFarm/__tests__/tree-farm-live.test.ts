@@ -1,0 +1,151 @@
+import { QueryClient } from '@tanstack/react-query';
+import { getQueryKey } from '@trpc/react-query';
+import { describe, expect, it, vi } from 'vitest';
+import { applyHungPush, applyHungToLine } from '~/components/Events/TreeFarm/tree-farm-live';
+import { trpc } from '~/utils/trpc';
+import type { PlacedSticker, StickerPlacementBundle } from '~/components/Sticker/placement.util';
+import { addPlacementToBundle } from '~/components/Sticker/placement.util';
+import type { TreeFarmHungPush } from '~/shared/utils/tree-farm-live';
+
+const placement: PlacedSticker = {
+  id: 100,
+  imageId: 10,
+  placerId: 7,
+  ownerId: 2,
+  status: 'approved',
+  amount: 0,
+  free: true,
+  placedAt: '2026-12-10T00:00:00.000Z',
+  data: { cosmeticId: 3, x: 0.5, y: 0.5, scale: 0.1, rotation: 0, flip: false, opacity: 1 },
+  isPending: false,
+  hasComment: false,
+};
+
+const push = (over: Partial<TreeFarmHungPush> = {}): TreeFarmHungPush => ({
+  event: 'treefarm2026',
+  treeId: 1,
+  ornaments: 5,
+  full: false,
+  shipsAt: null,
+  placement,
+  ...over,
+});
+
+const line = () => ({
+  treesShipped: 0,
+  trees: [
+    { treeId: 1, ornaments: 4, status: 'line' as const, shipsAt: null },
+    { treeId: 2, ornaments: 9, status: 'line' as const, shipsAt: null },
+  ],
+});
+
+describe('applyHungToLine', () => {
+  it('moves the hung tree only, and leaves a tree that is not full on the line', () => {
+    const current = line();
+    const next = applyHungToLine(current, push());
+    expect(next?.trees.map((t) => t.ornaments)).toEqual([5, 9]);
+    expect(next?.trees[0]).toMatchObject({ status: 'line', shipsAt: null });
+    expect(next?.trees[1]).toBe(current.trees[1]);
+  });
+
+  it('marks a filled tree full with its ship time', () => {
+    const next = applyHungToLine(
+      line(),
+      push({ ornaments: 20, full: true, shipsAt: '2026-12-10T00:00:30.000Z' })
+    );
+    expect(next?.trees[0]).toMatchObject({
+      ornaments: 20,
+      status: 'full',
+      shipsAt: new Date('2026-12-10T00:00:30.000Z'),
+    });
+  });
+
+  it('never lowers a count a fresher read has, nor touches a tree the line does not show', () => {
+    const current = line();
+    expect(applyHungToLine(current, push({ ornaments: 3 }))).toBe(current);
+    expect(applyHungToLine(current, push({ treeId: 99 }))).toBe(current);
+  });
+});
+
+describe('addPlacementToBundle', () => {
+  const bundle = (): StickerPlacementBundle => ({ placements: [], counts: {} });
+
+  it('adds and counts a placement on an image the entry covers', () => {
+    expect(addPlacementToBundle(bundle(), [10, 11], placement)).toEqual({
+      placements: [placement],
+      counts: { 10: 1 },
+    });
+  });
+
+  it('leaves an entry for other images, or one that already holds it, unwritten', () => {
+    expect(addPlacementToBundle(bundle(), [11], placement)).toBeUndefined();
+    const once = addPlacementToBundle(bundle(), [10], placement);
+    expect(addPlacementToBundle(once, [10], placement)).toBeUndefined();
+  });
+});
+
+describe('applyHungPush', () => {
+  const withLine = () => {
+    const client = new QueryClient();
+    client.setQueryData(
+      [...getQueryKey(trpc.treeFarm.getLine), { input: {}, type: 'query' }],
+      line()
+    );
+    return client;
+  };
+
+  // Two tabs, one player: only the tab that hung the ornament ran the mutation,
+  // so the other one hears its own hang only through the signal.
+  it('refreshes the viewer’s ornaments on their own hang, not on anyone else’s', () => {
+    const refreshMine = vi.fn();
+    const client = withLine();
+    applyHungPush(client, push({ placement: { ...placement, placerId: 8 } }), {
+      viewerId: 7,
+      refreshMine,
+    });
+    expect(refreshMine).not.toHaveBeenCalled();
+    applyHungPush(client, push(), { viewerId: 7, refreshMine });
+    expect(refreshMine).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies the hang to the cached line', () => {
+    const client = withLine();
+    expect(
+      applyHungPush(client, push(), { viewerId: undefined, refreshMine: () => undefined })
+    ).not.toBeNull();
+    const [[, cached]] = client.getQueriesData<ReturnType<typeof line>>({
+      queryKey: getQueryKey(trpc.treeFarm.getLine),
+    });
+    expect(cached?.trees[0].ornaments).toBe(5);
+  });
+
+  it('adds the placement to a cached tree placements query, so the ornament draws', () => {
+    const client = withLine();
+    const key = [
+      ...getQueryKey(trpc.placement.getStickerPlacementsAndCounts),
+      { input: { imageIds: [10] }, type: 'query' },
+    ];
+    client.setQueryData<StickerPlacementBundle>(key, { placements: [], counts: {} });
+    applyHungPush(client, push(), { viewerId: undefined, refreshMine: () => undefined });
+    expect(client.getQueryData<StickerPlacementBundle>(key)).toEqual({
+      placements: [placement],
+      counts: { 10: 1 },
+    });
+  });
+
+  it('drops a hang on a tree no cached line shows, and writes nothing', () => {
+    const client = withLine();
+    const key = [
+      ...getQueryKey(trpc.placement.getStickerPlacementsAndCounts),
+      { input: { imageIds: [10] }, type: 'query' },
+    ];
+    client.setQueryData<StickerPlacementBundle>(key, { placements: [], counts: {} });
+    expect(
+      applyHungPush(client, push({ treeId: 99 }), {
+        viewerId: undefined,
+        refreshMine: () => undefined,
+      })
+    ).toBeNull();
+    expect(client.getQueryData<StickerPlacementBundle>(key)?.placements).toEqual([]);
+  });
+});
