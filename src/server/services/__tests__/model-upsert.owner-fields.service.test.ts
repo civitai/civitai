@@ -2194,7 +2194,8 @@ describe('a mature rating the text scan held back for a clean .com face', () => 
   });
 });
 
-// The stored cap SFW-only left behind hid R/X from Training Studio models' galleries (fxjqy8ojpdir).
+// Setting SFW-only stores its PG/PG-13 cap as the gallery level; left there once the flag is lifted,
+// it went on hiding R and X from the model's gallery (#11861).
 describe('gallery level when the owner lifts SFW-only', () => {
   const galleryLevel = () =>
     (updateData().gallerySettings as { level?: number } | undefined)?.level;
