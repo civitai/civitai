@@ -6,7 +6,7 @@ import {
   songAllowsRemix,
 } from '~/shared/form-graph/generation/audio/song-metadata';
 import { tagLevelRecomputeSql } from '~/server/utils/tag-level-recompute-sql';
-import { rerateSongOfRatedCover } from '~/server/services/audio-scan/song-rating';
+import { rerateSongOfRatedCover, rerateSongSafely } from '~/server/services/audio-scan/song-rating';
 import { fallbackUserImageColumn } from '~/server/services/profile-picture-fallback.sql';
 import {
   assertMayLoosenImages,
@@ -2224,27 +2224,12 @@ export async function rerateLiftedImages(ids: number[], ownReviewIds: number[] =
   await rescanUnratedImages(ids, ownReviewIds);
 }
 
-/** Never throws: the lift has committed. */
+/** A song's failed re-rate only logs: the lift has committed. */
 async function rerateLiftedSongs(ids: number[]) {
   // primary: the lift just reset these rows
   const songs = await dbWrite.$queryRaw<{ id: number }[]>`
     SELECT id FROM "Image" WHERE id = ANY(${ids}::int[]) AND type = 'audio'`;
-  if (!songs.length) return;
-  // Through the registered re-rater: importing the scan pipeline here would join its import cycle.
-  const rerate = globalThis.__civitaiSongReRater;
-  for (const { id } of songs) {
-    try {
-      if (!rerate) throw new Error('song re-rater not registered');
-      await rerate(id);
-    } catch (error) {
-      logToAxiom({
-        name: 'song-rating',
-        type: 'error',
-        message: (error as Error).message,
-        payload: { songId: id, source: 'lift' },
-      });
-    }
-  }
+  for (const { id } of songs) await rerateSongSafely(id, 'lift');
 }
 
 /**

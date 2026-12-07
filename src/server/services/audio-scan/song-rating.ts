@@ -139,22 +139,28 @@ export function setSongReRater(next: SongReRater) {
   globalThis.__civitaiSongReRater = next;
 }
 
+/** Re-rates a song through the registered re-rater, logging rather than throwing. `source` names the
+ *  caller in the log. */
+export async function rerateSongSafely(songId: number, source: string) {
+  try {
+    const rerate = globalThis.__civitaiSongReRater;
+    if (!rerate) throw new Error('song re-rater not registered');
+    await rerate(songId);
+  } catch (error) {
+    logToAxiom({
+      name: 'song-rating',
+      type: 'error',
+      message: (error as Error).message,
+      payload: { songId, source },
+    });
+  }
+}
+
 /** Re-rates the song whose own cover this image is, after the image's level changed. Never throws. */
 export async function rerateSongOfRatedCover(coverId: number) {
   try {
     const songId = await songOfCover(coverId);
-    if (songId === null) return;
-    const rerate = globalThis.__civitaiSongReRater;
-    if (!rerate) {
-      logToAxiom({
-        name: 'song-rating',
-        type: 'error',
-        message: 'song re-rater not registered',
-        payload: { songId },
-      });
-      return;
-    }
-    await rerate(songId);
+    if (songId !== null) await rerateSongSafely(songId, 'cover');
   } catch (error) {
     logToAxiom({
       name: 'song-rating',
