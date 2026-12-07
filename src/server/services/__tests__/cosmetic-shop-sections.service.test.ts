@@ -34,6 +34,7 @@ import {
   getShopSectionsWithItems,
   upsertCosmeticShopSection,
 } from '../cosmetic-shop.service';
+import { LIVE_SELLER_SHOP_ITEM_WHERE } from '~/server/schema/creator-shop.schema';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { soldCountsFake } from '~/test-utils/soldCountsFake';
@@ -105,12 +106,15 @@ describe('getShopSectionsWithItems viewer gating', () => {
     expect(where.archivedAt).toBeNull();
     expect(where.AND).toEqual([
       { OR: [{ availableTo: { gte: expect.any(Date) } }, { availableTo: null }] },
+      LIVE_SELLER_SHOP_ITEM_WHERE,
     ]);
     // A pack has no cosmetic to gate on, so it rides its own branch.
     expect(capturedPackBranch()).toBeDefined();
     // The regression: official items have addedById set (the listing mod), so
-    // this key must never appear in the viewer filter.
-    expect(JSON.stringify(where)).not.toContain('addedById');
+    // this key must never appear in the viewer filter. The deleted-seller clause
+    // reads addedById for packs only; that it keeps official items is pinned
+    // against Postgres (live-seller-shop-item-where.pglite.test.ts).
+    expect(JSON.stringify({ ...where, AND: undefined })).not.toContain('addedById');
 
     expect(sections).toHaveLength(1);
     expect(sections[0].items[0].shopItem.title).toBe('Official badge');
@@ -180,6 +184,15 @@ describe('getShopSectionsWithItems viewer gating', () => {
     expect(capturedCosmeticWhere()).toEqual({});
     expect(where.status).toBeUndefined();
     expect(where.listed).toBeUndefined();
+  });
+
+  it('leaves out items whose seller deleted their account, for everyone but moderators', async () => {
+    await getShopSectionsWithItems({ creatorShopEnabled: true, userId: 5 });
+    expect(capturedShopItemWhere().AND).toContainEqual(LIVE_SELLER_SHOP_ITEM_WHERE);
+
+    mocks.sectionFindMany.mockClear();
+    await getShopSectionsWithItems({ isModerator: true });
+    expect(capturedShopItemWhere().AND).not.toContainEqual(LIVE_SELLER_SHOP_ITEM_WHERE);
   });
 
   it('moderator: expired items are filtered like everyone else', async () => {

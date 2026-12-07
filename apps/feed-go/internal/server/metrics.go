@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -131,6 +132,12 @@ type Metrics struct {
 	// (feed_go_personal_lead_miss_total: feed_endpoint model-getall, case, modelfeed.PersonalLeadMissCases),
 	// seeded.
 	PersonalLeadMiss *prometheus.CounterVec
+	// PersonalLeadCompute times page 1's personal-lead computes (feed_go_personal_lead_compute_seconds:
+	// feed_endpoint model-getall, outcome, modelfeed.PersonalLeadComputeOutcomes), seeded.
+	PersonalLeadCompute *prometheus.HistogramVec
+	// PersonalLeadTimeout counts the computes that passed their 150ms budget
+	// (feed_go_personal_lead_timeout_total: feed_endpoint model-getall), seeded.
+	PersonalLeadTimeout *prometheus.CounterVec
 	// CacheWrites counts the cache writes of write-back (feed_go_cache_writes_total: cache, result:
 	// written | nx_lost | error), per key. Seeded only for the written-back caches (SeedCacheWrites).
 	CacheWrites *prometheus.CounterVec
@@ -290,6 +297,14 @@ func (m *Metrics) ObservePersonalLeadMiss(miss string) {
 	m.PersonalLeadMiss.WithLabelValues(EndpointModelGetAll, miss).Inc()
 }
 
+// ObservePersonalLeadCompute is modelfeed.Deps' ObservePersonalLeadCompute.
+func (m *Metrics) ObservePersonalLeadCompute(outcome string, took time.Duration) {
+	m.PersonalLeadCompute.WithLabelValues(EndpointModelGetAll, outcome).Observe(took.Seconds())
+	if outcome == "timeout" {
+		m.PersonalLeadTimeout.WithLabelValues(EndpointModelGetAll).Inc()
+	}
+}
+
 // ObserveCacheWrite is hydrate.MissCompute's ObserveWrite.
 func (m *Metrics) ObserveCacheWrite(cache, result string, n int) {
 	m.CacheWrites.WithLabelValues(cache, result).Add(float64(n))
@@ -445,6 +460,16 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_personal_lead_miss_total",
 			Help: "model.getAll page 1 personal-lead cases answered as Node answers them: candidates-stale (a stale candidate list served), candidates-missing / candidates-unavailable (no list: no lead, nothing written), hidden-filled (a hidden-preferences field read from the database).",
 		}, []string{EndpointLabel, "case"}),
+		PersonalLeadCompute: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name: "feed_go_personal_lead_compute_seconds",
+			Help: "model.getAll page 1 personal-lead compute wall time (a cached lead is not observed), by outcome: computed (inside the 150ms budget), timeout (the budget passed: no lead), no-candidates, failed (an error, or a read that hands the page back), canceled (the request ended first).",
+			// Resolves the 150ms budget: timeouts land just above it.
+			Buckets: []float64{.005, .01, .025, .05, .075, .1, .125, .15, .2, .3, .5},
+		}, []string{EndpointLabel, "outcome"}),
+		PersonalLeadTimeout: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_personal_lead_timeout_total",
+			Help: "model.getAll page 1 personal-lead computes that passed their 150ms budget (the page served with no lead, the empty lead cached for 60s).",
+		}, []string{EndpointLabel}),
 		CacheWrites: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_cache_writes_total",
 			Help: "Cache writes of write-back (FEED_GO_CACHE_WRITEBACK), per key, by cache and result: written, nx_lost (a SET NX found the key filled by another writer since the read; nothing written) or error (the write failed). Series exist only for the written-back caches.",
@@ -654,6 +679,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	for _, c := range modelfeed.PersonalLeadMissCases {
 		m.PersonalLeadMiss.WithLabelValues(EndpointModelGetAll, c)
 	}
+	for _, o := range modelfeed.PersonalLeadComputeOutcomes {
+		m.PersonalLeadCompute.WithLabelValues(EndpointModelGetAll, o)
+	}
+	m.PersonalLeadTimeout.WithLabelValues(EndpointModelGetAll)
 	for _, v := range modelfeed.ViewerClasses {
 		m.ShadowViewer.WithLabelValues(EndpointAssociated, v, "match")
 	}
@@ -675,7 +704,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	reg.MustRegister(m.Requests, m.Fallbacks, m.Duration, shadowResults, shadowDiffs, shadowResponse, m.ShadowDropped, m.ServeParity, m.EvalCapture, m.EvalCaptureUnresolved, m.EvalCaptureRowsDropped,
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
-		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.CacheWrites, m.BearerLastUsed, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
+		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.CacheWrites, m.BearerLastUsed, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
 		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.VotableTagsCache, m.CheckNotificationsDegraded, m.GenerationDataResourcesCache, m.V1ImagesUsernameMiss, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList)
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace, EndpointCheckNotifications, EndpointGenerationData} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {

@@ -160,6 +160,13 @@ export type MatureRestrictedSurface = 'generation' | 'models' | 'images';
 export const DEFAULT_UPSCALER = { modelId: 3022421, versionId: 3432055 } as const;
 export const DEFAULT_UPSCALER_AIR = `urn:air:other:upscaler:civitai:${DEFAULT_UPSCALER.modelId}@${DEFAULT_UPSCALER.versionId}`;
 
+/** RelayVSR x4 (CivitaiOfficial): the standalone image upscaler's default and Hi-res Fix's upscaler. */
+export const RELAYVSR_UPSCALER = { modelId: 3076433, versionId: 3506190 } as const;
+/** The orchestrator runs RelayVSR by this name, and only on its comfy engine. */
+export const RELAYVSR_UPSCALER_MODEL = 'relayvsr';
+/** The orchestrator refuses a RelayVSR source larger than this many pixels. */
+export const RELAYVSR_MAX_SOURCE_PIXELS = 2048 * 2048;
+
 export const ECO = {
   // Root ecosystems - Image models
   SD1: 1,
