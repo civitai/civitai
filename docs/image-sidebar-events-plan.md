@@ -19,7 +19,7 @@ One row per interaction:
 | `userId`   | `UInt32`                 | from the session, never the payload; 0 when signed out                                          |
 | `imageId`  | `UInt32`                 | the image the sidebar belongs to                                                                |
 | `card`     | `LowCardinality(String)` | `tags`, `post`, `howMade`, `explore`, `discussion`, `generationData`, `process`, `remixGallery` |
-| `action`   | `LowCardinality(String)` | `open`, `close`, `tab`, `copyAll`, `expandTags`, `click`                                        |
+| `action`   | `LowCardinality(String)` | `open`, `close`, `tab`, `copyAll`, `expandTags`, `click`, `initialOpen`, `initialClosed`        |
 | `tab`      | `LowCardinality(String)` | the tab chosen, for `action = 'tab'`; `''` otherwise                                            |
 | `targetId` | `UInt32`                 | what was clicked (a tag id, an image id); 0 when nothing                                        |
 
@@ -40,14 +40,16 @@ cards, the post editor and bounty entries send nothing.
 
 ### What "open" can and cannot tell us
 
-Generation data starts open (`CollapsibleCard` `defaultOpen = true`, `CollapsibleCard.tsx:28`), and
-its state is remembered across images in localStorage (`image-detail-section:generation-data`). The
-tags expansion is remembered the same way (`showAllTags`, `VotableTags.tsx:45`). So for these two
-cards an `open`/`expandTags` row is a re-open by someone who folded it earlier, and most viewers send
-nothing at all. The signals that do answer "does anyone use it" today are `close` (people folding
-Generation data away), `copyAll` and the clicks. Recording each card's state on every image view
-would answer it properly but adds about one row per image view; that is a question for the spec
-author (open questions, below), not something this change decides alone.
+Generation data starts open (`CollapsibleCard` `defaultOpen = true`), and its state is remembered
+across images in localStorage (`image-detail-section:generation-data`). The tags expansion is
+remembered the same way (`showAllTags`). So for these two cards an `open`/`expandTags` row is a
+re-open by someone who folded it earlier, and most viewers send nothing at all.
+
+The spec author's answer: keep close/copyAll/click as the baseline, and add each instrumented card's
+**remembered state once per browser session**, on the first image detail view of the session:
+`generationData` and `tags` each get one `initialOpen` or `initialClosed` row (about two rows per
+session, not per view). That gives the share of viewers who start with a card folded. Without
+session storage (private mode, blocked storage) no state row is sent, rather than one per view.
 
 ## Existing systems
 
@@ -140,15 +142,23 @@ GROUP BY card, action
 ORDER BY card, action;
 ```
 
+Share of sessions that start with each card folded:
+
+```sql
+SELECT card, round(countIf(action = 'initialClosed') / count(), 3) AS foldedShare, count() AS sessions
+FROM default.imageSidebarInteractions
+WHERE action IN ('initialOpen', 'initialClosed') AND time >= now() - INTERVAL 7 DAY
+GROUP BY card;
+```
+
 `views` is partitioned by `createdDate`, so the `createdDate` bound is what prunes it. Both sides
 include signed-out traffic; `signedInUsers` is the de-duplicated figure.
 
 ## Open questions
 
-- **For the spec author:** record each card's open state once per image view (about one extra row
-  per view) so open rates mean "saw it open", or accept close/copy/click rates as the baseline for
-  default-open cards? Asked by agent mail; this change ships the latter unless told otherwise.
-- **For the spec author:** where the saved query lives (Metabase or elsewhere) and who saves it.
+- Answered by the spec author: the baseline is close/copy/click plus the once-per-session state rows
+  (not a row per view); the saved query becomes a Metabase question the spec author's seat saves once
+  the table has a few days of rows.
 - **For the repo owner:** which infra owner applies the DDL, before the deploy.
 
 ## Tests
@@ -164,7 +174,8 @@ include signed-out traffic; `signedInUsers` is the de-duplicated figure.
   the provider, folding and reopening Generation data, Copy all, the tags chevron, a tag click and a
   remix entry click each post exactly one event with the expected fields (the only pre-release guard
   against a double-fire, since there is no flag); the same tag link rendered outside the provider
-  posts nothing, next to one inside it that does. The tags chevron gains an accessible name ("Show
+  posts nothing, next to one inside it that does. The session's first image view posts one state row per card
+  (from the stored folds), and a second image view posts none. The tags chevron gains an accessible name ("Show
   all tags" / "Show fewer tags") so it can be found; nothing visual changes.
 - Go: a batch with an `imageSidebar` event falls back as `track-image-sidebar`.
 - No layout change, so no phone-width check is needed beyond confirming the sidebar still renders in

@@ -3,6 +3,7 @@ import { useLocalStorage } from '@mantine/hooks';
 import { IconChevronDown, IconChevronUp } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useEffect, useState, type ReactNode } from 'react';
+import { collapsibleCardStorageKey } from '~/components/Image/DetailV2/image-sidebar-storage';
 
 /**
  * A titled section of the image detail sidebar that can be folded away.
@@ -45,7 +46,7 @@ export function CollapsibleCard({
   children: ReactNode;
 }) {
   const [stored, setOpen] = useLocalStorage({
-    key: `image-detail-section:${storageKey}`,
+    key: collapsibleCardStorageKey(storageKey),
     defaultValue: defaultOpen,
   });
   // Open from the first render, before the stored choice is rewritten: what is inside reacts on mount

@@ -1176,6 +1176,9 @@ export const IMAGE_SIDEBAR_ACTIONS = [
   'copyAll',
   'expandTags',
   'click',
+  // A card's remembered fold, once per browser session.
+  'initialOpen',
+  'initialClosed',
 ] as const;
 export type ImageSidebarAction = (typeof IMAGE_SIDEBAR_ACTIONS)[number];
 

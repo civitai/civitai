@@ -10,6 +10,7 @@ import { VotableTagAdd } from '~/components/VotableTags/VotableTagAdd';
 import { VotableTagMature } from '~/components/VotableTags/VotableTagMature';
 import { useVoteForTags } from '~/components/VotableTags/votableTag.utils';
 import { useImageSidebarEvent } from '~/components/Image/DetailV2/ImageSidebarEvents';
+import { SHOW_ALL_TAGS_KEY } from '~/components/Image/DetailV2/image-sidebar-storage';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import type { TagVotableEntityType, VotableTagModel } from '~/libs/tags';
 import { getIsPublicBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
@@ -44,7 +45,7 @@ export function VotableTags({
   const handleVote = useVoteForTags({ entityType: type, entityId: id });
   const sendSidebarEvent = useImageSidebarEvent();
 
-  const [showAll, setShowAll] = useLocalStorage({ key: 'showAllTags', defaultValue: false });
+  const [showAll, setShowAll] = useLocalStorage({ key: SHOW_ALL_TAGS_KEY, defaultValue: false });
   const displayedTags = useMemo(() => {
     if (!tags) return [];
     let displayTags = [...tags].sort((a, b) => {

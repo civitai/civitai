@@ -6,6 +6,7 @@ import { ImageMeta } from '~/components/Image/DetailV2/ImageMeta';
 import { ImageResources } from '~/components/Image/DetailV2/ImageResources';
 import { GenerationDataSignIn } from '~/components/Image/DetailV2/GenerationDataSignIn';
 import { useImageSidebarEvent } from '~/components/Image/DetailV2/ImageSidebarEvents';
+import { GENERATION_DATA_CARD_KEY } from '~/components/Image/DetailV2/image-sidebar-storage';
 import { useImageGenerationData } from '~/components/Image/DetailV2/useImageGenerationData';
 import { encodeMetadata } from '~/utils/metadata';
 
@@ -31,7 +32,7 @@ export function ImageGenerationData({
       <CollapsibleCard
         title="Generation data"
         icon={<IconForms />}
-        storageKey="generation-data"
+        storageKey={GENERATION_DATA_CARD_KEY}
         rounded={rounded}
         onToggle={handleToggle}
       >
@@ -90,7 +91,7 @@ export function ImageGenerationData({
         title="Generation data"
         icon={<IconForms />}
         actions={copyAll}
-        storageKey="generation-data"
+        storageKey={GENERATION_DATA_CARD_KEY}
         rounded={rounded}
         onToggle={handleToggle}
       >

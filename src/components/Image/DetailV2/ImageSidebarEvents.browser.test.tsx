@@ -67,7 +67,9 @@ const flags = { remixGallery: true, canViewNsfw: true } as unknown as FeatureAcc
 
 // The network is the boundary: the real buffer posts to /api/track/batch, and the test reads what it
 // posted.
-const fetchMock = vi.fn(async (..._args: [string, { body: string }]) => new Response(null));
+const fetchMock = vi.fn<(url: string, init: { body: string }) => Promise<Response>>(
+  async () => new Response(null)
+);
 
 function sent() {
   flushTrackEvents();
@@ -83,6 +85,8 @@ const render = (ui: React.ReactElement) =>
 const inSidebar = (ui: React.ReactElement) =>
   render(<ImageSidebarEventsProvider imageId={IMAGE_ID}>{ui}</ImageSidebarEventsProvider>);
 
+const STATE_SENT = 'image-sidebar-state-sent';
+
 const event = (data: Record<string, unknown>) => ({
   kind: 'imageSidebar',
   data: { imageId: IMAGE_ID, ...data },
@@ -94,6 +98,8 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
   localStorage.removeItem('image-detail-section:generation-data');
   localStorage.removeItem('showAllTags');
+  // Each case but the last starts as a later image view of the session: no state rows.
+  sessionStorage.setItem(STATE_SENT, '1');
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -174,5 +180,22 @@ describe('image detail sidebar interaction events', () => {
     entry!.click();
 
     expect(sent()).toEqual([event({ card: 'remixGallery', action: 'click', targetId: REMIX_ID })]);
+  });
+
+  test("a session's first image view reports the folds the reader starts from, once", async () => {
+    sessionStorage.removeItem(STATE_SENT);
+    localStorage.setItem('image-detail-section:generation-data', 'false');
+    localStorage.setItem('showAllTags', 'true');
+
+    const first = await inSidebar(<span>first</span>);
+    await expect.element(page.getByText('first')).toBeVisible();
+    first.unmount();
+    inSidebar(<span>second</span>);
+    await expect.element(page.getByText('second')).toBeVisible();
+
+    expect(sent()).toEqual([
+      event({ card: 'generationData', action: 'initialClosed' }),
+      event({ card: 'tags', action: 'initialOpen' }),
+    ]);
   });
 });
