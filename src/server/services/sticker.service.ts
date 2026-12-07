@@ -14,6 +14,7 @@ import {
   createMultiAccountBuzzTransaction,
   refundMultiAccountTransaction,
 } from '~/server/services/buzz.service';
+import { stickerListingWhere } from '~/server/services/sticker-listing';
 import { getBlockedPairIds } from '~/server/services/user-preferences.service';
 import {
   throwBadRequestError,
@@ -417,10 +418,7 @@ export async function purchaseStickerUses({
   // top it up would make "packs inherit per-use pricing" decorative. The pack
   // that sells it authorises the top-up in its place.
   const listing = await dbWrite.cosmeticShopItem.findFirst({
-    where: {
-      status: CosmeticShopItemStatus.Published,
-      OR: [{ cosmeticId }, { members: { some: { cosmeticId } } }],
-    },
+    where: stickerListingWhere(cosmeticId),
     // Own listing first: its meta is the sticker's own terms, and a pack's
     // Blue Buzz opt-in is the pack's, not this creator's.
     orderBy: [{ cosmeticId: 'asc' }, { id: 'asc' }],
@@ -484,6 +482,8 @@ export async function purchaseStickerUses({
     amount,
     type: TransactionType.Purchase,
     description: `Sticker uses - ${cosmetic.name}`,
+    // A withdrawn-sticker refund splits a charge's amount by its quantity (sticker-topup-refund.service).
+    details: { quantity, pricePerUse },
     externalTransactionIdPrefix: transactionId,
   });
   if (!transaction.transactionCount)
@@ -501,9 +501,13 @@ export async function purchaseStickerUses({
       VALUES (${userId}, ${cosmeticId}, ${STICKER_TOPUP_CLAIM_KEY}, ${quantity})
       ON CONFLICT ("userId", "cosmeticId", "claimKey")
       DO UPDATE SET "remaining" = COALESCE("UserCosmetic"."remaining", 0) + ${quantity}
+      -- A holding frozen for a withdrawn-sticker refund is being paid out and then deleted; uses
+      -- added to it would be deleted with it.
+      WHERE NOT coalesce("UserCosmetic".data ? 'topUpRefund', false)
       RETURNING "remaining"
     `;
-    topUpRowRemaining = row?.remaining ?? quantity;
+    if (!row) throw new Error('Top-up holding is frozen for a refund');
+    topUpRowRemaining = row.remaining;
   } catch (error) {
     // The only path where the buyer is actually out of pocket, and so the one
     // that must leave a trace: a failing refund used to discard the grant error,
