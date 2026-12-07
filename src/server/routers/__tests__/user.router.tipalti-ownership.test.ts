@@ -62,13 +62,22 @@ describe('user.getTipaltiStatus ownership', () => {
   });
 });
 
-describe('user.enableTipalti ownership', () => {
-  it("refuses a non-moderator enabling another user's account before any write", async () => {
-    await expect(caller(false).enableTipalti({ id: OTHER })).rejects.toMatchObject({
+describe('user.enableTipalti is moderator-only', () => {
+  // Enabling grants creatorsProgram (Buzz withdrawals), so the payment-configuration grant alone must
+  // not let a user enable it, not even for their own account.
+  it.each([
+    ['another user', OTHER],
+    ['their own account', SELF],
+  ])('refuses a non-moderator enabling %s before any write', async (_, id) => {
+    await expect(caller(false).enableTipalti({ id })).rejects.toMatchObject({
       code: 'FORBIDDEN',
-      message: "You can't manage another user's payment settings.",
+      message: 'Only a moderator can enable Tipalti.',
     });
     expect(dbMock.dbWrite.userPaymentConfiguration.upsert).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.userPaymentConfiguration.create).not.toHaveBeenCalled();
+  });
+
+  it('lets a moderator past the check (it then reaches the Tipalti client)', async () => {
+    await expect(caller(true).enableTipalti({ id: OTHER })).rejects.toThrow(/TIPALTI/);
   });
 });

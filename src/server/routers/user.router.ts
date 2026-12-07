@@ -158,6 +158,7 @@ const skipEdgeCacheForModerators = middleware(({ ctx, next }) => {
 
 // The payment-configuration grant opens the staff menu on another user's profile; acting on another
 // account still needs a moderator.
+const ENABLE_TIPALTI_MESSAGE = 'Only a moderator can enable Tipalti.';
 const OTHER_USER_PAYMENTS_MESSAGE = "You can't manage another user's payment settings.";
 const assertOwnOrModerator = (user: { id: number; isModerator?: boolean | null }, id: number) => {
   if (id !== user.id && !user.isModerator)
@@ -520,7 +521,10 @@ export const userRouter = router({
     .use(isFlagProtected('userPaymentConfiguration'))
     .input(getByIdSchema)
     .mutation(async ({ input, ctx }) => {
-      assertOwnOrModerator(ctx.user, input.id);
+      // Enabling grants creatorsProgram, which opens Buzz withdrawals, so it is staff-only even for
+      // the caller's own account.
+      if (!ctx.user.isModerator)
+        throw new TRPCError({ code: 'FORBIDDEN', message: ENABLE_TIPALTI_MESSAGE });
       await createTipaltiPayee({ userId: input.id });
       await createNotification({
         userId: input.id,
