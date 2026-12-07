@@ -61,17 +61,30 @@ export type HotRanks = {
   day: string | null;
   /** modelId → position in the Hot feed's universe that day, before per-viewer filters. */
   ranks: Record<number, number>;
+  /** The last HOT_RANK_DAYS complete days, oldest first; `day` is the last one. */
+  days: string[];
+  /** modelId → rank on each of `days`, null where the model had no row that day. Only models ranked
+   * at least once, at most HOT_RANK_HISTORY_MODELS of them by best rank, to bound the page payload. */
+  history: Record<number, (number | null)[]>;
 };
 
 const ID_CHUNK = 5000;
+export const HOT_RANK_DAYS = 30;
+const HOT_RANK_HISTORY_MODELS = 100;
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 async function fetchHotRanks({ userId }: { userId: number }): Promise<HotRanks> {
   const ch = getClickhouse();
-  const [latest] = await ch.$query<{ day: string }>(
-    `SELECT toString(day) AS day FROM default.model_hot_rank_runs ORDER BY day DESC LIMIT 1`
+  const runs = await ch.$query<{ day: string }>(
+    `SELECT DISTINCT toString(day) AS day FROM default.model_hot_rank_runs
+     ORDER BY day DESC LIMIT ${HOT_RANK_DAYS}`
   );
-  const day = latest?.day;
-  if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return { day: null, ranks: {} };
+  const days = runs
+    .map((r) => r.day)
+    .filter((d) => ISO_DAY.test(d))
+    .reverse();
+  const day = days.at(-1);
+  if (!day) return { day: null, ranks: {}, days: [], history: {} };
 
   const models = await dbRead
     .selectFrom('Model')
@@ -82,22 +95,42 @@ async function fetchHotRanks({ userId }: { userId: number }): Promise<HotRanks> 
   const ids = models.map((m) => Number(m.id)).filter(Number.isInteger);
   const chunks: number[][] = [];
   for (let i = 0; i < ids.length; i += ID_CHUNK) chunks.push(ids.slice(i, i + ID_CHUNK));
+  const dayList = days.map((d) => `toDate('${d}')`).join(',');
   const results = await Promise.all(
     chunks.map((chunk) =>
-      ch.$query<{ modelId: number | string; rank: number | string }>(
-        `SELECT modelId, rank FROM default.model_hot_rank_daily
-         WHERE day = toDate('${day}') AND modelId IN (${chunk.join(',')})`
+      ch.$query<{ day: string; modelId: number | string; rank: number | string }>(
+        `SELECT toString(day) AS day, modelId, rank FROM default.model_hot_rank_daily
+         WHERE day IN (${dayList}) AND modelId IN (${chunk.join(',')})`
       )
     )
   );
-  return {
-    day,
-    ranks: Object.fromEntries(results.flat().map((r) => [Number(r.modelId), Number(r.rank)])),
-  };
+
+  const dayIndex = new Map(days.map((d, i) => [d, i]));
+  const all = new Map<number, (number | null)[]>();
+  for (const r of results.flat()) {
+    const i = dayIndex.get(r.day);
+    if (i === undefined) continue;
+    const id = Number(r.modelId);
+    let row = all.get(id);
+    if (!row) all.set(id, (row = Array<number | null>(days.length).fill(null)));
+    row[i] = Number(r.rank);
+  }
+  const last = days.length - 1;
+  const ranks: Record<number, number> = {};
+  for (const [id, row] of all) if (row[last] !== null) ranks[id] = row[last];
+  const best = (row: (number | null)[]) =>
+    Math.min(...row.filter((n): n is number => n !== null));
+  const history = Object.fromEntries(
+    [...all]
+      .sort((a, b) => best(a[1]) - best(b[1]))
+      .slice(0, HOT_RANK_HISTORY_MODELS)
+  );
+  return { day, ranks, days, history };
 }
 
+// Bump the name when HotRanks changes shape, or old entries are served until the TTL expires.
 export const getHotRanks = createCache({
-  name: 'analytics:engagement-hot-rank:v1',
+  name: 'analytics:engagement-hot-rank:v2',
   fetch: fetchHotRanks,
   ttlSeconds: 3600,
 }).get;
