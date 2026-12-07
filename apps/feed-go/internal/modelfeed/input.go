@@ -157,9 +157,9 @@ type Input struct {
 	// truthy value falls back): the page is held to the models with a Published version whose
 	// usageControl is Download (civitai#11689).
 	Downloadable bool
-	// NameQuery is getModelsRaw's `nameQuery` (read only with Ports.CreatorQuery, otherwise it falls
-	// back as `input-query`): a non-empty `query` beside a creator name (`username || user`) and no
-	// `ids`, matched against the model's name in SQL instead of the search index. Query keeps the same
+	// NameQuery is getModelsRaw's `nameQuery` (read only with Ports.CreatorQuery, or for a collection
+	// with no creator Ports.CollectionQuery, otherwise it falls back as `input-query`): a non-empty
+	// `query` beside a creator name (`username || user`) or a `collectionId`, and no `ids`, matched against the model's name in SQL instead of the search index. Query keeps the same
 	// text, as every other reader of `query` reads it. "" = none.
 	NameQuery string
 }

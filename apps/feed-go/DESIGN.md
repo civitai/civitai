@@ -3772,7 +3772,7 @@ the `input-newCreators` fallback, as before. On:
   `collectionId` (no creator) and no `ids` key is matched against `m."name"` the same way
   (civitai#11864): computed only with `FEED_GO_GETALL_SERVE_INPUT_COLLECTION_QUERY` (§15.2.29),
   otherwise it falls back (`input-query`, detail `collection`).
-- **Search.** `getModelsRaw`, for a truthy query and no non-empty `ids` (with a creator, only when `ids` is present), calls
+- **Search.** `getModelsRaw`, for a truthy query and no non-empty `ids` (with a creator or a collection, only when `ids` is present), calls
   `searchClient.index(MODELS_SEARCH_INDEX).search(query, { limit: take ?? 100, filter })` with one
   filter, `nsfwLevel IN [<the level's bits>]`, only for a truthy level; no offset, no sort. The same
   index and guarded client as GET /api/v1/models' text search (`v1models.MeiliClient`, SEARCH_HOST),
