@@ -79,8 +79,9 @@ export function scoreHeads(heads: LabHead[], vector: number[]) {
     [...tops].some(([h, top]) => h.flag?.role === role && h.flag.classes.includes(top));
   const flag = reads('mature') && reads('minor');
   const chips: LabChip[] = heads.map((h) => {
-    // 🔴 While the flag has no alert path, a flagged reading never shows the minor chip.
-    const withheld = flag && h.flag?.role === 'minor';
+    // 🔴 While the flag has no alert path, no minor chip is shown at all: one withheld only on a
+    // flagged reading would itself say the flag fired.
+    const withheld = h.status === 'live' && h.flag?.role === 'minor';
     if (h.status !== 'live' || withheld) return { name: h.name, probs: null, top: null, withheld };
     const probs = scoreRatingHead(h.head, vector);
     return {
@@ -147,7 +148,7 @@ export async function runLab(
     user.id,
     planned.map((p) => ({
       imageId: p.imageId,
-      sourceHost: p.source.kind === 'url' ? urlSourceHost(p.source.url) ?? '' : null,
+      sourceHost: p.source.kind === 'url' ? new URL(p.source.url).hostname.toLowerCase() : null,
       refused: p.refused,
     })),
     live.map((h) => `${h.name}@${h.sha}`).join(',')

@@ -15,7 +15,8 @@ const INT4_MAX = 2_147_483_647;
  * a CsamReport, or one whose stored file is held through another row. Item-level only, never the
  * owner's (no owner-level CSAM gating). A holder of the CSAM review grant sees them all.
  *
- * Read on the primary, so a flag set a moment ago already refuses. An id past int4 is refused too.
+ * Read on the primary, so a flag set a moment ago already refuses. An id past int4, or with no "Image"
+ * row (a deleted image may still be listed or in review elsewhere), is refused too.
  */
 export async function csamRefused(user: RoleUser, imageIds: number[]): Promise<Set<number>> {
   const bad = imageIds.filter((id) => !(Number.isSafeInteger(id) && id > 0 && id <= INT4_MAX));
@@ -23,11 +24,14 @@ export async function csamRefused(user: RoleUser, imageIds: number[]): Promise<S
   if (holdsCsamReview(user) || !ids.length) return new Set(bad);
   const { rows } = await sql<{ id: number }>`
     SELECT i.id FROM "Image" i
-    WHERE i.id = ANY(${ids}::int[]) AND (
+    WHERE i.id = ANY(${ids}::int[]) AND NOT COALESCE(
       ${sql.raw(heldItemImageSql('i'))}
       OR (i.id)::text IN (${sql.raw(CSAM_REPORT_LISTED_IMAGE_IDS_SQL)})
-      OR ${sql.raw(sharedFileHeldImageSql('i'))}
+      OR ${sql.raw(sharedFileHeldImageSql('i'))},
+      false
     )
   `.execute(dbWrite);
-  return new Set([...bad, ...rows.map((r) => Number(r.id))]);
+  // An allow-list: an id is shown only when its row exists and nothing holds it.
+  const allowed = new Set(rows.map((r) => Number(r.id)));
+  return new Set([...bad, ...ids.filter((id) => !allowed.has(id))]);
 }

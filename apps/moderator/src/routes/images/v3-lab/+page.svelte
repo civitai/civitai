@@ -18,7 +18,13 @@
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
   import { LINK_CLASS } from '$lib/format';
   import { page } from '$app/state';
-  import { NOT_AVAILABLE, browseSchema, type LabChip, type LabRunView } from '$lib/v3-lab';
+  import {
+    NOT_AVAILABLE,
+    browseSchema,
+    shadowLabel,
+    type LabChip,
+    type LabRunView,
+  } from '$lib/v3-lab';
   import Agreement from './Agreement.svelte';
   import BrowseFilters from './BrowseFilters.svelte';
   import Daily from './Daily.svelte';
@@ -99,12 +105,11 @@
         <Badge
           variant={head.status === 'live' ? 'secondary' : 'outline'}
           class={head.status === 'live' ? '' : 'opacity-50'}
-          title="{head.question} · {head.sha}"
         >
-          {head.name}
+          {head.name} <span class="text-dark-2">({head.question})</span>
           <span class="font-mono text-xs">{head.sha}</span>
-          {#if head.status === 'pending'}pending{/if}
-          {#if head.inShadow}in shadow{/if}
+          {#if head.status === 'pending'}pending ·{/if}
+          {shadowLabel(head)}
         </Badge>
       {:else}
         <span class="text-white">not configured</span>
@@ -191,7 +196,7 @@
                       {#if chip.withheld}
                         <Badge variant="outline" class="opacity-50">{chip.name}: not shown</Badge>
                       {:else if chip.probs && chip.top}
-                        <Badge variant="secondary" title={allProbs(chip)}>
+                        <Badge variant="secondary">
                           {chip.name}: {chip.top} <span class="text-dark-2">{pct(chip.probs[chip.top] ?? 0)}</span>
                         </Badge>
                       {:else}
@@ -199,6 +204,12 @@
                       {/if}
                     {/each}
                   </div>
+                  <details class="mt-1 text-xs text-dark-2">
+                    <summary>All classes</summary>
+                    {#each score.chips as chip (chip.name)}
+                      {#if chip.probs}<p>{chip.name}: {allProbs(chip)}</p>{/if}
+                    {/each}
+                  </details>
                 </TableCell>
                 {#if score.context}
                   <TableCell class="text-dark-0">

@@ -55,11 +55,11 @@ DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'v3_lab_run_source_valid') THEN
     ALTER TABLE v3_lab_run ADD CONSTRAINT v3_lab_run_source_valid CHECK (
       (source = 'civitai' AND image_id IS NOT NULL AND source_host IS NULL)
-      OR (source = 'url' AND image_id IS NULL AND source_host IS NOT NULL));
+      OR (source = 'url' AND image_id IS NULL AND source_host <> ''));
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'v3_lab_run_hash_flagged') THEN
     ALTER TABLE v3_lab_run ADD CONSTRAINT v3_lab_run_hash_flagged CHECK (
-      upload_sha256 IS NULL OR (csam_class_flag AND upload_sha256 ~ '^[0-9a-f]{64}$'));
+      upload_sha256 IS NULL OR (csam_class_flag AND source = 'url' AND upload_sha256 ~ '^[0-9a-f]{64}$'));
   END IF;
 END $$;
 

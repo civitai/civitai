@@ -27,7 +27,7 @@ export type LabSource = { kind: 'civitai'; imageId: number } | { kind: 'url'; ur
 
 const IMAGE_LINK =
   /^(?:https?:\/\/)?(?:www\.)?civitai\.(?:com|red|green)\/images\/(\d{1,10})(?:[/?#]|$)/i;
-const CIVITAI_HOST = /(?:^|\.)civitai\.(?:com|red|green)$/i;
+const CIVITAI_HOST = /(?:^|\.)(?:civitai\.(?:com|red|green|blue)|civit\.ai|civitaic\.com)$/i;
 export const isCivitaiHost = (host: string) => CIVITAI_HOST.test(host.replace(/\.$/, ''));
 
 /** What the page shows for a source: the id, or the link as pasted. */
@@ -70,6 +70,9 @@ export type LabHeadView = {
   sha: string;
   inShadow: boolean;
 };
+
+/** Said in words both ways: a missing "in shadow" tag is not something a moderator notices. */
+export const shadowLabel = (h: LabHeadView) => (h.inShadow ? 'in shadow' : 'not in shadow');
 
 /** One head's reading of one image. `probs` is null for a pending head and for a withheld chip. */
 export type LabChip = {

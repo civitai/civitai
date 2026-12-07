@@ -36,6 +36,7 @@ const h = vi.hoisted(() => ({
   /** What each link fetch answers; default the link's own bytes. */
   fetch: [] as ('BLOCKED' | 'THROW')[],
   fetched: [] as string[],
+  fetchOpts: null as null | Record<string, unknown>,
 }));
 
 vi.mock('../db', () => ({
@@ -77,8 +78,9 @@ vi.mock('@civitai/shared/safe-fetch', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@civitai/shared/safe-fetch')>();
   return {
     ...actual,
-    safeFetch: async (url: string) => {
+    safeFetch: async (url: string, opts: Record<string, unknown>) => {
       h.fetched.push(url);
+      h.fetchOpts = opts;
       const next = h.fetch.shift();
       if (next === 'BLOCKED') throw new actual.SafeFetchError('blocked_host', 'blocked');
       if (next === 'THROW') throw new Error('socket hang up');
@@ -132,7 +134,7 @@ const HEADS_JSON = JSON.stringify([RATING]);
 const { runLab } = await import('../v3-lab/service');
 const { purgeExpiredUploadHashes, labDb } = await import('../v3-lab/runs');
 const { applyGrants } = await import('../access');
-const { parseSources } = await import('$lib/v3-lab');
+const { parseSources, shadowLabel } = await import('$lib/v3-lab');
 
 const src = (id: number | string) =>
   typeof id === 'number'
@@ -427,7 +429,10 @@ describe('runLab', () => {
     expect(await run([1])).toMatchObject({ ok: true, heads: [{ inShadow: true }] });
     // A head the producers do not run still scores: it is only not marked.
     h.producerRefs = [{ question: 'v3.uploads.rating', latestRef: 'rating@000000000000' }];
-    expect(await run([2])).toMatchObject({ ok: true, heads: [{ inShadow: false }] });
+    const drifted = await run([2]);
+    expect(drifted).toMatchObject({ ok: true, heads: [{ inShadow: false }] });
+    // Decision (Mod v3 lead): a head not in shadow says so in words, never by a missing tag.
+    expect(drifted.ok && drifted.heads.map(shadowLabel)).toEqual(['not in shadow']);
     expect(h.submits).toHaveLength(2);
   });
 
@@ -516,6 +521,20 @@ describe('the CSAM refusal (P4)', () => {
       scores: [{ state: 'scored' }],
     });
     expect(await run([HELD])).toMatchObject({ refused: [String(HELD)], scores: [] });
+  });
+
+  it('leaves a deleted image out of the disagreement list', async () => {
+    h.listRows = [1, 77].map((id) => ({
+      subjectId: String(id),
+      question: 'v3.uploads.rating',
+      surface: 'uploads',
+      v1Value: 'PG',
+      value: 'R',
+      confidence: 0.9,
+      createdAt: '2026-12-01 00:00:00.000',
+    }));
+    const filters = { days: 14, ref: `rating@${SHA}`, surface: '', page: 1 } as const;
+    expect((await getDisagreements(USER, filters)).rows.map((r) => r.imageId)).toEqual([1]);
   });
 
   it('leaves a held image out of the disagreement list, except for a CSAM reviewer', async () => {
@@ -624,8 +643,15 @@ describe('heads as chips', () => {
 
   it('does not flag when only one of the two reads its flag class', async () => {
     setHeads(MATURE, { ...MINOR_HEAD, head: FLIPPED });
-    await run([1]);
+    const result = await run([1]);
     expect(await flags()).toEqual([{ f: false, h: null }]);
+    // 🔴 Withheld on an unflagged reading too: withheld only when flagged would say the flag fired.
+    const [score] = result.ok ? result.scores : [];
+    expect(score?.state === 'scored' && score.chips[1]).toMatchObject({
+      name: 'minor-scan',
+      withheld: true,
+      probs: null,
+    });
   });
 
   it('clears a kept hash after a year and keeps a younger one', async () => {
@@ -668,13 +694,31 @@ describe('a link source', () => {
     expect(rows.map((r) => r.status)).toEqual(['refused', 'submitted']);
   });
 
-  it('never fetches a link on our own image origin', async () => {
+  it('fetches only images, on public non-Civitai hosts, with a size and redirect cap', async () => {
+    await run(['https://img.example.org/a.png']);
+    const opts = h.fetchOpts as {
+      allowUrl: (u: URL) => boolean;
+      allowedContentTypes: string[];
+      maxRedirects: number;
+      maxBytes: number;
+    };
+    expect(opts).toMatchObject({ allowedContentTypes: ['image/'], maxRedirects: 2 });
+    expect(opts.maxBytes).toBeLessThanOrEqual(20 * 1024 * 1024);
+    // A redirect onto a Civitai host or our image origin is refused by safeFetch's allowUrl.
+    for (const url of ['https://image.civitai.com/x.png', 'https://image.example.test/acct/k.png'])
+      expect(opts.allowUrl(new URL(url))).toBe(false);
+    expect(opts.allowUrl(new URL('https://img.example.org/b.png'))).toBe(true);
+  });
+
+  it('never fetches a link on our own image origin, and records its host', async () => {
     expect(await run(['https://image.example.test/acct/key-3.png'])).toMatchObject({
       ok: true,
       refused: ['https://image.example.test/acct/key-3.png'],
     });
     expect(h.fetched).toEqual([]);
     expect(h.submits).toHaveLength(0);
+    const { rows } = await labPg.query('SELECT status, source_host FROM v3_lab_run');
+    expect(rows).toEqual([{ status: 'refused', source_host: 'image.example.test' }]);
   });
 });
 
@@ -693,6 +737,9 @@ describe('parseSources', () => {
     'http://img.example.org/a.png',
     'https://civitai.com/models/4',
     'https://image.civitai.com/x.png',
+    'https://civitai.blue/x.png',
+    'https://a.civit.ai/x.png',
+    'https://civitaic.com/x.png',
   ])('refuses %s', (raw) =>
     expect(parseSources(raw, 10)).toEqual(expect.stringContaining('Not a Civitai image link'))
   );
