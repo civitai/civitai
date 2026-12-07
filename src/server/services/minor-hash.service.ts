@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { flagSetAtSql } from '~/server/services/text-scan/flag-sql';
 import { LOCK_REVIEW_KIND } from '@civitai/shared/lock-review';
 import { uniq } from 'lodash-es';
 import { resolutionReasonError } from '@civitai/shared/resolution-reasons';
@@ -800,6 +801,19 @@ export async function revertMinorHashAutoFlag({
 }
 
 /**
+ * Whether a moderator set or confirmed minor at or after the model's text-scan minor flag. A flag
+ * with no recorded time counts every such ruling.
+ */
+export async function moderatorSetMinorSinceTextScanFlag(modelId: number): Promise<boolean> {
+  const [row] = await dbWrite.$queryRaw<{ since: boolean }[]>`
+    SELECT ${moderatorSetMinorSince(flagSetAtSql('minor'), { orAt: true })} AS since
+    FROM "Model" m
+    WHERE m.id = ${modelId}
+  `;
+  return !!row?.since;
+}
+
+/**
  * Why a revert may not undo this model's flag: it undoes automation only, never a moderator's flag
  * or one a moderator set or confirmed since the automation's snapshot. The admin rollback with
  * explicit model ids stays the way to undo those.
@@ -1068,21 +1082,29 @@ function minorBeforeFlag(
   if (row.prevSfwOnly && !row.prevNsfw) return 'sfwOnly';
 }
 
+// A tie on the text-scan clock counts as after (as poi-hash's seed rule does); the snapshot clock
+// keeps its strict comparison.
+function moderatorSetMinorSince(since: Prisma.Sql, { orAt = false } = {}) {
+  return Prisma.sql`
+    EXISTS (
+      SELECT 1 FROM "ModActivity" ma
+      WHERE ma."entityType" = 'model'
+        AND ma."entityId" = m.id
+        AND ma.activity = 'setMinor'
+        AND ma."createdAt" ${orAt ? Prisma.sql`>=` : Prisma.sql`>`} ${since}
+    )
+  `;
+}
+
 // A moderator has since reviewed and affirmed the flag by hand (a later
 // `ModActivity` row with activity = 'setMinor') — their decision must stand.
 // Excluded in SQL rather than filtered after the fact: these rows keep their
 // meta key forever, so leaving them inside the `ORDER BY id LIMIT n` window
 // would let them permanently occupy slots and stall the drain once enough of
 // them accumulate below the limit.
-const humanConfirmedPredicate = Prisma.sql`
-  EXISTS (
-    SELECT 1 FROM "ModActivity" ma
-    WHERE ma."entityType" = 'model'
-      AND ma."entityId" = m.id
-      AND ma.activity = 'setMinor'
-      AND ma."createdAt" > (m.meta->${MINOR_FLAG_SNAPSHOT_KEY}->>'at')::timestamptz
-  )
-`;
+const humanConfirmedPredicate = moderatorSetMinorSince(
+  Prisma.sql`(m.meta->${MINOR_FLAG_SNAPSHOT_KEY}->>'at')::timestamptz`
+);
 
 // A blanket rollback undoes the hash automation's decisions only. Manual flags are snapshotted too
 // (so they CAN be undone), and text-scan flags carry their own appeal path; both are only ever
