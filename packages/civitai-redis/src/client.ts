@@ -3478,6 +3478,7 @@ const REDIS_KEYS_UNPREFIXED = {
     USER_OWNED_STICKER: 'packed:caches:user-owned-sticker',
     COSMETICS_OLD: 'packed:caches:cosmetics',
     COSMETICS: 'packed:caches:cosmetics2',
+    DEFAULT_COSMETICS: 'packed:caches:default-cosmetics',
     PROFILE_PICTURES: 'packed:caches:profile-pictures:v5',
     // The version before PROFILE_PICTURES: the main and moderator apps clear it beside the new one
     // until every app that reads it (main, moderator, feed-go) runs the new key. Feed-go may release
