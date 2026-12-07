@@ -147,6 +147,7 @@ const deleteImage = (id: number) => h.pg.exec(`DELETE FROM "Image" WHERE id = ${
 const axiomNamed = (name: string) =>
   vi.mocked(logToAxiom).mock.calls.filter(([entry]) => (entry as { name?: string }).name === name);
 
+// A re-rate never takes an article out of Blocked: the rule this path ships with (PR #11915).
 describe('an image deleted outside the editor', () => {
   it("lowers the article's rating when its only X image goes", async () => {
     await article();
@@ -333,6 +334,53 @@ describe('a failed re-rate', () => {
     code: 'P2010',
     clientVersion: 'test',
     meta: { code: '55P03' },
+  });
+  const row = async () =>
+    (
+      await h.pg.query<{ data: unknown; createdAt: Date }>(
+        `SELECT data, "createdAt" FROM "JobQueue" WHERE "entityId" = ${ARTICLE}`
+      )
+    ).rows[0];
+  const queueFailed = async (data: unknown = null) => {
+    await article();
+    await h.pg.query(
+      `INSERT INTO "JobQueue" ("entityId", "entityType", type, "createdAt", data)
+       VALUES ($1, 'Article', 'UpdateArticleImages', '2020-01-01', $2)`,
+      [ARTICLE, data === null ? null : JSON.stringify(data)]
+    );
+  };
+
+  it('keeps the row and counts the attempt', async () => {
+    await queueFailed();
+    dbMock.dbWrite.$transaction.mockRejectedValueOnce(new Error('boom'));
+
+    await rerateQueuedArticles();
+
+    expect(await row()).toMatchObject({ data: { attempts: 1 } });
+    expect(axiomNamed('article-rerate-failed')).toHaveLength(1);
+  });
+
+  it(`drops the row with an error on attempt ${ARTICLE_RERATE_MAX_ATTEMPTS}`, async () => {
+    await queueFailed({ attempts: ARTICLE_RERATE_MAX_ATTEMPTS - 1 });
+    dbMock.dbWrite.$transaction.mockRejectedValueOnce(new Error('boom'));
+
+    await rerateQueuedArticles();
+
+    expect(await row()).toBeUndefined();
+    expect(axiomNamed('article-rerate-dropped')).toEqual([
+      [expect.objectContaining({ type: 'error', articleId: ARTICLE })],
+    ]);
+  });
+
+  it('re-dates the row on a lock miss, its count untouched', async () => {
+    await queueFailed({ attempts: 1 });
+    dbMock.dbWrite.$transaction.mockRejectedValueOnce(lockTimeout);
+
+    await rerateQueuedArticles();
+
+    const after = await row();
+    expect(after.data).toEqual({ attempts: 1 });
+    expect(after.createdAt.getUTCFullYear()).toBeGreaterThan(2020);
   });
 
   it('waits for a later run on a lock miss, however often it has failed', () => {
