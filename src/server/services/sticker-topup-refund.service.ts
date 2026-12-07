@@ -213,16 +213,21 @@ const quantityOf = (details: unknown) => {
   return typeof quantity === 'number' ? quantity : undefined;
 };
 
-/** A buyer's top-up charges from the ledger, minus any refunded whole because its grant failed. */
+/**
+ * The buyer's top-up charges that `unspent` uses come from, newest first, from the ledger. A charge
+ * refunded whole because its grant failed is skipped. Quantities are looked up only for the charges
+ * the uses reach, so an older charge that predates recording its quantity does not stop the refund.
+ */
 async function readTopUpCharges(
   buyerId: number,
-  cosmeticId: number
+  cosmeticId: number,
+  unspent: number
 ): Promise<{ charges: TopUpCharge[] } | { error: string }> {
   const rows = await getMultiAccountTransactionsByPrefix(topUpLedgerPrefix(buyerId, cosmeticId));
   const { charges: grouped, other } = groupTopUpLedger(buyerId, cosmeticId, rows);
   if (other.length) return { error: `unexpected transactions under the top-ups: ${other.length}` };
 
-  const charges: TopUpCharge[] = [];
+  const dated: (Omit<TopUpCharge, 'quantity'> & { details: unknown })[] = [];
   for (const [prefix, { debits, payouts }] of grouped) {
     if (!debits.length) return { error: `charge ${prefix}: payouts without a debit` };
     const refunded = await Promise.all(
@@ -233,14 +238,23 @@ async function readTopUpCharges(
     if (refunded.some(Boolean)) return { error: `charge ${prefix}: partly refunded already` };
 
     const debit = await getTransactionByExternalId(debits[0].externalId);
-    let quantity = quantityOf(debit?.details);
-    for (const payout of payouts) {
+    if (!debit?.date) return { error: `charge ${prefix}: not found on the ledger` };
+    dated.push({ prefix, date: new Date(debit.date), details: debit.details, debits, payouts });
+  }
+
+  const charges: TopUpCharge[] = [];
+  let left = unspent;
+  for (const { details, ...charge } of dated.sort((a, b) => b.date.getTime() - a.date.getTime())) {
+    if (left <= 0) break;
+    // Charges before quantities were recorded have it only on the creator's payout.
+    let quantity = quantityOf(details);
+    for (const payout of charge.payouts) {
       if (quantity !== undefined) break;
       quantity = quantityOf((await getTransactionByExternalId(payout.externalId))?.details);
     }
-    if (!debit?.date) return { error: `charge ${prefix}: not found on the ledger` };
-    if (quantity === undefined) return { error: `charge ${prefix}: quantity not recorded` };
-    charges.push({ prefix, date: new Date(debit.date), quantity, debits, payouts });
+    if (quantity === undefined) return { error: `charge ${charge.prefix}: quantity not recorded` };
+    charges.push({ ...charge, quantity });
+    left -= quantity;
   }
   return { charges };
 }
@@ -378,7 +392,7 @@ async function settleHolding({
       plan: { uses: 0, refund: 0, legs: [] },
     };
     if (stamp.unspent > 0) {
-      const read = await readTopUpCharges(userId, cosmeticId);
+      const read = await readTopUpCharges(userId, cosmeticId, stamp.unspent);
       planned =
         'error' in read
           ? read

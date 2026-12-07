@@ -889,6 +889,52 @@ describe('refundWithdrawnShopItem and sticker top-ups', () => {
     ]);
   });
 
+  it('does not need the quantity of an older top-up the unspent uses never reach', async () => {
+    topUp(101, 1, { debits: [['yellow', 100]], quantity: 5, day: 1, recordedOn: 'nowhere' });
+    topUp(101, 2, { debits: [['yellow', 40]], quantity: 4, day: 2 });
+    await hold(101, 3);
+
+    await refundWithdrawnShopItem(ITEM);
+
+    expect(sent()).toEqual([{ from: 0, to: 101, colour: 'yellow', amount: 30 }]);
+    expect(await holding(101)).toBeUndefined();
+  });
+
+  it('finishes a refund whose first leg landed and second failed, paying each leg once', async () => {
+    const P = topUp(101, 1, {
+      debits: [
+        ['blue', 40],
+        ['yellow', 60],
+      ],
+      quantity: 5,
+    });
+    await hold(101, 5);
+    const working = mocks.createBuzzTransaction.getMockImplementation()!;
+    mocks.createBuzzTransaction.mockImplementation(async (t: { externalTransactionId: string }) => {
+      if (t.externalTransactionId.endsWith('-yellow')) throw new Error('buzz 503');
+      return working(t);
+    });
+
+    expect((await refundWithdrawnShopItem(ITEM))!.failures).toBe(1);
+    mocks.createBuzzTransaction.mockImplementation(working);
+    await refundWithdrawnShopItem(ITEM);
+
+    // The blue leg is sent once, never again; the yellow leg until it lands.
+    const sends = mocks.createBuzzTransaction.mock.calls.map(([t]) => [
+      t.externalTransactionId.endsWith('-blue') ? '-blue' : 'other',
+      t.amount,
+    ]);
+    expect(sends.filter(([leg]) => leg === '-blue')).toEqual([['-blue', 40]]);
+    expect(sends.filter(([leg]) => leg !== '-blue').every(([, amount]) => amount === 60)).toBe(
+      true
+    );
+    expect(refundLegsOnLedger().sort()).toEqual([
+      `sticker-topup-refund:${P}-blue`,
+      `sticker-topup-refund:${P}-yellow`,
+    ]);
+    expect(await holding(101)).toBeUndefined();
+  });
+
   it('leaves top-ups alone while another listing still sells the sticker', async () => {
     topUp(101, 1, { debits: [['yellow', 100]], quantity: 5 });
     await hold(101, 3);

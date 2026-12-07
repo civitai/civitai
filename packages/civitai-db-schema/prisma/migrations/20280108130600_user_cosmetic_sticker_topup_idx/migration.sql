@@ -1,6 +1,6 @@
 -- Sticker top-up holdings by sticker, so a withdrawn-sticker refund and its retry sweep find the
 -- holders of one sticker's top-ups without reading all of "UserCosmetic" (its only other index leads
--- with "userId"). Tiny: one row per buyer who has topped up a sticker.
+-- with "userId").
 --
 -- Apply MANUALLY, per environment. CONCURRENTLY: run it outside a transaction (psql -f, never -1).
 -- IF NOT EXISTS also skips an INVALID index left by an interrupted build; after applying, check
