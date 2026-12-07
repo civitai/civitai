@@ -168,6 +168,31 @@ describe('the global player audio element', () => {
     expect(player().current?.title).toBe('Song 1');
   });
 
+  test('a song that fails to load while playing a list skips to the next one', async () => {
+    await renderWithProviders(<MusicPlayerAudio />);
+    player().playTrack(track(1), { list: { name: 'Post', tracks: [track(1), track(2)] } });
+
+    audio().dispatchEvent(new Event('error'));
+
+    expect(player().current?.title).toBe('Song 2');
+    expect(player().playing).toBe(true);
+    expect(audio().getAttribute('src')).toBe(urlFor(2));
+  });
+
+  test('an unplayable source is left to the error event, which skips it', async () => {
+    play.mockImplementationOnce(() =>
+      Promise.reject(new DOMException('Unsupported source', 'NotSupportedError'))
+    );
+    await renderWithProviders(<MusicPlayerAudio />);
+    player().playTrack(track(1), { list: { name: 'Post', tracks: [track(1), track(2)] } });
+    // The rejection lands before the element's `error` event would.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(player().playing).toBe(true);
+
+    audio().dispatchEvent(new Event('error'));
+    expect(player().current?.title).toBe('Song 2');
+  });
+
   test('a play the browser refuses leaves the player paused', async () => {
     play.mockImplementation(() =>
       Promise.reject(new DOMException('No user gesture', 'NotAllowedError'))

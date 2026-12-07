@@ -4,6 +4,7 @@ import { resolveEdgeUrl } from '~/client-utils/edge-url';
 import type { MusicPlayerState } from '~/store/music-player.store';
 import { useMusicPlayerStore, useMusicPlayheadStore } from '~/store/music-player.store';
 import { clampPlaybackTime } from '~/utils/audio-player';
+import { showWarningNotification } from '~/utils/notifications';
 
 let activeElement: HTMLAudioElement | null = null;
 
@@ -20,7 +21,9 @@ function startPlaying(media: HTMLAudioElement) {
   media.play().catch((error: unknown) => {
     // A newer source or a pause interrupted this play; the newer call is the one that counts.
     if (error instanceof DOMException && error.name === 'AbortError') return;
-    // Refused (no user gesture) or unplayable: a failed load also fires `error` on the element.
+    // Unplayable: the element's `error` follows, and skips the song only while it is playing.
+    if (error instanceof DOMException && error.name === 'NotSupportedError') return;
+    // Refused (no user gesture).
     if (useMusicPlayerStore.getState().playing) useMusicPlayerStore.getState().pause();
   });
 }
@@ -116,7 +119,12 @@ export function MusicPlayerAudio() {
         store().reportDuration(duration);
       }}
       onError={() => {
-        if (store().current) store().markError();
+        const failed = store().current;
+        if (failed && store().markError())
+          showWarningNotification({
+            title: `Couldn't play ${failed.title || 'this song'}`,
+            message: 'Skipped to the next song.',
+          });
       }}
     />
   );

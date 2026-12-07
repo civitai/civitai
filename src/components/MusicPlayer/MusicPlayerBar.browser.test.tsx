@@ -561,9 +561,9 @@ describe('the global player bar', () => {
     expect(bar()).toBeNull();
   });
 
-  test('a song that failed to load stays on the bar, not playing, and can be skipped', async () => {
-    player().addToUpNext({ ...song, id: 3, title: 'Palm Static' });
+  test('a song that failed to load with nothing to skip to stays on the bar, not playing', async () => {
     act(() => player().markError());
+    player().addToUpNext({ ...song, id: 3, title: 'Palm Static' });
     await renderWithProviders(<MusicPlayerBar />);
     await expect.element(page.getByText('Midnight Arcade')).toBeInTheDocument();
     await expect.element(button('Play')).toBeInTheDocument();

@@ -121,7 +121,11 @@ type PlayerActions = {
   setMinimizedPosition: (position: MinimizedPosition) => void;
   /** Stops playback and removes every player surface. */
   close: () => void;
-  markError: () => void;
+  /**
+   * The current song failed to load. While it was playing, skips to the next song and returns
+   * true; otherwise, or once every song in a row has failed, stays on it with the error showing.
+   */
+  markError: () => boolean;
   /** The audio element's position, on every `timeupdate`. */
   reportTime: (currentTime: number) => void;
   /** The audio element's own length, once known. */
@@ -246,6 +250,8 @@ export function createMusicPlayerStore({
   // Position and listen sampling change on every `timeupdate`; nothing renders from them.
   let position = 0;
   let lastSample: { time: number; at: number } | null = null;
+  // Songs that failed to load since one last loaded or the listener picked one: bounds the skips.
+  let failedInARow = 0;
 
   const shuffled = (tracks: MusicTrack[]) => {
     const out = [...tracks];
@@ -334,6 +340,7 @@ export function createMusicPlayerStore({
           from: { name: string; after: MusicTrack[] } | null,
           startAtSec = 0
         ) => {
+          failedInARow = 0;
           const s = get();
           const queued = without(s.queued, track.id);
           const list: MusicTrack[] = [];
@@ -460,6 +467,7 @@ export function createMusicPlayerStore({
               unshuffled: s.shuffle ? { queued: [], list: [] } : null,
             })),
           playFromUpNext: (id) => {
+            failedInARow = 0;
             const s = get();
             const section = sectionOf(s, id);
             if (!section) return;
@@ -507,11 +515,23 @@ export function createMusicPlayerStore({
           setMinimizedPosition: (minimizedPosition) => set({ minimizedPosition }),
 
           close: () => {
+            failedInARow = 0;
             position = 0;
             lastSample = null;
             set(emptySession);
           },
-          markError: () => set({ error: true, playing: false }),
+          markError: () => {
+            const s = get();
+            set({ error: true, playing: false });
+            if (!s.current || !s.playing) return false;
+            failedInARow++;
+            // Up next is used up as it plays; only repeat all can come back round to a failed song.
+            const ahead = s.queued.length + s.list.length;
+            const loop = repeatingAfterUpNext(s).length;
+            if (!ahead && (loop < 2 || failedInARow >= loop)) return false;
+            advance(false);
+            return true;
+          },
 
           reportTime: (currentTime) => {
             position = currentTime;
@@ -532,8 +552,9 @@ export function createMusicPlayerStore({
           toggleTimedComments: () => set((s) => ({ showTimedComments: !s.showTimedComments })),
           reportDuration: (durationSec) => {
             const { playback } = get();
-            if (playback && isFinite(durationSec) && durationSec > 0)
-              set({ playback: { ...playback, durationSec } });
+            if (!playback || !isFinite(durationSec) || durationSec <= 0) return;
+            failedInARow = 0;
+            set({ playback: { ...playback, durationSec } });
           },
         };
       },
