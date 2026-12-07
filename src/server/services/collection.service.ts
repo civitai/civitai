@@ -1,3 +1,7 @@
+import {
+  ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
+  assertNotImpersonating,
+} from '~/server/auth/refuse-while-impersonating';
 import { ownerViewerId } from '~/server/auth/full-user-credential';
 import {
   assertMayLoosenImages,
@@ -1304,6 +1308,7 @@ export const saveItemInCollections = async ({
     canUseMusic,
     folderAccess,
     ownerView,
+    impersonatedBy,
     ...input
   },
 }: {
@@ -1314,6 +1319,7 @@ export const saveItemInCollections = async ({
     canAccessUserChallenges?: boolean;
     canUseMusic?: boolean;
     folderAccess?: FolderWriteAccess;
+    impersonatedBy: number | null | undefined;
     /** `credentialViews(ctx).asOwner`, for the added image's visibility check. */
     ownerView: boolean;
   };
@@ -1471,6 +1477,7 @@ export const saveItemInCollections = async ({
         userId,
         isModerator,
         canAccessUserChallenges,
+        impersonatedBy,
         [`${itemKey}s`]: [input[itemKey]],
       });
     }
@@ -3777,6 +3784,7 @@ export const validateContestCollectionEntry = async ({
   // `userChallenges` for the submitting user. Defaults to denied: entries arrive through the
   // generic collection mutations, so a caller that forgets to thread the flag must fail closed.
   canAccessUserChallenges = false,
+  impersonatedBy,
 }: {
   collectionId: number;
   userId: number;
@@ -3788,8 +3796,20 @@ export const validateContestCollectionEntry = async ({
   postIds?: number[];
   deferEntryFeeCharge?: boolean;
   canAccessUserChallenges?: boolean;
+  impersonatedBy: number | null | undefined;
 }) => {
   if (await isParticipationBanned(userId)) throw throwBadRequestError(PARTICIPATION_BANNED_MESSAGE);
+
+  // An entry fee spends the user's Buzz, so an impersonated session may not pay one. Checked before
+  // any caller writes, against the challenge the fee would be charged on (same where as the charge).
+  if (impersonatedBy != null && imageIds.length > 0) {
+    const feeChallenge = await challengeGateDb.challenge.findFirst({
+      where: { collectionId, source: 'User', status: 'Active', entryFee: { gt: 0 } },
+      select: { id: true },
+    });
+    if (feeChallenge)
+      assertNotImpersonating({ impersonatedBy }, ACTION_UNAVAILABLE_WHILE_IMPERSONATING);
+  }
 
   // The source=User challenge (if any) that owns this collection. One lookup, reused by the flag
   // gate, the block gate, and the accepting-entries timing gate below — System/Mod (daily) and
@@ -4246,6 +4266,7 @@ export const bulkSaveItems = async ({
     canUseMusic,
     folderAccess,
     ownerView,
+    impersonatedBy,
   },
   permissions,
 }: {
@@ -4256,6 +4277,7 @@ export const bulkSaveItems = async ({
     canAccessUserChallenges?: boolean;
     canUseMusic?: boolean;
     folderAccess?: FolderWriteAccess;
+    impersonatedBy: number | null | undefined;
     /** `credentialViews(ctx).asOwner`, for the added images' visibility check. */
     ownerView: boolean;
   };
@@ -4340,6 +4362,7 @@ export const bulkSaveItems = async ({
       userId,
       isModerator,
       canAccessUserChallenges,
+      impersonatedBy,
       articleIds,
       modelIds,
       imageIds,

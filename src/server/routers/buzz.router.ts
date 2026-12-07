@@ -34,13 +34,12 @@ import {
   getUserBuzzAccountsForDisplay,
 } from '~/server/services/buzz.service';
 import { rateLimit } from '~/server/middleware.trpc';
-import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 import {
   guardedProcedure,
   isFlagProtected,
   protectedProcedure,
-  rejectImpersonation,
   router,
+  refuseImpersonatedMoney,
 } from '~/server/trpc';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
@@ -67,12 +66,13 @@ export const buzzRouter = router({
     .input(getUserBuzzTransactionsMultiSchema)
     .query(getUserTransactionsMultiHandler),
   tipUser: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.SocialTip, blockApiKeys: true })
-    .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))
     .use(isFlagProtected('buzz'))
     .input(userBuzzTransactionInputSchema)
     .mutation(createBuzzTipTransactionHandler),
   completeStripeBuzzPurchase: buzzProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full })
     .input(completeStripeBuzzPurchaseTransactionInput)
     .mutation(completeStripeBuzzPurchaseHandler),
@@ -85,6 +85,7 @@ export const buzzRouter = router({
     .input(getByIdStringSchema)
     .query(({ input, ctx }) => getClaimStatus({ ...input, userId: ctx.user.id })),
   claim: buzzProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.BuzzRead })
     .input(getByIdStringSchema)
     .mutation(({ input, ctx }) => claimBuzz({ ...input, userId: ctx.user.id })),
@@ -92,6 +93,7 @@ export const buzzRouter = router({
     .meta({ requiredScope: TokenScope.BuzzRead })
     .query(getUserMultipliersHandler),
   claimDailyBoostReward: buzzProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.BuzzRead })
     .mutation(claimDailyBoostRewardHandler),
   getEarnPotential: buzzProcedure
@@ -115,6 +117,7 @@ export const buzzRouter = router({
     .input(getDailyBuzzCompensationInput)
     .query(getDailyCompensationRewardHandler),
   claimWatchedAdReward: buzzProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.BuzzRead })
     .input(claimWatchedAdRewardSchema)
     .mutation(({ input, ctx }) =>

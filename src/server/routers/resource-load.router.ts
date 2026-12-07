@@ -24,6 +24,7 @@ import {
   isFlagProtected,
   protectedProcedure,
   publicProcedure,
+  refuseImpersonatedMoney,
   router,
 } from '~/server/trpc';
 import { getAllowedAccountTypes } from '~/server/utils/buzz-helpers';
@@ -92,6 +93,7 @@ export const resourceLoadRouter = router({
       });
     }),
   submit: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .use(isFlagProtected('resourceLoad'))
     // `onlyCountSuccess` so a refused purchase — unsupported, already resident, not enough Buzz —
     // does not burn one of the day's loads.

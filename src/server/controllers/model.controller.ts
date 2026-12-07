@@ -1,3 +1,7 @@
+import {
+  ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
+  assertNotImpersonating,
+} from '~/server/auth/refuse-while-impersonating';
 import type { SessionUser } from '~/types/session';
 import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { isSessionOrFullUserKey } from '~/server/services/oauth/enforce-token-scope';
@@ -1173,6 +1177,8 @@ export const unpublishModelHandler = async ({
   input: UnpublishModelSchema;
   ctx: ProtectedContext;
 }) => {
+  // The refund debits the creator's own account, so an impersonated session may not consent to it.
+  if (input.refundEarlyAccess) assertNotImpersonating(ctx, ACTION_UNAVAILABLE_WHILE_IMPERSONATING);
   try {
     const { id } = input;
     const model = await dbRead.model.findUnique({

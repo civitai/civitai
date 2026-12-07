@@ -15,10 +15,9 @@ import {
   moderatorProcedure,
   protectedProcedure,
   publicProcedure,
-  rejectImpersonation,
   router,
+  refuseImpersonatedMoney,
 } from '../trpc';
-import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 import { getByIdSchema } from '~/server/schema/base.schema';
 import {
   addBenefactorUnitAmountInputSchema,
@@ -73,20 +72,22 @@ export const bountyRouter = router({
     .use(isFlagProtected('bounties'))
     .query(getBountyBenefactorsHandler),
   upsert: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.BountiesWrite })
     .input(upsertBountyInputSchema)
     .use(isFlagProtected('bounties'))
     .use(isOwnerOrModerator)
     .mutation(upsertBountyHandler),
   delete: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.BountiesDelete })
     .input(getByIdSchema)
     .use(isFlagProtected('bounties'))
     .use(isOwnerOrModerator)
     .mutation(deleteBountyHandler),
   addBenefactorUnitAmount: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.BountiesWrite })
-    .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))
     .input(addBenefactorUnitAmountInputSchema)
     .use(isFlagProtected('bounties'))
     .mutation(addBenefactorUnitAmountHandler),

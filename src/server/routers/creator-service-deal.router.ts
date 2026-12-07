@@ -5,6 +5,7 @@ import {
   moderatorProcedure,
   protectedProcedure,
   router,
+  refuseImpersonatedMoney,
 } from '~/server/trpc';
 import {
   declineServiceDealSchema,
@@ -69,38 +70,45 @@ const done = async (id: number, run: Promise<unknown>) => {
 };
 
 export const creatorServiceDealRouter = router({
-  request: gated.input(requestServiceDealSchema).mutation(({ input, ctx }) =>
-    requestServiceDeal({
-      offeringId: input.offeringId,
-      expectedPrice: input.expectedPrice,
-      expectedRevisionsIncluded: input.expectedRevisionsIncluded,
-      expectedDeliveryDays: input.expectedDeliveryDays,
-      expectedLicense: input.expectedLicense,
-      licenseAgreed: input.licenseAgreed,
-      requestText: input.requestText,
-      formVersion: input.formVersion,
-      formAnswers: input.formAnswers,
-      disclosureVersion: input.disclosureVersion,
-      disclosureReviewEnabled: input.disclosureReviewEnabled,
-      buyerId: ctx.user.id,
-      // From the request's domain, never the input: yellow, or green on the green site.
-      buzzType: domainSpendType(ctx.features),
-      servableLevels: domainServableLevels(ctx),
-      consentLevels: getRequestBrowsingLevel(ctx),
-      reviewEnabled: !!ctx.features.creatorServicesNext,
-    })
-  ),
-  review: gated.input(reviewServiceDealSchema).mutation(({ input, ctx }) =>
-    reviewServiceDeal({
-      dealId: input.id,
-      userId: ctx.user.id,
-      verdict: input.verdict,
-      comment: input.comment,
-      reviewFlag: !!ctx.features.creatorServicesNext,
-    })
-  ),
+  request: gated
+    .use(refuseImpersonatedMoney)
+    .input(requestServiceDealSchema)
+    .mutation(({ input, ctx }) =>
+      requestServiceDeal({
+        offeringId: input.offeringId,
+        expectedPrice: input.expectedPrice,
+        expectedRevisionsIncluded: input.expectedRevisionsIncluded,
+        expectedDeliveryDays: input.expectedDeliveryDays,
+        expectedLicense: input.expectedLicense,
+        licenseAgreed: input.licenseAgreed,
+        requestText: input.requestText,
+        formVersion: input.formVersion,
+        formAnswers: input.formAnswers,
+        disclosureVersion: input.disclosureVersion,
+        disclosureReviewEnabled: input.disclosureReviewEnabled,
+        buyerId: ctx.user.id,
+        // From the request's domain, never the input: yellow, or green on the green site.
+        buzzType: domainSpendType(ctx.features),
+        servableLevels: domainServableLevels(ctx),
+        consentLevels: getRequestBrowsingLevel(ctx),
+        reviewEnabled: !!ctx.features.creatorServicesNext,
+      })
+    ),
+  review: gated
+    .use(refuseImpersonatedMoney)
+    .input(reviewServiceDealSchema)
+    .mutation(({ input, ctx }) =>
+      reviewServiceDeal({
+        dealId: input.id,
+        userId: ctx.user.id,
+        verdict: input.verdict,
+        comment: input.comment,
+        reviewFlag: !!ctx.features.creatorServicesNext,
+      })
+    ),
   // Each edit is a fresh paid scan and a recount.
   editReview: gated
+    .use(refuseImpersonatedMoney)
     .use(rateLimit(usageLimits('service-deals.review-edits')))
     .input(editServiceDealReviewSchema)
     .mutation(({ input, ctx }) =>
@@ -111,20 +119,24 @@ export const creatorServiceDealRouter = router({
         reviewFlag: !!ctx.features.creatorServicesNext,
       })
     ),
-  replyToReview: gated.input(replyServiceDealReviewSchema).mutation(({ input, ctx }) =>
-    replyToServiceDealReview({
-      dealId: input.id,
-      userId: ctx.user.id,
-      reply: input.reply,
-      reviewFlag: !!ctx.features.creatorServicesNext,
-    })
-  ),
+  replyToReview: gated
+    .use(refuseImpersonatedMoney)
+    .input(replyServiceDealReviewSchema)
+    .mutation(({ input, ctx }) =>
+      replyToServiceDealReview({
+        dealId: input.id,
+        userId: ctx.user.id,
+        reply: input.reply,
+        reviewFlag: !!ctx.features.creatorServicesNext,
+      })
+    ),
   reviewAttachableFinals: gated
     .input(serviceDealActionSchema)
     .query(({ input, ctx }) =>
       listReviewAttachableFinals({ dealId: input.id, userId: ctx.user.id })
     ),
   attachReviewImage: gated
+    .use(refuseImpersonatedMoney)
     .use(rateLimit(usageLimits('service-deals.review-images')))
     .input(attachServiceDealReviewImageSchema)
     .mutation(({ input, ctx }) =>
@@ -153,6 +165,7 @@ export const creatorServiceDealRouter = router({
       return changed;
     }),
   accept: gated
+    .use(refuseImpersonatedMoney)
     .input(serviceDealActionSchema)
     .mutation(({ input, ctx }) =>
       done(input.id, acceptServiceDeal({ dealId: input.id, userId: ctx.user.id }))
@@ -184,23 +197,28 @@ export const creatorServiceDealRouter = router({
     return { ...view, review };
   }),
   withdraw: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .input(serviceDealActionSchema)
     .mutation(({ input, ctx }) =>
       done(input.id, withdrawServiceDeal({ dealId: input.id, userId: ctx.user.id }))
     ),
   // The services scan a reason's text, unless the party is muted: then they drop it unscanned.
-  decline: protectedProcedure.input(declineServiceDealSchema).mutation(({ input, ctx }) =>
-    done(
-      input.id,
-      declineServiceDeal({
-        dealId: input.id,
-        userId: ctx.user.id,
-        reason: input.reason,
-        reasonCode: input.reasonCode,
-      })
-    )
-  ),
+  decline: protectedProcedure
+    .use(refuseImpersonatedMoney)
+    .input(declineServiceDealSchema)
+    .mutation(({ input, ctx }) =>
+      done(
+        input.id,
+        declineServiceDeal({
+          dealId: input.id,
+          userId: ctx.user.id,
+          reason: input.reason,
+          reasonCode: input.reasonCode,
+        })
+      )
+    ),
   requestRevision: gated
+    .use(refuseImpersonatedMoney)
     .input(requestServiceDealRevisionSchema)
     .mutation(async ({ input, ctx }) => {
       await assertDealText(input.comment);
@@ -214,21 +232,25 @@ export const creatorServiceDealRouter = router({
       );
     }),
   acceptDelivery: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .input(serviceDealActionSchema)
     .mutation(({ input, ctx }) =>
       done(input.id, acceptServiceDealDelivery({ dealId: input.id, userId: ctx.user.id }))
     ),
   cancelLate: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .input(serviceDealActionSchema)
     .mutation(({ input, ctx }) =>
       done(input.id, cancelLateServiceDeal({ dealId: input.id, userId: ctx.user.id }))
     ),
   cancelAndRefund: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .input(serviceDealActionSchema)
     .mutation(({ input, ctx }) =>
       done(input.id, cancelServiceDealSellerUnavailable({ dealId: input.id, userId: ctx.user.id }))
     ),
   requestCancellation: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .input(requestServiceDealCancellationSchema)
     .mutation(({ input, ctx }) =>
       done(
@@ -242,6 +264,7 @@ export const creatorServiceDealRouter = router({
       )
     ),
   respondCancellation: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .input(respondServiceDealCancellationSchema)
     .mutation(({ input, ctx }) =>
       done(
@@ -254,15 +277,18 @@ export const creatorServiceDealRouter = router({
         })
       )
     ),
-  openDispute: protectedProcedure.input(openServiceDealDisputeSchema).mutation(({ input, ctx }) =>
-    done(
-      input.id,
-      openServiceDealDispute({
-        dealId: input.id,
-        userId: ctx.user.id,
-        reason: input.reason,
-        reasonCode: input.reasonCode,
-      })
-    )
-  ),
+  openDispute: protectedProcedure
+    .use(refuseImpersonatedMoney)
+    .input(openServiceDealDisputeSchema)
+    .mutation(({ input, ctx }) =>
+      done(
+        input.id,
+        openServiceDealDispute({
+          dealId: input.id,
+          userId: ctx.user.id,
+          reason: input.reason,
+          reasonCode: input.reasonCode,
+        })
+      )
+    ),
 });
