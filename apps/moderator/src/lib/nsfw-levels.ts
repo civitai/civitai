@@ -22,10 +22,9 @@ const DEPRECATED_NAMES: Record<number, 'None' | 'Soft' | 'Mature' | 'X' | 'Block
 export const deprecatedNsfwName = (level: number) => DEPRECATED_NAMES[level] ?? 'None';
 
 /**
- * A model or version's stored level, for a badge. Its Blocked bit is not a block: every mature-flagged
- * model stores the whole mature range including it, and older rows kept it from earlier rollups, so the
- * plain label would read "Blocked" for an ordinary mature model. The real block states (status, mode,
- * ToS violation, deleted) have their own badges. A level of exactly Blocked keeps its name.
+ * A model or version's stored level, for a badge. Its Blocked bit is not a block: mature-flagged models
+ * store the whole mature range including it, so the plain label would read "Blocked" for an ordinary
+ * mature model. A level of exactly Blocked keeps its name.
  */
 export function modelLevelBadge(level: number) {
   const shown = level === NsfwLevel.Blocked ? level : onlySelectableLevels(level);

@@ -5910,7 +5910,6 @@ export const unpublishModelById = async ({
     }
   }
 
-  // Set in the transaction: a preserved take-down changes nothing, so it is not a new moderation action.
   let preservedModStatus = false;
   const model = await dbWrite.$transaction(
     async (tx) => {
@@ -6048,21 +6047,21 @@ export const unpublishModelById = async ({
   );
 
   // After the commit: a failed audit insert must not roll back a take-down.
-  if (!preservedModStatus)
-    await recordModelUnpublish({
-      modelId: id,
-      ownerId: model.userId,
-      actorId: userId,
-      isModerator,
-      reason,
-    }).catch((error) =>
-      logToAxiom({
-        type: 'error',
-        name: 'model-unpublish-track-activity',
-        message: `Failed to track mod activity for model ${id}`,
-        error,
-      })
-    );
+  await recordModelUnpublish({
+    modelId: id,
+    ownerId: model.userId,
+    actorId: userId,
+    isModerator,
+    reason,
+    preservedModStatus,
+  }).catch((error) =>
+    logToAxiom({
+      type: 'error',
+      name: 'model-unpublish-track-activity',
+      message: `Failed to track mod activity for model ${id}`,
+      error,
+    })
+  );
 
   // Flag replica-lag and refresh feed-side caches so the unpublished model
   // disappears from feeds and the model page reflects the new status without

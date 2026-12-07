@@ -1,6 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { recordModelRepublish, recordModelUnpublish } from '~/server/services/model-mod-activity';
+import { ModelStatus } from '~/shared/utils/prisma/enums';
 
 // Booting PGlite (WASM Postgres) can exceed the default hook timeout on a contended runner.
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
@@ -100,6 +101,21 @@ describe('recordModelUnpublish', () => {
     expect(wrote).toBe(false);
     expect(await rows()).toEqual([]);
   });
+
+  it("writes nothing when the unpublish kept a moderator's status in place", async () => {
+    const wrote = await recordModelUnpublish(
+      {
+        modelId: MODEL,
+        ownerId: OWNER,
+        actorId: MODERATOR,
+        isModerator: true,
+        preservedModStatus: true,
+      },
+      client
+    );
+    expect(wrote).toBe(false);
+    expect(await rows()).toEqual([]);
+  });
 });
 
 describe('recordModelRepublish', () => {
@@ -110,6 +126,7 @@ describe('recordModelRepublish', () => {
         actorId: MODERATOR,
         isModerator: true,
         republishing: true,
+        status: ModelStatus.Published,
         priorMeta: {
           unpublishedReason: 'insufficient-description',
           unpublishedAt: '2026-01-02T03:04:05.000Z',
@@ -136,7 +153,14 @@ describe('recordModelRepublish', () => {
 
   it('records a republish with no stored unpublish record, without details', async () => {
     await recordModelRepublish(
-      { modelId: MODEL, actorId: MODERATOR, isModerator: true, republishing: true, priorMeta: {} },
+      {
+        modelId: MODEL,
+        actorId: MODERATOR,
+        isModerator: true,
+        republishing: true,
+        status: ModelStatus.Published,
+        priorMeta: {},
+      },
       client
     );
     expect(await rows()).toEqual([
@@ -145,11 +169,12 @@ describe('recordModelRepublish', () => {
   });
 
   it.each([
-    ['an owner republishing', false, true],
-    ["a moderator's first publish of a draft", true, false],
-  ])('writes nothing for %s', async (_, isModerator, republishing) => {
+    ['an owner republishing', false, true, ModelStatus.Published],
+    ["a moderator's first publish of a draft", true, false, ModelStatus.Published],
+    ['a moderator republish scheduled for later', true, true, ModelStatus.Scheduled],
+  ])('writes nothing for %s', async (_, isModerator, republishing, status) => {
     const wrote = await recordModelRepublish(
-      { modelId: MODEL, actorId: OWNER, isModerator, republishing, priorMeta: null },
+      { modelId: MODEL, actorId: OWNER, isModerator, republishing, status, priorMeta: null },
       client
     );
     expect(wrote).toBe(false);

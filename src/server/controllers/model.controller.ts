@@ -1131,8 +1131,8 @@ export const publishModelHandler = async ({
       modelId: input.id,
       actorId: ctx.user.id,
       isModerator,
-      // A future publish date leaves it Scheduled: not live yet, so not a republish.
-      republishing: republishing && updatedModel.status === ModelStatus.Published,
+      republishing,
+      status: updatedModel.status,
       priorMeta: modelMeta,
     }).catch(handleLogError);
 

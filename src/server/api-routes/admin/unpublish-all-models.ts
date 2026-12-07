@@ -4,7 +4,6 @@ import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { dbWrite } from '~/server/db/client';
 import { unpublishModelById } from '~/server/services/model.service';
 import { logToAxiom } from '~/server/logging/client';
-import { constants } from '~/server/common/constants';
 
 const schema = z.object({
   userId: z.coerce.number(),
@@ -40,8 +39,7 @@ export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse)
           id: model.id,
           reason: 'other', // The function expects a specific enum type
           customMessage: customMessage ?? 'User has requested models to be unpublished',
-          // The actor, not the owner: this stamps unpublishedBy and the ModActivity row.
-          userId: constants.system.user.id,
+          userId: userId, // User who owns the models
           isModerator: true,
         }).catch((error) => {
           logToAxiom({
