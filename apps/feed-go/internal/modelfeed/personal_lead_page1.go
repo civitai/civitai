@@ -51,6 +51,12 @@ const (
 var PersonalLeadMissCases = []string{"candidates-stale", "candidates-missing", "candidates-unavailable", "hidden-filled",
 	"compute-failed", "follows-miss", "lead-unavailable"}
 
+// PersonalLeadComputeOutcomes label page 1's lead computes, observed by Deps.ObservePersonalLeadCompute
+// (feed_go_personal_lead_compute_seconds): a lead computed inside personalLeadBudget, the budget
+// passed (the page served with no lead), no candidate list, a compute that failed or handed back, and
+// a request cancelled before either finished. A cached lead is no compute and is not observed.
+var PersonalLeadComputeOutcomes = []string{"computed", "timeout", "no-candidates", "failed", "canceled"}
+
 // errNoPersonalLeadCandidates is computePersonalLead's `'no-candidates'`: getPersonalLeadCandidates
 // gave null (no entry, or a read the cache guard could not answer). getPersonalLeadModelIds then
 // returns no lead and writes nothing. Not a fallback.
@@ -184,6 +190,7 @@ func personalLeadFirstPage(ctx context.Context, d *Deps, req Request, level int)
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	started := time.Now()
 	done := make(chan outcome, 1)
 	go func() {
 		ids, err := computePersonalLead(cctx, p.Sources, userID, level)
@@ -195,13 +202,24 @@ func personalLeadFirstPage(ctx context.Context, d *Deps, req Request, level int)
 	select {
 	case out = <-done:
 	case <-budget.C:
+		d.observePersonalLeadCompute("timeout", time.Since(started))
 		// A timeout is cached briefly, as Node caches it: the slow viewer's next page 1 is not
 		// recomputed at once, and their page 2 hides nothing.
 		cancel()
 		p.Cache.WriteLead(ctx, userID, level, []int{}, personalLeadTimeoutTTL)
 		return []int{}, nil
 	case <-ctx.Done():
+		d.observePersonalLeadCompute("canceled", time.Since(started))
 		return nil, ctx.Err()
+	}
+	took := time.Since(started)
+	switch {
+	case errors.Is(out.err, errNoPersonalLeadCandidates):
+		d.observePersonalLeadCompute("no-candidates", took)
+	case out.err != nil:
+		d.observePersonalLeadCompute("failed", took)
+	default:
+		d.observePersonalLeadCompute("computed", took)
 	}
 	if errors.Is(out.err, errNoPersonalLeadCandidates) {
 		// `if (result === 'failed' || result === 'no-candidates') return [];`: no lead, no write.
