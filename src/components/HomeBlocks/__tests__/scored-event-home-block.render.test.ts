@@ -644,10 +644,15 @@ describe('the Event home block row', () => {
   });
 
   // Must stay last: the dismissed store it writes is module scope.
-  it('its close collapses it and Show brings it back', () => {
-    h.dismissed = ['event:birthday2026', 'home:event:other'];
+  it('its close collapses it and Show brings it back, clearing the old hide entry too', () => {
+    // The bar's old close wrote the hide entry; Show must clear it or the bar never opens.
+    h.dismissed = ['event:birthday2026', 'home:event:other', 'home:event:birthday2026'];
     const saved = () => JSON.parse(vi.mocked(setCookie).mock.calls.at(-1)![1] as string);
     const el = row();
+    expect(bar(el)).not.toBeNull();
+    act(() => button(el, 'Show')!.click());
+    expect(full(el)).not.toBeNull();
+    expect(saved()).toEqual(['event:birthday2026', 'home:event:other']);
     const collapse = () =>
       el.querySelector<HTMLButtonElement>('button[aria-label="Collapse this event"]')!.click();
     act(collapse);

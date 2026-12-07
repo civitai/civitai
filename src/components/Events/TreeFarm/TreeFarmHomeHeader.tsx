@@ -8,11 +8,12 @@ import { HomeBlockWrapper } from '~/components/HomeBlocks/HomeBlockWrapper';
 import { NextLink } from '~/components/NextLink/NextLink';
 import {
   eventHomeBlockCollapseId,
+  eventHomeBlockCollapsedIds,
   eventHomeBlockDisplay,
 } from '~/components/HomeBlocks/scored-event-home-block.utils';
 import { CosmeticSample } from '~/components/Shop/CosmeticSample';
 import styles from './TreeFarm.module.scss';
-import { IconTreeFarmPine } from './TreeFarmPineIcon';
+import { TreeFarmGoalBar } from './TreeFarmGoalCard';
 import {
   useNameplateSampleName,
   useTreeFarmAccess,
@@ -35,7 +36,7 @@ export function TreeFarmHomeHeader() {
   return (
     <HomeBlockWrapper py={collapsed ? 16 : 32}>
       {collapsed ? (
-        <TreeFarmHomeBar onExpand={() => restore(collapseId)} />
+        <TreeFarmHomeBar onExpand={() => restore(...eventHomeBlockCollapsedIds(TREE_FARM_EVENT))} />
       ) : (
         <TreeFarmHomeBanner onCollapse={() => dismiss(collapseId)} />
       )}
@@ -162,10 +163,10 @@ function TreeFarmHomeBanner({ onCollapse }: { onCollapse: () => void }) {
 
 /** The next reward as a thumbnail beside the bar of trees shipped toward it. */
 function SlimGoal({ goal }: { goal: TreeFarmGoal }) {
-  const { next, fraction } = goalProgress(goal.treesShipped, goal.milestones);
+  const { next } = goalProgress(goal.treesShipped, goal.milestones);
   const sampleName = useNameplateSampleName();
-  const pct = Math.round(fraction * 100);
-  const reward = next?.cosmetic ?? null;
+  if (!next) return null;
+  const reward = next.cosmetic;
 
   return (
     <div className="flex max-w-[480px] items-center gap-2.5">
@@ -179,25 +180,7 @@ function SlimGoal({ goal }: { goal: TreeFarmGoal }) {
           <IconGift size={20} aria-hidden />
         )}
       </div>
-      <div
-        role="progressbar"
-        aria-label="Trees shipped toward the next unlock"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={next ? pct : 100}
-        className="relative h-7 min-w-0 flex-1 overflow-hidden rounded-full border border-white/20 bg-black/40"
-      >
-        <div
-          className="absolute inset-y-0 left-0 rounded-full bg-gradient-to-r from-green-700 to-green-300 transition-[width] duration-700 motion-reduce:transition-none"
-          style={{ width: `${next ? Math.max(pct, 3) : 100}%` }}
-        />
-        <div className="relative flex h-full items-center gap-2 truncate px-3 text-sm font-semibold [text-shadow:0_1px_2px_rgb(0_0_0/0.6)]">
-          <IconTreeFarmPine size={16} aria-hidden className="shrink-0 text-yellow-4" />
-          {next?.at != null
-            ? `${goal.treesShipped} / ${next.at} trees shipped`
-            : `${goal.treesShipped} trees shipped`}
-        </div>
-      </div>
+      <TreeFarmGoalBar goal={goal} className="min-w-0 flex-1" />
     </div>
   );
 }

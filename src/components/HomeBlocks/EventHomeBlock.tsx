@@ -10,6 +10,7 @@ import { useNavBannersDismissed } from '~/components/AppLayout/NavAnnouncementSl
 import { HomeBlockWrapper } from '~/components/HomeBlocks/HomeBlockWrapper';
 import {
   eventHomeBlockCollapseId,
+  eventHomeBlockCollapsedIds,
   eventHomeBlockDisplay,
 } from '~/components/HomeBlocks/scored-event-home-block.utils';
 import { ScoredEventHomeBlock } from '~/components/HomeBlocks/ScoredEventHomeBlock';
@@ -39,7 +40,7 @@ export function EventHomeBlock({ showAds, ...props }: Props) {
         metadata={props.metadata}
         collapsed={collapsed}
         onCollapse={() => dismiss(eventHomeBlockCollapseId(event))}
-        onExpand={() => restore(eventHomeBlockCollapseId(event))}
+        onExpand={() => restore(...eventHomeBlockCollapsedIds(event))}
       />
     </HomeBlockWrapper>
   );

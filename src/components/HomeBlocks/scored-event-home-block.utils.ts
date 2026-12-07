@@ -10,6 +10,12 @@ export const eventHomeBlockDismissId = (event: string) => `home:event:${event}`;
 /** Key for the Flag Race row's collapse id, distinct from the event's own so the two collapse independently. */
 export const flagRaceHomeKey = (event: string) => `${event}:flags`;
 
+/** Every entry that keeps the block collapsed; Show restores them all. */
+export const eventHomeBlockCollapsedIds = (event: string) => [
+  eventHomeBlockCollapseId(event),
+  eventHomeBlockDismissId(event),
+];
+
 export type EventHomeBlockDisplay = 'full' | 'collapsed';
 export function eventHomeBlockDisplay(event: string, dismissed: string[]): EventHomeBlockDisplay {
   return dismissed.includes(eventHomeBlockCollapseId(event)) ||

@@ -10,6 +10,7 @@ import { useNavBannersDismissed } from '~/components/AppLayout/NavAnnouncementSl
 import { HomeBlockWrapper } from '~/components/HomeBlocks/HomeBlockWrapper';
 import {
   eventHomeBlockCollapseId,
+  eventHomeBlockCollapsedIds,
   eventHomeBlockDisplay,
   flagRaceHomeKey,
 } from '~/components/HomeBlocks/scored-event-home-block.utils';
@@ -41,7 +42,7 @@ export function FlagRaceHomeRow({
         <FlagRaceCollapsedBar
           event={event}
           summary={summary}
-          onExpand={() => restore(eventHomeBlockCollapseId(key))}
+          onExpand={() => restore(...eventHomeBlockCollapsedIds(key))}
         />
       </HomeBlockWrapper>
     );

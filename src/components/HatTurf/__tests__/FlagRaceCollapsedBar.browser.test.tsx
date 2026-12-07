@@ -27,7 +27,10 @@ vi.mock('~/components/HomeBlocks/HomeBlockWrapper', () => ({
 import { useNavBannersDismissed } from '~/components/AppLayout/NavAnnouncementSlot/nav-banners-dismissed';
 import { FlagRaceHomeRow } from '~/components/HatTurf/FlagRace/FlagRaceCollapsedBar';
 import { FlagRacePanel } from '~/components/HatTurf/FlagRace/FlagRacePanel';
-import { eventHomeBlockDismissId } from '~/components/HomeBlocks/scored-event-home-block.utils';
+import {
+  eventHomeBlockDismissId,
+  flagRaceHomeKey,
+} from '~/components/HomeBlocks/scored-event-home-block.utils';
 import { renderWithProviders } from '../../../../test/component-setup';
 
 const summary = ({ closed = false, pot = 1200 } = {}): FlagSummary =>
@@ -54,6 +57,9 @@ function Home({ event, s = summary() }: { event: string; s?: FlagSummary }) {
         <div>{"today's flags"}</div>
       </FlagRaceHomeRow>
       <button onClick={() => dismiss(eventHomeBlockDismissId(event))}>hide the event block</button>
+      <button onClick={() => dismiss(eventHomeBlockDismissId(flagRaceHomeKey(event)))}>
+        old flag hide
+      </button>
     </>
   );
 }
@@ -76,6 +82,15 @@ describe('the home Flag Race row', () => {
     expect(flags().query()).toBeNull();
     expect(page.getByTestId('flag-race-collapsed').getByRole('button').all()).toHaveLength(1);
 
+    await userEvent.click(page.getByRole('button', { name: 'Show' }));
+    await expect.element(flags()).toBeInTheDocument();
+  });
+
+  test('its own old hide entry gives the bar, and Show opens it', async () => {
+    renderWithProviders(<Home event="e6" />);
+    await userEvent.click(page.getByRole('button', { name: 'old flag hide' }));
+    await expect.element(page.getByText('1.2k points up for grabs')).toBeInTheDocument();
+    expect(flags().query()).toBeNull();
     await userEvent.click(page.getByRole('button', { name: 'Show' }));
     await expect.element(flags()).toBeInTheDocument();
   });

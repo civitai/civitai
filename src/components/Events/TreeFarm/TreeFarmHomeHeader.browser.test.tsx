@@ -77,11 +77,14 @@ describe('the Tree Farm home block', () => {
     expect(bar().query()).toBeNull();
   });
 
-  test('a viewer whose cookie holds the old hide entry gets the bar, not nothing', async () => {
+  test('a viewer whose cookie holds the old hide entry gets the bar, and Show opens it', async () => {
     renderWithProviders(<Home />);
     await expect.element(banner()).toBeVisible();
     await userEvent.click(page.getByRole('button', { name: 'old hide' }));
     await expect.element(bar()).toBeVisible();
     expect(banner().query()).toBeNull();
+
+    await userEvent.click(page.getByRole('button', { name: 'Show' }));
+    await expect.element(banner()).toBeVisible();
   });
 });
