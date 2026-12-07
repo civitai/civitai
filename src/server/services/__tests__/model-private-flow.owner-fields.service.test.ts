@@ -1192,4 +1192,11 @@ describe('privateModelFromTraining — moderation log for text edits', () => {
 
     expect(trackModActivity).not.toHaveBeenCalled();
   });
+
+  it('logs nothing when a moderator resends the stored name, padded or not', async () => {
+    await privateFromTraining({ user: moderator, name: 'Test Model' });
+    await privateFromTraining({ user: moderator, name: '  Test Model ' });
+
+    expect(trackModActivity).not.toHaveBeenCalled();
+  });
 });
