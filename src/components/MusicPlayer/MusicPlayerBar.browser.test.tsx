@@ -333,6 +333,47 @@ describe('the global player bar', () => {
         }
       });
 
+  test.each([1280, 1100, 1000, 900, 770])(
+    'at %ipx every control is inside the bar, none overlaps another, and the waveform has room',
+    async (width) => {
+      await page.viewport(width, 800);
+      await renderWithProviders(<MusicPlayerBar />);
+      await expect.element(page.getByText('Midnight Arcade')).toBeInTheDocument();
+      const edge = bar().getBoundingClientRect();
+      const controls = [
+        ...bar().querySelectorAll<HTMLElement>('button, a, [role="slider"]'),
+      ].filter((el) => el.getClientRects().length > 0);
+      const boxes = controls.map((el) => ({
+        name: el.getAttribute('aria-label') ?? el.textContent,
+        box: el.getBoundingClientRect(),
+      }));
+      for (const { name, box } of boxes) {
+        expect(box.left, `${name} starts inside`).toBeGreaterThanOrEqual(edge.left);
+        expect(box.right, `${name} ends inside`).toBeLessThanOrEqual(edge.right);
+      }
+      // The cover and title links share the song; the waveform spans the row between the controls.
+      const row = boxes.filter(({ name }) => name !== 'Song progress');
+      for (let i = 0; i < row.length; i++)
+        for (let j = i + 1; j < row.length; j++) {
+          const [a, b] = [row[i].box, row[j].box];
+          const apart =
+            a.right <= b.left + 0.5 ||
+            b.right <= a.left + 0.5 ||
+            a.bottom <= b.top + 0.5 ||
+            b.bottom <= a.top + 0.5;
+          expect(apart, `${row[i].name} / ${row[j].name}`).toBe(true);
+        }
+      const waveform = page.getByRole('slider', { name: 'Song progress' }).element();
+      expect(waveform.getBoundingClientRect().width).toBeGreaterThanOrEqual(120);
+      for (const name of ['Minimize player', 'Previous', 'Pause', 'Next', 'Save', 'Up next'])
+        await expect.element(button(name)).toBeVisible();
+      for (const name of ['Mute', 'Close player']) await expect.element(button(name)).toBeVisible();
+      await expect
+        .element(button('Show timed comments').or(button('Hide timed comments')))
+        .toBeVisible();
+    }
+  );
+
   test('is slim: 72px tall on desktop', async () => {
     await renderWithProviders(<MusicPlayerBar />);
     await expect.element(page.getByText('Midnight Arcade')).toBeInTheDocument();

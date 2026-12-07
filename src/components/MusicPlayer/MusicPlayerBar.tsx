@@ -227,7 +227,8 @@ function Bar({ track }: { track: MusicTrack }) {
       role="region"
       aria-label="Music player"
       className={clsx(
-        'relative flex shrink-0 items-center gap-3.5 overflow-hidden border-t border-gray-3 bg-gray-0 px-5 dark:border-dark-4 dark:bg-dark-6',
+        // Tighter below `lg`, where every control and a usable waveform must still fit in one row.
+        'relative flex shrink-0 items-center gap-2 overflow-hidden border-t border-gray-3 bg-gray-0 px-3 lg:gap-3.5 lg:px-5 dark:border-dark-4 dark:bg-dark-6',
         surface.className
       )}
       style={
@@ -247,7 +248,7 @@ function Bar({ track }: { track: MusicTrack }) {
       <SongDetailLink track={track} className="shrink-0">
         <Cover url={cover?.url} accent={accent} playing={playing} />
       </SongDetailLink>
-      <div className="flex w-[200px] shrink-0 flex-col gap-0.5">
+      <div className="flex w-[120px] shrink-0 flex-col gap-0.5 lg:w-[200px]">
         <SongDetailLink
           track={track}
           className="truncate text-[15px] font-bold leading-tight text-black dark:text-white"
@@ -367,7 +368,7 @@ function Controls({ track, accent }: { track: MusicTrack; accent: MusicAccent | 
   const closeUpNext = useCallback(() => setUpNextOpen(false), []);
 
   return (
-    <div className="flex shrink-0 items-center gap-1.5">
+    <div className="flex shrink-0 items-center gap-0.5 lg:gap-1.5">
       <LoginRedirect reason="add-to-collection">
         <IconButton
           label="Save"
@@ -415,9 +416,10 @@ function Controls({ track, accent }: { track: MusicTrack; accent: MusicAccent | 
             {muted ? <IconVolumeOff size={18} /> : <IconVolume size={18} />}
           </button>
         </PlayerTooltip>
+        {/* Mute alone below `md`. */}
         <Slider
           w={56}
-          className="[--slider-track-bg:theme(colors.gray.4)] dark:[--slider-track-bg:theme(colors.dark.3)]"
+          className="[--slider-track-bg:theme(colors.gray.4)] max-md:hidden dark:[--slider-track-bg:theme(colors.dark.3)]"
           size={4}
           thumbSize={10}
           min={0}
