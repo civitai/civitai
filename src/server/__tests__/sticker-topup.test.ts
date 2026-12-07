@@ -487,8 +487,8 @@ describe('purchaseStickerUses', () => {
   });
 
   // A holding frozen for a withdrawn-sticker refund is paid out and then deleted, so uses added to
-  // it would be deleted with it: the charge is refunded instead. The charge records what that refund
-  // prices the unspent uses by (sticker-topup-refund.service). Runs the real upsert.
+  // it would be deleted with it: the charge is refunded instead. The charge records the quantity
+  // that refund splits its amount by (sticker-topup-refund.service). Runs the real upsert.
   it('refunds the charge rather than add uses to a holding frozen for a refund', async () => {
     const db = new PGlite();
     await db.exec(`

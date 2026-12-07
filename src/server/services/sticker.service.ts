@@ -482,7 +482,7 @@ export async function purchaseStickerUses({
     amount,
     type: TransactionType.Purchase,
     description: `Sticker uses - ${cosmetic.name}`,
-    // What a withdrawn-sticker refund prices the unspent uses by (sticker-topup-refund.service).
+    // A withdrawn-sticker refund splits a charge's amount by its quantity (sticker-topup-refund.service).
     details: { quantity, pricePerUse },
     externalTransactionIdPrefix: transactionId,
   });

@@ -945,7 +945,7 @@ describe('refundWithdrawnShopItem and sticker top-ups', () => {
     expect(sent()).toEqual([{ from: 0, to: 101, colour: 'yellow', amount: 60 }]);
   });
 
-  it('on archive with clawback, refunds nothing until the creator has paid back', async () => {
+  it('on archive with clawback, refunds nothing and keeps the uses until the creator has paid back', async () => {
     itemMeta = { purchases: 0, withdrawnRefund: { ...marker('archive'), clawback: true } };
     const P = topUp(101, 1, { debits: [['yellow', 100]], payouts: [['yellow', 70]], quantity: 5 });
     await hold(101, 3);
@@ -957,7 +957,11 @@ describe('refundWithdrawnShopItem and sticker top-ups', () => {
 
     expect((await refundWithdrawnShopItem(ITEM))!.failures).toBe(1);
     expect(refundLegsOnLedger()).toEqual([]);
+    // Usable again, as a purchase keeps its cosmetic, until the creator pays.
+    expect(await holding(101)).toMatchObject({ remaining: 3, data: {} });
 
+    // Spent one meanwhile: the next run refunds what is left then.
+    await db.query(`UPDATE "UserCosmetic" SET remaining = 2 WHERE "userId" = 101`);
     mocks.createBuzzTransaction.mockImplementation(working);
     await refundWithdrawnShopItem(ITEM);
 
@@ -965,6 +969,11 @@ describe('refundWithdrawnShopItem and sticker top-ups', () => {
       `sticker-topup-refund:${P}:sell:${CREATOR}:yellow`,
       `sticker-topup-refund:${P}-yellow`,
     ]);
+    expect(sent().slice(-2)).toEqual([
+      { from: CREATOR, to: 0, colour: 'yellow', amount: 28 },
+      { from: 0, to: 101, colour: 'yellow', amount: 40 },
+    ]);
+    expect(await holding(101)).toBeUndefined();
   });
 
   it('leaves top-ups alone while another listing still sells the sticker', async () => {

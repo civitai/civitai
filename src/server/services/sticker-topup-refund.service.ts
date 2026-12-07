@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { dbWrite } from '~/server/db/client';
+import type { CosmeticPurchaseMeta } from '~/server/schema/cosmetic-shop.schema';
 import {
   createBuzzTransaction,
   getMultiAccountTransactionsByPrefix,
@@ -39,12 +40,7 @@ const MONEY_RETRY_DELAY_MS = 1000;
 const REFUND_ID_PREFIX = 'sticker-topup-refund:';
 
 /** The item's `withdrawnRefund` marker: who started the refund, why, and whether payouts reverse. */
-export type TopUpRefundTerms = {
-  trigger: 'reject' | 'archive' | 'manual';
-  clawback: boolean;
-  userId: number;
-  at: string;
-};
+export type TopUpRefundTerms = NonNullable<CosmeticPurchaseMeta['withdrawnRefund']>;
 
 export type TopUpLeg = {
   /** External id this leg is filed under; seeing it on the ledger means it was paid. */
@@ -265,7 +261,7 @@ async function readTopUpCharges(
   return { charges };
 }
 
-/** Sends one leg unless its id is already on the ledger. A conflict counts only if it is. */
+/** Sends one leg unless its id is already on the ledger; a 409 is success only if the id is there. */
 async function sendLegOnce(leg: TopUpLeg, description: string) {
   if (await getTransactionByExternalId(leg.id)) return;
   const toBuyer = leg.kind === 'refund';
@@ -375,6 +371,17 @@ export async function settleStickerTopUps({
   return { settled, failures };
 }
 
+async function unfreeze(userId: number, cosmeticId: number, unspent: number) {
+  await dbWrite.$executeRaw`
+    UPDATE "UserCosmetic"
+    SET "remaining" = coalesce("remaining", 0) + ${unspent}, data = data - 'topUpRefund'
+    WHERE "userId" = ${userId}
+      AND "cosmeticId" = ${cosmeticId}
+      AND "claimKey" = ${TOPUP_CLAIM_KEY_SQL}
+      AND coalesce(data ? 'topUpRefund', false)
+  `;
+}
+
 async function settleHolding({
   userId,
   cosmeticId,
@@ -439,6 +446,10 @@ async function settleHolding({
         await sendLegOnce(leg, description);
         clawedBack += leg.amount;
       } catch (error) {
+        // A purchase keeps its cosmetic until the creator pays; so does a top-up holding. While
+        // nothing of the creator's has come back, the uses are given back and the holding is frozen
+        // again on the next run. Once a leg has landed, the plan that sized it must stand.
+        if (clawedBack === 0) await unfreeze(userId, cosmeticId, stamp.unspent);
         return { error: messageOf(error) };
       }
     }
