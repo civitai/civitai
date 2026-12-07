@@ -25,6 +25,7 @@ import {
 import { areOrnamentNotesOn, countOrnaments, isTreeLineOn, shipsAt } from './tree-farm.service';
 import { treeFarmLineTopic } from '~/shared/utils/tree-farm-live';
 import { lineTopicId, sendLineChanged } from './live';
+import { isTreeFarmPreview, treesShippedSql } from './boards.service';
 import { ornamentOnImageSql, utcDayStartSql } from './ornament-row';
 import { getOrnamentScale } from './ornament-scale';
 import { ACTIVE_TREE_RECIPE, recipeLabel } from './recipes';
@@ -612,14 +613,13 @@ async function readLine() {
     WHERE t.event = ${EVENT} AND t.status IN ('line', 'full')
     ORDER BY t.slot
   `;
-  // The goal's count (treesShippedSql), live: the page shows the larger of this and the job's.
-  const [shipped] = await dbWrite.$queryRaw<{ n: number }[]>`
-    SELECT COUNT(*)::int AS n FROM "EventTree"
-    WHERE event = ${EVENT} AND status = 'shipped' AND "shippedAt" >= ${TREE_FARM_2026_STARTS_AT}
-  `;
+  // The goal's count, live: the page shows the larger of this and the job's.
+  const [shipped] = await dbWrite.$queryRaw<{ shipped: number }[]>(
+    treesShippedSql(isTreeFarmPreview(new Date()))
+  );
   // A tree pulled for moderation since the job last ran is left off rather than shown.
   const passing = await Promise.all(trees.map((t) => treeImagePasses(t.imageId)));
-  return { trees: trees.filter((_, i) => passing[i]), treesShipped: shipped?.n ?? 0 };
+  return { trees: trees.filter((_, i) => passing[i]), treesShipped: shipped?.shipped ?? 0 };
 }
 
 /** After the line's set of trees changes: the shared read is dropped and viewers are told to re-read. */

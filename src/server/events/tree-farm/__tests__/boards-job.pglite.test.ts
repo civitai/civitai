@@ -19,6 +19,7 @@ import { CosmeticFlag } from '~/shared/constants/cosmetic-flags.constants';
 import {
   TREE_FARM_2026_EVENT as EVENT,
   TREE_FARM_2026_MILESTONE_KEY,
+  TREE_FARM_2026_PREVIEW_FROM as PREVIEW_FROM,
   TREE_FARM_2026_STARTS_AT as START,
 } from '~/shared/constants/treefarm2026.constants';
 
@@ -40,8 +41,10 @@ const SCHEMA = `
     "blurNsfw" boolean NOT NULL DEFAULT true, "autoplayGifs" boolean
   );
   CREATE TABLE "EventTree" (
-    id int PRIMARY KEY, event text NOT NULL, status text NOT NULL, "imageId" int, "shippedAt" timestamp(3)
+    id int PRIMARY KEY, event text NOT NULL, status text NOT NULL, "imageId" int, "postId" int,
+    "shippedAt" timestamp(3)
   );
+  CREATE TABLE "Post" (id int PRIMARY KEY, "publishedAt" timestamp(3));
   CREATE TABLE "Placement" (
     id serial PRIMARY KEY, surface text NOT NULL, "targetType" text NOT NULL, "targetId" int NOT NULL,
     "placerId" int NOT NULL, status text NOT NULL, data jsonb NOT NULL, "createdAt" timestamp(3) NOT NULL
@@ -180,16 +183,20 @@ beforeEach(async () => {
   }
   fake = installFakeBoardRedis();
 
-  await h.pg.exec(`TRUNCATE "User", "EventTree", "Placement", "Cosmetic", "UserCosmetic"`);
+  await h.pg.exec(`TRUNCATE "User", "EventTree", "Post", "Placement", "Cosmetic", "UserCosmetic"`);
   // Opted in to the boards; a test that needs someone out sets their settings back to '{}'.
   await h.pg.exec(
     `INSERT INTO "User" (id, settings) SELECT g, '{"eventRosterOptIn": {"${EVENT}": true}}' FROM generate_series(1, 3) g`
   );
   // One decorated tree, plus enough other shipped trees to reach the first rung.
   await h.pg.query(
-    `INSERT INTO "EventTree" (id, event, status, "imageId", "shippedAt")
-     SELECT g, $1, 'shipped', CASE WHEN g = 1 THEN ${TREE_IMAGE} END, $2 FROM generate_series(1, $3) g`,
+    `INSERT INTO "EventTree" (id, event, status, "imageId", "postId", "shippedAt")
+     SELECT g, $1, 'shipped', CASE WHEN g = 1 THEN ${TREE_IMAGE} END, g, $2 FROM generate_series(1, $3) g`,
     [EVENT, AFTER_START, FIRST_AT]
+  );
+  await h.pg.query(
+    `INSERT INTO "Post" (id, "publishedAt") SELECT g, $1 FROM generate_series(1, $2) g`,
+    [AFTER_START, FIRST_AT]
   );
   for (const [userId, count] of Object.entries(ORNAMENTS))
     for (let i = 0; i < count; i++)
@@ -233,7 +240,7 @@ const WRITTEN = {
 
 describe('refreshTreeFarmBoards gates', () => {
   it('does nothing outside the window, without asking the flags', async () => {
-    for (const now of [new Date(START.getTime() - DAY_MS - 1), TREE_FARM_CLAIM_END]) {
+    for (const now of [new Date(PREVIEW_FROM.getTime() - 1), TREE_FARM_CLAIM_END]) {
       const g = gates(true);
       expect(await refreshTreeFarmBoards(now, g)).toEqual({ skipped: 'outside window' });
       expect(g.machineryOn).not.toHaveBeenCalled();
@@ -241,13 +248,39 @@ describe('refreshTreeFarmBoards gates', () => {
     expect(fake.zsets.size).toBe(0);
   });
 
-  it('writes the boards during the day before the start', async () => {
-    const result = await refreshTreeFarmBoards(
-      new Date(START.getTime() - DAY_MS + 60 * 60 * 1000),
-      gates(false)
-    );
-    expect(result).toMatchObject({ players: 3 });
-    expect(await boardCounts()).toEqual(WRITTEN);
+  // Justin's call: the preview counts tester play so testers see the board and goal move; the
+  // preview reset zeroes them by unpublishing the trees and taking the ornaments down.
+  describe('in the preview, before the start', () => {
+    const PREVIEW = new Date(PREVIEW_FROM.getTime() + DAY_MS);
+    beforeEach(async () => {
+      await h.pg.query(`UPDATE "EventTree" SET "shippedAt" = $1`, [PREVIEW]);
+      await h.pg.query(`UPDATE "Post" SET "publishedAt" = $1`, [PREVIEW]);
+      await h.pg.query(`UPDATE "Placement" SET "createdAt" = $1`, [PREVIEW]);
+    });
+
+    it('counts preview hangs and ships on the board and the goal', async () => {
+      const result = await refreshTreeFarmBoards(PREVIEW, gates(false));
+      expect(result).toMatchObject({ treesShipped: FIRST_AT, players: 3 });
+      expect(await boardCounts()).toEqual(WRITTEN);
+    });
+
+    it('opens no rung on a preview count, even with the flag public', async () => {
+      const result = await refreshTreeFarmBoards(PREVIEW, gates(true));
+      expect(result).toMatchObject({ treesShipped: FIRST_AT, opened: [] });
+      expect(await firstRungStart()).toBeNull();
+    });
+
+    it('goes to zero once the preview reset unpublishes the trees and takes the ornaments down', async () => {
+      await h.pg.query(`UPDATE "Post" SET "publishedAt" = NULL`);
+      await h.pg.query(`UPDATE "Placement" SET status = 'removed'`);
+      const result = await refreshTreeFarmBoards(PREVIEW, gates(false));
+      expect(result).toMatchObject({ treesShipped: 0, players: 0 });
+    });
+
+    it('counts from the start once it passes, leaving preview play out', async () => {
+      const result = await refreshTreeFarmBoards(AFTER_START, gates(false));
+      expect(result).toMatchObject({ treesShipped: 0, players: 0 });
+    });
   });
 
   it('writes nothing while the machinery flag is off', async () => {

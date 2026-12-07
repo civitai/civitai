@@ -80,7 +80,10 @@ describe('Tree N on the line', () => {
 });
 
 describe('Tree N under a shipped tree', () => {
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    dbMock.dbRead.$queryRaw.mockReset();
+  });
 
   it('labels the shipped trees the list asks about by image, with the line numbering', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
