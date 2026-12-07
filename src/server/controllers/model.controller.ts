@@ -120,6 +120,7 @@ import type {
 } from '~/server/schema/model.schema';
 import { getAllModelsSchema } from '~/server/schema/model.schema';
 import type { ModelsLandingShelfInput, RecentModelsShelfInput } from '~/server/schema/model.schema';
+import { getLandingSpotlight } from '~/server/services/landing-spotlight.service';
 import {
   getForYouShelf,
   getLandingHot,
@@ -854,12 +855,13 @@ export const getModelsLandingHandler = async ({
   input: ModelsLandingShelfInput;
   ctx: Context;
 }) => {
-  if (!ctx.features.modelsLanding) return { hot: [] };
-  const hot = await getLandingHot({
-    browsingLevel: input.browsingLevel,
-    domain: getRequestBoardDomainColor(ctx.req),
-  });
-  return { hot };
+  if (!ctx.features.modelsLanding) return { spotlight: [], hot: [] };
+  const domain = getRequestBoardDomainColor(ctx.req);
+  const [spotlight, hot] = await Promise.all([
+    getLandingSpotlight({ domain }),
+    getLandingHot({ browsingLevel: input.browsingLevel, domain }),
+  ]);
+  return { spotlight, hot };
 };
 
 export const getForYouShelfHandler = async ({

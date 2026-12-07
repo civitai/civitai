@@ -1,7 +1,7 @@
 # Models landing
 
-The `/models` page shows shelves above the feed: **Hot**, **For you** and **Recently viewed**, then
-an **All models** heading over the usual category tags and feed. Each shelf is one row of model cards
+The `/models` page shows a **Spotlight** hero (hand-picked Civitai official models), then shelves:
+**Hot**, **For you** and **Recently viewed**, then an **All models** heading over the usual category tags and feed. Each shelf is one row of model cards
 that scrolls sideways. The feed controls (audience, sort, filters) stay in the sub-navigation.
 
 ## When it shows
@@ -15,7 +15,7 @@ that scrolls sideways. The feed controls (audience, sort, filters) stay in the s
 
 | Shelf | Procedure | Shown when |
 | --- | --- | --- |
-| Hot | `model.getLanding({ browsingLevel })`, public | always (12 models, Hot sort) |
+| Hot | `model.getLanding({ browsingLevel })`, public (returns `{ spotlight, hot }`) | always (12 models, Hot sort) |
 | For you | `model.getForYouShelf({ browsingLevel })`, signed in | the viewer is in the personal Hot lead cohort and at least 4 of their lead models resolve (up to 6) |
 | Recently viewed | `model.getRecentShelf({ ids, browsingLevel })`, public | the viewer opened a model page; up to 12, latest first |
 
@@ -28,4 +28,26 @@ that scrolls sideways. The feed controls (audience, sort, filters) stay in the s
 - The client applies the viewer's hidden preferences to every shelf.
 - Every procedure answers empty while the flag is off.
 
-Code: `src/components/Model/Landing/`, `src/server/services/model-landing.service.ts`.
+## Spotlight (the hero)
+
+- Rows live in the `LandingSpotlight` table (`surface` Models | Music; only Models is accepted until
+  a music hero exists). The hero shows the first 7 enabled rows, by position, that pass the read-time
+  checks: model published, public (not private, unlisted or marked mature), owned by the Civitai
+  official account and not POI / minor / ToS-removed; version and article (when set) public, the
+  article scanned and rated SFW; cover scanned, visible, rated PG, with its post published.
+- `model.getLanding` reads it from its own Redis entry per domain (`CacheTTL.sm`), the same for
+  every viewer: no hidden preferences apply. A failed read (a missing table included) logs and caches
+  an empty hero for the TTL; Hot is unaffected.
+- Writes: `/api/mod/landing-spotlight/{list,create,update,disable,delete,enable,reorder}`. `create`
+  adds a row first in order, disabled; any content `update` disables it; `disable` is the brake.
+  `enable`, `reorder` and deleting a live row take a signed-in moderator session (no API key or token
+  of any kind); `enable` takes the `updatedAt` the person reviewed and answers CONFLICT if the row
+  changed since. The agent side is the mod-actions skill (`spotlight.mjs`).
+- A write busts every domain's entry. Signed-out pages can lag a few minutes: the edge copy lives
+  180 s plus a 30 s stale window, and a browser may keep its copy up to 60 s more.
+- Below `md` (phones and tablets): one hero tile and a thumbnail strip. It advances every 6 s, stops
+  for good at the first interaction, and never advances under `prefers-reduced-motion`. Hidden when
+  nothing is live.
+
+Code: `src/components/Model/Landing/`, `src/server/services/model-landing.service.ts`,
+`src/server/services/landing-spotlight.service.ts`.
