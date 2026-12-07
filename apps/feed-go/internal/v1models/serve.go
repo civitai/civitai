@@ -38,6 +38,12 @@ type Answer struct {
 	// OwnUsername: a list answer for a viewer whose `username` filter is their own
 	// (Config.ServeOwnUsername), the addons' excluded tags left out (counted by the server).
 	OwnUsername bool
+	// TrainingDataOmitted: the body had a Training Data candidate while nothing vouched for this
+	// build's rules, and is answered with every Training Data file left out
+	// (Config.TrainingDataDriftOmit) instead of the `v1-models-training-data-drift` fallback. Not Node's
+	// answer while Node lists one of those files: the server counts it apart from served and never
+	// replays it for parity.
+	TrainingDataOmitted bool
 }
 
 // DetailRequest is one `GET /api/v1/models/[id]`.
@@ -59,6 +65,10 @@ type DetailRequest struct {
 	// them; read only when the body has a Training Data candidate. With neither
 	// vouching, a Training Data candidate falls back as drift.
 	Rules *TrainingDataRules
+	// HandBackOff: the public route answers this request's fallback with the hand-back-off 503 rather
+	// than handing it to the Node app (FEED_GO_HANDBACK_OFF, or the no-hand-back header). With
+	// Config.TrainingDataDriftOmit and Serving, a drift is then answered without Training Data files.
+	HandBackOff bool
 }
 
 // ServeDetail answers `GET /api/v1/models/[id]` (the PublicEndpoint path: no session is read).
@@ -117,11 +127,13 @@ func ServeDetail(ctx context.Context, d *Deps, req DetailRequest) (*Answer, erro
 	if err != nil {
 		return nil, err
 	}
-	out, err := d.withListableTrainingData(ctx, body, listingRequest{host: req.Host, sqlHash: req.TrainingDataSQL, rules: req.Rules})
+	out, omitted, err := d.withListableTrainingData(ctx, body, listingRequest{
+		host: req.Host, sqlHash: req.TrainingDataSQL, rules: req.Rules, omitOnDrift: d.driftOmits(req.Serving, req.HandBackOff),
+	})
 	if err != nil {
 		return nil, err
 	}
-	return &Answer{Body: out}, nil
+	return &Answer{Body: out, TrainingDataOmitted: omitted}, nil
 }
 
 // absentWhy reports whether a model the statement found no row for may be answered not found
@@ -153,9 +165,11 @@ type ListRequest struct {
 	RegionRestricted bool
 	// RedHost: the request's board color (getRequestBoardDomainColor) is red (fileShowSfwFace).
 	RedHost bool
-	// TrainingDataSQL and Rules vouch for the listing, as on DetailRequest.
+	// TrainingDataSQL and Rules vouch for the listing, and HandBackOff decides a drift with
+	// Config.TrainingDataDriftOmit, as on DetailRequest.
 	TrainingDataSQL string
 	Rules           *TrainingDataRules
+	HandBackOff     bool
 	// Serving: a public request, not a shadow sample. A text query is answered serving only with
 	// Config.ServeQuery (FEED_GO_V1_MODELS_SERVE_QUERY); a sample is computed whenever a search
 	// backend is configured (the Node sampler sends one only with FEED_GO_SHADOW_V1_MODELS_QUERY).
@@ -353,45 +367,53 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 	}
 	own.apply(&raw)
 	if text == nil {
-		shaped, cursor, err := d.listPage(ctx, req, in, raw, level, origin, nil)
+		shaped, cursor, omitted, err := d.listPage(ctx, req, in, raw, level, origin, nil)
 		if err != nil {
 			return nil, err
 		}
-		return listAnswer(in, shaped, cursor, origin, path), nil
+		ans := listAnswer(in, shaped, cursor, origin, path)
+		ans.TrainingDataOmitted = omitted
+		return ans, nil
 	}
 	shaped := []any{}
+	anyOmitted := false
 	for round := 1; ; round++ {
 		if len(text.ids) > 0 {
 			// No hit is no result (runModelSearch's noTextMatches): Node's statement then carries no
 			// id clause and its rows are discarded, so it is not sent here. Otherwise `ids:
 			// searchIds`, no cursor and no skip: the search's offset is the page.
 			raw.IDs, raw.Cursor = text.ids, ""
-			page, _, err := d.listPage(ctx, req, in, raw, level, origin, text.ids)
+			page, _, omitted, err := d.listPage(ctx, req, in, raw, level, origin, text.ids)
 			if err != nil {
 				return nil, err
 			}
 			shaped = append(shaped, page...)
+			anyOmitted = anyOmitted || omitted
 		}
 		cursor := text.cursor
 		if text, err = d.refill(ctx, in, level, text, len(shaped), round); err != nil {
 			return nil, err
 		}
 		if text == nil {
-			return listAnswer(in, shaped, cursor, origin, path), nil
+			ans := listAnswer(in, shaped, cursor, origin, path)
+			// Any round's page answered without Training Data marks the whole answer.
+			ans.TrainingDataOmitted = anyOmitted
+			return ans, nil
 		}
 	}
 }
 
 // listPage is one getModelsWithVersions read of raw, shaped (runModelSearch after its search). With
-// searchIDs, the items keep the search's order and the statement's cursor is dropped.
-func (d *Deps) listPage(ctx context.Context, req ListRequest, in *ListInput, raw RawInput, level int, origin string, searchIDs []int) ([]any, string, error) {
+// searchIDs, the items keep the search's order and the statement's cursor is dropped. omitted: the
+// page was shaped with omitTrainingData (every Training Data file left out).
+func (d *Deps) listPage(ctx context.Context, req ListRequest, in *ListInput, raw RawInput, level int, origin string, searchIDs []int) (_ []any, _ string, omitted bool, _ error) {
 	res, err := d.getModelsWithVersions(ctx, withVersionsInput{
 		raw:         raw,
 		hidePrivate: hidePrivateModels(in, &raw),
 		ownScoped:   d.Config.ServeOwnUsername && ownUsername(req.Viewer, in.Username),
 	})
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 	items := res.items
 	cursor := res.nextCursor
@@ -407,9 +429,11 @@ func (d *Deps) listPage(ctx context.Context, req ListRequest, in *ListInput, raw
 	for _, it := range items {
 		versions = append(versions, it.versions...)
 	}
-	listing, err := d.trainingDataListing(ctx, versions, listingRequest{host: req.Host, sqlHash: req.TrainingDataSQL, rules: req.Rules})
+	listing, err := d.trainingDataListing(ctx, versions, listingRequest{
+		host: req.Host, sqlHash: req.TrainingDataSQL, rules: req.Rules, omitOnDrift: d.driftOmits(req.Serving, req.HandBackOff),
+	})
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 	opts := shapeOptions{
 		level: level, downloadBase: origin, nsfwImagePassthrough: in.Nsfw && !req.RegionRestricted,
@@ -424,11 +448,11 @@ func (d *Deps) listPage(ctx context.Context, req ListRequest, in *ListInput, raw
 	for _, it := range items {
 		o, err := shapeModel(it, opts)
 		if err != nil {
-			return nil, "", err
+			return nil, "", false, err
 		}
 		shaped = append(shaped, o)
 	}
-	return shaped, cursor, nil
+	return shaped, cursor, listing.omitted(), nil
 }
 
 // hidePrivateModels is getModelsRaw's `!ids && !username && !user && !followed && !collectionId`

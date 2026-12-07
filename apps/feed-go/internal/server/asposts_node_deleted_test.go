@@ -64,10 +64,10 @@ func TestServeParityNeverReplaysTheGallery(t *testing.T) {
 func TestServeParitySeriesWithoutTheGallery(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := NewMetrics(reg)
-	// 5 replayed routes x 10 outcomes, less node_not_found on the 4 that are not
-	// remix-gallery-visibility.
-	if n := testutil.CollectAndCount(m.ServeParity); n != 5*10-4 {
-		t.Fatalf("feed_go_serve_parity_total has %d series, want 46", n)
+	// 5 replayed routes x 11 outcomes, less node_not_found on the 4 that are not
+	// remix-gallery-visibility and skipped_training_data_omitted on the 4 that are not the model list.
+	if n := testutil.CollectAndCount(m.ServeParity); n != 5*11-4-4 {
+		t.Fatalf("feed_go_serve_parity_total has %d series, want 47", n)
 	}
 	mfs, err := reg.Gather()
 	if err != nil {
@@ -92,8 +92,10 @@ func TestServeParitySeriesWithoutTheGallery(t *testing.T) {
 			}
 		}
 	}
-	if infinite != len(ServeParityOutcomes)-1 { // every outcome but node_not_found (remix-gallery-visibility's alone)
-		t.Fatalf("control: %d infinite serve-parity series, want %d", infinite, len(ServeParityOutcomes)-1)
+	// Every outcome but node_not_found (remix-gallery-visibility's alone) and skipped_training_data_omitted
+	// (the model list's alone).
+	if infinite != len(ServeParityOutcomes)-2 {
+		t.Fatalf("control: %d infinite serve-parity series, want %d", infinite, len(ServeParityOutcomes)-2)
 	}
 }
 

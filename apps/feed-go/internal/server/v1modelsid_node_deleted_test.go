@@ -80,10 +80,10 @@ func TestServeParityNeverReplaysTheModelID(t *testing.T) {
 func TestServeParitySeriesWithoutTheModelID(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := NewMetrics(reg)
-	// 5 replayed routes x 10 outcomes, less node_not_found on the 4 that are not
-	// remix-gallery-visibility.
-	if n := testutil.CollectAndCount(m.ServeParity); n != 5*10-4 {
-		t.Fatalf("feed_go_serve_parity_total has %d series, want 46", n)
+	// 5 replayed routes x 11 outcomes, less node_not_found on the 4 that are not
+	// remix-gallery-visibility and skipped_training_data_omitted on the 4 that are not the model list.
+	if n := testutil.CollectAndCount(m.ServeParity); n != 5*11-4-4 {
+		t.Fatalf("feed_go_serve_parity_total has %d series, want 47", n)
 	}
 	for _, o := range ServeParityOutcomes {
 		if _, found := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": EndpointV1ModelsID, "outcome": o}); found {

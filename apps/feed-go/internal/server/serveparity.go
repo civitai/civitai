@@ -87,17 +87,26 @@ const (
 	// name (feed_go_shadow_compare_total{source="serve-parity"}), never as upstream_status. Every other
 	// route's 404 stays upstream_status.
 	ParityNodeNotFound = "node_not_found"
+	// ParitySkippedTrainingDataOmitted: the answer left every Training Data file out on a rules drift
+	// (computed trainingDataOmitted, FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT). It differs from Node's
+	// by design while Node lists one of those files, so it is never replayed nor counted as a match or
+	// a mismatch. On the model list only (`[id]` is not replayed).
+	ParitySkippedTrainingDataOmitted = "skipped_training_data_omitted"
 )
 
 // ServeParityOutcomes is every outcome, seeded at 0 per ParityEndpoints.
 var ServeParityOutcomes = []string{ParityCompared, ParityDroppedQueue, ParitySkippedBulkhead, ParitySkippedCredential,
-	ParitySkippedClosing, ParityUpstreamError, ParityUpstreamStatus, ParityTimeout, ParityBadBody, ParityNodeNotFound}
+	ParitySkippedClosing, ParityUpstreamError, ParityUpstreamStatus, ParityTimeout, ParityBadBody, ParityNodeNotFound,
+	ParitySkippedTrainingDataOmitted}
 
 // parityOutcomeReachable reports whether a replay of endpoint can end in outcome: node_not_found on
-// remix-gallery-visibility only.
+// remix-gallery-visibility only, skipped_training_data_omitted on the model list only.
 func parityOutcomeReachable(endpoint, outcome string) bool {
-	if outcome == ParityNodeNotFound {
+	switch outcome {
+	case ParityNodeNotFound:
 		return endpoint == EndpointRemixVisibility
+	case ParitySkippedTrainingDataOmitted:
+		return endpoint == EndpointV1Models
 	}
 	return true
 }
@@ -282,6 +291,11 @@ func (s *Server) sampleParity(r *http.Request, endpoint string, c *computed, vie
 // sampledParity is sampleParity once the answer is drawn for the sample: the skips after the draw,
 // each counted, and the replay's copy.
 func (s *Server) sampledParity(r *http.Request, endpoint string, c *computed, viewer *viewerObs) *parityReplay {
+	// An answer without its Training Data files (a rules drift) is not Node's by design: never compared.
+	if c.trainingDataOmitted {
+		s.Metrics.ServeParity.WithLabelValues(endpoint, ParitySkippedTrainingDataOmitted).Inc()
+		return nil
+	}
 	// A credential Node treats as its own viewer (an API key, a `?token=`) is never replayed: the
 	// replay would present it again, and its answer can depend on the key's scopes. The images route's
 	// API-key answers, the list's answered keys and `[id]`'s `?token=` answers are the exceptions
