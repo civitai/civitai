@@ -432,14 +432,29 @@ describe('semantic article search: the query audit and the browsing level', () =
 
   it('judges a moderator without the moderator view (a scoped key) as anyone', async () => {
     h.includesInappropriate.mockReturnValue('minor');
-    const result = await searchSemanticArticles({
-      input: { query: 'guide', browsingLevel: 31, limit: 10 },
-      user: MOD,
-      asModerator: false,
-      candidateSource: ranking([10]),
-    });
+    // Each search gets its own query text: the candidate cache writes fire-and-forget, so another
+    // case's 'guide' block can land in this case's store and turn a request into a cache hit.
+    const search = (query: string, user: SessionUser) =>
+      searchSemanticArticles({
+        input: { query, browsingLevel: 31, limit: 10 },
+        user,
+        asModerator: false,
+        candidateSource: ranking([10]),
+      });
+    // The gate an ordinary signed-in viewer's requests carry: what "as anyone" means.
+    await search('viewer scope reference', VIEWER);
+    const anyone = sent.map((f) => f.gate);
+    expect(anyone).toHaveLength(2);
+    sent = [];
+
+    const result = await search('moderator scope check', MOD);
     expect(result.items.map((a) => a.id)).toEqual([10]);
-    expect(sent).toHaveLength(1);
+    // Word matches first (#11708), then by meaning: both asked, neither with the moderator view.
+    expect(sent.map((f) => f.allWords)).toEqual([
+      { key: 'search_text', text: 'moderator scope check' },
+      undefined,
+    ]);
+    expect(sent.map((f) => f.gate)).toEqual(anyone);
   });
 
   it('searches a minor query for a non-moderator instead of refusing it, and records it', async () => {
@@ -642,9 +657,8 @@ describe.each([
   afterEach(() => vi.unstubAllGlobals());
 
   it(`hydrates covers as a moderator: ${asModerator}`, async () => {
-    const { semanticArticleSearchRouter } = await import(
-      '~/server/routers/semantic-article-search.router'
-    );
+    const { semanticArticleSearchRouter } =
+      await import('~/server/routers/semantic-article-search.router');
     const caller = semanticArticleSearchRouter.createCaller({
       acceptableOrigin: true,
       user: { id: 501, isModerator: true, muted: false, onboarding: 0x1f },

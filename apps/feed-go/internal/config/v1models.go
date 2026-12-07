@@ -358,6 +358,12 @@ type V1Models struct {
 	// with Node's 404 too (the deleted handler's `items.length === 0`) instead of handed back
 	// (`v1-models-not-found`, detail `rows-dropped`). It reads nothing new.
 	IDAnswerRowsDropped bool
+	// TrainingDataDriftOmit is FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT (default off), on a
+	// hand-back-off route only (FEED_GO_HANDBACK_OFF, or a request carrying the no-hand-back header): a
+	// body with a Training Data candidate while the Node app's published Training Data rules are not
+	// exactly this build's is answered with every Training Data file left out instead of the
+	// `v1-models-training-data-drift` hand-back (the 503 there). It reads nothing new.
+	TrainingDataDriftOmit bool
 }
 
 // LoadV1Models reads the V1Models settings from the environment.
@@ -454,6 +460,8 @@ func LoadV1Models() V1Models {
 		IDAnswerLagFlagged: boolEnv("FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED", false),
 		// A dropped statement row's 404 (`rows-dropped`).
 		IDAnswerRowsDropped: boolEnv("FEED_GO_V1_MODELS_ID_ANSWER_ROWS_DROPPED", false),
+		// A Training Data rules drift on a hand-back-off route: every Training Data file left out.
+		TrainingDataDriftOmit: boolEnv("FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT", false),
 
 		PrototypeKeysFallBack: boolEnv("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK", false),
 	}

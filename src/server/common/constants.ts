@@ -14,7 +14,11 @@ import {
 } from '~/shared/utils/prisma/enums';
 import { ArticleSort, CollectionSort, ImageSort, PostSort } from './enums';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
+import {
+  fiboUsageTerms,
+  type BaseModel,
+  type LicenseTextPart,
+} from '~/shared/constants/basemodel.constants';
 
 export const lipsum = `
 Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.
@@ -330,7 +334,7 @@ export const constants = {
   mediaUpload: {
     maxOrchestratorImageFileSize: 60 * 1024 ** 2, // 16MB
     maxImageFileSize: 50 * 1024 ** 2, // 50MB
-    maxVideoFileSize: 750 * 1024 ** 2, // 750MB
+    maxVideoFileSize: 2047 * 1024 ** 2, // "2 GB", one MiB under 2 GiB so a byte count fits a 32-bit int
     maxVideoDimension: 3840,
     maxVideoDurationSeconds: 900,
   },
@@ -664,6 +668,7 @@ type LicenseDetails = {
   name: string;
   notice?: string;
   poweredBy?: string;
+  usageTerms?: LicenseTextPart[];
   // Set only when the licence obliges us to name the model in the product's own
   // UI, and holds the exact string it demands. Distinct from `poweredBy`, which
   // several licences use for a liability disclaimer rather than an attribution.
@@ -912,6 +917,7 @@ const baseLicenses: Record<string, LicenseDetails> = {
     url: 'https://civitai.com/content/licenses/fibo-2-platform-license',
     name: 'FIBO 2.0 Platform License',
     poweredBy: 'Powered by Bria AI',
+    usageTerms: fiboUsageTerms,
     requiresSameLicense: true,
   },
   'minimax music 3': {
@@ -1159,6 +1165,7 @@ export type DisplayedBaseModelLicense = {
   lines: LicenseLine[];
   notice?: string;
   poweredBy?: string;
+  usageTerms?: LicenseTextPart[];
 };
 
 export function getDisplayedBaseModelLicense(
@@ -1172,6 +1179,7 @@ export function getDisplayedBaseModelLicense(
       lines: [{ name: license.name, url: license.url }],
       notice: license.notice,
       poweredBy: license.poweredBy,
+      usageTerms: license.usageTerms,
     };
   }
 
@@ -1192,7 +1200,12 @@ export function getDisplayedBaseModelLicense(
       suffix: 'applies',
     });
 
-  return { lines, notice: agreement.notice, poweredBy: license?.poweredBy };
+  return {
+    lines,
+    notice: agreement.notice,
+    poweredBy: license?.poweredBy,
+    usageTerms: license?.usageTerms,
+  };
 }
 
 export type ModelFileType = (typeof constants.modelFileTypes)[number];

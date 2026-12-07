@@ -72,7 +72,7 @@ export async function fetchConnectSource(
   }
   try {
     const doFetch: ArchiveFetcher =
-      fetcher ?? (await import('~/server/utils/safe-fetch')).safeFetch;
+      fetcher ?? (await import('@civitai/shared/safe-fetch')).safeFetch;
     const res = await doFetch(target.url, {
       timeoutMs: CONNECT_SOURCE_DEADLINE_MS,
       deadlineMs: CONNECT_SOURCE_DEADLINE_MS,
