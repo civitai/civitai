@@ -1655,7 +1655,8 @@
               "content": "A curated block on top of /models, like the Music landing, with today's feed below as All models. Rebuilt from Justin's approved mockups (HQ page models-landing-cut3a) in the Civitai theme. Plan: HQ page models-landing-cut-3a-plan. Task: models_page_landing_kce3.",
               "lineHeight": 1.5,
               "fontFamily": "$font-body",
-              "fontSize": 18
+              "fontSize": 18,
+              "fontWeight": "normal"
             },
             {
               "type": "text",
@@ -1677,10 +1678,11 @@
               "fill": "#C1C2C5",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "• Featured (untitled): desktop one big square over two rows + six small squares, all square so one cover crop serves both sizes. Big tile: New launch pill, type chip, title, hook, Open in generator / View model. Phone: square hero + strip of all 7 thumbnails; tap swaps the hero, no auto-advance.\n• Shelves: Hot (12), For you (6, signed in only, hidden under 4), Recently viewed (up to 12, this browser). One row each, no View all.\n• All models: today's feed with category chips. Feed controls (Everyone, sort, Filters, settings gear) stay where prod puts them: right of the tabs on desktop, in a row under the tabs on phones (SubNav2). Moving them is open call 1, and would apply to every feed, not just this page.\n• Search on: everything above All models is hidden (04).\n• Light and dark for every landing screen (02, 03).",
+              "content": "• Featured (untitled): desktop one big square over two rows + six small squares, all square so one cover crop serves both sizes. Big tile: New launch pill, type chip, title, hook, Open in generator / View model. Phone: square hero + strip of all 7 thumbnails; tap swaps the hero; auto-advances every 6 s, stops for good once the user taps, touches or focuses the hero, and never runs under reduced motion. Hidden when nothing is live.\n• Shelves: Hot (12), For you (6, signed in only, hidden under 4), Recently viewed (up to 12, this browser). One row each, no View all.\n• All models: today's feed with category chips. Feed controls (Everyone, sort, Filters, settings gear) stay where prod puts them: right of the tabs on desktop, in a row under the tabs on phones (SubNav2). Moving them is open call 1, and would apply to every feed, not just this page.\n• Search on: everything above All models is hidden (04).\n• Light and dark for every landing screen (02, 03).",
               "lineHeight": 1.5,
               "fontFamily": "$font-body",
-              "fontSize": 16
+              "fontSize": 16,
+              "fontWeight": "normal"
             },
             {
               "type": "text",
@@ -1705,7 +1707,8 @@
               "content": "1. Sort / filters always visible vs only when All models is in view.  2. For you size 6 vs 12; signed-out hide.  3. Share the music Rising grid (recommend no).  4. Featured PG-only for everyone (recommended) vs viewer level.  5. LandingFeature table + moderator editor (recommended) vs Announcement type.  6. Paid auction winners in Featured (recommend no).  7. Who approves a slot.  8. Repeats between For you / Hot and All models.",
               "lineHeight": 1.5,
               "fontFamily": "$font-body",
-              "fontSize": 16
+              "fontSize": 16,
+              "fontWeight": "normal"
             },
             {
               "type": "text",
@@ -1730,7 +1733,8 @@
               "content": "Cover images in 98 are AI placeholders, not real models.",
               "lineHeight": 1.5,
               "fontFamily": "$font-body",
-              "fontSize": 14
+              "fontSize": 14,
+              "fontWeight": "normal"
             }
           ]
         },
@@ -14769,5 +14773,6 @@
         }
       ]
     }
-  }
+  },
+  "fileToken": "29ebc864-2e4d-43cd-96ac-169ba615233e"
 }
