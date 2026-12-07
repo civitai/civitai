@@ -23,15 +23,17 @@ type Answer struct {
 	// NotFound: the `[id]` body is the not-found answer, which Node sends with a 404.
 	NotFound bool
 	// Absent: a NotFound answer the public route may write as Node's 404 (Config.AnswerNotFound): the
-	// request is a public one (DetailRequest.Serving), the model statement returned no row, and the
-	// model's lag flag read clean (absentWhy). Every other NotFound answer (a statement row that
-	// getModelsWithVersions then dropped, a set or unreadable lag flag, the switch off, a shadow
-	// sample) leaves it false, and the public route falls back.
+	// request is a public one (DetailRequest.Serving) and either the model statement returned no row
+	// and the model's lag flag read clean (absentWhy), or the statement returned a row that
+	// getModelsWithVersions then dropped with Config.IDAnswerRowsDropped on. Every other NotFound
+	// answer (a dropped row with that switch off, a set or unreadable lag flag, the switch off, a
+	// shadow sample) leaves it false, and the public route falls back.
 	Absent bool
 	// NotFoundWhy is why a NotFound answer is not Absent, a fixed word logged as the
 	// `v1-models-not-found` hand-back's detail: `rows-dropped` (the statement returned a row the
-	// transform dropped), `lag-flagged` / `lag-unread` (the model's lag flag set, or not read),
-	// `not-serving` (a shadow sample, or the switch off). "" for an Absent answer.
+	// transform dropped, Config.IDAnswerRowsDropped off), `lag-flagged` / `lag-unread` (the model's
+	// lag flag set, or not read), `not-serving` (a shadow sample, or the switch off). "" for an
+	// Absent answer.
 	NotFoundWhy string
 	// OwnUsername: a list answer for a viewer whose `username` filter is their own
 	// (Config.ServeOwnUsername), the addons' excluded tags left out (counted by the server).
@@ -94,6 +96,11 @@ func ServeDetail(ctx context.Context, d *Deps, req DetailRequest) (*Answer, erro
 		switch {
 		case !req.Serving || !d.Config.AnswerNotFound:
 			ans.NotFoundWhy = "not-serving"
+		case res.statementRows != 0 && d.Config.IDAnswerRowsDropped:
+			// The deleted handler's `items.length === 0` 404 covers a dropped row as well: the drop
+			// (no model data, no version isCardVisibleVersion keeps) is decided by the same caches
+			// Node read, a data-cache miss gated by the model's lag flag as Node's lookup is.
+			ans.Absent = true
 		case res.statementRows != 0:
 			ans.NotFoundWhy = "rows-dropped"
 		default:

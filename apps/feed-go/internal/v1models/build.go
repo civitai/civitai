@@ -105,6 +105,14 @@ type Config struct {
 	// (`v1-models-not-found`, detail `lag-flagged`). Node's statement reads the replica without
 	// consulting the flag, so it answers that 404 from the same lagging replica.
 	IDAnswerLagFlagged bool
+	// IDAnswerRowsDropped is FEED_GO_V1_MODELS_ID_ANSWER_ROWS_DROPPED (default off; with
+	// AnswerNotFound): a public `[id]` request whose model statement returns a row that
+	// getModelsWithVersions then drops (no model data, no Published version left after the version
+	// filter) is answered with Node's 404 (Answer.Absent) instead of handed back
+	// (`v1-models-not-found`, detail `rows-dropped`). The deleted Node handler answered every empty
+	// getModelsWithVersions with that 404, dropped rows included (golden
+	// detail-not-found-no-published-version).
+	IDAnswerRowsDropped bool
 	// ServeAllowCommercialUse is FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE (default off): a list
 	// request with `allowCommercialUse` is computed (getModelsRaw's `m."allowCommercialUse" && ARRAY[…]`
 	// clause) instead of falling back (`v1-models-allowCommercialUse`) on a
