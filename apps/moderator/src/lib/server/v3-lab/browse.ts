@@ -12,7 +12,7 @@ import {
 } from '$lib/v3-lab';
 import type { RoleUser } from '../access';
 import { csamRefused } from './csam-refusal';
-import { V3_TABLE } from './head';
+import { V3_TABLE, loadLabHeads } from './head';
 
 type Query = { query: string; query_params: Record<string, unknown> };
 type Scoped = Pick<Browse, 'days' | 'surface'> & { ref: string };
@@ -24,6 +24,15 @@ async function run({ query, query_params }: Query): Promise<Record<string, unkno
 
 const WINDOW = `subjectType = 'image' AND startsWith(question, 'v3.')
   AND createdAt > now() - toIntervalDay({days:UInt32})`;
+
+/**
+ * 🔴 Whether a head's predictions may be browsed: only a head configured here, and never one in the
+ * `minor` role, whose readings `scoreHeads` withholds too. `ref` is `<head>@<sha>[/<surface>]`.
+ */
+const browsable = (ref: string) => {
+  const name = ref.split('@')[0];
+  return loadLabHeads().some((h) => h.name === name && h.flag?.role !== 'minor');
+};
 
 /**
  * Image predictions of one head, one row per (image, question). FINAL because the sweep and a
@@ -48,7 +57,7 @@ export async function getBrowseOptions(
       FROM ${V3_TABLE} WHERE ${WINDOW} GROUP BY sourceRef ORDER BY newest DESC`,
     query_params: { days: filters.days },
   });
-  const refs = rows.map((r) => String(r.ref));
+  const refs = rows.map((r) => String(r.ref)).filter(browsable);
   const ref = refs.includes(filters.ref) ? filters.ref : refs[0] ?? null;
   const surfaces = (rows.find((r) => r.ref === ref)?.surfaces ?? []) as string[];
   const surface = surfaces.includes(filters.surface) ? filters.surface : '';
@@ -57,6 +66,7 @@ export async function getBrowseOptions(
 
 // ClickHouse's JSON format quotes 64-bit integers, so counts arrive as strings.
 export async function getDaily(filters: Scoped): Promise<DailyRow[]> {
+  if (!browsable(filters.ref)) return [];
   const { from, params } = scoped(filters);
   const rows = await run({
     query: `SELECT toString(toDate(createdAt, 'UTC')) AS day,
@@ -75,6 +85,7 @@ export async function getDaily(filters: Scoped): Promise<DailyRow[]> {
 }
 
 export async function getAgreement(filters: Scoped): Promise<AgreementCell[]> {
+  if (!browsable(filters.ref)) return [];
   const { from, params } = scoped(filters);
   const rows = await run({
     query: `SELECT v1Value AS v1, value AS v3, count() AS count
@@ -99,7 +110,7 @@ export async function getDisagreements(
   user: RoleUser,
   filters: Scoped & Pick<Browse, 'page'>
 ): Promise<DisagreementPage> {
-  if (!filters.ref) return EMPTY_DISAGREEMENTS;
+  if (!filters.ref || !browsable(filters.ref)) return EMPTY_DISAGREEMENTS;
   const { from, params } = scoped(filters);
   const skip = (filters.page - 1) * PAGE_SIZE;
   const shown: DisagreementRow[] = [];

@@ -143,7 +143,9 @@ const src = (id: number | string) =>
 const run = (ids: (number | string)[], user = USER) => runLab(user, ids.map(src));
 const hold = (...ids: number[]) =>
   mainPg.exec(`UPDATE "Image" SET "needsReview" = 'csam' WHERE id IN (${ids.join(',')})`);
-const { getDisagreements } = await import('../v3-lab/browse');
+const { getAgreement, getBrowseOptions, getDaily, getDisagreements } = await import(
+  '../v3-lab/browse'
+);
 const labPage = await import('../../../routes/images/v3-lab/+page.server');
 const labList = await import('../../../routes/images/v3-lab/list/+server');
 
@@ -755,7 +757,9 @@ describe('parseSources', () => {
     'https://a.civit.ai/x.png',
     'https://civitaic.com/x.png',
   ])('refuses %s', (raw) =>
-    expect(parseSources(raw, 10)).toEqual(expect.stringContaining('Not a Civitai image link'))
+    expect(parseSources(raw, 10)).toEqual(
+      expect.stringContaining('Not an image link or an image id')
+    )
   );
 });
 
@@ -770,6 +774,27 @@ describe('getDisagreements', () => {
     createdAt: '2026-12-03 10:00:00.000',
   });
   const filters = { days: 14, ref: `rating@${SHA}`, surface: '', page: 1 };
+
+  // 🔴 The minor head's readings are withheld in the run view, so browse must not show them either.
+  it('browses only configured heads, never one in the minor role', async () => {
+    const MINOR = { ...RATING, name: 'age', flag: { role: 'minor', classes: ['a'] } };
+    process.env.V3_LAB_HEADS_JSON = JSON.stringify([RATING, MINOR]);
+    h.producerRefs = [
+      { ref: `age@${SHA}`, surfaces: ['uploads'] },
+      { ref: 'other@000000000000', surfaces: ['uploads'] },
+      { ref: `rating@${SHA}`, surfaces: ['uploads'] },
+    ] as never;
+    expect((await getBrowseOptions({ days: 14, ref: '', surface: '' })).refs).toEqual([
+      `rating@${SHA}`,
+    ]);
+    h.listRows = [row('1')];
+    for (const ref of [`age@${SHA}`, 'other@000000000000']) {
+      expect((await getDisagreements(USER, { ...filters, ref })).rows).toEqual([]);
+      expect(await getDaily({ ...filters, ref })).toEqual([]);
+      expect(await getAgreement({ ...filters, ref })).toEqual([]);
+    }
+    expect((await getDisagreements(USER, filters)).rows.map((r) => r.imageId)).toEqual([1]);
+  });
 
   // 🔴 A hold can land after a row is written and before the sweep deletes it: the list must not
   // show that image, whatever ClickHouse still holds.

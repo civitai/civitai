@@ -54,8 +54,7 @@ export function parseSources(raw: string, max: number): LabSource[] | string {
         // falls through to the error below
       }
     }
-    if (!source)
-      return `Not a Civitai image link, an image id or an https image link: ${token.slice(0, 80)}`;
+    if (!source) return `Not an image link or an image id: ${token.slice(0, 80)}`;
     out.set(sourceLabel(source), source);
   }
   if (!out.size) return 'Paste at least one image.';
