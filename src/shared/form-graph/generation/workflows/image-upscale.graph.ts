@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { DEFAULT_UPSCALER } from '~/shared/constants/basemodel.constants';
+import {
+  DEFAULT_UPSCALER_AIR,
+  RELAYVSR_MAX_SOURCE_PIXELS,
+  RELAYVSR_UPSCALER,
+  RELAYVSR_UPSCALER_MODEL,
+} from '~/shared/constants/basemodel.constants';
 import { defineGraph } from 'form-graph';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { imagesDef, resourceSchema, resourceInputSchema, type ResourceData } from '../defs';
@@ -81,6 +86,15 @@ function computeUpscaleDimensions(
   };
 }
 
+export function exceedsRelayVsrSource(image: { width?: number; height?: number }): boolean {
+  return !!image.width && !!image.height && image.width * image.height > RELAYVSR_MAX_SOURCE_PIXELS;
+}
+
+/** The imageUpscaler model for a RelayVSR upscale of this source: Remacri past RelayVSR's limit. */
+export function relayVsrStepModel(source: { width?: number; height?: number }): string {
+  return exceedsRelayVsrSource(source) ? DEFAULT_UPSCALER_AIR : RELAYVSR_UPSCALER_MODEL;
+}
+
 function isMultiplierValid(sourceWidth: number, sourceHeight: number, multiplier: number): boolean {
   const target = Math.max(sourceWidth, sourceHeight) * multiplier;
   const dims = computeUpscaleDimensions(sourceWidth, sourceHeight, target);
@@ -114,7 +128,7 @@ const upscaleSelectionInput = upscaleSelectionSchema.optional();
 const UPSCALER = {
   input: resourceInputSchema.optional(),
   output: resourceSchema,
-  default: { id: DEFAULT_UPSCALER.versionId, model: { type: 'Upscaler' } } as ResourceData,
+  default: { id: RELAYVSR_UPSCALER.versionId, model: { type: 'Upscaler' } } as ResourceData,
   meta: (value: ResourceData | undefined) => ({
     // The workflow can't run without one, so the form offers no remove.
     required: true,
@@ -248,12 +262,13 @@ export const imageUpscale = defineGraph<GenerationCtx>()
       }
     );
   })
-  .computed('annotations', ({ images, upscaleSelection }): (ImageAnnotation | null)[] => {
+  .computed('annotations', ({ images, upscaleSelection, upscaler }): (ImageAnnotation | null)[] => {
     const batch = images ?? [];
     const selection = upscaleSelection;
     if (!selection || batch.length === 0) return [];
+    const isRelayVsr = upscaler?.id === RELAYVSR_UPSCALER.versionId;
 
-    return batch.map((image) => {
+    const annotate = (image: { width?: number; height?: number }): ImageAnnotation => {
       if (!image.width || !image.height) {
         return { label: 'No dims', color: 'red' as const, tooltip: 'Missing dimensions' };
       }
@@ -294,5 +309,22 @@ export const imageUpscale = defineGraph<GenerationCtx>()
         };
       }
       return { label: `x${effective}`, color: 'green' as const };
+    };
+
+    return batch.map((image) => {
+      const annotation = annotate(image);
+      if (!isRelayVsr || !exceedsRelayVsrSource(image) || annotation.color === 'red') {
+        return annotation;
+      }
+      return {
+        label: annotation.label,
+        color: 'yellow' as const,
+        tooltip: [
+          annotation.tooltip,
+          'Over 2048x2048 pixels, too large for RelayVSR: upscaled with Remacri',
+        ]
+          .filter(Boolean)
+          .join('. '),
+      };
     });
   });

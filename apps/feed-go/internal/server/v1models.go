@@ -130,7 +130,8 @@ func v1ModelsAnswer(ans *v1models.Answer) (*computed, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &computed{payload: buf.Bytes(), buf: buf, trivial: ans.Trivial, notFound: ans.NotFound, absent: ans.NotFound && ans.Absent, notFoundWhy: ans.NotFoundWhy}, nil
+	return &computed{payload: buf.Bytes(), buf: buf, trivial: ans.Trivial, notFound: ans.NotFound, absent: ans.NotFound && ans.Absent, notFoundWhy: ans.NotFoundWhy,
+		trainingDataOmitted: ans.TrainingDataOmitted}, nil
 }
 
 // sampledRequest reports whether r was rebuilt from a Node sample (withSampled): `[id]` then reads the
@@ -199,7 +200,7 @@ func (s *Server) computeV1Models(ctx context.Context, r *http.Request) (*compute
 		Query: r.URL.RawQuery, Path: r.URL.Path, Host: host, RegionRestricted: s.regionRestricted(r),
 		RedHost:         s.Hosts.BoardColorOf(r.Host, s.HostPrimaries) == "red",
 		TrainingDataSQL: sqlHash, Rules: rules, Serving: !sampledRequest(r), Viewer: viewer,
-		OwnList: listOwnList(ctx),
+		OwnList: listOwnList(ctx), HandBackOff: s.handBackOff(r, EndpointV1Models),
 	})
 	s.countOwnUsername(ans, err)
 	if err != nil {
@@ -264,7 +265,7 @@ func (s *Server) computeV1ModelsID(ctx context.Context, r *http.Request) (*compu
 	sqlHash, rules := s.trainingDataVouch(r)
 	ans, err := v1models.ServeDetail(ctx, s.V1Models.Deps, v1models.DetailRequest{
 		ID: id, RegionRestricted: s.regionRestricted(r), Serving: !sampledRequest(r), Host: host,
-		TrainingDataSQL: sqlHash, Rules: rules,
+		TrainingDataSQL: sqlHash, Rules: rules, HandBackOff: s.handBackOff(r, EndpointV1ModelsID),
 	})
 	if err != nil {
 		return nil, err

@@ -3,7 +3,6 @@ import { chunk } from 'lodash-es';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { eventInGoodStandingSql } from '~/server/events/player-eligibility';
 import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
-import { leaderboardExcludedSql } from '~/server/jobs/leaderboard-board-query';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { cosmeticCache } from '~/server/redis/caches';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
@@ -190,7 +189,7 @@ export const boardRowsSql = (keptOff: number[], preview: boolean) => Prisma.sql`
     AND p.id <> ALL(${keptOff}::int[])
   JOIN "User" u ON u.id = p."placerId"
   WHERE t.event = ${EVENT} AND t."imageId" IS NOT NULL AND t.status <> 'failed'
-    AND ${treeFarmPlayerSql()} AND NOT ${Prisma.raw(leaderboardExcludedSql())}
+    AND ${treeFarmPlayerSql()}
   GROUP BY p."placerId"
 `;
 
@@ -234,7 +233,7 @@ export const ownedRowsSql = (shown: number[]) => Prisma.sql`
   FROM "UserCosmetic" uc
   JOIN "User" u ON u.id = uc."userId"
   WHERE uc."cosmeticId" = ANY(${shown}::int[]) AND ${rosterOptedIn()}
-    AND ${treeFarmPlayerSql()} AND NOT ${Prisma.raw(leaderboardExcludedSql())}
+    AND ${treeFarmPlayerSql()}
   GROUP BY uc."userId"
 `;
 
