@@ -156,8 +156,6 @@ const skipEdgeCacheForModerators = middleware(({ ctx, next }) => {
   return next({ ctx: { ...ctx, cache: { ...ctx.cache, skip: true } } });
 });
 
-// The payment-configuration grant opens the staff menu on another user's profile; acting on another
-// account still needs a moderator.
 const ENABLE_TIPALTI_MESSAGE = 'Only a moderator can enable Tipalti.';
 const OTHER_USER_PAYMENTS_MESSAGE = "You can't manage another user's payment settings.";
 const assertOwnOrModerator = (user: { id: number; isModerator?: boolean | null }, id: number) => {

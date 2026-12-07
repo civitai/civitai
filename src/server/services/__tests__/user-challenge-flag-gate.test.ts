@@ -208,6 +208,11 @@ describe('contest entry fee while impersonating', () => {
     expect(mockChargeEntryFees).toHaveBeenCalledWith(
       expect.objectContaining({ userId: USER_ID, imageIds: [IMAGE_ID], entryFee: 50 })
     );
+    // The charge's filter is the refusal's minus `entryFee > 0`; see the refusal test above.
+    expect(mockChallengeFindFirst).toHaveBeenCalledWith({
+      where: { collectionId: COLLECTION_ID, source: 'User', status: 'Active' },
+      select: { id: true, entryFee: true, buzzType: true },
+    });
   });
 
   it('lets a free user-challenge entry through while impersonating', async () => {
