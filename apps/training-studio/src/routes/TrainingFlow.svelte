@@ -97,11 +97,14 @@
   let labelMode = $state<LabelType>('tag');
   // Auto-label behavior, owned here like labelMode/trigger so it survives Back/Continue:
   // 'auto' labels each upload batch as it settles (the historical behavior); 'manual' waits for the
-  // explicit Auto-label button. `excludeTags` are never applied by auto-label results (tag mode).
+  // explicit Auto-label button. `excludeTags` are never applied by auto-label results (tag mode);
+  // `maxTags` caps the tagger's tags per image and `prependTags` lead every tag-mode result.
   let autoLabel = $state<'auto' | 'manual'>('auto');
   let excludeTags = $state<string[]>([...JUNK_TAGS]);
   let excludeCharacter = $state(true);
   let excludeSource = $state(true);
+  let prependTags = $state<string[]>([]);
+  let maxTags = $state<number | null>(null);
   // Review-step fields (the name is also asked on Select), owned here for the same reason. Name and
   // prompts remember what they were seeded from: while unedited they follow a changed trigger /
   // dataset, once edited they're kept. Empty
@@ -194,6 +197,8 @@
         excludeTags,
         excludeCharacter,
         excludeSource,
+        prependTags,
+        maxTags,
         reviewName,
         samplePrompts,
         runParams,
@@ -233,6 +238,8 @@
     excludeTags = s.excludeTags;
     excludeCharacter = s.excludeCharacter;
     excludeSource = s.excludeSource;
+    prependTags = s.prependTags ?? [];
+    maxTags = s.maxTags ?? null;
     reviewName = s.reviewName;
     reviewNameSeed = s.reviewNameSeed;
     samplePrompts = s.samplePrompts;
@@ -701,6 +708,8 @@
       bind:excludeTags
       bind:excludeCharacter
       bind:excludeSource
+      bind:prependTags
+      bind:maxTags
       onContinue={enterReview}
       onBack={() => {
         leaveData();
