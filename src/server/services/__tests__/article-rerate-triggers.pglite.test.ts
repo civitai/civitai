@@ -157,7 +157,9 @@ describe("a kept delete's hide", () => {
 
     expect((await hide()).hidden.map((row) => row.id)).toEqual([IMAGE]);
 
-    const { rows } = await pg.query(`SELECT "nsfwLevel", metadata FROM "Image" WHERE id = ${IMAGE}`);
+    const { rows } = await pg.query(
+      `SELECT "nsfwLevel", metadata FROM "Image" WHERE id = ${IMAGE}`
+    );
     expect(rows).toEqual([{ nsfwLevel: 32, metadata: { keptHide: expect.any(String) } }]);
     expect(await queued()).toEqual([]);
   });
@@ -167,7 +169,9 @@ describe("a kept delete's hide", () => {
     await hide();
 
     // A later block write names nsfwLevel and drops the marker, the level staying Blocked.
-    await pg.exec(`UPDATE "Image" SET "nsfwLevel" = 32, "blockedFor" = 'moderated' WHERE id = ${IMAGE}`);
+    await pg.exec(
+      `UPDATE "Image" SET "nsfwLevel" = 32, "blockedFor" = 'moderated' WHERE id = ${IMAGE}`
+    );
 
     expect(await queued()).toEqual([]);
   });

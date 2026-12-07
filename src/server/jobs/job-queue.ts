@@ -126,8 +126,10 @@ export async function rerateQueuedArticles() {
       logToAxiom({
         type: 'error',
         name: 'article-rerate-overflow',
-        depth: await dbRead.jobQueue.count({ where: { type } }),
-        cap: ARTICLE_RERATE_BATCH_SIZE,
+        payload: {
+          depth: await dbRead.jobQueue.count({ where: { type } }),
+          cap: ARTICLE_RERATE_BATCH_SIZE,
+        },
       });
 
     const done: typeof queue = [];
@@ -141,7 +143,12 @@ export async function rerateQueuedArticles() {
           (result.before.nsfwLevel !== result.after.nsfwLevel ||
             result.before.ingestion !== result.after.ingestion)
         )
-          logToAxiom({ type: 'info', name: 'article-rerate', articleId: row.entityId, ...result });
+          logToAxiom({
+            type: 'info',
+            name: 'article-rerate',
+            articleId: row.entityId,
+            payload: { before: result.before, after: result.after },
+          });
         done.push(row);
       } catch (e) {
         if (isPrismaLockTimeout(e)) {
