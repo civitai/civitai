@@ -7013,7 +7013,12 @@ It writes nothing. No shadow: parity is pinned by fixtures the running Node serv
 
 Router `placement.getRemixGalleryVisibility` (`publicProcedure`, input `{ imageId, browsingLevel }`,
 the level defaulting to every level), after `applyDomainFeature` and `viewerBrowsingLevel` as for the
-cards (§22.1). `getRemixGalleryVisibility` (`remix-gallery.service.ts`) runs, concurrently:
+cards (§22.1). First the host check, `assertImageMediaVisible` (`image-media-visibility.ts`, #11820):
+the image page's rule on the host (`assertImageVisibleToViewer`: one statement on the replica, then the
+owner's block on the viewer from the cached blocked-by list) and the media rule
+(`viewerCanSeeImageMedia`: no block marker, and a rating within the request's domain cap, or a
+post-collection the viewer manages). A host it refuses answers `NOT_FOUND` before anything else is read.
+Then `getRemixGalleryVisibility` (`remix-gallery.service.ts`) runs, concurrently:
 
 1. `resolvePlacementSpaceFor` (`placement-space.service.ts`): the host image's owner, post and username
    from the **primary**; the space rows at the image, post and owner levels from the primary; the
@@ -7035,7 +7040,14 @@ showable host; `acceptedMaxLevel` only to the owner.
 Served (`internal/remixgallery`, `computeRemixVisibility`): an unbatched GET with
 `{ imageId, browsingLevel? }` (integers), from a signed-out caller or a signed-in session that is not a
 moderator, an API key's user, a banned session or the host's owner, and has no pending submission to the
-host. The statements are Node's text with Node's arguments, each on Node's pool: the target, space and
+host, on a host this port shows the router's host check admits. That check runs first, as in Node: the
+visibility statement (Node's text for a viewer whose `music` flag is off, whatever the viewer's flag, so
+any row it returns is one Node's returns too) and the viewer's blocked-by list (the same hash
+`internal/modelfeed` reads), then the owner, block and cap rules; only a host it admits reaches the
+service reads. Every host it cannot show is admitted is handed back, and Node answers it (its
+`NOT_FOUND`, or the gallery for the shapes not modelled: a song the viewer's flag shows, a capped host in
+a post-collection the viewer manages). The statements are Node's text with Node's arguments, each on
+Node's pool: the target, space and
 subscription reads on the primary (`DATABASE_URL`, the pool `FEED_GO_CACHE_WRITEBACK`'s primary lookups
 use, opened when this switch is on), the rest on the replica. The reserved count is read only where it is
 shown; Node reads it for every caller whenever the space has free slots.
@@ -7047,7 +7059,9 @@ shown; Node reads it for every caller whenever the space has free slots.
 | `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | as §22.2; also an id past int4 (Node's primary read fails on it) |
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
 | `remix-gallery-moderator`, `remix-gallery-api-key`, `remix-gallery-banned` | viewers this port does not answer yet |
-| `remix-visibility-owner` | the host's owner: the pending count and accepted ceiling are not modelled |
+| `remix-visibility-host-not-visible` | the router's host check, as far as this port shows it: no row from the visibility statement (unpublished, unscanned, held, Private to another user, blocked, owner-only, a song, ...), the host's owner blocked the viewer, a block marker, or a rating outside the request's domain cap (PG signed out, PG/PG-13 signed in on green, PG for a request with no Host) |
+| `remix-visibility-prefs-miss`, `remix-visibility-prefs-unread` | a signed-in viewer's blocked-by list is not cached (Node reads the database and fills it), or could not be read |
+| `remix-visibility-owner` | the host's owner (known from the host check's row): the pending count and accepted ceiling are not modelled |
 | `remix-visibility-viewer-pending` | a viewer with a pending submission to the host: the rows (dates, queue images) are not modelled |
 | `remix-visibility-no-image` | a host the primary does not hold (Node refuses it) |
 | `remix-visibility-product-metadata` | an owner subscription whose product metadata this port cannot say the schema accepts (Node's parse throws on a refusal) |
@@ -7067,9 +7081,12 @@ client's Go transport or the ingress routes the procedure here; nothing in this 
 `testdata/golden/remix-visibility/` (written by `gen-remix-visibility.mjs`) holds per fixture the rows
 each pool returns, the hosts cache entry, the statements Node sends (text, arguments and pool) and Node's
 answer as superjson and devalue bytes. The statements and the value are transcriptions;
-`src/server/services/__tests__/remix-gallery-visibility.feed-go-golden.test.ts` runs the real service
-over the same rows and requires the same statements, pools and bytes; `TestRemixVisibilityGolden`
-requires the same of this route, the reserved counts Node reads and shows to nobody excepted.
+`src/server/services/__tests__/remix-gallery-visibility.feed-go-golden.test.ts` calls the real procedure
+through a placement-router caller (the middleware, the host check and the service) over the same rows
+and blocked-by lists, and requires the same statements, pools and bytes, or the `NOT_FOUND` it throws;
+`TestRemixVisibilityGolden` requires the same of this route, the reserved counts Node reads and shows to
+nobody excepted, and for the fixtures Node answers otherwise (a refused host, the owner, a moderator) the
+fixture's hand-back reason after the statements this route sends for it.
 
 Known divergences, each accepted:
 

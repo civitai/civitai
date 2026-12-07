@@ -79,11 +79,10 @@ func TestRemixVisibilityViewerHandBacks(t *testing.T) {
 	}
 }
 
-// The host's owner is handed back as soon as the target is read; a viewer with a pending submission to
-// this host once the pending read finds one; a host the primary does not hold, at the target read; an
-// answer the owner's (unread) subscription tier would change, before the pending read.
+// The host's owner is handed back as soon as the host check reads the host; a viewer with a pending
+// submission to this host once the pending read finds one; a host the primary does not hold, at the target
+// read; an answer the owner's (unread) subscription tier would change, before the pending read.
 func TestRemixVisibilityStateHandBacks(t *testing.T) {
-	owner := 620 // signed-in-blue-configured's target owner
 	for _, c := range []struct {
 		name    string
 		viewer  int
@@ -91,7 +90,8 @@ func TestRemixVisibilityStateHandBacks(t *testing.T) {
 		reason  string
 		pending int // how many times the pending read ran
 	}{
-		{"owner", owner, func(*visibilityFixture) {}, "remix-visibility-owner", 0},
+		// signed-in-owner-viewer is signed-in-blue-configured asked by its owner (620).
+		{"owner", 620, func(*visibilityFixture) {}, "remix-visibility-owner", 0},
 		{"viewer pending", 1201, func(fx *visibilityFixture) {
 			setRows(fx, "pending", []map[string]any{{"id": 1, "amount": 100, "free": false, "data": map[string]any{"imageId": 9}, "createdAt": "2026-12-01T00:00:00.000Z", "expiresAt": "2026-12-03T00:00:00.000Z"}})
 		}, "remix-visibility-viewer-pending", 1},
@@ -102,7 +102,11 @@ func TestRemixVisibilityStateHandBacks(t *testing.T) {
 			setRows(fx, "spaces", []map[string]any{{"entityType": "image", "mode": "review", "price": 900, "freeSlots": nil, "settings": map[string]any{}}})
 		}, "remix-visibility-tier", 0},
 	} {
-		fx := visibilityFixtureNamed(t, "signed-in-blue-configured")
+		fixture := "signed-in-blue-configured"
+		if c.name == "owner" {
+			fixture = "signed-in-owner-viewer"
+		}
+		fx := visibilityFixtureNamed(t, fixture)
 		c.mutate(&fx)
 		s, _, _, db := visibilityServer(t, prometheus.NewRegistry(), fx)
 		r := visibilityRequest(fx.Request.Host, fx.Request.Input, &c.viewer, nil)
