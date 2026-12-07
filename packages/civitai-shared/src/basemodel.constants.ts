@@ -108,12 +108,16 @@ export type SupportOverride = {
 // Other Types (unchanged from v1)
 // -----------------------------------------------------------------------------
 
+/** A sentence with links in it: plain text, or text that links to `href`. */
+export type LicenseTextPart = string | { text: string; href: string };
+
 export type LicenseRecord = {
   id: number;
   name: string;
   url?: string;
   notice?: string;
   poweredBy?: string;
+  usageTerms?: LicenseTextPart[];
   // Set only when the licence obliges us to name the model in the product's own
   // UI, and holds the exact string it demands. Distinct from `poweredBy`, which
   // several licences use for a liability disclaimer rather than an attribution.
@@ -2546,6 +2550,15 @@ export const supportOverrides: SupportOverride[] = [
 // Licenses (unchanged from v1)
 // =============================================================================
 
+// Relative hrefs so each domain links its own ToS; `#tos-bria-fibo` is added by rehypeTosSectionIds, not the file.
+export const fiboUsageTerms: LicenseTextPart[] = [
+  'Using FIBO 2.0 means you agree to the ',
+  { text: 'FIBO 2.0 Platform License', href: '/content/licenses/fibo-2-platform-license' },
+  ' and ',
+  { text: 'Section 8.10 of our Terms', href: '/content/tos#tos-bria-fibo' },
+  '.',
+];
+
 export const licenses: LicenseRecord[] = [
   {
     id: 1,
@@ -2947,6 +2960,7 @@ export const licenses: LicenseRecord[] = [
     name: 'FIBO 2.0 Platform License',
     url: 'https://civitai.com/content/licenses/fibo-2-platform-license',
     poweredBy: 'Powered by Bria AI',
+    usageTerms: fiboUsageTerms,
     requiresSameLicense: true,
   },
 ];
