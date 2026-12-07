@@ -1,6 +1,7 @@
 import { sql } from 'kysely';
 import { logToAxiom } from '../axiom';
 import { takePage } from '../keyset-page';
+import { NO_STORE } from '../request-meta';
 import { casesDb, type CasesDb } from './cases.db';
 import { caseDataBlocked, casesStoreMessage } from './cases.service';
 import { createIntakeRateLimit, IntakeRateLimitedError } from './intake-rate-limit';
@@ -79,8 +80,6 @@ export async function caseByRef(ref: string, db: CasesDb = casesDb()) {
     ORDER BY tv.id`.execute(db);
   return { ...rows[0], targets };
 }
-
-const NO_STORE = { 'cache-control': 'no-store' };
 
 // Per process, keyed on the one credential that reaches this route.
 const limitReads = createIntakeRateLimit({ limit: 120, windowMs: 60_000 });

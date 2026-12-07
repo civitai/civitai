@@ -1,3 +1,5 @@
+export const NO_STORE = { 'cache-control': 'no-store' };
+
 /** The caller's own `X-Caller` label, for the read log only; it proves nothing. */
 export const callerLabel = (request: Request) =>
   request.headers.get('x-caller')?.trim().slice(0, 64) || undefined;

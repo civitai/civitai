@@ -31,6 +31,9 @@ export const GET = defineCasesReadEndpoint({
     .refine((q) => !q.after || q.since, { message: '`after` needs `since`.', path: ['after'] }),
   returns:
     '{ items: [case], nextCursor?: { since, after } }, or with ref: { ...case, targets: [{ entity_type, entity_id, state, acted_at, url }] }',
-  notes: ['updated_at is microsecond UTC text; the cursor needs every digit.'],
+  notes: [
+    'updated_at is microsecond UTC text; the cursor needs every digit.',
+    "updated_at is stamped when the write's transaction starts, so a slow write can commit behind a cursor already read. Re-read from a margin before the last cursor (10 minutes) and skip what you have seen by public_ref and updated_at.",
+  ],
   handler: (input) => serveCaseFeed(input),
 });

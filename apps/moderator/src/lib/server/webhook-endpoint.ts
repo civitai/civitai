@@ -10,7 +10,7 @@ import { logAxiomError } from './axiom';
 //   export const POST = WebhookEndpoint(async (event) => ok(await doTheThing()));
 //
 // The token is read from `?token=` (what the main app sends) or `Authorization: Bearer` (what
-// @civitai/moderation sends), so either convention works against the same endpoint.
+// @civitai/moderation sends); either works, except for MOD_CASES_READ_TOKEN, which is Bearer only.
 //
 // The token is VERIFIED in hooks.server.ts, not here: the hook can check it without knowing which
 // endpoint the request is for, and an invalid token is refused before any handler runs. This wrapper
@@ -22,9 +22,8 @@ import { logAxiomError } from './axiom';
 //
 // FOUR CREDENTIALS ARE ACCEPTED INBOUND: MOD_INBOUND_TOKEN (general), MOD_CASES_TOKEN (case actions
 // only, below), KNIGHTS_TAG_REVIEW_TOKEN (Knights' tag write-back only) and MOD_CASES_READ_TOKEN (the
-// case feed only). MOD_INBOUND_TOKEN is
-// inbound-only — this app never presents it outbound — which is what lets a service that only calls IN
-// hold something narrower than the shared token it used to need. KNIGHTS_TAG_REVIEW_TOKEN is a candidate
+// case feed only). MOD_INBOUND_TOKEN is inbound-only — this app never presents it outbound — which is
+// what lets a service that only calls IN hold something narrower than the shared token it used to need. KNIGHTS_TAG_REVIEW_TOKEN is a candidate
 // only on the exact path in `CREDENTIAL_SCOPE`, compared for equality, never as a prefix; on any other
 // path it is an unknown token and gets the 401.
 //
@@ -51,6 +50,7 @@ import { logAxiomError } from './axiom';
 //
 // A second, scoped class: MOD_CASES_TOKEN, accepted only for CASE_ACTIONS (see /api/mod/[action]).
 // A third, path-scoped class: KNIGHTS_TAG_REVIEW_TOKEN (`CREDENTIAL_SCOPE`).
+// A fourth, path-scoped class: MOD_CASES_READ_TOKEN (`CREDENTIAL_SCOPE`, `BEARER_ONLY`).
 // The no-early-exit guard in `__tests__/webhook-endpoint-timing.test.ts` covers this loop.
 //
 // Operational rationale for the split lives in the private infra repo, not here.

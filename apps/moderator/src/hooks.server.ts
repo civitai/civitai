@@ -195,8 +195,8 @@ export const handle: Handle = async ({ event, resolve }) => {
     if (token.kind === 'refused') return token.response;
     if (token.kind === 'authenticated') {
       logCredentialAttribution(event, token.credential);
-      // 'cases' is a distinct value so the existing wrappers don't admit it; only /api/mod/[action]
-      // does, and only for case actions.
+      // 'cases' and 'cases-read' are distinct values so the existing wrappers don't admit them:
+      // 'cases' only /api/mod/[action] does, for case actions; 'cases-read' only defineCasesReadEndpoint.
       event.locals.tokenClient =
         token.credential === 'MOD_CASES_TOKEN'
           ? 'cases'

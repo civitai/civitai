@@ -16,13 +16,14 @@ import type { EndpointDoc } from './api-guard';
 // The schema IS the documentation — /xguard/docs reads `spec` off the handler, so a param cannot be
 // documented and not validated, or validated and not documented.
 //
-// Two builders rather than one with an `auth` option, because who may call is not a detail of an
-// endpoint, it is the first thing about it — and because the two need different things:
+// One builder per caller rather than one with an `auth` option, because who may call is not a detail
+// of an endpoint, it is the first thing about it — and because each needs different things:
 //
-//   defineWebhookEndpoint — a service holding an accepted service token. A moderator's browser
-//     session is REFUSED,
-//     matching the main app's WebhookEndpoint. Nobody is behind the call, so it can attribute nothing,
-//     which is what keeps `human_judgement` out of reach.
+//   defineWebhookEndpoint — a service holding a general service token. A moderator's browser session
+//     is REFUSED, matching the main app's WebhookEndpoint. Nobody is behind the call, so it can
+//     attribute nothing, which is what keeps `human_judgement` out of reach.
+//   defineCasesReadEndpoint — the case feed's read credential, GET only. Every other token and a
+//     session are refused. No user.
 //   defineEndpoint — a signed-in moderator holding the `page` grant. A token is refused.
 //
 // There is no separate guard to remember: defining an endpoint is what authenticates it.
