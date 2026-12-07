@@ -1148,6 +1148,7 @@ func Load() (*Config, error) {
 		GetAllServePrice:                      boolEnv("FEED_GO_GETALL_SERVE_PRICE", false),
 		GetAllServeInputDownloadable:          boolEnv("FEED_GO_GETALL_SERVE_INPUT_DOWNLOADABLE", false),
 		GetAllServeInputCreatorQuery:          boolEnv("FEED_GO_GETALL_SERVE_INPUT_CREATOR_QUERY", false),
+		GetAllServeInputCollectionQuery:       boolEnv("FEED_GO_GETALL_SERVE_INPUT_COLLECTION_QUERY", false),
 		GetAllServeUsernameMiss:               boolEnv("FEED_GO_GETALL_SERVE_USERNAME_MISS", false),
 		GetAllAnswerUnknownKey:                boolEnv("FEED_GO_GETALL_ANSWER_UNKNOWN_KEY", false),
 		GetAllServePendingHeld:                boolEnv("FEED_GO_GETALL_SERVE_PENDING_HELD", false),
