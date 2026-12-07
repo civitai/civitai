@@ -149,10 +149,9 @@ export const SERVICE_PREVIEW_GIVE_UP_MS = 6 * HOUR;
 /** A video Final is delivered bare: the scan reads the video file itself, never one inside a .zip. */
 export const SERVICE_FINAL_VIDEO_EXTENSIONS = ['mp4', 'webm'] as const;
 /**
- * A video Final has the site's video length limit and goes through the same scan, but a lower size
- * cap than a post upload: completing an upload copies the whole object server-side in one request,
- * and that copy failed on a ~2 GB Final. 750 MB is the cap Finals had before the site cap was raised;
- * it was not measured against the copy, so raising it needs the copy fixed first.
+ * A video Final has the site's video length limit and the same scan, but a lower size cap than a
+ * post upload: completing an upload copies the whole object server-side in one request, which fails
+ * for very large objects. Raise this only after that copy is fixed.
  */
 export const SERVICE_FINAL_VIDEO_MAX_BYTES = 750 * 1024 ** 2;
 const { maxVideoDurationSeconds } = constants.mediaUpload;
