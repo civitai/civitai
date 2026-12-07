@@ -92,9 +92,7 @@ const (
 	// versions from the model's listed versions (a Prisma read).
 	ReasonModelNeutral = "generation-data-model-neutral"
 	// ReasonComfy: ComfyUI meta (`comfy`) not read here: Deps.Comfy off (FEED_GO_GENERATION_DATA_COMFY),
-	// or, with it on, a value parseComfy does not model (a string JSON.parse would reject, or one
-	// comfyMetaSchema refuses). zod parses its string with two replacements, and the answer carries the
-	// parsed graph.
+	// or a value parseComfy does not model (see parseComfy).
 	ReasonComfy = "generation-data-comfy"
 	// ReasonExternal: an external source (`external`), whose URLs zod validates.
 	ReasonExternal = "generation-data-external"
@@ -857,7 +855,7 @@ func checkValue(v any) error {
 		return nil
 	case string:
 		// U+FFFD: what the JSON decoder makes of a lone surrogate escape, which JS keeps as it is.
-		if !utf8.ValidString(t) || strings.ContainsAny(t, "  ") /* MUTANT: U+FFFD allowed */ {
+		if !utf8.ValidString(t) || strings.ContainsAny(t, "  �") {
 			return fallback.New(ReasonValue)
 		}
 		return nil
