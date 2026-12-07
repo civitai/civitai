@@ -674,7 +674,8 @@ export class Tracker {
 
   private async sendMany(
     table: string,
-    data: object[] | ((args: { session: Session | null; actor: TrackRequest }) => object[])
+    data: object[] | ((args: { session: Session | null; actor: TrackRequest }) => object[]),
+    logDetails?: Record<string, unknown>
   ) {
     if (!clickhouse) return;
     await this.resolveSession();
@@ -695,7 +696,7 @@ export class Tracker {
         {
           type: 'error',
           name: 'Failed to track',
-          details: { table, data: JSON.stringify(data) },
+          details: logDetails ? { table, ...logDetails } : { table, data: JSON.stringify(data) },
           message: error.message,
           stack: error.stack,
           cause: error.cause,
@@ -730,18 +731,22 @@ export class Tracker {
   private async trackMany(
     table: string,
     custom: object[] | ((session: Session | null) => object[]),
-    options?: { skipActorMeta: boolean }
+    options?: { skipActorMeta?: boolean; logDetails?: Record<string, unknown> }
   ) {
-    const { skipActorMeta = false } = options ?? {};
+    const { skipActorMeta = false, logDetails } = options ?? {};
 
-    await this.sendMany(table, ({ session, actor }) => {
-      const actorMeta = skipActorMeta ? { userId: actor.userId } : { ...actor };
-      const customData = typeof custom === 'function' ? custom(session) : custom;
-      return customData.map((custom) => ({
-        ...actorMeta,
-        ...custom,
-      }));
-    });
+    await this.sendMany(
+      table,
+      ({ session, actor }) => {
+        const actorMeta = skipActorMeta ? { userId: actor.userId } : { ...actor };
+        const customData = typeof custom === 'function' ? custom(session) : custom;
+        return customData.map((custom) => ({
+          ...actorMeta,
+          ...custom,
+        }));
+      },
+      logDetails
+    );
   }
 
   public view(values: {
@@ -1167,13 +1172,31 @@ export class Tracker {
   // Entity change/audit log (docs/entity-change-tracking-plan.md). One row per
   // changed field, one insert per save (batched via trackMany → direct CH
   // insert). Flag-gated so the app can deploy before the table exists.
+  // Written after the save commits and never retried, so a lost write shows only in this log. The
+  // log names the fields, never their old or new values.
   public async entityChanges(rows: EntityChangeRow[]) {
     if (!rows.length) return;
-    if (!(await isFlipt(ENTITY_CHANGE_TRACKING_FLAG))) return;
-    return this.trackMany(
-      'entityChangeEvents',
-      rows.map((row) => ({ ...row, via: this.provenance.via }))
-    );
+    const logDetails = {
+      rows: rows.map(({ entityType, entityId, field }) => ({ entityType, entityId, field })),
+    };
+    try {
+      if (!(await isFlipt(ENTITY_CHANGE_TRACKING_FLAG))) return;
+      await this.trackMany(
+        'entityChangeEvents',
+        rows.map((row) => ({ ...row, via: this.provenance.via })),
+        { logDetails }
+      );
+    } catch (e) {
+      logToAxiom(
+        {
+          type: 'error',
+          name: 'Failed to track',
+          details: { table: 'entityChangeEvents', ...logDetails },
+          message: (e as Error).message,
+        },
+        'clickhouse'
+      );
+    }
   }
 
   // Chat moderation audit (docs/features/chat-dm-redesign.md). Deleting a message
