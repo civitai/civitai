@@ -46,6 +46,7 @@ import { queryClient, trpc } from '~/utils/trpc';
 import { useAppContext } from '~/providers/AppProvider';
 import { registerSignalGroup } from '~/components/Signals/signals-registry.store';
 import { watchUnratedOutputs } from '~/components/ImageGeneration/utils/unratedOutputRefetch';
+import { hidesLastVisibleOutput } from '~/components/ImageGeneration/utils/hidesLastVisibleOutput';
 
 export type InfiniteTextToImageRequests = InfiniteData<
   AsyncReturnType<typeof queryGeneratedImageWorkflows2>
@@ -465,24 +466,12 @@ export function useUpdateImageStepMetadata(options?: { onSuccess?: () => void })
           mergedPatched[id] = { ...mergedPatched[id], ...patchedOutput[id] };
         }
 
-        // Only remove the workflow once every user-visible step is fully hidden.
-        // Checking just this step would delete a whole batch upscale (one step per
-        // source image) on the first per-image delete. suppressOutput steps aren't
-        // viewable and can't be hidden, so they must not gate deletion.
-        const countStepHidden = (stepMeta: Record<string, unknown>) => {
-          const out = (stepMeta.output ?? {}) as Record<string, TextToImageStepImageMetadata>;
-          const leg = (stepMeta.images ?? {}) as Record<string, TextToImageStepImageMetadata>;
-          return Object.values({ ...leg, ...out }).filter((x) => x.hidden).length;
-        };
-        const workflowEmpty = (workflow.steps as unknown as NormalizedStep[])
-          .filter((s) => !s.metadata?.suppressOutput)
-          .every((s) => {
-            const hiddenCount =
-              s.name === stepName
-                ? Object.values(mergedPatched).filter((x) => x.hidden).length
-                : countStepHidden((s.metadata ?? {}) as Record<string, unknown>);
-            return s.output.length === hiddenCount;
-          });
+        const workflowEmpty = hidesLastVisibleOutput({
+          steps: workflow.steps as unknown as NormalizedStep[],
+          stepName,
+          stepMeta: mergedPatched,
+          hiddenIds: Object.keys(images).filter((id) => images[id].hidden),
+        });
         if (workflowEmpty) {
           toDelete.push(workflow.id);
         } else {

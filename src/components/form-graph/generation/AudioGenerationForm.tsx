@@ -84,7 +84,7 @@ export function AudioGenerationForm({ store }: { store: GenerationStore }) {
         name="images"
         render={({ value, meta, onChange, error }) => (
           <ImageUploadMultipleInput
-            label={surface === 'SeedAudio' ? 'Reference image' : 'Cover image'}
+            label="Cover image"
             value={value}
             onChange={onChange}
             max={meta?.max}

@@ -88,6 +88,12 @@ const (
 	// the replica nor the primary has a user for (getAllImagesUncaptured), as handleEndpointError writes
 	// it. Not decided by the request alone (both databases are read). FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS.
 	V1ImagesUserNotFound Kind = "v1-images-user-not-found"
+	// V1ImagesMetaRateLimited: the 429 `/api/v1/images` answers a `withMeta=true` request past its
+	// `images-meta` window while generationDataRequiresLogin is on for the caller
+	// (checkPublicApiRateLimit, sendRestRateLimited), with Retry-After (Answer.RetryAfter). Not decided
+	// by the request alone: the window is the cache's count, and the body's `retryAt` is the clock's.
+	// FEED_GO_V1_IMAGES_ANSWER_META_RATE_LIMITED.
+	V1ImagesMetaRateLimited Kind = "v1-images-meta-rate-limited"
 	// TRPCOrigin: the 401 a public tRPC procedure answers a request from an origin the app does not
 	// accept (isAcceptableOrigin). FEED_GO_TRPC_ANSWER_ORIGIN.
 	TRPCOrigin Kind = "trpc-origin"
@@ -232,7 +238,8 @@ type Answer struct {
 	// BlockCORS: the request's Origin is on the block-app allow-list, so withBlockScope's setBlockCors
 	// ran before the handler and the answer carries its Access-Control-Expose-Headers (an `[id]` answer).
 	BlockCORS bool
-	// RetryAfter is the Retry-After header the answer carries ("" = none): SearchRateLimited's.
+	// RetryAfter is the Retry-After header the answer carries ("" = none): SearchRateLimited's and
+	// V1ImagesMetaRateLimited's.
 	RetryAfter string
 	// Ports names the switches whose port this answer took, for their answered count (fixed strings,
 	// safe as metric labels; nil = none counted): `/api/v1/images`' input ports (feed.V1InputPorts).

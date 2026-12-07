@@ -1,16 +1,20 @@
 import { Loader, Text } from '@mantine/core';
 import { IconTruckDelivery } from '@tabler/icons-react';
 import clsx from 'clsx';
+import { useMemo } from 'react';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import { InViewLoader } from '~/components/InView/InViewLoader';
 import { NextLink } from '~/components/NextLink/NextLink';
+import { CardStickerOverlay } from '~/components/Sticker/CardStickerOverlay';
+import { StickerPlacementBatchProvider } from '~/components/Sticker/StickerPlacementBatchProvider';
 import styles from './TreeFarm.module.scss';
 import { useTreeFarmShipped } from './tree-farm.data';
 import { TREE_FARM_ART } from './tree-farm.types';
 
 export function TreeFarmShippedSection() {
   const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useTreeFarmShipped();
+  const imageIds = useMemo(() => data.map((t) => t.id), [data]);
   return (
     <section className="flex flex-col gap-4" aria-label="Shipped trees">
       <EventSectionHeading
@@ -56,17 +60,30 @@ export function TreeFarmShippedSection() {
           </div>
         )
       ) : (
-        <>
+        <StickerPlacementBatchProvider imageIds={imageIds} alwaysFetch>
           <div className="grid grid-cols-2 gap-3 @sm:grid-cols-3 @md:grid-cols-4">
             {data.map((t) => (
-              <NextLink key={t.id} href={t.href} className="overflow-hidden rounded-xl">
-                <EdgeMedia
-                  src={t.url}
-                  width={450}
-                  alt="Shipped tree"
-                  className="aspect-[2/3] w-full object-cover"
-                />
-              </NextLink>
+              <div
+                key={t.id}
+                className={clsx(styles.surface, 'flex flex-col gap-2 rounded-xl p-2')}
+              >
+                <div className="relative overflow-hidden rounded-lg">
+                  <NextLink href={t.href} className="block">
+                    <EdgeMedia
+                      src={t.url}
+                      width={450}
+                      alt={t.number ? `Tree ${t.number}` : 'Shipped tree'}
+                      className="block aspect-[2/3] w-full object-cover"
+                    />
+                  </NextLink>
+                  <CardStickerOverlay imageId={t.id} revealStickers />
+                </div>
+                {!!t.number && (
+                  <Text size="sm" fw={700} className="px-1">
+                    Tree #{t.number}
+                  </Text>
+                )}
+              </div>
             ))}
           </div>
           {hasNextPage && (
@@ -76,7 +93,7 @@ export function TreeFarmShippedSection() {
               </div>
             </InViewLoader>
           )}
-        </>
+        </StickerPlacementBatchProvider>
       )}
     </section>
   );

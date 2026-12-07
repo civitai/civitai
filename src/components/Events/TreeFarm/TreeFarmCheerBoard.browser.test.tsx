@@ -59,7 +59,7 @@ async function renderBoard(initial: boolean) {
   mounted = await renderWithTrpcWire(<TreeFarmCheerBoard />, { viewer: VIEWER, flags: {} });
 }
 
-describe('the Cheer Board', () => {
+describe('the Celebration board', () => {
   // A product decision for the Tree Farm launch (civitai/civitai#11740), not a default: the
   // competitive part is optional. Change it only with the event owner's say-so. The board stays
   // hidden, and is not even fetched, until the viewer opts in themselves.
@@ -69,7 +69,7 @@ describe('the Cheer Board', () => {
     expect(page.getByText('snowmaker').all()).toHaveLength(0);
     expect(wire?.callsTo('treeFarm.getRoster')).toHaveLength(0);
 
-    await page.getByRole('switch', { name: 'Show me on the Cheer Board' }).click();
+    await page.getByRole('switch', { name: 'Show me on the Celebration board' }).click();
     await expect.element(page.getByText('snowmaker')).toBeVisible();
     await expect.element(page.getByText(VIEWER.username)).toBeVisible();
     await expect.element(page.getByText('2 players', { exact: true })).toBeVisible();
@@ -77,7 +77,7 @@ describe('the Cheer Board', () => {
       wire?.callsTo('treeFarm.setRosterOptIn').map((c) => (c.input as { optIn: boolean }).optIn)
     ).toEqual([true]);
 
-    await page.getByRole('switch', { name: 'Show me on the Cheer Board' }).click();
+    await page.getByRole('switch', { name: 'Show me on the Celebration board' }).click();
     await expect.element(page.getByTestId('cheer-locked')).toBeVisible();
     expect(page.getByText('snowmaker').all()).toHaveLength(0);
   });
@@ -111,7 +111,7 @@ describe('the Cheer Board', () => {
     mounted = await renderWithTrpcWire(<TreeFarmCheerBoard />, { viewer: VIEWER, flags: {} });
     await expect.element(page.getByTestId('cheer-locked')).toBeVisible();
     await expect
-      .element(page.getByRole('switch', { name: 'Show me on the Cheer Board' }))
+      .element(page.getByRole('switch', { name: 'Show me on the Celebration board' }))
       .toBeEnabled();
   });
 
@@ -130,7 +130,7 @@ describe('the Cheer Board', () => {
 });
 
 describe('the event page celebration board', () => {
-  // Same decision as the Cheer Board: no names or ranks until the viewer opts in.
+  // Same decision as the Celebration board: no names or ranks until the viewer opts in.
   test('is only an invitation until you opt in, then shows the board', async () => {
     let optedIn = false;
     wire = installTrpcWire({

@@ -178,6 +178,19 @@ describe('useRememberCollectionFilters', () => {
     expect(router.state.query).toEqual({ collectionId: '1', sort: 'Oldest' });
   });
 
+  it('does not bring back a published range remembered by an earlier session', () => {
+    localStorage.setItem(
+      'collection-model-filters',
+      JSON.stringify({
+        query: { types: 'LORA', publishedFrom: '2026-11-26', publishedTo: '2026-11-26' },
+      })
+    );
+
+    open(1, {});
+
+    expect(router.state.query).toEqual({ collectionId: '1', types: 'LORA' });
+  });
+
   it('still brings the remembered value to a collection that was first seen as a contest', () => {
     open(1, { sort: 'Oldest' });
     open(2, {}, { isContest: true });

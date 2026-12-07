@@ -54,4 +54,13 @@ describe('previewSidebarColor', () => {
       previewSidebarColor({ isMember: true, green: true, pageTheme, sfwPageTheme: sfwWithSidebar })
     ).toBe('#222222');
   });
+
+  test("a non-member's stored sidebar colour is not drawn on either domain", () => {
+    expect(
+      previewSidebarColor({ isMember: false, green: false, pageTheme, sfwPageTheme })
+    ).toBeNull();
+    expect(
+      previewSidebarColor({ isMember: false, green: true, pageTheme, sfwPageTheme: sfwWithSidebar })
+    ).toBeNull();
+  });
 });

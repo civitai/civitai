@@ -1,9 +1,13 @@
 import { AdUnitAdhesive } from '~/components/Ads/AdUnit';
+import { useRouter } from 'next/router';
 import { useEffect, useState } from 'react';
 import { IconX } from '@tabler/icons-react';
 import { AdUnitRenderable } from '~/components/Ads/AdUnitRenderable';
 import { useAdsContext } from '~/components/Ads/AdsProvider';
+import { SparteoPlacement } from '~/components/Ads/Sparteo/SparteoPlacement';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useIsMobileDevice } from '~/hooks/useIsMobile';
+import { useMusicPlayerActive } from '~/store/music-player.store';
 
 const LOAD_FALLBACK_DELAY = 10 * 1000;
 
@@ -49,7 +53,7 @@ function AdhesiveAdContent({
         // ledger in viewport-fit-cover.test.ts pins the pair.
         data-adhesive-ad=""
         // This bar is the LAST flex child of the 100%-height `#__next` column, so
-        // for every logged-out / free user it defines the viewport's bottom edge —
+        // on phones, for every logged-out / free user it defines the viewport's bottom edge —
         // and it is not `position: fixed`, so no fixed/sticky audit finds it.
         //
         // The inset is added to `minHeight` as well as paid as padding: with the
@@ -62,7 +66,7 @@ function AdhesiveAdContent({
           paddingBottom: 'var(--safe-area-inset-bottom)',
         }}
       >
-        {/* useAdSizes reads maxHeight once, on mount, so it must not mount on the server's guess. */}
+        {/* adHeight depends on isMobile, which is unknown on the server. */}
         {isMobile !== undefined && (
           <AdUnitAdhesive maxHeight={adHeight} preserveLayout={preserveLayout && !isMobile} />
         )}
@@ -89,18 +93,102 @@ function AdhesiveAdContent({
   );
 }
 
+function DirectFooterAd() {
+  const [closed, setClosed] = useState(false);
+  const tracked = AdUnitAdhesive.useImpressionTracked();
+  const { adsBlocked } = useAdsContext();
+  if (closed) return null;
+
+  return (
+    <div className="flex justify-center">
+      <div className="relative">
+        <AdUnitAdhesive maxHeight={90} preserveLayout={false} />
+        {(tracked || adsBlocked === true) && (
+          <button
+            className="absolute left-1 top-1 z-10 flex size-5 items-center justify-center rounded-full border border-gray-3 bg-gray-0 shadow-sm dark:border-dark-4 dark:bg-dark-6"
+            onClick={() => setClosed(true)}
+            aria-label="Close ad"
+          >
+            <IconX size={12} stroke={3} />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** The music player takes the ad's place while it is active. */
+export function useBottomAdHidden() {
+  const currentUser = useCurrentUser();
+  const router = useRouter();
+  const musicPlayerActive = useMusicPlayerActive();
+  return !!currentUser?.isPaidMember || musicPlayerActive || router.asPath.includes('/moderator');
+}
+
+/** Desktop's bottom ad. Lives inside `AppFooter` so it slides out with the footer. */
+export function FooterAd() {
+  const isMobile = useIsMobileDevice();
+  return isMobile === false ? <DesktopFooterAd /> : null;
+}
+
+function DesktopFooterAd() {
+  const { useDirectAds } = useAdsContext();
+  const hidden = useBottomAdHidden();
+  if (hidden) return null;
+
+  return (
+    // Contains any z-index the ad brings, so the floating buttons stay on top.
+    <div className="isolate">
+      {useDirectAds ? (
+        <DirectFooterAd />
+      ) : (
+        <SparteoPlacement
+          placement="sticky-footer"
+          preserveLayout={false}
+          fitWidth
+          background="transparent"
+        />
+      )}
+    </div>
+  );
+}
+
+function SparteoAdhesiveBar() {
+  return (
+    <AdUnitRenderable>
+      <div
+        className="flex justify-center"
+        // Read by globals.css (bottom-edge handover).
+        data-adhesive-ad=""
+        style={{ paddingBottom: 'var(--safe-area-inset-bottom)' }}
+      >
+        <SparteoPlacement
+          placement="sticky-footer"
+          preserveLayout={false}
+          fitWidth
+          background="transparent"
+        />
+      </div>
+    </AdUnitRenderable>
+  );
+}
+
 export function AdhesiveAd({
   closeable,
   preserveLayout,
+  belowAppFooter,
 }: {
   closeable?: boolean;
   preserveLayout?: boolean;
+  /** The layout's bar under `AppFooter`. Phones only; desktop's ad is `FooterAd`. */
+  belowAppFooter?: boolean;
 }) {
   const { useDirectAds } = useAdsContext();
+  const isMobile = useIsMobileDevice();
   const [closed, setClosed] = useState(false);
 
-  // .red only: on .com Sparteo places its own sticky footer.
-  if (closed || !useDirectAds) return null;
+  if (closed || (belowAppFooter && !isMobile)) return null;
+  if (!useDirectAds) return belowAppFooter ? <SparteoAdhesiveBar /> : null;
 
   return (
     <AdhesiveAdContent

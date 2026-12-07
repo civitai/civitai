@@ -1,7 +1,11 @@
 import { QueryClient } from '@tanstack/react-query';
 import { getQueryKey } from '@trpc/react-query';
 import { describe, expect, it, vi } from 'vitest';
-import { applyHungPush, applyHungToLine } from '~/components/Events/TreeFarm/tree-farm-live';
+import {
+  applyHungPush,
+  applyHungToLine,
+  refreshAfterLinePush,
+} from '~/components/Events/TreeFarm/tree-farm-live';
 import { trpc } from '~/utils/trpc';
 import type { PlacedSticker, StickerPlacementBundle } from '~/components/Sticker/placement.util';
 import { addPlacementToBundle } from '~/components/Sticker/placement.util';
@@ -147,5 +151,41 @@ describe('applyHungPush', () => {
       })
     ).toBeNull();
     expect(client.getQueryData<StickerPlacementBundle>(key)?.placements).toEqual([]);
+  });
+});
+
+describe('refreshAfterLinePush', () => {
+  // Keys as the hooks write them: the shipped list is the image feed over its collection.
+  const feed = (collectionId: number) => [
+    ...getQueryKey(trpc.image.getInfinite),
+    { input: { collectionId, limit: 24, sort: 'Newest', browsingLevel: 1 }, type: 'infinite' },
+  ];
+  const shippedKey = [...getQueryKey(trpc.treeFarm.getShipped), { type: 'query' }];
+  const lineKey = [
+    ...getQueryKey(trpc.treeFarm.getLine),
+    { input: { browsingLevel: 1 }, type: 'query' },
+  ];
+  const stale = (client: QueryClient, key: unknown[]) =>
+    client.getQueryState(key)?.isInvalidated ?? 'not cached';
+
+  it('re-reads the line and the shipped list, and leaves other image feeds alone', () => {
+    const client = new QueryClient();
+    client.setQueryData(lineKey, line());
+    client.setQueryData(shippedKey, { collectionId: 5 });
+    client.setQueryData(feed(5), { pages: [], pageParams: [] });
+    client.setQueryData(feed(6), { pages: [], pageParams: [] });
+    refreshAfterLinePush(client);
+    expect([stale(client, lineKey), stale(client, feed(5)), stale(client, feed(6))]).toEqual([
+      true,
+      true,
+      false,
+    ]);
+  });
+
+  it('re-reads the collection id before the first ship has made one', () => {
+    const client = new QueryClient();
+    client.setQueryData(shippedKey, { collectionId: null });
+    refreshAfterLinePush(client);
+    expect(stale(client, shippedKey)).toBe(true);
   });
 });

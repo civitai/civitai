@@ -25,6 +25,29 @@ export function mainAppModelLive(
   };
 }
 
+/** The main app's answer to whether a custom base model's version may be trained on (see
+ *  `SubmitOptions.customModelTrainable`), asked with the user's forwarded session cookie. Rejects
+ *  when the main app gives no answer. */
+export function mainAppCustomModelTrainable(
+  cookie: string
+): (modelVersionId: number) => Promise<boolean> {
+  return async (modelVersionId) => {
+    const query = new URLSearchParams({ customVersionId: String(modelVersionId) });
+    const res = await fetch(`${mainAppSessionOrigin()}/api/training-studio/model-status?${query}`, {
+      headers: { cookie },
+      redirect: 'error',
+      signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+    });
+    // A main app that predates `customVersionId` reads it as a missing model id: no verdict, so the
+    // submit goes ahead as it did before this check existed.
+    if (res.status === 400) return true;
+    if (!res.ok) throw new Error(`model-status ${res.status}`);
+    const data = (await res.json()) as { trainable?: unknown };
+    if (typeof data.trainable !== 'boolean') throw new Error('model-status: no answer');
+    return data.trainable;
+  };
+}
+
 /** Which of the user's runs the main app withholds epoch data for, asked with their forwarded
  *  session cookie. Rejects when the main app gives no answer. */
 export async function mainAppWithheldRuns(

@@ -104,7 +104,7 @@ adsEnabled: adsEnabled && !((gated || gateBlocked) && !useDirectAds),
 ```
 
 Placements all read `adsEnabled` from context, so this reaches every one of them. (The adhesive
-footer that started this is now .red-only; on .com Sparteo places its own.) Meanwhile Google's
+footer that started this is now desktop `FooterAd` inside `AppFooter` and phone `AdhesiveAd`.) Meanwhile Google's
 consent tag and the adblock probe keep using the ungated local; the Sparteo tag does not:
 
 - Google's consent tag still mounts on gated pages. The

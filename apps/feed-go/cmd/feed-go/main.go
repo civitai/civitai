@@ -1002,7 +1002,7 @@ func run(log *slog.Logger) error {
 				UnknownKeys: cfg.GetAllServeInputUnknownKey, Pending: cfg.GetAllServeInputPending,
 				NullParity: cfg.GetAllNullParity, PoiMinorOnly: cfg.GetAllServeInputPoiMinorOnly,
 				Price: cfg.GetAllServePrice, Downloadable: cfg.GetAllServeInputDownloadable,
-				CreatorQuery: cfg.GetAllServeInputCreatorQuery},
+				CreatorQuery: cfg.GetAllServeInputCreatorQuery, CollectionQuery: cfg.GetAllServeInputCollectionQuery},
 			ServeUserCosmeticsMiss:   cfg.GetAllServeUserCosmeticsMiss,
 			ServeMembershipMiss:      cfg.GetAllServeMembershipMiss,
 			ServeGallerySettingsMiss: cfg.GetAllServeGallerySettingsMiss,
@@ -1246,6 +1246,13 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	// generationDataRequiresLogin per viewer, for FEED_GO_V1_IMAGES_SERVE_META_VIEWER. nil (no FLIPT_URL,
+	// or a bad one): a signed-in or keyed withMeta request is decided as without the switch.
+	genDataViewer, err := flagReader(cfg, server.GenerationDataLoginFlag)
+	if err != nil {
+		log.Error("flag not read per viewer; signed-in withMeta requests are decided as before",
+			"flag", server.GenerationDataLoginFlag, "err", err)
+	}
 	// nil (no FLIPT_URL, or a bad one): every page the flag could lead falls back.
 	personalHotLead, err := personalHotLeadReader(cfg)
 	if err != nil {
@@ -1450,7 +1457,11 @@ func run(log *slog.Logger) error {
 		GenerationData:      genData,
 		V1MetaRate:          cache,
 		V1MetaRateKeyPrefix: cfg.CacheKeyPrefix,
-		RegionRules:         cfg.RegionRules,
+		// FEED_GO_V1_IMAGES_SERVE_META_VIEWER: the flag read per viewer (genDataViewer).
+		GenerationDataViewer:          genDataViewer,
+		V1ImagesServeMetaViewer:       cfg.V1ImagesServeMetaViewer,
+		V1ImagesAnswerMetaRateLimited: cfg.V1ImagesAnswerMetaRateLimited,
+		RegionRules:                   cfg.RegionRules,
 		// REGION_BLOCK_CONFIG, else the app's default list (apipolicy.json).
 		RegionBlockRules: cfg.RegionBlockRules,
 		// FEED_GO_ANSWER_REGION_BLOCKED: the app's 451 written here instead of handed back.
@@ -1746,6 +1757,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GETALL_SERVE_PRICE", cfg.GetAllServePrice,
 		"FEED_GO_GETALL_SERVE_INPUT_DOWNLOADABLE", cfg.GetAllServeInputDownloadable,
 		"FEED_GO_GETALL_SERVE_INPUT_CREATOR_QUERY", cfg.GetAllServeInputCreatorQuery,
+		"FEED_GO_GETALL_SERVE_INPUT_COLLECTION_QUERY", cfg.GetAllServeInputCollectionQuery,
 		"FEED_GO_GETALL_SERVE_USERNAME_MISS", cfg.GetAllServeUsernameMiss,
 		"FEED_GO_GETALL_ANSWER_UNKNOWN_KEY", cfg.GetAllAnswerUnknownKey,
 		"FEED_GO_GETALL_SERVE_PENDING_HELD", cfg.GetAllServePendingHeld,
@@ -1793,6 +1805,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", cfg.V1ImagesAnswerPageLimit,
 		"FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", cfg.V1ImagesAnswerFeedRefused,
 		"FEED_GO_V1_IMAGES_ANSWER_CURSOR", cfg.V1ImagesAnswerCursor,
+		"FEED_GO_V1_IMAGES_ANSWER_META_RATE_LIMITED", cfg.V1ImagesAnswerMetaRateLimited,
+		"FEED_GO_V1_IMAGES_SERVE_META_VIEWER", cfg.V1ImagesServeMetaViewer, "generation_data_viewer_read", genDataViewer != nil,
 		"FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS", cfg.V1ImagesServeUsernameMiss,
 		"FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY", cfg.V1ImagesServeFeedHydrateEmpty,
 		"FEED_GO_TRPC_ANSWER_ORIGIN", cfg.TRPCAnswerOrigin,

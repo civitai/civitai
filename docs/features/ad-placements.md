@@ -76,9 +76,10 @@ box on .com and nothing on .red.
 
 ### Sizes
 
-Whether a placement renders is decided once, on mount, from the width of the page's scroll area (the
-content area beside the generation sidebar); the reserved height uses the width of the enclosing
-`ContainerProvider`.
+Which sizes a placement requests, and whether it renders, follow the width of the enclosing
+`ContainerProvider` (the content area beside the generation sidebar), read as a size tier: unmeasured
+during server render and hydration, then re-read whenever the container crosses a tier. The reserved
+height uses the same width, through container queries.
 
 | Placement                | Mobile (0–759px)                                   | Tablet (760–1023px) | Desktop (1024px+)                            |
 | ------------------------ | -------------------------------------------------- | ------------------- | -------------------------------------------- |
@@ -87,6 +88,7 @@ content area beside the generation sidebar); the reserved height uses the width 
 | **Side tall**            | —                                                  | —                   | 300x600, 300x250, 336x280 (1200px+)          |
 | **Side**                 | —                                                  | —                   | 200x200, 250x250, 300x250, 336x280 (1200px+) |
 | **Adhesive** (.red only) | 1x1, 320x50, 300x50                                | 8x1, 728x90         | 8x1, 728x90, 970x90, 980x90, 970x250         |
+| **Sticky footer** (.com) | 320x50, 300x50                                     | 728x90              | 728x90, 970x90, 980x90                       |
 
 ---
 
@@ -94,9 +96,10 @@ content area beside the generation sidebar); the reserved height uses the width 
 
 ### All Pages — AppLayout
 
-| Placement     | Component    | Notes                                                                                                                                                                                                 |
-| ------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Sticky footer | `AdhesiveAd` | .red only; on .com Sparteo places its own footer and no space is reserved. Closeable at once when ads are blocked, otherwise after 10s, or sooner on desktop when a direct ad registers an impression |
+| Placement          | Component    | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------ | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Footer ad, desktop | `FooterAd`   | Inside `AppFooter`, above its links, so it slides out with the footer; hidden on phones, for paid members and while the music player shows. Empty until an ad fills it. .com: Sparteo fills `.civ-p-sticky-footer`, no background, as wide as the ad up to the widest size for the container (`fitWidth`). .red: a direct ad up to 90px tall, with a close button over its top-left corner once it registers an impression, or at once when ads are blocked |
+| Footer ad, phone   | `AdhesiveAd` | Bar below the footer. .com: the same Sparteo box, no reserved space. .red: reserves 50px; closeable at once when ads are blocked, or after 10s if no impression registered                                                                                                                                                                                                                                                                                  |
 
 ### Home Page (`/home`)
 
@@ -162,20 +165,20 @@ On .red, the Civitai ad system serves every unit, mapped as:
 
 ## Impression Tracking
 
-- Direct (`.red`) ads fire `civitai-custom-ad-impression` events, which only make the sticky footer closeable
+- Direct (`.red`) ads fire `civitai-custom-ad-impression` events, which only make the desktop footer ad closeable
 - Sparteo impressions are not tracked, and ad views earn no Blue Buzz: Sparteo renders Prebid creatives in its own iframes, not GPT slots, so GPT's `impressionViewable` misses them
 
 ## Key Files
 
-| File                                              | Purpose                                                             |
-| ------------------------------------------------- | ------------------------------------------------------------------- |
-| `src/components/Ads/ad-state.ts`                  | The rules: which tags load and whether placements render            |
-| `src/components/Ads/AdsProvider.tsx`              | Global config, Google's consent tag, Sparteo tag and page variables |
-| `src/components/Ads/AdUnit.tsx`                   | Ad unit definitions & sizes                                         |
-| `src/components/Ads/AdPlacements.tsx`             | Placement components (.com Sparteo / .red direct)                   |
-| `src/components/Ads/Sparteo/SparteoPlacement.tsx` | .com placement boxes and their classes                              |
-| `src/components/Ads/ad-frame.tsx`                 | Reserved height, blocked fallback, Remove ads link                  |
-| `src/components/Ads/AdUnitFactory.tsx`            | Direct (.red) units                                                 |
-| `src/components/Ads/AdhesiveAd.tsx`               | Sticky footer ad (.red only)                                        |
-| `src/components/Ads/Kontext/KontextAd.tsx`        | AI contextual ads                                                   |
-| `src/components/Ads/ads.utils.ts`                 | Feed ad density logic                                               |
+| File                                              | Purpose                                                                         |
+| ------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `src/components/Ads/ad-state.ts`                  | The rules: which tags load and whether placements render                        |
+| `src/components/Ads/AdsProvider.tsx`              | Global config, Google's consent tag, Sparteo tag and page variables             |
+| `src/components/Ads/AdUnit.tsx`                   | Ad unit definitions & sizes                                                     |
+| `src/components/Ads/AdPlacements.tsx`             | Placement components (.com Sparteo / .red direct)                               |
+| `src/components/Ads/Sparteo/SparteoPlacement.tsx` | .com placement boxes and their classes                                          |
+| `src/components/Ads/ad-frame.tsx`                 | Reserved height, width cap, blocked fallback, Remove ads link                   |
+| `src/components/Ads/AdUnitFactory.tsx`            | Direct (.red) units                                                             |
+| `src/components/Ads/AdhesiveAd.tsx`               | Footer ads: desktop `FooterAd`; `AdhesiveAd` on phones and on .red image detail |
+| `src/components/Ads/Kontext/KontextAd.tsx`        | AI contextual ads                                                               |
+| `src/components/Ads/ads.utils.ts`                 | Feed ad density logic                                                           |
