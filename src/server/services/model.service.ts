@@ -334,9 +334,9 @@ import {
 import {
   allBrowsingLevelsFlag,
   heldGalleryLevel,
-  modelBrowsingLevelLimit,
   nsfwBrowsingLevelsFlag,
   publicBrowsingLevelsFlag,
+  savedGalleryLevel,
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
 import type { CommercialUse, DomainColor, ModelType } from '~/shared/utils/prisma/enums';
@@ -4676,10 +4676,7 @@ export const upsertModel = async (
     assertAllowedContentFlags(NO_CONTENT_FLAGS, data);
     const createGallerySettings =
       data.minor || data.sfwOnly
-        ? {
-            ...gallerySettings,
-            level: modelBrowsingLevelLimit({ minor: !!data.minor, sfwOnly: !!data.sfwOnly }),
-          }
+        ? { ...gallerySettings, level: savedGalleryLevel(gallerySettings?.level, null, data) }
         : gallerySettings;
 
     const result = await dbWrite.$transaction(
@@ -5022,13 +5019,7 @@ export const upsertModel = async (
             // From the locked row, like meta: a flag set since the first read also set the level.
             gallerySettings: {
               ...lockedGallerySettings,
-              level:
-                (flags ?? input).minor || (flags ?? input).sfwOnly
-                  ? modelBrowsingLevelLimit({
-                      minor: !!(flags ?? input).minor,
-                      sfwOnly: !!(flags ?? input).sfwOnly,
-                    })
-                  : lockedGallerySettings?.level,
+              level: savedGalleryLevel(lockedGallerySettings?.level, locked, flags ?? input),
             },
             tagsOnModels: tagsOnModels
               ? {

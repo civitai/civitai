@@ -9,6 +9,8 @@ import type * as ComFaceRecheck from '~/server/services/model-com-face-recheck.s
 import type * as TextScanPreview from '~/server/services/text-scan/preview';
 import type { TextScanField } from '~/server/services/text-scan/types';
 import { sfwFaceStampHash } from '~/server/services/model-sfw-face-stamp';
+import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import { minorContentBrowsingLevelsFlag } from '@civitai/shared/minor-content-gate';
 
 // Unit tests for upsertModel's owner-writable fields: moderation-owned meta and availability.
 // Scaffold mirrors model-locked-properties.service.test.ts.
@@ -2189,5 +2191,73 @@ describe('a mature rating the text scan held back for a clean .com face', () => 
     await upsert({ id: MODEL_ID, userId: OWNER_ID, sfwName: 'Retro Style Two' });
     expect(updateData()).toMatchObject({ sfwName: 'Retro Style Two' });
     expect(updateData()).not.toHaveProperty('nsfw', false);
+  });
+});
+
+// The stored cap SFW-only left behind hid R/X from Training Studio models' galleries (fxjqy8ojpdir).
+describe('gallery level when the owner lifts SFW-only', () => {
+  const galleryLevel = () =>
+    (updateData().gallerySettings as { level?: number } | undefined)?.level;
+
+  it('drops the PG/PG-13 cap the flag stored, so R and X show again', async () => {
+    mockStored({
+      sfwOnly: true,
+      gallerySettings: { level: sfwBrowsingLevelsFlag, users: [], tags: [] },
+    });
+    await upsert({ id: MODEL_ID, userId: OWNER_ID, sfwOnly: false });
+    expect(galleryLevel()).toBeUndefined();
+  });
+
+  it('keeps a level the owner chose that is not the flag’s cap', async () => {
+    mockStored({ sfwOnly: true, gallerySettings: { level: 1, users: [], tags: [] } });
+    await upsert({ id: MODEL_ID, userId: OWNER_ID, sfwOnly: false });
+    expect(galleryLevel()).toBe(1);
+  });
+
+  it('keeps a PG/PG-13 level on a model that was never SFW-only (control)', async () => {
+    mockStored({ gallerySettings: { level: sfwBrowsingLevelsFlag, users: [], tags: [] } });
+    await upsert({ id: MODEL_ID, userId: OWNER_ID, name: 'Renamed' });
+    expect(galleryLevel()).toBe(sfwBrowsingLevelsFlag);
+  });
+
+  it('stores the cap when the owner ticks SFW-only (control)', async () => {
+    await upsert({ id: MODEL_ID, userId: OWNER_ID, sfwOnly: true });
+    expect(galleryLevel()).toBe(sfwBrowsingLevelsFlag);
+  });
+
+  it('reads the flag off the locked row, not the first read', async () => {
+    mockStored({ sfwOnly: false, gallerySettings: { level: 1, users: [], tags: [] } });
+    mockLocked({
+      sfwOnly: true,
+      gallerySettings: { level: sfwBrowsingLevelsFlag, users: [], tags: [] },
+    });
+    await upsert({ id: MODEL_ID, userId: OWNER_ID, sfwOnly: false });
+    expect(galleryLevel()).toBeUndefined();
+  });
+
+  it('keeps the cap when a moderator lifts SFW-only on a model still marked a real person', async () => {
+    mockStored({
+      sfwOnly: true,
+      poi: true,
+      gallerySettings: { level: sfwBrowsingLevelsFlag, users: [], tags: [] },
+    });
+    await upsert({ id: MODEL_ID, userId: MODERATOR_ID, isModerator: true, sfwOnly: false });
+    expect(galleryLevel()).toBe(sfwBrowsingLevelsFlag);
+  });
+
+  it('keeps the minor cap when a moderator lifts minor through the form', async () => {
+    mockStored({
+      minor: true,
+      sfwOnly: true,
+      gallerySettings: { level: minorContentBrowsingLevelsFlag, users: [], tags: [] },
+    });
+    await upsert({
+      id: MODEL_ID,
+      userId: MODERATOR_ID,
+      isModerator: true,
+      minor: false,
+      sfwOnly: false,
+    });
+    expect(galleryLevel()).toBe(minorContentBrowsingLevelsFlag);
   });
 });
