@@ -613,17 +613,17 @@ describe("civitai#3845 TIER 1 — no unauthenticated route serves a caught error
   });
 
   it('INVARIANT: generation/data — a hand-written BAD_REQUEST keeps its 400 AND its exact text', async () => {
-    // 🔴 The trap this fix had to avoid. `getGenerationData`'s `default:` arm is
-    // REACHABLE — the schema accepts `type: 'audio'` and the switch has no arm for
-    // it — and it used to reach the wire as `400 "unsupported generation data
-    // type"` purely because the catch answered everything 400. That throw was
-    // converted from `new Error` to `throwBadRequestError` in the same commit so
-    // it keeps both; a plain `Error` would now be a generic 500.
+    // 🔴 The trap this fix had to avoid. `getGenerationData`'s `default:` arm
+    // answers a type it has no arm for with `400 "unsupported generation data
+    // type"`, which used to reach the wire as a 400 only because the catch
+    // answered everything 400. That throw was converted from `new Error` to
+    // `throwBadRequestError` so it keeps both; a plain `Error` would now be a
+    // generic 500.
     mockGetServerAuthSession.mockResolvedValue(null);
     mockGetGenerationData.mockImplementation((() => {
       throw new TRPCError({ code: 'BAD_REQUEST', message: 'unsupported generation data type' });
     }) as () => never);
-    const { req, res } = createMocks({ query: { type: 'audio', id: '1' } });
+    const { req, res } = createMocks({ query: { type: 'image', id: '1' } });
     await generationDataHandler(req, res);
 
     expect(res._status()).toBe(400);
