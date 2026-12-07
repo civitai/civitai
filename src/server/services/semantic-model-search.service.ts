@@ -177,6 +177,7 @@ export async function searchSemanticModels({
     (
       await feed({
         ...queryOptions,
+        user,
         input: { ...feedInput(ids), sort: ModelSort.Newest },
         onlyModelIds: ids,
       })
@@ -233,6 +234,7 @@ export async function searchSemanticModels({
         if (!pool.length) return { items: [], nextCursor: undefined };
         const { items, nextCursor } = await feed({
           ...queryOptions,
+          user,
           input: { ...feedInput(pool), sort: searchSort, cursor, limit },
           onlyModelIds: pool,
         });

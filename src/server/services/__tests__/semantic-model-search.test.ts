@@ -17,6 +17,7 @@ import { describeSemanticAuditContract } from './semantic-audit.harness';
 
 type FeedCall = {
   input: Record<string, unknown>;
+  user?: SessionUser;
   onlyModelIds?: number[];
   imagesPerModel?: number;
 };
@@ -503,6 +504,23 @@ describe('the query audit', () => {
     expect(sent).toHaveLength(0);
     await asMod(false);
     expect(sent[0].gate.nsfwLevels).toEqual([PG, PG13]);
+  });
+
+  it('hydrates a moderator without the moderator view (a scoped key) as anyone', async () => {
+    h.visible = new Set([1]);
+    const MOD = { id: 501, isModerator: true } as SessionUser;
+    for (const searchSort of [undefined, ModelSort.HighestRated]) {
+      h.calls = [];
+      await searchSemanticModels({
+        asModerator: false,
+        input: input({ searchSort }),
+        user: MOD,
+        queryOptions: { ...OPTIONS, user: MOD },
+        candidateSource: ranking([1]),
+      });
+      expect(h.calls.length).toBeGreaterThan(0);
+      for (const call of h.calls) expect(call.user).toMatchObject({ id: 501, isModerator: false });
+    }
   });
 });
 
