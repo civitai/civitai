@@ -143,6 +143,7 @@ import {
   RIGHTS_AFFIRMATION_VERSION,
   MYSTERY_PACK_FILTER_VALUE,
   PACK_FILTER_VALUE,
+  LIVE_SELLER_SHOP_ITEM_WHERE,
   PACK_SHOP_ITEM_WHERE,
   cosmeticDimensionsLabel,
   cosmeticDimensionsPass,
@@ -1625,6 +1626,8 @@ export const getCreatorShop = async ({
         // Hide resold items whose owner has since made their shop private, or deleted their account.
         addedBy: { settings: { path: ['creatorShop', 'enabled'], equals: true }, deletedAt: null },
         ...(blockedPairIds.length ? { addedById: { notIn: blockedPairIds } } : {}),
+        // Purchase refuses these, so a listing here would be a dead end.
+        AND: [LIVE_SELLER_SHOP_ITEM_WHERE],
       },
       select: creatorStorefrontItemSelect,
       ...(preview ? { take: 6, orderBy: { id: 'desc' } } : {}),
@@ -1802,6 +1805,8 @@ export const getCommunityCosmetics = async ({
     AND: [
       { OR: [{ availableFrom: null }, { availableFrom: { lte: now } }] },
       { OR: [{ availableTo: null }, { availableTo: { gte: now } }] },
+      // Purchase refuses these, so a listing here would be a dead end.
+      LIVE_SELLER_SHOP_ITEM_WHERE,
       ...(limited
         ? [{ OR: [{ availableQuantity: { not: null } }, { availableTo: { not: null } }] }]
         : []),
@@ -1932,6 +1937,8 @@ export const getPublicShopItemsForResale = async ({
       },
       // Only surface items from creators whose shop is public (enabled) and whose account stands.
       addedBy: { settings: { path: ['creatorShop', 'enabled'], equals: true }, deletedAt: null },
+      // Purchase refuses these, so a listing here would be a dead end.
+      AND: [LIVE_SELLER_SHOP_ITEM_WHERE],
       ...(query
         ? {
             OR: [

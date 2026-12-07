@@ -7,7 +7,10 @@ import { isEventShopItemData } from '~/server/events/event-shop-item';
 import { ornamentCosmeticSql } from '~/server/events/tree-farm/ornament-row';
 import { logToAxiom } from '~/server/logging/client';
 import { refreshOwnedStickerCache } from '~/server/redis/caches';
-import { computeCreatorShopSplit } from '~/server/schema/creator-shop.schema';
+import {
+  computeCreatorShopSplit,
+  LIVE_SELLER_SHOP_ITEM_WHERE,
+} from '~/server/schema/creator-shop.schema';
 import type { CosmeticShopItemMeta } from '~/server/schema/cosmetic-shop.schema';
 import {
   createBuzzTransaction,
@@ -295,6 +298,8 @@ export async function getStickerOffers({
       AND: [
         { OR: [{ availableFrom: null }, { availableFrom: { lte: new Date() } }] },
         { OR: [{ availableTo: null }, { availableTo: { gte: new Date() } }] },
+        // A deleted creator's top-up is refused, so it gets no price here.
+        LIVE_SELLER_SHOP_ITEM_WHERE,
       ],
     },
     orderBy: { id: 'asc' },
