@@ -161,9 +161,16 @@ describe('lifting a block re-rates a song', () => {
     expect(callModEndpoint).not.toHaveBeenCalled();
   });
 
-  it('still lifts the song when the re-rate is refused', async () => {
+  it('still lifts the song when the re-rate call throws', async () => {
+    callModEndpoint.mockRejectedValue(new Error('fetch failed'));
+    await lift(SONG);
+    expect(await row(SONG)).toEqual({ ingestion: 'Scanned', nsfwLevel: 0 });
+    expect(callModEndpoint).toHaveBeenCalledOnce();
+  });
+
+  it('still lifts the song when the main app refuses the re-rate', async () => {
     callModEndpoint.mockResolvedValue({ ok: false, error: 'Re-rate song returned 503.' });
-    await expect(lift(SONG)).resolves.not.toThrow();
-    expect(await row(SONG)).toMatchObject({ ingestion: 'Scanned' });
+    await lift(SONG);
+    expect(await row(SONG)).toEqual({ ingestion: 'Scanned', nsfwLevel: 0 });
   });
 });
