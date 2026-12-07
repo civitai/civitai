@@ -2375,7 +2375,7 @@ function writeSongAllowRemix(imageId: number, allowRemix: boolean) {
 
 /** `asModerator`: `actsAsModerator(ctx)`. */
 export const updatePostImage = async (
-  { title, allowRemix, ...image }: UpdatePostImageInput,
+  { title, scanTitle, allowRemix, ...image }: UpdatePostImageInput,
   { asModerator = false }: { asModerator?: boolean } = {}
 ) => {
   const currentImage = await dbWrite.image.findUniqueOrThrow({
@@ -2451,10 +2451,11 @@ export const updatePostImage = async (
     ...(title ? [writeSongTitle(image.id, title)] : title === '' ? [clearSongTitle(image.id)] : []),
     ...(allowRemix !== undefined ? [writeSongAllowRemix(image.id, allowRemix)] : []),
   ]);
-  // A new title is scanned with the lyrics, or alone on a song without them; not awaited, as at post
-  // time. A cleared one leaves no text to scan on a song without lyrics.
+  // A committed title is scanned with the lyrics, or alone on a song without them; not awaited, as at
+  // post time. A cleared one leaves no text to scan on a song without lyrics.
   if (title === '') await dropTitleVerdictWithoutLyrics(image.id);
-  if (title !== undefined) submitTrackLyricsScan({ imageId: image.id }).catch(handleLogError);
+  if (title !== undefined && scanTitle)
+    submitTrackLyricsScan({ imageId: image.id }).catch(handleLogError);
   if (result.type === MediaType.audio && (title !== undefined || allowRemix !== undefined))
     await queueSongSearchUpdate([image.id]);
   // Blocked for missing metadata: another scan, decided on the row as it stands now.

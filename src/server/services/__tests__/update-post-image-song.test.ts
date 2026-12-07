@@ -150,11 +150,11 @@ describe("updatePostImage — a song's title and remix setting", () => {
     expect(dbMock.dbWrite.image.update.mock.calls[0][0].data).not.toHaveProperty('title');
   });
 
-  // The title is scanned with the song's lyrics (TrackLyrics), so a new one is scanned again.
-  it("sends the song's lyrics and new title to be scanned again", async () => {
+  // The title is scanned with the song's lyrics (TrackLyrics), so a committed one is scanned again.
+  it("sends the song's lyrics and committed title to be scanned again", async () => {
     dbMock.dbWrite.trackLyrics.findUnique.mockResolvedValue({ text: 'la la' } as never);
 
-    await update({ title: 'Night Drive' });
+    await update({ title: 'Night Drive', scanTitle: true });
 
     await vi.waitFor(() =>
       expect(dbMock.dbWrite.entityModeration.upsert).toHaveBeenCalledWith(
@@ -163,6 +163,24 @@ describe("updatePostImage — a song's title and remix setting", () => {
         })
       )
     );
+  });
+
+  // The editor saves a title as it is typed and commits it on blur or publish: only the commit scans.
+  it('scans a typed title once, when it is committed, not on each save while typing', async () => {
+    dbMock.dbWrite.trackLyrics.findUnique.mockResolvedValue({ text: 'la la' } as never);
+    const scans = () =>
+      dbMock.dbWrite.entityModeration.upsert.mock.calls.filter(
+        ([args]) =>
+          (args as { where: { entityType_entityId: { entityType: string } } }).where
+            .entityType_entityId.entityType === 'TrackLyrics'
+      );
+
+    await update({ title: 'Night' });
+    await update({ title: 'Night Dr' });
+    await update({ title: 'Night Drive', scanTitle: true });
+
+    await vi.waitFor(() => expect(scans()).toHaveLength(1));
+    expect(await storedMetadata()).toEqual({ ...stored, title: 'Night Drive' });
   });
 
   // Before the handler's re-rate: a song with no lyrics loses the title's verdict with its title.
