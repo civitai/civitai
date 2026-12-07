@@ -31,6 +31,7 @@ import {
 import { getByIdSchema } from '~/server/schema/base.schema';
 import type { Context } from '~/server/createContext';
 import { getEffectiveBrowsingLevel } from '~/server/games/daily-challenge/challenge-visibility';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { challengeTextQueryLevel } from '~/server/services/semantic-challenge-search.service';
 import { z } from 'zod';
 import {
@@ -108,7 +109,10 @@ import { refuseProfaneSearch } from '~/server/utils/refuse-profane-search';
  */
 async function guardTextQuery(
   input: { query?: string; browsingLevel?: number },
-  ctx: Pick<Context, 'features' | 'user' | 'track'>
+  ctx: Pick<
+    Context,
+    'features' | 'user' | 'track' | 'apiKeyId' | 'apiKeyType' | 'subject' | 'tokenScope'
+  >
 ): Promise<{ browsingLevel: number | undefined; ownRowsExempt?: false } | 'refuse'> {
   const query = input.query?.trim();
   if (!query) return { browsingLevel: input.browsingLevel };
@@ -121,6 +125,7 @@ async function guardTextQuery(
     query,
     level: effective,
     user: ctx.user,
+    asModerator: actsAsModerator(ctx),
     track: ctx.track,
   });
   if (verdict === 'refuse') return 'refuse';
