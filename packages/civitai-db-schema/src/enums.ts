@@ -969,6 +969,7 @@ export const JobQueueType = {
   ImageCdnPersistRetry: 'ImageCdnPersistRetry',
   CsamArchive: 'CsamArchive',
   PendingDelete: 'PendingDelete',
+  UpdateArticleImages: 'UpdateArticleImages',
 } as const;
 
 export type JobQueueType = (typeof JobQueueType)[keyof typeof JobQueueType];

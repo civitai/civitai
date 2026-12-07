@@ -3214,6 +3214,40 @@ export async function updateArticleImageScanStatus(articleIds: number[]): Promis
 type ArticleRatingState = { nsfwLevel: number; ingestion: ArticleIngestionStatus };
 
 /**
+ * Re-rates an article after one of its images was deleted or blocked outside the editor (the
+ * `UpdateArticleImages` queue): rating and ingestion as `updateArticleImageScanStatus` sets them,
+ * except that an article at Blocked stays there. Waits at most 5s for a lock, then throws a lock
+ * timeout (`isPrismaLockTimeout`). Undefined when the article no longer exists.
+ */
+export async function rerateArticleForImageChange(
+  articleId: number
+): Promise<{ before: ArticleRatingState; after: ArticleRatingState } | undefined> {
+  const result = await dbWrite.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${articleId})`;
+      await lockAccessTokens(tx, articleId);
+      const read = async () =>
+        (
+          await tx.$queryRaw<ArticleRatingState[]>`
+            SELECT "nsfwLevel", ingestion FROM "Article" WHERE id = ${articleId} FOR UPDATE`
+        )[0];
+      const before = await read();
+      if (!before) return undefined;
+      await updateArticleNsfwLevels([articleId], tx);
+      const postCommit = await recomputeArticleIngestionInTx(tx, articleId, {
+        allowUnblock: false,
+      });
+      return { before, after: (await read()) ?? before, postCommit };
+    },
+    { timeout: 30000, maxWait: 10000 }
+  );
+  if (!result) return undefined;
+  await dispatchArticleIngestionPostCommit(result.postCommit);
+  return { before: result.before, after: result.after };
+}
+
+/**
  * Drops an article's connections to images no longer in its body, cover or banner, then recomputes
  * its rating and ingestion, as a save would have. For connections a save left behind: it neither
  * queues the pruned images for deletion nor touches the body.
@@ -3562,7 +3596,9 @@ const carriesImageHold = (image: {
  */
 export async function recomputeArticleIngestionInTx(
   tx: Prisma.TransactionClient,
-  articleId: number
+  articleId: number,
+  /** false: an article at Blocked stays there, whatever its images and text now say. */
+  { allowUnblock = true }: { allowUnblock?: boolean } = {}
 ): Promise<RecomputeIngestionResult> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(${articleId})`;
   // Held to commit, so a share link cannot be made between the go-live revoke below and the flip.
@@ -3713,12 +3749,16 @@ export async function recomputeArticleIngestionInTx(
   // images it was given, not a url still waiting to be proved. An Error episode ends only past
   // unheld images: the retry job republishes unwatched, so it must not publish past one a
   // moderator has yet to clear.
-  const next =
+  const computed =
     hold?.deferred.length && derived === ArticleIngestionStatus.Scanned
       ? ArticleIngestionStatus.Pending
       : inErrorEpisode && inputHeld && derived === ArticleIngestionStatus.Scanned
       ? ArticleIngestionStatus.Error
       : derived;
+  const next =
+    !allowUnblock && current.ingestion === ArticleIngestionStatus.Blocked
+      ? ArticleIngestionStatus.Blocked
+      : computed;
 
   const flipToPublished =
     next === ArticleIngestionStatus.Scanned && current.status === ArticleStatus.Processing;
