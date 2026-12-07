@@ -141,6 +141,11 @@ func (d *Deps) trainingDataListing(ctx context.Context, versions []superjson.Obj
 		return nil, nil
 	}
 	if req.sqlHash != TrainingDataSQLHash && !req.rules.Vouched(ctx) {
+		if req.omitOnDrift {
+			// A hand-back-off route, whose fallback is this service's 503: list no Training Data file
+			// at all, by no rule (nothing is read), rather than by rules the Node app no longer has.
+			return omitTrainingData(), nil
+		}
 		// Not the rules the Node this answers for applies (or it did not say): fall back.
 		return nil, fallback.New("v1-models-training-data-drift")
 	}
