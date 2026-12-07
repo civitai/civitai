@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import {
   isPurchaseAlreadyCompleted,
   withPurchaseIntentKey,
@@ -357,15 +357,36 @@ export const useToggleWishlistShopItem = () => {
   };
 };
 
-export const useShopLastViewed = () => {
+// The settings cache moves `cosmeticStoreLastViewed` to "now" optimistically the moment the shop
+// page records the visit, which would switch every NEW tag off during that same visit. The shop
+// page pins the value it found for as long as it is mounted; the items read the pin.
+let visitLastViewed: { value: Date | string | null | undefined } | null = null;
+
+export const useShopLastViewed = ({ startsVisit = false }: { startsVisit?: boolean } = {}) => {
   const currentUser = useCurrentUser();
   const { data, isLoading, isFetched, ...rest } = trpc.user.getSettings.useQuery(undefined, {
     enabled: !!currentUser,
   });
 
-  const { cosmeticStoreLastViewed: lastViewed } = data ?? {
+  const { cosmeticStoreLastViewed: liveLastViewed } = data ?? {
     cosmeticStoreLastViewed: null,
   };
+
+  const pinned = useRef<{ value: Date | string | null | undefined } | null>(null);
+  if (startsVisit && !pinned.current && isFetched) {
+    pinned.current = { value: liveLastViewed };
+    visitLastViewed = pinned.current;
+  }
+  useEffect(() => {
+    if (!startsVisit) return;
+    // Strict mode runs the cleanup and then the effect again on the same instance.
+    if (pinned.current) visitLastViewed = pinned.current;
+    return () => {
+      visitLastViewed = null;
+    };
+  }, [startsVisit]);
+
+  const lastViewed = visitLastViewed ? visitLastViewed.value : liveLastViewed;
 
   const updateUserSettings = useMutateUserSettings({
     onError(_error, _payload, context) {
