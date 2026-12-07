@@ -3618,6 +3618,15 @@ All three count each case in `feed_go_personal_lead_miss_total{feed_endpoint,cas
 `candidates-missing`, `candidates-unavailable`, `hidden-filled`, `compute-failed`, `follows-miss`,
 `lead-unavailable`).
 
+Every page 1 compute (a cached lead is no compute) is timed in
+`feed_go_personal_lead_compute_seconds{feed_endpoint,outcome}`: `computed` (inside the budget),
+`timeout` (the 150 ms budget passed: no lead, `[]` cached for 60 s), `no-candidates`, `failed` (an
+error, or a read that hands the page back) and `canceled` (the request ended first). A budget exit
+also counts in `feed_go_personal_lead_timeout_total{feed_endpoint}`. These are the brake reads for
+widening the lead's rollout: the timeout rate is that counter over the histogram's `_count`, and the
+p99 of `computed` shows how close a healthy compute runs to the budget. The later pages read the
+cached lead only and compute nothing, so they are not observed.
+
 ### 15.2.4 `ids` and `followed` (each behind its own switch, default off)
 
 `FEED_GO_GETALL_SERVE_INPUT_IDS` and `FEED_GO_GETALL_SERVE_INPUT_FOLLOWED` (both default off) each
