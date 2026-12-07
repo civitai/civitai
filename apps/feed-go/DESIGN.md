@@ -3768,7 +3768,8 @@ the `input-newCreators` fallback, as before. On:
   detail `replacement-char`): the JSON decoder writes it for a lone surrogate Node would send as it
   came. A query with a creator (`username || user`) and no `ids` key is matched against `m."name"` in
   SQL instead of searching the index: computed only with `FEED_GO_GETALL_SERVE_INPUT_CREATOR_QUERY`
-  (§15.2.26), otherwise it falls back too (`input-query`, detail `creator`).
+  (§15.2.26), otherwise it falls back too (`input-query`, detail `creator`). A query with a `collectionId` (no creator) and no `ids` key falls back
+  (`input-query`, detail `collection`): Node matches it against `m."name"` in SQL, which feed-go does not compute.
 - **Search.** `getModelsRaw`, for a truthy query and no non-empty `ids` (with a creator, only when `ids` is present), calls
   `searchClient.index(MODELS_SEARCH_INDEX).search(query, { limit: take ?? 100, filter })` with one
   filter, `nsfwLevel IN [<the level's bits>]`, only for a truthy level; no offset, no sort. The same
