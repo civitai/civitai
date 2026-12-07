@@ -1407,6 +1407,7 @@ func run(log *slog.Logger) error {
 			Cache:     packed,
 			Replica:   pool,
 			Resources: generationDataResources(cfg, sources, resourcesSwitch),
+			Comfy:     cfg.GenerationDataComfy,
 			Prefs:     &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 			Observe:   metrics.ObserveGenerationDataResourcesCache,
 		},
@@ -1723,7 +1724,8 @@ func run(log *slog.Logger) error {
 	log.Info("public tag.getVotableTags", "FEED_GO_SERVE_VOTABLE_TAGS", cfg.ServeVotableTags, "flag_read", music != nil)
 	log.Info("public user.getEngagedModelsByIds", "FEED_GO_SERVE_ENGAGED_MODELS", cfg.ServeEngagedModels)
 	log.Info("public modelVersion.donationGoal", "FEED_GO_SERVE_DONATION_GOAL", cfg.ServeDonationGoal)
-	log.Info("public image.getGenerationData", "FEED_GO_SERVE_GENERATION_DATA", cfg.ServeGenerationData, "flag_read", music != nil)
+	log.Info("public image.getGenerationData", "FEED_GO_SERVE_GENERATION_DATA", cfg.ServeGenerationData, "flag_read", music != nil,
+		"FEED_GO_GENERATION_DATA_COMFY", cfg.GenerationDataComfy)
 	log.Info("public placement.getSpace", "FEED_GO_SERVE_PLACEMENT_SPACE", cfg.ServePlacementSpace,
 		"read-cache flag read", spaceReadCache != nil)
 	log.Info("public user.checkNotifications", "FEED_GO_SERVE_CHECK_NOTIFICATIONS", cfg.ServeCheckNotifications,

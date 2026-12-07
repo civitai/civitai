@@ -8327,7 +8327,7 @@ statement. Only shapes the port reproduces exactly are answered:
 | `generation-data-audio` | a song: the remix rule reads its metadata cache |
 | `generation-data-level-prefs-unread` | a face is read and the viewer's saved browsing level holds a value JS reads otherwise |
 | `generation-data-model-neutral` | a resource's model served neutral: Node names its versions from a Prisma read |
-| `generation-data-comfy` | ComfyUI meta: zod rewrites and parses its string, and the answer carries the graph |
+| `generation-data-comfy` | ComfyUI meta with `FEED_GO_GENERATION_DATA_COMFY` off; with it on, only a value the port does not model: a string JSON.parse would reject after the two replacements (Node then reads `{}`), or one `comfyMetaSchema` refuses (null, a non-object, a prompt or workflow that is not an object, nodes that are not a list of objects) |
 | `generation-data-external` | an external source, whose URLs zod validates |
 | `generation-data-source-images` | recorded source images: Node reads each source's visibility to decide the media references |
 | `generation-data-on-site` | an on-site generation: its `displayKeys` run the generation graph. A deliberate, permanent hand-back: `getGenerationDisplayKeys` parses the meta through `generationHub` (`src/shared/form-graph`, 73 files, about 10.5k lines, and the `form-graph` engine), which is not worth a port for this route |
@@ -8349,7 +8349,8 @@ procedure's own share is read from `feed_go_generation_data_resources_cache_tota
 ### 36.3 Flags and settings
 
 `FEED_GO_SERVE_GENERATION_DATA` (default off). `FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP` (default off):
-look an image-resources miss up on the replica (§36.4). Every other env name of this route starts
+look an image-resources miss up on the replica (§36.4). `FEED_GO_GENERATION_DATA_COMFY` (default off):
+answer ComfyUI meta (§36.4). Every other env name of this route starts
 `FEED_GO_GENERATION_DATA_` (the deletion clock's `generation-data` label; `FEED_GO_GENERATION_` alone is
 other knobs'). Flipt: the viewer's `music` flag decides the visibility statement. `kysely-hot-reads-7`
 picks only which client reads the faces; this port always sends the Kysely statement (Prisma's reads the
@@ -8394,6 +8395,14 @@ Known divergences, each accepted:
   fills the entry. A debounce marker or a failed read stays handed back. Goldens
   `resources-miss-lookup` and `resources-miss-no-rows` hold the answer; the Node test answers the
   lookupFn's `$queryRaw` on the replica client from the fixture and fails on a primary read;
+- **ComfyUI meta is read, not handed back** (`FEED_GO_GENERATION_DATA_COMFY`). `comfy` is parsed as
+  imageMetaOutput's preprocess does: a string has its first `"workflow": undefined` replaced by
+  `"workflow": {}` and its first `[NaN]` by `[]`, then JSON.parse. Then `comfyMetaSchema`: prompt and
+  workflow only, other keys stripped; the prompt's and each node's keys in JS order; the workflow's
+  nodes first, then its other keys. The process is the engine's, else `comfy`, with ` + ControlNet`
+  for a non-empty `controlNets`. A string JSON.parse would reject is handed back rather than answered
+  as Node's `{}`, because Go's parser and JS's are not proven to reject the same strings. Goldens:
+  `comfy-string-controlnet`, `comfy-workflow-undefined-nan`, `comfy-object-engine`;
 - **Reads in parallel.** The visibility statement, the blocked-by list and the cache entry are read
   together; Node reads the cache after the visibility check. On a NOT_FOUND this port has read one cache
   entry Node would not have; nothing is answered from it;
