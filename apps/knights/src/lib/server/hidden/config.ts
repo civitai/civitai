@@ -11,6 +11,12 @@ export type HiddenCheckSettings = {
   retireMinAnswers: number;
   /** A check failed by more than this share of its answers is retired: its known answer is likely wrong or unclear. */
   retireFailureRate: number;
+  /** A mod-confirmed check hard-failed by more than this share of its graded answers is retired: players split on it. */
+  skillCheckRetireFailureRate: number;
+  /** Answers, close ones included, a mod-confirmed check needs before its miss rate can retire it. */
+  skillCheckRetireMissMinAnswers: number;
+  /** A mod-confirmed check missed (failed or one level off) by more than this share of its answers is retired: it is borderline. */
+  skillCheckRetireMissRate: number;
   /** Share (0 to 1) of served checks drawn from the probation pool; 0 serves none. */
   probationShare: number;
 };
@@ -23,6 +29,9 @@ export const DEFAULT_HIDDEN_CHECKS: HiddenCheckSettings = {
   settleDelayMinutes: 30,
   retireMinAnswers: 20,
   retireFailureRate: 0.5,
+  skillCheckRetireFailureRate: 0.15,
+  skillCheckRetireMissMinAnswers: 30,
+  skillCheckRetireMissRate: 0.5,
   probationShare: GAME.hiddenCheckProbationShare.default,
 };
 

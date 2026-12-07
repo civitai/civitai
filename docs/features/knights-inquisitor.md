@@ -1,6 +1,6 @@
 # Knights: the in-game inquisitor queue
 
-Moderators review settled player ratings inside the Knights game. Two moderators who give an image the same level make it a
+Moderators review settled player ratings inside the Knights game. Two moderators who give an image the players' level make it a
 mod-confirmed skill check ([hidden checks and smites](knights-hidden-checks-and-smites.md)), served to Acolytes and Knights.
 Code: `apps/knights/src/lib/server/inquisitor/`. Tables: `KnightsInquisitorReview`, `KnightsInquisitorVote` (migration
 `20271120160000_knights_inquisitor_review`, applied by hand).
@@ -37,7 +37,9 @@ served, so the queue ends once every level is full; "Waiting for you" counts on 
 needs. Each is read as one bounded batch (`skill-check/quota.ts`). They answer with a rating level (Blocked is not a vote; see below). The first vote
 is recorded. The second closes the review:
 
-- the same level: `confirmed`, and the image enters the skill-check pool at that level when the pool can take it (see below);
+- the same level: `confirmed`. When it is the players' consensus, the image enters the skill-check pool at that level when the
+  pool can take it (see below). When it overrules the players, the image is borderline: no check (`confirmed-no-check`), and a
+  check it already was at another level retires;
 - another level: `split`, no check, the image keeps the players' level, both votes are kept.
 
 When the two moderators agree on a level other than the image's, that level is written to the image as a moderator ruling

@@ -15,7 +15,7 @@ import { answerHiddenCheck, readHiddenNotices } from './hidden.service';
 import { closeNotice, SHIELD_NOTICE, SMITE_NOTICE, SMITE_REASON, warningNotice } from './notices';
 
 const WARNING = { title: warningNotice(null, '').title };
-import { gradeHiddenVotes, settleHiddenChecks } from './settle';
+import { gradeHiddenVotes, PARDON_REASON, settleHiddenChecks } from './settle';
 
 const Q = 'knights.image.nsfwLevel';
 const NOW = new Date('2026-12-15T12:00:00Z');
@@ -454,13 +454,129 @@ describe('retiring mod-confirmed checks', () => {
     expect(await statusOf(ref)).toBe('active');
   });
 
-  it('does not count close answers toward retiring an inquisitor check', async () => {
+  it('does not retire an inquisitor check on close answers below the miss bar', async () => {
     await seedPlayer(pg, 1);
     const ref = await inquisitorRef(10);
     await priorVotes(ref, [...Array(10).fill('inconclusive'), ...Array(9).fill('failed')]);
     await answer(1, ref, '8');
     await settle(minutes(31));
     expect(await statusOf(ref)).toBe('active');
+  });
+});
+
+describe('retiring unreliable mod-confirmed checks', () => {
+  const statusOf = async (id: number) =>
+    (
+      await pg.query<{ status: string }>(`SELECT status FROM "KnightsReferenceImage" WHERE id=$1`, [
+        id,
+      ])
+    ).rows[0].status;
+  const inquisitorRef = async (imageId: number) => {
+    const ref = await reference(imageId, '4');
+    await pg.query(`UPDATE "KnightsReferenceImage" SET source='inquisitor' WHERE id=$1`, [ref]);
+    return ref;
+  };
+  /** Earlier Knight answers on the check: `close` is an inconclusive one level off, as grading stores it. */
+  const priorVotes = (ref: number, verdicts: string[], from = 2000) =>
+    pg.query(
+      `INSERT INTO "KnightsVote" ("itemId","playerId","createdAt","questionKey","imageId","stage","answer","weight","verdict","consequence")
+       SELECT $1, $5 + n, $2::timestamp + (n || ' seconds')::interval, $3, 0, 'Knight', '4', 1,
+              CASE WHEN v = 'close' THEN 'inconclusive' ELSE v END,
+              CASE WHEN v = 'close' THEN 'close' END
+       FROM unnest($4::text[]) WITH ORDINALITY AS t(v, n)`,
+      [-ref, '2026-12-14 00:00:00', Q, verdicts, from]
+    );
+  const retiredCount = (reason: string) =>
+    counterValue('knights_skill_checks_retired_total', { reason });
+
+  it('retires a check once Knights hard-fail more than 15% of its graded answers', async () => {
+    await seedPlayer(pg, 1);
+    const ref = await inquisitorRef(10);
+    await priorVotes(ref, [...Array(3).fill('failed'), ...Array(16).fill('correct')]);
+    const before = await retiredCount('failures');
+    await answer(1, ref, '16');
+    await settle(minutes(31));
+    expect(await statusOf(ref)).toBe('retired');
+    expect(await retiredCount('failures')).toBe(before + 1);
+  });
+
+  it('keeps a check hard-failed by 15% or less of its graded answers', async () => {
+    await seedPlayer(pg, 1);
+    const ref = await inquisitorRef(10);
+    await priorVotes(ref, [...Array(3).fill('failed'), ...Array(16).fill('correct')]);
+    await answer(1, ref, '4');
+    await settle(minutes(31));
+    expect(await statusOf(ref)).toBe('active');
+  });
+
+  it('retires a check most answers miss once 30 are in, one level off included', async () => {
+    await seedPlayer(pg, 1);
+    const ref = await inquisitorRef(10);
+    await priorVotes(ref, [...Array(15).fill('close'), ...Array(14).fill('correct')]);
+    const before = await retiredCount('misses');
+    await answer(1, ref, '8');
+    await settle(minutes(31));
+    expect(await statusOf(ref)).toBe('retired');
+    expect(await retiredCount('misses')).toBe(before + 1);
+  });
+
+  it('keeps a check that half its answers miss', async () => {
+    await seedPlayer(pg, 1);
+    const ref = await inquisitorRef(10);
+    await priorVotes(ref, [...Array(14).fill('close'), ...Array(15).fill('correct')]);
+    await answer(1, ref, '8');
+    await settle(minutes(31));
+    expect(await statusOf(ref)).toBe('active');
+  });
+
+  it('costs nothing for the answer that retires the check', async () => {
+    await seedPlayer(pg, 1);
+    await holdShields(1, 0);
+    const ref = await inquisitorRef(10);
+    await priorVotes(ref, [...Array(3).fill('failed'), ...Array(16).fill('correct')]);
+    // Rating R as PG is a severe under-rating: on a check that stays, it smites at once.
+    await answer(1, ref, '1');
+    await settle(minutes(31));
+    expect(await statusOf(ref)).toBe('retired');
+    expect(await vote(1)).toMatchObject([{ verdict: 'failed', consequence: null }]);
+    expect(await smites(1)).toEqual([]);
+  });
+
+  it("lifts the active smites the retired check cost, and leaves other checks' smites", async () => {
+    await seedPlayer(pg, 1);
+    await seedPlayer(pg, 2);
+    await holdShields(1, 0);
+    const ref = await inquisitorRef(10);
+    const other = await reference(11, '4');
+    const costAt = new Date('2026-12-14 06:00:00Z');
+    const otherAt = new Date('2026-12-14 07:00:00Z');
+    // Player 2 was smitten by this check and, separately, by another one.
+    for (const [itemId, at] of [
+      [-ref, costAt],
+      [-other, otherAt],
+    ] as const) {
+      await pg.query(
+        `INSERT INTO "KnightsVote" ("itemId","playerId","createdAt","questionKey","imageId","stage","answer","weight","verdict","consequence","settledAt")
+         VALUES ($1, 2, $2, $3, 0, 'Knight', '1', 1, 'failed', 'smite', $2)`,
+        [itemId, at, Q]
+      );
+      await pg.query(
+        `INSERT INTO "NewOrderSmite" ("targetPlayerId","givenById","reason","size","remaining","createdAt")
+         VALUES (2, $1, $2, 25, 25, $3)`,
+        [SMITES.systemGiverId, SMITE_REASON, at]
+      );
+    }
+    await priorVotes(ref, [...Array(2).fill('failed'), ...Array(16).fill('correct')]);
+    await answer(1, ref, '16');
+    await settle(minutes(31));
+    expect(await statusOf(ref)).toBe('retired');
+    const left = await pg.query<{ createdAt: Date; cleansedReason: string | null }>(
+      `SELECT "createdAt", "cleansedReason" FROM "NewOrderSmite" WHERE "targetPlayerId"=2 ORDER BY "createdAt"`
+    );
+    expect(left.rows).toEqual([
+      { createdAt: costAt, cleansedReason: PARDON_REASON },
+      { createdAt: otherAt, cleansedReason: null },
+    ]);
   });
 });
 

@@ -12,6 +12,7 @@ import type { HiddenCheckSettings } from './config';
 import { isCloseAnswer, isSevereUnderRating } from './hidden.service';
 import { spendShield } from '../daily/daily.service';
 import { SMITE_REASON } from './notices';
+import { logToAxiom } from '../axiom';
 
 type Executor = Kysely<DB> | Transaction<DB>;
 type Due = GradedVote & { answer: string };
@@ -26,6 +27,40 @@ export type CheckOutcome = {
 };
 
 /**
+ * Why a mod-confirmed check should stop serving, from Knights' answers since it entered the pool, or null to keep it.
+ * `failures`: players split on it (too many answers two or more levels off). `misses`: most answers miss it, one level off
+ * included, so the image is borderline.
+ */
+export function unreliableCheck(
+  { graded, failed, close }: { graded: number; failed: number; close: number },
+  settings: Pick<
+    HiddenCheckSettings,
+    | 'retireMinAnswers'
+    | 'skillCheckRetireFailureRate'
+    | 'skillCheckRetireMissMinAnswers'
+    | 'skillCheckRetireMissRate'
+  >
+): 'failures' | 'misses' | null {
+  if (graded >= settings.retireMinAnswers && failed > graded * settings.skillCheckRetireFailureRate)
+    return 'failures';
+  const answered = graded + close;
+  if (
+    answered >= settings.skillCheckRetireMissMinAnswers &&
+    failed + close > answered * settings.skillCheckRetireMissRate
+  )
+    return 'misses';
+  return null;
+}
+
+type GradeResult = {
+  outcomes: CheckOutcome[];
+  xp: XpDelta[];
+  resetFor: number[];
+  /** Mod-confirmed checks this grading retired as unreliable; the caller pardons their smites once committed (`pardonSmitesOf`). */
+  retired: number[];
+};
+
+/**
  * Grades checks inside the caller's transaction: verdict, payout (bulk XP and gold for a right answer, nothing for a wrong one,
  * and a right answer works smites off), and a warning or smite for a wrong one. `resetFor` holds the players who reached the
  * smite limit; the caller resets them once the transaction has committed.
@@ -34,8 +69,9 @@ export async function gradeHiddenVotes(
   trx: Executor,
   due: Due[],
   { now, settings }: { now: Date; settings: HiddenCheckSettings }
-): Promise<{ outcomes: CheckOutcome[]; xp: XpDelta[]; resetFor: number[] }> {
-  if (due.length === 0) return { outcomes: [], xp: [], resetFor: [] };
+): Promise<GradeResult> {
+  if (due.length === 0) return { outcomes: [], xp: [], resetFor: [], retired: [] };
+  const retiredChecks = new Set<number>();
 
   // Player rows first, in id order, before any reference image: the vote path holds its player row when it grades, so both
   // paths lock player then reference and cannot deadlock. A no-op for a player this transaction already holds.
@@ -80,7 +116,8 @@ export async function gradeHiddenVotes(
   for (const v of gradedVotes) {
     await trx
       .updateTable('KnightsVote')
-      .set({ verdict: v.verdict })
+      // `close` is marked here, before the retire tally below reads it, so the notice and the judgment history can say so.
+      .set(v.close ? { verdict: v.verdict, consequence: 'close' } : { verdict: v.verdict })
       .where('itemId', '=', v.itemId)
       .where('playerId', '=', v.playerId)
       .where('createdAt', '=', utc(v.createdAt))
@@ -115,25 +152,51 @@ export async function gradeHiddenVotes(
       .where(sql<SqlBool>`"failures" > "answers" * ${settings.retireFailureRate}::float8`)
       .execute();
     // Acolytes answer mod-confirmed checks too, by exact match, so the shared counters would let them retire a check two
-    // moderators agreed on. These retire on Knights' own hard failures in the ledger instead (close answers are inconclusive),
-    // counted from when the row entered the pool (`harvestedAt`), so votes on its earlier life do not count.
-    const failedByKnights = await trx
-      .updateTable('KnightsReferenceImage as r')
-      .set({ status: REFERENCE_STATUS.retired, updatedAt: utc(now) })
+    // moderators agreed on. These retire on Knights' own answers in the ledger instead, counted from when the row entered the
+    // pool (`harvestedAt`), so votes on its earlier life do not count. Two rules, either one retires: too many hard failures
+    // (players split on the image), or most answers missing it, one level off included (the image is borderline).
+    const tallies = await trx
+      .selectFrom('KnightsReferenceImage as r')
+      .innerJoinLateral(
+        (eb) =>
+          eb
+            .selectFrom('KnightsVote as v')
+            .select([
+              sql<number>`count(*) FILTER (WHERE v."verdict" IN ('correct', 'failed'))::int`.as(
+                'graded'
+              ),
+              sql<number>`count(*) FILTER (WHERE v."verdict" = 'failed')::int`.as('failed'),
+              sql<number>`count(*) FILTER (WHERE v."verdict" = 'inconclusive' AND v."consequence" = 'close')::int`.as(
+                'close'
+              ),
+            ])
+            .where(sql<SqlBool>`v."itemId" = -"r"."id" AND v."createdAt" >= "r"."harvestedAt"`)
+            .as('t'),
+        (join) => join.onTrue()
+      )
+      .select(['r.id', 't.graded', 't.failed', 't.close'])
       .where('r.id', 'in', counted)
       .where('r.status', '=', REFERENCE_STATUS.active)
       .where('r.source', '=', REFERENCE_SOURCE.inquisitor)
-      .where(
-        sql<SqlBool>`(
-          SELECT count(*) FILTER (WHERE v."verdict" IN ('correct', 'failed')) >= ${settings.retireMinAnswers}
-             AND count(*) FILTER (WHERE v."verdict" = 'failed')
-               > count(*) FILTER (WHERE v."verdict" IN ('correct', 'failed')) * ${settings.retireFailureRate}::float8
-          FROM "KnightsVote" v
-          WHERE v."itemId" = -"r"."id" AND v."createdAt" >= "r"."harvestedAt"
-        )`
-      )
-      .executeTakeFirst();
-    metrics.skillChecksRetired('failures', Number(failedByKnights.numUpdatedRows));
+      .execute();
+    const unreliable = tallies.flatMap((t) => {
+      const reason = unreliableCheck(t, settings);
+      return reason ? [{ id: t.id, reason }] : [];
+    });
+    if (unreliable.length > 0) {
+      await trx
+        .updateTable('KnightsReferenceImage')
+        .set({ status: REFERENCE_STATUS.retired, updatedAt: utc(now) })
+        .where(
+          'id',
+          'in',
+          unreliable.map((u) => u.id)
+        )
+        .execute();
+    }
+    for (const reason of ['failures', 'misses'] as const)
+      metrics.skillChecksRetired(reason, unreliable.filter((u) => u.reason === reason).length);
+    for (const u of unreliable) retiredChecks.add(u.id);
   }
 
   const paid = await payOutVotes(trx, gradedVotes, now);
@@ -150,14 +213,6 @@ export async function gradeHiddenVotes(
   for (const v of gradedVotes) {
     const since = startAt.get(v.playerId);
     if (v.close) {
-      // Marked so the notice and the judgment history can say it was close.
-      await trx
-        .updateTable('KnightsVote')
-        .set({ consequence: 'close' })
-        .where('itemId', '=', v.itemId)
-        .where('playerId', '=', v.playerId)
-        .where('createdAt', '=', utc(v.createdAt))
-        .execute();
       outcomes.push({
         playerId: v.playerId,
         verdict: v.verdict,
@@ -166,8 +221,9 @@ export async function gradeHiddenVotes(
       });
       continue;
     }
-    // A wrong answer from before the last career reset was wiped with it.
-    if (v.verdict !== 'failed' || !since || v.createdAt < since) {
+    // A wrong answer from before the last career reset was wiped with it, and a check this grading just retired as
+    // unreliable costs nothing.
+    if (v.verdict !== 'failed' || !since || v.createdAt < since || retiredChecks.has(-v.itemId)) {
       outcomes.push({
         playerId: v.playerId,
         verdict: v.verdict,
@@ -217,7 +273,88 @@ export async function gradeHiddenVotes(
     });
   }
 
-  return { outcomes, xp: paid.xp, resetFor: [...resetFor] };
+  return { outcomes, xp: paid.xp, resetFor: [...resetFor], retired: [...retiredChecks] };
+}
+
+/** Stored as `cleansedReason` on a smite lifted because the check that cost it was retired as unreliable. */
+export const PARDON_REASON = 'Skill check retired';
+
+/**
+ * Lifts the still-active smites the given checks cost: a check retired as unreliable should not keep costing hearts. A
+ * smite is matched to its check through the vote that cost it, which was settled at the moment the smite was written. Runs
+ * in its own transaction after the grading one commits, since it locks other players than the ones graded, in id order.
+ * Never throws: the grading has committed, so a failure is logged and the smites stay, to lapse as any smite does.
+ */
+export async function pardonSmitesOf(
+  db: Kysely<DB>,
+  checkIds: number[],
+  now: Date
+): Promise<number> {
+  if (checkIds.length === 0) return 0;
+  try {
+    return await pardonInTransaction(db, checkIds, now);
+  } catch (error) {
+    void logToAxiom({
+      type: 'error',
+      name: 'knights-smite-pardon-failed',
+      message: (error as Error).message,
+      payload: { checkIds },
+    });
+    return 0;
+  }
+}
+
+function pardonInTransaction(db: Kysely<DB>, checkIds: number[], now: Date): Promise<number> {
+  return db.transaction().execute(async (trx) => {
+    const costly = await trx
+      .selectFrom('KnightsVote as v')
+      .innerJoin('KnightsReferenceImage as r', (join) =>
+        join.on(sql<SqlBool>`-"r"."id" = v."itemId"`)
+      )
+      .select(['v.playerId', 'v.settledAt'])
+      .where(
+        'v.itemId',
+        'in',
+        checkIds.map((id) => -id)
+      )
+      .where('v.consequence', '=', 'smite')
+      .where(sql<SqlBool>`v."createdAt" >= "r"."harvestedAt"`)
+      .orderBy('v.playerId', 'asc')
+      .execute();
+    if (costly.length === 0) return 0;
+    await trx
+      .selectFrom('NewOrderPlayer')
+      .select('userId')
+      .where('userId', 'in', [...new Set(costly.map((v) => v.playerId))])
+      .orderBy('userId', 'asc')
+      .forUpdate()
+      .execute();
+    let pardoned = 0;
+    for (const v of costly) {
+      if (!v.settledAt) continue;
+      // One smite per vote: two checks graded together cost two smites written at the same moment.
+      const lifted = await trx
+        .updateTable('NewOrderSmite')
+        .set({ cleansedAt: utc(now), cleansedReason: PARDON_REASON })
+        .where(
+          'id',
+          '=',
+          trx
+            .selectFrom('NewOrderSmite')
+            .select('id')
+            .where('targetPlayerId', '=', v.playerId)
+            .where('reason', '=', SMITE_REASON)
+            .where('createdAt', '=', utc(v.settledAt))
+            .where('cleansedAt', 'is', null)
+            .orderBy('id', 'asc')
+            .limit(1)
+        )
+        .executeTakeFirst();
+      pardoned += Number(lifted.numUpdatedRows);
+    }
+    metrics.smitesPardoned(pardoned);
+    return pardoned;
+  });
 }
 
 /**
@@ -237,7 +374,7 @@ export async function settleHiddenChecks(
   const { now, settings } = deps;
   const cutoff = new Date(now.getTime() - settings.settleDelayMinutes * 60_000);
 
-  const { outcomes, xp, resetFor } = await db.transaction().execute(async (trx) => {
+  const { outcomes, xp, resetFor, retired } = await db.transaction().execute(async (trx) => {
     const due: Due[] = await trx
       .selectFrom('KnightsVote')
       .select(['itemId', 'playerId', 'verdict', 'gold', 'createdAt', 'answer'])
@@ -257,6 +394,7 @@ export async function settleHiddenChecks(
   await mirrorXp(deps.mirrorXp, xp);
   let resets = 0;
   for (const playerId of resetFor) if (await resetNow(playerId, deps)) resets++;
+  await pardonSmitesOf(db, retired, now);
   return {
     graded: outcomes.length,
     failed: outcomes.filter((o) => o.verdict === 'failed').length,
