@@ -1,6 +1,7 @@
 import { fail } from '@sveltejs/kit';
 import { z } from 'zod';
 import { ImportRefusedError } from './backlog-import';
+import { CaseDecideRefusedError } from './case-decide';
 import { caseDataBlocked, casesStoreMessage } from './cases.service';
 
 /**
@@ -24,6 +25,7 @@ export async function withCaseData<T>(
 /** The failure an action returns for an error thrown by the case services. */
 export function caseActionFailure(scope: string, e: unknown) {
   if (e instanceof ImportRefusedError) return fail(409, { scope, error: e.message });
+  if (e instanceof CaseDecideRefusedError) return fail(e.status, { scope, error: e.message });
   if (e instanceof z.ZodError)
     return fail(400, { scope, error: e.issues[0]?.message ?? 'Invalid file.' });
   return fail(503, { scope, error: casesStoreMessage(e) });

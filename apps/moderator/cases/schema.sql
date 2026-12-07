@@ -286,6 +286,15 @@ BEGIN
     CHECK (attempt IS NULL OR case_target_id IS NOT NULL);
 END $$;
 
+-- Must list the same values as CASE_DECISIONS in packages/civitai-moderation/src/schema.ts, or decideCase fails here.
+DO $$
+BEGIN
+  ALTER TABLE case_record DROP CONSTRAINT IF EXISTS case_record_decision_check;
+  ALTER TABLE case_record ADD CONSTRAINT case_record_decision_check
+    CHECK (decision IS NULL OR decision IN
+      ('removed', 'partial', 'restricted', 'rejected', 'not_actionable', 'withdrawn'));
+END $$;
+
 DO $$
 BEGIN
   ALTER TABLE process_definition DROP CONSTRAINT IF EXISTS process_definition_current_version_fkey;
