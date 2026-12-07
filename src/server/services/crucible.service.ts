@@ -3413,9 +3413,9 @@ async function getJudgePairKeys(crucibleId: number, userId: number) {
       : clusterOutcomes;
   const withDismissed = (decided: string[]) =>
     dismissed.length ? [...new Set([...decided, ...dismissed])] : decided;
-  // Outcomes can be lost (best-effort cache write, eviction); a partial set can hide a cycle and skip
-  // one re-ask. Accepted: ranking reads every vote, not this set.
   if (!outcomes) return { voted, decided: withDismissed(voted) };
+  // Outcomes can be lost (best-effort write, eviction). A partial set can break a cycle and skip the
+  // pairs it leaves open. Accepted: ranking reads every vote, not this set.
   return { voted, decided: withDismissed(decidedPairKeys(voted, outcomes)) };
 }
 
@@ -4555,7 +4555,7 @@ export const submitVote = async ({
   // Only once the vote has counted: a refused or failed vote must not decide pairs for this judge.
   const outcomesKey = getVoteOutcomesKey(crucibleId, userId);
   await Promise.all([
-    // A lost outcome only means this judge is served a pair they could have skipped.
+    // Best effort: the outcomes only steer which pairs this judge is served, never the ranking.
     (async () => {
       await redis.sAdd(outcomesKey, createVoteOutcome(winnerEntryId, loserEntryId));
       await redis.expire(outcomesKey, JUDGE_KEY_TTL_SECONDS);

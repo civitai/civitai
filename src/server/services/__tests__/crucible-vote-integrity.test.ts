@@ -774,7 +774,7 @@ describe('judge-side skip — pairs this judge’s own votes already decide', ()
 
   it('still skips what the outcomes it has decide when one vote’s outcome was lost', async () => {
     withEntries(10, 20, 30, 40);
-    // Voted A>B, B>C and C>D, but C>D's outcome was lost (a failed write or an eviction).
+    // C>D's outcome was lost (a failed write or an eviction).
     for (const pair of ['10:20', '20:30', '30:40'])
       await redisMock.sysRedis.sAdd(getVotedPairsKey(1, JUDGE), pair);
     for (const outcome of ['10>20', '20>30'])
