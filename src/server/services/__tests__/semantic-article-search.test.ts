@@ -439,7 +439,8 @@ describe('semantic article search: the query audit and the browsing level', () =
       candidateSource: ranking([10]),
     });
     expect(result.items.map((a) => a.id)).toEqual([10]);
-    expect(sent).toHaveLength(1);
+    // Searched, not refused: the word-match narrow and the rest of the ranking each ask once.
+    expect(sent).toHaveLength(2);
   });
 
   it('searches a minor query for a non-moderator instead of refusing it, and records it', async () => {
