@@ -15,11 +15,11 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
 const holder = vi.hoisted(() => ({
   db: null as unknown,
-  // ClickHouse fake. The runs read honours its ORDER BY direction and LIMIT 1, so reading the
-  // oldest day (or a day from anywhere else) is caught; the rank read returns `ranks`.
+  // ClickHouse fake. The runs read honours its ORDER BY direction and LIMIT, so reading the oldest
+  // days is caught; the rank read honours its day and modelId IN lists.
   ch: {
     days: [] as string[],
-    ranks: [] as { modelId: number; rank: number }[],
+    ranks: [] as { day: string; modelId: number; rank: number }[],
     fail: false,
     queries: [] as string[],
   },
@@ -62,9 +62,12 @@ vi.mock('$lib/server/clickhouse', () => ({
       if (sql.includes('model_hot_rank_runs')) {
         const days = [...holder.ch.days].sort();
         if (/ORDER BY day DESC/.test(sql)) days.reverse();
-        return (/LIMIT 1\b/.test(sql) ? days.slice(0, 1) : days).map((day) => ({ day }));
+        const limit = Number(sql.match(/LIMIT (\d+)/)?.[1] ?? days.length);
+        return days.slice(0, limit).map((day) => ({ day }));
       }
-      return holder.ch.ranks;
+      const wantDays = [...sql.matchAll(/toDate\('([\d-]+)'\)/g)].map((m) => m[1]);
+      const wantIds = (sql.match(/modelId IN \(([^)]*)\)/)?.[1] ?? '').split(',').map(Number);
+      return holder.ch.ranks.filter((r) => wantDays.includes(r.day) && wantIds.includes(r.modelId));
     },
   }),
 }));
@@ -139,32 +142,64 @@ describe('getModelEngagement', () => {
 });
 
 describe('getHotRanks', () => {
+  const rankRead = () => holder.ch.queries.find((q) => q.includes('model_hot_rank_daily'));
+
   it("reads the latest complete day's rank for the creator's published models only", async () => {
     holder.ch.days = ['2026-11-19', '2026-11-20', '2026-11-18'];
     holder.ch.ranks = [
-      { modelId: 12, rank: 594 },
-      { modelId: 10, rank: 31_000 },
+      { day: '2026-11-20', modelId: 12, rank: 594 },
+      { day: '2026-11-20', modelId: 10, rank: 31_000 },
+      { day: '2026-11-19', modelId: 11, rank: 40 },
+      // Another creator's model, ranked: never asked for.
+      { day: '2026-11-20', modelId: 16, rank: 1 },
     ];
 
     const { day, ranks } = await getHotRanks({ userId: ME });
 
     expect(day).toBe('2026-11-20');
+    // 11 ranked only on an earlier day, so it has no current rank.
     expect(ranks).toEqual({ 10: 31_000, 12: 594 });
-    const rankRead = holder.ch.queries.find((q) => q.includes('model_hot_rank_daily'));
-    expect(rankRead).toContain("toDate('2026-11-20')");
     // 15 is a draft and 16 is another creator's: neither may be asked for.
     expect(
-      rankRead
-        ?.match(/IN \(([^)]*)\)/)?.[1]
+      rankRead()
+        ?.match(/modelId IN \(([^)]*)\)/)?.[1]
         .split(',')
         .map(Number)
         .sort()
     ).toEqual([10, 11, 12, 13, 14]);
   });
 
+  it('charts the last 30 complete days oldest first, with null on days a model had no row', async () => {
+    const day = (n: number) => new Date(Date.UTC(2026, 9, 1 + n)).toISOString().slice(0, 10);
+    holder.ch.days = Array.from({ length: 35 }, (_, n) => day(n));
+    holder.ch.ranks = [
+      { day: day(4), modelId: 12, rank: 9 }, // before the window
+      { day: day(5), modelId: 12, rank: 700 },
+      { day: day(34), modelId: 12, rank: 500 },
+      { day: day(20), modelId: 13, rank: 3 },
+    ];
+
+    const { days, history, ranks } = await getHotRanks({ userId: ME });
+
+    expect(days).toHaveLength(30);
+    expect([days[0], days.at(-1)]).toEqual([day(5), day(34)]);
+    expect(history[12][0]).toBe(700);
+    expect(history[12][29]).toBe(500);
+    expect(history[12].filter((r) => r === null)).toHaveLength(28);
+    expect(history[13][15]).toBe(3);
+    // Models never ranked in the window get no line.
+    expect(Object.keys(history).map(Number).sort()).toEqual([12, 13]);
+    expect(ranks).toEqual({ 12: 500 });
+  });
+
   it('reads no ranks when no snapshot day is complete yet', async () => {
-    expect(await getHotRanks({ userId: ME })).toEqual({ day: null, ranks: {} });
-    expect(holder.ch.queries.some((q) => q.includes('model_hot_rank_daily'))).toBe(false);
+    expect(await getHotRanks({ userId: ME })).toEqual({
+      day: null,
+      ranks: {},
+      days: [],
+      history: {},
+    });
+    expect(rankRead()).toBeUndefined();
   });
 
   // The cache stores whatever fetch returns: a failure must throw, or "no rank" is cached for an hour.
