@@ -1010,7 +1010,8 @@ function getModelsRaw({
   if (enforcement.emptyResult) return { items: [], isPrivate: false };
   const { take, username, user, baseModels, modelVersionIds, status, ids, followed, query } = input;
   // A creator's own list matches the name in SQL, not in the index (civitai#11695).
-  const nameQuery = query && (username || user) && !ids ? query : undefined;
+  // A creator's own list or a collection (civitai#11864) matches the name in SQL.
+  const nameQuery = query && (username || user || input.collectionId) && !ids ? query : undefined;
   if (query && !nameQuery && (!ids || ids.length === 0))
     throw new Error('the search index call is not modelled');
   const includeDetails = !!include?.includes('details');
@@ -1926,6 +1927,56 @@ const SPECS = [
     host: HOST.blue,
     viewer: 1003,
     input: { collectionId: 42, sort: 'Newest', limit: 2, browsingLevel: 31 },
+    pages: [],
+  },
+  // A text `query` beside a collection, no creator (behind FEED_GO_GETALL_SERVE_INPUT_COLLECTION_QUERY,
+  // with FEED_GO_GETALL_SERVE_INPUT_QUERY): getModelsRaw's nameQuery (civitai#11864), the same
+  // `m."name" ILIKE` as a creator's, with the collection's semi-join and read check unchanged.
+  {
+    name: 'fallback-collection-query-off',
+    description:
+      'A query beside a collection with the collection-query switch off (the query switch on): handed back to Node (input-query).',
+    host: HOST.green,
+    config: { serveInputQuery: true },
+    input: { collectionId: 41, sort: 'Newest', limit: 3, browsingLevel: 31, query: 'Model' },
+    fallback: 'input-query',
+  },
+  {
+    name: 'collection-query-public-signed-out',
+    description:
+      'A query beside a Public collection signed out: no search call, the name pattern bound as ilikeContains escapes it, beside the collection semi-join; the page holds the matching items.',
+    host: HOST.green,
+    config: { serveInputQuery: true, serveInputCollectionQuery: true },
+    input: { collectionId: 41, sort: 'Newest', limit: 3, browsingLevel: 31, query: 'Model 5%_x' },
+    pages: [{ cursor: null, ids: [5001, 5005] }],
+  },
+  {
+    name: 'collection-query-no-match',
+    description:
+      'A query beside a Public collection that no item matches: the page query answers no row, an empty page with no nextCursor.',
+    host: HOST.green,
+    config: { serveInputQuery: true, serveInputCollectionQuery: true },
+    input: { collectionId: 41, sort: 'Newest', limit: 3, browsingLevel: 31, query: 'zebra' },
+    pages: [{ cursor: null, ids: [] }],
+  },
+  {
+    name: 'collection-query-private-owner',
+    description:
+      'A query beside a Private collection read by its owner: the name pattern bound beside the semi-join that keeps the owner’s own in-review items.',
+    host: HOST.blue,
+    viewer: 1001,
+    config: { serveInputQuery: true, serveInputCollectionQuery: true },
+    input: { collectionId: 42, sort: 'Newest', limit: 2, browsingLevel: 31, query: 'model' },
+    pages: [{ cursor: null, ids: [5001] }],
+  },
+  {
+    name: 'collection-query-private-other-viewer',
+    description:
+      'A query beside a Private collection the viewer cannot read: an empty answer and no page query, as without the query.',
+    host: HOST.blue,
+    viewer: 1003,
+    config: { serveInputQuery: true, serveInputCollectionQuery: true },
+    input: { collectionId: 42, sort: 'Newest', limit: 2, browsingLevel: 31, query: 'model' },
     pages: [],
   },
   {
