@@ -64,9 +64,9 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
     },
   }),
 }));
-vi.mock('~/components/Image/Detail/ImageDetailProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof ImageDetailProviderModule>()),
-  useImageDetailContext: () => ({
+// A declaration, so the hoisted mock factory can call it.
+function detailContext() {
+  return {
     images: state.images ?? [state.image],
     items: mergeDetailItems(
       (state.images ?? [state.image]) as Parameters<typeof mergeDetailItems>[0],
@@ -84,7 +84,12 @@ vi.mock('~/components/Image/Detail/ImageDetailProvider', async (importOriginal) 
     collection: undefined,
     hideReactions: false,
     highlight: state.highlight,
-  }),
+  };
+}
+vi.mock('~/components/Image/Detail/ImageDetailProvider', async (importOriginal) => ({
+  ...(await importOriginal<typeof ImageDetailProviderModule>()),
+  useImageDetailContext: () => detailContext(),
+  useOptionalImageDetailContext: () => detailContext(),
 }));
 vi.mock('~/components/HatTurf/detail/HatTurfDetailProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof HatTurfDetailProviderModule>()),
@@ -546,9 +551,11 @@ describe('the song’s ⋯ menu', () => {
   }
 
   // Save and Report sit behind LoginRedirect, which this file stubs out.
-  test('offers a listener share and open, no delete and no image-only action', async () => {
+  // The detail is the song's page already, as a page or as a dialog over a feed.
+  test('offers a listener share, no open, no delete and no image-only action', async () => {
     const items = await menuItems({ id: 99 });
-    expect(items).toEqual(expect.arrayContaining(['Share', 'Open song']));
+    expect(items).toContain('Share');
+    expect(items).not.toContain('Open song');
     expect(items).not.toContain('Delete song');
     for (const name of IMAGE_ONLY) expect(items).not.toContain(name);
   });
