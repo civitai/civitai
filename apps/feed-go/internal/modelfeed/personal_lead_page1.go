@@ -594,8 +594,8 @@ func (s *PersonalLeadStore) Stake(ctx context.Context, userID int) ([]PersonalLe
 		return nil, errors.New("personal lead: no database")
 	}
 	stmts := []struct {
-		sql   string
-		args  []any
+		sql    string
+		args   []any
 		muted  bool
 		notify bool
 	}{
