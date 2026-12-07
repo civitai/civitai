@@ -89,6 +89,9 @@ func TestServeParitySeriesWithoutTheModelID(t *testing.T) {
 		if _, found := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": EndpointV1ModelsID, "outcome": o}); found {
 			t.Errorf("serve_parity{v1-models-id,%s} is seeded", o)
 		}
+		if o == "node_not_found" {
+			continue // remix-gallery-visibility's alone (DESIGN.md §7.2)
+		}
 		if _, found := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": EndpointV1Models, "outcome": o}); !found {
 			t.Errorf("control: serve_parity{v1-models,%s} is not seeded", o)
 		}
