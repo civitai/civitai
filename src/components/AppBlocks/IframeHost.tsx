@@ -28,6 +28,7 @@ import {
 import type { ChromeSurfaceControl } from './ChromeSurface';
 import { ChromeReviewMenuItem } from './ChromeReviewEntry';
 import { ChromeForkMenuItem } from './ChromeForkEntry';
+import { ChromeWorkMenuItem } from './ChromeWorkEntry';
 import { ChromeRecentAppIcon } from './ChromeRecentAppIcon';
 import type { AppFeedbackModalTarget } from './ChromeFeedbackEntry';
 import { AppFeedbackModal, ChromeFeedbackButton } from './ChromeFeedbackEntry';
@@ -840,8 +841,9 @@ export function AppBlockChrome({
           dropdown AND in the sheet, since Mantine unmounts a closed `Drawer`'s
           children exactly as it unmounts a closed `Menu.Dropdown`'s. */}
       <ChromeReviewMenuItem slug={slug} onOpenReview={setReviewListingId} />
-      {/* FORKABLE APPS — "Fork": same lazy listing read and same render-its-own-gates shape as
-          the review item above; hidden on the dev tunnel and the review preview. */}
+      {/* "Work on this app" (the app's team) and Fork (everyone else): each renders its own
+          gates and is hidden on the hosts `WORK_HOST_SURFACES` / `FORK_HOST_SURFACES` say. */}
+      <ChromeWorkMenuItem slug={slug} hostSurface={hostSurface} />
       <ChromeForkMenuItem slug={slug} hostSurface={hostSurface} />
       {appBlockId && (
         <ChromeSurfaceItem

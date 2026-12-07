@@ -1,0 +1,119 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  isFlipt: vi.fn(async () => false),
+  isFliptSync: vi.fn((_key?: string): boolean | null => null),
+  getFliptClientSync: vi.fn((): unknown => null),
+  ensureFliptInitialized: vi.fn(async () => undefined),
+}));
+
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
+  isFlipt: mocks.isFlipt,
+  isFliptSync: mocks.isFliptSync,
+  ensureFliptInitialized: mocks.ensureFliptInitialized,
+  getFliptClientSync: mocks.getFliptClientSync,
+}));
+
+import type * as FliptClient from '~/server/flipt/client';
+import type { SessionUser } from '~/types/session';
+import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
+
+/** The Flipt keys of every other Go-transport flag on main. */
+const OTHER_TRANSPORT_KEYS = [
+  'feed-go-transport',
+  'feed-go-transport-model-getall',
+  'feed-go-transport-infinite',
+  'feed-go-transport-remix-cards',
+  'feed-go-transport-resource-select',
+  'feed-go-transport-home-block',
+  'feed-go-transport-comment-section',
+  'feed-go-transport-remix-visibility',
+  'feed-go-transport-user-creator',
+  'feed-go-transport-active-sales',
+  'feed-go-transport-storyline-posts',
+  'feed-go-transport-sticker-placements',
+  'feed-go-transport-votable-tags',
+  'feed-go-transport-engaged-models',
+  'feed-go-transport-donation-goal',
+  'feed-go-transport-placement-space',
+  'feed-go-transport-generation-data',
+];
+
+/**
+ * `feedGoTransportCheckNotifications` moves a signed-in browser's `user.checkNotifications` to
+ * `/api/trpc-go`, so it ships dark for everyone, moderators included, and only its own Flipt key turns
+ * it on. Its key is its own, so the other transport flags never turn it on, and it turns none of them on.
+ */
+describe('feedGoTransportCheckNotifications is dark until its own Flipt key turns it on', () => {
+  const mod = { id: 9461, isModerator: true, tier: 'free' } as SessionUser;
+
+  afterEach(() => {
+    mocks.isFliptSync.mockReset();
+    mocks.isFliptSync.mockImplementation(() => null);
+  });
+
+  it('is off for a moderator and for an anonymous visitor when Flipt has no answer', async () => {
+    const modFlags = await getFeatureFlagsAsync({ user: mod });
+    // Control: the same moderator context does switch on a mod-available flag.
+    expect(modFlags.creatorShop).toBe(true);
+    expect(modFlags.feedGoTransportCheckNotifications).toBeUndefined();
+
+    const anonFlags = await getFeatureFlagsAsync({ host: 'civitai.com' });
+    // Control: a public flag is on for the same anonymous context.
+    expect(anonFlags.canWrite).toBe(true);
+    expect(anonFlags.feedGoTransportCheckNotifications).toBeUndefined();
+  });
+
+  it('the other transport keys on do not turn it on', async () => {
+    expect(OTHER_TRANSPORT_KEYS).toHaveLength(17);
+    mocks.isFliptSync.mockImplementation((key?: string) =>
+      key !== undefined && OTHER_TRANSPORT_KEYS.includes(key) ? true : null
+    );
+    const tester = { id: 9462, isModerator: false, tier: 'free' } as SessionUser;
+    const flags = await getFeatureFlagsAsync({ user: tester });
+    // Control: the other transport flags did read their keys as on.
+    expect(flags.feedGoTransport).toBe(true);
+    expect(flags.feedGoTransportRemixCards).toBe(true);
+    expect(flags.feedGoTransportCommentSection).toBe(true);
+    expect(flags.feedGoTransportRemixVisibility).toBe(true);
+    expect(flags.feedGoTransportUserCreator).toBe(true);
+    expect(flags.feedGoTransportActiveSales).toBe(true);
+    expect(flags.feedGoTransportStorylinePosts).toBe(true);
+    expect(flags.feedGoTransportStickerPlacements).toBe(true);
+    expect(flags.feedGoTransportVotableTags).toBe(true);
+    expect(flags.feedGoTransportEngagedModels).toBe(true);
+    expect(flags.feedGoTransportDonationGoal).toBe(true);
+    expect(flags.feedGoTransportPlacementSpace).toBe(true);
+    expect(flags.feedGoTransportGenerationData).toBe(true);
+    expect(flags.feedGoTransportCheckNotifications).toBeFalsy();
+  });
+
+  it('is on when its own Flipt key says so, and turns no other transport flag on', async () => {
+    // Key-aware, so a typo in `fliptKey` (the key the rollout is created under) turns this red.
+    mocks.isFliptSync.mockImplementation(
+      (key?: string) => key === 'feed-go-transport-check-notifications' || null
+    );
+    const tester = { id: 9463, isModerator: false, tier: 'free' } as SessionUser;
+    const flags = await getFeatureFlagsAsync({ user: tester });
+    expect(flags.feedGoTransportCheckNotifications).toBe(true);
+    // Every other transport flag stays off on the same answer.
+    expect(flags.feedGoTransport).toBeFalsy();
+    expect(flags.feedGoTransportModelGetAll).toBeFalsy();
+    expect(flags.feedGoTransportInfinite).toBeFalsy();
+    expect(flags.feedGoTransportRemixCards).toBeFalsy();
+    expect(flags.feedGoTransportResourceSelect).toBeFalsy();
+    expect(flags.feedGoTransportHomeBlock).toBeFalsy();
+    expect(flags.feedGoTransportCommentSection).toBeFalsy();
+    expect(flags.feedGoTransportRemixVisibility).toBeFalsy();
+    expect(flags.feedGoTransportUserCreator).toBeFalsy();
+    expect(flags.feedGoTransportActiveSales).toBeFalsy();
+    expect(flags.feedGoTransportStorylinePosts).toBeFalsy();
+    expect(flags.feedGoTransportStickerPlacements).toBeFalsy();
+    expect(flags.feedGoTransportVotableTags).toBeFalsy();
+    expect(flags.feedGoTransportEngagedModels).toBeFalsy();
+    expect(flags.feedGoTransportDonationGoal).toBeFalsy();
+    expect(flags.feedGoTransportPlacementSpace).toBeFalsy();
+    expect(flags.feedGoTransportGenerationData).toBeFalsy();
+  });
+});

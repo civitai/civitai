@@ -11,6 +11,7 @@ import type * as ModelVersionMultiSelectModule from '~/components/Challenge/Mode
 import type * as CrucibleImageUploadModule from '~/components/Crucible/CrucibleImageUpload';
 import type * as CrucibleCardModule from '~/components/Cards/CrucibleCard';
 import type * as BuzzButtonModule from '~/components/Buzz/BuzzTransactionButton';
+import type { CrucibleCreateLimits } from '~/components/Crucible/CrucibleUpsertWizard';
 import {
   crucibleCreateDefaultValues,
   type CrucibleCreateFormValues,
@@ -93,11 +94,22 @@ const valuesOnStep = (
   ...overrides,
 });
 
-function Harness({ values }: { values: CrucibleCreateFormValues }) {
+function Harness({
+  values,
+  createLimits,
+}: {
+  values: CrucibleCreateFormValues;
+  createLimits?: CrucibleCreateLimits;
+}) {
   const form = useCrucibleWizardForm(values);
   return (
     <IsClientProvider>
-      <CrucibleUpsertWizard form={form} loading={false} onSubmit={vi.fn()} />
+      <CrucibleUpsertWizard
+        form={form}
+        loading={false}
+        createLimits={createLimits}
+        onSubmit={vi.fn()}
+      />
     </IsClientProvider>
   );
 }
@@ -176,7 +188,15 @@ describe('CrucibleUpsertWizard — required models held to PG and PG-13', () => 
 
 describe('CrucibleUpsertWizard — creation limits', () => {
   test('states the running-at-once ladder and the 24-hour create cap when creating', async () => {
-    renderWithProviders(<Harness values={valuesOnStep(1)} />);
+    renderWithProviders(
+      <Harness
+        values={valuesOnStep(1)}
+        createLimits={{
+          dailyLimit: 5,
+          activeLimitsByTier: { free: 1, founder: 2, bronze: 2, silver: 3, gold: 5 },
+        }}
+      />
+    );
 
     await vi.waitFor(() =>
       expect(document.body.textContent).toContain('Free 1, Founder and Bronze 2, Silver 3, Gold 5')

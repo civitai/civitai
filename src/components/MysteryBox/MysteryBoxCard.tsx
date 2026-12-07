@@ -8,6 +8,7 @@ import { MysteryBoxOddsBar } from '~/components/MysteryBox/MysteryBoxOddsBar';
 import type { MysteryBoxSource, MysteryBoxView } from '~/components/MysteryBox/mystery-box.utils';
 import {
   boxActions,
+  boxEventOf,
   boxNoun,
   collectedCount,
   MYSTERY_BOX_FALLBACK_DESCRIPTION,
@@ -82,7 +83,7 @@ export function MysteryBoxCard({
             color={color}
             size="sm"
             className="max-w-72 flex-1"
-            aria-label={`${boxNoun(view)}s collected`}
+            aria-label={`${boxNoun(view, boxEventOf(source, view))}s collected`}
           />
           <Text size="xs" className="shrink-0">
             <b>{collected}</b> / {total} collected
@@ -170,7 +171,7 @@ export function MysteryBoxPackCard({
       }}
       data-testid="mystery-box-pack-card"
     >
-      <MysteryBoxArt art={view.art} color={color} size={140} className="mx-auto" />
+      <MysteryBoxArt art={view.packArt ?? view.art} color={color} size={140} className="mx-auto" />
       <Stack gap={6}>
         <Group gap="xs">
           <Badge variant="filled" color="yellow">
@@ -192,11 +193,11 @@ export function MysteryBoxPackCard({
       </Stack>
       <Stack gap="xs">
         <Button variant="light" onClick={() => show()} data-testid="box-pack-odds">
-          See the odds
+          Look inside
         </Button>
         {actions.canBuyPack ? (
           <BuzzTransactionButton
-            color="yellow"
+            colorType={buzzType}
             buzzAmount={pack.unitAmount}
             accountTypes={[buzzType]}
             label={`Buy ${pack.size}`}

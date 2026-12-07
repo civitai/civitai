@@ -56,7 +56,8 @@ export const modelQueryParamSchema = z
     user: z.string(),
     username: usernameSchema.transform(postgresSlugify),
     tagname: z.string(),
-    tag: z.string(),
+    // A repeated `?tag=` is several tags, all required.
+    tag: z.union([z.string(), z.string().array()]),
     favorites: booleanString(),
     hidden: booleanString(),
     archived: booleanString(),
@@ -88,6 +89,7 @@ export const modelQueryParamSchema = z
       .optional(),
     checkpointType: z.enum(CheckpointType).optional(),
     supportsGeneration: booleanString().optional(),
+    downloadable: booleanString().optional(),
     status: z
       .preprocess((val) => (Array.isArray(val) ? val : [val]), z.enum(ModelStatus).array())
       .optional(),
@@ -146,6 +148,7 @@ const MODEL_BROWSE_FILTER_KEYS = [
   'fileFormats',
   'availability',
   'supportsGeneration',
+  'downloadable',
   'earlyAccess',
   'paidAccess',
   'hidePaid',
@@ -208,17 +211,20 @@ export const useModelBrowseFilters = () => {
     [hasUrlFilters, stored, urlFilters]
   );
 
-  const setFilters = (next: Partial<ModelFilterSchema>) => {
+  // `tag` lives in the URL only, like the category chips that set it, so it never sticks.
+  const setFilters = (next: Partial<ModelFilterSchema> & { tag?: string | string[] }) => {
     // A key absent from `next` keeps its value: the dropdown's Clear leaves the sort alone.
     const browse: Partial<ModelBrowseFilters> = { ...filters };
     const storeOnly: Partial<ModelFilterSchema> = {};
+    const urlOnly = 'tag' in next ? { tag: next.tag } : {};
     for (const [key, value] of Object.entries(next)) {
+      if (key === 'tag') continue;
       if (isBrowseKey(key)) (browse as Record<string, unknown>)[key] = value;
       else (storeOnly as Record<string, unknown>)[key] = value;
     }
     const compact = compactBrowseFilters(browse);
     setStored({ ...storeOnly, ...unsetBrowseFilters, ...modelSortPeriodDefaults, ...compact });
-    params.set({ ...unsetBrowseFilters, ...compact });
+    params.set({ ...unsetBrowseFilters, ...compact, ...urlOnly });
   };
 
   return {

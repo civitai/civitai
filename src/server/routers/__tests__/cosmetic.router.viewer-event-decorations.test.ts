@@ -1,3 +1,5 @@
+import { codeRulesOf } from '~/__tests__/usage-limit-rules';
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -181,7 +183,10 @@ describe('cosmetic.getViewerEventDecorations stays per-viewer', () => {
     expect(route).toContain('.use(noEdgeCache())');
     // The value too: a flagged homepage asks about a dozen times a load, so a tight limit would
     // starve its blocks of hats with nothing else red.
-    expect(route).toContain('.use(rateLimit({ limit: 120, period: CacheTTL.xs }))');
+    expect(route).toContain(".use(rateLimit(usageLimits('cosmetics.event-decorations')))");
+    expect(codeRulesOf(usageLimits('cosmetics.event-decorations'))).toEqual([
+      { limit: 120, period: 60 },
+    ]);
     expect(route).not.toMatch(/edgeCacheIt|cacheIt/);
     // Add another middleware only after checking it keeps the answer per viewer, then widen this.
     expect(route.match(/\.use\(/g)).toHaveLength(2);

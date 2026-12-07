@@ -107,6 +107,8 @@ import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constant
 import { isDefined } from '~/utils/type-guards';
 import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { dbRead } from '../db/client';
+import { withoutImageMetaIf } from '~/server/utils/generation-data-access';
+import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
 
 export const getAllCollectionsInfiniteHandler = async ({
   input,
@@ -180,6 +182,10 @@ export const getAllCollectionsInfiniteHandler = async ({
       (await getContributorCount({ collectionIds })).map((c) => [c.id, Number(c.count)])
     );
 
+    const metaWithheld = generationDataSignInRequired({
+      signedIn: !!ctx.user,
+      features: ctx.features,
+    });
     return {
       nextCursor,
       items: items.map((item) => {
@@ -194,13 +200,16 @@ export const getAllCollectionsInfiniteHandler = async ({
             ? imageForViewer(
                 {
                   ...omit(item.image, 'tosViolation'),
-                  meta: item.image.meta as ImageMetaProps | null,
+                  meta: metaWithheld ? null : (item.image.meta as ImageMetaProps | null),
                   tags: item.image.tags.map((t) => t.tag),
                 },
                 false
               )
             : null,
-          images: collectionImageItems.map((ci) => ci.image).filter(isDefined) ?? [],
+          images:
+            collectionImageItems
+              .map((ci) => ci.image && withoutImageMetaIf(metaWithheld, ci.image))
+              .filter(isDefined) ?? [],
           srcs: collectionImageItems.map((ci) => ci.src).filter(isDefined) ?? [],
           metadata: (item.metadata ?? {}) as CollectionMetadataSchema,
         };
@@ -320,7 +329,13 @@ export const getCollectionByIdHandler = async ({
         // The header's review badge moderates from the raw state.
         image:
           coverShown && collection.image
-            ? imageForViewer(collection.image, credentialViews(ctx).asModerator)
+            ? imageForViewer(
+                withoutImageMetaIf(
+                  generationDataSignInRequired({ signedIn: !!ctx.user, features: ctx.features }),
+                  collection.image
+                ),
+                credentialViews(ctx).asModerator
+              )
             : null,
         coverHidden: permissions.manage && (collection.coverHidden || !coverShown),
       },
@@ -356,6 +371,7 @@ export const saveItemHandler = async ({
         isModerator: user.isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        impersonatedBy: ctx.impersonatedBy,
         canUseMusic: ctx.features?.music,
         folderAccess: folderAccessFrom(ctx),
         ownerView: credentialViews(ctx).asOwner,
@@ -448,6 +464,7 @@ export const bulkSaveItemsHandler = async ({
         isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        impersonatedBy: ctx.impersonatedBy,
         canUseMusic: ctx.features?.music,
         folderAccess: folderAccessFrom(ctx),
         ownerView: credentialViews(ctx).asOwner,
@@ -495,6 +512,7 @@ export const upsertCollectionHandler = async ({
         isMember: isMemberSessionTier(user.tier),
         canUseMusic: ctx.features?.music,
         ownerView: credentialViews(ctx).asOwner,
+        csamReview: !!ctx.features?.csamReports,
       },
       // Read without the owner's view, the editor saw a hidden cover as none; an image: null keeps it.
       coverViewer: credentialViews(ctx).asOwner ? undefined : {},
@@ -751,6 +769,7 @@ export const addSimpleImagePostHandler = async ({
         userId,
         isModerator,
         canAccessUserChallenges: ctx.features.userChallenges,
+        impersonatedBy: ctx.impersonatedBy,
         deferEntryFeeCharge: true,
       });
     }
@@ -793,6 +812,7 @@ export const addSimpleImagePostHandler = async ({
           userId,
           isModerator,
           canAccessUserChallenges: ctx.features.userChallenges,
+          impersonatedBy: ctx.impersonatedBy,
           imageIds,
           deferEntryFeeCharge: true,
         });
@@ -823,6 +843,7 @@ export const addSimpleImagePostHandler = async ({
         isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        impersonatedBy: ctx.impersonatedBy,
         canUseMusic: ctx.features?.music,
         ownerView: credentialViews(ctx).asOwner,
       },

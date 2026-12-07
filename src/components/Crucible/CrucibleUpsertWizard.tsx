@@ -100,6 +100,7 @@ import {
   CRUCIBLE_NAME_MAX_LENGTH,
   CRUCIBLE_PRIZE_CUSTOMIZATION_COST,
   CRUCIBLE_RESOURCE_REQUIREMENTS_COST,
+  canChooseStartingImageMode,
   getMaxCrucibleStartAt,
   crucibleHasEnded,
   getPrizeDistributionTotal,
@@ -107,10 +108,7 @@ import {
   isCustomPrizeDistribution,
   type CrucibleContentType,
 } from '~/shared/constants/crucible.constants';
-import {
-  CHALLENGE_CREATE_DAILY_LIMIT,
-  describeActiveLimitsByTier,
-} from '~/shared/constants/challenge.constants';
+import { describeActiveLimitsByTier } from '~/shared/constants/challenge.constants';
 import { getBuzzCurrencyConfig } from '~/shared/constants/currency.constants';
 import { Flags } from '~/shared/utils/flags';
 import { CrucibleStatus, Currency, MediaType } from '~/shared/utils/prisma/enums';
@@ -196,13 +194,19 @@ export type CrucibleWizardForm = ReturnType<typeof useCrucibleWizardForm>;
 
 export type CrucibleEditTarget = NonNullable<RouterOutput['crucible']['getById']>;
 
-type Props = { form: CrucibleWizardForm; loading: boolean } & (
+/** The caller's create limits, from the create eligibility payload. */
+export type CrucibleCreateLimits = {
+  dailyLimit: number;
+  activeLimitsByTier?: Record<string, number>;
+};
+
+type Props = { form: CrucibleWizardForm; loading: boolean; createLimits?: CrucibleCreateLimits } & (
   | { crucible?: undefined; onSubmit: (values: CrucibleCreateFormValues) => void }
   | { crucible: CrucibleEditTarget; onSubmit: (changes: CrucibleUpdateChanges) => void }
 );
 
 export function CrucibleUpsertWizard(props: Props) {
-  const { form, crucible, loading } = props;
+  const { form, crucible, loading, createLimits } = props;
   const currentUser = useCurrentUser();
   const features = useOptionalFeatureFlags();
   const isClient = useIsClient();
@@ -477,9 +481,17 @@ export function CrucibleUpsertWizard(props: Props) {
 
   const renderStep1 = () => (
     <Stack gap="xl">
-      {!crucible && (
+      {!crucible && createLimits && (
         <Text size="sm" c="dimmed">
-          {`How many crucibles you can have running or scheduled at once depends on membership (${describeActiveLimitsByTier()}). Anyone can create at most ${CHALLENGE_CREATE_DAILY_LIMIT} in any 24 hours.`}
+          {[
+            createLimits.activeLimitsByTier &&
+              `How many crucibles you can have running or scheduled at once depends on membership (${describeActiveLimitsByTier(
+                createLimits.activeLimitsByTier
+              )}).`,
+            `Anyone can create at most ${createLimits.dailyLimit} in any 24 hours.`,
+          ]
+            .filter(Boolean)
+            .join(' ')}
         </Text>
       )}
       <InputCrucibleImage
@@ -846,6 +858,11 @@ export function CrucibleUpsertWizard(props: Props) {
           onImagesChange={(images) => form.setValue('startingImages', images)}
           onModeChange={(mode) => form.setValue('startingImageMode', mode)}
           onUploadingChange={(uploading) => setUploadingImage('startingImages', uploading)}
+          disabledModes={
+            canChooseStartingImageMode('enforce', { isModerator, currentMode: null })
+              ? []
+              : ['enforce']
+          }
         />
       )}
     </Stack>

@@ -6,7 +6,11 @@ import client from 'prom-client';
 import { ensureRegisterFeedImageExistenceCheckMetrics } from '~/server/metrics/feed-image-existence-check.metrics';
 import { isTransientMeiliError } from '~/server/meilisearch/client';
 import { runImageSearch, withoutHeldImages } from '~/server/services/image-search.service';
-import { handleEndpointError, PublicEndpoint } from '~/server/utils/endpoint-helpers';
+import {
+  handleEndpointError,
+  PublicEndpoint,
+  sendRestRateLimited,
+} from '~/server/utils/endpoint-helpers';
 import { isClientAbortError } from '~/server/utils/errorHandling';
 import { longTaskLabelsArmed, runWithLongTaskLabel } from '~/server/eventloop-longtask';
 import {
@@ -15,6 +19,9 @@ import {
   HEAVY_REQUEST_CONCURRENCY,
 } from '~/server/utils/request-bulkhead';
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
+import { getFeatureFlags } from '~/server/services/feature-flags.service';
+import { checkPublicApiRateLimit } from '~/server/utils/public-api-rate-limit';
+import { generationDataGateActive } from '~/shared/utils/generation-data-access';
 import {
   beginFeedGoShadowV1Images,
   captureFeedGoShadowV1Images,
@@ -149,6 +156,27 @@ async function handleImagesRequest(req: NextApiRequest, res: NextApiResponse) {
       withTags,
       ...data
     } = reqParams.data;
+
+    // `generationDataRequiresLogin`: `withMeta` stays part of this API, but while the flag is on a
+    // request for it is rate-limited, per user for a signed-in or keyed caller and per IP (stricter)
+    // otherwise. Without `withMeta`, or with the flag off, nothing is counted.
+    if (withMeta) {
+      const features = getFeatureFlags({ user: session?.user, req });
+      if (generationDataGateActive(features)) {
+        const rateLimit = await checkPublicApiRateLimit({
+          req,
+          family: 'images-meta',
+          userId: session?.user?.id,
+        });
+        if (!rateLimit.allowed)
+          return sendRestRateLimited(
+            res,
+            'Rate limit exceeded, please retry shortly.',
+            rateLimit.rateLimit
+          );
+      }
+    }
+
     let skip: number | undefined;
     const usingPaging = page && !cursor;
     if (usingPaging) {

@@ -12,6 +12,7 @@ import {
   moderatorProcedure,
   middleware,
   isFlagProtected,
+  refuseImpersonatedMoney,
 } from '~/server/trpc';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
@@ -70,6 +71,7 @@ import {
   withReviewForViewer,
   isLevelShownOnDomain,
   ownerMediaAllowedWhere,
+  notHeldForReviewWhere,
   type RestrictableImage,
 } from '~/server/common/image-visibility';
 import {
@@ -756,6 +758,9 @@ type PanelDisplay<P> = {
   isOwner?: boolean;
   keepSourceImage?: (value: string) => boolean;
   withheld?: (panel: P) => boolean;
+  /** The panel's Image row as read, for a caller whose `image` `withholdRestrictedPanelImages`
+   *  already reduced to the viewer's view: the media decision reads the raw row. */
+  storedImage?: (panel: P) => PanelImageRow | null | undefined;
   /** False for a copy that is stored: the domain's level rule is skipped, and selected ids are
    *  copied unchecked. Every read applies both again through this function. */
   viewerRules?: boolean;
@@ -787,15 +792,20 @@ async function panelsForViewer<P extends PanelMediaRow & { image?: PanelImageRow
     keepSourceImage = () => true,
     withheld = () => false,
     viewerRules = true,
+    storedImage = (panel) => panel.image,
   }: PanelDisplay<P> = {}
 ): Promise<(Omit<P, 'metadata'> & { metadata: Record<string, unknown> | null })[]> {
   const moderator = actsAsModerator(ctx);
   const ownerSeesHeld = isSessionOrFullUserKey(ctx);
   const isGreen = !!ctx.features.isGreen;
-  const mediaRefused = (panel: P) =>
-    !!panel.image &&
-    (!blockLeavesMedia(panel.image, ctx.user?.id, moderator) ||
-      isComicImageWithheld(panel.image, ctx.user?.id, moderator, ownerSeesHeld));
+  const mediaRefused = (panel: P) => {
+    const image = storedImage(panel);
+    return (
+      !!image &&
+      (!blockLeavesMedia(image, ctx.user?.id, moderator) ||
+        isComicImageWithheld(image, ctx.user?.id, moderator, ownerSeesHeld))
+    );
+  };
   const keys = panels.filter((p) => !mediaRefused(p)).flatMap((p) => storedImageKeys(p.metadata));
   const selectedIds = [...new Set(panels.flatMap((p) => selectedImageIdsOf(p.metadata)))];
   const [refused, shownSelectedIds] = await Promise.all([
@@ -1359,6 +1369,9 @@ export const comicsRouter = router({
                           imageNotRestrictedWhere({ viewerId: ctx.user.id }),
                           // The thumbnail is media: a blocked panel gives none to its owner.
                           actsAsModerator(ctx) ? {} : ownerMediaAllowedWhere(),
+                          notHeldForReviewWhere(
+                            isSessionOrFullUserKey(ctx) ? ctx.user.id : undefined
+                          ),
                         ],
                       },
                     },
@@ -1621,6 +1634,7 @@ export const comicsRouter = router({
 
       if (!chapter) throw throwNotFoundError();
       const storedImageUrls = new Map(chapter.panels.map((panel) => [panel.id, panel.imageUrl]));
+      const storedImages = new Map(chapter.panels.map((panel) => [panel.id, panel.image]));
       withholdRestrictedPanelImages(
         [chapter],
         ctx.user.id,
@@ -1655,7 +1669,12 @@ export const comicsRouter = router({
       return {
         ...chapter,
         panels: (
-          await panelsForViewer(chapter.panels, ctx, { isOwner, keepSourceImage, withheld })
+          await panelsForViewer(chapter.panels, ctx, {
+            isOwner,
+            keepSourceImage,
+            withheld,
+            storedImage: (panel) => storedImages.get(panel.id),
+          })
         ).map((panel) => {
           const shown = {
             ...panel,
@@ -3722,6 +3741,7 @@ export const comicsRouter = router({
   // the difference in yellow Buzz, then reset the panel to `Generating` so
   // the existing poll loop downloads the now-unblocked image.
   unlockPanelGeneration: comicGenerationProcedure
+    .use(refuseImpersonatedMoney)
     .input(z.object({ panelId: z.number().int() }))
     .mutation(async ({ ctx, input }) => {
       // primary: the stored candidates route the unlock; a lagging replica can miss them.
@@ -4850,6 +4870,7 @@ export const comicsRouter = router({
     }),
 
   purchaseChapterAccess: comicProtectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.MediaWrite, blockApiKeys: true })
     .input(
       z.object({

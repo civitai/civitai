@@ -247,6 +247,35 @@ describe('defineModeratorEndpoint', () => {
     expect(handlerSpy.mock.calls[0][1].actor.id).toBe(9);
   });
 
+  // Moderator A impersonating moderator B: the session's user is B, a moderator. It must not act as one.
+  it('refuses a moderator session that is an impersonation, writing nothing; the same moderator signed in directly is served', async () => {
+    mockServerSession.mockResolvedValue({ user: { ...MOD }, impersonatedBy: 5 });
+    const { handler, handlerSpy } = build();
+    const refused = createMocks({ body: { value: 1 } });
+    await handler(refused.req as never, refused.res as never);
+    expect(refused.res._getStatusCode()).toBe(403);
+    expect(refused.res._getJSONData()).toEqual({
+      error: "This action isn't available while impersonating.",
+    });
+    expect(handlerSpy).not.toHaveBeenCalled();
+
+    signedInAs({});
+    const direct = createMocks({ body: { value: 1 } });
+    await handler(direct.req as never, direct.res as never);
+    expect(direct.res._getStatusCode()).toBe(200);
+    expect(handlerSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses an impersonated moderator session on a stream endpoint too', async () => {
+    mockServerSession.mockResolvedValue({ user: { ...MOD }, impersonatedBy: 5 });
+    const streamHandler = vi.fn();
+    const handler = defineModeratorStreamEndpoint('test.stream', { handler: streamHandler });
+    const { req, res } = createMocks({ method: 'POST' });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(403);
+    expect(streamHandler).not.toHaveBeenCalled();
+  });
+
   it('returns 403 when the user is not a moderator', async () => {
     signedInAs({ isModerator: false });
     const { handler } = build();
@@ -437,7 +466,8 @@ describe('defineModeratorEndpoint with exchange', () => {
     exchange: {
       path: '/api/mod/image/set-nsfw-level',
       clientId: 'knights',
-      oneItem: (input) => input.items.length === 1,
+      actsOnlyOn: (input, imageId) =>
+        input.items.length === 1 && input.items[0].imageId === imageId,
     },
     async handler(input, ctx) {
       write(input, ctx.actor.id);
@@ -461,6 +491,7 @@ describe('defineModeratorEndpoint with exchange', () => {
       jti: `x-${++jtiSeq}`,
       iat: now,
       exp: now + 60,
+      image_id: 101,
       ...over,
     };
     for (const [k, v] of Object.entries(claims)) if (v === undefined) delete claims[k];
@@ -574,6 +605,20 @@ describe('defineModeratorEndpoint with exchange', () => {
     expect(write).toHaveBeenCalledTimes(1);
   });
 
+  it('refuses an image other than the one the token names with 400, writing and claiming nothing; the same token then works once for its image', async () => {
+    const token = await exchanged();
+    const other = await call(token, { items: [{ imageId: 102 }] });
+    expect(other).toEqual({
+      status: 400,
+      body: { error: 'An exchanged token acts on exactly one item, the one it names' },
+    });
+    expect(write).not.toHaveBeenCalled();
+    expect(jtiKeys()).toEqual([]);
+    expect((await call(token)).status).toBe(200);
+    expect((await call(token)).status).toBe(401);
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
   it('a 429 does not use the token up', async () => {
     const token = await exchanged();
     mockMultiIncr.value = 31;
@@ -604,6 +649,10 @@ describe('defineModeratorEndpoint with exchange', () => {
       { iat: Math.floor(Date.now() / 1000) - 10, exp: Math.floor(Date.now() / 1000) + 3600 },
     ],
     ['another issuer', { iss: 'https://evil.test' }],
+    ['no image_id', { image_id: undefined }],
+    ['an image_id past int4', { image_id: 2147483648 }],
+    ['an image_id that is a string', { image_id: '101' }],
+    ['an image_id of zero', { image_id: 0 }],
   ])('refuses %s with 401 and writes nothing', async (_name, over) => {
     expect(await call(await exchanged(over))).toEqual({
       status: 401,

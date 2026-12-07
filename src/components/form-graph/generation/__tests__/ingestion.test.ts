@@ -382,7 +382,7 @@ describe('applyGenerationData: MOSS Image turbo LoRA remix', () => {
     expect(state(store).resources).toHaveLength(1);
 
     store.set({ resources: [] });
-    expect(state(store)).toMatchObject({ steps: 25, cfgScale: 3 });
+    expect(state(store)).toMatchObject({ steps: 40, cfgScale: 3 });
   });
 
   // A community turbo LoRA is recognised only by its `turbo` flag; a rebuild that drops it

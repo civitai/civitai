@@ -35,6 +35,8 @@ const lagTracker = createLagTracker<RedisKeyTemplateCache>({
 type LaggingType =
   | 'model'
   | 'modelVersion'
+  // Both weights-lock sets (storage keys and training workflow ids) share one entry.
+  | 'weightsLockedKeys'
   | 'resourceReview'
   | 'post'
   | 'postImages'
@@ -45,7 +47,8 @@ type LaggingType =
   | 'userApiKeys'
   | 'collection'
   | 'collectionItem'
-  | 'userCollections';
+  | 'userCollections'
+  | 'userPostedOutputs';
 
 /** The `collectionItem` lag id of an item's entry in a collection. */
 export const collectionItemLagId = (collectionId: number, itemKey: string, itemId: unknown) =>

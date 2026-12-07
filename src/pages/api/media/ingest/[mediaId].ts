@@ -11,6 +11,7 @@ import { ImageIngestionUrlBlockedError } from '~/server/utils/image-scan-url';
 // third copy. Re-exported so the existing test's import keeps working.
 import { redactKnownValues } from '~/server/utils/redact-known-values';
 import type { MediaType } from '~/shared/utils/prisma/enums';
+import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
 
 export { redactKnownValues as redactSecrets };
 
@@ -33,7 +34,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   const tokenAuthed = webhookTokenAuthenticates(req, req.query.token);
   if (!tokenAuthed) {
-    const session = await getApiAuthSession({ req, res }, { whenBanned: 'refuse' });
+    // The preview gate applies to the session path only: a service token carries no user.
+    if (await refusePreviewApiRequest(req, res)) return;
+    // `defer`: the moderator flag as the credential's user holds it, so a moderator's scoped key gets
+    // the full-session 403 below rather than a 401. Only a full credential gets past it.
+    const session = await getApiAuthSession({ req, res }, { whenBanned: 'refuse', scope: 'defer' });
     if (session === false) return;
     if (!session?.user?.isModerator) {
       return res.status(401).json({ error: 'Unauthorized' });

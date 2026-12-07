@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
@@ -21,8 +20,6 @@ type Answer struct {
 	// Trivial: no model was loaded (an empty page, a not-found id); kept apart in the CPU and match
 	// series (DESIGN.md §13.6).
 	Trivial bool
-	// Cached: the `[id]` body came from the origin response cache, as Node's did (no build).
-	Cached bool
 	// NotFound: the `[id]` body is the not-found answer, which Node sends with a 404.
 	NotFound bool
 	// Absent: a NotFound answer the public route may write as Node's 404 (Config.AnswerNotFound): the
@@ -41,24 +38,15 @@ type Answer struct {
 	OwnUsername bool
 }
 
-// NodeBuiltWindow is how recent an origin cache entry must be to count as the one Node built for the
-// sampled request itself. Node builds on a miss and awaits the write before it answers; the sample
-// is posted after the answer, its POST is cut at FEED_GO_SHADOW_TIMEOUT_MS (at most 10 s), and the
-// comparison then runs from a bounded queue. So an entry Node wrote for this request is at most a
-// few seconds old when it is read here, and 15 s covers the longest sample timeout with margin. Read
-// as a hit, such an entry would be Node's own answer compared with itself (always `match_cached`);
-// it is built instead, so the comparison measures the port. An entry older than this was served by
-// Node from the cache as well, and is read (DESIGN.md §16.5).
-const NodeBuiltWindow = 15 * time.Second
-
 // DetailRequest is one `GET /api/v1/models/[id]`.
 type DetailRequest struct {
 	// ID is the path segment.
 	ID string
 	// RegionRestricted: the caller's region holds the level to PG/PG-13 (apiBrowsingLevel).
 	RegionRestricted bool
-	// Serving: a public request, not a shadow sample. Every fresh origin cache entry is read, as Node
-	// reads it; a sample ignores one younger than NodeBuiltWindow.
+	// Serving: a public request, not a shadow sample. Every request is built: the Node app's `[id]`
+	// origin response cache is not read (its only writer, the deleted `[id]` handler, is gone;
+	// DESIGN.md §20.7).
 	Serving bool
 	// Host is the request's Host header (isRedCapableHost, for the Training Data listing).
 	Host string
@@ -89,21 +77,12 @@ func ServeDetail(ctx context.Context, d *Deps, req DetailRequest) (*Answer, erro
 	if req.RegionRestricted {
 		level = browsing.SFWLevels
 	}
-	if d.Config.ResponseCacheTTL > 0 {
-		if body, age, ok := d.cachedDetail(ctx, id, level); ok && (req.Serving || age >= NodeBuiltWindow) {
-			// withListableTrainingData runs after the cache, which keys on neither the host nor a
-			// restriction placed since the entry was written.
-			out, err := d.withListableTrainingData(ctx, body, listingRequest{host: req.Host, sqlHash: req.TrainingDataSQL, rules: req.Rules})
-			if err != nil {
-				return nil, err
-			}
-			return &Answer{Body: out, Cached: true}, nil
-		}
-	}
 	res, err := d.getModelsWithVersions(ctx, withVersionsInput{
 		raw: RawInput{
 			IDs: []int{id}, Sort: SortHighestRated, Archived: true, IncludeWithheld: true, Period: "AllTime", PeriodMode: "published",
 			BrowsingLevel: level, misses: d.misses(req.Serving),
+			// Files are named under the response's face, as the frozen `[id]` record names them.
+			FileShowSfwFace: req.RegionRestricted,
 		},
 		ignoreAddons: true,
 	})
@@ -159,39 +138,14 @@ func (d *Deps) absentWhy(ctx context.Context, id int) (bool, string) {
 	return true, ""
 }
 
-// cachedDetail is fetchModelResponseCached's read: the packed `{ data, cachedAt }` entry, served when
-// it is within the logical TTL, with its age. A miss, a stale or malformed entry, or a read failure
-// builds.
-func (d *Deps) cachedDetail(ctx context.Context, id, level int) (superjson.Object, time.Duration, bool) {
-	if d.Packed == nil {
-		return nil, 0, false
-	}
-	key := KeyPublicModelResponse + ":v2:" + strconv.Itoa(id) + ":" + strconv.Itoa(level)
-	entry, ok := d.Packed.GetOrdered(ctx, key)
-	if !ok {
-		return nil, 0, false
-	}
-	data, ok := getVal(entry, "data").(superjson.Object)
-	if !ok {
-		return nil, 0, false
-	}
-	at, ok := numberOf(getVal(entry, "cachedAt"))
-	if !ok {
-		return nil, 0, false
-	}
-	ageMS := float64(d.now().UnixMilli()) - at
-	if ageMS > float64(d.Config.ResponseCacheTTL/time.Millisecond) {
-		return nil, 0, false
-	}
-	return data, time.Duration(ageMS) * time.Millisecond, true
-}
-
 // ListRequest is one `GET /api/v1/models`.
 type ListRequest struct {
 	// Query is the raw query string, Path the request path, Host its Host header.
 	Query, Path, Host string
 	// RegionRestricted: the caller's region holds the level to PG/PG-13.
 	RegionRestricted bool
+	// RedHost: the request's board color (getRequestBoardDomainColor) is red (fileShowSfwFace).
+	RedHost bool
 	// TrainingDataSQL and Rules vouch for the listing, as on DetailRequest.
 	TrainingDataSQL string
 	Rules           *TrainingDataRules
@@ -383,7 +337,8 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 		AllowCommercialUse: in.AllowCommercialUse, PaidAccess: in.PaidAccess, SupportsGeneration: in.SupportsGeneration,
 		HidePaid: in.HidePaid, OnSale: in.OnSale, CheckpointType: in.CheckpointType, FileFormats: in.FileFormats,
 		ModelVersionIDs: in.ModelVersionIDs, Availability: in.Availability,
-		misses: d.misses(req.Serving),
+		misses:          d.misses(req.Serving),
+		FileShowSfwFace: fileShowSfwFace(req.RegionRestricted, req.RedHost),
 	}
 	if req.Viewer != nil {
 		raw.ViewerID = req.Viewer.ID

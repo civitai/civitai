@@ -10,6 +10,7 @@ import { Kysely } from 'kysely';
 import { REDIS_KEYS } from '@civitai/redis';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * The main app caches each user's profile picture for a day, and avatars are shown or hidden on that
@@ -69,8 +70,11 @@ const { deleteImages: deleteModeratorImages } = await import('../image-deletion'
 const { bustProfilePictures } = await import('../profile-picture-cache');
 const deleteImages = (ids: number[]) => deleteModeratorImages(ids, MODERATOR);
 
-const SCHEMA = `
+const SCHEMA =
+  `
 CREATE DOMAIN "ImageIngestionStatus" AS TEXT;
+CREATE TABLE IF NOT EXISTS "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
+CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id SERIAL PRIMARY KEY, "ruleId" INTEGER NOT NULL, action TEXT NOT NULL);
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY,
   "url" TEXT,
@@ -131,7 +135,7 @@ CREATE TABLE "ImageRatingRequest" (
 );
 CREATE FUNCTION queue_cdn_access_sync(entity_id INTEGER, entity_type TEXT, payload JSONB)
   RETURNS VOID LANGUAGE SQL AS $$ SELECT $$;
-`;
+` + csamReportListingSql();
 
 const AVATAR_ID = 800;
 const OTHER_IMAGE_ID = 801;

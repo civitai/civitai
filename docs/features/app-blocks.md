@@ -1041,6 +1041,31 @@ answers `200` with the snapshot where it used to answer `400`:
 A stored refusal records the App Block that submitted it, so moderators reviewing it see that an
 app sent the prompt. The submit-failure metric counts these as `prompt_refused`.
 
+### Publishing to the shared grid (`PUBLISH_GENERATION_OUTPUTS`)
+
+An app can publish outputs of its own workflows to its shared grid, on the page host only. The
+host asks the viewer first, and only an explicit click publishes. For one workflow, request
+`PUBLISH_GENERATION_OUTPUTS { requestId, workflowId, imageIndexes? }`. On a host whose
+`BLOCK_INIT.capabilities` lists `publishBatch:v1`, request
+`PUBLISH_GENERATION_OUTPUTS { requestId, items: [{ workflowId, imageIndexes }] }` for up to 20
+workflows under one confirm, which states how many outputs it publishes. The answer is
+`PUBLISH_RESULT { requestId, result?, error? }`; the server half is
+`blocks.publishGenerationOutputs`.
+
+- **Indexes, not urls.** `imageIndexes` are positions in the `outputs` list
+  `queryAppWorkflows` returns. For a single workflow they may be omitted, which publishes every
+  available output that is not restricted; every batch item must name them. The server
+  resolves and fetches the media itself.
+- **All checks before any fetch.** Every workflow must be the app's own and every named output
+  usable. In a batch, one workflow that fails refuses the whole batch, and the error names it.
+  A batch publishes at most 20 outputs in total; more is refused, not truncated.
+- **Result.** `result.imageIds` lists the new images. A batch also returns
+  `result.items[i] = { workflowId, published: [{ index, imageId }], failedIndexes }`, in
+  request order. Fetching is best effort per output: the call fails only when every output
+  failed.
+- **Rows.** Each output becomes a bare image (no post) at default ingestion, so it is scanned.
+  The publish rate limit counts outputs, charged before anything is fetched.
+
 ### Private generation sources (`PERSIST_GENERATION_SOURCE`)
 
 An app can keep one of its own finished generation outputs as a private, scanned source and

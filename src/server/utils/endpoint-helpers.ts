@@ -14,6 +14,8 @@ import { checkNotUpToDate } from '~/server/db/db-helpers';
 import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
+import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
+import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 import {
   applySessionScope,
   INSUFFICIENT_SCOPE_MESSAGE,
@@ -743,6 +745,7 @@ export function PublicEndpoint(
     // client still got its 200, at the cost of a thrown exception per preflight.
     // A preflight carries no body, so it needs no cache directive at all.
     if (addCorsHeaders(req, res, allowedMethods)) return;
+    if (await refusePreviewApiRequest(req, res)) return;
 
     // 🔴 `public, s-maxage` is a claim that ANY caller may be served this exact
     // body. Several routes on this wrapper resolve the session themselves and
@@ -794,6 +797,7 @@ export function AuthedEndpoint(
 
     if (!req.method || !allowedMethods.includes(req.method))
       return res.status(405).json({ error: 'Method not allowed' });
+    if (await refusePreviewApiRequest(req, res)) return;
 
     // allowBanned uses are pinned by authed-endpoint-ban-gate.test.ts.
     const session = allowBanned
@@ -852,6 +856,7 @@ export function MixedAuthEndpoint(
     // Below the preflight: an OPTIONS is never in `allowedMethods`, and a 405 fails it.
     if (!req.method || !allowedMethods.includes(req.method))
       return res.status(405).json({ error: 'Method not allowed' });
+    if (await refusePreviewApiRequest(req, res)) return;
 
     if (credentialed || requestVerifiedCrawler(req) !== null)
       res.setHeader('Cache-Control', PRIVATE_CACHE_CONTROL);
@@ -918,7 +923,12 @@ export function ModEndpoint(
       return res.status(405).json({ error: 'Method not allowed' });
     }
 
-    const session = await getServerAuthSession({ req, res });
+    // `defer`: the moderator flag as the credential's user holds it, so a moderator's scoped key gets
+    // the full-session 403 below rather than a 401. Only a full credential gets past it.
+    const session = await getServerAuthSession({ req, res, scope: 'defer' });
+    // An impersonated session's user is the impersonated account: it acts as them, never as a moderator.
+    if (session?.impersonatedBy != null)
+      return res.status(403).json({ error: ACTION_UNAVAILABLE_WHILE_IMPERSONATING });
     if (!session || !session.user?.isModerator || !!session.user.bannedAt)
       return res.status(401).json({ error: 'Unauthorized' });
     if (!requireFullScopeSession(req, res)) return;
@@ -1079,7 +1089,7 @@ export function OrchestratorEndpoint(
   requiredScope: bigint
 ) {
   const scoped = async (req: AxiomAPIRequest, res: NextApiResponse, user: SessionUser) => {
-    // Same rule as tRPC's enforceTokenScope: a cookie session and a full-scope key pass.
+    // A cookie session and any full-scope credential pass; any other must carry requiredScope.
     const credential = getRequestCredential(req);
     if (
       credential.tokenScope !== TokenScope.Full &&

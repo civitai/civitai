@@ -155,7 +155,12 @@ import { getServerBrowsingLevel, getServerImageQueryFilters } from '~/server/uti
 import { PAID_ACCESS_REFUND_WINDOW_DAYS } from '~/server/utils/early-access-helpers';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { resolveSsrPrefetchCohort } from '~/server/utils/ssr-skip-prefetch';
-import { prefetchImageInfiniteForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
+import {
+  prefetchHiddenPreferencesForSsr,
+  prefetchImageInfiniteForSsr,
+  prefetchUserCreatorForSsr,
+} from '~/server/trpc/feed-go-ssr-prefetch';
+import { withSsrServiceSpan } from '~/server/utils/ssr-prefetch-spans';
 import { isMobileUserAgent } from '~/shared/utils/mobile-user-agent';
 import {
   forcedMinorModelBrowsingLevel,
@@ -223,13 +228,15 @@ export const getServerSideProps = createServerSideProps({
     const modelVersionId = query.modelVersionId ? Number(query.modelVersionId) : undefined;
     if (!isPageId(id)) return { notFound: true };
     if (modelVersionId !== undefined && !isPageId(modelVersionId)) return { notFound: true };
-    const version = await getDefaultModelVersion({
-      modelId: id,
-      modelVersionId,
-      userId: session?.user?.id,
-      isModerator: session?.user?.isModerator,
-      // Only a missing model reads as "no version": a failed lookup must not become a 404.
-    }).catch(nullIfNotFound(ctx.res));
+    // Only a missing model reads as "no version": a failed lookup must not become a 404.
+    const version = await withSsrServiceSpan('getDefaultModelVersion', () =>
+      getDefaultModelVersion({
+        modelId: id,
+        modelVersionId,
+        userId: session?.user?.id,
+        isModerator: session?.user?.isModerator,
+      }).catch(nullIfNotFound(ctx.res))
+    );
     const modelVersionIdParsed = modelVersionId ?? version?.id;
 
     if (!modelVersionIdParsed && !session?.user?.isModerator) {
@@ -244,12 +251,15 @@ export const getServerSideProps = createServerSideProps({
         };
       }
 
-      const [access] = await hasEntityAccess({
-        entityIds: [version?.model.id],
-        entityType: 'Model',
-        userId: session.user.id,
-        isModerator: session.user.isModerator,
-      });
+      const user = session.user;
+      const [access] = await withSsrServiceSpan('hasEntityAccess', () =>
+        hasEntityAccess({
+          entityIds: [version?.model.id],
+          entityType: 'Model',
+          userId: user.id,
+          isModerator: user.isModerator,
+        })
+      );
 
       if (!access.hasAccess) {
         return {
@@ -266,12 +276,15 @@ export const getServerSideProps = createServerSideProps({
         };
       }
 
-      const [access] = await hasEntityAccess({
-        entityIds: [version.id],
-        entityType: 'ModelVersion',
-        userId: session.user.id,
-        isModerator: session.user.isModerator,
-      });
+      const user = session.user;
+      const [access] = await withSsrServiceSpan('hasEntityAccess', () =>
+        hasEntityAccess({
+          entityIds: [version.id],
+          entityType: 'ModelVersion',
+          userId: user.id,
+          isModerator: user.isModerator,
+        })
+      );
 
       if (!access.hasAccess) {
         return {
@@ -358,7 +371,7 @@ export const getServerSideProps = createServerSideProps({
       if (
         resolveSsrPrefetchCohort({ ctx, session, features, route: MODEL_PAGE_ROUTE }) === 'skip'
       ) {
-        await ssg.hiddenPreferences.getHidden.prefetch();
+        await prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features });
         return pageResult(true);
       }
 
@@ -367,7 +380,7 @@ export const getServerSideProps = createServerSideProps({
       // max(latency).
       await Promise.all(
         [
-          ssg.hiddenPreferences.getHidden.prefetch(),
+          prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features }),
           modelVersionIdParsed
             ? ssg.common.getEntityAccess.prefetch(
                 modelVersionAccessInput(modelVersionIdParsed as number)
@@ -383,8 +396,15 @@ export const getServerSideProps = createServerSideProps({
           // (see ModelVersionDetails), and this prefetch lets it mount from the dehydrated
           // cache with the real creator, so the page shifts once (placeholder → card) rather
           // than twice (placeholder → zeroed fallback → card).
+          // Node's resolver, or the same query answered by feed-go behind
+          // `feed-go-ssr-prefetch-user-creator` (default off: exactly `prefetch`).
           model?.user?.id
-            ? ssg.user.getCreator.prefetch({ id: model.user.id }).catch(() => null)
+            ? prefetchUserCreatorForSsr({
+                ssg,
+                req: ctx.req,
+                session,
+                input: { id: model.user.id },
+              }).catch(() => null)
             : null,
           session ? ssg.user.getEngagedModelVersions.prefetch({ id }) : null,
           session ? ssg.resourceReview.getUserResourceReview.prefetch({ modelId: id }) : null,
@@ -430,9 +450,11 @@ export const getServerSideProps = createServerSideProps({
                       canViewNsfw: features?.canViewNsfw ?? false,
                       user: session?.user,
                     });
-                const filters = await getServerImageQueryFilters(browsingLevel, {
-                  isModerator: session?.user?.isModerator,
-                });
+                const filters = await withSsrServiceSpan('getServerImageQueryFilters', () =>
+                  getServerImageQueryFilters(browsingLevel, {
+                    isModerator: session?.user?.isModerator,
+                  })
+                );
                 if (!filters) return null;
                 // Node's resolver, or the same query answered by feed-go behind
                 // `feed-go-ssr-prefetch-infinite` (default off: exactly `prefetchInfinite`).

@@ -21,6 +21,7 @@ import { useMusicPlayerCover } from '~/components/MusicPlayer/useMusicPlayerCove
 import { useMusicPlayerStore, useMusicPlayheadStore } from '~/store/music-player.store';
 import { formatPlaybackTime } from '~/utils/audio-player';
 import { trpc } from '~/utils/trpc';
+import { UNTITLED_SONG } from '~/components/Music/song-card.constants';
 
 const store = useMusicPlayerStore.getState;
 
@@ -56,7 +57,7 @@ export function SongDetailStage(props: { image: SongImage; revealed: boolean }) 
 
 function SongDetailStageContent({ image, revealed }: { image: SongImage; revealed: boolean }) {
   const track = songTrack(image);
-  const title = track.title || 'Untitled song';
+  const title = track.title || UNTITLED_SONG;
   const { cover, accent } = useMusicPlayerCover(image.id);
   const moreFrom = useMoreFromCreator(image, { enabled: revealed });
   const {

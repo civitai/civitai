@@ -18,9 +18,6 @@ const {
 
 // Hand-listed: the real modules build clients at load.
 vi.mock('~/server/services/model.service', () => ({ unpublishModelById }));
-vi.mock('~/server/services/public-model-response-cache', () => ({
-  bustPublicModelResponseCache: vi.fn(),
-}));
 vi.mock('~/server/redis/caches', () => ({ dataForModelsCache: { refresh: vi.fn() } }));
 vi.mock('~/server/services/text-scan/mode', () => ({ getTextScanMode }));
 vi.mock('~/server/services/text-scan/model-rules', () => ({

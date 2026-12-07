@@ -88,14 +88,13 @@ vi.mock('~/components/ImageGeneration/GenerationProvider', async (orig) => ({
     selector({ canGenerate: true }),
 }));
 
-// creatorComp off: no tips are added, so the displayed cost is exactly the fixture total.
+// creatorComp off hides the tip steppers.
 vi.mock('~/providers/FeatureFlagsProvider', async (orig) => ({
   ...(await orig<typeof FeatureFlagsModule>()),
   useFeatureFlags: () => ({ creatorComp: false, isGreen: true }),
 }));
 
-// The cost box reads creator-tip eligibility from the resource data context; with no resources
-// selected no tip applies, so the displayed cost stays exactly the fixture total.
+// The cost picker reads creator-tip eligibility from the resource data context.
 vi.mock('~/components/generation_v2/inputs/ResourceDataProvider', async (orig) => ({
   ...(await orig<typeof ResourceDataProviderModule>()),
   useResourceDataContext: () => ({

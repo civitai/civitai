@@ -229,6 +229,49 @@ describe('saveSourcesConfig', () => {
     expect(redisStore.has(KEY)).toBe(false);
   });
 
+  it('stores the restricted-review drip the form sends, and keeps the stored one when it sends none', async () => {
+    await saveSourcesConfig(
+      { enabled: true, sfwRate: 1, nsfwRate: 0.3, restrictedReviewDrip: 150 },
+      MOD
+    );
+    expect(JSON.parse(redisStore.get(KEY)!)).toMatchObject({ restrictedReviewDrip: 150 });
+
+    await saveSourcesConfig({ enabled: true, sfwRate: 1, nsfwRate: 0.5 }, MOD);
+    expect(JSON.parse(redisStore.get(KEY)!)).toMatchObject({
+      nsfwRate: 0.5,
+      restrictedReviewDrip: 150,
+    });
+
+    await saveSourcesConfig({ enabled: true, sfwRate: 1, nsfwRate: 0.5, restrictedReviewDrip: 0 }, MOD);
+    expect(JSON.parse(redisStore.get(KEY)!)).toMatchObject({ restrictedReviewDrip: 0 });
+  });
+
+  it('records a change of the restricted-review drip alone', async () => {
+    await saveSourcesConfig({ enabled: true, sfwRate: 1, nsfwRate: 0.3 }, MOD);
+    expect(
+      await saveSourcesConfig(
+        { enabled: true, sfwRate: 1, nsfwRate: 0.3, restrictedReviewDrip: 100 },
+        MOD
+      )
+    ).toEqual({ ok: true, changed: true });
+    expect(await activity()).toHaveLength(2);
+  });
+
+  it.each([
+    ['negative', -1],
+    ['fractional', 1.5],
+    ['over the limit', 2001],
+    ['text', '100'],
+  ])('refuses a restricted-review drip that is %s and changes nothing', async (_label, drip) => {
+    expect(
+      await saveSourcesConfig(
+        { enabled: true, sfwRate: 1, nsfwRate: 0.3, restrictedReviewDrip: drip },
+        MOD
+      )
+    ).toEqual({ ok: false, error: expect.stringContaining('restricted-review drip') });
+    expect(redisStore.has(KEY)).toBe(false);
+  });
+
   it('stores a yes/no share, 0 included, in the shape Knights reads', async () => {
     await saveSourcesConfig({ enabled: true, sfwRate: 1, nsfwRate: 0.3, yesNoShare: 0 }, MOD);
 
@@ -343,60 +386,67 @@ describe('saveGameSettings', () => {
     nsfwRate: 0.2,
     maxOpen: 1200,
     yesNoShare: 0.5,
-    game: { hiddenCheckRate: 0.1, yesNoStretch: 4 },
+    game: { hiddenCheckRate: 0.1, hiddenCheckProbationShare: 0.4 },
   };
   const audit = async () =>
     (await activity()).map((r) => JSON.parse(r.activity.slice(SOURCES_AUDIT_ACTIVITY.length + 1)));
 
   it('writes only the fields it changes and carries every other stored field over', async () => {
     redisStore.set(KEY, JSON.stringify(stored));
-    expect(await saveGameSettings({ yesNoMaxAgeDays: 21, apprenticeSmites: false }, MOD)).toEqual({
+    expect(
+      await saveGameSettings({ yesNoPlayerDefault: true, apprenticeSmites: false }, MOD)
+    ).toEqual({
       ok: true,
       changed: true,
     });
     expect(JSON.parse(redisStore.get(KEY)!)).toEqual({
       ...stored,
-      game: { hiddenCheckRate: 0.1, yesNoStretch: 4, yesNoMaxAgeDays: 21, apprenticeSmites: false },
+      game: {
+        hiddenCheckRate: 0.1,
+        hiddenCheckProbationShare: 0.4,
+        yesNoPlayerDefault: true,
+        apprenticeSmites: false,
+      },
     });
-    expect(parseKnightsSourcesConfig(redisStore.get(KEY)!).game?.yesNoMaxAgeDays).toBe(21);
+    expect(parseKnightsSourcesConfig(redisStore.get(KEY)!).game?.yesNoPlayerDefault).toBe(true);
   });
 
-  it('stores the skill-check pool cap and the serve-judged toggle under game, audits both, and keeps the other fields', async () => {
+  it('stores the inquisitor queue and the serve-judged toggle under game, audits both, and keeps the other fields', async () => {
     redisStore.set(KEY, JSON.stringify(stored));
     expect(
-      await saveGameSettings({ skillCheckPoolCap: 300, skillCheckServeJudged: true }, MOD)
+      await saveGameSettings({ inquisitorQueue: true, skillCheckServeJudged: true }, MOD)
     ).toEqual({ ok: true, changed: true });
     expect(JSON.parse(redisStore.get(KEY)!).game).toEqual({
       hiddenCheckRate: 0.1,
-      yesNoStretch: 4,
-      skillCheckPoolCap: 300,
+      hiddenCheckProbationShare: 0.4,
+      inquisitorQueue: true,
       skillCheckServeJudged: true,
     });
     const recorded = JSON.stringify(await audit());
-    expect(recorded).toContain('skillCheckPoolCap');
+    expect(recorded).toContain('inquisitorQueue');
     expect(recorded).toContain('skillCheckServeJudged');
   });
 
   it('clears one stored field on request, so Knights uses its default for it, and audits it', async () => {
     redisStore.set(KEY, JSON.stringify(stored));
     await saveGameSettings({ hiddenCheckRate: null }, MOD);
-    expect(JSON.parse(redisStore.get(KEY)!).game).toEqual({ yesNoStretch: 4 });
+    expect(JSON.parse(redisStore.get(KEY)!).game).toEqual({ hiddenCheckProbationShare: 0.4 });
     const [row] = await audit();
     expect(row.before.game).toEqual(stored.game);
-    expect(row.after.game).toEqual({ yesNoStretch: 4 });
+    expect(row.after.game).toEqual({ hiddenCheckProbationShare: 0.4 });
   });
 
   it('leaves game out once its last field is cleared', async () => {
-    redisStore.set(KEY, JSON.stringify({ ...stored, game: { yesNoStretch: 4 } }));
-    await saveGameSettings({ yesNoStretch: null }, MOD);
+    redisStore.set(KEY, JSON.stringify({ ...stored, game: { hiddenCheckProbationShare: 0.4 } }));
+    await saveGameSettings({ hiddenCheckProbationShare: null }, MOD);
     expect(JSON.parse(redisStore.get(KEY)!)).not.toHaveProperty('game');
   });
 
   it.each([
     ['a rate above 1', { hiddenCheckRate: 1.5 }],
-    ['a fractional distance', { hiddenCheckSevereDistance: 1.5 }],
-    ['a zero window', { hiddenCheckFailureWindowHours: 0 }],
-    ['a string number', { yesNoStretch: '4' }],
+    ['a negative probation share', { hiddenCheckProbationShare: -0.1 }],
+    ['a string number', { hiddenCheckRate: '0.4' }],
+    ['a setting that is no longer on the page', { yesNoStretch: 4 }],
     ['a string toggle', { apprenticeSmites: 'off' }],
     ['an unknown setting', { yesNoShare: 0.2 }],
     ['no object', 'x'],
@@ -409,7 +459,9 @@ describe('saveGameSettings', () => {
 
   it('refuses a kill switch change that was not confirmed, and saves it once confirmed', async () => {
     redisStore.set(KEY, JSON.stringify(stored));
-    expect(await saveGameSettings({ shopDisabled: true, yesNoStretch: 2 }, MOD)).toMatchObject({
+    expect(
+      await saveGameSettings({ shopDisabled: true, hiddenCheckProbationShare: 0.2 }, MOD)
+    ).toMatchObject({
       ok: false,
     });
     expect(JSON.parse(redisStore.get(KEY)!)).toEqual(stored);
@@ -421,7 +473,9 @@ describe('saveGameSettings', () => {
 
   it('needs no confirmation when a kill switch is posted at the value it already has', async () => {
     redisStore.set(KEY, JSON.stringify({ ...stored, game: { shopDisabled: true } }));
-    expect(await saveGameSettings({ shopDisabled: true, yesNoStretch: 2 }, MOD)).toEqual({
+    expect(
+      await saveGameSettings({ shopDisabled: true, hiddenCheckProbationShare: 0.2 }, MOD)
+    ).toEqual({
       ok: true,
       changed: true,
     });
@@ -429,7 +483,9 @@ describe('saveGameSettings', () => {
 
   it('records nothing when nothing changes', async () => {
     redisStore.set(KEY, JSON.stringify(stored));
-    expect(await saveGameSettings({ yesNoStretch: 4, yesNoMaxAgeDays: null }, MOD)).toEqual({
+    expect(
+      await saveGameSettings({ hiddenCheckProbationShare: 0.4, yesNoPlayerDefault: null }, MOD)
+    ).toEqual({
       ok: true,
       changed: false,
     });
@@ -437,66 +493,35 @@ describe('saveGameSettings', () => {
   });
 
   it('keeps the sources off when nothing was stored before', async () => {
-    await saveGameSettings({ yesNoStretch: 2 }, MOD);
+    await saveGameSettings({ hiddenCheckProbationShare: 0.2 }, MOD);
     expect(parseKnightsSourcesConfig(redisStore.get(KEY)!)).toEqual({
       enabled: false,
       sfwRate: 1,
       nsfwRate: 0.3,
-      game: { yesNoStretch: 2 },
+      game: { hiddenCheckProbationShare: 0.2 },
     });
     expect((await audit())[0].before).toBeNull();
   });
 });
 
-describe('saveGameSettings harvest fields', () => {
-  const stored = {
-    enabled: true,
-    sfwRate: 0.4,
-    nsfwRate: 0.2,
-    maxOpen: 1200,
-    yesNoShare: 0.5,
-    game: { shopDisabled: true },
-  };
-
-  it('stores an explicit harvest off and a share, carrying every other field over, with no kill switch confirmation', async () => {
-    redisStore.set(KEY, JSON.stringify(stored));
-    expect(await saveGameSettings({ harvest: false, harvestHiddenCheckShare: 0 }, MOD)).toEqual({
+describe('saveGameSettings over retired harvest fields', () => {
+  it('drops a stored harvest switch and share on the next save, carrying every other field over', async () => {
+    const stored = { enabled: true, sfwRate: 0.4, nsfwRate: 0.2, maxOpen: 1200, yesNoShare: 0.5 };
+    redisStore.set(
+      KEY,
+      JSON.stringify({
+        ...stored,
+        game: { shopDisabled: true, harvest: false, harvestHiddenCheckShare: 0.2 },
+      })
+    );
+    expect(await saveGameSettings({ hiddenCheckProbationShare: 0.2 }, MOD)).toEqual({
       ok: true,
       changed: true,
     });
     expect(JSON.parse(redisStore.get(KEY)!)).toEqual({
       ...stored,
-      game: { shopDisabled: true, harvest: false, harvestHiddenCheckShare: 0 },
+      game: { shopDisabled: true, hiddenCheckProbationShare: 0.2 },
     });
-  });
-
-  it('clears each harvest field on request', async () => {
-    redisStore.set(
-      KEY,
-      JSON.stringify({ ...stored, game: { harvest: true, harvestHiddenCheckShare: 0.3 } })
-    );
-    await saveGameSettings({ harvest: null }, MOD);
-    expect(JSON.parse(redisStore.get(KEY)!).game).toEqual({ harvestHiddenCheckShare: 0.3 });
-    await saveGameSettings({ harvestHiddenCheckShare: null }, MOD);
-    expect(JSON.parse(redisStore.get(KEY)!)).not.toHaveProperty('game');
-  });
-
-  it.each([
-    ['a share above 1', { harvestHiddenCheckShare: 1.5 }],
-    ['a negative share', { harvestHiddenCheckShare: -0.1 }],
-    ['a string share', { harvestHiddenCheckShare: '0.3' }],
-    ['a string switch', { harvest: 'on' }],
-  ])('refuses %s and changes nothing', async (_label, input) => {
-    redisStore.set(KEY, JSON.stringify(stored));
-    expect(await saveGameSettings(input, MOD)).toMatchObject({ ok: false });
-    expect(JSON.parse(redisStore.get(KEY)!)).toEqual(stored);
-  });
-
-  it('keeps stored harvest fields when the sources are saved', async () => {
-    const game = { harvest: false, harvestHiddenCheckShare: 0.2 };
-    redisStore.set(KEY, JSON.stringify({ ...stored, game }));
-    await saveSourcesConfig({ enabled: false, sfwRate: 0.4, nsfwRate: 0.2 }, MOD);
-    expect(JSON.parse(redisStore.get(KEY)!).game).toEqual(game);
   });
 });
 
@@ -525,7 +550,7 @@ describe('saveModTagReview', () => {
   it('keeps the switch when the sources or the game settings are saved', async () => {
     await saveModTagReview(true, MOD);
     await saveSourcesConfig({ enabled: true, sfwRate: 1, nsfwRate: 0.3 }, MOD);
-    await saveGameSettings({ yesNoStretch: 4 }, MOD);
+    await saveGameSettings({ hiddenCheckProbationShare: 0.4 }, MOD);
     expect(parseKnightsSourcesConfig(redisStore.get(KEY) ?? null).modTagReview).toBe(true);
   });
 });
@@ -542,8 +567,14 @@ describe('concurrent saves', () => {
         JSON.stringify({ enabled: true, sfwRate: 1, nsfwRate: 0.3, game: { shopDisabled: true } })
       );
     };
-    expect(await saveGameSettings({ yesNoStretch: 2 }, MOD)).toEqual({ ok: true, changed: true });
-    expect(JSON.parse(redisStore.get(KEY)!).game).toEqual({ shopDisabled: true, yesNoStretch: 2 });
+    expect(await saveGameSettings({ hiddenCheckProbationShare: 0.2 }, MOD)).toEqual({
+      ok: true,
+      changed: true,
+    });
+    expect(JSON.parse(redisStore.get(KEY)!).game).toEqual({
+      shopDisabled: true,
+      hiddenCheckProbationShare: 0.2,
+    });
     const rows = await activity();
     expect(rows).toHaveLength(1);
     expect(
@@ -560,12 +591,12 @@ describe('concurrent saves', () => {
       raced = true;
       redisStore.set(KEY, JSON.stringify({ enabled: true, sfwRate: 0.2, nsfwRate: 0.1 }));
     };
-    await saveGameSettings({ yesNoStretch: 2 }, MOD);
+    await saveGameSettings({ hiddenCheckProbationShare: 0.2 }, MOD);
     expect(JSON.parse(redisStore.get(KEY)!)).toEqual({
       enabled: true,
       sfwRate: 0.2,
       nsfwRate: 0.1,
-      game: { yesNoStretch: 2 },
+      game: { hiddenCheckProbationShare: 0.2 },
     });
   });
 

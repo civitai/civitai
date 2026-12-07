@@ -4,6 +4,7 @@ import { getApiAuthSession } from '~/server/auth/api-auth-session';
 import { getUploadPartUrl, getUploadS3Client, getUploadBucket } from '~/utils/s3-utils';
 import { logToAxiom } from '~/server/logging/client';
 import { UPLOAD_SCOPE } from '~/server/auth/route-scopes';
+import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
 
 // Part URLs from /api/upload expire 12h after the upload starts, which a multi-hour
 // transfer of a very large file can outlive. Without this the client's retry replays
@@ -84,4 +85,4 @@ const signPart = async (req: NextApiRequest, res: NextApiResponse) => {
   }
 };
 
-export default signPart;
+export default withPreviewApiGate(signPart);

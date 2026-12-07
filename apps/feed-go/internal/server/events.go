@@ -3,11 +3,13 @@ package server
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 )
 
@@ -110,7 +112,8 @@ func traceAttrs(ctx context.Context, attrs []any) []any {
 	return attrs
 }
 
-// Fallback logs one fallback: mode, endpoint, reason and the safe detail (omitted when empty).
+// Fallback logs one fallback: mode, endpoint, reason, the safe detail (omitted when empty) and, for a
+// refused API key, its hash prefix (key_hash8).
 func (l *EventLog) Fallback(ctx context.Context, mode, endpoint string, err error) {
 	reason := fallback.Reason(err)
 	ok, suppressed := l.allow(eventKey{eventFallback, mode, endpoint, reason}, l.FallbackPerMinute)
@@ -120,6 +123,11 @@ func (l *EventLog) Fallback(ctx context.Context, mode, endpoint string, err erro
 	attrs := []any{"mode", mode, "endpoint", endpoint, "reason", reason}
 	if d := fallback.SafeDetail(err); d != "" {
 		attrs = append(attrs, "detail", d)
+	}
+	// A refused API key: the first 8 hex characters of its hash (auth.KeyHash8), so a run of hand-backs
+	// can be told apart by key. Never the key, never the whole hash; only on a bearer-* reason.
+	if h := auth.KeyHash8(err); h != "" && strings.HasPrefix(reason, "bearer-") {
+		attrs = append(attrs, "key_hash8", h)
 	}
 	attrs = traceAttrs(ctx, attrs)
 	if suppressed > 0 {

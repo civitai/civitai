@@ -10,8 +10,10 @@ import {
   type PushPlatformUpdateInput,
 } from '~/server/schema/blocks/app-platform-update.schema';
 import type { PlatformUpdateChange } from '~/server/services/blocks/app-source-repo.plan';
-import { moderatorProcedure, protectedProcedure, router } from '~/server/trpc';
+import { moderatorProcedure, protectedProcedure, rejectImpersonation, router } from '~/server/trpc';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+
+const RESOLVE_REFUSED = "Platform updates can't be resolved while impersonating";
 
 /**
  * STAFF PLATFORM UPDATES (`app-platform-update.service.ts`).
@@ -101,6 +103,7 @@ export const appPlatformUpdatesRouter = router({
 
   /** The owner's client reports an update merged (with the merge commit) or conflicted. */
   resolve: protectedProcedure
+    .use(rejectImpersonation(RESOLVE_REFUSED))
     .meta(cliScope)
     .input(resolvePlatformUpdateSchema)
     .mutation(async ({ ctx, input }) => {

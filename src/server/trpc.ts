@@ -5,6 +5,10 @@ import {
   type RequestBrowsingLevels,
   stripBlockedForNonModerator,
 } from '~/server/utils/browsing-level';
+import {
+  ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
+  assertNotImpersonating,
+} from '~/server/auth/refuse-while-impersonating';
 import { EMAIL_VERIFICATION_REQUIRED_MESSAGE } from '~/server/common/content-restriction';
 import { requiresEmailVerification } from '~/server/common/email-verification-gate';
 import { mutedAccountRefusal } from '~/server/services/account-restriction.service';
@@ -46,6 +50,7 @@ import type { FeatureAccess, FeatureAccessContext } from '~/server/services/feat
 import { getFeatureFlags } from '~/server/services/feature-flags.service';
 import { Flags } from '~/shared/utils/flags';
 import {
+  assertMayAuthorAppBlocks,
   assertSessionOrFullUserKey,
   runEnforceTokenScope,
 } from '~/server/services/oauth/enforce-token-scope';
@@ -157,6 +162,21 @@ const t = initTRPC
   });
 
 export const { router, middleware, createCallerFactory } = t;
+
+/** Refuses an impersonated session. Put it ahead of a rate limit so a refusal is not counted. */
+export const rejectImpersonation = (message: string) =>
+  t.middleware(({ ctx, next }) => {
+    assertNotImpersonating(ctx, message);
+    return next();
+  });
+
+/**
+ * For a procedure that spends, moves, pays out or charges the user's money: an impersonated session
+ * is refused. Put it straight after the base procedure, and list the procedure in
+ * money-procedures-impersonation.ratchet.test.ts.
+ */
+export const refuseImpersonatedMoney = rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING);
+
 /**
  * Unprotected procedure
  **/
@@ -451,8 +471,11 @@ const isEmailVerified = middleware(({ ctx, next }) => {
   });
 });
 
+// An impersonated session acts as the user, never as a moderator: `user` is the impersonated
+// account, so a moderator impersonating another moderator would otherwise act in their name.
 const isMod = t.middleware(({ ctx: { user, acceptableOrigin, ...ctx }, next }) => {
   if (!user) throw new TRPCError({ code: 'UNAUTHORIZED' });
+  assertNotImpersonating(ctx, ACTION_UNAVAILABLE_WHILE_IMPERSONATING);
   if (!user.isModerator)
     throw new TRPCError({
       code: 'FORBIDDEN',
@@ -528,6 +551,7 @@ export const moderatorProcedure = protectedProcedure.use(isMod);
  * the flag alone would be evaluated without the moderators segment and refuse them.
  */
 const hasAppBlocksAuthor = t.middleware(({ ctx, next }) => {
+  assertMayAuthorAppBlocks(ctx);
   const appBlocksAuthor = guardFlagEnabled(ctx, 'appBlocksAuthor');
   if (!isAppDeveloper(appBlocksAuthorAccount(ctx), { appBlocksAuthor }))
     throw new TRPCError({

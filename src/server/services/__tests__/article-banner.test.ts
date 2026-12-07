@@ -528,6 +528,35 @@ describe("getArticleById and an author's blocked images", () => {
     }
   );
 
+  describe('a link to a site image not in the article', () => {
+    const LINK =
+      '<a href="https://image.civitai.com/x/66666666-6666-4666-8666-666666666666/a.jpeg">';
+    const readLink = (viewer: { userId: number; isModerator?: boolean; edit?: boolean }) => {
+      dbMock.dbRead.article.findFirst.mockResolvedValue({
+        id: ARTICLE_ID,
+        userId: OWNER,
+        nsfwLevel: NsfwLevel.PG,
+        cover: null,
+        content: `<p>${LINK}see</a></p>`,
+        tags: [],
+        metadata: null,
+      } as never);
+      dbMock.dbRead.imageConnection.findMany.mockResolvedValue([] as never);
+      dbMock.dbRead.image.findMany.mockResolvedValue([] as never);
+      return getArticleById({ id: ARTICLE_ID, ...viewer }).then((article) => article.content);
+    };
+
+    it('🔴 keeps its href for the author, their edit form and a moderator', async () => {
+      expect(await readLink({ userId: OWNER })).toContain(LINK);
+      expect(await readLink({ userId: OWNER, edit: true })).toContain(LINK);
+      expect(await readLink({ userId: MODERATOR, isModerator: true })).toContain(LINK);
+    });
+
+    it('is shown as text to another reader', async () => {
+      expect(await readLink({ userId: 99 })).toBe('<p><a>see</a></p>');
+    });
+  });
+
   describe('getArticleById for the author of an image under an exempt block', () => {
     it('serves the cover and the body image with their media', async () => {
       const article = await read('AiNotVerified', { userId: OWNER });

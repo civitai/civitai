@@ -104,6 +104,7 @@ vi.mock('~/utils/trpc', () => ({
 // eslint-disable-next-line import/first
 import {
   BLOCK_READY_TIMEOUT_MS,
+  LAUNCH_REVEAL_MS,
   PageBlockHost,
   TOKEN_WAIT_TIMEOUT_MS,
 } from '~/components/AppBlocks/PageBlockHost';
@@ -429,6 +430,17 @@ async function driveToReady() {
     postFromBlock('BLOCK_READY', {});
     return iframeElQuery()?.getAttribute('data-block-ready') === 'true';
   });
+}
+
+/**
+ * After BLOCK_READY the launch veil stays mounted for one LAUNCH_REVEAL_MS fade, on a timer. Step
+ * that fade on the virtual clock (installed before render) instead of polling for it: on real
+ * timers it raced `vi.waitFor`'s 1s budget and lost on a CI shard.
+ */
+async function finishLaunchReveal() {
+  expect(loadingElQuery()?.getAttribute('data-revealing')).toBe('true');
+  await advance(LAUNCH_REVEAL_MS);
+  expect(loadingElQuery()).toBeNull();
 }
 
 describe('PageBlockHost REQUEST_CONSENT (W10 lazy-consent wiring)', () => {
@@ -1046,6 +1058,7 @@ describe('PageBlockHost REQUEST_CONSENT — dev-tunnel local-preview storage', (
 
 describe('PageBlockHost loading indicator (Task 1)', () => {
   test('shows a loading indicator before BLOCK_READY and removes it once ready', async () => {
+    useVirtualClock();
     renderWithProviders(<PageBlockHost {...baseProps} onConsentGranted={vi.fn()} />);
 
     // While status === 'loading' (iframe mounted, pre-handshake) the centered
@@ -1064,11 +1077,9 @@ describe('PageBlockHost loading indicator (Task 1)', () => {
     // Drive the handshake to BLOCK_READY → status flips to 'ready'.
     await driveToReady();
 
-    // The overlay is gated purely on status === 'loading', so it unmounts the
-    // instant the block is ready — never spins forever.
-    await vi.waitFor(() => {
-      expect(page.getByTestId('app-page-loading').query()).toBeNull();
-    });
+    // Once ready the overlay is held for exactly one fade, then unmounts — never
+    // spins forever.
+    await finishLaunchReveal();
   });
 
   test('the launch copy runs appName through the chrome sanitizer (control/bidi chars stripped)', async () => {
@@ -1118,15 +1129,14 @@ describe('PageBlockHost loading indicator (Task 1)', () => {
   // each is given a per-test timeout above its trigger window.
 
   test('loader clears after BLOCK_ERROR{fatal:true} (fatal terminal path)', async () => {
+    useVirtualClock();
     renderWithProviders(<PageBlockHost {...baseProps} onConsentGranted={vi.fn()} />);
 
     // Loader present while loading, then drive to ready (fatal is reachable from
     // both 'loading' and 'ready'; we go through ready as a real block would).
     await expect.element(page.getByTestId('app-page-loading')).toBeInTheDocument();
     await driveToReady();
-    await vi.waitFor(() => {
-      expect(page.getByTestId('app-page-loading').query()).toBeNull();
-    });
+    await finishLaunchReveal();
 
     // A fatal block error flips status → 'fatal'; showIframe becomes false and the
     // host renders the BlockFallback. The loader must stay gone (never re-spin).
@@ -1353,6 +1363,7 @@ describe('PageBlockHost Retry (Task: re-attempt load from terminal fallback)', (
   });
 
   test('success-after-retry: a BLOCK_READY following Retry clears the fallback (no stuck state)', async () => {
+    useVirtualClock();
     renderWithProviders(<PageBlockHost {...baseProps} onConsentGranted={vi.fn()} />);
     await driveToFatal();
 
@@ -1366,15 +1377,7 @@ describe('PageBlockHost Retry (Task: re-attempt load from terminal fallback)', (
     expect(page.getByTestId('app-page-fallback').query()).toBeNull();
     const el = page.getByTestId('app-page-iframe').element() as HTMLIFrameElement;
     expect(el.getAttribute('data-block-ready')).toBe('true');
-    // The launch veil now CROSS-FADES out over LAUNCH_REVEAL_MS once the block is
-    // ready (the "subtly animated" launch experience) rather than disappearing in
-    // the same commit, so poll for its removal instead of reading it synchronously.
-    // It is still gated structurally — every terminal state unmounts it with the
-    // whole iframe branch — so this can't mask a stuck spinner; the terminal-path
-    // tests above (and PageBlockHostLaunchReveal.browser.test.tsx) pin that.
-    await vi.waitFor(() => {
-      expect(page.getByTestId('app-page-loading').query()).toBeNull();
-    });
+    await finishLaunchReveal();
   });
 
   test('failure-after-retry: a second fatal error shows the fallback again (no timer leak / stuck state)', async () => {

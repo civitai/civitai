@@ -13,13 +13,17 @@ const { getStanding } = vi.hoisted(() => ({
   getStanding: vi.fn(async (..._: unknown[]) => ({ banned: false, muted: false })),
 }));
 vi.mock('$lib/server/standing', () => ({ getStanding }));
-const { getSysRedis, getCacheRedis, readinessCheck } = vi.hoisted(() => ({
+const { getSysRedis, getCacheRedis, readinessCheck, readinessProvide } = vi.hoisted(() => ({
   getSysRedis: vi.fn(),
   getCacheRedis: vi.fn(),
   readinessCheck: vi.fn(() => new Promise<boolean>(() => {})),
+  readinessProvide: vi.fn(),
 }));
 vi.mock('$lib/server/redis', () => ({ getSysRedis, getCacheRedis }));
-vi.mock('$lib/server/readiness', () => ({ readiness: { check: readinessCheck } }));
+vi.mock('$lib/server/readiness', () => ({
+  CSAM_REPORT_LISTING_GATE: 'csam-report-listing',
+  readiness: { check: readinessCheck, provide: readinessProvide },
+}));
 
 const { handle, init } = await import('../hooks.server');
 
@@ -71,11 +75,14 @@ describe('knights access gate', () => {
     expect(await response.text()).toBe('game');
   });
 
-  it('keeps the cookie slot that signed the user in, so their session is relayed from it', async () => {
+  it('keeps the session token that signed the user in, for the Inquisitor to exchange', async () => {
     accessFor.mockResolvedValue('allow');
-    guardCheck.mockResolvedValue({ ...signedIn({ id: 1, isModerator: true }), slot: 'host' });
+    guardCheck.mockResolvedValue({
+      ...signedIn({ id: 1, isModerator: true }),
+      sessionToken: 'guard-session',
+    });
     const { locals } = await run('/play');
-    expect(locals.sessionSlot).toBe('host');
+    expect(locals.sessionToken).toBe('guard-session');
   });
 
   it('shows everyone else the not-open-yet page', async () => {
@@ -144,6 +151,11 @@ describe('knights access gate', () => {
     expect(getSysRedis).toHaveBeenCalledTimes(1);
     expect(getCacheRedis).toHaveBeenCalledTimes(1);
     expect(readinessCheck).toHaveBeenCalledTimes(1);
+    // The listing gate is supplied before the first check, or readiness never passes.
+    expect(readinessProvide).toHaveBeenCalledWith('csam-report-listing', expect.any(Function));
+    expect(readinessProvide.mock.invocationCallOrder[0]).toBeLessThan(
+      readinessCheck.mock.invocationCallOrder[0]
+    );
   });
 
   it('server init survives a Redis client that cannot be built, and still opens the other', () => {

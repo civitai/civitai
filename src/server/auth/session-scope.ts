@@ -130,8 +130,13 @@ type ScopedSession = { session: Session | null; insufficient: boolean };
 /**
  * Holds a bearer credential to `scope`. Reads the credential `getServerAuthSession` recorded on
  * `req.context`; a request with none there (a browser session, or no session) is returned as is.
- * Under `report` the decision is only logged. `query`, when given, names the route params for the
- * log in place of `req.query` (a page request's params are on its context).
+ * Under `report` a scope refusal is only logged, and under `off` it is not checked. In every mode,
+ * as on tRPC, a moderator's rights are withheld unless `withholdsModerator` keeps them (a full-scope
+ * personal key, the system account's own keys); `defer` skips it, so a caller passing `defer`
+ * withholds itself (`withModeratorRightsFor`), refuses a non-full credential itself
+ * (`requireFullScopeSession`), or reads no moderator flag. `query`, when given,
+ * names the route params for the log in place of `req.query` (a page request's params are on its
+ * context).
  */
 export function applySessionScope(
   req: ScopeRequest,
@@ -143,20 +148,19 @@ export function applySessionScope(
   const user = session?.user;
   const context = req.context as ScopeContext | undefined;
   if (!user || context?.tokenScope == null) return pass;
+  const withholdModerator = scope !== 'defer' && withholdsModerator(user, context);
+  const viewer = withholdModerator
+    ? { session: { ...session, user: { ...user, isModerator: false } }, insufficient: false }
+    : pass;
   const enforcement = env.REST_SCOPE_ENFORCE;
-  if (enforcement === 'off') return pass;
+  if (enforcement === 'off') return viewer;
 
   const allowed = credentialMeetsScope(heldScope(context.tokenScope), scope);
-  const withholdModerator = allowed && scope !== 'defer' && withholdsModerator(user, context);
   if (!allowed) logScopeDecision(req, context, scope, enforcement, 'refused', query);
   else if (withholdModerator)
     logScopeDecision(req, context, scope, enforcement, 'moderator-withheld', query);
-  if (enforcement === 'report') return pass;
-
-  if (!allowed) return { session: null, insufficient: true };
-  if (withholdModerator)
-    return { session: { ...session, user: { ...user, isModerator: false } }, insufficient: false };
-  return pass;
+  if (enforcement !== 'report' && !allowed) return { session: null, insufficient: true };
+  return viewer;
 }
 
 /**

@@ -4,6 +4,7 @@ import bundlAnalyzer from '@next/bundle-analyzer';
 import { createRequire } from 'module';
 import { STATIC_ASSET_CACHE_RULES } from './src/shared/constants/static-asset-cache-rules.mjs';
 import { feedGoRewrites } from './src/shared/constants/feed-go-rewrites.mjs';
+import { nextBuildId } from './src/shared/utils/next-build-id.mjs';
 const require = createRequire(import.meta.url);
 const packageJson = require('./package.json');
 
@@ -82,6 +83,16 @@ const swcHelpersRuntimeFiles = [
   './node_modules/.pnpm/@swc+helpers@*/node_modules/@swc/helpers/cjs/**/*',
 ];
 
+/** Build-time values `env` below inlines into the client bundle. */
+const clientEnv = {
+  version: packageJson.version,
+  // The client login helpers need the hub origin. Reuse AUTH_JWT_ISSUER (the server's single hub-URL source)
+  // by exposing it to the client bundle as NEXT_PUBLIC_AUTH_HUB_URL — so there's no separate var to set. An
+  // explicit NEXT_PUBLIC_AUTH_HUB_URL still wins if provided. (AUTH_JWT_ISSUER is public: the JWT `iss` /
+  // JWKS origin.)
+  NEXT_PUBLIC_AUTH_HUB_URL: process.env.NEXT_PUBLIC_AUTH_HUB_URL ?? process.env.AUTH_JWT_ISSUER,
+};
+
 /**
  * Don't be scared of the generics here.
  * All they do is to give us autocompletion when using this.
@@ -96,14 +107,7 @@ function defineNextConfig(config) {
 
 export default defineNextConfig(
   withAxiom({
-    env: {
-      version: packageJson.version,
-      // The client login helpers need the hub origin. Reuse AUTH_JWT_ISSUER (the server's single hub-URL source)
-      // by exposing it to the client bundle as NEXT_PUBLIC_AUTH_HUB_URL — so there's no separate var to set. An
-      // explicit NEXT_PUBLIC_AUTH_HUB_URL still wins if provided. (AUTH_JWT_ISSUER is public: the JWT `iss` /
-      // JWKS origin.)
-      NEXT_PUBLIC_AUTH_HUB_URL: process.env.NEXT_PUBLIC_AUTH_HUB_URL ?? process.env.AUTH_JWT_ISSUER,
-    },
+    env: clientEnv,
     // Turbopack is the default bundler as of Next 16. The OpenTelemetry packages
     // that produced the `require-in-the-middle` webpack warnings are listed in
     // `serverExternalPackages` below, so Turbopack externalizes them and never
@@ -122,6 +126,10 @@ export default defineNextConfig(
     // wholesale by an in-place branch switch, so the dev daemon points each branch at
     // its own dir and keeps them warm instead of purging. Unset -> stock `.next`.
     distDir: process.env.NEXT_DIST_DIR || '.next',
+    // Deterministic per commit + public env (see the module); null falls back to Next's random id.
+    // Called by `next build` after the .env files are loaded into process.env. `clientEnv` is
+    // inlined into the client too, so it is part of the digest.
+    generateBuildId: async () => nextBuildId({ ...process.env, ...clientEnv }),
     allowedDevOrigins: ['civitai-dev.green', 'civitai-dev.blue', 'civitai-dev.red'],
     // Retained for the `next build --webpack` fallback path; ignored under Turbopack.
     webpack: (config) => {

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import '~/__tests__/mocks/db.mock';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import '~/__tests__/mocks/redis.mock';
 import '~/__tests__/mocks/logging.mock';
 import type * as ResourceDataRedis from '~/server/redis/resource-data.redis';
@@ -55,7 +55,9 @@ vi.mock('~/server/utils/otel-helpers', () => ({
   withSpan: (_name: string, fn: () => unknown) => fn(),
 }));
 
+import { getLinkedVaeIds } from '~/server/services/model-version.service';
 import {
+  getGenerationData,
   getResourceData,
   swapGenerationAliases,
   weightImageResources,
@@ -176,5 +178,127 @@ describe('swapGenerationAliases', () => {
       user: {},
     });
     expect(swapped).toMatchObject({ id: 2, strength: 0.4 });
+  });
+});
+
+describe('getResourceData: the names the model page serves', () => {
+  const PG = 1;
+  const ALL = 1 | 2 | 4 | 8 | 16;
+  const face = {
+    id: 99,
+    name: 'Red title',
+    type: 'LORA',
+    nsfw: true,
+    nsfwLevel: 28,
+    sfwName: null,
+    sfwCoverImageId: null,
+    meta: null,
+  };
+  const row = () =>
+    dbRow({
+      name: 'Red version',
+      trainedWords: ['red trigger'],
+      model: { ...dbRow().model, name: 'Red title', nsfw: true },
+    });
+
+  beforeEach(() => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([face] as never);
+    // Display order, newest first: this version is the second of three listed.
+    dbMock.dbRead.modelVersion.findMany.mockResolvedValue([
+      { id: VERSION_ID + 1, modelId: 99 },
+      { id: VERSION_ID, modelId: 99 },
+      { id: VERSION_ID - 1, modelId: 99 },
+    ] as never);
+    fetchMock.mockResolvedValue([row()]);
+  });
+
+  it('civitai.com names a mature model not listed there, and its version, neutrally', async () => {
+    const [resource] = await getResourceData([VERSION_ID], { browsingLevel: PG, site: 'com' });
+    expect(resource).toMatchObject({
+      name: 'V2',
+      trainedWords: [],
+      model: { name: 'LoRA on Civitai' },
+    });
+  });
+
+  it('civitai.com shows a model whose .com face lists it there by its .com title', async () => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([
+      { ...face, nsfwLevel: 29, sfwName: 'Com title', sfwCoverImageId: 5 },
+    ] as never);
+    const [resource] = await getResourceData([VERSION_ID], { browsingLevel: PG, site: 'com' });
+    expect(resource).toMatchObject({
+      name: 'Red version',
+      trainedWords: ['red trigger'],
+      model: { name: 'Com title' },
+    });
+  });
+
+  it('control: civitai.red with mature levels on keeps the stored names', async () => {
+    const [resource] = await getResourceData([VERSION_ID], { browsingLevel: ALL, site: 'red' });
+    expect(resource).toMatchObject({
+      name: 'Red version',
+      trainedWords: ['red trigger'],
+      model: { name: 'Red title' },
+    });
+  });
+
+  it('a read with no host (the submit paths) keeps the stored names and drops the .com title', async () => {
+    fetchMock.mockResolvedValue([
+      dbRow({ name: 'Red version', model: { ...row().model, sfwName: 'Com title' } }),
+    ]);
+    const [resource] = await getResourceData([VERSION_ID], { user: {} });
+    expect(resource).toMatchObject({ name: 'Red version', model: { name: 'Red title' } });
+    expect(resource.model).not.toHaveProperty('sfwName');
+  });
+});
+
+describe('getGenerationData: a linked VAE is named as the model page serves it', () => {
+  const CKPT_ID = 6000;
+  const mature = {
+    id: 99,
+    name: 'Red title',
+    type: 'VAE',
+    nsfw: true,
+    nsfwLevel: 28,
+    sfwName: null,
+    sfwCoverImageId: null,
+    meta: null,
+  };
+  const read = async (model: typeof mature) => {
+    vi.mocked(getLinkedVaeIds).mockResolvedValue(new Map([[CKPT_ID, VERSION_ID]]));
+    fetchMock.mockImplementation(async (ids: number[]) =>
+      ids.map((id) =>
+        id === CKPT_ID
+          ? dbRow({ id, model: { ...dbRow().model, id: 98, name: 'Ckpt', type: 'Checkpoint' } })
+          : dbRow({
+              name: 'Red version',
+              model: { ...dbRow().model, name: 'Red title', type: 'VAE' },
+            })
+      )
+    );
+    dbMock.dbRead.model.findMany.mockImplementation((async ({ where }: never) =>
+      (where as { id: { in: number[] } }).id.in.includes(99) ? [model] : []) as never);
+    // The alias read, then the listed versions of model 99.
+    dbMock.dbRead.modelVersion.findMany.mockImplementation((async ({ select }: never) =>
+      'meta' in (select as object) ? [] : [{ id: VERSION_ID, modelId: 99 }]) as never);
+    const data = await getGenerationData({
+      query: { type: 'modelVersion', id: CKPT_ID, generation: false } as never,
+      browsingLevel: 1,
+      site: 'com',
+      mediaViewer: {} as never,
+    });
+    return data.resources.find((r) => r.id === VERSION_ID);
+  };
+
+  it('civitai.com names a mature VAE not listed there neutrally', async () => {
+    const vae = await read(mature);
+    expect(vae).toMatchObject({ name: 'V1', model: { name: 'VAE on Civitai' } });
+  });
+
+  it('control: a VAE that is not mature keeps its stored names', async () => {
+    expect(await read({ ...mature, nsfw: false })).toMatchObject({
+      name: 'Red version',
+      model: { name: 'Red title' },
+    });
   });
 });

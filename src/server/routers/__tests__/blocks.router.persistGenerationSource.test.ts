@@ -190,6 +190,50 @@ describe('blocks.persistGenerationSource', () => {
     });
   });
 
+  it('the delegate route hands the service the token’s delegate client; a page token none', async () => {
+    const { persistGenerationSourceForToken } = await import('~/server/routers/blocks.router');
+    await persistGenerationSourceForToken(
+      claims({ mintOrigin: 'delegate', delegateClientId: 'oc_agent' }) as never,
+      VIEWER_ID,
+      { workflowId: 'wf_1', imageIndex: 0 }
+    );
+    expect(mockPersistSource.mock.calls.at(-1)![0]).toMatchObject({
+      delegateClientId: 'oc_agent',
+      userId: VIEWER_ID,
+      appBlockId: 'apb_alpha',
+    });
+    // Control: a page token's claims carry a delegate client field only by mistake; none is passed.
+    await persistGenerationSourceForToken(
+      claims({ mintOrigin: 'page', delegateClientId: 'oc_agent' }) as never,
+      VIEWER_ID,
+      { workflowId: 'wf_1', imageIndex: 0 }
+    );
+    expect(mockPersistSource.mock.calls.at(-1)![0].delegateClientId).toBeUndefined();
+  });
+
+  it('the REST handler with its live deps reaches the service with the delegate client', async () => {
+    const { handlePersistGenerationSource } = await import(
+      '~/server/services/blocks/generation-source-persist.handler'
+    );
+    const json = vi.fn();
+    const res = { status: vi.fn(() => ({ json })), setHeader: vi.fn() };
+    await handlePersistGenerationSource(
+      {
+        method: 'POST',
+        body: { workflowId: 'wf_1', imageIndex: 0 },
+        blockClaims: claims({
+          mintOrigin: 'delegate',
+          delegateClientId: 'oc_agent',
+          sub: `user:${VIEWER_ID}`,
+        }),
+      } as never,
+      res as never
+    );
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(json).toHaveBeenCalledWith(RESULT);
+    expect(mockPersistSource.mock.calls.at(-1)![0]).toMatchObject({ delegateClientId: 'oc_agent' });
+  });
+
   it('never takes the app or viewer from the request body', async () => {
     await call({ appId: 'appblk-evil', appBlockId: 'apb_evil', userId: 1 });
     const arg = mockPersistSource.mock.calls[0][0];

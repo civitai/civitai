@@ -6,9 +6,12 @@ import {
   profileCardBackground,
   profileCardInk,
   profilePageCardBackground,
+  profileInkVars,
   profileSidebarBackground,
+  mantineInkVars,
   themePanel,
 } from '~/components/Profile/profile-card-color';
+import type { ProfileInk } from '~/components/Profile/profile-card-color';
 import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useScrollAreaRef } from '~/components/ScrollArea/ScrollAreaContext';
 import { Flags } from '~/shared/utils/flags';
@@ -29,30 +32,6 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
     { userId, browsingLevel },
     { enabled: redesign }
   );
-  const [backgroundEl, setBackgroundEl] = useState<HTMLDivElement | null>(null);
-  const scrollRef = useScrollAreaRef();
-  useEffect(() => {
-    const scroller = scrollRef?.current;
-    if (!backgroundEl || !scroller) return;
-    // At most once a frame; resizes cover content loading in or the window changing size.
-    let frame = 0;
-    const schedule = () => {
-      frame ||= requestAnimationFrame(() => {
-        frame = 0;
-        alignBackground(backgroundEl, scroller);
-      });
-    };
-    schedule();
-    scroller.addEventListener('scroll', schedule, { passive: true });
-    const resizes = new ResizeObserver(schedule);
-    resizes.observe(scroller);
-    for (const child of scroller.children) resizes.observe(child);
-    return () => {
-      cancelAnimationFrame(frame);
-      scroller.removeEventListener('scroll', schedule);
-      resizes.disconnect();
-    };
-  }, [backgroundEl, scrollRef]);
   if (!redesign || !data) return null;
 
   const background =
@@ -113,24 +92,61 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
   return (
     <>
       <style>{rules.join('')}</style>
-      {background && (
-        // Pinned to the top of the scroll area and one screen tall, so it never grows with the
-        // profile or scrolls away: the content scrolls over it, under a light scrim. The image
-        // pans with the page (alignBackground), so the bottom of the profile shows its bottom.
-        <div
-          ref={setBackgroundEl}
-          aria-hidden
-          className="pointer-events-none sticky top-0 z-[-1] -mx-6 -mb-[100dvh] h-[100dvh]"
-          style={{
-            backgroundImage: `linear-gradient(rgba(14,15,18,.3),rgba(14,15,18,.3)),url(${JSON.stringify(
-              getEdgeUrl(background.url, { width: 1920 })
-            )})`,
-            backgroundSize: 'cover',
-            // The vertical position is alignBackground's, so React never resets it on re-render.
-            backgroundPositionX: 'center',
-          }}
-        />
-      )}
+      {background && <ProfilePageBackground url={background.url} />}
+    </>
+  );
+}
+
+/**
+ * Pinned to the top of the scroll area and one screen tall, so it never grows with the profile or
+ * scrolls away: the content scrolls over it, under a light scrim. The image pans with the page
+ * (alignBackground), so the bottom of the profile shows its bottom.
+ */
+export function ProfilePageBackground({ url }: { url: string }) {
+  const [backgroundEl, setBackgroundEl] = useState<HTMLDivElement | null>(null);
+  const scrollRef = useScrollAreaRef();
+  useEffect(() => {
+    const scroller = scrollRef?.current;
+    if (!backgroundEl || !scroller) return;
+    // At most once a frame; resizes cover content loading in or the window changing size.
+    let frame = 0;
+    const schedule = () => {
+      frame ||= requestAnimationFrame(() => {
+        frame = 0;
+        alignBackground(backgroundEl, scroller);
+      });
+    };
+    schedule();
+    scroller.addEventListener('scroll', schedule, { passive: true });
+    const resizes = new ResizeObserver(schedule);
+    resizes.observe(scroller);
+    for (const child of scroller.children) resizes.observe(child);
+    return () => {
+      cancelAnimationFrame(frame);
+      scroller.removeEventListener('scroll', schedule);
+      resizes.disconnect();
+    };
+  }, [backgroundEl, scrollRef]);
+
+  return (
+    <>
+      {/* The layer starts below the tab bar, so its screen of height reaches past a short page
+          and would scroll the footer up off the bottom. Clipping keeps it inside the content,
+          plus the footer's 12px top margin; `clip` is no scroll container, so it still sticks. */}
+      <style>{'[data-profile-content]{overflow-y:clip;overflow-clip-margin:12px}'}</style>
+      <div
+        ref={setBackgroundEl}
+        aria-hidden
+        className="pointer-events-none sticky top-0 z-[-1] -mx-6 -mb-[100dvh] h-[100dvh]"
+        style={{
+          backgroundImage: `linear-gradient(rgba(14,15,18,.3),rgba(14,15,18,.3)),url(${JSON.stringify(
+            getEdgeUrl(url, { width: 1920 })
+          )})`,
+          backgroundSize: 'cover',
+          // The vertical position is alignBackground's, so React never resets it on re-render.
+          backgroundPositionX: 'center',
+        }}
+      />
     </>
   );
 }
@@ -151,14 +167,9 @@ function alignBackground(el: HTMLElement, scroller: HTMLElement) {
   );
 }
 
-// Text that stays legible on the member's card colour: Mantine's text variables, re-pointed inside
-// the tinted areas. Panels read the same variables from ProfileSection.module.css.
-
-const inks = {
-  dark: { text: '#212529', dimmed: '#495057', bright: '#000000', anchor: '#1864ab' },
-  light: { text: '#c1c2c5', dimmed: '#909296', bright: '#ffffff', anchor: '#74c0fc' },
-};
-const inkVars = (ink: keyof typeof inks) =>
-  `--profile-ink-text:${inks[ink].text};--profile-ink-dimmed:${inks[ink].dimmed};--profile-ink-bright:${inks[ink].bright};--profile-ink-anchor:${inks[ink].anchor};`;
-const mantineInk =
-  'color:var(--profile-ink-text);--mantine-color-text:var(--profile-ink-text);--mantine-color-dimmed:var(--profile-ink-dimmed);--mantine-color-bright:var(--profile-ink-bright);--mantine-color-anchor:var(--profile-ink-anchor);';
+const css = (properties: Record<string, string>) =>
+  Object.entries(properties)
+    .map(([property, value]) => `${property}:${value};`)
+    .join('');
+const inkVars = (ink: ProfileInk) => css(profileInkVars(ink));
+const mantineInk = css(mantineInkVars);

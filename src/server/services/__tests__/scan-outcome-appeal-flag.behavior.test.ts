@@ -4,6 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Audit from '~/utils/metadata/audit';
 import type * as Blocklist from '~/server/services/blocklist.service';
 import type * as ImageService from '~/server/services/image.service';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * The appeals queue lists images by `needsReview = 'appeal'`, and the blocked-image purge spares only
@@ -41,6 +42,7 @@ import { getImagesModRules } from '~/server/services/image.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { poiWords } from '@civitai/mod-utils/prompt-audit/lists';
 import { tagsNeedingReview } from '~/libs/tags';
+import { WITHHELD_RULE_ON_IMAGE_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 
 type Verdict = 'clean' | 'poi' | 'minor' | 'tag' | 'newUser' | 'block' | 'hold';
 
@@ -115,6 +117,8 @@ beforeAll(async () => {
       status "AppealStatus" NOT NULL DEFAULT 'Pending'
     );
   `);
+  await applyCsamReportListing((sql) => holder.db.exec(sql));
+  await holder.db.exec(WITHHELD_RULE_ON_IMAGE_SQL);
 });
 
 beforeEach(async () => {
@@ -170,7 +174,7 @@ beforeEach(async () => {
     return [{ poi: false, minor: false, hasResource: false }];
   }) as never);
   await holder.db.exec(`
-    TRUNCATE "Image", "Appeal", "CsamReport", "User";
+    TRUNCATE "Image", "Appeal", "CsamReport", "CsamReportListedImage", "User";
     INSERT INTO "Image" (id, ingestion, "blockedFor", "nsfwLevel", "needsReview") VALUES
       (${APPEALED}, 'Blocked', 'moderated', 32, 'appeal'),
       (${FLAGGED}, 'Rescan', NULL, 4, 'minor'),

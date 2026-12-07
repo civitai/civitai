@@ -20,6 +20,8 @@ import { adjustImagesCardHeight } from '~/components/Image/Infinite/images-card-
 import { ImagesProvider } from '~/components/Image/Providers/ImagesProvider';
 import { InViewLoader } from '~/components/InView/InViewLoader';
 import { MasonryColumnsVirtual } from '~/components/MasonryColumns/MasonryColumnsVirtual';
+import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
+import { constants } from '~/server/common/constants';
 import {
   SEARCH_UPLOAD_ACCEPT,
   takePendingSearchUpload,
@@ -48,13 +50,19 @@ function parseSource(kind: string | null, id: string): SearchUploadSource | unde
   return parsed.success ? parsed.data : undefined;
 }
 
-export function ImageSearchUpload() {
+type UploadResultItem = { id: number; width?: number | null; height?: number | null };
+
+type RenderResult = typeof ImagesCardMemoized;
+
+/** Test seam: the browser test swaps the card for a stub. */
+export function ImageSearchUpload({ renderItem }: { renderItem?: RenderResult } = {}) {
   const upload = useImageSearchUpload();
   const { start } = upload;
   const [sourceKind, setSourceKind] = useState<string | null>('image');
   const [sourceId, setSourceId] = useState('');
   const source = parseSource(sourceKind, sourceId);
-  // A file dropped on the search bar waits here until the item it starts from is filled in.
+  // A file dropped here or on the search bar before the item it starts from is filled in waits here
+  // for that item and an explicit Search.
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const took = useRef(false);
   useEffect(() => {
@@ -79,13 +87,21 @@ export function ImageSearchUpload() {
           label={sourceKind === 'case' ? 'Case reference' : 'ID'}
           value={sourceId}
           onChange={(e) => setSourceId(e.currentTarget.value)}
-          error={sourceId.trim() && !source ? 'Enter a valid ID' : undefined}
+          error={
+            sourceId.trim() && !source
+              ? 'Enter a valid ID'
+              : pendingFile && !source
+              ? 'Enter the item you started from to search with your image.'
+              : undefined
+          }
           w={220}
         />
       </Group>
       {pendingFile && (
         <Group gap="sm">
-          <Text size="sm">Enter the item you started from, then search with your image.</Text>
+          <Text size="sm">
+            Ready to search with <strong>{pendingFile.name}</strong>
+          </Text>
           <Button
             size="compact-sm"
             disabled={!source || busy}
@@ -100,13 +116,18 @@ export function ImageSearchUpload() {
         </Group>
       )}
       <Dropzone
-        onDrop={([file]) => file && source && void start(file, source)}
+        onDrop={([file]) => {
+          if (!file) return;
+          if (!source) return setPendingFile(file);
+          setPendingFile(null);
+          void start(file, source);
+        }}
         accept={SEARCH_UPLOAD_ACCEPT}
         maxSize={CONSUMER_BLOB_MAX_UPLOAD_BYTES}
         maxFiles={1}
         multiple={false}
         loading={busy}
-        disabled={busy || !source}
+        disabled={busy}
       >
         <Group justify="center" gap="md" mih={120} className="pointer-events-none">
           <IconPhotoUp size={40} stroke={1.5} />
@@ -130,7 +151,11 @@ export function ImageSearchUpload() {
         </Group>
       )}
       {upload.ready ? (
-        <UploadResults uploadId={upload.ready.uploadId} url={upload.ready.url} />
+        <UploadResults
+          uploadId={upload.ready.uploadId}
+          url={upload.ready.url}
+          renderItem={renderItem}
+        />
       ) : (
         !busy &&
         !upload.error && (
@@ -160,7 +185,44 @@ function Status({ text }: { text: string }) {
   );
 }
 
-function UploadResults({ uploadId, url }: { uploadId: string; url: string }) {
+/** The images feed's grid (FeedLayout's); by-image has no feed layout around it to provide one. */
+function UploadResultsGrid({
+  items,
+  renderItem: ResultCard,
+}: {
+  items: UploadResultItem[];
+  renderItem?: RenderResult;
+}) {
+  return (
+    <MasonryProvider
+      columnWidth={constants.cardSizes.model}
+      maxSingleColumnWidth={450}
+      className="z-10 m-0 flex-1"
+    >
+      <MasonryColumnsVirtual
+        data={items as never[]}
+        imageDimensions={(item: UploadResultItem) => ({
+          width: item?.width ?? 450,
+          height: item?.height ?? 450,
+        })}
+        adjustHeight={(args) => adjustImagesCardHeight(args)}
+        maxItemHeight={600}
+        render={ResultCard ?? ImagesCardMemoized}
+        itemId={(item: UploadResultItem) => item.id}
+      />
+    </MasonryProvider>
+  );
+}
+
+function UploadResults({
+  uploadId,
+  url,
+  renderItem,
+}: {
+  uploadId: string;
+  url: string;
+  renderItem?: RenderResult;
+}) {
   const browsingLevel = useBrowsingLevelDebounced();
   const { data, isLoading, isFetching, hasNextPage, fetchNextPage, error } =
     trpc.imageSearchUpload.search.useInfiniteQuery(
@@ -180,17 +242,7 @@ function UploadResults({ uploadId, url }: { uploadId: string; url: string }) {
   return (
     <Stack>
       <ImagesProvider images={items as never}>
-        <MasonryColumnsVirtual
-          data={items as never[]}
-          imageDimensions={(item: { width?: number | null; height?: number | null }) => ({
-            width: item?.width ?? 450,
-            height: item?.height ?? 450,
-          })}
-          adjustHeight={(args) => adjustImagesCardHeight(args)}
-          maxItemHeight={600}
-          render={ImagesCardMemoized}
-          itemId={(item: { id: number }) => item.id}
-        />
+        <UploadResultsGrid items={items} renderItem={renderItem} />
       </ImagesProvider>
       {hasNextPage ? (
         <InViewLoader loadFn={fetchNextPage} loadCondition={!isFetching}>

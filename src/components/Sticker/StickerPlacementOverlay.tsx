@@ -1,3 +1,7 @@
+import {
+  DECORATION_HIT_ATTR,
+  VIDEO_CONTROL_STRIP_PX,
+} from '~/components/EdgeMedia/video-control-strip';
 import { stickerPoseStyle } from '~/components/Sticker/sticker-pose-style';
 import { Button } from '@mantine/core';
 import { IconEye, IconEyeOff } from '@tabler/icons-react';
@@ -52,9 +56,6 @@ const CONTROL_GAP_PX = 14;
 
 /** Height reserved for the crowded-image bar, which wraps to two rows on a phone. */
 const PENDING_BAR_STRIP_PX = 96;
-
-/** Clearance above a video's own controls, which run along the bottom edge. */
-const VIDEO_CONTROLS_CLEARANCE_PX = 64;
 
 /** Shared so the two in-box marks cannot drift apart in size or weight. */
 const PLACEMENT_MARK_CLASS =
@@ -435,7 +436,7 @@ export function StickerPlacementOverlay({
         const centre = data.y * controlBox.height;
         return edge === 'bottom'
           ? centre + half >
-              controlBox.height - PENDING_BAR_STRIP_PX - (isVideo ? VIDEO_CONTROLS_CLEARANCE_PX : 0)
+              controlBox.height - PENDING_BAR_STRIP_PX - (isVideo ? VIDEO_CONTROL_STRIP_PX : 0)
           : centre - half < PENDING_BAR_STRIP_PX;
       });
     if (isVideo) return reaches('top') ? ('bottom' as const) : ('top' as const);
@@ -611,6 +612,7 @@ export function StickerPlacementOverlay({
                     },
                   }
                 : null)}
+              {...(interactive ? { [DECORATION_HIT_ATTR]: '' } : null)}
               className={clsx(
                 'absolute',
                 interactive && 'pointer-events-auto',

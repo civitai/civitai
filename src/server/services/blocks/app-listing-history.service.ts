@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { replacedByOf, type ReplacedBy } from '~/shared/utils/publish-request-replaced';
 
 import { dbRead } from '~/server/db/client';
 import {
@@ -149,6 +150,11 @@ export type ListingHistoryEntry = {
    * offered a link that can only answer "not found". Decided requests only.
    */
   canConverse: boolean;
+  /**
+   * A `version` entry its submitter REPLACED by sending a newer version while it waited for review
+   * (status `withdrawn`): the version that replaced it. `null` on every other entry.
+   */
+  replacedBy: ReplacedBy | null;
 };
 
 /** Hard cap. An app with more history than this is pathological, not paginated. */
@@ -400,6 +406,7 @@ export async function listListingHistory(opts: {
         canWithdraw: canWithdrawRequest(r.status, r.submittedByUserId, opts.userId),
         staffSubmission: null,
         canConverse: canConverseOnHistoryEntry(r.status, access.role),
+        replacedBy: null,
       })
     ),
     ...blockRequests.map(
@@ -440,6 +447,7 @@ export async function listListingHistory(opts: {
         canWithdraw: canWithdrawRequest(r.status, r.submittedByUserId, opts.userId),
         staffSubmission: staffSubmissionOf(r.fileSummary),
         canConverse: canConverseOnHistoryEntry(r.status, access.role),
+        replacedBy: r.status === 'withdrawn' ? replacedByOf(r.fileSummary) : null,
       })
     ),
   ];

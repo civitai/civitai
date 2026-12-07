@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
+import type * as HotReads6 from '@civitai/db-queries/hot-reads-6';
 import type * as DbLagHelpers from '~/server/db/db-lag-helpers';
 import type * as Caches from '~/server/redis/caches';
 import type * as TagService from '~/server/services/tag.service';
@@ -18,6 +19,17 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => ({
   ...(await importOriginal<typeof DbLagHelpers>()),
   getDbWithoutLag: vi.fn(async () => dbMock.dbRead),
+  getKyselyWithoutLag: vi.fn(async () => (await import('~/server/db/kyselyDb')).kyselyRead),
+}));
+// getPostEditDetail reads the post row and its user through Kysely; only the images are under test.
+const { getPostDetailRow, getUserWithCosmetics } = vi.hoisted(() => ({
+  getPostDetailRow: vi.fn(),
+  getUserWithCosmetics: vi.fn(),
+}));
+vi.mock('@civitai/db-queries/hot-reads-6', async (importOriginal) => ({
+  ...(await importOriginal<typeof HotReads6>()),
+  getPostDetailRow,
+  getUserWithCosmetics,
 }));
 vi.mock('~/server/services/tag.service', async (importOriginal) => ({
   ...(await importOriginal<typeof TagService>()),
@@ -31,7 +43,9 @@ vi.mock('~/server/redis/caches', async (importOriginal) => {
   };
 });
 
-const { getPostEditImages } = await import('~/server/services/post.service');
+const { getPostEditImages, countPostEditImagesAboveCap, getPostEditDetail } = await import(
+  '~/server/services/post.service'
+);
 
 const OWNER = 10;
 const POST = 1000;
@@ -52,6 +66,11 @@ const METADATA_HOLD = 23;
 const RATED_BLOCKED = 24;
 const CSAM_BLOCKED = 25;
 const LISTED_REASONS = 26;
+const CAP_POST = 3000;
+const CAP_MATURE = 30;
+const CAP_HELD_CSAM = 31;
+const CAP_HELD_MINOR = 32;
+const CAP_UNRATED = 33;
 
 const owner = { id: OWNER } as SessionUser;
 const moderator = { id: 99, isModerator: true } as SessionUser;
@@ -86,6 +105,11 @@ beforeAll(async () => {
       (${RATED_BLOCKED}, ${OWNER}, ${BLOCKED_POST}, 32, 'Scanned', NULL),
       (${CSAM_BLOCKED}, ${OWNER}, ${BLOCKED_POST}, 32, 'Blocked', 'CSAM'),
       (${LISTED_REASONS}, ${OWNER}, ${BLOCKED_POST}, 32, 'Blocked', 'AiNotVerified,CSAM');
+    INSERT INTO "Image" (id, "userId", "postId", "nsfwLevel", "needsReview") VALUES
+      (${CAP_MATURE}, ${OWNER}, ${CAP_POST}, 16, NULL),
+      (${CAP_HELD_CSAM}, ${OWNER}, ${CAP_POST}, 16, 'csam'),
+      (${CAP_HELD_MINOR}, ${OWNER}, ${CAP_POST}, 16, 'minor'),
+      (${CAP_UNRATED}, ${OWNER}, ${CAP_POST}, 0, NULL);
   `);
   dbMock.dbRead.image.findMany.mockImplementation((async (args: { where: object }) =>
     (
@@ -103,6 +127,8 @@ beforeAll(async () => {
       tools: [],
       techniques: [],
     }))) as never);
+  dbMock.dbRead.image.count.mockImplementation((async (args: { where: object }) =>
+    harness.prisma.image.count({ where: args.where })) as never);
 });
 afterAll(() => harness.stop());
 
@@ -195,6 +221,77 @@ describe('getPostEditImages: the request level cap', () => {
       OTHER_REVIEW,
       OTHERS_HELD,
     ]);
+  });
+});
+
+describe('countPostEditImagesAboveCap', () => {
+  const aboveCap = (user: SessionUser, servableLevels: number, ownerSeesHeld = true) =>
+    countPostEditImagesAboveCap({
+      id: CAP_POST,
+      user,
+      servableLevels,
+      ownerSeesHeld,
+      asModerator: !!user.isModerator,
+    });
+
+  it("counts the owner's above-cap images, held ones only with the owner's view", async () => {
+    expect(await aboveCap(owner, sfwBrowsingLevelsFlag)).toBe(3);
+    expect(await aboveCap(owner, sfwBrowsingLevelsFlag, false)).toBe(1);
+  });
+
+  it('counts a minor hold for a moderator, never a csam hold', async () => {
+    expect(await aboveCap(moderator, sfwBrowsingLevelsFlag)).toBe(3);
+  });
+
+  it('counts nothing for an uncapped request', async () => {
+    expect(await aboveCap(owner, allBrowsingLevelsFlag)).toBe(0);
+  });
+});
+
+// What the editor reads: the images it shows, and the count behind its "N images here aren't
+// available" notice. Together they are every image of the post the request may see.
+describe('getPostEditDetail: images above the level cap', () => {
+  const editDetail = (user: SessionUser, servableLevels: number) => {
+    getPostDetailRow.mockResolvedValue({
+      id: CAP_POST,
+      publishedAt: null,
+      modelVersionId: null,
+      publishedModelVersionId: null,
+      userId: OWNER,
+      tags: [],
+    });
+    getUserWithCosmetics.mockResolvedValue({
+      id: OWNER,
+      username: 'owner',
+      deletedAt: null,
+      image: null,
+      profilePictureId: null,
+      cosmetics: [],
+    });
+    return getPostEditDetail({
+      id: CAP_POST,
+      user,
+      servableLevels,
+      ownerSeesHeld: true,
+      asModerator: !!user.isModerator,
+    });
+  };
+
+  it('on a capped request, counts what it leaves out of the editor', async () => {
+    const post = await editDetail(owner, sfwBrowsingLevelsFlag);
+    expect(post.images.map((i) => i.id)).toEqual([CAP_UNRATED]);
+    expect(post.aboveCapImageCount).toBe(3);
+  });
+
+  it('on an uncapped request, shows every image and counts none', async () => {
+    const post = await editDetail(owner, allBrowsingLevelsFlag);
+    expect(post.images.map((i) => i.id)).toEqual([
+      CAP_MATURE,
+      CAP_HELD_CSAM,
+      CAP_HELD_MINOR,
+      CAP_UNRATED,
+    ]);
+    expect(post.aboveCapImageCount).toBe(0);
   });
 });
 

@@ -9,28 +9,39 @@ import {
   createCancelSubscriptionSessionHandler,
   cancelSubscriptionWithFallbackHandler,
 } from './../controllers/stripe.controller';
-import { publicProcedure, router, protectedProcedure } from '~/server/trpc';
+import {
+  publicProcedure,
+  router,
+  protectedProcedure,
+  refuseImpersonatedMoney,
+} from '~/server/trpc';
 import * as Schema from '../schema/stripe.schema';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 export const stripeRouter = router({
   createCustomer: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full })
     .mutation(createCustomerHandler),
   createSubscriptionSession: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full })
     .input(Schema.createSubscribeSessionSchema)
     .mutation(createSubscriptionSessionHandler),
   createManageSubscriptionSession: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full })
     .mutation(createManageSubscriptionSessionHandler),
   createCancelSubscriptionSession: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full })
     .mutation(createCancelSubscriptionSessionHandler),
   cancelSubscriptionWithFallback: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full })
     .mutation(cancelSubscriptionWithFallbackHandler),
   createDonateSession: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full })
     .input(Schema.createDonateSessionSchema)
     .mutation(createDonateSessionHandler),
@@ -38,10 +49,12 @@ export const stripeRouter = router({
     .meta({ requiredScope: TokenScope.Full })
     .query(getBuzzPackagesHandler),
   getPaymentIntent: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full })
     .input(Schema.paymentIntentCreationSchema)
     .mutation(getPaymentIntentHandler),
   getSetupIntent: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full })
     .input(Schema.setupIntentCreateSchema)
     .query(getSetupIntentHandler),

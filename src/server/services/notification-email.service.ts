@@ -3,7 +3,10 @@ import { signEmailLink, verifyEmailLinkSignature } from '~/server/email/link-sig
 import { notificationEmail } from '~/server/email/templates/notification.email';
 import { logToAxiom } from '~/server/logging/client';
 import type { BareNotification } from '~/server/notifications/base.notifications';
-import { populateNotificationDetails } from '~/server/notifications/detail-fetchers';
+import {
+  OFF_SITE_READER,
+  populateNotificationDetails,
+} from '~/server/notifications/detail-fetchers';
 import { MISSED_DIGEST_EMAIL_TYPE } from '~/server/notifications/missed-digest.constants';
 import {
   getMissedDigestEmailOn,
@@ -132,7 +135,7 @@ export async function sendNotificationEmails({
   if (userIds.length === 0) return outcome;
 
   const [bare]: BareNotification[] = [{ id: 0, type, details }];
-  await populateNotificationDetails([bare], { showSfwFace: true });
+  await populateNotificationDetails([bare], OFF_SITE_READER);
   const prepared = getNotificationMessage(bare);
   if (!prepared?.message) return { ...outcome, skipped: 'unrenderable' };
   const typeName = notificationProcessors[type]?.displayName ?? 'Civitai';

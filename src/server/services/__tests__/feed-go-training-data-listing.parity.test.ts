@@ -13,6 +13,7 @@ import {
   trainingDataListingSql,
   trainingDataListingSqlSha256,
 } from '~/server/services/training-data-restricted.service';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * feed-go answers `/api/v1/models` and `/api/v1/models/[id]` with Training Data files listed only
@@ -25,7 +26,7 @@ import {
  * (internal/v1models/trainingdata_test.go) and by the golden fixtures. Its version, which feed-go also
  * requires to match, is held below to a hash of exactly: training-data-visibility.ts, the body of
  * `trainingDataListing` between its feed-go-rules markers, and the values of sfwBrowsingLevelsFlag and
- * ScanResultCode.Success. The call sites' inputs (isRedCapableHost in src/pages/api/v1/models/[id].ts
+ * ScanResultCode.Success. The call sites' inputs (isRedCapableHost in src/pages/api/v1/model-versions/[id].ts
  * and in model-search.service.ts) are outside the hash. A bump that is not ported to feed-go passes
  * every check here: nothing compares the two decisions' behaviour beyond the goldens.
  *
@@ -44,7 +45,8 @@ const GO_SQL = readFileSync(
 );
 
 // The tables the statement reads, as training-data-share.behavior.test.ts declares them.
-const SCHEMA = `
+const SCHEMA =
+  `
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'Rescan');
   CREATE TABLE "Image" (
     id int PRIMARY KEY,
@@ -105,7 +107,7 @@ const SCHEMA = `
     "aiNsfwLevel" int,
     "trainingCopyState" text
   );
-`;
+` + csamReportListingSql();
 
 /**
  * One owner, model, version, post, post image and Training Data file per case (ids offset by the
@@ -297,7 +299,7 @@ describe("feed-go's training data decision version", () => {
         `feed-go-rules body, sfwBrowsingLevelsFlag or ScanResultCode.Success) changed: bump ` +
         `TRAINING_DATA_LISTING_RULES_VERSION and feed-go's TrainingDataRulesVersion, port the change ` +
         `to apps/feed-go/internal/v1models/trainingdata.go, check the call sites outside this hash ` +
-        `(isRedCapableHost in src/pages/api/v1/models/[id].ts and model-search.service.ts, and ` +
+        `(isRedCapableHost in src/pages/api/v1/model-versions/[id].ts and model-search.service.ts, and ` +
         `feed-go's redCapable), and record ${
           TRAINING_DATA_LISTING_RULES_VERSION + 1
         }: '${sha}' here.`

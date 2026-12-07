@@ -414,3 +414,61 @@ describe('a held profile cover', () => {
     expect(JSON.stringify(cover)).not.toMatch(/csam|ruleId|ruleReason|blockPublishedAppId/i);
   });
 });
+
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
+// While the flag is on, a signed-out viewer gets the profile's cover image without `meta`
+// (prompt, settings). Off, or signed in, unchanged.
+describe('the profile cover and generationDataRequiresLogin', () => {
+  const META = { prompt: 'a lighthouse at dusk', seed: 42 };
+  const cover = {
+    id: 500,
+    url: 'cover-key',
+    nsfwLevel: 1,
+    ingestion: 'Scanned',
+    needsReview: null,
+    blockedFor: null,
+    modelRestricted: false,
+    poi: false,
+    minor: false,
+    meta: { ...META },
+    metadata: {},
+    tags: [],
+  };
+
+  beforeEach(() => {
+    const row = {
+      id: OWNER,
+      username: 'owner',
+      meta: {},
+      settings: null,
+      profile: { userId: OWNER, coverImageId: 500, coverImage: cover },
+      cosmetics: [],
+    } as never;
+    dbMock.dbWrite.user.findUniqueOrThrow.mockResolvedValue(row);
+    dbMock.dbRead.user.findUniqueOrThrow.mockResolvedValue(row);
+    dbMock.dbRead.userStat.findFirst.mockResolvedValue(null as never);
+  });
+
+  const coverMeta = async (
+    user: { id: number; isModerator?: boolean } | undefined,
+    on: boolean
+  ) => {
+    const result = (await getUserProfileHandler({
+      input: { username: 'owner' },
+      ctx: { user, features: on ? { generationDataRequiresLogin: true } : {} },
+    } as never)) as { profile: { coverImage: { url: string; meta: unknown } | null } };
+    expect(result.profile.coverImage?.url).toBe('cover-key');
+    return result.profile.coverImage?.meta;
+  };
+
+  it('ON, signed out: no cover meta', async () => {
+    expect(await coverMeta(undefined, true)).toBeNull();
+  });
+
+  it.each([
+    ['OFF, signed out', undefined, false],
+    ['ON, signed in', { id: 99, isModerator: true }, true],
+  ] as const)('%s: unchanged', async (_l, user, on) => {
+    expect(await coverMeta(user, on)).toEqual(META);
+  });
+});

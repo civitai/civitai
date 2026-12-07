@@ -14,6 +14,7 @@ import { trackModActivity } from '~/server/services/moderator.service';
 import { getRetractedMedia } from '~/server/services/retracted-media.service';
 import { storedMediaQuerySchema } from '~/server/schema/stored-media.schema';
 import { ModEndpoint } from '~/server/utils/endpoint-helpers';
+import { rateLimitMetaFor } from '~/server/utils/rate-limit-error';
 import { checkFixedWindow } from '~/server/utils/public-api-rate-limit';
 import { streamStoredMedia } from '~/server/utils/stream-stored-media';
 import type { SessionUser } from '~/types/session';
@@ -42,7 +43,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse, user: SessionU
   );
   if (!limit.allowed) {
     res.setHeader('retry-after', String(limit.retryAfterSeconds));
-    return void res.status(429).json({ error: 'Too many requests' });
+    return void res
+      .status(429)
+      .json({ error: 'Too many requests', rateLimit: rateLimitMetaFor(limit.retryAfterSeconds) });
   }
 
   // A read that fails or runs past its timeout refuses, with nothing served.

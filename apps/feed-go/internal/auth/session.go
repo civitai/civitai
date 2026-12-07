@@ -55,6 +55,16 @@ func (u *SessionUser) FilePreferences() (any, bool) {
 	return v, ok
 }
 
+// Deleted is JS truthiness of the cached session user's `deletedAt`, which protectedProcedure's
+// requireSignedIn reads (a deleted user is UNAUTHORIZED there). known is false for a value whose
+// truthiness this package does not read as JS does; absent is (false, true).
+func (u *SessionUser) Deleted() (deleted, known bool) {
+	if u == nil || u.raw == nil {
+		return false, true
+	}
+	return jsTruthy(u.raw["deletedAt"])
+}
+
 // Resolver turns a request into a viewer. It is deliberately narrow: any credential shape it does not
 // handle exactly as the main app does (an API key it cannot decide, an uncached session user) is a
 // fallback, never a guess. Session cookies are read as getHubSession reads them (readSessionToken in
@@ -224,6 +234,12 @@ func (r *Resolver) resolve(ctx context.Context, req *http.Request, opts ResolveO
 	// Mirrors createSessionClient's confirmElevatedRevocation; the Node path decides.
 	if readFailed && (u.IsModerator || claims.ImpersonatedBy != nil) {
 		return nil, fallback.New("revocation-unconfirmed")
+	}
+	// getHubSession: an impersonation carries the user's view, never a moderator's (@civitai/auth
+	// withoutModeratorPowers). After the check above, which judges the unstripped user as Node's
+	// resolveSessionUser does.
+	if claims.ImpersonatedBy != nil {
+		u.IsModerator = false
 	}
 	if r.OnSlot != nil {
 		r.OnSlot(CookieSlot(tokenCookie))

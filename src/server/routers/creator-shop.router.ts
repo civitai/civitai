@@ -90,6 +90,7 @@ import {
   protectedProcedure,
   publicProcedure,
   router,
+  refuseImpersonatedMoney,
 } from '~/server/trpc';
 
 // Every Creator Shop endpoint is gated on the `creatorShop` feature flag
@@ -119,6 +120,7 @@ const assertMysteryPacksEnabled = (features: FeatureAccess) => {
 export const creatorShopRouter = router({
   // #region [Creator: submit & manage]
   submitItem: creatorShopProcedure
+    .use(refuseImpersonatedMoney)
     .use(opensShop)
     .input(submitCreatorShopItemSchema)
     .mutation(({ input, ctx }) => {
@@ -127,6 +129,7 @@ export const creatorShopRouter = router({
     }),
   // #region [Packs]
   submitPack: creatorShopProcedure
+    .use(refuseImpersonatedMoney)
     .use(opensShop)
     .input(submitCreatorShopPackSchema)
     .mutation(({ input, ctx }) => {
@@ -175,6 +178,7 @@ export const creatorShopRouter = router({
   // #endregion
   // #region [Mystery packs] guardedProcedure: a muted creator is refused before the service runs.
   submitMysteryPack: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .use(opensShop)
     .input(submitMysteryPackSchema)
     .mutation(({ input, ctx }) => {

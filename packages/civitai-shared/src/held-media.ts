@@ -81,21 +81,21 @@ export function ownerHeldImageSql(image: string): string {
  * not be served through a second row. Item-level only, never the owner's, which is why it is not
  * `heldUrlSql` (held-url.ts), whose legs also read the owner, post and model. Never NULL.
  */
-export function sharedFileHeldImageSql(image: string): string {
+export function sharedFileHeldImageSql(image: string, { probe = false } = {}): string {
   if (!/^[a-z_][a-z0-9_]*$/i.test(image) || image === 'sf_i' || image === 'sf_d')
     throw new Error(`Bad table alias: ${image}`);
+  const listed = (id: string) =>
+    probe ? csamReportListsImageSql(id) : `(${id})::text IN (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL})`;
   return `(
     EXISTS (
       SELECT 1 FROM "Image" sf_i
       WHERE sf_i.url = ${image}.url AND sf_i.id <> ${image}.id
-        AND (${heldItemImageSql(
-          'sf_i'
-        )} OR (sf_i.id)::text IN (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL}))
+        AND (${heldItemImageSql('sf_i')} OR ${listed('sf_i.id')})
     )
     OR EXISTS (
       SELECT 1 FROM "ImageCdnModeratorDelete" sf_d
       WHERE sf_d.url = ${image}.url AND sf_d."imageId" <> ${image}.id
-        AND (sf_d."csamReview" OR (sf_d."imageId")::text IN (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL}))
+        AND (sf_d."csamReview" OR ${listed('sf_d."imageId"')})
     )
   )`;
 }
@@ -196,10 +196,38 @@ export const LIVE_CSAM_SQL = `SELECT toString(hash) AS hash FROM (
   GROUP BY hash
 ) WHERE tupleElement(newest, 1) = 'CSAM' AND tupleElement(newest, 2) = false`;
 
-/** Each image id listed on a CsamReport, as text, with that report's createdAt (a row per listing). */
-export const CSAM_REPORT_LISTINGS_SQL = `SELECT listed.id, listed."createdAt" FROM (
-    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id,
-      lr."createdAt"
+/**
+ * The table the triggers on "CsamReport" keep (migration 20280108130000_csam_report_listed_image): one row per
+ * (report, image id) its "images" lists, the id as text exactly as listed and, when canonical decimal, as a number.
+ */
+const LISTED = '"CsamReportListedImage"';
+
+/** Each image id listed on a CsamReport, as text, with that report's createdAt (a row per report and id). */
+export const CSAM_REPORT_LISTINGS_SQL = `SELECT li."imageId" AS id, lr."createdAt"
+  FROM ${LISTED} li
+  JOIN "CsamReport" lr ON lr.id = li."reportId"`;
+
+/** A predicate on the CsamReport row aliased `alias`, as SQL text with no parameters. */
+export type CsamReportFilter = (alias: string) => string;
+
+/** Every image id listed on a CsamReport passing `filter` (on any report if none is given), as text. */
+export const csamReportListedImageIdsSql = (filter?: CsamReportFilter) =>
+  filter
+    ? `SELECT li."imageId" AS id
+  FROM ${LISTED} li
+  JOIN "CsamReport" lr ON lr.id = li."reportId"
+  WHERE ${filter('lr')}`
+    : `SELECT li."imageId" AS id FROM ${LISTED} li`;
+
+/** Every image id listed on any CsamReport, whatever its state, as text. */
+export const CSAM_REPORT_LISTED_IMAGE_IDS_SQL = csamReportListedImageIdsSql();
+
+/**
+ * `CSAM_REPORT_LISTED_IMAGE_IDS_SQL` expanded from "CsamReport".images itself, for a reader that must not depend on the
+ * listing table being in step: the deal-file purge, which cannot be undone.
+ */
+export const CSAM_REPORT_LISTED_IMAGE_IDS_FROM_REPORTS_SQL = `SELECT listed.id FROM (
+    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
     FROM "CsamReport" lr
     CROSS JOIN LATERAL jsonb_array_elements(
       CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
@@ -207,40 +235,33 @@ export const CSAM_REPORT_LISTINGS_SQL = `SELECT listed.id, listed."createdAt" FR
   ) listed
   WHERE listed.id IS NOT NULL`;
 
-/** A predicate on the CsamReport row aliased `alias`, as SQL text with no parameters. */
-export type CsamReportFilter = (alias: string) => string;
-
-/** Every image id listed on a CsamReport passing `filter` (on any report if none is given), as text. */
-export const csamReportListedImageIdsSql = (filter?: CsamReportFilter) => `SELECT listed.id FROM (
-    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
-    FROM "CsamReport" lr
-    CROSS JOIN LATERAL jsonb_array_elements(
-      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
-    ) le${
-      filter
-        ? `
-    WHERE ${filter('lr')}`
-        : ''
-    }
-  ) listed
-  WHERE listed.id IS NOT NULL`;
-
-/** Every image id listed on any CsamReport, whatever its state, as text. */
-export const CSAM_REPORT_LISTED_IMAGE_IDS_SQL = csamReportListedImageIdsSql();
+/**
+ * The "Image" row aliased `image` is not listed on any CsamReport. Never NULL. Views pin this text in their
+ * migrations, so a rewrite needs a migration even when it is equivalent. The plain form matches a listing whose text is
+ * the image id's text; `probe` reads an entry as `csamReportListsImageSql` does, so "007" lists 7.
+ */
+export function notCsamReportListedImageSql(image: string, { probe = false } = {}): string {
+  if (image === 'nl_li') throw new Error(`Bad table alias: ${image}`);
+  if (probe) return `NOT ${csamReportListsImageSql(`${sqlRef(image)}.id`)}`;
+  return `NOT EXISTS (SELECT 1 FROM ${LISTED} nl_li WHERE nl_li."imageIdNum" = ${sqlRef(
+    image
+  )}.id)`;
+}
 
 /**
- * The "Image" row aliased `image` is not listed on any CsamReport. Never NULL: the list holds no NULL. Views pin this
- * text in their migrations, so a rewrite needs a migration even when it is equivalent.
+ * Whether a CsamReport lists the image id `id` (an SQL expression): an index probe, for a statement over one image or a
+ * page of them, where the hashed `IN` lists would read the whole table. Reads an entry as `LISTED_IMAGE_IDS_SQL`
+ * does, so "013" lists 13. Never NULL for a non-NULL id.
  */
-export function notCsamReportListedImageSql(image: string): string {
-  return `(${sqlRef(image)}.id)::text NOT IN (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL})`;
+export function csamReportListsImageSql(id: string): string {
+  return `EXISTS (SELECT 1 FROM ${LISTED} lp_li WHERE lp_li."imageIdDigits" = (${id})::bigint)`;
 }
 
 /** The ids `CSAM_REPORT_LISTED_IMAGE_IDS_SQL` lists, as bigints, so a join on "Image".id can use its
  *  primary key. An entry that is not a number lists nothing. A CASE, not a WHERE, because Postgres may
  *  run the cast before a WHERE's pattern test. */
-export const LISTED_IMAGE_IDS_SQL = `SELECT CASE WHEN rl_ids.id ~ '^[0-9]{1,18}$' THEN (rl_ids.id)::bigint END
-  FROM (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL}) rl_ids`;
+export const LISTED_IMAGE_IDS_SQL = `SELECT CASE WHEN rl_ids."imageId" ~ '^[0-9]{1,18}$' THEN (rl_ids."imageId")::bigint END
+  FROM ${LISTED} rl_ids`;
 
 /**
  * Whether the "Image" row aliased `image` shares a pHash, at any url, with an image held by its own row, its owner
@@ -275,6 +296,59 @@ export function heldPHashTwinSql(image: string): string {
     SELECT ht_l."pHash" FROM "Image" ht_l
     WHERE ht_l.id = ANY(ARRAY(${LISTED_IMAGE_IDS_SQL})) AND ht_l."pHash" IS NOT NULL
   ), false)`;
+}
+
+/**
+ * The twin owner's id zero-padded to each length from 1 to 18 (a length below its own gives the id itself). Written
+ * out, not built by a subquery: the planner sizes an ARRAY[...] list and probes "CsamReport_secondaryUserId_idx", but
+ * guesses an ARRAY(SELECT ...) large and reads the whole of "CsamReport" per twin.
+ */
+const TWIN_OWNER_PADDED_FORMS = Array.from(
+  { length: 18 },
+  (_, i) => `lpad(ht_t."userId"::text, GREATEST(${i + 1}, length(ht_t."userId"::text)), '0')`
+).join(',\n                ');
+
+/**
+ * `heldPHashTwinSql` for a statement over one image or a page of them: the images sharing this pHash are probed
+ * through "Image_pHash_idx" and each is checked for a hold, instead of every held pHash being collected and hashed per
+ * statement. A statement over many images wants `heldPHashTwinSql`. Never NULL.
+ */
+export function heldPHashTwinProbeSql(image: string): string {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(image) || /^ht_/i.test(image))
+    throw new Error(`Bad table alias: ${image}`);
+  // OFFSET 0 keeps the EXISTS a subplan run per outer image: hashed, it would read the whole of "Image".
+  return `(${image}."pHash" IS NOT NULL AND (
+    EXISTS (SELECT 1 FROM "BlockedImage" ht_h WHERE ht_h.hash = ${image}."pHash" AND ht_h.reason = 'CSAM')
+    OR EXISTS (
+      SELECT 1 FROM "Image" ht_t
+      WHERE ht_t."pHash" = ${image}."pHash" AND (
+        ht_t."needsReview" = 'csam'
+        OR (ht_t."blockedFor" ILIKE '%csam%' AND ${csamInBlockedForSql('ht_t."blockedFor"')})
+        -- The bulk form's named-user set, without reading every report's details: the secondary user is probed per
+        -- twin through "CsamReport_secondaryUserId_idx". A secondaryUserId names u when it is a digit string of at most 18
+        -- characters equal to u as a bigint: for u >= 0 that is u zero-padded to each length up to 18, so
+        -- "007" still names user 7. heldUserSql's plain text equality would drop that match.
+        OR (ht_t."userId" <> ${PLACEHOLDER_OWNER_ID} AND ht_t."userId" >= 0 AND (
+          EXISTS (SELECT 1 FROM "CsamReport" ht_r WHERE ht_r."userId" = ht_t."userId")
+          OR EXISTS (
+            SELECT 1 FROM "CsamReport" ht_c
+            WHERE ht_c.details ->> 'secondaryUserId' IS NOT NULL
+              AND ht_c.details ->> 'secondaryUserId' = ANY(ARRAY[
+                ${TWIN_OWNER_PADDED_FORMS}
+              ])
+          )
+        ))
+        OR ${csamReportListsImageSql('ht_t.id')}
+        OR EXISTS (
+          SELECT 1 FROM "ScanLabelItem" ht_si
+          WHERE ht_si."imageId" = ht_t.id AND (
+            ${csamLabelItemSql('ht_si')}
+          )
+        )
+      )
+      OFFSET 0
+    )
+  ))`;
 }
 
 /**

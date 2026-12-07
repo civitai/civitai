@@ -949,8 +949,8 @@ export const INVENTORY = {
   // VIEWER'S byline, optionally attached to a model version's gallery.
   //
   // 🔴 IT IS A SIBLING, NOT A FLAG ON THAT MESSAGE, FOR TWO DECISIVE REASONS.
-  // (1) SHAPE: `PUBLISH_GENERATION_OUTPUTS.payload.workflowId` is a SINGLE
-  // REQUIRED STRING and cannot express a post built from several workflows plus
+  // (1) SHAPE: `PUBLISH_GENERATION_OUTPUTS` names only workflows (one, or a
+  // batch under `items`) and cannot express a post that also uses
   // previously-published images. (2) COPY: the publish confirm says the images
   // "become visible to other viewers of this app", which is FALSE for a profile
   // post — and that sentence is the security control, not decoration. One handler
