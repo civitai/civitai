@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
+import type { ReactElement } from 'react';
 import Router from 'next/router';
 import type * as Filters from '~/providers/FiltersProvider';
-import type * as FeatureFlags from '~/providers/FeatureFlagsProvider';
+import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { ImageFeedSearchSummary } from '~/components/Image/Infinite/ImageFeedSearchSummary';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
-import { renderWithProviders } from '../../../../test/component-setup';
+import { renderWithProviders as renderBase } from '../../../../test/component-setup';
+import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
 
 const setImageFilters = vi.hoisted(() => vi.fn());
 const saved = vi.hoisted(() => ({ images: {} as Record<string, unknown> }));
@@ -19,11 +22,15 @@ vi.mock('~/providers/FiltersProvider', async (importOriginal) => ({
 const viewer = vi.hoisted(() => ({ value: null as { id: number } | null }));
 vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => viewer.value }));
 
-const flags = vi.hoisted(() => ({ value: {} as Record<string, boolean> }));
-vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlags>()),
-  useFeatureFlags: () => flags.value,
-}));
+// The summary reads `useFeatureFlags()`, which throws outside FeatureFlagsProvider, and the shared
+// renderWithProviders doesn't mount one, so every case renders inside the real provider.
+let flags: Partial<FeatureAccess> = {};
+const renderWithProviders = (ui: ReactElement) =>
+  renderBase(
+    <ScriptedTrpcNetwork answer={() => undefined}>
+      <FeatureFlagsProvider flags={flags as FeatureAccess}>{ui}</FeatureFlagsProvider>
+    </ScriptedTrpcNetwork>
+  );
 
 // The shared stub's singleton, the same object `useRouter()` returns.
 const router = Router as unknown as {
@@ -59,7 +66,7 @@ describe('ImageFeedSearchSummary', () => {
     setImageFilters.mockClear();
     saved.images = {};
     viewer.value = null;
-    flags.value = {};
+    flags = {};
   });
 
   const renderSimilar = (props: { unavailable?: boolean; failed?: boolean } = {}) =>
@@ -197,7 +204,7 @@ describe('ImageFeedSearchSummary', () => {
   });
 
   // A model page's "view all images" link sets `?modelId=` / `?modelVersionId=`; the search applies
-  // the version only with resource search on, and never the model.
+  // the version only with resource search (`imageSearchResources`, #11704) on, and never the model.
   const renderFromModelPage = () =>
     renderWithProviders(
       <ImageFeedSearchSummary
@@ -216,7 +223,7 @@ describe('ImageFeedSearchSummary', () => {
   });
 
   test("a model page's version is not noted as ignored once resource search is on", async () => {
-    flags.value = { imageSearchResources: true };
+    flags = { imageSearchResources: true };
     renderFromModelPage();
     await expect
       .element(page.getByText('Not applied while searching: Model', { exact: true }))
