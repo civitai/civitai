@@ -3800,8 +3800,8 @@ export const validateContestCollectionEntry = async ({
 }) => {
   if (await isParticipationBanned(userId)) throw throwBadRequestError(PARTICIPATION_BANNED_MESSAGE);
 
-  // An entry fee spends the user's Buzz, so an impersonated session may not pay one. Checked
-  // here, before any caller writes, on the same images and challenge the fee would be charged for.
+  // An entry fee spends the user's Buzz, so an impersonated session may not pay one. Checked before
+  // any caller writes, against the challenge the fee would be charged on (same where as the charge).
   if (impersonatedBy != null && imageIds.length > 0) {
     const feeChallenge = await challengeGateDb.challenge.findFirst({
       where: { collectionId, source: 'User', status: 'Active', entryFee: { gt: 0 } },
