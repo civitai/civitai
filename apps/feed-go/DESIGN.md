@@ -8320,7 +8320,8 @@ statement. Only shapes the port reproduces exactly are answered:
 | `generation-data-prefs-miss`, `generation-data-prefs-unread` | another user's image and the viewer's blocked-by list not cached or not readable (Node reads the database and fills it) |
 | `generation-data-media-blocked` | a block marker: Node withholds the media references, or for an exempt block the owner keeps them; neither is modelled |
 | `generation-data-media-capped` | another user's image rated outside the domain cap: Node asks the post's collection managers, else withholds the media references |
-| `generation-data-resources-miss` | the image-resources cache does not answer: Node looks it up (on the primary under a lag flag) and writes it back |
+| `generation-data-resources-miss` | the image-resources cache does not answer and the miss is not looked up here: `FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP` off, or a lookup gate refuses it (`image-resource-use-write` not known off, a debounce marker or a failed read, the image's lag flag). Node looks it up (on the primary under a lag flag) and writes it back |
+| `generation-data-resources-lookup-failed` | the replica lookup of a miss failed |
 | `generation-data-cache-id`, `generation-data-cache-value` | an entry filed under another id, or a record Node reads with a coercion |
 | `generation-data-image-gone` | the fields statement found no row after the visibility statement did (Node's NOT_FOUND) |
 | `generation-data-audio` | a song: the remix rule reads its metadata cache |
@@ -8329,7 +8330,7 @@ statement. Only shapes the port reproduces exactly are answered:
 | `generation-data-comfy` | ComfyUI meta: zod rewrites and parses its string, and the answer carries the graph |
 | `generation-data-external` | an external source, whose URLs zod validates |
 | `generation-data-source-images` | recorded source images: Node reads each source's visibility to decide the media references |
-| `generation-data-on-site` | an on-site generation: its `displayKeys` run the generation graph (not ported) |
+| `generation-data-on-site` | an on-site generation: its `displayKeys` run the generation graph. A deliberate, permanent hand-back: `getGenerationDisplayKeys` parses the meta through `generationHub` (`src/shared/form-graph`, 73 files, about 10.5k lines, and the `form-graph` engine), which is not worth a port for this route |
 | `generation-data-meta-value` | a meta value the parse reads with a coercion, a default or a failure (a number as a string, a null where a string or number is read, a malformed nested record), a non-ASCII key where the ControlNet rule lower-cases keys, `__proto__` |
 | `generation-data-value` | an answer value superjson writes otherwise than the writer here |
 
@@ -8347,11 +8348,14 @@ procedure's own share is read from `feed_go_generation_data_resources_cache_tota
 
 ### 36.3 Flags and settings
 
-`FEED_GO_SERVE_GENERATION_DATA` (default off). Every other env name of this route starts
+`FEED_GO_SERVE_GENERATION_DATA` (default off). `FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP` (default off):
+look an image-resources miss up on the replica (§36.4). Every other env name of this route starts
 `FEED_GO_GENERATION_DATA_` (the deletion clock's `generation-data` label; `FEED_GO_GENERATION_` alone is
 other knobs'). Flipt: the viewer's `music` flag decides the visibility statement. `kysely-hot-reads-7`
 picks only which client reads the faces; this port always sends the Kysely statement (Prisma's reads the
-same columns and rows). `image-resource-use-write` matters only to a cache miss, which is handed back.
+same columns and rows). `image-resource-use-write` matters only to a cache miss: with the lookup on it is read from `FLIPT_URL`
+(the switch the public images endpoint's computation reads, a 1-minute staleness bound), and a miss is
+looked up only while it reads off.
 `generationDataRequiresLogin` refuses only signed-out viewers, who are handed back. The route shares the
 serve slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and
 `generation-data` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web client's Go
@@ -8377,10 +8381,19 @@ and votable-tags goldens.
 
 Known divergences, each accepted:
 
-- **A miss is handed back, not looked up.** Node fills the image-resources entry on its miss; this
-  route serves only entries Node filled. Read `feed_go_generation_data_resources_cache_total{outcome}`
-  at the first transport step: a high `miss` share is the next lever (a replica lookup with Node's
-  statement, behind the lag flag and `image-resource-use-write`);
+- **A miss is looked up, not written back** (`FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP`). Measured over
+  the first two hours at the 1% transport step, 39-54% of the calls reaching the cache missed it
+  (10-minute and hourly windows), and resources-miss was the largest hand-back. Node's write-back
+  fills only the image it answered, so the miss share is not expected to fall on its own; two hours
+  cannot show a trend either way. With the switch on, a miss Node would write back (no key, an
+  undecodable value) for an image with no `imageResource` lag flag, while `image-resource-use-write`
+  reads off, is read on the replica with hydrate's text of `imageResourcesQuery` (the public images
+  endpoint's, held to Node's rows and order by `image-resources.sql.behavior.test.ts`), its rows in row
+  order. Each miss is read only after every other hand-back has passed, and the outcome is
+  `lookup`. Nothing is written back, so the next call for the image reads the replica again until Node
+  fills the entry. A debounce marker or a failed read stays handed back. Goldens
+  `resources-miss-lookup` and `resources-miss-no-rows` hold the answer; the Node test answers the
+  lookupFn's `$queryRaw` on the replica client from the fixture and fails on a primary read;
 - **Reads in parallel.** The visibility statement, the blocked-by list and the cache entry are read
   together; Node reads the cache after the visibility check. On a NOT_FOUND this port has read one cache
   entry Node would not have; nothing is answered from it;
