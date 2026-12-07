@@ -1,7 +1,7 @@
 # Default generation resources: keeping them generatable
 
-**Status:** decided (2026-12-07): D1 and C below, no app guard. D1 is a prod data change pending
-review; C ships in this PR.
+**Status:** decided (2026-12-07): D1 and C below, no app guard. D1 applied on prod 2026-12-07 (version
+3432055 in `EcosystemCheckpoints`, signed-out `canGenerate: true`); C ships in this PR.
 
 ## Why
 
