@@ -66,6 +66,8 @@ export const useImageDetailContext = () => {
   if (!context) throw new Error('useImageDetailContext not found in tree');
   return context;
 };
+/** The detail view's state, or null outside one (a feed card under a routed detail dialog). */
+export const useOptionalImageDetailContext = () => useContext(ImageDetailContext);
 
 export function ImageDetailProvider({
   children,
