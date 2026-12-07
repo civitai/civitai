@@ -3647,8 +3647,13 @@ describe('hard deletes', () => {
     await hardDelete(1);
     await retractHardDeletes();
     expect(callsFor(u(1))).toEqual([]);
-    // Dropped: the live row's own delete records it again.
-    expect(await owed(u(1))).toBeUndefined();
+    expect(await owed(u(1))).toMatchObject({ owed: true, backedOff: true });
+
+    // The live row goes by a delete that records nothing (keep-files): the kept fact still retracts.
+    await sql`DELETE FROM "Image" WHERE id = 2`;
+    await sql`UPDATE "ImageCdnHardDelete" SET "nextAttemptAt" = now()`;
+    await retractHardDeletes();
+    expect(callsFor(u(1))).toEqual(['retract']);
   });
 
   // 🔴 No holds, on purpose (moderation lead, policy of 11/24): preservation is the evidence
