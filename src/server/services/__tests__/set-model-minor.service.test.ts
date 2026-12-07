@@ -1589,12 +1589,21 @@ describe('setModelMinor — lift restore on a real row', () => {
   const flag = () => setModelMinor({ id: MODEL_ID, minor: true, userId: MODERATOR_ID });
   const lift = () => setModelMinor({ id: MODEL_ID, minor: false, userId: MODERATOR_ID });
 
-  // Mod Lead ruling on civitai/civitai#11857 r1: a moderator's manual minor set must not be undone
-  // by a revert, so it refuses while one holds the flag, the same as a confirm.
+  // A revert would undo the set, so it refuses while one holds the flag, the same as a confirm.
+  const keepRedetection = () =>
+    setModelMinor({
+      id: MODEL_ID,
+      minor: true,
+      userId: MODERATOR_ID,
+      activity: 'setMinorTextScan',
+      isModerator: true,
+      reapplySideEffects: true,
+    });
   it.each([
-    ['🔴 refuses', 'now()', true],
-    ['still sets once the claim is stale', "now() - interval '1 hour'", false],
-  ])("a moderator's manual set during a revert claim %s", async (_, claimAt, refused) => {
+    ['🔴 refuses', 'manual set', flag, 'now()', true],
+    ['still sets once the claim is stale', 'manual set', flag, "now() - interval '1 hour'", false],
+    ['🔴 refuses', 're-detection keep', keepRedetection, 'now()', true],
+  ])("%s a moderator's %s during a revert claim", async (_, __, set, claimAt, refused) => {
     await pg.query(
       `UPDATE "Model" SET minor = true, "sfwOnly" = true, nsfw = false,
          meta = jsonb_build_object('minorFlagSnapshot', jsonb_build_object(
@@ -1604,10 +1613,10 @@ describe('setModelMinor — lift restore on a real row', () => {
       [MODEL_ID]
     );
 
-    if (refused) await expect(flag()).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    else await flag();
+    if (refused) await expect(set()).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    else await set();
 
-    const audits = await pg.query(`SELECT 1 FROM "ModActivity" WHERE activity = 'setMinor'`);
+    const audits = await pg.query(`SELECT 1 FROM "ModActivity" WHERE activity LIKE 'setMinor%'`);
     expect(audits.rows).toHaveLength(refused ? 0 : 1);
   });
 

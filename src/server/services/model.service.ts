@@ -3362,7 +3362,10 @@ export async function setModelMinor({
   const heldVerdict = await import('~/server/services/text-scan/actions/model-nsfw');
   const { before, data, result, snapshotError } = await dbWrite.$transaction(async (tx) => {
     const before = await lockFlagRow(tx, id);
-    if (minor && minorFlagSource(activity) === 'manual') await refuseWhileMinorRevertLive(tx, id);
+    // A moderator's own set: manual, or a kept re-detection.
+    const byModerator =
+      minorFlagSource(activity) === 'manual' || (isModerator && activity === 'setMinorTextScan');
+    if (minor && byModerator) await refuseWhileMinorRevertLive(tx, id);
 
     // Must run before the update below and before side effects propagate `minor`
     // to images, or the snapshot records post-flag state.

@@ -26,3 +26,27 @@ export async function refuseWhileMinorRevertLive(
   if (row?.reverting)
     throw throwBadRequestError('This minor flag is being reverted. Reload and try again.');
 }
+
+/** This revert's own claim, still live. */
+export const revertClaimHeldPredicate = (token: string) => Prisma.sql`
+  m.meta->${MINOR_FLAG_SNAPSHOT_KEY}->${REVERT_CLAIM_KEY}->>'token' = ${token}::text
+  AND ${liveRevertClaimPredicate}
+`;
+
+/**
+ * Renews this revert's claim for another expiry window, or false once it has lapsed or been replaced,
+ * when a confirm may already have landed and the revert must not write.
+ */
+export async function holdMinorRevertClaim(
+  client: Pick<typeof dbWrite, '$executeRaw'>,
+  modelId: number,
+  token: string
+) {
+  const held = await client.$executeRaw`
+    UPDATE "Model" m
+    SET meta = jsonb_set(m.meta, ARRAY[${MINOR_FLAG_SNAPSHOT_KEY}, ${REVERT_CLAIM_KEY}, 'at'], to_jsonb(now()))
+    WHERE m.id = ${modelId}
+      AND ${revertClaimHeldPredicate(token)}
+  `;
+  return held > 0;
+}

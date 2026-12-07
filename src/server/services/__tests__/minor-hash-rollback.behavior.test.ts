@@ -4,13 +4,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import type * as ModelService from '~/server/services/model.service';
+import type * as ModelPoiMinor from '~/server/services/text-scan/actions/model-poi-minor';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 
 // What a minor hash rollback writes to the model row, against real Postgres.
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
-const holder = vi.hoisted(() => ({ db: null as unknown as PGlite }));
+const holder = vi.hoisted(() => ({
+  db: null as unknown as PGlite,
+  realStamp: null as unknown as (...args: never[]) => Promise<number>,
+}));
 const {
   mockSetModelMinor,
   mockRestoreOwnerFlagOverride,
@@ -33,11 +37,15 @@ vi.mock('~/server/services/model.service', async (importOriginal) => ({
   restoreOwnerFlagOverride: mockRestoreOwnerFlagOverride,
 }));
 // A no-op, so a test sees the restore write alone, not the reassert that would repair it.
-vi.mock('~/server/services/text-scan/actions/model-poi-minor', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  reassertModelPoiRestrictions: mockReassertPoi,
-  stampModelTextScanAppeal: mockStampAppeal,
-}));
+vi.mock('~/server/services/text-scan/actions/model-poi-minor', async (importOriginal) => {
+  const actual = await importOriginal<typeof ModelPoiMinor>();
+  holder.realStamp = actual.stampModelTextScanAppeal as never;
+  return {
+    ...actual,
+    reassertModelPoiRestrictions: mockReassertPoi,
+    stampModelTextScanAppeal: mockStampAppeal,
+  };
+});
 // The text-scan side of a ruling: the flag stands on the scanned text, and the ruling records.
 vi.mock('~/server/services/text-scan/flag-snapshot', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -515,13 +523,14 @@ describe('a moderator revert of a minor flag', () => {
   });
 
   it('🔴 refuses a keep that lands while a revert is writing, leaving no kept ruling', async () => {
-    await seed({ snapshot: { ...mature, prevMinor: false } });
-    // The stamp's own WHERE, run against the row as it stands.
-    mockStampAppeal.mockImplementationOnce(async ({ andWhere }: { andWhere?: Prisma.Sql }) => {
-      const where = andWhere ? Prisma.sql`AND ${andWhere}` : Prisma.empty;
-      const sql = Prisma.sql`SELECT 1 FROM "Model" m WHERE m.id = ${MODEL_ID} ${where}`;
-      return (await run(sql.strings as unknown as TemplateStringsArray, sql.values)).rows.length;
+    await seed({
+      snapshot: { ...mature, prevMinor: false },
+      meta: { textScanFlags: { minor: { textHash: SCANNED_HASH } } },
     });
+    // The real stamp and its UPDATE, run against the row.
+    mockStampAppeal.mockImplementationOnce(holder.realStamp);
+    dbMock.dbWrite.$transaction.mockImplementationOnce(((fn: (tx: unknown) => unknown) =>
+      fn(dbMock.dbWrite)) as never);
     let kept: Promise<unknown> | undefined;
     const unset = mockSetModelMinor.getMockImplementation()!;
     mockSetModelMinor.mockImplementationOnce(async (args: { id: number }) => {
@@ -545,7 +554,34 @@ describe('a moderator revert of a minor flag', () => {
     expect(await kept).toBe('BAD_REQUEST');
     // The kept ruling never landed: the stamp's WHERE refused it.
     expect(await mockStampAppeal.mock.results[0].value).toBe(0);
+    expect((await row()).meta).not.toHaveProperty('textScanFlags.minor.appealUpheld');
     expect(await setMinorRows()).toBe(0);
+  });
+
+  it.each([
+    ['clearing minor', { ...mature, prevMinor: false }],
+    ["dropping the flag's locks on a model minor before it", { ...sfwOnlyBefore, prevMinor: true }],
+  ])('🔴 stops before %s when its claim lapsed and a confirm landed', async (_, snapshot) => {
+    await seed({ snapshot });
+    // Between the claim and the rollback's first write: the claim lapses and a confirm promotes.
+    const read = dbMock.dbRead.$queryRaw.getMockImplementation()!;
+    dbMock.dbRead.$queryRaw.mockImplementationOnce((async (...args: never[]) => {
+      await holder.db.query(
+        `UPDATE "Model" SET meta = jsonb_set(meta, '{minorFlagSnapshot,revertClaim,at}',
+           to_jsonb(now() - interval '1 hour')) WHERE id = $1`,
+        [MODEL_ID]
+      );
+      await confirm();
+      return (read as (...a: never[]) => unknown)(...args);
+    }) as never);
+
+    expect(
+      await revertMinorHashAutoFlag({ modelId: MODEL_ID, userId: MODERATOR_ID })
+    ).toMatchObject({ rolledBack: 0, failed: 1 });
+    expect(mockSetModelMinor).not.toHaveBeenCalled();
+    expect(await row()).toMatchObject({ minor: true, lockedProperties: MINOR_LOCKS });
+    expect((await row()).meta).toMatchObject({ minorFlagSnapshot: { source: 'manual' } });
+    expect(await setMinorRows()).toBe(1);
   });
 
   it('lets a moderator confirm right after a revert that failed to write', async () => {
