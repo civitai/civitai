@@ -93,6 +93,22 @@ export function applyHungPush(
 }
 
 /**
+ * After a ship or a stage: re-reads the line (which carries the live shipped count) and the shipped
+ * list. The first ship creates the list's collection, so with none cached yet its id is re-read.
+ */
+export function refreshAfterLinePush(queryClient: QueryClient) {
+  void queryClient.invalidateQueries({ queryKey: getQueryKey(trpc.treeFarm.getLine) });
+  const shipped = queryClient.getQueryData<{ collectionId: number | null }>(
+    getQueryKey(trpc.treeFarm.getShipped, undefined, 'query')
+  );
+  void queryClient.invalidateQueries({
+    queryKey: shipped?.collectionId
+      ? getQueryKey(trpc.image.getInfinite, { collectionId: shipped.collectionId })
+      : getQueryKey(trpc.treeFarm.getShipped),
+  });
+}
+
+/**
  * Mount once on the line, with the line's `liveTopic`. Keeps the line and the ornaments on its trees
  * live for signed-in viewers. `onHung` sees a hang after it is applied to the cached line and
  * placements (e.g. to animate a new ornament); `onLine` fires when the line's re-read is scheduled,
@@ -131,13 +147,10 @@ export function useTreeFarmLive({
     (raw: unknown) => {
       const push = readLinePush(raw, TREE_FARM_EVENT);
       if (!push) return;
-      setTimeout(
-        () => void utils.treeFarm.getLine.invalidate(),
-        Math.random() * LINE_REFETCH_SPREAD_MS
-      );
+      setTimeout(() => refreshAfterLinePush(queryClient), Math.random() * LINE_REFETCH_SPREAD_MS);
       callbacks.current.onLine?.(push);
     },
-    [utils]
+    [queryClient]
   );
 
   useSignalConnection(SignalMessages.TreeFarmHung, handleHung);

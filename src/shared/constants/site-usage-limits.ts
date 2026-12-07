@@ -527,6 +527,15 @@ export const siteUsageLimitDefs = [
     ...listed('event:watchPoints'),
   },
   {
+    // The shipped list's Tree N labels: public, one count query per id.
+    id: 'events.tree-farm-reads',
+    area: 'events',
+    kind: 'abuse',
+    label: 'Tree Farm list reads per minute',
+    window: rolling(60),
+    base: 60,
+  },
+  {
     // Roster opt-in and showcase hat: each procedure keeps its own count.
     id: 'events.settings',
     area: 'events',

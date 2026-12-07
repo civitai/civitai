@@ -58,7 +58,7 @@ function CheerOptIn() {
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="flex flex-col gap-1">
         <Switch
-          label="Show me on the Cheer Board"
+          label="Show me on the Celebration board"
           description="Your avatar, username, ornaments and counts. Off by default."
           checked={status?.optedIn ?? false}
           disabled={(!status && !isError) || isPending}
@@ -192,7 +192,7 @@ export function TreeFarmCheerBoard({ header }: { header?: ReactNode }) {
     <div className="flex flex-col gap-4 @container">
       {header}
       <div className="flex flex-col gap-1">
-        <h1 className="m-0 text-3xl font-extrabold">Cheer Board</h1>
+        <h1 className="m-0 text-3xl font-extrabold">Celebration board</h1>
         <Text c="dimmed">Players who chose to show their ornaments.</Text>
       </div>
       {currentUser && <CheerOptIn />}
@@ -203,8 +203,8 @@ export function TreeFarmCheerBoard({ header }: { header?: ReactNode }) {
       ) : (
         <Alert color="gray" data-testid="cheer-locked">
           {currentUser
-            ? 'Turn on \u201cShow me on the Cheer Board\u201d to see everyone who joined in.'
-            : 'Sign in and turn on \u201cShow me on the Cheer Board\u201d to see everyone who joined in.'}
+            ? 'Turn on \u201cShow me on the Celebration board\u201d to see everyone who joined in.'
+            : 'Sign in and turn on \u201cShow me on the Celebration board\u201d to see everyone who joined in.'}
         </Alert>
       )}
     </div>
