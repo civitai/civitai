@@ -24,7 +24,7 @@ import { servableReferences, type Pool, type ServedStatus } from '../reference';
 import { answeredImageServable, failClosed } from '../skill-check/eligible';
 import { activeSmiteCount, resetNow, type ResetDeps } from '../smites/smites.service';
 import type { HiddenCheckSettings } from './config';
-import { gradeHiddenVotes, pardonSmitesOf, type CheckOutcome } from './settle';
+import { gradeHiddenVotes, pardonSmitesOf, stillAtLimit, type CheckOutcome } from './settle';
 import { closeNotice, SHIELD_NOTICE, SMITE_NOTICE, warningNotice, type Notice } from './notices';
 
 type Executor = Kysely<DB> | Transaction<DB>;
@@ -435,7 +435,7 @@ export async function answerHiddenCheck(
   await mirrorXp(deps.mirrorXp, [{ playerId: input.userId, xp: PROGRESSION.voteXp }]);
   if (!graded || !deps.grade) return result;
 
-  const { outcome, xp, reset, retired } = graded as {
+  const { outcome, xp, retired } = graded as {
     outcome: CheckOutcome;
     xp: XpDelta[];
     reset: boolean;
@@ -443,9 +443,13 @@ export async function answerHiddenCheck(
   };
   if (!ungraded) metrics.hiddenCheckGraded(outcome.verdict);
   await mirrorXp(deps.mirrorXp, xp);
+  // Pardon first: it may take the player back under the smite limit, and a reset cannot be undone.
+  const pardoned = await pardonSmitesOf(db, retired, now);
+  const reset =
+    (graded as { reset: boolean }).reset &&
+    (pardoned === 0 || (await stillAtLimit(db, [input.userId])).length > 0);
   // A reset that fails here stays due: the tick retries it (`resetPendingPlayers`).
   if (reset) await resetNow(input.userId, deps.grade);
-  await pardonSmitesOf(db, retired, now);
   return {
     status: 'recorded',
     check: {

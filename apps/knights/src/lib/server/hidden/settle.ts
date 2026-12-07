@@ -175,14 +175,19 @@ export async function gradeHiddenVotes(
         (join) => join.onTrue()
       )
       .select(['r.id', 't.graded', 't.failed', 't.close'])
+      // Not filtered on `active`: a check a concurrent grading retired after `known` was read must still cost nothing here.
+      .select('r.status')
       .where('r.id', 'in', counted)
-      .where('r.status', '=', REFERENCE_STATUS.active)
       .where('r.source', '=', REFERENCE_SOURCE.inquisitor)
       .execute();
     const unreliable = tallies.flatMap((t) => {
-      const reason = unreliableCheck(t, settings);
+      const reason = t.status === REFERENCE_STATUS.active ? unreliableCheck(t, settings) : null;
       return reason ? [{ id: t.id, reason }] : [];
     });
+    // Retired since `known` was read, by another grading's tally: skip its consequences and pardon it again once committed.
+    for (const t of tallies)
+      if (t.status !== REFERENCE_STATUS.active && unreliableCheck(t, settings))
+        retiredChecks.add(t.id);
     if (unreliable.length > 0) {
       await trx
         .updateTable('KnightsReferenceImage')
@@ -357,6 +362,14 @@ function pardonInTransaction(db: Kysely<DB>, checkIds: number[], now: Date): Pro
   });
 }
 
+/** The players who still hold `SMITES.max` active smites, after a pardon may have lifted some. */
+export async function stillAtLimit(db: Kysely<DB>, playerIds: number[]): Promise<number[]> {
+  const kept: number[] = [];
+  for (const playerId of playerIds)
+    if ((await activeSmiteCount(db, playerId)) >= SMITES.max) kept.push(playerId);
+  return kept;
+}
+
 /**
  * Sweeps the hidden checks still pending once they have waited `settleDelayMinutes`. A check answered through the play page is
  * graded in its own request (`answerHiddenCheck` with `grade`); this catches the rest, such as checks answered before that
@@ -393,8 +406,10 @@ export async function settleHiddenChecks(
   for (const outcome of outcomes) metrics.hiddenCheckGraded(outcome.verdict);
   await mirrorXp(deps.mirrorXp, xp);
   let resets = 0;
-  for (const playerId of resetFor) if (await resetNow(playerId, deps)) resets++;
-  await pardonSmitesOf(db, retired, now);
+  // Pardon first: a smite lifted here may take a player back under the limit, and a reset cannot be undone.
+  const pardoned = await pardonSmitesOf(db, retired, now);
+  for (const playerId of pardoned > 0 ? await stillAtLimit(db, resetFor) : resetFor)
+    if (await resetNow(playerId, deps)) resets++;
   return {
     graded: outcomes.length,
     failed: outcomes.filter((o) => o.verdict === 'failed').length,

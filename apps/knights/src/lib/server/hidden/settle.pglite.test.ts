@@ -578,6 +578,35 @@ describe('retiring unreliable mod-confirmed checks', () => {
       { createdAt: otherAt, cleansedReason: null },
     ]);
   });
+
+  it('pardons before it resets: a player the pardon takes back under the limit keeps their career', async () => {
+    await seedPlayer(pg, 1);
+    await seedPlayer(pg, 2);
+    await holdShields(2, 0);
+    const ref = await inquisitorRef(10);
+    const other = await reference(11, '4');
+    const costAt = new Date('2026-12-14 06:00:00Z');
+    await pg.query(
+      `INSERT INTO "KnightsVote" ("itemId","playerId","createdAt","questionKey","imageId","stage","answer","weight","verdict","consequence","settledAt")
+       VALUES ($1, 2, $2, $3, 0, 'Knight', '1', 1, 'failed', 'smite', $2)`,
+      [-ref, costAt, Q]
+    );
+    // Player 2 holds one smite under the limit: one cost by this check, the rest from elsewhere.
+    for (let n = 0; n < SMITES.max - 1; n++)
+      await pg.query(
+        `INSERT INTO "NewOrderSmite" ("targetPlayerId","givenById","reason","size","remaining","createdAt")
+         VALUES (2, $1, $2, 25, 25, $3)`,
+        [SMITES.systemGiverId, SMITE_REASON, n === 0 ? costAt : new Date('2026-12-14 07:00:00Z')]
+      );
+    await priorVotes(ref, [...Array(2).fill('failed'), ...Array(16).fill('correct')]);
+    await answer(1, ref, '16');
+    // In the same sweep, player 2 under-rates another check badly enough to be smitten at once: the limit, before the pardon.
+    await answer(2, other, '1');
+    await settle(minutes(31));
+    expect(await statusOf(ref)).toBe('retired');
+    expect(resetPlayer).not.toHaveBeenCalled();
+    expect(await smites(2)).toHaveLength(SMITES.max - 1);
+  });
 });
 
 describe('naming the check behind a notice', () => {
