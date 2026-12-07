@@ -6409,7 +6409,8 @@ request it forwarded is never sent back to it even before the route is listed. A
 itself can only turn its own request's hand-back into this 503: it reads nothing else and grants
 nothing. The fallback proxy never forwards it (`fallbackProxy`).
 
-**The app's forwarder** (`src/server/trpc/feed-go-forwarder.ts`; nothing calls it yet). For the callers
+**The app's forwarder** (`src/server/trpc/feed-go-forwarder.ts`; called by the site-search, `/api/v1/models/[id]` and `/api/v1/images`
+route handlers through `serveFeedGoForwardRest`). For the callers
 that reach the app directly once its implementation is gone (a batched tRPC call, a page's in-process
 SSR call, an API host), the route's handler forwards to this service's PUBLIC route
 (`FEED_GO_PUBLIC_URL`, the public listener as the app reaches it), with the no-hand-back header:
