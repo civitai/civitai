@@ -69,9 +69,12 @@ import {
 } from '~/utils/training';
 import { modelUnavailability, unavailableModelMessage } from '~/utils/training-blocked-models';
 
-async function getCustomModelVersion(modelVersionId: number) {
+export async function getCustomModelVersion(
+  modelVersionId: number,
+  db: Pick<typeof dbWrite, '$queryRaw'> = dbWrite
+) {
   // it's possible we need to modify this if a model somehow has pickle and safetensor
-  const [data] = await dbWrite.$queryRaw<
+  const [data] = await db.$queryRaw<
     { fmt: string | null; modelId: number; modelType: ModelType }[]
   >`
     SELECT mf.metadata ->> 'format' as fmt, mv."modelId" as "modelId", m.type as "modelType"

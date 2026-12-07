@@ -48,6 +48,7 @@ describe('isBlockedCustomModel', () => {
   });
 });
 
+// Checkpoint-only custom bases and the AIR/version model match were decided in PR #11873.
 describe('customModelRefusal', () => {
   const checkpoint = { modelId: 133005, isCheckpoint: true, format: 'SafeTensor' };
 
