@@ -211,6 +211,8 @@ Only use the `--writable` flag when:
 
 **IMPORTANT**: Always ask the user for permission before running with `--writable`.
 
+**A write to `Model.allowCommercialUse`, `availability`, `type` or `uploadType`** on a model that owns a generator default (`allEcosystemDefaultVersionIds`): check first that the default is in `EcosystemCheckpoints` or is `ExternalGeneration`; otherwise the write can take it out of generation. Afterwards bust the version cache (`generation-coverage bust`, since a raw write skips the app's bust) and read signed-out `/api/v1/model-versions/mini/<id>` `canGenerate`.
+
 ## Comparing Query Performance
 
 To compare two query approaches — same target on both runs, or the comparison is meaningless:
