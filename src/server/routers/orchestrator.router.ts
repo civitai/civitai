@@ -1,7 +1,11 @@
 import { usageLimits } from '~/shared/constants/usage-limits';
 import { TRPCError } from '@trpc/server';
 import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
-import { withholdTrainingOutputs } from '~/server/services/orchestrator/training/studio-withheld-outputs';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
+import {
+  withholdTrainingOutputs,
+  withoutTrainingWeightHandlesFor,
+} from '~/server/services/orchestrator/training/studio-withheld-outputs';
 import { acceptGenerationLicense } from '~/server/services/generation-license.service';
 import { generatorAcceptsBoostRequired } from '~/server/services/generation/coverage-source';
 import { assertSourceMetadataWithinCap } from '~/server/services/orchestrator/source-metadata-cap';
@@ -67,7 +71,6 @@ import {
   patchWorkflowTags,
   queryWorkflows,
 } from '~/server/services/orchestrator/workflows';
-import { withoutTrainingWeightHandles } from '~/server/services/orchestrator/training/workflow-epoch-urls';
 import { enhancePrompt } from '~/server/services/orchestrator/promptEnhancement';
 import { promptEnhancementSchema } from '~/server/schema/orchestrator/promptEnhancement.schema';
 import { getRequiredFeatureFlagForWorkflow } from '~/shared/generation/config/workflows';
@@ -304,12 +307,7 @@ export const orchestratorRouter = router({
         hideMatureContent: ctx.hideMatureContent,
       });
       const items = await withholdTrainingOutputs(ctx.user, result.items);
-      return {
-        ...result,
-        items: items.map((workflow) =>
-          withoutTrainingWeightHandles(workflow, { isModerator: ctx.user.isModerator })
-        ),
-      };
+      return { ...result, items: await withoutTrainingWeightHandlesFor(ctx.user, items) };
     }),
   getWorkflow: orchestratorOwnWorkProcedure
     .meta({ requiredScope: TokenScope.AIServicesRead })
@@ -320,7 +318,8 @@ export const orchestratorRouter = router({
         path: { workflowId: input.workflowId },
       });
       const [gated] = await withholdTrainingOutputs(ctx.user, [workflow]);
-      return withoutTrainingWeightHandles(gated, { isModerator: ctx.user.isModerator });
+      const [visible] = await withoutTrainingWeightHandlesFor(ctx.user, [gated]);
+      return visible;
     }),
   // #endregion
 
@@ -755,7 +754,7 @@ export const orchestratorRouter = router({
       const image = await getImage({
         id: input.imageId,
         userId: ownerOrModeratorViewer(ctx)?.id,
-        isModerator: ctx.user.isModerator,
+        isModerator: actsAsModerator(ctx),
       });
       if (!image) throw new TRPCError({ code: 'NOT_FOUND', message: 'Image not found' });
 
@@ -792,7 +791,7 @@ export const orchestratorRouter = router({
       const image = await assertImageVisibleToViewer({
         id: input.imageId,
         userId: ownerOrModeratorViewer(ctx)?.id,
-        isModerator: ctx.user.isModerator,
+        isModerator: actsAsModerator(ctx),
         music: !!ctx.features?.music,
         // The mint is a write: a cache "not blocked" is confirmed on the primary.
         confirmBlockOnPrimary: true,
@@ -905,6 +904,7 @@ export const orchestratorRouter = router({
       getWorkflowStatusUpdate({
         token: ctx.token,
         workflowId: input.workflowId,
+        userId: ctx.user.id,
         isModerator: ctx.user.isModerator,
       })
     ),

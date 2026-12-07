@@ -43,7 +43,7 @@ beforeAll(async () => {
       "nsfwLevelLocked" boolean NOT NULL DEFAULT false, "blockedFor" text, "scanJobs" jsonb
     );
     CREATE TABLE "TagsOnImageDetails" ("imageId" int, "nsfwLevel" int, disabled boolean);
-    CREATE TABLE "ModActivity" ("entityType" text, "entityId" int, activity text);
+    CREATE TABLE "ModActivity" (id serial PRIMARY KEY, "entityType" text, "entityId" int, activity text);
     CREATE TABLE "JobQueue" (
       type "JobQueueType", "entityType" "EntityType", "entityId" int,
       PRIMARY KEY (type, "entityType", "entityId")
@@ -88,7 +88,7 @@ beforeEach(async () => {
       (${PRIOR_REVIEW}, 'Scanned', 0, false, NULL, NULL),
       (${OTHER_ACTIVITY}, 'Scanned', 0, false, NULL, NULL);
     INSERT INTO "TagsOnImageDetails" VALUES (${TAGGED}, 4, false), (${REVIEW_TAGS_ONLY}, 4, true);
-    INSERT INTO "ModActivity" VALUES ('image', ${PRIOR_REVIEW}, 'review'),
+    INSERT INTO "ModActivity" ("entityType", "entityId", activity) VALUES ('image', ${PRIOR_REVIEW}, 'review'),
       ('image', ${OTHER_ACTIVITY}, 'block'), ('report', ${OTHER_ACTIVITY}, 'review');
   `);
 });

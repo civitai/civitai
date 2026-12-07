@@ -528,8 +528,8 @@ describe('serveRest', () => {
       expect(records).toEqual([['v1-models', 'served', undefined]]);
     });
 
-    it('converts on no REST route by default', () => {
-      expect([...FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES]).toEqual([]);
+    it('converts on site-search only by default', () => {
+      expect([...FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES]).toEqual(['site-search']);
     });
 
     // [id]'s Node handler never read `?token=` as a credential (only PublicEndpoint's Vary did), and

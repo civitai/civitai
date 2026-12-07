@@ -28,6 +28,7 @@ Operational runbooks, security reviews, incident handoffs and content-policy rec
 | App Blocks delegate mint (agent access to one app) | [docs/features/app-blocks-delegate-mint.md](app-blocks-delegate-mint.md) |
 | Monetization rules (paid access / fees / donation goals) | [docs/features/monetization-rules.md](monetization-rules.md) |
 | Model gift links (free claims of gated versions) | [docs/features/model-gift-links.md](model-gift-links.md) |
+| Weights lock (generation-only model versions) | [docs/features/weights-lock.md](weights-lock.md) |
 | Usage limits: adding a new limit (registry, 429, /me/limits) | [docs/features/usage-limits.md](usage-limits.md) |
 | Comped membership gifts (moderator, no charge) | [docs/features/membership-gift-comps.md](membership-gift-comps.md) |
 | Notifications | [docs/features/notifications.md](notifications.md) |

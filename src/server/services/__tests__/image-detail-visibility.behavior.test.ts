@@ -6,6 +6,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import type * as UserService from '~/server/services/user.service';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * `image.getDetail` reads resources and tags from caches keyed by image id alone, so it answers
@@ -93,6 +94,7 @@ beforeAll(async () => {
     CREATE TABLE "CsamReport" (id serial PRIMARY KEY, images jsonb);
     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
   await db.exec(WITHHELD_RULE_TABLES_SQL);
   const raw = pgliteRaw(db);
   (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(

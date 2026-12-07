@@ -376,6 +376,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1002,
+            "modelNsfwLevel": 1,
             "cursorId": "50|60|5023"
           },
           {
@@ -413,6 +414,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1002,
+            "modelNsfwLevel": 1,
             "cursorId": "45|55|5024"
           }
         ],
@@ -421,7 +423,8 @@
           "max": 0,
           "freeArm": true,
           "publicOnly": false
-        }
+        },
+        "creatorUserId": 1002
       }
     ],
     "paidAccess": [

@@ -120,6 +120,78 @@
       },
       "packed": "3gADrGVxdWlwcGVkVG9JZM0gDKhub3RGb3VuZMOoY2FjaGVkQXTW/2ov6BQ="
     },
+    "packed:caches:image-resources:8202": {
+      "value": {
+        "imageId": 8202,
+        "resources": [
+          {
+            "imageId": 8202,
+            "modelVersionId": 6401,
+            "strength": null,
+            "detected": true,
+            "modelId": 5005,
+            "modelName": "Golden model 5005",
+            "modelType": "Checkpoint",
+            "versionName": "v6401",
+            "baseModel": "SDXL 1.0",
+            "poi": false,
+            "minor": false
+          }
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNIAqpcmVzb3VyY2Vzkd4AC6dpbWFnZUlkzSAKrm1vZGVsVmVyc2lvbklkzRkBqHN0cmVuZ3RowKhkZXRlY3RlZMOnbW9kZWxJZM0Tjaltb2RlbE5hbWWxR29sZGVuIG1vZGVsIDUwMDWpbW9kZWxUeXBlqkNoZWNrcG9pbnSrdmVyc2lvbk5hbWWldjY0MDGpYmFzZU1vZGVsqFNEWEwgMS4wo3BvacKlbWlub3LCqGNhY2hlZEF01v9qL+gU"
+    },
+    "packed:caches:image-resources:8203": {
+      "value": {
+        "imageId": 8203,
+        "resources": [
+          {
+            "imageId": 8203,
+            "modelVersionId": 6401,
+            "strength": null,
+            "detected": true,
+            "modelId": 5005,
+            "modelName": "Golden model 5005",
+            "modelType": "Checkpoint",
+            "versionName": "v6401",
+            "baseModel": "SDXL 1.0",
+            "poi": false,
+            "minor": false
+          }
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNIAupcmVzb3VyY2Vzkd4AC6dpbWFnZUlkzSALrm1vZGVsVmVyc2lvbklkzRkBqHN0cmVuZ3RowKhkZXRlY3RlZMOnbW9kZWxJZM0Tjaltb2RlbE5hbWWxR29sZGVuIG1vZGVsIDUwMDWpbW9kZWxUeXBlqkNoZWNrcG9pbnSrdmVyc2lvbk5hbWWldjY0MDGpYmFzZU1vZGVsqFNEWEwgMS4wo3BvacKlbWlub3LCqGNhY2hlZEF01v9qL+gU"
+    },
+    "packed:caches:image-resources:8204": {
+      "value": {
+        "imageId": 8204,
+        "resources": [
+          {
+            "imageId": 8204,
+            "modelVersionId": 6401,
+            "strength": null,
+            "detected": true,
+            "modelId": 5005,
+            "modelName": "Golden model 5005",
+            "modelType": "Checkpoint",
+            "versionName": "v6401",
+            "baseModel": "SDXL 1.0",
+            "poi": false,
+            "minor": false
+          }
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNIAypcmVzb3VyY2Vzkd4AC6dpbWFnZUlkzSAMrm1vZGVsVmVyc2lvbklkzRkBqHN0cmVuZ3RowKhkZXRlY3RlZMOnbW9kZWxJZM0Tjaltb2RlbE5hbWWxR29sZGVuIG1vZGVsIDUwMDWpbW9kZWxUeXBlqkNoZWNrcG9pbnSrdmVyc2lvbk5hbWWldjY0MDGpYmFzZU1vZGVsqFNEWEwgMS4wo3BvacKlbWlub3LCqGNhY2hlZEF01v9qL+gU"
+    },
     "packed:caches:profile-pictures:v5:1001": {
       "value": {
         "id": 8901,
@@ -1445,7 +1517,9 @@
                 "poi": false,
                 "restricted": false,
                 "thumbnailUrl": null,
-                "modelVersionIds": [],
+                "modelVersionIds": [
+                  6401
+                ],
                 "modelVersionIdsManual": [],
                 "user": {
                   "id": 1002,
@@ -1560,7 +1634,9 @@
                 "poi": false,
                 "restricted": false,
                 "thumbnailUrl": null,
-                "modelVersionIds": [],
+                "modelVersionIds": [
+                  6401
+                ],
                 "modelVersionIdsManual": [],
                 "user": {
                   "id": 1001,
@@ -1705,7 +1781,9 @@
                 "poi": false,
                 "restricted": false,
                 "thumbnailUrl": null,
-                "modelVersionIds": [],
+                "modelVersionIds": [
+                  6401
+                ],
                 "modelVersionIdsManual": [],
                 "user": {
                   "id": 1001,

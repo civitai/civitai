@@ -9,9 +9,11 @@
  *     `/Source/Subscribe` is not served (UNIMPLEMENTED).
  *   - `Entity.body` is the body's JSON text as UTF-8 bytes, the text the HTTP binding sends for
  *     it ({@link jsonBytes}), so a relay can pass it on byte for byte. `Entity.meta` and
- *     `Event.meta` are bytes too (a JSON object; empty is none). This source sets no
- *     `Entity.meta`, so it is sent empty, which is absent on the wire; `Event.meta` is a `live` or
- *     `progress` event's `meta` (`EventMeta`) when it has one, as the HTTP binding's `meta` field.
+ *     `Event.meta` are bytes too (a JSON object; empty is none). `Entity.meta` is a signed entity's
+ *     `meta` (`signing.ts`), the JSON object the HTTP binding sends as its `meta` field; an entity
+ *     that is not signed has none, so it is sent empty, which is absent on the wire. `Event.meta`
+ *     is a `live` or `progress` event's `meta` (`EventMeta`) when it has one, as the HTTP binding's
+ *     `meta` field.
  *   - A shared-collection LEVEL subscription (`level-feed.ts`) is refused here as `bad_request`:
  *     its entities' `key`, `seq`, `version`, `createdAt` and `updatedAt` have no field in
  *     `Entity`, so this binding could serve only half of each. The subscriber is told its binding
@@ -212,6 +214,7 @@ export function encodeEvent(e: StreamEvent): Buffer {
             schemas: e.entity.schemas,
             rev: e.entity.rev,
             body: jsonBytes(e.entity.body),
+            ...(e.entity.meta ? { meta: jsonBytes(e.entity.meta) } : {}),
           },
           cursor: e.cursor,
         },
@@ -237,7 +240,13 @@ export function encodeEvent(e: StreamEvent): Buffer {
 type WireEvent = {
   kind?: 'upsert' | 'delete' | 'live' | 'end' | 'progress';
   upsert?: {
-    entity?: { urn?: string; schemas?: string[]; rev?: string; body?: Uint8Array };
+    entity?: {
+      urn?: string;
+      schemas?: string[];
+      rev?: string;
+      body?: Uint8Array;
+      meta?: Uint8Array;
+    };
     cursor?: string;
   };
   delete?: { urn?: string; cursor?: string };
@@ -261,6 +270,7 @@ export function decodeEvent(buf: Uint8Array): StreamEvent | null {
   switch (w.kind) {
     case 'upsert': {
       const entity = w.upsert?.entity ?? {};
+      const meta = jsonObjectOrUndefined(fromJsonBytes(entity.meta));
       return {
         type: 'upsert',
         entity: {
@@ -268,6 +278,7 @@ export function decodeEvent(buf: Uint8Array): StreamEvent | null {
           schemas: entity.schemas ?? [],
           rev: entity.rev ?? '',
           body: fromJsonBytes(entity.body),
+          ...(meta ? { meta } : {}),
         },
         cursor: w.upsert?.cursor ?? '',
       };

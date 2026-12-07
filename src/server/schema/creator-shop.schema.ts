@@ -133,6 +133,7 @@ export const creatorCosmeticTypes = [
 ] as const;
 
 const SUBMISSION_FEE_DEFAULT = 10000;
+const SIDEBAR_BACKGROUND_SUBMISSION_FEE_DEFAULT = 5000;
 /**
  * Packs list for less. The fee prices the review a submission costs, and a pack
  * has no artwork to validate — every member was reviewed and paid for when it
@@ -145,6 +146,8 @@ const MYSTERY_PACK_SUBMISSION_FEE_DEFAULT = 1000;
 /** What a creator pays to submit this cosmetic type for review. */
 export const submissionFeeDefault = (type: CosmeticType): number => {
   switch (type) {
+    case CosmeticType.SidebarBackground:
+      return SIDEBAR_BACKGROUND_SUBMISSION_FEE_DEFAULT;
     case CosmeticType.Sticker:
     case CosmeticType.Badge:
     case CosmeticType.ProfileDecoration:

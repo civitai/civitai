@@ -63,13 +63,22 @@ type Request struct {
 // domainColors is DomainColor (the Prisma enum the input's `domain` is a z.enum of).
 var domainColors = map[string]bool{"red": true, "green": true, "blue": true, "all": true}
 
+// inputKeys are getHomeBlockByIdInputSchema's keys; transportKeys the one the web client adds to a
+// signed-in browser's input (`authed`, authedCacheBypassLink): zod strips it, whatever its value, and
+// nothing else in the procedure's chain reads it, so Node's answer is the same without it (pinned by
+// the `-authed` goldens, which gen-home-block*.mjs checks are Node's same bytes).
+var (
+	inputKeys     = map[string]bool{"id": true, "domain": true}
+	transportKeys = map[string]bool{"authed": true}
+)
+
 // ParseInput reads the input getHomeBlockByIdInputSchema accepts (`getByIdSchema.partial()` extended
 // with `domain: z.enum(DomainColor).optional()`; raw is trpc.ParseInput's, numbers as json.Number) and
 // returns its `id`. The input's own `domain` is checked, never read: applyRequestBoardDomainColor
-// overwrites it from the host (Domain).
+// overwrites it from the host (Domain). `authed` (transportKeys) is ignored, as zod strips it.
 //
-//   - a key outside the schema is `input-unknown-key`: zod strips it, so Node would ignore it; handed
-//     back rather than modelled, as the web client never sends one;
+//   - a key outside the schema other than `authed` is `input-unknown-key`: zod strips it, so Node would
+//     ignore it; handed back rather than modelled, as the web client never sends one;
 //   - an `id` that is not a number, or a `domain` outside the enum (null included), is
 //     `input-invalid`: the schema's 400;
 //   - no `id` is `home-block-no-id`: the schema accepts it and getHomeBlockById takes its Prisma path,
@@ -78,7 +87,7 @@ var domainColors = map[string]bool{"red": true, "green": true, "blue": true, "al
 //     fraction or a value past int4 fails the replica statement, after which Node asks the primary.
 func ParseInput(raw map[string]any) (int, error) {
 	for k := range raw {
-		if k != "id" && k != "domain" {
+		if !inputKeys[k] && !transportKeys[k] {
 			return 0, fallback.Newf("input-unknown-key", "%s", k)
 		}
 	}

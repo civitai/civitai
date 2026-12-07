@@ -365,10 +365,10 @@ func TestServeTextSearch(t *testing.T) {
 }
 
 // No hit is getModelsRaw's early `{ items: [], isPrivate: false }` (model.service.ts:767-772): no page
-// query, no tag or creator lookup (an unknown creator is not the 404 here), no nextCursor.
+// query, no nextCursor.
 func TestServeTextSearchNoHits(t *testing.T) {
 	e, s := searchEnv([]int{})
-	ans, err := serve(t, e, queryInput(t, `,"username":"nobody"`), nil)
+	ans, err := serve(t, e, queryInput(t, ""), nil)
 	if err != nil {
 		t.Fatalf("Serve: %v (%q)", err, fallback.Reason(err))
 	}
@@ -377,6 +377,25 @@ func TestServeTextSearchNoHits(t *testing.T) {
 	}
 	if v, _ := ans.Value.Get("nextCursor"); v != (superjson.Undefined{}) {
 		t.Fatalf("nextCursor %#v, want undefined", v)
+	}
+}
+
+// A creator's list (`username || user`) matches the query against the name in SQL, not the index: Node's.
+func TestParseCreatorQueryFallsBack(t *testing.T) {
+	for _, extra := range []string{`,"username":"someone"`, `,"user":"someone"`, `,"collectionId":7`} {
+		_, err := parseWith(t, `{"json":{"query":"cat girl"`+extra+`}}`, Ports{Query: true})
+		if fallback.Reason(err) != "input-query" {
+			t.Errorf("%s: %v (%q), want input-query", extra, err, fallback.Reason(err))
+		}
+	}
+	for _, input := range []string{
+		`{"json":{"query":"","username":"someone"}}`,
+		`{"json":{"query":"cat girl","username":"someone","ids":[1]}}`,
+		`{"json":{"query":"cat girl","username":"someone","ids":[]}}`,
+	} {
+		if _, err := parseWith(t, input, Ports{Query: true, IDs: true}); err != nil {
+			t.Errorf("%s: %v (%q), want parsed", input, err, fallback.Reason(err))
+		}
 	}
 }
 

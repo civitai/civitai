@@ -41,6 +41,7 @@ import type {
   GetGenerationDataSchema,
   ResolveImageMetaInput,
   SetEvictableInput,
+  SetWeightsLockedInput,
   SetAdditionalResourceFeeWaivedInput,
   SetPartnerDisclosureInput,
 } from '~/server/schema/generation.schema';
@@ -49,6 +50,7 @@ import type { ImageMetaProps } from '~/server/schema/image.schema';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import { canSeeSongs } from '~/server/services/song-visibility-sql';
 import {
+  actsAsModerator,
   type MediaViewer,
   viewerCanSeeImageMedia,
   viewerCanSeeSourceMedia,
@@ -58,7 +60,13 @@ import type { ModelFileCached } from '~/server/services/model-file.service';
 import { getFilesForModelVersionCache } from '~/server/services/model-file.service';
 import type { GenerationResourceDataModel } from '~/server/redis/resource-data.redis';
 import { resourceDataCache } from '~/server/redis/resource-data.redis';
-import { resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import {
+  type ModelFaceSite,
+  type ServedModelNames,
+  servedVersionName,
+  showsSfwFace,
+} from '~/shared/utils/model-sfw-face';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 import { applyPaidAccessGating } from '~/server/services/generation/paid-access-gating';
 import { getFeaturedModels } from '~/server/services/model.service';
 import { bustMvCache, getLinkedVaeIds } from '~/server/services/model-version.service';
@@ -98,12 +106,14 @@ import {
 } from '~/shared/generation/messages';
 import { fromJson, toJson } from '~/utils/json-helpers';
 import { removeNulls } from '~/utils/object-helpers';
+import { bustWeightsLockedStorageKeys } from '~/server/services/weights-lock.service';
 import { parseAIR, stringifyAIR } from '~/shared/utils/air';
 import {
   ModelVersionFlag,
   getPartnerDisclosure,
   isAdditionalResourceFeeWaived,
   isEvictable,
+  isWeightsLocked,
   isGenerationDisabled,
 } from '~/shared/constants/model-version-flags.constants';
 import { pickPreviewImage } from '~/shared/utils/resource-preview';
@@ -350,11 +360,13 @@ export const getGenerationData = async ({
   query,
   user,
   browsingLevel,
+  site,
   mediaViewer,
 }: {
   query: GetGenerationDataSchema;
   user?: SessionUser;
   browsingLevel?: number;
+  site: ModelFaceSite;
   /** Who is asking, for whether a media item's own source media may be returned. */
   mediaViewer: MediaViewer;
 }): Promise<GenerationData> => {
@@ -368,6 +380,7 @@ export const getGenerationData = async ({
         generation: query.generation,
         withPreview: query.withPreview,
         browsingLevel,
+        site,
       });
     case 'modelVersion':
       return await getModelVersionGenerationData({
@@ -376,6 +389,7 @@ export const getGenerationData = async ({
         generation: query.generation,
         withPreview: query.withPreview,
         browsingLevel,
+        site,
       });
     case 'modelVersions':
       return await getModelVersionGenerationData({
@@ -384,6 +398,7 @@ export const getGenerationData = async ({
         generation: query.generation,
         withPreview: query.withPreview,
         browsingLevel,
+        site,
       });
     default:
       // 🔴 REACHABLE, and it is a CLIENT error: `getGenerationDataSchema` accepts
@@ -413,6 +428,7 @@ export async function swapGenerationAliases(
     generation?: boolean;
     withPreview?: boolean;
     browsingLevel?: number;
+    site?: ModelFaceSite;
   }
 ): Promise<(GenerationResourceValue & { air: string })[]> {
   const aliasIds = [...new Set(resources.map((r) => r.aliasId).filter(isDefined))];
@@ -535,6 +551,7 @@ async function getMediaGenerationData({
   generation,
   withPreview = false,
   browsingLevel,
+  site,
 }: {
   id: number;
   user?: SessionUser;
@@ -542,11 +559,12 @@ async function getMediaGenerationData({
   generation: boolean;
   withPreview?: boolean;
   browsingLevel?: number;
+  site: ModelFaceSite;
 }): Promise<GenerationData> {
   const visible = await assertImageVisibleToViewer({
     id,
     userId: ownerOrModeratorViewer(mediaViewer)?.id,
-    isModerator: user?.isModerator,
+    isModerator: actsAsModerator(mediaViewer),
     music: canSeeSongs(user),
   });
   const showMedia = await viewerCanSeeImageMedia(mediaViewer, visible);
@@ -610,11 +628,14 @@ async function getMediaGenerationData({
     generation,
     withPreview,
     browsingLevel,
+    site,
   })
     .then((data) => weightImageResources(data, imageResources))
     // Redirect any cover resources to their alias target (carrying the image's
     // recorded strength) before the data is used for the remix.
-    .then((data) => swapGenerationAliases(data, { user, generation, withPreview, browsingLevel }));
+    .then((data) =>
+      swapGenerationAliases(data, { user, generation, withPreview, browsingLevel, site })
+    );
   const baseModel = getBaseModelFromResources(
     allResources.map((x) => ({ modelType: x.model.type, baseModel: x.baseModel }))
   );
@@ -723,12 +744,14 @@ const getModelVersionGenerationData = async ({
   generation,
   withPreview = false,
   browsingLevel,
+  site,
 }: {
   versionIds: { id: number; epoch?: number }[] | number[];
   user?: SessionUser;
   generation: boolean;
   withPreview?: boolean;
   browsingLevel?: number;
+  site: ModelFaceSite;
 }): Promise<GenerationData> => {
   if (!versionIds.length) throw new Error('missing version ids');
 
@@ -753,14 +776,25 @@ const getModelVersionGenerationData = async ({
   });
 
   const resources = (
-    await getResourceData(resolvedVersionIds, { user, generation, withPreview, browsingLevel })
+    await getResourceData(resolvedVersionIds, {
+      user,
+      generation,
+      withPreview,
+      browsingLevel,
+      site,
+    })
   ).map((resource) => asResourceValue(resource, aliasStrengthByTarget.get(resource.id)));
   const checkpoint = resources.find((x) => x.model.type === 'Checkpoint');
   if (checkpoint) {
     const vaeMap = await getLinkedVaeIds([checkpoint.id]);
     const vaeVersionId = vaeMap.get(checkpoint.id);
     if (vaeVersionId) {
-      const [vae] = await getResourceData([vaeVersionId], { user, generation });
+      const [vae] = await getResourceData([vaeVersionId], {
+        user,
+        generation,
+        browsingLevel,
+        site,
+      });
       if (vae) resources.push(asResourceValue(vae));
     }
   }
@@ -1127,6 +1161,41 @@ export async function setEvictable({
   return { id, evictable: isEvictable(flags) };
 }
 
+export async function setWeightsLocked({
+  id,
+  locked,
+  userId,
+  isModerator,
+}: SetWeightsLockedInput & { userId: number; isModerator?: boolean }) {
+  if (!isModerator) throw throwAuthorizationError();
+  const bit = ModelVersionFlag.WeightsLocked;
+  // One statement, so the flag and its ModActivity row commit together or not at all: no lock
+  // change goes unaudited. `prior` locks the row and reads the state the change starts from.
+  const [updated] = await dbWrite.$queryRaw<{ modelId: number; flags: number }[]>(Prisma.sql`
+    WITH prior AS (
+      SELECT flags AS "priorFlags" FROM "ModelVersion" WHERE id = ${id} FOR UPDATE
+    ), updated AS (
+      UPDATE "ModelVersion"
+      SET flags = ${locked ? Prisma.sql`flags | ${bit}` : Prisma.sql`flags & ~(${bit}::int)`}
+      FROM prior
+      WHERE id = ${id}
+      RETURNING "modelId", flags, "priorFlags"
+    ), audit AS (
+      INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details)
+      SELECT ${userId}::int, 'modelVersion', 'setWeightsLocked', ${id}::int,
+        jsonb_build_object('from', ("priorFlags" & ${bit}::int) <> 0, 'to', (flags & ${bit}::int) <> 0)
+      FROM updated
+    )
+    SELECT "modelId", flags FROM updated
+  `);
+  if (!updated) throw throwNotFoundError(`No model version with id ${id}`);
+  // The locked key set first: the flag is committed, and a failing version-cache bust must not leave
+  // the old set in use.
+  await bustWeightsLockedStorageKeys();
+  await bustMvCache(id, updated.modelId);
+  return { id, weightsLocked: isWeightsLocked(updated.flags) };
+}
+
 export async function setAdditionalResourceFeeWaived({
   id,
   waived,
@@ -1483,12 +1552,18 @@ export async function getResourceData(
     generation = false,
     withPreview = false,
     browsingLevel,
+    site,
     acceptBoostRequired = false,
   }: {
     user?: { id?: number; isModerator?: boolean; tier?: string };
     generation?: boolean;
     withPreview?: boolean;
     browsingLevel?: number;
+    /**
+     * The host a viewer reads these names on. Without it the stored names are kept: the submit
+     * paths name resources in what they store, not to a viewer.
+     */
+    site?: ModelFaceSite;
     /** See `coverageAudience`. Each admitted-by-boost resource comes back `boostRequired`. */
     acceptBoostRequired?: boolean;
   } = {}
@@ -1500,7 +1575,7 @@ export async function getResourceData(
 
   const { next, member, boostAdmits } = await coverageAudience(user, { acceptBoostRequired });
 
-  const showSfwFace = showsSfwFace(browsingLevel);
+  let servedNames: ServedModelNames | undefined;
 
   // Spans localize the gen-path park: getResourceData does these as SEQUENTIAL
   // awaits, so wrapping each shows which prelim lookup dominates.
@@ -1559,8 +1634,11 @@ export async function getResourceData(
     // handed us — and on the cache's fail-open path one origin lookup is single-flighted and its
     // record shared by every caller that joined that window. `canGenerate` is a PER-USER decision,
     // so mutating in place applies this user's gate outcome to a concurrent user's payload.
-    const { userFlags: ownerFlags, ...ownerModel } = item.model;
-    const ownerlessModel = resolveModelFace(ownerModel, showSfwFace);
+    const { userFlags: ownerFlags, sfwName: _sfwName, ...ownerModel } = item.model;
+    const ownerlessModel = {
+      ...ownerModel,
+      name: servedNames?.models.get(ownerModel.id) ?? ownerModel.name,
+    };
     let model = ownerlessModel;
     if (!canGenerate) {
       const { sfwOnly: _sfwOnly, minor: _minor, ...rest } = ownerlessModel;
@@ -1569,6 +1647,11 @@ export async function getResourceData(
 
     return {
       ...item,
+      name: servedNames
+        ? servedVersionName(servedNames, ownerModel.id, item.id, item.name)
+        : item.name,
+      // A neutral model's trigger words are not served, as `neutralVersionText` drops them.
+      ...(servedNames?.neutral.has(ownerModel.id) ? { trainedWords: [] } : {}),
       model,
       // Merged in after the cache read (see mergePaidAccess) from PaidAccess — NOT stored in the 1h
       // resourceDataCache, whose TTL would serve stale gating terms after a config change.
@@ -1728,7 +1811,14 @@ export async function getResourceData(
   const resources = await withSpan('gen:getResourceData:fetch', () =>
     resourceDataCache
       .fetch(uniqueIds)
-      .then((cachedResources) => {
+      .then(async (cachedResources) => {
+        // The cache is per version, so a model's served face is looked up here rather than stored in it.
+        if (site)
+          servedNames = await getServedModelNames(
+            cachedResources.map((r) => r.model.id),
+            site,
+            showsSfwFace(browsingLevel)
+          );
         const resourceById = new Map(cachedResources.map((r) => [r.id, r]));
         return args
           .map((arg) => {
@@ -2000,10 +2090,12 @@ export async function resolveImageMeta({
   input,
   user,
   browsingLevel,
+  site,
 }: {
   input: ResolveImageMetaInput;
   user?: SessionUser;
   browsingLevel?: number;
+  site: ModelFaceSite;
 }): Promise<{ resources: GenerationResourceValue[]; params: Record<string, unknown> }> {
   const metadata = input.metadata;
   const resourceInput = extractResourceInputFromMeta(metadata);
@@ -2085,7 +2177,7 @@ export async function resolveImageMeta({
   if (resolved.size > 0) {
     const versionIds = [...resolved.keys()];
     allResources = (
-      await getResourceData(versionIds, { user, withPreview: true, browsingLevel })
+      await getResourceData(versionIds, { user, withPreview: true, browsingLevel, site })
     ).map((resource) => {
       const candidate = resolved.get(resource.id);
       return asResourceValue(

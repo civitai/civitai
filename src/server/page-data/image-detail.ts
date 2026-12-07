@@ -6,6 +6,8 @@ import {
 } from '~/components/Image/image-query-params';
 import { STORYLINE_CHAPTER_PARAM } from '~/components/Storyline/storyline-mode.utils';
 import type { getServerProxySSGHelpers } from '~/server/utils/server-side-helpers';
+import type { SsrPrefetchRequest } from '~/server/trpc/feed-go-ssr-prefetch';
+import { prefetchHiddenPreferencesForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
 import type { Session } from '~/types/session';
 import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
 import { isNumber } from '~/utils/type-guards';
@@ -13,7 +15,8 @@ import { isNumber } from '~/utils/type-guards';
 type Ssg = Awaited<ReturnType<typeof getServerProxySSGHelpers>>;
 
 type ImageDetailResolverArgs = {
-  ctx: { params?: ParsedUrlQuery };
+  /** `req`: the page request (the hidden-preferences prefetch via feed-go reads its headers). */
+  ctx: { params?: ParsedUrlQuery; req: SsrPrefetchRequest };
   ssg?: Ssg;
   session?: Session | null;
   /**
@@ -22,7 +25,7 @@ type ImageDetailResolverArgs = {
    */
   deferred?: boolean;
   /** The request's evaluated flags: `generationDataRequiresLogin` skips the generation data. */
-  features?: { generationDataRequiresLogin?: boolean } | null;
+  features?: { generationDataRequiresLogin?: boolean; hiddenPrefsCompact?: boolean } | null;
 };
 
 /** The page's image id, or `null` when the URL's is not a number (the page is then a 404). */
@@ -93,16 +96,14 @@ export function startImageDetailPageData({
   if (id === null) return { notFound: true };
 
   const image = readImageDetailImage({ id, ssg });
-  // With `generationDataRequiresLogin` on, a signed-out viewer is refused the generation data and
-  // reads only its public part (tools, techniques, external source, remix sources), so that is what
-  // is prefetched for them: the cards that read it render on the server as they do today.
+  // Must match the query the page reads for this viewer.
   const generationData = deferred
     ? undefined
     : generationDataSignInRequired({ signedIn: !!session?.user, features })
     ? ssg?.image.getPublicProcessData.prefetch({ id })
     : ssg?.image.getGenerationData.prefetch({ id });
   const forcedBrowsingLevel = readImageDetailForcedBrowsingLevel({ id, ssg, session });
-  const hidden = ssg?.hiddenPreferences.getHidden.prefetch();
+  const hidden = prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features });
 
   const mainImage = Promise.all([image, forcedBrowsingLevel]).then(
     ([image, forcedBrowsingLevel]) => ({ image, forcedBrowsingLevel })

@@ -1,8 +1,10 @@
+import { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RESOLUTION_NOTE_MAX_LENGTH } from '@civitai/shared/resolution-reasons';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { liveRevertClaimPredicate } from '~/server/services/minor-revert-claim';
 import type * as MinorHash from '~/server/services/minor-hash.service';
 import type * as ModelService from '~/server/services/model.service';
 import type * as PoiMinor from '~/server/services/text-scan/actions/model-poi-minor';
@@ -126,6 +128,7 @@ describe('minorFlag.rule', () => {
       reason: 'detection-correct',
       note: 'clear',
       expectTextHash: 'h-1',
+      andWhere: expect.objectContaining({ sql: Prisma.sql`NOT ${liveRevertClaimPredicate}`.sql }),
     });
     expect(m.confirm).toHaveBeenCalledWith({
       modelId: 42,
@@ -149,6 +152,7 @@ describe('minorFlag.rule', () => {
       note: undefined,
       expectTextHash: 'h-1',
     });
+    expect(m.stamp.mock.calls[0][0].andWhere).toBeUndefined();
   });
 
   it('lifts a minor flag that has an auto-flag snapshot by reverting it', async () => {

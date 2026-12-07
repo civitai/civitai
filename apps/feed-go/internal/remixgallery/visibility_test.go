@@ -192,3 +192,39 @@ func TestProductMetadataOverflow(t *testing.T) {
 		t.Errorf("control: 5000 refused")
 	}
 }
+
+// The input getRemixGalleryVisibilitySchema accepts: `authed`, the key the site's tRPC client adds to a
+// signed-in browser's input (authedCacheBypassLink), is stripped by the schema whatever its value, so it
+// is ignored; any other key outside the schema is still handed back.
+func TestParseVisibilityInputKeys(t *testing.T) {
+	lvl := func(n int) *int { return &n }
+	cases := []struct {
+		in     string
+		reason string
+		id     int
+		level  *int
+	}{
+		{`{"imageId":7}`, "", 7, nil},
+		{`{"imageId":8,"browsingLevel":31}`, "", 8, lvl(31)},
+		{`{"imageId":9,"authed":true}`, "", 9, nil},
+		{`{"imageId":11,"browsingLevel":3,"authed":false}`, "", 11, lvl(3)},
+		{`{"authed":true}`, "input-invalid", 0, nil},
+		{`{"imageId":7,"limit":2}`, "input-unknown-key", 0, nil},
+		{`{"imageId":7,"authed":true,"limit":2}`, "input-unknown-key", 0, nil},
+		{`{"imageId":7,"direction":"forward"}`, "input-unknown-key", 0, nil},
+		{`{"imageId":7,"Authed":true}`, "input-unknown-key", 0, nil},
+	}
+	for _, c := range cases {
+		in, err := ParseVisibilityInput(rawInput(t, c.in))
+		if got := fallback.Reason(err); got != c.reason {
+			t.Errorf("%s: reason %q (%v), want %q", c.in, got, err, c.reason)
+			continue
+		}
+		if c.reason != "" {
+			continue
+		}
+		if in.ImageID != c.id || (in.Level == nil) != (c.level == nil) || (c.level != nil && *in.Level != *c.level) {
+			t.Errorf("%s: %+v, want id %d level %v", c.in, in, c.id, c.level)
+		}
+	}
+}

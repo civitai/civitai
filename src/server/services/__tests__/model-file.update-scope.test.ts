@@ -4,6 +4,7 @@ import type * as CacheHelpers from '~/server/utils/cache-helpers';
 import type * as StorageResolver from '~/utils/storage-resolver';
 import type * as TrainingDataRestricted from '~/server/services/training-data-restricted.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 
 /**
@@ -67,6 +68,9 @@ vi.mock('~/server/services/training-data-restricted.service', async (importOrigi
 }));
 beforeEach(() => {
   mockVersionHasStudioDataset.mockImplementation(async () => false);
+  // No version is weights-locked unless a test says so.
+  installFakeCacheRedis();
+  dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
 });
 
 import { createFile, updateFile } from '~/server/services/model-file.service';
@@ -176,13 +180,17 @@ const writtenData = () =>
     .data;
 const createdData = () =>
   (tx.modelFile.create.mock.calls.at(-1)?.[0] as { data: Record<string, unknown> }).data;
-/** The old record's DELETE: its id, url and the owner it is scoped to (none for a moderator). */
-const fileDelete = () => {
-  const call = tx.$executeRaw.mock.calls.find((c) => sqlOf(c).includes('DELETE FROM "ModelFile"'));
-  if (!call) return undefined;
-  const [, id, url, scope] = call as [unknown, number, string, { values: unknown[] }];
-  return { id, url, owner: scope.values[0] };
+/** The old record's write: its id, url and the owner it is scoped to (none for a moderator). */
+const oldFileWrite = (statement: string) => {
+  const sql = tx.$executeRaw.mock.calls
+    .map((c) => Prisma.sql(c[0] as TemplateStringsArray, ...(c.slice(1) as never[])))
+    .find((q) => q.text.includes(statement));
+  if (!sql) return undefined;
+  const [id, url, owner] = sql.values;
+  return { id, url, owner };
 };
+const fileDelete = () => oldFileWrite('DELETE FROM "ModelFile"');
+const fileKept = () => oldFileWrite('SET "deletedAt" = now()');
 const repointCalls = () =>
   tx.$queryRaw.mock.calls.filter((call) => sqlOf(call).includes('UPDATE "RecommendedResource"'));
 
@@ -230,7 +238,7 @@ describe('updateFile', () => {
     await updateFile({ id: 1, overrideName: 'x', userId: 7 });
     expect(dbMock.dbWrite.modelFile.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 1, modelVersion: { model: { userId: 7 } } },
+        where: { id: 1, deletedAt: null, modelVersion: { model: { userId: 7 } } },
       })
     );
 
@@ -279,7 +287,8 @@ describe('the Training Studio dataset marker on an edit', () => {
  * Decision (2026-10-18): a new upload behind an existing file is a new file record. The old row is
  * deleted (its hashes go with it) and a fresh, unscanned row takes its place, so nothing recorded
  * about the old object describes the new one. To whoever is about to "simplify" this back into an
- * in-place url update: the new id is the point; do not reuse the old row.
+ * in-place url update: the new id is the point; do not reuse the old row. An owner's Training Data
+ * is the exception to the delete: the old row is kept for moderators with `deletedAt` set.
  */
 describe('a new upload creates a new file record', () => {
   it('deletes the old record and creates an unscanned one with the new id', async () => {
@@ -338,6 +347,26 @@ describe('a new upload creates a new file record', () => {
       visibility: 'Public',
       metadata: { fp: 'fp16', selectedEpochUrl: 'https://orch.test/epoch-4' },
     });
+  });
+
+  it("keeps an owner's old dataset as a removed file, leaving its bytes", async () => {
+    withFile({ type: 'Training Data' });
+
+    await updateFile({ id: 1, url: NEW_URL, userId: 7 });
+
+    expect(fileDelete()).toBeUndefined();
+    expect(fileKept()).toEqual({ id: 1, url: OLD_URL, owner: 7 });
+    expect(tx.modelFile.create).toHaveBeenCalled();
+    expect(mockDeleteObject).not.toHaveBeenCalled();
+  });
+
+  it('deletes the old dataset when a moderator uploads a new one', async () => {
+    withFile({ type: 'Training Data' });
+
+    await updateFile({ id: 1, url: NEW_URL, userId: 99, isModerator: true });
+
+    expect(fileKept()).toBeUndefined();
+    expect(fileDelete()).toEqual({ id: 1, url: OLD_URL, owner: undefined });
   });
 
   it('scopes the delete to the caller unless they are a moderator', async () => {
@@ -564,7 +593,7 @@ describe('training data once training has started', () => {
 
     const lock = tx.$queryRaw.mock.calls.find((call) => sqlOf(call).includes('FOR UPDATE'));
     expect(lock && sqlOf(lock)).toBe(
-      'SELECT status, "trainingStatus" FROM "ModelVersion" WHERE id = ?::int FOR UPDATE'
+      'SELECT status, "trainingStatus", flags FROM "ModelVersion" WHERE id = ?::int FOR UPDATE'
     );
     expect(lock?.slice(1)).toEqual([10]);
     expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
@@ -648,10 +677,23 @@ describe('a file type change to or from training data on a trained version', () 
     expect(dbMock.dbWrite.modelFile.updateMany).not.toHaveBeenCalled();
   });
 
-  it("lets an uploaded model's owner relabel scanned training data, which the model-file scan then takes", async () => {
+  // Decision (docs/features/lora-training.md, the owner-delete paragraph): only a moderator changes
+  // training data to another type, since an owner's relabel would turn the kept delete into a hard one.
+  it("refuses an uploaded model's owner relabelling training data, writing nothing", async () => {
     withFile({ type: 'Training Data', uploadType: 'Created', trainingStatus: null });
 
-    await expect(updateFile({ id: 1, type: 'Other', userId: 7 })).resolves.toMatchObject({ id: 1 });
+    await expect(updateFile({ id: 1, type: 'Other', userId: 7 })).rejects.toThrow(
+      "Training data can't be changed to another type. Delete it and upload the file again instead."
+    );
+    expect(dbMock.dbWrite.modelFile.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("lets a moderator relabel an uploaded model's scanned training data, which the model-file scan then takes", async () => {
+    withFile({ type: 'Training Data', uploadType: 'Created', trainingStatus: null });
+
+    await expect(
+      updateFile({ id: 1, type: 'Other', userId: 7, isModerator: true })
+    ).resolves.toMatchObject({ id: 1 });
     // Training Data had only a virus scan; as another type it needs the full one.
     expect(dbMock.dbWrite.modelFile.updateMany.mock.calls[0][0].data).toMatchObject({
       type: 'Other',
@@ -679,7 +721,9 @@ describe('a file type change to or from training data on a trained version', () 
       where: { virusScanResult?: string };
     }) => ({ count: where.virusScanResult === 'Success' ? 0 : 1 })) as never);
 
-    await expect(updateFile({ id: 1, type: 'Other', userId: 7 })).rejects.toThrow(
+    await expect(
+      updateFile({ id: 1, type: 'Other', userId: 7, isModerator: true })
+    ).rejects.toThrow(
       "Training data can't be changed to another type until its security scan completes."
     );
   });
@@ -741,7 +785,9 @@ describe('a file type change to or from training data on a trained version', () 
         virusScanResult,
       });
 
-      await expect(updateFile({ id: 1, type: 'Other', userId: 7 })).rejects.toThrow(
+      await expect(
+        updateFile({ id: 1, type: 'Other', userId: 7, isModerator: true })
+      ).rejects.toThrow(
         "Training data can't be changed to another type until its security scan completes."
       );
       expect(dbMock.dbWrite.modelFile.updateMany).not.toHaveBeenCalled();

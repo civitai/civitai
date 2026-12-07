@@ -12,6 +12,7 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
 }));
 
 const {
+  agreedVerdict,
   checkEntry,
   pickStartingImageJudges,
   runCrucibleStartingImageReview,
@@ -84,19 +85,47 @@ const MISS = { verdict: 'does_not_qualify', matched: null };
 const EDITS_S2 = { verdict: 'qualifies', matched: 'S2' };
 /** A check whose deciding judge replies `reply`, read by the real parser. */
 const answer = (reply: Record<string, unknown>) =>
-  vi.fn(async (_entry: unknown, images: { id: number }[]) => ({
+  vi.fn(async (_entry: unknown, images: { id: number }[]) => {
+    const verdict = startingImageVerdict(
+      reply,
+      images.map((i) => i.id)
+    );
+    return {
+      decision: {
+        model: 'test-judge',
+        verdict,
+        reason: 'looks like it',
+        promptTokens: 300,
+        completionTokens: 20,
+        buzzCost: 2,
+      },
+      recorded: [],
+      verdict,
+    };
+  });
+/** A check whose two judges disagree: the first passes the entry, the second fails it. */
+const disputed = () =>
+  vi.fn(async () => ({
     decision: {
-      model: 'test-judge',
-      verdict: startingImageVerdict(
-        reply,
-        images.map((i) => i.id)
-      ),
-      reason: 'looks like it',
+      model: 'luna',
+      verdict: { verdict: 'pass' as const, matchedImageId: 41022 },
+      reason: 'same cat, new hat',
       promptTokens: 300,
       completionTokens: 20,
       buzzCost: 2,
     },
-    recorded: [],
+    recorded: [
+      {
+        model: 'qwen',
+        verdict: { verdict: 'fail' as const },
+        reason: 'no starting image in it',
+        promptTokens: 300,
+        completionTokens: 20,
+        buzzCost: 1,
+      },
+    ],
+    verdict: { verdict: 'disputed' as const },
+    agree: 'both' as const,
   }));
 
 const written = () => dbMock.dbWrite.crucibleEntry.updateMany.mock.calls.map(([args]) => args.data);
@@ -184,6 +213,27 @@ describe('which starting images count', () => {
   });
 });
 
+describe('agreedVerdict', () => {
+  const PASS = { verdict: 'pass', matchedImageId: 41022 } as const;
+  const PASS_OTHER = { verdict: 'pass', matchedImageId: 41077 } as const;
+  const FAIL = { verdict: 'fail' } as const;
+  const UNSCORED = { verdict: 'unscored' } as const;
+
+  it.each([
+    ['both pass, naming the deciding judge’s match', PASS, [PASS_OTHER], PASS],
+    ['both fail', FAIL, [FAIL], FAIL],
+    ['a pass against a fail', PASS, [FAIL], { verdict: 'disputed' }],
+    ['a fail against a pass', FAIL, [PASS], { verdict: 'disputed' }],
+    ['a lone judge passes', PASS, [], PASS],
+    ['a lone judge fails, which alone never removes', FAIL, [], { verdict: 'disputed' }],
+    ['the deciding judge is unscored', UNSCORED, [FAIL], UNSCORED],
+    ['the other judge is unscored', FAIL, [UNSCORED], UNSCORED],
+    ['the other judge errored', FAIL, [undefined], UNSCORED],
+  ] as const)('%s', (_case, decision, others, expected) => {
+    expect(agreedVerdict(decision, [...others])).toEqual(expected);
+  });
+});
+
 describe('runCrucibleStartingImageReview', () => {
   it('does nothing while its flag is off, so entries wait', async () => {
     isFlipt.mockResolvedValue(false);
@@ -228,6 +278,52 @@ describe('runCrucibleStartingImageReview', () => {
     await runCrucibleStartingImageReview({ check: answer(MISS), remove, report: vi.fn() });
     expect(remove).toHaveBeenCalledWith({ entryId: 1, reasonText: STARTING_IMAGE_REMOVAL_REASON });
     expect(order).toEqual(['remove', 'write']);
+  });
+
+  it.each(['shadow', 'flag', 'enforce'])(
+    'never removes an entry its judges dispute (%s)',
+    async (mode) => {
+      setUp({ mode });
+      const remove = vi.fn();
+      const report = vi.fn();
+      const result = await runCrucibleStartingImageReview({ check: disputed(), remove, report });
+      expect(remove).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ disputed: 1, removed: 0 });
+      expect(written()).toEqual([
+        expect.objectContaining({
+          referenceVerdict: 'disputed',
+          referenceDetail: expect.objectContaining({ agree: 'both', deciderVerdict: 'pass' }),
+        }),
+      ]);
+      expect(report).toHaveBeenCalledTimes(mode === 'shadow' ? 0 : 1);
+    }
+  );
+
+  it("reports a disputed entry with each judge's verdict, match and reason", async () => {
+    setUp({ mode: 'enforce' });
+    const report = vi.fn();
+    await runCrucibleStartingImageReview({ check: disputed(), remove: vi.fn(), report });
+    const details = JSON.stringify(report.mock.calls[0][0]);
+    expect(details).toContain('judges disagree');
+    expect(details).toContain('edits starting image 41022');
+    expect(details).toContain('same cat, new hat');
+    expect(details).toContain('no starting image in it');
+  });
+
+  it("says so when a lone judge's fail is what disputes an entry", async () => {
+    setUp({ mode: 'flag' });
+    const report = vi.fn();
+    const both = await disputed()();
+    const check = vi.fn(async () => ({
+      ...both,
+      decision: { ...both.decision, verdict: { verdict: 'fail' as const } },
+      recorded: [],
+      agree: 'single-judge' as const,
+    }));
+    await runCrucibleStartingImageReview({ check, remove: vi.fn(), report });
+    expect(JSON.stringify(report.mock.calls[0][0])).toContain(
+      'one judge failed it, and one judge alone cannot remove it'
+    );
   });
 
   it('records which starting image a passing entry edits', async () => {
@@ -404,6 +500,23 @@ describe('checkEntry', () => {
     expect(result.recorded).toEqual([
       expect.objectContaining({ model: QWEN, verdict: { verdict: 'fail' } }),
     ]);
+    // Without the agreeing preset, a judge recorded against the decision never disputes it.
+    expect(result.verdict).toEqual({ verdict: 'pass', matchedImageId: 41077 });
+    expect(result.agree).toBeUndefined();
+  });
+
+  it('without an agreeing preset, fails an entry its lone judge fails', async () => {
+    getFliptVariant.mockResolvedValue('qwen');
+    const { complete } = completion({ [QWEN]: () => MISS });
+
+    const result = await checkEntry(
+      pendingEntry(),
+      [image(41022), image(41077)],
+      complete as never
+    );
+
+    expect(result.verdict).toEqual({ verdict: 'fail' });
+    expect(result.agree).toBeUndefined();
   });
 
   it('keeps the decision when a recording judge fails, noting its error', async () => {
@@ -417,6 +530,7 @@ describe('checkEntry', () => {
     );
 
     expect(result.decision.verdict.verdict).toBe('pass');
+    expect(result.verdict.verdict).toBe('pass');
     expect(result.recorded).toEqual([{ model: QWEN, error: `no reply for ${QWEN}` }]);
   });
 
@@ -439,6 +553,67 @@ describe('checkEntry', () => {
     expect(result.decision.verdict).toEqual({ verdict: 'pass', matchedImageId: 2 });
     expect(result.decision.promptTokens).toBe(200);
   });
+
+  it('under the agreeing preset, disputes an entry its judges disagree on', async () => {
+    getFliptVariant.mockResolvedValue('luna+qwen-agree');
+    const { complete, calls } = completion({ [LUNA]: () => EDITS_S2, [QWEN]: () => MISS });
+
+    const result = await checkEntry(
+      pendingEntry(),
+      [image(41022), image(41077)],
+      complete as never
+    );
+
+    expect(calls.map((c) => c.model).sort()).toEqual([LUNA, QWEN].sort());
+    expect(result).toMatchObject({ verdict: { verdict: 'disputed' }, agree: 'both' });
+    expect(result.decision.verdict).toEqual({ verdict: 'pass', matchedImageId: 41077 });
+  });
+
+  it('under the agreeing preset, fails an entry both judges fail', async () => {
+    getFliptVariant.mockResolvedValue('luna+qwen-agree');
+    const { complete } = completion({ [LUNA]: () => MISS, [QWEN]: () => MISS });
+
+    const result = await checkEntry(
+      pendingEntry(),
+      [image(41022), image(41077)],
+      complete as never
+    );
+
+    expect(result.verdict).toEqual({ verdict: 'fail' });
+  });
+
+  it('under the agreeing preset, retries when the second judge errors', async () => {
+    getFliptVariant.mockResolvedValue('luna+qwen-agree');
+    const { complete } = completion({ [LUNA]: () => MISS });
+
+    const result = await checkEntry(
+      pendingEntry(),
+      [image(41022), image(41077)],
+      complete as never
+    );
+
+    expect(result.verdict).toEqual({ verdict: 'unscored' });
+  });
+
+  it.each([
+    ['passes', EDITS_S2, { verdict: 'pass', matchedImageId: 41077 }],
+    ['disputes, never fails,', MISS, { verdict: 'disputed' }],
+  ])(
+    'under the agreeing preset, %s an R entry only the self-hosted judge may see',
+    async (_case, reply, expected) => {
+      getFliptVariant.mockResolvedValue('luna+qwen-agree');
+      const { complete, calls } = completion({ [QWEN]: () => reply });
+
+      const result = await checkEntry(
+        pendingEntry(R),
+        [image(41022), image(41077)],
+        complete as never
+      );
+
+      expect(calls.map((c) => c.model)).toEqual([QWEN]);
+      expect(result).toMatchObject({ verdict: expected, agree: 'single-judge' });
+    }
+  );
 
   it('per image, keeps one unreadable answer from turning a miss into a fail', async () => {
     getFliptVariant.mockResolvedValue('qwen-per-image');

@@ -37,7 +37,7 @@ import { NoContent } from '~/components/NoContent/NoContent';
 import type { ImageFeedSearchSort } from '~/components/Image/Infinite/image-feed-search';
 import {
   parseExcludeOwn,
-  parseModelVersionIds,
+  searchModelVersionIds,
   parsePrefer,
   toSemanticImageSearchInput,
 } from '~/components/Image/Infinite/image-feed-search';
@@ -218,11 +218,12 @@ function ImagesFeed({
   const preferTagId =
     features.moreLikeThisSteer && similarTo ? parsePrefer(routeQuery.prefer) : undefined;
   const rawModelVersionIds = features.imageSearchResources ? routeQuery.modelVersionIds : undefined;
+  const feedVersionId = features.imageSearchResources ? filters.modelVersionId : undefined;
   const modelVersionIds = useMemo(
-    () => (rawModelVersionIds ? parseModelVersionIds(rawModelVersionIds) : undefined),
+    () => searchModelVersionIds(rawModelVersionIds, feedVersionId),
     // The raw param re-renders as a new array; its content decides.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [String(rawModelVersionIds ?? '')]
+    [String(rawModelVersionIds ?? ''), feedVersionId]
   );
   const { asTyped } = useSearchAsTyped(searchQuery);
   const searchInput = useMemo(

@@ -101,11 +101,17 @@ export type FeedGoForwardRestRoute = keyof typeof FEED_GO_FORWARD_REST_ROUTES;
  * (apps/feed-go/internal/auth/bearer.go): `v1-models-id`'s Node handler reads only the header, and its
  * Go `DetailCredential` reads no query, so converting there would turn a token Node ignores into a Go
  * fallback (its deleted Node handler, too, read none: the Go route answers a `?token=` request as any
- * caller's while FEED_GO_V1_BEARER_AUTH is on, which must stay on). Empty until a route's PR checks
- * both.
+ * caller's while FEED_GO_V1_BEARER_AUTH is on, which must stay on).
+ *
+ * - `site-search`: its route is `MixedAuthEndpoint`, whose session read (getApiAuthSession →
+ *   getServerAuthSession → readRequestBearerToken) takes `?token=` when there is no Authorization
+ *   header and it is not the webhook token; the Go route resolves an Authorization header through
+ *   `bearerToken` / `resolveBearer` with FEED_GO_SEARCH_SERVE_CREDENTIAL (sitesearch_credential.go),
+ *   and hands a `?token=` alone back (`bearer-query-token`).
  */
-export const FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES: ReadonlySet<FeedGoForwardRestRoute> =
-  new Set();
+export const FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES: ReadonlySet<FeedGoForwardRestRoute> = new Set(
+  ['site-search']
+);
 
 export type FeedGoForwardRoute = FeedGoForwardProcedure | FeedGoForwardRestRoute;
 

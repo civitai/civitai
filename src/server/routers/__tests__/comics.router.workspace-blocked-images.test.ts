@@ -57,7 +57,10 @@ const panels = (blockedFor: string | null) => [
 ];
 const cleanPanel = { id: 8, imageUrl: 'clean-key', image: cleanImage };
 const withheldPanel = { id: 7, imageUrl: null, image: null };
-/** A block withholds the media and leaves the image row, so the owner still sees why. */
+/**
+ * A block withholds the media and leaves the image row. The reason reaches the owner only when it
+ * is one they can act on (`ownerVisibleBlockedFor`); every other reason is moderator-only.
+ */
 const blockedPanel = (blockedFor: string | null) => ({
   id: 7,
   imageUrl: null,
@@ -164,23 +167,65 @@ describe.each([null, BlockedReason.AiNotVerified])(
 );
 
 describe.each([BlockedReason.Moderated, BlockedReason.CSAM, BlockedReason.TOS, 'zzz'])(
-  'a block refuses the panel to its uploader too (blockedFor %s)',
+  'a block refuses the panel to its uploader too, without its reason (blockedFor %s)',
   (blockedFor) => {
     it('in getChapter', async () => {
-      expect(await chapterPanels(UPLOADER, blockedFor)).toEqual([
-        blockedPanel(blockedFor),
-        cleanPanel,
-      ]);
+      expect(await chapterPanels(UPLOADER, blockedFor)).toEqual([blockedPanel(null), cleanPanel]);
     });
 
     it('in getProjectForReader', async () => {
-      expect(await readerPanels(UPLOADER, blockedFor)).toEqual([
-        blockedPanel(blockedFor),
-        cleanPanel,
-      ]);
+      expect(await readerPanels(UPLOADER, blockedFor)).toEqual([blockedPanel(null), cleanPanel]);
     });
   }
 );
+
+describe('getChapter decides a panel on its image row as read, not the viewer view of it', () => {
+  // Scanned with a reason the owner may not see: the viewer view reads as unblocked.
+  const blockedScanned = { ...blockedImage(BlockedReason.TOS), nsfwLevel: NsfwLevel.PG };
+  const sourceOf = async (viewer: typeof MODERATOR, image: object = blockedScanned) => {
+    dbMock.dbWrite.comicProject.findUnique.mockResolvedValue({ id: 3, userId: OWNER } as never);
+    dbMock.dbWrite.comicChapter.findUnique.mockResolvedValue({
+      projectId: 3,
+      position: 0,
+      panels: [
+        {
+          id: 7,
+          imageUrl: 'panel-key',
+          image: { ...image },
+          metadata: { sourceImageUrl: 'source-key' },
+        },
+      ],
+    } as never);
+    dbMock.dbWrite.image.findMany.mockResolvedValue([
+      { url: 'source-key', ...cleanImage },
+    ] as never);
+    const { panels: returned } = await callerFor(viewer).getChapter({
+      projectId: 3,
+      chapterPosition: 0,
+    });
+    return returned[0].metadata;
+  };
+
+  it('gives the uploader no source image of a panel the block refuses them', async () => {
+    expect(await sourceOf(UPLOADER)).toEqual({ hasSourceImage: true });
+  });
+
+  it('gives a moderator the source image (control)', async () => {
+    expect(await sourceOf(MODERATOR)).toEqual({
+      hasSourceImage: true,
+      sourceImageUrl: 'source-key',
+    });
+  });
+
+  // Deliberate: the reader is not where moderators review Blocked-rated media, and on this path
+  // failing closed is the requirement. Do not restore the source image for moderators here
+  // without that review moving into the reader.
+  it('gives a moderator no source image of a panel rated Blocked (fail-closed by decision)', async () => {
+    expect(await sourceOf(MODERATOR, { ...cleanImage, nsfwLevel: NsfwLevel.Blocked })).toEqual({
+      hasSourceImage: true,
+    });
+  });
+});
 
 describe('a moderator keeps the media of a blocked image not rated Blocked', () => {
   const blockedPg = { ...blockedImage(BlockedReason.Moderated), nsfwLevel: NsfwLevel.PG };
@@ -207,7 +252,7 @@ describe('a moderator keeps the media of a blocked image not rated Blocked', () 
       cleanPanel,
     ]);
     expect(await chapter(UPLOADER)).toEqual([
-      { id: 7, imageUrl: null, image: blockedPg },
+      { id: 7, imageUrl: null, image: { ...blockedPg, blockedFor: null } },
       cleanPanel,
     ]);
   });

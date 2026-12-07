@@ -103,7 +103,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   if (!tokenOk) {
     // The preview gate applies to the session path only: a service token carries no user.
     if (await refusePreviewApiRequest(req, res)) return;
-    const session = await getApiAuthSession({ req, res }, { whenBanned: 'refuse' });
+    // `defer`: the moderator flag as the credential's user holds it, so a moderator's scoped key gets
+    // the full-session 403 below rather than a 401. Only a full credential gets past it.
+    const session = await getApiAuthSession({ req, res }, { whenBanned: 'refuse', scope: 'defer' });
     if (session === false) return;
     if (!session?.user?.isModerator) {
       return res

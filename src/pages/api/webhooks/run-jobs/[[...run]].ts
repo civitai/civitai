@@ -6,6 +6,7 @@ import { addOnDemandRunStrategiesJob } from '~/server/jobs/add-on-demand-run-str
 import { announcementDismissalCleanupJob } from '~/server/jobs/announcement-dismissal-cleanup';
 import { fillModelFileTensorSummaryJob } from '~/server/jobs/fill-model-file-tensor-summary';
 import { voidOrphanedAppealsJob } from '~/server/jobs/void-orphaned-appeals';
+import { reviewVectorPurgeJob } from '~/server/jobs/review-vector-purge';
 import {
   appealDecisionRecordsJob,
   appealTrainingCopyJob,
@@ -119,6 +120,7 @@ import { treeFarmBoardsJob } from '~/server/jobs/tree-farm-boards';
 import { handleAuctions } from '~/server/jobs/handle-auctions';
 // import { refreshImageGenerationCoverage } from '~/server/jobs/refresh-image-generation-coverage';
 import { cdnAccessReconcile, cdnAccessSync } from '~/server/jobs/cdn-access-sync';
+import { siteStatusPoll } from '~/server/jobs/site-status-poll';
 import {
   featurePagesMirror,
   featurePagesReconcile,
@@ -180,6 +182,10 @@ import { resetToDraftWithoutRequirements } from '~/server/jobs/reset-to-draft-wi
 import { resourceGenerationAvailability } from '~/server/jobs/resource-generation-availability';
 import { minorHashSweep } from '~/server/jobs/minor-hash-sweep';
 import { csamBlocklistSelfHeal } from '~/server/jobs/csam-blocklist-self-heal';
+import {
+  csamReportListingDiffHeartbeatJob,
+  csamReportListingDiffJob,
+} from '~/server/jobs/csam-report-listing-diff';
 import { poiHashSweep } from '~/server/jobs/poi-hash-sweep';
 import { retroactiveHashBlocking } from '~/server/jobs/retroactive-hash-blocking';
 import { scanFilesFallbackJob } from '~/server/jobs/scan-files';
@@ -262,6 +268,7 @@ export const jobs: Job[] = [
   removeBlockedImages,
   cdnAccessSync,
   cdnAccessReconcile,
+  siteStatusPoll,
   featurePagesMirror,
   featurePagesSweep,
   featurePagesReconcile,
@@ -392,6 +399,8 @@ export const jobs: Job[] = [
   minorHashSweep,
   poiHashSweep,
   csamBlocklistSelfHeal,
+  csamReportListingDiffJob,
+  csamReportListingDiffHeartbeatJob,
   ...creatorProgramJobs,
   handleAuctions,
   refreshAuctionCache,
@@ -432,6 +441,7 @@ export const jobs: Job[] = [
   announcementDismissalCleanupJob,
   fillModelFileTensorSummaryJob,
   voidOrphanedAppealsJob,
+  reviewVectorPurgeJob,
   appealDecisionRecordsJob,
   appealTrainingCopyJob,
   scanLabelCopyJob,

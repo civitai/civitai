@@ -31,6 +31,7 @@ import {
   type FeedGoShadowConfig,
 } from '~/server/trpc/feed-go-shadow';
 import { pickSessionCookies } from '~/server/utils/session-cookies';
+import { FEED_GO_SHADOW_ENDPOINTS } from '~/server/prom/feed-go-shadow.metrics';
 
 const URL_ = 'http://feed-go.test:9090/internal/shadow/image.getImagesAsPostsInfinite';
 const V1_URL = 'http://feed-go.test:9090/internal/shadow/api/v1/images';
@@ -195,7 +196,6 @@ describe('readFeedGoShadowConfig', () => {
       modelAssociatedUrl:
         'http://feed-go.internal.test:9090/internal/shadow/model.getAssociatedResourcesCardData',
       v1ModelsUrl: 'http://feed-go.internal.test:9090/internal/shadow/api/v1/models',
-      siteSearchUrl: 'http://feed-go.internal.test:9090/internal/shadow/api/search',
       rate: 0.25,
       timeoutMs: 750,
       maxInFlight: 3,
@@ -1982,122 +1982,38 @@ describe('createFeedGoShadow — REST response headers', () => {
   });
 });
 
-describe('createFeedGoShadow — POST /api/search/*', () => {
-  const SEARCH_URL = 'http://feed-go.test:9090/internal/shadow/api/search';
-
-  function searchHarness(enabled = true) {
-    const outcomes: string[] = [];
-    const queued: Array<() => void> = [];
-    const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(
-      async () => new Response(null, { status: 202 })
-    );
-    const shadow = createFeedGoShadow({
-      config: config({ siteSearchUrl: SEARCH_URL }),
-      enabled: () => true,
-      enabledSiteSearch: () => enabled,
-      random: () => 0,
-      fetch: fetchMock as unknown as typeof fetch,
-      record: (o) => void outcomes.push(o),
-      recordEncode: () => undefined,
-      now: () => 0,
-      schedule: (fn) => void queued.push(fn),
-    });
-    const flush = async () => {
-      while (queued.length) queued.shift()!();
-      for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
-    };
-    return { shadow, outcomes, fetchMock, flush };
-  }
-
-  const searchRequest = (headers: Record<string, string> = {}) => ({
-    method: 'POST',
-    url: '/api/search/indexes/models_v9/search?x=1',
-    headers: { host: 'civitai.com', cookie: '__Secure-civ-token=t; _ga=1', ...headers },
-    query: { path: ['indexes', 'models_v9', 'search'] },
-    body: { q: 'cat', limit: 2 },
-  });
-
-  it('is off without its flag, and never mirrors a GET or a credentialed request', () => {
-    expect(searchHarness(false).shadow.beginSiteSearch(searchRequest())).toBeUndefined();
-    const h = searchHarness();
-    expect(h.shadow.beginSiteSearch({ ...searchRequest(), method: 'GET' })).toBeUndefined();
+// Site search's Node implementation is deleted (the route forwards to the Go feed service), so the
+// sampler has no site-search route: no compare URL, no flag, no `beginSiteSearch`, no metric label.
+describe('createFeedGoShadow — POST /api/search/* is never sampled', () => {
+  it('has no site-search route, URL or label', () => {
+    const h = harness();
+    expect(h.shadow).not.toHaveProperty('beginSiteSearch');
+    expect(h.shadow).not.toHaveProperty('captureSiteSearch');
     expect(
-      h.shadow.beginSiteSearch(searchRequest({ authorization: 'Bearer key' }))
-    ).toBeUndefined();
-    expect(h.outcomes).toEqual(['skipped_credential']);
+      readFeedGoShadowConfig({ FEED_GO_SHADOW_URL: 'http://feed-go.test:9090' })
+    ).not.toHaveProperty('siteSearchUrl');
+    expect([...FEED_GO_SHADOW_ENDPOINTS]).toEqual([
+      'as-posts',
+      'v1-images',
+      'infinite',
+      'model-getall',
+      'v1-models',
+      'model-associated',
+    ]);
   });
 
-  // feed-go's serve-side parity replay of a search it served (feed-go-parity-replay.ts): feed-go
-  // compares it itself, so it is never sampled back to feed-go, and nothing is posted or counted. The
-  // same request without the marker is sampled (the positive control). An invariant guard: beginRest
-  // already skipped the marker for every REST route before site search was replayed.
-  it('a feed-go parity replay is never sampled', async () => {
-    const h = searchHarness();
-    expect(
-      h.shadow.beginSiteSearch(searchRequest({ 'x-feed-go-parity-replay': '1' }))
-    ).toBeUndefined();
-    await h.flush();
-    expect(h.fetchMock).not.toHaveBeenCalled();
-    expect(h.outcomes).toEqual([]);
-    const sample = h.shadow.beginSiteSearch(searchRequest());
-    expect(sample?.endpoint).toBe('site-search');
-  });
-
-  // The sample carries the body as JSON, the path without the query, the session cookie only; the
-  // backend's answer and the call spliced in as JSON, and Node's answer as `node.body`.
-  it('posts the body, the call, the backend answer and the answer Node wrote', async () => {
-    const h = searchHarness();
-    const sample = h.shadow.beginSiteSearch(searchRequest())!;
-    expect(sample.endpoint).toBe('site-search');
-    const backend = Buffer.from('{"hits":[{"id":1,"name":"R","sfwName":"S"}]}');
-    h.shadow.captureSiteSearch(sample, {
-      path: '/indexes/models_v9/search',
-      request: '{"q":"cat","limit":2,"filter":["poi != true"]}',
-      response: backend,
-      body: { hits: [{ id: 1, name: 'S' }] },
-    });
-    h.shadow.finish(sample, 200, { getHeaders: () => ({ 'cache-control': 'private, no-store' }) });
-    await h.flush();
-    expect(h.fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = h.fetchMock.mock.calls[0];
-    expect(url).toBe(SEARCH_URL);
-    expect(JSON.parse(init.body as string)).toEqual({
-      input: '{"q":"cat","limit":2}',
-      path: '/api/search/indexes/models_v9/search',
+  it('a search request reaching the REST entry is not sampled; a v1-images request is (control)', async () => {
+    const h = harness();
+    const search = {
+      method: 'POST',
+      url: '/api/search/indexes/models_v9/search',
       headers: { host: 'civitai.com', cookie: '__Secure-civ-token=t' },
-      upstream: { hits: [{ id: 1, name: 'R', sfwName: 'S' }] },
-      node: {
-        upstream: {
-          path: '/indexes/models_v9/search',
-          body: { q: 'cat', limit: 2, filter: ['poi != true'] },
-        },
-        body: { hits: [{ id: 1, name: 'S' }] },
-      },
-      responseHeaders: { 'cache-control': 'private, no-store' },
-      responseHeaderSet: 'rest',
-      sampleRate: 1,
-    });
-    expect(h.outcomes).toEqual(['sent']);
-  });
-
-  it("a passthrough answer is mirrored as Node's bytes", async () => {
-    const h = searchHarness();
-    const sample = h.shadow.beginSiteSearch(searchRequest())!;
-    const raw = Buffer.from('{"hits":[],"query":"cat"}');
-    h.shadow.captureSiteSearch(sample, { path: '/p', request: '{}', response: raw, raw });
-    h.shadow.finish(sample, 200);
+      query: { path: ['indexes', 'models_v9', 'search'] },
+    };
+    expect(h.shadow.beginRest('site-search' as never, search)).toBeUndefined();
+    expect(h.shadow.beginV1Images(restRequest())?.endpoint).toBe('v1-images');
     await h.flush();
-    const body = JSON.parse(h.fetchMock.mock.calls[0][1].body as string);
-    expect(body.node.body).toEqual({ hits: [], query: 'cat' });
-  });
-
-  it('a non-200 or an uncaptured answer is not sent', async () => {
-    const h = searchHarness();
-    h.shadow.finish(h.shadow.beginSiteSearch(searchRequest())!, 400);
-    h.shadow.finish(h.shadow.beginSiteSearch(searchRequest())!, 200);
-    await h.flush();
-    expect(h.fetchMock).not.toHaveBeenCalled();
-    expect(h.outcomes).toEqual(['skipped_status', 'skipped_no_capture']);
+    expect(h.outcomes).toEqual([]);
   });
 });
 

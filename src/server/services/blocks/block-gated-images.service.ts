@@ -2,7 +2,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import type { Selectable } from 'kysely';
 import { Prisma } from '@prisma/client';
 import { dbRead } from '~/server/db/client';
-import { getEdgeUrl } from '~/client-utils/edge-url';
+import { getEdgeUrl, resolveEdgeUrl } from '~/client-utils/edge-url';
 import {
   contentRatingFromNsfwLevel,
   sfwBrowsingLevelsFlag,
@@ -133,6 +133,7 @@ type GatedImageRow = Pick<
   | 'id'
   | 'userId'
   | 'url'
+  | 'type'
   | 'nsfwLevel'
   | 'ingestion'
   | 'width'
@@ -195,7 +196,7 @@ export async function getBlockGatedImagesByIds(input: {
   // cross-app / orphaned-row read oracle.
   const rows = await dbRead.$queryRaw<GatedImageRow[]>`
     SELECT
-      i."id", i."userId", i."url", i."nsfwLevel", i."ingestion", i."width", i."height",
+      i."id", i."userId", i."url", i."type", i."nsfwLevel", i."ingestion", i."width", i."height",
       i."needsReview", i."poi", i."minor", i."tosViolation", i."acceptableMinor", i."blockedFor",
       i."modelRestricted",
       (i."metadata"->>(${BLOCK_PUBLISHED_APP_ID_META_KEY}::text) IS NOT DISTINCT FROM ${
@@ -286,9 +287,7 @@ export async function getBlockGatedImagesByIds(input: {
         // No `nsfwLevel` / `contentRating`: there is no rating to report, and
         // deriving one from the 0 level would re-assert the very claim this
         // whole change exists to stop.
-        url: getEdgeUrl(row.url, { width: GATED_IMAGE_EDGE_WIDTH }),
-        width: row.width,
-        height: row.height,
+        ...gatedMedia(row),
       });
       continue;
     }
@@ -299,12 +298,24 @@ export async function getBlockGatedImagesByIds(input: {
       contentRating: contentRatingFromNsfwLevel(row.nsfwLevel),
       // A gated edge url for the (scanned, within-ceiling, unflagged) image — the
       // raw key (`row.url`) NEVER leaves the server.
-      url: getEdgeUrl(row.url, { width: GATED_IMAGE_EDGE_WIDTH }),
-      width: row.width,
-      height: row.height,
+      ...gatedMedia(row),
     });
   }
   return { images };
+}
+
+/**
+ * The gated edge url and size of a row. A video row gets the playable MP4 variant the site's own
+ * player requests (`resolveEdgeUrl`), not a still. The wire carries no media type: the SDK's copy
+ * of this type (`blockGatedImageSdkParity.ts`) has none, and the url's `.mp4` name says it.
+ */
+function gatedMedia(row: GatedImageRow) {
+  const shown = { width: row.width, height: row.height };
+  if (row.type === 'video') {
+    const { url } = resolveEdgeUrl(row.url, { type: 'video', width: GATED_IMAGE_EDGE_WIDTH });
+    return { url, ...shown };
+  }
+  return { url: getEdgeUrl(row.url, { width: GATED_IMAGE_EDGE_WIDTH }), ...shown };
 }
 
 /**
@@ -314,11 +325,7 @@ export async function getBlockGatedImagesByIds(input: {
 function ownSourceImage(row: GatedImageRow, browsingLevel: number): BlockGatedImage | null {
   const verdict = classifyGatedImageForViewer(row, browsingLevel);
   if (verdict.status === 'hidden') return null;
-  const shown = {
-    url: getEdgeUrl(row.url, { width: GATED_IMAGE_EDGE_WIDTH }),
-    width: row.width,
-    height: row.height,
-  };
+  const shown = gatedMedia(row);
   if (verdict.status === 'pending') {
     return { imageId: row.id, status: 'visible', ratingPending: true, ...shown };
   }

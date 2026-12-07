@@ -17,7 +17,7 @@ describe('createFormGraphStepInput — enhanced compatibility', () => {
 
   const mockCtx: GenerationHandlerCtx = {
     airs: mockAirs as any,
-    user: { id: 1, isModerator: false },
+    user: { id: 1, isModerator: false, isMember: false },
     baseStepIndex: 0,
     canUseMusic: false,
   };

@@ -98,6 +98,10 @@ describe('every email template renders the shared document', () => {
       )
     ).toBe(true);
     expect(html).toMatch(/<html lang="en" dir="ltr"/);
+    // Some inbox services cut a message at its first 4-byte character: the HTML is pure ASCII
+    // and the plain-text part reads as real characters, not entities.
+    expect(html).not.toMatch(/[^\x00-\x7F]/);
+    expect(text).not.toMatch(/&#x?[0-9a-f]+;/i);
     expect(html).toContain('<meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />');
     expect(html).toContain('<meta name="color-scheme" content="light dark" />');
     expect(html).toMatch(/<title>[^<]+<\/title>/);

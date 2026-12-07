@@ -13,7 +13,7 @@ import { REDIS_KEYS } from '~/server/redis/client';
 
 import { coverageFilter } from '~/shared/generation/coverage-fields';
 import { coverageAudience } from '~/server/services/generation/coverage-source';
-import { fetchThroughCache } from '~/server/utils/cache-helpers';
+import { createCachedObject, fetchThroughCache } from '~/server/utils/cache-helpers';
 import type { GetResourceSelectInput } from '~/server/schema/model.schema';
 import type { TrainingDetailsObj } from '~/server/schema/model-version.schema';
 import {
@@ -24,6 +24,7 @@ import {
   type GetFeaturedModels,
 } from '~/server/services/model.service';
 import { getUserBookmarkedModels } from '~/server/services/user.service';
+import { OFFICIAL_PIN_BUST_SECONDS } from '~/server/services/official-pin-bust';
 import {
   getModelSearchIndexRecords,
   type ModelSearchIndexRecord,
@@ -277,6 +278,49 @@ export async function getOfficialModelIds() {
   }
 }
 
+/**
+ * The official pin's records, as `getModelSearchIndexRecords` builds them from Postgres, cached per
+ * model id for 60 s. The cache is the seam with feed-go's port of this procedure
+ * (apps/feed-go/internal/resourceselect/pin.go): it reads these entries and serves the pinned first page
+ * from them, handing the page back to this code on any miss, so both runtimes answer from the same
+ * records. The building, and every privacy rule in it (showcase holds, report-listed images, withheld
+ * attributes), stays here.
+ *
+ * The cost is staleness: a change to an official model reaches the pin up to 60 s later.
+ * The takedown, showcase-hold and image-block paths shorten that (./official-pin-bust.ts).
+ *
+ * `staleWhileRevalidate: false`: the key's EX is the ttl, so a present entry is always fresh, and
+ * feed-go reads presence alone. Not compressed, no L1: feed-go reads the plain msgpackr bytes, and an
+ * L1 would let this pod serve past a bust.
+ */
+export const officialPinRecordsCache = createCachedObject<ModelSearchIndexRecord>({
+  key: REDIS_KEYS.CACHES.RESOURCE_SELECT_OFFICIAL_PIN,
+  idKey: 'id',
+  ttl: 60,
+  staleWhileRevalidate: false,
+  // A fill whose read began before a bust must not overwrite the bust's marker with the pre-change
+  // record (SET NX), and the marker outlasts such a read (10 s, not the default 2 s).
+  fillIfAbsent: true,
+  debounceTime: OFFICIAL_PIN_BUST_SECONDS,
+  lookupFn: async (ids) =>
+    Object.fromEntries((await officialPinRecordsSource.build(ids)).map((r) => [r.id, r])),
+});
+
+/**
+ * What officialPinRecordsCache's fill builds its records with. A seam, so a test passes its own
+ * builder in rather than mocking the index module (resource-select.feed-go-golden.test.ts).
+ */
+export const officialPinRecordsSource: {
+  build: (ids: number[]) => Promise<ModelSearchIndexRecord[]>;
+} = { build: getModelSearchIndexRecords };
+
+/** `getModelSearchIndexRecords(ids)` through officialPinRecordsCache: the records in `ids` order. */
+export async function getOfficialPinRecords(ids: number[]): Promise<ModelSearchIndexRecord[]> {
+  if (!ids.length) return [];
+  const byId = await officialPinRecordsCache.fetch(ids);
+  return ids.map((id) => byId[id]).filter(isDefined);
+}
+
 // Meilisearch only, never `getModelSearchIndexRecords`: the index holds published, searchable models
 // and `buildFilter` adds the rest of the visibility rules, so a pasted id finds nothing a search
 // could not.
@@ -392,13 +436,14 @@ export async function getResourceSelectModels(
   // add server-side level filtering here without revisiting it.
   let items = transformModelHits(results.hits);
 
-  // Prepend the official models on the first page only. Sourced straight from
-  // Postgres — NOT through Meili — so they always surface regardless of index
-  // freshness. Kept to the requested type + base-model so an Anima checkpoint
-  // picker pins the Anima model but not, say, a Krea 2 official checkpoint.
+  // Prepend the official models on the first page only. Sourced from Postgres — NOT through Meili —
+  // so they always surface regardless of index freshness, through a 60 s cache feed-go also reads
+  // (officialPinRecordsCache). Kept to the requested type + base-model so an Anima checkpoint
+  // picker pins the Anima model but not, say, a Krea 2 official checkpoint. feed-go applies the same
+  // filter after its read (keepPinned in apps/feed-go/internal/resourceselect/pin.go).
   if (officialPinActive && !cursor && officialIdsForType.length) {
     const officialItems = transformModelHits(
-      await getModelSearchIndexRecords(officialIdsForType)
+      await getOfficialPinRecords(officialIdsForType)
     ).filter((m) => {
       // buildFilter never sees the pin, so anything it would have excluded is re-applied here —
       // pricing and base model only. `canGenerate`, the private-availability split and the celebrity

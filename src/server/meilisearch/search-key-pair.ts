@@ -173,8 +173,8 @@ export class SearchKeyPair {
   }
 }
 
-// One pair per key, for the life of the process, so a switch one caller learns holds for every
-// caller of that key. Rebuilt only when the configured values differ (tests set them per file).
+// One pair per key, so a switch one caller learns holds for every caller of that key. Rebuilt
+// only when the configured values differ.
 const pairs = new Map<string, SearchKeyPair>();
 
 function pairFor(name: string, current: string | undefined, next: string | undefined) {
@@ -188,10 +188,9 @@ function pairFor(name: string, current: string | undefined, next: string | undef
 /** SEARCH_API_KEY / SEARCH_API_KEY_NEXT: the server's `searchClient`. */
 export const searchApiKeys = () => pairFor('search', env.SEARCH_API_KEY, env.SEARCH_API_KEY_NEXT);
 
-/** SEARCH_TOKEN_API_KEY / SEARCH_TOKEN_API_KEY_NEXT: browser search tokens and `/api/search`. */
+/**
+ * SEARCH_TOKEN_API_KEY / SEARCH_TOKEN_API_KEY_NEXT: browser search tokens. (`/api/search` is the Go
+ * feed service's, which reads its own copy of the key and its next value.)
+ */
 export const searchTokenKeys = () =>
   pairFor('search-token', env.SEARCH_TOKEN_API_KEY, env.SEARCH_TOKEN_API_KEY_NEXT);
-
-/** `/api/search`'s key: SEARCH_TOKEN_API_KEY when set (even empty), else SEARCH_API_KEY. */
-export const siteSearchKeys = () =>
-  env.SEARCH_TOKEN_API_KEY !== undefined ? searchTokenKeys() : searchApiKeys();

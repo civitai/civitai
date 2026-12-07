@@ -2284,6 +2284,15 @@ export const REDIS_SYS_KEYS = {
     LINK_ID: 'dl:linkid',
     CRED_LINKS: 'dl:links:cred',
   },
+  REGISTRY_ADAPTER: {
+    // Service self-registrations of the registry adapter (src/server/registry-adapter/registrations.ts):
+    // a hash per registered URN at `system:registry-adapter:registrations:${truncated sha256 of the URN}`
+    // (urn, clientId, body, leaseId, registeredAt, lastHeartbeat), and the set of registered URNs at
+    // `system:registry-adapter:registrations:index`. NO TTL on purpose: a lease's expiry is a time
+    // field the adapter evaluates, so an eviction can never drop a live tenant from the registry.
+    // Bounded by the adapter's caps (200 registrations).
+    REGISTRATIONS: 'system:registry-adapter:registrations',
+  },
   APP: {
     // Review batches written before they moved to the cluster (REDIS_KEYS.APP.REVIEW_BATCH): read by
     // the moderator app only as the fallback for those batches. Remove with that fallback, after
@@ -2571,7 +2580,6 @@ export const REDIS_SYS_KEYS = {
   },
   DOWNLOAD: {
     LIMITS: 'download:limits',
-    COUNT: 'download:count',
   },
   GENERATION: {
     LIMITS: 'generation:limits',
@@ -2733,7 +2741,6 @@ export const REDIS_SYS_KEYS = {
   },
   COUNTERS: {
     EMAIL_VERIFICATIONS: 'counters:email-verifications',
-    CHAT_MESSAGES: 'counters:chat-messages',
   },
   INDEXES: {
     IMAGE_DELETED: 'indexes:image-deleted',
@@ -2988,9 +2995,6 @@ export const REDIS_SYS_KEYS = {
      */
     REGION_WARNING: 'system:content:region-warning',
   },
-  CACHES: {
-    IMAGE_EXISTS: 'feed:image:exists',
-  },
   WEBHOOKS: {
     MODEL_FILE_SCAN_PROCESSED: 'webhooks:model-file-scan:processed',
     // Civitai AIR checkouts already sent to AIR — `webhooks:stripe:air-notified:${checkoutSessionId}`.
@@ -3042,6 +3046,15 @@ export const REDIS_SYS_KEYS = {
 const REDIS_KEYS_UNPREFIXED = {
   POST_INTENT: {
     RATE_LIMIT: 'post-intent:rate-limit',
+  },
+  POST_BATCH: {
+    /**
+     * `<prefix>:<userId>:<clientKey>` → the id of the post a scheduled-batch attempt created, EX 6h,
+     * so a retry of that attempt gets the post back. Losing it early falls back to matching the
+     * post's first upload, which only finds a post still scheduled: a retry of a post that has
+     * gone live then creates a duplicate (post-batch.service.ts `createdPostKey`).
+     */
+    CREATED: 'post-batch:created',
   },
   STICKER_AUTO_TRACK: {
     // Suffix `:<userId>:<UTC day>`.
@@ -3214,6 +3227,10 @@ const REDIS_KEYS_UNPREFIXED = {
     DEV_TUNNEL_USER: 'system:blocks:dev-tunnel',
   },
   DOWNLOAD: {
+    /**
+     * `<prefix>:<userKey>`: the download limiter's per-user count, EX 1h. Seeded from
+     * `fetchDownloadCount` on a miss, then INCRBY per counted download (rate-limiting.ts).
+     */
     COUNT: 'download:count',
     /*
       Use: requests for one file by one user in the last day, so repeats of a file (a resumed
@@ -3486,6 +3503,10 @@ const REDIS_KEYS_UNPREFIXED = {
     OVERVIEW_USERS: 'packed:caches:overview-users',
     FEATURED_MODELS: 'packed:featured-models-2',
     OFFICIAL_MODELS: 'packed:caches:official-models',
+    // Per model id, 60 s: the resource picker's official-pin records (officialPinRecordsCache in
+    // src/server/services/resource-select.service.ts). feed-go reads it (apps/feed-go/internal/
+    // resourceselect/pin.go: KeyOfficialPin), so the name is shared: change both or neither.
+    RESOURCE_SELECT_OFFICIAL_PIN: 'packed:caches:resource-select-official-pin',
     // Per viewer and browsing level: the model ids that lead their first page of Hot.
     PERSONAL_HOT_LEAD: 'packed:caches:personal-hot-lead',
     // Global: models with a recent new version, the lead's candidates.
@@ -3615,6 +3636,8 @@ const REDIS_KEYS_UNPREFIXED = {
     // `<ownerId>:<blobId>` -> a freshly signed url for a published training epoch, re-signed with
     // the owner's orchestrator token. Short TTL, well under the signed lifetime; see mini/[id].ts.
     EPOCH_BLOB_RESIGNED_URL: 'packed:caches:epoch-blob-resigned-url',
+    // Storage keys of every file on a weights-locked version. See weights-lock.service.
+    WEIGHTS_LOCKED_KEYS: 'packed:caches:weights-locked-keys',
     // Per-user creator card (`user.getCreator` by id): the user row slice, links, stats, rank,
     // worn cosmetics and published-model count. Short TTL; busted on profile writes and on every
     // session refresh. See user-creator.service.
@@ -3638,8 +3661,12 @@ const REDIS_KEYS_UNPREFIXED = {
     EMAIL_VERIFICATIONS: 'counters:email-verifications',
     BUG_REPORTS: 'counters:bug-reports',
     FEATURE_PAGES_LIFTS: 'counters:feature-pages-lifts',
+    /** `<prefix>:<userId>`: chat messages sent in the hour from the first, EX 1h (chat.service.ts). */
+    CHAT_MESSAGES: 'counters:chat-messages',
   },
   LIVE_NOW: 'live-now',
+  // Footer Status dot state from status.civitai.com, written by the site-status-poll job.
+  SITE_STATUS: 'site-status',
   TAG: 'tag',
   EVENT: {
     BASE: 'event', // special case
@@ -3780,6 +3807,15 @@ const REDIS_KEYS_UNPREFIXED = {
      */
     REDETECTION_LOCK: 'system:text-scan:redetection-lock',
   },
+  V3_SHADOW: {
+    /*
+      Use: a V3 shadow producer's daily budget, reserved before each submit, so in-flight work counts
+        (`admit` in src/server/services/v3-shadow/producer.ts). Lost on eviction, a producer may spend up to
+        one more day's cap that day.
+      Structure: integer (INCRBY), TTL 2d, key = `v3-shadow:budget:{${producer}:${yyyy-mm-dd}}:${rows|spend}`.
+     */
+    BUDGET: 'v3-shadow:budget',
+  },
   MEMBERSHIP_EXTEND: {
     // Per-member lock around a moderator's Stripe membership extend, cancel or re-sync.
     LOCK: 'membership-extend:lock',
@@ -3797,6 +3833,11 @@ const REDIS_KEYS_UNPREFIXED = {
     // `system:registry-adapter:stream-states:${truncated sha256 of the stream schema}`. Digests
     // that fall off it are deleted, which bounds what one stream keeps; same TTL as the snapshots.
     STREAM_STATES: 'system:registry-adapter:stream-states',
+    // The last signing seq issued for one signed entity, with a hash of the content it was issued
+    // for — JSON `{ contentHash, seq }` at
+    // `system:registry-adapter:signing-seq:${truncated sha256 of the entity URN}`. Long TTL,
+    // refreshed on every write. A lost one only moves that entity's next seq to the current time.
+    SIGNING_SEQ: 'system:registry-adapter:signing-seq',
   },
   CRUCIBLE: {
     USER_BUZZ_WON: 'packed:caches:crucible:user-buzz-won',

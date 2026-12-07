@@ -310,6 +310,7 @@ describe('production catalog snapshot (2026-10-20)', () => {
     //   `ScanLabelClaim.releasedAt`: `20271208120000_scan_label_claim_released`
     //   `ScanLabelClaim.releaseReason`: `20271231210600_scan_label_claim_release_reason`
     //   `ModelFile.tensorSummary`: `20280103120000_model_file_tensor_summary`
+    //   `ModelFile.deletedAt`: `20280106120000_model_file_deleted_at`
     const inFlightColumns = new Set([
       'ModActivity.details',
       'CollectionItem.showcasedAt',
@@ -318,6 +319,7 @@ describe('production catalog snapshot (2026-10-20)', () => {
       'ScanLabelClaim.releasedAt',
       'ScanLabelClaim.releaseReason',
       'ModelFile.tensorSummary',
+      'ModelFile.deletedAt',
       'UserProfile.about',
       'UserProfile.backgroundImageId',
       'UserProfile.sfwBackgroundImageId',

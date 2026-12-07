@@ -16,6 +16,7 @@ export function TagMultiPicker({
   onChange,
   comboboxProps,
   single,
+  maxValues = 20,
   target,
 }: {
   label?: string;
@@ -26,6 +27,7 @@ export function TagMultiPicker({
   comboboxProps?: MultiSelectProps['comboboxProps'];
   /** One tag at a time: picking another replaces it. */
   single?: boolean;
+  maxValues?: number;
   /** Search the tags used on this kind of content, most used first. */
   target?: TagTarget;
 }) {
@@ -61,7 +63,7 @@ export function TagMultiPicker({
       onSearchChange={setSearch}
       searchable
       clearable
-      maxValues={single ? undefined : 20}
+      maxValues={single ? undefined : maxValues}
       comboboxProps={comboboxProps}
     />
   );

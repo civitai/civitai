@@ -247,6 +247,35 @@ describe('defineModeratorEndpoint', () => {
     expect(handlerSpy.mock.calls[0][1].actor.id).toBe(9);
   });
 
+  // Moderator A impersonating moderator B: the session's user is B, a moderator. It must not act as one.
+  it('refuses a moderator session that is an impersonation, writing nothing; the same moderator signed in directly is served', async () => {
+    mockServerSession.mockResolvedValue({ user: { ...MOD }, impersonatedBy: 5 });
+    const { handler, handlerSpy } = build();
+    const refused = createMocks({ body: { value: 1 } });
+    await handler(refused.req as never, refused.res as never);
+    expect(refused.res._getStatusCode()).toBe(403);
+    expect(refused.res._getJSONData()).toEqual({
+      error: "This action isn't available while impersonating.",
+    });
+    expect(handlerSpy).not.toHaveBeenCalled();
+
+    signedInAs({});
+    const direct = createMocks({ body: { value: 1 } });
+    await handler(direct.req as never, direct.res as never);
+    expect(direct.res._getStatusCode()).toBe(200);
+    expect(handlerSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses an impersonated moderator session on a stream endpoint too', async () => {
+    mockServerSession.mockResolvedValue({ user: { ...MOD }, impersonatedBy: 5 });
+    const streamHandler = vi.fn();
+    const handler = defineModeratorStreamEndpoint('test.stream', { handler: streamHandler });
+    const { req, res } = createMocks({ method: 'POST' });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(403);
+    expect(streamHandler).not.toHaveBeenCalled();
+  });
+
   it('returns 403 when the user is not a moderator', async () => {
     signedInAs({ isModerator: false });
     const { handler } = build();

@@ -6,6 +6,7 @@
   },
   "official": [],
   "bookmarks": null,
+  "pin": null,
   "expect": {
     "search": {
       "q": "anime \"girl\"",

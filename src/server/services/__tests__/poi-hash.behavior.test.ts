@@ -247,6 +247,18 @@ describe('findPoiHashSeeds', () => {
     ]);
   });
 
+  it('a moderator set at the same instant as the text-scan verdict makes it human', async () => {
+    await pg.exec(`
+      UPDATE "Model" SET meta = '{"textScanFlags":{"poi":{"workflowId":"w","at":"2026-06-01T00:00:00Z"}}}'
+      WHERE id = ${SCAN_SEED};
+      INSERT INTO "ModActivity" (activity, "entityType", "entityId", "createdAt")
+      VALUES ('setPoi', 'model', ${SCAN_SEED}, '2026-06-01T00:00:00Z');
+    `);
+    expect(await findPoiHashSeeds('SCAN')).toEqual([
+      { modelId: SCAN_SEED, userId: 2, human: true },
+    ]);
+  });
+
   it('a self-declared flag and an unconfirmed hash flag never seed', async () => {
     expect(await findPoiHashSeeds('SELF')).toEqual([]);
     expect(await findPoiHashSeeds('AUTO')).toEqual([]);

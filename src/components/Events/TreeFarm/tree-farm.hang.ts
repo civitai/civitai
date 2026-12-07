@@ -7,26 +7,26 @@ import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 import { useStickerPlacementDraftStore } from '~/store/sticker-placement-draft.store';
 import type { TreeFarmTree } from './tree-farm.types';
+import { useTreeFarmImagesStore } from './tree-farm.store';
 import { defaultSpot } from './tree-farm.utils';
 
 /** Puts an ornament on a tree as a draft at its default spot, ready to drag and place. */
 export function startHang(tree: TreeFarmTree, cosmeticId: number) {
   const { open, begin, closeTray } = useStickerPlacementDraftStore.getState();
+  const { ornamentScale } = useTreeFarmImagesStore.getState();
   open(tree.imageId);
-  begin(cosmeticId, defaultSpot(tree.ornaments));
+  begin(
+    cosmeticId,
+    defaultSpot(tree.ornaments),
+    ornamentScale.max,
+    undefined,
+    ornamentScale.default
+  );
   // `open` raises the sticker tray; the ornaments under the tree are the picker.
   closeTray();
 }
 
 export const treeElementId = (tree: TreeFarmTree) => `tree-farm-tree-${tree.treeId}`;
-
-/** Starts a hang from outside the line (the ornaments section) and brings the tree into view. */
-export function startHangAndReveal(tree: TreeFarmTree, cosmeticId: number) {
-  startHang(tree, cosmeticId);
-  document
-    .getElementById(treeElementId(tree))
-    ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-}
 
 /** A finished sticker placement on one of these tree images. */
 export function isTreeHang(event: MutationCacheNotifyEvent, treeImageIds: ReadonlySet<number>) {

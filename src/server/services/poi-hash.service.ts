@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { flagSetAtSql } from '~/server/services/text-scan/flag-sql';
 import { uniq } from 'lodash-es';
 import type { Tracker } from '~/server/clickhouse/client';
 import { constants } from '~/server/common/constants';
@@ -54,9 +55,7 @@ const machineOnlySeedSql = Prisma.sql`
     AND NOT EXISTS (
       SELECT 1 FROM "ModActivity" ma
       WHERE ma."entityType" = 'model' AND ma."entityId" = m.id AND ma.activity = 'setPoi'
-        AND ma."createdAt" >= COALESCE(
-          (m.meta->${TEXT_SCAN_FLAGS_KEY}->'poi'->>'at')::timestamptz, '-infinity'::timestamptz
-        )
+        AND ma."createdAt" >= ${flagSetAtSql('poi')}
     ),
     false
   )

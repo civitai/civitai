@@ -50,7 +50,7 @@ const SERVICE = -1;
 type Owner = { id: number; isModerator?: boolean; bannedAt?: Date; meta?: unknown };
 let users: Record<number, Owner> = {};
 
-function keyFor(owner: Owner, tokenScope: bigint = TokenScope.ModelsRead) {
+function keyFor(owner: Owner, tokenScope: bigint = TokenScope.ModelsRead, type = 'System') {
   users[owner.id] = owner;
   dbMock.dbWrite.apiKey.findFirst.mockResolvedValue({
     id: 1,
@@ -59,7 +59,7 @@ function keyFor(owner: Owner, tokenScope: bigint = TokenScope.ModelsRead) {
     lastUsedAt: new Date(),
     buzzLimit: null,
     clientId: null,
-    type: 'System',
+    type,
     expiresAt: null,
   } as never);
 }
@@ -175,9 +175,14 @@ describe('GET /api/v1/permissions/check with PERMISSIONS_CHECK_GATE', () => {
     expect(await ask('Bearer k')).toEqual({ [VERSION]: true });
   });
 
-  it('answers a moderator who is not listed', async () => {
-    keyFor({ id: OTHER, isModerator: true });
+  it('answers a moderator who is not listed, on a full-scope personal key', async () => {
+    keyFor({ id: OTHER, isModerator: true }, TokenScope.Full, 'User');
     expect(await ask('Bearer k')).toEqual({ [VERSION]: true });
+  });
+
+  it('answers without the user for a moderator on a scoped key: no moderator rights', async () => {
+    keyFor({ id: OTHER, isModerator: true });
+    expect(await ask('Bearer k')).toEqual({ [VERSION]: false });
   });
 
   it('answers without the user for a client-credentials token, as session auth refuses it', async () => {

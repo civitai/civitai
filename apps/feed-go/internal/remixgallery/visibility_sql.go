@@ -1,87 +1,12 @@
 package remixgallery
 
-import "strings"
-
 // The statements getRemixGalleryVisibility sends, as Node writes them. The Kysely ones
 // (packages/civitai-db-queries: placement.db.ts, hot-reads-3.db.ts, hot-reads-5.db.ts) are the text
 // Kysely compiles; the Prisma.sql ones (remix-gallery.service.ts, image-visibility.ts) are built with
 // the fragments above. Each is compared with Node's, normalised, by the golden test.
 
-// targetSQL is getImagePlacementTarget: the host image's owner, post and type, with the owner's
-// username (Node reads it from the primary: resolveImageTarget).
-const targetSQL = `select "Image"."id", "Image"."userId", "Image"."postId", "Image"."type", "User"."username" from "Image" left join "User" on "User"."id" = "Image"."userId" where "Image"."id" = $1`
-
-// spaceLevel is one (entityType, entityId) level of the cascade.
-type spaceLevel struct {
-	entityType string
-	entityID   int
-}
-
-// spacesSQL is listPlacementSpacesFor over levels (never empty: the user level is always there), on the
-// primary.
-func spacesSQL(levels []spaceLevel) (string, []any) {
-	b := &builder{}
-	var sb strings.Builder
-	sb.WriteString(`select "entityType", "mode", "price", "freeSlots", "settings" from "PlacementSpace" where "surface" = `)
-	sb.WriteString(b.arg(Surface))
-	sb.WriteString(` and (`)
-	for i, l := range levels {
-		if i > 0 {
-			sb.WriteString(` or `)
-		}
-		sb.WriteString(`("entityType" = ` + b.arg(l.entityType) + ` and "entityId" = ` + b.arg(l.entityID) + `)`)
-	}
-	sb.WriteString(`)`)
-	return sb.String(), b.args
-}
-
-// configKey is PLACEMENT_CONFIG_KEY.
-const configKey = "placement:config"
-
-// configSQL is getKeyValue (the replica).
-const configSQL = `select "KeyValue"."key", "KeyValue"."value" from "KeyValue" where "KeyValue"."key" = $1`
-
-// scoreSQL is getUserPlacementScore (the replica).
-const scoreSQL = `select floor((meta -> 'scores' ->> 'total')::numeric)::int as "score" from "User" where "id" = $1`
-
-// excludedSubscriptionStatuses is activeSubscriptionStatuses.notIn (subscriptions.service.ts):
-// terminalSubscriptionStatuses then recoverableBadSubscriptionStatuses.
-var excludedSubscriptionStatuses = []string{"canceled", "incomplete_expired", "past_due", "unpaid"}
-
-// subscriptionsSQL is listUserSubscriptionRows for getCapTierViaKysely (the primary). Its columns, in
-// order; only status (1), metadata (9) and productMetadata (14) are read here.
-func subscriptionsSQL(userID int) (string, []any) {
-	b := &builder{}
-	var sb strings.Builder
-	sb.WriteString(`select "s"."id", "s"."status", "s"."cancelAtPeriodEnd", "s"."cancelAt", "s"."canceledAt", "s"."currentPeriodStart", "s"."currentPeriodEnd", "s"."createdAt", "s"."endedAt", "s"."metadata", "s"."buzzType", "product"."id" as "productId", "product"."name" as "productName", "product"."description" as "productDescription", "product"."metadata" as "productMetadata", "product"."provider" as "productProvider", "product"."active" as "productActive", "price"."id" as "priceId", "price"."unitAmount" as "priceUnitAmount", "price"."interval" as "priceInterval", "price"."intervalCount" as "priceIntervalCount", "price"."currency" as "priceCurrency", "price"."active" as "priceActive" from "CustomerSubscription" as "s" inner join "Product" as "product" on "product"."id" = "s"."productId" inner join "Price" as "price" on "price"."id" = "s"."priceId" where "s"."userId" = `)
-	sb.WriteString(b.arg(userID))
-	sb.WriteString(` and "s"."status" not in (`)
-	for i, s := range excludedSubscriptionStatuses {
-		if i > 0 {
-			sb.WriteString(`, `)
-		}
-		sb.WriteString(b.arg(s))
-	}
-	sb.WriteString(`)`)
-	return sb.String(), b.args
-}
-
-// freeSlotHoldingStatuses is FREE_SLOT_HOLDING_STATUSES.
-var freeSlotHoldingStatuses = []string{"pending", "approved"}
-
-// reservedSQL is countPlacements over reservedFreeSlotsWhere(target) (the replica), and with waiver set,
-// over teamWaivedWhere / eventWaivedWhere of it (the `data` JSON path filter: its key is bound).
-func reservedSQL(hostID int, waiver string) (string, []any) {
-	b := &builder{}
-	sql := `select count(*) as "count" from "Placement" where "surface" = ` + b.arg(Surface) +
-		` and "targetType" = ` + b.arg(TargetType) + ` and "targetId" = ` + b.arg(hostID) +
-		` and "free" = ` + b.arg(true) + ` and "status" in (` + b.arg(freeSlotHoldingStatuses[0]) + `, ` +
-		b.arg(freeSlotHoldingStatuses[1]) + `)`
-	if waiver != "" {
-		sql += ` and "data"->>` + b.arg("waiver") + ` = ` + b.arg(waiver)
-	}
-	return sql, b.args
-}
+// The space resolution's statements (the target, the space rows, the config, the score, the
+// subscriptions and the reserved free-slot counts) are internal/placement's, shared with placement.getSpace.
 
 // maxPendingPerOwner is REMIX_GALLERY_MAX_PENDING_PER_OWNER.
 const maxPendingPerOwner = 10
@@ -163,6 +88,115 @@ func hostImageSQL(hostID int) (string, []any) {
 	sql := `
     SELECT i."nsfwLevel", ` + hostIsMinor("i") + ` AS minor, ` + b.hostIsShowable() + ` AS showable
     FROM "Image" i WHERE i.id = ` + b.arg(hostID) + `
+  `
+	return sql, b.args
+}
+
+// The constants hostVisibleSQL binds (NsfwLevel.Blocked is nsfwBlocked; OWNER_HIDDEN_REVIEWS; the
+// minor-mature floor, NsfwLevel.R).
+const (
+	reviewCsam      = "csam"
+	reviewMinor     = "minor"
+	minorMatureFrom = 4
+)
+
+// hostVisibleSQL is the statement the router's host check sends before the service (assertImageMediaVisible
+// → assertImageVisibleToViewer, image-visibility.service.ts, through Kysely on the replica) for a viewer
+// who is not a moderator, with the songs clause of a viewer whose `music` flag is off: `{ id: hostID,
+// userId: viewerID, isModerator: false, music: false, ownerKeepsBlockedRow: true }`. imageVisibilityConditions'
+// fragments: the report-listed rule, the review hold, the post gates (published, the viewer's own, a
+// postless image's article or bounty), Private posts, the poi-model rule, the Blocked and unrated
+// levels, acceptable minors, the review hold again (notHeldForReviewSql), the minor-mature rule,
+// blockedFor (the owner keeps a blocked row), the base-model restriction, the service-deal copies and
+// songs.
+//
+// Signed out (viewerID 0) `userId` is undefined: the viewer clauses take their signed-out shape, and every
+// `userId` value Node still binds is sent as NULL (nil here), as pg sends an undefined parameter.
+//
+// The songs clause is always the music-off one, whatever the viewer's flag: a song the flag would show is
+// refused here, and the call handed back to Node, which answers it. So any row this returns is one Node's
+// own statement returns too.
+func hostVisibleSQL(hostID, viewerID int) (string, []any) {
+	b := &builder{}
+	signedIn := viewerID != 0
+	var v any
+	if signedIn {
+		v = viewerID
+	}
+	you := func() string { return b.arg(v) }
+	// pick is one of a clause's two shapes, the signed-in one only when signed in: each shape binds its
+	// own values, so only the one sent is built.
+	pick := func(in, out func() string) string {
+		if signedIn {
+			return in()
+		}
+		return out()
+	}
+	sql := `
+    SELECT i.id, i."userId", i."nsfwLevel", i."postId", i.ingestion::text AS ingestion,
+      i."blockedFor", NULL::boolean AS "visibleSignedOut"
+    FROM "Image" i
+    LEFT JOIN "Post" p ON p.id = i."postId"
+    WHERE i.id = ` + b.arg(hostID) + ` AND (NOT EXISTS (SELECT 1 FROM "CsamReportListedImage" nl_li WHERE nl_li."imageIdNum" = i.id)) AND (i."needsReview" IS NULL AND ` + b.imageReviewed("i") + ` OR i."userId" = ` + you() + `) AND (
+      p."publishedAt" < now()
+      OR p."userId" = ` + you() + `
+      OR (i."postId" IS NULL AND i."userId" = ` + you() + `)
+      OR (i."postId" IS NULL AND EXISTS (
+        SELECT 1 FROM "Article" a
+        WHERE (a."coverId" = i.id OR a."bannerId" = i.id)
+          AND a.status = 'Published'
+          AND a."publishedAt" IS NOT NULL
+          AND a.ingestion = 'Scanned'
+          AND (a.availability != 'Private' OR a."userId" = ` + you() + `)
+      ))
+      OR (i."postId" IS NULL AND (
+        EXISTS (
+          SELECT 1 FROM "ImageConnection" ic
+          JOIN "Bounty" b ON b.id = ic."entityId"
+          WHERE ic."imageId" = i.id
+            AND ic."entityType" = 'Bounty'
+            AND (b.availability != 'Private' OR b."userId" = ` + you() + `)
+        )
+        OR EXISTS (
+          SELECT 1 FROM "ImageConnection" ic
+          JOIN "BountyEntry" be ON be.id = ic."entityId"
+          JOIN "Bounty" b ON b.id = be."bountyId"
+          WHERE ic."imageId" = i.id
+            AND ic."entityType" = 'BountyEntry'
+            AND (b.availability != 'Private' OR b."userId" = ` + you() + `)
+        )
+      ))
+    ) AND (i."postId" IS NULL OR p."availability" != 'Private' OR p."userId" = ` + you() + `) AND ` +
+		pick(func() string {
+			return `("p"."userId" = ` + you() + ` OR NOT EXISTS (
+    SELECT 1 FROM "ModelVersion" pmv
+    JOIN "Model" pm ON pm.id = pmv."modelId"
+    WHERE pmv.id = "p"."modelVersionId" AND NOT ("pm".poi IS NOT TRUE OR "pm"."userId" = ` + you() + `)
+  ))`
+		}, func() string {
+			return `NOT EXISTS (
+    SELECT 1 FROM "ModelVersion" pmv
+    JOIN "Model" pm ON pm.id = pmv."modelId"
+    WHERE pmv.id = "p"."modelVersionId" AND NOT ("pm".poi IS NOT TRUE)
+  )`
+		}) +
+		` AND (i."nsfwLevel" != ` + b.arg(nsfwBlocked) + ` OR i."userId" = ` + you() + `) AND (i."nsfwLevel" != 0 OR i."userId" = ` + you() + `) AND ` +
+		pick(func() string { return `(i."acceptableMinor" = FALSE OR i."userId" = ` + you() + `)` },
+			func() string { return `(i."acceptableMinor" = FALSE)` }) +
+		` AND (i."needsReview" IS NULL OR i."needsReview" NOT IN (` + b.arg(reviewCsam) + `,` + b.arg(reviewMinor) + `)) AND ` +
+		pick(func() string {
+			return `(NOT ((COALESCE(i."minor", FALSE)) AND (i."nsfwLevel" IS NULL OR i."nsfwLevel" = 0 OR i."nsfwLevel" >= ` + b.arg(minorMatureFrom) + `)) OR i."userId" = ` + you() + `)`
+		}, func() string {
+			return `(NOT ((COALESCE(i."minor", FALSE)) AND (i."nsfwLevel" IS NULL OR i."nsfwLevel" = 0 OR i."nsfwLevel" >= ` + b.arg(minorMatureFrom) + `)))`
+		}) + ` AND ` +
+		pick(func() string { return `(i."blockedFor" IS NULL OR i."userId" = ` + you() + `)` },
+			func() string { return `(i."blockedFor" IS NULL)` }) + ` AND ` +
+		pick(func() string {
+			return `((i."nsfwLevel" & ` + b.arg(nsfwBrowsingLevelsFlag) + `) = 0 OR NOT i."modelRestricted" OR i."userId" = ` + you() + `)`
+		}, b.imageNotRestricted) +
+		` AND NOT ((EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "Image" si WHERE si.id = "i"."id" AND (EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."scanKey" = si.url) OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."scanKey" = si.url)))) OR EXISTS (SELECT 1 FROM "ServiceDealReviewImage" ri WHERE ri."imageId" = "i"."id")) AND ` +
+		pick(func() string { return `(i."type" != 'audio' OR i."userId" = ` + you() + `)` },
+			func() string { return `i."type" != 'audio'` }) + `
   `
 	return sql, b.args
 }

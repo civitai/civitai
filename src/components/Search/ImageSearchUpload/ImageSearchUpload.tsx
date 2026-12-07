@@ -20,6 +20,8 @@ import { adjustImagesCardHeight } from '~/components/Image/Infinite/images-card-
 import { ImagesProvider } from '~/components/Image/Providers/ImagesProvider';
 import { InViewLoader } from '~/components/InView/InViewLoader';
 import { MasonryColumnsVirtual } from '~/components/MasonryColumns/MasonryColumnsVirtual';
+import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
+import { constants } from '~/server/common/constants';
 import {
   SEARCH_UPLOAD_ACCEPT,
   takePendingSearchUpload,
@@ -48,7 +50,12 @@ function parseSource(kind: string | null, id: string): SearchUploadSource | unde
   return parsed.success ? parsed.data : undefined;
 }
 
-export function ImageSearchUpload() {
+type UploadResultItem = { id: number; width?: number | null; height?: number | null };
+
+type RenderResult = typeof ImagesCardMemoized;
+
+/** Test seam: the browser test swaps the card for a stub. */
+export function ImageSearchUpload({ renderItem }: { renderItem?: RenderResult } = {}) {
   const upload = useImageSearchUpload();
   const { start } = upload;
   const [sourceKind, setSourceKind] = useState<string | null>('image');
@@ -144,7 +151,11 @@ export function ImageSearchUpload() {
         </Group>
       )}
       {upload.ready ? (
-        <UploadResults uploadId={upload.ready.uploadId} url={upload.ready.url} />
+        <UploadResults
+          uploadId={upload.ready.uploadId}
+          url={upload.ready.url}
+          renderItem={renderItem}
+        />
       ) : (
         !busy &&
         !upload.error && (
@@ -174,7 +185,44 @@ function Status({ text }: { text: string }) {
   );
 }
 
-function UploadResults({ uploadId, url }: { uploadId: string; url: string }) {
+/** The images feed's grid (FeedLayout's); by-image has no feed layout around it to provide one. */
+function UploadResultsGrid({
+  items,
+  renderItem: ResultCard,
+}: {
+  items: UploadResultItem[];
+  renderItem?: RenderResult;
+}) {
+  return (
+    <MasonryProvider
+      columnWidth={constants.cardSizes.model}
+      maxSingleColumnWidth={450}
+      className="z-10 m-0 flex-1"
+    >
+      <MasonryColumnsVirtual
+        data={items as never[]}
+        imageDimensions={(item: UploadResultItem) => ({
+          width: item?.width ?? 450,
+          height: item?.height ?? 450,
+        })}
+        adjustHeight={(args) => adjustImagesCardHeight(args)}
+        maxItemHeight={600}
+        render={ResultCard ?? ImagesCardMemoized}
+        itemId={(item: UploadResultItem) => item.id}
+      />
+    </MasonryProvider>
+  );
+}
+
+function UploadResults({
+  uploadId,
+  url,
+  renderItem,
+}: {
+  uploadId: string;
+  url: string;
+  renderItem?: RenderResult;
+}) {
   const browsingLevel = useBrowsingLevelDebounced();
   const { data, isLoading, isFetching, hasNextPage, fetchNextPage, error } =
     trpc.imageSearchUpload.search.useInfiniteQuery(
@@ -194,17 +242,7 @@ function UploadResults({ uploadId, url }: { uploadId: string; url: string }) {
   return (
     <Stack>
       <ImagesProvider images={items as never}>
-        <MasonryColumnsVirtual
-          data={items as never[]}
-          imageDimensions={(item: { width?: number | null; height?: number | null }) => ({
-            width: item?.width ?? 450,
-            height: item?.height ?? 450,
-          })}
-          adjustHeight={(args) => adjustImagesCardHeight(args)}
-          maxItemHeight={600}
-          render={ImagesCardMemoized}
-          itemId={(item: { id: number }) => item.id}
-        />
+        <UploadResultsGrid items={items} renderItem={renderItem} />
       </ImagesProvider>
       {hasNextPage ? (
         <InViewLoader loadFn={fetchNextPage} loadCondition={!isFetching}>

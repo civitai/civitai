@@ -47,7 +47,8 @@ const SCHEMA = `
     "placerId" int NOT NULL, status text NOT NULL, data jsonb NOT NULL, "createdAt" timestamp(3) NOT NULL
   );
   CREATE TABLE "Cosmetic" (
-    id int PRIMARY KEY, name text NOT NULL, source text NOT NULL, data jsonb NOT NULL DEFAULT '{}',
+    id int PRIMARY KEY, name text NOT NULL, type text NOT NULL DEFAULT 'Badge',
+    source text NOT NULL, data jsonb NOT NULL DEFAULT '{}',
     "availableStart" timestamp(3), "availableEnd" timestamp(3), "availableQuery" text
   );
   CREATE TABLE "UserCosmetic" (
@@ -246,15 +247,22 @@ describe('openReachedRungs', () => {
   });
 });
 
-// Decision (2026-12-01, civitai/civitai#11208; docs/features/holiday-tree-farm.md "Community goal
-// milestones"): players see only the next milestone. A later rung's target, id or reward
-// in a response is the failure, not a cosmetic one; do not widen these reads back to every rung.
-describe('only the next milestone leaves the server', () => {
+// Decision (2026-12-01, civitai/civitai#11208; widened 2026-12-04, docs/features/holiday-tree-farm.md
+// "Community goal milestones"): players see the next milestone in full, and later rungs by id, name
+// and cosmetic type only. A later rung's target or cosmetic id (which its claim link carries) in a
+// response is the failure, not a cosmetic one; do not widen these reads further.
+describe('only the next milestone leaves the server in full', () => {
   const hidden = TREE_FARM_MILESTONES.slice(2);
   const hiddenTargets = AT.slice(2, TREE_FARM_MILESTONES.length);
 
-  it('getGoal and getMyMilestones carry the opened rung and the next one, nothing later', async () => {
+  it('getGoal and getMyMilestones carry the opened rung and the next one; later rungs by name only', async () => {
     await setTargets(TARGETS);
+    const [third, fourth, retyped, missing] = hidden;
+    await h.pg.query(`UPDATE "Cosmetic" SET type = 'ProfileBackground' WHERE name = $1`, [
+      retyped.cosmeticName,
+    ]);
+    // A rung whose cosmetic row is missing still shows by name, with no type.
+    await h.pg.query(`DELETE FROM "Cosmetic" WHERE name = $1`, [missing.cosmeticName]);
     shipped(60);
     await openReachedRungs(60, AFTER_START);
 
@@ -263,15 +271,23 @@ describe('only the next milestone leaves the server', () => {
       [FIRST.id, AT[0], true],
       [SECOND.id, AT[1], false],
     ]);
+    expect(goal.lockedMilestones).toEqual([
+      { id: third.id, name: third.cosmeticName, type: 'Badge' },
+      { id: fourth.id, name: fourth.cosmeticName, type: 'Badge' },
+      { id: retyped.id, name: retyped.cosmeticName, type: 'ProfileBackground' },
+      { id: missing.id, name: missing.cosmeticName, type: null },
+    ]);
     const mine = await getMyTreeFarmMilestones(PARTICIPANT);
     expect(mine.map((m) => m.id)).toEqual([FIRST.id, SECOND.id]);
 
-    const payload = JSON.stringify({ goal, mine });
+    const full = JSON.stringify({ milestones: goal.milestones, mine });
     for (const rung of hidden) {
-      expect(payload).not.toContain(`"${rung.id}"`);
-      expect(payload).not.toContain(rung.cosmeticName);
+      expect(full).not.toContain(`"${rung.id}"`);
+      expect(full).not.toContain(rung.cosmeticName);
     }
+    const payload = JSON.stringify({ goal, mine });
     for (const at of hiddenTargets) expect(payload).not.toContain(String(at));
+    for (const index of hidden.keys()) expect(payload).not.toContain(String(idOf(index + 2)));
   });
 
   // A start set by hand for later is not an unlock: the rung after it stays hidden.

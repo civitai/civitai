@@ -1,6 +1,8 @@
 import * as z from 'zod';
 import { isModerationAccountRow } from '~/server/auth/moderation-account';
 import { dbWrite } from '~/server/db/client';
+import { kyselyWrite } from '~/server/db/kyselyDb';
+import { removeOwnerReviewVectors } from '@civitai/db-queries/review-vector-set';
 import { appealOwnerHash, removeErasedOwnerRecords } from '~/server/jobs/appeal-decision-records';
 import { logToAxiom } from '~/server/logging/client';
 import { hasModeratorGrant } from '~/server/services/moderator-grants';
@@ -139,6 +141,18 @@ export default defineModeratorEndpoint('user.delete', {
       if (e instanceof MemorializedAccountError)
         throw new TRPCError({ code: 'FORBIDDEN', message: e.message, cause: e });
       throw e;
+    }
+
+    // Every deletion through this route, grace included: a restored account's rows come back on the next
+    // daily sweep, which also removes these if this call fails or the account was deleted elsewhere.
+    try {
+      await removeOwnerReviewVectors(kyselyWrite, input.userId);
+    } catch (e) {
+      logToAxiom({
+        type: 'error',
+        name: 'mod-delete-review-vectors-failed',
+        message: (e as Error).message,
+      });
     }
 
     // Only an immediate removal: a grace deletion can be restored, so its records wait for the nightly

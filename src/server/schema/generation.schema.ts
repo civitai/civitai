@@ -382,6 +382,9 @@ export const resolveResourceFileSchema = z.object({
 export const setEvictableSchema = getByIdSchema.extend({ evictable: z.boolean() });
 export type SetEvictableInput = z.infer<typeof setEvictableSchema>;
 
+export const setWeightsLockedSchema = getByIdSchema.extend({ locked: z.boolean() });
+export type SetWeightsLockedInput = z.infer<typeof setWeightsLockedSchema>;
+
 export const setPartnerDisclosureSchema = getByIdSchema
   .extend({ partnerService: z.boolean(), partnerTrains: z.boolean() })
   .refine((x) => x.partnerService || !x.partnerTrains, {

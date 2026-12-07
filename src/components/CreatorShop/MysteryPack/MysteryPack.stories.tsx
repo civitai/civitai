@@ -199,6 +199,7 @@ export const CatalogCard = () => (
             tiers,
             contents: contents.map(({ contentId, tierId }) => ({ contentId, tierId, team: null })),
             teams: [],
+            art: null,
             seller: { id: 77, username: 'testcreator' },
           } satisfies CatalogEntry
         }

@@ -16,6 +16,7 @@ import {
   protectedProcedure,
   publicProcedure,
   router,
+  refuseImpersonatedMoney,
 } from '../trpc';
 import { getByIdSchema } from '~/server/schema/base.schema';
 import {
@@ -71,18 +72,21 @@ export const bountyRouter = router({
     .use(isFlagProtected('bounties'))
     .query(getBountyBenefactorsHandler),
   upsert: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.BountiesWrite })
     .input(upsertBountyInputSchema)
     .use(isFlagProtected('bounties'))
     .use(isOwnerOrModerator)
     .mutation(upsertBountyHandler),
   delete: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.BountiesDelete })
     .input(getByIdSchema)
     .use(isFlagProtected('bounties'))
     .use(isOwnerOrModerator)
     .mutation(deleteBountyHandler),
   addBenefactorUnitAmount: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.BountiesWrite })
     .input(addBenefactorUnitAmountInputSchema)
     .use(isFlagProtected('bounties'))
