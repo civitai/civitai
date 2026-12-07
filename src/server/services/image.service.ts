@@ -2213,13 +2213,38 @@ export async function refreshImageLevelCaches(ids: number[]) {
 /**
  * Rates images a lift just took off the Blocked level (the lift itself resets and unlocks them), then
  * sends a never-tagged one the recompute leaves unrated back to the scanner. The recompute skips a
- * locked row, so a moderator's rating since the lift stands.
+ * locked row, so a moderator's rating since the lift stands. A song, which the recompute skips, is
+ * re-rated from its own scans instead.
  */
 export async function rerateLiftedImages(ids: number[], ownReviewIds: number[] = []) {
   ids = [...new Set(ids)];
   if (!ids.length) return;
   await updateNsfwLevel(ids);
+  await rerateLiftedSongs(ids);
   await rescanUnratedImages(ids, ownReviewIds);
+}
+
+/** Never throws: the lift has committed. */
+async function rerateLiftedSongs(ids: number[]) {
+  // primary: the lift just reset these rows
+  const songs = await dbWrite.$queryRaw<{ id: number }[]>`
+    SELECT id FROM "Image" WHERE id = ANY(${ids}::int[]) AND type = 'audio'`;
+  if (!songs.length) return;
+  // Through the registered re-rater: importing the scan pipeline here would join its import cycle.
+  const rerate = globalThis.__civitaiSongReRater;
+  for (const { id } of songs) {
+    try {
+      if (!rerate) throw new Error('song re-rater not registered');
+      await rerate(id);
+    } catch (error) {
+      logToAxiom({
+        name: 'song-rating',
+        type: 'error',
+        message: (error as Error).message,
+        payload: { songId: id, source: 'lift' },
+      });
+    }
+  }
 }
 
 /**
