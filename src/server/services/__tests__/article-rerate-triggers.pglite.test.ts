@@ -66,7 +66,7 @@ beforeAll(async () => {
     ALTER TABLE "ImageConnection"
       ADD FOREIGN KEY ("imageId") REFERENCES "Image"(id) ON DELETE CASCADE;
   `);
-  await pg.exec(PROGRAMMABILITY);
+  await pg.exec(MIGRATION);
 });
 afterAll(() => pg.close());
 
@@ -203,7 +203,7 @@ describe("a kept delete's hide", () => {
 });
 
 describe('the migration', () => {
-  it('applies the programmability copy', () => {
+  it('carries the programmability copy', () => {
     const body = PROGRAMMABILITY.slice(
       PROGRAMMABILITY.indexOf('CREATE OR REPLACE FUNCTION queue_articles_for_image')
     );

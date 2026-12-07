@@ -259,7 +259,7 @@ export enum FLIPT_FEATURE_FLAGS {
   // Takedown CDN sync: the `cdn-access-sync` and `cdn-access-reconcile` jobs. Ships dark.
   CDN_ACCESS_SYNC = 'cdn-access-sync',
   // `update-nsfw-levels` re-rates the articles of an image deleted or blocked outside the editor
-  // (JobQueueType.UpdateArticleImages). Off, or Flipt unreadable: those rows wait. Ships dark.
+  // (JobQueueType.UpdateArticleImages). Off, or Flipt unreadable: those rows wait.
   ARTICLE_RERATE_ON_IMAGE_CHANGE = 'article-rerate-on-image-change',
   // Every push of a Feature Pages comment or its moderation state to the data.civitai.com platform,
   // inline at post time and from the mirror jobs. Read with no user everywhere, so a segment rollout

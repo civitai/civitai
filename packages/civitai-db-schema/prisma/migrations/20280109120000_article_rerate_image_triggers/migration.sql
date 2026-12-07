@@ -6,9 +6,9 @@
 -- itself is in 20280109115900_job_queue_update_article_images). Rows queue from the moment this
 -- is applied; they wait until the `article-rerate-on-image-change` flag is on.
 --
--- Additive: three new triggers and three new functions; no existing function is replaced (the
--- older Image functions may be owned by another role). CREATE TRIGGER takes a SHARE ROW EXCLUSIVE
--- lock on "Image": apply off-peak, and retry if the lock timeout is hit.
+-- Additive: three new triggers and three new functions; no existing function is replaced.
+-- CREATE TRIGGER takes a SHARE ROW EXCLUSIVE lock on "Image": apply off-peak, and retry if the
+-- lock timeout is hit.
 --
 -- Readback: SELECT tgname, tgenabled FROM pg_trigger WHERE tgrelid = '"Image"'::regclass
 --   AND tgname IN ('trg_image_delete_queue_articles', 'trg_image_block_queue_articles',
