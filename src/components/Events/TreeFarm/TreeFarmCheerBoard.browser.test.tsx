@@ -63,7 +63,8 @@ describe('the Celebration board', () => {
   // A product decision for the Tree Farm launch (civitai/civitai#11740), not a default: the
   // competitive part is optional. Change it only with the event owner's say-so. The board stays
   // hidden, and is not even fetched, until the viewer opts in themselves.
-  // Also a product decision: no opt-out on this page, only on the event page.
+  // Also a product decision (civitai/civitai#11912): no opt-out on this page; opting out is on the
+  // event page only. The no-switch assertion after opt-in guards it: change both together.
   test('is only the opt-in card until you opt in, then the picker and everyone, with no opt-out', async () => {
     await renderBoard(false);
     await expect.element(page.getByText('Want a spot on the celebration board?')).toBeVisible();
@@ -81,7 +82,6 @@ describe('the Celebration board', () => {
       wire?.callsTo('treeFarm.setRosterOptIn').map((c) => (c.input as { optIn: boolean }).optIn)
     ).toEqual([true]);
     expect(page.getByRole('switch').all()).toHaveLength(0);
-    // The title moves into the hero: once, not twice.
     expect(page.getByRole('heading', { level: 1 }).all()).toHaveLength(1);
   });
 
