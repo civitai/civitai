@@ -1,6 +1,6 @@
 # Holiday Tree Farm
 
-A December event. Three bare, generated trees stand "on the line" on the event page. Players hang
+A December event. Three (tunable) bare, generated trees stand "on the line" on the event page. Players hang
 ornaments on them; a tree that reaches 20 ships about a minute later into the feed and the
 CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 
@@ -51,6 +51,12 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
   dawn 07:15, day 08:45, dusk 16:45, night 18:00.
 - Staging prefers a tree for the current band and falls back to the nearest band, so a dry band never
   leaves a slot empty.
+- The line holds three trees unless the `KeyValue` row `tree-farm:line-slots` says otherwise (a whole
+  number, 1 to 12). A moderator sets it with `treeFarm.setTuning` `{ "lineSlots": <n> }`, logged as
+  `tree-farm-tuning-set`; pods pick it up within a minute. Above 3 needs the migration
+  `20280108160000_event_tree_slot_ceiling` applied, which widens the slot CHECK to 0..11: until then
+  staging stops at slot 2 and logs `treefarm.slot-over-ceiling`. Lowering it never pulls a tree; the
+  dropped slots are just not refilled.
 
 ## Switches
 
