@@ -1,0 +1,471 @@
+import { dbWrite } from '~/server/db/client';
+import {
+  createBuzzTransaction,
+  getMultiAccountTransactionsByPrefix,
+  getTransactionByExternalId,
+} from '~/server/services/buzz.service';
+import { refundExternalTransactionId } from '~/server/services/buzz-refund-id';
+import { revokeCosmeticsFromUsers } from '~/server/services/cosmetic.service';
+import { getBuzzApiStatus } from '~/server/utils/buzz-error';
+import { withRetries } from '~/server/utils/errorHandling';
+import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
+import { TransactionType } from '~/shared/constants/buzz.constants';
+import { CosmeticShopItemStatus } from '~/shared/utils/prisma/enums';
+import { STICKER_TOPUP_CLAIM_KEY } from '~/shared/utils/sticker-token';
+
+/**
+ * Refunds the sticker top-up uses a buyer still holds when the sticker is withdrawn. Spent uses stay
+ * paid, and the creator gives back only the payout on the refunded uses.
+ *
+ * Top-ups have no purchase row: every top-up of one sticker merges into a single holding under
+ * `STICKER_TOPUP_CLAIM_KEY`, and the charges live only on the ledger, under
+ * `sticker-topup-<buyer>-<cosmetic>-<uuid>`. The spend drains the fullest holding first, so that
+ * holding's `remaining` is the buyer's unspent top-up uses.
+ *
+ * Each holding is frozen before money moves (no uses left, the unspent count stamped in `data`), then
+ * given a plan of exact ledger legs, also stamped, so a retry pays what the first run decided. Every
+ * leg has its own external id and is sent at most once. The holding is deleted once the buyer's legs
+ * have landed; a stamped holding still present is owed.
+ */
+
+const MONEY_RETRIES = 3;
+const MONEY_RETRY_DELAY_MS = 1000;
+const REFUND_ID_PREFIX = 'sticker-topup-refund:';
+
+/** The item's `withdrawnRefund` marker: who started the refund, why, and whether payouts reverse. */
+export type TopUpRefundTerms = {
+  trigger: 'reject' | 'archive' | 'manual';
+  clawback: boolean;
+  userId: number;
+  at: string;
+};
+
+export type TopUpLeg = {
+  /** External id this leg is filed under; seeing it on the ledger means it was paid. */
+  id: string;
+  kind: 'refund' | 'clawback';
+  /** The buyer for a refund, the payout's recipient for a clawback. */
+  accountId: number;
+  colour: BuzzSpendType;
+  amount: number;
+};
+
+export type TopUpPlan = { uses: number; refund: number; legs: TopUpLeg[] };
+
+type TopUpStamp = TopUpRefundTerms & {
+  shopItemId: number;
+  unspent: number;
+  plan?: TopUpPlan;
+};
+
+type LedgerRow = {
+  transactionId: string;
+  externalTransactionId?: string | null;
+  accountId: number;
+  accountType?: string;
+  amount: number;
+};
+
+type Debit = { transactionId: string; externalId: string; colour: BuzzSpendType; amount: number };
+type Payout = { externalId: string; recipientId: number; colour: BuzzSpendType; amount: number };
+
+export type TopUpCharge = {
+  prefix: string;
+  /** When it was bought; the newest charges are the ones refunded first. */
+  date: Date;
+  quantity: number;
+  debits: Debit[];
+  payouts: Payout[];
+};
+
+export const topUpLedgerPrefix = (buyerId: number, cosmeticId: number) =>
+  `sticker-topup-${buyerId}-${cosmeticId}-`;
+
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+
+/**
+ * Groups a buyer's top-up ledger rows by charge: the buyer's debit per colour (`<P>-<accountType>`) and
+ * the creator payouts (`<P>:sell:<creator>:<colour>`). Any other row stops the holding: only these
+ * shapes are reversed.
+ */
+export function groupTopUpLedger(buyerId: number, cosmeticId: number, rows: LedgerRow[]) {
+  const shape = new RegExp(
+    `^(${topUpLedgerPrefix(buyerId, cosmeticId)}${UUID})(?:-([a-z]+)|:sell:(\\d+):([a-z]+))$`,
+    'i'
+  );
+  const charges = new Map<string, { debits: Debit[]; payouts: Payout[] }>();
+  const other: LedgerRow[] = [];
+  for (const row of rows) {
+    const match = (row.externalTransactionId ?? '').match(shape);
+    if (!match || (match[2] && (row.accountId !== buyerId || !row.accountType))) {
+      other.push(row);
+      continue;
+    }
+    const [, prefix, debitColour, recipient, payoutColour] = match;
+    const charge = charges.get(prefix) ?? { debits: [], payouts: [] };
+    charges.set(prefix, charge);
+    if (debitColour)
+      charge.debits.push({
+        transactionId: row.transactionId,
+        externalId: row.externalTransactionId!,
+        // The leg's own account type, not the id's suffix: the ledger names the suffix.
+        colour: row.accountType as BuzzSpendType,
+        amount: row.amount,
+      });
+    else
+      charge.payouts.push({
+        externalId: row.externalTransactionId!,
+        recipientId: Number(recipient),
+        colour: payoutColour as BuzzSpendType,
+        amount: row.amount,
+      });
+  }
+  return { charges, other };
+}
+
+/**
+ * Splits `total` across `parts` in proportion to each part's amount, as whole Buzz summing to exactly
+ * `total`: each part takes the floor of its share and the remainder goes to the largest fractions.
+ */
+export function splitExactly(parts: number[], total: number) {
+  const sum = parts.reduce((a, b) => a + b, 0);
+  if (!sum) return parts.map(() => 0);
+  const exact = parts.map((p) => (p * total) / sum);
+  const shares = exact.map(Math.floor);
+  let left = total - shares.reduce((a, b) => a + b, 0);
+  const byFraction = exact
+    .map((e, i) => ({ i, f: e - Math.floor(e) }))
+    .sort((a, b) => b.f - a.f || a.i - b.i);
+  for (const { i } of byFraction) {
+    if (left <= 0) break;
+    shares[i] += 1;
+    left -= 1;
+  }
+  return shares;
+}
+
+/**
+ * The legs that refund `unspent` uses across a buyer's charges, newest charge first. Per charge the
+ * buyer gets back exactly `uses * price` in the colours they paid, and with `clawback` each payout
+ * gives back its share on those uses, rounded down in total. Returns an error when the uses cannot
+ * be priced; nothing is guessed.
+ */
+export function planTopUpRefund({
+  buyerId,
+  unspent,
+  charges,
+  clawback,
+}: {
+  buyerId: number;
+  unspent: number;
+  charges: TopUpCharge[];
+  clawback: boolean;
+}): { plan: TopUpPlan } | { error: string } {
+  const legs: TopUpLeg[] = [];
+  let left = unspent;
+  let refund = 0;
+  for (const charge of [...charges].sort((a, b) => b.date.getTime() - a.date.getTime())) {
+    if (left <= 0) break;
+    const paid = charge.debits.reduce((sum, d) => sum + d.amount, 0);
+    if (!Number.isInteger(charge.quantity) || charge.quantity < 1 || paid % charge.quantity !== 0)
+      return {
+        error: `charge ${charge.prefix}: ${paid} Buzz does not price ${charge.quantity} uses`,
+      };
+    const uses = Math.min(charge.quantity, left);
+    left -= uses;
+    const buyerTotal = (paid / charge.quantity) * uses;
+    refund += buyerTotal;
+    splitExactly(
+      charge.debits.map((d) => d.amount),
+      buyerTotal
+    ).forEach((amount, i) => {
+      const debit = charge.debits[i];
+      legs.push({
+        id: `${REFUND_ID_PREFIX}${debit.externalId}`,
+        kind: 'refund',
+        accountId: buyerId,
+        colour: debit.colour,
+        amount,
+      });
+    });
+    if (!clawback) continue;
+    const pool = charge.payouts.reduce((sum, p) => sum + p.amount, 0);
+    splitExactly(
+      charge.payouts.map((p) => p.amount),
+      Math.floor((pool * uses) / charge.quantity)
+    ).forEach((amount, i) => {
+      const payout = charge.payouts[i];
+      legs.push({
+        id: `${REFUND_ID_PREFIX}${payout.externalId}`,
+        kind: 'clawback',
+        accountId: payout.recipientId,
+        colour: payout.colour,
+        amount,
+      });
+    });
+  }
+  if (left > 0) return { error: `${left} unspent uses exceed the top-ups on the ledger` };
+  return { plan: { uses: unspent, refund, legs: legs.filter((l) => l.amount > 0) } };
+}
+
+const quantityOf = (details: unknown) => {
+  const quantity = (details as { quantity?: unknown } | null | undefined)?.quantity;
+  return typeof quantity === 'number' ? quantity : undefined;
+};
+
+/** A buyer's top-up charges from the ledger, minus any refunded whole because its grant failed. */
+async function readTopUpCharges(
+  buyerId: number,
+  cosmeticId: number
+): Promise<{ charges: TopUpCharge[] } | { error: string }> {
+  const rows = await getMultiAccountTransactionsByPrefix(topUpLedgerPrefix(buyerId, cosmeticId));
+  const { charges: grouped, other } = groupTopUpLedger(buyerId, cosmeticId, rows);
+  if (other.length) return { error: `unexpected transactions under the top-ups: ${other.length}` };
+
+  const charges: TopUpCharge[] = [];
+  for (const [prefix, { debits, payouts }] of grouped) {
+    if (!debits.length) return { error: `charge ${prefix}: payouts without a debit` };
+    const refunded = await Promise.all(
+      debits.map((d) => getTransactionByExternalId(refundExternalTransactionId(d.transactionId)))
+    );
+    // A grant that failed refunds the whole charge, and no uses came of it.
+    if (refunded.every(Boolean)) continue;
+    if (refunded.some(Boolean)) return { error: `charge ${prefix}: partly refunded already` };
+
+    const debit = await getTransactionByExternalId(debits[0].externalId);
+    let quantity = quantityOf(debit?.details);
+    for (const payout of payouts) {
+      if (quantity !== undefined) break;
+      quantity = quantityOf((await getTransactionByExternalId(payout.externalId))?.details);
+    }
+    if (!debit?.date) return { error: `charge ${prefix}: not found on the ledger` };
+    if (quantity === undefined) return { error: `charge ${prefix}: quantity not recorded` };
+    charges.push({ prefix, date: new Date(debit.date), quantity, debits, payouts });
+  }
+  return { charges };
+}
+
+/** Sends one leg unless its id is already on the ledger. A conflict counts only if it is. */
+async function sendLegOnce(leg: TopUpLeg, description: string) {
+  if (await getTransactionByExternalId(leg.id)) return;
+  const toBuyer = leg.kind === 'refund';
+  try {
+    await withRetries(
+      () =>
+        createBuzzTransaction({
+          fromAccountId: toBuyer ? 0 : leg.accountId,
+          ...(toBuyer ? {} : { fromAccountType: leg.colour }),
+          toAccountId: toBuyer ? leg.accountId : 0,
+          ...(toBuyer ? { toAccountType: leg.colour } : {}),
+          amount: leg.amount,
+          type: TransactionType.Refund,
+          description,
+          externalTransactionId: leg.id,
+        }),
+      MONEY_RETRIES,
+      MONEY_RETRY_DELAY_MS
+    );
+  } catch (error) {
+    if (getBuzzApiStatus(error) === 409 && (await getTransactionByExternalId(leg.id))) return;
+    throw error;
+  }
+}
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+export type TopUpOutcome = {
+  userId: number;
+  /** Who started the refund this holding was frozen under. */
+  startedBy: number;
+  /** Uses refunded; also set when the holding had none left and was only taken back. */
+  uses: number;
+  refunded: number;
+  clawedBack: number;
+  revoked: number;
+  payoutFailures: { id: string; recipientId: number; amount: number; error: string }[];
+};
+export type TopUpFailure = { userId: number; error: string; refunded?: number };
+
+/**
+ * Whether a top-up can still be bought: a published listing sells the sticker itself or a pack with
+ * it in. Top-ups are refunded only once none does.
+ */
+async function stillSold(cosmeticId: number) {
+  const listing = await dbWrite.cosmeticShopItem.findFirst({
+    where: {
+      status: CosmeticShopItemStatus.Published,
+      OR: [{ cosmeticId }, { members: { some: { cosmeticId } } }],
+    },
+    select: { id: true },
+  });
+  return !!listing;
+}
+
+/**
+ * Freezes the top-up holdings of a withdrawn sticker under `freezeWith`, then settles every holding
+ * a run for this item froze, now or earlier. The caller holds the item's refund lock.
+ */
+export async function settleStickerTopUps({
+  shopItemId,
+  cosmeticId,
+  creatorId,
+  freezeWith,
+  description,
+}: {
+  shopItemId: number;
+  cosmeticId: number;
+  creatorId: number | null;
+  /** The terms new holdings are frozen on; absent when the item owes no new refunds. */
+  freezeWith?: TopUpRefundTerms;
+  description: string;
+}) {
+  if (freezeWith && !(await stillSold(cosmeticId))) {
+    const { trigger, clawback, userId, at } = freezeWith;
+    const stamp = JSON.stringify({ trigger, clawback, userId, at, shopItemId });
+    await dbWrite.$executeRaw`
+      UPDATE "UserCosmetic"
+      SET data = jsonb_set(
+            CASE WHEN jsonb_typeof(data) = 'object' THEN data ELSE '{}'::jsonb END,
+            '{topUpRefund}',
+            ${stamp}::jsonb || jsonb_build_object('unspent', coalesce("remaining", 0))
+          ),
+          "remaining" = 0
+      WHERE "cosmeticId" = ${cosmeticId}
+        AND "claimKey" = ${STICKER_TOPUP_CLAIM_KEY}
+        AND "userId" IS DISTINCT FROM ${creatorId}
+        AND NOT coalesce(data ? 'topUpRefund', false)
+    `;
+  }
+
+  const owed = await dbWrite.$queryRaw<{ userId: number; stamp: TopUpStamp }[]>`
+    SELECT "userId", data->'topUpRefund' AS stamp
+    FROM "UserCosmetic"
+    WHERE "cosmeticId" = ${cosmeticId}
+      AND "claimKey" = ${STICKER_TOPUP_CLAIM_KEY}
+      AND data->'topUpRefund'->>'shopItemId' = ${String(shopItemId)}
+    ORDER BY "userId"
+  `;
+
+  const settled: TopUpOutcome[] = [];
+  const failures: TopUpFailure[] = [];
+  for (const { userId, stamp } of owed) {
+    try {
+      const outcome = await settleHolding({ userId, cosmeticId, stamp, description });
+      if ('error' in outcome) failures.push({ userId, ...outcome });
+      else settled.push(outcome);
+    } catch (error) {
+      failures.push({ userId, error: messageOf(error) });
+    }
+  }
+  return { settled, failures };
+}
+
+async function settleHolding({
+  userId,
+  cosmeticId,
+  stamp,
+  description,
+}: {
+  userId: number;
+  cosmeticId: number;
+  stamp: TopUpStamp;
+  description: string;
+}): Promise<TopUpOutcome | { error: string; refunded?: number }> {
+  let plan = stamp.plan;
+  if (!plan) {
+    let planned: { plan: TopUpPlan } | { error: string } = {
+      plan: { uses: 0, refund: 0, legs: [] },
+    };
+    if (stamp.unspent > 0) {
+      const read = await readTopUpCharges(userId, cosmeticId);
+      planned =
+        'error' in read
+          ? read
+          : planTopUpRefund({
+              buyerId: userId,
+              unspent: stamp.unspent,
+              charges: read.charges,
+              clawback: stamp.clawback,
+            });
+    }
+    // Still frozen and unpaid: the caller reports it as a failed refund, every run, until a person
+    // settles it.
+    if ('error' in planned) return { error: `top-up refund cannot be planned: ${planned.error}` };
+    await dbWrite.$executeRaw`
+      UPDATE "UserCosmetic"
+      SET data = jsonb_set(data, '{topUpRefund,plan}', ${JSON.stringify(planned.plan)}::jsonb)
+      WHERE "userId" = ${userId}
+        AND "cosmeticId" = ${cosmeticId}
+        AND "claimKey" = ${STICKER_TOPUP_CLAIM_KEY}
+        AND NOT coalesce(data->'topUpRefund' ? 'plan', false)
+    `;
+    // Another run may have planned it first; that plan is the one paid.
+    const [row] = await dbWrite.$queryRaw<{ plan: TopUpPlan | null }[]>`
+      SELECT data->'topUpRefund'->'plan' AS plan
+      FROM "UserCosmetic"
+      WHERE "userId" = ${userId}
+        AND "cosmeticId" = ${cosmeticId}
+        AND "claimKey" = ${STICKER_TOPUP_CLAIM_KEY}
+    `;
+    if (!row?.plan) return { error: 'top-up holding changed while it was being planned' };
+    plan = row.plan;
+  }
+
+  const refunds = plan.legs.filter((l) => l.kind === 'refund');
+  const clawbacks = plan.legs.filter((l) => l.kind === 'clawback');
+  const payoutFailures: TopUpOutcome['payoutFailures'] = [];
+  let clawedBack = 0;
+
+  // As with a purchase: on archive the creator pays first and nothing is refunded until they have.
+  const creatorFirst = stamp.trigger === 'archive' && clawbacks.length > 0;
+  if (creatorFirst)
+    for (const leg of clawbacks) {
+      try {
+        await sendLegOnce(leg, description);
+        clawedBack += leg.amount;
+      } catch (error) {
+        return { error: messageOf(error) };
+      }
+    }
+
+  let refunded = 0;
+  for (const leg of refunds) {
+    try {
+      await sendLegOnce(leg, description);
+      refunded += leg.amount;
+    } catch (error) {
+      return { error: messageOf(error), refunded };
+    }
+  }
+
+  // A payout that won't come back does not hold the buyer's refund; it is reported for a person.
+  if (!creatorFirst)
+    for (const leg of clawbacks) {
+      try {
+        await sendLegOnce(leg, description);
+        clawedBack += leg.amount;
+      } catch (error) {
+        payoutFailures.push({
+          id: leg.id,
+          recipientId: leg.accountId,
+          amount: leg.amount,
+          error: messageOf(error),
+        });
+      }
+    }
+
+  const { revoked } = await revokeCosmeticsFromUsers({
+    userIds: [userId],
+    cosmeticIds: [cosmeticId],
+    claimKeys: [STICKER_TOPUP_CLAIM_KEY],
+  });
+  return {
+    userId,
+    startedBy: stamp.userId,
+    uses: plan.uses,
+    refunded,
+    clawedBack,
+    revoked,
+    payoutFailures,
+  };
+}

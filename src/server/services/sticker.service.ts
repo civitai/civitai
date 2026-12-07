@@ -484,6 +484,8 @@ export async function purchaseStickerUses({
     amount,
     type: TransactionType.Purchase,
     description: `Sticker uses - ${cosmetic.name}`,
+    // What a withdrawn-sticker refund prices the unspent uses by (sticker-topup-refund.service).
+    details: { quantity, pricePerUse },
     externalTransactionIdPrefix: transactionId,
   });
   if (!transaction.transactionCount)
@@ -501,9 +503,13 @@ export async function purchaseStickerUses({
       VALUES (${userId}, ${cosmeticId}, ${STICKER_TOPUP_CLAIM_KEY}, ${quantity})
       ON CONFLICT ("userId", "cosmeticId", "claimKey")
       DO UPDATE SET "remaining" = COALESCE("UserCosmetic"."remaining", 0) + ${quantity}
+      -- A holding frozen for a withdrawn-sticker refund is being paid out and then deleted; uses
+      -- added to it would be deleted with it.
+      WHERE NOT coalesce("UserCosmetic".data ? 'topUpRefund', false)
       RETURNING "remaining"
     `;
-    topUpRowRemaining = row?.remaining ?? quantity;
+    if (!row) throw new Error('Top-up holding is frozen for a refund');
+    topUpRowRemaining = row.remaining;
   } catch (error) {
     // The only path where the buyer is actually out of pocket, and so the one
     // that must leave a trace: a failing refund used to discard the grant error,
