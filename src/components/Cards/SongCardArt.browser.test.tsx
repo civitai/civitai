@@ -49,7 +49,7 @@ const song = songAt(7);
 // blur, not the browsing-level filter on covers, keeps the cover hidden.
 const blurredSong = songAt(9, NsfwLevel.R);
 
-function renderOnNetwork(ui: React.ReactElement, { music = true } = {}) {
+function onNetwork(ui: React.ReactElement, { music = true } = {}) {
   const answer = (path: string, input: unknown) => {
     if (path !== 'image.getSongCovers') return undefined;
     const { ids } = input as { ids: number[] };
@@ -58,7 +58,7 @@ function renderOnNetwork(ui: React.ReactElement, { music = true } = {}) {
       (songId) => ({ songId, url: coverUrl(songId), nsfwLevel: NsfwLevel.PG } as PlayerSongCover)
     );
   };
-  return renderWithProviders(
+  return (
     <ScriptedTrpcNetwork answer={answer}>
       <FeatureFlagsProvider flags={{ music } as FeatureAccess}>
         <IntersectionObserverProvider>
@@ -67,6 +67,10 @@ function renderOnNetwork(ui: React.ReactElement, { music = true } = {}) {
       </FeatureFlagsProvider>
     </ScriptedTrpcNetwork>
   );
+}
+
+function renderOnNetwork(ui: React.ReactElement, options?: { music?: boolean }) {
+  return renderWithProviders(onNetwork(ui, options));
 }
 
 const coverLoaded = (songId: number) => failedSrcs.some((src) => src.includes(coverUrl(songId)));
@@ -175,6 +179,26 @@ describe('a song on a card built for images', () => {
     await expect.poll(() => [7, 8, 10, 11].every(coverLoaded)).toBe(true);
     expect(coverRequests).toHaveLength(1);
     expect([...coverRequests[0]].sort((a, b) => a - b)).toEqual([7, 8, 10, 11]);
+  });
+
+  test('a song card mounted again reads no cover that was already read', async () => {
+    const thumbnails = (ids: number[]) =>
+      onNetwork(
+        <>
+          {ids.map((id) => (
+            <NotificationThumbnail key={id} image={songAt(id) as never} />
+          ))}
+        </>
+      );
+    const { rerender } = await renderWithProviders(thumbnails([7, 8]));
+    await expect.poll(() => [7, 8].every(coverLoaded)).toBe(true);
+
+    // Scrolled out of view, then back with a new song beside them.
+    await rerender(thumbnails([]));
+    await rerender(thumbnails([7, 8, 12]));
+
+    await expect.poll(() => coverLoaded(12)).toBe(true);
+    expect(coverRequests).toEqual([[7, 8], [12]]);
   });
 
   test('without the music flag a song asks for no cover and shows the default art', async () => {

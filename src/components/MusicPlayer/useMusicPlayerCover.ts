@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useSyncExternalStore } from 'react';
+import type { QueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { musicAccentFromHash } from '~/components/MusicPlayer/music-accent';
 import type { PlayerSongCover } from '~/server/services/post.service';
@@ -47,60 +49,72 @@ export function useSongListCovers(songIds: number[]) {
   );
 }
 
-// The songs shown outside any song list (a notification, a collection cover, a post card), one
-// entry per mounted card, in mount order so a newly mounted card leaves the earlier chunks' reads alone.
-let looseSongIds: number[] = [];
-const looseSongListeners = new Set<() => void>();
-const NO_SONG_IDS: number[] = [];
+const LOOSE_SONG_READ_DELAY_MS = 250;
 
-function setLooseSongIds(next: number[]) {
-  looseSongIds = next;
-  looseSongListeners.forEach((listener) => listener());
+/**
+ * The cover reads of songs shown outside any song list, per query client. Ids only ever join: each
+ * read batch is the ids first seen within one quiet 250ms, so a batch's key never changes and a card
+ * scrolled back into view finds its song already read.
+ */
+type LooseSongReads = {
+  batchOf: Map<number, number[]>;
+  pending: Set<number>;
+  timer?: ReturnType<typeof setTimeout>;
+  listeners: Set<() => void>;
+};
+const looseSongReads = new WeakMap<QueryClient, LooseSongReads>();
+
+function looseSongReadsFor(queryClient: QueryClient) {
+  let reads = looseSongReads.get(queryClient);
+  if (!reads) {
+    reads = { batchOf: new Map(), pending: new Set(), listeners: new Set() };
+    looseSongReads.set(queryClient, reads);
+  }
+  return reads;
 }
 
-function subscribeLooseSongIds(listener: () => void) {
-  looseSongListeners.add(listener);
-  return () => {
-    looseSongListeners.delete(listener);
-  };
+function requestLooseSongCover(reads: LooseSongReads, songId: number) {
+  if (reads.batchOf.has(songId) || reads.pending.has(songId)) return;
+  reads.pending.add(songId);
+  clearTimeout(reads.timer);
+  reads.timer = setTimeout(() => {
+    for (const batch of chunkIds([...reads.pending], MAX_SONG_IDS_PER_READ))
+      for (const id of batch) reads.batchOf.set(id, batch);
+    reads.pending.clear();
+    reads.listeners.forEach((listener) => listener());
+  }, LOOSE_SONG_READ_DELAY_MS);
 }
 
 /**
- * The cover of a song shown outside any song list. Every such song on screen is read together, so a
- * page of song cards sends one `getSongCovers` request rather than one per card.
+ * The cover of a song shown outside any song list (a notification, a collection cover, a post
+ * card). The songs that mount together are read together, so a page of song cards sends one
+ * `getSongCovers` request rather than one per card.
  */
 export function useLooseSongCover(songId: number, { enabled }: { enabled: boolean }) {
+  const reads = looseSongReadsFor(useQueryClient());
   useEffect(() => {
-    if (!enabled) return;
-    setLooseSongIds([...looseSongIds, songId]);
-    return () => {
-      const index = looseSongIds.lastIndexOf(songId);
-      if (index >= 0) setLooseSongIds(looseSongIds.filter((_, i) => i !== index));
-    };
-  }, [songId, enabled]);
-  const songIds = useSyncExternalStore(
-    subscribeLooseSongIds,
-    () => looseSongIds,
-    () => NO_SONG_IDS
+    if (enabled) requestLooseSongCover(reads, songId);
+  }, [reads, songId, enabled]);
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      reads.listeners.add(listener);
+      return () => {
+        reads.listeners.delete(listener);
+      };
+    },
+    [reads]
+  );
+  const batch = useSyncExternalStore(
+    subscribe,
+    () => (enabled ? reads.batchOf.get(songId) : undefined),
+    () => undefined
   );
   const browsingLevel = useBrowsingLevelDebounced();
-  const chunks = useMemo(
-    () => (enabled ? chunkIds(songIds, MAX_SONG_IDS_PER_READ) : []),
-    [enabled, songIds]
+  const { data } = trpc.image.getSongCovers.useQuery(
+    { ids: batch ?? [] },
+    { enabled: !!batch, staleTime: SONG_LIST_STALE_MS }
   );
-  // Read here rather than through `useSongListReads`, whose memo keeps its first, empty result
-  // when the chunk count grows from zero.
-  const queries = trpc.useQueries((t) =>
-    chunks.map((ids) =>
-      t.image.getSongCovers(
-        { ids },
-        { staleTime: SONG_LIST_STALE_MS, placeholderData: (previous) => previous }
-      )
-    )
-  );
-  const cover = queries
-    .flatMap((query) => query.data ?? [])
-    .find((candidate) => candidate.songId === songId);
+  const cover = data?.find((candidate) => candidate.songId === songId);
   return cover && Flags.intersects(browsingLevel, cover.nsfwLevel) ? cover : undefined;
 }
 
