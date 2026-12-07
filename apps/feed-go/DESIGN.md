@@ -1477,8 +1477,10 @@ user, Node answers only the fallbacks, and the body parity of what Go serves goe
 serve-side sampler (`internal/server/serveparity.go`) keeps it lit from the Go side: for a sampled
 fraction of the requests this service **served** (`served` / `served_empty`; on `v1-models-id` also
 `served_cached` and `not_found`) on `as-posts`, `infinite`, `model-getall`, `v1-models`,
-`v1-models-id`, `v1-images` (only with `FEED_GO_SERVE_PARITY_V1_IMAGES`) and `site-search`, it replays the same request to the Node app and compares Node's body
-with what Go served (site search: §18.6 "Serve-side parity").
+`v1-models-id` and `v1-images` (only with `FEED_GO_SERVE_PARITY_V1_IMAGES`), it replays the same request to the Node app and compares Node's body
+with what Go served. Not `site-search` any more: its Node implementation is deleted (§20.3), so a
+replay would reach the app's forwarder and compare this service with itself (§18.6 "Serve-side parity"
+is the record of how it was replayed).
 
 - **Off the latency path.** The sample is decided after `trpc.WriteResult` (the model routes: after
   `writeV1Models`); it copies the served superjson envelope (an answer written as devalue keeps its
@@ -1541,9 +1543,8 @@ with what Go served (site search: §18.6 "Serve-side parity").
   `serve-parity` for a replay. A query that sums by `feed_endpoint` (the recorded parity ratios)
   reads both; `source` splits them. The replay results are seeded at 0 per endpoint (`match`,
   `fields`, `membership`, `bad_request`; `order` except on `v1-models-id`; `match_empty` where an
-  answer can be trivial, `v1-models-id`'s not-found answer included; `match_cached` on `v1-models-id`;
-  `facet_counts` on `site-search`, whatever `FEED_GO_SEARCH_PARITY_FACET_COUNTS` reads, §18.6).
-  The REST routes' replays (the model routes, site search) are compared, not written to the eval
+  answer can be trivial, `v1-models-id`'s not-found answer included; `match_cached` on `v1-models-id`).
+  The REST routes' replays (the model routes) are compared, not written to the eval
   capture (T2 is the tRPC routes' only, §19.6).
 
 **Time skew runs the other way.** A shadow sample is computed by Go milliseconds AFTER Node answered;
@@ -5216,8 +5217,9 @@ never reaches it: site search hands every `?token=` back unread (`bearer-query-t
 session cookie, so the v1 routes' webhook-token case (`v1-unknown-key-cookie`) has no site-search
 counterpart. A blocked region's request with a verified-crawler header stays the `region-blocked`
 (`crawler`) hand-back, as for any credential. The golden
-(`testdata/golden/site-search-unknown-key/answers.json`) is checked against the real Node wrapper and
-session layer by `src/server/__tests__/feed-go-site-search.golden.test.ts`. Counted in
+(`testdata/golden/site-search-unknown-key/answers.json`) was checked against the real Node wrapper and
+session layer by `src/server/__tests__/feed-go-site-search.golden.test.ts` until the route's Node
+implementation was deleted (§20.3); it is now a frozen record of Node's answers. Counted in
 `feed_go_v1_unknown_key_total{feed_endpoint="site-search"}` (`signed-out`, `off`).
 
 **The key's hash prefix in the log.** A fallback log line on a `bearer-*` reason, for a key that reached
@@ -5411,6 +5413,10 @@ topk(10, sum by (reason) (rate(feed_go_fallback_total{feed_endpoint="model-assoc
   which falls back here.
 
 ## 18. `POST /api/search/[...path]` (site search; shadow; served only behind `FEED_GO_SERVE_SEARCH`, default off)
+
+> **Node's implementation is deleted (§20.3).** What follows describes the Node path this port was
+> held to (18.1), the shadow (18.4) and the serve-side parity replay (18.6) as they ran while it
+> existed; both comparisons are off now. The port, its switches and its fallbacks are unchanged.
 
 The site's search UI speaks the Meilisearch protocol to `/api/search/*` instead of to the search
 backend: `multi-search`, `indexes/:uid/search` and `indexes/:uid/facet-search`
@@ -5779,13 +5785,14 @@ written in `JSON.stringify`'s form, so there the bytes are equal.
 | `FEED_GO_SEARCH_STRIP_UNKNOWN_KEYS` | drop a site-search body key outside the route's schema unread, as zod strips it, at every level (`sitesearch.ParseBodyWith`); a schema key this reader does not read, and a `queries` list on the index or facet route (siteSearchQueries reads it for civitai.com's profanity check), stay `input-unknown-key` (default off) |
 | `FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY` | with `FEED_GO_SEARCH_SERVE_CREDENTIAL`, search a public `/api/search/*` request whose API key has no ApiKey row (the key-miss fill's primary read found none: `bearer-key-unknown`) signed out, with the wrapper's credentialed `Vary: Authorization, Cookie` and the handler's `Cache-Control: private, no-store`, as Node answers it; with `FEED_GO_SEARCH_ANSWER_REGION_BLOCKED` a blocked region's such request gets the 451 with `Cache-Control: max-age=0, private, no-cache` (default off: the `bearer-key-unknown` / `region-blocked` hand-back). Startup refuses it without `FEED_GO_BEARER_AUTH` or `FEED_GO_SEARCH_SERVE_CREDENTIAL`; inert without `FEED_GO_BEARER_KEY_MISS_FILL`. §16.15 |
 | `FEED_GO_SEARCH_ANSWER_BANNED` | answer a banned session's `/api/search/*` request with MixedAuthEndpoint's 403 (`getApiAuthSession`, whenBanned 'refuse': `{"error": BANNED_ACCOUNT_MESSAGE}`), with the wrapper's credentialed headers and PRIVATE_CACHE_CONTROL and Next's ETag, before the handler (nothing charged); a conditional request Next's fresh may read otherwise stays handed back (default off: the `search-banned` hand-back) |
-| `FEED_GO_SEARCH_PARITY_FACET_COUNTS` | a serve-parity replay with the same hits in the same order whose every difference is a churnable count over the matched set is `facet_counts`, not `membership`, when every index the request read moved between a read before the served call and one after Node's answer (18.6, the churn check; default off; with `FEED_GO_SERVE_PARITY_SAMPLE_RATE` above 0) |
+| `FEED_GO_SEARCH_PARITY_FACET_COUNTS` | **Removed** with site search's serve-side parity replay (§20.3): read by nothing. |
 
 ### 18.8 Parity evidence
 
 `testdata/golden/site-search` (README "site-search"): each fixture is a request, a viewer, a host and the
 backend's answer, with Node's call and bytes or the fallback Go must take (and the status Node answers
-it with). `src/server/__tests__/feed-go-site-search.golden.test.ts` runs the real Node handler over them;
+it with). `src/server/__tests__/feed-go-site-search.golden.test.ts` ran the real Node handler over them
+until Node's implementation was deleted (§20.3); they are now a frozen record of Node's answers.
 `internal/server/sitesearch_golden_test.go` runs this service's compute over the same files.
 
 ### 18.9 Latency: the phases, and the switches on the per-byte work
@@ -6453,6 +6460,41 @@ Node implementation.
 **Counted as public traffic.** A forwarded request is a public request here: it is counted under
 `mode="serve"` like any other (its `trpc_entry` is `node-path`, as it carries no rewritten path).
 
+### 20.3 Site search (`POST /api/search/[...path]`): Node's implementation deleted
+
+Its Node implementation (`createSiteSearchHandler`, the site-search service's search calls and
+shaping, the passthrough switch, the profanity call and the route's rate-limit count) is deleted. The
+route (`src/pages/api/search/[...path].ts`) keeps `MixedAuthEndpoint` (POST only: the preflight, the
+405, a banned session's 403) and the request policy (a blocked region's 451), then forwards through
+the app's forwarder (`serveFeedGoForwardRest`, route `site-search`). Its deployment sets
+`FEED_GO_HANDBACK_OFF=site-search` (keeping `FEED_GO_SEARCH_FALLBACK_URL` set: it mounts the route)
+and keeps `FEED_GO_SERVE_SEARCH` on (off, every request is `search-off`, a 503 once hand-back is off).
+
+- **The rate limit is counted once, here.** The public route counts every request it answers
+  (`chargeSearch`), a forwarded one included, and refunds one it does not answer (a hand-back-off 503
+  included). The forwarder does not count it. A request over the limit is the `search-rate-limited`
+  fallback, so with hand-back off it is this service's 503, not Node's 429 (Node answered the 429).
+- **Serve-side parity** no longer replays `site-search` (`ParityEndpoints`;
+  `TestServeParityEndpointsWithoutSiteSearch`). Its replay code is deleted: the replay and its
+  rate-limit refund, the churn check (`FEED_GO_SEARCH_PARITY_FACET_COUNTS`, the index reader and
+  `FEED_GO_SEARCH_METADATA_API_KEY` with its rotation value `FEED_GO_SEARCH_METADATA_API_KEY_NEXT`,
+  `feed_go_search_parity_index_reads_total`, `feed_go_search_parity_churn_total`). The three variables
+  are read by nothing now; a deployment that still sets them starts as before (`TestSiteSearchRetiredParityVariablesAreInert`). The answer comparison
+  (`CompareSearch`, `ClassifySearch`) stays, as `CompareSelection`'s rule for the endpoint, though
+  nothing compares the endpoint any more (it is not in `HasCompareSelection`).
+- **The shadow** is deleted: `/internal/shadow/api/search` is not mounted, `ShadowSearchHandler`, the
+  shadow compute (a recorded backend answer, the `{upstream, body}` document), the servable probe
+  (`feed_go_shadow_servable_total`) and site search's shadow-mode series (`ShadowEndpoints`) are gone,
+  and the compute is the public route's alone. The golden fixtures (`testdata/golden/site-search`,
+  `site-search-refusal`), now a frozen record of Node's behaviour, run through that compute.
+- **Cache keys** the deleted handler wrote or refilled and this route reads: the rate-limit windows
+  (`site-search:rate-limit:*`: written here, and by the app's `/api/search/token`), and the two
+  profanity rows (`system:blocklist:ProfanityWord`, `…:ProfanityBenignWord`): the deleted handler
+  refilled an expired row on every search it answered, a `list-miss` hand-back included; the surviving
+  refills are the app's other readers of the same check (the tRPC semantic searches, content
+  moderation) and the other writers named in 18.3. A row absent here is still `list-miss`, a 503 once
+  hand-back is off.
+- **No eval-harness cases**: site search was never an eval-corpus endpoint (`evalcorpus.Endpoints`).
 ### 20.7 Deleted: `GET /api/v1/models/[id]` (`v1-models-id`)
 
 The Node app's implementation of the public single-model route is deleted: its builder

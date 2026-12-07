@@ -88,7 +88,7 @@
   "src/__tests__/pages/api/mod/user/membership-extend.test.ts": 7,
   "src/__tests__/pages/api/mod/user/mute-expiry.test.ts": 4,
   "src/__tests__/pages/api/mod/user/remove-reactions.test.ts": 6,
-  "src/__tests__/pages/api/search/site-search.route.test.ts": 5,
+  "src/__tests__/pages/api/search/site-search.route.test.ts": 2,
   "src/__tests__/pages/api/search/token.test.ts": 4,
   "src/__tests__/pages/api/testing/chat-completion-scan.label-modes.test.ts": 2,
   "src/__tests__/pages/api/v1/blocks/generation-resources-flagged.test.ts": 4,

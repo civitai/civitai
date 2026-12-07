@@ -1,5 +1,7 @@
-import { registerCounterWithLabels } from '@civitai/telemetry/client';
-
+// The search backend call outcomes, read by the server's Meilisearch client metrics
+// (meili-client.metrics.ts, search-http-client.ts). Site search's own counter
+// (site_search_backend_calls_total) went with its Node implementation: the Go feed service makes
+// those calls now.
 export const SITE_SEARCH_BACKENDS = ['internal', 'public'] as const;
 export type SiteSearchBackend = (typeof SITE_SEARCH_BACKENDS)[number];
 
@@ -26,15 +28,3 @@ export function searchBackendOutcome(status: number): SiteSearchOutcome {
   if (status >= 400 && status < 500) return 'rejected';
   return 'failed';
 }
-
-/**
- * One count per call the /api/search proxy makes to the search backend. `internal` is
- * SEARCH_INTERNAL_HOST and `public` is NEXT_PUBLIC_SEARCH_HOST. When both are set, an `internal`
- * call that ends in `timeout` or `error` is retried once on `public`, so that pair is the fallback
- * rate. With only SEARCH_INTERNAL_HOST set there is no retry, and the pair is plain failures.
- */
-export const siteSearchBackendCalls = registerCounterWithLabels({
-  name: 'site_search_backend_calls_total',
-  help: 'Site-search proxy calls to the search backend, by backend (internal|public) and outcome.',
-  labelNames: ['backend', 'outcome'] as const,
-});

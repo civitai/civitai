@@ -248,8 +248,9 @@ func searchProfanityChecker(ctx context.Context, cfg *config.Config, sc config.S
 	return c, nil
 }
 
-// searchPassthroughFlag is the Flipt flag the Node app's `/api/search/*` passes a response through
-// unparsed under (FLIPT_FEATURE_FLAGS.SITE_SEARCH_PASSTHROUGH, isSiteSearchPassthroughOn).
+// searchPassthroughFlag is the Flipt flag the Node app's `/api/search/*` passed a response through
+// unparsed under (FLIPT_FEATURE_FLAGS.SITE_SEARCH_PASSTHROUGH). Node's implementation of the route is
+// deleted (DESIGN.md §20.3); this service is the flag's only reader now.
 const searchPassthroughFlag = "site-search-passthrough"
 
 // searchPassthroughSwitch reads searchPassthroughFlag in the background with
@@ -1232,14 +1233,6 @@ func run(log *slog.Logger) error {
 			return err
 		}
 		searchDeps.Upstream = cl
-		// FEED_GO_SEARCH_PARITY_FACET_COUNTS: the replay's churn check reads each index's updatedAt from
-		// the same backend as the search calls, with FEED_GO_SEARCH_METADATA_API_KEY when set, else the
-		// search calls' own key (searchIndexStamper).
-		stamps, err := searchIndexStamper(sc, cl, log)
-		if err != nil {
-			return err
-		}
-		searchDeps.IndexStamps = stamps
 	}
 	log.Info("site-search backend call", "fast_decode", sc.FastDecode, "accept_br", sc.AcceptBrotli, "http1", sc.HTTP1)
 	if passthrough, err := searchPassthroughSwitch(ctx, cfg, sc, log); err != nil {
@@ -1663,7 +1656,6 @@ func run(log *slog.Logger) error {
 	}
 	// The public /api/search route's one upstream (FEED_GO_SEARCH_FALLBACK_URL); unset, the route is not
 	// mounted.
-	var paritySearchTarget *url.URL
 	if sc.FallbackURL != "" {
 		target, err := url.Parse(sc.FallbackURL)
 		if err != nil {
@@ -1673,23 +1665,15 @@ func run(log *slog.Logger) error {
 			metrics.FallbackProxyErrors.WithLabelValues(reason).Inc()
 			srv.NoteProxyError(r, reason, err)
 		}, prop)
-		paritySearchTarget = target
 	}
 	// The serve-side parity replays go to the same Node app as each route's hand-backs (the tRPC routes:
-	// FEED_GO_FALLBACK_URL; the public model routes: FEED_GO_V1_FALLBACK_URL; site search:
-	// FEED_GO_SEARCH_FALLBACK_URL) through the same proxy code, but their own instances: a replay's
-	// failure is counted as its outcome (feed_go_serve_parity_total), never as a fallback proxy error.
-	srv.Parity = newServeParity(cfg.ServeParityRate, parityTarget, parityV1Target, paritySearchTarget, prop)
-	// FEED_GO_SEARCH_PARITY_FACET_COUNTS: a site-search replay that differs only in a churnable count
-	// over the same hits is `facet_counts`, not `membership`, when every index it read moved between the
-	// served call and Node's answer (SearchDeps.IndexStamps).
-	srv.Parity = withSearchFacetCounts(srv.Parity, sc.ParityFacetCounts)
+	// FEED_GO_FALLBACK_URL; the public model routes: FEED_GO_V1_FALLBACK_URL) through the same proxy
+	// code, but their own instances: a replay's failure is counted as its outcome
+	// (feed_go_serve_parity_total), never as a fallback proxy error. Site search is not replayed (its
+	// Node implementation is deleted, DESIGN.md §20.3).
+	srv.Parity = newServeParity(cfg.ServeParityRate, parityTarget, parityV1Target, prop)
 	log.Info("serve-side parity", "FEED_GO_SERVE_PARITY_SAMPLE_RATE", cfg.ServeParityRate, "on", srv.Parity != nil,
-		"trpc_routes", srv.Parity != nil && srv.Parity.Upstream != nil, "v1_model_routes", srv.Parity != nil && srv.Parity.V1Upstream != nil,
-		"search_route", srv.Parity != nil && srv.Parity.SearchUpstream != nil,
-		"FEED_GO_SEARCH_PARITY_FACET_COUNTS", srv.Parity != nil && srv.Parity.SearchFacetCounts,
-		"search_index_stamps", searchDeps.IndexStamps != nil,
-		"search_index_stamps_own_key", searchDeps.IndexStamps != nil && sc.MetadataAPIKey != "")
+		"trpc_routes", srv.Parity != nil && srv.Parity.Upstream != nil, "v1_model_routes", srv.Parity != nil && srv.Parity.V1Upstream != nil)
 	// The images route's replays only with FEED_GO_SERVE_PARITY_V1_IMAGES, added to the sampler built
 	// above (built after every route's target is known, so nothing set here is overwritten).
 	if mc.ParityImages && parityImagesTarget != nil {

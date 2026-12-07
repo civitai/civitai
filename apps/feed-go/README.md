@@ -318,15 +318,10 @@ REST endpoint's shadow also needs
 `NEXT_PUBLIC_IMAGE_LOCATION` (the same edge URL prefix the Node app publishes); it builds
 `metadata.nextPage` as the production Node app does (`https://<host>`).
 
-The site search's serve-side parity replay (`POST /api/search/*`, under
-`FEED_GO_SERVE_PARITY_SAMPLE_RATE`) counts a replay whose only difference is a count over the same
-hits as `membership`. With `FEED_GO_SEARCH_PARITY_FACET_COUNTS=true` (default off) such a replay is
-`facet_counts` instead only when every index the request read moved between a read of its
-`updatedAt` just before the served backend call and one after Node's answer (the search backend's own
-host, read with `FEED_GO_SEARCH_METADATA_API_KEY` when set, else the search key; a key without the
-backend's `indexes.get` action counts `result="forbidden"`; `feed_go_search_parity_index_reads_total`, `feed_go_search_parity_churn_total`); a
-failed read, an index that did not move, a zero-hit query, a facet search, and a facet value or count
-on one side only stay `membership` (DESIGN.md §18.6).
+The site search's serve-side parity replay and shadow are deleted with its Node implementation
+(DESIGN.md §20.3): `site-search` is not in `ParityEndpoints`, `/internal/shadow/api/search` is not
+mounted, and `FEED_GO_SEARCH_PARITY_FACET_COUNTS` and `FEED_GO_SEARCH_METADATA_API_KEY` are read by
+nothing (a deployment that still sets them starts as before).
 
 The Node app counts every serve-side parity replay (it carries `X-Feed-Go-Parity-Replay`) in
 `civitai_app_api_route_requests_total` with `parity_replay="true"`, so a read of direct traffic to

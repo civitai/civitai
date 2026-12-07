@@ -83,6 +83,11 @@ const (
 // Endpoints is every feed_endpoint value, in a fixed order (the seeded series are per endpoint).
 var Endpoints = []string{EndpointAsPosts, EndpointV1Images, EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1ModelsID, EndpointAssociated, EndpointSearch}
 
+// ShadowEndpoints are the endpoints a shadow sample is compared for (their shadow-mode series are
+// seeded): every one but site search, whose Node implementation is deleted (DESIGN.md §20.3), so
+// nothing samples it and its shadow endpoint is not mounted.
+var ShadowEndpoints = []string{EndpointAsPosts, EndpointV1Images, EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1ModelsID, EndpointAssociated}
+
 // V1ImagesPath is the REST route the v1-images shadow describes.
 const V1ImagesPath = "/api/v1/images"
 
@@ -1056,9 +1061,6 @@ type computed struct {
 	// headers are a REST answer's response headers (v1models.ResponseHeaders): what the public route
 	// writes and what the shadow compares. nil for the tRPC answers and for /api/v1/images.
 	headers []v1models.Header
-	// searchBefore is a served search's churn-check first read (searchCompute: each index's updatedAt
-	// just before the backend call, on a request drawn for the replay); nil elsewhere.
-	searchBefore []indexStamp
 }
 
 // compute answers a request, or returns a fallback/other error.
@@ -2521,9 +2523,6 @@ func (s *Server) compare(ctx context.Context, endpoint string, req ShadowRequest
 	if b, c, ok := s.associatedRoute(endpoint); ok {
 		build, computeFn = b, c
 	}
-	if b, c, ok := s.searchRoute(endpoint); ok {
-		build, computeFn = b, c
-	}
 	// How the two answers are compared: the one selection the parity replay and the eval harness make
 	// too (CompareSelection).
 	sel := CompareSelection(endpoint)
@@ -2543,9 +2542,6 @@ func (s *Server) compare(ctx context.Context, endpoint string, req ShadowRequest
 	start := time.Now()
 	phase := s.startPhase()
 	c, err := s.computeWithin(ctx, r, "shadow", computeFn)
-	// Site search: what the public route would have done with the request, by the compute's final
-	// outcome (the budget's deadline, a cancellation and a panic included).
-	s.observeSearchServable(endpoint, r, err)
 	if err != nil {
 		if reason := fallback.Reason(err); reason != "" {
 			s.endPhase(ctx, phase, endpoint, "compute", "fallback")
