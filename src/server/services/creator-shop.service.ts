@@ -1788,8 +1788,8 @@ export const getCommunityCosmetics = async ({
             },
           ]),
     ],
-    // Only items whose owner's shop is public.
-    addedBy: { settings: { path: ['creatorShop', 'enabled'], equals: true } },
+    // Only items whose owner's shop is public and whose account stands.
+    addedBy: { settings: { path: ['creatorShop', 'enabled'], equals: true }, deletedAt: null },
     ...(blockedPairIds.length ? { addedById: { notIn: blockedPairIds } } : {}),
     ...(viewerId && wishlisted ? { wishlists: { some: { userId: viewerId } } } : {}),
     ...(acceptsBlueBuzz ? { meta: { path: ['acceptsBlueBuzz'], equals: true } } : {}),

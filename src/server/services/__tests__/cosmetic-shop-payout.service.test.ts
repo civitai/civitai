@@ -187,7 +187,10 @@ describe('purchaseCosmeticShopItem payouts', () => {
       addedBy: { deletedAt: new Date() },
     });
 
-    await expect(purchase()).rejects.toThrow('pack is not available');
+    // Packs on, so the refusal is the deleted lister's and not the packs flag.
+    await expect(
+      purchaseCosmeticShopItem({ userId: BUYER_ID, shopItemId: SHOP_ITEM_ID, packsEnabled: true })
+    ).rejects.toThrow('pack is not available');
     expect(mocks.createMultiTx).not.toHaveBeenCalled();
   });
 

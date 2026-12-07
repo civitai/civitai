@@ -135,8 +135,10 @@ describe('getCommunityCosmetics', () => {
     expect(cosmeticBranch(where).type).toEqual({ in: ['Badge'] });
     // A type filter names cosmetic types, so it excludes packs.
     expect(packBranch(where)).toBeUndefined();
+    // A deleted owner's items are off sale (hq:creator_shop_keeps_t91v).
     expect(where.addedBy).toEqual({
       settings: { path: ['creatorShop', 'enabled'], equals: true },
+      deletedAt: null,
     });
   });
 
