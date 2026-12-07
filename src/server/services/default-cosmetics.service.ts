@@ -12,7 +12,7 @@ import { CosmeticType } from '~/shared/utils/prisma/enums';
 
 // Only sidebar backgrounds can be defaults until another type is wired through its picker and equip path.
 // Creator-made cosmetics never are: they are sold in creator shops and can be withheld.
-const DEFAULT_COSMETIC_TYPE = CosmeticType.SidebarBackground;
+export const DEFAULT_COSMETIC_TYPE = CosmeticType.SidebarBackground;
 
 type AvailabilityWindow = {
   availableStart: Date | string | null;
@@ -107,9 +107,11 @@ export async function setCosmeticDefault({ id, isDefault }: { id: number; isDefa
     .executeTakeFirst();
   if (!row) throw throwBadRequestError('Only staff-made sidebar backgrounds can be defaults');
 
-  await Promise.all([
-    cosmeticCache.refresh(id),
-    bustFetchThroughCache(REDIS_KEYS.CACHES.DEFAULT_COSMETICS),
-  ]);
+  await Promise.all([cosmeticCache.refresh(id), bustDefaultCosmeticsCache()]);
   return { id, flags: row.flags };
+}
+
+/** The picker list carries each default's name, artwork and window, so any edit to one clears it. */
+export function bustDefaultCosmeticsCache() {
+  return bustFetchThroughCache(REDIS_KEYS.CACHES.DEFAULT_COSMETICS);
 }

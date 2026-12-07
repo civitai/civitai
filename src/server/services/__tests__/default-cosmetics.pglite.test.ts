@@ -76,7 +76,7 @@ const grantedIds = async () =>
     )
   ).rows.map((r) => r.cosmeticId);
 
-// Policy: default sidebar backgrounds are free to everyone (HQ task default_sidebar_zsm1).
+// Policy: default sidebar backgrounds are free to everyone.
 describe('grantDefaultCosmetics', () => {
   it('grants an offered default once, however often it is equipped', async () => {
     await grantDefaultCosmetics({ db: h.prisma, userId: USER, cosmeticIds: [DEFAULT] });
