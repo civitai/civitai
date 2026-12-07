@@ -25,6 +25,9 @@ import { parseIdParam } from '~/components/Storyline/storyline-mode.utils';
 import { useCloseOnEscape } from '~/components/Image/Detail/useCloseOnEscape';
 import { useHiddenPreferencesData } from '~/hooks/hidden-preferences';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { ImageSort } from '~/server/common/enums';
+import { MediaType } from '~/shared/utils/prisma/enums';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 import { useHasClientHistory } from '~/store/ClientHistoryStore';
 import type { CollectionByIdModel, ImageGetInfinite } from '~/types/router';
@@ -96,6 +99,7 @@ export function ImageDetailProvider({
   const browserRouter = useBrowserRouter();
   const hasHistory = useHasClientHistory();
   const currentUser = useCurrentUser();
+  const features = useFeatureFlags();
   const queryUtils = trpc.useUtils();
 
   // Only do this so that we have it pre-fetched
@@ -123,36 +127,68 @@ export function ImageDetailProvider({
   // Shared with the page-data endpoint, which withholds the main-image preload on the same rule.
   const shouldFetchMany = !initialImages?.length && hasImageDetailQueryFilters(filters, postId);
   const browsingLevel = useBrowsingLevelDebounced();
+  const feedFilters = {
+    ...filters,
+    // TODO: Hacky way to prevent sending the userId when filtering by reactions
+    userId: !!reactions?.length ? undefined : userId,
+    postId,
+    browsingLevel,
+  };
   const {
     images: queryImages = [],
     isInitialLoading: imagesLoading,
     fetchNextPage,
     hasNextPage,
     isFetchingNextPage,
-  } = useQueryImages(
-    // TODO: Hacky way to prevent sending the userId when filtering by reactions
-    { ...filters, userId: !!reactions?.length ? undefined : userId, postId, browsingLevel },
-    { enabled: shouldFetchMany }
-  );
+  } = useQueryImages(feedFilters, { enabled: shouldFetchMany });
 
   const usingQueryImages = initialImages.length === 0;
-  const baseImages = usingQueryImages ? queryImages : initialImages;
-
-  // Seeded from a feed card, `images` is a fixed window the feed handed us — only
-  // the query we own here can grow.
-  const hasMore = usingQueryImages && shouldFetchMany && !!hasNextPage;
-  const loadMore = () => {
-    if (hasMore && !isFetchingNextPage) fetchNextPage();
-  };
+  const feedImages = usingQueryImages ? queryImages : initialImages;
 
   const shouldFetchImage =
-    !imagesLoading && (baseImages.length === 0 || !baseImages.find((x) => x.id === imageId));
+    !imagesLoading && (feedImages.length === 0 || !feedImages.find((x) => x.id === imageId));
   // TODO - this needs to return the data as `ImagesInfiniteModel`
   // alternatively, we always query multiple images, with the cursor starting at `imageId`
   const { data: prefetchedImage, isInitialLoading: imageQueryLoading } = trpc.image.get.useQuery(
     { id: imageId },
     { enabled: shouldFetchImage }
   );
+
+  // A song with no feed behind it (a reload of one opened from a profile's music tab, whose URL
+  // carries no filters) steps through its creator's songs, as the music tab lists them.
+  const songCreatorId =
+    !shouldFetchMany &&
+    usingQueryImages &&
+    features.music &&
+    prefetchedImage?.type === MediaType.audio
+      ? prefetchedImage.user.id
+      : undefined;
+  const songFilters = {
+    userId: songCreatorId,
+    types: [MediaType.audio],
+    sort: ImageSort.Newest,
+    browsingLevel,
+  };
+  const {
+    images: creatorSongs = [],
+    fetchNextPage: fetchNextSongs,
+    hasNextPage: hasNextSong,
+    isFetchingNextPage: isFetchingNextSongs,
+  } = useQueryImages(songFilters, { enabled: !!songCreatorId });
+  const songsLoaded = !!songCreatorId && creatorSongs.some((x) => x.id === imageId);
+  const baseImages = songsLoaded ? creatorSongs : feedImages;
+
+  // Seeded from a feed card, `images` is a fixed window the feed handed us — only
+  // the query we own here can grow.
+  const hasMore = songsLoaded
+    ? !!hasNextSong
+    : usingQueryImages && shouldFetchMany && !!hasNextPage;
+  const loadMore = () => {
+    if (!hasMore) return;
+    if (songsLoaded) {
+      if (!isFetchingNextSongs) fetchNextSongs();
+    } else if (!isFetchingNextPage) fetchNextPage();
+  };
   // A disabled observer still reports `isInitialLoading` while *another* observer
   // fetches the same key. `/images/[imageId]` renders this provider too and reads
   // its id from the same router store, so opening a routed image dialog over it
@@ -167,7 +203,9 @@ export function ImageDetailProvider({
   // extensible`. Element identity is preserved because `updateImage` writes
   // through `images[index]` by reference.
   const images =
-    prefetchedImage && shouldFetchImage ? [prefetchedImage as any, ...baseImages] : baseImages;
+    prefetchedImage && shouldFetchImage && !songsLoaded
+      ? [prefetchedImage as any, ...baseImages]
+      : baseImages;
 
   const postTexts = usePostDetailTexts(postId, { enabled: !givenTexts });
   const texts = givenTexts ?? postTexts;
@@ -193,7 +231,7 @@ export function ImageDetailProvider({
 
   const updateImage = (id: number, data: Partial<ImagesInfiniteModel>) => {
     queryUtils.image.getInfinite.setInfiniteData(
-      { ...filters, userId: !!reactions?.length ? undefined : userId, postId, browsingLevel },
+      songsLoaded ? songFilters : feedFilters,
       produce((queryData) => {
         if (!queryData?.pages?.length) return;
 
@@ -336,7 +374,9 @@ export function ImageDetailProvider({
         highlight: parseNumericString(browserRouter.query.highlight),
       }}
     >
-      <Fragment key={externalMoves}>{children}</Fragment>
+      {/* Remounted once when a song's creator songs replace it alone, so the carousel starts at its
+      index among them. */}
+      <Fragment key={`${externalMoves}-${songsLoaded}`}>{children}</Fragment>
     </ImageDetailContext.Provider>
   );
 }
