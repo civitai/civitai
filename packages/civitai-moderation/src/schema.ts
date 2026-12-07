@@ -25,6 +25,7 @@ export const MOD_ACTION = {
   caseTick: 'case-tick',
   blocklistAdd: 'blocklist-add',
   blocklistRemove: 'blocklist-remove',
+  v3LabHashPurge: 'v3-lab-hash-purge',
 } as const;
 
 /**
@@ -475,6 +476,9 @@ export type CaseDefinitionsInput = z.infer<typeof caseDefinitionsInput>;
 
 /** The scheduled clock evaluation; takes no input. */
 export const caseTickInput = z.object({});
+
+/** The daily clear of the V3 Lab's kept upload hashes past their year. No acting moderator. */
+export const v3LabHashPurgeInput = z.object({});
 export type CaseTickInput = z.infer<typeof caseTickInput>;
 
 export const caseIntakeInput = z.object({

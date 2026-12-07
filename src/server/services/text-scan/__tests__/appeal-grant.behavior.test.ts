@@ -498,6 +498,24 @@ describe('minor', () => {
       expect((await stored()).meta.textScanFlags.minor.redetected?.textHash).toBe(NEWER);
     });
 
+    it('🔴 keep refuses when a revert claims the flag after it set minor, recording no keep', async () => {
+      await redetect();
+      mockSetModelMinor.mockImplementationOnce(async () => {
+        await holder.db.query(
+          `UPDATE "Model" SET minor = true, meta = jsonb_set(meta, '{minorFlagSnapshot}',
+             jsonb_build_object('source', 'text-scan', 'at', now(),
+               'revertClaim', jsonb_build_object('token', 't', 'at', now())))
+           WHERE id = $1`,
+          [MODEL_ID]
+        );
+      });
+
+      await expect(resolve('minor', true)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      const entry = (await stored()).meta.textScanFlags.minor;
+      expect(entry.appealUpheld).toBeUndefined();
+      expect(entry.redetected?.textHash).toBe(NEWER);
+    });
+
     it('keep stays in the queue when setModelMinor fails, and a retry completes it', async () => {
       await redetect();
       mockSetModelMinor.mockRejectedValueOnce(new Error('search index down'));

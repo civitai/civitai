@@ -78,12 +78,14 @@
     newBatch,
     nextImgId,
     parseLabel,
+    parseTagLimit,
     plural,
     runCard,
     splitTags,
     startLabelPass,
     tagsHaveTrigger,
     withFilterTags,
+    withTags,
     asDatasetFilter,
     matchesRatingFilter,
     matchesVerdictFilter,
@@ -114,6 +116,7 @@
     selection,
     prices,
     ratingV2 = false,
+    ratingPaused = false,
     images = $bindable([]),
     trigger = $bindable(''),
     labelMode = $bindable('tag'),
@@ -121,6 +124,8 @@
     excludeTags = $bindable([]),
     excludeCharacter = $bindable(true),
     excludeSource = $bindable(true),
+    prependTags = $bindable([]),
+    maxTags = $bindable(null),
     filter = $bindable('all'),
     reuseItems = [],
     findReplace = false,
@@ -133,6 +138,8 @@
     prices: Record<string, number>;
     /** The server rates this dataset with the v2 rating: filter by its verdicts, not upload ratings. */
     ratingV2?: boolean;
+    /** Rating is paused for now: images not rated yet stay on their upload rating. */
+    ratingPaused?: boolean;
     images: Img[];
     trigger: string;
     /** The chosen dataset label format — owned by the flow. Fixed to the model's format for single-format
@@ -145,6 +152,9 @@
     /** Drop the tagger's character / source-material (Danbooru "copyright") tags. */
     excludeCharacter: boolean;
     excludeSource: boolean;
+    /** Tags every tag-mode auto-label result starts with, and the cap on the tagger's own tags (null: none). */
+    prependTags: string[];
+    maxTags: number | null;
     /** Owned by the flow so Review's "see which" can land on the Mature view. */
     filter: DatasetFilter;
     findReplace?: boolean;
@@ -817,7 +827,7 @@
     if (labelRun?.keys.has(r.key)) labelRun.done += 1; // count only this pass's own targets
     img.labelError = r.status === 'failed' ? r.error : undefined;
     if (r.status === 'failed') return;
-    Object.assign(img, mergeAutoLabel(img, r, labelMode, position, excludeTag));
+    Object.assign(img, mergeAutoLabel(img, r, labelMode, position, excludeTag, { maxTags, prepend: prependTags }));
   }
 
   // Shares labelController with the drain, so neither starts while the other runs; the drain resumes after.
@@ -999,6 +1009,12 @@
     );
     if (added.length) excludeTags = [...excludeTags, ...added];
     excludeDraft = '';
+  }
+
+  let prependDraft = $state('');
+  function addPrependTags() {
+    prependTags = withTags(prependTags, prependDraft);
+    prependDraft = '';
   }
 
   // Re-run auto-label for one image (the editor's Re-run) — clears its label first so an already-attempted
@@ -1389,6 +1405,47 @@
             Exclude source material tags
           </label>
         </div>
+        <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+          <label for="prepend-tags" class="font-mono text-xs text-dark-2">Prepend</label>
+          <Input
+            id="prepend-tags"
+            bind:value={prependDraft}
+            placeholder="tag, press Enter"
+            class="h-8 w-40 font-mono text-xs"
+            onkeydown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                addPrependTags();
+              }
+            }}
+            onblur={addPrependTags}
+          />
+          {#each prependTags as t (t)}
+            <span
+              class="inline-flex items-center gap-1 rounded border border-dark-4 bg-dark-7 px-1.5 py-0.5 font-mono text-xs text-dark-2"
+            >
+              {t}
+              <button
+                type="button"
+                aria-label="Stop prepending {t}"
+                onclick={() => (prependTags = prependTags.filter((x) => x !== t))}
+                class="text-dark-2 transition-colors hover:text-white"
+              >
+                <IconX size={11} stroke={2} />
+              </button>
+            </span>
+          {/each}
+          <label for="max-tags" class="ml-2 font-mono text-xs text-dark-2">Tag limit</label>
+          <Input
+            id="max-tags"
+            type="number"
+            min={1}
+            placeholder="No limit"
+            title="Keep at most this many auto-label tags per image, most confident first"
+            bind:value={() => maxTags ?? '', (v) => (maxTags = parseTagLimit(v))}
+            class="h-8 w-24 font-mono text-xs"
+          />
+        </div>
         {/if}
         {#if tagGroups.length}
           <Button
@@ -1658,6 +1715,12 @@
               </ToggleGroupItem>
             </ToggleGroup>
           </div>
+          {#if ratingV2 && ratingPaused && notRatedTotal > 0}
+            <p class="mt-2 text-xs text-dark-2">
+              Rating is paused for now, so images not rated yet are counted from their upload rating. You can still
+              train.
+            </p>
+          {/if}
           {#if tagGroups.length > 0 || tagFilter}
             <form
               class="mt-2 flex flex-wrap items-center gap-2 text-xs text-dark-2"

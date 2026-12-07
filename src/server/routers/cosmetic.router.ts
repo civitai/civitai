@@ -8,6 +8,7 @@ import {
   getViewerEventDecorationsSchema,
   patchCosmeticSchema,
   purchaseStickerUsesSchema,
+  setCosmeticDefaultSchema,
   setStickerPlacementRatingSchema,
   unequipCosmeticSchema,
   updateEventHatFitSchema,
@@ -43,6 +44,7 @@ import { edgeCacheIt, noEdgeCache, rateLimit } from '~/server/middleware.trpc';
 import { CacheTTL } from '~/server/common/constants';
 import {
   middleware,
+  isFlagProtected,
   moderatorProcedure,
   protectedProcedure,
   publicProcedure,
@@ -51,6 +53,10 @@ import {
   refuseImpersonatedMoney,
 } from '~/server/trpc';
 import { eventViewerOf } from '~/server/events/event-viewer';
+import {
+  getOfferedDefaultSidebarBackgrounds,
+  setCosmeticDefault,
+} from '~/server/services/default-cosmetics.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 // Search hits come from the index, which carries no hats, so the grid asks for them. From launch
@@ -147,6 +153,13 @@ export const cosmeticRouter = router({
   setStickerPlacementRating: moderatorProcedure
     .input(setStickerPlacementRatingSchema)
     .mutation(({ input }) => setStickerPlacementRating(input)),
+  setDefault: moderatorProcedure
+    .input(setCosmeticDefaultSchema)
+    .mutation(({ input }) => setCosmeticDefault(input)),
+  getDefaultSidebarBackgrounds: protectedProcedure
+    .meta({ requiredScope: TokenScope.UserRead })
+    .use(isFlagProtected('profileRedesign'))
+    .query(() => getOfferedDefaultSidebarBackgrounds()),
   // Takes effect on every card wearing the hat at once; the editor previews it first.
   updateEventHatFit: moderatorProcedure
     .input(updateEventHatFitSchema)

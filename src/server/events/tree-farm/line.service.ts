@@ -25,6 +25,7 @@ import {
 import { areOrnamentNotesOn, countOrnaments, isTreeLineOn, shipsAt } from './tree-farm.service';
 import { treeFarmLineTopic } from '~/shared/utils/tree-farm-live';
 import { lineTopicId, sendLineChanged } from './live';
+import { isTreeFarmPreview, treesShippedSql } from './boards.service';
 import { ornamentOnImageSql, utcDayStartSql } from './ornament-row';
 import { getOrnamentScale } from './ornament-scale';
 import { ACTIVE_TREE_RECIPE, recipeLabel } from './recipes';
@@ -298,6 +299,16 @@ export async function getFreshTreesCollectionId() {
   const cached = await redis.get(keys.freshTrees as never).catch(() => null);
   if (cached) return Number(cached);
   return (await findFreshTrees(dbRead))?.id ?? null;
+}
+
+/** Tree N (treeNumberSql) of each shipped tree among `imageIds`, keyed by image id. */
+export async function getShippedTreeNumbers(imageIds: number[]) {
+  if (!imageIds.length) return {};
+  const rows = await dbRead.$queryRaw<{ imageId: number; number: number }[]>`
+    SELECT t."imageId", ${treeNumberSql()} AS number FROM "EventTree" t
+    WHERE t.event = ${EVENT} AND t.status = 'shipped' AND t."imageId" = ANY(${imageIds}::int[])
+  `;
+  return Object.fromEntries(rows.map((row) => [row.imageId, row.number])) as Record<number, number>;
 }
 
 /** The CivitaiOfficial "Fresh Trees" collection, created on first use. */
@@ -602,12 +613,13 @@ async function readLine() {
     WHERE t.event = ${EVENT} AND t.status IN ('line', 'full')
     ORDER BY t.slot
   `;
-  const [shipped] = await dbWrite.$queryRaw<{ n: number }[]>`
-    SELECT COUNT(*)::int AS n FROM "EventTree" WHERE event = ${EVENT} AND status = 'shipped'
-  `;
+  // The goal's count, live: the page shows the larger of this and the job's.
+  const [shipped] = await dbWrite.$queryRaw<{ shipped: number }[]>(
+    treesShippedSql(isTreeFarmPreview(new Date()))
+  );
   // A tree pulled for moderation since the job last ran is left off rather than shown.
   const passing = await Promise.all(trees.map((t) => treeImagePasses(t.imageId)));
-  return { trees: trees.filter((_, i) => passing[i]), treesShipped: shipped?.n ?? 0 };
+  return { trees: trees.filter((_, i) => passing[i]), treesShipped: shipped?.shipped ?? 0 };
 }
 
 /** After the line's set of trees changes: the shared read is dropped and viewers are told to re-read. */

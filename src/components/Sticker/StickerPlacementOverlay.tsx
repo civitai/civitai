@@ -455,20 +455,27 @@ export function StickerPlacementOverlay({
   // every placed sticker and not just the one they belong to; isolation would cap
   // them at the layer's own z-index.
   const pendingControls: ReactElement[] = [];
+  // On a video the bottom corners are the player's controls, so the pill keeps the top and the
+  // bar makes room for it. If a hat and the stickers leave no top corner free, the pill sits over
+  // one of them rather than over the controls.
+  const bottomCorners = ['bottom-left', 'bottom-right'] as const;
+  const crowdedTaken: PeekToggleCorner[] = [
+    ...(takenCorners ?? []),
+    ...(barEdge === 'top' && !isVideo ? (['top-left', 'top-right'] as const) : bottomCorners),
+  ];
+  const videoTaken: PeekToggleCorner[] = [...(takenCorners ?? []), ...bottomCorners];
+  const toggleTakenCorners = crowded
+    ? crowdedTaken
+    : isVideo
+    ? videoTaken.includes('top-left') && videoTaken.includes('top-right')
+      ? [...bottomCorners]
+      : videoTaken
+    : takenCorners;
   const toggleCorner = peekToggleCorner(
     visible
       .filter((placement) => placement.isPending && placement.ownerId === viewerId)
       .map(({ data }) => data),
-    crowded
-      ? [
-          ...(takenCorners ?? []),
-          // On a video the bottom corners are the player's controls, so the pill
-          // keeps the top and the bar makes room for it.
-          ...(barEdge === 'top' && !isVideo
-            ? (['top-left', 'top-right'] as const)
-            : (['bottom-left', 'bottom-right'] as const)),
-        ]
-      : takenCorners
+    toggleTakenCorners
   );
 
   return (
@@ -752,6 +759,7 @@ export function StickerPlacementOverlay({
             gap: CONTROL_GAP_PX,
             control: controlSizes[placement.id] ?? { width: 0, height: 0 },
             box: controlBox,
+            bottomReserve: isVideo ? VIDEO_CONTROL_STRIP_PX : 0,
           });
 
           if (isOwner && stickerExtent > 0 && !crowded)

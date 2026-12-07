@@ -1,4 +1,8 @@
 import type { withCuratedShowcases } from '~/server/services/version-showcase.service';
+import {
+  MINOR_FLAG_SNAPSHOT_KEY,
+  refuseWhileMinorRevertLive,
+} from '~/server/services/minor-revert-claim';
 import { queueLeftPrivateForKnights } from '~/server/services/knights/sources';
 import { deletePostRows } from '@civitai/db-queries/content-deletion';
 import { modelNotTakenDownWhere, modelNotWithheldSql } from '~/server/utils/model-withheld';
@@ -750,9 +754,9 @@ export const getModelsRaw = async ({
     minorOnly,
   } = input;
 
-  // A creator's own list matches the name in SQL (below), not in the index: the index answers the
-  // site-wide top `take` hits, which rarely include that creator's models.
-  const nameQuery = query && (username || user) && !ids ? query : undefined;
+  // A creator's own list or a collection matches the name in SQL (below), not in the index: the index
+  // answers the site-wide top `take` hits, which rarely include that list's models.
+  const nameQuery = query && (username || user || collectionId) && !ids ? query : undefined;
 
   // TODO yes, this will not work with pagination. dont have time to adjust the cursor for both dbs.
   let searchModelIds: number[] = [];
@@ -3207,7 +3211,7 @@ export type ModelMinorActivity =
   | 'setMinorTextScan'
   | 'rollbackMinorAutoHash';
 
-export const MINOR_FLAG_SNAPSHOT_KEY = 'minorFlagSnapshot';
+export { MINOR_FLAG_SNAPSHOT_KEY };
 
 // Flagging minor overwrites nsfw/sfwOnly/gallerySettings.level and propagates
 // `minor` to every image, keeping no record of what was there before — so without
@@ -3360,12 +3364,30 @@ export async function setModelMinor({
   const heldVerdict = await import('~/server/services/text-scan/actions/model-nsfw');
   const { before, data, result, snapshotError } = await dbWrite.$transaction(async (tx) => {
     const before = await lockFlagRow(tx, id);
+    const byModerator =
+      minorFlagSource(activity) === 'manual' || (isModerator && activity === 'setMinorTextScan');
+    if (minor && byModerator) await refuseWhileMinorRevertLive(tx, id);
 
     // Must run before the update below and before side effects propagate `minor`
     // to images, or the snapshot records post-flag state.
     const snapshotError = minor
       ? await captureMinorFlagSnapshot(tx, id, minorFlagSource(activity))
       : null;
+    // The setMinor audit lands after the commit, so a revert claim in between would not see it. Only
+    // an already-minor model keeps the automation's snapshot; any other set has just replaced it.
+    const kept = (before.meta as ModelMeta | null)?.[MINOR_FLAG_SNAPSHOT_KEY]?.source;
+    if (
+      minor &&
+      minorFlagSource(activity) === 'manual' &&
+      before.minor &&
+      (kept === 'auto' || kept === 'text-scan')
+    )
+      await tx.$executeRaw`
+        UPDATE "Model" m
+        SET meta = jsonb_set(m.meta, ARRAY[${MINOR_FLAG_SNAPSHOT_KEY}, 'manualSetAt'], to_jsonb(now()))
+        WHERE m.id = ${id}
+          AND m.meta->${MINOR_FLAG_SNAPSHOT_KEY}->>'source' IN ('auto', 'text-scan')
+      `;
 
     const prevLockedProperties = before.lockedProperties ?? [];
     const lockedProperties = minor

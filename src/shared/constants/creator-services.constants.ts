@@ -1,5 +1,6 @@
 import { constants } from '~/server/common/constants';
 import type { ServiceDealStatus } from '~/shared/utils/prisma/enums';
+import { formatBytes } from '~/utils/number-helpers';
 
 const HOUR = 3_600_000;
 
@@ -153,12 +154,9 @@ const videoLength =
   maxVideoDurationSeconds % 60 === 0
     ? `${maxVideoDurationSeconds / 60} minutes`
     : `${maxVideoDurationSeconds} seconds`;
-export const SERVICE_FINAL_VIDEO_HELP = `Videos: .mp4 or .webm, up to ${videoLength} and ${
-  maxVideoFileSize / (1024 * 1024)
-} MB, uploaded as the video file itself.`;
-export const SERVICE_FINAL_VIDEO_TOO_LARGE = `A video cannot be more than ${
-  maxVideoFileSize / (1024 * 1024)
-} MB.`;
+const videoSize = formatBytes(maxVideoFileSize);
+export const SERVICE_FINAL_VIDEO_HELP = `Videos: .mp4 or .webm, up to ${videoLength} and ${videoSize}, uploaded as the video file itself.`;
+export const SERVICE_FINAL_VIDEO_TOO_LARGE = `A video cannot be more than ${videoSize}.`;
 export const SERVICE_FINAL_VIDEO_NOT_MP4_OR_WEBM = `Upload a video as .mp4 or .webm, up to ${videoLength}.`;
 export const SERVICE_FINAL_VIDEO_LENGTH_UNCLEAR =
   "This video's stated length doesn't match what it contains. Export it again and upload the new file.";

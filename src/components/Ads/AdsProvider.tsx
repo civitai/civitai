@@ -3,8 +3,9 @@ import { isAdFreeRoute, isRequestsRoute } from '~/components/Ads/ad-free-routes'
 import { resolveAdState } from '~/components/Ads/ad-state';
 import { overrideGoogleUsStatesLink } from '~/components/Ads/google-cmp';
 import Script from 'next/script';
-import React, { createContext, useContext, useEffect, useRef } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
+import { isUsingNextRouter } from '~/components/BrowserRouter/BrowserRouterProvider';
 import { useThirdPartyConsent } from '~/components/Consent/consent.context';
 import { detectPrivacyUi } from '~/components/Consent/privacy-ui';
 import { env } from '~/env/client';
@@ -118,7 +119,7 @@ export function AdsProvider({
   useRequestsRouteReload(ads.adsEnabled || ads.consentTag);
   useDirectAdsProbe(ads.directAdsProbe);
   useGatedPageReload(ads.gatedPage, ads.path);
-  useSparteoPageVars(ads.sparteoTag, ads.pageType, ads.path, ads.noAdPage);
+  useSparteoPageVars(ads.sparteoTag, ads.pageType, ads.noAdPage);
 
   return (
     <AdsContext.Provider
@@ -275,12 +276,50 @@ function useGatedPageReload(gatedPage: boolean, path: string) {
   }, [gatedPage, path]);
 }
 
-/** Sparteo asks a single-page app to push `_vars` on every route change. */
-function useSparteoPageVars(enabled: boolean, pageType: string, path: string, noAdPage: boolean) {
+/** Sparteo targets by `page_type`, so this must not reuse a route's value such as `images` or `models`. */
+const IMAGE_MODAL_PAGE_TYPE = 'image-modal';
+
+/**
+ * Pushes Sparteo `_vars` when the URL changes. Routed dialogs usually change it via `history`
+ * directly, which `router.asPath` doesn't reflect, so this also listens for `locationchange`.
+ */
+function useSparteoPageVars(enabled: boolean, pageType: string, noAdPage: boolean) {
+  const router = useRouter();
+  const [location, setLocation] = useState<{ href: string; imageModal: boolean }>();
+  // A ref, not a dep: `pageType` changes a render before `location`, so a dep would push twice per navigation.
+  const pageTypeRef = useRef(pageType);
+  pageTypeRef.current = pageType;
+
   useEffect(() => {
     if (!enabled) return;
+    const update = () => {
+      const href = window.location.pathname + window.location.search;
+      const routedQuery = new URLSearchParams(String(history.state?.url ?? '').split('?')[1]);
+      const imageModal = routedQuery.getAll('dialog').includes('imageDetail');
+      setLocation((prev) =>
+        prev?.href === href && prev.imageModal === imageModal ? prev : { href, imageModal }
+      );
+    };
+    // A Back that Next handles fires `locationchange` before the route renders, while `pageType` is
+    // still the page being left; this effect's next run covers it.
+    const onLocationChange = () => {
+      if (!isUsingNextRouter()) update();
+    };
+    update();
+    addEventListener('locationchange', onLocationChange);
+    return () => removeEventListener('locationchange', onLocationChange);
+  }, [enabled, router.asPath]);
+
+  useEffect(() => {
+    if (!enabled || !location) return;
     window._hbdbrk = window._hbdbrk || [];
-    // Sparteo's docs set `no_ad` only to true; other pages leave it out.
-    window._hbdbrk.push(['_vars', { page_type: pageType, ...(noAdPage && { no_ad: true }) }]);
-  }, [enabled, pageType, path, noAdPage]);
+    window._hbdbrk.push([
+      '_vars',
+      {
+        page_type: location.imageModal ? IMAGE_MODAL_PAGE_TYPE : pageTypeRef.current,
+        // Sparteo's docs set `no_ad` only to true; other pages leave it out.
+        ...(noAdPage && { no_ad: true }),
+      },
+    ]);
+  }, [enabled, location, noAdPage]);
 }

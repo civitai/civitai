@@ -110,8 +110,8 @@ type PageQuery struct {
 	// Downloadable is `downloadable` (Input.Downloadable): the page is held to the models with a
 	// Published version whose usageControl is Download, held to Public versions under HidePrivate.
 	Downloadable bool
-	// NameQuery is getModelsRaw's `nameQuery` (Input.NameQuery): the creator's models whose name
-	// contains it, case-insensitively (`m."name" ILIKE ilikeContains(nameQuery)`). "" = none.
+	// NameQuery is getModelsRaw's `nameQuery` (Input.NameQuery): the creator's or the collection's models
+	// whose name contains it, case-insensitively (`m."name" ILIKE ilikeContains(nameQuery)`). "" = none.
 	NameQuery string
 }
 
@@ -538,7 +538,7 @@ func (q *PageQuery) Build() (SQL, error) {
 		and = append(and, `mm."userId" = `+b.arg(q.TargetUserID))
 	}
 	// getModelsRaw's `if (nameQuery)`: `m."name" ILIKE ${ilikeContains(nameQuery)}`, right after the
-	// creator filter (nameQuery implies a creator).
+	// creator filter (nameQuery implies a creator or a collection; the collection's semi-join follows).
 	if q.NameQuery != "" {
 		and = append(and, `m."name" ILIKE `+b.arg(ilikeContains(q.NameQuery)))
 	}

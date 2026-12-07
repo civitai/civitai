@@ -2853,7 +2853,7 @@
   "src/server/services/blocks/__tests__/listing-media-surfaces.test.ts": 1,
   "src/server/services/blocks/__tests__/listing-media-url.call-sites.test.ts": 4,
   "src/server/services/blocks/__tests__/listing-meta.datauri-raster.integration.test.ts": 1,
-  "src/server/services/blocks/__tests__/listing-meta.service.test.ts": 2,
+  "src/server/services/blocks/__tests__/listing-meta.service.test.ts": 1,
   "src/server/services/blocks/__tests__/manifest-schema-endpoint.test.ts": 2,
   "src/server/services/blocks/__tests__/media-upload-batch.pglite.test.ts": 1,
   "src/server/services/blocks/__tests__/media-upload-batch.service.test.ts": 1,

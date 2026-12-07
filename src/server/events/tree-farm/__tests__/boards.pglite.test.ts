@@ -27,8 +27,10 @@ const SCHEMA = `
     "isModerator" boolean, settings jsonb NOT NULL DEFAULT '{}'
   );
   CREATE TABLE "EventTree" (
-    id int PRIMARY KEY, event text NOT NULL, status text NOT NULL, "imageId" int, "shippedAt" timestamp(3)
+    id int PRIMARY KEY, event text NOT NULL, status text NOT NULL, "imageId" int, "postId" int,
+    "shippedAt" timestamp(3)
   );
+  CREATE TABLE "Post" (id int PRIMARY KEY, "publishedAt" timestamp(3));
   CREATE TABLE "Placement" (
     id serial PRIMARY KEY, surface text NOT NULL, "targetType" text NOT NULL, "targetId" int NOT NULL,
     "placerId" int NOT NULL, status text NOT NULL, data jsonb NOT NULL, "createdAt" timestamp(3) NOT NULL
@@ -53,7 +55,14 @@ const USERS = {
   participationBanned: 12,
   excludedFromLeaderboards: 13,
 };
-const TREES = { shipped: 1, line: 2, failed: 3, shippedBeforeStart: 4, otherEvent: 5 };
+const TREES = {
+  shipped: 1,
+  line: 2,
+  failed: 3,
+  shippedBeforeStart: 4,
+  otherEvent: 5,
+  unpublishedBeforeStart: 6,
+};
 const IMAGE = (tree: number) => 100 + tree;
 
 let pg: PGlite;
@@ -101,16 +110,29 @@ beforeAll(async () => {
     [USERS.participationBanned]
   );
 
-  const tree = (id: number, event: string, status: string, shippedAt: Date | null) =>
-    pg.query(
-      `INSERT INTO "EventTree" (id, event, status, "imageId", "shippedAt") VALUES ($1, $2, $3, $4, $5)`,
+  const tree = async (
+    id: number,
+    event: string,
+    status: string,
+    shippedAt: Date | null,
+    published = shippedAt !== null
+  ) => {
+    await pg.query(`INSERT INTO "Post" (id, "publishedAt") VALUES ($1, $2)`, [
+      id,
+      published ? shippedAt : null,
+    ]);
+    await pg.query(
+      `INSERT INTO "EventTree" (id, event, status, "imageId", "postId", "shippedAt") VALUES ($1, $2, $3, $4, $1, $5)`,
       [id, event, status, IMAGE(id), shippedAt]
     );
+  };
   await tree(TREES.shipped, EVENT, 'shipped', AFTER);
   await tree(TREES.line, EVENT, 'line', null);
   await tree(TREES.failed, EVENT, 'failed', null);
   await tree(TREES.shippedBeforeStart, EVENT, 'shipped', BEFORE);
   await tree(TREES.otherEvent, 'some-other-event', 'shipped', AFTER);
+  // Shipped in the preview, then unpublished by the preview reset.
+  await tree(TREES.unpublishedBeforeStart, EVENT, 'shipped', BEFORE, false);
 
   // The player: two on one shipped tree (one tree helped ship, not two) and one on a line tree.
   playerFirstOrnament = await ornament(USERS.player, TREES.shipped);
@@ -138,9 +160,9 @@ afterAll(async () => {
   await pg?.close();
 });
 
-const board = async (keptOff: number[] = []) =>
+const board = async (keptOff: number[] = [], preview = false) =>
   (
-    (await raw.queryRaw(boardRowsSql(keptOff))) as {
+    (await raw.queryRaw(boardRowsSql(keptOff, preview))) as {
       userId: number;
       ornaments: number;
       trees: number;
@@ -169,7 +191,18 @@ describe('tree farm boards', () => {
   });
 
   it('counts only trees of this event shipped since the start', async () => {
-    expect(await raw.queryRaw(treesShippedSql())).toEqual([{ shipped: 1 }]);
+    expect(await raw.queryRaw(treesShippedSql(false))).toEqual([{ shipped: 1 }]);
+  });
+
+  // The preview counts tester play, so the board and goal move before launch.
+  it('counts preview hangs and every tree still public, before the start', async () => {
+    expect(await board([], true)).toEqual([
+      { userId: USERS.player, ornaments: 3, trees: 1, optedIn: false },
+      { userId: USERS.second, ornaments: 2, trees: 2, optedIn: false },
+      { userId: USERS.testerOnly, ornaments: 1, trees: 1, optedIn: false },
+    ]);
+    // The tree the preview reset unpublished no longer counts.
+    expect(await raw.queryRaw(treesShippedSql(true))).toEqual([{ shipped: 2 }]);
   });
 });
 
