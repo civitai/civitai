@@ -403,4 +403,3 @@ export function toKebabCase(str: string) {
 export function sanitizeForPostgres(value: string) {
   return value.replace(/\u0000/g, '').toWellFormed();
 }
-// CONTROL C2: touched to exercise the colocated-browser guard's empty path.

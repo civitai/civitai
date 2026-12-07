@@ -246,4 +246,3 @@ function UserBadge({
 const getId = ({ id }: { id: number }) => id;
 
 const byUsername = new Intl.Collator(undefined, { sensitivity: 'base' });
-// CONTROL C3: touched to exercise the colocated-browser guard's cap.

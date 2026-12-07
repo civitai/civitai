@@ -125,4 +125,3 @@ export function CreatorAnnouncement({
     />
   );
 }
-// CONTROL C3: touched to exercise the colocated-browser guard's cap.

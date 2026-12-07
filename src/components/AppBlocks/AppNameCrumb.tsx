@@ -310,4 +310,3 @@ function AppNameCrumbCard({
     </Stack>
   );
 }
-// CONTROL C3: touched to exercise the colocated-browser guard's cap.

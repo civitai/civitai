@@ -330,4 +330,3 @@ type Props = ModalProps & {
   /** Deeplink prefill — initial tokenScope bitmask (defaults to TokenScope.Full). */
   initialTokenScope?: bigint;
 };
-// CONTROL C3: touched to exercise the colocated-browser guard's cap.

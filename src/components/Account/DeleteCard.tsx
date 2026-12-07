@@ -295,4 +295,3 @@ export function DeleteCard({ flat }: { flat?: boolean } = {}) {
     </>
   );
 }
-// CONTROL C3: touched to exercise the colocated-browser guard's cap.
