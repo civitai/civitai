@@ -176,4 +176,20 @@ describe('a song on a card built for images', () => {
     expect(coverRequests).toHaveLength(1);
     expect([...coverRequests[0]].sort((a, b) => a - b)).toEqual([7, 8, 10, 11]);
   });
+
+  test('without the music flag a song asks for no cover and shows the default art', async () => {
+    renderOnNetwork(
+      <>
+        <NotificationThumbnail image={song as never} />
+        <AspectRatioImageCard href="/posts/1" image={songAt(8)} />
+      </>,
+      { music: false }
+    );
+
+    await expect
+      .poll(() => document.querySelectorAll('[data-testid="music-cover-placeholder"]').length)
+      .toBe(2);
+    expect(coverRequests).toEqual([]);
+    expect(document.querySelector('audio')).toBeNull();
+  });
 });

@@ -98,7 +98,9 @@ export function FeedSongGenresProvider({
 /** A song's cover: from its feed's read, else read with the other songs on screen. */
 export function useFeedSongCover(songId: number) {
   const feedCovers = useContext(SongCoversContext);
-  const ownCover = useLooseSongCover(songId, { enabled: !feedCovers });
+  const features = useFeatureFlags();
+  // Without the music flag the server refuses the read; the song shows the default art.
+  const ownCover = useLooseSongCover(songId, { enabled: !feedCovers && !!features.music });
   return feedCovers ? feedCovers.get(songId) : ownCover;
 }
 

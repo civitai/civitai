@@ -305,8 +305,8 @@ describe('the Song Row', () => {
     songPlays.served = { 1: 12400 };
     await renderWithProviders(<SongRow data={songs[0]} index={0} />);
     await expect.element(page.getByText('Midnight Arcade')).toBeInTheDocument();
-    // The row's own cover read went out, so the row did read; only plays are held back.
-    expect(songCovers.requests.length).toBeGreaterThan(0);
+    // The server refuses both reads without the flag, so neither is sent.
+    expect(songCovers.requests.flat()).toEqual([]);
     expect(songPlays.requests).toEqual([]);
     expect(page.getByLabelText(/plays$/).elements()).toHaveLength(0);
   });
