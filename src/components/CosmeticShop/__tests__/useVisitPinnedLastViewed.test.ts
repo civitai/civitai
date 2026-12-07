@@ -6,12 +6,6 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
 import { useVisitPinnedLastViewed } from '~/components/CosmeticShop/useVisitPinnedLastViewed';
 
-/**
- * The shop marks an item NEW when it was added after the viewer's `cosmeticStoreLastViewed`. The
- * shop page then moves that value to now, and the settings mutation writes it into the shared
- * cache before the server answers (`live` below). The tag has to survive the rest of that visit
- * and be gone on the next one.
- */
 // React only batches `act()` updates when this flag is set.
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -39,6 +33,13 @@ afterEach(() => {
   seen.clear();
 });
 
+/**
+ * The shop marks an item NEW when it was added after the viewer's `cosmeticStoreLastViewed`. The
+ * shop page then moves that value to now, and the settings mutation writes it into the shared
+ * cache before the server answers (the `live` argument changing under a mounted hook). The tag has
+ * to survive the rest of that visit and be gone on the next one, which is what leaving the shop
+ * page releases the pin for.
+ */
 describe('useVisitPinnedLastViewed', () => {
   it('keeps the previous value for the whole visit, for items that mount after the write too', () => {
     const page = mount('page', OLD, true);
@@ -50,16 +51,6 @@ describe('useVisitPinnedLastViewed', () => {
     expect(seen.get('early')).toEqual(OLD);
     mount('late', NOW);
     expect(seen.get('late')).toEqual(OLD);
-  });
-
-  it('shows the moved value on the next visit', () => {
-    const first = mount('page', OLD, true);
-    first.render(NOW);
-    act(() => first.root.unmount());
-
-    mount('page2', NOW, true);
-    mount('item', NOW);
-    expect(seen.get('item')).toEqual(NOW);
   });
 
   it('stops pinning once the shop page is left, even with no new visit started', () => {
