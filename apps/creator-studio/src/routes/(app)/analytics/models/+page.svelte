@@ -351,7 +351,6 @@
       <Table.Body>
         {#each pageRows as m (m.modelVersionId)}
           <Table.Row>
-            <!-- Sticky so the model name stays in view while the channel columns scroll sideways. -->
             <Table.Cell class="sticky left-0 z-10 bg-card align-top">
               {#if m.modelId}
                 <a

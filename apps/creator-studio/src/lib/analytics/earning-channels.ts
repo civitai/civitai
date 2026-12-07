@@ -28,10 +28,8 @@ export const CHANNEL_SORT_PREFIX = 'channel:';
 
 type ChannelRow = { channels: Record<PerformanceChannel, { received: { total: number }[] }> };
 
-// A channel column appears only when some row earned through it in the range, as the main app's creator
-// dashboard shows its Tips tab: most creators use two or three channels, and always-empty columns push the
-// table past its container. A column stays while the table is sorted by it, so a stored sort never points at a
-// missing column.
+// Only channels some row earned through: always-empty columns push the table past its container. A column
+// stays while the table is sorted by it, so a stored sort never points at a missing column.
 export function shownChannels(rows: ChannelRow[], sortKey: string): PerformanceChannel[] {
   return PERFORMANCE_CHANNELS.filter(
     (c) =>
