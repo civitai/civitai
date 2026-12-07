@@ -239,7 +239,24 @@ type Server struct {
 	// production). nil while the flag is on: every `withMeta=true` request is handed back.
 	V1MetaRate          V1MetaCounter
 	V1MetaRateKeyPrefix string
-	RegionRules         []browsing.RegionRule
+	// GenerationDataViewer reads GenerationDataLoginFlag per viewer, as Node's getFeatureFlags evaluates
+	// it for a signed-in or keyed caller (entity the user's id, buildFliptContext(user, host)). Read only
+	// with V1ImagesServeMetaViewer on (v1MetaViewerDecision); nil (no FLIPT_URL): such a caller is
+	// decided as before the switch.
+	GenerationDataViewer UserFlagReader
+	// V1ImagesServeMetaViewer is FEED_GO_V1_IMAGES_SERVE_META_VIEWER (default off): a signed-in or keyed
+	// `/api/v1/images?withMeta=true` is decided on the flag as evaluated for its user
+	// (GenerationDataViewer): off, served uncounted; on, counted on its user's `images-meta` window.
+	// Off, such a request is handed back (`generation-data-viewer`) unless the anonymous answer is off.
+	V1ImagesServeMetaViewer bool
+	// V1ImagesAnswerMetaRateLimited is FEED_GO_V1_IMAGES_ANSWER_META_RATE_LIMITED (default off): a
+	// `withMeta=true` request past its `images-meta` window is answered Node's 429 here
+	// (nodeanswer.V1ImagesMetaRateLimited), counted as Node counts it. Off, it is handed back
+	// (`v1-images-meta-rate-limited`) and Node counts and answers it.
+	V1ImagesAnswerMetaRateLimited bool
+	// v1MetaNow is the clock of the images-meta 429's `retryAt` (nil: time.Now).
+	v1MetaNow   func() time.Time
+	RegionRules []browsing.RegionRule
 	// RegionBlockRules is REGION_BLOCK_CONFIG (config.RegionBlockRules): a public request from a region
 	// on it is the app's 451, answered here with AnswerRegionBlocked, else handed to the route's
 	// fallback, where applyApiRequestPolicy answers it.
@@ -1448,13 +1465,14 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 		// nextPage is gone (v1ModelsHost). A Node sample is rebuilt in origin form.
 		return nil, fallback.New("v1-host")
 	}
-	// generationDataRequiresLogin: `withMeta` stays, but while the flag is on a served signed-out
+	// generationDataRequiresLogin: `withMeta` stays, but while the flag is on for the caller a served
 	// request is counted against the `images-meta` limit (its window read here, before the page;
-	// counted by chargeV1Meta once the answer is written); anything the anonymous answer cannot decide
-	// is handed back (v1MetaDecision).
+	// counted by chargeV1Meta once the answer is written); anything this service cannot decide is
+	// handed back (v1MetaDecision; a signed-in or keyed caller with V1ImagesServeMetaViewer is decided
+	// on the flag as evaluated for its user).
 	metaCharged := false
 	if serving && in.WithMeta {
-		if metaCharged, err = s.v1MetaDecision(ctx, r, user); err != nil {
+		if metaCharged, err = s.v1MetaDecision(ctx, r, user, full); err != nil {
 			return nil, err
 		}
 	}
