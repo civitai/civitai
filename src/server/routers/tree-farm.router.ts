@@ -61,6 +61,7 @@ export const treeFarmRouter = router({
   getShippedNumbers: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(z.object({ imageIds: z.number().int().array().max(TREE_FARM_SHIPPED_NUMBERS_MAX) }))
+    .use(rateLimit(usageLimits('events.tree-farm-reads')))
     .query(async ({ ctx, input }) => {
       await assertTreeFarmReadable(ctx);
       return getShippedTreeNumbers(input.imageIds);
