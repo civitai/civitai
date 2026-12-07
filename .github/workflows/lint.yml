@@ -178,9 +178,10 @@ name: Lint
 # (`related-tests`) and `Colocated browser tests (PR)` (`colocated-browser`: the browser tests
 # beside the changed files, capped); the whole-repo typecheck is the `tekton / typecheck` status, and the app
 # typecheck is apps.yml's. The unit, component and geometry suites (and apps.yml's app suites) do
-# NOT run on a PR: they are verified in batches on `main` (above), and for a PR only through the
+# NOT run whole on a PR (only the related and colocated slices above): they are verified in batches
+# on `main` (above), and for a PR only through the
 # `full-ci` label, which dispatches the batch's suites on the branch (below). A unit, component or app regression
-# the related selection misses is found by the next batch run, on `main`, and lands as a red
+# the related or colocated selection misses is found by the next batch run, on `main`, and lands as a red
 # status on the commit that caused it.
 #
 # ── DRAFT PRs RUN ESLINT ONLY ────────────────────────────────────────────────

@@ -71,6 +71,23 @@ describe('selectColocated', () => {
     expect(plan).toEqual({ mode: 'none', files: [], selected: 0 });
   });
 
+  // The tests beside a deleted or renamed-away source still import it, so they must run.
+  it('selects the tests beside a deleted source and beside a renamed-away one', () => {
+    expect(
+      selectColocated({
+        changes: [{ status: 'D', file: 'src/components/Feed/useFeed.ts' }],
+        browserTests: TESTS,
+      }).files
+    ).toEqual(['src/components/Feed/__tests__/useFeed.browser.test.tsx']);
+    const renamed = parseNameStatus(
+      'R100\tsrc/components/Feed/Summary.tsx\tsrc/components/Feed/FeedSummary.tsx\n'
+    );
+    expect(selectColocated({ changes: renamed, browserTests: TESTS }).files).toEqual([
+      'src/components/Feed/Summary.browser.test.tsx',
+      'src/components/Feed/Summary.empty.browser.test.tsx',
+    ]);
+  });
+
   it('runs at the cap and defers one over it', () => {
     const many = Array.from({ length: 4 }, (_, i) => `src/c/F${i}.browser.test.tsx`);
     const changes = M(...many.map((t) => t.replace('.browser.test.tsx', '.tsx')));

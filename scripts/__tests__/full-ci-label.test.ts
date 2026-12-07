@@ -330,9 +330,7 @@ describe('the full-ci label', () => {
     it("is exactly the suites a full-ci dispatch may skip on the PR run's verdict", () => {
       expect(needsPassed.map(([id]) => id).sort()).toEqual(['packages', 'typecheck-tests']);
       for (const id of ['component', 'component-ledger'])
-        expect(JSON.stringify(jobs[id] ?? {}), `${id} reads \`passed\``).not.toMatch(
-          /needs\.passed/
-        );
+        expect(JSON.stringify(jobs[id] ?? {}), `${id} reads \`passed\``).not.toMatch(/needs\.passed/);
     });
 
     it.each(needsPassed.map(([id]) => id))('%s still runs when `passed` is skipped', (id) => {
@@ -556,10 +554,7 @@ describe('the full-ci label', () => {
       const RUN = 'https://github.com/o/r/actions/runs/77';
       const runStep = (job: Job, env: Record<string, string>) => {
         const script = path.join(tmp, 'step.sh');
-        writeFileSync(
-          script,
-          (job.steps ?? []).find((st) => typeof st.run === 'string')?.run ?? ''
-        );
+        writeFileSync(script, (job.steps ?? []).find((st) => typeof st.run === 'string')?.run ?? '');
         writeFileSync(log, '');
         execFileSync('bash', ['-e', script], {
           cwd: path.resolve(HERE, '../..'),
