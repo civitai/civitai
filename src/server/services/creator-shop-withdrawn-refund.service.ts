@@ -18,7 +18,10 @@ import { createNotification } from '~/server/services/notification.service';
 import { withDistributedLock } from '~/server/utils/distributed-lock';
 import { withRetries } from '~/server/utils/errorHandling';
 import { refundExternalTransactionId } from '~/server/services/buzz-refund-id';
-import { settleStickerTopUps } from '~/server/services/sticker-topup-refund.service';
+import {
+  settleStickerTopUps,
+  TOPUP_CLAIM_KEY_SQL,
+} from '~/server/services/sticker-topup-refund.service';
 import { STICKER_TOPUP_CLAIM_KEY } from '~/shared/utils/sticker-token';
 
 /**
@@ -423,7 +426,6 @@ async function runWithdrawnRefund(shopItemId: number, limit?: number) {
     clawedBack += outcome.clawedBack;
   }
 
-  // Sticker top-ups have no purchase row; their unspent uses are refunded per holding.
   const freezeWith =
     owedByMarker && !stopped && (await markerStands(shopItemId, owedByMarker.at))
       ? owedByMarker
@@ -514,7 +516,7 @@ export async function sweepWithdrawnShopRefunds({ limit = 50 }: { limit?: number
     FROM "CosmeticShopItem" i
     LEFT JOIN "Cosmetic" c ON c.id = i."cosmeticId"
     WHERE i."cosmeticId" IS NOT NULL
-      AND (EXISTS (
+      AND EXISTS (
         SELECT 1 FROM "UserCosmeticShopPurchases" p
         WHERE p."shopItemId" = i.id
           AND NOT p.refunded
@@ -531,38 +533,45 @@ export async function sweepWithdrawnShopRefunds({ limit = 50 }: { limit?: number
             )
           )
       )
-    -- Sticker top-ups, which have no purchase row: a holding frozen for this item and not yet settled,
-    -- or one a standing marker still owes. Read through the partial index on top-up holdings.
-    OR i."cosmeticId" IN (
-        SELECT uc."cosmeticId" FROM "UserCosmetic" uc
-        WHERE uc."claimKey" = ${STICKER_TOPUP_CLAIM_KEY}
-          AND uc."userId" IS DISTINCT FROM COALESCE(c."createdById", i."addedById")
-          AND (
-            uc.data->'topUpRefund'->>'shopItemId' = i.id::text
-            OR (
-              NOT coalesce(uc.data ? 'topUpRefund', false)
-              AND NOT coalesce(i.meta ? 'takedown', false)
-              AND i.meta ? 'withdrawnRefund'
-              -- Still sold elsewhere, so not withdrawn: the run would freeze nothing.
-              AND NOT EXISTS (
-                SELECT 1 FROM "CosmeticShopItem" live
-                LEFT JOIN "CosmeticShopItemCosmetic" m ON m."shopItemId" = live.id
-                WHERE live.status = 'Published'
-                  AND (live."cosmeticId" = i."cosmeticId" OR m."cosmeticId" = i."cosmeticId")
-              )
-            )
-          )
-      ))
     -- Newest first: an item whose purchases can never be reversed is logged on every run and
     -- must not hold the window against items still being worked through.
     ORDER BY (i.meta->'withdrawnRefund'->>'at') DESC NULLS LAST
     LIMIT ${limit}
   `;
 
+  // Sticker top-ups have no purchase row: a holding frozen for an item and not yet settled, or one a
+  // standing marker still owes. Driven from the holdings, so it reads the few top-up rows once
+  // rather than probing them per item.
+  const topUpDue = await dbRead.$queryRaw<{ id: number }[]>`
+    SELECT DISTINCT i.id
+    FROM "UserCosmetic" uc
+    JOIN "CosmeticShopItem" i ON i."cosmeticId" = uc."cosmeticId"
+    LEFT JOIN "Cosmetic" c ON c.id = i."cosmeticId"
+    WHERE uc."claimKey" = ${TOPUP_CLAIM_KEY_SQL}
+      AND uc."userId" IS DISTINCT FROM COALESCE(c."createdById", i."addedById")
+      AND (
+        uc.data->'topUpRefund'->>'shopItemId' = i.id::text
+        OR (
+          NOT coalesce(uc.data ? 'topUpRefund', false)
+          AND NOT coalesce(i.meta ? 'takedown', false)
+          AND i.meta ? 'withdrawnRefund'
+          -- Still sold elsewhere, so not withdrawn: the run would freeze nothing.
+          AND NOT EXISTS (
+            SELECT 1 FROM "CosmeticShopItem" live
+            LEFT JOIN "CosmeticShopItemCosmetic" m ON m."shopItemId" = live.id
+            WHERE live.status = 'Published'
+              AND (live."cosmeticId" = i."cosmeticId" OR m."cosmeticId" = i."cosmeticId")
+          )
+        )
+      )
+    LIMIT ${limit}
+  `;
+  const ids = [...new Set([...due, ...topUpDue].map((row) => row.id))];
+
   let refunded = 0;
   let failures = 0;
   let busy = 0;
-  for (const { id } of due) {
+  for (const id of ids) {
     const result = await refundWithdrawnShopItem(id);
     if (!result) busy++;
     else {
@@ -570,7 +579,7 @@ export async function sweepWithdrawnShopRefunds({ limit = 50 }: { limit?: number
       failures += result.failures;
     }
   }
-  return { items: due.length, refunded, failures, busy };
+  return { items: ids.length, refunded, failures, busy };
 }
 
 type LegPlan = {

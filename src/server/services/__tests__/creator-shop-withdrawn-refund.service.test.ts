@@ -650,7 +650,7 @@ describe('sweepWithdrawnShopRefunds, run against Postgres', () => {
 });
 
 // Policy: refund the top-up uses still held, in the colours paid; spent uses stay paid; the creator
-// gives back only the payout on the refunded uses (hub:request:2026-12-07-160708-65e97a02).
+// gives back only the payout on the refunded uses.
 describe('refundWithdrawnShopItem and sticker top-ups', () => {
   let db: PGlite;
   const TOPUP = 'sticker-topup';
@@ -935,6 +935,38 @@ describe('refundWithdrawnShopItem and sticker top-ups', () => {
     expect(await holding(101)).toBeUndefined();
   });
 
+  it('on archive without clawback, refunds the buyer and leaves the creator paid', async () => {
+    itemMeta = { purchases: 0, withdrawnRefund: marker('archive') };
+    topUp(101, 1, { debits: [['yellow', 100]], payouts: [['yellow', 70]], quantity: 5 });
+    await hold(101, 3);
+
+    await refundWithdrawnShopItem(ITEM);
+
+    expect(sent()).toEqual([{ from: 0, to: 101, colour: 'yellow', amount: 60 }]);
+  });
+
+  it('on archive with clawback, refunds nothing until the creator has paid back', async () => {
+    itemMeta = { purchases: 0, withdrawnRefund: { ...marker('archive'), clawback: true } };
+    const P = topUp(101, 1, { debits: [['yellow', 100]], payouts: [['yellow', 70]], quantity: 5 });
+    await hold(101, 3);
+    const working = mocks.createBuzzTransaction.getMockImplementation()!;
+    mocks.createBuzzTransaction.mockImplementation(async (t: { externalTransactionId: string }) => {
+      if (t.externalTransactionId.includes(':sell:')) throw new Error('insufficient funds');
+      return working(t);
+    });
+
+    expect((await refundWithdrawnShopItem(ITEM))!.failures).toBe(1);
+    expect(refundLegsOnLedger()).toEqual([]);
+
+    mocks.createBuzzTransaction.mockImplementation(working);
+    await refundWithdrawnShopItem(ITEM);
+
+    expect(refundLegsOnLedger()).toEqual([
+      `sticker-topup-refund:${P}:sell:${CREATOR}:yellow`,
+      `sticker-topup-refund:${P}-yellow`,
+    ]);
+  });
+
   it('leaves top-ups alone while another listing still sells the sticker', async () => {
     topUp(101, 1, { debits: [['yellow', 100]], quantity: 5 });
     await hold(101, 3);
@@ -1176,7 +1208,8 @@ describe('refundWithdrawnShopItem on a sale from before payouts were recorded', 
 
 describe('sweepWithdrawnShopRefunds', () => {
   it('runs the refund for every item the query returns', async () => {
-    dbMock.dbRead.$queryRaw.mockResolvedValueOnce([{ id: ITEM }]);
+    // Owed purchases, then owed top-ups (none).
+    dbMock.dbRead.$queryRaw.mockResolvedValueOnce([{ id: ITEM }]).mockResolvedValueOnce([]);
 
     const result = await sweepWithdrawnShopRefunds();
 

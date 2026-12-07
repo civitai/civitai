@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { dbWrite } from '~/server/db/client';
 import {
   createBuzzTransaction,
@@ -27,6 +28,12 @@ import { STICKER_TOPUP_CLAIM_KEY } from '~/shared/utils/sticker-token';
  * leg has its own external id and is sent at most once. The holding is deleted once the buyer's legs
  * have landed; a stamped holding still present is owed.
  */
+
+/**
+ * The top-up claim key as a SQL literal, not a bound parameter: the partial index on top-up
+ * holdings can serve a query only when the planner sees the literal its predicate names.
+ */
+export const TOPUP_CLAIM_KEY_SQL = Prisma.raw(`'${STICKER_TOPUP_CLAIM_KEY}'`);
 
 const MONEY_RETRIES = 3;
 const MONEY_RETRY_DELAY_MS = 1000;
@@ -291,7 +298,7 @@ export type TopUpOutcome = {
   userId: number;
   /** Who started the refund this holding was frozen under. */
   startedBy: number;
-  /** Uses refunded; also set when the holding had none left and was only taken back. */
+  /** Uses refunded; 0 when the holding had none left and was only taken back. */
   uses: number;
   refunded: number;
   clawedBack: number;
@@ -346,7 +353,7 @@ export async function settleStickerTopUps({
           ),
           "remaining" = 0
       WHERE "cosmeticId" = ${cosmeticId}
-        AND "claimKey" = ${STICKER_TOPUP_CLAIM_KEY}
+        AND "claimKey" = ${TOPUP_CLAIM_KEY_SQL}
         AND "userId" IS DISTINCT FROM ${creatorId}
         AND NOT coalesce(data ? 'topUpRefund', false)
     `;
@@ -356,7 +363,7 @@ export async function settleStickerTopUps({
     SELECT "userId", data->'topUpRefund' AS stamp
     FROM "UserCosmetic"
     WHERE "cosmeticId" = ${cosmeticId}
-      AND "claimKey" = ${STICKER_TOPUP_CLAIM_KEY}
+      AND "claimKey" = ${TOPUP_CLAIM_KEY_SQL}
       AND data->'topUpRefund'->>'shopItemId' = ${String(shopItemId)}
     ORDER BY "userId"
   `;
@@ -411,7 +418,7 @@ async function settleHolding({
       SET data = jsonb_set(data, '{topUpRefund,plan}', ${JSON.stringify(planned.plan)}::jsonb)
       WHERE "userId" = ${userId}
         AND "cosmeticId" = ${cosmeticId}
-        AND "claimKey" = ${STICKER_TOPUP_CLAIM_KEY}
+        AND "claimKey" = ${TOPUP_CLAIM_KEY_SQL}
         AND NOT coalesce(data->'topUpRefund' ? 'plan', false)
     `;
     // Another run may have planned it first; that plan is the one paid.
@@ -420,7 +427,7 @@ async function settleHolding({
       FROM "UserCosmetic"
       WHERE "userId" = ${userId}
         AND "cosmeticId" = ${cosmeticId}
-        AND "claimKey" = ${STICKER_TOPUP_CLAIM_KEY}
+        AND "claimKey" = ${TOPUP_CLAIM_KEY_SQL}
     `;
     if (!row?.plan) return { error: 'top-up holding changed while it was being planned' };
     plan = row.plan;
