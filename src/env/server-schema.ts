@@ -674,9 +674,9 @@ export const serverSchema = z
     // back to SEARCH_HOST when it does not answer. Same backend, same key. Unset = SEARCH_HOST only.
     SEARCH_CLIENT_INTERNAL_HOST: z.url().optional(),
     SEARCH_API_KEY: z.string().optional(),
-    // Search-only Meilisearch key (value + uid). With `siteSearchProxy` on, /api/search queries with
-    // it (unset = SEARCH_API_KEY); off, it signs per-viewer browser search tokens (unset = browsers
-    // search through /api/search).
+    // Search-only Meilisearch key (value + uid). With `siteSearchProxy` off, it signs per-viewer
+    // browser search tokens (unset = browsers search through /api/search). /api/search itself is the
+    // Go feed service's, which reads its own copy of this key.
     SEARCH_TOKEN_API_KEY: z.string().optional(),
     SEARCH_TOKEN_API_KEY_UID: z.string().optional(),
     // The values SEARCH_API_KEY and SEARCH_TOKEN_API_KEY take after the backend's master key is
@@ -684,9 +684,9 @@ export const serverSchema = z
     // accepts (`search-key-pair.ts`). Unset = the one key only.
     SEARCH_API_KEY_NEXT: z.string().optional(),
     SEARCH_TOKEN_API_KEY_NEXT: z.string().optional(),
-    // Server-only address of the search backend for /api/search's own calls, for a deployment where
-    // the server can reach it more directly than the browser-facing NEXT_PUBLIC_SEARCH_HOST. Same
-    // backend, same key. Unset = NEXT_PUBLIC_SEARCH_HOST.
+    // Server-only address of the search backend, for a deployment where the server can reach it more
+    // directly than the browser-facing NEXT_PUBLIC_SEARCH_HOST: read by /api/search/token's signing-key
+    // probe (`probeSearchTokenKey`). Same backend, same key. Unset = NEXT_PUBLIC_SEARCH_HOST.
     SEARCH_INTERNAL_HOST: z.url().optional(),
     // The search service in front of Qdrant, behind semantic image search. Unset = the search page errors.
     SEARCH_SERVICE_URL: z.url().optional(),

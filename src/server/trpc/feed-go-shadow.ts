@@ -47,11 +47,6 @@ import { isFeedGoParityReplay } from '~/server/trpc/feed-go-parity-replay';
  *   T4): a further fraction of the sampled credentialed `image.getInfinite` requests (in place of
  *   their shadow sample) is posted with the credential taken out (`corpusOnly`), for feed-go's eval
  *   capture only. See `corpusOnly`.
- * - `POST /api/search/*` (flag `feed-go-shadow-site-search`): the request's JSON body, the search
- *   call Node made and the backend's 200 body (both captured by the site-search service), and the
- *   answer Node wrote, so feed-go reshapes the same backend answer for its own viewer and compares
- *   both the call and the answer, without asking the backend again. A request carrying an API
- *   credential is not mirrored.
  *
  * Off unless ALL of these hold: `FEED_GO_SHADOW_URL` is set; `FEED_GO_SHADOW_SAMPLE_RATE` is > 0;
  * the route's Flipt flag is on (unknown or uninitialized reads as off). Every route shares the
@@ -77,6 +72,9 @@ import { isFeedGoParityReplay } from '~/server/trpc/feed-go-parity-replay';
  * `model.getAll` is not mirrored, and not probed: its Node implementation is deleted (the procedure
  * forwards to the Go feed service, feed-go-forwarder.ts), so there is no Node answer to compare and no
  * Node compute for a probe to run ahead of.
+ *
+ * Site search (`POST /api/search/*`) is not mirrored: its Node implementation is deleted (the route
+ * forwards to the Go feed service, feed-go-forwarder.ts), so there is no Node answer to compare.
  *
  * Go-first probe (flag `feed-go-gofirst-probe`, default off; feed-go DESIGN.md "Go-first probe"):
  * for a sampled `image.getImagesAsPostsInfinite` request, at the START of the request — before the
@@ -108,9 +106,6 @@ export const FEED_GO_SHADOW_V1_IMAGES_PATH = `/internal/shadow${FEED_GO_SHADOW_V
  */
 export const FEED_GO_SHADOW_V1_MODELS_ROUTE = '/api/v1/models';
 export const FEED_GO_SHADOW_V1_MODELS_PATH = `/internal/shadow${FEED_GO_SHADOW_V1_MODELS_ROUTE}`;
-/** The site search route (`POST /api/search/*`, one flag), and feed-go's compare path for it. */
-export const FEED_GO_SHADOW_SITE_SEARCH_ROUTE = '/api/search';
-export const FEED_GO_SHADOW_SITE_SEARCH_PATH = `/internal/shadow${FEED_GO_SHADOW_SITE_SEARCH_ROUTE}`;
 /** The third tRPC procedure mirrored under its own flag, and feed-go's compare path for it. */
 export const FEED_GO_SHADOW_MODEL_ASSOCIATED_PROCEDURE = 'model.getAssociatedResourcesCardData';
 export const FEED_GO_SHADOW_MODEL_ASSOCIATED_PATH = `/internal/shadow/${FEED_GO_SHADOW_MODEL_ASSOCIATED_PROCEDURE}`;
@@ -219,8 +214,6 @@ export type FeedGoShadowConfig = {
   infiniteUrl: string | undefined;
   /** Full compare endpoint URL for `model.getAssociatedResourcesCardData`, or undefined (disabled). */
   modelAssociatedUrl: string | undefined;
-  /** Full compare endpoint URL for `POST /api/search/*`, or undefined (disabled). */
-  siteSearchUrl?: string;
   rate: number;
   timeoutMs: number;
   maxInFlight: number;
@@ -272,7 +265,6 @@ export function readFeedGoShadowConfig(env: Env = process.env): FeedGoShadowConf
   let v1ModelsUrl: string | undefined;
   let infiniteUrl: string | undefined;
   let modelAssociatedUrl: string | undefined;
-  let siteSearchUrl: string | undefined;
   let probeUrl: string | undefined;
   let probeInfiniteUrl: string | undefined;
   let probeV1ImagesUrl: string | undefined;
@@ -286,7 +278,6 @@ export function readFeedGoShadowConfig(env: Env = process.env): FeedGoShadowConf
         v1ModelsUrl = new URL(FEED_GO_SHADOW_V1_MODELS_PATH, parsed).toString();
         infiniteUrl = new URL(FEED_GO_SHADOW_INFINITE_PATH, parsed).toString();
         modelAssociatedUrl = new URL(FEED_GO_SHADOW_MODEL_ASSOCIATED_PATH, parsed).toString();
-        siteSearchUrl = new URL(FEED_GO_SHADOW_SITE_SEARCH_PATH, parsed).toString();
         probeUrl = new URL(FEED_GO_PROBE_PATH, parsed).toString();
         probeInfiniteUrl = new URL(FEED_GO_PROBE_INFINITE_PATH, parsed).toString();
         probeV1ImagesUrl = new URL(FEED_GO_PROBE_V1_IMAGES_PATH, parsed).toString();
@@ -297,7 +288,6 @@ export function readFeedGoShadowConfig(env: Env = process.env): FeedGoShadowConf
       v1ModelsUrl = undefined;
       infiniteUrl = undefined;
       modelAssociatedUrl = undefined;
-      siteSearchUrl = undefined;
       probeUrl = undefined;
       probeInfiniteUrl = undefined;
       probeV1ImagesUrl = undefined;
@@ -309,7 +299,6 @@ export function readFeedGoShadowConfig(env: Env = process.env): FeedGoShadowConf
     v1ModelsUrl,
     infiniteUrl,
     modelAssociatedUrl,
-    siteSearchUrl,
     probeUrl,
     probeInfiniteUrl,
     probeRate: envNumber(env.FEED_GO_GOFIRST_PROBE_SAMPLE_RATE, 0, 0, 1),
@@ -344,8 +333,6 @@ type ShadowRequestLike = {
   url?: string;
   headers: Record<string, string | string[] | undefined>;
   query: Partial<Record<string, string | string[]>>;
-  /** The parsed JSON body (`POST /api/search/*` only). */
-  body?: unknown;
 };
 
 /**
@@ -449,30 +436,13 @@ function leaksSecret(text: string, secrets: readonly string[]) {
 export const SAMPLE_RATE_WINDOW_MS = 60_000;
 export const SAMPLE_RATE_MIN_OBSERVATIONS = 20;
 
-/**
- * What a site-search sample mirrors: the search call and the backend's 200 body
- * (`SiteSearchUpstream`), and the answer Node wrote: the backend's bytes on a passthrough (`raw`),
- * else the reshaped body `res.json` stringified.
- */
-export type SiteSearchCapture = {
-  path: string;
-  request: string;
-  response: Buffer;
-  raw?: Buffer;
-  body?: unknown;
-};
+type Captured = { envelope: unknown } | { data: unknown };
 
-type Captured = { envelope: unknown } | { data: unknown } | { siteSearch: SiteSearchCapture };
-
-/**
- * The REST routes: their samples carry a path and capture their own JSON body (site-search: its call
- * and the backend's answer too).
- */
-type RestEndpoint = Extract<FeedGoShadowEndpoint, 'v1-images' | 'v1-models' | 'site-search'>;
+/** The REST routes: their samples carry a path and capture their own JSON body. */
+type RestEndpoint = Extract<FeedGoShadowEndpoint, 'v1-images' | 'v1-models'>;
 const REST_ENDPOINTS: ReadonlySet<FeedGoShadowEndpoint> = new Set<FeedGoShadowEndpoint>([
   'v1-images',
   'v1-models',
-  'site-search',
 ]);
 function isRestEndpoint(endpoint: FeedGoShadowEndpoint): endpoint is RestEndpoint {
   return REST_ENDPOINTS.has(endpoint);
@@ -534,8 +504,6 @@ export type FeedGoShadowDeps = {
   enabledV1Images?: () => boolean;
   /** The `feed-go-shadow-v1-models` flag (absent: `/api/v1/models` is never sampled). */
   enabledV1Models?: () => boolean;
-  /** The `feed-go-shadow-site-search` flag (absent: `POST /api/search/*` is never sampled). */
-  enabledSiteSearch?: () => boolean;
   /** The `feed-go-shadow-infinite` flag (absent: `image.getInfinite` is never sampled). */
   enabledInfinite?: () => boolean;
   /**
@@ -574,31 +542,6 @@ export type FeedGoShadowDeps = {
  */
 export const FEED_GO_TRAINING_DATA_SQL_HEADER = 'x-feed-go-training-data-sql';
 
-/**
- * A site-search sample's POST body, assembled from text: the backend's answer and the call are JSON
- * Node already holds as bytes, so they are spliced in rather than parsed and written again (the
- * answer is about a megabyte). `node` is `{upstream: {path, body}, body}`, the call and the answer,
- * the document feed-go compares its own with; `upstream` is the backend's answer it reshapes.
- */
-function siteSearchSampleBody(
-  sample: FeedGoShadowSample,
-  capture: SiteSearchCapture,
-  response: Record<string, unknown>
-): string {
-  const answer = capture.raw ? capture.raw.toString('utf8') : JSON.stringify(capture.body);
-  if (typeof answer !== 'string') throw new Error('site-search: no answer to mirror');
-  const extra = JSON.stringify(response);
-  return (
-    `{"input":${JSON.stringify(sample.input)},"path":${JSON.stringify(sample.path ?? '')}` +
-    `,"headers":${JSON.stringify(sample.headers)}` +
-    `,"upstream":${capture.response.toString('utf8')}` +
-    `,"node":{"upstream":{"path":${JSON.stringify(capture.path)},"body":${capture.request}}` +
-    `,"body":${answer}}` +
-    (extra === '{}' ? '' : `,${extra.slice(1, -1)}`) +
-    '}'
-  );
-}
-
 /** A sampler instance. The module exports one wired to the env, the flag and the counter. */
 export function createFeedGoShadow(deps: FeedGoShadowDeps) {
   const { config, enabled } = deps;
@@ -606,7 +549,6 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
   const enabledV1Models = deps.enabledV1Models ?? (() => false);
   const enabledInfinite = deps.enabledInfinite ?? (() => false);
   const enabledModelAssociated = deps.enabledModelAssociated ?? (() => false);
-  const enabledSiteSearch = deps.enabledSiteSearch ?? (() => false);
   const random = deps.random ?? Math.random;
   const doFetch = deps.fetch ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
   const record = deps.record ?? recordFeedGoShadowOutcome;
@@ -638,7 +580,6 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
   const restRoutes: Record<RestEndpoint, { url: string | undefined; enabled: () => boolean }> = {
     'v1-images': { url: config.v1ImagesUrl, enabled: enabledV1Images },
     'v1-models': { url: config.v1ModelsUrl, enabled: enabledV1Models },
-    'site-search': { url: config.siteSearchUrl, enabled: enabledSiteSearch },
   };
 
   function release(sample: FeedGoShadowSample) {
@@ -777,10 +718,9 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
 
   /**
    * `begin` for a REST route: whether this request is sampled. The handler calls it after its cheap
-   * rejects (and its bulkhead slot, where it has one), captures its own JSON body (`captureRest`;
-   * site-search: `captureSiteSearch`) and calls `finish`, which is where the in-flight slot and the
-   * token are taken. The `GET` routes' input is the query string; `POST /api/search/*`'s is the
-   * parsed JSON body as JSON.stringify writes it. Never throws.
+   * rejects (and its bulkhead slot, where it has one), captures its own JSON body (`captureRest`)
+   * and calls `finish`, which is where the in-flight slot and the token are taken. The input is the
+   * query string. Never throws.
    */
   function beginRest(
     endpoint: RestEndpoint,
@@ -790,8 +730,7 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
     try {
       const route = restRoutes[endpoint];
       if (!route.url || config.rate <= 0) return undefined;
-      const method = endpoint === 'site-search' ? 'POST' : 'GET';
-      if ((req.method ?? '').toUpperCase() !== method) return undefined;
+      if ((req.method ?? '').toUpperCase() !== 'GET') return undefined;
       // feed-go's own replay of a model-route request it served (feed-go-parity-replay.ts), as in
       // `begin`: it compares that answer itself.
       if (isFeedGoParityReplay(req.headers)) return undefined;
@@ -817,9 +756,7 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
       const target = req.url ?? '';
       const q = target.indexOf('?');
       const path = q < 0 ? target : target.slice(0, q);
-      const input =
-        endpoint === 'site-search' ? JSON.stringify(req.body) : q < 0 ? '' : target.slice(q + 1);
-      if (typeof input !== 'string') return undefined;
+      const input = q < 0 ? '' : target.slice(q + 1);
       const headers = pickShadowHeaders(req);
       if (endpoint === 'v1-models') {
         try {
@@ -992,24 +929,6 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
   }
 
   /**
-   * `beginRest` for `POST /api/search/*`: the handler calls it after its cheap rejects (the rate
-   * limit, the profanity refusal). A request carrying an API credential is never mirrored.
-   */
-  function beginSiteSearch(req: ShadowRequestLike): FeedGoShadowSample | undefined {
-    return beginRest('site-search', req);
-  }
-
-  /** The site-search handler's capture: references only, encoded later in `send`. Never throws. */
-  function captureSiteSearch(sample: FeedGoShadowSample, capture: SiteSearchCapture): void {
-    try {
-      if (sample.endpoint !== 'site-search' || sample.captured || sample.done) return;
-      sample.captured = { siteSearch: capture };
-    } catch {
-      /* never throw from the handler */
-    }
-  }
-
-  /**
    * The REST handler's capture: keeps a REFERENCE to the body it is about to `res.json`, encoded
    * later, off the request path. First call wins. Never throws.
    */
@@ -1140,23 +1059,18 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
           : {}),
         ...(sample.sampleRate !== undefined ? { sampleRate: sample.sampleRate } : {}),
       };
-      if ('siteSearch' in captured) {
-        body = siteSearchSampleBody(sample, captured.siteSearch, response);
-      } else {
-        const node =
-          'envelope' in captured ? captured.envelope : superjson.serialize(captured.data);
-        body = JSON.stringify(
-          isRestEndpoint(endpoint)
-            ? { input: sample.input, path: sample.path, headers: sample.headers, node, ...response }
-            : {
-                input: sample.input,
-                headers: sample.headers,
-                node,
-                ...response,
-                ...(sample.source ? { source: sample.source } : {}),
-              }
-        );
-      }
+      const node = 'envelope' in captured ? captured.envelope : superjson.serialize(captured.data);
+      body = JSON.stringify(
+        isRestEndpoint(endpoint)
+          ? { input: sample.input, path: sample.path, headers: sample.headers, node, ...response }
+          : {
+              input: sample.input,
+              headers: sample.headers,
+              node,
+              ...response,
+              ...(sample.source ? { source: sample.source } : {}),
+            }
+      );
       // Drop the reference to the captured page now that it is encoded: only `body` is needed
       // while the POST is in flight.
       sample.captured = undefined;
@@ -1333,8 +1247,6 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
     begin,
     beginRest,
     beginV1Images,
-    beginSiteSearch,
-    captureSiteSearch,
     sampleSsrPrefetch,
     probe,
     run,
@@ -1365,9 +1277,6 @@ function getInstance(): FeedGoShadow {
     ),
     enabledModelAssociated: createCachedFlagGate(
       readFliptSwitch(() => FLIPT_FEATURE_FLAGS.FEED_GO_SHADOW_MODEL_ASSOCIATED)
-    ),
-    enabledSiteSearch: createCachedFlagGate(
-      readFliptSwitch(() => FLIPT_FEATURE_FLAGS.FEED_GO_SHADOW_SITE_SEARCH)
     ),
     enabledProbe: createCachedFlagGate(
       readFliptSwitch(() => FLIPT_FEATURE_FLAGS.FEED_GO_GOFIRST_PROBE)
@@ -1443,32 +1352,6 @@ export function sampleFeedGoShadowSsrPrefetch(
     return getInstance().sampleSsrPrefetch(req, input, value, sampledAt);
   } catch {
     return false;
-  }
-}
-
-/** `POST /api/search/*`: whether this request is sampled (see `beginSiteSearch`). Never throws. */
-export function beginFeedGoShadowSiteSearch(
-  req: ShadowRequestLike
-): FeedGoShadowSample | undefined {
-  try {
-    const owner = getInstance();
-    const sample = owner.beginSiteSearch(req);
-    if (sample) owners.set(sample, owner);
-    return sample;
-  } catch {
-    return undefined;
-  }
-}
-
-/** `POST /api/search/*`: keep references to the call, the backend's answer and Node's 200 answer. */
-export function captureFeedGoShadowSiteSearch(
-  sample: FeedGoShadowSample,
-  capture: SiteSearchCapture
-): void {
-  try {
-    (owners.get(sample) ?? getInstance()).captureSiteSearch(sample, capture);
-  } catch {
-    /* never throw from the handler */
   }
 }
 

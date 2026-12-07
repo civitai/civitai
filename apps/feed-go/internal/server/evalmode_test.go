@@ -210,8 +210,8 @@ func TestEvalModeUnmountsShadowAndProbe(t *testing.T) {
 	paths := []string{
 		"/internal/shadow/" + Procedure, "/internal/shadow" + V1ImagesPath, "/internal/shadow" + V1ModelsPath,
 		"/internal/shadow/" + ProcedureInfinite, "/internal/shadow/" + ProcedureAssociated,
-		"/internal/shadow" + SearchPath, ProbePathPrefix + Procedure,
-	}
+		ProbePathPrefix + Procedure,
+	} // not site search's: its shadow endpoint is not mounted at all (sitesearch_node_deleted_test.go)
 	for _, eval := range []bool{false, true} {
 		s := muxServer()
 		s.EvalMode = eval

@@ -58,7 +58,6 @@ export const FEED_GO_SHADOW_ENDPOINTS = [
   'infinite',
   'v1-models',
   'model-associated',
-  'site-search',
 ] as const;
 export type FeedGoShadowEndpoint = (typeof FEED_GO_SHADOW_ENDPOINTS)[number];
 
@@ -76,8 +75,7 @@ const feedGoShadowCounter = registerInstrumentationMetric(
         'feed-go-shadow-infinite; ' +
         'v1-models: GET /api/v1/models, flag feed-go-shadow-v1-models; model-associated: ' +
         'model.getAssociatedResourcesCardData, flag ' +
-        'feed-go-shadow-model-associated; site-search: POST /api/search/*, flag ' +
-        'feed-go-shadow-site-search). Only sampled requests are counted ' +
+        'feed-go-shadow-model-associated). Only sampled requests are counted ' +
         '(FEED_GO_SHADOW_URL set, FEED_GO_SHADOW_SAMPLE_RATE > 0).',
       labelNames: ['outcome', 'feed_endpoint'],
       registers: [instrumentationRegistry],

@@ -18,7 +18,7 @@ type SiteSearch struct {
 	FallbackURL string
 	// Host is NEXT_PUBLIC_SEARCH_HOST and APIKey SEARCH_TOKEN_API_KEY, else SEARCH_API_KEY (`??`: an
 	// unset SEARCH_TOKEN_API_KEY, not an empty one, reads the second): the backend and key postToSearch
-	// uses. Only the public route calls the backend (the shadow reshapes the response Node recorded).
+	// uses.
 	Host   string
 	APIKey string
 	// APIKeyNext is APIKey's value once the backend's master key is rotated: SEARCH_TOKEN_API_KEY_NEXT
@@ -35,19 +35,6 @@ type SiteSearch struct {
 	// `site-search-passthrough` flag, and while it is on answer a request Node passes through as Node
 	// does (sitesearch.Compute). Off, the flag is not read.
 	LeanPassthrough bool
-	// ParityFacetCounts is FEED_GO_SEARCH_PARITY_FACET_COUNTS (default off): a serve-side parity
-	// replay whose hits are the same, in the same order, and whose every difference is a churnable count
-	// over the matched set is result `facet_counts` instead of `membership` when every index the request
-	// read moved between the served call and Node's answer (server.ServeParity.SearchFacetCounts,
-	// server.SearchDeps.IndexStamps).
-	ParityFacetCounts bool
-	// MetadataAPIKey is FEED_GO_SEARCH_METADATA_API_KEY: the key the churn check above reads each
-	// index's metadata with (`GET /indexes/<uid>`; the backend's indexes.get action), on the same Host.
-	// Unset or blank, the check reads with APIKey, the key the search calls use. Nothing else reads it.
-	MetadataAPIKey string
-	// MetadataAPIKeyNext is FEED_GO_SEARCH_METADATA_API_KEY_NEXT: MetadataAPIKey's value once the
-	// backend's master key is rotated, used as APIKeyNext is. Unset = MetadataAPIKey only.
-	MetadataAPIKeyNext string
 	// ServeProfanity is FEED_GO_SEARCH_SERVE_PROFANITY (default off): on the SFW site, a search the
 	// profanity check refuses (verdict profane) is answered here with the Node app's 422 refusal,
 	// after the rate limit counted it as Node does, instead of handed back (`search-profanity`). An
@@ -56,8 +43,7 @@ type SiteSearch struct {
 	// ProfanityUnicode is FEED_GO_SEARCH_PROFANITY_UNICODE (default off): the SFW site's profanity
 	// check decides text past ASCII too (profanity.Checker.Unicode: obscenity's confusables, UTF-16
 	// indexing, JavaScript's trim and toLowerCase), instead of calling every such query unproven
-	// (`text`). What it cannot prove stays unproven under its own reason. Read by the shadow and the
-	// public route alike.
+	// (`text`). What it cannot prove stays unproven under its own reason. Read by the public route.
 	ProfanityUnicode bool
 	// AnswerMethod is FEED_GO_SEARCH_ANSWER_METHOD (default off): a public request whose method is not
 	// POST is answered here as the Node route's wrapper answers it (MixedAuthEndpoint: the CORS
@@ -140,7 +126,6 @@ func LoadSiteSearch() SiteSearch {
 		HTTP1:           boolEnv("FEED_GO_SEARCH_HTTP1", false),
 		LeanPassthrough: boolEnv("FEED_GO_SEARCH_LEAN_PASSTHROUGH", false),
 
-		ParityFacetCounts:       boolEnv("FEED_GO_SEARCH_PARITY_FACET_COUNTS", false),
 		ServeProfanity:          boolEnv("FEED_GO_SEARCH_SERVE_PROFANITY", false),
 		ProfanityUnicode:        boolEnv("FEED_GO_SEARCH_PROFANITY_UNICODE", false),
 		AnswerMethod:            boolEnv("FEED_GO_SEARCH_ANSWER_METHOD", false),
@@ -154,8 +139,6 @@ func LoadSiteSearch() SiteSearch {
 		StripUnknownKeys:        boolEnv("FEED_GO_SEARCH_STRIP_UNKNOWN_KEYS", false),
 		AnswerBanned:            boolEnv("FEED_GO_SEARCH_ANSWER_BANNED", false),
 		AnswerUnknownKey:        boolEnv("FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY", false),
-		MetadataAPIKey:          strings.TrimSpace(os.Getenv("FEED_GO_SEARCH_METADATA_API_KEY")),
-		MetadataAPIKeyNext:      strings.TrimSpace(os.Getenv("FEED_GO_SEARCH_METADATA_API_KEY_NEXT")),
 	}
 }
 
