@@ -159,6 +159,7 @@ import { MediaType } from '~/shared/utils/prisma/enums';
 import {
   ArticleStatus,
   ChallengeSource,
+  ChallengeStatus,
   CollectionContributorPermission,
   Availability,
   CollectionInviteStatus,
@@ -3719,6 +3720,14 @@ export function getContributorCount({ collectionIds: ids }: { collectionIds: num
 // not come from a replica that can lag the challenge's creation or a status change.
 const challengeGateDb = dbWrite;
 
+// The challenge an entry fee on this collection is charged against. Shared by the charge and the
+// impersonation refusal so both look up the same challenge.
+const feeChallengeWhere = (collectionId: number) => ({
+  collectionId,
+  source: ChallengeSource.User,
+  status: ChallengeStatus.Active,
+});
+
 // Charge the active user-challenge entry fee for `imageIds` on this collection, if any.
 // Idempotent per (challenge, image) — see chargeEntryFees. No-op for empty input or collections
 // without an Active fee challenge. Returns the paid/unpaid partition when a charge ran; entry
@@ -3744,7 +3753,7 @@ const chargeContestEntryFeesForCollection = async ({
   // when unpaidImageIds is empty). System/Mod (daily) + community-contest collections have no
   // source=User row → null → undefined (unchanged, no metric).
   const feeChallenge = await challengeGateDb.challenge.findFirst({
-    where: { collectionId, source: 'User', status: 'Active' },
+    where: feeChallengeWhere(collectionId),
     select: { id: true, entryFee: true, buzzType: true },
   });
   if (!feeChallenge) return undefined;
@@ -3801,10 +3810,10 @@ export const validateContestCollectionEntry = async ({
   if (await isParticipationBanned(userId)) throw throwBadRequestError(PARTICIPATION_BANNED_MESSAGE);
 
   // An entry fee spends the user's Buzz, so an impersonated session may not pay one. Checked before
-  // any caller writes, against the challenge the fee would be charged on (same where as the charge).
+  // any caller writes, against the challenge the fee would be charged on, and only when it has a fee.
   if (impersonatedBy != null && imageIds.length > 0) {
     const feeChallenge = await challengeGateDb.challenge.findFirst({
-      where: { collectionId, source: 'User', status: 'Active', entryFee: { gt: 0 } },
+      where: { ...feeChallengeWhere(collectionId), entryFee: { gt: 0 } },
       select: { id: true },
     });
     if (feeChallenge)

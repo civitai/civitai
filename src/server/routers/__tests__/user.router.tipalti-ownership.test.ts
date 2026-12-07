@@ -3,9 +3,8 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /**
- * The Tipalti procedures take a user id. The payment-configuration grant is not enough to act on
- * someone else's account: only that user or a moderator may (the moderator profile menu passes the
- * profile owner's id).
+ * getTipaltiStatus is limited to the user themself or a moderator; enableTipalti is moderator-only.
+ * The payment-configuration grant alone allows neither.
  */
 
 vi.stubEnv('NEXTAUTH_SECRET', 'test-secret');
@@ -63,8 +62,6 @@ describe('user.getTipaltiStatus ownership', () => {
 });
 
 describe('user.enableTipalti is moderator-only', () => {
-  // Enabling grants creatorsProgram (Buzz withdrawals), so the payment-configuration grant alone must
-  // not let a user enable it, not even for their own account.
   it.each([
     ['another user', OTHER],
     ['their own account', SELF],
