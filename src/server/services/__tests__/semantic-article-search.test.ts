@@ -1,5 +1,6 @@
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import type { CandidateFilter, CandidateSource } from '~/server/services/semantic-search-client';
@@ -96,7 +97,7 @@ const SCHEMA = `
     id int PRIMARY KEY, "userId" int NOT NULL REFERENCES "User"(id), unlisted boolean NOT NULL,
     "publishedAt" timestamp(3), status "ArticleStatus" NOT NULL,
     ingestion "ArticleIngestionStatus" NOT NULL, "tosViolation" boolean NOT NULL,
-    availability "Availability" NOT NULL
+    availability "Availability" NOT NULL, title text NOT NULL DEFAULT ''
   );
 `;
 const ELIGIBLE = `now(), 'Published', 'Scanned', false, 'Public'`;
@@ -115,14 +116,18 @@ beforeAll(async () => {
 afterAll(() => harness.stop());
 
 let sent: CandidateFilter[];
+// `wordMatches`: the points holding every query word (`allWords`), in their similarity order.
 const ranking =
-  (ids: number[], correctedQuery?: string): CandidateSource =>
+  (ids: number[], correctedQuery?: string, wordMatches: number[] = []): CandidateSource =>
   async ({ filter, offset, limit }) => {
     sent.push(filter);
-    return { ids: ids.slice(offset, offset + limit), correctedQuery };
+    const excluded = new Set(filter.excludedIds);
+    const pool = (filter.allWords ? wordMatches : ids).filter((id) => !excluded.has(id));
+    return { ids: pool.slice(offset, offset + limit), correctedQuery };
   };
 
 beforeEach(() => {
+  installFakeCacheRedis();
   h.isFlipt.mockReset().mockResolvedValue(false);
   h.evalBoolean.mockReset().mockReturnValue({ enabled: false });
   h.fliptClient = { evaluateBoolean: () => h.evalBoolean() };
@@ -142,6 +147,9 @@ beforeEach(() => {
   dbMock.dbRead.articleEngagement.findMany.mockClear();
   dbMock.dbRead.collectionItem.findMany.mockClear();
 });
+
+// The database lives for the whole file; a test that retitles articles must not rank a later one.
+afterEach(() => harness.pg.exec(`UPDATE "Article" SET title = ''`));
 
 const MOD = { id: 501, isModerator: true } as SessionUser;
 const search = (ids: number[], browsingLevel = 1, user?: SessionUser) =>
@@ -164,6 +172,25 @@ describe('semantic article search', () => {
     const { items } = await search([20, 13, 21, 10, 22, 23, 24]);
     expect(items.map((a) => a.id)).toEqual([20, 21, 10, 22]);
     expect(items.filter((a) => a.user.id === 7)).toHaveLength(MAX_HITS_PER_USER);
+  });
+
+  it('ranks the articles holding every query word first, those titled with them ahead', async () => {
+    await harness.pg.exec(`
+      UPDATE "Article" SET title = CASE id
+        WHEN 10 THEN 'Anima LoRA train settings'
+        WHEN 21 THEN 'Anima Ports!'
+        WHEN 22 THEN 'Anima Training, a guide'
+        ELSE 'Something else' END;
+    `);
+    const { items } = await searchSemanticArticles({
+      input: { query: 'anima train', browsingLevel: 1, limit: 10 },
+      asModerator: false,
+      // By meaning: 23 and 21 first. 21, 22 and 10 hold both words, 21 only in its body.
+      candidateSource: ranking([23, 21, 22, 10], undefined, [21, 22, 10]),
+    });
+    // Whole title words, then title words starting with them, then the body match, then the rest.
+    expect(items.map((a) => a.id)).toEqual([10, 22, 21, 23]);
+    expect(sent[0].allWords).toEqual({ key: 'search_text', text: 'anima train' });
   });
 
   describe('a level after stripBlockedForNonModerator, which the procedure middleware runs', () => {
@@ -247,8 +274,9 @@ describe("the articles feed's filters", () => {
     try {
       await feedSearch({ period: MetricTimeframe.Week });
       expect(sent[0].range).toEqual({ key: 'publishedAt', gte: '2026-11-09T10:00:00.000Z' });
+      sent = [];
       await feedSearch({ period: MetricTimeframe.AllTime });
-      expect(sent[1].range).toEqual({ key: 'publishedAt', gte: undefined });
+      expect(sent[0].range).toEqual({ key: 'publishedAt', gte: undefined });
     } finally {
       vi.useRealTimers();
     }
@@ -604,9 +632,12 @@ describe.each([
 ])('semantic article search for a moderator on %s', (_label, credential, asModerator) => {
   beforeEach(() => {
     setEnv({ SEARCH_SERVICE_URL: 'http://search.test/' });
-    vi.stubGlobal('fetch', async () =>
-      Response.json({ corrected: 'guide', changes: [], hits: [{ id: 10 }] })
-    );
+    // Article 10 matches, unless the request excludes it (the rest after the word matches).
+    vi.stubGlobal('fetch', async (_url: string, init: { body: string }) => {
+      const { filter } = JSON.parse(init.body) as { filter: { must_not: { has_id?: number[] }[] } };
+      const excluded = filter.must_not.some((c) => c.has_id?.includes(10));
+      return Response.json({ corrected: 'guide', changes: [], hits: excluded ? [] : [{ id: 10 }] });
+    });
   });
   afterEach(() => vi.unstubAllGlobals());
 
@@ -643,4 +674,5 @@ describeSemanticAuditContract({
   recorded: h.recordAudit,
   narrowToMinor: () => h.includesInappropriate.mockReturnValue('minor'),
   refuse: () => h.includesInappropriate.mockReturnValue('poi'),
+  ownCache: true,
 });
