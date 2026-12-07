@@ -331,3 +331,103 @@ describe('getGenerationData - source media', () => {
     expect(JSON.stringify(data.params)).toContain(SOURCE);
   });
 });
+
+// Remix on a song opens the generator with `{ type: 'audio', id }`.
+describe('getGenerationData - songs', () => {
+  const minimaxCustom = {
+    workflow: 'txt2music',
+    ecosystem: 'MiniMaxMusic3',
+    seed: 1945495925,
+    duration: 60,
+    minimaxMusicMode: 'custom',
+    musicDescription: 'synthwave, female vocals, driving bass',
+    lyrics: '[Verse 1] City lights are fading on the water',
+  };
+  const aceSimple = {
+    workflow: 'txt2music',
+    ecosystem: 'Ace',
+    seed: 42,
+    duration: 30,
+    aceAudioMode: 'simple',
+    generateCover: true,
+    prompt: 'an upbeat folk song about the sea',
+  };
+  const seedAudio = {
+    workflow: 'txt2music',
+    ecosystem: 'SeedAudio',
+    seed: 309164513,
+    prompt: 'Podcast interview, 20 seconds. Lo-fi hip-hop under two voices.',
+  };
+
+  function mockSong(meta: Record<string, unknown>, { hideMeta = false, metadata = {} } = {}) {
+    findUnique.mockResolvedValue({
+      id: 1,
+      type: 'audio',
+      url: 'song-url',
+      meta,
+      metadata,
+      hideMeta,
+      userId: OWNER_ID,
+      height: 1024,
+      width: 1024,
+      createdAt: new Date('2026-01-01'),
+    });
+  }
+
+  const fetchSong = (user?: { id: number; isModerator: boolean }, type = 'audio' as const) =>
+    getGenerationData({
+      query: { type, id: 1, generation: false },
+      site: 'com',
+      user: user as SessionUser | undefined,
+      mediaViewer: { user, features: {}, req: { headers: {} } } as never,
+    });
+
+  beforeEach(() => {
+    findUnique.mockReset();
+  });
+
+  it.each([
+    ['MiniMax', minimaxCustom],
+    ['ACE', aceSimple],
+    ['Seed Audio', seedAudio],
+  ])("seeds the audio generator with a %s song's ecosystem and prompt", async (_, meta) => {
+    mockSong(meta);
+
+    const data = await fetchSong(otherUser);
+
+    expect(data.type).toBe('audio');
+    expect(data.remixOf).toMatchObject({ id: 1, type: 'audio' });
+    expect(data.params).toMatchObject(meta);
+    expect(data.params.aspectRatio).toBeUndefined();
+  });
+
+  it('serves a song asked for as an image the same way', async () => {
+    mockSong(minimaxCustom);
+
+    const data = await fetchSong(otherUser, 'image' as never);
+
+    expect(data.params).toMatchObject(minimaxCustom);
+  });
+
+  it("withholds a hidden song's prompt, style and lyrics from everyone but its owner", async () => {
+    mockSong(minimaxCustom, { hideMeta: true });
+    const params = (await fetchSong(otherUser)).params;
+    expect(params.musicDescription).toBeUndefined();
+    expect(params.lyrics).toBeUndefined();
+    expect(params.ecosystem).toBe('MiniMaxMusic3');
+
+    mockSong(seedAudio, { hideMeta: true });
+    expect((await fetchSong(otherUser)).params.prompt).toBeUndefined();
+
+    mockSong(minimaxCustom, { hideMeta: true });
+    expect((await fetchSong(owner)).params.lyrics).toBe(minimaxCustom.lyrics);
+  });
+
+  it('refuses a song whose owner turned remixing off, except to its owner and moderators', async () => {
+    mockSong(minimaxCustom, { metadata: { allowRemix: false } });
+    await expect(fetchSong(otherUser)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(fetchSong()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect((await fetchSong(owner)).params.ecosystem).toBe('MiniMaxMusic3');
+    expect((await fetchSong(moderator)).params.ecosystem).toBe('MiniMaxMusic3');
+  });
+});

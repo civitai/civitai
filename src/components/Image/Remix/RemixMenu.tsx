@@ -19,6 +19,7 @@ import { RemixAppsSection, useRemixApps } from '~/components/Image/Remix/RemixAp
 import { useTourContext } from '~/components/Tours/ToursProvider';
 import { remixMenuZIndex } from '~/shared/constants/app-layout.constants';
 import { waitForElement } from '~/utils/html-helpers';
+import { showErrorNotification } from '~/utils/notifications';
 
 type RemixOption = {
   label: string;
@@ -55,6 +56,13 @@ const reuseOption: RemixOption = {
   icon: IconBrush,
   color: 'teal',
 };
+
+// The generator panel is already open on the previous form by the time a load fails.
+const showRemixError = (error: unknown) =>
+  showErrorNotification({
+    title: 'Could not load this remix',
+    error: error instanceof Error ? error : new Error(String(error)),
+  });
 
 function OptionIcon({ option }: { option: RemixOption }) {
   return (
@@ -135,13 +143,13 @@ export function RemixMenu({
 
   const handleKind = (kind: RemixKind) => {
     track(kind);
-    startRemix({ kind, image }).catch(() => undefined);
+    startRemix({ kind, image }).catch(showRemixError);
     onAction?.();
   };
 
   const handleReuse = () => {
     track('reuse');
-    startPromptReuse(image).catch(() => undefined);
+    startPromptReuse(image).catch(showRemixError);
     onAction?.();
   };
 
