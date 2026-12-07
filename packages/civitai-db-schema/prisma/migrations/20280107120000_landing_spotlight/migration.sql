@@ -3,8 +3,7 @@
 -- MANUAL APPLY: a human applies this per environment BEFORE the `models-landing` Flipt key turns on
 -- for anyone. The code that reads it is safe to ship first: with the flag off the landing never
 -- queries the table, and with it on a missing table fails open to an empty hero. The moderator
--- routes (and mod-actions spotlight.mjs) are not flag-gated and fail until it is applied. Additive: one new enum type, one
--- new table. Idempotent.
+-- routes (and mod-actions spotlight.mjs) are not flag-gated and fail until it is applied.
 DO $$
 BEGIN
   CREATE TYPE "LandingSpotlightSurface" AS ENUM ('Models', 'Music');

@@ -443,13 +443,13 @@ export async function deleteSpotlight(
   const { count } = await db.landingSpotlight.deleteMany({
     where: { id, ...(sessionCaller ? {} : { enabled: false }) },
   });
-  // An agent's delete matches only a disabled row: 0 means a person enabled it meanwhile.
+  // An agent's delete matches only a disabled row, so 0 means it went live or was deleted meanwhile.
   if (count === 0)
     throw new TRPCError({
       code: 'CONFLICT',
       message: sessionCaller
         ? `Spotlight ${id} was already deleted.`
-        : `Spotlight ${id} went live; not deleted.`,
+        : `Spotlight ${id} went live or was deleted meanwhile; not deleted.`,
     });
   await bustSpotlight(row.surface, { landingSpotlightIds: [id] });
   return { id };
