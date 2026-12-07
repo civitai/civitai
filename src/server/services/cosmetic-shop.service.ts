@@ -43,6 +43,7 @@ import type {
 import {
   computeCreatorShopSplit,
   PACK_FILTER_VALUE,
+  LIVE_SELLER_SHOP_ITEM_WHERE,
   PACK_SHOP_ITEM_WHERE,
 } from '~/server/schema/creator-shop.schema';
 import type { ImageMetaProps } from '~/server/schema/image.schema';
@@ -1098,7 +1099,11 @@ export const getShopSectionsWithItems = async ({
     ],
     archivedAt: null,
     // Under AND, not a second `OR` key, which would overwrite the `OR` above (pack branch and block filter).
-    AND: [{ OR: [{ availableTo: { gte: new Date() } }, { availableTo: null }] }],
+    AND: [
+      { OR: [{ availableTo: { gte: new Date() } }, { availableTo: null }] },
+      // A seller who deleted their account sells nothing; moderators still see the item.
+      ...(isModerator ? [] : [LIVE_SELLER_SHOP_ITEM_WHERE]),
+    ],
     // Creator items in official sections can lose their Published
     // status after being featured (revert/reject), or be delisted by
     // their creator while staying Published — hide both.
@@ -1301,10 +1306,12 @@ export const purchaseCosmeticShopItem = async ({
       title: true,
       meta: true,
       addedById: true,
+      addedBy: { select: { deletedAt: true } },
       cosmetic: {
         select: {
           type: true,
           createdById: true,
+          creator: { select: { deletedAt: true } },
           data: true,
         },
       },
@@ -1380,6 +1387,13 @@ export const purchaseCosmeticShopItem = async ({
     if (!shopItem.listed) {
       throw throwBadRequestError(`This ${noun} is not available`);
     }
+
+    // A seller who deleted their account sells nothing, from any surface: the payout would land in
+    // a deleted account. The seller is the creator of a creator item, the lister of a pack.
+    const sellerDeleted = shopItem.cosmetic
+      ? !!shopItem.cosmetic.creator?.deletedAt
+      : !!shopItem.addedBy?.deletedAt;
+    if (sellerDeleted) throw throwBadRequestError(`This ${noun} is not available`);
 
     // Filtering a pack out of a list is not refusing it — with an id in hand a
     // buyer could otherwise purchase one while the flag is off.
@@ -1571,10 +1585,13 @@ export const purchaseCosmeticShopItem = async ({
     viaShopUserId &&
     viaShopUserId > 0 &&
     viaShopUserId !== shopItem.cosmetic.createdById
-      ? await dbRead.userCosmeticShopItemResale.findUnique({
-          where: { userId_shopItemId: { userId: viaShopUserId, shopItemId } },
-          select: { sellerShare: true },
-        })
+      ? await dbRead.userCosmeticShopItemResale
+          .findUnique({
+            where: { userId_shopItemId: { userId: viaShopUserId, shopItemId } },
+            select: { sellerShare: true, user: { select: { deletedAt: true } } },
+          })
+          // A reseller who deleted their account sells nothing: the sale pays the creator in full.
+          .then((row) => (row && !row.user?.deletedAt ? row : null))
       : null;
 
   // Confirms user has enough buzz across the chosen accounts. The bank credit
