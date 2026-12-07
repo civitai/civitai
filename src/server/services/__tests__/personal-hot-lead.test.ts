@@ -152,7 +152,8 @@ describe('pickPersonalLead', () => {
 });
 
 // The fixture feed-go's pickPersonalLead test reads too: the same inputs give the same lead on both
-// sides, and leadDecay gives feed-go's leadDecay bits.
+// sides, and leadDecay gives feed-go's leadDecay bits. The ranking policy it pins (30-day half-life,
+// 180-day follow cap, Notify undecayed) is set in apps/feed-go/DESIGN.md §15.2.3 and PR #11913.
 describe('pickPersonalLead parity with feed-go', () => {
   type Vectors = {
     decay: { ageMs: number; w: number }[];
