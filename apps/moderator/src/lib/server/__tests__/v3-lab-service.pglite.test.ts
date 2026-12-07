@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { PGlite } from '@electric-sql/pglite';
 import { parseRatingHead, ratingHeadSha } from '@civitai/shared/rating-head';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 import { Kysely } from 'kysely';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { freshPglite } from '../../../test/pglite';
@@ -154,7 +155,8 @@ const LAB_DDL = executableSchemaSql(
   readFileSync(join(HERE, '../../../../v3-lab/schema.sql'), 'utf8')
 );
 
-const MAIN_DDL = `
+const MAIN_DDL =
+  `
 CREATE TABLE "Image" (
   id INTEGER PRIMARY KEY, url TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'image',
   "nsfwLevel" INTEGER NOT NULL DEFAULT 1, "nsfwLevelLocked" BOOLEAN NOT NULL DEFAULT false, "nsfwAxes" INTEGER,
@@ -176,7 +178,7 @@ CREATE TABLE "KnightsQueueItem" (
   id SERIAL PRIMARY KEY, "imageId" INTEGER NOT NULL, "questionKey" TEXT NOT NULL,
   "resolvedValue" TEXT, "resolvedAt" TIMESTAMP
 );
-`;
+` + csamReportListingSql();
 
 let mainPg: PGlite;
 let labPg: PGlite;
@@ -196,7 +198,7 @@ beforeEach(async () => {
   process.env.V3_LAB_HEADS_JSON = HEADS_JSON;
   applyGrants({});
   await mainPg.exec(
-    `TRUNCATE "Image", "KnightsQueueItem", "CsamReport", "ImageCdnModeratorDelete", "User", "BlockedImage", "ScanLabelItem", "ScanLabelVote"`
+    `TRUNCATE "Image", "KnightsQueueItem", "CsamReport", "CsamReportListedImage", "ImageCdnModeratorDelete", "User", "BlockedImage", "ScanLabelItem", "ScanLabelVote"`
   );
   await mainPg.exec(
     `INSERT INTO "Image" (id, url) VALUES (1, 'key-1.png'), (2, 'key-2.png'), (3, 'key-3.png')`
