@@ -14,6 +14,7 @@
   } from '@civitai/ui/components/ui/table/index.js';
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
   import { dateTime, LINK_CLASS } from '$lib/format';
+  import { reopenConfirmText } from '$lib/cases/reopen-confirm';
   import type { ActionData, PageData } from './$types';
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
@@ -158,10 +159,7 @@
                   action="?/reopen"
                   class="mt-1 flex gap-1"
                   use:enhance={({ cancel }) => {
-                    const warn = c.partyNotified
-                      ? ' A notice has been sent since the decision, so the parties may need to be told.'
-                      : '';
-                    if (!confirm(`Reopen ${c.publicRef}? Its clocks run again.${warn}`)) cancel();
+                    if (!confirm(reopenConfirmText(c))) cancel();
                   }}
                 >
                   <input type="hidden" name="publicRef" value={c.publicRef} />

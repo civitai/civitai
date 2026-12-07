@@ -191,8 +191,8 @@ export async function casePartyAction(input: CasePartyActionInput, deps: CasePar
       })
       .execute();
     if (action.moveTo) {
-      // case-tick stops the clocks of a case once decided_at is set. A moderator's decision owns
-      // decided_at: only a moderator reopen clears it.
+      // case-tick stops the clocks of a case once decided_at is set. While a moderator's decision is
+      // set it owns decided_at, and a party action leaves it alone.
       const terminal = isTerminalState(def, action.moveTo);
       const reopened = !terminal && isTerminalState(def, current.state);
       const decidedAt = current.decision

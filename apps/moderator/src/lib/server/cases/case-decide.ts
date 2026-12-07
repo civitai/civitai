@@ -1,5 +1,6 @@
 import { sql } from 'kysely';
 import type { CaseDecision } from '@civitai/moderation';
+import { isTerminalState, processDefinitionSchema } from '@civitai/moderation/process-definition';
 import { logToAxiom } from '../axiom';
 import { casesDb, type CasesDb } from './cases.db';
 
@@ -73,23 +74,28 @@ export async function reopenCase(
   const result = await db.transaction().execute(async (tx) => {
     const c = await tx
       .selectFrom('case_record')
-      .select(['id', 'decision'])
+      .select(['id', 'decision', 'state', 'definition_version_id'])
       .where('public_ref', '=', publicRef)
       .forUpdate()
       .executeTakeFirst();
     if (!c) throw new CaseDecideRefusedError('No such case.', 404);
     if (!c.decision) throw new CaseDecideRefusedError('This case is not decided.', 409);
+    const version = c.definition_version_id
+      ? await tx
+          .selectFrom('process_definition_version')
+          .select('definition')
+          .where('id', '=', c.definition_version_id)
+          .executeTakeFirst()
+      : undefined;
+    const def = processDefinitionSchema.safeParse(version?.definition);
+    // A case a party moved to a terminal state stays closed.
+    const partyEnded = def.success && isTerminalState(def.data, c.state);
 
     const updated = await tx
       .updateTable('case_record')
       .set({
         decision: null,
-        // A case a party moved to a terminal state stays closed.
-        decided_at: sql`CASE WHEN EXISTS (
-          SELECT 1 FROM process_definition_version v
-          WHERE v.id = case_record.definition_version_id
-            AND v.definition->'states' @> jsonb_build_array(jsonb_build_object('id', case_record.state, 'terminal', true))
-        ) THEN decided_at END`,
+        ...(partyEnded ? {} : { decided_at: null }),
         updated_at: sql`now()`,
       })
       .where('id', '=', c.id)
