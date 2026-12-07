@@ -1,13 +1,23 @@
 import { getWorkflow, submitWorkflow, type Workflow } from '@civitai/orchestration-client';
 import { scoreRatingHead } from '@civitai/shared/rating-head';
 import { env } from '$env/dynamic/private';
+import type { RoleUser } from '../access';
 import { dbWrite } from '../db';
 import { getOrchestratorClient, isGoneStatus, isOrchestratorConfigured } from '../orchestrator';
-import type { LabContext, LabRunView, LabScore } from '$lib/v3-lab';
-import { routedToGeneral } from './v3-route';
-import { readLabContext } from './context';
-import { loadLabHead, producerHeadSha } from './head';
 import {
+  sourceLabel,
+  type LabChip,
+  type LabContext,
+  type LabHeadView,
+  type LabRunView,
+  type LabScore,
+  type LabSource,
+} from '$lib/v3-lab';
+import { readLabContext } from './context';
+import { csamRefused } from './csam-refusal';
+import { loadLabHeads, producerHeadSha, type LabHead } from './head';
+import {
+  flagRun,
   isTripped,
   labDb,
   reserveRuns,
@@ -15,12 +25,13 @@ import {
   type ReserveRefusal,
   type RunOutcome,
 } from './runs';
+import { fetchUrlSource, urlSourceHost } from './url-source';
 import { buildEmbedWorkflow, embedImageUrl, readEmbedding } from './workflow';
 
 const WAIT_SECONDS = 20;
 const REQUEST_TIMEOUT_MS = (WAIT_SECONDS + 10) * 1000;
-/** Split evenly across the ids pasted: each id waits on its own share only, never on time other ids
- *  took. One that has not finished inside its share reads as failed. */
+/** Split evenly across the sources pasted: each waits on its own share only, never on time other
+ *  sources took. A link's fetch comes out of its share. One not finished inside it reads as failed. */
 const BATCH_BUDGET_MS = 120_000;
 /** Statuses that mean the orchestrator turned the request away before running it. Anything else,
  *  408 and gateway errors included, may have run and trips the breaker. */
@@ -34,39 +45,87 @@ export type LabRefusal =
   | 'disabled'
   | 'orchestrator-not-configured'
   | 'head-not-configured'
-  | 'no-producer'
-  | 'producers-split'
-  | 'head-drift'
   | ReserveRefusal;
 
-export type RunLabResult =
-  | ({ ok: true } & LabRunView)
-  | { ok: false; reason: LabRefusal; refused: number[] };
+export type RunLabResult = ({ ok: true } & LabRunView) | { ok: false; reason: LabRefusal };
+
+/** The loaded heads as the page lists them, each marked when it is the head the producers run. */
+export async function labHeadViews(heads: LabHead[]): Promise<LabHeadView[]> {
+  const producer = await producerHeadSha().catch((e) => {
+    console.error('[v3-lab] producer sha read failed', e);
+    return null;
+  });
+  const shadow = producer?.kind === 'one' ? producer.sha : null;
+  return heads.map(({ name, question, status, sha }) => ({
+    name,
+    question,
+    status,
+    sha,
+    inShadow: sha === shadow,
+  }));
+}
+
+const argmax = (p: number[]) => p.reduce((best, v, k) => (v > p[best] ? k : best), 0);
 
 /**
- * Embeds and scores `imageIds` with the Lab's head, one submit at a time. A refusal of the request
- * is decided before anything is submitted. Inside the batch each id is checked against `v3_route`
- * again right before its own submit, and a stop (breaker, a failed submit) leaves the rest unsent.
- * An id `v3_route` does not route to general is never sent.
+ * Every head's chip for one embedding. Pending heads are listed, never scored. `flag`: a live
+ * `mature` head and a live `minor` head both read a flag class as their top class.
  */
-export async function runLab(moderatorId: number, imageIds: number[]): Promise<RunLabResult> {
-  if (!labEnabled()) return { ok: false, reason: 'disabled', refused: [] };
-  if (!isOrchestratorConfigured())
-    return { ok: false, reason: 'orchestrator-not-configured', refused: [] };
-  const lab = loadLabHead();
-  if (!lab) return { ok: false, reason: 'head-not-configured', refused: [] };
-  // 🔴 "Try it" must show the V3 that runs in shadow, never another head.
-  const producer = await producerHeadSha();
-  if (producer.kind === 'none') return { ok: false, reason: 'no-producer', refused: [] };
-  if (producer.kind === 'split') return { ok: false, reason: 'producers-split', refused: [] };
-  if (producer.sha !== lab.sha) return { ok: false, reason: 'head-drift', refused: [] };
+export function scoreHeads(heads: LabHead[], vector: number[]) {
+  const tops = new Map<LabHead, string>();
+  for (const h of heads)
+    if (h.status === 'live') tops.set(h, h.head.classes[argmax(scoreRatingHead(h.head, vector))]);
+  const reads = (role: 'mature' | 'minor') =>
+    [...tops].some(([h, top]) => h.flag?.role === role && h.flag.classes.includes(top));
+  const flag = reads('mature') && reads('minor');
+  const chips: LabChip[] = heads.map((h) => {
+    // 🔴 While the flag has no alert path, a flagged reading never shows the minor chip.
+    const withheld = flag && h.flag?.role === 'minor';
+    if (h.status !== 'live' || withheld) return { name: h.name, probs: null, top: null, withheld };
+    const probs = scoreRatingHead(h.head, vector);
+    return {
+      name: h.name,
+      probs: Object.fromEntries(h.head.classes.map((c, k) => [c, probs[k]])),
+      top: tops.get(h) ?? null,
+      withheld: false,
+    };
+  });
+  return { chips, flag };
+}
 
-  const allowed = await routedToGeneral(imageIds);
-  const images = allowed.size
+type Planned = {
+  source: LabSource;
+  label: string;
+  imageId: number | null;
+  /** The vector-sync URL of a Civitai image; null for a link, fetched in turn. */
+  embedUrl: string | null;
+  refused: boolean;
+};
+
+/**
+ * Embeds each source once and scores it with every loaded head, one submit at a time. A refusal of
+ * the request is decided before anything is submitted. A Civitai id `csamRefused` names is never sent,
+ * checked again right before its submit and again before display. A stop (breaker, a failed submit)
+ * leaves the rest unsent.
+ */
+export async function runLab(
+  user: NonNullable<RoleUser> & { id: number },
+  sources: LabSource[]
+): Promise<RunLabResult> {
+  if (!labEnabled()) return { ok: false, reason: 'disabled' };
+  if (!isOrchestratorConfigured()) return { ok: false, reason: 'orchestrator-not-configured' };
+  const heads = loadLabHeads();
+  const live = heads.filter((h) => h.status === 'live');
+  if (!live.length) return { ok: false, reason: 'head-not-configured' };
+
+  const ids = sources.flatMap((s) => (s.kind === 'civitai' ? [s.imageId] : []));
+  const refusedIds = await csamRefused(user, ids);
+  const allowedIds = ids.filter((id) => !refusedIds.has(id));
+  const images = allowedIds.length
     ? await dbWrite
         .selectFrom('Image')
         .select(['id', 'url', 'type'])
-        .where('id', 'in', [...allowed])
+        .where('id', 'in', allowedIds)
         .execute()
     : [];
   const urlById = new Map<number, string>();
@@ -74,106 +133,130 @@ export async function runLab(moderatorId: number, imageIds: number[]): Promise<R
     const url = image.type === 'image' ? embedImageUrl(image.url) : null;
     if (url) urlById.set(image.id, url);
   }
-  const eligible = imageIds.filter((id) => urlById.has(id));
-  const refused = new Set(imageIds.filter((id) => !urlById.has(id)));
-  // In paste order whatever the reason or the moment, so the list says nothing about when.
-  const inOrder = () => imageIds.filter((id) => refused.has(id));
+  const planned: Planned[] = sources.map((source) => {
+    const label = sourceLabel(source);
+    if (source.kind === 'url')
+      return { source, label, imageId: null, embedUrl: null, refused: !urlSourceHost(source.url) };
+    const embedUrl = urlById.get(source.imageId) ?? null;
+    return { source, label, imageId: source.imageId, embedUrl, refused: !embedUrl };
+  });
 
   const db = labDb();
   const reserved = await reserveRuns(
     db,
-    moderatorId,
-    imageIds.map((imageId) => ({ imageId, refused: !urlById.has(imageId) })),
-    lab.sha
+    user.id,
+    planned.map((p) => ({
+      imageId: p.imageId,
+      sourceHost: p.source.kind === 'url' ? urlSourceHost(p.source.url) ?? '' : null,
+      refused: p.refused,
+    })),
+    live.map((h) => `${h.name}@${h.sha}`).join(',')
   );
-  // Refused ids are reported only with a request that was recorded.
-  if (!reserved.ok) return { ok: false, reason: reserved.reason, refused: [] };
+  if (!reserved.ok) return { ok: false, reason: reserved.reason };
 
-  const shareMs = BATCH_BUDGET_MS / imageIds.length;
-  const vectors = new Map<number, number[]>();
-  const done = new Set<number>();
-  const heldMidBatch = new Set<number>();
+  const shareMs = BATCH_BUDGET_MS / planned.length;
+  const refused = new Set(planned.filter((p) => p.refused).map((p) => p.label));
+  const results = new Map<
+    string,
+    { vector: number[] | null; runId: string; sha256: string | null }
+  >();
+  const unfetchable = new Set<string>();
   let stopped = false;
-  let rejectedId: number | null = null;
-  for (const run of reserved.runs) {
-    const url = urlById.get(run.imageId);
-    let held = false;
-    if (!stopped && url) {
-      try {
-        if (await isTripped(db)) stopped = true;
-        // 🔴 Re-checked per image, right before its submit: a hold can land while the batch runs.
-        else held = !(await routedToGeneral([run.imageId])).has(run.imageId);
-      } catch (e) {
-        // Nothing was sent for this run: settle it as not sent rather than leave it to be swept as
-        // abandoned. If the moderator DB is what failed, the settle fails too and the sweep trips.
-        console.error('[v3-lab] pre-submit check failed', { runId: run.id, error: e });
-        stopped = true;
+  let rejectedLabel: string | null = null;
+  for (const [i, p] of planned.entries()) {
+    const runId = reserved.runs[i];
+    if (!runId) continue;
+    const deadline = Date.now() + shareMs;
+    let notSent: 'held' | 'stopped' | null = null;
+    let embedUrl = p.embedUrl;
+    let sha256: string | null = null;
+    try {
+      if (stopped || (await isTripped(db))) notSent = 'stopped';
+      // 🔴 Re-checked per image, right before its submit: a flag can land while the batch runs.
+      else if (p.imageId !== null && (await csamRefused(user, [p.imageId])).size) notSent = 'held';
+      else if (p.source.kind === 'url') {
+        const fetched = await fetchUrlSource(p.source.url, deadline - Date.now());
+        if (fetched) ({ finalUrl: embedUrl, sha256 } = fetched);
+        else {
+          unfetchable.add(p.label);
+          notSent = 'held';
+        }
       }
+    } catch (e) {
+      // Nothing was sent for this run: settle it as not sent rather than leave it to be swept as
+      // abandoned. If the moderator DB is what failed, the settle fails too and the sweep trips.
+      console.error('[v3-lab] pre-submit check failed', { runId, error: e });
+      notSent = 'stopped';
     }
-    if (held) heldMidBatch.add(run.imageId);
-    if (stopped || held || !url) {
-      await settleRun(db, run.id, { notSent: held || !url ? 'held' : 'stopped' });
+    if (notSent === 'stopped') stopped = true;
+    if (notSent === 'held' && !unfetchable.has(p.label)) refused.add(p.label);
+    if (notSent || !embedUrl) {
+      await settleRun(db, runId, { notSent: notSent ?? 'held' });
       continue;
     }
-    const { outcome, workflow } = await embedOne(url, shareMs);
-    if (!(await settleRun(db, run.id, outcome)))
-      console.error('[v3-lab] run row did not settle', { runId: run.id, outcome });
-    if ('rejected' in outcome) rejectedId = run.imageId;
+    const { outcome, workflow } = await embedOne(embedUrl, deadline);
+    if (!(await settleRun(db, runId, outcome)))
+      console.error('[v3-lab] run row did not settle', { runId, outcome });
+    if ('rejected' in outcome) rejectedLabel = p.label;
     if ('unknown' in outcome || 'rejected' in outcome) stopped = true;
     if ('rejected' in outcome) continue;
-    done.add(run.imageId);
-    const vector = workflow ? readEmbedding(workflow.steps) : null;
-    if (vector) vectors.set(run.imageId, vector);
+    results.set(p.label, {
+      vector: workflow ? readEmbedding(workflow.steps) : null,
+      runId,
+      sha256,
+    });
   }
 
-  // And again before anything is shown, for every id the batch did not already refuse: a stopped or
-  // failed one gets the refused wording too once it is held.
-  const stillAllowed = await routedToGeneral(eligible.filter((id) => !heldMidBatch.has(id)));
+  // And again before anything is shown, for every Civitai id still standing.
+  const shownIds = planned.flatMap((p) =>
+    p.imageId !== null && !refused.has(p.label) ? [p.imageId] : []
+  );
+  const lateRefused = await csamRefused(user, shownIds);
+  for (const p of planned)
+    if (p.imageId !== null && lateRefused.has(p.imageId)) refused.add(p.label);
+
   // The context is optional per row: a failed read must not throw away embeddings already paid for.
   let contextFailed = false;
   const context = await readLabContext(
-    [...vectors.keys()].filter((id) => stillAllowed.has(id))
+    planned.flatMap((p) =>
+      p.imageId !== null && !refused.has(p.label) && results.get(p.label)?.vector ? [p.imageId] : []
+    )
   ).catch((e) => {
     console.error('[v3-lab] context read failed', e);
     contextFailed = true;
     return new Map<number, LabContext>();
   });
+
   const scores: LabScore[] = [];
-  for (const id of eligible) {
-    const vector = vectors.get(id);
-    if (heldMidBatch.has(id) || !stillAllowed.has(id)) {
-      refused.add(id);
-      continue;
-    }
-    if (vector) {
-      const probs = scoreRatingHead(lab.head, vector);
-      scores.push({
-        imageId: id,
-        state: 'scored',
-        probs: Object.fromEntries(lab.head.classes.map((c, k) => [c, probs[k]])),
-        context: context.get(id) ?? null,
-      });
-    } else scores.push({ imageId: id, state: done.has(id) ? 'failed' : 'skipped' });
+  for (const p of planned) {
+    if (refused.has(p.label)) continue;
+    const base = { label: p.label, imageId: p.imageId };
+    const result = results.get(p.label);
+    if (unfetchable.has(p.label)) scores.push({ ...base, state: 'unfetchable' });
+    else if (result?.vector) {
+      const { chips, flag } = scoreHeads(heads, result.vector);
+      if (flag) await flagRun(db, result.runId, result.sha256);
+      const ctx = p.imageId === null ? null : context.get(p.imageId) ?? null;
+      scores.push({ ...base, state: 'scored', chips, context: ctx });
+    } else scores.push({ ...base, state: result ? 'failed' : 'skipped' });
   }
-  // The batch flags speak only for rows still shown: one tied to an id refused at display would say
-  // that id passed the gate before it was held.
+  // The batch flags speak only for rows still shown: one tied to a source refused at display would
+  // say it passed the gate before it was refused.
   return {
     ok: true,
-    headSha: lab.sha,
-    classes: lab.head.classes,
+    heads: await labHeadViews(heads),
     scores,
-    refused: inOrder(),
+    refused: planned.filter((p) => refused.has(p.label)).map((p) => p.label),
     stopped: scores.some((s) => s.state === 'skipped'),
-    rejected: rejectedId !== null && !refused.has(rejectedId),
+    rejected: rejectedLabel !== null && !refused.has(rejectedLabel),
     contextFailed,
   };
 }
 
 async function embedOne(
   imageUrl: string,
-  shareMs: number
+  deadline: number
 ): Promise<{ outcome: RunOutcome; workflow: Workflow | null }> {
-  const deadline = Date.now() + shareMs;
   const waitFor = (ms: number) => Math.min(WAIT_SECONDS, Math.floor(ms / 1000));
   let workflow: Workflow | undefined;
   let status: number | undefined;
@@ -181,7 +264,7 @@ async function embedOne(
     const { data, response } = await submitWorkflow({
       client: getOrchestratorClient(),
       body: buildEmbedWorkflow(imageUrl),
-      query: { wait: Math.max(1, waitFor(shareMs)) },
+      query: { wait: Math.max(1, waitFor(deadline - Date.now())) },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     workflow = data;

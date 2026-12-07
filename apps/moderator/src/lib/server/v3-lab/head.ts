@@ -1,31 +1,81 @@
 import { parseRatingHead, ratingHeadSha, type RatingHead } from '@civitai/shared/rating-head';
 import { env } from '$env/dynamic/private';
 import { getClickhouse } from '../clickhouse';
+import { EMBED_DIMENSIONS } from './workflow';
 
 export const V3_TABLE = 'v3ShadowPredictions';
 
-export type LabHead = { head: RatingHead; sha: string };
-
-let cached: { raw: string; head: LabHead } | undefined;
+const NAME = /^[a-z0-9][a-z0-9.-]{0,39}$/;
 
 /**
- * The rating head from the moderator app's own copy of `CURATION_HEAD_JSON`, or null when unset.
- * A value that is set but malformed throws, so a bad deploy is loud rather than "not configured".
+ * One head the Lab scores with. `pending` heads are listed but never scored. `flag` names the classes
+ * that count toward `csamClassFlag`: the flag is set when a live `mature` head and a live `minor`
+ * head both read one of their flag classes as the top class. The class names are private config.
  */
-export function loadLabHead(): LabHead | null {
-  const raw = env.CURATION_HEAD_JSON;
-  if (!raw) return null;
+export type LabHead = {
+  name: string;
+  question: string;
+  status: 'live' | 'pending';
+  head: RatingHead;
+  sha: string;
+  flag: { role: 'mature' | 'minor'; classes: string[] } | null;
+};
+
+let cached: { raw: string; heads: LabHead[] } | undefined;
+
+function parseEntry(entry: unknown, dimensions: number): LabHead {
+  const e = (entry ?? {}) as Record<string, unknown>;
+  if (typeof e.name !== 'string' || !NAME.test(e.name)) throw new Error('bad name');
+  if (typeof e.question !== 'string' || !e.question || e.question.length > 200)
+    throw new Error('bad question');
+  if (e.status !== 'live' && e.status !== 'pending') throw new Error('bad status');
+  const head = parseRatingHead(e.head);
+  if (head.dimensions !== dimensions) throw new Error('bad dimensions');
+  let flag: LabHead['flag'] = null;
+  if (e.flag !== undefined) {
+    const f = e.flag as Record<string, unknown>;
+    const classes = f?.classes;
+    if (f?.role !== 'mature' && f?.role !== 'minor') throw new Error('bad flag role');
+    if (
+      !Array.isArray(classes) ||
+      !classes.length ||
+      !classes.every((c) => typeof c === 'string' && head.classes.includes(c))
+    )
+      throw new Error('bad flag classes');
+    flag = { role: f.role, classes: classes as string[] };
+  }
+  return {
+    name: e.name,
+    question: e.question,
+    status: e.status,
+    head,
+    sha: ratingHeadSha(head),
+    flag,
+  };
+}
+
+/**
+ * Every head in `V3_LAB_HEADS_JSON`, in its order, or [] when unset. A value that is set but malformed
+ * throws, so a bad deploy is loud rather than "not configured".
+ */
+export function loadLabHeads(): LabHead[] {
+  const raw = env.V3_LAB_HEADS_JSON;
+  if (!raw) return [];
   if (cached?.raw !== raw) {
-    let head: RatingHead;
+    let heads: LabHead[];
     try {
-      head = parseRatingHead(JSON.parse(raw));
+      const list: unknown = JSON.parse(raw);
+      if (!Array.isArray(list) || !list.length) throw new Error('not a list');
+      heads = list.map((entry) => parseEntry(entry, EMBED_DIMENSIONS));
+      if (new Set(heads.map((h) => h.name)).size !== heads.length)
+        throw new Error('duplicate name');
     } catch {
       // Not rethrown as is: a JSON error quotes the input, and the weights are private.
-      throw new Error('CURATION_HEAD_JSON is malformed');
+      throw new Error('V3_LAB_HEADS_JSON is malformed');
     }
-    cached = { raw, head: { head, sha: ratingHeadSha(head) } };
+    cached = { raw, heads };
   }
-  return cached.head;
+  return cached.heads;
 }
 
 export type ProducerSha =

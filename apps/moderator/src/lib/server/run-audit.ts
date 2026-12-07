@@ -6,7 +6,7 @@ import { sql } from 'kysely';
  * costs the same as a sent one. The tool's table needs a `refused` status.
  */
 export function auditRows<T extends object>(
-  requested: { imageId: number; refused: boolean }[],
+  requested: { imageId: number | null; refused: boolean }[],
   columns: T
 ) {
   return requested.map(({ imageId, refused }) => ({

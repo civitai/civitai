@@ -3,6 +3,7 @@
   import { invalidateAll } from '$app/navigation';
   import type { SubmitFunction } from '@sveltejs/kit';
   import { browsingLevelLabels, type BrowsingLevel } from '@civitai/shared/browsing-levels';
+  import { Badge } from '@civitai/ui/components/ui/badge/index.js';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import { Label } from '@civitai/ui/components/ui/label/index.js';
   import {
@@ -17,7 +18,7 @@
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
   import { LINK_CLASS } from '$lib/format';
   import { page } from '$app/state';
-  import { NOT_AVAILABLE, browseSchema, type LabRunView } from '$lib/v3-lab';
+  import { NOT_AVAILABLE, browseSchema, type LabChip, type LabRunView } from '$lib/v3-lab';
   import Agreement from './Agreement.svelte';
   import BrowseFilters from './BrowseFilters.svelte';
   import Daily from './Daily.svelte';
@@ -66,12 +67,14 @@
     ...browseSchema.parse(Object.fromEntries(page.url.searchParams)),
     surface: data.options?.surface ?? '',
   });
-  const matched = $derived(!!data.headSha && data.headSha === data.producerSha);
+  const live = $derived(data.heads.some((h) => h.status === 'live'));
 
   const level = (value: number) => browsingLevelLabels[value as BrowsingLevel] ?? String(value);
   const pct = (p: number) => `${(p * 100).toFixed(1)}%`;
-  const top = (probs: Record<string, number>) =>
-    Object.entries(probs).reduce((best, entry) => (entry[1] > best[1] ? entry : best));
+  const allProbs = (chip: LabChip) =>
+    Object.entries(chip.probs ?? {})
+      .map(([c, p]) => `${c} ${pct(p)}`)
+      .join(' · ');
 </script>
 
 <svelte:head><title>V3 Lab</title></svelte:head>
@@ -80,29 +83,34 @@
   <div>
     <h1 class="text-xl text-white">V3 Lab</h1>
     <p class="text-sm text-dark-2">
-      Scores images you choose with the V3 rater, next to V1's rating, the V2 shadow axes and any Knights or
-      moderator answer. Shows scores only, never the image. Up to {data.limits.perRun} ids per run,
+      Scores images you choose with every loaded V3 head, next to V1's rating, the V2 shadow axes and any Knights
+      or moderator answer. Shows scores only, never the image. Up to {data.limits.perRun} images per run,
       {data.limits.perModeratorPerHour} an hour. We store no embedding; the orchestrator's embedding cache holds
       one for up to about 30 days.
     </p>
   </div>
 
-  <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-    <dt class="text-dark-2">Lab head</dt>
-    <dd class="font-mono text-white">
-      {#if data.headError}malformed{:else}{data.headSha ?? 'not configured'}{/if}
-    </dd>
-    <dt class="text-dark-2">Producers' head</dt>
-    <dd class="font-mono text-white">
-      {#if data.producerSha}{data.producerSha}
-      {:else if data.producerState === 'none'}no producer yet
-      {:else if data.producerState === 'split'}producers disagree
-      {:else}could not read{/if}
-    </dd>
-  </dl>
-  {#if data.enabled && data.canBrowse && !data.headError && !matched}
-    <ErrorAlert message="Scoring is refused until the Lab's head and the producers' head match." />
-  {/if}
+  <div class="flex flex-wrap items-center gap-2 text-sm">
+    <span class="text-dark-2">Heads</span>
+    {#if data.headError}
+      <span class="text-red-300">malformed</span>
+    {:else}
+      {#each data.heads as head (head.name)}
+        <Badge
+          variant={head.status === 'live' ? 'secondary' : 'outline'}
+          class={head.status === 'live' ? '' : 'opacity-50'}
+          title="{head.question} · {head.sha}"
+        >
+          {head.name}
+          <span class="font-mono text-xs">{head.sha}</span>
+          {#if head.status === 'pending'}pending{/if}
+          {#if head.inShadow}in shadow{/if}
+        </Badge>
+      {:else}
+        <span class="text-white">not configured</span>
+      {/each}
+    {/if}
+  </div>
 
   {#if !data.enabled}
     <p class="text-sm text-dark-2">The Lab is turned off.</p>
@@ -114,7 +122,7 @@
     <div class="rounded-xl border border-red-500/30 bg-red-500/10 p-5 text-sm text-red-300">
       <p>The Lab is stopped: a submit's outcome could not be read, so it may have run.</p>
       {#if data.tripped?.length}
-        <p class="mt-1">{data.tripped.map((r) => `Run ${r.id} (image ${r.imageId})`).join(', ')}</p>
+        <p class="mt-1">{data.tripped.map((r) => `Run ${r.id} (${r.imageId === null ? 'a link' : `image ${r.imageId}`})`).join(', ')}</p>
       {/if}
       {#if data.canReset && data.tripped?.length}
         <form method="POST" action="?/resetBreaker" use:enhance={applyAndReload} class="mt-3">
@@ -125,10 +133,10 @@
     </div>
   {/if}
 
-  {#if data.enabled && data.canBrowse && data.stopped === false && matched}
+  {#if data.enabled && data.canBrowse && data.stopped === false && live}
     <form method="POST" action="?/run" class="rounded-xl border border-dark-4 bg-dark-6 p-5" use:enhance={runAndKeep}>
-      <Label for="ids">Image ids</Label>
-      <Textarea id="ids" name="ids" rows={2} placeholder="123, 456" class="mt-1" />
+      <Label for="ids">Civitai image links, image ids or https image links</Label>
+      <Textarea id="ids" name="ids" rows={2} placeholder="123, https://civitai.com/images/456" class="mt-1" />
       <Button type="submit" class="mt-3" disabled={submitting}>
         {submitting ? 'Scoring…' : 'Score'}
       </Button>
@@ -155,32 +163,43 @@
   {/if}
 
   {#if lastRun?.scores.length}
-    {@const classes = lastRun.classes}
     <div class="rounded-xl border border-dark-4 bg-dark-6 p-5">
-      <p class="mb-3 text-sm text-dark-2">Scored with head <span class="font-mono">{lastRun.headSha}</span></p>
       <Table>
         <TableHeader>
           <TableRow>
             <TableHead>Image</TableHead>
-            <TableHead>V3</TableHead>
-            {#each classes as c (c)}<TableHead class="text-right font-mono">{c}</TableHead>{/each}
+            <TableHead>V3 heads</TableHead>
             <TableHead>V1</TableHead>
             <TableHead>V2 (S / V)</TableHead>
             <TableHead>Knights</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {#each lastRun.scores as score (score.imageId)}
+          {#each lastRun.scores as score (score.label)}
             <TableRow>
-              <TableCell>
-                <a class="font-mono {LINK_CLASS}" href="/retool/image-lookup?q={score.imageId}">{score.imageId}</a>
+              <TableCell class="max-w-64 truncate">
+                {#if score.imageId !== null}
+                  <a class="font-mono {LINK_CLASS}" href="/retool/image-lookup?q={score.imageId}">{score.imageId}</a>
+                {:else}
+                  <span class="font-mono text-dark-0" title={score.label}>{score.label}</span>
+                {/if}
               </TableCell>
               {#if score.state === 'scored'}
-                {@const [cls, p] = top(score.probs)}
-                <TableCell class="text-white">{cls} <span class="text-dark-2">{pct(p)}</span></TableCell>
-                {#each classes as c (c)}
-                  <TableCell class="text-right font-mono tabular-nums text-dark-2">{pct(score.probs[c] ?? 0)}</TableCell>
-                {/each}
+                <TableCell>
+                  <div class="flex flex-wrap gap-1">
+                    {#each score.chips as chip (chip.name)}
+                      {#if chip.withheld}
+                        <Badge variant="outline" class="opacity-50">{chip.name}: not shown</Badge>
+                      {:else if chip.probs && chip.top}
+                        <Badge variant="secondary" title={allProbs(chip)}>
+                          {chip.name}: {chip.top} <span class="text-dark-2">{pct(chip.probs[chip.top] ?? 0)}</span>
+                        </Badge>
+                      {:else}
+                        <Badge variant="outline" class="opacity-50">{chip.name}: pending</Badge>
+                      {/if}
+                    {/each}
+                  </div>
+                </TableCell>
                 {#if score.context}
                   <TableCell class="text-dark-0">
                     {level(score.context.v1NsfwLevel)}{score.context.modLocked ? ' (mod)' : ''}
@@ -197,8 +216,12 @@
                   <TableCell class="text-dark-2" colspan={3}>–</TableCell>
                 {/if}
               {:else}
-                <TableCell class="text-dark-2" colspan={classes.length + 4}>
-                  {score.state === 'failed' ? 'No embedding came back.' : 'Not submitted.'}
+                <TableCell class="text-dark-2" colspan={4}>
+                  {score.state === 'failed'
+                    ? 'No embedding came back.'
+                    : score.state === 'unfetchable'
+                      ? 'Could not fetch an image from this link.'
+                      : 'Not submitted.'}
                 </TableCell>
               {/if}
             </TableRow>

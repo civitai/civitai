@@ -22,22 +22,82 @@ export type LabContext = {
   knights: string | null;
 };
 
-export type LabScore =
-  | { imageId: number; state: 'scored'; probs: Record<string, number>; context: LabContext | null }
-  /** Submitted, but no usable embedding came back. */
-  | { imageId: number; state: 'failed' }
-  /** Not submitted: the breaker tripped or the batch stopped partway. */
-  | { imageId: number; state: 'skipped' };
+/** One pasted source: a Civitai image (a link or a bare id), or an https link to an image elsewhere. */
+export type LabSource = { kind: 'civitai'; imageId: number } | { kind: 'url'; url: string };
 
-/** What one run shows. `stopped` and `rejected` speak only for ids still shown. */
+const IMAGE_LINK =
+  /^(?:https?:\/\/)?(?:www\.)?civitai\.(?:com|red|green)\/images\/(\d{1,10})(?:[/?#]|$)/i;
+const CIVITAI_HOST = /(?:^|\.)civitai\.(?:com|red|green)$/i;
+export const isCivitaiHost = (host: string) => CIVITAI_HOST.test(host.replace(/\.$/, ''));
+
+/** What the page shows for a source: the id, or the link as pasted. */
+export const sourceLabel = (s: LabSource) => (s.kind === 'civitai' ? String(s.imageId) : s.url);
+
+/**
+ * The sources in a paste, de-duplicated in order, or what is wrong with it. A link to any other page
+ * on a Civitai host is refused rather than fetched: a Civitai image is scored by its id.
+ */
+export function parseSources(raw: string, max: number): LabSource[] | string {
+  const out = new Map<string, LabSource>();
+  for (const token of raw.split(/\s+/).flatMap((t) => (/^https?:/i.test(t) ? [t] : t.split(',')))) {
+    if (!token) continue;
+    const link = IMAGE_LINK.exec(token);
+    let source: LabSource | null = null;
+    if (/^\d{1,10}$/.test(token) || link)
+      source = { kind: 'civitai', imageId: Number(link?.[1] ?? token) };
+    else if (token.length <= 2000) {
+      try {
+        const url = new URL(token);
+        if (url.protocol === 'https:' && !isCivitaiHost(url.hostname))
+          source = { kind: 'url', url: url.href };
+      } catch {
+        // falls through to the error below
+      }
+    }
+    if (!source)
+      return `Not a Civitai image link, an image id or an https image link: ${token.slice(0, 80)}`;
+    out.set(sourceLabel(source), source);
+  }
+  if (!out.size) return 'Paste at least one image.';
+  return out.size > max ? `Paste at most ${max} images at a time.` : [...out.values()];
+}
+
+/** One loaded head, as the page lists it. `inShadow`: its sha is the one the V3 producers run. */
+export type LabHeadView = {
+  name: string;
+  question: string;
+  status: 'live' | 'pending';
+  sha: string;
+  inShadow: boolean;
+};
+
+/** One head's reading of one image. `probs` is null for a pending head and for a withheld chip. */
+export type LabChip = {
+  name: string;
+  probs: Record<string, number> | null;
+  top: string | null;
+  withheld: boolean;
+};
+
+type ScoreBase = { label: string; imageId: number | null };
+export type LabScore =
+  | (ScoreBase & { state: 'scored'; chips: LabChip[]; context: LabContext | null })
+  /** Submitted, but no usable embedding came back. */
+  | (ScoreBase & { state: 'failed' })
+  /** Not submitted: the breaker tripped or the batch stopped partway. */
+  | (ScoreBase & { state: 'skipped' })
+  /** A link that could not be fetched as an image from a public host. Nothing was submitted. */
+  | (ScoreBase & { state: 'unfetchable' });
+
+/** What one run shows. `stopped` and `rejected` speak only for sources still shown. */
 export type LabRunView = {
-  headSha: string;
-  classes: string[];
+  heads: LabHeadView[];
   scores: LabScore[];
-  refused: number[];
-  /** Some shown ids were not submitted because the batch stopped. */
+  /** Labels of the sources refused, in paste order. */
+  refused: string[];
+  /** Some shown sources were not submitted because the batch stopped. */
   stopped: boolean;
-  /** The orchestrator refused a shown id's submit, which stopped the batch. */
+  /** The orchestrator refused a shown source's submit, which stopped the batch. */
   rejected: boolean;
   /** The V1/V2/Knights read failed; the scores stand without it. */
   contextFailed: boolean;

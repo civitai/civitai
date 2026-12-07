@@ -34,7 +34,7 @@ import { findOrCreateTagsByName } from '~/server/services/tag.service';
 import { getToolByDomain } from '~/server/services/tool.service';
 import { scanEntityInBackground } from '~/server/services/text-scan/submit';
 import { probeVideoDimensions } from '~/server/services/video-dimensions';
-import { SafeFetchError, safeFetch } from '~/server/utils/safe-fetch';
+import { SafeFetchError, safeFetch } from '@civitai/shared/safe-fetch';
 import { ratingAllowedOnHost } from '~/server/utils/server-domain';
 import { constants } from '~/server/common/constants';
 import { effectiveSubListingRating } from '~/shared/constants/app-sub-listing.constants';

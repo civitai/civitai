@@ -11,7 +11,7 @@ vi.mock('node:dns/promises', () => ({ lookup: vi.fn() }));
 vi.mock('node:https', () => ({ default: { request: requestMock } }));
 
 import { lookup } from 'node:dns/promises';
-import { SafeFetchError, safeFetch } from '~/server/utils/safe-fetch';
+import { SafeFetchError, safeFetch } from '@civitai/shared/safe-fetch';
 
 /**
  * SSRF-hardened fetch. Proves EVERY control: lexical (non-https, userinfo, IP

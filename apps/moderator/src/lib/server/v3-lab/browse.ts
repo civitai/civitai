@@ -10,7 +10,8 @@ import {
   type DisagreementPage,
   type DisagreementRow,
 } from '$lib/v3-lab';
-import { routedToGeneral, v3RoutePresent } from './v3-route';
+import type { RoleUser } from '../access';
+import { csamRefused } from './csam-refusal';
 import { V3_TABLE } from './head';
 
 type Query = { query: string; query_params: Record<string, unknown> };
@@ -91,15 +92,14 @@ const MAX_SCAN = 5_000;
 
 /**
  * One page of predictions that disagree with V1, newest first, counting only rows whose image
- * `v3_route` routes to general now. It reads ahead until the page is full, so a page's size and `more` depend
+ * `csamRefused` does not name for `user` now. It reads ahead until the page is full, so a page's size and `more` depend
  * only on the rows it shows.
  */
 export async function getDisagreements(
+  user: RoleUser,
   filters: Scoped & Pick<Browse, 'page'>
 ): Promise<DisagreementPage> {
   if (!filters.ref) return EMPTY_DISAGREEMENTS;
-  // Without the gate every row would be filtered out, and the panel would read as an empty window.
-  if (!(await v3RoutePresent())) throw new Error('label_store.v3_route is not applied');
   const { from, params } = scoped(filters);
   const skip = (filters.page - 1) * PAGE_SIZE;
   const shown: DisagreementRow[] = [];
@@ -124,10 +124,10 @@ export async function getDisagreements(
         createdAt: clickhouseDate(String(r.createdAt)),
       }))
       .filter((r) => Number.isSafeInteger(r.imageId) && r.imageId > 0);
-    const allowed = await routedToGeneral([...new Set(parsed.map((r) => r.imageId))]);
+    const refused = await csamRefused(user, [...new Set(parsed.map((r) => r.imageId))]);
     for (const r of parsed) {
       const key = `${r.imageId}:${r.question}`;
-      if (!allowed.has(r.imageId) || seen.has(key)) continue;
+      if (refused.has(r.imageId) || seen.has(key)) continue;
       seen.add(key);
       shown.push(r);
     }

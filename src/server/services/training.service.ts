@@ -51,7 +51,7 @@ import {
   throwServiceUnavailableError,
   withRetries,
 } from '~/server/utils/errorHandling';
-import { isPublicHttpsUrl } from '~/server/utils/ssrf-hostname';
+import { isPublicHttpsUrl } from '@civitai/shared/ssrf-hostname';
 import { TrainingStatus } from '~/shared/utils/prisma/enums';
 import {
   getB2S3Client,
@@ -716,7 +716,7 @@ type AutoLabelStepMetadata = {
 // inside our network and would happily fetch internal services if asked.
 //
 // 🔴 This used to carry its OWN `PRIVATE_HOST_PATTERNS` array, which had DRIFTED from the
-// canonical list in `~/server/utils/ssrf-hostname` and was weaker than it. MEASURED against
+// canonical list in `@civitai/shared/ssrf-hostname` and was weaker than it. MEASURED against
 // the old array — NINE shapes it ADMITTED that reach private/internal space and
 // `isPublicHttpsUrl` refuses:
 //   `https://[::ffff:127.0.0.1]/x`         IPv4-mapped IPv6 loopback

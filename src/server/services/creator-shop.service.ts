@@ -406,7 +406,7 @@ const validateArtwork = async (imageUrl: string, type: CosmeticType) => {
     // that forwards a raw string if the predicate above is ever widened again.
     //
     // 🔴 NOT `safeFetch`, and that is a measured decision rather than an oversight.
-    // `src/server/utils/safe-fetch.ts` is this repo's guarded outbound primitive and is the
+    // `@civitai/shared/safe-fetch` is this repo's guarded outbound primitive and is the
     // right tool for an ARBITRARY url — but it gates on `isPublicHttpsUrl`, i.e. https-only
     // and a public dotted hostname. The url here is OUR OWN edge, and `.env-example` sets
     // `NEXT_PUBLIC_IMAGE_LOCATION=http://localhost:3000`, which that gate rejects on both

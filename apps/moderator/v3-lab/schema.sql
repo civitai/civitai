@@ -1,4 +1,4 @@
--- One row per image a moderator ran through the V3 Lab (`/images/v3-lab`). It is the audit record
+-- One row per source (a Civitai image or a link) a moderator ran through the V3 Lab (`/images/v3-lab`). It is the audit record
 -- and the count the rate limits and the breaker are taken from. It holds no score and no vector.
 --
 -- Lives in the `internal_tools` database (MODERATOR_DATABASE_URL), beside `image_scan_probe_run`.
@@ -19,8 +19,12 @@ CREATE TABLE IF NOT EXISTS v3_lab_run (
   created_at       timestamptz NOT NULL DEFAULT now(),
   -- 🔴 The user ID, never a username — a username is reassignable.
   moderator_id     integer     NOT NULL,
-  image_id         integer     NOT NULL,
-  -- The head the score was taken with (ratingHeadSha).
+  -- Null for a link.
+  image_id         integer,
+  source           text        NOT NULL DEFAULT 'civitai',
+  -- A link's host; never the link itself.
+  source_host      text,
+  -- Every live head the scores were taken with, `name@sha` (ratingHeadSha), comma-separated.
   head_sha         text        NOT NULL,
   status           text        NOT NULL DEFAULT 'pending'
                    CONSTRAINT v3_lab_run_status_valid CHECK (status IN ('pending', 'submitted', 'submit-failed', 'refused')),
@@ -32,9 +36,34 @@ CREATE TABLE IF NOT EXISTS v3_lab_run (
   -- row has no reset.
   tripped          boolean     NOT NULL DEFAULT false,
   breaker_reset_at timestamptz,
-  breaker_reset_by integer
+  breaker_reset_by integer,
+  -- The reading was mature and minor at once.
+  csam_class_flag  boolean     NOT NULL DEFAULT false,
+  -- 🔴 SHA-256 of a flagged link's bytes, only on a flagged row; cleared after one year
+  -- (`purgeExpiredUploadHashes`).
+  upload_sha256    text
 );
+
+-- The same columns for a table created by an earlier copy of this file.
+ALTER TABLE v3_lab_run ALTER COLUMN image_id DROP NOT NULL;
+ALTER TABLE v3_lab_run ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'civitai';
+ALTER TABLE v3_lab_run ADD COLUMN IF NOT EXISTS source_host text;
+ALTER TABLE v3_lab_run ADD COLUMN IF NOT EXISTS csam_class_flag boolean NOT NULL DEFAULT false;
+ALTER TABLE v3_lab_run ADD COLUMN IF NOT EXISTS upload_sha256 text;
+
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'v3_lab_run_source_valid') THEN
+    ALTER TABLE v3_lab_run ADD CONSTRAINT v3_lab_run_source_valid CHECK (
+      (source = 'civitai' AND image_id IS NOT NULL AND source_host IS NULL)
+      OR (source = 'url' AND image_id IS NULL AND source_host IS NOT NULL));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'v3_lab_run_hash_flagged') THEN
+    ALTER TABLE v3_lab_run ADD CONSTRAINT v3_lab_run_hash_flagged CHECK (
+      upload_sha256 IS NULL OR (csam_class_flag AND upload_sha256 ~ '^[0-9a-f]{64}$'));
+  END IF;
+END $$;
 
 CREATE INDEX IF NOT EXISTS v3_lab_run_moderator_created ON v3_lab_run (moderator_id, created_at);
 CREATE INDEX IF NOT EXISTS v3_lab_run_created ON v3_lab_run (created_at);
 CREATE INDEX IF NOT EXISTS v3_lab_run_tripped ON v3_lab_run (id) WHERE tripped AND breaker_reset_at IS NULL;
+CREATE INDEX IF NOT EXISTS v3_lab_run_hash_kept ON v3_lab_run (created_at) WHERE upload_sha256 IS NOT NULL;

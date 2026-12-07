@@ -3,7 +3,7 @@ import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
 import https from 'node:https';
 import type { LookupFunction } from 'node:net';
 
-import { isPrivateIp, isPublicHttpsUrl } from '~/server/utils/ssrf-hostname';
+import { isPrivateIp, isPublicHttpsUrl } from './ssrf-hostname';
 
 /**
  * SSRF-hardened server-side fetch — the ONE guarded outbound-fetch primitive for

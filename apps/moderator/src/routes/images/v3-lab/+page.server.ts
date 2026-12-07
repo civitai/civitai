@@ -2,12 +2,18 @@ import { fail } from '@sveltejs/kit';
 import { z } from 'zod';
 import type { Actions, PageServerLoad } from './$types';
 import { isSuper, requiresGrant } from '$lib/server/access';
-import { parseForm, parseIdPaste, parseQueryKeys } from '$lib/server/query';
+import { parseForm, parseQueryKeys } from '$lib/server/query';
 import { getAgreement, getBrowseOptions, getDaily } from '$lib/server/v3-lab/browse';
-import { loadLabHead, producerHeadSha } from '$lib/server/v3-lab/head';
+import { loadLabHeads } from '$lib/server/v3-lab/head';
 import { labDb, resetBreaker, trippedRuns } from '$lib/server/v3-lab/runs';
-import { labEnabled, runLab, type LabRefusal } from '$lib/server/v3-lab/service';
-import { V3_LAB_LIMITS, V3_LAB_RUN, browseSchema, type LabRunView } from '$lib/v3-lab';
+import { labEnabled, labHeadViews, runLab, type LabRefusal } from '$lib/server/v3-lab/service';
+import {
+  V3_LAB_LIMITS,
+  V3_LAB_RUN,
+  browseSchema,
+  parseSources,
+  type LabRunView,
+} from '$lib/v3-lab';
 
 // Reads only the keys these panels use, so paging the disagreement list (its own endpoint, `./list`)
 // does not rerun them.
@@ -21,21 +27,18 @@ const logged = <T>(promise: Promise<T>, what: string) =>
   });
 
 export const load: PageServerLoad = async ({ locals, url }) => {
-  let headSha: string | null = null;
+  let heads: ReturnType<typeof loadLabHeads> = [];
   let headError = false;
   try {
-    headSha = loadLabHead()?.sha ?? null;
+    heads = loadLabHeads();
   } catch (e) {
-    console.error('[v3-lab] head is malformed', e);
+    console.error('[v3-lab] heads are malformed', e);
     headError = true;
   }
   const browse = parseQueryKeys(url, panelFilters);
   const canBrowse = !!locals.grants[V3_LAB_RUN];
-  const [producer, tripped, options] = await Promise.all([
-    producerHeadSha().catch((e) => {
-      console.error('[v3-lab] producer sha read failed', e);
-      return null;
-    }),
+  const [headViews, tripped, options] = await Promise.all([
+    labHeadViews(heads),
     trippedRuns(labDb()).catch((e) => {
       console.error('[v3-lab] breaker read failed', e);
       return null;
@@ -50,10 +53,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
   const scope = options?.ref ? { ...browse, ref: options.ref, surface: options.surface } : null;
   const admin = isSuper(locals.user);
   return {
-    headSha,
+    heads: headViews,
     headError,
-    producerSha: producer?.kind === 'one' ? producer.sha : null,
-    producerState: producer?.kind ?? 'unreadable',
     stopped: tripped === null ? null : tripped.length > 0,
     // Which images tripped it is an admin's business only.
     tripped: admin ? tripped : null,
@@ -68,7 +69,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
   };
 };
 
-const runSchema = z.object({ ids: z.string().max(2000) });
+const runSchema = z.object({ ids: z.string().max(25_000) });
 
 const runIdsSchema = z.object({
   runIds: z
@@ -80,10 +81,7 @@ const runIdsSchema = z.object({
 const REFUSAL: Record<LabRefusal, string> = {
   disabled: 'The Lab is turned off.',
   'orchestrator-not-configured': 'The orchestrator is not configured for this app.',
-  'head-not-configured': 'The V3 head is not configured for this app.',
-  'no-producer': 'No V3 producer has written yet, so there is no shadow head to match.',
-  'producers-split': 'The V3 producers run different heads. Nothing was scored.',
-  'head-drift': "This app's head is not the producers' head. Nothing was scored.",
+  'head-not-configured': 'No live V3 head is configured for this app.',
   breaker: 'The Lab is stopped after a submit with an unknown outcome. An admin must reset it.',
   'moderator-hourly': `You can score at most ${V3_LAB_LIMITS.perModeratorPerHour} images an hour. Nothing was submitted.`,
   'global-daily': `The Lab's daily limit of ${V3_LAB_LIMITS.globalPerDay} images is reached. Nothing was submitted.`,
@@ -93,10 +91,10 @@ export const actions: Actions = {
   run: requiresGrant(V3_LAB_RUN, async ({ request, locals }) => {
     const input = parseForm(runSchema, await request.formData());
     if (typeof input === 'string') return fail(400, { error: input });
-    const ids = parseIdPaste(input.ids, V3_LAB_LIMITS.perRun);
-    if (typeof ids === 'string') return fail(400, { error: ids });
+    const sources = parseSources(input.ids, V3_LAB_LIMITS.perRun);
+    if (typeof sources === 'string') return fail(400, { error: sources });
 
-    const result = await runLab(locals.user.id, ids).catch((e) => {
+    const result = await runLab(locals.user, sources).catch((e) => {
       console.error('[v3-lab] run failed', e);
       return null;
     });
@@ -104,11 +102,7 @@ export const actions: Actions = {
       return fail(500, {
         error: 'The Lab hit an error. Every image it sent is counted in its limits.',
       });
-    if (!result.ok)
-      return fail(409, {
-        error: REFUSAL[result.reason],
-        refused: result.refused,
-      });
+    if (!result.ok) return fail(409, { error: REFUSAL[result.reason] });
     const { ok: _ok, ...view } = result;
     return view satisfies LabRunView;
   }),

@@ -88,7 +88,9 @@
     "./confusable-fold": "./src/confusable-fold.ts",
     "./username-lookalike": "./src/username-lookalike.ts",
     "./username-lookalike.fixtures": "./src/username-lookalike.fixtures.ts",
-    "./report-subjects.fixtures": "./src/report-subjects.fixtures.ts"
+    "./report-subjects.fixtures": "./src/report-subjects.fixtures.ts",
+    "./safe-fetch": "./src/safe-fetch.ts",
+    "./ssrf-hostname": "./src/ssrf-hostname.ts"
   },
   "scripts": {
     "test": "vitest run",

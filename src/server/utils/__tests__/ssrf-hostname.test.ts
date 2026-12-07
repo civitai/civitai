@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isPrivateIp, isPublicHttpsUrl } from '~/server/utils/ssrf-hostname';
+import { isPrivateIp, isPublicHttpsUrl } from '@civitai/shared/ssrf-hostname';
 
 /**
  * The PURE lexical + IP SSRF guards shared by the manifest validator and the
