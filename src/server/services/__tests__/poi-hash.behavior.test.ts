@@ -84,6 +84,7 @@ const {
   revertPoiHashAutoFlag,
   sweepPoiHashMatches,
 } = await import('~/server/services/poi-hash.service');
+const { moderatorSetMinorSinceTextScanFlag } = await import('~/server/services/minor-hash.service');
 
 const MOD_SEED = 10; // owner 1, set by a moderator: no text-scan entry, no setPoi row
 const SCAN_SEED = 20; // owner 2, an unruled text-scan verdict
@@ -262,6 +263,30 @@ describe('findPoiHashSeeds', () => {
   it('a self-declared flag and an unconfirmed hash flag never seed', async () => {
     expect(await findPoiHashSeeds('SELF')).toEqual([]);
     expect(await findPoiHashSeeds('AUTO')).toEqual([]);
+  });
+});
+
+// One model flagged poi and minor at the same instant, with a moderator ruling on each label at the
+// same time: the poi seed and the minor lift must agree on whether that ruling counts.
+describe('poi and minor read a ruling against the text-scan flag the same way', () => {
+  const FLAGGED_AT = '2026-06-01T00:00:00Z';
+  it.each([
+    ['before the flag', '2026-05-31T23:59:59Z', false],
+    ["at the flag's exact time", FLAGGED_AT, true],
+    ['after the flag', '2026-06-01T00:00:01Z', true],
+  ])('a moderator set %s', async (_, ruledAt, counts) => {
+    await pg.exec(`
+      UPDATE "Model" SET meta = '{"textScanFlags":{"poi":{"workflowId":"w","at":"${FLAGGED_AT}"},
+        "minor":{"workflowId":"w","at":"${FLAGGED_AT}"}}}'
+      WHERE id = ${SCAN_SEED};
+      INSERT INTO "ModActivity" (activity, "entityType", "entityId", "createdAt")
+      VALUES ('setPoi', 'model', ${SCAN_SEED}, '${ruledAt}'),
+             ('setMinor', 'model', ${SCAN_SEED}, '${ruledAt}');
+    `);
+    expect(await findPoiHashSeeds('SCAN')).toEqual([
+      { modelId: SCAN_SEED, userId: 2, human: counts },
+    ]);
+    expect(await moderatorSetMinorSinceTextScanFlag(SCAN_SEED)).toBe(counts);
   });
 });
 
