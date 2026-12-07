@@ -58,9 +58,9 @@ func TestPersonalLeadNodeVectors(t *testing.T) {
 	if err := json.Unmarshal(b, &v); err != nil {
 		t.Fatal(err)
 	}
-	// Pinned so a file that lost its cases cannot pass; Node pins the same counts.
-	if len(v.Cases) != 12 || len(v.Decay) != 11 {
-		t.Fatalf("%d cases, %d decay ages; want 12 and 11", len(v.Cases), len(v.Decay))
+	// A floor, so a file that lost its cases cannot pass; Node checks the same floor.
+	if len(v.Cases) < 12 || len(v.Decay) < 11 {
+		t.Fatalf("%d cases, %d decay ages; want at least 12 and 11", len(v.Cases), len(v.Decay))
 	}
 	for _, d := range v.Decay {
 		if got := leadDecay(d.AgeMs); got != d.W {

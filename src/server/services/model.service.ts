@@ -119,6 +119,7 @@ import { syncReviewsOfMovedPosts } from '~/server/services/resourceReview.visibi
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { bustOfficialPinRecords } from '~/server/services/official-pin-bust';
 import { clusterCacheGuard } from '~/server/redis/cluster-cache-guard';
+import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
 import {
   listModelStake,
   listRecentFollows,
@@ -9710,22 +9711,16 @@ export async function computePersonalLead(
   if (!candidates) return 'no-candidates' as const;
   const now = Date.now();
   let followsTimedOut = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const followsBudget = new Promise<'timeout'>((resolve) => {
-    timer = setTimeout(() => resolve('timeout'), PERSONAL_LEAD_FOLLOWS_BUDGET_MS);
-  });
   const [{ likes, engagements }, follows, hidden] = await Promise.all([
     sources.listStake(userId),
-    Promise.race([
+    withTimeoutFallback(
       sources.listFollows(userId, new Date(now - PERSONAL_LEAD_FOLLOW_MAX_AGE_MS)),
-      followsBudget,
-    ])
-      .then((r) => {
-        if (r !== 'timeout') return r;
+      PERSONAL_LEAD_FOLLOWS_BUDGET_MS,
+      [] as PersonalLeadFollow[],
+      () => {
         followsTimedOut = true;
-        return [];
-      })
-      .finally(() => clearTimeout(timer)),
+      }
+    ),
     sources.getHidden(userId),
   ]);
   const picked = pickPersonalLead({

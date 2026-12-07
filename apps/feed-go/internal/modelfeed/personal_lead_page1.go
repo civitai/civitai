@@ -282,14 +282,8 @@ func leadDecay(ageMs int64) float64 {
 	return w
 }
 
-// pickPersonalLead is Node's pickPersonalLead, returning its `ids`. Stake arm: a candidate the viewer
-// has a non-muted stake in whose version was published after their latest touch. Creator arm: a
-// candidate they have no stake in, by a creator they followed within personalLeadFollowMaxAge or hold a
-// stake with, one per creator. Both drop the viewer's own models, muted and hidden models, hidden /
-// blocked users, and versions outside the browsing level. Each arm is a stable sort, descending, over
-// the candidate list's order on max(hotScore, 0) × weight: a model's strongest touch (leadDecay of a
-// like or favourite's age, 1 for Notify), a creator's strongest follow or touch. Stake arm first, then
-// the first k.
+// pickPersonalLead is Node's pickPersonalLead (its doc has the rules), returning its `ids`. Each arm's
+// sort is stable over the candidate list's order, as V8's Array.prototype.sort.
 func pickPersonalLead(viewerID, browsingLevel int, stake []PersonalLeadStake, follows []PersonalLeadFollow,
 	hidden PersonalLeadHidden, candidates []PersonalLeadCandidate, now int64, k int) []int {
 	touchedAt := map[int]int64{}

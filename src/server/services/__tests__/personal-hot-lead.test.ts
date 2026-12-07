@@ -192,8 +192,9 @@ describe('pickPersonalLead parity with feed-go', () => {
     )
   );
 
-  it('pins the case counts, so a fixture that lost cases fails', () => {
-    expect([vectors.cases.length, vectors.decay.length]).toEqual([12, 11]);
+  it('reads a fixture that still holds its cases', () => {
+    expect(vectors.cases.length).toBeGreaterThanOrEqual(12);
+    expect(vectors.decay.length).toBeGreaterThanOrEqual(11);
   });
 
   it.each(vectors.decay)('leadDecay($ageMs) is $w', ({ ageMs, w }) => {
