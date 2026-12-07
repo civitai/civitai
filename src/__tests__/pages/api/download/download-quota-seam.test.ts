@@ -31,7 +31,6 @@ const {
   limiterOptions,
   mockGetServerAuthSession,
   mockGetFileForModelVersion,
-  mockHasExceededLimit,
   mockIncrement,
   mockChQuery,
 } = vi.hoisted(() => ({
@@ -41,7 +40,6 @@ const {
   limiterOptions: {} as Record<string, unknown>,
   mockGetServerAuthSession: vi.fn(),
   mockGetFileForModelVersion: vi.fn(),
-  mockHasExceededLimit: vi.fn(),
   mockIncrement: vi.fn(),
   mockChQuery: vi.fn(),
 }));
@@ -95,7 +93,6 @@ vi.mock('~/server/utils/rate-limiting', () => ({
   createLimiter: (opts: Record<string, unknown>) => {
     Object.assign(limiterOptions, opts);
     return {
-      hasExceededLimit: mockHasExceededLimit,
       increment: mockIncrement,
       getCount: vi.fn(),
     };
@@ -138,7 +135,7 @@ function run(headers: Record<string, string>, remoteAddress?: string) {
 
 /** The userKey the download quota was charged against on the last request. */
 function chargedKey(): string {
-  const calls = mockHasExceededLimit.mock.calls;
+  const calls = mockIncrement.mock.calls;
   return calls[calls.length - 1][0] as string;
 }
 
@@ -152,7 +149,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockFindUnique.mockResolvedValue(null);
   mockGetServerAuthSession.mockResolvedValue(null);
-  mockHasExceededLimit.mockResolvedValue(false);
   mockIncrement.mockResolvedValue(undefined);
   mockChQuery.mockResolvedValue([{ count: 0 }]);
   mockGetFileForModelVersion.mockResolvedValue({
@@ -252,7 +248,7 @@ describe('download quota — the lookup key is the normalized derived address', 
     // refuses rather than inventing a shared one.
     const { promise, res } = run({});
     await promise;
-    expect(mockHasExceededLimit).not.toHaveBeenCalled();
+    expect(mockIncrement).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(403);
   });
 

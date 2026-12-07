@@ -2741,7 +2741,6 @@ export const REDIS_SYS_KEYS = {
   },
   COUNTERS: {
     EMAIL_VERIFICATIONS: 'counters:email-verifications',
-    CHAT_MESSAGES: 'counters:chat-messages',
   },
   INDEXES: {
     IMAGE_DELETED: 'indexes:image-deleted',
@@ -3662,6 +3661,8 @@ const REDIS_KEYS_UNPREFIXED = {
     EMAIL_VERIFICATIONS: 'counters:email-verifications',
     BUG_REPORTS: 'counters:bug-reports',
     FEATURE_PAGES_LIFTS: 'counters:feature-pages-lifts',
+    /** `<prefix>:<userId>`: chat messages sent in the hour from the first, EX 1h (chat.service.ts). */
+    CHAT_MESSAGES: 'counters:chat-messages',
   },
   LIVE_NOW: 'live-now',
   // Footer Status dot state from status.civitai.com, written by the site-status-poll job.

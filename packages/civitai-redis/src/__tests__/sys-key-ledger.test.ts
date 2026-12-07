@@ -20,7 +20,6 @@ const SYS_KEY_LEDGER = [
   'clavata-policies',
   'client',
   'collection:random-seed',
-  'counters:chat-messages',
   'counters:email-verifications',
   'creator-program:bankable-snapshot',
   'creator-program:bankable-spent',
@@ -257,7 +256,7 @@ describe('REDIS_SYS_KEYS ledger', () => {
   });
 
   // The ledger's size, written out: a change to it is a change to this number too.
-  it('holds 191 keys', () => {
-    expect(SYS_KEY_LEDGER.length).toBe(191);
+  it('holds 190 keys', () => {
+    expect(SYS_KEY_LEDGER.length).toBe(190);
   });
 });

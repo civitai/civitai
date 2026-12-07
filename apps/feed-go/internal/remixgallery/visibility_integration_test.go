@@ -21,7 +21,9 @@ import (
 // its post level offers 2 free slots (both within every tier's caps at that score, so the owner's
 // unread tier does not change the answer), its owner's account rule is atOrBelow. One approved entry (R) and
 // one approved team-waived free row: the reserved count is 2 less 1 waived. The placement config sets a
-// 29% decline fee and a 10% platform share.
+// 29% decline fee and a 10% platform share. The router's host check reads the host first: two more of
+// the owner's images, 4102102 in an unpublished post (4102403) and 4102103 in a Private one (4102404),
+// are hosts it refuses, as is any host to a viewer its owner blocked, or above the request's cap.
 func TestIntegrationVisibility(t *testing.T) {
 	pool := integtest.Postgres(t)
 	integtest.Exec(t, pool, `
@@ -39,9 +41,13 @@ func TestIntegrationVisibility(t *testing.T) {
 		  (4102002, 'integ-rv-viewer', '{}'), (4102003, 'integ-rv-pending', NULL);
 		INSERT INTO "Post" (id, "userId", "publishedAt", availability, "nsfwLevel") VALUES
 		  (4102401, 4102001, '2021-02-01 00:00:00', 'Public', 4),
-		  (4102402, 4102002, '2021-02-01 00:00:00', 'Public', 4);
+		  (4102402, 4102002, '2021-02-01 00:00:00', 'Public', 4),
+		  (4102403, 4102001, NULL, 'Public', 4),
+		  (4102404, 4102001, '2021-02-01 00:00:00', 'Private', 4);
 		INSERT INTO "Image" (id, url, "userId", "nsfwLevel", "postId", ingestion, type) VALUES
 		  (4102101, 'integ-rv-host', 4102001, 4, 4102401, 'Scanned', 'image'),
+		  (4102102, 'integ-rv-unpublished', 4102001, 4, 4102403, 'Scanned', 'image'),
+		  (4102103, 'integ-rv-private', 4102001, 4, 4102404, 'Scanned', 'image'),
 		  (4102301, 'integ-rv-301', 4102002, 4, 4102402, 'Scanned', 'image'),
 		  (4102302, 'integ-rv-302', 4102003, 1, 4102402, 'Scanned', 'image');
 		INSERT INTO "Placement" (id, surface, "targetType", "targetId", status, data, "placerId", free) VALUES
@@ -63,26 +69,40 @@ func TestIntegrationVisibility(t *testing.T) {
 		  ('integ-rv-sub', 4102001, '{}', 'active', 'integ-rv-price', 'integ-rv-prod', false,
 		   '2026-11-01', '2026-12-01', '2026-01-01');`)
 
-	d := &Deps{Replica: pool, Primary: pool, Hosts: &hydrate.PackedReader{}}
-	in := VisibilityInput{ImageID: 4102101}
+	notBlocked := stubBlockedBy{ok: true}
 	tail := `"pendingCount":0,"viewerPending":[],`
 	for _, c := range []struct {
-		name   string
-		level  int
-		viewer int
-		want   string
-		reason string
+		name    string
+		host    int
+		level   int
+		viewer  int
+		cap     int
+		blocked BlockedBy
+		want    string
+		reason  string
 	}{
-		{"a viewer who may submit, every level", 31, 4102002, `{"json":{"open":true,"hasEntries":true,"render":true,"price":200,"ownerId":4102001,` +
+		{"a viewer who may submit, every level", 4102101, 31, 4102002, 0, notBlocked, `{"json":{"open":true,"hasEntries":true,"render":true,"price":200,"ownerId":4102001,` +
 			`"ownerUsername":"integ-rv-owner","ownerShare":0.9,"freeSlots":2,"freeSlotsRemaining":1,"declineFee":58,` + tail +
 			`"maxSubmissionLevel":4,"acceptedMaxLevel":null}}`, ""},
-		{"signed out, PG: the R entry not visible", 1, 0, `{"json":{"open":true,"hasEntries":false,"render":true,"price":200,"ownerId":4102001,` +
+		// The route holds a signed-out request to PG (Cap 1), which refuses this R host (below); with no
+		// cap the level alone decides what is listed.
+		{"signed out, PG: the R entry not visible", 4102101, 1, 0, 0, nil, `{"json":{"open":true,"hasEntries":false,"render":true,"price":200,"ownerId":4102001,` +
 			`"ownerUsername":"integ-rv-owner","ownerShare":0.9,"freeSlots":2,"freeSlotsRemaining":null,"declineFee":58,` + tail +
 			`"maxSubmissionLevel":null,"acceptedMaxLevel":null}}`, ""},
-		{"the owner", 31, 4102001, "", "remix-visibility-owner"},
-		{"a viewer with a pending submission", 31, 4102003, "", "remix-visibility-viewer-pending"},
+		{"the owner", 4102101, 31, 4102001, 0, notBlocked, "", "remix-visibility-owner"},
+		{"a viewer with a pending submission", 4102101, 31, 4102003, 0, notBlocked, "", "remix-visibility-viewer-pending"},
+		{"signed out, an R host above the PG cap", 4102101, 1, 0, 1, nil, "", "remix-visibility-host-not-visible"},
+		{"the host's owner blocked the viewer", 4102101, 31, 4102002, 0, stubBlockedBy{ids: []int{4102001}, ok: true}, "", "remix-visibility-host-not-visible"},
+		{"signed out, a host in an unpublished post", 4102102, 31, 0, 0, nil, "", "remix-visibility-host-not-visible"},
+		{"a viewer, a host in an unpublished post", 4102102, 31, 4102002, 0, notBlocked, "", "remix-visibility-host-not-visible"},
+		{"a viewer, a host in another user's Private post", 4102103, 31, 4102002, 0, notBlocked, "", "remix-visibility-host-not-visible"},
+		// The owner opens their own unpublished and Private hosts: the owner's view is handed back.
+		{"the owner, their unpublished host", 4102102, 31, 4102001, 0, notBlocked, "", "remix-visibility-owner"},
+		{"the owner, their Private host", 4102103, 31, 4102001, 0, notBlocked, "", "remix-visibility-owner"},
 	} {
-		v, err := ServeVisibility(integtest.Ctx(t), d, VisibilityRequest{Input: in, Level: c.level, ViewerID: c.viewer})
+		d := &Deps{Replica: pool, Primary: pool, Hosts: &hydrate.PackedReader{}, BlockedBy: c.blocked}
+		in := VisibilityInput{ImageID: c.host}
+		v, err := ServeVisibility(integtest.Ctx(t), d, VisibilityRequest{Input: in, Level: c.level, ViewerID: c.viewer, Cap: c.cap})
 		if c.reason != "" {
 			if got := fallback.Reason(err); got != c.reason {
 				t.Errorf("%s: %v, want %s", c.name, err, c.reason)

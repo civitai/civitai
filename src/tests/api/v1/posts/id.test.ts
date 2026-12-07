@@ -57,6 +57,16 @@ import {
 import { createRealApiPair } from '~/server/utils/__tests__/real-api-response';
 import handler from '~/pages/api/v1/posts/[id]';
 
+/** What `checkPublicApiRateLimit` answers for a caller over its limit. */
+const refusal = (retryAfterSeconds: number) => ({
+  allowed: false,
+  retryAfterSeconds,
+  rateLimit: {
+    retryAfterSeconds,
+    retryAt: new Date(Date.now() + retryAfterSeconds * 1000).toISOString(),
+  },
+});
+
 const PUBLIC_CACHE = 'public, s-maxage=300, stale-while-revalidate=150';
 
 /** Drives the REAL `MixedAuthEndpoint`, so the cache headers it stamps are observable. */
@@ -497,13 +507,13 @@ describe('GET /api/v1/posts/[id]', () => {
   });
 
   it('429s a rate-limited caller before looking anything up', async () => {
-    mockRateLimit.mockResolvedValue({ allowed: false, retryAfterSeconds: 7 });
+    mockRateLimit.mockResolvedValue(refusal(7));
 
     const { statusCode, header } = await call({ id: '55288' });
 
     expect(statusCode).toBe(429);
     expect(header('Retry-After')).toBe('7');
-    expect(header('Cache-Control')).toBe('no-store');
+    expect(header('Cache-Control')).toBe('no-store, max-age=0');
     expect(mockRateLimit).toHaveBeenCalledWith(expect.objectContaining({ family: 'posts' }));
     expect(mockGetPostDetail).not.toHaveBeenCalled();
   });
