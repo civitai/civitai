@@ -46,7 +46,7 @@ func TestIntegrationPersonalLeadStake(t *testing.T) {
 	want := []PersonalLeadStake{
 		{ModelID: 3105001, UserID: 3105801, TouchedMs: 1780308000125},
 		{ModelID: 3105005, UserID: 3105805, TouchedMs: 1780358400000},
-		{ModelID: 3105006, UserID: 3105806, TouchedMs: 1780444800000},
+		{ModelID: 3105006, UserID: 3105806, TouchedMs: 1780444800000, Notify: true},
 		{ModelID: 3105007, UserID: 3105807, TouchedMs: 1780531200000, Muted: true},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -76,5 +76,28 @@ func TestIntegrationPersonalLeadStakeNotifyCap(t *testing.T) {
 	sort.Ints(ids)
 	if len(ids) != 500 || ids[0] != 3105002 || ids[499] != 3105501 {
 		t.Fatalf("%d rows, first %v last %v; want 500, 3105002 .. 3105501", len(ids), ids[:1], ids[len(ids)-1:])
+	}
+}
+
+// listRecentFollows: viewer 3105904's Follow rows after the cutoff, with the follow time in epoch
+// milliseconds; an older follow, a Hide, a Block and another viewer's follow do not count.
+func TestIntegrationPersonalLeadFollows(t *testing.T) {
+	pool := integtest.Postgres(t)
+	integtest.Exec(t, pool, `
+		DELETE FROM "UserEngagement" WHERE "userId" BETWEEN 3105900 AND 3105999;
+		INSERT INTO "UserEngagement" ("userId", "targetUserId", type, "createdAt") VALUES
+		  (3105904, 3105811, 'Follow', '2026-06-01 10:00:00.125'),
+		  (3105904, 3105812, 'Follow', '2026-05-01 00:00:00'),
+		  (3105904, 3105813, 'Hide',   '2026-06-01 00:00:00'),
+		  (3105904, 3105814, 'Block',  '2026-06-01 00:00:00'),
+		  (3105905, 3105815, 'Follow', '2026-06-01 00:00:00');
+	`)
+	// 2026-05-15T00:00:00Z.
+	got, err := (&PersonalLeadStore{DB: pool}).Follows(integtest.Ctx(t), 3105904, 1778803200000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []PersonalLeadFollow{{UserID: 3105811, FollowedMs: 1780308000125}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("%+v, want %+v", got, want)
 	}
 }

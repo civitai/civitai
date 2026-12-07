@@ -228,14 +228,6 @@ func TestPersonalLeadHiddenMissFilled(t *testing.T) {
 	}
 }
 
-// followsErr is leadSources whose follow-list read answers err (hydrate.Sources.UserFollows' fallbacks).
-type followsErr struct {
-	*fakeLeadSources
-	err error
-}
-
-func (f followsErr) Follows(context.Context, int) ([]int, error) { return nil, f.err }
-
 // FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED (Config.ServePersonalLeadFailed), page 1:
 // getPersonalLeadModelIds' `compute(…).catch(() => 'failed')` then `if (result === 'failed' …) return [];`
 // before the write, and `if (cached === 'unavailable') return [];` before any compute. Each is plain
@@ -260,9 +252,6 @@ func TestServePersonalLeadPage1Failed(t *testing.T) {
 			s.stakeErr = errors.New("pg: connection reset")
 			return s
 		}, false, ReasonPersonalLeadFailed, "compute-failed"},
-		{"a follow-list replica fill that failed", func() PersonalLeadSources {
-			return followsErr{leadSources(), fallback.Wrap("user-follows-miss-failed", errors.New("pg: timeout"))}
-		}, false, "user-follows-miss-failed", "follows-miss"},
 		{"a lead read the cache could not answer", func() PersonalLeadSources { return leadSources() }, true,
 			ReasonPersonalLeadReadFailed, "lead-unavailable"},
 	} {
@@ -336,9 +325,8 @@ func TestServePersonalLeadCursorReadFailed(t *testing.T) {
 	}
 }
 
-// With the switch on, only Node's own failures are answered: a plain user-follows-miss (no fill ran:
-// Node fills it and serves a lead), a hidden-preferences hand-back and a follow-list shape mismatch
-// still hand back, counting nothing; so does a compute error on a cancelled request.
+// With the switch on, only Node's own failures are answered: a hidden-preferences hand-back still hands
+// back, counting nothing; so does a compute error on a cancelled request.
 func TestServePersonalLeadPage1FailedOnlyNodesFailures(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -346,8 +334,6 @@ func TestServePersonalLeadPage1FailedOnlyNodesFailures(t *testing.T) {
 		ctx  func() context.Context
 		want string
 	}{
-		{"a follow list no fill ran for", followsErr{leadSources(), fallback.Safef("user-follows-miss", "1 id")}, nil, "user-follows-miss"},
-		{"a follow list in another shape", followsErr{leadSources(), fallback.Safef("user-follows-shape", "follows")}, nil, "user-follows-shape"},
 		{"a hidden-preferences hand-back", func() PersonalLeadSources {
 			s := leadSources()
 			s.hiddenErr = fallback.Safef(ReasonPersonalLeadHidden, "shape")
