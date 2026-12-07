@@ -1204,6 +1204,16 @@ describe('moderation log for text edits', () => {
     expect(trackModActivity).not.toHaveBeenCalled();
   });
 
+  // Ruling Q3 on the plan: every moderator edit is logged, their own models included. Only a version
+  // create skips the owner (Q6). Don't add an owner check here without a new ruling.
+  it('logs a moderator renaming their own model (Q3: edits are not owner-filtered)', async () => {
+    mockStored({ userId: MODERATOR_ID });
+
+    await upsert({ id: MODEL_ID, userId: MODERATOR_ID, isModerator: true, name: 'Renamed' });
+
+    expect(logged()).toEqual([[MODERATOR_ID, 'editName']]);
+  });
+
   it('logs nothing for an owner renaming their model', async () => {
     await upsert({ id: MODEL_ID, userId: OWNER_ID, name: 'Renamed' });
 
