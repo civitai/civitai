@@ -772,7 +772,10 @@ const fixtures = [
       comfy: JSON.stringify({
         prompt: {
           10: { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'sdxl.safetensors' } },
-          3: { class_type: 'KSampler', inputs: { seed: 99, steps: 28, cfg: 6.5, model: ['10', 0] } },
+          3: {
+            class_type: 'KSampler',
+            inputs: { seed: 99, steps: 28, cfg: 6.5, model: ['10', 0] },
+          },
           4: { class_type: 'SaveImage', inputs: { images: ['3', 0] } },
         },
         workflow: {
@@ -810,7 +813,8 @@ const fixtures = [
     meta: {
       prompt: 'river at dawn',
       steps: 12,
-      comfy: '{"prompt": {"7": {"class_type": "EmptyLatentImage", "inputs": {"width": 512, "batch": [NaN]}}}, "workflow": undefined}',
+      comfy:
+        '{"prompt": {"7": {"class_type": "EmptyLatentImage", "inputs": {"width": 512, "batch": [NaN]}}}, "workflow": undefined}',
     },
     generationProcess: 'img2img',
     type: 'image',

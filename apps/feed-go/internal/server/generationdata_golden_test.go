@@ -281,6 +281,8 @@ func generationDataServer(t *testing.T, reg *prometheus.Registry, fx generationD
 				Sources:     &hydrate.Sources{Packed: &hydrate.PackedReader{Redis: rdb}, Replica: replica},
 				FromReplica: func() bool { return true },
 			},
+			// FEED_GO_GENERATION_DATA_COMFY on.
+			Comfy:   true,
 			Observe: m.ObserveGenerationDataResourcesCache,
 		},
 	}

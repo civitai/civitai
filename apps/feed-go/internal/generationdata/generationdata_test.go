@@ -147,7 +147,7 @@ func TestReadMetaOrderAndFolds(t *testing.T) {
 		if strings.Contains(c.want, `"Version"`) {
 			meta = strings.TrimSuffix(meta, "}") + `, "Version": "v"}`
 		}
-		m, err := readMeta(&fields{meta: []byte(meta)})
+		m, err := readMeta(&fields{meta: []byte(meta)}, false)
 		if err != nil {
 			t.Errorf("%s: %v", c.name, err)
 			continue
@@ -177,7 +177,7 @@ func TestReadMetaHandBacksAndNoMeta(t *testing.T) {
 		`{"unmatchedResources": [{"name": "x"}]}`:       ReasonMetaValue,
 		`{"controlNets": ["a", 1]}`:                     ReasonMetaValue,
 		`{"software": 3}`:                               ReasonMetaValue,
-		`{"comfy": "{}"}`:                               ReasonComfy,
+		`{"comfy": "{}"}`:                               ReasonComfy, // the comfy port off
 		`{"comfy": null}`:                               ReasonComfy,
 		`{"external": {"source": {}}}`:                  ReasonExternal,
 		`{"extra": {"sourceImageIds": [1]}}`:            ReasonSourceImages,
@@ -185,7 +185,7 @@ func TestReadMetaHandBacksAndNoMeta(t *testing.T) {
 		`{"civitaiResources": [{"modelVersionId": 1}]}`: ReasonOnSite,
 		`{"civitaiResources": [{"modelVersionId": 1}], "Model": "urn:air:sdxl:checkpoint:1"}`: ReasonOnSite,
 	} {
-		_, err := readMeta(&fields{meta: []byte(meta)})
+		_, err := readMeta(&fields{meta: []byte(meta)}, false)
 		if got := fallback.Reason(err); got != reason {
 			t.Errorf("%s: %q (%v), want %q", meta, got, err, reason)
 		}
@@ -195,7 +195,7 @@ func TestReadMetaHandBacksAndNoMeta(t *testing.T) {
 		`{"civitaiResources": [{"modelVersionId": 1}], "Version": "v1"}`,
 		`{"civitaiResources": [{"modelVersionId": 1}], "Model": "sdxl"}`,
 	} {
-		if _, err := readMeta(&fields{meta: []byte(meta)}); err != nil {
+		if _, err := readMeta(&fields{meta: []byte(meta)}, false); err != nil {
 			t.Errorf("%s: %v, want served", meta, err)
 		}
 	}
@@ -206,14 +206,93 @@ func TestReadMetaHandBacksAndNoMeta(t *testing.T) {
 		{meta: []byte(`null`)},
 		{meta: []byte(`{"prompt": "p", "steps": "coerced"}`), hideMeta: true},
 	} {
-		m, err := readMeta(f)
+		m, err := readMeta(f, false)
 		if err != nil || m.set {
 			t.Errorf("%s (hidden %v): %+v, %v; want no meta", f.meta, f.hideMeta, m, err)
 		}
 	}
-	// Hidden, the source, comfy and external checks still hand back (Node reads the raw meta for them).
-	if _, err := readMeta(&fields{meta: []byte(`{"comfy": "{}"}`), hideMeta: true}); fallback.Reason(err) != ReasonComfy {
-		t.Errorf("hidden comfy: %v", err)
+	// Hidden, the source, comfy and external checks still hand back (Node reads the raw meta for them),
+	// comfy only with the comfy port off.
+	if _, err := readMeta(&fields{meta: []byte(`{"comfy": "{}"}`), hideMeta: true}, false); fallback.Reason(err) != ReasonComfy {
+		t.Errorf("hidden comfy, port off: %v", err)
+	}
+	if m, err := readMeta(&fields{meta: []byte(`{"comfy": null}`), hideMeta: true}, true); err != nil || m.set {
+		t.Errorf("hidden comfy, port on: %+v, %v; want no meta (withheld whatever it holds)", m, err)
+	}
+}
+
+// ---- ComfyUI meta (FEED_GO_GENERATION_DATA_COMFY) ----------------------------------------------------
+
+// With the comfy port on, `comfy` is read as imageMetaOutput's preprocess and comfyMetaSchema read it:
+// a string has its first `"workflow": undefined` and first `[NaN]` replaced, then is parsed; the object
+// keeps prompt and workflow only (in shape order), the prompt's keys and every node's in JS order, the
+// workflow's nodes first then its other keys, array-index keys first. Values the schema refuses, and a
+// string JSON.parse rejects, hand back.
+func TestReadMetaComfy(t *testing.T) {
+	for _, c := range []struct{ name, meta, want string }{
+		{"a string, keys reordered and stripped",
+			`{"comfy": "{\"x\": 1, \"workflow\": {\"links\": [], \"7\": \"seven\", \"nodes\": [{\"b\": 1, \"2\": 2}]}, \"prompt\": {\"10\": {\"a\": 1}, \"3\": {}}}", "steps": 4}`,
+			`{"steps":4,"comfy":{"prompt":{"3":{},"10":{"a":1}},"workflow":{"7":"seven","nodes":[{"2":2,"b":1}],"links":[]}}}`},
+		{"workflow undefined and [NaN], first occurrence only",
+			`{"comfy": "{\"prompt\": {\"1\": {\"v\": [NaN]}}, \"workflow\": undefined}"}`,
+			`{"comfy":{"prompt":{"1":{"v":[]}},"workflow":{}}}`},
+		{"an object, no preprocess", `{"comfy": {"prompt": {"a": 1}}}`, `{"comfy":{"prompt":{"a":1}}}`},
+		{"an empty object", `{"comfy": "{}"}`, `{"comfy":{}}`},
+		{"no prompt or workflow", `{"comfy": {"other": 1}}`, `{"comfy":{}}`},
+	} {
+		m, err := readMeta(&fields{meta: []byte(c.meta)}, true)
+		if err != nil || !m.set {
+			t.Errorf("%s: %+v, %v", c.name, m, err)
+			continue
+		}
+		if got := plain(t, m.value); got != c.want {
+			t.Errorf("%s:\n got %s\nwant %s", c.name, got, c.want)
+		}
+	}
+	for name, meta := range map[string]string{
+		"null":                        `{"comfy": null}`,
+		"a number":                    `{"comfy": 3}`,
+		"a list":                      `{"comfy": [1]}`,
+		"a string parsing to a list":  `{"comfy": "[1]"}`,
+		"not JSON":                    `{"comfy": "not json"}`,
+		"a second [NaN]":              `{"comfy": "{\"prompt\": {\"a\": [NaN], \"b\": [NaN]}}"}`,
+		"a second workflow undefined": `{"comfy": "{\"workflow\": undefined, \"x\": {\"workflow\": undefined}}"}`,
+		"prompt not an object":        `{"comfy": {"prompt": "p"}}`,
+		"workflow not an object":      `{"comfy": {"workflow": []}}`,
+		"nodes not a list":            `{"comfy": {"workflow": {"nodes": {}}}}`,
+		"a node not an object":        `{"comfy": {"workflow": {"nodes": [1]}}}`,
+	} {
+		_, err := readMeta(&fields{meta: []byte(meta)}, true)
+		if got := fallback.Reason(err); got != ReasonComfy {
+			t.Errorf("%s: %q (%v), want %q", name, got, err, ReasonComfy)
+		}
+	}
+	// Off, any comfy key hands back before the parse, as before the port.
+	if _, err := readMeta(&fields{meta: []byte(`{"comfy": {"prompt": {}}}`)}, false); fallback.Reason(err) != ReasonComfy {
+		t.Errorf("port off: %v, want %q", err, ReasonComfy)
+	}
+}
+
+// The process of ComfyUI meta: an engine's process or type first; else 'comfy', with ' + ControlNet'
+// for a non-empty controlNets list only (not a controlnet-named key), whatever generationProcess says.
+func TestProcessOfComfy(t *testing.T) {
+	gp := "txt2imgHiRes"
+	for _, c := range []struct {
+		meta string
+		want any
+	}{
+		{`{"comfy": {}}`, "comfy"},
+		{`{"comfy": {}, "controlNets": ["canny"]}`, "comfy + ControlNet"},
+		{`{"comfy": {}, "ControlNet 0": "x"}`, "comfy"},
+		{`{"comfy": {}, "engine": "e", "type": "txt2img"}`, "txt2img"},
+		{`{"comfy": {}, "engine": "e", "process": ""}`, "comfy"},
+		{`{"comfy": {}, "ключ": "non-ASCII key"}`, "comfy"},
+	} {
+		v := parsed(t, c.meta)
+		got, err := processOf(v.(superjson.Object), &gp)
+		if err != nil || got != c.want {
+			t.Errorf("%s: %v, %v; want %v", c.meta, got, err, c.want)
+		}
 	}
 }
 

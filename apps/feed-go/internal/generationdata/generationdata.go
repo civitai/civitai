@@ -10,7 +10,8 @@
 // It writes nothing. DESIGN.md §36.
 //
 // Every shape it does not model is handed back by name, so Node answers it: the on-site generations
-// (their displayKeys run the generation graph), ComfyUI meta, an external source, recorded source
+// (their displayKeys run the generation graph), ComfyUI meta it does not read (Deps.Comfy off, or a
+// value parseComfy does not model), an external source, recorded source
 // images, songs, an image whose media Node withholds from this viewer, a resources-cache miss it does
 // not look up, a model served neutral, and every meta value zod reads with a coercion, a default or a
 // failure. The on-site generations stay handed back for good: their displayKeys come from the
@@ -90,8 +91,10 @@ const (
 	// ReasonModelNeutral: a resource's model is served neutral to this viewer. Node then names its
 	// versions from the model's listed versions (a Prisma read).
 	ReasonModelNeutral = "generation-data-model-neutral"
-	// ReasonComfy: ComfyUI meta (`comfy`). zod parses its string with two replacements, and the answer
-	// carries the parsed graph.
+	// ReasonComfy: ComfyUI meta (`comfy`) not read here: Deps.Comfy off (FEED_GO_GENERATION_DATA_COMFY),
+	// or, with it on, a value parseComfy does not model (a string JSON.parse would reject, or one
+	// comfyMetaSchema refuses). zod parses its string with two replacements, and the answer carries the
+	// parsed graph.
 	ReasonComfy = "generation-data-comfy"
 	// ReasonExternal: an external source (`external`), whose URLs zod validates.
 	ReasonExternal = "generation-data-external"
@@ -139,6 +142,9 @@ type Deps struct {
 	Replica Querier
 	// Prefs reads the viewer's blocked-by list.
 	Prefs BlockedBy
+	// Comfy answers ComfyUI meta (FEED_GO_GENERATION_DATA_COMFY): the parsed graph in the meta and the
+	// `comfy` process. Off, any `comfy` key is the ReasonComfy hand-back.
+	Comfy bool
 	// Observe, when set, is told how the image-resources cache answered each call that reached it:
 	// CacheHit, CacheNotFound, CacheLookup or CacheMiss (feed_go_generation_data_resources_cache_total).
 	// A miss handed back for another reason before its lookup (the generation fields, a song, the meta)
@@ -283,7 +289,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 	if f.typ == "audio" {
 		return nil, fallback.New(ReasonAudio)
 	}
-	m, err := readMeta(f)
+	m, err := readMeta(f, d.Comfy)
 	if err != nil {
 		return nil, err
 	}
@@ -559,9 +565,10 @@ type meta struct {
 // readMeta is the meta half of getImageGenerationData: imageMetaOutput.safeParse(image.meta), then,
 // unless hideMeta, removeEmpty({ ...rest, clipSkip }) with `Clip skip` folded into clipSkip. A meta
 // that is not an object fails the parse, as SQL NULL does: no meta. Handed back before the parse:
-// ReasonComfy, ReasonExternal, ReasonSourceImages (on the raw meta, as Node reads it); then
-// ReasonMetaValue for a value the parse reads otherwise; then ReasonOnSite on the served meta.
-func readMeta(f *fields) (meta, error) {
+// ReasonComfy (unless comfy: the comfy port is on), ReasonExternal, ReasonSourceImages (on the raw
+// meta, as Node reads it); then ReasonMetaValue for a value the parse reads otherwise (and ReasonComfy
+// for a comfy value parseComfy does not model); then ReasonOnSite on the served meta.
+func readMeta(f *fields, comfy bool) (meta, error) {
 	if f.meta == nil {
 		return meta{}, nil
 	}
@@ -574,7 +581,7 @@ func readMeta(f *fields) (meta, error) {
 		// safeParse fails on anything but an object: data is {}, meta undefined.
 		return meta{}, nil
 	}
-	if _, ok := raw.Get("comfy"); ok {
+	if _, ok := raw.Get("comfy"); ok && !comfy {
 		return meta{}, fallback.New(ReasonComfy)
 	}
 	if _, ok := raw.Get("external"); ok {
@@ -588,7 +595,8 @@ func readMeta(f *fields) (meta, error) {
 		}
 	}
 	if f.hideMeta {
-		// The parse's outcome reaches only `external`, absent here.
+		// The parse's outcome reaches only `external`, absent here (a comfy value it would refuse
+		// changes nothing either: the meta is withheld whatever it holds).
 		return meta{}, nil
 	}
 	data, err := parseMeta(raw)
@@ -737,9 +745,11 @@ var strengthTypes = []string{"TextualInversion", "LORA", "DoRA", "LoCon"}
 func strengthType(t string) bool { return slices.Contains(strengthTypes, t) }
 
 // processOf is the process rule over a served meta: `meta.process ?? meta.type` when it has `engine`;
-// then, when that is falsy, the image's generationProcess (txt2imgHiRes renamed), with ' + ControlNet'
-// when a meta key starts with controlnet (case-insensitively). A string or null. A key that is not
-// ASCII is ReasonMetaValue (JS and Go lower-case other scripts differently).
+// then, when that is falsy, `comfy` for ComfyUI meta (the meta holds a parsed `comfy`: isComfy) with
+// ' + ControlNet' when its controlNets list is not empty, else the image's generationProcess
+// (txt2imgHiRes renamed), with ' + ControlNet' when a meta key starts with controlnet
+// (case-insensitively). A string or null. Outside ComfyUI meta, a key that is not ASCII is
+// ReasonMetaValue (JS and Go lower-case other scripts differently).
 func processOf(m superjson.Object, generationProcess *string) (any, error) {
 	var process any = superjson.Undefined{}
 	if _, ok := m.Get("engine"); ok {
@@ -751,6 +761,15 @@ func processOf(m superjson.Object, generationProcess *string) (any, error) {
 	}
 	if truthy(process) {
 		return process, nil
+	}
+	if _, isComfy := m.Get("comfy"); isComfy {
+		// removeEmpty dropped an empty controlNets list.
+		if cn, ok := m.Get("controlNets"); ok {
+			if list, ok := cn.([]any); ok && len(list) > 0 {
+				return "comfy + ControlNet", nil
+			}
+		}
+		return "comfy", nil
 	}
 	controlNet := false
 	for _, f := range m {

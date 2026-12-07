@@ -65,7 +65,7 @@ func TestIntegrationFieldsVisibilityAndFaces(t *testing.T) {
 	if got := plain(t, f.tools); got != `[{"notes":null,"tool":{"id":5320013,"name":"Gimp","icon":"gimp.png","domain":"gimp.example","priority":1}},{"notes":"final pass","tool":{"id":5320012,"name":"Photoshop","icon":"ps.png","domain":null,"priority":2}},{"notes":null,"tool":{"id":5320011,"name":"Krita","icon":null,"domain":"krita.example","priority":null}}]` {
 		t.Errorf("tools %s", got)
 	}
-	m, err := readMeta(f)
+	m, err := readMeta(f, false)
 	if err != nil {
 		t.Fatal(err)
 	}
