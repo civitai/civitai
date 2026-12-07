@@ -18,6 +18,8 @@ export const TREE_FARM_2026_PREVIEW_FROM = new Date('2026-11-30T00:00:00.000Z');
 
 /** Ornaments a tree holds before it fills and ships. */
 export const TREE_CAPACITY = 20;
+/** The most shipped trees one getShippedNumbers read labels: the list stops numbering past this. */
+export const TREE_FARM_SHIPPED_NUMBERS_MAX = 500;
 /** Trees on the line at once. Matches the migration's slot CHECK (0..2). */
 export const TREE_LINE_SLOTS = 3;
 /**

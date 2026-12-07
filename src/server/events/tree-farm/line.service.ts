@@ -300,6 +300,16 @@ export async function getFreshTreesCollectionId() {
   return (await findFreshTrees(dbRead))?.id ?? null;
 }
 
+/** Tree N (treeNumberSql) of each shipped tree among `imageIds`, keyed by image id. */
+export async function getShippedTreeNumbers(imageIds: number[]) {
+  if (!imageIds.length) return {};
+  const rows = await dbRead.$queryRaw<{ imageId: number; number: number }[]>`
+    SELECT t."imageId", ${treeNumberSql()} AS number FROM "EventTree" t
+    WHERE t.event = ${EVENT} AND t.status = 'shipped' AND t."imageId" = ANY(${imageIds}::int[])
+  `;
+  return Object.fromEntries(rows.map((row) => [row.imageId, row.number])) as Record<number, number>;
+}
+
 /** The CivitaiOfficial "Fresh Trees" collection, created on first use. */
 async function freshTreesCollectionId() {
   const cached = await redis.get(keys.freshTrees as never).catch(() => null);
@@ -602,8 +612,10 @@ async function readLine() {
     WHERE t.event = ${EVENT} AND t.status IN ('line', 'full')
     ORDER BY t.slot
   `;
+  // The goal's count (treesShippedSql), live: the page shows the larger of this and the job's.
   const [shipped] = await dbWrite.$queryRaw<{ n: number }[]>`
-    SELECT COUNT(*)::int AS n FROM "EventTree" WHERE event = ${EVENT} AND status = 'shipped'
+    SELECT COUNT(*)::int AS n FROM "EventTree"
+    WHERE event = ${EVENT} AND status = 'shipped' AND "shippedAt" >= ${TREE_FARM_2026_STARTS_AT}
   `;
   // A tree pulled for moderation since the job last ran is left off rather than shown.
   const passing = await Promise.all(trees.map((t) => treeImagePasses(t.imageId)));

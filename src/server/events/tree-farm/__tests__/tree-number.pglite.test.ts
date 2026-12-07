@@ -1,7 +1,7 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import '~/__tests__/mocks/db.mock';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
-import { treeNumberSql } from '~/server/events/tree-farm/line.service';
+import { getShippedTreeNumbers, treeNumberSql } from '~/server/events/tree-farm/line.service';
 import {
   TREE_FARM_2026_EVENT as EVENT,
   TREE_FARM_2026_STARTS_AT as START,
@@ -18,7 +18,7 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 const SCHEMA = `
   CREATE TABLE "EventTree" (
     id int PRIMARY KEY, event text NOT NULL, status text NOT NULL,
-    "stagedAt" timestamp(3), "shippedAt" timestamp(3)
+    "stagedAt" timestamp(3), "shippedAt" timestamp(3), "imageId" int
   );
 `;
 
@@ -45,9 +45,9 @@ beforeAll(async () => {
   h = await startPglitePrisma(SCHEMA);
   for (const t of TREES)
     await h.prisma.$executeRaw`
-      INSERT INTO "EventTree" (id, event, status, "stagedAt", "shippedAt")
+      INSERT INTO "EventTree" (id, event, status, "stagedAt", "shippedAt", "imageId")
       VALUES (${t.id}, ${'event' in t ? t.event : EVENT}, ${t.status}, ${t.stagedAt},
-        ${'shippedAt' in t ? t.shippedAt : null})
+        ${'shippedAt' in t ? t.shippedAt : null}, ${t.id * 10})
     `;
 });
 afterAll(() => h?.stop());
@@ -76,5 +76,18 @@ describe('Tree N on the line', () => {
 
   it('before launch the preview ships still count, so a preview replacement continues the count', async () => {
     expect(await numbers(at(-1))).toEqual({ 12: 3, 13: 5, 16: 7 });
+  });
+});
+
+describe('Tree N under a shipped tree', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('labels the shipped trees the list asks about by image, with the line numbering', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(at(2));
+    dbMock.dbRead.$queryRaw.mockImplementation(((...args: never[]) =>
+      (h.prisma.$queryRaw as (...a: never[]) => unknown)(...args)) as never);
+    // 110 is tree 11 (shipped after START); 120 is still on the line; 999 is no tree.
+    expect(await getShippedTreeNumbers([110, 120, 999])).toEqual({ 110: 1 });
   });
 });
