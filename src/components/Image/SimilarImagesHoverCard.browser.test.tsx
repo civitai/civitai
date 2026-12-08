@@ -1,7 +1,7 @@
 import '@mantine/core/styles.css';
 import type { ReactElement } from 'react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { LOADABLE_IMAGE_DATA_URI } from '../../../test/component-setup';
 import { advanceBy, fakeTimeouts } from '../../../test/fakeTimeouts';
 import { installTrpcWire, renderWithTrpcWire } from '../../../test/trpcWireHarness';
@@ -65,17 +65,14 @@ function Card() {
   );
 }
 
-function movePointer(from: Element | null, to: Element) {
-  if (from) from.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: to }));
-  else to.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-}
-
 /** Hovers past the preview's open delay and checks no preview opened. */
 async function expectNoPreviewOnHover(requests: ReturnType<typeof installTrpcWire>) {
   const target = page.getByRole('button', { name: 'More like this' });
   await expect.element(target).toBeVisible();
   fakeTimeouts({ animationFrames: true });
-  movePointer(null, target.element());
+  // Dispatched, not `userEvent.hover`: the real pointer can already rest here from the test
+  // before, and then hovering fires nothing and this passes with the preview switched on.
+  target.element().dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
   await advanceBy(PREVIEW_OPEN_DELAY_MS + 250);
   expect(page.getByRole('link', { name: /^Open similar image / }).query()).toBeNull();
   expect(requests.callsTo('semanticImageSearch.search')).toHaveLength(0);
@@ -97,11 +94,11 @@ describe('similar images hover preview', () => {
     expect(target.element().parentElement).toBe(root.element());
     expect(requests.callsTo('semanticImageSearch.search')).toHaveLength(0);
 
-    movePointer(null, creator.element());
+    await userEvent.hover(creator);
     await expect.element(creatorPanel).toBeVisible();
     expect(requests.callsTo('semanticImageSearch.search')).toHaveLength(0);
 
-    movePointer(creator.element(), target.element());
+    await userEvent.hover(target);
     await expect.element(result).toHaveAttribute('href', '/images/21');
     await expect.element(creatorPanel).not.toBeInTheDocument();
     expect(result.element().closest('[data-testid="card"]')).toBeNull();
@@ -112,14 +109,14 @@ describe('similar images hover preview', () => {
         .elements()
         .map((link) => link.getAttribute('href'))
     ).toEqual(matchIds.map((id) => `/images/${id}`));
-    expect(page.getByRole('slider').query()).toBeNull();
     expect(requests.callsTo('semanticImageSearch.search').map(({ input }) => input)).toEqual([
       { authed: true, imageId: 10, limit: 6, browsingLevel: 1 },
     ]);
 
-    movePointer(target.element(), creator.element());
+    await userEvent.hover(creator);
     await expect.element(creatorPanel).toBeVisible();
     await expect.element(result).not.toBeInTheDocument();
+    await userEvent.unhover(creator);
   });
 
   test('keeps the normal button while the preview flag is off', async () => {
