@@ -31,6 +31,7 @@ function harness(rungs: Rung[], unclaimed: { userId: number; unclaimed: number }
   const sent = new Set<string>();
   const calls: SendSystemNoticesInput[] = [];
   const deps = {
+    launched: vi.fn(async () => true),
     getOpenedRungs: vi.fn(async () => rungs),
     getUnclaimed: vi.fn(async (ids: number[]) => (ids.length ? unclaimed : [])),
     sendSystemNotices: vi.fn(async (input: SendSystemNoticesInput) => {
@@ -127,6 +128,42 @@ describe('unlock notices', () => {
     expect(deps.markSent).toHaveBeenCalledWith('unlock-badge');
   });
 
+  it.each([
+    ['no claim end, which the claim path reads as closed', null],
+    ['claims already closed', at(START, 23)],
+  ])('sends nothing for a rung with %s', async (_label, availableEnd) => {
+    const { deps } = harness(
+      [rung({ rung: 'badge', cosmeticId: 1000, availableStart: opened, availableEnd })],
+      [{ userId: 7, unclaimed: 1 }]
+    );
+    await sendDueTreeFarmNotices(at(opened, 0.1), deps);
+    expect(deps.sendSystemNotices).not.toHaveBeenCalled();
+  });
+
+  // The message promises January 7; an eventOnly rung's claims close at the event end.
+  it('skips for good a rung whose claims close before January 7', async () => {
+    const { deps } = harness(
+      [rung({ rung: 'badge', cosmeticId: 1000, availableStart: opened, availableEnd: ENDS_AT })],
+      [{ userId: 7, unclaimed: 1 }]
+    );
+    await sendDueTreeFarmNotices(at(opened, 0.1), deps);
+    expect(deps.sendSystemNotices).not.toHaveBeenCalled();
+    expect(deps.markSent).toHaveBeenCalledWith('unlock-badge');
+  });
+
+  it('goes on to the next notice when the marker cannot be read', async () => {
+    const { deps, calls } = harness(
+      [
+        rung({ rung: 'badge', cosmeticId: 1000, availableStart: opened }),
+        rung({ rung: 'garland', cosmeticId: 1001, availableStart: opened }),
+      ],
+      [{ userId: 7, unclaimed: 1 }]
+    );
+    deps.isSent.mockRejectedValueOnce(new Error('redis down'));
+    await sendDueTreeFarmNotices(at(opened, 0.1), deps);
+    expect(calls.map((c) => c.sendId)).toEqual(['treefarm2026-unlock-garland']);
+  });
+
   it('does nothing before the start or from the claim end', async () => {
     const { deps } = harness(
       [rung({ rung: 'badge', cosmeticId: 1000, availableStart: at(START, -1) })],
@@ -148,6 +185,13 @@ describe('closing notices', () => {
       cosmeticId: 1002,
       availableStart: at(START, 90),
       availableEnd: ENDS_AT,
+    }),
+    // No end: the claim path reads it as closed.
+    rung({
+      rung: 'nameplate',
+      cosmeticId: 1004,
+      availableStart: at(START, 99),
+      availableEnd: null,
     }),
   ];
   const users = [
@@ -194,6 +238,13 @@ describe('closing notices', () => {
         'Last call: claiming your {count} Tree Farm rewards closes in 8 hours.',
       ],
     ]);
+  });
+
+  it('sends nothing while treeFarm2026 is not on for everyone: the claim page would not show', async () => {
+    const { deps } = harness(rungs, users);
+    deps.launched.mockResolvedValue(false);
+    expect(await sendDueTreeFarmNotices(at(REMINDER_AT, 0.5), deps)).toEqual([]);
+    expect(deps.sendSystemNotices).not.toHaveBeenCalled();
   });
 
   it('sends nothing before 16:00Z on January 1', async () => {

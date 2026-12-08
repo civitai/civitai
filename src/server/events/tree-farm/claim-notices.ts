@@ -17,6 +17,7 @@ import {
   TREE_FARM_CLAIM_END,
   type TreeFarmRungId,
 } from './boards.service';
+import { isTreeFarmLaunched } from './live';
 
 export const TREE_FARM_NOTICE_TITLE = 'Holiday Tree Farm';
 export const TREE_FARM_NOTICE_URL = `/events/${EVENT}`;
@@ -65,6 +66,8 @@ type OpenedRung = Awaited<ReturnType<typeof getOpenedTreeFarmRungs>>[number];
 type Notice = { key: string; send: () => Promise<Record<string, number>> };
 
 type Deps = {
+  /** treeFarm2026 on for everyone: what the event page and its claim buttons need, after the end too. */
+  launched: () => Promise<boolean>;
   getOpenedRungs: (now: Date) => Promise<OpenedRung[]>;
   getUnclaimed: typeof getUnclaimedMilestoneCounts;
   sendSystemNotices: (input: SendSystemNoticesInput) => Promise<SendSystemNoticesResult>;
@@ -73,6 +76,7 @@ type Deps = {
 };
 
 const defaultDeps: Deps = {
+  launched: isTreeFarmLaunched,
   getOpenedRungs: getOpenedTreeFarmRungs,
   getUnclaimed: getUnclaimedMilestoneCounts,
   sendSystemNotices: (input) => notifications.sendSystemNotices(input),
@@ -97,6 +101,8 @@ const common = {
  */
 export async function sendDueTreeFarmNotices(now = new Date(), deps: Deps = defaultDeps) {
   if (now < START || now >= TREE_FARM_CLAIM_END) return [];
+  // Never point at a page that would not show the claim buttons.
+  if (!(await deps.launched())) return [];
   const rungs = await deps.getOpenedRungs(now);
 
   type Recipient = { userId: number; params: Record<string, string> };
@@ -116,14 +122,17 @@ export async function sendDueTreeFarmNotices(now = new Date(), deps: Deps = defa
     users.map(({ userId }) => ({ userId, params: {} }));
 
   const notices: Notice[] = [];
-  for (const rung of rungs) {
+  // As the claim path reads it (isCosmeticWindowOpen): no end means closed.
+  const claimable = rungs.filter((r) => !!r.availableEnd && r.availableEnd > now);
+  for (const rung of claimable) {
     if (now.getTime() - rung.availableStart.getTime() >= UNLOCK_WINDOW_MS) continue;
     const key = `unlock-${rung.rung}`;
     notices.push({
       key,
       send: async () => {
-        // Opened by hand with no target: no number to put in the message, so it is skipped for good.
-        if (rung.at === null) {
+        // No number to put in the message (opened by hand with no target), or claims that close
+        // before the January 7 the message promises (an eventOnly rung): skipped for good.
+        if (rung.at === null || (rung.availableEnd ?? now) < TREE_FARM_CLAIM_END) {
           logToAxiom({
             type: 'warning',
             name: 'tree-farm-unlock-notice-skipped',
@@ -149,7 +158,6 @@ export async function sendDueTreeFarmNotices(now = new Date(), deps: Deps = defa
     notices.push({
       key: closing.id,
       send: async () => {
-        const claimable = rungs.filter((r) => !r.availableEnd || r.availableEnd > now);
         const users = await deps.getUnclaimed(claimable.map((r) => r.cosmeticId));
         const one = users.filter((u) => u.unclaimed === 1);
         const many = users.filter((u) => u.unclaimed > 1);
@@ -177,8 +185,8 @@ export async function sendDueTreeFarmNotices(now = new Date(), deps: Deps = defa
 
   const results: { notice: string; counts: Record<string, number> }[] = [];
   for (const notice of notices) {
-    if (await deps.isSent(notice.key)) continue;
     try {
+      if (await deps.isSent(notice.key)) continue;
       const counts = await notice.send();
       await deps.markSent(notice.key);
       results.push({ notice: notice.key, counts });
