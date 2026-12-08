@@ -4,11 +4,13 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../test/component-setup';
 import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
+import type { SongSpotlightItem } from '~/server/schema/landing-spotlight.schema';
 import type * as Trpc from '~/utils/trpc';
 
 const genreTags = vi.hoisted(() => ({ Pop: 11, Synthwave: 29 }));
 const landing = vi.hoisted(() => ({
   rising: [] as number[],
+  spotlight: [] as SongSpotlightItem[],
   imageReads: [] as { ids?: number[]; tags?: number[] }[],
 }));
 
@@ -24,6 +26,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
     ...stubbed.image,
     getSongGenreTags: { useQuery: () => ({ data: genreTags, isLoading: false }) },
     getRisingSongs: { useQuery: () => ({ data: landing.rising }) },
+    getSpotlightSongs: { useQuery: () => ({ data: landing.spotlight }) },
   };
   const trpc = new Proxy(stubbed, {
     get: (target, key) => (key === 'image' ? image : Reflect.get(target, key)),
@@ -108,6 +111,7 @@ const lastReplace = () => vi.mocked(Router.replace).mock.calls.at(-1)?.[0] as { 
 
 beforeEach(() => {
   landing.rising = [];
+  landing.spotlight = [];
   landing.imageReads = [];
   useMusicPlayerStore.setState({ recentlyPlayed: [] });
   localStorage.clear();

@@ -1,4 +1,3 @@
-import { useReducedMotion } from '@mantine/hooks';
 import {
   IconArrowRight,
   IconBox,
@@ -7,21 +6,18 @@ import {
   IconSparkles,
 } from '@tabler/icons-react';
 import clsx from 'clsx';
-import { useEffect, useState } from 'react';
 import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
+import { SpotlightLayout } from '~/components/Landing/SpotlightLayout';
 import { NextLink } from '~/components/NextLink/NextLink';
-import { useIsMobile } from '~/hooks/useIsMobile';
 import { generationGraphPanel } from '~/store/generation-graph.store';
 import { getDisplayName } from '~/utils/string-helpers';
 import type { LandingSpotlightItem } from '~/server/schema/landing-spotlight.schema';
 
-export const SPOTLIGHT_ADVANCE_MS = 6000;
+export { SPOTLIGHT_ADVANCE_MS } from '~/components/Landing/SpotlightLayout';
 
 /**
- * The /models Featured hero. At `md` and up: the first item as a big tile beside a 3x2 grid of the
- * rest. Below `md` (phones and tablets, where the grid's tiles get too small for their type): one
- * hero tile plus a thumbnail strip of every item, auto-advancing until touched.
+ * The /models Featured hero (layout: `SpotlightLayout`).
  *
  * `canGenerate`: the viewer has the generator (`imageGeneration`); hides "Open in generator" when not.
  */
@@ -32,74 +28,14 @@ export function LandingSpotlight({
   items: LandingSpotlightItem[];
   canGenerate: boolean;
 }) {
-  const isCompact = useIsMobile({ type: 'media', breakpoint: 'md' });
-  const reducedMotion = useReducedMotion();
-  const [selected, setSelected] = useState(0);
-  const [paused, setPaused] = useState(false);
-
-  const autoAdvance = isCompact && !paused && !reducedMotion && items.length > 1;
-  useEffect(() => {
-    if (!autoAdvance) return;
-    const timeout = setTimeout(
-      () => setSelected((index) => (index + 1) % items.length),
-      SPOTLIGHT_ADVANCE_MS
-    );
-    return () => clearTimeout(timeout);
-  }, [autoAdvance, selected, items.length]);
-
-  if (!items.length) return null;
-
-  const heroIndex = isCompact && selected < items.length ? selected : 0;
-  const hero = items[heroIndex];
-  const pause = () => setPaused(true);
-  // Loaded ahead so an advance shows the photo, not its blurhash.
-  const next = isCompact && items.length > 1 ? items[(heroIndex + 1) % items.length] : null;
-
   return (
-    <section aria-label="Featured" className="flex flex-col gap-5 max-md:gap-2.5">
-      <div className="grid grid-cols-5 gap-5 max-md:grid-cols-1">
-        <div
-          data-testid="spotlight-hero"
-          className="col-span-2 row-span-2 max-md:col-span-1"
-          onPointerEnter={pause}
-          onTouchStart={pause}
-          onFocusCapture={pause}
-        >
-          <HeroTile item={hero} canGenerate={canGenerate} />
-        </div>
-        {!isCompact && items.slice(1).map((item) => <SmallTile key={item.id} item={item} />)}
-      </div>
-      {next && (
-        <div className="hidden" aria-hidden>
-          <Cover cover={next.cover} alt="" width={700} />
-        </div>
-      )}
-      {items.length > 1 && (
-        <div className="flex gap-2 overflow-x-auto scrollbar-none md:hidden">
-          {items.map((item, index) => {
-            const isSelected = index === heroIndex;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                aria-label={`Show ${item.title}`}
-                aria-pressed={isSelected}
-                onClick={() => {
-                  pause();
-                  setSelected(index);
-                }}
-                className={clsx(
-                  'relative size-11 shrink-0 overflow-hidden rounded-lg border-2 border-solid p-0 transition-opacity',
-                  isSelected ? 'border-blue-6' : 'border-transparent opacity-60 hover:opacity-100'
-                )}
-              >
-                <Cover cover={item.cover} alt="" width={96} />
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </section>
+    <SpotlightLayout
+      items={items}
+      hero={(item) => <HeroTile item={item} canGenerate={canGenerate} />}
+      tile={(item) => <SmallTile item={item} />}
+      thumb={(item) => <Cover cover={item.cover} alt="" width={96} />}
+      preload={(item) => <Cover cover={item.cover} alt="" width={700} />}
+    />
   );
 }
 
@@ -119,11 +55,11 @@ function HeroTile({ item, canGenerate }: { item: LandingSpotlightItem; canGenera
         <TypeChip type={item.model.type} />
       </div>
       <div className="absolute inset-x-0 bottom-0 flex flex-col gap-2.5 bg-gradient-to-b from-transparent to-black/90 px-6 pb-6 pt-24 max-md:gap-2 max-md:px-4 max-md:pb-4 max-md:pt-14">
-        <h3 className="text-4xl font-extrabold leading-[1.1] text-white max-md:text-[26px]">
+        <h3 className="line-clamp-2 text-4xl font-extrabold leading-[1.1] text-white max-md:text-[26px]">
           {item.title}
         </h3>
         {item.hook && (
-          <p className="text-base leading-[1.45] text-white/85 max-md:text-sm max-md:leading-[1.4]">
+          <p className="line-clamp-3 text-base leading-[1.45] text-white/85 max-md:text-sm max-md:leading-[1.4]">
             {item.hook}
           </p>
         )}
@@ -177,8 +113,12 @@ function SmallTile({ item }: { item: LandingSpotlightItem }) {
         <TypeChip type={item.model.type} small />
       </div>
       <div className="absolute inset-x-0 bottom-0 flex flex-col gap-1 bg-gradient-to-b from-transparent to-black/85 px-3.5 pb-3.5 pt-10">
-        <span className="text-[17px] font-bold leading-[1.2] text-white">{item.title}</span>
-        {item.hook && <span className="text-[13px] leading-[1.35] text-white/75">{item.hook}</span>}
+        <span className="line-clamp-2 text-[17px] font-bold leading-[1.2] text-white">
+          {item.title}
+        </span>
+        {item.hook && (
+          <span className="line-clamp-2 text-[13px] leading-[1.35] text-white/75">{item.hook}</span>
+        )}
       </div>
     </NextLink>
   );

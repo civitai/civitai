@@ -1,3 +1,5 @@
+import '@mantine/core/styles.layer.css';
+import '~/styles/globals.css';
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { cdp, page } from 'vitest/browser';
@@ -133,6 +135,92 @@ describe('LandingSpotlight', () => {
     await expect.element(page.getByRole('heading', { name: 'Spotlight 1' })).toBeVisible();
     expect(page.getByText('New launch').query()).toBeNull();
     expect(page.getByRole('link', { name: 'Read the launch' }).query()).toBeNull();
+  });
+
+  const heroGrid = () =>
+    document.querySelector<HTMLElement>('[data-testid="spotlight-hero"]')!.parentElement!;
+
+  // Cells left empty inside the columns the tiles use: the used tracks times the rows, less what
+  // the tiles fill. Columns past the last tile stay empty by design.
+  const holes = (count: number) => {
+    const grid = heroGrid();
+    const style = getComputedStyle(grid);
+    const columns = style.gridTemplateColumns.split(' ').filter(Boolean).map(parseFloat);
+    const rows = style.gridTemplateRows.split(' ').filter(Boolean).length;
+    const left = grid.getBoundingClientRect().left;
+    const right = Math.max(...[...grid.children].map((c) => c.getBoundingClientRect().right));
+    let edge = left;
+    const used = columns.filter((width) => {
+      const inside = edge < right - 1;
+      edge += width + parseFloat(style.columnGap);
+      return inside;
+    }).length;
+    const span = (value: string) => Number(/^span (\d+)$/.exec(value)?.[1] ?? 1);
+    const occupied = [...grid.children].reduce((sum, child) => {
+      const { gridColumnEnd, gridRowEnd } = getComputedStyle(child);
+      return sum + span(gridColumnEnd) * span(gridRowEnd);
+    }, 0);
+    expect(grid.children).toHaveLength(count);
+    return used * rows - occupied;
+  };
+
+  const sizes = () => {
+    const [hero, ...tiles] = [...heroGrid().children].map((c) => c.getBoundingClientRect());
+    return {
+      hero: Math.round(hero.width),
+      tile: tiles.length ? Math.round(tiles.at(-1)!.width) : null,
+    };
+  };
+
+  test.each([1, 2, 3, 4, 6, 7])(
+    'on desktop %i items leave no hole beside the hero',
+    async (count) => {
+      await page.viewport(1280, 900);
+      await show(Array.from({ length: count }, (_, i) => makeItem(i + 1)));
+      await expect.element(page.getByRole('heading', { name: 'Spotlight 1' })).toBeVisible();
+
+      expect(holes(count)).toBe(0);
+    }
+  );
+
+  test('on desktop the tiles are the same size whatever the count', async () => {
+    await page.viewport(1280, 900);
+    const items = (count: number) => Array.from({ length: count }, (_, i) => makeItem(i + 1));
+    const screen = await show(items(7));
+    await expect.element(page.getByRole('heading', { name: 'Spotlight 1' })).toBeVisible();
+    const full = sizes();
+    for (const count of [1, 2, 4]) {
+      await screen.rerender(spotlight(items(count)));
+      await vi.waitFor(() => expect(heroGrid().children).toHaveLength(count));
+      const { hero, tile } = sizes();
+      expect(hero).toBe(full.hero);
+      if (tile !== null) expect(tile).toBe(full.tile);
+    }
+  });
+
+  test.each([2, 4, 7])('on desktop each of %i items fills its grid cell', async (count) => {
+    await page.viewport(1280, 900);
+    await show(Array.from({ length: count }, (_, i) => makeItem(i + 1)));
+    await expect.element(page.getByRole('heading', { name: 'Spotlight 1' })).toBeVisible();
+
+    const grid = document.querySelector<HTMLElement>('[data-testid="spotlight-hero"]')!
+      .parentElement!;
+    for (const cell of [...grid.children]) {
+      const tile = cell.firstElementChild!.getBoundingClientRect();
+      const box = cell.getBoundingClientRect();
+      expect(tile.height).toBeGreaterThan(0);
+      expect(Math.round(tile.height)).toBe(Math.round(box.height));
+    }
+  });
+
+  test('on desktop 7 items keep the hero beside a 3x2 grid', async () => {
+    await page.viewport(1280, 900);
+    await show(Array.from({ length: 7 }, (_, i) => makeItem(i + 1)));
+    await expect.element(page.getByRole('heading', { name: 'Spotlight 1' })).toBeVisible();
+
+    const grid = document.querySelector<HTMLElement>('[data-testid="spotlight-hero"]')!
+      .parentElement!;
+    expect(getComputedStyle(grid).gridTemplateColumns.split(' ')).toHaveLength(5);
   });
 
   test('titles and hooks render as text, never HTML', async () => {

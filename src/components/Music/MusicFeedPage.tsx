@@ -9,6 +9,7 @@ import { MasonryContainer } from '~/components/MasonryColumns/MasonryContainer';
 import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
 import { MUSIC_FEED_COLUMN_WIDTH } from '~/components/Music/song-card.constants';
 import { RecentlyPlayedSection, RisingSection } from '~/components/Music/MusicLandingSections';
+import { MusicSpotlight } from '~/components/Music/MusicSpotlight';
 import { Meta } from '~/components/Meta/Meta';
 import { SONG_ROW_HEIGHT, SongRow } from '~/components/Music/SongRow';
 import { songTextBright } from '~/components/Music/song-styles';
@@ -73,8 +74,10 @@ export function MusicFeedPage() {
               loading={isLoading}
               variant="outline"
             />
-            {/* Client only: Recently played lives in this browser's storage. */}
+            {/* Client only: Recently played lives in this browser's storage, and the Featured
+                hero's layout depends on the viewport. */}
             <IsClient>
+              <MusicSpotlight />
               <RecentlyPlayedSection />
               <RisingSection tags={tagIds.length ? tagIds : undefined} />
             </IsClient>
