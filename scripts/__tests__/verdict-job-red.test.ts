@@ -73,26 +73,26 @@ describe('every verdict job: its check-run is red unless the verdict is success'
     expect(run.slice(writes[0], post)).toContain('exit 0');
   });
 
-  // The step itself, run with bash: red for every state but success, and for no state at all
-  // (the verdict step crashed before recording one).
+  // Every job's red step itself, run with bash: red for every state but success, and for no
+  // state at all (the verdict step crashed before recording one).
   describe('the red step, run', () => {
-    const step = load('lint.yml')['unit-verify']?.steps?.at(-1) ?? {};
     const tmp = mkdtempSync(path.join(tmpdir(), 'verdict-red-'));
     afterAll(() => rmSync(tmp, { recursive: true, force: true }));
-    const script = path.join(tmp, 'step.sh');
-    writeFileSync(script, step.run ?? '');
-    const exitOf = (STATE: string) => {
-      try {
-        execFileSync('bash', ['-e', script], {
-          env: { PATH: process.env.PATH, STATE, GITHUB_SHA: 'a'.repeat(40) },
-          stdio: 'ignore',
-        });
-        return 0;
-      } catch (err) {
-        return (err as { status?: number }).status ?? -1;
-      }
-    };
-    it('passes on success only', () => {
+    it.each(VERDICT_JOBS)('%s %s passes on success only', (file, key) => {
+      const step = load(file)[key]?.steps?.at(-1) ?? {};
+      const script = path.join(tmp, `${key}.sh`);
+      writeFileSync(script, step.run ?? '');
+      const exitOf = (STATE: string) => {
+        try {
+          execFileSync('bash', ['-e', script], {
+            env: { PATH: process.env.PATH, STATE, GITHUB_SHA: 'a'.repeat(40) },
+            stdio: 'ignore',
+          });
+          return 0;
+        } catch (err) {
+          return (err as { status?: number }).status ?? -1;
+        }
+      };
       expect(exitOf('success')).toBe(0);
       for (const s of ['error', 'failure', 'pending', '']) expect(exitOf(s), s).toBe(1);
     });

@@ -2481,8 +2481,6 @@ jobs:
           set -uo pipefail
           if ! [[ "$PR" =~ ^[0-9]+$ ]]; then echo "::warning::the pr input is not a PR number; no status posted"; exit 0; fi
           read -r state description < <(node scripts/ci/full-ci-status.mjs "$UNIT" "$COMPONENT" "$COMPONENT_LEDGER")
-          # state= is written only after the POST succeeds (or on the newer-run path, where it is
-          # error): a failed POST leaves it empty, and the last step turns this check-run red.
           # A cancelled run was usually replaced by a newer dispatch: post `error` unless the
           # newest `full-ci / unit` status on this commit is another run's AND was posted after
           # this run started, so it never overwrites the newer run's `pending`. A status from
