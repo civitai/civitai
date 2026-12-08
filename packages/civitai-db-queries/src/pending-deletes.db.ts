@@ -13,6 +13,7 @@ import {
   csamReportNamedUserIdsSql,
   type CsamReportFilter,
 } from '@civitai/shared/held-media';
+import { MINOR_TAGS_DISABLED_ACTIVITY } from '@civitai/shared/minor-review-activity';
 
 // The `PendingDelete` queue: a delete a child-safety case keeps, or a parent's cleanup, until the main
 // app's `pending-deletes` job can carry it out. How the pieces fit: docs/features/pending-deletes.md.
@@ -132,14 +133,18 @@ const timestampOr = (text: RawBuilder<unknown>) =>
   sql`CASE WHEN ${text} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9:.]+(Z|[+-][0-9]{2}(:?[0-9]{2})?)?$'
     THEN (${text})::timestamptz END`;
 
-/** A moderator has acted on the item since `since` (text); an unreadable `since` counts any earlier activity. */
+/**
+ * A moderator has acted on the item since `since` (text); an unreadable `since` counts any earlier
+ * activity. A tag disable (a ruling's follow-up, or a backfill's) is not a moderator acting.
+ */
 export const moderatorActedSince = (
   entityType: 'image' | 'post' | 'user',
   id: RawBuilder<unknown>,
   since: RawBuilder<unknown>
 ) =>
   sql<boolean>`EXISTS (SELECT 1 FROM "ModActivity" ma WHERE ma."entityType" = ${entityType}
-    AND ma."entityId" = ${id} AND ma."createdAt" >= COALESCE(${timestampOr(since)}, '-infinity'))`;
+    AND ma."entityId" = ${id} AND ma."createdAt" >= COALESCE(${timestampOr(since)}, '-infinity')
+    AND ma.activity <> ${MINOR_TAGS_DISABLED_ACTIVITY})`;
 
 /** The queued delete is not a moderator's: a moderator's delete is never lifted by a release. */
 export const notModeratorAsk = (data: RawBuilder<unknown>) =>

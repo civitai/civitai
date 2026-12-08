@@ -67,6 +67,8 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/backfill-image-meta-flags'),
   'temp/backfill-image-scores': () =>
     import('~/server/api-routes/admin/temp/backfill-image-scores'),
+  'temp/backfill-minor-ruling-tags': () =>
+    import('~/server/api-routes/admin/temp/backfill-minor-ruling-tags'),
   'temp/backfill-model-permission-snapshots': () =>
     import('~/server/api-routes/admin/temp/backfill-model-permission-snapshots'),
   'temp/backfill-removal-score-exemptions': () =>

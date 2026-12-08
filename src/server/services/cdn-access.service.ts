@@ -27,10 +27,16 @@ import {
   type ImageCacherOutcome,
   inRetractionSlot,
   newRetractionGate,
+  type RetractionCounts,
+  retractionCounts,
+  retractedBlobUrls,
   type RetractionGate,
   RetractionHeldBackError,
   RetractionNotDoneError,
+  retractionShortfall,
 } from '~/server/services/image-cacher-retraction';
+import { registerCounterWithLabels } from '~/server/prom/client';
+import { purgeRetractedEdge } from '~/server/services/retracted-edge-purge';
 import { limitConcurrency, sleep } from '~/server/utils/concurrency-helpers';
 import type { MediaType } from '~/shared/utils/prisma/enums';
 import { EntityType, JobQueueType, ModelStatus } from '~/shared/utils/prisma/enums';
@@ -190,6 +196,8 @@ type CdnCallOptions = {
   gate?: RetractionGate;
   /** Runs in the retraction's slot just before it is sent; throwing holds it back unsent. */
   beforeSend?: () => Promise<void>;
+  /** Labels the edge purge of the blobs a partial-failure answer names as deleted. */
+  purgeAs?: 'takedown' | 'hard-delete';
 };
 
 function cdnCallRequest(url: string, call: CdnCall, { persist = false }: CdnCallOptions = {}) {
@@ -250,11 +258,43 @@ export class HardDeleteChangedError extends RetractionHeldBackError {
   }
 }
 
-/** What the image server says a 2xx retraction deleted. */
-export type PublicBlobRetraction = {
-  candidates: number;
-  retracted: number;
-  unverified: number;
+/** A 2xx retraction with a shortfall (`retractionShortfall`): it is retried like a failed one. */
+export class RetractionShortfallError extends Error {
+  constructor(
+    readonly counts: RetractionCounts | null,
+    /** The CDN purge after it also answered busy. */
+    readonly purgeBusy = false
+  ) {
+    super('retraction answered 2xx with a shortfall');
+    this.name = 'RetractionShortfallError';
+  }
+}
+
+/** Retraction paths that gave up on a shortfall or a failure, for a person to look at. */
+const retractionGaveUpCounter = registerCounterWithLabels({
+  name: 'cdn_access_retraction_gave_up_total',
+  help: 'Retractions that ran out of attempts, by path and by whether the last try was a shortfall',
+  labelNames: ['path', 'reason'] as const,
+});
+
+type RetractionPath = 'hard-delete' | 'takedown' | 'deleted-takedown';
+
+function retractionGaveUp(path: RetractionPath, imageKey: string, error: unknown) {
+  const shortfall = error instanceof RetractionShortfallError;
+  logToAxiom({
+    type: 'error',
+    name: shortfall ? 'cdn-access-retraction-shortfall-gave-up' : 'cdn-access-retraction-gave-up',
+    message: 'retraction ran out of attempts; kept for a human',
+    path,
+    imageKey,
+    error: safeError(error),
+    payload: { counts: shortfall ? error.counts : undefined },
+  });
+  retractionGaveUpCounter.inc({ path, reason: shortfall ? 'shortfall' : 'error' });
+}
+
+/** What the image server says a retraction deleted; also read from a 503 partial failure. */
+export type PublicBlobRetraction = RetractionCounts & {
   /** Deleted blobs found by their image-key tag. 0 on a fresh delete means untagged blobs or an old server. */
   tagged: number;
   notCovered: number;
@@ -262,23 +302,20 @@ export type PublicBlobRetraction = {
   urls: string[];
 };
 
-/** Null when the body does not say. */
+/** Null when the body does not say (`retractionCounts`). */
 async function readRetraction(res: Response): Promise<PublicBlobRetraction | null> {
   try {
     const body = (await res.json()) as {
       retracted?: { variant?: string; url?: string }[] | null;
       notCovered?: string[] | null;
-      publicBlobRetraction?: { candidates: number; retracted: number; unverified: number } | null;
     };
-    const counts = body?.publicBlobRetraction;
+    const counts = retractionCounts(body);
     if (!counts) return null;
     return {
-      candidates: counts.candidates,
-      retracted: counts.retracted,
-      unverified: counts.unverified,
+      ...counts,
       tagged: (body.retracted ?? []).filter((b) => b.variant === 'tagged').length,
       notCovered: body.notCovered?.length ?? 0,
-      urls: (body.retracted ?? []).flatMap((b) => (typeof b.url === 'string' ? [b.url] : [])),
+      urls: retractedBlobUrls(body),
     };
   } catch {
     return null;
@@ -339,6 +376,23 @@ export async function callCdnAccess(url: string, call: CdnCall, options: CdnCall
       const res = retract ? await sendRetraction() : await send();
       if (res.ok) return retract ? await readRetraction(res) : undefined;
       if (res.status === 429) throw new ImageServerBusyError(res.headers.get('retry-after'));
+      // A partial failure answers 503 with the counts: still a failure, logged for what it did.
+      if (retract) {
+        const partial = await readRetraction(res);
+        if (partial) {
+          const { urls: _urls, ...counts } = partial;
+          logToAxiom({
+            type: 'warning',
+            name: 'cdn-access-retraction-partial',
+            message: 'retraction answered an error status with counts',
+            imageKey: url,
+            status: res.status,
+            payload: { counts },
+          });
+          // Purged here, on every attempt: a later answer cannot name blobs this one deleted.
+          await purgeRetractedEdge(url, partial.urls, options.purgeAs ?? 'takedown');
+        }
+      }
       lastError = new Error(`image server answered ${res.status}`);
     } catch (error) {
       if (error instanceof RetractionNotDoneError) throw error;
@@ -752,7 +806,7 @@ function callFor(
 }
 
 async function applyCall(url: string, call: CdnCall, gate: RetractionGate, claim: UrlClaim) {
-  await callCdnAccess(url, call, { gate, beforeSend: claim.renew });
+  const retraction = await callCdnAccess(url, call, { gate, beforeSend: claim.renew });
   if (call === 'allow') {
     await dbWrite.$executeRaw`DELETE FROM "ImageCdnAccess" WHERE url = ${url}`;
     return;
@@ -770,8 +824,41 @@ async function applyCall(url: string, call: CdnCall, gate: RetractionGate, claim
       "lastAssertedAt" = now()
   `;
   // After the state is recorded: the takedown stands whether or not this lands.
-  if (call === 'retract')
+  if (call === 'retract') {
     await sendTakedownPersistOrRetry(url, { retract: false, purgeEdge: true });
+    if (retraction?.urls.length) await purgeRetractedEdge(url, retraction.urls, 'takedown');
+    if (retractionShortfall(retraction ?? null))
+      await queueRetractionResend(url, retraction ?? null);
+  }
+}
+
+/** Whether the sync would retract `url` now: no hold and one owner, as `desiredUrlAccess` decides. */
+async function stillRetracts(url: string) {
+  const facts = (await loadFacts([url])).get(url);
+  return !!facts && desiredUrlAccess(facts) === 'retract';
+}
+
+/** A takedown retraction with a shortfall: the deny stands, and the retry sends it again. Never throws. */
+async function queueRetractionResend(url: string, retraction: PublicBlobRetraction | null) {
+  const { urls: _urls, ...counts } = retraction ?? {};
+  logToAxiom({
+    type: 'error',
+    name: 'cdn-access-takedown-retract-shortfall',
+    message: 'takedown retraction answered with a shortfall; queued to send again',
+    imageKey: url,
+    payload: { counts: retraction ? counts : null },
+  });
+  const imageId = await imagesOnUrl(url).then(
+    (found) => found.imageIds[0],
+    () => undefined
+  );
+  await queueTakedownPersistRetry({
+    imageId,
+    url,
+    retract: true,
+    purgeEdge: true,
+    resendRetraction: true,
+  });
 }
 
 type UrlClaim = {
@@ -785,10 +872,11 @@ type UrlClaim = {
  *
  * A retraction renews the claim in its slot just before it is sent (`beforeSend`), so a plan whose
  * claim lapsed while it waited for a slot is never sent. The 5 minutes then has to cover only the
- * longest stretch between renewals: a slot wait (`RETRACTION_SLOT_WAIT_MS`, 60s) before the first,
- * a request (`IMAGE_CACHER_WAIT_MS`, 70s) plus backoff and the next slot wait between attempts
- * (~132s), and after the last the request, its persist (CALL_ATTEMPTS x CALL_TIMEOUT_MS plus
- * backoff, ~18s) and the CDN purge (a 5s bound per batch of `purgeUrlsOrThrow`, ~45s): ~133s.
+ * longest stretch between renewals: a `RETRACTION_SLOT_WAIT_MS` slot wait before the first, an
+ * `IMAGE_CACHER_WAIT_MS` request plus backoff and the next slot wait between attempts, and after the
+ * last the request, its persist (`CALL_ATTEMPTS` x `CALL_TIMEOUT_MS` plus backoff) and the CDN
+ * purges (`purgeUrlsOrThrow`'s per-batch bound, for the image host urls and then the deleted blobs).
+ * Raise the claim TTL if those add up to more than it.
  */
 async function withUrlClaim<T>(
   url: string,
@@ -827,6 +915,11 @@ export type TakedownPersistRetry = {
   retract: boolean;
   /** Purge the url's CDN entries afterwards. */
   purgeEdge: boolean;
+  /**
+   * A takedown retraction answered with a shortfall: resent while the url is still Retracted, not
+   * only once it is gone (see `retryTakedownPersist`).
+   */
+  resendRetraction?: boolean;
 };
 type PersistOptions = Omit<TakedownPersistRetry, 'url'>;
 /** The retry row as stored. Absent fields read as a fresh row: no attempts yet, due now. */
@@ -872,7 +965,8 @@ async function imagesOnUrl(url: string) {
 
 /**
  * Makes a takedown's deny persistent, then purges the url's cached copies from the CDN: a redirect
- * cached there before the deny would otherwise keep resolving until it expires. Throws on failure.
+ * cached there before the deny would otherwise keep resolving until it expires. Throws on failure,
+ * and with `RetractionShortfallError` after the purge when a retraction it carried fell short.
  */
 async function sendTakedownPersist(
   url: string,
@@ -880,13 +974,37 @@ async function sendTakedownPersist(
   images: UrlImage[],
   retraction?: Pick<CdnCallOptions, 'gate' | 'beforeSend'>
 ) {
-  if (!purgeOnly)
-    await callCdnAccess(url, retract ? 'retract' : 'deny', { persist: true, ...retraction });
-  if (!purgeEdge) return;
-  const targets = images.length ? images : [{ id: null, name: null, type: null }];
-  await purgeUrlsOrThrow(
-    uniq(targets.flatMap(({ id, name, type }) => getImageEdgePurgeUrls({ url, id, name, type })))
-  );
+  let answer: PublicBlobRetraction | null | undefined;
+  if (!purgeOnly) {
+    answer = await callCdnAccess(url, retract ? 'retract' : 'deny', {
+      persist: true,
+      ...retraction,
+    });
+    // Whatever `purgeEdge` says: only this answer names the deleted blobs, so a retry cannot purge them.
+    // shortcut: outside the retry's `PurgeBudget`, bounded by the retraction slots; count it there if
+    // purges start meeting 429s.
+    if (answer?.urls.length) await purgeRetractedEdge(url, answer.urls, 'takedown');
+  }
+  const short = retract && !purgeOnly && retractionShortfall(answer ?? null);
+  if (purgeEdge) {
+    const targets = images.length ? images : [{ id: null, name: null, type: null }];
+    try {
+      await purgeUrlsOrThrow(
+        uniq(
+          targets.flatMap(({ id, name, type }) => getImageEdgePurgeUrls({ url, id, name, type }))
+        )
+      );
+    } catch (error) {
+      // A shortfall outranks any failed purge: a busy purge's retry would resend only the purge.
+      if (short)
+        throw new RetractionShortfallError(
+          answer ?? null,
+          error instanceof CloudflarePurgeBusyError
+        );
+      throw error;
+    }
+  }
+  if (short) throw new RetractionShortfallError(answer ?? null);
 }
 
 /**
@@ -1165,8 +1283,12 @@ async function retryTakedownPersist(
       const result = await withUrlClaim(url, async (claim) => {
         // A deny persist needs the url still retracted (or deleted by a moderator): an image
         // restored and then deleted by its owner is not a takedown.
-        const [facts] = await dbWrite.$queryRaw<{ denyStands: boolean; gone: boolean }[]>`
+        const [facts] = await dbWrite.$queryRaw<
+          { retracted: boolean; denyStands: boolean; gone: boolean }[]
+        >`
           SELECT
+            EXISTS (SELECT 1 FROM "ImageCdnAccess" WHERE url = ${url} AND state = 'Retracted')
+              AS "retracted",
             EXISTS (SELECT 1 FROM "ImageCdnAccess" WHERE url = ${url} AND state = 'Retracted')
               OR EXISTS (SELECT 1 FROM "ImageCdnModeratorDelete" WHERE url = ${url})
               OR EXISTS (SELECT 1 FROM "ImageCdnShopTakedown" WHERE url = ${url})
@@ -1176,7 +1298,14 @@ async function retryTakedownPersist(
         // 🔴 A retraction is resent only for a url no image row uses any more: the hard delete it
         // belongs to went through, and that delete refuses a held image. An image the delete kept is
         // still there, so it never gets one here, whatever the row says; at most its deny persists.
-        const retract = data.retract === true && !!facts?.gone;
+        // The one exception is a takedown retraction that fell short (`resendRetraction`): resent
+        // while the url is still Retracted and the sync would still retract it now, so a hold or a
+        // second owner that came since caps it at deny. Pinned by "a retry row without the resend
+        // marker keeps the gone-only guard" and "a held owner stops a resend".
+        const retract =
+          data.retract === true &&
+          (!!facts?.gone ||
+            (data.resendRetraction === true && !!facts?.retracted && (await stillRetracts(url))));
         if (!data.purgeOnly && !retract && !facts?.denyStands) return 'skipped' as const;
         if (data.purgeEdge) {
           if (purges.busy || purges.left <= 0) return 'held' as const;
@@ -1206,7 +1335,11 @@ async function retryTakedownPersist(
         return;
       }
       if (error instanceof RetractionNotDoneError) totals.throttled++;
-      if (error instanceof CloudflarePurgeBusyError) purges.busy = true;
+      if (
+        error instanceof CloudflarePurgeBusyError ||
+        (error instanceof RetractionShortfallError && error.purgeBusy)
+      )
+        purges.busy = true;
       // Only a failure says something about the row: a timeout, a connection failure, an error
       // status. A 429 (image server or CDN) is load shedding and a lost claim is another run's turn;
       // these back off without spending an attempt, so a long busy spell cannot use the cap up.
@@ -1233,8 +1366,11 @@ async function retryTakedownPersist(
       if (gaveUp) totals.gaveUp++;
       else if (error instanceof CloudflarePurgeBusyError) totals.throttled++;
       else if (!(error instanceof RetractionNotDoneError)) totals.failed++;
+      const shortfall = error instanceof RetractionShortfallError;
+      if (gaveUp && (data.retract || shortfall))
+        retractionGaveUp(data.resendRetraction ? 'takedown' : 'deleted-takedown', url, error);
       logToAxiom({
-        type: gaveUp ? 'error' : 'warning',
+        type: gaveUp || shortfall ? 'error' : 'warning',
         name: gaveUp ? 'takedown-persist-retry-exhausted' : 'takedown-persist-retry-failed',
         message: gaveUp
           ? 'takedown persist retry ran out of attempts; kept for a human'
@@ -1243,6 +1379,7 @@ async function retryTakedownPersist(
         imageKey: url,
         attempts,
         error: safeError(error),
+        payload: { counts: shortfall ? error.counts : undefined },
       });
       await dbWrite.$executeRaw`
         UPDATE "JobQueue" SET data = ${JSON.stringify(next)}::jsonb WHERE ${matchRow}
@@ -1839,22 +1976,7 @@ async function purgeHardDeleteEdge(url: string, ids: number[], blobUrls: string[
   );
   // Purged apart, so a refused blob url never costs the image host urls batched with it.
   const purged = await Promise.all(
-    [hostUrls, uniq(blobUrls)].map(async (urls) => {
-      if (!urls.length) return true;
-      try {
-        await purgeUrlsOrThrow(urls);
-        return true;
-      } catch (error) {
-        logToAxiom({
-          type: 'error',
-          name: 'cdn-access-hard-delete-edge-purge-failed',
-          message: 'hard-delete retraction sent; edge purge failed, left to the edge TTL',
-          imageKey: url,
-          error: safeError(error),
-        });
-        return false;
-      }
-    })
+    [hostUrls, blobUrls].map((urls) => purgeRetractedEdge(url, urls, 'hard-delete'))
   );
   return purged.every(Boolean);
 }
@@ -1884,6 +2006,7 @@ export async function retractHardDeletes({
   const due = await dbWrite.$queryRaw<{ url: string }[]>`
     SELECT url FROM "ImageCdnHardDelete"
     WHERE "retractedAt" IS NULL AND "nextAttemptAt" <= now()
+      AND attempts < ${PERSIST_RETRY_MAX_ATTEMPTS}
     GROUP BY url ORDER BY min("nextAttemptAt"), url LIMIT ${limit}
   `;
   const totals: Record<HardDeleteStep | 'failed' | 'busy' | 'purgeFailed', number> = {
@@ -1938,11 +2061,18 @@ export async function retractHardDeletes({
             // checks who it was issued to, not whether a row has it).
             retraction = await callCdnAccess(url, 'retract', {
               gate,
+              purgeAs: 'hard-delete',
               beforeSend: async () => {
                 await claim.renew();
                 if ((await look()) !== 'retract') throw new HardDeleteChangedError();
               },
             });
+          // Left owed and retried like a failure. The deletes it names did succeed, so they are purged.
+          if (step === 'retract' && retractionShortfall(retraction ?? null)) {
+            if (!(await purgeHardDeleteEdge(url, ids, retraction?.urls ?? [])))
+              totals.purgeFailed++;
+            throw new RetractionShortfallError(retraction ?? null);
+          }
           // Marked straight after the send, before anything that can throw, so it is sent once.
           if (step === 'retract' || step === 'already-retracted')
             await dbWrite.$executeRaw`
@@ -1982,10 +2112,12 @@ export async function retractHardDeletes({
         else {
           totals.failed++;
           // Only the rows this look read (all owed rows if it failed before reading them).
-          const [row] = await dbWrite.$queryRaw<{ attempts: number }[]>`
+          // A row already out of attempts is left as it is, so it gives up once.
+          const bumped = await dbWrite.$queryRaw<{ attempts: number }[]>`
             WITH scope AS (
               SELECT "imageId" FROM "ImageCdnHardDelete"
               WHERE url = ${url} AND "retractedAt" IS NULL
+                AND attempts < ${PERSIST_RETRY_MAX_ATTEMPTS}
                 AND (${seen}::int[] IS NULL OR "imageId" = ANY(${seen}::int[]))
             )
             UPDATE "ImageCdnHardDelete"
@@ -1995,14 +2127,24 @@ export async function retractHardDeletes({
             WHERE "imageId" IN (SELECT "imageId" FROM scope)
             RETURNING attempts
           `;
+          const attempts = Math.max(0, ...bumped.map((r) => r.attempts));
+          const shortfall = error instanceof RetractionShortfallError;
           logToAxiom({
-            type: row?.attempts === RETRACT_FAILING_ALERT_COUNT ? 'error' : 'warning',
-            name: 'cdn-access-hard-delete-retract-failed',
-            message: 'hard-delete retraction failed; will retry',
+            type: shortfall || attempts === RETRACT_FAILING_ALERT_COUNT ? 'error' : 'warning',
+            name: shortfall
+              ? 'cdn-access-hard-delete-retract-shortfall'
+              : 'cdn-access-hard-delete-retract-failed',
+            message: shortfall
+              ? 'hard-delete retraction answered with a shortfall; will retry'
+              : 'hard-delete retraction failed; will retry',
             imageKey: url,
-            attempts: row?.attempts,
+            attempts,
             error: safeError(error),
+            payload: { counts: shortfall ? error.counts : undefined },
           });
+          // Out of attempts: the due read skips it from now on, and it stays owed for a human.
+          if (bumped.some((r) => r.attempts === PERSIST_RETRY_MAX_ATTEMPTS))
+            retractionGaveUp('hard-delete', url, error);
         }
       }
     }),

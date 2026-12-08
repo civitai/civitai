@@ -4,6 +4,12 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { REDIS_KEYS } from '@civitai/redis';
 import type { TagSource } from '@civitai/db-schema/enums';
 import { NsfwLevel } from '@civitai/shared';
+import {
+  MINOR_TAGS_DISABLED_ACTIVITY,
+  minorTagsDisabledActivityRows,
+  type MinorTagsDisabledKind,
+} from '@civitai/shared/minor-review-activity';
+import { minorTagsToDisableSql } from '@civitai/shared/minor-ruling-tags';
 import { notWithheldImage } from './withheld-write';
 import { dbRead, dbWrite } from './db';
 import { getRedis } from './redis';
@@ -86,6 +92,48 @@ export async function upsertTagsOnImageNew(
   const items = await withTagRules(args);
   await writeTagRows(dbWrite, items, { withheldFor });
   await afterTagWrite(items);
+}
+
+/**
+ * A moderator ruled these images do not show a minor: disable their live minor-related tags
+ * (`minorTagsToDisableSql`), with an undo row per image (`minorTagsDisabledActivityRows`). The main
+ * app's `disableMinorTagsAfterRuling` is the same rule on its own DB client.
+ */
+export async function disableMinorTagsAfterRuling({
+  imageIds,
+  moderatorId,
+  kind,
+}: {
+  imageIds: number[];
+  moderatorId: number;
+  kind: MinorTagsDisabledKind;
+}): Promise<{ imageId: number; tagId: number }[]> {
+  if (!imageIds.length) return [];
+  const { rows } = await sql<{ imageId: number; tagId: number; attributes: number }>`${sql.raw(
+    minorTagsToDisableSql(imageIds)
+  )}`.execute(dbWrite);
+  if (!rows.length) return rows;
+  await upsertTagsOnImageNew(
+    rows.map(({ imageId, tagId }) => ({
+      imageId,
+      tagId,
+      automated: false,
+      disabled: true,
+      needsReview: false,
+    })),
+    { withheldFor: { csamReview: false } }
+  );
+  const activity = minorTagsDisabledActivityRows(rows, { moderatorId, kind });
+  await sql`
+    INSERT INTO "ModActivity" ("userId", "entityType", "entityId", activity, details, "createdAt")
+    VALUES ${sql.join(
+      activity.map(
+        (row) =>
+          sql`(${row.userId}, 'image', ${row.entityId}, ${MINOR_TAGS_DISABLED_ACTIVITY}, ${row.details}::jsonb, clock_timestamp())`
+      )
+    )}
+  `.execute(dbWrite);
+  return rows;
 }
 
 /** The rows a write of `args` touches once the tag rules (Replace, Append) are applied. */
