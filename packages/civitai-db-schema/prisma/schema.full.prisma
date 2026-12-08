@@ -13028,6 +13028,26 @@ model CrucibleEntry {
   @@index([crucibleId, score(sort: Desc)])
 }
 
+// A crucible entry removed from the check review queue (removing deletes the entry row, so this is
+// the only record moderators can read on the crucible page). No foreign keys: it outlives the entry.
+model CrucibleEntryRemoval {
+  id             Int      @id @default(autoincrement())
+  crucibleId     Int
+  entryId        Int
+  entrantId      Int
+  removerId      Int
+  // 'owner' | 'moderator'
+  role           String
+  checkFlagged   Boolean  @default(false)
+  // 'starting-image' | 'theme'
+  check          String?
+  reason         String?
+  refundedAmount Int      @default(0)
+  createdAt      DateTime @default(now())
+
+  @@index([crucibleId])
+}
+
 enum PrizeSourceType {
   Crucible
   Challenge

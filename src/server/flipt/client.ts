@@ -12,6 +12,12 @@ export enum FLIPT_FEATURE_FLAGS {
   // Variant: which judges the starting-image check runs (STARTING_IMAGE_JUDGE_PRESETS). Unknown,
   // missing or unreadable: `qwen`, the self-hosted judge alone.
   CRUCIBLE_STARTING_IMAGES_JUDGE = 'crucible-starting-images-judge',
+  // Crucible check review queue. EVALUATED PER CRUCIBLE: entityId = the crucible id, NO context, so
+  // turn it on for one crucible with an ENTITY_ID segment. On: a check's flag goes to the crucible
+  // owner's review queue instead of a moderator report. Off: moderator reports, and the check jobs
+  // report the crucible's still-unreviewed flags. The hand-back reads it with `readFliptBoolean` and
+  // does nothing when it is unreadable.
+  CRUCIBLE_CHECK_REVIEW_QUEUE = 'crucible-check-review-queue',
   // Mirrors the `knightsApp` fliptKey (KNIGHTS_APP_FLIPT_FLAG) and the Knights app's own access flag.
   // Read here with no user for the server-side cutover from the old in-app game.
   KNIGHTS_APP = 'knights-of-new-order-app',

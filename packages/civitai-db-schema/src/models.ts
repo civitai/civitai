@@ -7799,6 +7799,20 @@ export interface CrucibleEntry {
   referenceDetail: JsonValue | null;
 }
 
+export interface CrucibleEntryRemoval {
+  id: number;
+  crucibleId: number;
+  entryId: number;
+  entrantId: number;
+  removerId: number;
+  role: string;
+  checkFlagged: boolean;
+  check: string | null;
+  reason: string | null;
+  refundedAmount: number;
+  createdAt: Date;
+}
+
 export interface Prize {
   id: number;
   userId: number;

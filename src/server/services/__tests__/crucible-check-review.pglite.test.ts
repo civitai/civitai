@@ -1,0 +1,315 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks';
+import { startPglitePrisma } from '~/__tests__/pglite-prisma';
+import type * as FliptClient from '~/server/flipt/client';
+import { MAX_UNSCORED_ATTEMPTS } from '~/server/services/crucible-theme-review-config';
+
+vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
+
+// Flipt and the notifications service are network services.
+const isFlipt = vi.fn();
+const readFliptBoolean = vi.fn();
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
+  isFlipt,
+  readFliptBoolean,
+}));
+// setup.ts stands in a stub client for every file; answer its createNotification here.
+const { notifications } = await import('~/server/notifications/client');
+const createNotification = vi.mocked(notifications.createNotification);
+
+const { getFlaggedEntries, getReviewQueueRemovals, handBackUnreviewedFlags, reviewFlaggedEntry } =
+  await import('~/server/services/crucible-check-review');
+const { startingImagePassedSql } = await import('~/server/services/crucible-entry-accepted');
+
+const PG = 1;
+const R = 4;
+const OWNER = 5; // a creator, not a moderator
+const OTHER_OWNER = 6;
+const MODERATOR = 3;
+const AT = '2026-12-08T00:00:00.000Z';
+
+const SCHEMA = `
+  CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
+  CREATE TYPE "CrucibleStatus" AS ENUM ('Pending', 'Active', 'Completed', 'Cancelled');
+  CREATE TYPE "CrucibleIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Blocked', 'Error');
+  CREATE TYPE "MediaType" AS ENUM ('image', 'video', 'audio');
+  CREATE TABLE "User" (id int PRIMARY KEY, username text);
+  CREATE TABLE "Post" (id int PRIMARY KEY, "userId" int NOT NULL DEFAULT 1, "publishedAt" timestamp(3), metadata jsonb);
+  CREATE TABLE "Image" (
+    id int PRIMARY KEY, "userId" int NOT NULL DEFAULT 1, url text NOT NULL DEFAULT 'u',
+    type "MediaType" NOT NULL DEFAULT 'image', width int, height int, "postId" int,
+    "nsfwLevel" int NOT NULL, ingestion "ImageIngestionStatus" NOT NULL DEFAULT 'Scanned',
+    "needsReview" text, "tosViolation" boolean NOT NULL DEFAULT false, "blockedFor" text,
+    minor boolean NOT NULL DEFAULT false, "acceptableMinor" boolean NOT NULL DEFAULT false,
+    poi boolean NOT NULL DEFAULT false, "modelRestricted" boolean NOT NULL DEFAULT false
+  );
+  CREATE TABLE "Crucible" (
+    id int PRIMARY KEY, "userId" int NOT NULL, name text NOT NULL DEFAULT 'c',
+    "nsfwLevel" int NOT NULL DEFAULT 7, status "CrucibleStatus" NOT NULL DEFAULT 'Active',
+    "endAt" timestamp(3), "startingImageMode" text, "entryFee" int NOT NULL DEFAULT 0,
+    "prizePool" int NOT NULL DEFAULT 0, ingestion "CrucibleIngestionStatus" NOT NULL DEFAULT 'Scanned',
+    "textNsfw" boolean NOT NULL DEFAULT false, "ownerRemovalCount" int NOT NULL DEFAULT 0,
+    "takenDownAt" timestamp(3)
+  );
+  CREATE TABLE "CrucibleEntry" (
+    id int PRIMARY KEY, "crucibleId" int NOT NULL REFERENCES "Crucible"(id), "userId" int NOT NULL,
+    "imageId" int, "buzzTransactionId" text, "referenceVerdict" text,
+    "referenceAttempts" int NOT NULL DEFAULT 0, "referenceDetail" jsonb, "referenceCheckedAt" timestamp(3),
+    score int NOT NULL DEFAULT 1500, "voteCount" int NOT NULL DEFAULT 0, position int,
+    "createdAt" timestamp(3) NOT NULL DEFAULT now()
+  );
+  CREATE TABLE "CrucibleEntryRemoval" (
+    id SERIAL PRIMARY KEY, "crucibleId" int NOT NULL, "entryId" int NOT NULL, "entrantId" int NOT NULL,
+    "removerId" int NOT NULL, role text NOT NULL, "checkFlagged" boolean NOT NULL DEFAULT false,
+    "check" text, reason text, "refundedAmount" int NOT NULL DEFAULT 0,
+    "createdAt" timestamp(3) NOT NULL DEFAULT now()
+  );
+`;
+
+const startingFlag = (verdict: string, matchedImageId: number | null = null) => ({
+  verdict,
+  mode: 'flag',
+  at: AT,
+  judges: [{ verdict, reason: 'does not edit S1', matchedImageId }],
+});
+const themeFlag = {
+  verdict: 'fail',
+  mode: 'flag',
+  at: AT,
+  theme: 'Hats',
+  score: 2,
+  summary: 'no hat',
+};
+
+let h: Awaited<ReturnType<typeof startPglitePrisma>>;
+
+async function seed() {
+  await h.pg.exec(`
+    TRUNCATE "CrucibleEntryRemoval", "CrucibleEntry", "Crucible", "Image", "Post", "User" CASCADE;
+    INSERT INTO "User" (id, username) VALUES (5, 'owner'), (6, 'other'), (3, 'mod'), (42, 'a'), (43, 'b'), (44, 'c');
+    INSERT INTO "Post" (id, "publishedAt") VALUES (1, now() - interval '1 day');
+    INSERT INTO "Image" (id, url, "postId", "nsfwLevel", "needsReview") VALUES
+      (101, 'pg-entry', 1, ${PG}, NULL), (102, 'r-entry', 1, ${R}, NULL),
+      (103, 'held-entry', 1, ${PG}, 'poi'), (201, 'starting', NULL, ${PG}, NULL);
+    INSERT INTO "Crucible" (id, "userId", "endAt", "ownerRemovalCount") VALUES
+      (7, ${OWNER}, now() + interval '1 day', 10), (8, ${OTHER_OWNER}, now() + interval '1 day', 0);
+  `);
+  const entry = (
+    id: number,
+    crucibleId: number,
+    userId: number,
+    imageId: number,
+    verdict: string | null,
+    attempts: number,
+    detail: object | null
+  ) => h.prisma.$executeRaw`
+    INSERT INTO "CrucibleEntry" (id, "crucibleId", "userId", "imageId", "referenceVerdict", "referenceAttempts", "referenceDetail")
+    VALUES (${id}, ${crucibleId}, ${userId}, ${imageId}, ${verdict}, ${attempts},
+      ${detail ? JSON.stringify(detail) : null}::jsonb)`;
+  await entry(11, 7, 42, 101, 'fail', 1, { reason: 'x', flag: startingFlag('fail', 201) });
+  await entry(12, 7, 43, 102, 'disputed', 1, { flag: startingFlag('disputed') });
+  await entry(13, 7, 44, 103, 'fail', 1, { flag: startingFlag('fail') });
+  await entry(14, 7, 42, 101, 'unscored', 1, { reason: 'retrying' });
+  await entry(15, 8, 42, 101, 'fail', 1, { flag: startingFlag('fail') });
+  // Stranded under enforce: out of tries with no verdict, flagged by both checks.
+  await entry(16, 7, 44, 101, null, MAX_UNSCORED_ATTEMPTS, {
+    flag: startingFlag('unscored'),
+    themeFlag,
+  });
+  await h.pg.exec(`UPDATE "Crucible" SET "startingImageMode" = 'enforce' WHERE id = 7`);
+}
+
+beforeAll(async () => {
+  h = await startPglitePrisma(SCHEMA);
+  const wire = (target: Record<string, any>, source: Record<string, any>, names: string[]) => {
+    for (const name of names)
+      target[name].mockImplementation((...args: unknown[]) => source[name](...args));
+  };
+  for (const db of [dbMock.dbRead, dbMock.dbWrite]) {
+    wire(db, h.prisma, ['$queryRaw', '$executeRaw', '$transaction']);
+    wire(db.crucible, h.prisma.crucible, ['findMany', 'findUnique']);
+    wire(db.crucibleEntry, h.prisma.crucibleEntry, ['findUnique']);
+    wire(db.image, h.prisma.image, ['findMany']);
+    wire(db.user, h.prisma.user, ['findMany']);
+    wire(db.crucibleEntryRemoval, h.prisma.crucibleEntryRemoval, ['findMany']);
+  }
+});
+
+afterAll(async () => {
+  await h?.stop();
+});
+
+beforeEach(async () => {
+  isFlipt.mockResolvedValue(true);
+  readFliptBoolean.mockResolvedValue(true);
+  createNotification.mockResolvedValue(undefined);
+  await seed();
+});
+
+const list = (userId: number, extra: Partial<Parameters<typeof getFlaggedEntries>[0]> = {}) =>
+  getFlaggedEntries({
+    limit: 50,
+    browsingLevel: PG,
+    userId,
+    isModerator: false,
+    isGreen: false,
+    ...extra,
+  });
+const rowsOf = (items: { entryId: number; check: string }[]) =>
+  items.map((item) => `${item.entryId}:${item.check}`);
+const detailOf = async (id: number) =>
+  (
+    await h.prisma.$queryRaw<{ detail: any }[]>`
+      SELECT "referenceDetail" AS detail FROM "CrucibleEntry" WHERE id = ${id}`
+  )[0]?.detail;
+const passed = async (id: number) =>
+  (
+    await h.prisma.$queryRaw<{ ok: boolean }[]>`
+      SELECT COALESCE(${startingImagePassedSql}, false) AS ok
+      FROM "CrucibleEntry" ce JOIN "Crucible" c ON c.id = ce."crucibleId" WHERE ce.id = ${id}`
+  )[0].ok;
+
+describe('getFlaggedEntries', () => {
+  it("lists each open flag of the owner's own crucibles, and leaves out held and unflagged entries", async () => {
+    const { items } = await list(OWNER);
+    // 13's image is held for review; 14 has no flag (still retrying); 15 is another owner's.
+    expect(rowsOf(items)).toEqual([
+      '11:starting-image',
+      '12:starting-image',
+      '16:starting-image',
+      '16:theme',
+    ]);
+    const first = items[0];
+    expect(first.judges).toEqual([{ verdict: 'fail', reason: 'does not edit S1' }]);
+    expect(first.startingImage).toMatchObject({ id: 201, url: 'starting', hidden: false });
+  });
+
+  it('returns an R entry hidden, with no URL, to an owner whose browsing level excludes R', async () => {
+    const hidden = (await list(OWNER)).items.find((item) => item.entryId === 12)!;
+    expect(hidden.image).toEqual({ id: 102, nsfwLevel: R, url: null, hidden: true });
+    // Control: with R enabled the same owner gets the URL.
+    const shown = (await list(OWNER, { browsingLevel: PG | R })).items.find(
+      (item) => item.entryId === 12
+    )!;
+    expect(shown.image).toEqual({ id: 102, nsfwLevel: R, url: 'r-entry', hidden: false });
+  });
+
+  it('lists nothing for a crucible whose queue is off', async () => {
+    isFlipt.mockImplementation(async (_flag: string, entityId: string) => entityId !== '7');
+    expect((await list(OWNER)).items).toEqual([]);
+    // Every check is asked with the crucible id as the entity.
+    expect(isFlipt).toHaveBeenCalledWith('crucible-check-review-queue', '7');
+  });
+
+  it("refuses anyone but the owner or a moderator, and every crucible's list to non-moderators", async () => {
+    await expect(list(OTHER_OWNER, { crucibleId: 7 })).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    await expect(list(OWNER, { scope: 'all' })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    const all = await list(MODERATOR, { scope: 'all', isModerator: true });
+    expect(rowsOf(all.items)).toContain('15:starting-image');
+  });
+});
+
+describe('reviewFlaggedEntry', () => {
+  const review = (
+    entryId: number,
+    decision: 'keep' | 'remove',
+    userId = OWNER,
+    check: 'starting-image' | 'theme' = 'starting-image',
+    isModerator = false
+  ) => reviewFlaggedEntry({ entryId, check, decision, userId, isModerator });
+
+  it('refuses a non-owner, non-moderator', async () => {
+    await expect(review(11, 'keep', OTHER_OWNER)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
+  it('refuses an entry no check flagged, for the owner and a moderator alike', async () => {
+    await expect(review(14, 'remove')).rejects.toThrow("didn't flag this entry");
+    await expect(review(14, 'remove', MODERATOR, 'starting-image', true)).rejects.toThrow(
+      "didn't flag this entry"
+    );
+  });
+
+  it('lets exactly one of two concurrent decisions win', async () => {
+    const results = await Promise.allSettled([review(11, 'keep'), review(11, 'keep')]);
+    expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect((await detailOf(11)).flag.review).toMatchObject({ decision: 'keep', by: OWNER });
+  });
+
+  it('a theme Keep leaves a stranded enforce entry unaccepted and its other flag listed; a starting-image Keep accepts it', async () => {
+    expect(await passed(16)).toBe(false);
+    await review(16, 'keep', OWNER, 'theme');
+    expect(await passed(16)).toBe(false);
+    expect(rowsOf((await list(OWNER)).items)).toContain('16:starting-image');
+    await review(16, 'keep');
+    expect(await passed(16)).toBe(true);
+  });
+
+  it('an owner at the removal cap removes a flagged entry without using a slot, logged for moderators', async () => {
+    const imageBefore = await h.prisma.$queryRaw`SELECT * FROM "Image" WHERE id = 102`;
+    await review(12, 'remove');
+    const [crucible] = await h.prisma.$queryRaw<{ ownerRemovalCount: number }[]>`
+      SELECT "ownerRemovalCount" FROM "Crucible" WHERE id = 7`;
+    expect(crucible.ownerRemovalCount).toBe(10);
+    expect(await detailOf(12)).toBeUndefined();
+    expect(await getReviewQueueRemovals(7)).toEqual([
+      expect.objectContaining({
+        entryId: 12,
+        entrantId: 43,
+        removerId: OWNER,
+        role: 'owner',
+        checkFlagged: true,
+        check: 'starting-image',
+        removerUsername: 'owner',
+      }),
+    ]);
+    // The decision touches only the entry: the image row is as it was.
+    expect(await h.prisma.$queryRaw`SELECT * FROM "Image" WHERE id = 102`).toEqual(imageBefore);
+    expect(createNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 43,
+        type: 'crucible-entry-removed',
+        details: expect.objectContaining({ removedBy: 'owner' }),
+      })
+    );
+  });
+});
+
+describe('handBackUnreviewedFlags', () => {
+  const report = vi.fn();
+  beforeEach(() => report.mockReset().mockResolvedValue(undefined));
+
+  it('reports nothing while the flag cannot be read', async () => {
+    readFliptBoolean.mockResolvedValue(null);
+    expect(await handBackUnreviewedFlags('starting-image', report)).toBe(0);
+    expect(report).not.toHaveBeenCalled();
+    expect((await detailOf(11)).flag.review).toBeUndefined();
+  });
+
+  it('reports the open flags of a crucible whose queue is off, once, and turning it back on does not list them', async () => {
+    readFliptBoolean.mockImplementation(
+      async (_flag: string, entityId: string) => entityId !== '7'
+    );
+    await handBackUnreviewedFlags('starting-image', report);
+    expect(report.mock.calls.map(([row]) => row.entryId)).toEqual([11, 12, 13, 16]);
+    expect((await detailOf(11)).flag.review).toMatchObject({ decision: 'reported' });
+    expect((await detailOf(15)).flag.review).toBeUndefined();
+    await handBackUnreviewedFlags('starting-image', report);
+    expect(report).toHaveBeenCalledTimes(4);
+    expect(rowsOf((await list(OWNER)).items)).toEqual(['16:theme']);
+  });
+
+  it('puts a flag back in the queue when its report fails', async () => {
+    readFliptBoolean.mockResolvedValue(false);
+    let calls = 0;
+    const failing = async () => {
+      calls++;
+      throw new Error('reports down');
+    };
+    expect(await handBackUnreviewedFlags('starting-image', failing)).toBe(0);
+    expect(calls).toBe(5);
+    expect((await detailOf(11)).flag.review).toBeUndefined();
+  });
+});
