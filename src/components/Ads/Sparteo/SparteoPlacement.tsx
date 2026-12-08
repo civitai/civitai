@@ -10,6 +10,7 @@ import {
   STICKY_FOOTER_SIZES,
 } from '~/components/Ads/AdUnit';
 import { AdUnitRenderable } from '~/components/Ads/AdUnitRenderable';
+import { useIsFrontLayer } from '~/components/Dialog/dialogId';
 
 // Sparteo targets these class names on its side: renaming one stops ads filling there, with no error.
 export const SPARTEO_PLACEMENTS = {
@@ -38,15 +39,19 @@ export function SparteoPlacement({
   ...props
 }: SparteoPlacementProps & { placement: SparteoPlacementName }) {
   const { className: placementClassName, ...sizes } = SPARTEO_PLACEMENTS[placement];
+  // Sparteo rescans the whole page on each `_vars` push, so a covered placement must leave the DOM,
+  // not just hide: the key remounts it as a classless box that keeps the height.
+  const front = useIsFrontLayer();
   return (
     <AdUnitRenderable>
       <AdFrame
+        key={front ? 'placement' : 'spacer'}
         {...sizes}
         {...props}
         // The placement class stays off the support-us fallback, so the tag never fills it.
         adClassName={clsx(
-          'civ-p rounded-md bg-[var(--civ-p-bg,theme(colors.gray.1))] dark:bg-[var(--civ-p-bg,theme(colors.dark.6))]',
-          placementClassName
+          'rounded-md bg-[var(--civ-p-bg,theme(colors.gray.1))] dark:bg-[var(--civ-p-bg,theme(colors.dark.6))]',
+          front && ['civ-p', placementClassName]
         )}
         className={className}
         style={background ? ({ '--civ-p-bg': background } as CSSProperties) : undefined}

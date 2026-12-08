@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react';
 import type { Dialog } from '~/components/Dialog/dialogStore';
+import { selectTopDialogId, useDialogStore } from '~/components/Dialog/dialogStore';
 
 /**
  * The store id of the dialog a component is rendered in (`undefined` outside one).
@@ -10,3 +11,9 @@ import type { Dialog } from '~/components/Dialog/dialogStore';
  */
 export const DialogIdContext = createContext<Dialog['id'] | undefined>(undefined);
 export const useDialogId = () => useContext(DialogIdContext);
+
+/** True when nothing covers the caller's layer: its dialog is on top, or (outside a dialog) none is open. */
+export function useIsFrontLayer() {
+  const id = useDialogId();
+  return useDialogStore((store) => selectTopDialogId(store) === id);
+}

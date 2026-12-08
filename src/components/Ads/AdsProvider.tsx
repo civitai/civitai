@@ -7,6 +7,7 @@ import React, { createContext, useContext, useEffect, useRef, useState } from 'r
 import { create } from 'zustand';
 import { isUsingNextRouter } from '~/components/BrowserRouter/BrowserRouterProvider';
 import { useThirdPartyConsent } from '~/components/Consent/consent.context';
+import { selectTopDialogId, useDialogStore } from '~/components/Dialog/dialogStore';
 import { detectPrivacyUi } from '~/components/Consent/privacy-ui';
 import { env } from '~/env/client';
 import { outwardTrafficAllowed } from '~/env/local-origin';
@@ -310,16 +311,22 @@ function useSparteoPageVars(enabled: boolean, pageType: string, noAdPage: boolea
     return () => removeEventListener('locationchange', onLocationChange);
   }, [enabled, router.asPath]);
 
+  // Sparteo rescans on every push, so a layer change pushes too. One frame later, so a URL change and
+  // the dialog it opens push once, after the page's placements have left the DOM.
+  const frontLayer = useDialogStore(selectTopDialogId);
   useEffect(() => {
     if (!enabled || !location) return;
-    window._hbdbrk = window._hbdbrk || [];
-    window._hbdbrk.push([
-      '_vars',
-      {
-        page_type: location.imageModal ? IMAGE_MODAL_PAGE_TYPE : pageTypeRef.current,
-        // Sparteo's docs set `no_ad` only to true; other pages leave it out.
-        ...(noAdPage && { no_ad: true }),
-      },
-    ]);
-  }, [enabled, location, noAdPage]);
+    const frame = requestAnimationFrame(() => {
+      window._hbdbrk = window._hbdbrk || [];
+      window._hbdbrk.push([
+        '_vars',
+        {
+          page_type: location.imageModal ? IMAGE_MODAL_PAGE_TYPE : pageTypeRef.current,
+          // Sparteo's docs set `no_ad` only to true; other pages leave it out.
+          ...(noAdPage && { no_ad: true }),
+        },
+      ]);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [enabled, location, noAdPage, frontLayer]);
 }
