@@ -1,6 +1,6 @@
 ---
 name: mod-actions
-description: "Comprehensive moderation toolkit: user actions (ban/mute/DM), strike system, image moderation, report handling, generation moderation, content/training moderation, NCMEC/CSAM reporting, Creator Shop purchase refunds, and moderator blocklists (profanity, benign words, email domains). All via the Civitai API."
+description: "Comprehensive moderation toolkit: user actions (ban/mute/DM), strike system, image moderation, report handling, generation moderation, content/training moderation, NCMEC/CSAM reporting, Creator Shop purchase refunds, moderator blocklists (profanity, benign words, email domains), and the /models landing hero (spotlight). All via the Civitai API."
 ---
 
 # Moderator Actions
@@ -43,6 +43,7 @@ cp .claude/skills/mod-actions/.env.example .claude/skills/mod-actions/.env
 | `csam.mjs` | NCMEC/CSAM reporting | reports, stats, image-resources, create-report |
 | `shop.mjs` | Creator Shop | refund |
 | `blocklists.mjs` | Moderator blocklists | list, add, remove |
+| `spotlight.mjs` | /models landing hero | list, create, update, disable, delete |
 
 ---
 
@@ -355,9 +356,41 @@ prints it: profanity entries can carry `|` word-boundary marks.
 
 ---
 
+## spotlight.mjs — /models Landing Hero
+
+```bash
+node .claude/skills/mod-actions/spotlight.mjs list
+node .claude/skills/mod-actions/spotlight.mjs create --title <text> --model <id> --cover <imageId> [--version <id>] [--article <id>] [--hook <text>] [--launch] [--writable]
+node .claude/skills/mod-actions/spotlight.mjs update <id> [--title ...] [--cover <imageId>] ... [--writable]
+node .claude/skills/mod-actions/spotlight.mjs disable <id> [--writable]
+node .claude/skills/mod-actions/spotlight.mjs delete <id> [--writable]
+```
+
+| Command | R/W | Description |
+|---------|-----|-------------|
+| `list` | READ | Every row in order, live or not, with why a live row is skipped right now (`/api/mod/landing-spotlight/list`) |
+| `create` | WRITE | Add a row first in order, disabled (`landing-spotlight/create`) |
+| `update <id>` | WRITE | Change a row; any change disables it (`landing-spotlight/update`) |
+| `disable <id>` | WRITE | Take a row out of the hero (`landing-spotlight/disable`) |
+| `delete <id>` | WRITE | Delete a disabled row (`landing-spotlight/delete`) |
+
+Dry run unless `--writable`. The hero shows the first 7 enabled rows that pass its checks. The model
+must be published, public (not private, unlisted or marked mature) and owned by the Civitai official
+account; the cover must be that account's published PG image on the model, or one featured in its
+civitai.com showcase. An article must be published, scanned and SFW. Title ≤ 80 and hook ≤ 160
+characters, plain text.
+
+An agent prepares rows; a person puts them live. Enabling, reordering and deleting a live row are
+need a moderator's signed-in session (the moderator app screen is not built yet): those routes refuse
+every API key and token. To take something down fast, `disable` it; signed-out pages can keep showing
+it for a few minutes (edge copy 180 s plus 30 s stale, then up to 60 s in a browser). The `models-landing`
+Flipt flag hides the whole hero.
+
+---
+
 ## Global Options
 
-All scripts except `shop.mjs` and `blocklists.mjs` (dry run by default; `--writable` writes) support:
+All scripts except `shop.mjs`, `blocklists.mjs` and `spotlight.mjs` (dry run by default; `--writable` writes) support:
 
 | Flag | Description |
 |------|-------------|

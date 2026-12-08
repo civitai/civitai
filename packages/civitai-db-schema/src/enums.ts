@@ -1528,3 +1528,11 @@ export const PrizeSourceType = {
 } as const;
 
 export type PrizeSourceType = (typeof PrizeSourceType)[keyof typeof PrizeSourceType];
+
+export const LandingSpotlightSurface = {
+  Models: 'Models',
+  Music: 'Music',
+} as const;
+
+export type LandingSpotlightSurface =
+  (typeof LandingSpotlightSurface)[keyof typeof LandingSpotlightSurface];

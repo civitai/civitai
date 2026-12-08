@@ -6,8 +6,10 @@ import { ModelCardContextProvider, useModelSaleBadges } from '~/components/Cards
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
 import { ModelContextMenuProvider } from '~/components/Model/Actions/ModelCardContextMenu';
 import { LandingShelf, LandingShelfSkeleton } from '~/components/Model/Landing/LandingShelf';
+import { LandingSpotlight } from '~/components/Model/Landing/LandingSpotlight';
 import type { UseQueryModelReturn } from '~/components/Model/model.utils';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useIsClient } from '~/providers/IsClientProvider';
 import {
   clearRecentModels,
@@ -23,6 +25,7 @@ const iconProps = { size: 22, stroke: 2, className: 'max-sm:size-[18px]' };
 /** For you waits for `feedLoaded`, so it never competes with the feed's first page. */
 export function ModelsLanding({ feedLoaded }: { feedLoaded: boolean }) {
   const browsingLevel = useBrowsingLevelDebounced();
+  const features = useFeatureFlags();
   const currentUser = useCurrentUser();
   const isClient = useIsClient();
   const storedIds = useRecentModelsStore((state) => state.ids);
@@ -51,6 +54,11 @@ export function ModelsLanding({ feedLoaded }: { feedLoaded: boolean }) {
   return (
     <ModelCardContextProvider salesByModelId={salesByModelId} hasSaleProvider>
       <div className="flex flex-col gap-11 max-sm:gap-8">
+        {/* No skeleton: the hero is often empty, and a placeholder that collapses shifts the page. */}
+        <LandingSpotlight
+          items={landing.data?.spotlight ?? []}
+          canGenerate={features.imageGeneration}
+        />
         {landing.isLoading ? (
           <LandingShelfSkeleton icon={<IconFlame {...iconProps} />} title="Hot" />
         ) : hot.length ? (
