@@ -560,9 +560,32 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
           entryFee: 10,
           buzzType: 'yellow',
         } as never);
-        // The Buzz service is reached over HTTP; every call to it fails here.
+        // The Buzz service is reached over HTTP. Every charge fails here; a ledger read finds
+        // nothing, unless the case settles the legs (a concurrent save paying them) or fails reads.
+        ledger = { settledByConcurrentSave: false, readsFailAfterCharge: false, charged: false };
         vi.stubGlobal('fetch', buzzFetch);
-        buzzFetch.mockRejectedValue(new Error('buzz unavailable'));
+        buzzFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+          const isRead = (init?.method ?? 'GET').toUpperCase() === 'GET';
+          if (isRead && String(url).includes('/transactions/')) {
+            if (ledger.charged && ledger.readsFailAfterCharge) throw new Error('buzz unavailable');
+            return ledger.charged && ledger.settledByConcurrentSave
+              ? new Response(
+                  JSON.stringify({
+                    date: '2026-12-08T00:00:00Z',
+                    type: 'Purchase',
+                    fromAccountId: MOD,
+                    toAccountId: 0,
+                    fromAccountType: 'yellow',
+                    toAccountType: 'yellow',
+                    amount: 10,
+                  }),
+                  { status: 200 }
+                )
+              : new Response(null, { status: 404 });
+          }
+          ledger.charged = true;
+          throw new Error('buzz unavailable');
+        });
         mockDbWrite.collectionItem.deleteMany.mockImplementation((async ({
           where,
         }: {
@@ -578,6 +601,7 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
       afterEach(() => {
         vi.unstubAllGlobals();
       });
+      let ledger = { settledByConcurrentSave: false, readsFailAfterCharge: false, charged: false };
       const contestSave = () =>
         save({
           imageId: TARGET,
@@ -609,6 +633,18 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
         };
         await expect(contestSave()).rejects.not.toMatchObject({ code: 'FORBIDDEN' });
         expect(buzzFetch).toHaveBeenCalled();
+        expect(await entries()).toHaveLength(1);
+      });
+
+      it('keeps its own entry when a concurrent save of the image paid the fee as its charge failed', async () => {
+        ledger.settledByConcurrentSave = true;
+        await expect(contestSave()).resolves.toBe('added');
+        expect(await entries()).toHaveLength(1);
+      });
+
+      it('keeps its entry and fails when the ledger cannot be read after the charge failed', async () => {
+        ledger.readsFailAfterCharge = true;
+        await expect(contestSave()).rejects.toThrow('buzz unavailable');
         expect(await entries()).toHaveLength(1);
       });
     });
