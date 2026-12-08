@@ -8,16 +8,8 @@ import { logToAxiom, safeError } from '~/server/logging/client';
 import { fetchTimeoutSignal } from '~/server/utils/fetch-timeout';
 
 /**
- * Best-effort copies of metric writes into the secondary metrics ClickHouse.
- *
- * Some writes the app makes to the primary ClickHouse (the reaction repair's compensating events,
- * the reaction-abuse exclusion list) otherwise reach the secondary store only through a later
- * catch-up job. With the `metrics-secondary-dual-write` flag on and the writer login configured
- * (`~/server/clickhouse/metrics-writer-client`), the caller repeats the same rows there right after
- * its primary write lands.
- *
- * The primary write stays the source of truth: a secondary write that fails or hangs is logged and
- * dropped, never thrown, and the catch-up job still repairs it later.
+ * Best-effort copies of metric writes into the secondary metrics ClickHouse; the primary write
+ * stays the source of truth.
  */
 
 /** The writer client plus the database its tables live in (its login has no default database). */

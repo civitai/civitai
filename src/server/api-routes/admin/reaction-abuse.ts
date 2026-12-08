@@ -89,15 +89,10 @@ type ExcludedUserRow = { userId: number; reason: string; active: 0 | 1 };
  * Writes `rows` to `metricExcludedUsers` and returns the rows as written. Throws only if the
  * primary insert does.
  *
- * Dual write off (`~/server/services/metrics-secondary-dual-write`): one primary insert with no
- * `updatedAt`, so the column DEFAULT now() stamps it, as before.
- *
- * Dual write on: ONE `updatedAt` is stamped on every row, then the same rows go to the primary and,
- * once that has landed, best-effort to the secondary store. The two copies must be identical: the
- * secondary's copy is kept in sync by comparing (userId, reason, active, updatedAt), so two
- * server-side now() values a second apart would never converge. Unix seconds rather than a
- * formatted string, because ClickHouse reads a DateTime string in the server's own time zone and a
- * number as an absolute instant.
+ * With dual write on, one `updatedAt` is stamped on every row so the primary and secondary copies
+ * are identical: the secondary is synced by comparing (userId, reason, active, updatedAt), so two
+ * server-side now() values would never converge. Epoch seconds, not a string: ClickHouse reads a
+ * DateTime string in the server's own time zone.
  */
 async function writeExcludedUsers(
   primary: Pick<CustomClickHouseClient, 'insert'>,

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import type * as FliptClient from '~/server/flipt/client';
 
 // The dual-write gate and the bounded secondary insert, with only process boundaries mocked.
 
@@ -12,11 +13,10 @@ vi.mock('~/server/clickhouse/metrics-writer-client', () => ({
   clickhouseMetricsWriter: { insert: secondaryInsert },
   clickhouseMetricsWriterDatabase: 'test_db_7',
 }));
-vi.mock('~/server/flipt/client', () => ({
-  FLIPT_FEATURE_FLAGS: {
-    METRICS_SECONDARY_DUAL_WRITE: 'metrics-secondary-dual-write',
-    OUTBOUND_FETCH_TIMEOUTS_OFF: 'outbound-fetch-timeouts-off',
-  },
+// The real FLIPT_FEATURE_FLAGS, so the literal flag key asserted below is checked against the enum
+// the gate actually reads.
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
   isFlipt,
   // The outbound-timeout off switch reads unset, so the real fetchTimeoutSignal keeps its deadline.
   isFliptSync: () => null,

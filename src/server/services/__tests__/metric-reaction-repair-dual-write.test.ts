@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import type * as FliptClient from '~/server/flipt/client';
 
 // The reaction repair's copy of its compensating events into the secondary metrics store. Only
 // process boundaries are mocked (Postgres, both ClickHouse clients, Flipt); the repair's own diff
@@ -32,11 +33,9 @@ vi.mock('~/server/clickhouse/metrics-writer-client', () => ({
     return dual.writerConfigured ? 'test_db_7' : undefined;
   },
 }));
-vi.mock('~/server/flipt/client', () => ({
-  FLIPT_FEATURE_FLAGS: {
-    METRIC_REACTION_REPAIR: 'metric-reaction-repair',
-    METRICS_SECONDARY_DUAL_WRITE: 'metrics-secondary-dual-write',
-  },
+// The real FLIPT_FEATURE_FLAGS: the literal keys below must match the enum the code reads.
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
   // The repair itself is armed in every case here; only the dual-write flag varies.
   isFlipt: vi.fn(async (flag: string) =>
     flag === 'metric-reaction-repair'
