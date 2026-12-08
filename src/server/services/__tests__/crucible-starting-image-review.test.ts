@@ -332,12 +332,16 @@ describe('runCrucibleStartingImageReview', () => {
 
   it("an owner's 'entries need a look' and 'no usable starting images' both deliver", async () => {
     flags(true);
+    const dayBefore = new Date().toISOString().slice(0, 10);
     setUp({ mode: 'flag' });
     await runCrucibleStartingImageReview({ check: answer(MISS), report: vi.fn() });
     setUp({ mode: 'flag', starting: [image(9, { tosViolation: true })] });
     await runCrucibleStartingImageReview({ check: answer(MISS), report: vi.fn() });
-    const today = new Date().toISOString().slice(0, 10);
-    expect(noticeKeys()).toEqual([`crucible-flagged:7:${today}`, 'crucible-no-usable:7']);
+    const dayAfter = new Date().toISOString().slice(0, 10);
+    // A run across UTC midnight may use either day.
+    expect(
+      [dayBefore, dayAfter].map((day) => [`crucible-flagged:7:${day}`, 'crucible-no-usable:7'])
+    ).toContainEqual(noticeKeys());
   });
 
   it('only records a miss in shadow mode', async () => {

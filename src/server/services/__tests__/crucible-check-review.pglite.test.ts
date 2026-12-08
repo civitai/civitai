@@ -289,8 +289,8 @@ describe('reviewFlaggedEntry', () => {
   });
 });
 
-// An owner's decision changes the entry only: not the image, nor a user's report on it (#12018
-// retires #11830's moderator decision on R+ fails on this condition).
+// An owner's decision changes the entry only: not the image, nor a user's report on it. Owners may
+// decide R+ starting-image fails (no longer moderators, as #11830 had it) only while this holds.
 describe('an owner decision on a flagged R entry', () => {
   const ENTRY_TABLES = /^db(Read|Write)\.(crucible|crucibleEntry|crucibleEntryRemoval|user)\./;
   const moderationState = async () => ({

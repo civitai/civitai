@@ -475,7 +475,7 @@ export const getFlaggedCrucibleEntriesHandler = async ({
     isModerator,
     isGreen: !!ctx.features?.isGreen,
   });
-  // Not gated on the queue flag: the log outlives the queue being on.
+  // Not gated on the queue flag: moderators still need the log after the queue is turned off.
   const removals =
     isModerator && input.crucibleId ? await getReviewQueueRemovals(input.crucibleId) : undefined;
   return { ...result, removals };

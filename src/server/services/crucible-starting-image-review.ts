@@ -348,7 +348,7 @@ export type StartingImageReviewResult = Record<
   number
 > & { paused?: true };
 
-/** A disputed entry is never removed: outside shadow it is flagged (to the owner's review queue when that is on, else to a moderator) and stays in meanwhile. */
+/** A disputed entry is never removed: outside shadow it is reported, and stays in meanwhile. */
 export function startingImageActions(
   mode: CrucibleStartingImageMode,
   verdict: EntryVerdict['verdict'],
