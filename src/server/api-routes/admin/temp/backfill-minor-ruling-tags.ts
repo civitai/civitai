@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { countBy, groupBy } from 'lodash-es';
+import { chunk, countBy, groupBy } from 'lodash-es';
 import * as z from 'zod';
 import {
   liveMinorTagOnClearedImageSql,
@@ -48,8 +48,8 @@ export default WebhookEndpoint(async (req, res) => {
     params,
     runContext: res,
     rangeFetcher: async () => {
-      // The ruling filter stays in the batches: no index covers activity, so it here would scan
-      // all of ModActivity, and (entityType, entityId) answers MIN/MAX alone.
+      // Unfiltered by ruling: no index covers activity, so filtering here would scan all of
+      // ModActivity; (entityType, entityId) answers MIN/MAX alone.
       const [range] = await dbWrite.$queryRaw<{ start: number | null; end: number | null }[]>`
         SELECT MIN(ma."entityId") AS start, MAX(ma."entityId") AS end
         FROM "ModActivity" ma
@@ -86,13 +86,15 @@ export default WebhookEndpoint(async (req, res) => {
       const batch = rows.slice(0, Math.max(room, 0));
       targets.push(...batch);
       if (params.dryRun) return;
+      // Chunked: the audit insert binds four parameters per image, and Postgres allows 65535.
       for (const [moderatorId, images] of Object.entries(groupBy(batch, 'moderatorId')))
-        await disableMinorTagsAfterRuling({
-          imageIds: images.map((image) => image.id),
-          moderatorId: constants.system.user.id,
-          rulingModeratorId: Number(moderatorId),
-          kind: 'backfill',
-        });
+        for (const imageChunk of chunk(images, 1000))
+          await disableMinorTagsAfterRuling({
+            imageIds: imageChunk.map((image) => image.id),
+            moderatorId: constants.system.user.id,
+            rulingModeratorId: Number(moderatorId),
+            kind: 'backfill',
+          });
     },
   });
 

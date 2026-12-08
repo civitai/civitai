@@ -5,8 +5,9 @@ import { REDIS_KEYS } from '@civitai/redis';
 import type { TagSource } from '@civitai/db-schema/enums';
 import { NsfwLevel } from '@civitai/shared';
 import {
-  liveMinorTagOnClearedImageSql,
   MINOR_TAGS_DISABLED_ACTIVITY,
+  minorTagsDisabledActivityRows,
+  minorTagsToDisableSql,
   type MinorTagsDisabledKind,
 } from '@civitai/shared/minor-review-activity';
 import { notWithheldImage } from './withheld-write';
@@ -94,9 +95,9 @@ export async function upsertTagsOnImageNew(
 }
 
 /**
- * A moderator ruled these images do not show a minor: disable their live minor-related tags, so a
- * tag nobody can see in the tag list stops hiding the image. The main app's
- * `disableMinorTagsAfterRuling` is the same rule.
+ * A moderator ruled these images do not show a minor: disable their live minor-related tags
+ * (`minorTagsToDisableSql`), with an undo row per image (`minorTagsDisabledActivityRows`). The main
+ * app's `disableMinorTagsAfterRuling` is the same rule on its own DB client.
  */
 export async function disableMinorTagsAfterRuling({
   imageIds,
@@ -108,17 +109,10 @@ export async function disableMinorTagsAfterRuling({
   kind: MinorTagsDisabledKind;
 }): Promise<{ imageId: number; tagId: number }[]> {
   if (!imageIds.length) return [];
-  const { rows } = await sql<{ imageId: number; tagId: number; attributes: number }>`
-    SELECT t."imageId", t."tagId", n.attributes
-    FROM "TagsOnImageDetails" t
-    JOIN "TagsOnImageNew" n ON n."imageId" = t."imageId" AND n."tagId" = t."tagId"
-    JOIN "Image" i ON i.id = t."imageId"
-    WHERE t."imageId" = ANY(${imageIds}::int[])
-      AND ${sql.raw(liveMinorTagOnClearedImageSql('t', 'i'))}
-      AND ${notWithheldImage('t."imageId"', false)}
-  `.execute(dbWrite);
+  const { rows } = await sql<{ imageId: number; tagId: number; attributes: number }>`${sql.raw(
+    minorTagsToDisableSql(imageIds)
+  )}`.execute(dbWrite);
   if (!rows.length) return rows;
-  // Without the grant: an image withheld from moderators keeps its tags, whoever ruled.
   await upsertTagsOnImageNew(
     rows.map(({ imageId, tagId }) => ({
       imageId,
@@ -129,20 +123,13 @@ export async function disableMinorTagsAfterRuling({
     })),
     { withheldFor: { csamReview: false } }
   );
-  const byImage = new Map<number, { tagId: number; attributes: number }[]>();
-  for (const { imageId, tagId, attributes } of rows)
-    byImage.set(imageId, [...(byImage.get(imageId) ?? []), { tagId, attributes }]);
+  const activity = minorTagsDisabledActivityRows(rows, { moderatorId, kind });
   await sql`
     INSERT INTO "ModActivity" ("userId", "entityType", "entityId", activity, details, "createdAt")
     VALUES ${sql.join(
-      [...byImage].map(
-        ([imageId, tags]) =>
-          sql`(${moderatorId}, 'image', ${imageId}, ${MINOR_TAGS_DISABLED_ACTIVITY}, ${JSON.stringify(
-            {
-              kind,
-              tags,
-            }
-          )}::jsonb, clock_timestamp())`
+      activity.map(
+        (row) =>
+          sql`(${row.userId}, 'image', ${row.entityId}, ${MINOR_TAGS_DISABLED_ACTIVITY}, ${row.details}::jsonb, clock_timestamp())`
       )
     )}
   `.execute(dbWrite);

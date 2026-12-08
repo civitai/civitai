@@ -141,11 +141,10 @@ export function resolveStrictestAddons(
 // content carrying the tag. The redis key `system:blocked-browsing-tags` overrides this
 // when present; ops manage the live list there without a deploy.
 //
-// Deliberately NOT a mirror of the addon `excludedTagIds` below: loli/shota/teenager are
-// listed here but excluded from no addon, so their tag pages 404 while their content
-// stays subject to the normal browsing-level rules. Hiding the content was WD14's call to
-// make and it isn't good enough at it — 459,896 `loli` tags at ~59% average confidence,
-// unreviewed. Don't "re-sync" the two lists.
+// Built from the shared tag lists, but not the addons' `excludedTagIds` below: the
+// minor-related tags outside `childBrowsingTagIds` are excluded from no addon, so their tag
+// pages 404 while their content follows the normal browsing-level rules. Don't add them to
+// the addons.
 export const BLOCKED_BROWSING_TAG_IDS: number[] = [...peopleBrowsingTagIds, ...minorRelatedTagIds];
 
 export const DEFAULT_BROWSING_SETTINGS_ADDONS: BrowsingSettingsAddon[] = [

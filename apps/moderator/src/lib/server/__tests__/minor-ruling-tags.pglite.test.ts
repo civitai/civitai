@@ -12,9 +12,8 @@ import {
   WITHHELD_TABLES_SQL,
 } from '../../../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 
-// Policy (Justin, 2026-12-08): a moderator's ruling that an image does not show a minor also removes
-// its minor-related tags; the moderator should not have to clear the flag and then the tags. The
-// tags are disabled, not deleted. A ruling that keeps the flag leaves them.
+// Policy: a moderator's ruling that an image does not show a minor also disables its minor-related
+// tags (disabled, not deleted). A ruling that keeps the flag leaves them.
 
 vi.setConfig({ hookTimeout: 60_000 });
 
@@ -117,7 +116,7 @@ const seed = async ({
     INSERT INTO "Tag" (id, name) VALUES (${MINOR_TAG}, 'minor-related'), (${OTHER_TAG}, 'other');
     INSERT INTO "Image" (id, url, "needsReview", minor, "nsfwLevel", "acceptableMinor")
     VALUES (${IMAGE}, 'key-100', 'minor', ${minor}, ${nsfwLevel}, ${acceptableMinor});
-    SELECT upsert_tag_on_image(${IMAGE}, ${MINOR_TAG}, 'WD14'::"TagSource", 20, true, false, false);
+    SELECT upsert_tag_on_image(${IMAGE}, ${MINOR_TAG}, 'WD14'::"TagSource", 90, true, false, false);
     SELECT upsert_tag_on_image(${IMAGE}, ${OTHER_TAG}, 'WD14'::"TagSource", 90, true, false, false);
   `);
 };

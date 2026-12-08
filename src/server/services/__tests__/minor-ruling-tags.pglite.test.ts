@@ -9,9 +9,8 @@ import { IMAGE_WRITE_TABLES_SQL, withholdImageSql } from '~/__tests__/pglite-ima
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 
-// Policy (Justin, 2026-12-08): a moderator's ruling that an image does not show a minor also removes
-// its minor-related tags; the moderator should not have to clear the flag and then the tags. The
-// tags are disabled, not deleted. A ruling that keeps the flag leaves them.
+// Policy: a moderator's ruling that an image does not show a minor also disables its minor-related
+// tags (disabled, not deleted). A ruling that keeps the flag leaves them.
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -79,7 +78,9 @@ beforeAll(async () => {
   const passes =
     /UPDATE "Image"|FROM "TagsOnImageDetails" t|SELECT id FROM "Image"|FROM "ModActivity" ma/;
   dbMock.dbWrite.$queryRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>
-    passes.test(s.join('')) ? raw.queryRaw(s, ...v) : Promise.resolve([])) as never);
+    passes.test(s.join('') + v.map((x) => (x as { sql?: string })?.sql ?? '').join(''))
+      ? raw.queryRaw(s, ...v)
+      : Promise.resolve([])) as never);
   dbMock.dbWrite.$executeRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>
     /INSERT INTO "ModActivity"/.test(s.join(''))
       ? raw.executeRaw(s, ...v)
@@ -93,7 +94,7 @@ const seed = async (cols: { minor: boolean; nsfwLevel?: number; needsReview?: st
     VALUES (${IMAGE}, 'a', ${cols.minor}, ${cols.nsfwLevel ?? 4}, ${
     cols.needsReview ? `'${cols.needsReview}'` : 'NULL'
   });
-    SELECT upsert_tag_on_image(${IMAGE}, ${MINOR_TAG}, 'WD14'::"TagSource", 20, true, false, false);
+    SELECT upsert_tag_on_image(${IMAGE}, ${MINOR_TAG}, 'WD14'::"TagSource", 90, true, false, false);
     SELECT upsert_tag_on_image(${IMAGE}, ${OTHER_TAG}, 'WD14'::"TagSource", 90, true, false, false);
   `);
 };
@@ -175,7 +176,7 @@ describe('a moderator flag write (update-image-flag, the image menu toggle)', ()
   it('a failed tag disable does not fail the flag write', async () => {
     const query = dbMock.dbWrite.$queryRaw.getMockImplementation();
     dbMock.dbWrite.$queryRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>
-      /JOIN "TagsOnImageNew" n/.test(s.join(''))
+      v.some((x) => /JOIN "TagsOnImageNew" n/.test((x as { sql?: string })?.sql ?? ''))
         ? Promise.reject(new Error('tag read failed'))
         : query!(s, ...v)) as never);
     try {
@@ -264,7 +265,7 @@ describe('the backfill of images ruled not a minor before the ruling disabled th
         .map(
           (id) => `
         INSERT INTO "Image" (id, url, minor, "nsfwLevel") VALUES (${id}, 'a', false, 4);
-        SELECT upsert_tag_on_image(${id}, ${MINOR_TAG}, 'WD14'::"TagSource", 20, true, false, false);`
+        SELECT upsert_tag_on_image(${id}, ${MINOR_TAG}, 'WD14'::"TagSource", 90, true, false, false);`
         )
         .join('')}
     `);

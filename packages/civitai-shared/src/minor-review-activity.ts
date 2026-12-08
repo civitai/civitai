@@ -1,4 +1,5 @@
 import { minorRelatedTagIds } from './browsing-addon-tags';
+import { notWithheldImageSql } from './retracted-media-tier';
 
 /**
  * ModActivity kinds the minor review flow writes and reads, shared by the main app (an owner's flag
@@ -106,6 +107,44 @@ export const MINOR_TAGS_DISABLED_ACTIVITY = 'minorTagsDisabled';
 /** `explicit`: the moderator chose to clear the flag. `implicit`: an R+ minor-queue accept cleared it.
  *  `backfill`: disabled later, for a ruling made before rulings did this. */
 export type MinorTagsDisabledKind = 'explicit' | 'implicit' | 'backfill';
+/**
+ * SQL: the live minor-related tags a not-a-minor ruling disables on `imageIds`, each with its
+ * attributes for the undo row. An image withheld from moderators keeps its tags, whatever the ruling
+ * moderator's grant.
+ */
+export const minorTagsToDisableSql = (imageIds: number[]) => {
+  if (!imageIds.every(Number.isSafeInteger)) throw new Error(`Bad image ids: ${imageIds}`);
+  return `
+    SELECT t."imageId", t."tagId", n.attributes
+    FROM "TagsOnImageDetails" t
+    JOIN "TagsOnImageNew" n ON n."imageId" = t."imageId" AND n."tagId" = t."tagId"
+    JOIN "Image" i ON i.id = t."imageId"
+    WHERE t."imageId" = ANY(ARRAY[${imageIds.join(', ')}]::int[])
+      AND ${liveMinorTagOnClearedImageSql('t', 'i')}
+      AND ${notWithheldImageSql('t."imageId"', { csamReview: false })}`;
+};
+
+/** The `MINOR_TAGS_DISABLED_ACTIVITY` rows for the tags `minorTagsToDisableSql` returned, one per
+ *  image. `moderatorId` is the row's actor; a backfill's is the system user, naming the moderator
+ *  whose ruling it carries out in `rulingModeratorId`. */
+export function minorTagsDisabledActivityRows(
+  tags: { imageId: number; tagId: number; attributes: number }[],
+  {
+    moderatorId,
+    kind,
+    rulingModeratorId,
+  }: { moderatorId: number; kind: MinorTagsDisabledKind; rulingModeratorId?: number }
+) {
+  const byImage = new Map<number, { tagId: number; attributes: number }[]>();
+  for (const { imageId, tagId, attributes } of tags)
+    byImage.set(imageId, [...(byImage.get(imageId) ?? []), { tagId, attributes }]);
+  return [...byImage].map(([imageId, imageTags]) => ({
+    userId: moderatorId,
+    entityId: imageId,
+    details: JSON.stringify({ kind, rulingModeratorId, tags: imageTags }),
+  }));
+}
+
 /** SQL: the ModActivity row aliased `alias` is a minor-queue accept that left the image unflagged. */
 export const minorQueueAcceptUnflaggedSql = (alias: string) =>
   `(${alias}.activity = '${MINOR_KEPT_ACTIVITY}' AND ${alias}.details->>'minor' = 'false')`;
