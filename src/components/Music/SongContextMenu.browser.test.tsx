@@ -1,20 +1,11 @@
 import '@mantine/core/styles.layer.css';
-import { describe, expect, test, vi } from 'vitest';
+import { describe, expect, test } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
+import { SongContextMenu } from '~/components/Music/SongContextMenu';
+import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { renderWithProviders } from '../../../test/component-setup';
-import type * as Trpc from '~/utils/trpc';
-
-vi.mock('~/utils/trpc', async (importOriginal) => ({
-  ...(await importOriginal<typeof Trpc>()),
-  trpc: (await import('../../../test/trpcProxyStub')).makeTrpcProxy({}),
-}));
-
-vi.mock('~/providers/FeatureFlagsProvider', async (o) => ({
-  ...(await o<object>()),
-  useFeatureFlags: () => ({ music: true }),
-}));
-
-const { SongContextMenu } = await import('~/components/Music/SongContextMenu');
+import { ScriptedTrpcNetwork } from '../../../test/scriptedTrpcNetwork';
 
 const song = {
   id: 1,
@@ -31,7 +22,14 @@ const song = {
 // `ImageDetail2.song.browser.test.tsx`.
 describe('a song card’s ⋯ menu in a feed', () => {
   test('offers Open song, linking to the song’s page', async () => {
-    await renderWithProviders(<SongContextMenu image={song} />);
+    // Nothing the menu reads needs an answer to show its items.
+    await renderWithProviders(
+      <ScriptedTrpcNetwork answer={() => undefined}>
+        <FeatureFlagsProvider flags={{ music: true } as FeatureAccess}>
+          <SongContextMenu image={song} />
+        </FeatureFlagsProvider>
+      </ScriptedTrpcNetwork>
+    );
     await userEvent.click(page.getByRole('button', { name: 'Song options' }));
     await expect
       .element(page.getByRole('menuitem', { name: 'Open song' }))

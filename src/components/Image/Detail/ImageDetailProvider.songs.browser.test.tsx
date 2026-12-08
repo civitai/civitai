@@ -1,21 +1,26 @@
 // A song's detail opened with no feed behind it (a reload of a song opened from a user's music
 // tab: the URL is `/images/<id>`) steps through the creator's songs; an image or video doesn't.
+// Real tRPC hooks and providers over a scripted network.
 import Router from 'next/router';
-import { useEffect, useState } from 'react';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { useEffect } from 'react';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
-import type * as TrpcModule from '~/utils/trpc';
 import {
   BrowserRouterProvider,
   getBrowserRouter,
   useBrowserRouter,
 } from '~/components/BrowserRouter/BrowserRouterProvider';
+import { HiddenPreferencesProvider } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
 import {
   ImageDetailProvider,
   useImageDetailContext,
 } from '~/components/Image/Detail/ImageDetailProvider';
 import { parseImageQueryParams } from '~/components/Image/image.utils';
+import { BrowserSettingsProvider } from '~/providers/BrowserSettingsProvider';
+import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { renderWithProviders } from '../../../../test/component-setup';
+import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
 
 const CREATOR = 9;
 const media = (id: number, type: 'image' | 'video' | 'audio') => ({
@@ -32,140 +37,51 @@ const media = (id: number, type: 'image' | 'video' | 'audio') => ({
   tagIds: [] as number[],
 });
 
-/**
- * React Query as the provider meets it: a first read of a key loads for a moment, a read of a key
- * already loaded answers at once (from any mount), and a disabled read still returns cached data.
- */
-const state = vi.hoisted(() => ({
+const state = {
   type: 'audio' as 'image' | 'video' | 'audio',
   music: true,
-  feedInputs: [] as { input: Record<string, unknown>; enabled?: boolean }[],
-  // The creator's songs, page by page, newest first.
+  // The creator's songs, page by page, newest first; a page's cursor is its index.
   pages: [[301, 302, 303]] as number[][],
-  pagesFetched: 0,
+  /** Every `image.getInfinite` input, in order. */
+  feedInputs: [] as (Record<string, unknown> & { cursor?: number })[],
+  /** The id of every `image.get` read. */
   imageRequests: [] as number[],
-  loaderRenders: 0,
   mounts: 0,
-  loadedPages: new Map<string, number>(),
-  loadedImages: new Set<number>(),
-  pending: new Set<string>(),
-}));
+};
 
-/** A query key as React Query hashes it: sorted keys, undefined values left out. */
-const hashKey = (input: Record<string, unknown>) =>
-  JSON.stringify(
-    Object.keys(input)
-      .sort()
-      .filter((key) => input[key] !== undefined)
-      .map((key) => [key, input[key]])
-  );
-
-/** Starts a first load of `key`; `done` runs once it has loaded. */
-function load(key: string, done: () => void) {
-  if (state.pending.has(key)) return;
-  state.pending.add(key);
-  setTimeout(() => {
-    state.pending.delete(key);
-    done();
-  }, 20);
+/** The network: `image.get` and the creator's songs, page by page; no hidden preferences. */
+function answer(path: string, input: unknown) {
+  if (path === 'image.get') {
+    const { id } = input as { id: number };
+    state.imageRequests.push(id);
+    return media(id, state.type);
+  }
+  if (path === 'image.getInfinite') {
+    const feedInput = input as Record<string, unknown> & { cursor?: number };
+    state.feedInputs.push(feedInput);
+    const index = feedInput.cursor ?? 0;
+    return {
+      items: (state.pages[index] ?? []).map((id) => media(id, 'audio')),
+      nextCursor: index + 1 < state.pages.length ? index + 1 : undefined,
+    };
+  }
+  if (path === 'hiddenPreferences.getHidden') return {};
+  return undefined;
 }
 
-vi.mock('~/utils/trpc', async (importOriginal) => ({
-  ...(await importOriginal<typeof TrpcModule>()),
-  trpc: (await import('../../../../test/trpcProxyStub')).makeTrpcProxy({
-    'image.get': {
-      useQuery: ({ id }: { id: number }, options?: { enabled?: boolean }) => {
-        const [, rerender] = useState(0);
-        const enabled = options?.enabled !== false;
-        const cached = state.loadedImages.has(id);
-        if (enabled && !cached) {
-          if (!state.pending.has(`image:${id}`)) state.imageRequests.push(id);
-          load(`image:${id}`, () => {
-            state.loadedImages.add(id);
-            rerender((n) => n + 1);
-          });
-        }
-        return {
-          data: cached ? media(id, state.type) : undefined,
-          isLoading: !cached,
-          isInitialLoading: enabled && !cached,
-        };
-      },
-    },
-    'image.getInfinite': {
-      useInfiniteQuery: (input: Record<string, unknown>, options?: { enabled?: boolean }) => {
-        const [, rerender] = useState(0);
-        state.feedInputs.push({ input, enabled: options?.enabled });
-        const enabled = options?.enabled !== false;
-        const key = hashKey(input);
-        const loaded = state.loadedPages.get(key);
-        if (enabled && loaded === undefined)
-          load(key, () => {
-            state.loadedPages.set(key, 1);
-            rerender((n) => n + 1);
-          });
-        return {
-          data:
-            loaded === undefined
-              ? undefined
-              : {
-                  pages: state.pages.slice(0, loaded).map((ids) => ({
-                    items: ids.map((id) => media(id, 'audio')),
-                    nextCursor: undefined,
-                  })),
-                },
-          isLoading: loaded === undefined,
-          isInitialLoading: enabled && loaded === undefined,
-          isFetching: false,
-          hasNextPage: loaded !== undefined && loaded < state.pages.length,
-          isFetchingNextPage: false,
-          fetchNextPage: () => {
-            state.pagesFetched++;
-            state.loadedPages.set(key, (state.loadedPages.get(key) ?? 1) + 1);
-            rerender((n) => n + 1);
-          },
-          refetch: vi.fn(),
-        };
-      },
-    },
-  }),
-}));
-vi.mock('~/components/PageLoader/PageLoader', () => ({
-  PageLoader: () => {
-    state.loaderRenders++;
-    return null;
-  },
-}));
-vi.mock('~/providers/FeatureFlagsProvider', async (o) => ({
-  ...(await o<object>()),
-  useFeatureFlags: () => ({ music: state.music }),
-}));
-vi.mock('~/components/HiddenPreferences/HiddenPreferencesProvider', async (o) => ({
-  ...(await o<object>()),
-  useHiddenPreferencesContext: () => ({
-    hiddenUsers: new Map(),
-    hiddenTags: new Map(),
-    hiddenImages: new Map(),
-    hiddenModels: new Map(),
-    blockedUsers: new Map(),
-    moderatedTags: [],
-    systemHiddenTags: new Map(),
-    isLoading: false,
-    hiddenLoading: false,
-  }),
-}));
-vi.mock('~/hooks/hidden-preferences', async (o) => ({
-  ...(await o<object>()),
-  useHiddenPreferencesData: () => ({ blockedUsers: [] }),
-}));
-vi.mock('~/components/BrowsingLevel/BrowsingLevelProvider', async (o) => ({
-  ...(await o<object>()),
-  useBrowsingLevelDebounced: () => 1,
-}));
-vi.mock('~/components/Collections/collection.utils', async (o) => ({
-  ...(await o<object>()),
-  useCollection: () => ({ collection: undefined, isLoading: false }),
-}));
+/** Pages read past the first one. */
+const pagesFetched = () => state.feedInputs.filter((input) => input.cursor != null).length;
+
+/** Each Mantine loader that mounts: the detail's full-page loader is the only one here. */
+let loadersMounted = 0;
+new MutationObserver((mutations) => {
+  for (const { addedNodes } of mutations)
+    for (const node of addedNodes)
+      if (node instanceof Element)
+        loadersMounted += [node, ...node.querySelectorAll('*')].filter((el) =>
+          el.classList.contains('mantine-Loader-root')
+        ).length;
+}).observe(document.body, { childList: true, subtree: true });
 
 function Shown() {
   const { items, index, active, comments, navigateTo } = useImageDetailContext();
@@ -215,9 +131,18 @@ async function renderReloaded(
     pathname: '/images/[imageId]',
   });
   const result = await renderWithProviders(
-    <BrowserRouterProvider>
-      <Detail route={route} />
-    </BrowserRouterProvider>
+    // The app's staleTime: a newly mounted reader of a loaded key reads the cache.
+    <ScriptedTrpcNetwork answer={answer} staleTime={Infinity}>
+      <FeatureFlagsProvider flags={{ music: state.music } as FeatureAccess}>
+        <BrowserSettingsProvider>
+          <HiddenPreferencesProvider>
+            <BrowserRouterProvider>
+              <Detail route={route} />
+            </BrowserRouterProvider>
+          </HiddenPreferencesProvider>
+        </BrowserSettingsProvider>
+      </FeatureFlagsProvider>
+    </ScriptedTrpcNetwork>
   );
   // the router provider listens for route changes from an effect
   await new Promise((resolve) => setTimeout(resolve, 50));
@@ -229,15 +154,10 @@ beforeEach(() => {
   Object.assign(state, {
     type: 'audio',
     music: true,
-    feedInputs: [],
     pages: [[301, 302, 303]],
-    pagesFetched: 0,
+    feedInputs: [],
     imageRequests: [],
-    loaderRenders: 0,
     mounts: 0,
-    loadedPages: new Map(),
-    loadedImages: new Set(),
-    pending: new Set(),
   });
 });
 afterEach(() => {
@@ -252,8 +172,11 @@ describe('a detail with no feed behind it', () => {
     await renderReloaded(302);
     await expect.element(items()).toHaveTextContent('301,302,303');
     await expect.element(current()).toHaveTextContent('302');
-    const asked = state.feedInputs.filter((f) => f.enabled !== false).map((f) => f.input);
-    expect(asked.at(-1)).toMatchObject({ userId: CREATOR, types: ['audio'], sort: 'Newest' });
+    expect(state.feedInputs.at(-1)).toMatchObject({
+      userId: CREATOR,
+      types: ['audio'],
+      sort: 'Newest',
+    });
   });
 
   test.each(['page', 'dialog'] as const)(
@@ -262,15 +185,19 @@ describe('a detail with no feed behind it', () => {
       await renderReloaded(302, {}, route);
       await expect.element(items()).toHaveTextContent('301,302,303');
       const requested = [...state.imageRequests];
+      const listReads = state.feedInputs.length;
       const mounts = state.mounts;
-      state.loaderRenders = 0;
+      loadersMounted = 0;
 
       await page.getByRole('button', { name: 'Next' }).click();
 
       await expect.element(current()).toHaveTextContent('303');
       await expect.element(items()).toHaveTextContent('301,302,303');
-      expect(state.loaderRenders).toBe(0);
+      expect(loadersMounted).toBe(0);
       expect(state.imageRequests).toEqual(requested);
+      expect(state.feedInputs).toHaveLength(listReads);
+      // A dialog keeps its detail; the page mounts one per image, as it does for any image.
+      if (route === 'dialog') expect(state.mounts).toBe(mounts);
       // The list rides in router state, as the next detail reads it, marked so a detail opened
       // from here leaves it behind.
       const { query } = getBrowserRouter();
@@ -280,8 +207,6 @@ describe('a detail with no feed behind it', () => {
         sort: 'Newest',
       });
       expect(query).toMatchObject({ imageId: 303, creatorSongs: 1 });
-      // A dialog keeps its detail; the page mounts one per image, as it does for any image.
-      if (route === 'dialog') expect(state.mounts).toBe(mounts);
     }
   );
 
@@ -294,23 +219,23 @@ describe('a detail with no feed behind it', () => {
     await renderReloaded(305);
     await expect.element(items()).toHaveTextContent('301,302,303,304,305');
     await expect.element(current()).toHaveTextContent('305');
-    expect(state.pagesFetched).toBe(1);
+    expect(pagesFetched()).toBe(1);
   });
 
   test("a song not among its creator's first three pages stays on its own", async () => {
     state.pages = Array.from({ length: 30 }, (_, i) => [1000 + i]);
     await renderReloaded(302);
-    await expect.poll(() => state.pagesFetched).toBe(2);
+    await expect.poll(pagesFetched).toBe(2);
     await expect.element(items()).toHaveTextContent(/^302$/);
-    expect(state.pagesFetched).toBe(2);
+    expect(pagesFetched()).toBe(2);
   });
 
   test('paging stops when a page brings no song it had not seen', async () => {
     state.pages = Array.from({ length: 30 }, () => [301]);
     await renderReloaded(302);
-    await expect.poll(() => state.pagesFetched).toBe(1);
+    await expect.poll(pagesFetched).toBe(1);
     await expect.element(items()).toHaveTextContent(/^302$/);
-    expect(state.pagesFetched).toBe(1);
+    expect(pagesFetched()).toBe(1);
   });
 
   test.each(['image', 'video'] as const)(
@@ -319,7 +244,7 @@ describe('a detail with no feed behind it', () => {
       state.type = type;
       await renderReloaded(302);
       await expect.element(items()).toHaveTextContent(/^302$/);
-      expect(state.feedInputs.filter((f) => f.enabled !== false)).toEqual([]);
+      expect(state.feedInputs).toEqual([]);
     }
   );
 
@@ -327,7 +252,7 @@ describe('a detail with no feed behind it', () => {
     state.music = false;
     await renderReloaded(302);
     await expect.element(items()).toHaveTextContent(/^302$/);
-    expect(state.feedInputs.filter((f) => f.enabled !== false)).toEqual([]);
+    expect(state.feedInputs).toEqual([]);
   });
 });
 
