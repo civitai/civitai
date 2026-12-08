@@ -122,8 +122,8 @@ type PlayerActions = {
   /** Stops playback and removes every player surface. */
   close: () => void;
   /**
-   * The current song failed to load. While it was playing, skips to the next song and returns
-   * true; otherwise, or once every song in a row has failed, stays on it with the error showing.
+   * Skips to the next song and returns true when the failed song was playing and there is
+   * somewhere to go; otherwise stays on it with the error showing.
    */
   markError: () => boolean;
   /** The audio element's position, on every `timeupdate`. */
@@ -515,7 +515,6 @@ export function createMusicPlayerStore({
           setMinimizedPosition: (minimizedPosition) => set({ minimizedPosition }),
 
           close: () => {
-            failedInARow = 0;
             position = 0;
             lastSample = null;
             set(emptySession);

@@ -171,6 +171,20 @@ describe('a song that fails to load', () => {
     }
   });
 
+  it('after every song failed, a song the listener picks skips past a failure again', () => {
+    const { get } = setup();
+    get().cycleRepeat();
+    get().playTrack(a, { list: { name: 'Post', tracks: [a, b, c] } });
+    while (get().markError());
+    expect(get().playing).toBe(false);
+
+    get().playTrack(a, { list: { name: 'Post', tracks: [a, b] } });
+    get().ended();
+    expect(get().current?.id).toBe(b.id);
+    expect(get().markError()).toBe(true);
+    expect(get().current?.id).toBe(a.id);
+  });
+
   it('does not start playing a song that failed while paused', () => {
     const { get } = setup();
     get().playTrack(a, { list: { name: 'Post', tracks: [a, b] } });

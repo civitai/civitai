@@ -44,7 +44,7 @@ const sheetIconButton =
   'flex size-11 shrink-0 items-center justify-center rounded-full text-white transition-colors hover:bg-white/10';
 
 const store = useMusicPlayerStore.getState;
-// What the desktop bar drops below 900px so the waveform keeps a usable width.
+// Dropped below 900px so the waveform keeps a usable width.
 const BAR_NARROW_HIDDEN = 'max-[899px]:hidden';
 
 /**
@@ -55,7 +55,7 @@ export function Transport({ playing, sheet = false }: { playing: boolean; sheet?
   const shuffle = useMusicPlayerStore((s) => s.shuffle);
   const repeat = useMusicPlayerStore((s) => s.repeat);
   const toggleColour = (on: boolean) => (on && !sheet ? { color: ACCENT_TEXT } : undefined);
-  // Below 900px the bar has no room for them; the Up next panel has both.
+  // Shuffle and repeat stay reachable in the Up next panel.
   const toggleClass = (on: boolean) =>
     sheet
       ? clsx(sheetIconButton, on ? 'bg-white/15' : 'text-white/70')
@@ -182,7 +182,7 @@ export function Timeline({
       {formatPlaybackTime(currentTime)}
     </span>
   );
-  // On a narrow bar the waveform's slider still reads out both times.
+  // Hidden times stay available through the slider's aria-valuetext.
   const length = (
     <span className={clsx('shrink-0', !sheet && BAR_NARROW_HIDDEN, timeClass)}>
       {formatPlaybackTime(duration)}

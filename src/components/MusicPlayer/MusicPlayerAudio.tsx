@@ -17,12 +17,26 @@ export function seekMusicPlayer(time: number) {
   useMusicPlayheadStore.setState({ currentTime: next });
 }
 
+/** The current song failed to load: skip it while it plays, saying so, or stop on its error. */
+function loadFailed() {
+  const store = useMusicPlayerStore.getState();
+  const failed = store.current;
+  if (failed && store.markError())
+    showWarningNotification({
+      title: `Couldn't play ${failed.title || 'this song'}`,
+      message: 'Skipped to the next song.',
+    });
+}
+
 function startPlaying(media: HTMLAudioElement) {
   media.play().catch((error: unknown) => {
     // A newer source or a pause interrupted this play; the newer call is the one that counts.
     if (error instanceof DOMException && error.name === 'AbortError') return;
-    // Unplayable: the element's `error` follows, and skips the song only while it is playing.
-    if (error instanceof DOMException && error.name === 'NotSupportedError') return;
+    if (error instanceof DOMException && error.name === 'NotSupportedError') {
+      // A load in flight fires `error` next. One that already failed fires nothing more.
+      if (media.error || media.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) loadFailed();
+      return;
+    }
     // Refused (no user gesture).
     if (useMusicPlayerStore.getState().playing) useMusicPlayerStore.getState().pause();
   });
@@ -118,14 +132,7 @@ export function MusicPlayerAudio() {
         useMusicPlayheadStore.setState({ duration });
         store().reportDuration(duration);
       }}
-      onError={() => {
-        const failed = store().current;
-        if (failed && store().markError())
-          showWarningNotification({
-            title: `Couldn't play ${failed.title || 'this song'}`,
-            message: 'Skipped to the next song.',
-          });
-      }}
+      onError={loadFailed}
     />
   );
 }

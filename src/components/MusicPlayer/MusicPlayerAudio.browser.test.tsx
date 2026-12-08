@@ -1,4 +1,5 @@
 import { act, useState } from 'react';
+import { cleanNotifications, notificationsStore } from '@mantine/notifications';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { renderWithProviders } from '../../../test/component-setup';
@@ -73,7 +74,20 @@ beforeEach(() => {
       setPaused(this, true);
     });
 });
+const toasts = () => {
+  const s = notificationsStore.getState();
+  return [...s.notifications, ...s.queue].map((n) => String(n.title ?? ''));
+};
+/** The element as it is once its source failed: a load error, no source to play. */
+const failedSource = (media: HTMLMediaElement) => {
+  Object.defineProperty(media, 'error', { configurable: true, value: { code: 4 } });
+  Object.defineProperty(media, 'networkState', {
+    configurable: true,
+    value: HTMLMediaElement.NETWORK_NO_SOURCE,
+  });
+};
 afterEach(() => {
+  cleanNotifications();
   player().close();
   play.mockRestore();
   pause.mockRestore();
@@ -177,6 +191,36 @@ describe('the global player audio element', () => {
     expect(player().current?.title).toBe('Song 2');
     expect(player().playing).toBe(true);
     expect(audio().getAttribute('src')).toBe(urlFor(2));
+  });
+
+  test('a skip says which song could not play; a failure with nowhere to go says nothing more', async () => {
+    await renderWithProviders(<MusicPlayerAudio />);
+    player().playTrack(track(1), { list: { name: 'Post', tracks: [track(1), track(2)] } });
+
+    audio().dispatchEvent(new Event('error'));
+    expect(toasts()).toEqual(["Couldn't play Song 1"]);
+
+    cleanNotifications();
+    audio().dispatchEvent(new Event('error'));
+    expect(player().current?.title).toBe('Song 2');
+    expect(player().error).toBe(true);
+    expect(toasts()).toEqual([]);
+  });
+
+  test('play on a song that already failed to load leaves the player stopped on its error', async () => {
+    await renderWithProviders(<MusicPlayerAudio />);
+    player().playTrack(track(1));
+    audio().dispatchEvent(new Event('error'));
+    expect(player().error).toBe(true);
+
+    // The element no longer loads: play() is refused at once and no `error` event follows.
+    failedSource(audio());
+    play.mockImplementationOnce(() =>
+      Promise.reject(new DOMException('Unsupported source', 'NotSupportedError'))
+    );
+    player().resume();
+    await expect.poll(() => player().playing).toBe(false);
+    expect(player().error).toBe(true);
   });
 
   test('an unplayable source is left to the error event, which skips it', async () => {

@@ -14,7 +14,7 @@ import { formatPlaybackTime } from '~/utils/audio-player';
 const store = useMusicPlayerStore.getState;
 
 // Pencil `bgZ7u`: synced lines at 40px, plain lyrics at 31px; 20px bold on a phone (`dVjl0`).
-// 32px until `lg`, where the column beside the cover is at its narrowest.
+// 40px only from @lg: narrower columns clip it (L8).
 const syncedLine = 'text-xl leading-[1.15] @md:text-[32px] @lg:text-[40px]';
 const plainLine =
   'text-xl font-bold leading-[1.15] text-white/80 @md:text-[31px] @md:font-semibold @md:text-white/85';

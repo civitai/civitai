@@ -416,7 +416,6 @@ function Controls({ track, accent }: { track: MusicTrack; accent: MusicAccent | 
             {muted ? <IconVolumeOff size={18} /> : <IconVolume size={18} />}
           </button>
         </PlayerTooltip>
-        {/* Mute alone below `md`. */}
         <Slider
           w={56}
           className="[--slider-track-bg:theme(colors.gray.4)] max-md:hidden dark:[--slider-track-bg:theme(colors.dark.3)]"

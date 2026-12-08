@@ -371,6 +371,19 @@ describe('the global player bar', () => {
       await expect
         .element(button('Show timed comments').or(button('Hide timed comments')))
         .toBeVisible();
+      // What makes room on a narrower bar: the volume slider below 1024px; shuffle, repeat and
+      // the times below 900px (shuffle and repeat stay in Up next).
+      const shown = (el: Element | null) => !!el && el.getClientRects().length > 0;
+      expect(shown(page.getByRole('slider', { name: 'Volume' }).query())).toBe(width >= 1024);
+      for (const name of ['Shuffle', 'Repeat'])
+        expect(shown(button(name).query()), name).toBe(width >= 900);
+      for (const time of ['1:24', '3:32'])
+        expect(shown(page.getByText(time, { exact: true }).query()), time).toBe(width >= 900);
+      // The times inside the bar sit within it, the elapsed one left of the waveform.
+      if (width >= 900) {
+        const elapsed = page.getByText('1:24', { exact: true }).element().getBoundingClientRect();
+        expect(elapsed.right).toBeLessThanOrEqual(waveform.getBoundingClientRect().left);
+      }
     }
   );
 
