@@ -49,10 +49,9 @@ const (
 	// follow older than the cap no longer feeds the creator arm.
 	personalLeadHalfLife     = 30 * 24 * time.Hour
 	personalLeadFollowMaxAge = 180 * 24 * time.Hour
-	// personalLeadFollowsBudget is PERSONAL_LEAD_FOLLOWS_BUDGET_MS. The follow read scans every follow
-	// row the viewer has; past this it is dropped (stake-owner creators only, counted as
-	// "follows-timeout") so the lead is still computed and cached for personalLeadTTL, rather than timing
-	// out and re-running the scan after personalLeadTimeoutTTL.
+	// personalLeadFollowsBudget is PERSONAL_LEAD_FOLLOWS_BUDGET_MS: past it follows are dropped
+	// ("follows-timeout") so the lead is still cached for personalLeadTTL, not retried after
+	// personalLeadTimeoutTTL.
 	personalLeadFollowsBudget = 100 * time.Millisecond
 	// personalLeadFollowsLimit is PERSONAL_LEAD_FOLLOWS_LIMIT: the newest follows read.
 	personalLeadFollowsLimit = 1000

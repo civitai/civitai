@@ -9481,9 +9481,8 @@ const PERSONAL_LEAD_CANDIDATES_TTL_S = 60 * 60;
 // halves in weight every half-life; a follow older than the cap no longer feeds the creator arm.
 const PERSONAL_LEAD_HALF_LIFE_MS = 30 * 24 * 60 * 60 * 1000;
 const PERSONAL_LEAD_FOLLOW_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000;
-// The follow read scans every follow row the viewer has. Past this it is dropped (stake-owner
-// creators only) so the lead is still computed and cached for the hour, rather than timing out and
-// re-running the scan a minute later.
+// Past this, follows are dropped so the lead is still cached for PERSONAL_LEAD_TTL_S, not retried after
+// PERSONAL_LEAD_TIMEOUT_TTL_S.
 const PERSONAL_LEAD_FOLLOWS_BUDGET_MS = 100;
 // Newest follows only: a heavy follower has far more follows than candidates, and only creators with
 // a candidate matter.
