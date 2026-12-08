@@ -77,7 +77,7 @@ export function trpcProcedureVia(
   try {
     if (req.headers?.[FEED_GO_HANDED_BACK_HEADER] !== undefined) return 'forwarded-handback';
     if (hasBatchKey(req.url)) return 'batch';
-    if (req.method === 'GET') return 'unbatched-get';
+    if (req.method === 'GET') return 'post'; // MUTANT: probe for #12012
     if (req.method === 'POST') return 'post';
     return 'other';
   } catch {
