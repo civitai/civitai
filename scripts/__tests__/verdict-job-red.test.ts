@@ -7,13 +7,16 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { SUITES, statusTarget, verdictOutput } from '../ci/unit-batched.mjs';
+import {
+  SUITES,
+  needsReports,
+  reportsIncomplete,
+  statusTarget,
+  verdictOutput,
+} from '../ci/unit-batched.mjs';
 
-// A release cut reads CHECK-RUN conclusions, not commit statuses. Before this file, every verify
-// job concluded `success` once it had posted, whatever it posted: on run 48023393444 (ad68193) a
-// unit shard was cancelled, `Unit tests (main batch)` was posted `error`, and `Unit verified (main
-// batch)` was green, as was `Batch suites verified (main batch)` over a posted `failure`. Each
-// verdict job now ends with a step that fails the job unless its verdict step recorded `success`.
+// A release cut reads check-run conclusions, not commit statuses, so each verdict job must end with
+// a step that fails it unless its verdict step recorded success.
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORKFLOW_DIR = path.resolve(HERE, '../../.github/workflows');
@@ -96,10 +99,35 @@ describe('verdictOutput', () => {
 
 describe('a unit green needs every shard to have reported a pass', () => {
   const HEAD = 'h'.repeat(40);
-  it('only the unit suite asks for reports on success', () => {
-    expect(SUITES.unit.reportsOnSuccess).toBe(true);
-    expect((SUITES.component as { reportsOnSuccess?: boolean }).reportsOnSuccess).toBeUndefined();
-    expect((SUITES.apps as { reportsOnSuccess?: boolean }).reportsOnSuccess).toBeUndefined();
+  const pass = { success: true, testResults: [] };
+  const red = { success: false, testResults: [] };
+  const six = Array.from({ length: 6 }, () => pass);
+  const inc = (unitResult: string, reports: unknown[], suite = SUITES.unit) =>
+    reportsIncomplete({ unitResult, suite, reports, shards: '6' });
+
+  it('a unit green reads reports; a component or app green does not', () => {
+    expect(needsReports('success', SUITES.unit)).toBe(true);
+    expect(needsReports('success', SUITES.component)).toBe(false);
+    expect(needsReports('success', SUITES.apps)).toBe(false);
+    for (const s of [SUITES.unit, SUITES.component, SUITES.apps])
+      expect(needsReports('failure', s)).toBe(true);
+    expect(needsReports('cancelled', SUITES.unit)).toBe(false);
+  });
+  it('a unit green with all six passing reports is complete', () => {
+    expect(inc('success', six)).toBe(false);
+  });
+  it('a unit green with five reports, or a red report, is incomplete', () => {
+    expect(inc('success', six.slice(1))).toBe(true);
+    expect(inc('success', [...six.slice(1), red])).toBe(true);
+    expect(inc('success', [])).toBe(true);
+  });
+  it('a component green with no reports stays complete', () => {
+    expect(inc('success', [], SUITES.component)).toBe(false);
+  });
+  it('unit-verify downloads the reports on success as well as failure', () => {
+    const dl = load('lint.yml')['unit-verify']?.steps?.find((st) => st.id === 'download');
+    expect(dl?.if).toContain("needs.unit.result == 'success'");
+    expect(dl?.if).toContain("needs.unit.result == 'failure'");
   });
   it('success with a missing or red report is error, not success', () => {
     expect(statusTarget({ unitResult: 'success', head: HEAD, incomplete: true })).toEqual({

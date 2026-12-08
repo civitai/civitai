@@ -2283,10 +2283,7 @@ jobs:
             -f "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           echo "::error title=Component batch verification crashed::step $step failed; posted error on ${GITHUB_SHA:0:10}"
 
-      # The check-run is what a release cut reads (it does not read commit statuses), so it must
-      # carry the verdict: red unless the verdict step posted `success` on HEAD. Before this the
-      # job concluded success over any posted verdict, `error` and `failure` included (run
-      # 48023393444: a unit shard cancelled, `Unit tests (main batch)` = error, job green).
+      # A release cut reads check-run conclusions, not commit statuses: red unless the verdict step posted success on HEAD.
       - name: Fail unless the posted verdict is success
         if: always()
         env:
@@ -2405,10 +2402,7 @@ jobs:
             -f "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           echo "::error title=Unit batch verification crashed::step $step failed; posted error on ${GITHUB_SHA:0:10}"
 
-      # The check-run is what a release cut reads (it does not read commit statuses), so it must
-      # carry the verdict: red unless the verdict step posted `success` on HEAD. Before this the
-      # job concluded success over any posted verdict, `error` and `failure` included (run
-      # 48023393444: a unit shard cancelled, `Unit tests (main batch)` = error, job green).
+      # A release cut reads check-run conclusions, not commit statuses: red unless the verdict step posted success on HEAD.
       - name: Fail unless the posted verdict is success
         if: always()
         env:
@@ -2604,10 +2598,7 @@ jobs:
             -f "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           echo "::error title=Batch suites verification crashed::step $step failed; posted error on ${GITHUB_SHA:0:10}"
 
-      # The check-run is what a release cut reads (it does not read commit statuses), so it must
-      # carry the verdict: red unless the verdict step posted `success` on HEAD. Before this the
-      # job concluded success over any posted verdict, `error` and `failure` included (run
-      # 48023393444: a unit shard cancelled, `Unit tests (main batch)` = error, job green).
+      # A release cut reads check-run conclusions, not commit statuses: red unless the verdict step posted success on HEAD.
       - name: Fail unless the posted verdict is success
         if: always()
         env:

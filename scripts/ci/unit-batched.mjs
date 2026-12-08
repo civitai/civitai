@@ -246,6 +246,18 @@ export function reportsComplete(reports, shards) {
   );
 }
 
+/**
+ * Whether verify reads shard reports for this result, and whether they fall short. A red always
+ * needs them; a green needs them only for a suite with `reportsOnSuccess`, where a missing or red
+ * report makes the green `incomplete` (posted `error`).
+ */
+export function needsReports(unitResult, suite = SUITES.unit) {
+  return unitResult === 'failure' || (unitResult === 'success' && suite.reportsOnSuccess === true);
+}
+export function reportsIncomplete({ unitResult, suite = SUITES.unit, reports, shards }) {
+  return needsReports(unitResult, suite) && !reportsComplete(reports, Number(shards));
+}
+
 /** The sha `git bisect run` printed as the first bad commit, or null. */
 export function parseFirstBad(output) {
   // Newer git quotes the term (`is the first 'bad' commit`); older git does not. Accept both.
@@ -518,11 +530,7 @@ function bisect(green, head, failed, suite = SUITES.unit) {
 /** Writes `state=<s>` to the step's outputs (nothing outside Actions). */
 export function verdictOutput(state) {
   if (process.env.GITHUB_OUTPUT)
-    appendFileSync(
-      process.env.GITHUB_OUTPUT,
-      `state=${state ?? ''}
-`
-    );
+    appendFileSync(process.env.GITHUB_OUTPUT, `state=${state ?? ''}\n`);
 }
 
 function post(target, suite = SUITES.unit) {
@@ -550,11 +558,9 @@ function verify(unitResult, reportsDir, shards, suiteKey = 'unit') {
   const root = process.cwd();
   const head = sh('git', ['rev-parse', 'HEAD']);
   const ref = process.env.GITHUB_REF_NAME;
-  const needReports =
-    unitResult === 'failure' || (unitResult === 'success' && suite.reportsOnSuccess === true);
-  const reports = needReports ? readReports(reportsDir) : [];
+  const reports = needsReports(unitResult, suite) ? readReports(reportsDir) : [];
   const failed = failedFiles(reports, root);
-  const incomplete = needReports && !reportsComplete(reports, Number(shards));
+  const incomplete = reportsIncomplete({ unitResult, suite, reports, shards });
   const lines = [];
   let firstBad = null;
   if (incomplete)
@@ -629,11 +635,7 @@ function verify(unitResult, reportsDir, shards, suiteKey = 'unit') {
         }`
       );
   }
-  // Only once every status is posted (a failed POST crashes the step before this, and the crash
-  // step posts `error`): the job's last step reads it and turns the check-run red unless it is
-  // success. A release cut reads check-run conclusions, not commit statuses, and before this the
-  // job concluded success over any posted verdict (run 48023393444: green over `error`, a unit
-  // shard cancelled).
+  // Only once every status is posted: the job's last step fails the check-run unless this is success.
   verdictOutput(targets.find((t) => t.sha === head)?.state);
 }
 
