@@ -383,7 +383,8 @@ export async function freezeStickerTopUps({
 
 /**
  * Freezes top-up holdings under `freezeWith` (every buyer's, or `freezeScope`'s), then settles every
- * holding stamped for this item, now or earlier. Whether the sticker is still sold is the caller's
+ * holding stamped for this item, now or earlier (with `takenDown`, every stamped holding of the
+ * sticker). Whether the sticker is still sold is the caller's
  * call. The caller holds the item's refund lock.
  */
 export async function settleStickerTopUps({

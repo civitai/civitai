@@ -2731,6 +2731,8 @@ export const takedownCosmeticShopItem = async ({
   let reversedWithPurchase = 0;
   const leftToWithdrawnRefund: string[] = [];
   const refundedUserIds: number[] = [];
+  // Kept apart so `refunded` still counts shelf purchases only.
+  const topUpRefundedUserIds: number[] = [];
 
   let boxesPulled: Awaited<ReturnType<typeof pullCosmeticFromBoxes>> = { pulled: [], failed: [] };
   let topUps: Awaited<ReturnType<typeof settleStickerTopUps>> = { settled: [], failures: [] };
@@ -3164,9 +3166,7 @@ export const takedownCosmeticShopItem = async ({
           select: { userId: true, claimKey: true },
         })
       : [];
-  // A buyer's top-up holding is paid for: settled or left owed for the job, never revoked here. The
-  // revoke names the keys it read, so a top-up granted after the read is not swept up unscoped. The
-  // creator's own top-up is not paid for, so it goes below.
+  // A buyer's top-up holding is paid for: settled or left owed for the job, never revoked here.
   const granted = owners.filter((o) => o.claimKey !== STICKER_TOPUP_CLAIM_KEY);
   const ownerIds = [...new Set(granted.map((o) => o.userId))];
   // A top-up of a member the buyer is about to hold no other way tops up nothing: refund it as the
@@ -3248,7 +3248,7 @@ export const takedownCosmeticShopItem = async ({
     clawedBack += outcome.clawedBack;
     owedFromLedger += outcome.clawedBack;
     revoked += outcome.revoked;
-    if (outcome.uses > 0) refundedUserIds.push(outcome.userId);
+    if (outcome.uses > 0) topUpRefundedUserIds.push(outcome.userId);
     for (const failure of outcome.payoutFailures) {
       owedFromLedger += failure.amount;
       failures.push({
@@ -3359,7 +3359,7 @@ export const takedownCosmeticShopItem = async ({
       details: { title: item.title, reason },
     });
   }
-  const paidBack = new Set([...refundedUserIds, ...boxRefundedUserIds]);
+  const paidBack = new Set([...refundedUserIds, ...topUpRefundedUserIds, ...boxRefundedUserIds]);
   for (const userId of paidBack) {
     await createNotification({
       type: 'cosmetic-shop-item-taken-down',

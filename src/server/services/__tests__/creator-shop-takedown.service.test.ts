@@ -1645,6 +1645,7 @@ describe('takedownCosmeticShopItem and sticker top-ups', () => {
     expect(await holding(CREATOR)).toBeUndefined();
     expect(result).toMatchObject({
       topUpRefundedValue: 60,
+      refunded: 0,
       owedBack: 42,
       clawedBackPct: 70,
       failures: [],

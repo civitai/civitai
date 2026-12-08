@@ -997,7 +997,7 @@ async function refundItemPurchases(
   let refundedValue = 0;
   let clawedBack = 0;
   // Refunded earlier without its top-up: this call can still refund that.
-  const skip = async (purchase: RefundablePurchase, base: PurchaseRefundResult) => {
+  const skip = async (purchase: RefundablePurchase, base: Omit<PurchaseRefundResult, 'status'>) => {
     if (!includeTopUps)
       return results.set(base.buzzTransactionId, { ...base, status: 'skipped-already-refunded' });
     const item = await loadItem(shopItemId);

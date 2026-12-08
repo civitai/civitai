@@ -328,7 +328,7 @@ node .claude/skills/mod-actions/shop.mjs refund <buzzTransactionId...> --reason 
 
 Dry run unless `--writable` (the server's dry run lists each purchase's ledger legs, and the top-up legs with `--include-top-ups`). Top-ups are refunded only with that flag. Re-running is safe.
 `--no-clawback` means Civitai pays the refund, `--clawback` the creator. Choose per case: an agent's
-`--writable` run needs Justin's approval card, and the card must name the clawback value.
+`--writable` run needs a moderator lead's approval, and the approval must name the clawback value.
 Refusals and behaviour: `docs/features/creator-shop.md` → "Refunding a purchase by hand".
 
 ---
