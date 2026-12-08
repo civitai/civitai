@@ -60,6 +60,7 @@ function setEnv(vars: {
   MOD_CASES_TOKEN?: string;
   KNIGHTS_TAG_REVIEW_TOKEN?: string;
   MOD_CASES_READ_TOKEN?: string;
+  MOD_CASE_DETAIL_TOKEN?: string;
 }) {
   for (const k of [
     'WEBHOOK_TOKEN',
@@ -67,6 +68,7 @@ function setEnv(vars: {
     'MOD_CASES_TOKEN',
     'KNIGHTS_TAG_REVIEW_TOKEN',
     'MOD_CASES_READ_TOKEN',
+    'MOD_CASE_DETAIL_TOKEN',
   ] as const) {
     delete process.env[k];
     if (vars[k] !== undefined) process.env[k] = vars[k];
@@ -90,6 +92,7 @@ const saved = {
   MOD_CASES_TOKEN: process.env.MOD_CASES_TOKEN,
   KNIGHTS_TAG_REVIEW_TOKEN: process.env.KNIGHTS_TAG_REVIEW_TOKEN,
   MOD_CASES_READ_TOKEN: process.env.MOD_CASES_READ_TOKEN,
+  MOD_CASE_DETAIL_TOKEN: process.env.MOD_CASE_DETAIL_TOKEN,
 };
 
 beforeEach(() => setEnv({ WEBHOOK_TOKEN: LEGACY, MOD_INBOUND_TOKEN: INBOUND }));
@@ -379,5 +382,48 @@ describe('MOD_CASES_READ_TOKEN is Bearer only, on the case feed only', () => {
       kind: 'authenticated',
       credential: 'MOD_INBOUND_TOKEN',
     });
+  });
+});
+
+describe('MOD_CASE_DETAIL_TOKEN is Bearer only, on the case-detail path only', () => {
+  const DETAIL = 'case-detail-token-9b';
+  const PATH = '/api/cases/detail';
+  const bearer = (t: string) => `Bearer ${t}`;
+  beforeEach(() =>
+    setEnv({
+      MOD_INBOUND_TOKEN: INBOUND,
+      MOD_CASES_TOKEN: 'cases-x',
+      MOD_CASE_DETAIL_TOKEN: DETAIL,
+    })
+  );
+
+  it('is accepted as a Bearer value on its path', () => {
+    expect(authenticateWebhookToken(eventWith({ authorization: bearer(DETAIL) }, PATH))).toEqual({
+      kind: 'authenticated',
+      credential: 'MOD_CASE_DETAIL_TOKEN',
+    });
+  });
+
+  it('is refused as ?token= on its path', () => {
+    expect(refusalOf(authenticateWebhookToken(eventWith({ query: DETAIL }, PATH))).status).toBe(
+      401
+    );
+  });
+
+  it.each([
+    '/api/cases/feed',
+    '/api/mod/case-detail',
+    '/api/mod/case-intake',
+    '/api/cases/detail/x',
+  ])('is refused with 401 on %s', (path) => {
+    expect(
+      refusalOf(authenticateWebhookToken(eventWith({ authorization: bearer(DETAIL) }, path))).status
+    ).toBe(401);
+  });
+
+  it('attributes the case-action credential to itself here, which defineCaseDetailEndpoint refuses', () => {
+    expect(authenticateWebhookToken(eventWith({ authorization: bearer('cases-x') }, PATH))).toEqual(
+      { kind: 'authenticated', credential: 'MOD_CASES_TOKEN' }
+    );
   });
 });

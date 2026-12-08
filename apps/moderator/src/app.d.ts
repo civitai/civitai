@@ -24,8 +24,9 @@ declare global {
        */
       grants: PermissionSet;
       /** `cases`: the scoped takedown-intake credential, accepted only by the case actions.
-       *  `cases-read`: the case feed's read credential, accepted only by `defineCasesReadEndpoint`. */
-      tokenClient?: 'webhook' | 'cases' | 'cases-read';
+       *  `cases-read`: the case feed's read credential, accepted only by `defineCasesReadEndpoint`.
+       *  `case-detail`: one case for a named moderator, accepted only by `defineCaseDetailEndpoint`. */
+      tokenClient?: 'webhook' | 'cases' | 'cases-read' | 'case-detail';
       /** Set to 'sheet' by `hooks.server.ts` only when the held-media sheet cookie authenticated this
        *  request in place of the web session. */
       heldCredential?: 'sheet';

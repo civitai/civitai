@@ -24,6 +24,8 @@ import type { EndpointDoc } from './api-guard';
 //     attribute nothing, which is what keeps `human_judgement` out of reach.
 //   defineCasesReadEndpoint — the case feed's read credential, GET only. Every other token and a
 //     session are refused. No user.
+//   defineCaseDetailEndpoint — the main app, reading one case for a moderator it names, POST only.
+//     Every other token and a session are refused. The handler re-checks that moderator's grants.
 //   defineEndpoint — a signed-in moderator holding the `page` grant. A token is refused.
 //
 // There is no separate guard to remember: defining an endpoint is what authenticates it.
@@ -32,6 +34,7 @@ import type { EndpointDoc } from './api-guard';
 export type EndpointAuth =
   | { kind: 'webhook' }
   | { kind: 'cases-read' }
+  | { kind: 'case-detail' }
   | { kind: 'session'; page: string };
 
 export type EndpointSpec = {
@@ -119,6 +122,16 @@ export function defineCasesReadEndpoint<S extends z.ZodType, E extends RequestEv
 ) {
   return build(def, { kind: 'cases-read' }, (event) => {
     if (event.locals.tokenClient !== 'cases-read' || event.request.method !== 'GET')
+      error(401, SEND_A_TOKEN);
+  });
+}
+
+/** The main app's case-detail credential, POST only (the moderator id travels in the body). */
+export function defineCaseDetailEndpoint<S extends z.ZodType, E extends RequestEvent>(
+  def: Definition<S, E>
+) {
+  return build(def, { kind: 'case-detail' }, (event) => {
+    if (event.locals.tokenClient !== 'case-detail' || event.request.method !== 'POST')
       error(401, SEND_A_TOKEN);
   });
 }
