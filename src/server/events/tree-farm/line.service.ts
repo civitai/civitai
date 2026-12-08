@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { constants } from '~/server/common/constants';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
+import { getLineSlots } from '~/server/events/tree-farm/tuning';
 import { redis } from '~/server/redis/client';
 import { claimOnce } from '~/server/redis/claim-once';
 import { fetchThroughCache, refreshFetchThroughCache } from '~/server/utils/cache-helpers';
@@ -19,7 +20,6 @@ import {
   TREE_FARM_2026_ENDS_AT,
   TREE_FARM_2026_STARTS_AT,
   TREE_FARM_2026_EVENT,
-  TREE_LINE_SLOTS,
   TREE_LOAD_IN_MS,
 } from '~/shared/constants/treefarm2026.constants';
 import { areOrnamentNotesOn, countOrnaments, isTreeLineOn, shipsAt } from './tree-farm.service';
@@ -479,7 +479,8 @@ async function unstageBadTrees() {
 async function stageTrees(now = new Date()) {
   const order: SkyBand[] = bandsNearest(skyBandAt(now));
   let staged = 0;
-  for (let slot = 0; slot < TREE_LINE_SLOTS; slot++) {
+  const slots = await getLineSlots();
+  for (let slot = 0; slot < slots; slot++) {
     const moved = await dbWrite.$executeRaw`
       UPDATE "EventTree" SET status = 'line', slot = ${slot}, "stagedAt" = now()
       WHERE id = (
@@ -496,8 +497,18 @@ async function stageTrees(now = new Date()) {
     `.catch((error) => {
       // A concurrent stage took the slot first; the partial unique index refused this one.
       if (String(error?.message).includes('EventTree_event_slot_live_key')) return 0;
+      // Line size set past the CHECK's ceiling before the widening migration was applied.
+      if (String(error?.message).includes('EventTree_slot_check')) {
+        logToAxiom({
+          type: 'warning',
+          name: 'treefarm.slot-over-ceiling',
+          payload: { slot, slots },
+        });
+        return -1;
+      }
       throw error;
     });
+    if (moved < 0) break;
     staged += moved;
   }
   return staged;

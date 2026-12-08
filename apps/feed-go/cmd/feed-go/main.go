@@ -1029,12 +1029,11 @@ func run(log *slog.Logger) error {
 		// Page 1's lead compute wall time by outcome, and its budget exits.
 		ObservePersonalLeadCompute: metrics.ObservePersonalLeadCompute,
 		// A flagged viewer's page 1 lead (FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1): the same cache entry,
-		// written as Node writes it; the candidate list and hidden preferences from the cache, the stake
-		// from the replica, the follows as the image feed reads them. Read only when the switch marks a page.
+		// written as Node writes it; the candidate list and hidden preferences from the cache, the stake and
+		// recent follows from the replica. Read only when the switch marks a page.
 		PersonalLeadPage1: &modelfeed.PersonalLeadPage1{
 			Cache: &modelfeed.PackedPersonalLeads{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 			Sources: &modelfeed.PersonalLeadStore{Redis: cache, Prefix: cfg.CacheKeyPrefix, DB: pool,
-				FollowsOf: sources.UserFollows,
 				// The candidate list and hidden-preferences misses answered as Node answers them
 				// (FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CANDIDATES_MISS / _HIDDEN_MISS); the block lists' fill
 				// reads the primary (nil when it is not opened: such a miss still hands back).

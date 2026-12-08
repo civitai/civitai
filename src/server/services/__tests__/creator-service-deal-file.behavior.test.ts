@@ -599,6 +599,105 @@ describe('completing an upload', () => {
     expect(s3.deleteObject).toHaveBeenCalledWith('bucket', uploadKey);
   });
 
+  it('completes a large upload by copying it in parts, never in one request', async () => {
+    const size = 200 * 1024 * 1024;
+    const dealId = await accepted();
+    const { fileId } = await upload(dealId, { size });
+    s3.headObject.mockResolvedValue({ status: 'present', size });
+    s3.send.mockImplementation(async (command: { constructor: { name: string } }) => {
+      switch (command.constructor.name) {
+        case 'HeadObjectCommand':
+          return { ContentLength: size, ETag: '"v1"' };
+        case 'CreateMultipartUploadCommand':
+          return { UploadId: 'up-1' };
+        case 'UploadPartCopyCommand':
+          return { CopyPartResult: { ETag: '"part"' } };
+        default:
+          return body(ZIP);
+      }
+    });
+    await files.completeServiceDealUpload({ fileId, userId: SELLER });
+
+    const sent = s3.send.mock.calls.map(([command]) => command.constructor.name);
+    expect(sent.filter((name) => name === 'UploadPartCopyCommand')).toHaveLength(4);
+    expect(sent).toContain('CompleteMultipartUploadCommand');
+    expect(sent).not.toContain('CopyObjectCommand');
+    expect((await fileRow(fileId)).status).not.toBe('Failed');
+  });
+
+  it('keeps a large removed upload by copying it in parts', async () => {
+    const size = 200 * 1024 * 1024;
+    const dealId = await accepted();
+    const { fileId } = await upload(dealId, { size });
+    s3.send.mockImplementation(async (command: { constructor: { name: string } }) => {
+      switch (command.constructor.name) {
+        case 'HeadObjectCommand':
+          return { ContentLength: size, ETag: '"v1"' };
+        case 'CreateMultipartUploadCommand':
+          return { UploadId: 'up-1' };
+        case 'UploadPartCopyCommand':
+          return { CopyPartResult: { ETag: '"part"' } };
+        default:
+          return body(ZIP);
+      }
+    });
+    const uploaderKey = (await fileRow(fileId)).s3Key;
+    await files.deleteServiceDealFile({ fileId, userId: SELLER });
+
+    const sent = s3.send.mock.calls.map(([command]) => command.constructor.name);
+    expect(sent.filter((name) => name === 'UploadPartCopyCommand')).toHaveLength(4);
+    expect(sent).not.toContain('CopyObjectCommand');
+    const [kept] = await q<{ s3Key: string }>(
+      `SELECT "s3Key" FROM "ServiceDealFile" WHERE id = $1`,
+      [fileId]
+    );
+    expect(kept.s3Key).toMatch(/^service-deals\/held\//);
+    expect(kept.s3Key).not.toBe(uploaderKey);
+  });
+
+  it('keeps a removed upload whose stored size is not the declared one', async () => {
+    const declared = 200 * 1024 * 1024;
+    const stored = 300 * 1024 * 1024;
+    const dealId = await accepted();
+    const { fileId } = await upload(dealId, { size: declared });
+    s3.headObject.mockResolvedValue({ status: 'present', size: stored });
+    s3.send.mockImplementation(async (command: { constructor: { name: string } }) => {
+      switch (command.constructor.name) {
+        case 'HeadObjectCommand':
+          return { ContentLength: stored, ETag: '"v1"' };
+        case 'CreateMultipartUploadCommand':
+          return { UploadId: 'up-1' };
+        case 'UploadPartCopyCommand':
+          return { CopyPartResult: { ETag: '"part"' } };
+        default:
+          return body(ZIP);
+      }
+    });
+    await files.deleteServiceDealFile({ fileId, userId: SELLER });
+
+    const sent = s3.send.mock.calls.map(([command]) => command.constructor.name);
+    expect(sent.filter((name) => name === 'UploadPartCopyCommand')).toHaveLength(5);
+    const [kept] = await q<{ s3Key: string }>(
+      `SELECT "s3Key" FROM "ServiceDealFile" WHERE id = $1`,
+      [fileId]
+    );
+    expect(kept.s3Key).toMatch(/^service-deals\/held\//);
+  });
+
+  it('refuses an upload larger than declared without copying it', async () => {
+    const dealId = await accepted();
+    const { fileId } = await upload(dealId, { size: 1000 });
+    s3.headObject.mockResolvedValue({ status: 'present', size: 500 * 1024 * 1024 });
+    s3.send.mockResolvedValue(body(ZIP));
+    await expect(files.completeServiceDealUpload({ fileId, userId: SELLER })).rejects.toMatchObject(
+      { code: 'BAD_REQUEST', message: expect.stringMatching(/declared size/) }
+    );
+    const sent = s3.send.mock.calls.map(([command]) => command.constructor.name);
+    expect(sent).not.toContain('CopyObjectCommand');
+    expect(sent).not.toContain('UploadPartCopyCommand');
+    expect((await fileRow(fileId)).status).toBe('Failed');
+  });
+
   it('fails a file whose bytes changed after the seller said they were done', async () => {
     const dealId = await accepted();
     const { fileId } = await upload(dealId, { size: 1000 });
@@ -986,14 +1085,10 @@ describe('who can download what', () => {
       upload(dealId, { ...video, size: SERVICE_FINAL_VIDEO_MAX_BYTES + 1 })
     ).rejects.toMatchObject({
       code: 'BAD_REQUEST',
-      message: expect.stringMatching(/video cannot be more than 750 MB/),
+      message: expect.stringMatching(/video cannot be more than 2 GB/),
     });
-    // Below the post upload cap, still refused: completing it would copy the whole object at once.
     await expect(
       upload(dealId, { ...video, size: constants.mediaUpload.maxVideoFileSize })
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    await expect(
-      upload(dealId, { ...video, size: SERVICE_FINAL_VIDEO_MAX_BYTES })
     ).resolves.toBeTruthy();
   });
 

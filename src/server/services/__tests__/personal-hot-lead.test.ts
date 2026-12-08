@@ -1,6 +1,12 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { listModelStake, listRecentlyVersionedModels } from '@civitai/db-queries/model';
+import {
+  listModelStake,
+  listRecentFollows,
+  listRecentlyVersionedModels,
+} from '@civitai/db-queries/model';
 import { redisMock } from '~/__tests__/mocks';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 
@@ -21,8 +27,11 @@ vi.mock('~/server/redis/cluster-cache-guard', () => ({
 import {
   computePersonalLead,
   getPersonalLeadModelIds,
+  leadDecay,
   pickPersonalLead,
   type PersonalLeadCandidate,
+  type PersonalLeadFollow,
+  type PersonalLeadStake,
 } from '~/server/services/model.service';
 
 const VIEWER = 1;
@@ -47,8 +56,11 @@ const pick = (args: Partial<Parameters<typeof pickPersonalLead>[0]>) =>
     hiddenModelIds: new Set(),
     hiddenUserIds: new Set(),
     candidates: [],
+    now,
     ...args,
   }).ids;
+const followed = (...userIds: number[]): PersonalLeadFollow[] =>
+  userIds.map((userId) => ({ userId, followedAt: ago(1) }));
 
 describe('pickPersonalLead', () => {
   it('leads with a liked model whose new version came out after the like, even with no engagement yet', () => {
@@ -78,7 +90,7 @@ describe('pickPersonalLead', () => {
           { modelId: 10, userId: 50, touchedAt: ago(9) },
           { modelId: 11, userId: 50, touchedAt: ago(9) },
         ],
-        follows: [60],
+        follows: followed(60),
         candidates: [
           candidate({ modelId: 20, userId: 60, hotScore: 900 }),
           candidate({ modelId: 21, userId: 60, hotScore: 800 }),
@@ -97,7 +109,7 @@ describe('pickPersonalLead', () => {
           { modelId: 10, userId: 50, touchedAt: ago(9) },
           { modelId: 11, userId: 51, touchedAt: ago(9), muted: true },
         ],
-        follows: [60, 61, VIEWER],
+        follows: followed(60, 61, VIEWER),
         hiddenModelIds: new Set([20]),
         hiddenUserIds: new Set([61]),
         candidates: [
@@ -119,7 +131,7 @@ describe('pickPersonalLead', () => {
           { modelId: 11, userId: 60, touchedAt: ago(9), muted: true },
           { modelId: 12, userId: VIEWER, touchedAt: ago(9) },
         ],
-        follows: [60],
+        follows: followed(60),
         candidates: [
           candidate({ modelId: 11, userId: 60 }),
           candidate({ modelId: 12, userId: VIEWER }),
@@ -139,9 +151,84 @@ describe('pickPersonalLead', () => {
   });
 });
 
+// The fixture feed-go's pickPersonalLead test reads too: the same inputs give the same lead on both
+// sides, and leadDecay gives feed-go's leadDecay bits. The ranking policy it pins (30-day half-life,
+// 180-day follow cap, Notify undecayed) is set in apps/feed-go/DESIGN.md §15.2.3 and PR #11913.
+describe('pickPersonalLead parity with feed-go', () => {
+  type Vectors = {
+    decay: { ageMs: number; w: number }[];
+    cases: {
+      name: string;
+      viewerId: number;
+      browsingLevel: number;
+      now: number;
+      k: number;
+      stake: {
+        modelId: number;
+        userId: number;
+        touchedMs: number;
+        muted?: boolean;
+        notify?: boolean;
+      }[];
+      follows: { userId: number; followedMs: number }[];
+      hiddenModelIds: number[];
+      hiddenUserIds: number[];
+      candidates: {
+        modelId: number;
+        userId: number;
+        hotScore: number | null;
+        versionPublishedMs: number | null;
+        versionNsfwLevel: number;
+      }[];
+      want: number[];
+    }[];
+  };
+  const vectors: Vectors = JSON.parse(
+    fs.readFileSync(
+      path.resolve(
+        __dirname,
+        '../../../../apps/feed-go/internal/modelfeed/testdata/personal_lead_vectors.json'
+      ),
+      'utf8'
+    )
+  );
+
+  it('reads a fixture that still holds its cases', () => {
+    expect(vectors.cases.length).toBeGreaterThanOrEqual(12);
+    expect(vectors.decay.length).toBeGreaterThanOrEqual(11);
+  });
+
+  it.each(vectors.decay)('leadDecay($ageMs) is $w', ({ ageMs, w }) => {
+    expect(leadDecay(ageMs)).toBe(w);
+  });
+
+  it.each(vectors.cases)('$name', (c) => {
+    const stake: PersonalLeadStake[] = c.stake.map(({ touchedMs, ...s }) => ({
+      ...s,
+      touchedAt: new Date(touchedMs),
+    }));
+    expect(
+      pickPersonalLead({
+        viewerId: c.viewerId,
+        browsingLevel: c.browsingLevel,
+        now: c.now,
+        k: c.k,
+        stake,
+        follows: c.follows.map((f) => ({ userId: f.userId, followedAt: new Date(f.followedMs) })),
+        hiddenModelIds: new Set(c.hiddenModelIds),
+        hiddenUserIds: new Set(c.hiddenUserIds),
+        candidates: c.candidates.map(({ versionPublishedMs, ...x }) => ({
+          ...x,
+          versionPublishedAt: versionPublishedMs === null ? null : new Date(versionPublishedMs),
+        })),
+      }).ids
+    ).toEqual(c.want);
+  });
+});
+
 describe('getPersonalLeadModelIds', () => {
   const args = { userId: VIEWER, browsingLevel: PG, firstPage: true };
-  const lead = { ids: [10], stakeArm: 1, creatorArm: 0 };
+  const lead = { ids: [10], stakeArm: 1, creatorArm: 0, followsTimedOut: false };
   const packedGet = redisMock.redis.packed.get;
   const packedSet = redisMock.redis.packed.set;
   beforeEach(() => {
@@ -211,6 +298,7 @@ describe('getPersonalLeadModelIds', () => {
 
 describe('computePersonalLead', () => {
   it('feeds likes, engagements, follows and hidden lists into the pick', async () => {
+    let followsSince: Date | undefined;
     const result = await computePersonalLead(VIEWER, PG, {
       getCandidates: async () => [
         candidate({ modelId: 10, userId: 50 }), // liked
@@ -227,7 +315,10 @@ describe('computePersonalLead', () => {
           { modelId: 12, userId: 52, type: 'Mute' as const, touchedAt: ago(9) },
         ],
       }),
-      getFollows: async () => [60, 61, 62],
+      listFollows: async (_userId, since) => {
+        followsSince = since;
+        return followed(60, 61, 62);
+      },
       getHidden: async () => ({
         hiddenModels: [{ id: 22 }],
         hiddenUsers: [],
@@ -236,6 +327,60 @@ describe('computePersonalLead', () => {
       }),
     });
     expect(result !== 'no-candidates' && result.ids.sort()).toEqual([10, 11, 20]);
+    // The read itself drops follows older than 180 days, not only the pick.
+    expect(Math.abs(followsSince!.getTime() - ago(180).getTime())).toBeLessThan(60_000);
+  });
+
+  it('keeps an old Notify engagement undecayed, ahead of a fresher like', async () => {
+    const result = await computePersonalLead(VIEWER, PG, {
+      getCandidates: async () => [
+        candidate({ modelId: 11, userId: 51, hotScore: 150 }), // liked 60 days ago: 150 x 0.25
+        candidate({ modelId: 10, userId: 50, hotScore: 100 }), // Notify 300 days ago: 100 x 1
+      ],
+      listStake: async () => ({
+        likes: [{ modelId: 11, userId: 51, touchedAt: ago(60) }],
+        engagements: [{ modelId: 10, userId: 50, type: 'Notify' as const, touchedAt: ago(300) }],
+      }),
+      listFollows: async () => [],
+      getHidden: async () => ({
+        hiddenModels: [],
+        hiddenUsers: [],
+        blockedUsers: [],
+        blockedByUsers: [],
+      }),
+    });
+    expect(result !== 'no-candidates' && result.ids).toEqual([10, 11]);
+  });
+
+  it('drops a follow read past its budget and still picks from the stake', async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = computePersonalLead(VIEWER, PG, {
+        getCandidates: async () => [
+          candidate({ modelId: 10, userId: 50 }), // liked
+          candidate({ modelId: 20, userId: 60 }), // followed creator
+        ],
+        listStake: async () => ({
+          likes: [{ modelId: 10, userId: 50, touchedAt: ago(9) }],
+          engagements: [],
+        }),
+        listFollows: () => new Promise<PersonalLeadFollow[]>(() => undefined),
+        getHidden: async () => ({
+          hiddenModels: [],
+          hiddenUsers: [],
+          blockedUsers: [],
+          blockedByUsers: [],
+        }),
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      const result = await pending;
+      expect(result !== 'no-candidates' && [result.ids, result.followsTimedOut]).toEqual([
+        [10],
+        true,
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -291,6 +436,35 @@ describe('listRecentlyVersionedModels', () => {
 
     const capped = await listRecentlyVersionedModels(db, { since: ago(14), limit: 1 });
     expect(capped.map((r) => r.modelId)).toEqual([2]);
+  });
+});
+
+describe('listRecentFollows', () => {
+  let pg: PGlite;
+  beforeAll(async () => {
+    pg = new PGlite();
+    await pg.exec(`
+      CREATE TABLE "UserEngagement" (
+        "userId" int NOT NULL, "targetUserId" int NOT NULL, type text NOT NULL,
+        "createdAt" timestamp(3) NOT NULL
+      );
+      INSERT INTO "UserEngagement" VALUES
+        (9, 50, 'Follow', now() - interval '1 day'),
+        (9, 51, 'Follow', now() - interval '200 days'),
+        (9, 54, 'Follow', now() - interval '3 days'),
+        (9, 55, 'Follow', now() - interval '2 days'),
+        (9, 52, 'Hide', now() - interval '1 day'),
+        (8, 53, 'Follow', now() - interval '1 day');
+    `);
+  });
+  afterAll(() => pg.close());
+
+  it('reads the viewer’s follows after the cutoff, newest first, capped', async () => {
+    const db = pgliteKysely(() => pg);
+    const all = await listRecentFollows(db, { userId: 9, since: ago(180), limit: 10 });
+    expect(all.map((r) => r.userId)).toEqual([50, 55, 54]);
+    const capped = await listRecentFollows(db, { userId: 9, since: ago(180), limit: 2 });
+    expect(capped.map((r) => r.userId)).toEqual([50, 55]);
   });
 });
 

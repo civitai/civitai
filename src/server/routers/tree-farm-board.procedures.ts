@@ -18,6 +18,8 @@ import {
   getTreeFarmStarters,
 } from '~/server/events/tree-farm/starter.service';
 import { resetTreeFarmPreview } from '~/server/events/tree-farm/preview-reset.service';
+import { paceKnobsSchema, setTreeFarmTuning } from '~/server/events/tree-farm/tuning';
+import { TREE_LINE_SLOTS_MAX } from '~/shared/constants/treefarm2026.constants';
 import { treefarm2026 } from '~/server/events/treefarm2026.event';
 import { edgeCacheIt } from '~/server/middleware.trpc';
 import { skipEdgeCache } from '~/server/routers/event.router';
@@ -141,6 +143,15 @@ export const treeFarmBoardProcedures = {
     .mutation(({ ctx, input }) =>
       setTreeFarmMilestoneTarget({ ...input, moderatorId: ctx.user.id })
     ),
+  /** Tuning without a deploy; omitted fields keep their stored value. */
+  setTuning: moderatorProcedure
+    .input(
+      z.object({
+        lineSlots: z.number().int().min(1).max(TREE_LINE_SLOTS_MAX).optional(),
+        pace: paceKnobsSchema.partial().optional(),
+      })
+    )
+    .mutation(({ ctx, input }) => setTreeFarmTuning({ ...input, moderatorId: ctx.user.id })),
   resetPreview: moderatorProcedure
     .input(z.object({ dryRun: z.boolean().default(true) }))
     .mutation(({ ctx, input }) =>

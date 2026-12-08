@@ -90,8 +90,16 @@ export function exceedsRelayVsrSource(image: { width?: number; height?: number }
   return !!image.width && !!image.height && image.width * image.height > RELAYVSR_MAX_SOURCE_PIXELS;
 }
 
-/** The imageUpscaler model for a RelayVSR upscale of this source: Remacri past RelayVSR's limit. */
-export function relayVsrStepModel(source: { width?: number; height?: number }): string {
+/**
+ * The imageUpscaler `model` for this upscaler and source. The orchestrator runs RelayVSR by name,
+ * not AIR, and refuses sources past its limit, which fall back to Remacri.
+ */
+export function upscalerStepModel(
+  upscalerId: number,
+  air: string,
+  source: { width?: number; height?: number }
+): string {
+  if (upscalerId !== RELAYVSR_UPSCALER.versionId) return air;
   return exceedsRelayVsrSource(source) ? DEFAULT_UPSCALER_AIR : RELAYVSR_UPSCALER_MODEL;
 }
 
@@ -125,7 +133,7 @@ const upscaleSelectionSchema = z.discriminatedUnion('type', [
 const upscaleSelectionInput = upscaleSelectionSchema.optional();
 
 /** An Upscaler-type resource with a pinned default. */
-const UPSCALER = {
+export const UPSCALER = {
   input: resourceInputSchema.optional(),
   output: resourceSchema,
   default: { id: RELAYVSR_UPSCALER.versionId, model: { type: 'Upscaler' } } as ResourceData,

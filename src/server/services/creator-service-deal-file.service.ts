@@ -8,12 +8,7 @@ import { Prisma } from '@prisma/client';
 import { NsfwLevel } from '~/server/common/enums';
 import { Flags } from '~/shared/utils/flags';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
-import {
-  CopyObjectCommand,
-  GetObjectCommand,
-  HeadObjectCommand,
-  type S3Client,
-} from '@aws-sdk/client-s3';
+import { GetObjectCommand, HeadObjectCommand, type S3Client } from '@aws-sdk/client-s3';
 import { randomUUID } from 'crypto';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import type {
@@ -88,6 +83,7 @@ import {
   headObject,
   uploadImageBufferToStore,
 } from '~/utils/s3-utils';
+import { copyObject } from '~/utils/s3-copy';
 import { purgeObjectVersions } from '@civitai/storage/s3-purge-versions';
 import { dealFilesHeld } from '~/server/services/creator-service-deal-file-retention';
 
@@ -428,28 +424,38 @@ async function completeUpload(fileId: number, scope: Prisma.Sql) {
   const heldKey = `${UPLOAD_KEY_ROOT}/files/${file.dealId}/${
     file.round
   }/${file.kind.toLowerCase()}/${randomUUID()}`;
+  const sizeMismatch = async () => {
+    const reason = 'The uploaded file did not match its declared size.';
+    if ((await failFile(file.id, reason, 'Uploading')) === 0) return currentState(file.id);
+    await discardFailedUpload(bucket, file, heldKey);
+    throw throwBadRequestError(reason);
+  };
+  // Before the copy, so an upload of the wrong size is never copied.
+  if (uploaded.size !== null && uploaded.size !== file.size) return sizeMismatch();
   try {
-    await getS3Client().send(
-      new CopyObjectCommand({
-        Bucket: bucket,
-        Key: heldKey,
-        CopySource: encodeURI(`${bucket}/${file.s3Key}`),
-      })
-    );
-  } catch {
-    // Not a verdict on the file: the bucket could not be read. Nothing is deleted.
+    await copyObject({
+      client: getS3Client(),
+      bucket,
+      sourceKey: file.s3Key,
+      destKey: heldKey,
+      size: file.size,
+    });
+  } catch (error) {
+    // Not a verdict on the file: the bucket could not be read, or the upload changed under the copy.
+    // Nothing is deleted; a retry measures it again.
+    logToAxiom({
+      type: 'error',
+      name: 'service-deal-file-copy',
+      message: 'could not copy an upload to its held key',
+      payload: { fileId: file.id, size: file.size, error: (error as Error)?.message },
+    });
     throw couldNotCheck();
   }
 
   // The copy is what gets measured. The uploader can no longer change it.
   const held = await headObject(bucket, heldKey);
   if (held.status === 'unknown') throw couldNotCheck();
-  if (held.status === 'absent' || held.size !== file.size) {
-    const reason = 'The uploaded file did not match its declared size.';
-    if ((await failFile(file.id, reason, 'Uploading')) === 0) return currentState(file.id);
-    await discardFailedUpload(bucket, file, heldKey);
-    throw throwBadRequestError(reason);
-  }
+  if (held.status === 'absent' || held.size !== file.size) return sizeMismatch();
 
   if (file.kind !== 'Preview' && fileExtension(file.fileName) === 'zip') {
     const refusal = await zipRefusal(bucket, heldKey);
@@ -928,13 +934,13 @@ async function keepServerCopy(bucket: string, fileId: number, uploaderKey: strin
   let lastError: unknown;
   for (let attempt = 0; attempt < HELD_COPY_ATTEMPTS; attempt++) {
     try {
-      await getS3Client().send(
-        new CopyObjectCommand({
-          Bucket: bucket,
-          Key: serverKey,
-          CopySource: encodeURI(`${bucket}/${uploaderKey}`),
-        })
-      );
+      // No expected size: an upload that never completed is kept as it stands, whatever its size.
+      await copyObject({
+        client: getS3Client(),
+        bucket,
+        sourceKey: uploaderKey,
+        destKey: serverKey,
+      });
       await dbWrite.$executeRaw`
         UPDATE "ServiceDealFile" SET "s3Key" = ${serverKey}::text
         WHERE "id" = ${fileId}::int AND "s3Key" = ${uploaderKey}::text`;

@@ -45,7 +45,7 @@ export function TreeFarmLineSection({
         icon={IconTreeFarmPine}
         color="yellow"
         title="The line"
-        subtitle="Three trees, 20 ornaments each. A full tree ships to the feed."
+        subtitle="20 ornaments per tree. A full tree ships to the feed."
       />
       <StickerPlacementBatchProvider imageIds={trees.map((t) => t.imageId)} alwaysFetch>
         <div className="grid grid-cols-1 gap-4 @sm:grid-cols-3">
