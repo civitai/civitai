@@ -923,7 +923,8 @@ function perEntryStore<T extends { id: string }>({
       Object.values(values).map((value) => fromJson(value))
     );
   // The marker is never cleared, so once this process has read it set, a read needs only the hash.
-  // An empty hash still re-reads the marker, so a store that lost both migrates exactly as before.
+  // An empty hash still re-reads the marker, and a marker found missing is forgotten until it is
+  // read set again, so a store that lost both migrates, and retries a failed copy, as before.
   let markerSeen = false;
 
   return {
@@ -938,6 +939,7 @@ function perEntryStore<T extends { id: string }>({
       ]);
       let values = stored;
       if (!migrated) {
+        markerSeen = false;
         await migrate();
         values = await sysRedis.hGetAll(hashKey);
       } else markerSeen = true;
