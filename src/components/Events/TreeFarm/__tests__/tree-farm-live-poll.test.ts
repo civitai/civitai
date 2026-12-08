@@ -135,7 +135,8 @@ describe('pausing while every live surface is off screen', () => {
     expect(polls(true)).toEqual([15_000, 60_000]);
     expect(polls(false)).toEqual([30_000, 60_000]);
     show([true], { topic: TOPIC, connected: true });
-    expect(polls(true)).toEqual([60_000, false]);
+    // Live: the goal keeps a slow backstop, since a dropped rung push would leave a reward unclaimable.
+    expect(polls(true)).toEqual([60_000, 5 * 60_000]);
   });
 
   it('re-reads once when a surface comes back on screen, not on mount', () => {

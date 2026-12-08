@@ -98,7 +98,12 @@ export function useTreeFarmGoal() {
 }
 export function useTreeFarmMyMilestones() {
   const currentUser = useCurrentUser();
-  const query = trpc.treeFarm.getMyMilestones.useQuery(undefined, { enabled: !!currentUser });
+  const live = useTreeFarmLineIsLive();
+  const onScreen = useTreeFarmOnScreen();
+  const query = trpc.treeFarm.getMyMilestones.useQuery(undefined, {
+    enabled: !!currentUser,
+    refetchInterval: goalPollMs({ onScreen, live, signedIn: !!currentUser }),
+  });
   return { data: (query.data ?? []) as TreeFarmMyMilestone[], isLoading: query.isLoading };
 }
 const NO_RANK = { rank: null, count: 0 };
