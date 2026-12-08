@@ -4,12 +4,12 @@ import { SongContextMenu } from '~/components/Music/SongContextMenu';
 import {
   FeedSongMenuItems,
   FeedSongPlayButton,
-  useFeedSongCover,
   useFeedSongGenre,
   useFeedSongPlays,
 } from '~/components/Music/FeedSongList';
 import { songTextBright, songTextDimmed } from '~/components/Music/song-styles';
-import { SongArt, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
+import { SongCardArt } from '~/components/Cards/SongCardArt';
+import { songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { totalReactionCount } from '~/components/Reaction/image-reaction-metrics';
@@ -43,7 +43,6 @@ export function SongCard({ data, height }: { data: ImagesInfiniteModel; height: 
   const track = songTrack(data);
   const title = track.title || UNTITLED_SONG;
   const genre = useFeedSongGenre(data);
-  const cover = useFeedSongCover(data.id);
   const plays = useFeedSongPlays(data.id);
   return (
     // Pencil `AECSM`: the text sits on the card surface other cards use, under the cover.
@@ -58,7 +57,14 @@ export function SongCard({ data, height }: { data: ImagesInfiniteModel; height: 
           className="absolute inset-0"
           aria-label={`Open ${title}`}
         >
-          <SongArt url={cover?.url} width={320} iconSize={48} className="size-full" gradient />
+          <SongCardArt
+            songId={data.id}
+            showCover
+            width={320}
+            iconSize={48}
+            className="size-full"
+            gradient
+          />
         </RoutedDialogLink>
         <div className="pointer-events-none absolute inset-x-3 bottom-3 flex items-center justify-between">
           <FeedSongPlayButton
