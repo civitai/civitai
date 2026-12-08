@@ -255,9 +255,10 @@ describe('readZipCaptions: a lying server or zip never gets an image byte fetche
   });
 
   it(`makes at most ${ZIP_READ_LIMITS.captionRequests} caption requests, then says it was cut`, async () => {
-    // Every caption behind an image: no two can share a request.
+    // Every caption behind an image, so no two share a request; written in reverse name order, so the
+    // captions kept are the first by name, not the first in the file.
     const files: Record<string, string> = {};
-    for (let i = 0; i < 1100; i++) {
+    for (let i = 1099; i >= 0; i--) {
       const n = String(i).padStart(4, '0');
       files[`${n}.png`] = fakeImage(200);
       files[`${n}.txt`] = `caption ${n}`;
@@ -275,6 +276,28 @@ describe('readZipCaptions: a lying server or zip never gets an image byte fetche
       text: 'caption 0999',
       cut: false,
     });
+  });
+
+  it(`counts a caption's second request against the ${ZIP_READ_LIMITS.captionRequests}`, async () => {
+    // A local extra field longer than the directory's makes each caption take a top-up request.
+    const files = Array.from({ length: 600 }, (_, i) => ({
+      name: `${String(i).padStart(3, '0')}.txt`,
+      data: Buffer.from(`caption ${i}`),
+      localExtra: 5000,
+    }));
+    const zip = handZip(files);
+    const server = rangeServer(zip);
+    const out = await readZipCaptions(server.fetchFn, URL);
+    expect(out.status === 'ok' && out.captions[0]).toEqual({
+      file: '000.txt',
+      text: 'caption 0',
+      cut: false,
+    });
+    const cdOffset = zip.readUInt32LE(zip.length - 6);
+    expect(server.served.filter(([s]) => s < cdOffset).length).toBe(
+      ZIP_READ_LIMITS.captionRequests
+    );
+    expect(out.status === 'ok' && out.truncated).toBe(true);
   });
 
   it('reads captions that sit back to back in shared requests, and no image byte', async () => {

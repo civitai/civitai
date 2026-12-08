@@ -327,6 +327,8 @@ async function readGroup(
     return group.map(() => ({ text: null, cut: false, skipped: true }));
   const got = await rangeGet(fetchFn, url, { start, end });
   const out: CaptionRead[] = [];
+  // Each slice stops at its own plan's end: the bytes between two entries in a shared range may
+  // belong to no declared entry, so they must never reach caption text.
   for (const p of group)
     out.push(
       await readCaption(

@@ -71,14 +71,14 @@ type HandEntry = { name: string; size: number; offset: number };
  * or an end record claiming another directory offset and size.
  */
 export function handZip(
-  files: { name: string; data: Buffer }[],
+  files: { name: string; data: Buffer; localExtra?: number }[],
   opts: { extraDirectory?: HandEntry[]; cdOffset?: number; cdSize?: number; entries?: number } = {}
 ): Buffer {
   const parts: Buffer[] = [];
   const dir: Buffer[] = [];
   let off = 0;
   for (const f of files) {
-    const h = localHeader(f.name, f.data.length);
+    const h = localHeader(f.name, f.data.length, f.localExtra);
     dir.push(directoryEntry({ name: f.name, size: f.data.length, offset: off }));
     const b = Buffer.concat([h, f.data]);
     parts.push(b);
@@ -107,15 +107,16 @@ export function directoryEntry({ name, size, offset }: HandEntry): Buffer {
   return Buffer.concat([h, n]);
 }
 
-/** A stored entry's local header for `name` holding `size` bytes. */
-export function localHeader(name: string, size: number): Buffer {
+/** A stored entry's local header for `name` holding `size` bytes, with `extra` zero bytes of extra field. */
+export function localHeader(name: string, size: number, extra = 0): Buffer {
   const n = Buffer.from(name);
   const h = Buffer.alloc(30);
   h.writeUInt32LE(0x04034b50, 0);
   h.writeUInt32LE(size, 18);
   h.writeUInt32LE(size, 22);
   h.writeUInt16LE(n.length, 26);
-  return Buffer.concat([h, n]);
+  h.writeUInt16LE(extra, 28);
+  return Buffer.concat([h, n, Buffer.alloc(extra)]);
 }
 
 /** A server that answers every range request with the whole file as a 206, claiming all of it. */
