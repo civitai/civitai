@@ -17,7 +17,7 @@ import type {
   Sd1CreateImageGenInput,
   SdxlCreateImageGenInput,
 } from '@civitai/orchestration-client';
-import { relayVsrStepModel } from '~/shared/form-graph/generation/workflows/image-upscale.graph';
+import { upscalerStepModel } from '~/shared/form-graph/generation/workflows/image-upscale.graph';
 import {
   clampToRange,
   DRAFT_WORKFLOW,
@@ -162,10 +162,11 @@ export const createStableDiffusionInput = defineHandler<
     const target = { width: data.upscaleWidth, height: data.upscaleHeight };
     if (!source.width || !target.width || !target.height)
       throw new Error('Hires fix needs source and upscale dimensions');
+    if (!data.upscaler) throw new Error('Hires fix needs an upscaler');
     const input: ImageUpscalerInputWritable = {
       engine: 'comfy',
       image,
-      model: relayVsrStepModel(source),
+      model: upscalerStepModel(data.upscaler.id, ctx.airs.getOrThrow(data.upscaler.id), source),
       scale: target.width / source.width,
       outputFormat: hiddenFormat,
     };
