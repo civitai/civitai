@@ -1,7 +1,7 @@
 import { useComputedColorScheme } from '@mantine/core';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { openLoginHere } from '~/components/Login/requireLogin';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -33,7 +33,6 @@ export function FeaturePageHost({
   src: string;
   origin: string;
   feature: string;
-  /** The feature's name: the frame's accessible title. */
   title: string;
   viewerAuthor: string | null;
 }) {
@@ -117,6 +116,8 @@ export function FeaturePageFrame({
   deps: FrameDeps;
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  // Null until the frame posts fp-height; an older frame keeps the viewport-height sizing.
+  const [height, setHeight] = useState<number | null>(null);
   const sendInitRef = useRef<(() => void) | undefined>(undefined);
 
   useEffect(() => {
@@ -124,6 +125,7 @@ export function FeaturePageFrame({
       ...deps,
       embedOrigin: origin,
       frameWindow: () => iframeRef.current?.contentWindow,
+      onHeight: setHeight,
     });
     window.addEventListener('message', host.onMessage);
     sendInitRef.current = host.sendInit;
@@ -140,7 +142,11 @@ export function FeaturePageFrame({
       sandbox={FEATURE_PAGE_SANDBOX}
       referrerPolicy="no-referrer"
       className="block w-full border-0"
-      style={{ height: 'calc(100dvh - var(--header-height, 60px))', minHeight: 640 }}
+      style={
+        height !== null
+          ? { height }
+          : { height: 'calc(100dvh - var(--header-height, 60px))', minHeight: 640 }
+      }
     />
   );
 }
