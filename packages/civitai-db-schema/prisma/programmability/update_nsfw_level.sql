@@ -1,4 +1,4 @@
--- The old names, kept for callers outside this repo: the same recompute as update_nsfw_levels_new.
+-- The old names: the same recompute as update_nsfw_levels_new.
 CREATE OR REPLACE FUNCTION update_nsfw_levels(image_ids INTEGER[])
 RETURNS VOID AS $$
 BEGIN

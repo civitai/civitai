@@ -5,6 +5,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import { KNIGHTS_VOTE_NSFW_LEVEL_REASON } from '@civitai/shared/new-order';
+import { keepsWithheldLevelSql } from '@civitai/shared/retracted-media-tier';
 import {
   CSAM_LINK_TABLES_SQL,
   WITHHELD_TABLES_SQL,
@@ -83,7 +84,7 @@ const row = async (id: number) =>
     )
   ).rows[0];
 
-const { assertMayLoosenImages, withheldImageIds } = await import(
+const { assertMayLoosenImages, loosensImageLevel, withheldImageIds } = await import(
   '~/server/services/moderator-withheld.service'
 );
 const {
@@ -136,6 +137,27 @@ describe('withheldImageIds', () => {
     await expect(assertMayLoosenImages([CLEAN, WITHHELD], { csamReview: false })).rejects.toThrow(
       `Nothing was changed: ${WITHHELD}.`
     );
+  });
+});
+
+describe("keepsWithheldLevelSql's person form", () => {
+  it('keeps a withheld image exactly where loosensImageLevel says the rating loosens it', async () => {
+    const levels = [0, 1, 2, 4, 8, 16, 32];
+    const pairs = levels.flatMap((current) => levels.map((next) => [current, next] as const));
+    const disagree = [];
+    for (const [current, next] of pairs) {
+      await holder.db.exec(`UPDATE "Image" SET "nsfwLevel" = ${current} WHERE id = ${WITHHELD}`);
+      const { rows } = await holder.db.query<{ keeps: boolean }>(
+        `SELECT ${keepsWithheldLevelSql('i', {
+          next,
+          unrated: 'loosens',
+          csamReview: false,
+        })} AS keeps FROM "Image" i WHERE i.id = ${WITHHELD}`
+      );
+      if (rows[0].keeps !== loosensImageLevel(current, next)) disagree.push({ current, next });
+    }
+    await holder.db.exec(`UPDATE "Image" SET "nsfwLevel" = 4 WHERE id = ${WITHHELD}`);
+    expect(disagree).toEqual([]);
   });
 });
 
