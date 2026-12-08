@@ -919,8 +919,8 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
   }
 
   /**
-   * The Go-first probe for a sampled request of a probed endpoint (the three tRPC procedures above,
-   * and `GET /api/v1/images` at its own rate): call it at the start of the request, before the
+   * The Go-first probe for a sampled request of a probed endpoint (`image.getInfinite`, and
+   * `GET /api/v1/images` at its own rate): call it at the start of the request, before the
    * handler runs. Starts the POST synchronously (its bytes leave on a later turn of the event
    * loop) and never awaits it; the probe holds its own in-flight slot until the POST settles. At most
    * once per sample. Never throws.
@@ -928,9 +928,9 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
   function probe(sample: FeedGoShadowSample | undefined): void {
     try {
       if (!sample || sample.probed) return;
-      // The endpoints probed: two tRPC procedures (not model.getAll: its Node implementation is
-      // deleted) and `GET /api/v1/images`, the latter at its own rate (default 0). No other REST
-      // sample is probed.
+      // The endpoints probed: `image.getInfinite` (not image.getImagesAsPostsInfinite or
+      // model.getAll: their Node implementations are deleted) and `GET /api/v1/images`, the latter at
+      // its own rate (default 0). No other sample is probed.
       const url =
         sample.endpoint === 'infinite'
           ? config.probeInfiniteUrl

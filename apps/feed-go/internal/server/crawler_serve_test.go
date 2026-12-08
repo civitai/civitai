@@ -11,7 +11,6 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
-	"github.com/civitai/civitai/apps/feed-go/internal/evalcapture"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
@@ -274,11 +273,11 @@ func TestGoldenVerifiedCrawlerOnSFWHost(t *testing.T) {
 }
 
 // A crawler request served with FEED_GO_SERVE_CRAWLERS on is captured for the eval corpus as the app's
-// route sees it after its policy: the decided crawler's header set and the crawler class (T3), and a
-// browser's spoofed header removed (a signed-out visitor). Driven on model.getAll. Neither route
-// FEED_GO_SERVE_CRAWLERS serves is replayed to Node any more (image.getImagesAsPostsInfinite's and
-// model.getAll's Node implementations are deleted), so there is no T2 capture and no replay: the
-// serve-parity half this test once pinned (the replay sends the request as it came) has no route left.
+// route sees it after its policy: the decided crawler's header set and the crawler class (T2 and T3),
+// and a browser's spoofed header removed (a signed-out visitor). The serve-parity replay itself still
+// sends the request to Node as it came, so Node decides the header again. Driven on image.getInfinite,
+// the FEED_GO_SERVE_CRAWLERS route still replayed: image.getImagesAsPostsInfinite's and model.getAll's
+// Node implementations are deleted, so neither is replayed.
 func TestEvalCaptureServedCrawler(t *testing.T) {
 	signedOut := func(ctx context.Context, r *http.Request) (*computed, error) {
 		if _, err := (&auth.Resolver{}).Resolve(auth.WithResolved(ctx, nil, nil), r); err != nil {
@@ -297,20 +296,20 @@ func TestEvalCaptureServedCrawler(t *testing.T) {
 		rec := &fakeRecorder{}
 		s, _ := paritySrv(reg, signedOut, node)
 		s.ServeCrawlers = true
-		s.ServeModelGetAll, s.computeModelsFn = true, signedOut
+		s.ServeInfinite, s.computeInfiniteFn = true, signedOut
 		s.EvalCapture = &EvalCapture{Recorder: rec, ServeRate: 1, Queue: make(chan struct{}, 4), Random: func() float64 { return 0 }}
-		r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/trpc/"+ProcedureModelGetAll+"?input=%7B%7D", nil)
+		r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/trpc/"+ProcedureInfinite+"?input=%7B%7D", nil)
 		r.Header.Set("Origin", "https://site.example")
 		r.Header.Set("User-Agent", c.ua)
 		r.Header.Set("Cf-Connecting-Ip", googlebotAddr)
 		if c.sent != "" {
 			r.Header.Set(verifiedBotHeader, c.sent)
 		}
-		s.ServeModelGetAllHTTP(httptest.NewRecorder(), r)
+		s.ServeInfiniteHTTP(httptest.NewRecorder(), r)
 		s.shadows.Wait()
 		got := rec.got()
-		if len(got) != 1 || got[0].Source != evalcapture.SourceServe {
-			t.Fatalf("%s: %d captures (%+v), want 1 (serve; model.getAll is not replayed)", c.name, len(got), got)
+		if len(got) != 2 {
+			t.Fatalf("%s: %d captures, want 2 (serve and serve-parity)", c.name, len(got))
 		}
 		for _, g := range got {
 			if g.Request.Headers["X-Civitai-Verified-Bot"] != c.recorded || g.Viewer.Class != c.class || !g.ViewerKnown {
@@ -318,8 +317,8 @@ func TestEvalCaptureServedCrawler(t *testing.T) {
 					g.Request.Headers["X-Civitai-Verified-Bot"], g.Viewer.Class, g.ViewerKnown, c.recorded, c.class)
 			}
 		}
-		if len(node.headers) != 0 {
-			t.Errorf("%s: %d replays to Node, want 0 (model.getAll is not replayed)", c.name, len(node.headers))
+		if len(node.headers) != 1 || node.headers[0].Get(verifiedBotHeader) != c.sent || node.headers[0].Get("Cf-Connecting-Ip") != googlebotAddr {
+			t.Errorf("%s: the replay to Node sent %v, want the request's own headers", c.name, node.headers)
 		}
 	}
 }

@@ -1,5 +1,5 @@
 {
-  "comment": "Shared by model.service.ts pickPersonalLead (src/server/services/__tests__/personal-hot-lead.test.ts) and feed-go pickPersonalLead (personal_lead_page1_test.go). Both must give exactly `want` for each case and exactly `w` for each decay age. Times are epoch ms; half-life 30 days, follow cap 180 days.",
+  "comment": "Read by feed-go pickPersonalLead and leadDecay (personal_lead_vectors_test.go); the Node copy and its test went with model.getAll's Node implementation (DESIGN.md §20.2). It must give exactly `want` for each case and exactly `w` for each decay age. Times are epoch ms; half-life 30 days, follow cap 180 days.",
   "decay": [
     {
       "ageMs": -432000000,
