@@ -8,6 +8,7 @@ import { EntityAccessPermission, UploadType } from '~/server/common/enums';
 import type { BaseFileSchema, GetFilesByEntitySchema } from '~/server/schema/file.schema';
 import { getBountyEntryFilteredFiles } from '~/server/services/bountyEntry.service';
 import { getPrimaryFile } from '~/server/utils/model-helpers';
+import { preferCurrentFiles } from '~/server/schema/model-file.schema';
 import { ScanResultCode } from '~/shared/utils/prisma/enums';
 import { ModelUsageControl } from '~/shared/utils/prisma/enums';
 import { articleReadSelect, canReadArticle } from '~/server/services/article-read';
@@ -523,13 +524,25 @@ export const getFileForModelVersion = async ({
   let file: FileResult | null = null;
   let versionFiles: FileResult[] = [];
   const readFiles = (where: DownloadFilesWhere) => readDownloadFilesViaKysely(kyselyRead, where);
+  // A kept (soft-deleted) Training Data row is evidence: a moderator reaches it by naming its file,
+  // and the report archiver falls back to it when the version has no live dataset. Every gate below
+  // applies to it as to a live row.
   if (fileId) {
     // Direct file lookup by ID — bypasses type-based resolution. Fetched as the whole version's
     // files rather than the one row so the siblings come along; it is the same single query.
-    const found = await readFiles({ modelVersionId, publicOnly: !isOwner && !isMod });
-    versionFiles = found as FileResult[];
-    file = versionFiles.find((candidate) => candidate.id === fileId) ?? null;
+    const found = await readFiles({
+      modelVersionId,
+      publicOnly: !isOwner && !isMod,
+      ...(isMod && { includeDeleted: true }),
+    });
+    versionFiles = found.filter((candidate) => !candidate.deletedAt) as FileResult[];
+    file =
+      (found.find(
+        (candidate) =>
+          candidate.id === fileId && (!candidate.deletedAt || candidate.type === 'Training Data')
+      ) as FileResult | undefined) ?? null;
   } else {
+    const keptFallback = weightsLockExempt === 'csam-report' && type === 'Training Data';
     // Try local files on this model version first. A replaced file is a quarantined component whose
     // linked replacement is the fallback below, so it must not win here.
     const files = await readFiles({
@@ -537,13 +550,16 @@ export const getFileForModelVersion = async ({
       notReplaced: true,
       type,
       publicOnly: !isOwner && !isMod,
+      ...(keptFallback && { includeDeleted: true }),
     });
-    versionFiles = files as FileResult[];
+    versionFiles = files.filter((candidate) => !candidate.deletedAt) as FileResult[];
     const metadata = {
       ...user?.filePreferences,
       ...removeEmpty({ format, size, fp, quantType }),
     } as FileMetadata;
-    const castedFiles = files as Array<Omit<FileResult, 'metadata'> & { metadata: FileMetadata }>;
+    const castedFiles = preferCurrentFiles(files) as Array<
+      Omit<FileResult, 'metadata'> & { metadata: FileMetadata }
+    >;
     file = getPrimaryFile(castedFiles, { metadata });
 
     // If no local file found and the requested type is a component type,
