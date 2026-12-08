@@ -15,6 +15,7 @@ import {
   preCutoffScope,
   readInScopeDetail,
   readScopeCounts,
+  readVoteReasons,
   runScopeVoid,
   voidScope,
 } from '../scan-label-void';
@@ -292,6 +293,21 @@ describe('preCutoffScope', () => {
     expect(await readInScopeDetail(db, scope(), 5)).toEqual({
       withVotes: 2,
       minorScanFlags: { total: 1, bySource: { 'xguard-prompt': 1 } },
+    });
+  });
+
+  it('splits each vote reason on the candidates into minor-kept, kept otherwise and voided', async () => {
+    await pg.query(
+      `INSERT INTO "ScanLabelVote" ("itemId", "userId", "block", "msOnItem", "createdAt") VALUES ($1, 1, false, 1000, $2)`,
+      [ids.stale, BEFORE]
+    );
+    expect(await readVoteReasons(db, scope(), 5)).toEqual({
+      'minor-sexual': { minorKept: 1, keptOther: 0, voided: 1 },
+      'school-nsfw': { minorKept: 1, keptOther: 0, voided: 0 },
+      'csam-realistic': { minorKept: 0, keptOther: 1, voided: 0 },
+      other: { minorKept: 0, keptOther: 1, voided: 0 },
+      bestiality: { minorKept: 0, keptOther: 1, voided: 0 },
+      '(none)': { minorKept: 0, keptOther: 0, voided: 1 },
     });
   });
 

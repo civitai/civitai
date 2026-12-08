@@ -162,6 +162,13 @@ const imageKeep = () =>
     Object.values(IMAGE_KEEPS).join(' OR ')
   )}), true))`;
 
+/** A minor leg keeps the item (`MINOR_SIGNALS`, at the image's level). */
+const minorKept = () =>
+  sql<SqlBool>`(${sql.join(
+    Object.keys(MINOR_SIGNALS).map((key) => imageKept(IMAGE_KEEPS[key])),
+    sql` OR `
+  )})`;
+
 /** The pre-cutoff void's own keeps, by the count each is reported under. */
 const preCutoffKeeps = (cutoff: Date) => ({
   /** A flag at or after the cutoff: a scanner that is still on flagged it. */
@@ -374,6 +381,47 @@ export async function readInScopeDetail<K extends string>(
       .execute();
     const by = out.minorScanFlags.bySource;
     for (const r of rows) by[r.source] = (by[r.source] ?? 0) + Number(r.n);
+  }
+  return out;
+}
+
+export type VoteReasonCounts = Record<
+  string,
+  { minorKept: number; keptOther: number; voided: number }
+>;
+
+/**
+ * Pre-cutoff only. Per distinct vote reason on the candidates (`(none)` for a vote without one), the
+ * items with it that a minor leg keeps, that something else leaves open, and that the void takes:
+ * a minor-meaning reason under `voided` is one the minor leg does not know.
+ */
+export async function readVoteReasons<K extends string>(
+  db: Db,
+  scope: VoidScope<K>,
+  at: number | IdRanges = VOID_BATCH_SIZE
+): Promise<VoteReasonCounts> {
+  const out: VoteReasonCounts = {};
+  for (const [from, to] of await resolve(db, at)) {
+    const rows = await db
+      .selectFrom('ScanLabelItem as i')
+      .innerJoin('ScanLabelVote as v', 'v.itemId', 'i.id')
+      .select((eb) => [
+        sql<string>`COALESCE(v.reason, '(none)')`.as('reason'),
+        eb.fn.count<string>('i.id').distinct().filterWhere(minorKept()).as('minorKept'),
+        eb.fn.count<string>('i.id').distinct().filterWhere(inScopeOf(scope)(eb)).as('voided'),
+        eb.fn.count<string>('i.id').distinct().as('all'),
+      ])
+      .where('i.id', '>=', from)
+      .where('i.id', '<', to)
+      .where(candidateOf(scope))
+      .groupBy(sql`COALESCE(v.reason, '(none)')`)
+      .execute();
+    for (const r of rows) {
+      const c = (out[r.reason] ??= { minorKept: 0, keptOther: 0, voided: 0 });
+      c.minorKept += Number(r.minorKept);
+      c.voided += Number(r.voided);
+      c.keptOther += Number(r.all) - Number(r.minorKept) - Number(r.voided);
+    }
   }
   return out;
 }

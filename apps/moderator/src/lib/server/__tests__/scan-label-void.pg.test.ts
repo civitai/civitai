@@ -123,6 +123,7 @@ describePg('runBlockedElsewhereVoid while another session writes to the queue', 
       voidedSubsetOfStart: true,
       controlUnchanged: true,
       pendingBlockUnchanged: true,
+      keptUnchanged: true,
       openDroppedByVoided: true,
       voidedCountRose: true,
     });

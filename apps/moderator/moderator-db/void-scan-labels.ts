@@ -25,8 +25,11 @@
  *
  * blocked-elsewhere: the void is not undone if an image is later restored; that item leaves
  * labelling for good.
- * pre-cutoff: `inScopeDetail` counts what it would take that has votes, and that a scan flag reports
- * as a minor, per flag source. A new flag on an item it took reopens the item, sorted as new
+ * pre-cutoff: single-use, for the 2026-12-01T19:54Z cutoff. Its minor leg's vote reasons are its own
+ * copy of the Knights gate's list; run it with another cutoff only once both read one shared list.
+ * `inScopeDetail` counts what it would take that has votes, and that a scan flag reports as a minor,
+ * per flag source; `voteReasons` splits every vote reason on the candidates into minorKept, keptOther
+ * and voided. A new flag on an item it took reopens the item, sorted as new
  * (`recordScanLabelFlag` in the main app); the item's votes stay and count toward its decision, and
  * whoever voted before cannot vote again. The web release carrying that reopen must be live before
  * an apply. Its cutoff may not be in the future.
@@ -44,6 +47,7 @@ import {
   preCutoffScope,
   readInScopeDetail,
   readScopeCounts,
+  readVoteReasons,
   runScopeVoid,
   VoidAborted,
   type VoidReadback,
@@ -106,8 +110,10 @@ async function main() {
   const cutoff = scopeName === 'pre-cutoff' ? arg('cutoff') : undefined;
   const { sha, dirty } = head();
   console.error(`${LOG} HEAD ${sha}${dirty ? ' (tracked files differ)' : ''}`);
-  const detail = (db: Kysely<DB>) =>
-    scopeName === 'pre-cutoff' ? readInScopeDetail(db, scope) : Promise.resolve(undefined);
+  const detail = async (db: Kysely<DB>) =>
+    scopeName === 'pre-cutoff'
+      ? { ...(await readInScopeDetail(db, scope)), voteReasons: await readVoteReasons(db, scope) }
+      : undefined;
 
   if (readback) {
     const db = connect('DATABASE_REPLICA_URL');
