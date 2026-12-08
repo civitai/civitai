@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 import type * as Audit from '~/utils/metadata/audit';
 import type * as Blocklist from '~/server/services/blocklist.service';
 import type * as ImageService from '~/server/services/image.service';
@@ -344,5 +346,66 @@ describe('below R, a minor tag routes to review on the tagger signal list', () =
       expect(route([scene], [minorTag])).toBe(true);
       expect(route([scene, minorTag], [])).toBe(false);
     });
+  });
+});
+
+// Golden: the scan's minor outputs with the age-verdict flag off, recorded from the code before the
+// verdict reached the audit (breakout 12/08, D2-D5). Off must stay byte for byte today's behaviour,
+// whatever verdict the scan carries.
+describe('with the age-verdict flag off, the scan decides as before', () => {
+  const GOLDEN = path.join(__dirname, '__fixtures__', 'scan-minor-decision.golden.json');
+  const SIGNAL = 'listed signal';
+  const EXPLICIT_ONLY_ID = 124418;
+  const tagSets: { name: string; nsfwLevel?: number; source?: TagSource; id?: number }[][] = [
+    [],
+    [{ name: 'scene' }],
+    [{ name: tagsNeedingReview[0] }],
+    [{ name: tagsNeedingReview[0] }, { name: styleTags[0] }],
+    [{ name: tagsNeedingReview[0] }, { name: SIGNAL, source: TagSource.WD14 }],
+    [{ name: tagsNeedingReview[0] }, { name: 'adult' }],
+    [{ name: 'scene' }, { name: 'explicit-only', id: EXPLICIT_ONLY_ID }],
+  ];
+  const frame = (state: string, minor = false, child = false) => ({
+    state,
+    skipReason: null,
+    minor,
+    child,
+    personCount: state === 'ran' ? 1 : 0,
+  });
+  const verdicts = [
+    undefined,
+    [frame('ran', true)],
+    [frame('ran', false, true)],
+    [frame('ran')],
+    [frame('unknown')],
+    [frame('no-person')],
+    [frame('ran'), frame('ran', true)],
+  ];
+
+  it('matches the recorded outputs for every fixture', async () => {
+    const results: Record<string, unknown> = {};
+    for (const [t, tags] of tagSets.entries())
+      for (const level of [0, PG, PG13, R, X, XXX])
+        for (const associated of [false, true])
+          for (const signals of [[], [SIGNAL]])
+            for (const [v, ageFrames] of verdicts.entries())
+              for (const type of ['image', 'video']) {
+                scan.tags = tags.map((tag) => ({ nsfwLevel: level, ...tag }));
+                scan.associatedMinor = associated;
+                reviewTagList.read = async () => signals;
+                const outcome = await resolveScanOutcome({
+                  image: { ...image, type } as ScanImage,
+                  workflowId: 'wf',
+                  ageFrames,
+                } as Parameters<typeof resolveScanOutcome>[0]);
+                const a = outcome.audit;
+                results[`t${t}|L${level}|r${+associated}|s${signals.length}|v${v}|${type}`] = [
+                  a?.minor,
+                  a?.minorReview,
+                  outcome.reviewKey,
+                  a?.nsfwLevel,
+                ];
+              }
+    expect(results).toEqual(JSON.parse(fs.readFileSync(GOLDEN, 'utf8')));
   });
 });
