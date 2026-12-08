@@ -12,6 +12,7 @@ import {
 import { Flags } from '~/shared/utils/flags';
 import { chunkIds } from '~/utils/array-helpers';
 import { trpc } from '~/utils/trpc';
+import { scheduleBatcherFlush } from '~/utils/trpc-batch-window';
 
 /**
  * The covers the player may show for `songIds`, by song id. The server returns only clean covers the
@@ -49,17 +50,17 @@ export function useSongListCovers(songIds: number[]) {
   );
 }
 
-const LOOSE_SONG_READ_DELAY_MS = 250;
+// The engaged-models batcher's window: long enough for one render's cards to mount together.
+const LOOSE_SONG_READ_DELAY_MS = 80;
 
 /**
  * The cover reads of songs shown outside any song list, per query client. Ids only ever join: each
- * read batch is the ids first seen within one quiet 250ms, so a batch's key never changes and a card
+ * read batch is the ids first seen within one 80ms window, so a batch's key never changes and a card
  * scrolled back into view finds its song already read.
  */
 type LooseSongReads = {
   batchOf: Map<number, number[]>;
   pending: Set<number>;
-  timer?: ReturnType<typeof setTimeout>;
   listeners: Set<() => void>;
 };
 const looseSongReads = new WeakMap<QueryClient, LooseSongReads>();
@@ -75,14 +76,16 @@ function looseSongReadsFor(queryClient: QueryClient) {
 
 function requestLooseSongCover(reads: LooseSongReads, songId: number) {
   if (reads.batchOf.has(songId) || reads.pending.has(songId)) return;
+  if (reads.pending.size === 0)
+    scheduleBatcherFlush(() => publishLooseSongBatch(reads), LOOSE_SONG_READ_DELAY_MS);
   reads.pending.add(songId);
-  clearTimeout(reads.timer);
-  reads.timer = setTimeout(() => {
-    for (const batch of chunkIds([...reads.pending], MAX_SONG_IDS_PER_READ))
-      for (const id of batch) reads.batchOf.set(id, batch);
-    reads.pending.clear();
-    reads.listeners.forEach((listener) => listener());
-  }, LOOSE_SONG_READ_DELAY_MS);
+}
+
+function publishLooseSongBatch(reads: LooseSongReads) {
+  for (const batch of chunkIds([...reads.pending], MAX_SONG_IDS_PER_READ))
+    for (const id of batch) reads.batchOf.set(id, batch);
+  reads.pending.clear();
+  reads.listeners.forEach((listener) => listener());
 }
 
 /**
