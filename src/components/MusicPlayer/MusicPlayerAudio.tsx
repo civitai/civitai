@@ -4,7 +4,8 @@ import { resolveEdgeUrl } from '~/client-utils/edge-url';
 import type { MusicPlayerState } from '~/store/music-player.store';
 import { useMusicPlayerStore, useMusicPlayheadStore } from '~/store/music-player.store';
 import { clampPlaybackTime } from '~/utils/audio-player';
-import { showWarningNotification } from '~/utils/notifications';
+import { showNotification } from '@mantine/notifications';
+import { IconExclamationMark } from '@tabler/icons-react';
 
 let activeElement: HTMLAudioElement | null = null;
 
@@ -24,11 +25,16 @@ export function seekMusicPlayer(time: number) {
 function loadFailed() {
   const store = useMusicPlayerStore.getState();
   const failed = store.current;
-  if (failed && store.markError())
-    showWarningNotification({
-      title: `Couldn't play ${failed.title || 'this song'}`,
-      message: 'Skipped to the next song.',
-    });
+  if (!failed || !store.markError()) return;
+  const next = useMusicPlayerStore.getState().current?.title;
+  showNotification({
+    // At the top: the bottom corners are where the docked player is, the whole width on a phone.
+    position: 'top-center',
+    icon: <IconExclamationMark size={18} />,
+    color: 'orange',
+    title: `Couldn't play ${failed.title || 'this song'}`,
+    message: next ? `Playing ${next} instead.` : 'Skipped to the next song.',
+  });
 }
 
 function startPlaying(media: HTMLAudioElement) {

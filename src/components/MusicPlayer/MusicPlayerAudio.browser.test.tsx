@@ -82,6 +82,10 @@ const toastMessages = () => {
   const s = notificationsStore.getState();
   return [...s.notifications, ...s.queue].map((n) => String(n.message ?? ''));
 };
+const toastPositions = () => {
+  const s = notificationsStore.getState();
+  return [...s.notifications, ...s.queue].map((n) => n.position);
+};
 /** The element as it is once its source failed: a load error, no source to play. */
 const failedSource = (media: HTMLMediaElement) => {
   Object.defineProperty(media, 'error', { configurable: true, value: { code: 4 } });
@@ -197,13 +201,15 @@ describe('the global player audio element', () => {
     expect(audio().getAttribute('src')).toBe(urlFor(2));
   });
 
-  test('a skip says which song could not play; a failure with nowhere to go says nothing more', async () => {
+  test('a skip names the song that could not play and the one playing instead; a failure with nowhere to go says nothing more', async () => {
     await renderWithProviders(<MusicPlayerAudio />);
     player().playTrack(track(1), { list: { name: 'Post', tracks: [track(1), track(2)] } });
 
     audio().dispatchEvent(new Event('error'));
     expect(toasts()).toEqual(["Couldn't play Song 1"]);
-    expect(toastMessages()).toEqual(['Skipped to the next song.']);
+    expect(toastMessages()).toEqual(['Playing Song 2 instead.']);
+    // At the top: the bottom corners are where the docked player is, the whole width on a phone.
+    expect(toastPositions()).toEqual(['top-center']);
 
     cleanNotifications();
     audio().dispatchEvent(new Event('error'));
@@ -226,6 +232,15 @@ describe('the global player audio element', () => {
     player().resume();
     await expect.poll(() => player().playing).toBe(false);
     expect(player().error).toBe(true);
+  });
+
+  test('a skip to a song with no title says it skipped to the next song', async () => {
+    await renderWithProviders(<MusicPlayerAudio />);
+    const untitled = { ...track(2), title: '' };
+    player().playTrack(track(1), { list: { name: 'Post', tracks: [track(1), untitled] } });
+
+    audio().dispatchEvent(new Event('error'));
+    expect(toastMessages()).toEqual(['Skipped to the next song.']);
   });
 
   test('an unplayable source is skipped once: the late refusal of its play skips nothing more', async () => {
