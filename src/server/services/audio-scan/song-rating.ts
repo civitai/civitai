@@ -42,6 +42,25 @@ export async function songLevel(song: { id: number; userId: number }) {
   return songScanLevel(song, verdicts ?? [], track?.coverImage);
 }
 
+/**
+ * Marks each song whose title differs from the last one sent for a scan (`scannedTitle`) as scanned
+ * with its current title, and returns them: the caller scans exactly those. Claimed in the write, so
+ * two saves of one title scan it once.
+ */
+export async function claimSongTitleScans(imageIds: number[]) {
+  if (!imageIds.length) return [];
+  const rows = await dbWrite.$queryRaw<{ id: number }[]>`
+    UPDATE "Image"
+    SET "metadata" = CASE WHEN COALESCE("metadata", '{}'::jsonb) ? 'title'
+      THEN COALESCE("metadata", '{}'::jsonb) || jsonb_build_object('scannedTitle', "metadata"->'title')
+      ELSE COALESCE("metadata", '{}'::jsonb) - 'scannedTitle' END
+    WHERE id = ANY(${imageIds}::int[]) AND type = 'audio'
+      AND ("metadata"->>'title') IS DISTINCT FROM ("metadata"->>'scannedTitle')
+    RETURNING id
+  `;
+  return rows.map((row) => row.id);
+}
+
 /** Reads before giving up on a level another writer keeps moving: a race, not a loop. */
 const RATE_ATTEMPTS = 3;
 

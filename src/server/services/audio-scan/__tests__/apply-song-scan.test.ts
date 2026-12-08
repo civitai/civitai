@@ -1,3 +1,5 @@
+import { PGlite } from '@electric-sql/pglite';
+import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const pipeline = vi.hoisted(() => ({
@@ -151,6 +153,33 @@ describe('a song with a title and no lyrics', () => {
       expect.objectContaining({ fixed: { nsfwLevel: NsfwLevel.PG } })
     );
     expect(lyricsScan.submitTitle).toHaveBeenCalledWith({ imageId: 7 });
+  });
+
+  // The title scanned at the verdict is recorded on the song, so publishing it scans nothing more.
+  it('is not scanned again at publish after its title was scanned at the verdict', async () => {
+    const db = new PGlite();
+    try {
+      await db.exec(
+        `CREATE TABLE "Image" (id int PRIMARY KEY, type text NOT NULL, metadata jsonb)`
+      );
+      await db.query(`INSERT INTO "Image" VALUES (7, 'audio', '{"duration":30,"title":"Solo"}')`);
+      dbMock.dbWrite.$queryRaw.mockImplementation((async (
+        strings: TemplateStringsArray,
+        ...values: unknown[]
+      ) => {
+        const sql = Prisma.sql(strings, ...values);
+        return (await db.query(sql.text, sql.values)).rows;
+      }) as never);
+      dbMock.dbWrite.image.findMany.mockResolvedValue([{ id: 7 }] as never);
+      const { afterPostsPublish } = await import('~/server/services/post.service');
+
+      await run(scanned(false), song({ metadata: { duration: 30, title: 'Solo' } }));
+      await afterPostsPublish([{ postId: 1, userId: 2 }]);
+
+      expect(lyricsScan.submitTitle).toHaveBeenCalledTimes(1);
+    } finally {
+      await db.close();
+    }
   });
 
   it('sends nothing for a song with neither, or one the scan blocked', async () => {
