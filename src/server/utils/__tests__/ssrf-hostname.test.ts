@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isPrivateIp, isPublicHttpsUrl } from '~/server/utils/ssrf-hostname';
+import { isPrivateIp, isPublicHttpsUrl } from '@civitai/shared/ssrf-hostname';
 
 /**
  * The PURE lexical + IP SSRF guards shared by the manifest validator and the
@@ -96,6 +96,13 @@ describe('isPrivateIp (DNS-resolved-address guard)', () => {
     expect(isPrivateIp('172.32.0.1')).toBe(false);
   });
 
+  it('bounds CGNAT at exactly 100.64.0.0/10', () => {
+    expect(isPrivateIp('100.64.0.0')).toBe(true);
+    expect(isPrivateIp('100.127.255.255')).toBe(true);
+    expect(isPrivateIp('100.63.255.255')).toBe(false);
+    expect(isPrivateIp('100.128.0.0')).toBe(false);
+  });
+
   it('flags loopback / ULA / link-local / mapped IPv6', () => {
     for (const ip of [
       '::1', // loopback
@@ -106,6 +113,10 @@ describe('isPrivateIp (DNS-resolved-address guard)', () => {
       'ff02::1', // multicast
       '::ffff:127.0.0.1', // IPv4-mapped loopback
       '::ffff:10.0.0.1', // IPv4-mapped private
+      '::ffff:7f00:1', // IPv4-mapped loopback, in the hex form the URL parser emits
+      '::ffff:a9fe:a9fe', // IPv4-mapped 169.254.169.254
+      'fdff:ffff::1', // top of fc00::/7
+      'febf:ffff::1', // top of fe80::/10
     ]) {
       expect(isPrivateIp(ip), ip).toBe(true);
     }

@@ -31,7 +31,6 @@ const EXEMPT = ['src/server/utils/fetch-timeout.ts'];
 const BASELINE: Counts = {
   'src/pages/api/internal/blocks/git-push.ts': 1,
   'src/pages/api/upload/complete.ts': 1,
-  'src/server/auth/preview-access.ts': 1,
   'src/server/beacon/beacon-go-shadow.ts': 1,
   'src/server/clickhouse/tracker.ts': 1,
   'src/server/events/points/clickhouse-limits.ts': 1,
@@ -72,7 +71,6 @@ const BASELINE: Counts = {
   'src/server/services/orchestrator/workflows.ts': 2,
   'src/server/services/semantic-guard-status.ts': 1,
   'src/server/services/semantic-search-client.ts': 1,
-  'src/server/services/site-search.service.ts': 1,
   'src/server/services/training-data-scan.service.ts': 3,
   'src/server/services/vault-item-deletion.ts': 1,
   'src/server/trpc/feed-go-shadow.ts': 2,

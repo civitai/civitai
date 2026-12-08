@@ -18,6 +18,12 @@ import Link from 'next/link';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
+import {
+  ListingCoverVideo,
+  showsCoverVideo,
+  useCoverEngagement,
+  useListingCoverMotion,
+} from '~/components/Apps/ListingCoverMedia';
 import { CATEGORY_ICONS, FALLBACK_CATEGORY_ICON } from '~/components/Apps/marketplaceCategoryIcons';
 import {
   getListingCta,
@@ -154,15 +160,28 @@ function categoryIcon(category: string): Icon {
  */
 export function ListingCover({
   coverUrl,
+  coverVideoUrl = null,
+  active = false,
   category,
   name,
   slug,
 }: {
   coverUrl: string | null;
+  /** A video cover's playable rendition; `coverUrl` is then its still. */
+  coverVideoUrl?: string | null;
+  /** The card is hovered or holds focus: a video cover plays while this is true. */
+  active?: boolean;
   category: string | null;
   name: string;
   slug: string;
 }) {
+  // A video cover stays its still poster unless the viewer allows motion (autoplay setting AND
+  // no `prefers-reduced-motion`); then it plays only while the card is hovered or focused.
+  const motion = useListingCoverMotion();
+  // Armed on the card's FIRST hover/focus and kept armed: no `<video>` (so no video download,
+  // Safari preloads eagerly) until then, and an instant re-hover after.
+  const [armed, setArmed] = useState(false);
+  if (active && !armed) setArmed(true);
   // A non-null coverUrl can still 404 (the server derives it from a first-
   // screenshot fallback, whose Image can dangle) — fall back to the category
   // glyph placeholder on load error instead of a broken <img>.
@@ -188,7 +207,14 @@ export function ListingCover({
           overflow: 'hidden',
         }}
       >
-        {showImage ? (
+        {showsCoverVideo({ coverUrl, coverVideoUrl, broken, motion, armed }) ? (
+          <ListingCoverVideo
+            videoUrl={coverVideoUrl as string}
+            posterUrl={coverUrl}
+            active={active}
+            testId="apps-listing-cover-video"
+          />
+        ) : showImage ? (
           <Image
             src={coverUrl}
             alt={`${name} cover image`}
@@ -274,6 +300,8 @@ export function AppListingCard({
   telemetry,
 }: AppListingCardProps) {
   const currentUser = useCurrentUser();
+  // Hovered or focused — a video cover plays only while this holds (see `ListingCover`).
+  const { engaged, handlers: engagementHandlers } = useCoverEngagement();
   // The relative date is client-only, so the whole "Updated …" part waits for the client:
   // no "Updated" with a hole in it, and the server and first client paint stay identical.
   const isClient = useIsClient();
@@ -338,7 +366,7 @@ export function AppListingCard({
     card.coverUrl == null ? 'cover' : null,
   ].filter((v): v is string => v != null);
   const showOwnerIncomplete = isOwner && missingFloorAssets.length > 0;
-  const visibilityBadge = visibilityBadgeFor(card.restrictedAudience);
+  const visibilityBadge = visibilityBadgeFor(card.restrictedAudience, card.kind);
   // META LINE. The category's display label (never the stored key), linked to the store
   // filtered by it when the store can filter by that value — not in `preview`, where a link
   // would take the moderator away from the review (the detail rail's rule).
@@ -370,9 +398,18 @@ export function AppListingCard({
   // and every other control (Open, `⋮`, creator link) sits above that layer (`relative z-10`).
   const creator = card.creator;
   return (
-    <Card ref={impressionRef} padding={0} radius={0} className="h-full rounded-md">
+    <Card
+      ref={impressionRef}
+      padding={0}
+      radius={0}
+      className="h-full rounded-md"
+      // Hover OR keyboard focus anywhere in the card plays a video cover.
+      {...engagementHandlers}
+    >
       <ListingCover
         coverUrl={card.coverUrl}
+        coverVideoUrl={card.coverVideoUrl ?? null}
+        active={engaged}
         category={card.category}
         name={card.name}
         slug={card.slug}

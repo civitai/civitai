@@ -539,6 +539,9 @@ describe('the comparison', () => {
   it.each([
     ['iconUrl', 'media', { iconUrl: 'https://img.invalid/other/icon' }],
     ['coverUrl', 'media', { coverUrl: null }],
+    // A video cover's rendition the database card does not play: through the parsed answer, so a
+    // read-model card schema that dropped the key would compare equal and fail this.
+    ['coverVideoUrl', 'media', { coverVideoUrl: 'https://img.invalid/alpha/cover-play' }],
     ['name', 'identity_field', { name: 'Other' }],
     ['tagline', 'identity_field', { tagline: null }],
     ['category', 'identity_field', { category: 'games' }],
@@ -1024,6 +1027,7 @@ describe('serving (mode serve)', () => {
           contentRating: 'pg',
           iconUrl: 'https://img.invalid/alpha/icon-gated-by-read-model',
           coverUrl: null,
+          coverVideoUrl: null,
           creator: { id: 42, username: 'maker', image: null },
           recommend: { recommendedCount: 3, notRecommendedCount: 1, recommendPct: 0.75 },
           reviewCount: 4,
@@ -1049,6 +1053,8 @@ describe('serving (mode serve)', () => {
           contentRating: 'pg',
           iconUrl: 'https://img.invalid/offsite-x/icon',
           coverUrl: 'https://img.invalid/offsite-x/cover',
+          // A read-model card without the key (one that predates it) serves no video.
+          coverVideoUrl: null,
           creator: null,
           recommend: { recommendedCount: 3, notRecommendedCount: 1, recommendPct: 0.75 },
           reviewCount: 4,
@@ -1061,6 +1067,21 @@ describe('serving (mode serve)', () => {
       ],
     });
     expect(await moved()).toEqual(['serve_requests_total{grid/served}:1']);
+  });
+
+  it("a video cover's rendition is served from the read model's answer, beside its still", async () => {
+    readModelAnswers([
+      rmCard(A, {
+        coverUrl: 'https://img.invalid/alpha/cover-still',
+        coverVideoUrl: 'https://img.invalid/alpha/cover-play',
+      }),
+    ]);
+    const page = await makeShadow().serve('grid', INPUT, OPTS, dbReadOf(DB_SERVED).read);
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0]).toMatchObject({
+      coverUrl: 'https://img.invalid/alpha/cover-still',
+      coverVideoUrl: 'https://img.invalid/alpha/cover-play',
+    });
   });
 
   it.each([

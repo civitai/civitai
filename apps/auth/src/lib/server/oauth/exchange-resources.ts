@@ -1,6 +1,6 @@
 import { env } from '$env/dynamic/private';
 import { dev } from '$app/environment';
-import { TokenScope } from '@civitai/auth/token-scope';
+import { SESSION_EXCHANGE_ONLY_SCOPES, TokenScope } from '@civitai/auth/token-scope';
 import { db } from '$lib/server/db/db';
 import { logToAxiom } from '$lib/server/axiom';
 import { SERVICE_GRANT, SYSTEM_USER_ID } from './constants';
@@ -54,7 +54,7 @@ export interface ServiceEntry {
   uid: number;
 }
 
-const CLIENT_ID = /^[A-Za-z0-9._-]{1,128}$/;
+export const CLIENT_ID = /^[A-Za-z0-9._-]{1,128}$/;
 const LIST_KEYS = ['apps', 'relays', 'introspectors'] as const;
 // Service client ids are random UUIDs: never numeric like a user id, never another id family's shape.
 const SERVICE_CLIENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -80,7 +80,7 @@ function allowsLocalResources(): boolean {
   }
 }
 
-function resourceError(value: unknown): string | null {
+export function resourceError(value: unknown): string | null {
   if (typeof value !== 'string' || !value) return 'resource must be a non-empty string';
   let url: URL;
   try {
@@ -111,6 +111,11 @@ function scopesFrom(value: unknown): bigint | string {
   // scopes (`AppsRead`, `AppDataRead`) are user scopes, so a resource may list them.
   if ((bits & TokenScope.UserRead) !== 0n) return 'scopes may not include UserRead';
   if (carriesNonUserScope(bits)) return 'scopes may not include a client-only scope';
+  // Refuses a scope only a session exchange may mint (session-exchange-resources.ts): listed here it
+  // would reach tokens minted from access tokens. carriesNonUserScope does not cover it.
+  if ((bits & SESSION_EXCHANGE_ONLY_SCOPES) !== 0n) {
+    return 'scopes may not include a session-exchange scope';
+  }
   return bits;
 }
 
@@ -345,6 +350,25 @@ export function isServiceClient(row: {
 
 let cache: { raw: string | undefined; resources: Promise<ExchangeResource[]> } | undefined;
 
+/**
+ * The first resource that is also an OAuth client id, or null. Both registries refuse one: an `aud`
+ * names a resource or a client, never both.
+ */
+export async function resourceThatIsAClientId(
+  resources: readonly { resource: string }[]
+): Promise<string | null> {
+  const collisions = await db
+    .selectFrom('OauthClient')
+    .select('id')
+    .where(
+      'id',
+      'in',
+      resources.map((r) => r.resource)
+    )
+    .execute();
+  return collisions[0]?.id ?? null;
+}
+
 async function load(raw: string | undefined): Promise<ExchangeResource[]> {
   const parsed = parseExchangeResources(raw);
   if ('error' in parsed) {
@@ -359,21 +383,12 @@ async function load(raw: string | undefined): Promise<ExchangeResource[]> {
     void logToAxiom({ type: 'error', name: 'oauth-exchange-services-invalid', message });
   }
   if (parsed.resources.length === 0) return [];
-  // A resource string must never also be a client id: an `aud` names one or the other.
-  const collisions = await db
-    .selectFrom('OauthClient')
-    .select('id')
-    .where(
-      'id',
-      'in',
-      parsed.resources.map((r) => r.resource)
-    )
-    .execute();
-  if (collisions.length > 0) {
+  const clientId = await resourceThatIsAClientId(parsed.resources);
+  if (clientId) {
     void logToAxiom({
       type: 'error',
       name: 'oauth-exchange-resources-invalid',
-      message: `resource ${collisions[0].id} is also an OAuth client id`,
+      message: `resource ${clientId} is also an OAuth client id`,
     });
     return [];
   }

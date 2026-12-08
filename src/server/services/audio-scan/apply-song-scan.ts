@@ -1,7 +1,11 @@
 import { BlockedReason, NsfwLevel } from '~/server/common/enums';
 import { logToAxiom } from '~/server/logging/client';
 import { alignTrackLyrics } from '~/server/services/audio-scan/lyrics-alignment';
-import { songLevel } from '~/server/services/audio-scan/song-rating';
+import {
+  claimSongTitleScans,
+  songLevel,
+  submitClaimedTitleScan,
+} from '~/server/services/audio-scan/song-rating';
 import { songVerdict } from '~/server/services/audio-scan/song-scan';
 import { songTitle } from '~/server/services/audio-scan/song-title';
 import {
@@ -211,17 +215,21 @@ async function decideSong({ imageId, workflowId, steps, audio, fromLyrics }: Son
     // refused by the re-rate it ran, which waits for a decided song, so it is counted now.
     if (outcome.ingestion === ImageIngestionStatus.Scanned) await rerateSong(imageId);
     // A title without lyrics is scanned once the song is public; its verdict re-rates the song.
+    // Recorded as scanned, so a publish does not scan the same title again.
     if (
       lyrics.state === 'none' &&
       outcome.ingestion === ImageIngestionStatus.Scanned &&
       songTitle(image.metadata)
-    )
-      submitTrackLyricsScan({ imageId }).catch((error: Error) =>
-        logToAxiom(
-          { name: SONG_SCAN_LOG.name, type: 'error', message: error.message, imageId },
-          'webhooks'
-        )
+    ) {
+      const [claim] = await claimSongTitleScans([imageId]);
+      submitClaimedTitleScan(claim, () => submitTrackLyricsScan({ imageId })).catch(
+        (error: Error) =>
+          logToAxiom(
+            { name: SONG_SCAN_LOG.name, type: 'error', message: error.message, imageId },
+            'webhooks'
+          )
       );
+    }
   } catch (error) {
     logToAxiom(
       {

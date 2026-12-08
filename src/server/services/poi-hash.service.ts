@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { flagSetAtSql, moderatorSetSince } from '~/server/services/text-scan/flag-sql';
 import { uniq } from 'lodash-es';
 import type { Tracker } from '~/server/clickhouse/client';
 import { constants } from '~/server/common/constants';
@@ -15,7 +16,6 @@ import {
   restoreOwnerFlagOverride,
   setModelPoi,
 } from '~/server/services/model.service';
-import { bustPublicModelResponseCache } from '~/server/services/model-version.service';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { updateModelNsfwLevels } from '~/server/services/nsfwLevels.service';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
@@ -52,13 +52,7 @@ const machineOnlySeedSql = Prisma.sql`
   COALESCE(
     m.meta->${TEXT_SCAN_FLAGS_KEY}->'poi' ? 'workflowId'
     AND NOT (m.meta->${TEXT_SCAN_FLAGS_KEY}->'poi' ? 'appealUpheld')
-    AND NOT EXISTS (
-      SELECT 1 FROM "ModActivity" ma
-      WHERE ma."entityType" = 'model' AND ma."entityId" = m.id AND ma.activity = 'setPoi'
-        AND ma."createdAt" >= COALESCE(
-          (m.meta->${TEXT_SCAN_FLAGS_KEY}->'poi'->>'at')::timestamptz, '-infinity'::timestamptz
-        )
-    ),
+    AND NOT ${moderatorSetSince('setPoi', flagSetAtSql('poi'), { orAt: true })},
     false
   )
 `;
@@ -351,11 +345,10 @@ const asQueuedSql = (fromAppeal?: boolean) =>
   !fromAppeal
     ? Prisma.sql`
       AND m.meta->${POI_FLAG_SNAPSHOT_KEY}->>'source' = 'auto'
-      AND NOT EXISTS (
-        SELECT 1 FROM "ModActivity" ma
-        WHERE ma."entityType" = 'model' AND ma."entityId" = m.id AND ma.activity = 'setPoi'
-          AND ma."createdAt" > (m.meta->${POI_FLAG_SNAPSHOT_KEY}->>'at')::timestamptz
-      )`
+      AND NOT ${moderatorSetSince(
+        'setPoi',
+        Prisma.sql`(m.meta->${POI_FLAG_SNAPSHOT_KEY}->>'at')::timestamptz`
+      )}`
     : Prisma.empty;
 
 /** Flags a model still waiting on its match, re-checked under the row lock: another moderator may have
@@ -485,7 +478,6 @@ export async function revertPoiHashAutoFlag({
   `;
   await restoreOwnerFlagOverride(modelId, { revertedFlag: 'poi' });
   await updateModelNsfwLevels([modelId]);
-  await bustPublicModelResponseCache(modelId);
   // The restore moves sfwOnly and the gallery level after setModelPoi's own cache bust.
   await bustModelGallerySettings([modelId]);
   return { reverted: 1 };

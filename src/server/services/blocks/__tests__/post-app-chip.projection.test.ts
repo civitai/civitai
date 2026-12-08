@@ -132,6 +132,7 @@ type Listing = {
 function scannedPgIcon(url: string): ListingMediaImage {
   return {
     url,
+    type: 'image',
     nsfwLevel: 1,
     ingestion: 'Scanned',
     needsReview: null,

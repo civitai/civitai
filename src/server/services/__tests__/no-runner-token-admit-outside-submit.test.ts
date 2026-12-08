@@ -13,8 +13,9 @@ import { describe, expect, it } from 'vitest';
 const LEDGER: Record<string, number> = {
   // the claim doc, the option type, the refusal
   'src/server/middleware/block-scope.middleware.ts': 3,
-  // the wrapper's parameter (one line) and pass-through, the resolver option and pass-through
-  'src/server/services/blocks/block-bridge-auth.service.ts': 4,
+  // the wrapper's parameter (default and type) and pass-through, the resolver option and
+  // pass-through
+  'src/server/services/blocks/block-bridge-auth.service.ts': 5,
   'src/server/routers/apps-shared.router.ts': 1,
   'src/server/services/apps/app-storage.service.ts': 1,
   // submitWorkflow, the one admitter

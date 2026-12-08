@@ -21,6 +21,8 @@ export type OAuthEventType =
   // The block token exchange (block-exchange.ts): a registry token issued, or a request refused.
   | 'block_exchange.issued'
   | 'block_exchange.refused'
+  | 'runner_grant.issued'
+  | 'runner_grant.refused'
   | 'invite.sent'
   | 'invite.used';
 

@@ -2,7 +2,7 @@ import { ArticleStatus, MetricTimeframe } from '~/shared/utils/prisma/enums';
 import * as z from 'zod';
 import { usageLimits } from '~/shared/constants/usage-limits';
 
-import { CacheTTL, constants } from '~/server/common/constants';
+import { constants } from '~/server/common/constants';
 import { ArticleSort, NsfwLevel } from '~/server/common/enums';
 import {
   baseQuerySchema,
@@ -14,7 +14,6 @@ import { tagSchema } from '~/server/schema/tag.schema';
 import { getSanitizedStringSchema } from '~/server/schema/utils.schema';
 import { commaDelimitedNumberArray } from '~/utils/zod-helpers';
 import { imageReferenceInputSchema } from '~/server/schema/image.schema';
-import type { RateLimit } from '~/server/middleware.trpc';
 import type { ArticleUnpublishReason } from '~/server/common/moderation-helpers';
 import { articleUnpublishReasons } from '~/server/common/moderation-helpers';
 import { browsingLevels } from '~/shared/constants/browsingLevel.constants';
@@ -166,9 +165,9 @@ export const getArticleShareLinksSchema = z.object({ articleId: z.number() });
 export const shareTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 export const openShareLinkSchema = z.object({ shareToken: shareTokenSchema });
 export const getSharedArticleSchema = z.object({ articleId: z.number().int().positive() });
-export const articleShareTokenRateLimits: RateLimit[] = [{ limit: 30, period: CacheTTL.xs }];
+export const articleShareTokenRateLimits = usageLimits('articles.shared-reads');
 // Each create submits the draft text for a scan, so this bounds scan load.
-export const articleShareCreateRateLimits: RateLimit[] = [{ limit: 10, period: CacheTTL.hour }];
+export const articleShareCreateRateLimits = usageLimits('articles.share-links');
 
 /** `edit`: the read the edit form opens, where a body image the editor may not see is a placeholder. */
 export const getArticleByIdSchema = z.object({ id: z.number(), edit: z.boolean().optional() });

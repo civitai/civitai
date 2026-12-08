@@ -280,6 +280,7 @@ export type ModEndpoint =
   | 'creator-services/review-report'
   | 'csam/training-data-report'
   | 'image/report-csam'
+  | 'image/rerate-song'
   | 'image/tag-vote'
   | 'membership-gift/comp'
   | 'model/resolve-restricted-nsfw-verdict'
@@ -1852,6 +1853,7 @@ export async function setImageFlag(input: {
         flag: input.flag,
         value: String(input.value),
         csamReview: String(input.csamReview),
+        moderatorId: String(input.moderatorId),
         ids: chunk.join(','),
       },
       label: 'Image flag update',
@@ -1865,18 +1867,20 @@ export async function setImageFlag(input: {
             error: `${result.error} ${applied} images were already updated — reload.`,
           }
         : { ok: false, error: result.error };
-    // Per chunk, so a later chunk's refusal leaves no unrecorded updates.
+    // Per chunk, so a later chunk's refusal leaves no unrecorded updates. The main app logs each row
+    // in the statement that writes the flag; a main app from before `logged` existed leaves it to us.
     const written = writtenIdsOf(chunk, result.body, 'updated');
-    await Promise.all(
-      written.map((id) =>
-        recordModActivity({
-          userId: input.moderatorId,
-          entityType: 'image',
-          entityId: id,
-          activity: `${input.flag}:${input.value}`,
-        })
-      )
-    );
+    if (result.body.logged !== true)
+      await Promise.all(
+        written.map((id) =>
+          recordModActivity({
+            userId: input.moderatorId,
+            entityType: 'image',
+            entityId: id,
+            activity: `${input.flag}:${input.value}`,
+          })
+        )
+      );
     applied += written.length;
   }
   if (applied === 0)
@@ -2628,11 +2632,18 @@ export async function confirmMemorial(userId: number, proposedAt: string): Promi
     MEMORIAL_CONFIRM_TIMEOUT_MS
   );
   if (!result.ok) return memorialFailure(result);
-  const { status, sessionsRevoked, keysRevoked, orchestratorConfirmed } = result.body;
+  const {
+    status,
+    sessionsRevoked,
+    keysRevoked,
+    runnerAuthorizationsRevoked,
+    orchestratorConfirmed,
+  } = result.body;
   if (status !== 'active') return { ok: false, error: MEMORIAL_MAY_HAVE_COMPLETED };
   const gaps = [
     sessionsRevoked === false && 'its sessions were not signed out (use Force logout)',
     keysRevoked === false && 'its API keys were not expired',
+    runnerAuthorizationsRevoked === false && 'its recipe runner authorizations were not revoked',
     keysRevoked !== false &&
       orchestratorConfirmed === false &&
       'the generation service did not confirm revoking its tokens',

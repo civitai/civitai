@@ -249,6 +249,11 @@ function tokenCtx(scope: bigint) {
   return { ...fakeCtx(ownerUser), apiKeyId: 999, tokenScope: scope };
 }
 
+// A Full personal API key, as bearer-token resolves it.
+function fullKeyCtx() {
+  return { ...tokenCtx(FULL), apiKeyType: 'User', subject: { type: 'apiKey', id: 999 } };
+}
+
 const APPROVED_OWNED = {
   blockId: 'my-app',
   status: 'approved',
@@ -281,7 +286,7 @@ describe('blocks.getMyForgejoCloneInfo — OAuth scope gate', () => {
   it('Full personal API key still reaches the proc (no regression)', async () => {
     findFirst.mockResolvedValue(APPROVED_OWNED);
     const res = await blocksRouter
-      .createCaller(tokenCtx(FULL) as never)
+      .createCaller(fullKeyCtx() as never)
       .getMyForgejoCloneInfo({ slug: 'my-app' });
     expect(res.notYetAvailable).toBe(false);
     expect(mockEnsureForgejoIdentity).toHaveBeenCalledWith(7);

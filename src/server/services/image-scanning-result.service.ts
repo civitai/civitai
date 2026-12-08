@@ -30,7 +30,11 @@ import { bustPostCachesLazy } from '~/server/services/bust-post-caches-lazy';
 import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
 import { fanOutArticleImageUpdates } from '~/server/utils/webhook-debounce';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
-import { framesOfType, isFrameRepeatOf } from '~/server/services/scan-frame-repeats';
+import {
+  extractedNoFrames,
+  framesOfType,
+  isFrameRepeatOf,
+} from '~/server/services/scan-frame-repeats';
 
 type RawRepeatStep = {
   $type?: string;
@@ -68,10 +72,7 @@ type RawStep = { $type?: string; name?: string; status?: string; output?: unknow
 // wdTagging only ever returned general tags; the other categories would write tags no image had before.
 const INGESTED_TAG_CATEGORIES = new Set(['general']);
 
-// The client package predates these fields.
-type ScanningOutput = ImageScanningOutput & { blockedReason?: string | null; ratingV2?: unknown };
-
-function readScan(output: ScanningOutput, workflowId: string): ImageScanningResult {
+function readScan(output: ImageScanningOutput, workflowId: string): ImageScanningResult {
   const { tagging, jointAgeClassification } = output;
   // An unmapped level ('na', or one added upstream) would write a rating with no NSFW level.
   // Not "invalid media…": classifyImageScanFailure reads that as permanent, and this is recoverable.
@@ -138,14 +139,22 @@ export function parseImageScanningSteps(workflowSteps: unknown[], workflowId: st
   )?.hashes?.perceptual;
 
   const single = steps.find((step) => step.$type === 'imageScanning')?.output;
-  if (single) return { ...readScan(single as ScanningOutput, workflowId), perceptualHash };
+  if (single) return { ...readScan(single as ImageScanningOutput, workflowId), perceptualHash };
 
   const frames = framesOfType(steps, 'imageScanning') as RawStep[];
-  if (!frames.length || !frames.every((frame) => frame.output))
+  if (!frames.length || !frames.every((frame) => frame.output)) {
+    // "Unscannable" classifies permanent, so the video is not resubmitted to extract nothing again.
+    if (extractedNoFrames(steps))
+      throw new Error(
+        `Unscannable video: ${workflowId}. Every frame extraction returned no frames`
+      );
     throw new Error(`Incomplete workflow: ${workflowId}. Missing imageScanning output`);
+  }
 
   return {
-    ...combineFrames(frames.map((frame) => readScan(frame.output as ScanningOutput, workflowId))),
+    ...combineFrames(
+      frames.map((frame) => readScan(frame.output as ImageScanningOutput, workflowId))
+    ),
     perceptualHash,
   };
 }

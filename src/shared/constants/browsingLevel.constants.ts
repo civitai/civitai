@@ -296,6 +296,23 @@ export function heldGalleryLevel(
   return Flags.intersection(stored ?? 0, limit) || limit;
 }
 
+/**
+ * The gallery level a save stores. A save that lifts SFW-only drops a stored PG/PG-13 level: that cap
+ * was the flag's, and kept it goes on hiding R and X. Not on a POI model, whose stored level is its
+ * only gallery cap, nor on a minor lift, which leaves the gallery level to moderation.
+ */
+export function savedGalleryLevel(
+  stored: number | undefined,
+  before: { minor: boolean; sfwOnly: boolean } | null | undefined,
+  after: { minor?: boolean; sfwOnly?: boolean; poi?: boolean }
+) {
+  if (after.minor || after.sfwOnly)
+    return modelBrowsingLevelLimit({ minor: !!after.minor, sfwOnly: !!after.sfwOnly });
+  const liftedSfwOnly = before?.sfwOnly && !before.minor && !after.poi;
+  if (liftedSfwOnly && stored === sfwBrowsingLevelsFlag) return undefined;
+  return stored;
+}
+
 /** The level a minor model's gallery and carousel are forced to for a viewer who is not a moderator. */
 export const forcedMinorModelBrowsingLevel = (signedIn: boolean) =>
   signedIn
@@ -429,6 +446,9 @@ export function hasPublicBrowsingLevel(level: number) {
 export function isPublicOnlyBrowsingLevel(level: number) {
   return level !== 0 && Flags.hasFlag(publicBrowsingLevelsFlag, level);
 }
+
+/** carries a bit outside the SFW levels; an unrated 0 does not */
+export const isAboveSfwLevel = (level: number) => (level & ~sfwBrowsingLevelsFlag) !== 0;
 
 export function hasSafeBrowsingLevel(level: number) {
   return Flags.intersects(level, sfwBrowsingLevelsFlag);

@@ -1,3 +1,4 @@
+import { throwUpstreamRateLimited } from '~/server/utils/rate-limit-error';
 import { extname } from 'node:path';
 import { Upload } from '@aws-sdk/lib-storage';
 import type {
@@ -51,7 +52,7 @@ import {
   throwServiceUnavailableError,
   withRetries,
 } from '~/server/utils/errorHandling';
-import { isPublicHttpsUrl } from '~/server/utils/ssrf-hostname';
+import { isPublicHttpsUrl } from '@civitai/shared/ssrf-hostname';
 import { TrainingStatus } from '~/shared/utils/prisma/enums';
 import {
   getB2S3Client,
@@ -188,7 +189,7 @@ export async function moveAssetFromJob({
     payload: { jobId, assetName, destinationUri },
     queryParams: { wait: true },
   });
-  if (response.status === 429) throw throwRateLimitError();
+  if (response.status === 429) throwUpstreamRateLimited(response.retryAfterSeconds);
   if (!response.ok)
     throw throwBadRequestError(
       "We couldn't reach the training service to transfer your file. Please wait a moment and try again."
@@ -213,9 +214,7 @@ export const deleteAssets = async (jobId: string, submittedAt?: Date) => {
     queryParams: { wait: true },
   });
 
-  if (response.status === 429) {
-    throw throwRateLimitError();
-  }
+  if (response.status === 429) throwUpstreamRateLimited(response.retryAfterSeconds);
 
   if (!response.ok) {
     throw throwBadRequestError('Failed to delete assets');
@@ -410,9 +409,7 @@ export const autoTagHandler = async ({
     payload,
   });
 
-  if (response.status === 429) {
-    throw throwRateLimitError();
-  }
+  if (response.status === 429) throwUpstreamRateLimited(response.retryAfterSeconds);
 
   if (!response.ok) {
     throw throwBadRequestError(
@@ -451,9 +448,7 @@ export const autoCaptionHandler = async ({
     payload,
   });
 
-  if (response.status === 429) {
-    throw throwRateLimitError();
-  }
+  if (response.status === 429) throwUpstreamRateLimited(response.retryAfterSeconds);
 
   if (!response.ok) {
     throw throwBadRequestError(
@@ -716,7 +711,7 @@ type AutoLabelStepMetadata = {
 // inside our network and would happily fetch internal services if asked.
 //
 // 🔴 This used to carry its OWN `PRIVATE_HOST_PATTERNS` array, which had DRIFTED from the
-// canonical list in `~/server/utils/ssrf-hostname` and was weaker than it. MEASURED against
+// canonical list in `@civitai/shared/ssrf-hostname` and was weaker than it. MEASURED against
 // the old array — NINE shapes it ADMITTED that reach private/internal space and
 // `isPublicHttpsUrl` refuses:
 //   `https://[::ffff:127.0.0.1]/x`         IPv4-mapped IPv6 loopback

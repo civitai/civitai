@@ -9,6 +9,8 @@ import type * as ComFaceRecheck from '~/server/services/model-com-face-recheck.s
 import type * as TextScanPreview from '~/server/services/text-scan/preview';
 import type { TextScanField } from '~/server/services/text-scan/types';
 import { sfwFaceStampHash } from '~/server/services/model-sfw-face-stamp';
+import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import { minorContentBrowsingLevelsFlag } from '@civitai/shared/minor-content-gate';
 
 // Unit tests for upsertModel's owner-writable fields: moderation-owned meta and availability.
 // Scaffold mirrors model-locked-properties.service.test.ts.
@@ -82,7 +84,6 @@ vi.mock('~/server/services/image.service', () => ({
 vi.mock('~/server/services/model-file.service', () => ({ getFilesForModelVersionCache: {} }));
 vi.mock('~/server/services/model-version.service', () => ({
   bustMvCache: vi.fn(),
-  bustPublicModelResponseCache: vi.fn(),
   createModelVersionPostFromTraining: vi.fn(),
   publishModelVersionsWithEarlyAccess: vi.fn(),
 }));
@@ -249,7 +250,13 @@ const baseInput = {
   status: ModelStatus.Draft,
 } satisfies Partial<ModelUpsertInput>;
 
-function upsert(input: Partial<ModelUpsertInput> & { userId: number; isModerator?: boolean }) {
+function upsert(
+  input: Partial<ModelUpsertInput> & {
+    userId: number;
+    isModerator?: boolean;
+    impersonatedBy?: number;
+  }
+) {
   return upsertModel({ ...baseInput, ...input } as Parameters<typeof upsertModel>[0]);
 }
 
@@ -1123,7 +1130,6 @@ describe('moderation log for flag edits', () => {
       sfwOnly: false,
       lockedProperties: ['poi', 'nsfw'],
     });
-    await upsert({ id: MODEL_ID, userId: MODERATOR_ID, isModerator: true, name: 'Renamed' });
 
     expect(trackModActivity).not.toHaveBeenCalled();
   });
@@ -1141,6 +1147,123 @@ describe('moderation log for flag edits', () => {
     await upsert({ userId: MODERATOR_ID, isModerator: true, poi: true, minor: true });
 
     expect(trackModActivity).not.toHaveBeenCalled();
+  });
+});
+
+describe('moderation log for text edits', () => {
+  const logged = () =>
+    vi.mocked(trackModActivity).mock.calls.map(([userId, input]) => [userId, input.activity]);
+
+  it('logs a moderator renaming someone else’s model, inside the save transaction', async () => {
+    const tx = new Proxy(mockDbWrite, {});
+    mockDbWrite.$transaction.mockImplementationOnce(async (fn: (client: unknown) => unknown) =>
+      fn(tx)
+    );
+
+    await upsert({ id: MODEL_ID, userId: MODERATOR_ID, isModerator: true, name: 'Renamed' });
+
+    expect(logged()).toEqual([[MODERATOR_ID, 'editName']]);
+    expect(vi.mocked(trackModActivity).mock.calls[0][2]).toBe(tx);
+  });
+
+  it('logs each face and listing text field a moderator changed', async () => {
+    mockStored({ sfwName: 'Face', sfwDescription: '<p>face</p>' });
+
+    await upsert({
+      id: MODEL_ID,
+      userId: MODERATOR_ID,
+      isModerator: true,
+      description: '<p>A new description</p>',
+      sfwName: 'New face',
+      sfwDescription: '<p>new face</p>',
+    });
+
+    expect(logged().map(([, activity]) => activity)).toEqual([
+      'editDescription',
+      'editSfwName',
+      'editSfwDescription',
+    ]);
+  });
+
+  it('logs nothing for a moderator save that resends the stored text', async () => {
+    const description =
+      '<p>a&nbsp;b &amp; <a href="https://civitai.com/models/1" target="_blank" rel="nofollow">l</a></p>';
+    mockStored({ description, sfwName: 'Face', sfwDescription: '<p>face</p>' });
+
+    await upsert({
+      id: MODEL_ID,
+      userId: MODERATOR_ID,
+      isModerator: true,
+      name: ' Test Model ',
+      description,
+      sfwName: 'Face',
+      sfwDescription: '<p>face</p>',
+    });
+
+    expect(mockDbWrite.model.update).toHaveBeenCalled();
+    expect(trackModActivity).not.toHaveBeenCalled();
+  });
+
+  // Decided for #11866: every moderator edit is logged, their own models included. Only a version
+  // create skips the owner. Don't add an owner check here without a new ruling.
+  it('logs a moderator renaming their own model: edits are not owner-filtered', async () => {
+    mockStored({ userId: MODERATOR_ID });
+
+    await upsert({ id: MODEL_ID, userId: MODERATOR_ID, isModerator: true, name: 'Renamed' });
+
+    expect(logged()).toEqual([[MODERATOR_ID, 'editName']]);
+  });
+
+  it('logs nothing for an owner renaming their model', async () => {
+    await upsert({ id: MODEL_ID, userId: OWNER_ID, name: 'Renamed' });
+
+    expect(updateData()).toMatchObject({ name: 'Renamed' });
+    expect(trackModActivity).not.toHaveBeenCalled();
+  });
+
+  it('compares against the row the transaction locked, not the earlier read', async () => {
+    mockStored({ name: 'Old name' });
+    mockLocked({ name: 'Renamed' });
+
+    await upsert({ id: MODEL_ID, userId: MODERATOR_ID, isModerator: true, name: 'Renamed' });
+
+    expect(trackModActivity).not.toHaveBeenCalled();
+  });
+
+  it('audits a face name and description change as one change each', async () => {
+    mockStored({ sfwName: 'Face', sfwDescription: '<p>face</p>' });
+    const entityChanges = vi.fn().mockResolvedValue(undefined);
+
+    await upsert({
+      id: MODEL_ID,
+      userId: MODERATOR_ID,
+      isModerator: true,
+      sfwName: 'New face',
+      sfwDescription: '<p>new face</p>',
+      tracker: { entityChanges },
+    } as never);
+
+    const fields = (entityChanges.mock.calls[0][0] as { field: string }[]).map((row) => row.field);
+    expect(fields.filter((field) => field.startsWith('sfw')).sort()).toEqual([
+      'sfwDescription',
+      'sfwName',
+    ]);
+  });
+
+  // Decided for #11866: an impersonated save logs the moderator, though the session user is not one.
+  it('logs the impersonating moderator for a rename and a flag change', async () => {
+    await upsert({
+      id: MODEL_ID,
+      userId: OWNER_ID,
+      impersonatedBy: MODERATOR_ID,
+      name: 'Renamed',
+      sfwOnly: true,
+    });
+
+    expect(logged()).toEqual([
+      [MODERATOR_ID, 'setSfwOnly'],
+      [MODERATOR_ID, 'editName'],
+    ]);
   });
 });
 
@@ -1891,6 +2014,56 @@ describe('the .com face stamp at save', () => {
   });
 });
 
+describe('a save that only removes from the .com face', () => {
+  // A stored face the check would now refuse, on a mature model.
+  const storedFace = {
+    name: baseInput.name,
+    description: baseInput.description,
+    nsfw: true,
+    sfwName: 'Stored title',
+    sfwDescription: '<p>Stored description.</p>',
+    sfwCoverImageId: 5,
+  };
+  const refuses = () => {
+    mockPreviewComFaceIntent.mockResolvedValue({
+      status: 'ok',
+      output: { detected: true, reason: 'stub' },
+    });
+    mockPreviewTextScanNsfw.mockResolvedValue({ status: 'ok', level: 16, reason: 'stub' });
+  };
+  beforeEach(() => {
+    mockDbWrite.$executeRaw.mockResolvedValue(1 as never);
+    mockDbRead.modelVersion.findMany.mockResolvedValue([] as never);
+    refuses();
+    mockStored(storedFace);
+  });
+
+  it.each([
+    ['empties the .com description', { sfwDescription: '' }, { sfwDescription: null }],
+    ['drops the .com cover', { sfwCoverImageId: null }, { sfwCoverImageId: null }],
+    ['clears the .com title', { sfwName: '' }, { sfwName: null, sfwDescription: null }],
+  ])('is saved unchecked when it %s', async (_, change, stored) => {
+    await upsert({ id: MODEL_ID, userId: OWNER_ID, ...change });
+    expect(updateData()).toMatchObject(stored);
+    expect(mockPreviewTextScanNsfw).not.toHaveBeenCalled();
+    expect(mockPreviewComFaceIntent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['new .com description text', { sfwDescription: '<p>Other words.</p>' }],
+    ['a new .com title', { sfwName: 'Other title' }],
+    ['a new .com cover', { sfwCoverImageId: 6 }],
+    ['a new main cover', { coverImageId: 6 }],
+  ])('is still checked, and refused, when it carries %s', async (_, change) => {
+    await expect(upsert({ id: MODEL_ID, userId: OWNER_ID, ...change })).rejects.toThrow();
+    // The refusal came from the check, not some other throw.
+    expect(
+      mockPreviewComFaceIntent.mock.calls.length + mockPreviewTextScanNsfw.mock.calls.length
+    ).toBeGreaterThan(0);
+    expect(mockDbWrite.model.update).not.toHaveBeenCalled();
+  });
+});
+
 describe('a .com face going away', () => {
   /** The held-verdict flip: the scan's flip statement, guarded on the held verdict. */
   const heldFlip = () =>
@@ -2140,5 +2313,74 @@ describe('a mature rating the text scan held back for a clean .com face', () => 
     await upsert({ id: MODEL_ID, userId: OWNER_ID, sfwName: 'Retro Style Two' });
     expect(updateData()).toMatchObject({ sfwName: 'Retro Style Two' });
     expect(updateData()).not.toHaveProperty('nsfw', false);
+  });
+});
+
+// Setting SFW-only stores its PG/PG-13 cap as the gallery level; left there once the flag is lifted,
+// it went on hiding R and X from the model's gallery (#11861).
+describe('gallery level when the owner lifts SFW-only', () => {
+  const galleryLevel = () =>
+    (updateData().gallerySettings as { level?: number } | undefined)?.level;
+
+  it('drops the PG/PG-13 cap the flag stored, so R and X show again', async () => {
+    mockStored({
+      sfwOnly: true,
+      gallerySettings: { level: sfwBrowsingLevelsFlag, users: [], tags: [] },
+    });
+    await upsert({ id: MODEL_ID, userId: OWNER_ID, sfwOnly: false });
+    expect(galleryLevel()).toBeUndefined();
+  });
+
+  it('keeps a level the owner chose that is not the flag’s cap', async () => {
+    mockStored({ sfwOnly: true, gallerySettings: { level: 1, users: [], tags: [] } });
+    await upsert({ id: MODEL_ID, userId: OWNER_ID, sfwOnly: false });
+    expect(galleryLevel()).toBe(1);
+  });
+
+  it('keeps a PG/PG-13 level on a model that was never SFW-only (control)', async () => {
+    mockStored({ gallerySettings: { level: sfwBrowsingLevelsFlag, users: [], tags: [] } });
+    await upsert({ id: MODEL_ID, userId: OWNER_ID, name: 'Renamed' });
+    expect(galleryLevel()).toBe(sfwBrowsingLevelsFlag);
+  });
+
+  it('stores the cap when the owner ticks SFW-only (control)', async () => {
+    await upsert({ id: MODEL_ID, userId: OWNER_ID, sfwOnly: true });
+    expect(galleryLevel()).toBe(sfwBrowsingLevelsFlag);
+  });
+
+  it('reads the flag off the locked row, not the first read', async () => {
+    mockStored({ sfwOnly: false, gallerySettings: { level: 1, users: [], tags: [] } });
+    mockLocked({
+      sfwOnly: true,
+      gallerySettings: { level: sfwBrowsingLevelsFlag, users: [], tags: [] },
+    });
+    await upsert({ id: MODEL_ID, userId: OWNER_ID, sfwOnly: false });
+    expect(galleryLevel()).toBeUndefined();
+  });
+
+  it('keeps the cap when a moderator lifts SFW-only on a model still marked a real person', async () => {
+    mockStored({
+      sfwOnly: true,
+      poi: true,
+      gallerySettings: { level: sfwBrowsingLevelsFlag, users: [], tags: [] },
+    });
+    await upsert({ id: MODEL_ID, userId: MODERATOR_ID, isModerator: true, sfwOnly: false });
+    expect(galleryLevel()).toBe(sfwBrowsingLevelsFlag);
+  });
+
+  it('keeps the minor cap when a moderator lifts minor through the form', async () => {
+    mockStored({
+      minor: true,
+      sfwOnly: true,
+      gallerySettings: { level: minorContentBrowsingLevelsFlag, users: [], tags: [] },
+    });
+    await upsert({
+      id: MODEL_ID,
+      userId: MODERATOR_ID,
+      isModerator: true,
+      minor: false,
+      sfwOnly: false,
+    });
+    expect(galleryLevel()).toBe(minorContentBrowsingLevelsFlag);
   });
 });

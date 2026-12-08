@@ -1,7 +1,8 @@
 import { Button, Center, Group, Loader, LoadingOverlay } from '@mantine/core';
 import { isEqual } from 'lodash-es';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
-import { useRef } from 'react';
+import { useRouter } from 'next/router';
+import { useEffect, useRef } from 'react';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { ModelCard } from '~/components/Cards/ModelCard';
 import { ModelCardContextProvider, useModelSaleBadges } from '~/components/Cards/ModelCardContext';
@@ -27,6 +28,7 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useEngagedModelsPrefetch } from '~/hooks/useEngagedModelMembership';
 import type { ModelFilterSchema } from '~/providers/FiltersProvider';
 import { removeEmpty } from '~/utils/object-helpers';
+import { getModelUrl } from '~/utils/string-helpers';
 
 type InfiniteModelsProps = {
   filters?: Partial<Omit<ModelQueryParams, 'view'> & Omit<ModelFilterSchema, 'view'>>;
@@ -74,9 +76,37 @@ function SearchableModelsFeed(props: InfiniteModelsProps) {
   const { refusal } = useSearchRefusal(text, 'models_semantic', 'semantic');
   const search = useSemanticModelFeed({ ...filters, browsingLevel }, refusal ? undefined : text);
   useScrollToTopOnChange(search.searchKey);
+  useOpenHashMatch(search.hashMatch);
   const shown = shownRefusalOf(refusal, search.error, search.serverRefusal);
   if (shown) return <SearchRefusalNotice {...shown} />;
+  // The model page is loading; showing its one-card result first would flash.
+  if (search.hashMatch)
+    return (
+      <Center p="xl">
+        <Loader size="xl" />
+      </Center>
+    );
   return <ModelsFeed {...props} feedSearch={text ? { text, search } : undefined} />;
+}
+
+/**
+ * A pasted file hash opens its model, on the version holding the file. Replace, not push, so Back
+ * returns to the page before the search instead of re-running it.
+ */
+function useOpenHashMatch(match: ReturnType<typeof useSemanticModelFeed>['hashMatch']) {
+  const router = useRouter();
+  const opened = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!match) return;
+    const url = getModelUrl(match);
+    if (opened.current === url) return;
+    opened.current = url;
+    // A cancelled navigation resolves false; without the reset the loader would never clear.
+    const retry = () => {
+      if (opened.current === url) opened.current = undefined;
+    };
+    router.replace(url).then((navigated) => !navigated && retry(), retry);
+  }, [match, router]);
 }
 
 type FeedSearch = { text: string; search: ReturnType<typeof useSemanticModelFeed> };

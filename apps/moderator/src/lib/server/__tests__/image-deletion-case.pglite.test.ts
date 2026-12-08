@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Axiom from '../axiom';
 import { freshPglite } from '../../../test/pglite';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 /** A moderator delete keeps an image in an open child-safety case, and deletes the rest. */
 
@@ -45,7 +46,8 @@ const { deleteImages: deleteModeratorImages } = await import('../image-deletion'
 const { syncSearchIndexBulk } = await import('../search-index');
 const { dropBlockedImageDeleteQueue } = await import('../blocked-image-queue');
 
-const SCHEMA = `
+const SCHEMA =
+  `
 CREATE TABLE "User" ("id" INTEGER PRIMARY KEY, "profilePictureId" INTEGER, "image" TEXT);
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY,
@@ -79,7 +81,7 @@ CREATE TABLE "JobQueue" (
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now(),
   PRIMARY KEY ("entityType", "entityId", "type")
 );
-`;
+` + csamReportListingSql();
 
 const OWNER = 10;
 const OTHER_OWNER = 11;

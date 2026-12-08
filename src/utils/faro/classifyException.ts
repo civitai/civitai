@@ -150,8 +150,6 @@ const ROUTECHANGE_ABORT_RES = [/\bnextjs route change aborted\b/i, /\brouteChang
 const SCRIPT_LOAD_FAIL_RE = /Failed to load script/i;
 const ADBLOCK_HOST_RES = [
   /securepubads/i,
-  /cdn\.snigelweb\.co/i,
-  /adengine\.snigelw/i,
   /\bflashb\.id\b/i,
   /\bgoogletag\b/i,
   /doubleclick/i,
@@ -549,19 +547,19 @@ function isProjectSourceFrame(frame: ClassifiableStackFrame): boolean {
 // its query (`…/chunks/a.js?ref=.doubleclick.net`) would match. The `$` anchor is what stops
 // `doubleclick.net.example.com`; the `(?:^|\.)` alternation is what stops `notdoubleclick.net`
 // while still matching an apex host. Domain rather than exact hostname because these serve from
-// rotating subdomains (`securepubads.g.`, `www.`, `cdn.`, and a `staging-cdn.` the ad provider
-// config already names) and pinning a hostname is how the rule would silently go inert.
+// rotating subdomains (`securepubads.g.`, `www.`) and pinning a hostname is how the rule would
+// silently go inert.
 //
 // MEASURED, and this is the whole basis for the list: over three ADJACENT 6h windows on
 // 2026-09-30 (04:38–10:38Z, 10:38–16:38Z, 16:38–22:38Z; `client_class!="bot"`,
 // `context_error_category="real"`), the complete set of third-party `http(s)` hosts appearing on
-// a `Failed to fetch` stack was FOUR: `doubleclick.net` (subdomain `securepubads.g.`),
-// `googletagmanager.com` (`www.`) and `snigelweb.com` (`cdn.`) — all three listed — plus
-// `static-lib.com`, which appeared on 2 beacons of the 4,000 sampled and is DELIBERATELY NOT
-// listed: an unrecognised injector, below any threshold worth widening a denylist for. Extension
-// origins are not in that count: they are excluded by the authority parse below, which accepts
-// only `http(s)` and protocol-relative frames, and that exclusion is deliberate (see the
-// `window.fetch` measurement above).
+// a `Failed to fetch` stack was FOUR: `doubleclick.net` (subdomain `securepubads.g.`) and
+// `googletagmanager.com` (`www.`), both listed; `snigelweb.com` (`cdn.`), no longer listed since
+// the site left Snigel; and `static-lib.com`, which appeared on 2 beacons of the 4,000 sampled and
+// is DELIBERATELY NOT listed: an unrecognised injector, below any threshold worth widening a
+// denylist for. Extension origins are not in that count: they are excluded by the authority parse
+// below, which accepts only `http(s)` and protocol-relative frames, and that exclusion is
+// deliberate (see the `window.fetch` measurement above).
 //
 // SIZE OF THE POPULATION THIS RETAGS, carried with its population because the figure is not a
 // constant: roughly 8–25% of the NON-BOT `context_error_category="real"` exception stream, on the
@@ -586,7 +584,9 @@ function isProjectSourceFrame(frame: ClassifiableStackFrame): boolean {
 const AD_NETWORK_FRAME_HOST_RES = [
   /(?:^|\.)doubleclick\.net$/i,
   /(?:^|\.)googletagmanager\.com$/i,
-  /(?:^|\.)snigelweb\.com$/i,
+  // Sparteo's loader host, listed before measurement (the one exception to the rule above); its
+  // prebid/SDK host assets.sparteo.com is not listed.
+  /(?:^|\.)flashb\.id$/i,
 ];
 
 // Host of an absolute (or protocol-relative) URL frame, with any userinfo, port and root-label

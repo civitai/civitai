@@ -88,6 +88,12 @@ const (
 	// the replica nor the primary has a user for (getAllImagesUncaptured), as handleEndpointError writes
 	// it. Not decided by the request alone (both databases are read). FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS.
 	V1ImagesUserNotFound Kind = "v1-images-user-not-found"
+	// V1ImagesMetaRateLimited: the 429 `/api/v1/images` answers a `withMeta=true` request past its
+	// `images-meta` window while generationDataRequiresLogin is on for the caller
+	// (checkPublicApiRateLimit, sendRestRateLimited), with Retry-After (Answer.RetryAfter). Not decided
+	// by the request alone: the window is the cache's count, and the body's `retryAt` is the clock's.
+	// FEED_GO_V1_IMAGES_ANSWER_META_RATE_LIMITED.
+	V1ImagesMetaRateLimited Kind = "v1-images-meta-rate-limited"
 	// TRPCOrigin: the 401 a public tRPC procedure answers a request from an origin the app does not
 	// accept (isAcceptableOrigin). FEED_GO_TRPC_ANSWER_ORIGIN.
 	TRPCOrigin Kind = "trpc-origin"
@@ -153,9 +159,25 @@ const (
 	// primary has a user for, on the feed path (getAllImagesIndex). Not decided by the request alone
 	// (both databases are read). FEED_GO_INFINITE_SERVE_USERNAME_MISS.
 	InfiniteUserNotFound Kind = "infinite-user-not-found"
+	// GetAllUserNotFound: model.getAll's NOT_FOUND `User not found` to a creator name (`username ||
+	// user`) neither the replica nor the primary has a user for (getModelsRaw). Not decided by the
+	// request alone (both databases are read). FEED_GO_GETALL_SERVE_USERNAME_MISS.
+	GetAllUserNotFound Kind = "getall-user-not-found"
 	// InfiniteInputSort: image.getInfinite's BAD_REQUEST to a `sort` outside ImageSort (the input
 	// schema's refusal), this service's message. FEED_GO_INFINITE_ANSWER_INPUT_SORT.
 	InfiniteInputSort Kind = "infinite-input-sort"
+	// InfiniteInputNull: image.getInfinite's BAD_REQUEST to an input holding a JSON null its schema
+	// refuses (every key but the coerced booleans; a level key only where nothing is capped), this
+	// service's message. FEED_GO_INFINITE_NULL_PARITY.
+	InfiniteInputNull Kind = "infinite-input-null"
+	// InfiniteKeyScope: image.getInfinite's 403 FORBIDDEN to an API key that holds neither TokenScope.Full
+	// nor MediaRead (enforceTokenScope, the procedure's `requiredScope`), the app's own message.
+	// FEED_GO_INFINITE_SERVE_CREDENTIAL.
+	InfiniteKeyScope Kind = "infinite-key-scope"
+	// GetAllKeyScope: model.getAll's 403 FORBIDDEN to an API key that holds neither TokenScope.Full nor
+	// ModelsRead (enforceTokenScope, the procedure's `requiredScope`), the app's own message.
+	// FEED_GO_GETALL_SERVE_CREDENTIAL.
+	GetAllKeyScope Kind = "getall-key-scope"
 )
 
 // The JSON bodies the REST handlers write with these answers (res.json over the literal object).
@@ -216,7 +238,8 @@ type Answer struct {
 	// BlockCORS: the request's Origin is on the block-app allow-list, so withBlockScope's setBlockCors
 	// ran before the handler and the answer carries its Access-Control-Expose-Headers (an `[id]` answer).
 	BlockCORS bool
-	// RetryAfter is the Retry-After header the answer carries ("" = none): SearchRateLimited's.
+	// RetryAfter is the Retry-After header the answer carries ("" = none): SearchRateLimited's and
+	// V1ImagesMetaRateLimited's.
 	RetryAfter string
 	// Ports names the switches whose port this answer took, for their answered count (fixed strings,
 	// safe as metric labels; nil = none counted): `/api/v1/images`' input ports (feed.V1InputPorts).

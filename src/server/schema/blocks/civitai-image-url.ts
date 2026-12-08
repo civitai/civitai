@@ -105,7 +105,12 @@ export function isCivitaiHostedImageUrl(raw: string): boolean {
     return false;
   }
   if (parsed.protocol !== 'https:') return false;
-  const host = parsed.hostname.toLowerCase();
+  return isCivitaiImageHost(parsed.hostname);
+}
+
+/** Whether `hostname` is a Civitai image host: one of `CIVITAI_IMAGE_HOSTS` or a subdomain of one. */
+export function isCivitaiImageHost(hostname: string) {
+  const host = hostname.toLowerCase();
   return CIVITAI_IMAGE_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
 }
 

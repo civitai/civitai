@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { TRPCError } from '@trpc/server';
 import {
   checkUserNotificationsHandler,
@@ -82,6 +83,7 @@ import {
   verifyEmailChangeSchema,
   validateEmailTokenSchema,
   getUserSearchHydrationSchema,
+  toggleBookmarkedSongSchema,
 } from '~/server/schema/user.schema';
 import {
   cosmeticStatus,
@@ -89,10 +91,12 @@ import {
   getUserArticleEngagements,
   getUserBookmarkedArticles,
   getUserBookmarkedModels,
+  getUserBookmarkedSongs,
   getUserBountyEngagements,
   removeAllContent,
   requestAdToken,
   toggleBookmarkedArticle,
+  toggleBookmarkedSong,
   updateContentSettings,
   updateUserById,
 } from '~/server/services/user.service';
@@ -106,9 +110,11 @@ import {
   guardedProcedure,
   guardedProcedureAllowUnverifiedEmail,
   isFlagProtected,
+  middleware,
   moderatorProcedure,
   protectedProcedure,
   publicProcedure,
+  refuseImpersonatedMoney,
   router,
   verifiedProcedure,
 } from '~/server/trpc';
@@ -128,11 +134,40 @@ import { getUsageLimits, USAGE_LIMITS_SCOPES } from '~/server/services/usage-lim
 import { getActiveLimits } from '~/server/utils/active-rate-limits';
 import { userCreatorEdgeTag } from '~/server/services/user-creator.service';
 import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
+import { credentialViews } from '~/server/auth/full-user-credential';
+
+/**
+ * A moderator's `getCreator` answer carries the moderator-only fields unmasked
+ * (`getUserCreatorHandler`), while `edgeCacheIt` caches by URL, which does not carry the caller:
+ * moderator-only responses must not be shared-cached. So the moderator's request skips the edge
+ * cache: no public TTL, no Cache-Tag, no tagged-URL record. Everyone else's answer is the same for
+ * every caller and stays edge-cached.
+ *
+ * The shape of `leaderboard.router.ts`'s `skipEdgeCacheForModerators` (its comment has the why):
+ * `.use()` it BEFORE `edgeCacheIt` (which reads `skip` before `next()`), and COPY `ctx.cache` so
+ * the skip does not escape to other procedures of the same request and `edgeCacheIt`'s writes stay
+ * off the root context `responseMeta` builds the headers from. Defined here, not imported, because
+ * src/server/__tests__/edge-cache-identity.guard.test.ts recognises a caller-aware opt-out only as a
+ * middleware defined in the router's own file.
+ */
+const skipEdgeCacheForModerators = middleware(({ ctx, next }) => {
+  if (!ctx.cache || !ctx.user?.isModerator) return next();
+
+  return next({ ctx: { ...ctx, cache: { ...ctx.cache, skip: true } } });
+});
+
+const ENABLE_TIPALTI_MESSAGE = 'Only a moderator can enable Tipalti.';
+const OTHER_USER_PAYMENTS_MESSAGE = "You can't manage another user's payment settings.";
+const assertOwnOrModerator = (user: { id: number; isModerator?: boolean | null }, id: number) => {
+  if (id !== user.id && !user.isModerator)
+    throw new TRPCError({ code: 'FORBIDDEN', message: OTHER_USER_PAYMENTS_MESSAGE });
+};
 
 export const userRouter = router({
   getCreator: publicProcedure
     .meta({ requiredScope: TokenScope.UserRead })
     .input(getUserByUsernameSchema)
+    .use(skipEdgeCacheForModerators)
     .use(
       edgeCacheIt({
         ttl: CacheTTL.sm,
@@ -257,13 +292,7 @@ export const userRouter = router({
   requestEmailChange: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite, blockApiKeys: true })
     .input(requestEmailChangeSchema)
-    .use(
-      rateLimit({
-        limit: 2,
-        period: 24 * 60 * 60,
-        errorMessage: 'You can only request 2 email changes per day. Please try again tomorrow.',
-      })
-    )
+    .use(rateLimit(usageLimits('account.email-changes')))
     .mutation(async ({ input, ctx }) => {
       return requestEmailChange(ctx.user.id, input.newEmail);
     }),
@@ -271,14 +300,7 @@ export const userRouter = router({
   // the ones `guardedProcedure` now refuses.
   resendEmailVerification: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite })
-    .use(
-      rateLimit({
-        limit: 3,
-        period: 60 * 60,
-        errorMessage:
-          'You can only request 3 verification emails per hour. Please try again later.',
-      })
-    )
+    .use(rateLimit(usageLimits('account.verification-emails')))
     .mutation(async ({ ctx }) => {
       return sendEmailVerification(ctx.user.id);
     }),
@@ -329,11 +351,7 @@ export const userRouter = router({
     // — or completing the other three steps — never meets it.
     .use(
       rateLimit(
-        {
-          limit: 10,
-          period: 60 * 60,
-          errorMessage: 'Too many attempts. Please wait a few minutes and try again.',
-        },
+        usageLimits('account.onboarding-profile'),
         (input: UserOnboardingSchema) => input.step === OnboardingSteps.Profile
       )
     )
@@ -369,6 +387,15 @@ export const userRouter = router({
   getBookmarkedModels: protectedProcedure
     .meta({ requiredScope: TokenScope.UserRead })
     .query(({ ctx }) => getUserBookmarkedModels({ userId: ctx.user.id })),
+  getBookmarkedSongs: protectedProcedure
+    .meta({ requiredScope: TokenScope.UserRead })
+    .query(({ ctx }) =>
+      getUserBookmarkedSongs({
+        userId: ctx.user.id,
+        isModerator: ctx.user.isModerator,
+        canUseMusic: ctx.features.music,
+      })
+    ),
   getBountyEngagement: protectedProcedure
     .meta({ requiredScope: TokenScope.UserRead })
     .query(({ ctx }) => getUserBountyEngagements({ userId: ctx.user.id })),
@@ -384,6 +411,19 @@ export const userRouter = router({
         articleId: input.id,
         userId: ctx.user.id,
         isModerator: ctx.user.isModerator,
+      })
+    ),
+  toggleBookmarkedSong: verifiedProcedure
+    .meta({ requiredScope: TokenScope.SocialWrite })
+    .input(toggleBookmarkedSongSchema)
+    .mutation(({ ctx, input }) =>
+      toggleBookmarkedSong({
+        songId: input.id,
+        setTo: input.setTo,
+        userId: ctx.user.id,
+        isModerator: ctx.user.isModerator,
+        canUseMusic: ctx.features.music,
+        ownerView: credentialViews(ctx).asOwner,
       })
     ),
   toggleBountyEngagement: verifiedProcedure
@@ -413,6 +453,7 @@ export const userRouter = router({
     .meta({ requiredScope: TokenScope.Full })
     .query(getUserPaymentMethodsHandler),
   deletePaymentMethod: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full })
     .input(paymentMethodDeleteInput)
     .mutation(deleteUserPaymentMethodHandler),
@@ -464,7 +505,8 @@ export const userRouter = router({
     .meta({ requiredScope: TokenScope.Full })
     .use(isFlagProtected('userPaymentConfiguration'))
     .input(getByIdSchema)
-    .query(async ({ input }) => {
+    .query(async ({ input, ctx }) => {
+      assertOwnOrModerator(ctx.user, input.id);
       const config = await dbRead.userPaymentConfiguration.findUnique({
         where: { userId: input.id },
         select: { tipaltiAccountId: true },
@@ -472,10 +514,15 @@ export const userRouter = router({
       return { enabled: !!config?.tipaltiAccountId };
     }),
   enableTipalti: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full })
     .use(isFlagProtected('userPaymentConfiguration'))
     .input(getByIdSchema)
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input, ctx }) => {
+      // Enabling grants creatorsProgram, which opens Buzz withdrawals, so it is staff-only even for
+      // the caller's own account.
+      if (!ctx.user.isModerator)
+        throw new TRPCError({ code: 'FORBIDDEN', message: ENABLE_TIPALTI_MESSAGE });
       await createTipaltiPayee({ userId: input.id });
       await createNotification({
         userId: input.id,

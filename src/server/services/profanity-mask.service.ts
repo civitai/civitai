@@ -1,4 +1,4 @@
-import { maskProfanityOutsideMarkup } from '~/components/RenderHtml/mask-profanity';
+import { maskHtmlWith } from '~/components/RenderHtml/mask-profanity';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import {
   getServerProfanityFilter,
@@ -26,10 +26,8 @@ async function maskingFilter(): Promise<ServerProfanityFilter | null> {
 }
 
 function maskHtml(html: string, profanity: ServerProfanityFilter): MaskedText {
-  if (!html) return null;
-  const masked = maskProfanityOutsideMarkup(html, profanity.filter);
-  if (masked === html) return null;
-  profanity.countHit('mask');
+  const masked = maskHtmlWith(html, profanity.filter);
+  if (masked !== null) profanity.countHit('mask');
   return masked;
 }
 

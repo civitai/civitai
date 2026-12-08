@@ -14,6 +14,8 @@ import { FeaturePageFrameMessage as Msg } from '~/shared/constants/feature-pages
 // (resolveFeaturePageEmbed).
 export const FEATURE_PAGE_SANDBOX = [...MINIMAL_SANDBOX, 'allow-same-origin'].join(' ');
 const OPAQUE = effectiveSandboxIsOpaque(FEATURE_PAGE_SANDBOX);
+/** A frame cannot make the host page taller than this. */
+export const MAX_FRAME_HEIGHT = 100_000;
 
 /** The answer each frame request gets. */
 const RESULT_OF: Record<string, string> = {
@@ -61,6 +63,8 @@ export type FeaturePageHostDeps = {
     details: unknown;
   }) => Promise<unknown>;
   navigate: (req: NavigateRequest) => void;
+  /** The frame's content height (fp-height), so the iframe grows to fit and the page has one scroller. */
+  onHeight?: (height: number) => void;
   /** A comment refused for want of a username: the frame is told only 'refused', so the page says why. */
   onNeedsUsername?: () => void;
 };
@@ -122,6 +126,12 @@ export function createFeaturePageHost(deps: FeaturePageHostDeps) {
 
     if (data.type === Msg.Ready) {
       sendInit();
+      return;
+    }
+    if (data.type === Msg.Height) {
+      const height = (data.payload as { height?: unknown } | null)?.height;
+      if (typeof height === 'number' && Number.isFinite(height) && height > 0)
+        deps.onHeight?.(Math.min(Math.ceil(height), MAX_FRAME_HEIGHT));
       return;
     }
     if (data.type === Msg.Navigate) {

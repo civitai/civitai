@@ -12,6 +12,11 @@ import {
   sweepRunnerAttempts,
   type RunnerReconcileDeps,
 } from '~/server/services/blocks/runner-reconcile.service';
+import {
+  latestAttempt,
+  linkAttempt,
+  readAttemptLink,
+} from '~/server/services/blocks/recipe-runner-loop.service';
 
 /**
  * The runner ledger jobs over the real migrations: the reconciler settles a terminal workflow from
@@ -22,6 +27,7 @@ import {
 const MIGRATIONS = [
   '20271204120000_recipe_runner_ledger',
   '20271205120000_recipe_runner_reservation',
+  '20271231230000_recipe_runner_pd_run_urn',
 ].map((m) =>
   join(process.cwd(), `packages/civitai-db-schema/prisma/migrations/${m}/migration.sql`)
 );
@@ -43,12 +49,13 @@ async function insertAttempt(over: {
   updatedAt?: Date;
   workflowId?: string | null;
   reservation?: object | null;
+  pdRunUrn?: string | null;
 }) {
   await pg.query(
     `INSERT INTO runner_run_attempts (attempt_id, run_id, attempt_no, user_id, runner_client_id,
        app_block_id, authorization_id, state, reserved_amount, workflow_id, external_id,
-       updated_at, reservation)
-     VALUES ($1, $1, 1, $2, 'rcl_r', 'apb_r', 'rra_r', $3, 90, $4, 'block:apb_r:' || $1, $5, $6)`,
+       updated_at, reservation, pd_run_urn)
+     VALUES ($1, $1, 1, $2, 'rcl_r', 'apb_r', 'rra_r', $3, 90, $4, 'block:apb_r:' || $1, $5, $6, $7)`,
     [
       over.id,
       USER,
@@ -56,6 +63,9 @@ async function insertAttempt(over: {
       over.workflowId === undefined ? `${USER}-wf-${over.id}` : over.workflowId,
       over.updatedAt ?? new Date(NOW.getTime() - 60_000),
       over.reservation === undefined ? JSON.stringify(LEGS) : over.reservation,
+      over.pdRunUrn === undefined
+        ? `urn:data.civitai.com:recipe-runs/runs/${over.id}`
+        : over.pdRunUrn,
     ]
   );
 }
@@ -175,6 +185,62 @@ describe('reconcileRunnerAttempts', () => {
     expect(results.map((c) => c.settled).sort()).toEqual([0, 1]);
     expect(redisMock.sysRedis.decrBy).toHaveBeenCalledTimes(3); // each leg, once
     expect(await row('rat_r')).toMatchObject({ state: 'settled', charged_amount: 30 });
+  });
+
+  it('mirrors a settled attempt to its recipe-run once, however many reconcilers race on it', async () => {
+    await insertAttempt({ id: 'rat_m', state: 'submitted' });
+    const deps = { ...orchestrator(done(30)), mirrorFinal: vi.fn(async () => undefined) };
+    await Promise.all([
+      reconcileRunnerAttempts(db, deps, NOW),
+      reconcileRunnerAttempts(db, deps, NOW),
+    ]);
+    // The control: both passes listed the attempt and read its workflow, so they did race.
+    expect(deps.getWorkflow).toHaveBeenCalledTimes(2);
+    expect(deps.mirrorFinal).toHaveBeenCalledTimes(1);
+    expect(deps.mirrorFinal).toHaveBeenCalledWith(
+      'rat_m',
+      'settled',
+      expect.objectContaining({ id: `${USER}-wf-rat_m` })
+    );
+  });
+
+  it.each([
+    ['failed', done(40, 'failed')],
+    ['refunded', done(0, 'failed')],
+  ])('mirrors a %s attempt with its own state, not settled', async (state, workflow) => {
+    await insertAttempt({ id: 'rat_s', state: 'submitted' });
+    const deps = { ...orchestrator(workflow), mirrorFinal: vi.fn(async () => undefined) };
+    await reconcileRunnerAttempts(db, deps, NOW);
+    expect(deps.mirrorFinal).toHaveBeenCalledWith('rat_s', state, expect.anything());
+  });
+
+  it.each([
+    ['held', null],
+    ['still running', done(10, 'processing')],
+  ])('mirrors nothing for an attempt whose workflow is %s', async (_name, workflow) => {
+    await insertAttempt({ id: 'rat_n', state: 'submitted' });
+    const deps = { ...orchestrator(workflow), mirrorFinal: vi.fn(async () => undefined) };
+    await reconcileRunnerAttempts(db, deps, NOW);
+    expect(deps.mirrorFinal).not.toHaveBeenCalled();
+  });
+
+  it('settles an attempt with no recipe-run without calling the mirror', async () => {
+    await insertAttempt({ id: 'rat_p', state: 'submitted', pdRunUrn: null });
+    const deps = { ...orchestrator(done(30)), mirrorFinal: vi.fn(async () => undefined) };
+    expect(await reconcileRunnerAttempts(db, deps, NOW)).toMatchObject({ settled: 1 });
+    expect(deps.mirrorFinal).not.toHaveBeenCalled();
+  });
+
+  it('a mirror that throws leaves the settle standing and the batch counted', async () => {
+    await insertAttempt({ id: 'rat_x', state: 'submitted' });
+    const deps = {
+      ...orchestrator(done(30)),
+      mirrorFinal: vi.fn(async () => {
+        throw new Error('module not found');
+      }),
+    };
+    expect(await reconcileRunnerAttempts(db, deps, NOW)).toMatchObject({ settled: 1 });
+    expect(await row('rat_x')).toMatchObject({ state: 'settled', charged_amount: 30 });
   });
 
   it('backs a held attempt off, so it is not polled again in the next passes', async () => {
@@ -315,5 +381,37 @@ describe('sweepRunnerAttempts', () => {
     const sixHoursOn = new Date(Date.now() + 6 * 60 * 60_000 + 120_000);
     expect(await sweepRunnerAttempts(db, sixHoursOn)).toMatchObject({ unknownStale: 1 });
     expect((await row('rat_u2')).state).toBe('unknown');
+  });
+});
+
+describe('recipe-run links on the attempt ledger', () => {
+  const URN = 'urn:data.civitai.com:recipe-runs/runs/r1';
+
+  it('links a run once: a second link never moves it to another recipe-run', async () => {
+    await insertAttempt({ id: 'att_l', state: 'submitted', pdRunUrn: null });
+    await linkAttempt(db, 'att_l', URN);
+    await linkAttempt(db, 'att_l', 'urn:data.civitai.com:recipe-runs/runs/other');
+    expect(await readAttemptLink('att_l', db)).toEqual({ urn: URN, charged: null });
+  });
+
+  it('reads no link for an attempt that is not there', async () => {
+    expect(await readAttemptLink('att_none', db)).toBeNull();
+  });
+
+  it('reads the latest attempt of a run in any state, and none for a run with no attempt', async () => {
+    expect(await latestAttempt(db, 'run_x')).toBeNull();
+    await insertAttempt({ id: 'run_x', state: 'refunded', workflowId: null, pdRunUrn: null });
+    await pg.query(
+      `INSERT INTO runner_run_attempts (attempt_id, run_id, attempt_no, user_id, runner_client_id,
+         app_block_id, authorization_id, state, reserved_amount, workflow_id, external_id)
+       VALUES ('run_x_2', 'run_x', 2, $1, 'rcl_r', 'apb_r', 'rra_r', 'submitting', 90, NULL,
+         'block:apb_r:run_x_2')`,
+      [USER]
+    );
+    expect(await latestAttempt(db, 'run_x')).toEqual({
+      attemptId: 'run_x_2',
+      state: 'submitting',
+      workflowId: null,
+    });
   });
 });

@@ -1,6 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PGlite } from '@electric-sql/pglite';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ImageService from '~/server/services/image.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { IMAGE_WRITE_TABLES_SQL } from '~/__tests__/pglite-image-writes';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
 
 /**
  * The writes to an image's minor flag, which no trigger watches, each queue the articles whose
@@ -8,6 +11,15 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
  * article queue through the image trigger and the update-nsfw-levels job
  * (job-queue-article-cover-reindex.test.ts).
  */
+
+vi.setConfig({ hookTimeout: 60_000 });
+
+// The flag write runs on PGlite.
+const holder = vi.hoisted(() => ({ db: null as unknown as PGlite }));
+vi.mock('~/server/db/kyselyDb', () => {
+  const db = pgliteKysely(() => holder.db);
+  return { kyselyRead: db, kyselyWrite: db };
+});
 
 vi.mock('~/server/services/image.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageService>()),
@@ -33,7 +45,7 @@ import {
   toggleImageFlag,
   updateImagesFlag,
 } from '~/server/services/image.service';
-import { redisMock } from '~/__tests__/mocks/redis.mock';
+import '~/__tests__/mocks/redis.mock';
 import * as searchIndex from '~/server/search-index';
 import * as accountDeletionMarkers from '~/server/services/account-deletion-image-markers';
 import * as nsfwLevels from '~/server/services/nsfwLevels.service';
@@ -129,6 +141,20 @@ describe('a scan result, which writes the minor flag', () => {
 });
 
 describe("a moderator's minor flag write", () => {
+  beforeEach(async () => {
+    if (!holder.db) {
+      holder.db = new PGlite();
+      await holder.db.exec(IMAGE_WRITE_TABLES_SQL);
+      await holder.db
+        .exec(`CREATE TABLE IF NOT EXISTS "ModActivity" (id serial PRIMARY KEY, "userId" int, "entityType" text,
+        activity text, "entityId" int, details jsonb, "createdAt" timestamp NOT NULL DEFAULT now());`);
+    }
+    await holder.db.exec(
+      `DELETE FROM "Image"; INSERT INTO "Image" (id) VALUES (${IMAGE_ID}), (89);`
+    );
+  });
+  afterAll(() => holder.db?.close());
+
   it('queues the models and articles of the images', async () => {
     await updateImagesFlag({ ids: [IMAGE_ID, 89], flag: 'minor', value: true });
     expect(queueDocumentsForImageMinorChanges).toHaveBeenCalledTimes(1);
@@ -139,7 +165,7 @@ describe("a moderator's minor flag write", () => {
 
   it('queues the models and articles of a toggled image', async () => {
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: false } as never);
-    await toggleImageFlag({ csamReview: true, id: IMAGE_ID, flag: 'minor' });
+    await toggleImageFlag({ csamReview: true, id: IMAGE_ID, flag: 'minor', moderatorId: 1 });
     expect(queueDocumentsForImageMinorChanges).toHaveBeenCalledTimes(1);
     expect(queueDocumentsForImageMinorChanges).toHaveBeenCalledWith({ minorImageIds: [IMAGE_ID] });
   });
@@ -147,7 +173,7 @@ describe("a moderator's minor flag write", () => {
   it('queues nothing for a poi flag write (control)', async () => {
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ poi: false } as never);
     await updateImagesFlag({ ids: [IMAGE_ID], flag: 'poi', value: true });
-    await toggleImageFlag({ csamReview: true, id: IMAGE_ID, flag: 'poi' });
+    await toggleImageFlag({ csamReview: true, id: IMAGE_ID, flag: 'poi', moderatorId: 1 });
     expect(queueDocumentsForImageMinorChanges).not.toHaveBeenCalled();
     expect(queueArticlesAndComicsForImages).not.toHaveBeenCalled();
   });
@@ -197,11 +223,6 @@ describe('the steps every image block runs after its write', () => {
     expect(steps.search).toHaveBeenCalledWith([
       { id: IMAGE_ID, action: SearchIndexUpdateQueueAction.Delete },
     ]);
-    expect(redisMock.sysRedis.packed.set).toHaveBeenCalledWith(
-      expect.stringContaining(`:${IMAGE_ID}`),
-      'false',
-      expect.anything()
-    );
     expect(steps.comics).toHaveBeenCalledWith([IMAGE_ID]);
     expect(steps.posts).toHaveBeenCalledWith([POST_ID]);
     expect(queueDocumentsForBlockedImages).toHaveBeenCalledWith([IMAGE_ID]);

@@ -11,6 +11,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import type * as ThumbnailCache from '../thumbnail-cache';
 import { imageVersion } from '../csam-queue-set-aside';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * A song flagged because its cover was flagged for csam is released when the moderator app closes
@@ -59,7 +60,10 @@ vi.mock('../thumbnail-cache', async (importOriginal) => ({
   invalidateThumbnails: vi.fn(async () => undefined),
 }));
 vi.mock('../profile-picture-cache', () => ({ bustProfilePictures: vi.fn(async () => undefined) }));
-vi.mock('../tags-on-image.service', () => ({ upsertTagsOnImageNew: vi.fn() }));
+vi.mock('../tags-on-image.service', () => ({
+  upsertTagsOnImageNew: vi.fn(),
+  disableMinorTagsAfterRuling: vi.fn(async () => undefined),
+}));
 vi.mock('../mod-activity', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../mod-activity')>()),
   recordModActivity: vi.fn(async () => undefined),
@@ -89,10 +93,13 @@ const RELEASE_TABLE_SQL = readFileSync(
   'utf8'
 );
 
-const SCHEMA = `
+const SCHEMA =
+  `
 CREATE TYPE "EntityType" AS ENUM ('Image', 'Post', 'Model');
 CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
 CREATE DOMAIN "ImageIngestionStatus" AS TEXT;
+CREATE TABLE IF NOT EXISTS "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
+CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id SERIAL PRIMARY KEY, "ruleId" INTEGER NOT NULL, action TEXT NOT NULL);
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY,
   "type" TEXT NOT NULL DEFAULT 'image',
@@ -142,7 +149,7 @@ CREATE TABLE "EvidenceHold" ("id" SERIAL PRIMARY KEY, "userId" INTEGER, "release
 CREATE VIEW "EvidenceHeldUser" AS
   SELECT "userId" FROM "EvidenceHold" WHERE "releaseAt" IS NULL OR "releaseAt" > now() GROUP BY "userId";
 CREATE FUNCTION update_nsfw_levels_new(ids INTEGER[]) RETURNS VOID LANGUAGE SQL AS $$ SELECT $$;
-`;
+` + csamReportListingSql();
 
 const OWNER = 990000010;
 const MOD = 990000040;

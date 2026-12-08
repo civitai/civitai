@@ -28,6 +28,45 @@ export function annualBuzzDueSql(now = Prisma.sql`NOW()`) {
   `;
 }
 
+/**
+ * Grants the badges of the annual members due on `now`'s day: their product's cosmetics, and those
+ * of lower levels from the same provider, whose window holds `now`'s day. Compared by date, as in
+ * deliverMonthlyCosmetics: windows open at a time of day, and every hourly run on a due day must
+ * grant.
+ */
+export function annualBadgeGrantSql(now = Prisma.sql`NOW()`) {
+  return Prisma.sql`
+    with users_affected AS (
+      SELECT
+        "userId",
+        COALESCE(pdl.id, pr.id) "productId",
+        ${now} as "createdAt"
+      FROM "CustomerSubscription" cs
+      JOIN "Product" pr ON pr.id = cs."productId"
+      JOIN "Price" p ON p.id =  cs."priceId"
+      LEFT JOIN "Product" pdl
+        ON pdl.active
+          AND jsonb_typeof(pr.metadata->'level') != 'undefined'
+          AND jsonb_typeof(pdl.metadata->'level') != 'undefined'
+          AND (pdl.metadata->>'level')::int <= (pr.metadata->>'level')::int
+          AND pdl.provider = pr.provider
+      WHERE ${annualBuzzDueSql(now)}
+    )
+    INSERT INTO "UserCosmetic" ("userId", "cosmeticId", "obtainedAt", "claimKey")
+    SELECT DISTINCT
+      p."userId",
+      c.id "cosmeticId",
+      ${now},
+      'claimed'
+    FROM users_affected p
+    JOIN "Cosmetic" c ON
+      c."productId" = p."productId"
+      AND (c."availableStart" IS NULL OR p."createdAt"::date >= c."availableStart"::date)
+      AND (c."availableEnd" IS NULL OR p."createdAt"::date <= c."availableEnd"::date)
+    ON CONFLICT ("userId", "cosmeticId", "claimKey") DO NOTHING;
+  `;
+}
+
 export const deliverAnnualSubscriptionBuzz = createJob(
   'deliver-annual-subscription-buzz',
   '0 * * * *',
@@ -73,35 +112,6 @@ export const deliverAnnualSubscriptionBuzz = createJob(
     }
 
     // Mark this as purchases to ensure these guys receive their cosmetics.
-    await dbWrite.$executeRaw`
-      with users_affected AS (
-        SELECT
-          "userId",
-          COALESCE(pdl.id, pr.id) "productId",
-          NOW() as "createdAt"
-        FROM "CustomerSubscription" cs
-        JOIN "Product" pr ON pr.id = cs."productId"
-        JOIN "Price" p ON p.id =  cs."priceId"
-        LEFT JOIN "Product" pdl
-          ON pdl.active
-            AND jsonb_typeof(pr.metadata->'level') != 'undefined'
-            AND jsonb_typeof(pdl.metadata->'level') != 'undefined'
-            AND (pdl.metadata->>'level')::int <= (pr.metadata->>'level')::int
-            AND pdl.provider = pr.provider
-        WHERE ${annualBuzzDueSql()}
-      )
-      INSERT INTO "UserCosmetic" ("userId", "cosmeticId", "obtainedAt", "claimKey")
-      SELECT DISTINCT
-        p."userId",
-        c.id "cosmeticId",
-        now(),
-        'claimed'
-      FROM users_affected p
-      JOIN "Cosmetic" c ON
-        c."productId" = p."productId"
-        AND (c."availableStart" IS NULL OR p."createdAt" >= c."availableStart")
-        AND (c."availableEnd" IS NULL OR p."createdAt" <= c."availableEnd")
-      ON CONFLICT ("userId", "cosmeticId", "claimKey") DO NOTHING;
-    `;
+    await dbWrite.$executeRaw(annualBadgeGrantSql());
   }
 );

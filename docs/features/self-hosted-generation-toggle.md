@@ -64,7 +64,7 @@ Mapping each input type to the ecosystem(s) whose handler produces it (router: `
 | `ComfyChromaCreateImageGenInput` | `Chroma` | `chroma.handler.ts` |
 | `ComfyHiDreamI1CreateImageGenInput` | `HiDream` | `hi-dream.handler.ts` |
 | `ComfyPonyV7CreateImageGenInput` | `PonyV7` | `pony-v7.handler.ts` |
-| `ComfyImageGenInput`      | `Anima`, `Ernie`, `Lens`, `HiDream-O1`, `ZImageTurbo`, `ZImageBase`, `Qwen` + SD-family img2img/face-fix/hires-fix (already covered by the SD ecosystems above) | `anima/ernie/lens/hi-dream-o1/z-image/qwen.handler.ts`, `comfy-input.ts` |
+| `ComfyImageGenInput`      | `Anima`, `Ernie`, `Lens`, `HiDream-O1`, `ZImageTurbo`, `ZImageBase`, `Qwen`. SD-family img2img and hires fix send comfy `createVariant`, face fix sends `imageFaceFix` and upscale sends `imageUpscaler` (engine comfy) | `anima/ernie/lens/hi-dream-o1/z-image/qwen.handler.ts` |
 | `SdCppImageGenInput`      | _(none — ZImage and Qwen moved to comfy; see the `ComfyImageGenInput` row)_                                               | —                                                                                                                  |
 | `Flux2KleinImageGenInput` | `Flux2Klein_9B`, `Flux2Klein_9B_base`, `Flux2Klein_4B`, `Flux2Klein_4B_base`                                               | `flux2-klein.handler.ts`                                                                                           |
 | `ComfyVideoGenInput`      | _(no active ecosystem — see note)_                                                                                         | —                                                                                                                  |

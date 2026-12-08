@@ -3,7 +3,7 @@ import { Announcements } from '~/components/Announcements/Announcements';
 import { Popover } from '~/components/MantineOverlays';
 import { IconArrowRight, IconInfoCircle } from '@tabler/icons-react';
 import React, { useEffect, useState } from 'react';
-import { AdUnitTop } from '~/components/Ads/AdUnit';
+import { AdBanner } from '~/components/Ads/AdPlacements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
 import { BrowsingLevelProvider } from '~/components/BrowsingLevel/BrowsingLevelProvider';
@@ -119,7 +119,7 @@ export function Home() {
                       blockIndex={i}
                     />
                   )}
-                  {showAds && <AdUnitTop />}
+                  {showAds && <AdBanner />}
                 </React.Fragment>
               );
             })}

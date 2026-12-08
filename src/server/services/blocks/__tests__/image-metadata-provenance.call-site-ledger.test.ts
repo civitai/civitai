@@ -288,7 +288,13 @@ function checkDecision(decision: Decision, site: Site): string | null {
   const { region, body } = site;
   switch (decision) {
     case 'createImage-strip':
-      if (!/const metadata = stripBlockProvenanceMetadata\(image\.metadata\)/.test(body))
+      // The stripped copy, optionally plus `storedObjectReading` — the measuring persist paths'
+      // server-owned stamp (`storedEtag` / `storedAnimated`), which only that argument writes.
+      if (
+        !/const metadata = (?:withStoredObjectReading\(\s*)?stripBlockProvenanceMetadata\(image\.metadata\)(?:,\s*storedObjectReading\s*\))?;/.test(
+          body
+        )
+      )
         return 'createImage no longer strips image.metadata';
       if (
         // The row's only spread is the client-column helper; `metadata` follows it (after any
@@ -548,7 +554,10 @@ type UpdateDecision =
    * the column, so the input cannot write it and keys saved meanwhile are not overwritten.
    */
   | 'spread-metadata-omitted'
-  /** `metadata: { ...<stored row metadata>, <server keys> }`, directly or via a local const. */
+  /**
+   * `metadata: { ...<stored row metadata>, <server keys> }`, directly or via a local const, or a raw
+   * SET of `${JSON.stringify(<that const>)}::jsonb`.
+   */
   | 'stored-merge-server-keys'
   /** Raw SET building `metadata` from SQL literals, fixed keys and scalar-cast parameters. */
   | 'raw-server-keys'
@@ -583,7 +592,9 @@ type UpdateDecision =
   /** `data: { [flag]: <boolean> }`, `flag` being the schema's closed enum of boolean columns. */
   | 'boolean-flag-key'
   /** `data: CSAM_IMAGE_BLOCK`, image.service's flat literal of the block columns, none metadata. */
-  | 'csam-image-block';
+  | 'csam-image-block'
+  /** Raw SET of `ownerMinorWrite(...).set`, whose fragments write only `minor` and `needsReview`. */
+  | 'owner-minor-write';
 
 /** Every update site that can write `metadata`, keyed by enclosing function. */
 const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: number }> = {
@@ -609,6 +620,15 @@ const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: numb
     decision: 'raw-server-keys',
     sites: 2,
   },
+  // A song's scannedTitle: copied from its own stored title, or removed.
+  'src/server/services/audio-scan/song-rating.ts#claimSongTitleScans': {
+    decision: 'raw-server-keys',
+    sites: 1,
+  },
+  'src/server/services/audio-scan/song-rating.ts#releaseSongTitleScan': {
+    decision: 'raw-server-keys',
+    sites: 1,
+  },
   'src/pages/api/webhooks/youtube-upload.ts#handler': {
     decision: 'raw-literal-key-text-value',
     sites: 1,
@@ -626,6 +646,7 @@ const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: numb
     decision: 'stored-merge-server-keys',
     sites: 1,
   },
+  // One raw UPDATE, so the write itself re-checks withheld.
   'src/server/services/image.service.ts#updateImageNsfwLevel': {
     decision: 'stored-merge-server-keys',
     sites: 1,
@@ -654,16 +675,16 @@ const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: numb
     decision: 'raw-server-keys',
     sites: 1,
   },
-  'src/server/services/image.service.ts#setImageNsfwLevelFromKnights': {
-    decision: 'raw-server-keys',
-    sites: 1,
-  },
-  'src/server/services/image.service.ts#writeKnightsConsensusLevel': {
+  'src/server/services/image.service.ts#writeKnightsLevel': {
     decision: 'raw-server-keys',
     sites: 1,
   },
   'src/server/services/image.service.ts#handleUnblockImages': {
     decision: 'raw-grace-marker-lift',
+    sites: 1,
+  },
+  'src/server/services/image-owner-minor.service.ts#applyOwnerMinor': {
+    decision: 'owner-minor-write',
     sites: 1,
   },
   // A moderator's block drops a moderation rule's keys: the removal is the moderator's now.
@@ -704,18 +725,14 @@ const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: numb
     sites: 1,
   },
   'src/server/services/csam.service.ts#blockListed': { decision: 'csam-image-block', sites: 1 },
-  'src/server/services/image.service.ts#toggleImageFlag': {
-    decision: 'boolean-flag-key',
-    sites: 1,
-  },
-  'src/server/services/image.service.ts#updateImagesFlag': {
-    decision: 'boolean-flag-key',
-    sites: 1,
-  },
 };
 
 const IMAGE_SCHEMA = readFileSync(join(ROOT, 'src/server/schema/image.schema.ts'), 'utf8');
 const IMAGE_SERVICE = readFileSync(join(ROOT, 'src/server/services/image.service.ts'), 'utf8');
+const OWNER_MINOR_SERVICE = readFileSync(
+  join(ROOT, 'src/server/services/image-owner-minor.service.ts'),
+  'utf8'
+);
 
 /** Does this update site's shape match its recorded decision? Returns a reason when not. */
 function checkUpdateDecision(decision: UpdateDecision, site: Site): string | null {
@@ -742,7 +759,11 @@ function checkUpdateDecision(decision: UpdateDecision, site: Site): string | nul
       return null;
     }
     case 'stored-merge-server-keys': {
-      const value = propertyValue(propertyValue(region, 'data') ?? '', 'metadata');
+      // A raw SET may write the same merged object, serialized whole.
+      const rawObject = /^\$\{JSON\.stringify\(([\w$]+)\)\}::jsonb$/.exec(
+        rawMetadataAssignment(region) ?? ''
+      )?.[1];
+      const value = propertyValue(propertyValue(region, 'data') ?? '', 'metadata') ?? rawObject;
       if (!value) return 'no longer writes metadata as a property';
       const literal = resolveLiteral(value, body);
       // The grace-block rating record (account-deletion-grace.ts) is server keys too.
@@ -880,6 +901,19 @@ function checkUpdateDecision(decision: UpdateDecision, site: Site): string | nul
         return 'CSAM_IMAGE_BLOCK writes metadata or an unreadable key';
       return null;
     }
+    case 'owner-minor-write': {
+      if (!/^UPDATE "Image" SET \$\{write\.set\}, "updatedAt" = now\(\)/.test(region.trim()))
+        return 'no longer sets exactly ownerMinorWrite(...).set';
+      const body = /export function ownerMinorWrite\([\s\S]*?\n\}/.exec(OWNER_MINOR_SERVICE);
+      if (!body) return 'ownerMinorWrite is gone';
+      const sets = [...body[0].matchAll(/set: Prisma\.sql`([^`]*)`/g)].map((m) => m[1]);
+      if (sets.length !== 2) return 'ownerMinorWrite no longer has its two SET fragments';
+      if (
+        sets.some((set) => /\bmetadata\b/.test(set) || !/^\s*(?:minor|"needsReview") = /.test(set))
+      )
+        return 'ownerMinorWrite writes metadata or another column';
+      return null;
+    }
   }
 }
 
@@ -969,7 +1003,7 @@ describe('Image metadata provenance — update-site ledger', () => {
 
   it('scans a real update population', () => {
     // Positive control: the filter is applied to a population that is not empty.
-    expect(collect(UPDATE_CALL).length).toBeGreaterThan(19);
+    expect(collect(UPDATE_CALL).length).toBeGreaterThan(18);
     expect(collect(RAW_UPDATE).length).toBeGreaterThan(20);
   });
 

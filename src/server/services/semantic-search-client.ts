@@ -3,6 +3,7 @@ import { TRPCError } from '@trpc/server';
 import { env } from '~/env/server';
 import { dbRead } from '~/server/db/client';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
+import { logToAxiom } from '~/server/logging/client';
 
 /** One creator's hits shown on a page at most, so a prolific creator cannot fill it. */
 export const MAX_HITS_PER_USER = 3;
@@ -336,6 +337,12 @@ const MAX_FIRST_MATCHES = 200;
 export type OrderMatches = (ids: number[], text: string) => Promise<number[]>;
 
 /**
+ * `order` with the Axiom name its failures are logged under. A failure keeps the similarity order,
+ * so unlogged it would turn the ordering off unseen.
+ */
+export type MatchOrder = { order: OrderMatches; logName: string };
+
+/**
  * Text candidates with the points the `narrows` admit first (in their own similarity order, or
  * `order`'s), then the rest of the semantic ranking without them. Each narrow fills what is left of
  * the window after the ones before it, so a broad narrow cannot crowd out a strict one. The matches
@@ -343,8 +350,9 @@ export type OrderMatches = (ids: number[], text: string) => Promise<number[]>;
  */
 function withMatchesFirst(
   source: CandidateSource,
-  narrows: ((filter: CandidateFilter, text: string) => CandidateFilter)[],
-  { window = MAX_FIRST_MATCHES, order }: { window?: number; order?: OrderMatches } = {}
+  /** A narrow that returns nothing is skipped. */
+  narrows: ((filter: CandidateFilter, text: string) => CandidateFilter | undefined)[],
+  { window = MAX_FIRST_MATCHES, order }: { window?: number; order?: MatchOrder } = {}
 ): CandidateSource {
   let matches: ReturnType<CandidateSource> | undefined;
   return async (args) => {
@@ -356,6 +364,7 @@ function withMatchesFirst(
       for (const narrow of narrows) {
         if (found.length >= window) break;
         const filter = narrow(args.filter, text);
+        if (!filter) continue;
         const read = await readInOrder(
           source,
           {
@@ -369,7 +378,15 @@ function withMatchesFirst(
       }
       head = { ...(head ?? { ids: [] }), ids: found };
       if (!order || head.ids.length < 2) return head;
-      const ids = await order(head.ids, text).catch(() => head.ids);
+      const ids = await order.order(head.ids, text).catch((error) => {
+        logToAxiom({
+          type: 'error',
+          name: order.logName,
+          message: 'match order failed',
+          payload: { error: error instanceof Error ? error.message : String(error) },
+        });
+        return head.ids;
+      });
       return { ...head, ids };
     })();
     const first = await matches;
@@ -470,24 +487,47 @@ export function withPreferredTagFirst(
 
 /**
  * The query's possible keyword values: the whole query and each word, lowercased, as tags are
- * stored. A multi-word tag matches only as the whole query.
+ * stored, without double quotes. A multi-word tag matches only as the whole query.
  */
 export function queryKeywords(text: string) {
-  const whole = text.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const whole = text
+    .replace(/["\u201c\u201d]/g, ' ')
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
   return [...new Set([whole.join(' '), ...whole])].filter(Boolean);
+}
+
+/** Words as the text indexes split them: lowercased, split at anything not a letter or digit. */
+export const textWords = (value: string) =>
+  value
+    .normalize('NFKC')
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+
+/**
+ * How well `words` hold the query's words: 2 when each is one of them, 1 when each starts one of
+ * them ("train" for "training"), else 0.
+ */
+export function wordMatchTier(queryWords: string[], words: string[]): 0 | 1 | 2 {
+  if (queryWords.every((q) => words.includes(q))) return 2;
+  if (queryWords.every((q) => words.some((w) => w.startsWith(q)))) return 1;
+  return 0;
 }
 
 /**
  * The points holding every query word in `key` first. Embeddings rank meaning, so a query that is a
  * model's name, or a word of it, otherwise loses to look-alike names and spellings. With
- * `orKeywordKey`, so does a point whose keyword field holds the query or one of its words, after
- * the `key` matches: a common word ("style") is a tag on more points than the window holds.
+ * `orKeywordKey`, so does a point whose keyword field holds the query, then one holding one of its
+ * words, after the `key` matches: a common word ("style") is a tag on more points than the window holds.
  */
 export function withWordMatchesFirst(
   source: CandidateSource,
   key: string,
   orKeywordKey?: string,
-  options?: { window?: number; order?: OrderMatches }
+  options?: { window?: number; order?: MatchOrder }
 ): CandidateSource {
   const words =
     (orAnyOf?: (text: string) => { key: string; values: string[] }) =>
@@ -495,11 +535,20 @@ export function withWordMatchesFirst(
       ...filter,
       allWords: { key, text, ...(orAnyOf && { orAnyOf: orAnyOf(text) }) },
     });
+  if (!orKeywordKey) return withMatchesFirst(source, [words()], options);
+  // A keyword equal to the whole query before one equal to any word: one common word ("village" of
+  // "syrup village") tags more points than the window holds. A one-word query has the one pass.
+  const wholeQuery = words((text) => ({
+    key: orKeywordKey,
+    values: queryKeywords(text).slice(0, 1),
+  }));
   return withMatchesFirst(
     source,
-    orKeywordKey
-      ? [words(), words((text) => ({ key: orKeywordKey, values: queryKeywords(text) }))]
-      : [words()],
+    [
+      words(),
+      (filter, text) => (queryKeywords(text).length > 1 ? wholeQuery(filter, text) : undefined),
+      words((text) => ({ key: orKeywordKey, values: queryKeywords(text) })),
+    ],
     options
   );
 }

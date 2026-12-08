@@ -201,11 +201,16 @@ export function recordTrpcError(error: unknown, path?: string): void {
  * - `image.getGenerationData` / NOT_FOUND: thrown only when the image id does not exist or
  *   `image.get` would not show it to the viewer. The
  *   volume is dominated by clients calling the procedure directly to enumerate ids.
+ * - `image.getPublicProcessData` / NOT_FOUND: the public part of the same read, refused on exactly
+ *   the same terms (it is projected from `getImageGenerationData`).
  */
 export const EXPECTED_NOT_FOUND_LOG_SKIPS: ReadonlyArray<{
   readonly path: string;
   readonly code: TRPCError['code'];
-}> = [{ path: 'image.getGenerationData', code: 'NOT_FOUND' }];
+}> = [
+  { path: 'image.getGenerationData', code: 'NOT_FOUND' },
+  { path: 'image.getPublicProcessData', code: 'NOT_FOUND' },
+];
 
 /**
  * Whether the tRPC `onError` should skip the Axiom ingest for this error as an allowlisted 404.

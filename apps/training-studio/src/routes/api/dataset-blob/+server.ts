@@ -10,6 +10,9 @@ import { askerOf, RunWithheldError } from '$lib/server/withheld';
 // blob `air` (a bare key, or an unsigned `/v2/consumer/blobs/{key}.ext` URL); neither is directly viewable,
 // so we proxy the orchestrator's authenticated GET (`/v2/consumer/blobs/{blobId}`) with the user's token.
 // Only a blob in the named run's own dataset is served; the run is read with the caller's token.
+// Always read through the run, even though a run whose mature content is restricted then serves a mature
+// item as the blocked placeholder. Never skip that for a yellow `buzzMode`: this standalone shell has no
+// host domain, so its Buzz mode is the user's own toggle, and flipping it would opt anyone out of the blur.
 
 export const GET: RequestHandler = async ({ locals, request, url, fetch }) => {
   const air = url.searchParams.get('air');

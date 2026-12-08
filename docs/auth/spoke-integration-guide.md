@@ -221,6 +221,8 @@ per-framework wiring over the package:
 - **Session gate (read side):** `createSpokeGuard({ isRevoked, require? })` — cookie header →
   `{ status: 'ok' | 'login' | 'reauth' | 'forbidden' }`. Resolves the rich user (so
   `require: u => u.isModerator` works) and builds the sign-in redirect to the app's own `/api/auth/authorize`.
+  An `ok` result carries `sessionToken`, the session token that signed the request in; a spoke that exchanges
+  the user's session at the hub uses that one, never one read again from the header (it may be a dead one).
   `isRevoked` is required (it throws without it): build it with `createRevocationCheck` over the shared sys redis, so a sign-out, ban or
   force-logout written anywhere ends the session here too. The check allows the request when the store can't
   be reached, so pass `onError` and log it. The SvelteKit adapter is a `handle` hook; the reference wiring is

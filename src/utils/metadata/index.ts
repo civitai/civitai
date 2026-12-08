@@ -116,23 +116,26 @@ export async function VideoMetadataParser(file: Blob) {
   };
 }
 
-const MAX_VIDEO_COMFY_MB = 1;
+const MAX_COMFY_MB = 1;
 
 /**
- * Unlike an image, a video whose graph is over the size limit is not refused: it keeps its
- * prompt, settings and resources and loses only the `comfy` blob.
+ * An upload whose ComfyUI graph is over the size limit is not refused: it keeps its prompt,
+ * settings and resources and loses only the `comfy` blob, which is not stored past the limit.
  */
+export function dropOversizedComfy<T extends ImageMetaProps>(meta: T): T {
+  if (meta.comfy && calculateSizeInMegabytes(meta.comfy) > MAX_COMFY_MB) {
+    const { comfy: _, ...rest } = meta;
+    return rest as T;
+  }
+  return meta;
+}
+
 export async function getVideoMetadata(file: Blob) {
   const parser = await VideoMetadataParser(file);
   if (!parser.parse()) return undefined;
   const result = imageMetaSchema.safeParse(parser.parse());
   if (!result.success) return undefined;
-  const meta = result.data;
-  if (meta?.comfy && calculateSizeInMegabytes(meta.comfy) > MAX_VIDEO_COMFY_MB) {
-    const { comfy: _, ...rest } = meta;
-    return rest;
-  }
-  return meta;
+  return dropOversizedComfy(result.data);
 }
 
 export function encodeMetadata(meta: ImageMetaProps, type: LegacyParserType = 'automatic') {

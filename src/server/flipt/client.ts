@@ -258,10 +258,22 @@ export enum FLIPT_FEATURE_FLAGS {
   IMAGE_INDEX_FEED = 'image-index-feed',
   // Takedown CDN sync: the `cdn-access-sync` and `cdn-access-reconcile` jobs. Ships dark.
   CDN_ACCESS_SYNC = 'cdn-access-sync',
+  // Within it, the retraction of hard-deleted urls' derived public copies. Ships dark; off, the
+  // deletes are still recorded and retracted once it is on.
+  CDN_ACCESS_RETRACT_HARD_DELETES = 'cdn-access-retract-hard-deletes',
+  // `update-nsfw-levels` re-rates the articles of an image deleted or blocked outside the editor
+  // (JobQueueType.UpdateArticleImages). Off, or Flipt unreadable: those rows wait.
+  ARTICLE_RERATE_ON_IMAGE_CHANGE = 'article-rerate-on-image-change',
   // Every push of a Feature Pages comment or its moderation state to the data.civitai.com platform,
   // inline at post time and from the mirror jobs. Read with no user everywhere, so a segment rollout
   // never matches: on is `enabled` true, the brake is `enabled` false.
   FEATURE_PAGES_MIRROR = 'feature-pages-mirror',
+  // The data platform's signed author erasures (/api/webhooks/feature-pages-author-erase). Read with
+  // no user: on is `enabled` true. Off, or missing: the endpoint answers 503.
+  FEATURE_PAGES_AUTHOR_ERASE = 'feature-pages-author-erase',
+  // The recipe runner loop job and its reconciler mirror (shadow recipe runs on data.civitai.com).
+  // Read with no user, so on is `enabled` true; unknown or unreachable reads as off.
+  RECIPE_RUNNER_LOOP = 'recipe-runner-loop',
   // The weekly missed-notification digest email (`missed-notification-digest` job), evaluated per user.
   MISSED_NOTIFICATION_DIGEST = 'missed-notification-digest',
   // The "see it on civitai.red" pointer for a training dataset .com refuses for its rating
@@ -298,6 +310,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // Buzz cap, whichever grant minted the token (orchestrator/offline-spend-cap.ts). Global boolean,
   // DEFAULT-OFF: a missing key or an unreachable Flipt reads false, today's behaviour.
   OAUTH_OFFLINE_GRANT = 'oauth-offline-grant',
+  // Delegated agent access to one App Block, per user. DEFAULT-OFF: a missing key or an unreachable
+  // Flipt refuses.
+  BLOCK_DELEGATE_MINT = 'block-delegate-mint',
   // A personal API key with a Buzz limit, used by its own user, is sent to the orchestrator as itself
   // instead of the user's System token, so its limit also applies to generation through civitai.com
   // (orchestrator/offline-spend-cap.ts). Global boolean, DEFAULT-OFF: a missing key or an unreachable
@@ -317,27 +332,27 @@ export enum FLIPT_FEATURE_FLAGS {
   // boolean, read at most once per 5s per process. A no-op unless TRPC_FAST_SUPERJSON_SHARED_REFS
   // is on too (the fast walk would bail on the shared users). See `feed-shared-users.ts`.
   IMAGE_FEED_SHARED_USERS = 'image-feed-shared-users',
-  // Mirrors a sampled fraction of image.getImagesAsPostsInfinite requests (input, the headers the
-  // answer depends on, Node's response) to the feed-go shadow comparator, after the response is
-  // written. DEFAULT-OFF. Global boolean, read at most once per 5s per process; also needs
-  // FEED_GO_SHADOW_URL and FEED_GO_SHADOW_SAMPLE_RATE > 0. See `src/server/trpc/feed-go-shadow.ts`.
+  // NO READER: mirrored image.getImagesAsPostsInfinite, whose Node implementation is deleted (the Go
+  // feed service computes it; the procedure forwards there). Declared only because ports/manifest.json
+  // still names it as that port's shadow flag (status `ramp` requires one); the sign-off edit that
+  // moves the port to `go-only` removes this entry with it. Turning it on does nothing.
   FEED_GO_SHADOW = 'feed-go-shadow',
   // The same mirror for the public REST `GET /api/v1/images` (the query string, the headers, Node's
   // JSON body), to feed-go's `/internal/shadow/api/v1/images`. Its own flag so the REST route is
   // enabled separately from the gallery procedure. DEFAULT-OFF. Global boolean, read at most once
   // per 5s per process; shares FEED_GO_SHADOW_URL and the rate / in-flight / per-second knobs with
-  // FEED_GO_SHADOW. See `src/server/trpc/feed-go-shadow.ts`.
+  // the other mirrored routes. See `src/server/trpc/feed-go-shadow.ts`.
   FEED_GO_SHADOW_V1_IMAGES = 'feed-go-shadow-v1-images',
   // Mirror sampled `image.getInfinite` requests (raw input, the headers the answer depends on,
   // Node's superjson envelope) to feed-go's `/internal/shadow/image.getInfinite`. Its own flag so
   // this procedure is enabled separately; shares FEED_GO_SHADOW_URL, the sample rate and the
-  // in-flight cap with FEED_GO_SHADOW, with its own per-second bucket. Default OFF.
+  // in-flight cap with the other mirrored routes, with its own per-second bucket. Default OFF.
   // See `src/server/trpc/feed-go-shadow.ts`.
   FEED_GO_SHADOW_INFINITE = 'feed-go-shadow-infinite',
   // Mirror sampled `model.getAll` requests (raw input, the headers the answer depends on, Node's
   // superjson envelope) to feed-go's `/internal/shadow/model.getAll`. Its own flag so this procedure
   // is enabled separately; shares FEED_GO_SHADOW_URL, the sample rate and the in-flight cap with
-  // FEED_GO_SHADOW, with its own per-second bucket. Default OFF. See `src/server/trpc/feed-go-shadow.ts`.
+  // the other mirrored routes, with its own per-second bucket. Default OFF. See `src/server/trpc/feed-go-shadow.ts`.
   FEED_GO_SHADOW_MODEL_GET_ALL = 'feed-go-shadow-model-getall',
   // The model and post pages' getServerSideProps ask feed-go's internal SSR serve endpoint for
   // their `image.getInfinite` prefetch and seed the dehydrated state with its answer, running Node's
@@ -347,6 +362,15 @@ export enum FLIPT_FEATURE_FLAGS {
   // rollout splits traffic; the only serving gate (also needs FEED_GO_SHADOW_URL on the pool).
   // See `src/server/trpc/feed-go-ssr-prefetch.ts`.
   FEED_GO_SSR_PREFETCH_INFINITE = 'feed-go-ssr-prefetch-infinite',
+  // Boolean, default off: a page's `user.getCreator` prefetch (the model page's creator card) asks
+  // feed-go's internal SSR serve endpoint first, per request entity (the user id or an anonymous
+  // bucket). Also needs FEED_GO_SHADOW_URL on the pool and FEED_GO_USER_CREATOR_SERVE_SSR on feed-go
+  // (off there, every call is handed back). See `src/server/trpc/feed-go-ssr-prefetch.ts`.
+  FEED_GO_SSR_PREFETCH_USER_CREATOR = 'feed-go-ssr-prefetch-user-creator',
+  // Boolean, default off: a page's `hiddenPreferences.getHidden` prefetch asks feed-go's internal SSR
+  // serve endpoint first, per request entity. Also needs FEED_GO_SHADOW_URL on the pool and
+  // FEED_GO_HIDDEN_PREFS_SERVE_SSR on feed-go. See `src/server/trpc/feed-go-ssr-prefetch.ts`.
+  FEED_GO_SSR_PREFETCH_HIDDEN_PREFS = 'feed-go-ssr-prefetch-hidden-prefs',
   // The store grid's and the public REST list's reads of the app store's listings read model
   // (app-index-go `GET /listings`). Variant: `shadow` (serve the database, compare off the response
   // path) | `serve` (serve the read model where it can answer, the database otherwise); any other
@@ -383,12 +407,13 @@ export enum FLIPT_FEATURE_FLAGS {
   // Mirror sampled `model.getAssociatedResourcesCardData` requests (raw input, the headers the answer
   // depends on, Node's superjson envelope) to feed-go's
   // `/internal/shadow/model.getAssociatedResourcesCardData`. Its own flag; shares FEED_GO_SHADOW_URL,
-  // the sample rate and the in-flight cap with FEED_GO_SHADOW, with its own per-second bucket.
+  // the sample rate and the in-flight cap with the other mirrored routes, with its own per-second bucket.
   // Default OFF. See `src/server/trpc/feed-go-shadow.ts`.
   FEED_GO_SHADOW_MODEL_ASSOCIATED = 'feed-go-shadow-model-associated',
   // The Go-first cache-presence probe: for a request the feed-go shadow sampler sampled, a POST at
   // the START of the request (before the handler fills the caches) to feed-go's
-  // `/internal/probe/image.getImagesAsPostsInfinite`, which records the serve-time cache misses a
+  // `/internal/probe/<procedure>` (image.getInfinite, model.getAll; GET /api/v1/images at its own
+  // rate), which records the serve-time cache misses a
   // Go-first serve would meet. DEFAULT-OFF. Global boolean, read at most once per 5s per process;
   // also needs FEED_GO_SHADOW_URL and FEED_GO_GOFIRST_PROBE_SAMPLE_RATE > 0 (a fraction of the shadow
   // samples). See `src/server/trpc/feed-go-shadow.ts`.
@@ -402,15 +427,13 @@ export enum FLIPT_FEATURE_FLAGS {
   // The same mirror for the public REST `GET /api/v1/models` and `GET /api/v1/models/[id]`, to
   // feed-go's `/internal/shadow/api/v1/models` and `/internal/shadow/api/v1/models/id`. One flag for
   // both routes. DEFAULT-OFF. Global boolean, read at most once per 5s per process; shares
-  // FEED_GO_SHADOW_URL and the rate / in-flight knobs with FEED_GO_SHADOW, with a per-second bucket
+  // FEED_GO_SHADOW_URL and the rate / in-flight knobs with the other mirrored routes, with a per-second bucket
   // per route. See `src/server/trpc/feed-go-shadow.ts`.
   FEED_GO_SHADOW_V1_MODELS = 'feed-go-shadow-v1-models',
-  // The same mirror for `POST /api/search/*` (the site's search UI), to feed-go's
-  // `/internal/shadow/api/search`: the request body, the search call Node made, the backend's 200
-  // body and Node's answer, so feed-go reshapes the same backend answer without calling it again.
-  // DEFAULT-OFF. Global boolean, read at most once per 5s per process; shares FEED_GO_SHADOW_URL and
-  // the rate / in-flight knobs with FEED_GO_SHADOW, with its own per-second bucket. See
-  // `src/server/trpc/feed-go-shadow.ts`.
+  // NO READER: mirrored `POST /api/search/*`, whose Node implementation is deleted (the Go feed
+  // service computes it; the route forwards there). Declared only because ports/manifest.json still
+  // names it as that port's shadow flag; the sign-off edit that moves the port to `go-only` removes
+  // this entry with it. Turning it on does nothing.
   FEED_GO_SHADOW_SITE_SEARCH = 'feed-go-shadow-site-search',
   // Hands a full page load's server render the prefetched state it serialised into `trpcState`
   // instead of letting `withTRPC` parse it again (see `createServerSideProps`). DEFAULT-OFF:
@@ -556,7 +579,8 @@ export enum FLIPT_FEATURE_FLAGS {
   // (app block id = SOURCE app through an import, context { collection }) per migration target.
   // Absent or unreachable reads as closed.
   APP_BLOCKS_STORAGE_VIEWER_KEYED_OPEN = 'app-blocks-storage-viewer-keyed-open',
-  // Who may DECLARE an App Storage permission hook (`storage.collections.<c>.hook`): checked at
+  // Who may DECLARE an App Storage permission hook (`storage.collections.<c>.hook`) or read hook
+  // (`.readHook`, once the `readHooks` storage switch is on): checked at
   // submit, on the git-push path and at approve, for a hook that is new or changed against the
   // approved manifest, on the actor who introduced it (the submitter, or the pusher on the git-push
   // path). EVALUATED PER AUTHOR — entityId = the user id, context = `buildFliptContext(user)` — so
@@ -649,6 +673,10 @@ export enum FLIPT_FEATURE_FLAGS {
   // Variant: `log` | `enforce`; any other answer, a missing flag or an error included, is off.
   // Read by bearer-scope-tighten.ts.
   BEARER_SCOPE_TIGHTEN = 'bearer-scope-tighten',
+  // Variant: `off` | `enforce`; any other answer (`log`, a disabled or missing flag, an
+  // uninitialized client, an error) is log-only: counted and logged, never refused. Read by
+  // src/server/trpc/caller-rate-limit.ts. Turning it off takes the `off` variant, not disabling.
+  TRPC_CALLER_RATE_LIMIT = 'trpc-caller-rate-limit',
   // Variant: `log` | `enforce`; any other answer is off. Read by pass-through-prompt-audit.ts.
   APP_BLOCK_PASS_THROUGH_PROMPT_AUDIT = 'app-block-pass-through-prompt-audit',
   // Variant: `off` | `log`; any other answer, a missing flag included, enforces. Read by
@@ -734,12 +762,6 @@ export enum FLIPT_FEATURE_FLAGS {
   // until the ImageAudioScan migration is applied and the orchestrator owners OK the worker load.
   // Evaluated with the imageId, so ramp by percentage or boolean. Never changes the visual verdict.
   VIDEO_AUDIO_SCAN = 'video-audio-scan',
-
-  // Adds a second frame extraction to each ingested video, spread across its whole length, on top
-  // of the unchanged first one. DEFAULT-OFF: an unknown flag or unreachable Flipt sends only the
-  // first. Evaluated with the imageId and no context, so ramp by percentage or boolean; a segment
-  // matches nothing, and a boolean enabled with a segment rollout is on for everyone.
-  VIDEO_SCAN_SPREAD_FRAMES = 'video-scan-spread-frames',
 
   // Records image-scan flags in the moderator label queue. DEFAULT-OFF: leave it off until the queue's
   // tables exist. Labels only; it never changes an image's visibility. Evaluated with the imageId.
@@ -883,6 +905,42 @@ export enum FLIPT_FEATURE_FLAGS {
   // flag state (enabled: false) before this code serves traffic.
   IMAGE_METRICS_DEDICATED_CLICKHOUSE = 'image-metrics-dedicated-clickhouse',
 
+  // On: the image page's metric read goes through `~/server/services/image-metrics-guard`. Its
+  // server render gives ClickHouse CLICKHOUSE_IMAGE_METRICS_SSR_TIMEOUT_MS, then renders with stats
+  // unknown and the browser fills them in (`image.getStats`); every guarded read is capped per
+  // process (no queueing), cancelled on timeout, and stopped by a circuit breaker while ClickHouse
+  // fails. Off (and unknown, or a client that has not initialised): the read is unguarded with the
+  // CLICKHOUSE_IMAGE_METRICS_TIMEOUT_MS budget, as before. Kill: disable.
+  //
+  // 🔴 BOOLEAN ONLY, global: evaluated with no entityId, at most once per 5s per process
+  // (`createCachedFlagGate`). The key must exist in flag state (enabled: false) before this code
+  // serves traffic.
+  IMAGE_METRICS_SSR_GUARD = 'image-metrics-ssr-guard',
+
+  // On, with `image-metrics-ssr-guard` also on: a signed-out client read of one image (`image.get`
+  // outside a server render) answers its counts from the metrics cache only and never reads
+  // ClickHouse; an id the cache cannot answer comes back with stats unknown, which the browser
+  // fills in through `image.getStats` as it does after a server render. Signed-in reads, server
+  // renders and the fill-in itself are unchanged. Off (and unknown, a client that has not
+  // initialised, or `image-metrics-ssr-guard` off): unchanged. Kill: disable.
+  //
+  // 🔴 BOOLEAN ONLY, global: evaluated with no entityId, at most once per 5s per process
+  // (`createCachedFlagGate`). The key must exist in flag state (enabled: false) before this code
+  // serves traffic.
+  IMAGE_METRICS_ANON_GUARD = 'image-metrics-anon-guard',
+
+  // On, with `image-metrics-ssr-guard` also on: every ClickHouse query of a guarded `fill` image
+  // metrics read (the client's own image reads and the browser's fill-in, `image.getStats`) sends
+  // max_concurrent_queries_for_user=24, so ClickHouse refuses it once the login already runs 24
+  // queries on that server. Server renders and every other reader keep the login's profile cap.
+  // A refused read is served from the metrics cache, as any failed guarded read is. Off (and
+  // unknown, or a client that has not initialised): no setting is sent. Kill: disable.
+  //
+  // 🔴 BOOLEAN ONLY, global: evaluated with no entityId, at most once per 5s per process
+  // (`createCachedFlagGate`). The key must exist in flag state (enabled: false) before this code
+  // serves traffic.
+  IMAGE_METRICS_FILL_QUERY_CAP = 'image-metrics-fill-query-cap',
+
   // On, with CLICKHOUSE_DOWNLOADS_HOST and CLICKHOUSE_DOWNLOADS_USERNAME set: the user-downloads
   // cache lookup reads the dedicated downloads replica (`~/server/services/downloads-clickhouse`).
   // Kill: disable.
@@ -930,15 +988,13 @@ export enum FLIPT_FEATURE_FLAGS {
   // Gates storing a feedback report's page capture as a scanned image owned by the capture account.
   // Evaluated with the reporter's id.
   FEEDBACK_CAPTURE_SCAN = 'feedback-capture-scan',
-  // On: the site-search proxy (`/api/search/*`) sends Meilisearch's 200 body to the browser as
-  // the bytes it received when no hit in it is shaped for the viewer (`hitsNeedShaping`), instead
-  // of parsing it and serializing it again. Responses with shaped hits, and every non-200, are
-  // parsed as before. Off (and unknown, or a client that has not initialised): every response is
-  // parsed, as before.
+  // No reader in this app: site search (`/api/search/*`) is computed by the Go feed service (its Node
+  // implementation is deleted). The Go service reads this flag itself with
+  // FEED_GO_SEARCH_LEAN_PASSTHROUGH on (apps/feed-go DESIGN.md §18.9): on, a search none of whose
+  // hits is shaped for the viewer is answered with the search backend's bytes as they came.
   //
-  // 🔴 BOOLEAN ONLY, global: evaluated with no entityId, at most once per 5s per process
-  // (`createCachedFlagGate`, `~/server/services/site-search-passthrough`). The key must exist in
-  // flag state (enabled: false) before this code serves traffic.
+  // 🔴 BOOLEAN ONLY, global: evaluated with no entityId. Keep the key in flag state while the Go
+  // service reads it.
   SITE_SEARCH_PASSTHROUGH = 'site-search-passthrough',
   // Lets staff set a PercentOfCompute licence fee. Off until the orchestrator charges by the type:
   // before that, a percent is charged as that many Buzz per image.

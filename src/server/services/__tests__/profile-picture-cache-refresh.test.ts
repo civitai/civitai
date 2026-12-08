@@ -1,7 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PGlite } from '@electric-sql/pglite';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Caches from '~/server/redis/caches';
 import type * as ReDerive from '~/server/services/blocks/app-listing-rating-rederive.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { IMAGE_WRITE_TABLES_SQL } from '~/__tests__/pglite-image-writes';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { NsfwLevel } from '~/server/common/enums';
 import { refreshSession } from '~/server/auth/session-invalidation';
 import * as refreshAlert from '~/server/services/profile-picture-refresh-alert';
@@ -68,6 +71,15 @@ vi.mock('../../../../event-engine-common/services/metrics', () => ({
 }));
 vi.mock('../../../../event-engine-common/feeds', () => ({ ImagesFeed: class {} }));
 vi.mock('../../../../event-engine-common/services/cache', () => ({ CacheService: class {} }));
+
+vi.setConfig({ hookTimeout: 60_000 });
+
+// A moderator's rating is written in SQL, run here on PGlite.
+const holder = vi.hoisted(() => ({ db: null as unknown as PGlite }));
+vi.mock('~/server/db/kyselyDb', () => {
+  const db = pgliteKysely(() => holder.db);
+  return { kyselyRead: db, kyselyWrite: db };
+});
 
 vi.mock('~/env/server', () => ({
   env: new Proxy({ LOGGING: [] as string[] } as Record<string, unknown>, {
@@ -136,8 +148,20 @@ const pictureLookups = () =>
 const reRate = (id: number) =>
   updateImageNsfwLevel({ id, nsfwLevel: NsfwLevel.X, userId: MOD, isModerator: true } as never);
 
-beforeEach(() => {
+const levelOf = async (id: number) =>
+  (await holder.db.query<{ nsfwLevel: number }>(`SELECT "nsfwLevel" FROM "Image" WHERE id = ${id}`))
+    .rows[0].nsfwLevel;
+
+beforeAll(async () => {
+  holder.db = new PGlite();
+  await holder.db.exec(IMAGE_WRITE_TABLES_SQL);
+});
+afterAll(() => holder.db.close());
+
+beforeEach(async () => {
   vi.clearAllMocks();
+  await holder.db.exec(`DELETE FROM "Image";
+    INSERT INTO "Image" (id, "nsfwLevel") VALUES (${AVATAR}, ${NsfwLevel.PG}), (${OTHER_IMAGE}, ${NsfwLevel.PG});`);
   refreshPicture.mockImplementation(async () => undefined);
   avatarsOf({ [AVATAR]: AVATAR_OWNER });
   dbMock.dbWrite.image.findUnique.mockResolvedValue({
@@ -145,7 +169,6 @@ beforeEach(() => {
     postId: null,
     nsfwLevel: NsfwLevel.PG,
   } as never);
-  dbMock.dbWrite.image.update.mockResolvedValue({} as never);
 });
 
 describe('a bulk picture refresh', () => {
@@ -238,6 +261,10 @@ describe('a bulk picture refresh', () => {
 
 describe('a moderator re-rate', () => {
   it('refreshes the cached profile picture of the user whose avatar it is', async () => {
+    let levelAtRefresh: number | undefined;
+    refreshPicture.mockImplementationOnce(async () => {
+      levelAtRefresh = await levelOf(AVATAR);
+    });
     await reRate(AVATAR);
 
     expect(pictureLookups()).toEqual([[AVATAR]]);
@@ -248,9 +275,7 @@ describe('a moderator re-rate', () => {
       expect.objectContaining({ caller: 'profile' })
     );
     // After the write, or the refresh re-reads the old rating.
-    expect(dbMock.dbWrite.image.update.mock.invocationCallOrder[0]).toBeLessThan(
-      refreshPicture.mock.invocationCallOrder[0]
-    );
+    expect(levelAtRefresh).toBe(NsfwLevel.X);
   });
 
   it('refreshes nothing for an image that is nobody’s avatar', async () => {

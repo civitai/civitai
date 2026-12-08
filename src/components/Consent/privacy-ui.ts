@@ -1,7 +1,5 @@
 import { create } from 'zustand';
-
-/** IAB CMP ids, as reported by `__tcfapi('ping')`. */
-export const ADMIRAL_CMP_ID = 9;
+import { GOOGLE_CMP_ID, googleUsStatesOptOutReady } from '~/components/Ads/google-cmp';
 
 export type PrivacySignals = {
   cmpId: number | null;
@@ -10,21 +8,37 @@ export type PrivacySignals = {
   uspString: string | null;
   /** GPP section ids; `[-1]` or `[0]` means none apply. */
   gppSections: number[] | null;
+  /** Google's tag has set up its US-state opt-out dialog. */
+  usStatesDialog: boolean;
 };
 
-export function privacyLawApplies({ gdprApplies, uspString, gppSections }: PrivacySignals) {
-  if (gdprApplies) return true;
-  if (uspString && uspString.length >= 2 && uspString[1] !== '-') return true;
-  return !!gppSections?.some((section) => section > 0);
+/** GPP sections below 6 are TCF (EU, Canada) and headers, none of them US. */
+const FIRST_US_GPP_SECTION = 6;
+
+export type PrivacyUi = {
+  /** Google's European consent message can be reopened. */
+  gdpr: boolean;
+  /** Google's US-state opt-out ("Do Not Sell or Share") applies. */
+  usStates: boolean;
+};
+
+const HIDDEN: PrivacyUi = { gdpr: false, usStates: false };
+
+/** The footer links work only while Google's CMP is active, and each matters only where its law applies. */
+export function resolvePrivacyUi(signals: PrivacySignals): PrivacyUi {
+  if (signals.cmpId !== GOOGLE_CMP_ID) return HIDDEN;
+  const { uspString, gppSections } = signals;
+  return {
+    gdpr: !!signals.gdprApplies,
+    // A link that opens nothing is worse than none, so it also waits for Google's dialog.
+    usStates:
+      signals.usStatesDialog &&
+      ((!!uspString && uspString.length >= 2 && uspString[1] !== '-') ||
+        !!gppSections?.some((section) => section >= FIRST_US_GPP_SECTION)),
+  };
 }
 
-/** Admiral's footer link and floating button only work while Admiral is the active CMP, and only
- *  matter where a privacy law applies. */
-export function shouldShowPrivacyUi(signals: PrivacySignals) {
-  return signals.cmpId === ADMIRAL_CMP_ID && privacyLawApplies(signals);
-}
-
-export const usePrivacyUiStore = create<{ visible: boolean }>(() => ({ visible: false }));
+export const usePrivacyUiStore = create<PrivacyUi>(() => HIDDEN);
 
 type CmpWindow = Window & {
   __tcfapi?: (command: string, version: number, callback: (data: any) => void) => void;
@@ -66,22 +80,24 @@ export function detectPrivacyUi({ intervalMs = 500, attempts = 60 } = {}) {
           ? await ask<{ applicableSections?: number[] }>((cb) => win.__gpp?.('ping', cb))
           : null;
         if (cancelled) return;
-        const visible = shouldShowPrivacyUi({
-          cmpId: ping.cmpId ?? null,
-          gdprApplies: ping.gdprApplies ?? null,
-          uspString: usp?.uspString ?? null,
-          gppSections: gpp?.applicableSections ?? null,
-        });
-        usePrivacyUiStore.setState({ visible });
-        // Read by globals.css, which hides Admiral's own injected link and button.
-        document.documentElement.dataset.privacyUi = visible ? 'visible' : 'hidden';
+        usePrivacyUiStore.setState(
+          resolvePrivacyUi({
+            cmpId: ping.cmpId ?? null,
+            gdprApplies: ping.gdprApplies ?? null,
+            uspString: usp?.uspString ?? null,
+            gppSections: gpp?.applicableSections ?? null,
+            usStatesDialog: googleUsStatesOptOutReady(),
+          })
+        );
         return;
       }
       await new Promise((resolve) => setTimeout(resolve, intervalMs));
     }
   })();
 
+  // Google's CMP keeps running after this detector unmounts, so the footer links would otherwise stay.
   return () => {
     cancelled = true;
+    usePrivacyUiStore.setState(HIDDEN);
   };
 }

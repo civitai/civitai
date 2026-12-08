@@ -83,6 +83,7 @@ import { renderWithProviders, LOADABLE_IMAGE_DATA_URI } from '../../../test/comp
 import { cleanup } from 'vitest-browser-react';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import { page, userEvent } from 'vitest/browser';
+import mantineLayerCss from '@mantine/core/styles.layer.css?raw';
 
 // The two column widths the featured/home grid lays out (HomeBlock.module.scss:
 // 336px, and 296px in the three narrower rules).
@@ -499,6 +500,101 @@ describe('ImageCard embedded in an article body', () => {
   });
 });
 
+// getEdgeUrl rewrites a data: URL into an edge path that never loads; a blob: URL passes through.
+async function blobUrl(width: number, height: number) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext('2d')!.fillRect(0, 0, width, height);
+  const blob = await new Promise<Blob>((resolve) => canvas.toBlob((b) => resolve(b!)));
+  return URL.createObjectURL(blob);
+}
+
+describe('ImageCard creator line', () => {
+  test('a name with a badge sits level with one without', async () => {
+    const badge = await blobUrl(32, 32);
+    const badged = {
+      ...imageData(10),
+      id: 51,
+      user: {
+        id: 2,
+        username: 'badged',
+        cosmetics: [
+          { cosmetic: { id: 5, type: 'Badge', name: 'Gold badge', data: { url: badge } } },
+        ],
+      },
+    };
+    const plain = { ...imageData(10), id: 52, user: { id: 3, username: 'plain' } };
+    renderWithProviders(
+      <IntersectionObserverProvider>
+        <EmbedRow count={3}>
+          {[badged, plain].map((data) => (
+            <div key={data.id} data-testid={data.user.username} className="w-full min-w-0">
+              <ImageCard data={data} />
+            </div>
+          ))}
+        </EmbedRow>
+      </IntersectionObserverProvider>
+    );
+    const badgeImg = () =>
+      document.querySelector<HTMLImageElement>('[data-testid="badged"] img[alt="Gold badge"]');
+    await vi.waitFor(() => expect(badgeImg()?.complete && badgeImg()!.naturalWidth).toBe(32));
+    const nameFromBottom = (username: string) => {
+      const cell = document.querySelector(`[data-testid="${username}"]`)!;
+      const name = [...cell.querySelectorAll('p')].find((p) => p.textContent === username)!;
+      return cell.getBoundingClientRect().bottom - name.getBoundingClientRect().bottom;
+    };
+    // CONTROL: the badge is drawn at full size, taller than the name pill.
+    expect(badgeImg()!.getBoundingClientRect().height).toBe(28);
+    expect(nameFromBottom('badged')).toBe(nameFromBottom('plain'));
+  });
+});
+
+// A local font with an inflated ascent stands in for an emoji font that draws past its line box.
+describe('ImageCard reaction emoji', () => {
+  test('a glyph taller than its line box is not clipped inside the card', async () => {
+    // This tier loads no Mantine CSS, and the clip is Mantine's: Button and its label are
+    // overflow:hidden there. The layered sheet is the one the app ships (_app.tsx).
+    const style = document.createElement('style');
+    style.textContent = `${mantineLayerCss}
+      @font-face { font-family: 'TallAscent'; src: local('DejaVu Sans'), local('Liberation Sans'), local('Noto Sans'), local('Arial'), local('Helvetica'); ascent-override: 180%; descent-override: 20%; }`;
+    document.head.append(style);
+    try {
+      renderWithProviders(
+        <IntersectionObserverProvider>
+          <div data-testid="card" style={{ width: CARD_WIDTH, fontFamily: 'TallAscent' }}>
+            <ImageCard data={imageData(10)} />
+          </div>
+        </IntersectionObserverProvider>
+      );
+      await vi.waitFor(() =>
+        expect(document.querySelectorAll('[aria-label$="reaction"]').length).toBeGreaterThan(0)
+      );
+      await document.fonts.ready;
+      const button = document.querySelector('[aria-label="Like reaction"]')!;
+      const emoji = button.querySelector('p')!;
+      const range = document.createRange();
+      range.selectNodeContents(emoji);
+      const glyph = range.getBoundingClientRect();
+      // CONTROLS: Mantine's sheet applied (its label rule sets nowrap), and the stand-in font does
+      // overflow the emoji's line box.
+      expect(getComputedStyle(emoji.parentElement!).whiteSpace).toBe('nowrap');
+      expect(glyph.top).toBeLessThan(emoji.getBoundingClientRect().top - 2);
+      // Every clipping box between the glyph and the card: the button, its label, the reactions row.
+      const card = document.querySelector('[data-testid="card"]')!;
+      for (let el = emoji.parentElement; el && el !== card; el = el.parentElement) {
+        if (getComputedStyle(el).overflowY !== 'visible') {
+          const clip = el.getBoundingClientRect();
+          expect.soft(glyph.top, el.className).toBeGreaterThanOrEqual(clip.top - 0.5);
+          expect.soft(glyph.bottom, el.className).toBeLessThanOrEqual(clip.bottom + 0.5);
+        }
+      }
+    } finally {
+      style.remove();
+    }
+  });
+});
+
 // The article's type scale and paragraph spacing must not reach a card's creator line or reactions.
 describe('ImageCard text embedded in an article body', () => {
   test('sits as it does in a feed: creator line with a badge, and the reactions row', async () => {
@@ -554,7 +650,7 @@ describe('ImageCard text embedded in an article body', () => {
       return {
         nameHeight: name.getBoundingClientRect().height,
         nameFont: getComputedStyle(name).fontSize,
-        reactionHeight: reaction.getBoundingClientRect().height,
+        reactionHeight: +reaction.getBoundingClientRect().height.toFixed(2),
         emojiMarginBottom: getComputedStyle(emoji).marginBottom,
         linkDecoration: getComputedStyle(card.querySelector('a')!).textDecorationLine,
       };
@@ -598,5 +694,82 @@ describe('ImageCard video in an article embed', () => {
   test('in a feed it still opens the viewer', async () => {
     renderVideo();
     expect((await cardVideo()).closest('a')).not.toBeNull();
+  });
+});
+
+// With the app's Mantine sheet loaded, article typography gives an embedded card's reaction emoji a
+// paragraph margin and its creator badge an image margin, lifting the emoji off its count and a badged
+// name above an unbadged one.
+describe('ImageCard embedded in an article, with the Mantine sheet the app ships', () => {
+  test('lines up its reactions and creator names as a feed card does', async () => {
+    const style = document.createElement('style');
+    style.textContent = mantineLayerCss;
+    document.head.append(style);
+    try {
+      const badge = await blobUrl(32, 32);
+      const card = (id: number, username: string, badged: boolean) => ({
+        ...imageData(10),
+        id,
+        user: {
+          id,
+          username,
+          cosmetics: badged
+            ? [{ cosmetic: { id: 5, type: 'Badge', name: 'Gold badge', data: { url: badge } } }]
+            : [],
+        },
+      });
+      const row = (prefix: string) =>
+        [card(1, `${prefix}-plain`, false), card(2, `${prefix}-badged`, true)].map((data) => (
+          <div key={data.id} data-testid={data.user.username} className="w-full min-w-0">
+            <ImageCard data={data} />
+          </div>
+        ));
+      renderWithProviders(
+        <IntersectionObserverProvider>
+          <EmbedRow count={3}>{row('feed')}</EmbedRow>
+          <TypographyStylesWrapper
+            className={`${rteClasses.htmlRenderer} ${articleBodyClasses.articleBody}`}
+          >
+            <p data-testid="article-paragraph">Text before the embed.</p>
+            <div data-type="civitaiEmbed">
+              <EmbedRow count={3}>{row('embed')}</EmbedRow>
+            </div>
+            <p>Text after it.</p>
+          </TypographyStylesWrapper>
+        </IntersectionObserverProvider>
+      );
+      const badges = () => document.querySelectorAll<HTMLImageElement>('img[alt="Gold badge"]');
+      await vi.waitFor(() => {
+        expect(badges()).toHaveLength(2);
+        for (const img of badges()) expect(img.complete && img.naturalWidth).toBe(32);
+      });
+
+      const layout = (username: string) => {
+        const cell = document.querySelector(`[data-testid="${username}"]`)!;
+        const bottom = cell.getBoundingClientRect().bottom;
+        const name = [...cell.querySelectorAll('p')].find((p) => p.textContent === username)!;
+        const like = cell.querySelector('[aria-label="Like reaction"]')!;
+        const [emoji, count] = like.querySelectorAll('p');
+        const mid = (el: Element) => {
+          const r = el.getBoundingClientRect();
+          return r.top + r.height / 2;
+        };
+        return {
+          nameFromBottom: +(bottom - name.getBoundingClientRect().bottom).toFixed(2),
+          emojiOffCount: Math.round(mid(emoji) - mid(count)),
+        };
+      };
+
+      // CONTROL: the article's paragraph spacing is in force around the embed.
+      const paragraph = document.querySelector('[data-testid="article-paragraph"]')!;
+      expect(parseFloat(getComputedStyle(paragraph).marginBottom)).toBeGreaterThan(0);
+
+      expect(layout('embed-plain')).toEqual(layout('feed-plain'));
+      expect(layout('embed-badged')).toEqual(layout('feed-badged'));
+      expect(layout('embed-badged').nameFromBottom).toBe(layout('embed-plain').nameFromBottom);
+      expect(layout('embed-plain').emojiOffCount).toBe(0);
+    } finally {
+      style.remove();
+    }
   });
 });

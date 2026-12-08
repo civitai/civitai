@@ -12,7 +12,7 @@ export async function fetchAndUploadGeneratorImage(
   fileNameBase: string,
   uploadFn: (file: File) => Promise<{ id: string }>
 ): Promise<string> {
-  const files = await downloadGeneratorImages([
+  const { files } = await downloadGeneratorImages([
     { url: imageUrl, label: fileNameBase, type: 'image' as const },
   ]);
   if (files.length === 0) throw new Error('Failed to download image from generator');

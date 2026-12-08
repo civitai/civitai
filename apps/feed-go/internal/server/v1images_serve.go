@@ -60,6 +60,14 @@ func (s *Server) serveV1ImagesLabelled(w http.ResponseWriter, r *http.Request) {
 		err = errV1ImagesOff
 	} else if r, err = s.v1ImagesRequestPolicy(r); err == nil {
 		c, err = s.computeServe(r, endpoint, s.v1ImagesCompute(true))
+		if err == nil && c.v1Meta != nil {
+			// generationDataRequiresLogin: counted only here, where the answer is written, so a probe
+			// or a request handed back is never counted twice (chargeV1Meta).
+			if err = s.chargeV1Meta(ctx, r, c.v1Meta.user); err != nil {
+				c.release()
+				c = nil
+			}
+		}
 	}
 	if err == nil {
 		served := "served"
@@ -84,6 +92,9 @@ func (s *Server) serveV1ImagesLabelled(w http.ResponseWriter, r *http.Request) {
 	if s.answerRegionBlocked(ctx, span, start, w, endpoint, err) {
 		return
 	}
+	// generationDataRequiresLogin: a fixed answer written for a request marked for the count is counted
+	// first, as Node counts it before answering (chargeV1MetaFixed); past the ceiling its 429 replaces it.
+	err = s.chargeV1MetaFixed(ctx, r, err)
 	if s.answerV1Fixed(ctx, span, start, w, r, endpoint, err) {
 		return
 	}

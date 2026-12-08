@@ -82,6 +82,7 @@ const box = (overrides: Partial<MysteryBoxCatalogView> = {}): MysteryBoxCatalogV
     { contentId: 4, tierId: RARE, team: 'Pink' },
   ],
   teams: ['Blue', 'Pink'],
+  art: null,
   ...overrides,
 });
 
@@ -131,6 +132,16 @@ describe('the mystery box in the hat catalog', () => {
     ).not.toBeNull();
     expect(byTestId('box-catalog-join')).toBeNull();
     expect(byTestId('box-catalog-odds-link')?.getAttribute('href')).toBe('/mystery-boxes/9');
+  });
+
+  it("draws the box's own art when it has some, else the placeholder", async () => {
+    await render();
+    expect(byTestId('mystery-box-catalog-card')!.querySelector('img')).toBeNull();
+
+    state.boxes = [box({ art: { closed: 'tree-box.png' } })];
+    await render();
+    const img = byTestId('mystery-box-catalog-card')!.querySelector('img');
+    expect(img?.getAttribute('data-src')).toBe('tree-box.png');
   });
 
   it('tells a signed-in viewer not on a team to join one', async () => {

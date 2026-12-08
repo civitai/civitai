@@ -6,8 +6,9 @@ import { describe, expect, it } from 'vitest';
  * Every file that sets `Image."nsfwLevelLocked"` to true has been reviewed for songs.
  *
  * A rating lock counts as the image's review, and a song is published only by its own scan: a lock
- * written on a song without that scan would publish it. So each writer refuses a song (`audio`),
- * and this ledger is what makes a new writer get that review.
+ * written on a song its own scans have not reviewed would publish it. So each writer refuses a song
+ * (`audio`) that is unreviewed, or whose rating is a Knights consensus, and this ledger is what
+ * makes a new writer get that review.
  *
  * Checked as source text across `src/`, `apps/`, `packages/` and `scripts/`, tests and fixtures
  * excluded. Every literal `nsfwLevelLocked: true` (a Prisma `data` or Kysely `set`, and also a
@@ -28,15 +29,16 @@ const LOCK_TRUE = /\bnsfwLevelLocked\s*:\s*true\b|"nsfwLevelLocked"\s*=\s*true\b
 const SONG_REFUSAL = /MediaType\.audio|['"]audio['"]/;
 
 type Decision =
-  /** Writes the lock, and refuses a song before or in the write. */
+  /** Writes the lock, and refuses an unreviewed song (or a Knights consensus on one) before or in the write. */
   | { kind: 'refuses' }
   /** Only reads the lock. */
   | { kind: 'reads'; why: string };
 
 const LEDGER: Record<string, { locks: number; decision: Decision }> = {
-  // A moderator rating, the Knights consensus rating (its raw UPDATE and its WHERE), the
-  // ingestion-error resolve, and one select; the rating paths refuse a song before writing.
-  'src/server/services/image.service.ts': { locks: 5, decision: { kind: 'refuses' } },
+  // A moderator rating's raw UPDATE, the Knights consensus rating's raw UPDATE, the ingestion-error
+  // resolve, and one select; the rating paths refuse a song its own scans have not reviewed (and the
+  // Knights consensus any song) before writing.
+  'src/server/services/image.service.ts': { locks: 4, decision: { kind: 'refuses' } },
   'apps/moderator/src/lib/server/image-nsfw-level.ts': { locks: 1, decision: { kind: 'refuses' } },
   'apps/moderator/src/lib/server/ingestion.service.ts': { locks: 1, decision: { kind: 'refuses' } },
   'src/server/services/image-scan-pipeline.ts': {
@@ -70,6 +72,21 @@ const LEDGER: Record<string, { locks: number; decision: Decision }> = {
   'packages/civitai-db-queries/src/profile-picture-clear.db.ts': {
     locks: 1,
     decision: { kind: 'reads', why: 'a WHERE condition' },
+  }, // feed-go's golden generator transcribes imageReviewedSql (remix-gallery visibility's host predicate).
+  'apps/feed-go/testdata/golden/gen-remix-visibility.mjs': {
+    locks: 1,
+    decision: {
+      kind: 'reads',
+      why: 'a WHERE condition (a transcription, never run against a database)',
+    },
+  },
+  // feed-go's golden generator transcribes imageReviewedSql (the pending review count's image branch).
+  'apps/feed-go/testdata/golden/gen-check-notifications.mjs': {
+    locks: 1,
+    decision: {
+      kind: 'reads',
+      why: 'a WHERE condition (a transcription, never run against a database)',
+    },
   },
 };
 

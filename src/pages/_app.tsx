@@ -848,8 +848,12 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     guardTo = guard.redirect;
   } else if (guard && 'needsPreviewCheck' in guard && session?.user) {
     // Logged-in non-moderator on a preview deploy → resolve the allowlist via Flipt (async, kept out of the guard).
-    const { checkPreviewAccess } = await import('~/server/auth/preview-access');
-    if (!(await checkPreviewAccess(session.user))) guardTo = '/preview-restricted';
+    // The `typeof window` block keeps the check's Flipt client out of the client bundle (see the
+    // settings bootstrap above); this path runs on a server render only.
+    if (typeof window === 'undefined') {
+      const { checkPreviewAccess } = await import('~/server/auth/preview-access');
+      if (!(await checkPreviewAccess(session.user))) guardTo = '/preview-restricted';
+    }
   }
   let guardCookies: string[] = [];
   if (!guardTo && typeof window === 'undefined') {

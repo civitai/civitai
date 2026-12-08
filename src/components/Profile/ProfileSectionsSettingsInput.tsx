@@ -1,14 +1,5 @@
 import type { InputWrapperProps } from '@mantine/core';
-import {
-  ActionIcon,
-  Button,
-  Chip,
-  Group,
-  Input,
-  Stack,
-  Switch,
-  Text,
-} from '@mantine/core';
+import { ActionIcon, Button, Chip, Group, Input, Stack, Switch, Text } from '@mantine/core';
 import React, { useState } from 'react';
 import { useDidUpdate } from '@mantine/hooks';
 import type {
@@ -127,6 +118,7 @@ export const ProfileSectionsSettingsInput = ({
                 // Kept in the saved list either way; only the toggle waits for the flag.
                 if (s.key === 'creatorJourney' && !features.creatorJourney) return null;
                 if (s.key === 'recent' && !features.profileRedesign) return null;
+                if (s.key === 'music' && !features.music) return null;
                 const showcase = getShowcaseSectionByKey(s.key, showcaseSections);
                 if (isCustomShowcaseKey(s.key) && (!features.profileShowcases || !showcase))
                   return null;

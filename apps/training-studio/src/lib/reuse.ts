@@ -20,7 +20,8 @@ export interface ReuseItem {
 }
 
 /** Dev-preview stand-ins are plain fetchable URLs; anything blob-backed needs the authenticated
- *  fetch through the seam (`backend().datasetBlob`). */
+ *  fetch through the seam (`backend().datasetBlob`). A stand-in never shows a rating badge: the
+ *  rating only exists as the orchestrator's `X-NSFW-Level` on a blob fetch. */
 export function directDatasetUrl(air: string): string | null {
   const isAbsolute = air.startsWith('http://') || air.startsWith('https://');
   return isAbsolute && !air.includes('/v2/consumer/blobs/') && !air.includes('civitai')

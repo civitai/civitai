@@ -63,6 +63,11 @@ export type QueryRefusal =
   | 'error'
   | false;
 
+/** The viewer whose `isModerator` is true only when the account is a moderator AND the credential acts as one. */
+export function searchViewer(user: SessionUser | undefined, asModerator: boolean) {
+  return user && { ...user, isModerator: asModerator && !!user.isModerator };
+}
+
 /**
  * The viewer's own level; while `clamp` (the containment switch) is on, non-moderators get the safe
  * levels. Only an explicit `false` lifts it: pass `await isNonModClampOn(user)`.

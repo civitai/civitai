@@ -18,8 +18,10 @@ import {
   storylineSemanticEligibleText,
 } from '~/server/services/storyline-visibility.sql';
 import { storylineCeiling, storylineLevelAllowed } from '~/shared/utils/storyline';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
-const SCHEMA = `
+const SCHEMA =
+  `
   CREATE TYPE "Availability" AS ENUM ('Public', 'Unsearchable', 'Private', 'EarlyAccess');
   CREATE TABLE "User" (id int PRIMARY KEY, "bannedAt" timestamp(3), "deletedAt" timestamp(3));
   INSERT INTO "User" VALUES (1, NULL, NULL), (2, now(), NULL), (3, NULL, now()), (4, NULL, NULL),
@@ -35,7 +37,8 @@ const SCHEMA = `
   CREATE TABLE "Image" (id int PRIMARY KEY, "userId" int NOT NULL, "postId" int,
     "needsReview" text, "blockedFor" text, ingestion text NOT NULL DEFAULT 'Scanned',
     "tosViolation" boolean NOT NULL DEFAULT false, minor boolean NOT NULL DEFAULT false,
-    poi boolean NOT NULL DEFAULT false, "nsfwLevel" int NOT NULL DEFAULT 1);
+    poi boolean NOT NULL DEFAULT false, "nsfwLevel" int NOT NULL DEFAULT 1,
+    "acceptableMinor" boolean NOT NULL DEFAULT false);
   CREATE TABLE "Storyline" (
     id int PRIMARY KEY, "userId" int NOT NULL, "tosViolation" boolean NOT NULL,
     "maxNsfwLevel" int NOT NULL, "nsfwLevel" int NOT NULL, "moderatorNsfwLevel" int,
@@ -52,7 +55,7 @@ const SCHEMA = `
   CREATE TABLE "PostText" (id serial PRIMARY KEY, "postId" int NOT NULL, "csamHeld" boolean NOT NULL);
   CREATE TABLE "TextScanHold" (id serial PRIMARY KEY, "entityType" text NOT NULL,
     "entityId" int NOT NULL, label text NOT NULL, status text NOT NULL);
-`;
+` + csamReportListingSql();
 
 const eligible = {
   /** Storyline: owner, tosViolation. */
@@ -207,6 +210,7 @@ const spec: ParitySpec = {
     cover(44, 'coverUnrated', `"nsfwLevel" = 0`),
     cover(45, 'coverBlocked', `"nsfwLevel" = 32`),
     cover(46, 'eligible:coverHeld', `"userId" = 4`),
+    cover(47, 'coverNotAcceptableMinor', `"acceptableMinor" = true`),
   ],
   clauses: [
     'imageListedAsText',
@@ -238,6 +242,7 @@ const spec: ParitySpec = {
     'coverPoi',
     'coverUnrated',
     'coverBlocked',
+    'coverNotAcceptableMinor',
   ],
   site: async (prisma) =>
     (await prisma.$queryRawUnsafe<{ id: number }[]>(SITE)).map((r) => Number(r.id)),

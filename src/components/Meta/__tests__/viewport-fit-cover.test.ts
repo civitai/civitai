@@ -1130,23 +1130,24 @@ describe('the AppFooter / AdhesiveAd bottom-edge handover', () => {
         'inset, so the footer pays nothing when it IS the viewport bottom.'
     ).toContain('--safe-area-inset-bottom-unpaid: var(--safe-area-inset-bottom);');
 
-    // 🔴 The footer must read the CONDITIONAL property, not the raw inset. Four
-    // places have to agree or the bar's height, its padding, the floating
-    // cluster's offset and the hide transform describe four different bars.
+    // 🔴 The footer must read the CONDITIONAL property, not the raw inset. Three
+    // places have to agree or the bar's height, its padding and the floating
+    // cluster's offset describe different bars. (The hide transform is
+    // `translateY(100%)`, the footer's own height, so it follows the bar.)
     const uses = footer.match(/var\(--safe-area-inset-bottom-unpaid\)/g) ?? [];
     expect(
       uses,
-      '`AppFooter` must read `--safe-area-inset-bottom-unpaid` in exactly four places: the ' +
-        "bar's height, the bar's padding-bottom, the floating cluster's `bottom` offset, and " +
-        'the hide transform. Fewer means one of them is describing a different bar height than ' +
+      '`AppFooter` must read `--safe-area-inset-bottom-unpaid` in exactly three places: the ' +
+        "bar's height, the bar's padding-bottom and the floating cluster's `bottom` offset. " +
+        'Fewer means one of them is describing a different bar height than ' +
         'the others — which is how the cluster ended up 34px inside the bar.'
-    ).toHaveLength(4);
+    ).toHaveLength(3);
     // 🔴 NARROWED FROM A BLANKET `not.toMatch(/var\(--safe-area-inset-bottom\)/)`
     // OVER THE WHOLE FILE. That spelling banned the raw property ANYWHERE in
     // `AppFooter`, including a future use that has nothing to do with the
     // sticky bar's bottom edge — a raw inset is the CORRECT thing to read on
     // any box that is not the one the ad bar can stand in for. What actually
-    // needs pinning is that the FOUR bar-geometry expressions read the
+    // needs pinning is that the THREE bar-geometry expressions read the
     // conditional property, so pin those four, whole and normalised, instead
     // of banning a substring. Whole-string per the same argument as
     // VIEWPORT_META_CONTENT: a fragment match is walkable by rewording.
@@ -1158,16 +1159,12 @@ describe('the AppFooter / AdhesiveAd bottom-edge handover', () => {
         "the floating cluster's bottom offset",
         'bottom-[calc(var(--footer-height)+var(--safe-area-inset-bottom-unpaid))]',
       ],
-      [
-        'the hide transform',
-        'translateY(calc(var(--footer-height) + var(--safe-area-inset-bottom-unpaid)))',
-      ],
     ] as const) {
       expect(
         normalised,
         `${what} no longer reads \`--safe-area-inset-bottom-unpaid\` in the recorded form:\n  ` +
           `${expr}\n\nThe footer bar is \`sticky bottom-0\` INSIDE the ScrollArea, so it is the ` +
-          'viewport bottom only when `AdhesiveAd` is not rendering below it. All four ' +
+          'viewport bottom only when `AdhesiveAd` is not rendering below it. All three ' +
           'expressions must describe the SAME bar height or the cluster lands inside the bar. ' +
           'If the change is deliberate, re-declare the new expression here.'
       ).toContain(expr);
@@ -1334,5 +1331,44 @@ describe('the AppFooter slide-out handover', () => {
     expect(rail, '`BatchSummaryRail` no longer follows the footer.').toContain(
       'var(--app-footer-offset,0px)'
     );
+  });
+
+  /**
+   * The embedded Training Studio renders in this page's light DOM, so its mobile sticky bars share
+   * the ScrollArea with the footer. The host page and the SvelteKit app can't import one definition
+   * of the inset; a name drift falls back to `0px` silently on both sides.
+   */
+  it('the Training Studio embed and its sticky bars agree on the bottom inset', () => {
+    const host = stripComments(read(path.join(REPO_ROOT, 'src/pages/training-studio/index.tsx')));
+    const footer = stripComments(read(APP_FOOTER));
+    const bug = "the Studio's mobile Continue bar sits under the main app's footer";
+
+    expect(host, bug).toContain(
+      '[--training-studio-bottom-inset:calc(var(--app-footer-offset,0px)+2.75rem)]'
+    );
+    // 2.75rem is the floating cluster's 36px button plus its `mb-2`.
+    expect(footer, `${bug}: the floating cluster's margin changed; update 2.75rem`).toMatch(
+      /relative mb-2\s/
+    );
+    // The cluster's `group-[.no-scroll]:mb-3` would need 3rem; it only applies off the scrollable layout.
+    const pageOptions = host.match(/export default Page\(TrainingStudioEmbed, (\{[^]*?\})\);/)?.[1];
+    expect(pageOptions, `${bug}: can't find the page's Page() options`).toBeDefined();
+    expect(
+      pageOptions,
+      `${bug}: the page may leave the scrollable layout; the inset needs 3rem`
+    ).not.toMatch(/\bscrollable\b|\bgetLayout\b|\.\.\./);
+    for (const file of [
+      'SelectStep.svelte',
+      'SelectStepElements.svelte',
+      'DataStep.svelte',
+      'DataStepElements.svelte',
+      'EditDataStep.svelte',
+      'EditDataStepElements.svelte',
+    ]) {
+      const step = read(path.join(REPO_ROOT, 'apps/training-studio/src/routes', file));
+      expect(step, `${bug} (${file})`).toContain(
+        'bottom-[calc(0.75rem+var(--training-studio-bottom-inset,0px))]'
+      );
+    }
   });
 });

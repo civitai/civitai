@@ -9,6 +9,7 @@ import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import {
   createBuzzDistributionGradient,
   createBuzzDistributionLabel,
+  getBuzzDistributionEdgeColors,
   getBuzzTypeDistribution,
 } from '~/utils/buzz';
 import { abbreviateNumber } from '~/utils/number-helpers';
@@ -66,6 +67,9 @@ export function UserBuzz({
     typeDistribution,
     direction: 'bottom',
   });
+  // The rolling digits paint the gradient as an image layer, so a lone colour becomes a flat gradient.
+  const paint = gradient || config.color;
+  const edges = getBuzzDistributionEdgeColors(typeDistribution);
   const label = createBuzzDistributionLabel({
     typeDistribution,
   });
@@ -85,7 +89,12 @@ export function UserBuzz({
       c={config.color}
       tt="uppercase"
       style={{
-        '--buzz-gradient': gradient || config.color,
+        '--buzz-gradient': paint,
+        '--buzz-gradient-image': paint.startsWith('linear-gradient')
+          ? paint
+          : `linear-gradient(${paint}, ${paint})`,
+        '--buzz-gradient-top': edges?.top ?? config.color,
+        '--buzz-gradient-bottom': edges?.bottom ?? config.color,
         ...textProps.style,
       }}
       className={clsx(classes.userBuzz, clipText && classes.withGradient, textProps.className)}

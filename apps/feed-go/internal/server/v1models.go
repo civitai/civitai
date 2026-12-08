@@ -84,9 +84,8 @@ const SampleCredentialHeader = "x-feed-go-credential" //nolint:gosec // G101: a 
 
 // SyntheticV1ModelsRequest rebuilds the REST request a v1-models sample describes: its path and raw
 // query string as Node received them, and the forwarded headers. It is marked as a sample
-// (withSampled): its verified-crawler header is the app's own decision, and `[id]` reads the origin
-// cache as a sample does (v1models.NodeBuiltWindow). A credential description (SampleCredentialHeader)
-// goes on its context, not its headers.
+// (withSampled): its verified-crawler header is the app's own decision. A credential description
+// (SampleCredentialHeader) goes on its context, not its headers.
 func SyntheticV1ModelsRequest(ctx context.Context, req ShadowRequest) (*http.Request, error) {
 	ctx = withSampled(auth.WithRedactedCredentials(ctx))
 	if v, ok := req.Headers[SampleCredentialHeader]; ok {
@@ -131,7 +130,8 @@ func v1ModelsAnswer(ans *v1models.Answer) (*computed, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &computed{payload: buf.Bytes(), buf: buf, trivial: ans.Trivial, cached: ans.Cached, notFound: ans.NotFound, absent: ans.NotFound && ans.Absent}, nil
+	return &computed{payload: buf.Bytes(), buf: buf, trivial: ans.Trivial, notFound: ans.NotFound, absent: ans.NotFound && ans.Absent, notFoundWhy: ans.NotFoundWhy,
+		trainingDataOmitted: ans.TrainingDataOmitted}, nil
 }
 
 // sampledRequest reports whether r was rebuilt from a Node sample (withSampled): `[id]` then reads the
@@ -198,8 +198,9 @@ func (s *Server) computeV1Models(ctx context.Context, r *http.Request) (*compute
 	sqlHash, rules := s.trainingDataVouch(r)
 	ans, err := v1models.ServeList(ctx, s.V1Models.Deps, s.V1Models.Users, v1models.ListRequest{
 		Query: r.URL.RawQuery, Path: r.URL.Path, Host: host, RegionRestricted: s.regionRestricted(r),
+		RedHost:         s.Hosts.BoardColorOf(r.Host, s.HostPrimaries) == "red",
 		TrainingDataSQL: sqlHash, Rules: rules, Serving: !sampledRequest(r), Viewer: viewer,
-		OwnList: listOwnList(ctx),
+		OwnList: listOwnList(ctx), HandBackOff: s.handBackOff(r, EndpointV1Models),
 	})
 	s.countOwnUsername(ans, err)
 	if err != nil {
@@ -264,7 +265,7 @@ func (s *Server) computeV1ModelsID(ctx context.Context, r *http.Request) (*compu
 	sqlHash, rules := s.trainingDataVouch(r)
 	ans, err := v1models.ServeDetail(ctx, s.V1Models.Deps, v1models.DetailRequest{
 		ID: id, RegionRestricted: s.regionRestricted(r), Serving: !sampledRequest(r), Host: host,
-		TrainingDataSQL: sqlHash, Rules: rules,
+		TrainingDataSQL: sqlHash, Rules: rules, HandBackOff: s.handBackOff(r, EndpointV1ModelsID),
 	})
 	if err != nil {
 		return nil, err
@@ -316,7 +317,7 @@ func (s *Server) v1DetailCredential(ctx context.Context, r *http.Request) (conte
 		}
 		return ctx, apiKey, fallback.New("v1-models-unconfigured")
 	}
-	if err := s.answerUnknownKey(EndpointV1ModelsID, r, s.Resolver.DetailCredential(ctx, r)); err != nil {
+	if err := s.answerUnknownKey(EndpointV1ModelsID, r, s.Resolver.DetailCredentialWith(ctx, r, auth.DetailOptions{InnerSpace: s.V1ModelsIDServeBearerSpace})); err != nil {
 		return ctx, apiKey, err
 	}
 	return context.WithValue(ctx, credentialDecidedKey{}, true), apiKey, nil
@@ -442,7 +443,7 @@ func listViewerFor(u *auth.SessionUser) (*v1models.ListViewer, error) {
 // for any of them, and the handler's 401 depends on the caller. A query that does not parse is
 // `v1-models-query-encoding`.
 func (s *Server) namesOwnList(r *http.Request) (bool, error) {
-	params, err := v1models.ParseSearch(r.URL.RawQuery, s.v1ListLenient())
+	params, err := v1models.ParseSearch(r.URL.RawQuery, s.v1ListDecoding())
 	if err != nil {
 		return false, err
 	}
@@ -677,7 +678,7 @@ func listOwnList(ctx context.Context) bool {
 // read true by its booleanString (searchViewer's `ownList`). A value the schema rejects is not decided
 // here (`v1-models-own-list-input`).
 func (s *Server) ownListQuery(r *http.Request) (authed, truthy bool, err error) {
-	params, err := v1models.ParseSearch(r.URL.RawQuery, s.v1ListLenient())
+	params, err := v1models.ParseSearch(r.URL.RawQuery, s.v1ListDecoding())
 	if err != nil {
 		return false, false, err
 	}
@@ -741,6 +742,8 @@ func (s *Server) scopedOwnList(ctx context.Context, r *http.Request, key auth.Li
 	if err != nil {
 		return ctx, err
 	}
+	// The route's `ownerView`: a scoped key is no full user credential (isSessionOrFullUserKey).
+	viewer.NoOwnerView = true
 	return withScopedOwnList(withOwnList(withListViewer(ctx, viewer), true)), nil
 }
 

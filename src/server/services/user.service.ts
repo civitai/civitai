@@ -40,6 +40,10 @@ import {
 import { TRPCError } from '@trpc/server';
 import { isEqual, uniq } from 'lodash-es';
 import { trackModActivity } from '~/server/services/moderator.service';
+import {
+  assertCanUseMusicCollections,
+  imageCollectionType,
+} from '~/server/services/collection.service';
 import { assertNotMemorialized, metaWithoutMemorialSql } from '~/server/services/memorial.service';
 import { notifyModAlert } from '~/server/common/mod-alert';
 import {
@@ -87,7 +91,7 @@ import {
 } from '~/server/events/points/hooks';
 import { syncEventRosterMember } from '~/server/events/points/roster-sync';
 import { syncOwnerEventHats } from '~/server/events/points/sync';
-import { kyselyRead } from '~/server/db/kyselyDb';
+import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { readModelVersionEngagementsViaKysely } from '~/server/services/hot-reads-6.reads';
 import {
@@ -96,7 +100,7 @@ import {
 } from '~/server/services/hot-reads-8.reads';
 
 import { preventReplicationLag, preventReplicationLagBatch } from '~/server/db/db-lag-helpers';
-import { logToAxiom } from '~/server/logging/client';
+import { logToAxiom, safeError } from '~/server/logging/client';
 import { isTransientMeiliError, searchClient, withMeili } from '~/server/meilisearch/client';
 import { dbReadFallbackCounter, userUpdateCounter } from '~/server/prom/client';
 import {
@@ -154,6 +158,7 @@ import {
   isCosmeticAvailable,
   refuseIfWithheldAfterEquip,
 } from '~/server/services/cosmetic.service';
+import { grantDefaultCosmetics } from '~/server/services/default-cosmetics.service';
 import {
   WITHHELD_COSMETIC_ERROR,
   getWithheldCosmeticIds,
@@ -182,6 +187,7 @@ import {
 import { createNotification } from '~/server/services/notification.service';
 import { createBuzzTransactionMany } from '~/server/services/buzz.service';
 import { TransactionType } from '~/shared/constants/buzz.constants';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import {
   EVENT_POINTS_EXCLUDED_FROM_META_KEY,
   UserFlag,
@@ -204,15 +210,18 @@ import { lockUserRow } from '~/server/services/user-row-lock';
 import { createCachedObject, fetchThroughCache } from '~/server/utils/cache-helpers';
 import { bustRatingTotalsCache } from '~/server/services/resourceReview.cache';
 import { syncReviewsOfMovedPosts } from '~/server/services/resourceReview.visibility';
+import { revokeRunnerAuthorizations } from '@civitai/db-queries/recipe-runner';
 import {
   handleLogError,
   isPrismaUniqueViolation,
   throwBadRequestError,
   throwConflictError,
+  throwInternalServerError,
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
 import { imageRemovalMode, PRIOR_INGESTION_KEY } from '~/server/utils/image-removal-mode';
 import { csamBlockedSql, withoutGraceMarkersSql } from '~/server/common/image-visibility';
+import { strangerCoverPicker } from '~/server/services/collection-cover-visibility';
 import { generateKey, generateSecretHash } from '~/server/utils/key-generator';
 import { DEFAULT_PAGE_SIZE, getPagination, getPagingData } from '~/server/utils/pagination-helpers';
 import { invalidateSession, refreshSession } from '~/server/auth/session-invalidation';
@@ -265,7 +274,6 @@ import {
 import { asJsonbObject, asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { postHoldsHeldTextSql } from '~/server/services/post-text-hold';
 import { folderRowsWithoutNames } from '~/server/schema/profile-folders.schema';
-import { imageForViewer } from '~/shared/utils/image-blocked';
 
 export const getUsersByIds = async (userIds: number[]) => {
   const users = await dbRead.user.findMany({
@@ -1237,7 +1245,8 @@ export const toggleFollowUser = async ({
     } else if (engagement.type === 'Hide') {
       const { count } = await dbWrite.userEngagement.updateMany({
         where: { userId, targetUserId, type: UserEngagementType.Hide },
-        data: { type: UserEngagementType.Follow },
+        // createdAt is read as the follow time (listRecentFollows); keeping the Hide's would age the follow.
+        data: { type: UserEngagementType.Follow, createdAt: new Date() },
       });
       // Matching nothing does NOT mean "not following". The Hide this call read is
       // gone, and one of the things that can hold the pair instead is a Follow — a
@@ -1399,11 +1408,9 @@ async function dropDeletedModelCaches(userId: number) {
 
 /** The caches and search entries of models already set to Deleted. */
 export async function dropDeletedModelIdCaches(modelIds: number[]) {
-  const { bustPublicModelResponseCache } = await import('~/server/services/model-version.service');
   for (const ids of chunkIds(modelIds, DELETED_MODEL_CACHE_CHUNK)) {
     await preventReplicationLagBatch('model', ids);
     await dataForModelsCache.refresh(ids);
-    await bustPublicModelResponseCache(ids);
     await modelsSearchIndex.queueUpdate(
       ids.map((id) => ({ id, action: SearchIndexUpdateQueueAction.Delete }))
     );
@@ -1600,6 +1607,29 @@ export const deleteUser = async ({
 
   await runStep('invalidate-session', () => invalidateSession(id, 'moderation'));
   await runStep('revoke-user-tokens', () => revokeUserTokens(user.id));
+  if (removeModels && actorId === user.id) {
+    await runStep('log-self-deleted-weights-locked', async () => {
+      const locked = await dbWrite.$queryRaw<{ modelId: number; versionId: number }[]>`
+        SELECT mv."modelId", mv.id AS "versionId"
+        FROM "ModelVersion" mv
+        JOIN "Model" m ON m.id = mv."modelId"
+        WHERE m."userId" = ${user.id} AND (mv.flags & ${ModelVersionFlag.WeightsLocked}) <> 0
+      `;
+      if (!locked.length) return;
+      logToAxiom({
+        name: 'self-deleted-weights-locked',
+        type: 'info',
+        source: 'deleteUser',
+        count: locked.length,
+        modelIds: [...new Set(locked.map((r) => r.modelId))],
+        versionIds: locked.map((r) => r.versionId),
+      });
+    });
+  }
+  // A restored account must not get its run authorizations back (restoreUser revokes them again).
+  await runStep('revoke-runner-authorizations', () =>
+    revokeRunnerAuthorizations(kyselyWrite, { userId: user.id, clientId: null, reason: 'deleted' })
+  );
   await runStep('story-spark-points', () => onStorySparkPostsHidden({ authorId: user.id }));
   await runStep('cancel-stripe-subscription', () =>
     cancelSubscription({ userId: user.id, removeRecord: true })
@@ -1739,6 +1769,25 @@ export const restoreUser = async ({ id, username, email, restoreModels }: Restor
       );
     throw error;
   };
+
+  // Run authorizations stay revoked across a restore. Deletion revokes them, but only best-effort, so
+  // revoke again here and refuse the restore if that fails (it is re-runnable). An environment without
+  // the runner tables has none to revoke.
+  const { isMissingTableError } = await import('~/server/services/blocks/missing-table-error');
+  try {
+    await revokeRunnerAuthorizations(kyselyWrite, {
+      userId: id,
+      clientId: null,
+      reason: 'deleted',
+    });
+  } catch (error) {
+    if (!isMissingTableError(error))
+      throwInternalServerError(
+        new Error(
+          `Could not revoke the recipe runner authorizations of user ${id}; retry the restore`
+        )
+      );
+  }
 
   // Make sure the username and email aren't claimed by some other user since the closure.
   const conflict = await dbWrite.user.findFirst({
@@ -2241,6 +2290,7 @@ export const removeAllContent = async ({
       Prisma.sql`"userId" = ${id} AND NOT ${postHoldsHeldTextSql(Prisma.raw('"Post".id'))}`
     ),
   });
+  // Locked models included: the weights lock never blocks a moderator's removal.
   await dbWrite.$executeRaw`DELETE FROM "Model" WHERE "userId" = ${id}`;
   await dbWrite.$executeRaw`DELETE FROM "ChatMessage" WHERE "userId" = ${id}`;
   await dbWrite.$executeRaw`DELETE FROM "ChatMember" WHERE "userId" = ${id}`;
@@ -2638,22 +2688,10 @@ export const getUserArticleEngagements = async ({ userId }: { userId: number }) 
 };
 
 export const getUserBookmarkedArticles = async ({ userId }: { userId: number }) => {
-  let collection = await dbRead.collection.findFirst({
-    where: { userId, type: CollectionType.Article, mode: CollectionMode.Bookmark },
-  });
-
-  if (!collection) {
-    // Create the collection if it doesn't exist
-    collection = await dbWrite.collection.create({
-      data: {
-        userId,
-        type: CollectionType.Article,
-        mode: CollectionMode.Bookmark,
-        name: 'Bookmarked Articles',
-        description: 'Your bookmarked articles will appear in this collection.',
-      },
-    });
-  }
+  const collection =
+    (await dbRead.collection.findFirst({
+      where: { userId, type: CollectionType.Article, mode: CollectionMode.Bookmark },
+    })) ?? (await ensureBookmarkCollection({ userId, type: CollectionType.Article }));
 
   const bookmarked = await dbRead.collectionItem.findMany({
     where: { collectionId: collection.id },
@@ -3324,6 +3362,18 @@ export const toggleBan = async ({
           })
         ),
 
+      // The source views they published (`app-source-publish.service`) come down, and their
+      // listings' Source links are cleared. Isolated like every other leg.
+      import('~/server/services/blocks/app-source-publish.service')
+        .then(({ unpublishSourcesForUser }) => unpublishSourcesForUser(id))
+        .catch((error) =>
+          logToAxiom({
+            type: 'error',
+            name: 'ban-user-unpublish-sources',
+            message: (error as Error).message,
+          })
+        ),
+
       // Their OAuth apps and app access: see ban-access-cleanup.service.ts.
       disableOauthForBannedUser(id)
         .then(({ disabled, flagged, consents }) =>
@@ -3605,6 +3655,58 @@ export const toggleBookmarkedArticle = async ({
   isModerator?: boolean;
 }) => toggleBookmarked({ entityId: articleId, type: CollectionType.Article, userId, isModerator });
 
+export const toggleBookmarkedSong = ({
+  songId,
+  setTo,
+  userId,
+  isModerator,
+  canUseMusic,
+  ownerView,
+}: {
+  songId: number;
+  setTo?: boolean;
+  userId: number;
+  isModerator?: boolean;
+  canUseMusic?: boolean;
+  ownerView: boolean;
+}) =>
+  toggleBookmarked({
+    entityId: songId,
+    type: CollectionType.Music,
+    userId,
+    isModerator,
+    setTo,
+    canUseMusic,
+    ownerView,
+  });
+
+const BOOKMARKED_SONGS_LIMIT = 2000;
+/** The newest saved song ids, for the save toggle's state. Never creates the collection. */
+export const getUserBookmarkedSongs = async ({
+  userId,
+  isModerator,
+  canUseMusic,
+}: {
+  userId: number;
+  isModerator?: boolean;
+  canUseMusic?: boolean;
+}) => {
+  assertCanUseMusicCollections(canUseMusic, isModerator);
+  const collection = await dbRead.collection.findFirst({
+    where: { userId, type: CollectionType.Music, mode: CollectionMode.Bookmark },
+    select: { id: true },
+  });
+  if (!collection) return [];
+
+  const items = await dbRead.collectionItem.findMany({
+    where: { collectionId: collection.id },
+    select: { imageId: true },
+    orderBy: { id: 'desc' },
+    take: BOOKMARKED_SONGS_LIMIT,
+  });
+  return items.map(({ imageId }) => imageId).filter(isDefined);
+};
+
 // TODO(model3d-workstream-E): wire CollectionType.Model3D through bookmark + metrics flow
 //   once model3dMetrics exists. For now Model3D bookmarks short-circuit before reaching
 //   these maps (see toggleBookmarked below).
@@ -3612,11 +3714,34 @@ const likedModelsCollection = {
   name: 'Liked Models',
   description: 'Your liked models will appear in this collection.',
 };
+const likedSongsCollection = {
+  name: 'Liked Songs',
+  description: 'Your liked songs will appear in this collection.',
+};
+const bookmarkCollectionText = (type: CollectionType) => {
+  switch (type) {
+    case CollectionType.Article:
+      return {
+        name: 'Bookmarked Articles',
+        description: 'Your bookmarked articles will appear in this collection.',
+      };
+    case CollectionType.Model:
+      return likedModelsCollection;
+    case CollectionType.Music:
+      return likedSongsCollection;
+    default:
+      return {
+        name: `Bookmarked ${type}`,
+        description: `Your bookmarked ${type.toLowerCase()} will appear in this collection.`,
+      };
+  }
+};
 const collectionEntityProps: Partial<Record<CollectionType, string>> = {
   [CollectionType.Article]: 'articleId',
   [CollectionType.Model]: 'modelId',
   [CollectionType.Image]: 'imageId',
   [CollectionType.Post]: 'postId',
+  [CollectionType.Music]: 'imageId',
 };
 // Image intentionally absent: its metrics are ClickHouse-owned (the legacy PG
 // ImageMetric processor was retired), so image bookmarks skip the PG queueUpdate.
@@ -3632,52 +3757,59 @@ const collectionEntityMetrics = (type: CollectionType): typeof articleMetrics | 
       [CollectionType.Post]: postMetrics,
     } as Partial<Record<CollectionType, typeof articleMetrics>>
   )[type]);
+/** The user's bookmark collection of `type`, created if missing. Reads and writes the primary. */
+export const ensureBookmarkCollection = async ({
+  userId,
+  type,
+}: {
+  userId: number;
+  type: CollectionType;
+}) => {
+  const where = { userId, type, mode: CollectionMode.Bookmark };
+  const existing = await dbWrite.collection.findFirst({ where });
+  if (existing) return existing;
+  // Race #1: the bookmark collection is guarded by a prod-only partial unique index
+  // `User_bookmark_collection UNIQUE (userId, type, mode) WHERE mode='Bookmark'` (NOT in the
+  // Prisma schema). Two concurrent creates can both see null → loser hits P2002.
+  // Prisma `upsert` can't target a partial WHERE index, so create-then-refetch on the conflict.
+  const collection =
+    (await dbWrite.collection
+      .create({
+        data: { userId, type, mode: CollectionMode.Bookmark, ...bookmarkCollectionText(type) },
+      })
+      .catch((e) => {
+        if (!isPrismaUniqueViolation(e)) throw e;
+        return null; // lost the create race — fall through to re-fetch
+      })) ?? (await dbWrite.collection.findFirst({ where }));
+  if (!collection)
+    throw new Error('ensureBookmarkCollection: bookmark collection missing after create race');
+  return collection;
+};
+
 export const toggleBookmarked = async ({
   entityId,
   type,
   userId,
   isModerator,
   setTo,
+  ownerView = false,
+  canUseMusic,
 }: {
   entityId: number;
   type: CollectionType;
   userId: number;
   isModerator?: boolean;
   setTo?: boolean;
+  /** `credentialViews(ctx).asOwner`, for `assertCollectionItemsVisibleToViewer`. */
+  ownerView?: boolean;
+  canUseMusic?: boolean;
 }) => {
-  let collection = await dbWrite.collection.findFirst({
-    where: { userId, type, mode: CollectionMode.Bookmark },
-  });
-  if (!collection) {
-    // Race #1: the bookmark collection is guarded by a prod-only partial unique index
-    // `User_bookmark_collection UNIQUE (userId, type, mode) WHERE mode='Bookmark'` (NOT in the
-    // Prisma schema). Two concurrent toggles can both see null and both create → loser hits P2002.
-    // Prisma `upsert` can't target a partial WHERE index, so create-then-refetch on the conflict.
-    collection =
-      (await dbWrite.collection
-        .create({
-          data: {
-            userId,
-            type,
-            mode: CollectionMode.Bookmark,
-            ...(type === CollectionType.Model
-              ? likedModelsCollection
-              : {
-                  name: `Bookmarked ${type}`,
-                  description: `Your bookmarked ${type.toLowerCase()} will appear in this collection.`,
-                }),
-          },
-        })
-        .catch((e) => {
-          if (!isPrismaUniqueViolation(e)) throw e;
-          return null; // lost the create race — fall through to re-fetch
-        })) ??
-      (await dbWrite.collection.findFirst({
-        where: { userId, type, mode: CollectionMode.Bookmark },
-      }));
-    if (!collection)
-      throw new Error('toggleBookmarked: bookmark collection missing after create race');
+  if (type === CollectionType.Music) {
+    assertCanUseMusicCollections(canUseMusic, isModerator);
+    if ((await imageCollectionType(entityId)) !== CollectionType.Music)
+      throw throwBadRequestError('Only songs can be saved to Liked Songs');
   }
+  const collection = await ensureBookmarkCollection({ userId, type });
 
   const entityProp = collectionEntityProps[type];
   const metricsEngine = collectionEntityMetrics(type);
@@ -3711,7 +3843,7 @@ export const toggleBookmarked = async ({
       ids: [entityId],
       userId,
       isModerator,
-      ownerView: false,
+      ownerView,
     });
     // Race #2: the collection item is guarded by prod-only partial unique indexes
     // (`CollectionItem_model UNIQUE (collectionId, modelId) WHERE modelId IS NOT NULL`, and the
@@ -4058,10 +4190,23 @@ export async function equipCosmetic({
   if (!Array.isArray(cosmeticId)) cosmeticId = [cosmeticId];
   if (!cosmeticId.length) return;
 
-  const userCosmetics = await (readOwnershipFromPrimary ? dbWrite : dbRead).userCosmetic.findMany({
-    where: { userId, cosmeticId: { in: cosmeticId } },
-    select: { obtainedAt: true, cosmetic: { select: { type: true, data: true } } },
-  });
+  const readOwnership = (db: typeof dbRead) =>
+    db.userCosmetic.findMany({
+      where: { userId, cosmeticId: { in: cosmeticId } },
+      select: {
+        cosmeticId: true,
+        obtainedAt: true,
+        cosmetic: { select: { type: true, data: true } },
+      },
+    });
+  let userCosmetics = await readOwnership(readOwnershipFromPrimary ? dbWrite : dbRead);
+  const ownedIds = new Set(userCosmetics.map((x) => x.cosmeticId));
+  const unownedIds = cosmeticId.filter((id) => !ownedIds.has(id));
+  if (unownedIds.length) {
+    // primary: the grant is written there and ownership re-read from it straight after.
+    const granted = await grantDefaultCosmetics({ db: dbWrite, userId, cosmeticIds: unownedIds });
+    if (granted.length) userCosmetics = await readOwnership(dbWrite);
+  }
   if (!userCosmetics.length) throw new CosmeticEquipRefusedError("You don't have that cosmetic");
   // An event decoration is placed on content, never worn by the user: equipped here it would show
   // on every user-level read, none of which applies the event's preview gate.
@@ -4109,38 +4254,33 @@ export async function unequipCosmeticByType({
   await queueWornCosmeticsUpdate([userId]);
 }
 
-export const getUserBookmarkCollections = async ({ userId }: { userId: number }) => {
+export const getUserBookmarkCollections = async ({
+  userId,
+  canUseMusic = false,
+}: {
+  userId: number;
+  canUseMusic?: boolean;
+}) => {
   const collections = await dbRead.collection.findMany({
     where: { userId, mode: CollectionMode.Bookmark },
   });
+  const missing = (type: CollectionType) => !collections.some((x) => x.type === type);
 
-  if (!collections.find((x) => x.type === CollectionType.Article)) {
-    // Create the collection if it doesn't exist
-    const articles = await dbWrite.collection.create({
-      data: {
+  for (const type of [CollectionType.Article, CollectionType.Model])
+    if (missing(type)) collections.push(await ensureBookmarkCollection({ userId, type }));
+
+  if (canUseMusic && missing(CollectionType.Music)) {
+    try {
+      collections.push(await ensureBookmarkCollection({ userId, type: CollectionType.Music }));
+    } catch (e) {
+      logToAxiom({
+        name: 'liked-songs',
+        type: 'error',
+        message: 'Failed to create Liked Songs',
         userId,
-        type: CollectionType.Article,
-        mode: CollectionMode.Bookmark,
-        name: 'Bookmarked Articles',
-        description: 'Your bookmarked articles will appear in this collection.',
-      },
-    });
-
-    collections.push(articles);
-  }
-
-  if (!collections.find((x) => x.type === CollectionType.Model)) {
-    // Create the collection if it doesn't exist
-    const models = await dbWrite.collection.create({
-      data: {
-        userId,
-        type: CollectionType.Model,
-        mode: CollectionMode.Bookmark,
-        ...likedModelsCollection,
-      },
-    });
-
-    collections.push(models);
+        error: safeError(e),
+      });
+    }
   }
 
   return collections;
@@ -4157,11 +4297,14 @@ export const getUserPurchasedRewards = async ({ userId }: { userId: number }) =>
       },
     },
   });
+  const strangerCover = await strangerCoverPicker(
+    purchases.map((purchase) => purchase.purchasableReward?.coverImage)
+  );
   return purchases.map(({ purchasableReward: reward, ...purchase }) => ({
     ...purchase,
     purchasableReward: reward && {
       ...reward,
-      coverImage: reward.coverImage && imageForViewer(reward.coverImage, false),
+      coverImage: strangerCover(reward.coverImage),
     },
   }));
 };

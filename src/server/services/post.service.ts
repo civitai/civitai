@@ -14,10 +14,11 @@ import {
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import { Prisma } from '@prisma/client';
 import {
-  isHeldForReview,
+  isClearOfReviewHold,
   isServableLevelOrOwnUnrated,
   notHeldForReviewWhere,
   servableLevelOrOwnUnratedWhere,
+  servableView,
 } from '~/server/common/image-visibility';
 import {
   onStorySparkLost,
@@ -129,6 +130,7 @@ import {
   imagesForModelVersionsCache,
   enqueueImageIngestion,
   queueImageSearchIndexUpdate,
+  removeImageResource,
   requeueUnverifiedImages,
   deleteImagesWithOutcome,
 } from '~/server/services/image.service';
@@ -198,6 +200,10 @@ import {
   submitTrackLyricsLanguageScan,
   submitTrackLyricsScan,
 } from '~/server/services/audio-scan/track-lyrics';
+import {
+  claimSongTitleScans,
+  submitClaimedTitleScan,
+} from '~/server/services/audio-scan/song-rating';
 import { alignTrackLyrics } from '~/server/services/audio-scan/lyrics-alignment';
 import { queueSongSearchUpdate } from '~/server/search-index/songs-search-queue';
 import {
@@ -227,6 +233,7 @@ import type {
   AddSongTagInput,
   RemoveSongTagInput,
   SearchSongTagsInput,
+  GeneratedOutputRef,
 } from './../schema/post.schema';
 import {
   attachSongTag,
@@ -576,6 +583,9 @@ export const getPostsInfinite = async ({
     if (!permissions.read) {
       return { items: [] };
     }
+    // A folder's adds and removes show to visitors within its summary cache's TTL, so its count
+    // and its posts agree.
+    if (permissions.collectionMode === CollectionMode.Folder) cacheTime = CacheTTL.sm;
 
     const displayReviewItems = ownerId
       ? `OR (ci."status" = 'REVIEW' AND ci."addedById" = ${ownerId})`
@@ -928,9 +938,11 @@ export const getPostEditDetail = async ({
   });
   if (!user.isModerator && !(ownerSeesHeld && post.user.id === user.id))
     throw throwAuthorizationError();
-  const [editImages, texts] = await Promise.all([
-    getPostEditImages({ id, user, servableLevels, ownerSeesHeld, asModerator }),
+  const editInput = { id, user, servableLevels, ownerSeesHeld, asModerator };
+  const [editImages, texts, aboveCapImageCount] = await Promise.all([
+    getPostEditImages(editInput),
     getPostEditTexts(id),
+    countPostEditImagesAboveCap(editInput),
   ]);
   const images = await withReactionCounts(editImages, post.publishedAt);
 
@@ -961,6 +973,7 @@ export const getPostEditDetail = async ({
     texts,
     collectionItemExists,
     ownModelId: model?.userId === post.user.id ? model.id : null,
+    aboveCapImageCount,
   };
 };
 
@@ -1207,6 +1220,7 @@ async function combinePostEditImageData(
   return _images
     .map((image) => {
       const viewed = imageForViewer(image, asModerator);
+      const cover = covers.get(image.id);
       const row = {
         ...viewed,
         /** A song's genre (`Track.genre`); null until one is picked, and for any other media. */
@@ -1221,7 +1235,7 @@ async function combinePostEditImageData(
           isModerator: asModerator,
         }).thumbnailUrl ?? null) as string | null,
         lyrics: lyrics.get(image.id) ?? null,
-        cover: covers.get(image.id) ?? null,
+        cover: cover ? imageForViewer(cover, asModerator) : null,
         /** A song's own tags, its genre's tag left out. */
         songTags: withoutGenreTag(
           songTags.get(image.id) ?? [],
@@ -1248,25 +1262,42 @@ async function getPostEditTexts(postId: number) {
   });
 }
 
-export const getPostEditImages = async ({
-  id,
-  user,
-  servableLevels,
-  ownerSeesHeld = false,
-  asModerator = false,
-}: PostEditInput) => {
+const postEditHoldsWhere = ({ user, ownerSeesHeld = false, asModerator = false }: PostEditInput) =>
+  notHeldForReviewWhere(ownerSeesHeld ? user.id : undefined, {
+    moderatorHoldsVisible: asModerator,
+  });
+
+export const getPostEditImages = async (input: PostEditInput) => {
+  const { id, user, servableLevels, asModerator = false } = input;
   const db = await getDbWithoutLag('postImages', id);
   const images = await db.image.findMany({
     where: {
       postId: id,
-      AND: [
-        asModerator ? {} : notHeldForReviewWhere(ownerSeesHeld ? user.id : undefined),
-        servableLevelOrOwnUnratedWhere(servableLevels, user.id),
-      ],
+      AND: [postEditHoldsWhere(input), servableLevelOrOwnUnratedWhere(servableLevels, user.id)],
     },
     select: editPostImageSelect,
   });
   return combinePostEditImageData(images, user, asModerator, db);
+};
+
+/**
+ * The post's images `getPostEditImages` leaves out for the request's level cap alone, so the
+ * editor can say they exist (an owner's R upload on civitai.com) rather than drop them silently.
+ */
+export const countPostEditImagesAboveCap = async (input: PostEditInput) => {
+  const { id, user, servableLevels } = input;
+  // Not just a shortcut: Prisma drops `NOT: {}`, so an uncapped count would be every image.
+  if (servableLevels === allBrowsingLevelsFlag) return 0;
+  const db = await getDbWithoutLag('postImages', id);
+  return db.image.count({
+    where: {
+      postId: id,
+      AND: [
+        postEditHoldsWhere(input),
+        { NOT: servableLevelOrOwnUnratedWhere(servableLevels, user.id) },
+      ],
+    },
+  });
 };
 
 export const getPostImageIds = async ({
@@ -1427,6 +1458,7 @@ export const createPost = async ({
     parentModelId: model?.id ?? null,
     parentModelName: model?.name ?? null,
     ownModelId: model?.userId === userId ? model.id : null,
+    aboveCapImageCount: 0,
   };
 };
 
@@ -1605,6 +1637,7 @@ export const updatePost = async ({
   });
 
   await preventReplicationLag('post', post.id);
+  if (publishedAtWritten) await preventReplicationLag('userPostedOutputs', post.userId);
   if (publishedAtWritten) await afterPostPublish({ postId: post.id, userId: post.userId });
   else await userPostCountCache.refresh(post.userId);
   // A scheduled date writes publishedAt too; the scheduled-publishing job releases those reviews.
@@ -1683,6 +1716,8 @@ export async function afterPostsPublish(posts: { postId: number; userId: number 
       ids: images.map((i) => i.id),
       action: SearchIndexUpdateQueueAction.Update,
     });
+    // A draft title the editor never committed is scanned now.
+    await scanChangedSongTitles(images.map((i) => i.id));
   }
   await userImageVideoCountCaches.refresh(userIds);
 }
@@ -1997,6 +2032,7 @@ export const addPostImage = async ({
   user: SessionUser;
   postId: number;
   generationWorkflowId?: string;
+  generatedOutput?: GeneratedOutputRef;
   /** Shared across a request that adds several images to one post; see `createPostOwnerCheck`. */
   assertPostOwnedBy?: AssertPostOwnedBy;
   /** `url` is a key the server minted and stored itself, not one from the client. */
@@ -2096,7 +2132,7 @@ export const addPostImage = async ({
     }
   }
 
-  const { generationWorkflowId, ...imageProps } = props;
+  const { generationWorkflowId, generatedOutput, ...imageProps } = props;
   // One read serves the song details and the provenance check.
   const songWorkflow =
     allowAudio && generationWorkflowId
@@ -2155,7 +2191,11 @@ export const addPostImage = async ({
       text: song.lyrics,
     }).catch(handleLogError);
     if (saved) {
-      submitTrackLyricsScan({ imageId: partialResult.id }).catch(handleLogError);
+      // The title the song is created with is scanned with its lyrics.
+      const [claim] = await claimSongTitleScans([partialResult.id]);
+      submitClaimedTitleScan(claim, () =>
+        submitTrackLyricsScan({ imageId: partialResult.id })
+      ).catch(handleLogError);
       submitTrackLyricsLanguageScan({ imageId: partialResult.id }).catch(handleLogError);
       // Not awaited: the recipe is slow on a cold worker.
       alignTrackLyrics({ imageId: partialResult.id, url: imageProps.url }).catch(handleLogError);
@@ -2168,6 +2208,11 @@ export const addPostImage = async ({
       workflow: songWorkflow,
     }).catch(handleLogError);
   await createImageResources({ imageId: partialResult.id }).catch(handleLogError);
+  if (generatedOutput)
+    await dbWrite.generatedImageSource
+      .create({ data: { imageId: partialResult.id, ...generatedOutput } })
+      .then(() => preventReplicationLag('userPostedOutputs', user.id))
+      .catch(handleLogError);
 
   const result = await dbWrite.image.findUnique({
     where: { id: partialResult.id },
@@ -2312,6 +2357,31 @@ async function refreshModelShowcases(versionIds: number[], modelIds: number[]) {
     );
 }
 
+/**
+ * Scans each song whose title changed since its last scan; not awaited, as at post time. A submit
+ * that throws gives its claim back (`submitClaimedTitleScan`).
+ */
+async function scanChangedSongTitles(
+  imageIds: number[],
+  options?: Parameters<typeof claimSongTitleScans>[1]
+) {
+  for (const claim of await claimSongTitleScans(imageIds, options))
+    submitClaimedTitleScan(claim, () => submitTrackLyricsScan({ imageId: claim.id })).catch(
+      handleLogError
+    );
+}
+
+/** Scans the changed song titles of posts put live without `afterPostsPublish`. */
+export async function scanSongTitlesOfPosts(postIds: number[]) {
+  if (!postIds.length) return;
+  // primary: the posts were just restored
+  const songs = await dbWrite.image.findMany({
+    where: { postId: { in: postIds }, type: MediaType.audio },
+    select: { id: true },
+  });
+  await scanChangedSongTitles(songs.map((song) => song.id));
+}
+
 function writeSongTitle(imageId: number, title: string) {
   return dbWrite.$executeRaw`
     UPDATE "Image"
@@ -2340,7 +2410,7 @@ function writeSongAllowRemix(imageId: number, allowRemix: boolean) {
 
 /** `asModerator`: `actsAsModerator(ctx)`. */
 export const updatePostImage = async (
-  { title, allowRemix, ...image }: UpdatePostImageInput,
+  { title, scanTitle, allowRemix, ...image }: UpdatePostImageInput,
   { asModerator = false }: { asModerator?: boolean } = {}
 ) => {
   const currentImage = await dbWrite.image.findUniqueOrThrow({
@@ -2416,10 +2486,11 @@ export const updatePostImage = async (
     ...(title ? [writeSongTitle(image.id, title)] : title === '' ? [clearSongTitle(image.id)] : []),
     ...(allowRemix !== undefined ? [writeSongAllowRemix(image.id, allowRemix)] : []),
   ]);
-  // A new title is scanned with the lyrics, or alone on a song without them; not awaited, as at post
-  // time. A cleared one leaves no text to scan on a song without lyrics.
+  // A cleared title leaves no text to scan on a song without lyrics.
   if (title === '') await dropTitleVerdictWithoutLyrics(image.id);
-  if (title !== undefined) submitTrackLyricsScan({ imageId: image.id }).catch(handleLogError);
+  // Whether the post is public is read in the claim, after the title write: a publish that landed
+  // since this save's read claimed the old title.
+  if (title !== undefined) await scanChangedSongTitles([image.id], { onlyPublished: !scanTitle });
   if (result.type === MediaType.audio && (title !== undefined || allowRemix !== undefined))
     await queueSongSearchUpdate([image.id]);
   // Blocked for missing metadata: another scan, decided on the row as it stands now.
@@ -2452,7 +2523,12 @@ export async function setSongCover({
   id,
   cover,
   user,
-}: SetSongCoverInput & { user: SessionUser }): Promise<SongCover> {
+  asModerator,
+}: SetSongCoverInput & {
+  user: SessionUser;
+  /** The credential's moderator view (`actsAsModerator`), which decides what the cover row shows. */
+  asModerator: boolean;
+}): Promise<SongCover> {
   assertCanStoreSongs(user);
   if (cover.type !== MediaType.image || (cover.mimeType && !cover.mimeType.startsWith('image/')))
     throw throwBadRequestError('A cover must be an image.');
@@ -2515,7 +2591,7 @@ export async function setSongCover({
   // primary: read-your-write after linking the cover
   const saved = await dbWrite.image.findUnique({ where: { id: coverId }, select: songCoverSelect });
   if (!saved) throw throwDbError('Cover not found');
-  return saved;
+  return imageForViewer(saved, asModerator);
 }
 
 // A generated cover is a nicety on a post request too: past this, the song posts without it.
@@ -2863,44 +2939,27 @@ export const addResourceToPostImage = async ({
   return creditResourcesToImages({ imageIds, modelVersions: [modelVersion], user });
 };
 
-export const removeResourceFromPostImage = async ({
+export const removeResourceFromPostImage = ({
   id: imageId,
   modelVersionId,
-  user,
-}: RemoveResourceFromPostImageInput & { user: SessionUser }) => {
-  const image = await dbRead.image.findFirst({
-    where: { id: imageId },
-    select: { postId: true },
+  userId,
+  isModerator,
+}: RemoveResourceFromPostImageInput & { userId: number; isModerator: boolean }) =>
+  removeImageResource({
+    imageId,
+    modelVersionId,
+    userId,
+    isModerator,
+    via: 'post.removeResourceFromImage',
   });
 
-  if (!image) throw throwNotFoundError('Image not found.');
-  // TODO add check for isOnSite and return
-
-  const deleted = await dbWrite.imageResourceNew.delete({
-    where: { imageId_modelVersionId: { imageId, modelVersionId } },
-  });
-
-  await queueImageSearchIndexUpdate({
-    ids: [imageId],
-    action: SearchIndexUpdateQueueAction.Update,
-  });
-
-  // TODO are these necessary?
-  // - Cache Busting
-
-  await imageResourcesCache.refresh(imageId);
-  await bustCacheTag(`images-user:${user.id}`);
-  await bustCacheTag(`images-modelVersion:${modelVersionId}`);
-
-  if (!!image.postId) {
-    await preventReplicationLag('postImages', image.postId);
-    await bustCachesForPosts(image.postId);
-  }
-
-  return deleted;
+type Editor = {
+  user: SessionUser;
+  servableLevels: number;
+  ownerSeesHeld?: boolean;
+  /** `actsAsModerator(ctx)`: a moderator moves an image held only for a 'minor' review. */
+  asModerator?: boolean;
 };
-
-type Editor = { user: SessionUser; servableLevels: number; ownerSeesHeld?: boolean };
 
 /**
  * Whether an image counts, or will once scanned, toward the version level
@@ -2910,16 +2969,15 @@ const countsTowardVersionLevel = (nsfwLevel: number) => nsfwLevel !== NsfwLevel.
 
 /**
  * The post's images this editor may not move (`ids`, `indexes`): those it did not list, and those
- * `getPostEditImages` does not serve it (held for review unless a moderator, or the image's own
- * uploader with the owner's view; or outside the request's levels and not the editor's own unrated
- * upload) even if it lists them. They keep their
- * index. `movable` holds the others the editor listed, with their current index and whether the
+ * `getPostEditImages` does not serve it (held for review, unless `notHeldForReviewWhere` clears it
+ * for this editor; or outside the request's levels and not the editor's own unrated upload) even if
+ * it lists them. They keep their index. `movable` holds the others the editor listed, with their current index and whether the
  * version level counts them.
  */
 async function editorHiddenImages(
   postId: number,
   listedIds: number[],
-  { user, servableLevels, ownerSeesHeld = false }: Editor
+  { user, servableLevels, ownerSeesHeld = false, asModerator = false }: Editor
 ) {
   // primary: decides which indexes the reorder write that follows may take
   const images = await dbWrite.image.findMany({
@@ -2929,9 +2987,7 @@ async function editorHiddenImages(
   const listed = new Set(listedIds);
   const isHidden = (image: (typeof images)[number]) =>
     !listed.has(image.id) ||
-    (!user.isModerator &&
-      !(ownerSeesHeld && image.userId === user.id) &&
-      isHeldForReview(image.needsReview)) ||
+    !isClearOfReviewHold(image, user.id, servableView({ asOwner: ownerSeesHeld, asModerator })) ||
     !isServableLevelOrOwnUnrated(image, servableLevels, user.id);
   const hidden = images.filter(isHidden);
   const movable = new Map(

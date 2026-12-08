@@ -8,7 +8,6 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/inputschema"
-	"github.com/civitai/civitai/apps/feed-go/internal/trpc"
 )
 
 // EmptyHydratePerMinute is the empty-hydrate log lines per endpoint per minute (EventLog.EmptyHydrate):
@@ -44,7 +43,7 @@ func (s *Server) withEmptyHydrateNote(ctx context.Context, endpoint string, r *h
 		return ctx
 	}
 	return feed.WithEmptyHydrateNote(ctx, func(ctx context.Context, ids int) {
-		keys, other := requestFilterKeys(endpoint, r)
+		keys, other := s.requestFilterKeys(endpoint, r)
 		s.events().EmptyHydrate(ctx, endpoint, keys, other, ids)
 	})
 }
@@ -52,7 +51,7 @@ func (s *Server) withEmptyHydrateNote(ctx context.Context, endpoint string, r *h
 // requestFilterKeys is r's input keys that are keys of endpoint's schema, sorted, and the count of
 // any others (a key outside the schema is the client's own text: counted, never written). The tRPC
 // routes read the input envelope (getInfiniteImagesSchema); /api/v1/images its query.
-func requestFilterKeys(endpoint string, r *http.Request) ([]string, int) {
+func (s *Server) requestFilterKeys(endpoint string, r *http.Request) ([]string, int) {
 	var all []string
 	var known func(string) bool
 	if endpoint == EndpointV1Images {
@@ -61,7 +60,7 @@ func requestFilterKeys(endpoint string, r *http.Request) ([]string, int) {
 		}
 		known = feed.V1SchemaKey
 	} else {
-		m, err := trpc.ParseInput(r)
+		m, err := s.parseTRPCInput(r)
 		if err != nil {
 			return nil, 0
 		}

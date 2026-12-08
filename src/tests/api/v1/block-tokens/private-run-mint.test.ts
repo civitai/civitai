@@ -68,6 +68,7 @@ const {
   mockFlags: {
     getFeatureFlags: vi.fn(({ user }: { user?: { isModerator?: boolean } }) => ({
       appBlocks: !!user,
+      appBlocksModelSlots: !!user,
       appBlocksPages: !!user,
     })),
   },
@@ -251,6 +252,7 @@ beforeEach(() => {
   mockAppBlocksFlag.isAppBlocksPrivateRunEnabled.mockResolvedValue(true);
   mockFlags.getFeatureFlags.mockImplementation(({ user }: any) => ({
     appBlocks: !!user,
+    appBlocksModelSlots: !!user,
     appBlocksPages: !!user,
   }));
 });
@@ -702,6 +704,7 @@ describe("PHASE 3 private-run mint — R/X apps follow the viewer's browsing lev
     };
     mockFlags.getFeatureFlags.mockImplementation(({ user }: any) => ({
       appBlocks: !!user,
+      appBlocksModelSlots: !!user,
       appBlocksPages: !!user,
       canViewNsfw: true,
     }));

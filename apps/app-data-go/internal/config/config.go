@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -138,6 +139,12 @@ type Config struct {
 	// they are read as a service, which no region holds. Needs the registry path.
 	ForwardRegion bool
 
+	// Registration keeps this service's own service@v1 entity (urn:apps.civitai.com:service/app-data@1)
+	// registered with the registry adapter's service registration API, under a lease
+	// (internal/registration). Nil, and nothing registered, while APP_DATA_REGISTRATION_URL is unset
+	// (the default): the adapter then publishes the entity from its own environment, as before.
+	Registration *Registration
+
 	// Cache is the shared cache in front of the exchanges, the overlays and the private streams'
 	// snapshots (APP_DATA_CACHE_URL; CACHE-DESIGN.md). Nil when unset: nothing is cached anywhere but
 	// in this process, as before. Needs the registry path.
@@ -175,8 +182,8 @@ func (c *Config) Warnings() []string {
 	switch {
 	case c.SharedReads && c.Service == nil:
 		w = append(w, NoServiceClientWarning)
-	case !c.SharedReads && c.Service != nil:
-		w = append(w, "APP_DATA_SERVICE_CLIENT_ID set without shared reads (APP_DATA_WRITES and APP_DATA_REGISTRY_URL): ignored")
+	case !c.SharedReads && c.Service != nil && c.Registration == nil:
+		w = append(w, "APP_DATA_SERVICE_CLIENT_ID set without shared reads (APP_DATA_WRITES and APP_DATA_REGISTRY_URL) or registration (APP_DATA_REGISTRATION_URL): ignored")
 	}
 	return w
 }
@@ -184,6 +191,20 @@ func (c *Config) Warnings() []string {
 // NoServiceClientWarning is the start warning for shared reads with no service client.
 const NoServiceClientWarning = "shared reads are on without a service client (APP_DATA_SERVICE_CLIENT_ID): " +
 	"every shared and signed-out read is refused service_client_unconfigured"
+
+// Registration is the service registration's settings.
+type Registration struct {
+	// URL is the registration API's endpoint, `{origin}/registrations/v1` on the adapter
+	// (APP_DATA_REGISTRATION_URL): https, or http only to a cluster-local *.svc host, as it carries the
+	// service token.
+	URL string
+	// PublicURL is the endpoint the registered entity publishes, this service's public data URL
+	// (APP_DATA_PUBLIC_URL; the adapter's REGISTRY_ADAPTER_APP_DATA_URL, which the entity replaces). It
+	// must be written exactly as the adapter publishes a URL (an https URL without credentials, query or
+	// fragment, its host lower-case, no :443, a path; publicURL), so the registered body is the one
+	// the adapter builds from the same value.
+	PublicURL string
+}
 
 // Cache is the shared cache's settings.
 type Cache struct {
@@ -270,6 +291,9 @@ func FromEnv(getenv func(string) string, readFile func(string) ([]byte, error)) 
 		return nil, errors.New("APP_DATA_SERVICE_CLIENT_ID must be a service client of its own, not the relay client APP_DATA_CLIENT_ID")
 	}
 	c.Service = service
+	if c.Registration, err = registrationFromEnv(getenv, service != nil); err != nil {
+		return nil, err
+	}
 	switch v := getenv("APP_DATA_FORWARD_REGION"); v {
 	case "", "false", "0":
 	case "true", "1":
@@ -565,6 +589,76 @@ func relayFromEnv(getenv func(string) string, readFile func(string) ([]byte, err
 	}
 	return r, nil
 }
+
+// registrationFromEnv reads the registration: nil when APP_DATA_REGISTRATION_URL and APP_DATA_PUBLIC_URL
+// are both unset; an error when only one is, when either is not usable, or without the service client
+// (service), whose token every registration call carries.
+func registrationFromEnv(getenv func(string) string, service bool) (*Registration, error) {
+	r := &Registration{URL: getenv("APP_DATA_REGISTRATION_URL"), PublicURL: getenv("APP_DATA_PUBLIC_URL")}
+	switch {
+	case r.URL == "" && r.PublicURL == "":
+		return nil, nil
+	case r.URL == "":
+		return nil, errors.New("APP_DATA_PUBLIC_URL is set without APP_DATA_REGISTRATION_URL; set both or neither")
+	case r.PublicURL == "":
+		return nil, errors.New("APP_DATA_REGISTRATION_URL needs APP_DATA_PUBLIC_URL: the endpoint the registered entity publishes")
+	case !secureURL(r.URL):
+		return nil, errors.New("APP_DATA_REGISTRATION_URL must be an https URL (http only to a cluster-local *.svc host)")
+	case !service:
+		return nil, errors.New("APP_DATA_REGISTRATION_URL needs the service client (APP_DATA_SERVICE_CLIENT_ID): every registration call carries its service token")
+	}
+	if want, ok := publicURL(r.PublicURL); !ok {
+		return nil, errors.New("APP_DATA_PUBLIC_URL must be an https URL with a host and no credentials, query or fragment")
+	} else if want != r.PublicURL {
+		// Written otherwise, the adapter would publish another string for the same value, and the
+		// registered body would not be the one it builds.
+		return nil, fmt.Errorf("APP_DATA_PUBLIC_URL must be written as the registry publishes it: %q", want)
+	}
+	return r, nil
+}
+
+// publicURL is raw as the registry adapter publishes a service URL (its `parseServiceUrl`, the URL
+// parser's href), for the URLs it accepts and this service publishes: https, no credentials, query or
+// fragment; scheme and host lower-cased, the default port dropped, an empty path written `/`. False
+// for a URL outside that, or one whose path the parser would rewrite or that is escaped (dot
+// segments, `%`, characters it escapes): this does not try to reproduce those.
+func publicURL(raw string) (string, bool) {
+	if strings.ContainsAny(raw, "?#\\ \t\r\n") {
+		return "", false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Opaque != "" || u.User != nil || u.Host == "" {
+		return "", false
+	}
+	host := strings.ToLower(u.Hostname())
+	if !hostPattern.MatchString(host) {
+		return "", false
+	}
+	if port := u.Port(); port != "" && port != "443" {
+		host += ":" + port
+	}
+	path := u.EscapedPath()
+	if path == "" {
+		path = "/"
+	}
+	if !pathPattern.MatchString(path) {
+		return "", false
+	}
+	for _, seg := range strings.Split(path, "/") {
+		if seg == "." || seg == ".." {
+			return "", false
+		}
+	}
+	return "https://" + host + path, true
+}
+
+var (
+	// hostPattern is a DNS name: what the URL parser writes back unchanged once lower-cased.
+	hostPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
+	// pathPattern is a path of characters the URL parser leaves as they are; no `%`, so no escaped dot
+	// segment either.
+	pathPattern = regexp.MustCompile(`^(/[A-Za-z0-9\-._~!$&'()*+,;=:@]*)+$`)
+)
 
 // serviceFromEnv reads the service client: nil when every setting is unset; an error when only some
 // are.

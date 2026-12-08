@@ -28,7 +28,7 @@ import {
 // module (no `node:dns`, so this validator stays client-bundle-safe — it is
 // imported by `ManifestEditForm.tsx`). `safe-fetch.ts` imports the same helpers,
 // so the manifest validator and the fetch-time guard share ONE source of truth.
-import { isPublicHttpsUrl } from '~/server/utils/ssrf-hostname';
+import { isPublicHttpsUrl } from '@civitai/shared/ssrf-hostname';
 // The manifest `repository` rule. `external-app.schema` is dependency-free (plain TS
 // over the WHATWG `URL`), so importing it keeps this module client-bundle-safe while
 // giving the manifest path and the off-site listing path ONE validator. See the
@@ -356,7 +356,7 @@ const HEIGHT_MIN_FLOOR = 40;
 const HEIGHT_MAX_CEILING = 4000;
 
 // SSRF gate for iframe.src and assetBundleUrl. `isPublicHttpsUrl` (and the
-// `PRIVATE_HOSTNAME_PATTERNS` it uses) live in `~/server/utils/ssrf-hostname` (a
+// `PRIVATE_HOSTNAME_PATTERNS` it uses) live in `@civitai/shared/ssrf-hostname` (a
 // shared, dependency-free module) so this validator, the read-path anchors, and
 // the fetch-time guard in `safe-fetch.ts` can't drift. It is PURELY LEXICAL — a
 // server-side fetch of one of these URLs must additionally DNS-resolve + check
@@ -497,6 +497,63 @@ function urlOriginIfPublic(raw: string): string | null {
   }
 }
 
+/** The manifest keys that set an on-site store listing's text and links, beside `description`. */
+export type ManifestListingTextKey = 'category' | 'tagline' | 'repository' | 'bugs';
+
+/**
+ * Why a new submission would refuse `value` as the manifest's `key`, or `null` when it is accepted.
+ * The validator's own rule for each key (it calls this), so App Assistant's listing-text card refuses
+ * exactly what a submit would. Client-bundle-safe like the rest of this module.
+ */
+export function manifestListingTextError(
+  key: ManifestListingTextKey,
+  value: unknown
+): string | null {
+  switch (key) {
+    // When present it must be one of the known MARKETPLACE_CATEGORIES (referenced directly — never a
+    // second hardcoded copy, so the validator, the const, and the published schema's `category`
+    // enum can't drift). On approve, a present+valid category is copied onto AppBlock.category
+    // only when a moderator hasn't already curated one (see approveRequest).
+    case 'category':
+      return isMarketplaceCategory(value)
+        ? null
+        : `category must be one of ${MARKETPLACE_CATEGORIES.join(', ')}`;
+    // A STRING whose TRIMMED length is 1..140 — trimmed so a whitespace-only value is rejected
+    // here rather than silently landing as a blank tagline on the store card, and so the cap
+    // can't be evaded with padding. The cap mirrors off-site listings (see
+    // MANIFEST_TAGLINE_MAX_LENGTH) so both store kinds render the same slot.
+    case 'tagline': {
+      if (typeof value !== 'string') return 'tagline must be a string';
+      const trimmed = value.trim();
+      if (trimmed.length === 0) return 'tagline must not be blank (omit it instead)';
+      if (trimmed.length > MANIFEST_TAGLINE_MAX_LENGTH)
+        return `tagline must be ≤${MANIFEST_TAGLINE_MAX_LENGTH} chars`;
+      return null;
+    }
+    // The SHARED `validateRepositoryUrl` — the same function the off-site listing form uses —
+    // rather than a second copy of the host allowlist and path rule here. The error is
+    // re-labelled to the MANIFEST key name, because an on-site author who typed this into
+    // `block.manifest.json` never saw a field called `sourceRepoUrl`.
+    //
+    // 🔴 TRIMMED, matching the tagline convention above: the validator measures the trimmed value
+    // while the published JSON Schema's `maxLength` counts the raw string, so the schema stays no
+    // MORE permissive than the server. `validateRepositoryUrl` trims internally; passing the raw
+    // value keeps that single-sourced.
+    case 'repository': {
+      const repo = validateRepositoryUrl(value);
+      return repo.ok ? null : repo.error.replace('sourceRepoUrl', 'repository');
+    }
+    // A URL STRING only, like `repository`. The npm `{ url, email }` object form is REFUSED with a
+    // message rather than ignored, so an author who wrote it learns why no Support link appears.
+    // The URL goes through the SHARED `validateIssueTrackerUrl`, re-labelled to the manifest key.
+    case 'bugs': {
+      if (typeof value !== 'string') return MANIFEST_BUGS_NOT_A_STRING;
+      const tracker = validateIssueTrackerUrl(value);
+      return tracker.ok ? null : tracker.error.replace('issueTrackerUrl', 'bugs');
+    }
+  }
+}
+
 export class BlockManifestValidator {
   // Back-compat overload: the existing test suite passes a bare bitmask (a number or a bigint).
   // Real callers pass the AppContext shape (with allowedOrigins) so the
@@ -567,66 +624,20 @@ export class BlockManifestValidator {
       errors.push(`auth must be one of ${[...ALLOWED_AUTH_MODES].join(', ')}`);
     }
 
-    // Optional marketplace `category`. When present it must be one of the known
-    // MARKETPLACE_CATEGORIES (referenced directly — never a second hardcoded
-    // copy, so the validator, the const, and the published schema's `category`
-    // enum can't drift). Absent is fine (a moderator can categorise later). On
-    // approve, a present+valid category is copied onto AppBlock.category only
-    // when a moderator hasn't already curated one (see approveRequest), so it
-    // flows to the auto-created store listing. Mirrors how the offsite
-    // submission path validates its taxonomy category.
-    if (m.category !== undefined && !isMarketplaceCategory(m.category)) {
-      errors.push(`category must be one of ${MARKETPLACE_CATEGORIES.join(', ')}`);
+    // Optional `category`, `tagline` and `repository` (absent is fine): each rule is
+    // `manifestListingTextError`'s, which App Assistant's listing-text card also runs before it
+    // writes one of these keys.
+    for (const key of ['category', 'tagline', 'repository'] as const) {
+      if (m[key] === undefined) continue;
+      const error = manifestListingTextError(key, m[key]);
+      if (error !== null) errors.push(error);
     }
 
-    // Optional `tagline` (the one-line store pitch). Absent is fine. When
-    // present it must be a STRING whose TRIMMED length is 1..140 — trimmed so a
-    // whitespace-only value is rejected here rather than silently landing as a
-    // blank tagline on the store card, and so the cap can't be evaded with
-    // padding. The cap mirrors off-site listings (see
-    // MANIFEST_TAGLINE_MAX_LENGTH) so both store kinds render the same slot.
-    if (m.tagline !== undefined) {
-      if (typeof m.tagline !== 'string') {
-        errors.push('tagline must be a string');
-      } else {
-        const trimmed = m.tagline.trim();
-        if (trimmed.length === 0) {
-          errors.push('tagline must not be blank (omit it instead)');
-        } else if (trimmed.length > MANIFEST_TAGLINE_MAX_LENGTH) {
-          errors.push(`tagline must be ≤${MANIFEST_TAGLINE_MAX_LENGTH} chars`);
-        }
-      }
-    }
-
-    // Optional `repository` (the public source-repo link). Absent is fine. When
-    // present it goes through the SHARED `validateRepositoryUrl` — the same function
-    // the off-site listing form uses — rather than a second copy of the host allowlist
-    // and path rule here. The error is re-labelled to the MANIFEST key name, because
-    // an on-site author who typed this into `block.manifest.json` never saw a field
-    // called `sourceRepoUrl` and would have nothing to go on.
-    //
-    // 🔴 TRIMMED, matching the tagline convention above: the validator measures the
-    // trimmed value while the published JSON Schema's `maxLength` counts the raw
-    // string, so the schema stays no MORE permissive than the server. `validateRepositoryUrl`
-    // trims internally; passing the raw value keeps that single-sourced.
-    if (m.repository !== undefined) {
-      const repo = validateRepositoryUrl(m.repository);
-      if (!repo.ok) errors.push(repo.error.replace('sourceRepoUrl', 'repository'));
-    }
-
-    // Optional `bugs` (the public issue-tracker / support link): a URL STRING only, like
-    // `repository`. The npm `{ url, email }` object form is REFUSED with a message rather than
-    // ignored, so an author who wrote it learns why no Support link appears. The URL goes through
-    // the SHARED `validateIssueTrackerUrl`, re-labelled to the manifest key.
+    // Optional `bugs` (the public issue-tracker / support link): refused on a new submission,
+    // only a warning on a re-validation (`strictIssueTrackerLink`).
     const warnings: string[] = [];
     if (m.bugs !== undefined) {
-      let bugsError: string | null = null;
-      if (typeof m.bugs !== 'string') {
-        bugsError = MANIFEST_BUGS_NOT_A_STRING;
-      } else {
-        const tracker = validateIssueTrackerUrl(m.bugs);
-        if (!tracker.ok) bugsError = tracker.error.replace('issueTrackerUrl', 'bugs');
-      }
+      const bugsError = manifestListingTextError('bugs', m.bugs);
       if (bugsError !== null) {
         if (opts?.strictIssueTrackerLink === false) {
           warnings.push(bugsError + MANIFEST_BUGS_IGNORED_SUFFIX);

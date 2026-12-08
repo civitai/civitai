@@ -5,7 +5,6 @@ import { NotificationCategory } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
 import { preventReplicationLag } from '~/server/db/db-lag-helpers';
 import { logToAxiom } from '~/server/logging/client';
-import { bustPublicModelResponseCache } from '~/server/services/model-version.service';
 import { createNotification } from '~/server/services/notification.service';
 import { updateModelNsfwLevels } from '~/server/services/nsfwLevels.service';
 import { carriedRulings, flagEntryPath, labelLiteral } from '~/server/services/text-scan/flag-sql';
@@ -437,7 +436,6 @@ export async function flagModelPoi({
   const { applyModelFlagSideEffects } = await loadModelService();
   await applyModelFlagSideEffects({ before: prior, after });
   if (prior.nsfw) await updateModelNsfwLevels([modelId]);
-  await bustPublicModelResponseCache(modelId);
 
   await new Tracker()
     .entityChanges(
@@ -704,7 +702,6 @@ export async function grantModelTextScanPoi({
   await clearPoiHashMeta(modelId);
   await applyModelFlagSideEffects({ before, after });
   await updateModelNsfwLevels([modelId]);
-  await bustPublicModelResponseCache(modelId);
 
   await new Tracker()
     .entityChanges(
@@ -752,6 +749,7 @@ export async function stampModelTextScanAppeal({
   note,
   expectTextHash,
   heldDetection,
+  andWhere,
 }: {
   modelId: number;
   userId: number;
@@ -765,6 +763,8 @@ export async function stampModelTextScanAppeal({
   expectTextHash?: string;
   /** A held detection being ruled on: the verdict its label records, as the flag entry may not carry it whole. */
   heldDetection?: TextScanModelRuling['heldDetection'];
+  /** A further condition on the model row (alias `m`) for the stamp to land. */
+  andWhere?: Prisma.Sql;
 }): Promise<number> {
   if (!labels.length) return 0;
   // A grant covers the text the moderator reviewed, per label because the scan that owns a label
@@ -803,6 +803,7 @@ export async function stampModelTextScanAppeal({
           ? Prisma.sql`AND ${flagEntryPath(labels[0])}->>'textHash' = ${expectTextHash}`
           : Prisma.empty
       }
+      ${andWhere ? Prisma.sql`AND ${andWhere}` : Prisma.empty}
   `,
     (changed) => changed > 0
   );
@@ -841,6 +842,5 @@ export async function reassertModelPoiRestrictions(modelId: number) {
   const { applyModelFlagSideEffects } = await loadModelService();
   await applyModelFlagSideEffects({ before, after });
   if (before.nsfw) await updateModelNsfwLevels([modelId]);
-  await bustPublicModelResponseCache(modelId);
   return true;
 }

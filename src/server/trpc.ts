@@ -5,6 +5,10 @@ import {
   type RequestBrowsingLevels,
   stripBlockedForNonModerator,
 } from '~/server/utils/browsing-level';
+import {
+  ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
+  assertNotImpersonating,
+} from '~/server/auth/refuse-while-impersonating';
 import { EMAIL_VERIFICATION_REQUIRED_MESSAGE } from '~/server/common/content-restriction';
 import { requiresEmailVerification } from '~/server/common/email-verification-gate';
 import { mutedAccountRefusal } from '~/server/services/account-restriction.service';
@@ -40,16 +44,19 @@ import { responseWriteSerialize, responseWritesDevalue } from '~/server/trpc/res
 import { captureFeedGoShadowResponse } from '~/server/trpc/feed-go-shadow';
 import { logToAxiom } from '~/server/logging/client';
 import { createFallbackDedup, fallbackDedupKeys } from '~/server/logging/devalue-fallback-log';
+import { logViewerNarrowed } from '~/server/logging/trpc-viewer-narrowed-log';
 import { clientNeedsUpdate, getClientConfigCached } from '~/server/utils/client-config';
 import { logSysRedisFailOpen } from '~/server/redis/fail-open-log';
 import type { FeatureAccess, FeatureAccessContext } from '~/server/services/feature-flags.service';
 import { getFeatureFlags } from '~/server/services/feature-flags.service';
 import { Flags } from '~/shared/utils/flags';
 import {
+  assertMayAuthorAppBlocks,
   assertSessionOrFullUserKey,
   runEnforceTokenScope,
 } from '~/server/services/oauth/enforce-token-scope';
 import { errorFormatter } from '~/server/trpc/error-formatter';
+import { runCallerRateLimit } from '~/server/trpc/caller-rate-limit';
 import { toDbUnavailableError } from '~/server/utils/errorHandling';
 import type { Context } from './createContext';
 import { appBlocksAuthorAccount } from '~/server/auth/full-user-credential';
@@ -157,6 +164,21 @@ const t = initTRPC
   });
 
 export const { router, middleware, createCallerFactory } = t;
+
+/** Refuses an impersonated session. Put it ahead of a rate limit so a refusal is not counted. */
+export const rejectImpersonation = (message: string) =>
+  t.middleware(({ ctx, next }) => {
+    assertNotImpersonating(ctx, message);
+    return next();
+  });
+
+/**
+ * For a procedure that spends, moves, pays out or charges the user's money: an impersonated session
+ * is refused. Put it straight after the base procedure, and list the procedure in
+ * money-procedures-impersonation.ratchet.test.ts.
+ */
+export const refuseImpersonatedMoney = rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING);
+
 /**
  * Unprotected procedure
  **/
@@ -241,6 +263,12 @@ const applyDomainFeature = t.middleware(async (options) => {
 const enforceTokenScope = t.middleware(({ ctx, meta, path, next }) =>
   runEnforceTokenScope({ ctx, meta, path, next })
 );
+
+// Temporary, runs after the scope check: see logViewerNarrowed.
+const logViewerNarrowedMiddleware = t.middleware(({ ctx, path, next }) => {
+  logViewerNarrowed(ctx, path);
+  return next();
+});
 
 // Time every procedure by path (full chain + resolver) so heavy-pool isolation
 // candidates can be ranked by P99 x rate — the criterion behind the image-feed
@@ -374,13 +402,22 @@ const mapDbUnavailable = t.middleware(async ({ path, next }) => {
   return result;
 });
 
+// The per-key / per-session / per-account request ceiling (caller-rate-limit.ts). Last, so a call
+// refused by origin or token scope is not counted, and inside recordProcedureDuration, so a refusal
+// is timed and counted as the 429 the client gets. Once per call, so each call in a batch counts.
+const callerRateLimit = t.middleware(({ ctx, path, next }) =>
+  runCallerRateLimit({ ctx, path, next })
+);
+
 export const publicProcedure = t.procedure
   .use(recordProcedureDuration)
   .use(mapDbUnavailable)
   .use(isAcceptableOrigin)
   .use(enforceClientVersion)
   .use(applyDomainFeature)
-  .use(enforceTokenScope);
+  .use(enforceTokenScope)
+  .use(logViewerNarrowedMiddleware)
+  .use(callerRateLimit);
 
 // Per-pod concurrency cap for CPU-heavy procedures (see request-bulkhead.ts).
 // Fast-fails with 429 when a pod already has HEAVY_REQUEST_CONCURRENCY heavy
@@ -451,8 +488,11 @@ const isEmailVerified = middleware(({ ctx, next }) => {
   });
 });
 
+// An impersonated session acts as the user, never as a moderator: `user` is the impersonated
+// account, so a moderator impersonating another moderator would otherwise act in their name.
 const isMod = t.middleware(({ ctx: { user, acceptableOrigin, ...ctx }, next }) => {
   if (!user) throw new TRPCError({ code: 'UNAUTHORIZED' });
+  assertNotImpersonating(ctx, ACTION_UNAVAILABLE_WHILE_IMPERSONATING);
   if (!user.isModerator)
     throw new TRPCError({
       code: 'FORBIDDEN',
@@ -528,6 +568,7 @@ export const moderatorProcedure = protectedProcedure.use(isMod);
  * the flag alone would be evaluated without the moderators segment and refuse them.
  */
 const hasAppBlocksAuthor = t.middleware(({ ctx, next }) => {
+  assertMayAuthorAppBlocks(ctx);
   const appBlocksAuthor = guardFlagEnabled(ctx, 'appBlocksAuthor');
   if (!isAppDeveloper(appBlocksAuthorAccount(ctx), { appBlocksAuthor }))
     throw new TRPCError({

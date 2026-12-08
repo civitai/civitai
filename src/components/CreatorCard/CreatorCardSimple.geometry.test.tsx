@@ -28,7 +28,7 @@ vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
   useFeatureFlags: () => ({}),
 }));
 
-// The animated background follows the viewer's Autoplay GIFs setting (#8857).
+// Avatar cosmetics and backgrounds read the viewer's Autoplay GIFs setting through this mock.
 const browsingSettings: { autoplayGifs?: boolean } = {};
 vi.mock('~/providers/BrowserSettingsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof BrowserSettings>()),
@@ -144,17 +144,18 @@ describe('CreatorCardSimple with a video profile background', () => {
     expect(video.loop).toBe(true);
   });
 
-  test('with Autoplay GIFs off, the background video stays still', async () => {
+  // Justin reversed the #11062 video carve-out: a page shows few cards, so video plays too.
+  test('with Autoplay GIFs off, the background video still plays and loops', async () => {
     browsingSettings.autoplayGifs = false;
     await renderVideoBackgroundCard();
     const video = document.querySelector('video') as HTMLVideoElement;
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    expect(video.paused).toBe(true);
+    await vi.waitFor(() => expect(video.paused).toBe(false));
+    expect(video.loop).toBe(true);
   });
 });
 
 // Policy from civitai/civitai#11062 (hq:creator_card_animated_kpj7): purchased animated cosmetics
-// animate whatever Autoplay GIFs says; only video backgrounds follow it.
+// animate whatever Autoplay GIFs says, video backgrounds included.
 describe('CreatorCardSimple with an animated image profile background', () => {
   // A GIF/WebP background has type 'image' and no video metadata, so EdgeMedia2 defaults it to
   // still when Autoplay GIFs is off; the card passes anim explicitly to keep it animated.

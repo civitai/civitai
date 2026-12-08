@@ -798,6 +798,7 @@
           "Flux 3 Video",
           "Grok",
           "HappyHorse",
+          "HappyWan",
           "HiDream",
           "HiDream-O1",
           "Hunyuan 1",
@@ -903,7 +904,7 @@
           "baseModels",
           0
         ],
-        "message": "Invalid option: expected one of \"Anima\"|\"AuraFlow\"|\"Chroma\"|\"CogVideoX\"|\"Ernie\"|\"Flux.1 S\"|\"Flux.1 D\"|\"Flux.1 Krea\"|\"Flux.1 Kontext\"|\"Flux.2 D\"|\"Flux.2 Klein 9B\"|\"Flux.2 Klein 9B-base\"|\"Flux.2 Klein 4B\"|\"Flux.2 Klein 4B-base\"|\"Flux.3\"|\"Flux.3 Klein\"|\"Flux.3 Klein-base\"|\"MOSS Image\"|\"Fibo 2.0\"|\"Fibo 2.0 Turbo\"|\"Flux 3 Video\"|\"Grok\"|\"HappyHorse\"|\"HiDream\"|\"HiDream-O1\"|\"Hunyuan 1\"|\"Hunyuan Video\"|\"Ideogram 4.0\"|\"Ideogram 4.5\"|\"Ideogram 4.6\"|\"Boogu\"|\"Illustrious\"|\"Imagen4\"|\"Kolors\"|\"Krea 2\"|\"Krea 2 Turbo\"|\"Krea 3\"|\"LTXV\"|\"LTXV2\"|\"LTXV 2.3\"|\"LTXV 2.5\"|\"Lens\"|\"Lumina\"|\"MageFlow\"|\"MAI\"|\"Mochi\"|\"Nano Banana\"|\"NoobAI\"|\"ODOR\"|\"OpenAI\"|\"Upscaler\"|\"Other\"|\"PixArt a\"|\"PixArt E\"|\"Playground v2\"|\"Pony\"|\"Pony V7\"|\"Qwen\"|\"Qwen 2\"|\"Qwen 2.1\"|\"Qwen 3\"|\"Stable Cascade\"|\"SD 1.4\"|\"SD 1.5\"|\"SD 1.5 LCM\"|\"SD 1.5 Hyper\"|\"SD 2.0\"|\"SD 2.0 768\"|\"SD 2.1\"|\"SD 2.1 768\"|\"SD 2.1 Unclip\"|\"SD 3\"|\"SD 3.5\"|\"SD 3.5 Large\"|\"SD 3.5 Large Turbo\"|\"SD 3.5 Medium\"|\"SDXL 0.9\"|\"SDXL 1.0\"|\"SDXL 1.0 LCM\"|\"SDXL Lightning\"|\"SDXL Hyper\"|\"SDXL Turbo\"|\"SDXL Distilled\"|\"Reve\"|\"Muse Image\"|\"Seedream\"|\"SVD\"|\"SVD XT\"|\"Sora 2\"|\"Veo 3\"|\"Gemini Omni\"|\"Wan Video\"|\"Wan Video 1.3B t2v\"|\"Wan Video 14B t2v\"|\"Wan Video 14B i2v 480p\"|\"Wan Video 14B i2v 720p\"|\"Wan Video 2.2 TI2V-5B\"|\"Wan Video 2.2 I2V-A14B\"|\"Wan Video 2.2 T2V-A14B\"|\"Wan Video 2.5 T2V\"|\"Wan Video 2.5 I2V\"|\"Wan Image 2.7\"|\"Wan Video 2.7\"|\"Wan Video 3.0\"|\"ZImageTurbo\"|\"ZImageBase\"|\"Ming Image Design 0.1\"|\"Ming Image Design Layer 0.1\"|\"Vidu Q1\"|\"MiniMax H3\"|\"MiniMax H3 Image\"|\"Kling\"|\"Seedance\"|\"ACE Audio\"|\"MiniMax Music 3\"|\"YuE2\"|\"Sonilo\"|\"Seed Audio\"|\"PolyGen\"|\"Tripo\"|\"Hunyuan3D\"|\"Pixal3D\"|\"Trellis.2\""
+        "message": "Invalid option: expected one of \"Anima\"|\"AuraFlow\"|\"Chroma\"|\"CogVideoX\"|\"Ernie\"|\"Flux.1 S\"|\"Flux.1 D\"|\"Flux.1 Krea\"|\"Flux.1 Kontext\"|\"Flux.2 D\"|\"Flux.2 Klein 9B\"|\"Flux.2 Klein 9B-base\"|\"Flux.2 Klein 4B\"|\"Flux.2 Klein 4B-base\"|\"Flux.3\"|\"Flux.3 Klein\"|\"Flux.3 Klein-base\"|\"MOSS Image\"|\"Fibo 2.0\"|\"Fibo 2.0 Turbo\"|\"Flux 3 Video\"|\"Grok\"|\"HappyHorse\"|\"HappyWan\"|\"HiDream\"|\"HiDream-O1\"|\"Hunyuan 1\"|\"Hunyuan Video\"|\"Ideogram 4.0\"|\"Ideogram 4.5\"|\"Ideogram 4.6\"|\"Boogu\"|\"Illustrious\"|\"Imagen4\"|\"Kolors\"|\"Krea 2\"|\"Krea 2 Turbo\"|\"Krea 3\"|\"LTXV\"|\"LTXV2\"|\"LTXV 2.3\"|\"LTXV 2.5\"|\"Lens\"|\"Lumina\"|\"MageFlow\"|\"MAI\"|\"Mochi\"|\"Nano Banana\"|\"NoobAI\"|\"ODOR\"|\"OpenAI\"|\"Upscaler\"|\"Other\"|\"PixArt a\"|\"PixArt E\"|\"Playground v2\"|\"Pony\"|\"Pony V7\"|\"Qwen\"|\"Qwen 2\"|\"Qwen 2.1\"|\"Qwen 3\"|\"Stable Cascade\"|\"SD 1.4\"|\"SD 1.5\"|\"SD 1.5 LCM\"|\"SD 1.5 Hyper\"|\"SD 2.0\"|\"SD 2.0 768\"|\"SD 2.1\"|\"SD 2.1 768\"|\"SD 2.1 Unclip\"|\"SD 3\"|\"SD 3.5\"|\"SD 3.5 Large\"|\"SD 3.5 Large Turbo\"|\"SD 3.5 Medium\"|\"SDXL 0.9\"|\"SDXL 1.0\"|\"SDXL 1.0 LCM\"|\"SDXL Lightning\"|\"SDXL Hyper\"|\"SDXL Turbo\"|\"SDXL Distilled\"|\"Reve\"|\"Muse Image\"|\"Seedream\"|\"SVD\"|\"SVD XT\"|\"Sora 2\"|\"Veo 3\"|\"Gemini Omni\"|\"Wan Video\"|\"Wan Video 1.3B t2v\"|\"Wan Video 14B t2v\"|\"Wan Video 14B i2v 480p\"|\"Wan Video 14B i2v 720p\"|\"Wan Video 2.2 TI2V-5B\"|\"Wan Video 2.2 I2V-A14B\"|\"Wan Video 2.2 T2V-A14B\"|\"Wan Video 2.5 T2V\"|\"Wan Video 2.5 I2V\"|\"Wan Image 2.7\"|\"Wan Video 2.7\"|\"Wan Video 3.0\"|\"ZImageTurbo\"|\"ZImageBase\"|\"Ming Image Design 0.1\"|\"Ming Image Design Layer 0.1\"|\"Vidu Q1\"|\"MiniMax H3\"|\"MiniMax H3 Image\"|\"Kling\"|\"Seedance\"|\"ACE Audio\"|\"MiniMax Music 3\"|\"YuE2\"|\"Sonilo\"|\"Seed Audio\"|\"PolyGen\"|\"Tripo\"|\"Hunyuan3D\"|\"Pixal3D\"|\"Trellis.2\""
       }
     },
     "nan": {
@@ -1275,9 +1276,12 @@
       "paidAccess",
       "hidePaid",
       "onSale",
+      "priceMin",
+      "priceMax",
       "ids",
       "modelVersionIds",
       "supportsGeneration",
+      "downloadable",
       "fromPlatform",
       "followed",
       "newCreators",
@@ -1955,6 +1959,22 @@
         ],
         "message": "Invalid input"
       },
+      "priceMin": {
+        "expected": "number",
+        "code": "invalid_type",
+        "path": [
+          "priceMin"
+        ],
+        "message": "Invalid input: expected number, received array"
+      },
+      "priceMax": {
+        "expected": "number",
+        "code": "invalid_type",
+        "path": [
+          "priceMax"
+        ],
+        "message": "Invalid input: expected number, received array"
+      },
       "supportsGeneration": {
         "code": "invalid_union",
         "errors": [
@@ -1994,6 +2014,48 @@
         ],
         "path": [
           "supportsGeneration"
+        ],
+        "message": "Invalid input"
+      },
+      "downloadable": {
+        "code": "invalid_union",
+        "errors": [
+          [
+            {
+              "code": "invalid_union",
+              "errors": [
+                [
+                  {
+                    "expected": "boolean",
+                    "code": "invalid_type",
+                    "path": [],
+                    "message": "Invalid input: expected boolean, received array"
+                  }
+                ],
+                [
+                  {
+                    "expected": "string",
+                    "code": "invalid_type",
+                    "path": [],
+                    "message": "Invalid input: expected string, received array"
+                  }
+                ]
+              ],
+              "path": [],
+              "message": "Invalid input"
+            }
+          ],
+          [
+            {
+              "expected": "number",
+              "code": "invalid_type",
+              "path": [],
+              "message": "Invalid input: expected number, received array"
+            }
+          ]
+        ],
+        "path": [
+          "downloadable"
         ],
         "message": "Invalid input"
       },
@@ -3791,6 +3853,7 @@
       "cursor",
       "disableMinor",
       "disablePoi",
+      "downloadable",
       "earlyAccess",
       "excludedImageIds",
       "excludedModelIds",
@@ -3816,6 +3879,8 @@
       "period",
       "periodMode",
       "poiOnly",
+      "priceMax",
+      "priceMin",
       "publishedFrom",
       "publishedTo",
       "query",
@@ -3912,6 +3977,7 @@
         "Flux 3 Video",
         "Grok",
         "HappyHorse",
+        "HappyWan",
         "HiDream",
         "HiDream-O1",
         "Hunyuan 1",

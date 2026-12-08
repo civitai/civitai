@@ -48,6 +48,7 @@ vi.mock('~/components/BrowsingLevel/BrowsingLevelProvider', async (importOrigina
 }));
 // The feed's loaded items, as `ImagesInfinite` hands them to its cards.
 vi.mock('~/components/Image/Providers/ImagesProvider', () => ({
+  ImagesProvider: ({ children }: { children: ReactNode }) => children,
   useImagesContext: () => ({ getImages: () => feed.images }),
 }));
 vi.mock('~/components/Music/SongContextMenu', () => ({
@@ -251,6 +252,21 @@ describe('the Song Card', () => {
     // Song 3 has no answer: no count rather than a made-up 0.
     expect(page.getByLabelText(/plays$/).elements()).toHaveLength(2);
     expect(songPlays.requests).toEqual([[1, 2, 3]]);
+  });
+
+  test('counts every reaction, as post cards do', async () => {
+    const reacted = {
+      ...songs[0],
+      stats: {
+        likeCountAllTime: 3,
+        heartCountAllTime: 2,
+        laughCountAllTime: 1,
+        cryCountAllTime: 4,
+        commentCountAllTime: 1,
+      },
+    } as ImagesInfiniteModel;
+    await renderWithProviders(<SongCard data={reacted} height={360} />);
+    await expect.element(page.getByLabelText('10 reactions')).toHaveTextContent('10');
   });
 });
 

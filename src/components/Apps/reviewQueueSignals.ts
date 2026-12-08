@@ -15,7 +15,15 @@ import {
  * preview's maximum age (`reportedReviewPreviewState`, the same rule the review page reads).
  */
 
-export type PreviewChipState = 'none' | 'queued' | 'building' | 'live' | 'failed' | 'expired';
+export type PreviewChipState =
+  | 'none'
+  | 'queued'
+  | 'building'
+  | 'retrying'
+  | 'live'
+  | 'failed'
+  | 'build-failed'
+  | 'expired';
 
 /** Map a pending request's `preview-*` lifecycle value to the chip state. */
 export function previewChipState(
@@ -29,6 +37,10 @@ export function previewChipState(
       return 'live';
     case 'preview-failed':
       return 'failed';
+    case 'preview-retrying':
+      return 'retrying';
+    case 'preview-build-failed':
+      return 'build-failed';
     case 'preview-expired':
       return 'expired';
     default:
@@ -40,8 +52,10 @@ export const PREVIEW_CHIP_LABELS: Record<PreviewChipState, string> = {
   none: 'Preview: not started',
   queued: 'Preview: queued',
   building: 'Preview: building',
+  retrying: 'Preview: retrying build',
   live: 'Preview: live',
   failed: 'Preview: failed',
+  'build-failed': 'Preview: app build failed',
   expired: 'Preview: expired',
 };
 
@@ -49,8 +63,10 @@ export const PREVIEW_CHIP_COLORS: Record<PreviewChipState, string> = {
   none: 'gray',
   queued: 'gray',
   building: 'blue',
+  retrying: 'yellow',
   live: 'green',
   failed: 'red',
+  'build-failed': 'red',
   expired: 'orange',
 };
 

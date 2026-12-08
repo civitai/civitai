@@ -18,8 +18,24 @@ export const TREE_FARM_2026_PREVIEW_FROM = new Date('2026-11-30T00:00:00.000Z');
 
 /** Ornaments a tree holds before it fills and ships. */
 export const TREE_CAPACITY = 20;
-/** Trees on the line at once. Matches the migration's slot CHECK (0..2). */
+/** The most shipped trees one getShippedNumbers read labels: the list stops numbering past this. */
+export const TREE_FARM_SHIPPED_NUMBERS_MAX = 200;
+/**
+ * Trees on the line at once. Tunable without a deploy through the KeyValue row
+ * `TREE_LINE_SLOTS_KEY` (a whole number, 1..TREE_LINE_SLOTS_MAX); this is the fallback.
+ */
 export const TREE_LINE_SLOTS = 3;
+export const TREE_LINE_SLOTS_KEY = 'tree-farm:line-slots';
+/** The slot CHECK's ceiling (migration 20280109130000_event_tree_slot_ceiling): slots 0..11. */
+export const TREE_LINE_SLOTS_MAX = 12;
+/**
+ * An ornament's size as a fraction of the tree image's width: where a new hang starts, and the most
+ * it may be resized to. Tunable without a deploy through the KeyValue row
+ * `TREE_ORNAMENT_SCALE_KEY` (`{ "default": number, "max": number }`); these are the fallbacks.
+ */
+export const TREE_ORNAMENT_SCALE_KEY = 'tree-farm:ornament-scale';
+export type TreeOrnamentScale = { default: number; max: number };
+export const TREE_ORNAMENT_SCALE: TreeOrnamentScale = { default: 0.09, max: 0.15 };
 /** How long a full tree waits before it ships. */
 export const TREE_LOAD_IN_MS = 60_000;
 
@@ -31,3 +47,11 @@ export const TREE_FARM_2026_NEW_ACCOUNTS_ALLOWED = true;
 
 /** Ornaments with a note one player may hang per hour. Notes themselves are the `treeFarm2026Notes` flag. */
 export const ORNAMENT_NOTES_PER_HOUR = 10;
+
+/** Why a milestone's Claim is or is not offered to this viewer. */
+export type TreeFarmMilestoneReason =
+  | 'locked'
+  | 'claimed'
+  | 'closed'
+  | 'not-eligible'
+  | 'claimable';

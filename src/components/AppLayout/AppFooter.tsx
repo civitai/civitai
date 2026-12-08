@@ -3,6 +3,7 @@ import { useLocalStorage } from '@mantine/hooks';
 import { IconArrowUp } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useRef, useState } from 'react';
+import { FooterAd } from '~/components/Ads/AdhesiveAd';
 import { FloatingHelpMenu } from '~/components/Assistant/FloatingHelpMenu';
 import { ManageConsentFooterLink } from '~/components/Consent/ManageConsentFooterLink';
 import { PrivacyPreferencesFooterLink } from '~/components/Consent/PrivacyPreferencesFooterLink';
@@ -11,6 +12,7 @@ import { useScrollAreaRef } from '~/components/ScrollArea/ScrollAreaContext';
 import { ShellButton, ShellLink } from '~/components/AppLayout/ShellDs/ShellDs';
 import { ShellSocialLinks, SocialLinks } from '~/components/SocialLinks/SocialLinks';
 import { SupportMenu } from '~/components/Support/SupportMenu';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useDomainColor } from '~/hooks/useDomainColor';
 import { useBrowsingSettingsAddons } from '~/providers/BrowsingSettingsAddonsProvider';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -18,6 +20,8 @@ import type { ColorDomain } from '~/shared/constants/domain.constants';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { trpc } from '~/utils/trpc';
 import classes from './AppFooter.module.scss';
+
+const SITE_STATUS_REFETCH_MS = 3 * 60 * 1000;
 
 const footerLinks: (React.ComponentProps<typeof Button<typeof Link>> & {
   domains?: ColorDomain[];
@@ -34,11 +38,6 @@ const footerLinks: (React.ComponentProps<typeof Button<typeof Link>> & {
     key: 'privacy',
     href: '/content/privacy',
     children: 'Privacy',
-  },
-  {
-    key: 'take-it-down',
-    href: '/content/take-it-down',
-    children: 'Remove Intimate Images',
   },
   {
     key: 'safety',
@@ -65,6 +64,7 @@ const footerLinks: (React.ComponentProps<typeof Button<typeof Link>> & {
     target: '_blank',
     rel: 'nofollow noreferrer',
     children: 'Status',
+    indicator: true,
   },
   {
     key: 'issues',
@@ -100,6 +100,7 @@ const footerLinks: (React.ComponentProps<typeof Button<typeof Link>> & {
 ];
 
 export function AppFooter() {
+  const currentUser = useCurrentUser();
   const features = useFeatureFlags();
   const ds = !!features.shellDesignSystemMarkup;
   const domain = useDomainColor();
@@ -123,6 +124,14 @@ export function AppFooter() {
     staleTime: 1000 * 60,
   });
   const showBugDot = !!latestBugUpdate && latestBugUpdate > lastSeenBug;
+  // Signed-in requests bypass the edge cache, so signed-in tabs fetch on mount and then follow
+  // pushes from `useSiteStatusSignal`, refetching on a signals reconnect (SignalsProvider).
+  // Only signed-out tabs poll.
+  const { data: siteStatus } = trpc.system.getSiteStatus.useQuery(undefined, {
+    refetchInterval: currentUser ? false : SITE_STATUS_REFETCH_MS,
+    staleTime: SITE_STATUS_REFETCH_MS,
+  });
+  const statusDot = siteStatus?.dot ?? null;
 
   return (
     <footer
@@ -148,18 +157,14 @@ export function AppFooter() {
       // Lets bars outside this tree follow the slide-out: globals.css turns it
       // into `--app-footer-offset`.
       data-hidden={!showFooter || undefined}
-      // The hide transform has to travel the bar's REAL height, which is now
-      // `--footer-height` plus whatever inset the bar pays. Using
-      // `--footer-height` alone leaves the "hidden" footer peeking by up to 34px.
-      style={
-        !showFooter
-          ? {
-              transform:
-                'translateY(calc(var(--footer-height) + var(--safe-area-inset-bottom-unpaid)))',
-            }
-          : undefined
-      }
+      // The hide transform travels this box's own height: the bar (with the inset
+      // it pays) plus the desktop `FooterAd` above it. A bar-height offset leaves
+      // the ad on screen.
+      style={!showFooter ? { transform: 'translateY(100%)' } : undefined}
     >
+      {/* Before the cluster: DOM order paints the cluster over the ad and the bar over the
+          cluster (which hides Scroll-to-top behind the bar while the footer shows). */}
+      <FooterAd />
       {/* Absolute inside the sticky `<footer>`, so this offset is measured from
           the footer's PADDING box — i.e. from the bottom of the strip the bar
           now pays, not from the bottom of the bar. It has to grow by the same
@@ -169,7 +174,16 @@ export function AppFooter() {
           is ~47px, so an 8px offset puts the Assistant button's tap target
           inside the cutout strip. Both the base and the `no-scroll` variant
           are offsets from the same edge, so both pay. */}
-      <div className="absolute bottom-[calc(var(--footer-height)+var(--safe-area-inset-bottom-unpaid))] right-[calc(0.5rem+var(--safe-area-inset-right))] group-[.no-scroll]:right-[calc(1rem+var(--safe-area-inset-right))]">
+      <div
+        className={clsx(
+          'absolute right-[calc(0.5rem+var(--safe-area-inset-right))] group-[.no-scroll]:right-[calc(1rem+var(--safe-area-inset-right))]',
+          // Hidden, the footer slides by its full height (ad included), so the cluster
+          // rides its top edge to stay at the viewport bottom.
+          showFooter
+            ? 'bottom-[calc(var(--footer-height)+var(--safe-area-inset-bottom-unpaid))]'
+            : 'bottom-full'
+        )}
+      >
         <div className="relative mb-2  flex gap-2 group-[.no-scroll]:mb-3">
           {ds ? (
             <ShellButton
@@ -241,7 +255,9 @@ export function AppFooter() {
                 !(browsingSettingsAddons.settings.excludedFooterLinks ?? []).includes(item.key)
             )
             .map(({ features, key, indicator, ...props }, i) => {
-              const showIndicator = indicator && (key === 'issues' ? showBugDot : true);
+              const showIndicator =
+                indicator &&
+                (key === 'issues' ? showBugDot : key === 'status' ? !!statusDot : true);
               const className = clsx('px-2.5 @max-sm:px-1', {
                 'pr-3.5': showIndicator,
               });
@@ -280,7 +296,7 @@ export function AppFooter() {
                     size={6}
                     offset={7}
                     processing
-                    color="yellow"
+                    color={key === 'status' && statusDot === 'red' ? 'red' : 'yellow'}
                     classNames={{ indicator: classes.finitePulse }}
                   >
                     {button}

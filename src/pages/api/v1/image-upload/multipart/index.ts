@@ -12,8 +12,9 @@ import {
 } from '~/server/services/image-url-ownership';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { logUploadContentType } from '~/server/utils/upload-content-type';
+import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
 
-export default async function imageUploadMultipart(req: NextApiRequest, res: NextApiResponse) {
+async function imageUploadMultipart(req: NextApiRequest, res: NextApiResponse) {
   // 5xx attribution: bypasses the endpoint wrappers, so its 500s were
   // counter-blind. Listener-only (res.once('finish')); no behavior change.
   instrumentApiResponse(req, res);
@@ -61,3 +62,5 @@ export default async function imageUploadMultipart(req: NextApiRequest, res: Nex
     return res.status(500).json({ error: e.message });
   }
 }
+
+export default withPreviewApiGate(imageUploadMultipart);

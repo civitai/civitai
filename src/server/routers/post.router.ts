@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { credentialViews, isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
 import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { dbWrite } from '~/server/db/client';
@@ -24,7 +25,6 @@ import {
   updatePostImageHandler,
 } from './../controllers/post.controller';
 import { applyUserPreferences, rateLimit } from './../middleware.trpc';
-import { CacheTTL } from '~/server/common/constants';
 import { getByIdSchema } from './../schema/base.schema';
 import {
   addPostTagSchema,
@@ -82,7 +82,6 @@ import { guardedProcedure, isFlagProtected, publicProcedure, verifiedProcedure }
 import { enqueueJobs } from '~/server/services/job-queue.service';
 import { EntityType, JobQueueType } from '~/shared/utils/prisma/enums';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
-import { STORYLINE_SUBMIT_RATE_LIMIT } from '~/shared/utils/storyline-placement';
 import type { PostUpdateInput } from '~/server/schema/post.schema';
 
 const isOwnerOrModerator = middleware(async ({ ctx, next, input = {} }) => {
@@ -178,13 +177,8 @@ export const postRouter = router({
     // carries `expectedPrice`: without it the price check refuses the submission.
     .use(
       rateLimit(
-        {
-          limit: STORYLINE_SUBMIT_RATE_LIMIT.limit,
-          period: STORYLINE_SUBMIT_RATE_LIMIT.period,
-          errorMessage: STORYLINE_SUBMIT_RATE_LIMIT.errorMessage,
-        },
-        (input: PostUpdateInput) => input.expectedPrice !== undefined,
-        { sharedKey: STORYLINE_SUBMIT_RATE_LIMIT.rateLimitKey }
+        usageLimits('storylines.continuations'),
+        (input: PostUpdateInput) => input.expectedPrice !== undefined
       )
     )
     .mutation(updatePostHandler),
@@ -309,7 +303,7 @@ export const postRouter = router({
   reschedule: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(plannerRescheduleSchema)
-    .use(rateLimit({ limit: 60, period: CacheTTL.md }, undefined, { sharedKey: 'post:planner' }))
+    .use(rateLimit(usageLimits('posts.planner')))
     .use(isFlagProtected('postPlanner'))
     .mutation(({ ctx, input }) =>
       reschedulePlannerPost({
@@ -322,7 +316,7 @@ export const postRouter = router({
   publishNow: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(plannerPublishNowSchema)
-    .use(rateLimit({ limit: 60, period: CacheTTL.md }, undefined, { sharedKey: 'post:planner' }))
+    .use(rateLimit(usageLimits('posts.planner')))
     .use(isFlagProtected('postPlanner'))
     .mutation(({ ctx, input }) =>
       reschedulePlannerPost({
@@ -335,13 +329,13 @@ export const postRouter = router({
   unschedule: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(plannerUnscheduleSchema)
-    .use(rateLimit({ limit: 60, period: CacheTTL.md }, undefined, { sharedKey: 'post:planner' }))
+    .use(rateLimit(usageLimits('posts.planner')))
     .use(isFlagProtected('postPlanner'))
     .mutation(({ ctx, input }) => unschedulePlannerPosts({ ...input, user: ctx.user })),
   shiftSchedule: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(plannerShiftSchema)
-    .use(rateLimit({ limit: 60, period: CacheTTL.md }, undefined, { sharedKey: 'post:planner' }))
+    .use(rateLimit(usageLimits('posts.planner')))
     .use(isFlagProtected('postPlanner'))
     .mutation(({ ctx, input }) => shiftPlannerPosts({ ...input, user: ctx.user })),
   validateBatchSchedule: protectedProcedure
@@ -354,7 +348,7 @@ export const postRouter = router({
     .meta({ blockApiKeys: true })
     .input(checkBatchDraftKeysSchema)
     .use(isFlagProtected('batchPostScheduling'))
-    .use(rateLimit({ limit: 60, period: CacheTTL.hour }))
+    .use(rateLimit(usageLimits('posts.batch-draft-checks')))
     .mutation(async ({ ctx, input }) => ({
       reupload: await clientKeysToReupload({ keys: input.keys, userId: ctx.user.id }),
     })),
@@ -362,7 +356,7 @@ export const postRouter = router({
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(scheduleBatchSchema)
     .use(isFlagProtected('batchPostScheduling'))
-    .use(rateLimit({ limit: 30, period: CacheTTL.hour }))
+    .use(rateLimit(usageLimits('posts.batch-schedules')))
     .mutation(({ ctx, input }) => scheduleBatch({ input, ctx })),
   enqueueNsfwLevelUpdate: moderatorProcedure.input(getByIdSchema).mutation(({ input }) =>
     enqueueJobs([
