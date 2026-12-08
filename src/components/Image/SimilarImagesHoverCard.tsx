@@ -6,7 +6,11 @@ import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLe
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { HoverCard } from '~/components/MantineOverlays';
-import { useHoverCapable } from '~/components/UserAvatar/UserHoverCard';
+import { HOVER_CARD_Z_INDEX, useHoverCapable } from '~/components/UserAvatar/UserHoverCard';
+import { useDomainColor } from '~/hooks/useDomainColor';
+import { useFiltersContext } from '~/providers/FiltersProvider';
+import { publicBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import { Flags } from '~/shared/utils/flags';
 import { trpc } from '~/utils/trpc';
 
 export const PREVIEW_OPEN_DELAY_MS = 650;
@@ -31,6 +35,7 @@ export function SimilarImagesHoverCard({
       withinPortal
       withArrow
       withRoles={false}
+      zIndex={HOVER_CARD_Z_INDEX}
       onOpen={() => setOpened(true)}
       onClose={() => setOpened(false)}
     >
@@ -43,7 +48,14 @@ export function SimilarImagesHoverCard({
 }
 
 export function SimilarImagesPreview({ imageId }: { imageId: number }) {
-  const browsingLevel = useBrowsingLevelDebounced();
+  const rawBrowsingLevel = useBrowsingLevelDebounced();
+  const domainColor = useDomainColor();
+  const includePG13 = useFiltersContext((state) => state.images.includePG13);
+  // Same green-domain PG cap as the images feed that "More like this" opens.
+  const browsingLevel =
+    domainColor === 'green' && !includePG13
+      ? Flags.intersection(rawBrowsingLevel, publicBrowsingLevelsFlag)
+      : rawBrowsingLevel;
   const { data, isPending, isError, refetch } = trpc.semanticImageSearch.search.useQuery(
     {
       imageId,

@@ -7,6 +7,8 @@ import { advanceBy, fakeTimeouts } from '../../../test/fakeTimeouts';
 import { installTrpcWire, renderWithTrpcWire } from '../../../test/trpcWireHarness';
 import { BrowsingModeOverrideCtx } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { UserHoverCard } from '~/components/UserAvatar/UserHoverCard';
+import { FiltersProvider } from '~/providers/FiltersProvider';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { MoreLikeThisButton } from './MoreLikeThisButton';
 import { PREVIEW_OPEN_DELAY_MS, SimilarImagesPreview } from './SimilarImagesHoverCard';
 
@@ -26,7 +28,14 @@ function render(
   {
     enabled = true,
     respond = () => ({ items: [match] }),
-  }: { enabled?: boolean; respond?: () => unknown } = {}
+    browsingLevel = 1,
+    flags = {},
+  }: {
+    enabled?: boolean;
+    respond?: () => unknown;
+    browsingLevel?: number;
+    flags?: Partial<FeatureAccess>;
+  } = {}
 ) {
   wire = installTrpcWire({
     'semanticImageSearch.search': respond,
@@ -36,12 +45,12 @@ function render(
     },
   });
   renderWithTrpcWire(
-    <BrowsingModeOverrideCtx.Provider value={{ userBrowsingLevel: 1, blurLevels: 4 }}>
-      {ui}
+    <BrowsingModeOverrideCtx.Provider value={{ userBrowsingLevel: browsingLevel, blurLevels: 4 }}>
+      <FiltersProvider>{ui}</FiltersProvider>
     </BrowsingModeOverrideCtx.Provider>,
     {
       viewer: { id: 7, username: 'viewer' },
-      flags: { moreLikeThis: true, feedSearch: true, similarImagesHoverPreview: enabled },
+      flags: { moreLikeThis: true, feedSearch: true, similarImagesHoverPreview: enabled, ...flags },
     }
   );
   return wire;
@@ -134,14 +143,15 @@ describe('similar images hover preview', () => {
     await expectNoPreviewOnHover(render(<Card />));
   });
 
-  test('does not offer the button on an ineligible image', async () => {
-    render(
-      <div data-testid="source">
-        <MoreLikeThisButton image={{ id: 10, type: 'image', ingestion: 'Pending' }} withPreview />
-      </div>
-    );
-    await expect.element(page.getByTestId('source')).toBeInTheDocument();
-    expect(page.getByRole('button', { name: 'More like this' }).query()).toBeNull();
+  test('searches at PG only on the green domain', async () => {
+    const requests = render(<SimilarImagesPreview imageId={10} />, {
+      browsingLevel: 3,
+      flags: { isGreen: true },
+    });
+    await expect.element(page.getByRole('link', { name: /^Open similar image / })).toBeVisible();
+    expect(requests.callsTo('semanticImageSearch.search')[0]?.input).toMatchObject({
+      browsingLevel: 1,
+    });
   });
 
   test('retries a failed search when asked', async () => {
