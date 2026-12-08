@@ -1,6 +1,6 @@
 import { act, useState } from 'react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { renderWithProviders } from '../../../test/component-setup';
 import type * as InstantSearch from 'react-instantsearch';
 
@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
 // Mirrors instantsearch: a non-empty searchForItems replaces items with the facet result.
 vi.mock('react-instantsearch', async (importOriginal) => ({
   ...(await importOriginal<typeof InstantSearch>()),
-  // The selection lives in the refinement state, which `refine` toggles.
+  // The selection comes from the refinement state; set `mocks.refined` to preselect values.
   useCurrentRefinements: () => ({
     items: mocks.refined.length
       ? [{ refinements: mocks.refined.map((value) => ({ value, label: value })) }]
@@ -101,9 +101,12 @@ describe('SearchableMultiSelectRefinementList', () => {
       expect(mocks.refine).toHaveBeenCalledWith('quietuser');
     });
 
-    test('a failed lookup still offers the facet values', async () => {
-      mocks.loaded = toItems(['alexds9']);
-      const lookupItems = vi.fn().mockRejectedValue(new Error('down'));
+    test('a failed lookup drops the earlier lookup hits and keeps the facet values', async () => {
+      mocks.loaded = toItems(['alexa_facet']);
+      const lookupItems = vi
+        .fn()
+        .mockResolvedValueOnce(['alexander'])
+        .mockRejectedValueOnce(new Error('down'));
       renderWithProviders(
         <SearchableMultiSelectRefinementList
           title="Users"
@@ -112,9 +115,24 @@ describe('SearchableMultiSelectRefinementList', () => {
           lookupItems={lookupItems}
         />
       );
-      await page.getByPlaceholder('Search Users').fill('alex');
-      await vi.waitFor(() => expect(lookupItems).toHaveBeenCalledWith('alex'));
-      await expect.element(page.getByRole('option', { name: 'alexds9' })).toBeInTheDocument();
+      const input = page.getByPlaceholder('Search Users');
+      await input.fill('alex');
+      await expect.element(page.getByRole('option', { name: 'alexander' })).toBeInTheDocument();
+      await input.fill('alexa');
+      await vi.waitFor(() => expect(lookupItems).toHaveBeenCalledWith('alexa'));
+      await expect.element(page.getByRole('option', { name: 'alexa_facet' })).toBeInTheDocument();
+      await expect.element(page.getByRole('option', { name: 'alexander' })).not.toBeInTheDocument();
+    });
+
+    test('removing a selected user refines on that value', async () => {
+      mocks.loaded = [];
+      mocks.refined = ['quietuser'];
+      renderWithProviders(
+        <SearchableMultiSelectRefinementList title="Users" attribute="user.username" searchable />
+      );
+      await page.getByPlaceholder('Search Users').click();
+      await userEvent.keyboard('{Backspace}');
+      expect(mocks.refine).toHaveBeenCalledWith('quietuser');
     });
   });
 
