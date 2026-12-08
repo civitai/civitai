@@ -4,11 +4,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import { useMemo, useState } from 'react';
 import { RoutedDialogLink } from '~/components/Dialog/RoutedDialogLink';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
-import {
-  FeedSongPlayButton,
-  SongListProviders,
-  useFeedSongCover,
-} from '~/components/Music/FeedSongList';
+import { FeedSongPlayButton, SongListProviders } from '~/components/Music/FeedSongList';
 import { SongCard } from '~/components/Music/SongCard';
 import { useSongList } from '~/components/Music/useSongList';
 import {
@@ -17,7 +13,8 @@ import {
   UNTITLED_SONG,
 } from '~/components/Music/song-card.constants';
 import { songTextBright } from '~/components/Music/song-styles';
-import { SongArt, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
+import { SongCardArt } from '~/components/Cards/SongCardArt';
+import { songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -208,7 +205,6 @@ function RisingTile({
 }) {
   const track = songTrack(song);
   const title = track.title || UNTITLED_SONG;
-  const cover = useFeedSongCover(song.id);
   const playing = useMusicPlayerStore((s) => s.current?.id === song.id && s.playing);
   return (
     <div
@@ -224,8 +220,9 @@ function RisingTile({
         className="absolute inset-0"
         aria-label={`Open ${title}`}
       >
-        <SongArt
-          url={cover?.url}
+        <SongCardArt
+          songId={song.id}
+          showCover
           width={large ? 440 : 380}
           iconSize={large ? 64 : 32}
           className="size-full"
