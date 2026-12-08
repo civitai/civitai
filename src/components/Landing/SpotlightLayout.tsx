@@ -14,14 +14,13 @@ const gridColumns = (count: number) =>
   GRID_COLUMNS[Math.min(Math.ceil((count - 1) / 2), GRID_COLUMNS.length - 1)];
 
 /**
- * A landing page's Featured hero. With `strip`, one hero tile plus a thumbnail strip at every width
- * (/music, whose Rising section below is already a big tile and six). Otherwise, at `md` and up: the first item as a big tile beside the rest, two
+ * A landing page's Featured hero. At `md` and up: the first item as a big tile beside the rest, two
  * per column (a 3x2 grid at 7), with only as many columns as they fill; with an odd count the first
  * small tile is as tall as the hero. Below `md`: one hero tile plus a thumbnail strip of every
  * item, auto-advancing until touched.
  *
  * Each render prop returns an element (not hook calls): `hero` for the big tile, `tile` for a grid
- * tile (unused with `strip`), `thumb` for a strip thumbnail's content, `preload` for the next hero's cover.
+ * tile, `thumb` for a strip thumbnail's content, `preload` for the next hero's cover.
  */
 export function SpotlightLayout<T extends SpotlightLayoutItem>({
   items,
@@ -29,17 +28,14 @@ export function SpotlightLayout<T extends SpotlightLayoutItem>({
   tile: renderTile,
   thumb: renderThumb,
   preload: renderPreload,
-  strip = false,
 }: {
   items: T[];
   hero: (item: T) => ReactNode;
-  tile?: (item: T) => ReactNode;
+  tile: (item: T) => ReactNode;
   thumb: (item: T) => ReactNode;
   preload: (item: T) => ReactNode;
-  strip?: boolean;
 }) {
-  const isMobile = useIsMobile({ type: 'media', breakpoint: 'md' });
-  const isCompact = strip || isMobile;
+  const isCompact = useIsMobile({ type: 'media', breakpoint: 'md' });
   const reducedMotion = useReducedMotion();
   const [selected, setSelected] = useState(0);
   const [paused, setPaused] = useState(false);
@@ -63,26 +59,18 @@ export function SpotlightLayout<T extends SpotlightLayoutItem>({
   const next = isCompact && items.length > 1 ? items[(heroIndex + 1) % items.length] : null;
 
   return (
-    <section
-      aria-label="Featured"
-      className={clsx('flex flex-col', strip ? 'gap-2.5 md:gap-4' : 'gap-5 max-md:gap-2.5')}
-    >
+    <section aria-label="Featured" className="flex flex-col gap-5 max-md:gap-2.5">
       <div
         className={clsx(
-          'grid',
-          strip
-            ? 'grid-cols-1'
-            : [
-                'gap-5 max-md:grid-cols-1',
-                gridColumns(items.length),
-                // A lone item would otherwise stretch to a page-wide square.
-                items.length === 1 && 'md:max-w-[440px]',
-              ]
+          'grid gap-5 max-md:grid-cols-1',
+          gridColumns(items.length),
+          // A lone item would otherwise stretch to a page-wide square.
+          items.length === 1 && 'md:max-w-[440px]'
         )}
       >
         <div
           data-testid="spotlight-hero"
-          className={clsx(!strip && 'col-span-2 row-span-2 max-md:col-span-1')}
+          className="col-span-2 row-span-2 max-md:col-span-1"
           onPointerEnter={pause}
           onTouchStart={pause}
           onFocusCapture={pause}
@@ -90,7 +78,6 @@ export function SpotlightLayout<T extends SpotlightLayoutItem>({
           {renderHero(hero)}
         </div>
         {!isCompact &&
-          renderTile &&
           items.slice(1).map((item, index, rest) => (
             <div
               key={item.id}
@@ -110,12 +97,7 @@ export function SpotlightLayout<T extends SpotlightLayoutItem>({
         </div>
       )}
       {items.length > 1 && (
-        <div
-          className={clsx(
-            'flex gap-2 overflow-x-auto scrollbar-none',
-            strip ? 'md:gap-3' : 'md:hidden'
-          )}
-        >
+        <div className="flex gap-2 overflow-x-auto scrollbar-none md:hidden">
           {items.map((item, index) => {
             const isSelected = index === heroIndex;
             return (
@@ -130,7 +112,6 @@ export function SpotlightLayout<T extends SpotlightLayoutItem>({
                 }}
                 className={clsx(
                   'relative size-11 shrink-0 overflow-hidden rounded-lg border-2 border-solid p-0 transition-opacity',
-                  strip && 'md:size-[72px] md:rounded-[10px]',
                   isSelected ? 'border-blue-6' : 'border-transparent opacity-60 hover:opacity-100'
                 )}
               >

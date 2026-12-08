@@ -1,4 +1,4 @@
-import { IconSparkles, IconUserCircle } from '@tabler/icons-react';
+import clsx from 'clsx';
 import { useMemo } from 'react';
 import { RoutedDialogLink } from '~/components/Dialog/RoutedDialogLink';
 import { SpotlightLayout } from '~/components/Landing/SpotlightLayout';
@@ -10,9 +10,9 @@ import {
 import { useSongsInOrder } from '~/components/Music/MusicLandingSections';
 import { SongArt, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
 import { NextLink } from '~/components/NextLink/NextLink';
-import { useIsMobile } from '~/hooks/useIsMobile';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
+import { useMusicPlayerStore } from '~/store/music-player.store';
 import { trpc } from '~/utils/trpc';
 
 const FEATURED = 'Featured';
@@ -25,7 +25,7 @@ type SongSpotlightTile = {
 };
 
 /**
- * The /music Featured hero: the moderators' picks, one at a time over a thumbnail strip. The songs are read
+ * The /music Featured hero: the moderators' picks, laid out as the /models hero. The songs are read
  * through the image feed, so the viewer's own visibility and hidden preferences drop a pick.
  */
 export function MusicSpotlight() {
@@ -54,8 +54,8 @@ export function MusicSpotlight() {
     <SongListProviders name={FEATURED} songs={songs}>
       <SpotlightLayout
         items={tiles}
-        strip
-        hero={(tile) => <SongTile tile={tile} />}
+        hero={(tile) => <SongTile tile={tile} large />}
+        tile={(tile) => <SongTile tile={tile} />}
         thumb={(tile) => <TileCover songId={tile.id} width={96} iconSize={16} />}
         preload={(tile) => <TileCover songId={tile.id} width={700} iconSize={64} />}
       />
@@ -78,39 +78,54 @@ function TileCover({
   );
 }
 
-/** The hero tile (designs/civitai-audio.pen `e3AQc0`, phone `xdo7O`): wide from `md`, square below. */
-function SongTile({ tile }: { tile: SongSpotlightTile }) {
+function SongTile({ tile, large = false }: { tile: SongSpotlightTile; large?: boolean }) {
   const { song, title, hook } = tile;
-  const isMobile = useIsMobile({ type: 'media', breakpoint: 'md' });
+  const playing = useMusicPlayerStore((s) => s.current?.id === song.id && s.playing);
+  const Title = large ? 'h3' : 'span';
   return (
-    <div className="group relative aspect-square overflow-hidden rounded-2xl md:aspect-[1360/560] md:rounded-[20px]">
+    <div className="group relative aspect-square overflow-hidden rounded-2xl">
       <RoutedDialogLink
         name="imageDetail"
         state={{ imageId: song.id }}
         className="absolute inset-0"
         aria-label={`Open ${title}`}
       >
-        <TileCover songId={song.id} width={isMobile ? 700 : 1400} iconSize={64} />
+        <TileCover songId={song.id} width={large ? 700 : 450} iconSize={large ? 64 : 32} />
       </RoutedDialogLink>
-      <span className="pointer-events-none absolute left-3.5 top-3.5 flex items-center gap-1 rounded-full bg-black/65 px-3 py-1.5 text-xs font-medium text-white md:left-5 md:top-5">
-        <IconSparkles size={14} />
-        {FEATURED}
-      </span>
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-2 bg-gradient-to-b from-transparent to-black/90 px-4 pb-4 pt-14 md:px-8 md:pb-8 md:pt-24">
-        <h3 className="line-clamp-2 text-[26px] font-extrabold leading-[1.1] text-white md:text-4xl">
+      <div
+        className={clsx(
+          'pointer-events-none absolute inset-x-0 bottom-0 flex flex-col bg-gradient-to-b from-transparent',
+          large
+            ? 'gap-2.5 to-black/90 px-6 pb-6 pt-24 max-md:gap-2 max-md:px-4 max-md:pb-4 max-md:pt-14'
+            : 'gap-1 to-black/85 px-3.5 pb-3.5 pt-10'
+        )}
+      >
+        <Title
+          className={clsx(
+            'line-clamp-2 font-bold text-white',
+            large
+              ? 'text-4xl font-extrabold leading-[1.1] max-md:text-[26px]'
+              : 'text-[17px] leading-[1.2]'
+          )}
+        >
           {title}
-        </h3>
+        </Title>
         {hook && (
-          <span className="line-clamp-1 text-sm leading-[1.4] text-white/85 md:line-clamp-2 md:max-w-[640px] md:text-base md:leading-[1.45]">
+          <span
+            className={clsx(
+              large
+                ? 'line-clamp-3 text-base leading-[1.45] text-white/85 max-md:line-clamp-1 max-md:text-sm max-md:leading-[1.4]'
+                : 'line-clamp-2 text-[13px] leading-[1.35] text-white/75'
+            )}
+          >
             {hook}
           </span>
         )}
-        {song.user.username && (
+        {large && song.user.username && (
           <NextLink
             href={songCreatorHref(song.user.username)}
-            className="pointer-events-auto flex w-fit items-center gap-1.5 truncate text-[13px] font-semibold text-white/85 hover:underline md:text-sm"
+            className="pointer-events-auto w-fit truncate text-sm text-white/85 hover:underline"
           >
-            <IconUserCircle size={14} />
             {song.user.username}
           </NextLink>
         )}
@@ -118,10 +133,13 @@ function SongTile({ tile }: { tile: SongSpotlightTile }) {
       <FeedSongPlayButton
         song={song}
         title={title}
-        size={isMobile ? 56 : 72}
-        iconSize={isMobile ? 22 : 28}
+        size={large ? 64 : 56}
+        iconSize={large ? 26 : 22}
         variant="disc"
-        className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 hover:scale-105"
+        className={clsx(
+          'absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 hover:scale-105 focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100',
+          playing || large ? 'opacity-100' : 'opacity-0'
+        )}
       />
     </div>
   );
