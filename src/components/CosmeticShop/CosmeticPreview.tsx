@@ -15,6 +15,7 @@ import type {
   StickerCosmetic,
 } from '~/server/selectors/cosmetic.selector';
 import { CosmeticType } from '~/shared/utils/prisma/enums';
+import { isOrnamentData } from '~/shared/utils/ornament';
 import type { CosmeticGetById } from '~/types/router';
 import { trpc } from '~/utils/trpc';
 
@@ -172,7 +173,7 @@ export const CosmeticPreview = ({
               />
             ))}
           </Group>
-          {stickerData.slug && (
+          {stickerData.slug && !isOrnamentData(stickerData) && (
             <Text size="sm" c="dimmed">
               Type <b>:{stickerData.slug}:</b> to use it
             </Text>
