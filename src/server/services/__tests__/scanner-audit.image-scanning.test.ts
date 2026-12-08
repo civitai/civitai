@@ -165,11 +165,11 @@ describe('the minor decision row', () => {
       );
     const withExplicit = (
       explicit: MinorExplicitHit,
-      { state = 'ran', minorFrame = false, tagMinor = false } = {}
+      { state = 'ran', minorFrame = false, tagMinor = false, on = false, ruled = false } = {}
     ) => {
       const tagRule = { minor: tagMinor, review: false };
       const decided = decideMinor({
-        on: false,
+        on,
         ageFrames: [
           { state, skipReason: null, minor: minorFrame, child: false, personCount: 1 },
         ] as AgeVerdict[],
@@ -177,7 +177,7 @@ describe('the minor decision row', () => {
         tagRule,
         checkedLevel: 4,
         isVideo: false,
-        standingClearRuling: false,
+        standingClearRuling: ruled,
       });
       return { record: decided.record, tagRuleMinor: tagRule.minor, explicit };
     };
@@ -188,7 +188,12 @@ describe('the minor decision row', () => {
       [
         'stored, new ids, alone',
         withExplicit({ stored: true, prompt: false, newOnly: true }),
-        { label: 'md_x1', labelValue: 'md_e1', score: 1 },
+        { label: 'md_x1', labelValue: 'md_e1', score: 1, triggered: 0 },
+      ],
+      [
+        'new ids under a standing ruling, with no other minor tag',
+        withExplicit({ stored: true, prompt: false, newOnly: true }, { on: true, ruled: true }),
+        { label: 'md_x1', labelValue: 'md_e1', score: 0, triggered: 0 },
       ],
       [
         'prompt, with an existing id',

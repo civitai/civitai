@@ -555,7 +555,8 @@ export function minorDecisionAuditRows(
   imageId: number
 ): LabelRowSeed[] {
   try {
-    if (!decision || !(decision.record.minor || decision.tagRuleMinor)) return [];
+    if (!decision || !(decision.record.minor || decision.tagRuleMinor || decision.explicit))
+      return [];
     const { record, explicit } = decision;
     const triggered = decision.tagRuleMinor ? 1 : 0;
     const rows: LabelRowSeed[] = [
@@ -582,6 +583,7 @@ export function minorDecisionAuditRows(
         // 1 when these tags alone would mark the image with the flag on.
         score:
           explicit.newOnly &&
+          record.minor &&
           record.source === MINOR_DECISION_SOURCE.explicitTag &&
           !record.tagFallback
             ? 1

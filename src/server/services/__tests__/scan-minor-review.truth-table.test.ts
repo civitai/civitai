@@ -374,9 +374,10 @@ describe('below R, a minor tag routes to review on the tagger signal list', () =
   });
 });
 
-// Golden: the scan's minor outputs with the age-verdict flag off, recorded from the code before the
-// verdict reached the audit. Off must stay byte for byte today's behaviour,
-// whatever verdict the scan carries.
+// Golden (PR #12002): the scan's minor outputs with the age-verdict flag off, recorded from the code
+// before the verdict reached the audit. Off must stay byte for byte today's behaviour, whatever
+// verdict the scan carries. To change the off path on purpose, write `results` over the fixture
+// once and say why in the PR; never hand-edit it.
 describe('with the age-verdict flag off, the scan decides as before', () => {
   const GOLDEN = path.join(__dirname, '__fixtures__', 'scan-minor-decision.golden.json');
   const SIGNAL = 'listed signal';
@@ -564,6 +565,21 @@ describe('with the age-verdict flag on, the age classifier decides', () => {
     expect(
       await decide({ tags: [{ ...EXPLICIT_ONLY, nsfwLevel: R }], ageFrames: [ageFrame('ran')] })
     ).toMatchObject({ explicit: { stored: true, prompt: false, newOnly: true } });
+    expect(
+      await decide({
+        tags: [{ name: 'oppai loli', id: 163790, nsfwLevel: R }],
+        ageFrames: [ageFrame('ran')],
+      })
+    ).toMatchObject({ explicit: { stored: true, prompt: false, newOnly: false } });
+    expect(
+      await decide({
+        tags: [
+          { ...EXPLICIT_ONLY, nsfwLevel: R },
+          { name: 'oppai loli', id: 163790, nsfwLevel: R },
+        ],
+        ageFrames: [ageFrame('ran')],
+      })
+    ).toMatchObject({ explicit: { newOnly: false } });
     expect(
       (await decide({ tags: [{ name: MINOR_TAG, nsfwLevel: R }], ageFrames: [ageFrame('ran')] }))
         .explicit
