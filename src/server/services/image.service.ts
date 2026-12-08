@@ -47,7 +47,7 @@ import {
 import { ingestionResolveRefusal } from '@civitai/shared/image-ingestion';
 import { mirrorBlockedHashesSql, NEWEST_BLOCKLIST_ROW_SQL } from '@civitai/shared/held-media';
 import { randomUUID } from 'crypto';
-import { chunk, isEqual, uniq, uniqBy } from 'lodash-es';
+import { chunk, countBy, isEqual, uniq, uniqBy } from 'lodash-es';
 import {
   MINOR_CLEARED_ACTIVITY,
   MINOR_KEPT_ACTIVITY,
@@ -333,7 +333,10 @@ import {
 import { bustCachesForPosts, updatePostNsfwLevel } from '~/server/services/post.service';
 import { invalidateImageVisibilityCaches } from '~/server/services/image-visibility-invalidation.service';
 import { bulkSetReportStatus, resolveEntityAppeal } from '~/server/services/report.service';
-import { upsertTagsOnImageNew } from '~/server/services/tagsOnImageNew.service';
+import {
+  disableMinorTagsAfterRuling,
+  upsertTagsOnImageNew,
+} from '~/server/services/tagsOnImageNew.service';
 import {
   getBasicDataForUsers,
   getCosmeticsForUsers,
@@ -1558,6 +1561,7 @@ export async function handleUnblockImages({
               ruleBlocked: boolean;
               ruleReason: string | null;
               ownReviewId: number | null;
+              minor: boolean;
             }[]
           >`
           WITH written AS (
@@ -1696,6 +1700,16 @@ export async function handleUnblockImages({
             );
           }),
         ]);
+        // A plain accept that left the image unflagged is a ruling too.
+        const fromMinorQueue = new Set(grouped[MINOR_REVIEW_QUEUE] ?? []);
+        if (minorRulingModeratorId)
+          await disableMinorTagsAfterRulingLogged({
+            imageIds: rows
+              .filter((row) => fromMinorQueue.has(row.id) && !row.minor)
+              .map((row) => row.id),
+            moderatorId: minorRulingModeratorId,
+            kind: removeMinorFlag ? 'explicit' : 'implicit',
+          });
         // Bust after the writes above land so a concurrent reader can't refill the cache from pre-update rows.
         if (postIds.length) await bustCachesForPosts(postIds);
 
@@ -9719,8 +9733,34 @@ export const updateImagesFlag = async ({
   // Only the rows it wrote: a gone id is neither reported nor reindexed.
   const written = rows.map((r) => r.id);
   await afterImagesFlagWritten({ ids: written, flag });
+  if (flag === 'minor' && !value && moderatorId !== undefined)
+    await disableMinorTagsAfterRulingLogged({ imageIds: written, moderatorId, kind: 'explicit' });
   return written;
 };
+
+/** The flag is already written: a failed tag disable is logged, never thrown. */
+async function disableMinorTagsAfterRulingLogged(
+  input: Parameters<typeof disableMinorTagsAfterRuling>[0]
+) {
+  if (!input.imageIds.length) return;
+  try {
+    const disabled = await disableMinorTagsAfterRuling(input);
+    if (disabled.length)
+      logToAxiom({
+        type: 'info',
+        name: 'minor-ruling-tag-disable',
+        imageIds: uniq(disabled.map((row) => row.imageId)),
+        payload: { tagCounts: countBy(disabled, 'tagId') },
+      });
+  } catch (error) {
+    logToAxiom({
+      type: 'error',
+      name: 'minor-ruling-tag-disable',
+      imageIds: input.imageIds,
+      error: safeError(error),
+    });
+  }
+}
 
 /**
  * What every write of an image's minor or poi flag must be followed by, whichever path wrote it,

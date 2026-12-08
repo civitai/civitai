@@ -73,7 +73,10 @@ vi.mock('../mod-activity', () => ({
   ),
 }));
 // Disabling review tags writes TagsOnImageNew and recomputes; the recompute here is the stand-in's.
-vi.mock('../tags-on-image.service', () => ({ upsertTagsOnImageNew: vi.fn(async () => undefined) }));
+vi.mock('../tags-on-image.service', () => ({
+  upsertTagsOnImageNew: vi.fn(async () => undefined),
+  disableMinorTagsAfterRuling: vi.fn(async () => undefined),
+}));
 vi.mock('../search-index', () => ({ syncSearchIndex: vi.fn() }));
 vi.mock('../cache', () => ({ bustCachedObject: vi.fn(async () => undefined) }));
 vi.mock('../image-models-reindex', () => ({
