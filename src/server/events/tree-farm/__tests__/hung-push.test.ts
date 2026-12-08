@@ -5,6 +5,7 @@ import {
   HUNG_WINDOW_MS,
   MAX_HANGS_PER_PUSH,
   MAX_PUSHES_PER_WINDOW,
+  MAX_QUEUED_HANGS,
 } from '~/server/events/tree-farm/hung-push';
 import type { TreeFarmHungPush } from '~/shared/utils/tree-farm-live';
 
@@ -59,8 +60,15 @@ describe('createHungPusher', () => {
     expect(p.send.mock.calls[MAX_PUSHES_PER_WINDOW]).toEqual([hang(perWindow)]);
   });
 
+  it('refuses a hang past the queue cap and keeps the queue at the cap', async () => {
+    const p = pusher();
+    for (let id = 0; id < MAX_QUEUED_HANGS; id++) expect(p.add(hang(id))).toBe(true);
+    expect(p.add(hang(MAX_QUEUED_HANGS))).toBe(false);
+    expect(p.pending()).toBe(MAX_QUEUED_HANGS);
+  });
+
   it('sends a hang that arrives while a send is in flight once that send ends', async () => {
-    let finish = () => undefined as unknown;
+    let finish: (value?: unknown) => void = () => undefined;
     const p = pusher(vi.fn(() => new Promise((resolve) => (finish = resolve))));
     p.add(hang(1));
     await vi.advanceTimersByTimeAsync(HUNG_WINDOW_MS);

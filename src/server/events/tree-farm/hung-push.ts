@@ -1,8 +1,8 @@
 import { logToAxiom } from '~/server/logging/client';
 import type { TreeFarmHungBatchPush, TreeFarmHungPush } from '~/shared/utils/tree-farm-live';
 
-// Hangs inside one window go out as one push: every hang is on the same line topic, so this turns
-// one signals POST per hang into one per window per server.
+// Hangs inside one window go out batched: every hang is on the same line topic, so this turns one
+// signals POST per hang into one per window per server, or up to MAX_PUSHES_PER_WINDOW at a burst.
 export const HUNG_WINDOW_MS = 1_000;
 // Most hangs one push carries, and most pushes one window sends at once; the rest wait for the
 // next window, which starts when this one's sends finish.
