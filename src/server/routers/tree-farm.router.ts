@@ -55,7 +55,6 @@ export const treeFarmRouter = router({
         health: isModerator ? await getLineHealth() : undefined,
       };
     }),
-  // Null until the first ship creates the collection, and a replica read each time until then.
   getShipped: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .use(edgeCacheIt({ ttl: CacheTTL.xs }))

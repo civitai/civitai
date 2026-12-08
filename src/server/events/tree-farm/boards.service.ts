@@ -547,8 +547,8 @@ export async function setTreeFarmMilestoneTarget(
     name: 'tree-farm-target-set',
     payload: { rung: rungId, at, previous: rungs[index].at, moderatorId, allowImmediateOpen },
   });
+  // Refresh before the push so the re-read sees the new target.
   await refreshRungCache();
-  // Live viewers do not poll the goal: a rung push makes them re-read the new target.
   send(null, true, []);
   return getTreeFarmGoal();
 }

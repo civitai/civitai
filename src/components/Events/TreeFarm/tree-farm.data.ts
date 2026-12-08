@@ -2,7 +2,6 @@ import { keepPreviousData } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { useHiddenPreferencesContext } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
-import { Flags } from '~/shared/utils/flags';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { canPlayEvent, canReadEvent } from '~/shared/constants/event-access.constants';
 import {
@@ -28,7 +27,11 @@ import type {
   TreeFarmMyRanks,
 } from './tree-farm.types';
 import { TREE_FARM_EVENT } from './tree-farm.types';
-import { usePushedShippedTrees, useTreeFarmLineIsLive } from './tree-farm-live';
+import {
+  pushedShippedToShow,
+  usePushedShippedTrees,
+  useTreeFarmLineIsLive,
+} from './tree-farm-live';
 
 /** Read/play access for the viewer; both false until the query resolves. */
 export function useTreeFarmAccess({ enabled = true } = {}) {
@@ -54,7 +57,7 @@ export function useTreeFarmLine() {
   const browsingLevel = useBrowsingLevelDebounced();
   const currentUser = useCurrentUser();
   // Live, the poll is only a backstop: pushes are fire-and-forget, and pulling a tree for
-  // moderation sends none. Signed out, the answer is edge-cached, so a faster poll buys nothing.
+  // moderation sends none.
   const live = useTreeFarmLineIsLive();
   const query = trpc.treeFarm.getLine.useQuery(
     { browsingLevel },
@@ -72,7 +75,6 @@ const EMPTY_GOAL: TreeFarmGoal = {
   lockedMilestones: [],
 };
 export function useTreeFarmGoal() {
-  // Live, a line push re-reads it: one is sent on each ship and when the job opens a rung.
   const live = useTreeFarmLineIsLive();
   const query = trpc.treeFarm.getGoal.useQuery(undefined, {
     refetchInterval: live ? false : 60_000,
@@ -150,22 +152,12 @@ export function useTreeFarmShipped() {
     { imageIds },
     { enabled: imageIds.length > 0, placeholderData: keepPreviousData }
   );
-  // Shipped since the feed was read: the live push added them from the line. Filtered again here,
-  // since the viewer can lower their level or hide an image before the feed's re-read drops them.
   const pushed = usePushedShippedTrees();
   const browsingLevel = useBrowsingLevelDebounced();
   const { hiddenImages } = useHiddenPreferencesContext();
-  const read = new Set(images.map((image) => image.id));
   return {
     data: [
-      ...pushed
-        .filter(
-          (tree) =>
-            !read.has(tree.id) &&
-            !hiddenImages.get(tree.id) &&
-            Flags.intersects(tree.nsfwLevel, browsingLevel)
-        )
-        .map(({ id, url, number }) => ({ id, url, number })),
+      ...pushedShippedToShow(pushed, { images, hiddenImages, browsingLevel }),
       ...images.map((image) => ({
         id: image.id,
         url: image.url,

@@ -547,7 +547,7 @@ export async function runTreeFarmLine(now = new Date()) {
 
   await unstageBadTrees();
   const { published, ...ship } = await shipDueTrees();
-  if (ship.shipped || ship.staged) await bustLineCache({ shipped: published });
+  if (ship.shipped || ship.staged) await refreshLineCache({ shipped: published });
   await repairShipped();
   await collectTrees();
   const generation = await submitTrees(now);
@@ -644,10 +644,10 @@ async function readTreesShipped() {
 }
 
 /**
- * After the line's set of trees changes: the shared read is rewritten before the push, so the
- * viewers it sends re-read the new line rather than the old one a bust leaves to lock losers.
+ * Rewrites the shared read before the push, so viewers re-read the new line; a bust would leave lock
+ * losers the old one.
  */
-export async function bustLineCache({
+export async function refreshLineCache({
   shipped = null as number[] | null,
   read = readLine,
   send = sendLineChanged,
@@ -672,7 +672,7 @@ const SHIP_ON_READ_EVERY_S = 3;
 async function shipOnRead() {
   if (!(await claimOnce(keys.shipOnRead as never, SHIP_ON_READ_EVERY_S))) return;
   const { shipped, staged, published } = await shipDueTrees();
-  if (shipped || staged) await bustLineCache({ shipped: published });
+  if (shipped || staged) await refreshLineCache({ shipped: published });
 }
 
 /**

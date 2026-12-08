@@ -1,13 +1,15 @@
 import { QueryClient } from '@tanstack/react-query';
 import { getQueryKey } from '@trpc/react-query';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   addShippedFromLine,
   applyHungPush,
+  applyLinePush,
   applyHungToLine,
   applyShippedCount,
   dropPushedShipped,
   getPushedShippedTrees,
+  pushedShippedToShow,
   refreshAfterLinePush,
   refreshShippedList,
 } from '~/components/Events/TreeFarm/tree-farm-live';
@@ -272,6 +274,94 @@ describe('the shipped list after a ship push', () => {
     await refreshShippedList(client);
     expect(stale(client, shippedKey)).toBe(true);
     expect(getPushedShippedTrees()).toEqual([]);
+  });
+});
+
+describe('pushedShippedToShow', () => {
+  const pushed = [
+    { id: 10, url: 'u10', number: 1, nsfwLevel: 1 },
+    { id: 20, url: 'u20', number: 2, nsfwLevel: 4 },
+    { id: 30, url: 'u30', number: 3, nsfwLevel: 1 },
+    { id: 40, url: 'u40', number: 4, nsfwLevel: 1 },
+  ];
+  // Each is a gate the feed applies and the push skipped: the level the viewer has lowered to since,
+  // an image they hid, and a tree the feed already shows.
+  it('draws only the pushed trees within the viewer’s level now, not hidden and not in the feed', () => {
+    const show = pushedShippedToShow(pushed, {
+      images: [{ id: 40 }],
+      hiddenImages: new Map([[30, true]]),
+      browsingLevel: 1,
+    });
+    expect(show).toEqual([{ id: 10, url: 'u10', number: 1 }]);
+  });
+});
+
+describe('applyLinePush', () => {
+  const lineKey = [
+    ...getQueryKey(trpc.treeFarm.getLine),
+    { input: { browsingLevel: 1 }, type: 'query' },
+  ];
+  const shippedKey = [...getQueryKey(trpc.treeFarm.getShipped), { type: 'query' }];
+  const feed = [
+    ...getQueryKey(trpc.image.getInfinite),
+    { input: { collectionId: 5, limit: 24, sort: 'Newest', browsingLevel: 1 }, type: 'infinite' },
+  ];
+  const image = { viewable: true, withinViewerLevel: true, id: 10, url: 'u10', nsfwLevel: 1 };
+  const setup = () => {
+    const client = new QueryClient();
+    client.setQueryData(lineKey, {
+      treesShipped: 0,
+      trees: [{ treeId: 1, number: 1, ornaments: 30, status: 'full', shipsAt: null, image }],
+    });
+    client.setQueryData(shippedKey, { collectionId: 5 });
+    client.setQueryData(feed, { pages: [], pageParams: [] });
+    return client;
+  };
+  const feedStale = (client: QueryClient) => client.getQueryState(feed)?.isInvalidated;
+  const send = (client: QueryClient, shipped: number[] | null) =>
+    applyLinePush(
+      client,
+      { event: 'treefarm2026', treesShipped: 1, rungOpened: false, shipped },
+      1
+    );
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    // Mid-window: line re-read at 1.5 s, an uncovered list re-read at 1.5 s, a covered one at 15 s.
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    dropPushedShipped(getPushedShippedTrees().map((t) => t.id));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('never re-reads the shipped list on a stage or a rung', () => {
+    const client = setup();
+    send(client, []);
+    vi.advanceTimersByTime(30_000);
+    expect([client.getQueryState(lineKey)?.isInvalidated, feedStale(client)]).toEqual([
+      true,
+      false,
+    ]);
+  });
+
+  it('re-reads the list only as a late backstop when the push’s trees came from the line', () => {
+    const client = setup();
+    send(client, [1]);
+    vi.advanceTimersByTime(5_000);
+    expect(feedStale(client)).toBe(false);
+    vi.advanceTimersByTime(15_000);
+    expect(feedStale(client)).toBe(true);
+  });
+
+  it('re-reads the list at once when a tree is not on the cached line, or the push names none', () => {
+    for (const shipped of [[1, 2], null]) {
+      const client = setup();
+      send(client, shipped);
+      vi.advanceTimersByTime(5_000);
+      expect(feedStale(client)).toBe(true);
+    }
   });
 });
 

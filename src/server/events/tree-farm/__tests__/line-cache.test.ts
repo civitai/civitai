@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
-import { bustLineCache } from '~/server/events/tree-farm/line.service';
+import { refreshLineCache } from '~/server/events/tree-farm/line.service';
 
 /**
  * After a ship or a stage, viewers re-read the line as soon as the push reaches them. The shared read
@@ -17,10 +17,10 @@ beforeEach(() => {
   redisMock.redis.packed.set.mockClear();
 });
 
-describe('bustLineCache', () => {
+describe('refreshLineCache', () => {
   it('writes the fresh line to the shared read and pushes its count', async () => {
     const send = vi.fn();
-    await bustLineCache({ shipped: [7], read: async () => LINE as never, send });
+    await refreshLineCache({ shipped: [7], read: async () => LINE as never, send });
     expect(written()).toEqual([LINE]);
     expect(send.mock.calls).toEqual([[42, false, [7]]]);
   });
@@ -30,7 +30,7 @@ describe('bustLineCache', () => {
   it('marks the shared read stale and still pushes, with no count, when the line cannot be read', async () => {
     redisMock.redis.packed.get.mockResolvedValueOnce({ data: LINE, cachedAt: 1 } as never);
     const send = vi.fn();
-    await bustLineCache({ read: async () => Promise.reject(new Error('db down')), send });
+    await refreshLineCache({ read: async () => Promise.reject(new Error('db down')), send });
     expect(
       redisMock.redis.packed.set.mock.calls
         .filter(([key]) => String(key).endsWith(':line:view'))

@@ -13,15 +13,13 @@ import {
 import { SignalMessages } from '~/server/common/enums';
 import type { TreeFarmHungPush, TreeFarmLinePush } from '~/shared/utils/tree-farm-live';
 import { readHungPush, readLinePush } from '~/shared/utils/tree-farm-live';
+import { Flags } from '~/shared/utils/flags';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { trpc } from '~/utils/trpc';
 import { TREE_FARM_EVENT } from './tree-farm.types';
 
 // Hangs, ships and new trees reach every viewer with a signals connection over one topic, and are
-// applied to the queries the line already holds, so nothing refetches per hang. While a
-// useTreeFarmLive is subscribed over a live connection (useTreeFarmLineIsLive) the line's poll slows
-// to a backstop and the goal's stops; anywhere else (signed out, signals down, a surface that never
-// mounts it) both keep polling.
+// applied to the queries the line already holds, so nothing refetches per hang.
 
 // Every viewer gets a ship at once: spread their re-reads of the line over this window.
 const LINE_REFETCH_SPREAD_MS = 3_000;
@@ -94,9 +92,9 @@ export function usePushedShippedTrees() {
 }
 
 /**
- * Adds the shipped trees to the pushed list from the cached line read at the viewer's browsing level
- * now, whose images the server masked for this viewer; a tree the viewer may not see is skipped. True
- * when every tree was found on that line, so the shipped list need not be re-read at once.
+ * Adds the shipped trees from the cached line at the viewer's level now, whose images the server
+ * masked for this viewer; others are skipped. True when every tree was found, so the shipped list
+ * need not be re-read at once.
  */
 export function addShippedFromLine(
   queryClient: QueryClient,
@@ -118,6 +116,29 @@ export function addShippedFromLine(
   }
   if (added.length) setPushedShipped([...added, ...pushedShipped]);
   return found === treeIds.length;
+}
+
+/**
+ * The pushed trees the shipped list draws above its feed: not yet in the feed, not hidden, and within
+ * the viewer's level now, which they can lower after the push.
+ */
+export function pushedShippedToShow(
+  pushed: PushedShippedTree[],
+  {
+    images,
+    hiddenImages,
+    browsingLevel,
+  }: { images: { id: number }[]; hiddenImages: Map<number, boolean>; browsingLevel: number }
+) {
+  const read = new Set(images.map((image) => image.id));
+  return pushed
+    .filter(
+      (tree) =>
+        !read.has(tree.id) &&
+        !hiddenImages.get(tree.id) &&
+        Flags.intersects(tree.nsfwLevel, browsingLevel)
+    )
+    .map(({ id, url, number }) => ({ id, url, number }));
 }
 
 /** Forgets pushed trees once the shipped list's re-read has landed. */
@@ -234,6 +255,29 @@ export async function refreshShippedList(queryClient: QueryClient) {
 }
 
 /**
+ * Applies a line push: its count and shipped trees now, the re-reads it asks for spread over time.
+ * Returns it, or null when it is not this event's.
+ */
+export function applyLinePush(queryClient: QueryClient, raw: unknown, browsingLevel: number) {
+  const push = readLinePush(raw, TREE_FARM_EVENT);
+  if (!push) return null;
+  if (push.treesShipped !== null) applyShippedCount(queryClient, push.treesShipped);
+  // Before the line's re-read drops the shipped trees from the cache.
+  const added =
+    !!push.shipped?.length && addShippedFromLine(queryClient, push.shipped, browsingLevel);
+  setTimeout(() => refreshAfterLinePush(queryClient, push), Math.random() * LINE_REFETCH_SPREAD_MS);
+  // A stage or a rung changes nothing in the shipped list; null asks for a re-read.
+  if (push.shipped === null || push.shipped.length)
+    setTimeout(
+      () => void refreshShippedList(queryClient),
+      added
+        ? SHIPPED_REFETCH_AFTER_MS + Math.random() * SHIPPED_REFETCH_SPREAD_MS
+        : Math.random() * LINE_REFETCH_SPREAD_MS
+    );
+  return push;
+}
+
+/**
  * Mount once on the line, with the line's `liveTopic`. Keeps the line, its shipped count and the
  * ornaments on its trees live. `onHung` sees a hang after it is applied to the cached line and
  * placements (e.g. to animate a new ornament); `onLine` fires when the line's re-read is scheduled,
@@ -272,25 +316,8 @@ export function useTreeFarmLive({
 
   const handleLine = useCallback(
     (raw: unknown) => {
-      const push = readLinePush(raw, TREE_FARM_EVENT);
-      if (!push) return;
-      if (push.treesShipped !== null) applyShippedCount(queryClient, push.treesShipped);
-      // Before the line's re-read drops the shipped trees from the cache.
-      const added =
-        !!push.shipped?.length && addShippedFromLine(queryClient, push.shipped, browsingLevel);
-      setTimeout(
-        () => refreshAfterLinePush(queryClient, push),
-        Math.random() * LINE_REFETCH_SPREAD_MS
-      );
-      // A stage or a rung changes nothing in the shipped list; a server that predates `shipped` says null.
-      if (push.shipped === null || push.shipped.length)
-        setTimeout(
-          () => void refreshShippedList(queryClient),
-          added
-            ? SHIPPED_REFETCH_AFTER_MS + Math.random() * SHIPPED_REFETCH_SPREAD_MS
-            : Math.random() * LINE_REFETCH_SPREAD_MS
-        );
-      callbacks.current.onLine?.(push);
+      const push = applyLinePush(queryClient, raw, browsingLevel);
+      if (push) callbacks.current.onLine?.(push);
     },
     [queryClient, browsingLevel]
   );
