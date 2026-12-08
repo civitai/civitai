@@ -2,6 +2,13 @@ import { Button, Text } from '@mantine/core';
 import { Menu, Popover } from '~/components/MantineOverlays';
 import { IconFlag, IconMessageReport } from '@tabler/icons-react';
 import { useState } from 'react';
+import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
+import {
+  paymentIntentKey,
+  settlePaymentIntentKey,
+  submissionIntent,
+} from '~/components/Buzz/payment-intent-keys';
+import { useAvailableBuzz } from '~/components/Buzz/useAvailableBuzz';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
@@ -27,7 +34,35 @@ function useOwnerMinorActions(imageId: number) {
     onError,
   });
 
+  // One key per image's paid request, held across a failure that may have charged the fee, so
+  // sending it again is the same request, charged once.
+  const intent = submissionIntent('minor-review', { imageId });
+  const paidRequest = trpc.image.requestPaidMinorReview.useMutation({
+    onSuccess: async (_, input) => {
+      settlePaymentIntentKey(intent, input.idempotencyKey);
+      await invalidate();
+      showSuccessNotification({
+        message: 'A moderator will review the minor flag. If they clear it, the Buzz is refunded.',
+      });
+    },
+    onError: (error, input) => {
+      settlePaymentIntentKey(intent, input.idempotencyKey, error);
+      onError(error);
+    },
+  });
+  const sendPaidRequest = () =>
+    paidRequest.mutateAsync({ id: imageId, idempotencyKey: paymentIntentKey(intent) });
+
   return {
+    sendPaidRequest,
+    paidRequestPending: paidRequest.isPending,
+    confirmPaidRequest: (price: number) =>
+      openConfirm({
+        title: 'Request a review of the minor flag',
+        message: `You have used today's free review requests. This one costs ${price} Buzz, refunded if a moderator clears the flag. The flag stays on until they decide, and the image is hidden from others while pending review.`,
+        labels: { cancel: 'Cancel', confirm: `Request review (${price} Buzz)` },
+        onConfirm: async () => await sendPaidRequest(),
+      }),
     confirmFlag: () =>
       openConfirm({
         title: 'Flag as showing a minor',
@@ -49,7 +84,7 @@ function useOwnerMinorActions(imageId: number) {
 
 /** The owner's own items in an image's menu. */
 export function OwnerMinorMenuItems({ imageId, minor }: { imageId: number; minor: boolean }) {
-  const { confirmFlag, confirmRequest } = useOwnerMinorActions(imageId);
+  const { confirmFlag, confirmRequest, confirmPaidRequest } = useOwnerMinorActions(imageId);
   // Fail closed: no button unless the server says the image can be sent for review.
   const { data } = trpc.image.getOwnerMinorReviewState.useQuery(
     { id: imageId },
@@ -63,23 +98,46 @@ export function OwnerMinorMenuItems({ imageId, minor }: { imageId: number; minor
       </Menu.Item>
     );
   if (!data?.canRequest) return null;
+  const { price } = data;
   return (
-    <Menu.Item leftSection={<IconMessageReport size={14} stroke={1.5} />} onClick={confirmRequest}>
-      Request minor flag review
+    <Menu.Item
+      leftSection={<IconMessageReport size={14} stroke={1.5} />}
+      onClick={price ? () => confirmPaidRequest(price) : confirmRequest}
+    >
+      {price ? `Request minor flag review (${price} Buzz)` : 'Request minor flag review'}
     </Menu.Item>
   );
 }
 
 function OwnerMinorReviewPanel({ imageId }: { imageId: number }) {
-  const { confirmRequest } = useOwnerMinorActions(imageId);
+  const { confirmRequest, sendPaidRequest, paidRequestPending } = useOwnerMinorActions(imageId);
+  const [mainBuzzType] = useAvailableBuzz();
   const { data } = trpc.image.getOwnerMinorReviewState.useQuery({ id: imageId });
   return (
     <div className="flex max-w-64 flex-col gap-2">
       <Text size="sm">This image is flagged as showing a minor.</Text>
-      {data?.canRequest && (
-        <Button size="xs" onClick={confirmRequest}>
-          Request review
-        </Button>
+      {data?.canRequest && data.price ? (
+        <>
+          <Text size="xs" c="dimmed">
+            You have used today&apos;s free review requests. This one costs {data.price} Buzz,
+            refunded if a moderator clears the flag.
+          </Text>
+          <BuzzTransactionButton
+            size="xs"
+            buzzAmount={data.price}
+            label="Request review"
+            accountTypes={[mainBuzzType]}
+            loading={paidRequestPending}
+            onPerformTransaction={() => void sendPaidRequest().catch(() => undefined)}
+            showPurchaseModal
+          />
+        </>
+      ) : (
+        data?.canRequest && (
+          <Button size="xs" onClick={confirmRequest}>
+            Request review
+          </Button>
+        )
       )}
     </div>
   );

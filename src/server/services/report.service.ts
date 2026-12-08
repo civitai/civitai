@@ -46,6 +46,11 @@ import {
   type ResolveAppealInput,
 } from '~/server/schema/report.schema';
 import { withAdditionalReport } from '~/server/services/report-details';
+import {
+  APPEAL_FEE,
+  chargeAndRecordAppealFee,
+  isAppealPrefix,
+} from '~/server/services/appeal-fee.service';
 import { ReportEntity } from '~/shared/utils/report-helpers';
 import {
   createBuzzTransaction,
@@ -1155,9 +1160,6 @@ export async function getAppealDetails({
 // The failure path refunds by this prefix, so two submits in the same millisecond must not share it.
 const getAppealPrefix = (userId: number) =>
   `appeal-${userId}-${new Date().getTime()}-${randomUUID().slice(0, 8)}`;
-const isAppealPrefix = (prefix: string) => prefix.startsWith('appeal-');
-
-const APPEAL_FEE = 100;
 
 /**
  * The appeal fee's external id prefix for one appeal. With the client's key (a uuid, minted once per
@@ -1248,48 +1250,19 @@ export async function createEntityAppeal({
 
       if (idempotencyKey !== undefined) {
         // Charged once per appeal across the user's retries, then recorded once under the key's
-        // lock; see chargeByPrefix and recordKeyedCharge. Imported here, not at the top: this
-        // module is in the image.service import cycle, and a static import pulls them into it.
-        const { chargeByPrefix, prefixWasRefunded } = await import(
-          '~/server/services/buzz-keyed-charge'
+        // lock. Imported here, not at the top: this module is in the image.service import cycle.
+        const { ROUTINE_REFUSAL_REFUND_ATTEMPTS } = await import(
+          '~/server/services/buzz-charge-lock'
         );
-        const {
-          CHARGE_LOCKED_READ,
-          CHARGE_LOCKED_REFUND,
-          recordKeyedCharge,
-          ROUTINE_REFUSAL_REFUND_ATTEMPTS,
-        } = await import('~/server/services/buzz-charge-lock');
         const prefix = appealFeeTransactionPrefix(userId, entityType, entityId, idempotencyKey);
-        const feeContext = { userId, amount: APPEAL_FEE };
-        await chargeByPrefix(prefix, feeContext, {
-          reusable: true,
-          expected: {
-            amount: APPEAL_FEE,
-            fromAccountId: userId,
-            fromAccountTypes: [buzzType],
-            toAccountId: 0,
-            type: TransactionType.Appeal,
-          },
-          charge: () => charge(prefix),
-          declined: () =>
-            new TRPCError({
-              code: 'BAD_REQUEST',
-              message: 'There was an error creating the appeal transaction.',
-            }),
-        });
-        return recordKeyedCharge(prefix, feeContext, {
+        return chargeAndRecordAppealFee({
+          prefix,
+          userId,
+          buzzType,
+          description: `Appeal fee for ${entityType} ${entityId}`,
           findRecorded: (tx) =>
             tx.appeal.findFirst({ where: { userId, buzzTransactionId: prefix } }),
-          isRefunded: () => prefixWasRefunded(prefix, feeContext, CHARGE_LOCKED_READ),
           record: (tx) => writeAppeal(tx, prefix),
-          refund: () =>
-            refundMultiAccountTransaction(
-              {
-                externalTransactionIdPrefix: prefix,
-                description: `Refund appeal fee for ${entityType} ${entityId}`,
-              },
-              CHARGE_LOCKED_REFUND
-            ),
           // Lost the race on the one-Pending-appeal-per-entity index to a concurrent submit.
           recordFailed: (error) =>
             isPrismaUniqueViolation(error)

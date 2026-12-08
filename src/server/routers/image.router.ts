@@ -68,13 +68,21 @@ import {
 } from '~/server/trpc';
 import { requestServableLevels } from '~/server/utils/browsing-level';
 import { actsAsModerator } from '~/server/utils/image-media-visibility';
-import { handleLogError, throwAuthorizationError } from '~/server/utils/errorHandling';
+import {
+  handleLogError,
+  throwAuthorizationError,
+  throwBadRequestError,
+} from '~/server/utils/errorHandling';
+import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
+import { getAllowedAccountTypes } from '~/server/utils/buzz-helpers';
 import { getApprovedImageAppeal } from '~/server/services/image-removal-hold.service';
 import { canAppealOwnImage } from '~/server/services/report.service';
 import {
   getOwnerMinorReviewState,
+  MINOR_REVIEW_UNAVAILABLE,
   ownerFlagImageMinor,
   requestImageMinorReview,
+  requestPaidImageMinorReview,
 } from '~/server/services/image-owner-minor.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import {
@@ -113,6 +121,7 @@ import {
   toggleImageFlagSchema,
   ownerFlagMinorRateLimits,
   requestMinorReviewRateLimits,
+  requestPaidMinorReviewSchema,
   updateImageAcceptableMinorRateLimits,
   updateImageAcceptableMinorSchema,
   updateImageNsfwLevelSchema,
@@ -517,11 +526,32 @@ export const imageRouter = router({
     .mutation(({ input, ctx }) =>
       requestImageMinorReview({ imageId: input.id, userId: ctx.user.id })
     ),
+  // Past the free daily requests, at the appeal fee. Its own procedure: the free one's rate limit
+  // counts free requests only. The paid cap is counted by the service, under the owner's lock.
+  requestPaidMinorReview: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(requestPaidMinorReviewSchema)
+    .mutation(({ input, ctx }) => {
+      // The owner's own act: a moderator acting as them spends none of their Buzz.
+      assertNotImpersonating(ctx);
+      if (!ctx.features.paidMinorReviewRequests)
+        throw throwBadRequestError(MINOR_REVIEW_UNAVAILABLE);
+      return requestPaidImageMinorReview({
+        imageId: input.id,
+        userId: ctx.user.id,
+        buzzType: getAllowedAccountTypes(ctx.features)[0],
+        idempotencyKey: input.idempotencyKey,
+      });
+    }),
   getOwnerMinorReviewState: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)
     .query(({ input, ctx }) =>
-      getOwnerMinorReviewState({ imageId: input.id, userId: ctx.user.id })
+      getOwnerMinorReviewState({
+        imageId: input.id,
+        userId: ctx.user.id,
+        paidEnabled: !!ctx.features.paidMinorReviewRequests,
+      })
     ),
   refreshImageResources: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })

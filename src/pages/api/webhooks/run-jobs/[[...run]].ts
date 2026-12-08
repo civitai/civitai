@@ -50,6 +50,7 @@ import { reconcileCollectionCollaboration } from '~/server/jobs/reconcile-collec
 import { contestCollectionVimeoUpload } from '~/server/jobs/collection-contest-vimeo-upload';
 import { contestCollectionYoutubeUpload } from '~/server/jobs/collection-contest-youtube-upload';
 import { collectionAiReview } from '~/server/jobs/collection-ai-review';
+import { refundMinorReviewFeesJob } from '~/server/jobs/refund-minor-review-fees';
 import { collectionGameProcessing } from '~/server/jobs/collection-game-processing';
 import { updateCollectionItemRandomId } from '~/server/jobs/collection-item-random-id';
 import { checkImageExistence } from '~/server/jobs/confirm-image-existence';
@@ -384,6 +385,7 @@ export const jobs: Job[] = [
   sweepAppAssistantTracesJob,
   checkImageExistence,
   collectionAiReview,
+  refundMinorReviewFeesJob,
   collectionGameProcessing,
   sendCollectionNotifications,
   checkProcessingResourceTrainingV2,
