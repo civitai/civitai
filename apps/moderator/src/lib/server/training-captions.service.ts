@@ -67,8 +67,9 @@ export async function isCaptionsRestricted(versionId: number): Promise<boolean> 
 
 /**
  * A version's training captions for the moderator `user`, read straight from the dataset zip. Every
- * call writes the audit row, whatever it returns. The restriction check runs before any file lookup or
- * storage request, and a restricted version reads as `unavailable`, like one with no dataset.
+ * call writes the audit row first; if that write fails nothing is read and the result is `unavailable`.
+ * The restriction check runs before any file lookup or storage request, and a restricted version reads
+ * as `unavailable`, like one with no dataset.
  */
 export async function readTrainingCaptions(
   versionId: number,
