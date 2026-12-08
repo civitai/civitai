@@ -704,6 +704,51 @@ describe('retiring unreliable mod-confirmed checks', () => {
     expect(await counterValue('knights_smites_pardoned_total')).toBe(pardonedBefore);
   });
 
+  it('keeps the reason of a smite something else cleansed while the pardon ran, and does not count it', async () => {
+    await seedPlayer(pg, 2);
+    const ref = await inquisitorRef(10);
+    await pg.query(`UPDATE "KnightsReferenceImage" SET "harvestedAt"='2026-12-01' WHERE id=$1`, [
+      ref,
+    ]);
+    const costAt = new Date('2026-12-14 06:00:00Z');
+    await pg.query(
+      `INSERT INTO "KnightsVote" ("itemId","playerId","createdAt","questionKey","imageId","stage","answer","weight","verdict","consequence","settledAt")
+       VALUES ($1, 2, $2, $3, 0, 'Knight', '1', 1, 'failed', 'smite', $2)`,
+      [-ref, costAt, Q]
+    );
+    await pg.query(
+      `INSERT INTO "NewOrderSmite" ("targetPlayerId","givenById","reason","size","remaining","createdAt")
+       VALUES (2, $1, $2, 25, 25, $3)`,
+      [SMITES.systemGiverId, SMITE_REASON, costAt]
+    );
+    // A main-app reset cleanses the smite after the pardon read it as active.
+    const query = PGliteClass.prototype.query;
+    let reset = false;
+    vi.spyOn(pg, 'query').mockImplementation(async function (
+      this: PGlite,
+      ...args: Parameters<PGlite['query']>
+    ) {
+      const result = await query.apply(this, args);
+      if (
+        !reset &&
+        /from "NewOrderSmite"/i.test(String(args[0])) &&
+        /"cleansedAt"/.test(String(args[0]))
+      ) {
+        reset = true;
+        await query.call(
+          this,
+          `UPDATE "NewOrderSmite" SET "cleansedAt"=now(), "cleansedReason"='Exceeded smite limit' WHERE "targetPlayerId"=2`
+        );
+      }
+      return result;
+    } as PGlite['query']);
+    expect(await pardonSmitesOf(db, [ref], minutes(40))).toBe(0);
+    expect(reset).toBe(true);
+    expect(
+      (await pg.query(`SELECT "cleansedReason" FROM "NewOrderSmite" WHERE "targetPlayerId"=2`)).rows
+    ).toEqual([{ cleansedReason: 'Exceeded smite limit' }]);
+  });
+
   it('pardons before it resets: a player the pardon takes back under the limit keeps their career', async () => {
     await seedPlayer(pg, 1);
     await seedPlayer(pg, 2);

@@ -413,11 +413,14 @@ function pardonInTransaction(db: Kysely<DB>, checkIds: number[], now: Date): Pro
         }
         // Already lifted, by an earlier pardon or by anything else: nothing is owed.
         if (smitesAt[0].cleansedAt) continue;
-        await trx
+        // Guarded again: the main app's reset and cleanse take no player lock, so one can land since the read.
+        const lifted = await trx
           .updateTable('NewOrderSmite')
           .set({ cleansedAt: utc(now), cleansedReason: PARDON_REASON })
           .where('id', '=', smitesAt[0].id)
-          .execute();
+          .where('cleansedAt', 'is', null)
+          .executeTakeFirst();
+        if (Number(lifted.numUpdatedRows) === 0) continue;
         cancelled.set(checkId, (cancelled.get(checkId) ?? 0) + 1);
       }
     }
