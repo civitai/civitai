@@ -9,7 +9,15 @@ vi.mock('~/server/clickhouse/client', async (importOriginal) => ({
 }));
 
 import { recordImageScanningResult } from '~/server/services/scanner-audit.service';
-import { decideMinor, MINOR_DECISION_ROUTE, MINOR_DECISION_SOURCE } from '~/server/utils/tag-rules';
+import {
+  decideMinor,
+  MINOR_DECISION_ROUTE,
+  MINOR_DECISION_SOURCE,
+  MINOR_EXPLICIT_ORIGIN,
+  type AgeVerdict,
+  type MinorAuditDecision,
+  type MinorExplicitHit,
+} from '~/server/utils/tag-rules';
 
 const detection = (ageBand: string, under18Probability: number, isMinor: boolean) =>
   ({ ageBand, under18Probability, isMinor } as never);
@@ -148,6 +156,68 @@ describe('the minor decision row', () => {
       minorDecision: offDecision(false, false),
     });
     expect(decisionRow()).toBeUndefined();
+  });
+
+  describe('an explicit-tag hit gets a second row, for measurement only', () => {
+    const explicitRow = () =>
+      insertedRows().find((r) =>
+        (Object.values(MINOR_EXPLICIT_ORIGIN) as unknown[]).includes(r.label)
+      );
+    const withExplicit = (
+      explicit: MinorExplicitHit,
+      { state = 'ran', minorFrame = false, tagMinor = false } = {}
+    ) => {
+      const tagRule = { minor: tagMinor, review: false };
+      const decided = decideMinor({
+        on: false,
+        ageFrames: [
+          { state, skipReason: null, minor: minorFrame, child: false, personCount: 1 },
+        ] as AgeVerdict[],
+        explicitTagHit: true,
+        tagRule,
+        checkedLevel: 4,
+        isVideo: false,
+        standingClearRuling: false,
+      });
+      return { record: decided.record, tagRuleMinor: tagRule.minor, explicit };
+    };
+    const record = (minorDecision: MinorAuditDecision) =>
+      recordImageScanningResult({ workflowId: 'wf', imageId: 1, scan, minorDecision });
+
+    it.each([
+      [
+        'stored, new ids, alone',
+        withExplicit({ stored: true, prompt: false, newOnly: true }),
+        { label: 'md_x1', labelValue: 'md_e1', score: 1 },
+      ],
+      [
+        'prompt, with an existing id',
+        withExplicit({ stored: false, prompt: true, newOnly: false }),
+        { label: 'md_x2', labelValue: 'md_e0', score: 0 },
+      ],
+      [
+        'both, new ids, but the tag fallback marks it anyway',
+        withExplicit(
+          { stored: true, prompt: true, newOnly: true },
+          { state: 'unknown', tagMinor: true }
+        ),
+        { label: 'md_x3', labelValue: 'md_e1', score: 0 },
+      ],
+      [
+        'new ids, but the model marks it anyway',
+        withExplicit({ stored: true, prompt: false, newOnly: true }, { minorFrame: true }),
+        { label: 'md_x1', labelValue: 'md_e1', score: 0 },
+      ],
+    ])('%s', async (_, minorDecision, expected) => {
+      await record(minorDecision);
+      expect(explicitRow()).toMatchObject(expected);
+    });
+
+    it('is not written without an explicit hit', async () => {
+      await record(offDecision(true, false));
+      expect(decisionRow()).toBeDefined();
+      expect(explicitRow()).toBeUndefined();
+    });
   });
 
   it('a row it cannot build is skipped, and the other rows are still written', async () => {

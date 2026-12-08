@@ -38,6 +38,7 @@ import {
   scanTagsNeedMinorReview,
   type AgeVerdict,
   type MinorAuditDecision,
+  type MinorExplicitHit,
 } from '~/server/utils/tag-rules';
 import { explicitMinorTagIds } from '@civitai/shared';
 import { MINOR_REVIEW_QUEUE, standingMinorClearSql } from '@civitai/shared/minor-review-activity';
@@ -1383,10 +1384,18 @@ async function auditScanResults(args: {
   };
   const ageVerdictOn = await readScanAgeVerdictFlag(args.imageId);
   const explicitIds = new Set(explicitMinorTagIds);
+  const explicitTags = tags.filter((tag) => explicitIds.has(tag.id));
+  const explicit: MinorExplicitHit | undefined = explicitTags.length
+    ? {
+        stored: explicitTags.some((tag) => imageTagIds.has(tag.id)),
+        prompt: explicitTags.some((tag) => !imageTagIds.has(tag.id)),
+        newOnly: !explicitTags.some((tag) => isMinorTagName(tag.name)),
+      }
+    : undefined;
   const minorDecision = decideMinor({
     on: ageVerdictOn,
     ageFrames: args.ageFrames,
-    explicitTagHit: tags.some((tag) => explicitIds.has(tag.id)),
+    explicitTagHit: !!explicit,
     tagRule,
     checkedLevel: nsfwLevel,
     isVideo: args.isVideo,
@@ -1474,6 +1483,7 @@ async function auditScanResults(args: {
     minorDecision: {
       record: minorDecision.record,
       tagRuleMinor: tagRule.minor,
+      explicit,
     } as MinorAuditDecision | undefined,
   };
 }

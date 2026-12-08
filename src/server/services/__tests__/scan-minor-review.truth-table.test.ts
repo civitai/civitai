@@ -459,6 +459,7 @@ describe('with the age-verdict flag on, the age classifier decides', () => {
       blockedFor: outcome.blockedFor,
       route: outcome.audit?.minorDecision?.record.route,
       source: outcome.audit?.minorDecision?.record.source,
+      explicit: outcome.audit?.minorDecision?.explicit,
     };
   }
   const rulingLookups = () =>
@@ -557,6 +558,16 @@ describe('with the age-verdict flag on, the age classifier decides', () => {
       await decide({ tags: [{ name: MINOR_TAG, nsfwLevel: R }], ageFrames: [ageFrame('ran')] })
     ).toMatchObject({ minor: true, reviewKey: 'minor' });
     expect(rulingLookups()).toEqual([]);
+  });
+
+  it('records where an explicit hit came from, and whether only new ids hit', async () => {
+    expect(
+      await decide({ tags: [{ ...EXPLICIT_ONLY, nsfwLevel: R }], ageFrames: [ageFrame('ran')] })
+    ).toMatchObject({ explicit: { stored: true, prompt: false, newOnly: true } });
+    expect(
+      (await decide({ tags: [{ name: MINOR_TAG, nsfwLevel: R }], ageFrames: [ageFrame('ran')] }))
+        .explicit
+    ).toBeUndefined();
   });
 
   it('an explicit tag flags the image whatever the verdict', async () => {

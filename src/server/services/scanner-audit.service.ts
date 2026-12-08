@@ -22,7 +22,12 @@ import {
 } from '@civitai/shared/media-signals';
 import { clickhouse } from '~/server/clickhouse/client';
 import type { ImageScanningResult } from '~/server/services/image-scanning-result.service';
-import type { MinorAuditDecision } from '~/server/utils/tag-rules';
+import {
+  MINOR_DECISION_SOURCE,
+  MINOR_EXPLICIT_ORIGIN,
+  MINOR_EXPLICIT_SET,
+  type MinorAuditDecision,
+} from '~/server/utils/tag-rules';
 import { logToAxiom } from '~/server/logging/client';
 import {
   applyDerivedLabels,
@@ -544,20 +549,46 @@ type ImageScanningBaseRow = Omit<LabelRowSeed, 'label' | 'labelValue' | 'score' 
 
 /** The minor decision's row, written in both modes. It runs before the verdict's side effects, so
  *  it never throws: a row it cannot build is skipped. */
-export function minorDecisionAuditRow(
+export function minorDecisionAuditRows(
   baseRow: ImageScanningBaseRow,
   decision: MinorAuditDecision | undefined,
   imageId: number
-): LabelRowSeed | null {
+): LabelRowSeed[] {
   try {
-    if (!decision || !(decision.record.minor || decision.tagRuleMinor)) return null;
-    return {
-      ...baseRow,
-      label: decision.record.route,
-      labelValue: decision.record.source,
-      score: decision.record.flaggedFrames,
-      triggered: decision.tagRuleMinor ? 1 : 0,
-    };
+    if (!decision || !(decision.record.minor || decision.tagRuleMinor)) return [];
+    const { record, explicit } = decision;
+    const triggered = decision.tagRuleMinor ? 1 : 0;
+    const rows: LabelRowSeed[] = [
+      {
+        ...baseRow,
+        label: record.route,
+        labelValue: record.source,
+        score: record.flaggedFrames,
+        triggered,
+      },
+    ];
+    if (explicit)
+      rows.push({
+        ...baseRow,
+        label:
+          explicit.stored && explicit.prompt
+            ? MINOR_EXPLICIT_ORIGIN.both
+            : explicit.stored
+            ? MINOR_EXPLICIT_ORIGIN.stored
+            : MINOR_EXPLICIT_ORIGIN.prompt,
+        labelValue: explicit.newOnly
+          ? MINOR_EXPLICIT_SET.newOnly
+          : MINOR_EXPLICIT_SET.includesExisting,
+        // 1 when these tags alone would mark the image with the flag on.
+        score:
+          explicit.newOnly &&
+          record.source === MINOR_DECISION_SOURCE.explicitTag &&
+          !record.tagFallback
+            ? 1
+            : 0,
+        triggered,
+      });
+    return rows;
   } catch (e) {
     logToAxiom({
       type: 'error',
@@ -565,7 +596,7 @@ export function minorDecisionAuditRow(
       message: (e as Error).message,
       imageId,
     });
-    return null;
+    return [];
   }
 }
 
@@ -628,8 +659,7 @@ export async function recordImageScanningResult({
     });
   }
 
-  const decisionRow = minorDecisionAuditRow(baseRow, minorDecision, imageId);
-  if (decisionRow) labels.push(decisionRow);
+  labels.push(...minorDecisionAuditRows(baseRow, minorDecision, imageId));
 
   for (const [recognition, labelValue] of [
     [scan.aiRecognition, 'ai_recognition'],

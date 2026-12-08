@@ -407,6 +407,8 @@ export const MINOR_DECISION_SOURCE = {
   explicitTag: 'md_s2',
   tagFallback: 'md_s3',
 } as const;
+export const MINOR_EXPLICIT_ORIGIN = { stored: 'md_x1', prompt: 'md_x2', both: 'md_x3' } as const;
+export const MINOR_EXPLICIT_SET = { includesExisting: 'md_e0', newOnly: 'md_e1' } as const;
 
 const BELOW_R_STILL_HOLD = false;
 
@@ -416,10 +418,18 @@ export type MinorDecision = {
   route: (typeof MINOR_DECISION_ROUTE)[keyof typeof MINOR_DECISION_ROUTE];
   source: (typeof MINOR_DECISION_SOURCE)[keyof typeof MINOR_DECISION_SOURCE];
   flaggedFrames: number;
+  tagFallback: boolean;
 };
 
-/** What a scan's minor decision recorded, for its audit row. */
-export type MinorAuditDecision = { record: MinorDecision; tagRuleMinor: boolean };
+/** An explicit-tag hit, for measurement only. `newOnly`: no hit tag already sets minor by name. */
+export type MinorExplicitHit = { stored: boolean; prompt: boolean; newOnly: boolean };
+
+/** What a scan's minor decision recorded, for its audit rows. */
+export type MinorAuditDecision = {
+  record: MinorDecision;
+  tagRuleMinor: boolean;
+  explicit?: MinorExplicitHit;
+};
 
 /**
  * The tag part of a scan's minor decision: the minor flag and minor review that tags or the age
@@ -465,7 +475,14 @@ export function decideMinor({
     : minor
     ? MINOR_DECISION_ROUTE.noHold
     : MINOR_DECISION_ROUTE.none;
-  const shadow: MinorDecision = { minor, review, route, source, flaggedFrames };
+  const shadow: MinorDecision = {
+    minor,
+    review,
+    route,
+    source,
+    flaggedFrames,
+    tagFallback: fallback,
+  };
 
   if (!on) return { ...tagRule, record: shadow };
   if (standingClearRuling)
