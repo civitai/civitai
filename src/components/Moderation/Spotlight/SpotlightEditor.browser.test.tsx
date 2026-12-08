@@ -220,15 +220,27 @@ describe('SpotlightEditor', () => {
 
   test("edit opens on the row's own link and cover, and checks it again at once", async () => {
     rows = [row(1, { entityId: 6, modelVersionId: 77, coverImageId: 60 })];
-    await renderWithProviders(<SpotlightEditor />);
-    await page.getByRole('button', { name: 'Edit' }).click();
+    // Debounce timers never fire here, so a resolve can only come from the open link itself.
+    const realSetTimeout = globalThis.setTimeout;
+    const timers = vi
+      .spyOn(globalThis, 'setTimeout')
+      .mockImplementation(((handler: TimerHandler, ms?: number, ...args: unknown[]) =>
+        ms === SPOTLIGHT_RESOLVE_DEBOUNCE_MS
+          ? 0
+          : realSetTimeout(handler, ms, ...args)) as typeof setTimeout);
+    try {
+      await renderWithProviders(<SpotlightEditor />);
+      await page.getByRole('button', { name: 'Edit' }).click();
 
-    await expect.element(linkInput()).toHaveValue('https://civitai.com/models/6?modelVersionId=77');
-    // Checked once the form is open, well inside the debounce: the open link is not left to it.
-    const opened = performance.now();
-    const resolved = () => fetchMock.mock.calls.some(([url]) => String(url).includes('/resolve?'));
-    await vi.waitFor(() => expect(resolved()).toBe(true), { interval: 5 });
-    expect(performance.now() - opened).toBeLessThan(SPOTLIGHT_RESOLVE_DEBOUNCE_MS / 2);
+      await expect
+        .element(linkInput())
+        .toHaveValue('https://civitai.com/models/6?modelVersionId=77');
+      const resolved = () =>
+        fetchMock.mock.calls.some(([url]) => String(url).includes('/resolve?'));
+      await vi.waitFor(() => expect(resolved()).toBe(true));
+    } finally {
+      timers.mockRestore();
+    }
     await expect
       .element(page.getByRole('button', { name: 'Cover 60' }))
       .toHaveAttribute('aria-pressed', 'true');
