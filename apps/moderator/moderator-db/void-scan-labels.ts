@@ -72,6 +72,7 @@ const apply = args.includes('--apply');
 const expectArg = arg('expect');
 const expected = expectArg === undefined ? undefined : Number(expectArg);
 const reopenFrom = arg('reopen-from');
+const reopenAsked = args.some((a) => a === '--reopen-from' || a.startsWith('--reopen-from='));
 const scopeName = arg('scope');
 const LOG = `[void-scan-labels:${scopeName}]`;
 
@@ -126,9 +127,11 @@ async function main() {
       ? { ...(await readInScopeDetail(db, scope)), voteReasons: await readVoteReasons(db, scope) }
       : undefined;
 
-  if (reopenFrom) {
+  if (reopenAsked) {
+    if (!reopenFrom) throw new Error('--reopen-from needs =<the file the failed run wrote>');
     if (scopeName !== 'pre-cutoff') throw new Error('--reopen-from is for --scope=pre-cutoff');
-    if (apply || readback) throw new Error('--reopen-from runs alone: no --apply or --readback');
+    if (apply || readback || expectArg !== undefined)
+      throw new Error('--reopen-from runs alone: no --apply, --expect or --readback');
   }
 
   if (readback) {
@@ -168,8 +171,15 @@ async function main() {
       !runStart.endsWith('Z')
     )
       throw new Error(`${reopenFrom}: runStart must be the ISO time (Z) the failed run wrote`);
-    if (!Array.isArray(ids) || !ids.every((id) => Number.isInteger(id) && id > 0))
-      throw new Error(`${reopenFrom}: ids must be positive integers`);
+    // A run starts after its cutoff and before now; an earlier runStart would count stale claims as served.
+    if (Date.parse(runStart) < Date.parse(cutoff!) || Date.parse(runStart) > Date.now())
+      throw new Error(`${reopenFrom}: runStart must lie between --cutoff and now`);
+    if (
+      !Array.isArray(ids) ||
+      ids.length === 0 ||
+      !ids.every((id) => Number.isInteger(id) && id > 0)
+    )
+      throw new Error(`${reopenFrom}: ids must be a non-empty list of positive integers`);
     const db = connect('DATABASE_URL');
     try {
       const reopened = await reopenAfterVoid(db, scope, ids, runStart);
