@@ -19,7 +19,8 @@ import { booleanString } from '~/utils/zod-helpers';
  * Disables the live minor-related tags on images a moderator ruled not a minor before that ruling
  * did so itself. Re-runnable: it selects live tags only, so a second run writes nothing. The dry
  * run reports images and tags per kind of ruling.
- * A write run needs a `limit`. Its rows are the system user's, naming the ruling moderator.
+ * A write run needs a `limit`. Its rows are the system user's, naming the ruling moderator in
+ * `rulingModeratorId`.
  *   /api/admin/temp/backfill-minor-ruling-tags?token=$WEBHOOK_TOKEN&dryRun=false&limit=100
  */
 const schema = z.object({

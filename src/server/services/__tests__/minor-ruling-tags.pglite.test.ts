@@ -142,6 +142,24 @@ describe('a moderator flag write (update-image-flag, the image menu toggle)', ()
     expect(await undoRows()).toEqual([{ userId: MOD, kind: 'explicit', tagIds: [MINOR_TAG] }]);
   });
 
+  it('minor:false disables every tag in the minor-related set', async () => {
+    await holder.db.exec(`
+      INSERT INTO "Tag" (id, name) SELECT unnest(ARRAY[${minorRelatedTagIds}]), 'minor-related'
+      ON CONFLICT DO NOTHING;
+      ${minorRelatedTagIds
+        .map(
+          (id) =>
+            `SELECT upsert_tag_on_image(${IMAGE}, ${id}, 'WD14'::"TagSource", 90, true, false, false);`
+        )
+        .join('\n')}
+    `);
+    await updateImagesFlag({ ids: [IMAGE], flag: 'minor', value: false, moderatorId: MOD });
+    expect(await tags()).toEqual({
+      ...Object.fromEntries(minorRelatedTagIds.map((id) => [id, true])),
+      [OTHER_TAG]: false,
+    });
+  });
+
   it('a write with no moderator leaves them', async () => {
     await updateImagesFlag({ ids: [IMAGE], flag: 'minor', value: false });
     expect(await tags()).toEqual({ [MINOR_TAG]: false, [OTHER_TAG]: false });
