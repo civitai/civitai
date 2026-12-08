@@ -408,6 +408,9 @@ describe('agent teardown once the report lands', () => {
 
   it('🔴 tears the agent down when the request was already approved (a moderator re-run)', async () => {
     mockRequestFindUnique.mockResolvedValue({ status: 'approved' });
+    mockReportFindFirst.mockImplementation(async (args: any) =>
+      args?.where?.status === 'running' ? null : { id: 'arar_TEST' }
+    );
     const { req, res } = makeReqRes(goodBody());
     await handler(req, res);
     expect(res.body).toMatchObject({ ok: true, applied: true });
@@ -420,6 +423,36 @@ describe('agent teardown once the report lands', () => {
     });
     expect(tornDownWrites()).toHaveLength(1);
     expect(tornDownWrites()[0][0].where).toEqual({ publishRequestId: PUBREQ, status: 'running' });
+  });
+
+  it('🔴 leaves a newer run alone: a moderator re-ran after this report landed', async () => {
+    mockRequestFindUnique.mockResolvedValue({ status: 'approved' });
+    mockReportFindFirst.mockImplementation(async (args: any) =>
+      args?.where?.status === 'running' ? { id: 'arar_NEWER' } : { id: 'arar_TEST' }
+    );
+    const { req, res } = makeReqRes(goodBody());
+    await handler(req, res);
+    expect(res.body).toMatchObject({ ok: true, applied: true });
+    expect(tornDownWrites()).toHaveLength(0);
+  });
+
+  it('tears down before the impersonation check, so a slow check cannot widen the window', async () => {
+    mockRequestFindUnique.mockResolvedValue({ status: 'approved' });
+    mockReportFindFirst.mockImplementation(async (args: any) =>
+      args?.where?.status === 'running' ? null : { id: 'arar_TEST' }
+    );
+    const order: string[] = [];
+    mockUpdateMany.mockImplementation(async (a) => {
+      if (a.data?.status === 'torn-down') order.push('teardown');
+      return { count: 1 };
+    });
+    mockImpersonation.mockImplementation(async () => {
+      order.push('impersonation');
+      return 'checked';
+    });
+    const { req, res } = makeReqRes(goodBody());
+    await handler(req, res);
+    expect(order).toEqual(['teardown', 'impersonation']);
   });
 
   it('leaves a pending request alone (its decision tears the agent down)', async () => {

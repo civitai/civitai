@@ -253,6 +253,28 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
   // listing request is not.
   if (agentReviewLaneFor(body.publishRequestId) === 'connect') return;
 
+  // A review run on a request already decided (a moderator re-run after approval) has no later
+  // decision to tear its agent down, so the report landing is the last chance to. Done before
+  // the impersonation check's model call, and skipped once a newer run is `running`: the
+  // teardown is request-scoped and would take that run down with this one.
+  const { dbRead, dbWrite } = await import('~/server/db/client');
+  const request = await dbRead.appBlockPublishRequest.findUnique({
+    where: { id: body.publishRequestId },
+    select: { status: true },
+  });
+  if (request && request.status !== 'pending') {
+    const newerRun = await dbWrite.appReviewAgentReport.findFirst({
+      where: { publishRequestId: body.publishRequestId, status: 'running' },
+      select: { id: true },
+    });
+    if (!newerRun) {
+      const { teardownAgentReviewForRequest } = await import(
+        '~/server/services/blocks/publish-request.service'
+      );
+      await teardownAgentReviewForRequest(body.publishRequestId);
+    }
+  }
+
   // The IMPERSONATION check (name, branding, listing art) runs here, once the agent's report
   // has landed, and writes into that report's security audit. After the response, so the agent
   // pod is not held open by a second model call; it never throws.
@@ -260,18 +282,4 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     '~/server/services/blocks/app-impersonation-check.service'
   );
   await runImpersonationCheckForRequest(body.publishRequestId);
-
-  // A review a moderator re-ran on an already-approved request has no later decision to tear
-  // its agent down, so the report landing is the last chance to.
-  const { dbRead } = await import('~/server/db/client');
-  const request = await dbRead.appBlockPublishRequest.findUnique({
-    where: { id: body.publishRequestId },
-    select: { status: true },
-  });
-  if (request && request.status !== 'pending') {
-    const { teardownAgentReviewForRequest } = await import(
-      '~/server/services/blocks/publish-request.service'
-    );
-    await teardownAgentReviewForRequest(body.publishRequestId);
-  }
 });
