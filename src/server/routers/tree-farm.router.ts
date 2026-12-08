@@ -23,7 +23,8 @@ import { usageLimits } from '~/shared/constants/usage-limits';
 
 /**
  * A push re-reads these; signed in, the re-read must reach the origin. Spelled `skip: ...ctx.user`,
- * not skipEdgeCache(ctx): the trpc-batching guard only recognises this form as an authed opt-out.
+ * not skipEdgeCache(ctx): edge-cache-identity.guard.test.ts only recognises this form as an authed
+ * opt-out.
  */
 const skipEdgeCacheSignedIn = middleware(async ({ ctx, next }) => {
   // In place: the response headers are read from this same cache object.

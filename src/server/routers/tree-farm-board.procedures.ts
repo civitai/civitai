@@ -50,9 +50,10 @@ export async function assertReadable(ctx: Ctx) {
 
 /**
  * The gate for the reads a line push re-reads (getLine, getGoal, getShipped): edge-cached only signed
- * out, since signed-out viewers are never live. A signed-in re-read must reach the origin, or it gets
- * the edge copy from before the push. For getLine a signed-in answer also differs at the same URL:
- * the browsing-level clamp depends on the session, and moderators get the health.
+ * out, since signed-out viewers are never live (signals.getToken is a protectedProcedure). A
+ * signed-in re-read must reach the origin, or it gets the edge copy from before the push. For getLine
+ * a signed-in answer also differs at the same URL: the browsing-level clamp depends on the session,
+ * and moderators get the health.
  */
 export async function assertLiveReadable(ctx: Ctx) {
   await assertTreeFarmReadable(ctx);
