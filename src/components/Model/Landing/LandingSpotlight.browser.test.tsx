@@ -48,35 +48,16 @@ const show = (items: LandingSpotlightItem[]) => renderWithProviders(spotlight(it
 
 const heroTitle = () =>
   document.querySelector('[data-testid="spotlight-hero"] h3')?.textContent ?? null;
-const STEP_MS = 1000;
-const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
-// The hero schedules each advance in an effect after the previous one renders, and on a loaded
-// machine that effect can land after a single big clock jump. Stepping a second at a time with a
-// real frame between steps lets it schedule first; a late effect only adds steps, never skips one.
-async function advance(ms: number, until?: string) {
-  let elapsed = 0;
-  while (elapsed < ms && heroTitle() !== until) {
-    await frame();
-    await act(async () => {
-      vi.advanceTimersByTime(STEP_MS);
-    });
-    elapsed += STEP_MS;
-  }
-  await frame();
-  return elapsed;
-}
-/** The fake time the hero took to show `title`; fails if it never does within three advances. */
-async function advanceTo(title: string) {
-  const elapsed = await advance(SPOTLIGHT_ADVANCE_MS * 3, title);
-  expect(heroTitle()).toBe(title);
-  return elapsed;
-}
+const tick = (ms = SPOTLIGHT_ADVANCE_MS) =>
+  act(async () => {
+    vi.advanceTimersByTime(ms);
+  });
 
 beforeEach(async () => {
   await page.viewport(390, 844);
-  // The hero reads its compact layout from matchMedia at render; wait until the viewport applies,
-  // or the layout arrives later through a change event and the timer starts a tick late.
-  await vi.waitFor(() => expect(window.matchMedia('(max-width: 1023px)').matches).toBe(true));
+  // The hero pauses for good on pointerenter, and CI runs other files in this browser first: a
+  // pointer they left where the hero renders would pause it. Park it in a corner the hero misses.
+  await client().send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 389, y: 843 });
 });
 
 afterEach(async () => {
@@ -98,11 +79,13 @@ describe('LandingSpotlight', () => {
     await act(async () => undefined);
     expect(heroTitle()).toBe('Spotlight 1');
 
-    // Never before the interval.
-    expect(await advanceTo('Spotlight 2')).toBeGreaterThanOrEqual(SPOTLIGHT_ADVANCE_MS);
-    expect(await advanceTo('Spotlight 3')).toBeGreaterThanOrEqual(SPOTLIGHT_ADVANCE_MS);
+    await tick();
+    expect(heroTitle()).toBe('Spotlight 2');
+    await tick();
+    expect(heroTitle()).toBe('Spotlight 3');
     // Wraps to the first.
-    expect(await advanceTo('Spotlight 1')).toBeGreaterThanOrEqual(SPOTLIGHT_ADVANCE_MS);
+    await tick();
+    expect(heroTitle()).toBe('Spotlight 1');
 
     const thumb = document.querySelector<HTMLButtonElement>(
       'button[aria-label="Show Spotlight 3"]'
@@ -111,7 +94,7 @@ describe('LandingSpotlight', () => {
     expect(heroTitle()).toBe('Spotlight 3');
     expect(thumb?.getAttribute('aria-pressed')).toBe('true');
 
-    await advance(SPOTLIGHT_ADVANCE_MS * 3);
+    await tick(SPOTLIGHT_ADVANCE_MS * 3);
     expect(heroTitle()).toBe('Spotlight 3');
   });
 
@@ -123,7 +106,7 @@ describe('LandingSpotlight', () => {
     await show([makeItem(1), makeItem(2)]);
     await act(async () => undefined);
 
-    await advance(SPOTLIGHT_ADVANCE_MS * 2);
+    await tick(SPOTLIGHT_ADVANCE_MS * 2);
     expect(heroTitle()).toBe('Spotlight 1');
   });
 
