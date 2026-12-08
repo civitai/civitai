@@ -86,7 +86,7 @@ describe('SearchableMultiSelectRefinementList', () => {
   describe('lookupItems', () => {
     test('offers a user with no results for the query and refines on pick', async () => {
       mocks.loaded = toItems(['alexds9']);
-      const lookupItems = vi.fn().mockResolvedValue(['quietuser']);
+      const lookupItems = vi.fn(async (query: string) => (query === 'quiet' ? ['quietuser'] : []));
       renderWithProviders(
         <SearchableMultiSelectRefinementList
           title="Users"
@@ -96,6 +96,7 @@ describe('SearchableMultiSelectRefinementList', () => {
         />
       );
       await page.getByPlaceholder('Search Users').fill('quiet');
+      await vi.waitFor(() => expect(lookupItems).toHaveBeenCalledWith('quiet'));
       await expect.element(page.getByRole('option', { name: 'quietuser' })).toBeInTheDocument();
       await page.getByRole('option', { name: 'quietuser' }).click();
       expect(mocks.refine).toHaveBeenCalledWith('quietuser');
@@ -103,10 +104,10 @@ describe('SearchableMultiSelectRefinementList', () => {
 
     test('a failed lookup drops the earlier lookup hits and keeps the facet values', async () => {
       mocks.loaded = toItems(['alexa_facet']);
-      const lookupItems = vi
-        .fn()
-        .mockResolvedValueOnce(['alexander'])
-        .mockRejectedValueOnce(new Error('down'));
+      const lookupItems = vi.fn(async (query: string) => {
+        if (query === 'alexa') throw new Error('down');
+        return query === 'alex' ? ['alexander'] : [];
+      });
       renderWithProviders(
         <SearchableMultiSelectRefinementList
           title="Users"
@@ -117,6 +118,7 @@ describe('SearchableMultiSelectRefinementList', () => {
       );
       const input = page.getByPlaceholder('Search Users');
       await input.fill('alex');
+      await vi.waitFor(() => expect(lookupItems).toHaveBeenCalledWith('alex'));
       await expect.element(page.getByRole('option', { name: 'alexander' })).toBeInTheDocument();
       await input.fill('alexa');
       await vi.waitFor(() => expect(lookupItems).toHaveBeenCalledWith('alexa'));
