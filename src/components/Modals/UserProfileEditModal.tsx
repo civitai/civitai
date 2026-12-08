@@ -1457,7 +1457,6 @@ function SidebarPreviewField({
     null;
 
   return (
-    // Stays in view while the background grid scrolls past it.
     <Stack gap={4} align="center" className="sm:sticky sm:top-0">
       <Text size="sm" fw={500}>
         Preview

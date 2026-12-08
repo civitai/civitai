@@ -18,10 +18,12 @@ export function findPickedOption<T extends { id: number; claimKey?: string | nul
   chosen: Chosen
 ) {
   if (!chosen) return undefined;
-  return options.find(
-    (o) => o.id === chosen.id && (chosen.claimKey === undefined || o.claimKey === chosen.claimKey)
-  );
+  return options.find((o) => isPick(chosen, o.id, o.claimKey));
 }
+
+// A pick without a claim key matches any copy of the cosmetic.
+const isPick = (chosen: NonNullable<Chosen>, id: number, claimKey?: string | null) =>
+  id === chosen.id && (chosen.claimKey === undefined || claimKey === chosen.claimKey);
 
 /** One owned cosmetic; `claimKey` tells apart two copies of the same cosmetic. */
 export function findOwnedCosmetic<T extends OwnedCosmetic>(
@@ -30,12 +32,7 @@ export function findOwnedCosmetic<T extends OwnedCosmetic>(
   chosen: Chosen
 ) {
   if (!chosen) return undefined;
-  return owned.find(
-    (c) =>
-      c.cosmetic.type === type &&
-      c.cosmetic.id === chosen.id &&
-      (chosen.claimKey === undefined || c.claimKey === chosen.claimKey)
-  );
+  return owned.find((c) => c.cosmetic.type === type && isPick(chosen, c.cosmetic.id, c.claimKey));
 }
 
 const pickedInForm: string[] = [
