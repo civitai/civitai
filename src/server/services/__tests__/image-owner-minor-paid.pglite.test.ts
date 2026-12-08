@@ -13,6 +13,7 @@ import type { MinorReviewFeeLedger } from '~/server/services/image-owner-minor.s
 // a paid daily cap. The price shows only when the free budget is the one thing in the way. The fee
 // is refunded once when a moderator releases the flag, or when no moderator rules within 14 days;
 // never for anything the owner does alone, a kept ruling, or a release dated before the request.
+// Decided in civitai/civitai#11995.
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -245,6 +246,17 @@ describe('a paid review request', () => {
     expect(await requestRows()).toHaveLength(1);
   });
 
+  it('a retry answered by the first record reruns none of its side effects', async () => {
+    const { imageMetadataCache } = await import('~/server/redis/caches');
+    const refresh = vi.mocked(imageMetadataCache.refresh);
+    await spendFree();
+    await paid();
+    expect(refresh).toHaveBeenCalledWith([IMAGE]);
+    refresh.mockClear();
+    await paid();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
   it('is refused while a free request is still available, with no charge', async () => {
     expect(await code(paid())).toBe('BAD_REQUEST');
     expect(ledger.charged).toEqual([]);
@@ -315,6 +327,17 @@ describe('the fee refund sweep', () => {
       });
     }
   );
+
+  it("refunds the main app's unblock, whose queue review row lands just before its release", async () => {
+    await paidRequest(1);
+    await ruling('review', { daysAgo: 0.5001, details: `'{"queue":"minor"}'` });
+    await ruling('clearMinor', { daysAgo: 0.5 });
+    expect(await refundDueMinorReviewFees(fakeLedger)).toEqual({
+      due: 1,
+      refunded: 1,
+      failed: 0,
+    });
+  });
 
   it('does not refund a kept ruling (a decline)', async () => {
     await paidRequest(1);

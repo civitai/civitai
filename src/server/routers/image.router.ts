@@ -97,7 +97,13 @@ import {
 import type { ImagesAsPostsInfiniteOutput } from '~/server/controllers/image.controller';
 import { callFeedGoForwardTrpc } from '~/server/trpc/feed-go-forwarder';
 import { withSharedFeedUsers } from '~/server/utils/feed-shared-users';
-import { cacheIt, edgeCacheIt, noEdgeCacheWhen, rateLimit } from './../middleware.trpc';
+import {
+  cacheIt,
+  edgeCacheIt,
+  noEdgeCacheWhen,
+  ownerViewOnly,
+  rateLimit,
+} from './../middleware.trpc';
 import {
   IMAGE_404_CACHE_TAG,
   imageResourcesEdgeTag,
@@ -530,6 +536,8 @@ export const imageRouter = router({
   // counts free requests only. The paid cap is counted by the service, under the owner's lock.
   requestPaidMinorReview: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
+    // Spends the owner's Buzz, like an appeal: a session or a full-access key, never a scoped one.
+    .use(ownerViewOnly)
     .input(requestPaidMinorReviewSchema)
     .mutation(({ input, ctx }) => {
       // The owner's own act: a moderator acting as them spends none of their Buzz.
@@ -545,6 +553,7 @@ export const imageRouter = router({
     }),
   getOwnerMinorReviewState: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
+    .use(ownerViewOnly)
     .input(getByIdSchema)
     .query(({ input, ctx }) =>
       getOwnerMinorReviewState({

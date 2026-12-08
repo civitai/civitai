@@ -30,7 +30,7 @@ vi.mock('~/server/services/buzz-prefix-refund', async (importOriginal) => ({
   ...prefixRefund,
 }));
 
-import { createEntityAppeal } from '~/server/services/report.service';
+import { createEntityAppeal, refundAppealFeeOnce } from '~/server/services/report.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
 // Literal: the user-facing contract.
@@ -466,5 +466,27 @@ describe('an appeal fee without a key', () => {
     for (const id of ids) expect(id).toMatch(new RegExp(`^appeal-${USER}-\\d+-[0-9a-f]{8}-0$`));
     expect(buzz.getMultiAccountTransactionsByPrefix).not.toHaveBeenCalled();
     expect(locks.taken()).toEqual([]);
+  });
+});
+
+// The paid minor-flag review sweep's only guard against paying a fee back twice.
+describe('refundAppealFeeOnce', () => {
+  const refundOnce = () =>
+    refundAppealFeeOnce({ prefix: PREFIX, userId: USER, description: 'Refund the fee' });
+
+  it('refunds a charged fee once, and answers a second call with no refund', async () => {
+    await appeal(KEY);
+    expect(ledger.charges()).toHaveLength(1);
+
+    await expect(refundOnce()).resolves.toEqual({ refunded: true });
+    await expect(refundOnce()).resolves.toEqual({ refunded: false });
+    expect(ledger.refunds()).toHaveLength(1);
+  });
+
+  it('two concurrent calls refund once', async () => {
+    await appeal(KEY);
+    const results = await Promise.all([refundOnce(), refundOnce()]);
+    expect(results.map((r) => r.refunded).sort()).toEqual([false, true]);
+    expect(ledger.refunds()).toHaveLength(1);
   });
 });

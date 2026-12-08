@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import {
   MINOR_REVIEW_QUEUE,
+  minorKeptSql,
   minorReleasedSql,
   minorRuledSql,
   OWNER_ACTOR,
@@ -241,6 +242,7 @@ export async function requestPaidImageMinorReview(
 
   const { ROUTINE_REFUSAL_REFUND_ATTEMPTS } = await import('~/server/services/buzz-charge-lock');
   const write = ownerMinorWrite('requestReview', userId, { paidLimit });
+  let wrote = false;
   const row = await ledger.chargeAndRecord({
     prefix,
     userId,
@@ -254,13 +256,15 @@ export async function requestPaidImageMinorReview(
     record: async (tx) => {
       const written = await writeOwnerMinor(tx, write, imageId, userId, prefix);
       if (!written) throw throwBadRequestError(MINOR_REVIEW_UNAVAILABLE);
+      wrote = true;
       return written;
     },
     // A refusal here is routine and a retry is refused before the charge, so the refund is retried.
     refundAttempts: ROUTINE_REFUSAL_REFUND_ATTEMPTS,
   });
 
-  await afterImagesFlagWritten({ ids: [row.id], flag: 'minor' });
+  // A retry answered by the existing record wrote nothing, so it has nothing to propagate.
+  if (wrote) await afterImagesFlagWritten({ ids: [row.id], flag: 'minor' });
   return { requested: true };
 }
 
@@ -343,12 +347,13 @@ async function getDueMinorReviewRefunds(): Promise<DueRefund[]> {
       AND ruled."entityType" = 'image' AND ${Prisma.raw(minorReleasedSql('ruled'))}
       AND ruled."userId" IS DISTINCT FROM r."userId"
       AND ${paidRequest('r')} AND ${notRefunded('r')}
-      -- The release must be the first ruling after the request: one a moderator declined is not
-      -- refunded by a later release on the same image.
+      -- No ruling that kept the flag between the request and the release: a request a moderator
+      -- declined is not refunded by a later release. Only a keep counts, since the main app's
+      -- unblock writes its queue review row just before the release it pairs with.
       AND NOT EXISTS (
         SELECT 1 FROM "ModActivity" earlier
         WHERE earlier."entityType" = 'image' AND earlier."entityId" = r."entityId"
-          AND ${Prisma.raw(minorRuledSql('earlier'))}
+          AND ${Prisma.raw(minorKeptSql('earlier'))}
           AND earlier."createdAt" > r."createdAt" AND earlier."createdAt" < ruled."createdAt"
       )
     UNION ALL
