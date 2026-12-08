@@ -3,6 +3,7 @@ import {
   planRadioSong,
   radioCreditHtml,
   type RadioSong,
+  wasTakenDown,
 } from '~/server/services/radio-import.service';
 
 const song = (overrides: Partial<RadioSong> = {}): RadioSong => ({
@@ -82,5 +83,22 @@ describe('radioCreditHtml', () => {
     expect(radioCreditHtml('Iron & Neon <FM>', null)).toBe(
       '<p>From <strong>Iron &amp; Neon &lt;FM&gt;</strong> on Civitai Radio.</p>'
     );
+  });
+});
+
+describe('wasTakenDown', () => {
+  it('holds a post a moderator or a hold unpublished', () => {
+    const unpublished = {
+      radioSongId: 'song-1',
+      unpublishedAt: '2026-12-08T20:00:00.000Z',
+      unpublishedReason: 'csam-hold',
+      prevPublishedAt: '2026-12-08T19:00:00.000Z',
+    };
+    expect(wasTakenDown(unpublished)).toBe(true);
+  });
+
+  it('lets a draft that was never published through', () => {
+    expect(wasTakenDown({ radioSongId: 'song-1', radioStationId: 'abyss-fm' })).toBe(false);
+    expect(wasTakenDown(null)).toBe(false);
   });
 });

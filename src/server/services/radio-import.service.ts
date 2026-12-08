@@ -351,6 +351,12 @@ export async function importRadioSongs({
 
 const PUBLISHABLE_LEVELS: number[] = [NsfwLevel.PG, NsfwLevel.PG13];
 
+/** A post a moderator or a hold unpublished: the import never publishes it again. */
+export function wasTakenDown(metadata: unknown) {
+  const { unpublishedAt, prevPublishedAt } = (metadata ?? {}) as RadioPostMetadata;
+  return !!(unpublishedAt || prevPublishedAt);
+}
+
 export type RadioPublishResult = {
   postId: number;
   radioSongId: string;
@@ -394,7 +400,7 @@ export async function publishScannedRadioSongs({
       return {
         ...post,
         radioSongId: metadata.radioSongId,
-        takenDown: !!(metadata.unpublishedAt || metadata.prevPublishedAt),
+        takenDown: wasTakenDown(metadata),
       };
     })
     .filter((post): post is typeof post & { radioSongId: string } => !!post.radioSongId)
