@@ -525,8 +525,7 @@ export const getFileForModelVersion = async ({
   let versionFiles: FileResult[] = [];
   const readFiles = (where: DownloadFilesWhere) => readDownloadFilesViaKysely(kyselyRead, where);
   // A kept (soft-deleted) Training Data row is evidence: a moderator reaches it by naming its file,
-  // and the report archiver falls back to it when the version has no live dataset. Every gate below
-  // applies to it as to a live row.
+  // and the report archiver falls back to it when the version has no live dataset.
   if (fileId) {
     // Direct file lookup by ID — bypasses type-based resolution. Fetched as the whole version's
     // files rather than the one row so the siblings come along; it is the same single query.
