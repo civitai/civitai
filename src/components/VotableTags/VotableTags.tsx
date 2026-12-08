@@ -19,7 +19,7 @@ import { NsfwLevel } from '~/server/common/enums';
 import type { MediaType } from '~/shared/utils/prisma/enums';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
-import { CompactVotableTags } from '~/components/VotableTags/CompactVotableTags';
+import { VotableTagsLine } from '~/components/VotableTags/VotableTagsLine';
 import { openContentDialog } from '~/components/Dialog/Common/ContentDialog';
 
 export function VotableTags({
@@ -35,7 +35,7 @@ export function VotableTags({
   onTagsLoaded,
   mediaType,
   variant = 'full',
-  startAdding,
+  canEdit = false,
   ...props
 }: GalleryTagProps) {
   const currentUser = useCurrentUser();
@@ -113,11 +113,9 @@ export function VotableTags({
     />
   );
 
-  if (variant === 'compact')
+  if (variant === 'line')
     return (
-      <CompactVotableTags
-        entityId={id}
-        entityType={type}
+      <VotableTagsLine
         tags={visibleTags}
         ratingBadge={ratingBadge || null}
         expanded={showAll}
@@ -125,23 +123,24 @@ export function VotableTags({
           setShowAll((prev) => !prev);
           sendSidebarEvent('tags', showAll ? 'close' : 'expandTags');
         }}
-        canAdd={canAdd}
         mediaType={mediaType}
-        onOpenTags={(startAdding) =>
-          openContentDialog({
-            title: 'Tags',
-            size: 'lg',
-            children: (
-              <VotableTags
-                entityType={type}
-                entityId={id}
-                canAdd={canAdd}
-                nsfwLevel={nsfwLevel}
-                mediaType={mediaType}
-                startAdding={startAdding}
-              />
-            ),
-          })
+        onEdit={
+          canEdit
+            ? () =>
+                openContentDialog({
+                  title: 'Tags',
+                  size: 'lg',
+                  children: (
+                    <VotableTags
+                      entityType={type}
+                      entityId={id}
+                      canAdd={canAdd}
+                      nsfwLevel={nsfwLevel}
+                      mediaType={mediaType}
+                    />
+                  ),
+                })
+            : undefined
         }
       />
     );
@@ -152,7 +151,6 @@ export function VotableTags({
       {ratingBadge}
       {canAdd && (
         <VotableTagAdd
-          defaultAdding={startAdding}
           addTag={(tag) => {
             handleVote({ tags: [tag], vote: 1 });
           }}
@@ -221,8 +219,8 @@ type GalleryTagProps = {
   highlightContested?: boolean;
   onTagsLoaded?: (tags: VotableTagModel[]) => void;
   mediaType?: MediaType;
-  /** `compact`: plain chips in at most two rows, voting in a modal (the image detail sidebar). */
-  variant?: 'compact' | 'full';
-  /** Opens with the add input showing. */
-  startAdding?: boolean;
+  /** `line`: one line of tag links, voting in a modal (the image detail sidebar). */
+  variant?: 'line' | 'full';
+  /** `line` only: shows the "⋯" that opens the tag editor (the image's owner and mods). */
+  canEdit?: boolean;
 } & Omit<GroupProps, 'id'>;

@@ -12,79 +12,118 @@ Flags follow the existing mods-first form, `{ availability: ['mod'], fliptKey: '
 Flipt is unreachable or the flag does not exist yet; Flipt decides once the flag exists. Creating
 each flag in Flipt is production config, done by an owner.
 
-## Task 2 · Compact tags
+## Task 2 · Tags as a plain line, at the bottom
 
-Flag: `imageDetailCompactTags` (`image-detail-compact-tags`).
+Flag: `imageDetailCompactTags` (`image-detail-compact-tags`), the flag this task already registered.
+It is kept rather than renamed, so no second Flipt key is needed.
 
-The median image carries 32 tags and about 1% of images ever get a tag vote, most from the
-creator. Show plain chips, move voting into a modal. No server or rule change: `tag.addTagVotes`
-and `tag.removeTagVotes` and their side effects are untouched, and the modal renders today's
-component.
+**Revised December 8th on Justin's pick (spec v5).** This replaces the first build of the task, which
+showed compact chips in two rows near the top with a ⋯ menu for every viewer. The median image
+carries 32 tags, and about 1% of images ever get a tag vote, 77% of those votes from the creator.
+So tags stop being a card with vote controls and become one plain line of links, the last thing on
+the panel. Nothing changes on the server or in the rules: `tag.addTagVotes`,
+`tag.removeTagVotes` and their side effects are untouched.
 
 ### Existing systems
 
-Searches: `grep -rn "<VotableTags" src` (5 callers; `ImageDetail2`, `ImageDetailByProps`, `AddedImage`
-and the bounty entry page pass `collapsible`, so `variant` is chosen per caller and only
-`ImageDetail2` passes `compact`),
-`grep -rn showAllTags src`, `grep -rln HiddenTagsSection src`, `gh pr list --search "compact tags"`
-(none), `docs/features/README.md` (no tags entry).
+Searches run:
+- `grep -rn "<VotableTags" src`: 5 callers; only `ImageDetail2` passes a `variant`.
+- `grep -rn showAllTags src`
+- `grep -rn getTagFeedHref src`
+- `grep -rn countFittingItems src`
+- `grep -rn "startAdding\|defaultAdding\|voting=" src`: only this task's first build uses them.
+- `grep -rn openSetBrowsingLevelModal src`: 9 files.
 
-| Part                          | Exists today                                                                                                                                                                                      | Extend or new                                                                                                                                                                                                                  |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Tag list                      | `VotableTags` (`src/components/VotableTags/VotableTags.tsx`): rating badge, add control, mod tag adder, chips, chevron                                                                            | Extend: `variant: 'compact' \| 'full'`, default `full` = today unchanged                                                                                                                                                       |
-| Chip                          | `VotableTag`: vote arrows, score bar (`--progress-width`), link to the tag feed, ⋮ menu with "Hide content with this tag", needs-review flag, hourglass and the "Up for consideration" hover card | Extend: `voting` prop, default `true` (today); `false` drops the arrows, the remove ✕ and the score bar. The link, ⋮ menu, needs-review flag, hourglass and hover card stay, so held or still-voting tags still look different |
-| Expanded state                | `showAllTags` localStorage (site-wide)                                                                                                                                                            | Reuse as the compact list's expanded state                                                                                                                                                                                     |
-| Suggest a tag                 | `VotableTagAdd`                                                                                                                                                                                   | Reuse; it gets a `defaultAdding` prop so the modal can open with the input focused                                                                                                                                             |
-| Mod tag adder                 | `VotableTagMature`, mods only (`canAddModerated` requires `isModerator`)                                                                                                                          | Reuse inside the modal; who sees it does not change (the spec says owner and mods, but today it is mods only and this task does not widen it)                                                                                  |
-| Hide a tag                    | ⋮ menu on each chip (`useToggleHiddenPreferences`); `Tags/HiddenTagsModal` (the viewer's hidden-tags editor, opened from `BrowsingMode.tsx`)                                                      | Reuse both: chips keep their ⋮ menu; the ⋯ item "Hide content with a tag" opens `HiddenTagsModal` the same way `BrowsingMode` does                                                                                             |
-| Modal                         | `openContentDialog` (`Dialog/Common/ContentDialog.tsx`; `.claude/rules/components.md`: a titled modal around content, no new file; lifts over the phone sheet)                                    | Reuse: `openContentDialog({ title: 'Tags', children: <VotableTags variant="full" … /> })`. No new modal component, no direct `dialogStore.trigger` (the `no-unlisted-dialog-open` ratchet)                                     |
-| Row measuring                 | `src/hooks/useResizeObserver` (batched; `LineClamp` measures overflow with it)                                                                                                                    | Reuse                                                                                                                                                                                                                          |
-| Visibility of non-public tags | `VotableTags` filters by `features.canViewNsfw`                                                                                                                                                   | Unchanged: both variants use the same `displayedTags`                                                                                                                                                                          |
-| Events                        | `useImageSidebarEvent` (task 1)                                                                                                                                                                   | Compact: `tags` `expandTags`/`close` on `+N` and `click` on a chip link, so task 1's baseline keeps measuring the same interactions under the flag                                                                             |
+| Part | Exists today | Extend or new |
+| --- | --- | --- |
+| Tag list | `VotableTags` with `variant: 'compact' \| 'full'` (this PR's first build); `full` is today's component | `variant: 'line' \| 'full'`. `full` is unchanged; `line` replaces `compact` |
+| Line rendering | `CompactVotableTags` (this PR): chips in two rows, measured with `countFittingItems` and `useResizeObserver`; overflow stays mounted but hidden | Reworked into `VotableTagsLine`: the badge, then text links on **one** row, with `+N` and the owner/mod ⋯ at the end. Same measuring and keep-mounted approach. The `rows` parameter is removed, since nothing uses two rows any more |
+| Tag link | The `VotableTag` link (`VotableTag.tsx:247-258`): `getTagFeedHref(tagId, mediaType)`, the label from `getTagDisplayName` (moderation display names and overrides such as 1girl→woman), `data-activity="tag-click:image"`, and the `tags` `click` event with no target for a tag still being voted in (id 0) | Extracted into one `TagFeedLink` that both the chip and the line render, so the label, href, activity and event cannot drift apart. The chip's look stays its own |
+| Rating badge | `BrowsingLevelBadge` in `VotableTags`. For any signed-in viewer, clicking it opens "Vote for image rating" (`openSetBrowsingLevelModal` → `image.updateImageNsfwLevel`), a community rating signal used in moderation, not a tag vote | Reused first on the line, **click kept**. The spec moves *tag* voting off the sidebar, and removing the rating vote would drop a moderation signal nobody asked to remove. Put to the spec author as a question (below) |
+| Non-public tags | `VotableTags` filters them with `features.canViewNsfw` (`visibleTags`) | Unchanged; `+N` counts only the tags that pass |
+| Expanded state | `showAllTags` in localStorage (site-wide) | Reused. Expanded, the line wraps and `+N` becomes "Show less", the collapse control the spec's "expands and collapses in place" needs |
+| Editor modal | `openContentDialog({ title: 'Tags', children: <VotableTags variant="full" canAdd … /> })` (this PR) | Reused unchanged: today's component, with arrows, the add control, and the mod tag adder (mods only) |
+| Who gets ⋯ | Every viewer, with Suggest / Vote / Hide / Edit items (this PR) | A `canEdit` prop, which `ImageDetail2` passes as `isOwner \|\| isModerator` (`isOwner` already exists there). It is a single button that opens the modal; there is no menu |
+| Chip `voting` prop, `VotableTagAdd` `defaultAdding`, `VotableTags` `startAdding` | Added by this PR's first build for the old menu | Removed; nothing calls them now |
+| Placement | `VotableTags` near the top of the sidebar branch in `ImageDetail2` | With the flag on, the line is the last child of the sidebar branch, after `ImageExternalMeta`, and the old card is not rendered. With the flag off, today's card stays where it is |
+| Events | `tags` `expandTags` / `close` on `+N`, and `click` on a link (task 1) | Same. The ⋯ button sends nothing, so the tag-click count stays clean |
 
 ### Design
 
-- **Order:** the rating badge (`BrowsingLevelBadge`, as today) leads, then the chips, then `+N` and
-  `⋯`. The badge counts inside the two rows.
-- **Two rows, measured, nothing unmounted.** Every visible chip stays mounted in one wrapping
-  container. A layout pass (on mount and from `useResizeObserver` on the container) reads each
-  item's `offsetTop`, finds the last chip that still fits in the first two rows with room for `+N`
-  and `⋯`, and hides the rest with CSS. Because hidden chips stay mounted, a wider sidebar (desktop
-  resize, phone rotation) re-measures them and shows more. Expanded (`showAllTags`), nothing is
-  hidden and `+N` becomes "Show less".
-- **`+N` counts only tags this viewer can see:** `displayedTags.length` (already filtered by
-  `canViewNsfw`) minus the chips shown, never `tags.length`, which would reveal non-public tags and
-  open onto nothing. No `+N` when everything fits.
-- **⋯ menu** (Mantine `Menu`): Suggest a tag (signed-in; opens the modal with the add input open),
-  Vote on tags (opens the modal), Hide content with a tag (signed-in; opens `HiddenTagsModal`),
-  and for mods **Edit tags** (opens the modal, where the moderation tag adder is). The modal passes
-  `canAdd`, `nsfwLevel` and `mediaType` and **not** `collapsible` or initial `tags`, so it shows every
-  chip with arrows, the add control and, for mods, the moderation adder: today's component, every
-  vote path unchanged.
-- **Owner and the moderation adder:** the spec says "owner and mods"; today only mods have it, and
-  `addTagVotes` does not gate moderation tags by role, so giving owners the adder would change who
-  can apply moderation tags. Kept mods-only; the question goes to the moderation owner with the
-  sign-off ask.
-- Chip click still links to the tag feed (`getTagFeedHref`).
-- **Before widening past mods:** every chip in the full list stays mounted (median 32) so the
-  row cut can re-measure; the full variant mounts 6 when collapsed. Measure the compact list's mount
-  time at a p99 tag count on a low-end phone before widening; if it is too slow, mount only the
-  shown chips plus one row ahead (code review, perf lane).
-- The add input carries `data-autofocus`: inside the modal, Mantine's focus trap otherwise focuses the
-  modal's first control, which blurs the input shut (found by the Suggest a tag test).
-- Flag off: `variant="full"`, exactly today.
+- **Layout.** One row with no card, border or heading: the badge, then the tags as `Anchor`s in muted
+  body text, then `+N` (a text button), then ⋯ for owner and mods.
+- **Comma placement.** The separating ", " sits inside each link's own inline element, so a flex gap
+  cannot collapse it into "a,b,c". A browser test checks the rendered text.
+- **Cutting.** The line is cut by layout, not a fixed count: `countFittingItems` over one row. Each
+  item is measured with its comma. A viewer with no ⋯ has no tail slot, so no gap is reserved for
+  one. Hidden links stay mounted (`invisible absolute`, `aria-hidden`), so a wider container
+  re-measures and shows more.
+- **`+N`.** It is the visible tags minus the shown ones, and there is none when everything fits.
+  Expanded, everything shows and wraps, and "Show less" and ⋯ follow the last link.
+- **Viewers.** Anyone who is neither the owner nor a mod gets no tag vote UI: no arrows, score bar,
+  menu or add control. The badge keeps its rating-vote click (see above).
+- **Position.** The line is last after External data (and after the song "More from" card on a
+  song page), on desktop and in the phone sheet, since both use the same branch. It stays inside
+  `ImageSidebarEventsProvider`; outside it the click events would be dropped silently.
+- **Flag off.** `variant="full"` where it is today, unchanged.
+
+### How it ships
+
+It ships inside the one PR, behind its flag, mods first. There is no server change and no migration.
+
+**Temporary code:** the flag-off branch (today's card in its old place). It is removed by
+the follow-up whose closing condition is "flag at 100% and the flag-off branch deleted", checked by
+the reviewer of the flag-removal PR. That is the same condition tasks 4 and 5 use, filed as one
+task for the rework's flags.
+
+**Brake (owner item).** `availability: ['mod']` with no Flipt flag turns the line on for every mod
+at deploy. Before the release tag, Luis (or whoever he names) creates `image-detail-compact-tags` in
+Flipt with a mod-only rule. In Flipt, `enabled` is only the default when no rule matches. Turning the
+flag off restores today's card; nothing else holds state.
+
+**Read-back after deploy (owner item: Luis or whoever he names).** As a mod, open an image with 32
+or more tags and check that:
+- the line is last, after External data, on desktop and at phone width;
+- `+N` equals the visible tags minus the shown ones;
+- ⋯ opens the modal, and an upvote and an un-vote both succeed;
+- a non-mod still sees today's card.
+
+**Widening signal.** When the flag goes past mods, compare daily tag votes before and after, split
+into owner/mod and everyone else. A drop from everyone else is expected. A drop in owner/mod votes
+means ⋯ is broken, and the flag goes off.
 
 ### Tests
 
-- Browser, real components over the scripted tRPC network:
-  - compact: at most two rows at sidebar width (450px) and at phone width (≈375px); `+N` equals the
-    hidden visible tags (a viewer without `canViewNsfw` on an image with R tags is not counted
-    them); `+N` expands and collapses; a wider container shows more chips.
-  - modal: from Vote on tags, an upvote and a downvote call `tag.addTagVotes`, un-voting calls
-    `tag.removeTagVotes`, Suggest a tag adds through `addTagVotes`; a mod sees and uses the
-    moderation adder from Edit tags; the chip ⋮ hide still toggles hidden preferences.
-  - flag off (`variant="full"`): today's chips with vote arrows; an upvote calls `addTagVotes`.
-- Moderation-owner sign-off before merge (owner item).
+- **Browser** (scripted network, real providers), at 450px and at phone width (≈375px):
+  - The line is one row and its links are shown. Tags past the width are hidden and counted by
+    `+N`. `+N` expands (the line wraps) and "Show less" collapses it. A wider container shows more
+    links.
+  - The text reads "a, b, c" with spaces, and an overridden tag (1girl) shows its display label. Each link goes to its tag feed. A viewer without
+    `canViewNsfw` is neither shown nor counted R tags.
+  - A signed-in viewer who is not the owner sees the links (a positive check that the line
+    rendered) and no ⋯, arrows or add control. The badge is present and opens the rating modal,
+    pinning today's rating-vote behaviour so a change to it is deliberate.
+  - The owner, through ⋯: an upvote calls `tag.addTagVotes`, a downvote calls it with the downvote,
+    an un-vote calls `tag.removeTagVotes`, and adding a tag calls `addTagVotes`.
+  - A mod, through ⋯: sees and uses the moderation adder.
+  - Flag off (`variant="full"`): today's chips with vote arrows.
+- **Placement**, in the existing `ImageDetail2.clientOnlySections` browser test (its feature-flag mock
+  becomes settable; no new module mock):
+  - flag on, the tag line is the last element of the sidebar, after External data;
+  - flag off, today's card is where it was.
+- **Unit:** `countFittingItems` gets one-row cases: all fit, a cut with a tail, and a cut with no
+  tail (the no-⋯ viewer). The two-row cases go with the `rows` parameter.
+- **Owner item, unchanged:** the moderation owner signs off before merge.
+
+### Questions for the spec author
+
+- **Rating badge.** The badge stays clickable for signed-in viewers ("Vote for image rating"),
+  because it is a rating signal, not a tag vote. Does the done-when's "no vote control" mean tag
+  votes only? Default: yes, the badge keeps its click.
+
+Follow-up (separate, not this task): non-creators can no longer cast tag votes from the sidebar,
+including downvotes on wrong moderation tags. After rollout, watch whether tag disputes reaching
+moderators change.
 
 ## Task 3 · "How it was made"
 
@@ -199,8 +238,8 @@ Searches: `grep -rn getPostDetailByImageId src`, `grep -rn useImageContestCollec
   the mockup.
 - Hidden when there is no title and no sibling the viewer can see. Storyline mode keeps today's rule
   (title only).
-- Position: with the flag on, above tags (the spec's proposed order). Asked of the spec author on
-  2026-12-08, unanswered; default above tags under the flag. Flag off: today's card, today's place.
+- Position: with the flag on, first after the creator block (the spec's final order, confirmed by
+  Justin on 2026-12-08). Flag off: today's card, today's place.
 - Events: `post` `click` with `targetId` = the sibling clicked; a title or `+N` click sends none.
 - Scope: the card renders inside `SearchBrowsingScope` (the viewer's level and a nested addons
   provider), and passes the viewer's addon filters (`useFeedAddonFilters`) with the read, as the post

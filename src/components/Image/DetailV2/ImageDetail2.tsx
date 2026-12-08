@@ -1131,15 +1131,16 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                           {features.imageDetailPostCard && image.postId && (
                             <ImageDetailPostSummary imageId={image.id} postId={image.postId} />
                           )}
-                          <VotableTags
-                            entityType="image"
-                            entityId={image.id}
-                            canAdd
-                            collapsible
-                            variant={features.imageDetailCompactTags ? 'compact' : 'full'}
-                            nsfwLevel={image.nsfwLevel}
-                            mediaType={image.type}
-                          />
+                          {!features.imageDetailCompactTags && (
+                            <VotableTags
+                              entityType="image"
+                              entityId={image.id}
+                              canAdd
+                              collapsible
+                              nsfwLevel={image.nsfwLevel}
+                              mediaType={image.type}
+                            />
+                          )}
                           {!features.imageDetailPostCard && <ImageDetailPostCard post={post} />}
                           {features.imageDetailHowMade ? (
                             <ImageHowMadeCard imageId={image.id} />
@@ -1182,6 +1183,17 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                             userId={currentUser?.id}
                           />
                           <ImageExternalMeta imageId={image.id} />
+                          {features.imageDetailCompactTags && (
+                            <VotableTags
+                              entityType="image"
+                              entityId={image.id}
+                              canAdd
+                              variant="line"
+                              canEdit={isOwner || !!currentUser?.isModerator}
+                              nsfwLevel={image.nsfwLevel}
+                              mediaType={image.type}
+                            />
+                          )}
                         </ImageSidebarEventsProvider>
                       )}
                     </ClientOnlySection>

@@ -24,9 +24,7 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { LoginPopover } from '~/components/LoginPopover/LoginPopover';
-import { getTagDisplayName } from '~/libs/tags';
 import { constants } from '~/server/common/constants';
-import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { Countdown } from '~/components/Countdown/Countdown';
 import type { NsfwLevel } from '~/server/common/enums';
 import {
@@ -38,8 +36,7 @@ import { useHiddenPreferencesContext } from '~/components/HiddenPreferences/Hidd
 import { useToggleHiddenPreferences } from '~/hooks/hidden-preferences';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
-import { getTagFeedHref } from '~/components/VotableTags/tagFeedHref';
-import { useImageSidebarEvent } from '~/components/Image/DetailV2/ImageSidebarEvents';
+import { TagFeedLink } from '~/components/VotableTags/TagFeedLink';
 import classes from './VotableTag.module.scss';
 
 type VotableTagProps = VotableTagConnectorInput & {
@@ -55,8 +52,6 @@ type VotableTagProps = VotableTagConnectorInput & {
   onChange: (changed: { name: string; vote: number }) => void;
   highlightContested?: boolean;
   mediaType?: MediaType;
-  /** Off: a plain chip, without the vote arrows, remove control and score bar. */
-  voting?: boolean;
 };
 
 type VotableTagStore = {
@@ -102,10 +97,8 @@ export function VotableTag({
   onChange,
   highlightContested,
   mediaType,
-  voting = true,
 }: VotableTagProps) {
   const currentUser = useCurrentUser();
-  const sendSidebarEvent = useImageSidebarEvent();
   const clickedRef = useRef(false);
   const key = getKey({ entityType, entityId, name });
   const vote = useVotableTagStore(useCallback((state) => state.votes[key] ?? initialVote, [key])); //eslint-disable-line
@@ -186,15 +179,15 @@ export function VotableTag({
         '--badge-bg': badgeBg,
         '--badge-color': badgeColor.color,
         '--progress-bg': progressBg,
-        '--progress-width': voting ? `${opacity * 100}%` : '0%',
+        '--progress-width': `${opacity * 100}%`,
         borderWidth: moderatorVariant ? 3 : 1,
       }}
       className={classes.mainBadge}
-      pl={voting && canVote ? 3 : 4}
+      pl={canVote ? 3 : 4}
       pr={!!currentUser ? 0 : undefined}
     >
       <Group gap={0} wrap="nowrap">
-        {voting && canVote && (
+        {canVote && (
           <LoginPopover>
             <UnstyledButton onClick={handleUpvote} className="z-10">
               <IconArrowBigUp
@@ -211,7 +204,7 @@ export function VotableTag({
             </UnstyledButton>
           </LoginPopover>
         )}
-        {voting && canVote && (
+        {canVote && (
           <LoginPopover>
             <UnstyledButton onClick={handleDownvote} className="z-10 mr-1">
               <IconArrowBigDown
@@ -228,7 +221,7 @@ export function VotableTag({
             </UnstyledButton>
           </LoginPopover>
         )}
-        {voting && !canVote && (
+        {!canVote && (
           <LegacyActionIcon variant="transparent" size="sm" onClick={handleRemove}>
             <IconX strokeWidth={2.5} size=".75rem" />
           </LegacyActionIcon>
@@ -243,18 +236,13 @@ export function VotableTag({
             className="mr-0.5 text-yellow-4 dark:text-orange-9"
           />
         )}
-        <Text
-          component={Link}
-          href={getTagFeedHref(tagId, mediaType)}
-          data-activity="tag-click:image"
-          // A tag still being voted in has id 0.
-          onClick={() => sendSidebarEvent('tags', 'click', tagId > 0 ? { targetId: tagId } : {})}
+        <TagFeedLink
+          tagId={tagId}
+          name={name}
+          mediaType={mediaType}
           title={!isVoting ? `Score: ${score}` : undefined}
           style={{ zIndex: 10 }}
-          inherit
-        >
-          {getTagDisplayName(name)}
-        </Text>
+        />
         {!!currentUser && (
           <Menu withinPortal withArrow>
             <Menu.Target>

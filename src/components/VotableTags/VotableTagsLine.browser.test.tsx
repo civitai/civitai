@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-// The two-row cut is measured layout: both sheets must load or chips have no real width.
+// The line's cut is measured layout: both sheets must load or links have no real width.
 import '~/styles/globals.css';
 import '@mantine/core/styles.layer.css';
 import { renderWithProviders } from '../../../test/component-setup';
@@ -46,6 +46,7 @@ const answer: ScriptedAnswer = (path, input) => {
 const sent = (path: string) => calls.filter((call) => call.path === path).map((c) => c.input);
 
 const user = { id: 5, username: 'viewer', isModerator: false };
+const moderator = { ...user, isModerator: true };
 
 function render(
   ui: React.ReactElement,
@@ -68,22 +69,30 @@ function render(
   );
 }
 
-const compact = (
-  <VotableTags entityType="image" entityId={IMAGE_ID} canAdd collapsible variant="compact" />
+const line = ({ canEdit = false } = {}) => (
+  <VotableTags
+    entityType="image"
+    entityId={IMAGE_ID}
+    nsfwLevel={PG}
+    canAdd
+    variant="line"
+    canEdit={canEdit}
+  />
 );
 
-/** The chips a reader can see (computed visibility, not markup), as rows of distinct `top`s. */
+/** The links a reader can see (computed visibility, not markup), and how many rows they take. */
 const sidebarLinks = () => [...document.querySelectorAll<HTMLElement>('[data-testid="sidebar"] a')];
 const isShown = (link: HTMLElement) => getComputedStyle(link).visibility !== 'hidden';
-function visibleChipRows() {
-  const chips = sidebarLinks().filter(isShown);
+function visibleLinks() {
+  const links = sidebarLinks().filter(isShown);
   return {
-    count: chips.length,
-    rows: new Set(chips.map((c) => Math.round(c.getBoundingClientRect().top))).size,
+    count: links.length,
+    rows: new Set(links.map((link) => Math.round(link.getBoundingClientRect().top))).size,
   };
 }
-const hiddenChips = () => sidebarLinks().filter((link) => !isShown(link)).length;
-const moreChip = () => page.getByRole('button', { name: /^\+\d+$/ });
+const hiddenLinks = () => sidebarLinks().filter((link) => !isShown(link)).length;
+const more = () => page.getByRole('button', { name: /^\+\d+$/ });
+const editButton = () => page.getByRole('button', { name: 'Edit tags' });
 
 beforeEach(() => {
   tags = manyTags;
@@ -94,38 +103,56 @@ beforeEach(() => {
   window.isAuthed = true;
 });
 
-describe('compact tags', () => {
-  test.each([450, 375])('show at most two rows at %ipx, and +N counts the rest', async (width) => {
-    render(compact, { width });
-    await expect.element(moreChip()).toBeVisible();
+describe('the tag line', () => {
+  test.each([450, 375])('is one row at %ipx, and +N counts the rest', async (width) => {
+    render(line(), { width });
+    await expect.element(more()).toBeVisible();
 
-    const { count, rows } = visibleChipRows();
-    expect(rows).toBeLessThanOrEqual(2);
+    const { count, rows } = visibleLinks();
+    expect(rows).toBe(1);
     expect(count).toBeGreaterThan(0);
-    expect(count + hiddenChips()).toBe(30);
-    await expect.element(moreChip()).toHaveTextContent(`+${hiddenChips()}`);
+    expect(count + hiddenLinks()).toBe(30);
+    await expect.element(more()).toHaveTextContent(`+${hiddenLinks()}`);
   });
 
-  test('+N expands in place and Show less folds back', async () => {
-    render(compact);
-    await moreChip().click();
+  test('+N expands the line in place, and Show less folds it back', async () => {
+    render(line());
+    await more().click();
     await expect.element(page.getByRole('button', { name: 'Show less' })).toBeVisible();
-    expect(hiddenChips()).toBe(0);
-    expect(visibleChipRows().count).toBe(30);
+    expect(hiddenLinks()).toBe(0);
+    expect(visibleLinks().count).toBe(30);
+    expect(visibleLinks().rows).toBeGreaterThan(1);
 
     await page.getByRole('button', { name: 'Show less' }).click();
-    await expect.element(moreChip()).toBeVisible();
-    expect(hiddenChips()).toBeGreaterThan(0);
+    await expect.element(more()).toBeVisible();
+    expect(visibleLinks().rows).toBe(1);
+    expect(hiddenLinks()).toBeGreaterThan(0);
   });
 
-  test('a wider sidebar shows more chips', async () => {
-    render(compact, { width: 300 });
-    await expect.element(moreChip()).toBeVisible();
-    const narrow = visibleChipRows().count;
+  test('a wider sidebar shows more links', async () => {
+    render(line(), { width: 300 });
+    await expect.element(more()).toBeVisible();
+    const narrow = visibleLinks().count;
 
     (document.querySelector('[data-testid="sidebar"]') as HTMLElement).style.width = '900px';
-    await expect.poll(() => visibleChipRows().count).toBeGreaterThan(narrow);
-    expect(visibleChipRows().rows).toBeLessThanOrEqual(2);
+    await expect.poll(() => visibleLinks().count).toBeGreaterThan(narrow);
+    expect(visibleLinks().rows).toBe(1);
+  });
+
+  test('reads as comma-separated names, each linking to its feed, under its display name', async () => {
+    tags = [tag(1, 'castle'), tag(2, '1girl'), tag(3, 'river')];
+    render(line());
+    await expect.element(page.getByRole('link', { name: 'river' })).toBeVisible();
+    expect(sidebarLinks().map((link) => link.textContent)).toEqual([
+      'castle, ',
+      'woman, ',
+      'river',
+    ]);
+    expect(sidebarLinks()[0].getAttribute('href')).toContain('tags=1');
+    // Everything fits: no +N.
+    expect(
+      (document.querySelector('[data-testid="sidebar"]') as HTMLElement).innerText
+    ).not.toMatch(/\+\d/);
   });
 
   test('+N never counts tags this viewer may not see', async () => {
@@ -133,38 +160,48 @@ describe('compact tags', () => {
       ...Array.from({ length: 20 }, (_, i) => tag(i + 1, `public ${i + 1}`)),
       ...Array.from({ length: 10 }, (_, i) => tag(100 + i, `restricted ${i + 1}`, R)),
     ];
-    render(compact, { flags: { canViewNsfw: false } });
-    await expect.element(moreChip()).toBeVisible();
+    render(line(), { flags: { canViewNsfw: false } });
+    await expect.element(more()).toBeVisible();
 
-    expect(visibleChipRows().count + hiddenChips()).toBe(20);
+    expect(visibleLinks().count + hiddenLinks()).toBe(20);
     expect(document.body.textContent).not.toContain('restricted');
   });
 
-  test('chips have no vote arrows, and still link to the tag feed', async () => {
-    render(compact);
-    await expect.element(moreChip()).toBeVisible();
+  test('a signed-in viewer who is not the owner gets the links and no tag vote control', async () => {
+    tags = manyTags.slice(0, 3);
+    render(line());
+    await expect.element(page.getByRole('link', { name: /tag number 1/ })).toBeVisible();
     const sidebar = document.querySelector('[data-testid="sidebar"]')!;
+    expect(editButton().query()).toBeNull();
     expect(sidebar.querySelectorAll('.tabler-icon-arrow-big-up').length).toBe(0);
-    expect(sidebar.querySelector('a')?.getAttribute('href')).toContain('tags=1');
+    expect(sidebar.querySelectorAll('.tabler-icon-plus').length).toBe(0);
+  });
+
+  test("the rating badge keeps today's rating vote", async () => {
+    tags = manyTags.slice(0, 3);
+    render(line());
+    await expect.element(page.getByText('PG', { exact: true })).toBeVisible();
+    await page.getByText('PG', { exact: true }).click();
+    await expect.element(page.getByRole('dialog', { name: 'Vote for image rating' })).toBeVisible();
   });
 });
 
-describe('the ⋯ menu', () => {
-  const openMenuItem = async (name: string) => {
-    await page.getByRole('button', { name: 'Tag options' }).click();
-    await page.getByRole('menuitem', { name }).click();
-  };
+describe('the editor behind ⋯ (owner and mods)', () => {
   const modal = () => page.getByRole('dialog', { name: 'Tags' });
   const modalChip = (name: string) =>
     [...document.querySelectorAll<HTMLElement>('[role="dialog"] a')]
       .find((link) => link.textContent === name)!
       .closest('.mantine-Badge-root') as HTMLElement;
+  const modalAdders = () =>
+    [...document.querySelectorAll<HTMLElement>('[role="dialog"] .mantine-Badge-root')].filter(
+      (badge) => badge.querySelector('.tabler-icon-plus')
+    );
   const settleDebounce = () => new Promise((resolve) => setTimeout(resolve, 600));
 
-  test('Vote on tags opens every chip with arrows; up, down and un-vote reach the server', async () => {
+  test('the owner upvotes, downvotes and un-votes; each reaches the server', async () => {
     tags = manyTags.slice(0, 3);
-    render(compact);
-    await openMenuItem('Vote on tags');
+    render(line({ canEdit: true }));
+    await editButton().click();
     await expect.element(modal()).toBeVisible();
 
     const [up, down] = modalChip('tag number 1').querySelectorAll('button');
@@ -186,10 +223,13 @@ describe('the ⋯ menu', () => {
     ]);
   });
 
-  test('Suggest a tag opens with the input ready and adds the tag', async () => {
+  test('the owner adds a tag', async () => {
     tags = manyTags.slice(0, 3);
-    render(compact);
-    await openMenuItem('Suggest a tag');
+    render(line({ canEdit: true }));
+    await editButton().click();
+    await expect.element(modal()).toBeVisible();
+    expect(modalAdders()).toHaveLength(1);
+    modalAdders()[0].click();
     const input = page.getByPlaceholder('Type your tag');
     await expect.element(input).toBeVisible();
     await userEvent.type(input, 'castle{Enter}');
@@ -199,32 +239,14 @@ describe('the ⋯ menu', () => {
       .toEqual([{ tags: ['castle'], vote: 1, type: 'image', id: IMAGE_ID }]);
   });
 
-  test('Hide content with a tag opens the hidden-tags editor', async () => {
+  test('a moderator adds a moderation tag', async () => {
     tags = manyTags.slice(0, 3);
-    render(compact);
-    await openMenuItem('Hide content with a tag');
-    await expect.element(page.getByRole('dialog', { name: 'Hidden Tags' })).toBeVisible();
-  });
-
-  test('only moderators get Edit tags, which shows the moderation tag adder', async () => {
-    tags = manyTags.slice(0, 3);
-    render(compact);
-    await page.getByRole('button', { name: 'Tag options' }).click();
-    await expect.element(page.getByRole('menuitem', { name: 'Vote on tags' })).toBeVisible();
-    expect(page.getByRole('menuitem', { name: 'Edit tags' }).query()).toBeNull();
-  });
-
-  test('a moderator adds a moderation tag from Edit tags', async () => {
-    tags = manyTags.slice(0, 3);
-    render(compact, { viewer: { ...user, isModerator: true } });
-    await openMenuItem('Edit tags');
+    render(line({ canEdit: true }), { viewer: moderator });
+    await editButton().click();
     await expect.element(modal()).toBeVisible();
-    // The moderation adder is the badge without a "Tag" label beside the add control.
-    const adders = [
-      ...document.querySelectorAll<HTMLElement>('[role="dialog"] .mantine-Badge-root'),
-    ].filter((badge) => badge.querySelector('.tabler-icon-plus'));
-    expect(adders.length).toBe(2);
-    adders[1].click();
+    // The moderation adder is the second add control, beside today's.
+    expect(modalAdders()).toHaveLength(2);
+    modalAdders()[1].click();
     await expect.element(page.getByRole('checkbox').first()).toBeInTheDocument();
     (page.getByRole('checkbox').first().element() as HTMLElement).click();
 

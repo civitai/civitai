@@ -87,9 +87,11 @@ vi.mock('~/components/HatTurf/detail/HatTurfDetailControls', async (importOrigin
   HatTurfDetailControls: () => null,
   HatTurfDetailBadge: () => null,
 }));
+// Settable per test: the sidebar's own flags decide which cards render where.
+const flags = vi.hoisted(() => ({ current: {} as Record<string, boolean> }));
 vi.mock('~/providers/FeatureFlagsProvider', async (o) => ({
   ...(await o<object>()),
-  useFeatureFlags: () => ({}),
+  useFeatureFlags: () => flags.current,
 }));
 vi.mock('~/providers/BrowserSettingsProvider', async (o) => ({
   ...(await o<object>()),
@@ -201,7 +203,9 @@ vi.mock('~/components/Image/DetailV2/ImageDetailPostCard', async (o) => ({
 }));
 vi.mock('~/components/VotableTags/VotableTags', async (o) => ({
   ...(await o<object>()),
-  VotableTags: () => <div data-testid="votable-tags" />,
+  VotableTags: ({ variant = 'full' }: { variant?: string }) => (
+    <div data-testid={variant === 'line' ? 'tags-line' : 'votable-tags'} />
+  ),
 }));
 vi.mock('~/components/Image/DetailV2/ImageProcess', async (o) => ({
   ...(await o<object>()),
@@ -253,6 +257,7 @@ const roots: Root[] = [];
 const containers: HTMLElement[] = [];
 
 beforeEach(() => {
+  flags.current = {};
   consoleErrors = [];
   recoverable = [];
   const original = console.error;
@@ -351,5 +356,16 @@ describe('image detail sidebar — ssr-client-only-sections', () => {
       .map((el) => el.getAttribute('data-testid'))
       .filter((id): id is (typeof TAIL)[number] => (TAIL as readonly string[]).includes(id ?? ''));
     expect(order).toEqual([...TAIL]);
+  });
+
+  test("tags as a line: the last thing in the sidebar, after External data; today's card goes", async () => {
+    flags.current = { imageDetailCompactTags: true };
+    const { container } = await serverThenHydrate(true);
+    const ids = [...container.querySelectorAll('[data-testid]')].map((el) =>
+      el.getAttribute('data-testid')
+    );
+    expect(ids).not.toContain('votable-tags');
+    expect(ids.indexOf('tags-line')).toBeGreaterThan(ids.indexOf('external-meta'));
+    expect(ids.at(-1)).toBe('tags-line');
   });
 });
