@@ -635,10 +635,13 @@ export const getModel3DsInfinite = async ({
     // and the browsing-settings addons are resolved here at the served level, not trusted to the
     // client. The viewer's own poi/minor models stay, as there.
     if (!canSeeDrafts) AND.push(model3dListedToOthersWhere);
-    const { disablePoi, disableMinor } = await resolveFeedAddonExclusions({
+    const { disablePoi, disableMinor, excludedTagIds } = await resolveFeedAddonExclusions({
       browsingLevel,
+      userId,
+      username,
       viewer: { id: user?.id, username: user?.username, isModerator },
     });
+    if (excludedTagIds.length) AND.push({ tags: { none: { tagId: { in: excludedTagIds } } } });
     if (disablePoi) AND.push(user ? { OR: [{ poi: false }, { userId: user.id }] } : { poi: false });
     if (disableMinor)
       AND.push(user ? { OR: [{ minor: false }, { userId: user.id }] } : { minor: false });

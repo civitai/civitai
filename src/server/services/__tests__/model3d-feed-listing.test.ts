@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
+import { peopleBrowsingTagIds } from '@civitai/shared';
 import { NsfwLevel } from '~/server/common/enums';
 import { getModel3DsInfinite } from '~/server/services/model3d.service';
 import type { SessionUser } from '~/types/session';
@@ -33,7 +34,10 @@ const SCHEMA = `
     (7, 1, false, 'Public', false, true, false),
     (8, 1, false, 'Public', false, false, true),
     (9, 4, false, 'Unsearchable', false, false, false),
-    (10, 4, false, 'EarlyAccess', false, false, false);
+    (10, 4, false, 'EarlyAccess', false, false, false),
+    (11, 4, false, 'Public', false, false, false);
+  CREATE TABLE "TagsOnModel3D" ("model3dId" int NOT NULL, "tagId" int NOT NULL);
+  INSERT INTO "TagsOnModel3D" VALUES (11, ${peopleBrowsingTagIds[0]}), (9, 1);
 `;
 
 const owner = { id: 1, username: 'maker', isModerator: false } as SessionUser;
@@ -80,6 +84,12 @@ describe('3D models feed listing', () => {
     expect(await listed({})).toEqual([1, 8, 9, 10]);
   });
 
+  it("hides a model carrying an addon's excluded tag from others, not on its owner's listing", async () => {
+    expect(await listed({})).not.toContain(11);
+    dbMock.dbRead.model3D.findMany.mockClear();
+    expect(await listed({ userId: stranger.id, user: stranger })).toEqual([9, 10, 11]);
+  });
+
   it('hides minor once the served level carries the addon that disables it', async () => {
     expect(await listed({ browsingLevel: WITH_R })).toEqual([1, 9, 10]);
   });
@@ -104,7 +114,7 @@ describe('3D models feed listing', () => {
 
   it('shows a moderator every published model', async () => {
     expect(await listed({ user: moderator, asModerator: true, browsingLevel: WITH_R })).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
     ]);
   });
 });
