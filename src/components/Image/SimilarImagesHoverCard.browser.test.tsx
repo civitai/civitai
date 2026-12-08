@@ -68,6 +68,16 @@ function movePointer(from: Element | null, to: Element) {
   else to.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
 }
 
+/** Hovers past the preview's open delay and checks no preview opened. */
+async function expectNoPreviewOnHover(requests: ReturnType<typeof installTrpcWire>) {
+  const target = page.getByRole('button', { name: 'More like this' });
+  await expect.element(target).toBeVisible();
+  movePointer(null, target.element());
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  expect(page.getByRole('link', { name: /^Open similar image / }).query()).toBeNull();
+  expect(requests.callsTo('semanticImageSearch.search')).toHaveLength(0);
+}
+
 describe('similar images hover preview', () => {
   test('uses separate hover targets without moving the card or opening both panels', async () => {
     const matchIds = [21, 35, 28, 42, 33, 25];
@@ -110,10 +120,7 @@ describe('similar images hover preview', () => {
   });
 
   test('keeps the normal button while the preview flag is off', async () => {
-    render(<Card />, { enabled: false });
-    const target = page.getByRole('button', { name: 'More like this' });
-    await expect.element(target).toBeVisible();
-    await expect.element(target).not.toHaveAttribute('data-expanded');
+    await expectNoPreviewOnHover(render(<Card />, { enabled: false }));
   });
 
   test('keeps the normal button on a touch-only device', async () => {
@@ -124,10 +131,7 @@ describe('similar images hover preview', () => {
     ) {
       return this.media.includes('pointer: fine') ? false : media.call(this);
     });
-    render(<Card />);
-    const target = page.getByRole('button', { name: 'More like this' });
-    await expect.element(target).toBeVisible();
-    await expect.element(target).not.toHaveAttribute('data-expanded');
+    await expectNoPreviewOnHover(render(<Card />));
   });
 
   test('does not offer the button on an ineligible image', async () => {
