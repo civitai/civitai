@@ -82,9 +82,8 @@ function createImagePublicCollectionsCache() {
     key: REDIS_KEYS.CACHES.IMAGE_PUBLIC_COLLECTIONS,
     idKey: 'imageId',
     ttl: CacheTTL.md,
-    // About 94% of images are in no public collection: those cache as notFound markers. Nothing
-    // busts this; every request re-checks the candidates live (below), so the cache only delays a
-    // new membership.
+    // Most images are in no public collection; those cache as notFound markers. Nothing busts this:
+    // every request re-checks the candidates live (below), so it only delays a new membership.
     lookupFn: async (ids) => {
       const imageIds = (Array.isArray(ids) ? ids : [ids]).filter((id) => id != null);
       const rows = await queryPublicCollectionCandidates(imageIds);

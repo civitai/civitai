@@ -105,7 +105,6 @@ const isOwnerOrModerator = middleware(async ({ ctx, next, input = {} }) => {
 });
 
 export const collectionRouter = router({
-  // The image page's "In collections" tab (image detail sidebar task 5).
   getPublicByImage: publicProcedure
     .meta({ requiredScope: TokenScope.CollectionsRead })
     .input(getPublicCollectionsByImageSchema)

@@ -36,8 +36,8 @@ function ExploreCard({ imageId, isSong }: { imageId: number; isSong: boolean }) 
   const sendSidebarEvent = useImageSidebarEvent();
   const browsingLevel = useViewerBrowsingLevelDebounced();
   const { data } = trpc.collection.getPublicByImage.useQuery({ imageId, browsingLevel });
-  // Drops rows by level and hidden owner, and covers by hidden image, tag, POI or minor.
-  // The cover is the only image a row has.
+  // Drops a row for its level, a hidden owner, or a cover that is hidden, POI or minor; a cover
+  // with a hidden tag is dropped and the row kept. The cover is the only image a row has.
   const rows = useMemo(() => (data ?? []).map((row) => ({ ...row, images: [] })), [data]);
   const { items: kept } = useApplyHiddenPreferences({
     type: 'collections',
