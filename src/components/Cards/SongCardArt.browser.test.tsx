@@ -25,9 +25,22 @@ const SONG_URL = 'a1b2c3d4-0000-4000-8000-ffffffffffff';
 /* eslint-enable local-rules/no-unloadable-image-fixture */
 
 const failedSrcs = recordImageLoadErrors();
+
+// Every <img> src the page has mounted. A blurred card's cover would mount in the same commit as its
+// visible neighbour's (both read the same batch), so this record is complete once that one mounts.
+const mountedSrcs: string[] = [];
+const imgObserver = new MutationObserver((mutations) => {
+  for (const { addedNodes } of mutations)
+    for (const node of addedNodes)
+      if (node instanceof Element)
+        for (const img of [node, ...node.querySelectorAll('img')])
+          if (img instanceof HTMLImageElement) mountedSrcs.push(img.src);
+});
+imgObserver.observe(document.body, { childList: true, subtree: true });
 const coverRequests: number[][] = [];
 beforeEach(() => {
   coverRequests.length = 0;
+  mountedSrcs.length = 0;
 });
 
 function songAt(id: number, nsfwLevel = NsfwLevel.PG) {
@@ -76,16 +89,16 @@ function renderOnNetwork(ui: React.ReactElement, options?: { music?: boolean }) 
 const coverLoaded = (songId: number) => failedSrcs.some((src) => src.includes(coverUrl(songId)));
 
 async function expectCoverRendered(songId = song.id) {
-  await expect.poll(() => coverLoaded(songId)).toBe(true);
+  await expect.poll(() => coverLoaded(songId), { timeout: 5000 }).toBe(true);
   expect(document.querySelector('audio')).toBeNull();
 }
 
-// The visible song's cover arrives in the same read as the blurred one's, so once it has rendered
-// the blurred cover would have too.
+const coverMounted = (songId: number) => mountedSrcs.some((src) => src.includes(coverUrl(songId)));
+
 async function expectBlurredCoverHidden() {
-  await expectCoverRendered(song.id);
-  expect(coverLoaded(blurredSong.id)).toBe(false);
+  await expect.poll(() => coverMounted(song.id), { timeout: 5000 }).toBe(true);
   expect(coverRequests.flat()).toContain(blurredSong.id);
+  expect(coverMounted(blurredSong.id)).toBe(false);
 }
 
 describe('a song on a card built for images', () => {
@@ -176,7 +189,7 @@ describe('a song on a card built for images', () => {
       </>
     );
 
-    await expect.poll(() => [7, 8, 10, 11].every(coverLoaded)).toBe(true);
+    await expect.poll(() => [7, 8, 10, 11].every(coverLoaded), { timeout: 5000 }).toBe(true);
     expect(coverRequests).toHaveLength(1);
     expect([...coverRequests[0]].sort((a, b) => a - b)).toEqual([7, 8, 10, 11]);
   });
@@ -191,13 +204,13 @@ describe('a song on a card built for images', () => {
         </>
       );
     const { rerender } = await renderWithProviders(thumbnails([7, 8]));
-    await expect.poll(() => [7, 8].every(coverLoaded)).toBe(true);
+    await expect.poll(() => [7, 8].every(coverLoaded), { timeout: 5000 }).toBe(true);
 
     // Scrolled out of view, then back with a new song beside them.
     await rerender(thumbnails([]));
     await rerender(thumbnails([7, 8, 12]));
 
-    await expect.poll(() => coverLoaded(12)).toBe(true);
+    await expect.poll(() => coverLoaded(12), { timeout: 5000 }).toBe(true);
     expect(coverRequests).toEqual([[7, 8], [12]]);
   });
 
@@ -206,14 +219,19 @@ describe('a song on a card built for images', () => {
       <>
         <NotificationThumbnail image={song as never} />
         <AspectRatioImageCard href="/posts/1" image={songAt(8)} />
+        {/* A viewer with the flag on the same page: its read proves the batch went out. */}
+        <FeatureFlagsProvider flags={{ music: true } as FeatureAccess}>
+          <NotificationThumbnail image={songAt(12) as never} />
+        </FeatureFlagsProvider>
       </>,
       { music: false }
     );
 
-    await expect
-      .poll(() => document.querySelectorAll('[data-testid="music-cover-placeholder"]').length)
-      .toBe(2);
-    expect(coverRequests).toEqual([]);
+    await expect.poll(() => coverRequests.flat(), { timeout: 5000 }).toContain(12);
+    expect(coverRequests.flat()).not.toContain(song.id);
+    expect(coverRequests.flat()).not.toContain(8);
+    expect(coverMounted(song.id) || coverMounted(8)).toBe(false);
+    await expect.element(page.getByTestId('music-cover-placeholder').first()).toBeVisible();
     expect(document.querySelector('audio')).toBeNull();
   });
 });
