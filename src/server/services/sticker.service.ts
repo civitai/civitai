@@ -7,7 +7,10 @@ import { isEventShopItemData } from '~/server/events/event-shop-item';
 import { ornamentCosmeticSql } from '~/server/events/tree-farm/ornament-row';
 import { logToAxiom } from '~/server/logging/client';
 import { refreshOwnedStickerCache } from '~/server/redis/caches';
-import { computeCreatorShopSplit } from '~/server/schema/creator-shop.schema';
+import {
+  computeCreatorShopSplit,
+  LIVE_SELLER_SHOP_ITEM_WHERE,
+} from '~/server/schema/creator-shop.schema';
 import type { CosmeticShopItemMeta } from '~/server/schema/cosmetic-shop.schema';
 import {
   createBuzzTransaction,
@@ -295,6 +298,8 @@ export async function getStickerOffers({
       AND: [
         { OR: [{ availableFrom: null }, { availableFrom: { lte: new Date() } }] },
         { OR: [{ availableTo: null }, { availableTo: { gte: new Date() } }] },
+        // A deleted creator's top-up is refused, so it gets no price here.
+        LIVE_SELLER_SHOP_ITEM_WHERE,
       ],
     },
     orderBy: { id: 'asc' },
@@ -388,9 +393,19 @@ export async function purchaseStickerUses({
   // would otherwise charge the old price.
   const cosmetic = await dbWrite.cosmetic.findUnique({
     where: { id: cosmeticId },
-    select: { id: true, name: true, type: true, createdById: true, data: true },
+    select: {
+      id: true,
+      name: true,
+      type: true,
+      createdById: true,
+      data: true,
+      creator: { select: { deletedAt: true } },
+    },
   });
   if (!cosmetic) throw throwNotFoundError('Sticker not found');
+  // A top-up pays the creator, and a deleted account sells nothing. Uses already owned stay.
+  if (cosmetic.creator?.deletedAt)
+    throw throwBadRequestError('This sticker is no longer available');
   if (cosmetic.type !== CosmeticType.Sticker)
     throw throwBadRequestError('Only stickers are sold by the use');
   // Event items are gated per buyer (event window, team, paid Buzz only) at the

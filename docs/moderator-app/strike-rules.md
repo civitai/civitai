@@ -171,7 +171,7 @@ The anchor is a section, never a lettered bullet: `tos.green.md` inserts a claus
 the rest down, so 9.6(a) on civitai.com is 9.6(b) on green. Section numbers match across variants.
 
 The id lives in the ToS files themselves so an editor can see something depends on that section;
-`rehypeTosSectionIds` re-derives it for a document that has lost one. Editing a ToS file changes its
+`rehypeTosSectionIds` (a table of sections, which also adds `tos-bria-fibo` to 8.10 at render time) re-derives it for a document that has lost one. Editing a ToS file changes its
 content hash — what the re-prompt compares — so the anchor edit is aliased in `tosHashOverrideMap` and
 nobody was asked to re-accept. `tos-prohibited-content-anchor.test.ts` fails if either property breaks.
 

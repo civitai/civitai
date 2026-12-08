@@ -323,6 +323,8 @@ END $$;
 -- its content hash. Not security_invoker: the views
 -- read the closed tables with their owner's rights, so the read-only role needs no grant on them. A new
 -- column here is a new disclosure to that role; `cases-schema.pglite.test.ts` pins both lists.
+-- /api/cases/feed also returns case_record.decision and case_target.url through a join; a new column
+-- there is a new disclosure too, pinned by the key-set test in `case-feed.pglite.test.ts`.
 CREATE OR REPLACE VIEW case_feed_v AS
   SELECT id, public_ref, process_key, state, is_test, source, (import_batch_id IS NOT NULL) AS imported,
          minor_flag, received_at, warn_at, due_at, decided_at, restore_earliest_at,

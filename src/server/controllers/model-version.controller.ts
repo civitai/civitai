@@ -291,7 +291,8 @@ const loadModelVersion = async ({
         },
         files: withFiles
           ? {
-              select: modelFileSelect,
+              // Not in modelFileSelect: the editor needs it to label a file whose bytes were purged.
+              select: { ...modelFileSelect, dataPurged: true },
               where: { replacedAt: null, deletedAt: ctx.user?.isModerator ? undefined : null },
             }
           : false,
@@ -521,7 +522,11 @@ const loadModelVersion = async ({
         : version.files?.filter(
             (file) => file.visibility === 'Public' || file.type === 'Training Data'
           )) as unknown as Array<
-        Omit<ModelFileModel, 'metadata'> & { metadata: FileMetadata; downloadName?: string }
+        Omit<ModelFileModel, 'metadata'> & {
+          metadata: FileMetadata;
+          downloadName?: string;
+          dataPurged?: boolean;
+        }
       >,
       settings: version.settings as RecommendedSettingsSchema | undefined,
       recommendedResources: generationResources,
@@ -994,6 +999,7 @@ export const upsertModelVersionHandler = async ({
       tracker: ctx.track,
       actorUserId: userId,
       isModerator: ctx.user.isModerator,
+      impersonatedBy: ctx.impersonatedBy,
       licensingSourceCoercedReason,
     });
     if (!version) throw throwNotFoundError(`No model version with id ${input.id as number}`);

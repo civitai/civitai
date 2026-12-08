@@ -23,6 +23,7 @@ import {
   TREE_FARM_2026_PREVIEW_FROM as PREVIEW_FROM,
   TREE_FARM_2026_STARTS_AT as START,
 } from '~/shared/constants/treefarm2026.constants';
+import { UserFlag } from '~/shared/constants/user-flags.constants';
 
 /**
  * The tree-farm-boards job end to end: Postgres on PGlite, and an in-memory sorted-set Redis at the
@@ -569,8 +570,8 @@ describe('the roster', () => {
     ]);
   });
 
-  it('lists no player excluded from leaderboards', async () => {
-    await h.pg.exec(`UPDATE "User" SET "excludeFromLeaderboards" = true WHERE id = 2`);
+  it('lists no player excluded from event points', async () => {
+    await h.pg.exec(`UPDATE "User" SET flags = ${UserFlag.ExcludeFromEventPoints} WHERE id = 2`);
     await refreshTreeFarmBoards(AFTER_START, gates(false));
     expect((await roster('owned')).items.map((i) => i.userId)).toEqual([1, 3]);
   });
@@ -591,8 +592,8 @@ describe('the roster', () => {
     ]);
   });
 
-  it('drops a player excluded since the last owned read, even while the owned read fails', async () => {
-    await h.pg.exec(`UPDATE "User" SET "excludeFromLeaderboards" = true WHERE id = 2`);
+  it('drops a player excluded from event points since the last owned read, even while the owned read fails', async () => {
+    await h.pg.exec(`UPDATE "User" SET flags = ${UserFlag.ExcludeFromEventPoints} WHERE id = 2`);
     dbMock.dbRead.cosmeticShopItem.findMany.mockRejectedValue(new Error('db down'));
     await refreshTreeFarmBoards(AFTER_START, gates(false));
     expect(storedHas(2)).toEqual([false, false, false]);
