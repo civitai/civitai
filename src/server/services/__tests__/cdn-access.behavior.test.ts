@@ -1649,8 +1649,6 @@ describe('image server busy (429)', () => {
     expect((await queued()).n).toBe(ids.length);
   });
 
-  // The run's line once reported every planned retraction as sent, including ones held back or
-  // refused, which read as thousands of takedowns done that the image server never took.
   it('counts a refused or held-back retraction as not sent, never as sent', async () => {
     const ids = Array.from({ length: 12 }, (_, i) => i + 1);
     for (const id of ids) {
@@ -1686,8 +1684,7 @@ describe('image server busy (429)', () => {
     ]);
   });
 
-  // The image server took it; only the CDN purge after it was refused (429). So it is a sent
-  // retraction, not one held back or failed.
+  // The image server took the retraction; only the CDN purge after it was refused.
   it('counts a retraction whose CDN purge was refused busy as sent', async () => {
     await image(1);
     await moderatorBlock(1);
