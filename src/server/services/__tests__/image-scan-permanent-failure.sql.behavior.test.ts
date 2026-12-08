@@ -53,6 +53,7 @@ setEnv({
 const { ingestImage } = await import('~/server/services/image.service');
 const { ingestImages } = await import('~/server/jobs/image-ingestion');
 const { markImageScanError } = await import('~/server/services/image-scan-pipeline');
+const { effectiveScanFailureClass } = await import('~/server/services/image-scan-failure');
 const { createImageIngestionRequest } = await vi.importActual<typeof Orchestrator>(
   '~/server/services/orchestrator/orchestrator.service'
 );
@@ -354,5 +355,47 @@ describe('a video with no measurable duration after repeated scans (#11148)', ()
     const row = await stored(7);
     expect(row.ingestion).toBe('Error');
     expect(row.reviewed).toBe(false);
+  });
+});
+
+type StoredError = { reason?: string; failureClass?: string };
+const storedError = async (id: number) =>
+  ((await stored(id)).scanJobs as { error?: StoredError }).error;
+
+describe('a still whose recorded dimensions and size are very large', () => {
+  // Width, height and metadata.size can come from the uploader, so they must not decide that a
+  // still skips the scanner: it is submitted, and only the scanner's own failure is recorded.
+  it('is still submitted to the scanner', async () => {
+    await insert(20, { retryCount: 0 }, { ingestion: 'Pending' });
+    await pg.query(`UPDATE "Image" SET metadata = '{"size": 200000000}' WHERE id = 20`);
+    submitSucceeds();
+
+    const result = await ingestImage({
+      image: { id: 20, url: url(20), type: 'image', width: 19437, height: 9226 },
+    });
+
+    expect(result).toBe(true);
+    expect(mockCreateImageIngestionRequest).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a failed scan the orchestrator gave no reason for', () => {
+  it('records that it gave none, with the failed steps, and keeps the retry class', async () => {
+    await insert(23, { retryCount: 0 }, { ingestion: 'Pending' });
+
+    await markImageScanError({
+      workflowId: 'wf-silent',
+      imageId: 23,
+      status: 'failed',
+      failureType: 'workflow-failed',
+      failedSteps: ['scan'],
+      reason: null,
+    });
+
+    const error = await storedError(23);
+    expect(error?.reason).toBe('no reason from orchestrator (failed steps: scan)');
+    expect(error?.failureClass).toBe('unknown');
+    // The cron re-classifies a stored unknown from its reason text; the fallback must not move it.
+    expect(effectiveScanFailureClass(error?.failureClass, error?.reason)).toBe('unknown');
   });
 });
