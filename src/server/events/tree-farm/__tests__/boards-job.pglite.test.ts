@@ -743,6 +743,16 @@ describe('the roster', () => {
       expect(await showcase([1, 2])).toEqual([O1, undefined]);
     });
 
+    it('carries the default and the off switch onto the roster rows', async () => {
+      await pick(2, SHOWCASE_OFF);
+      const page = await getTreeFarmRoster({ sort: 'owned', viewerId: 1 });
+      expect(page.items.map((i) => [i.userId, i.showcase?.cosmeticId ?? null])).toEqual([
+        [2, null],
+        [1, O1],
+        [3, null],
+      ]);
+    });
+
     it('skips a first ornament withheld from the shop for the next one', async () => {
       dbMock.dbRead.cosmeticShopItem.findMany.mockResolvedValue([
         {

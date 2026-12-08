@@ -1,5 +1,5 @@
 import { Button, Group, Modal, SimpleGrid, Stack, Text, UnstyledButton } from '@mantine/core';
-import { IconSparkles } from '@tabler/icons-react';
+import { IconCircleOff, IconSparkles } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { CornerCheck } from '~/components/Events/CornerCheck';
@@ -118,6 +118,20 @@ function ShowcaseHatModal({ event, color }: { event: string; color?: string }) {
               </Text>
             </div>
           </Tile>
+          {isOrnament && (
+            <Tile
+              selected={!!current?.off}
+              busy={isPending && variables?.off === true}
+              disabled={isPending || !current}
+              onClick={() => mutate({ event, off: true })}
+              label="None"
+              testId="showcase-hat-off"
+            >
+              <div className="grid aspect-square w-full place-items-center rounded-md bg-gray-1 dark:bg-dark-7">
+                <IconCircleOff size={32} stroke={1.5} className="text-dimmed" aria-hidden />
+              </div>
+            </Tile>
+          )}
           {designs.map((hat) => (
             <Tile
               key={hat.cosmeticId}

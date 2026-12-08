@@ -882,29 +882,26 @@ export async function getOwnedOrnaments(userIds: number[]) {
   return shelves;
 }
 
-/** Each user's picked showcase ornament that they still hold. */
+/**
+ * Each user's picked showcase ornament that they still hold (`cosmeticId`), or `off` when they
+ * switched the showcase off. Users with neither are left out.
+ */
 export const showcasePicksSql = (userIds: number[]) => {
   const pick = Prisma.sql`(u.settings -> ${SHOWCASE_SETTING} ->> ${EVENT})`;
   return Prisma.sql`
-    SELECT u.id AS "userId", c.id AS "cosmeticId"
+    SELECT u.id AS "userId", c.id AS "cosmeticId", ${pick} IS NOT DISTINCT FROM ${SHOWCASE_OFF} AS off
     FROM "User" u
     -- Guard the cast: one user's non-numeric or out-of-int-range pick would otherwise fail the whole query.
-    JOIN "Cosmetic" c
+    LEFT JOIN "Cosmetic" c
       ON c.id = CASE WHEN ${pick} ~ '^[0-9]{1,9}$' THEN (${pick})::int END
-    WHERE u.id = ANY(${userIds}::int[])
       AND ${stickerOrnamentSql()}
       AND EXISTS (
         SELECT 1 FROM "UserCosmetic" uc WHERE uc."userId" = u.id AND uc."cosmeticId" = c.id
       )
+    WHERE u.id = ANY(${userIds}::int[])
+      AND (c.id IS NOT NULL OR ${pick} = ${SHOWCASE_OFF})
   `;
 };
-
-/** Of `userIds`, those who switched their showcase off: they get no default either. */
-export const showcaseOffSql = (userIds: number[]) => Prisma.sql`
-  SELECT u.id AS "userId" FROM "User" u
-  WHERE u.id = ANY(${userIds}::int[])
-    AND (u.settings -> ${SHOWCASE_SETTING} ->> ${EVENT}) = ${SHOWCASE_OFF}
-`;
 
 export type TreeFarmShowcaseOrnament = { cosmeticId: number; name: string; url: string };
 
@@ -919,16 +916,19 @@ export async function getShowcaseOrnaments(
   shelves: Promise<Map<number, TreeFarmShowcaseOrnament[]>> = getOwnedOrnaments(userIds)
 ) {
   if (!userIds.length) return new Map<number, TreeFarmShowcaseOrnament>();
-  const [picks, off, owned] = await Promise.all([
-    dbRead.$queryRaw<ShowcasePick[]>(showcasePicksSql(userIds)),
-    dbRead.$queryRaw<{ userId: number }[]>(showcaseOffSql(userIds)),
+  const [rows, owned] = await Promise.all([
+    dbRead.$queryRaw<(ShowcasePick | { userId: number; cosmeticId: null; off: true })[]>(
+      showcasePicksSql(userIds)
+    ),
     shelves,
   ]);
+  const picks = rows.filter((r): r is ShowcasePick => r.cosmeticId !== null);
+  const off = new Set(rows.filter((r) => r.off).map((r) => r.userId));
   const ids = [...new Set(picks.map((p) => p.cosmeticId))];
   const { cosmetics, withheld } = ids.length
     ? await loadOrnamentRules(ids)
     : { cosmetics: {}, withheld: new Set<number>() };
-  const defaulted = userIds.filter((id) => !off.some((row) => row.userId === id));
+  const defaulted = userIds.filter((id) => !off.has(id));
   return withDefaultShowcase(defaulted, shownOrnaments(picks, cosmetics, withheld), owned);
 }
 
@@ -944,7 +944,7 @@ export function withDefaultShowcase(
   return shown;
 }
 
-type ShowcasePick = { userId: number; cosmeticId: number };
+type ShowcasePick = { userId: number; cosmeticId: number; off?: boolean };
 export function shownOrnaments(
   picks: ShowcasePick[],
   cosmetics: Record<number, OrnamentLookup | undefined>,
