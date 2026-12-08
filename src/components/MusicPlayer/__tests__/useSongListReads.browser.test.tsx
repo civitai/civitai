@@ -50,6 +50,8 @@ describe('a song list read in chunks of 100', () => {
     await rerender({ songIds: ids(150) });
     await expect.poll(() => coveredIds(result.current[1])).toEqual(ids(150).slice(100));
     expect(result.current).toHaveLength(2);
+    // The first chunk's read is kept, not asked for again.
+    expect(reads).toEqual([ids(100), ids(150).slice(100)]);
   });
 
   test('a list that starts empty reads its songs once they arrive', async () => {

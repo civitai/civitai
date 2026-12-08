@@ -71,6 +71,8 @@ function answer(path: string, input: unknown) {
 
 /** Pages read past the first one. */
 const pagesFetched = () => state.feedInputs.filter((input) => input.cursor != null).length;
+/** Long enough for any further page a cascade would read to have been asked for. */
+const quietWindow = () => new Promise((resolve) => setTimeout(resolve, 500));
 
 /** Each Mantine loader that mounts: the detail's full-page loader is the only one here. */
 let loadersMounted = 0;
@@ -184,6 +186,9 @@ describe('a detail with no feed behind it', () => {
     async (route) => {
       await renderReloaded(302, {}, route);
       await expect.element(items()).toHaveTextContent('301,302,303');
+      // Mounted for the lone song, then once more when its creator's songs replace it, so the
+      // carousel starts at the song's place among them; never again after that.
+      expect(state.mounts).toBe(2);
       const requested = [...state.imageRequests];
       const listReads = state.feedInputs.length;
       const mounts = state.mounts;
@@ -219,6 +224,7 @@ describe('a detail with no feed behind it', () => {
     await renderReloaded(305);
     await expect.element(items()).toHaveTextContent('301,302,303,304,305');
     await expect.element(current()).toHaveTextContent('305');
+    await quietWindow();
     expect(pagesFetched()).toBe(1);
   });
 
@@ -227,6 +233,7 @@ describe('a detail with no feed behind it', () => {
     await renderReloaded(302);
     await expect.poll(pagesFetched).toBe(2);
     await expect.element(items()).toHaveTextContent(/^302$/);
+    await quietWindow();
     expect(pagesFetched()).toBe(2);
   });
 
@@ -235,6 +242,7 @@ describe('a detail with no feed behind it', () => {
     await renderReloaded(302);
     await expect.poll(pagesFetched).toBe(1);
     await expect.element(items()).toHaveTextContent(/^302$/);
+    await quietWindow();
     expect(pagesFetched()).toBe(1);
   });
 
