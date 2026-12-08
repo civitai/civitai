@@ -599,6 +599,32 @@ describe('completing an upload', () => {
     expect(s3.deleteObject).toHaveBeenCalledWith('bucket', uploadKey);
   });
 
+  it('completes a large upload by copying it in parts, never in one request', async () => {
+    const size = 200 * 1024 * 1024;
+    const dealId = await accepted();
+    const { fileId } = await upload(dealId, { size });
+    s3.headObject.mockResolvedValue({ status: 'present', size });
+    s3.send.mockImplementation(async (command: { constructor: { name: string } }) => {
+      switch (command.constructor.name) {
+        case 'HeadObjectCommand':
+          return { ContentLength: size, ETag: '"v1"' };
+        case 'CreateMultipartUploadCommand':
+          return { UploadId: 'up-1' };
+        case 'UploadPartCopyCommand':
+          return { CopyPartResult: { ETag: '"part"' } };
+        default:
+          return body(ZIP);
+      }
+    });
+    await files.completeServiceDealUpload({ fileId, userId: SELLER });
+
+    const sent = s3.send.mock.calls.map(([command]) => command.constructor.name);
+    expect(sent.filter((name) => name === 'UploadPartCopyCommand')).toHaveLength(4);
+    expect(sent).toContain('CompleteMultipartUploadCommand');
+    expect(sent).not.toContain('CopyObjectCommand');
+    expect((await fileRow(fileId)).status).not.toBe('Failed');
+  });
+
   it('fails a file whose bytes changed after the seller said they were done', async () => {
     const dealId = await accepted();
     const { fileId } = await upload(dealId, { size: 1000 });
@@ -986,14 +1012,11 @@ describe('who can download what', () => {
       upload(dealId, { ...video, size: SERVICE_FINAL_VIDEO_MAX_BYTES + 1 })
     ).rejects.toMatchObject({
       code: 'BAD_REQUEST',
-      message: expect.stringMatching(/video cannot be more than 750 MB/),
+      message: expect.stringMatching(/video cannot be more than 2 GB/),
     });
-    // Below the post upload cap, still refused: completing it would copy the whole object at once.
+    // As large as a post upload may be.
     await expect(
       upload(dealId, { ...video, size: constants.mediaUpload.maxVideoFileSize })
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    await expect(
-      upload(dealId, { ...video, size: SERVICE_FINAL_VIDEO_MAX_BYTES })
     ).resolves.toBeTruthy();
   });
 

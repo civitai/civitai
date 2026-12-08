@@ -1,0 +1,107 @@
+import {
+  AbortMultipartUploadCommand,
+  CompleteMultipartUploadCommand,
+  CopyObjectCommand,
+  CreateMultipartUploadCommand,
+  HeadObjectCommand,
+  UploadPartCopyCommand,
+  type S3Client,
+} from '@aws-sdk/client-s3';
+
+/**
+ * A server-side copy sends nothing back until the store has copied every byte, and the S3 clients
+ * time out on socket inactivity (`s3-client-factory`), so one CopyObject of a large object fails on
+ * every retry. Above one part, the copy is made in ranged parts that each finish well inside that.
+ */
+export const COPY_PART_BYTES = 64 * 1024 ** 2;
+const COPY_CONCURRENCY = 8;
+
+type CopyInput = {
+  client: Pick<S3Client, 'send'>;
+  bucket: string;
+  sourceKey: string;
+  destKey: string;
+  /** The size the caller expects; at or under one part, the object is copied whole without a HEAD. */
+  size: number;
+  partBytes?: number;
+};
+
+/**
+ * Copies `sourceKey` to `destKey` in the same bucket, in parts when it is larger than one part.
+ * Every part is pinned to the source's ETag at the start, so a source rewritten mid-copy fails the
+ * copy instead of producing an object stitched from two versions.
+ */
+export async function copyObject({
+  client,
+  bucket,
+  sourceKey,
+  destKey,
+  size: expectedSize,
+  partBytes = COPY_PART_BYTES,
+}: CopyInput) {
+  const CopySource = encodeURI(`${bucket}/${sourceKey}`);
+  const copyWhole = async () => {
+    await client.send(new CopyObjectCommand({ Bucket: bucket, Key: destKey, CopySource }));
+  };
+  if (expectedSize <= partBytes) return copyWhole();
+
+  const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: sourceKey }));
+  const size = head.ContentLength;
+  if (typeof size !== 'number' || size <= partBytes) return copyWhole();
+  if (!head.ETag) throw new Error('multipart copy: source has no ETag');
+  const CopySourceIfMatch = head.ETag;
+
+  const { UploadId } = await client.send(
+    new CreateMultipartUploadCommand({ Bucket: bucket, Key: destKey })
+  );
+  if (!UploadId) throw new Error('multipart copy: no upload id');
+
+  try {
+    const count = Math.ceil(size / partBytes);
+    const parts: { ETag: string; PartNumber: number }[] = new Array(count);
+    let next = 0;
+    let failed = false;
+    const worker = async () => {
+      while (next < count && !failed) {
+        const index = next++;
+        const start = index * partBytes;
+        const end = Math.min(start + partBytes, size) - 1;
+        const { CopyPartResult } = await client.send(
+          new UploadPartCopyCommand({
+            Bucket: bucket,
+            Key: destKey,
+            UploadId,
+            PartNumber: index + 1,
+            CopySource,
+            CopySourceIfMatch,
+            CopySourceRange: `bytes=${start}-${end}`,
+          })
+        );
+        if (!CopyPartResult?.ETag) throw new Error(`multipart copy: no ETag for part ${index + 1}`);
+        parts[index] = { ETag: CopyPartResult.ETag, PartNumber: index + 1 };
+      }
+    };
+    // A failed part stops the other workers taking new parts.
+    await Promise.all(
+      Array.from({ length: Math.min(COPY_CONCURRENCY, count) }, () =>
+        worker().catch((error) => {
+          failed = true;
+          throw error;
+        })
+      )
+    );
+    await client.send(
+      new CompleteMultipartUploadCommand({
+        Bucket: bucket,
+        Key: destKey,
+        UploadId,
+        MultipartUpload: { Parts: parts },
+      })
+    );
+  } catch (error) {
+    await client
+      .send(new AbortMultipartUploadCommand({ Bucket: bucket, Key: destKey, UploadId }))
+      .catch(() => null);
+    throw error;
+  }
+}

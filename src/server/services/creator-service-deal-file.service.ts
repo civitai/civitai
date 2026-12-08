@@ -8,12 +8,7 @@ import { Prisma } from '@prisma/client';
 import { NsfwLevel } from '~/server/common/enums';
 import { Flags } from '~/shared/utils/flags';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
-import {
-  CopyObjectCommand,
-  GetObjectCommand,
-  HeadObjectCommand,
-  type S3Client,
-} from '@aws-sdk/client-s3';
+import { GetObjectCommand, HeadObjectCommand, type S3Client } from '@aws-sdk/client-s3';
 import { randomUUID } from 'crypto';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import type {
@@ -88,6 +83,7 @@ import {
   headObject,
   uploadImageBufferToStore,
 } from '~/utils/s3-utils';
+import { copyObject } from '~/utils/s3-copy';
 import { purgeObjectVersions } from '@civitai/storage/s3-purge-versions';
 import { dealFilesHeld } from '~/server/services/creator-service-deal-file-retention';
 
@@ -429,15 +425,21 @@ async function completeUpload(fileId: number, scope: Prisma.Sql) {
     file.round
   }/${file.kind.toLowerCase()}/${randomUUID()}`;
   try {
-    await getS3Client().send(
-      new CopyObjectCommand({
-        Bucket: bucket,
-        Key: heldKey,
-        CopySource: encodeURI(`${bucket}/${file.s3Key}`),
-      })
-    );
-  } catch {
+    await copyObject({
+      client: getS3Client(),
+      bucket,
+      sourceKey: file.s3Key,
+      destKey: heldKey,
+      size: uploaded.size ?? file.size,
+    });
+  } catch (error) {
     // Not a verdict on the file: the bucket could not be read. Nothing is deleted.
+    logToAxiom({
+      type: 'error',
+      name: 'service-deal-file-copy',
+      message: 'could not copy an upload to its held key',
+      payload: { fileId: file.id, size: file.size, error: (error as Error)?.message },
+    });
     throw couldNotCheck();
   }
 
@@ -547,11 +549,11 @@ async function deleteFile(fileId: number, scope: Prisma.Sql) {
     // Only hidden here; purgeRemovedFiles deletes what nothing keeps. The work below must depend
     // on the file alone, never on what keeps it.
     const [file] = await tx.$queryRaw<
-      { id: number; s3Key: string; watermarkedKey: string | null }[]
+      { id: number; s3Key: string; watermarkedKey: string | null; size: number }[]
     >`
       UPDATE "ServiceDealFile" f SET "removedAt" = now()
       WHERE f."id" = ${fileId}::int
-      RETURNING f."id", f."s3Key", f."watermarkedKey"`;
+      RETURNING f."id", f."s3Key", f."watermarkedKey", f."size"`;
     return { file, copies };
   });
 
@@ -559,7 +561,8 @@ async function deleteFile(fileId: number, scope: Prisma.Sql) {
   await deleteEntryCopies(removed.copies);
   // An upload never completed still sits at the uploader's key, which they can write to: the
   // server keeps its own copy instead.
-  if (isUploaderKey(file.s3Key)) await keepServerCopy(await getBucket(), file.id, file.s3Key);
+  if (isUploaderKey(file.s3Key))
+    await keepServerCopy(await getBucket(), file.id, file.s3Key, file.size);
   if (file.watermarkedKey) await dropPreviewCopy(file.id, file.watermarkedKey);
   return { id: file.id };
 }
@@ -923,18 +926,18 @@ export async function purgeRemovedFiles({ limit = 50 } = {}) {
  * retries leaves the row and the object at the uploader's key, and is logged: a removed row on a
  * `service-deals/uploads/` key is one with no server copy.
  */
-async function keepServerCopy(bucket: string, fileId: number, uploaderKey: string) {
+async function keepServerCopy(bucket: string, fileId: number, uploaderKey: string, size: number) {
   const serverKey = `${UPLOAD_KEY_ROOT}/held/${fileId}/${randomUUID()}`;
   let lastError: unknown;
   for (let attempt = 0; attempt < HELD_COPY_ATTEMPTS; attempt++) {
     try {
-      await getS3Client().send(
-        new CopyObjectCommand({
-          Bucket: bucket,
-          Key: serverKey,
-          CopySource: encodeURI(`${bucket}/${uploaderKey}`),
-        })
-      );
+      await copyObject({
+        client: getS3Client(),
+        bucket,
+        sourceKey: uploaderKey,
+        destKey: serverKey,
+        size,
+      });
       await dbWrite.$executeRaw`
         UPDATE "ServiceDealFile" SET "s3Key" = ${serverKey}::text
         WHERE "id" = ${fileId}::int AND "s3Key" = ${uploaderKey}::text`;
