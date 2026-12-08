@@ -346,11 +346,17 @@ export async function publishScannedRadioSongs({
       await updatePostHandler({ input: { id: post.id, publishedAt: new Date() }, ctx });
       results.push({ ...base, ...verdict, status: 'published' });
     } catch (error) {
+      // The publish write comes before its side effects, so a throw can leave the post live.
+      // primary: read-your-write after the publish
+      const after = await dbWrite.post.findUnique({
+        where: { id: post.id },
+        select: { publishedAt: true },
+      });
       results.push({
         ...base,
         ...verdict,
-        status: 'failed',
-        reason: error instanceof Error ? error.message : 'unknown error',
+        status: after?.publishedAt ? 'published' : 'failed',
+        reason: (error instanceof Error ? error.message : 'unknown error').slice(0, 300),
       });
     }
   }
