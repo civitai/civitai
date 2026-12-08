@@ -202,6 +202,12 @@ Searches: `grep -rn getPostDetailByImageId src`, `grep -rn useImageContestCollec
 - Position: with the flag on, above tags (the spec's proposed order). Asked of the spec author on
   2026-12-08, unanswered; default above tags under the flag. Flag off: today's card, today's place.
 - Events: `post` `click` with `targetId` = the sibling clicked; a title or `+N` click sends none.
+- Scope: the card renders inside `SearchBrowsingScope` (the viewer's level and a nested addons
+  provider), and passes the viewer's addon filters (`useFeedAddonFilters`) with the read, as the post
+  page does. The sidebar's own level and addons follow this image's rating, which must not decide
+  what other images show (found in code review: minor/POI exclusions resolved at a PG image's level
+  were off for a mature viewer). Both reads start together; a contest post's image answer goes
+  unused.
 
 ### How it ships
 
@@ -242,6 +248,8 @@ keep it until they reload.
 ### Departures from the spec, put to the spec author (mail 2026-12-08)
 
 No `image.getPostSummary` procedure; no Redis cache (replaced by the widening gate above); no new
-router test (the existing ones cover the reused reads); the contest `post` field kept while the
+router test (the existing ones cover the reused reads); the spec's visibility check (the contest
+controller's `assertImageVisibleToViewer`) replaced by `post.get`'s own visibility rule plus the
+image page's own `image.get` gate; the contest `post` field kept while the
 flag exists; the owner's pending images not shown as siblings; no strip on contest posts. Default
 until answered: this plan.

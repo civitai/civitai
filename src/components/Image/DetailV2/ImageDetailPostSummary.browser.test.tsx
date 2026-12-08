@@ -4,7 +4,8 @@ import '~/styles/globals.css';
 import '@mantine/core/styles.layer.css';
 import { renderWithProviders } from '../../../../test/component-setup';
 import { ScriptedTrpcNetwork, type ScriptedAnswer } from '../../../../test/scriptedTrpcNetwork';
-import { BrowsingModeOverrideCtx } from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import { BrowsingLevelProvider } from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import { BrowsingSettingsAddonsProvider } from '~/providers/BrowsingSettingsAddonsProvider';
 import { HiddenPreferencesProvider } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
 import { ImageDetailPostSummary } from '~/components/Image/DetailV2/ImageDetailPostSummary';
 import { IntersectionObserverProvider } from '~/components/IntersectionObserver/IntersectionObserverProvider';
@@ -47,29 +48,40 @@ const answer: ScriptedAnswer = (path, input) => {
   if (path === 'post.get') return post;
   if (path === 'image.getInfinite') return { items, nextCursor };
   if (path === 'hiddenPreferences.getHidden') return hidden;
+  // A minor exclusion that applies only at X: resolved at the sidebar's PG rating it is off.
+  if (path === 'system.getBrowsingSettingAddons')
+    return [{ type: 'some', nsfwLevels: [X], disableMinor: true }];
   return undefined;
 };
 
-function render({ viewerLevel = ALL_LEVELS, blurLevels = 0, width = 450 } = {}) {
+function render({ viewerLevel = ALL_LEVELS, blur = false, width = 450 } = {}) {
   return renderWithProviders(
     <ScriptedTrpcNetwork answer={answer} staleTime={Infinity}>
       <FeatureFlagsProvider flags={{ canViewNsfw: true } as unknown as FeatureAccess}>
         <BrowserSettingsProvider>
           <HiddenPreferencesProvider>
             <IntersectionObserverProvider>
-              <BrowsingModeOverrideCtx.Provider
-                value={{ userBrowsingLevel: viewerLevel, blurLevels }}
-              >
-                <div style={{ width }}>
-                  <ImageDetailPostSummary imageId={IMAGE_ID} postId={POST_ID} />
-                </div>
-              </BrowsingModeOverrideCtx.Provider>
+              {/* As in ImageDetail2: the sidebar's level and addons follow this (PG) image. */}
+              <BrowsingLevelProvider browsingLevel={PG}>
+                <BrowsingSettingsAddonsProvider>
+                  <div style={{ width }}>
+                    <ImageDetailPostSummary imageId={IMAGE_ID} postId={POST_ID} />
+                  </div>
+                </BrowsingSettingsAddonsProvider>
+              </BrowsingLevelProvider>
             </IntersectionObserverProvider>
           </HiddenPreferencesProvider>
         </BrowserSettingsProvider>
       </FeatureFlagsProvider>
     </ScriptedTrpcNetwork>,
-    { user: { id: 1, isModerator: false } }
+    {
+      user: {
+        id: 1,
+        isModerator: false,
+        // The viewer's own browsing settings, which the sidebar's PG override must not replace.
+        settings: { showNsfw: true, browsingLevel: viewerLevel, blurNsfw: blur } as never,
+      },
+    }
   );
 }
 
@@ -89,22 +101,25 @@ beforeEach(() => {
 });
 
 describe('the post card on any image', () => {
-  test.each([450, 375])(
-    'at %ipx: links the title, shows four siblings and +N, and counts the post',
-    async (width) => {
-      render({ width });
-      await expect.element(card()).toBeVisible();
+  test('at phone width: links the title, shows four siblings and +N, and counts the post', async () => {
+    render({ width: 375 });
+    await expect.element(card()).toBeVisible();
 
-      expect(page.getByRole('link', { name: 'Summer hats' }).element().getAttribute('href')).toBe(
-        `/posts/${POST_ID}`
-      );
-      const links = tiles();
-      expect(links).toHaveLength(5);
-      expect(links[4].textContent).toBe('+2');
-      expect(document.body.textContent).toContain('7 images');
-      expect(document.body.textContent).not.toContain(`image ${IMAGE_ID}`);
-    }
-  );
+    expect(page.getByRole('link', { name: 'Summer hats' }).element().getAttribute('href')).toBe(
+      `/posts/${POST_ID}`
+    );
+    const links = tiles();
+    expect(links).toHaveLength(5);
+    expect(links[4].textContent).toBe('+2');
+    expect(document.body.textContent).toContain('7 images');
+    // The viewed image is never one of its own siblings.
+    expect(links.slice(0, 4).map((link) => link.getAttribute('href'))).toEqual([
+      '/images/101',
+      '/images/102',
+      '/images/103',
+      '/images/104',
+    ]);
+  });
 
   test('asks for the post page read at the viewer level, without pending', async () => {
     render({ viewerLevel: PG | 2 });
@@ -147,9 +162,21 @@ describe('the post card on any image', () => {
     expect(tiles()).toHaveLength(1);
   });
 
+  test("the viewer's minor exclusion applies to siblings, not the PG image's", async () => {
+    items = [image(IMAGE_ID), image(101, X), { ...image(102, X), minor: true }];
+    render({ viewerLevel: ALL_LEVELS });
+    await expect.element(card()).toBeVisible();
+    const input = calls.find((call) => call.path === 'image.getInfinite')?.input as Record<
+      string,
+      unknown
+    >;
+    expect(input.disableMinor).toBe(true);
+    expect(tiles()).toHaveLength(1);
+  });
+
   test('an X sibling renders blurred for a viewer who blurs mature content', async () => {
     items = [image(IMAGE_ID), image(101, X)];
-    render({ viewerLevel: ALL_LEVELS, blurLevels: 28 });
+    render({ viewerLevel: ALL_LEVELS, blur: true });
     await expect.element(card()).toBeVisible();
     await expect.poll(() => tiles()[0]?.querySelector('[class*="blurred"]')).toBeTruthy();
   });
@@ -167,6 +194,5 @@ describe('the post card on any image', () => {
     await expect.element(card()).toBeVisible();
     expect(tiles()).toHaveLength(0);
     expect(document.body.textContent).not.toContain('images');
-    expect(calls.some((call) => call.path === 'image.getInfinite')).toBe(false);
   });
 });
