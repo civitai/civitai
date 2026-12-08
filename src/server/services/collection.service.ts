@@ -128,7 +128,7 @@ import {
 } from '~/server/services/image-url-ownership';
 import { startUploadBytesCheck } from '~/server/services/upload-bytes-check';
 import type { PostsInfiniteModel } from '~/server/services/post.service';
-import { getPostsInfinite } from '~/server/services/post.service';
+import { getPostsInfinite, scanSongTitlesOfPosts } from '~/server/services/post.service';
 import { enqueueJobs } from '~/server/services/job-queue.service';
 import {
   collectionBecameVisible,
@@ -137,6 +137,7 @@ import {
 import { scanEntityInBackground } from '~/server/services/text-scan/submit';
 import { amIBlockedByUser } from '~/server/services/user.service';
 import {
+  handleLogError,
   throwAuthorizationError,
   throwBadRequestError,
   throwConflictError,
@@ -2241,6 +2242,8 @@ export const upsertCollection = async ({
         postIds: restored.map((post) => post.id),
         onReviews: (reviews) => refreshHasReceivedReviews(reviews),
       });
+      // Restore bypasses afterPostsPublish.
+      await scanSongTitlesOfPosts(restored.map((post) => post.id)).catch(handleLogError);
     } else if (!updated.mode && updated.read !== CollectionReadConfiguration.Public) {
       // otherwise set publishedAt to null when no mode is setup. Already-unpublished posts are
       // left alone so their own stamps survive.

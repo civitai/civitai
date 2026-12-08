@@ -5,7 +5,12 @@ import {
   type QueryCreator,
   type Transaction,
 } from 'kysely';
-import { ESCALATED_FROM_LEVEL_META_KEY, readWithoutJit } from '@civitai/db/knights';
+import {
+  ESCALATED_FROM_LEVEL_META_KEY,
+  readWithoutJit,
+  REFERENCE_SOURCE,
+  REFERENCE_STATUS,
+} from '@civitai/db/knights';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { KNIGHTS_NSFW_LEVEL_QUESTION } from '@civitai/shared/new-order';
@@ -841,6 +846,29 @@ async function voteOrClaim(
   if (!agrees) {
     await closeReview(trx, review.id, 'split', now);
     return done({ status: 'split' });
+  }
+  // Two moderators overruling the players' consensus set the image's level, but players split from moderators on it, so
+  // it is borderline: no check, and a check it already was at another level stops serving.
+  if (input.answer !== review.consensusValue) {
+    const overruled = await trx
+      .updateTable('KnightsReferenceImage')
+      .set({ status: REFERENCE_STATUS.retired, updatedAt: utc(now) })
+      .where('imageId', '=', review.imageId)
+      // Probation too: players agreed at the level moderators overruled, so it would otherwise be promoted to a check.
+      .where('status', '!=', REFERENCE_STATUS.retired)
+      .where('source', '!=', REFERENCE_SOURCE.core)
+      .where('answer', '!=', input.answer)
+      .returning('id')
+      .execute();
+    metrics.skillChecksRetired('overruled', overruled.length);
+    for (const { id } of overruled)
+      void logToAxiom({
+        type: 'info',
+        name: 'knights-skill-check-retired',
+        payload: { checkId: id, rule: 'overruled', reviewId: review.id },
+      });
+    await closeReview(trx, review.id, 'confirmed', now, input.answer);
+    return done({ status: 'confirmed-no-check' });
   }
   const pooled = await addSkillCheck(trx, {
     imageId: review.imageId,

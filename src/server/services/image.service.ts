@@ -6,7 +6,7 @@ import {
   songAllowsRemix,
 } from '~/shared/form-graph/generation/audio/song-metadata';
 import { tagLevelRecomputeSql } from '~/server/utils/tag-level-recompute-sql';
-import { rerateSongOfRatedCover } from '~/server/services/audio-scan/song-rating';
+import { rerateSongOfRatedCover, rerateSongSafely } from '~/server/services/audio-scan/song-rating';
 import { fallbackUserImageColumn } from '~/server/services/profile-picture-fallback.sql';
 import {
   assertMayLoosenImages,
@@ -2213,13 +2213,23 @@ export async function refreshImageLevelCaches(ids: number[]) {
 /**
  * Rates images a lift just took off the Blocked level (the lift itself resets and unlocks them), then
  * sends a never-tagged one the recompute leaves unrated back to the scanner. The recompute skips a
- * locked row, so a moderator's rating since the lift stands.
+ * locked row, so a moderator's rating since the lift stands. A song, which the recompute skips, is
+ * re-rated from its own scans instead.
  */
 export async function rerateLiftedImages(ids: number[], ownReviewIds: number[] = []) {
   ids = [...new Set(ids)];
   if (!ids.length) return;
   await updateNsfwLevel(ids);
+  await rerateLiftedSongs(ids);
   await rescanUnratedImages(ids, ownReviewIds);
+}
+
+/** A song's failed re-rate only logs: the lift has committed. */
+export async function rerateLiftedSongs(ids: number[]) {
+  // primary: the lift just reset these rows
+  const songs = await dbWrite.$queryRaw<{ id: number }[]>`
+    SELECT id FROM "Image" WHERE id = ANY(${ids}::int[]) AND type = 'audio'`;
+  for (const { id } of songs) await rerateSongSafely(id, 'lift');
 }
 
 /**
@@ -7680,6 +7690,9 @@ async function knightsLiftsEnabled() {
 }
 
 const BLOCKED_RATING_REFUSED = 'This image is blocked: lift the block before rating it.';
+// The moderator app's wording for the same refusal (`SONG_RATING_REFUSALS.unreviewed`).
+const SONG_UNREVIEWED_RATING_REFUSED =
+  'This song has not been reviewed yet: its own scans decide it first, and are retried automatically. Rate it once they have.';
 
 /** For a write to `"Image" i`: the row is not withheld from the caller, read in the write itself. */
 const notWithheldRowSql = (withheldFor: { csamReview: boolean }) =>
@@ -7721,11 +7734,13 @@ export async function updateImageNsfwLevel({
       },
     });
     if (!image) throw throwNotFoundError('Image not found');
-    // The lock would count as the song's review, which only its own scan may give.
-    if (image.type === MediaType.audio)
+    // A Knights consensus never rates a song; a moderator may once its own scans reviewed it (ingestion Scanned), as in the moderator app.
+    if (image.type === MediaType.audio && activity === 'setNsfwLevelKono')
       throw throwBadRequestError(
         'A song is published only by its own scan, which is retried automatically; it cannot be rated here.'
       );
+    if (image.type === MediaType.audio && image.ingestion !== ImageIngestionStatus.Scanned)
+      throw throwBadRequestError(SONG_UNREVIEWED_RATING_REFUSED);
     // A Knights consensus is a vote, not a moderator's decision, and has no grant to check.
     const loosens =
       activity !== 'setNsfwLevelKono' && loosensImageLevel(image.nsfwLevel, nsfwLevel);
@@ -7787,6 +7802,8 @@ export async function updateImageNsfwLevel({
         SET "nsfwLevel" = ${nsfwLevel}, "nsfwLevelLocked" = true,
           "metadata" = ${JSON.stringify(nextMetadata)}::jsonb, "updatedAt" = ${new Date()}
         WHERE i.id = ${id} AND ${noBlockMarker} AND ${fence}
+          -- A rescan that started since the read leaves the song unreviewed.
+          AND (i.type <> 'audio' OR i.ingestion = 'Scanned')
         RETURNING i.id
       `.execute(kyselyWrite);
       const written = !!row;
@@ -7804,6 +7821,8 @@ export async function updateImageNsfwLevel({
         if (loosens || nowLowers) await assertMayLoosenImages([id], { csamReview });
       }
       if (!written) {
+        if (image.type === MediaType.audio && !hasBlockMarker(image))
+          throw throwBadRequestError(SONG_UNREVIEWED_RATING_REFUSED);
         if (skipBlocked) return skippedBlocked();
         throw throwBadRequestError(BLOCKED_RATING_REFUSED);
       }

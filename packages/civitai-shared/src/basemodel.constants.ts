@@ -1323,11 +1323,17 @@ export const ecosystemSupport: EcosystemSupport[] = [
   { ecosystemId: ECO.Ernie, supportType: 'generation', modelTypes: checkpointAndLora },
   { ecosystemId: ECO.Ernie, supportType: 'training', modelTypes: loraOnly },
 
-  // Krea 2 - raw/turbo comfy variants support LoRA and community checkpoints (medium/large FAL tiers do not); LoRA training via AI-Toolkit
+  // Krea 2 - raw/turbo comfy variants support LoRA/LyCORIS and community checkpoints (medium/large FAL tiers do not); LoRA training via AI-Toolkit
   {
     ecosystemId: ECO.Krea2,
     supportType: 'generation',
-    modelTypes: [ModelType.Checkpoint, ModelType.LORA, ModelType.VAE],
+    modelTypes: [
+      ModelType.Checkpoint,
+      ModelType.LORA,
+      ModelType.LoCon,
+      ModelType.DoRA,
+      ModelType.VAE,
+    ],
   },
   { ecosystemId: ECO.Krea2, supportType: 'training', modelTypes: loraOnly },
 
