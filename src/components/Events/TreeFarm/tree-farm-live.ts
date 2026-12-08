@@ -29,7 +29,6 @@ const LINE_REFETCH_SPREAD_MS = 3_000;
 const SHIPPED_REFETCH_AFTER_MS = 10_000;
 const SHIPPED_REFETCH_SPREAD_MS = 10_000;
 
-// How many useTreeFarmLive are subscribed to a line topic over a live connection.
 let liveSubscribers = 0;
 const liveListeners = new Set<() => void>();
 const setLiveSubscribers = (delta: number) => {
@@ -41,7 +40,6 @@ const subscribeLive = (listener: () => void) => {
   return () => void liveListeners.delete(listener);
 };
 
-/** Counts this caller as live while it has a topic and a live connection. */
 export function useMarkLineLive(topic: string | null | undefined, connected: boolean) {
   useEffect(() => {
     if (!topic || !connected) return;
