@@ -19,6 +19,13 @@ const FEED_STATE_RESET = {
   hideReactions: undefined,
 };
 
+/**
+ * Marks the filters a song detail adds while stepping through its creator's songs
+ * (`ImageDetailProvider`'s `navigate`), so a detail opened from inside it leaves them behind.
+ */
+export const CREATOR_SONGS_PARAM = 'creatorSongs';
+const CREATOR_SONGS_KEYS = ['userId', 'types', 'sort', CREATOR_SONGS_PARAM];
+
 type ImageDetailDialogState = ComponentProps<typeof ImageDetailModal> & {
   /** Opens on the Discussion (the phone player's comments button). A URL param, not a modal prop. */
   comments?: boolean;
@@ -41,8 +48,13 @@ export const imageDetailDialog: RoutedDialog<ImageDetailDialogState> = {
       active: _active,
       highlight: _highlight,
       comments: _comments,
-      ...rest
+      ...inherited
     } = query as Record<string, unknown>;
+    const rest = inherited[CREATOR_SONGS_PARAM]
+      ? Object.fromEntries(
+          Object.entries(inherited).filter(([key]) => !CREATOR_SONGS_KEYS.includes(key))
+        )
+      : inherited;
     // Props come back from the query on a reload, where the list is a comma string.
     const via = parseIdListParam(
       Array.isArray(storylineVia) ? storylineVia.join(',') : storylineVia

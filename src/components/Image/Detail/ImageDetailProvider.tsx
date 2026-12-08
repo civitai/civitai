@@ -24,6 +24,7 @@ import { PageLoader } from '~/components/PageLoader/PageLoader';
 import { parseIdParam } from '~/components/Storyline/storyline-mode.utils';
 import { useCloseOnEscape } from '~/components/Image/Detail/useCloseOnEscape';
 import { useHiddenPreferencesData } from '~/hooks/hidden-preferences';
+import { CREATOR_SONGS_PARAM } from '~/components/Dialog/routed-dialog/image-detail.dialog';
 import { creatorSongsFilters } from '~/components/Music/useSongList';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -326,7 +327,7 @@ export function ImageDetailProvider({
     lastNavigatedIdRef.current = id;
     // Stepping through a creator's songs: the next detail reads them as its feed, from the cache,
     // rather than starting over from the one song. Router state only; the address stays clean.
-    const listQuery = songsLoaded ? songListQuery : undefined;
+    const listQuery = songsLoaded ? { ...songListQuery, [CREATOR_SONGS_PARAM]: 1 } : undefined;
     // A link into the comments named the image it opened on, not the ones stepped to.
     const { [TEXT_SLIDE_PARAM]: _text, comments: _comments, ...query } = browserRouter.query;
     const [, queryString] = browserRouter.asPath.split('?');

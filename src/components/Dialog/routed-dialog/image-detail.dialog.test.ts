@@ -23,3 +23,26 @@ describe('imageDetail route, a link to the comments', () => {
     expect(result.query).toEqual({ imageId: 3, highlight: 9 });
   });
 });
+
+describe('imageDetail route, a detail opened from inside a stepped song', () => {
+  // What a song detail stepping through its creator's songs leaves in the router's query.
+  const stepped = {
+    dialog: ['imageDetail'],
+    imageId: 302,
+    username: 'neonwave',
+    userId: 9,
+    types: ['audio'],
+    sort: 'Newest',
+    creatorSongs: 1,
+  };
+
+  it("does not carry the creator's song list into the new detail", () => {
+    const result = resolve(stepped, { imageId: 5 });
+    expect(result.query).toEqual({ dialog: ['imageDetail'], imageId: 5, username: 'neonwave' });
+  });
+
+  it("still carries the page's own filters when no song list was stepped through", () => {
+    const result = resolve({ dialog: ['imageDetail'], imageId: 3, userId: 9 }, { imageId: 5 });
+    expect(result.query).toEqual({ dialog: ['imageDetail'], imageId: 5, userId: 9 });
+  });
+});
