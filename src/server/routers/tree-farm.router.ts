@@ -7,7 +7,6 @@ import {
 } from '~/server/events/tree-farm/line.service';
 import { setTreeFarmRosterOptIn } from '~/server/events/tree-farm/boards.service';
 import { getMyTreeFarm } from '~/server/events/tree-farm/tree-farm.service';
-import { skipEdgeCache } from '~/server/routers/event.router';
 import { CacheTTL } from '~/server/common/constants';
 import { edgeCacheIt, rateLimit } from '~/server/middleware.trpc';
 import { middleware, protectedProcedure, publicProcedure, router } from '~/server/trpc';
@@ -23,11 +22,12 @@ import { TREE_FARM_SHIPPED_NUMBERS_MAX } from '~/shared/constants/treefarm2026.c
 import { usageLimits } from '~/shared/constants/usage-limits';
 
 /**
- * A push re-reads these; signed in, the re-read must reach the origin. assertLiveReadable does the
- * same, but a skip set in the resolver is invisible to the trpc-batching guard, which reads this.
+ * A push re-reads these; signed in, the re-read must reach the origin. Spelled `skip: ...ctx.user`,
+ * not skipEdgeCache(ctx): the trpc-batching guard only recognises this form as an authed opt-out.
  */
 const skipEdgeCacheSignedIn = middleware(async ({ ctx, next }) => {
-  if (ctx.user) skipEdgeCache(ctx);
+  // In place: the response headers are read from this same cache object.
+  if (ctx.cache && ctx.user) Object.assign(ctx.cache, { skip: !!ctx.user });
   return next();
 });
 
