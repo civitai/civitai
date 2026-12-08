@@ -10,7 +10,7 @@ import { logAxiomError } from './axiom';
 //   export const POST = WebhookEndpoint(async (event) => ok(await doTheThing()));
 //
 // The token is read from `?token=` (what the main app sends) or `Authorization: Bearer` (what
-// @civitai/moderation sends); either works, except for MOD_CASES_READ_TOKEN, which is Bearer only.
+// @civitai/moderation sends); either works, except for the credentials in BEARER_ONLY.
 //
 // The token is VERIFIED in hooks.server.ts, not here: the hook can check it without knowing which
 // endpoint the request is for, and an invalid token is refused before any handler runs. This wrapper
@@ -20,7 +20,7 @@ import { logAxiomError } from './axiom';
 // There is NO USER behind the token. `locals.user` is deliberately never populated here, so anything
 // reached this way cannot attribute a write — which is what keeps `human_judgement` human-only.
 //
-// ACCEPTED_CREDENTIALS lists what is accepted inbound; only MOD_INBOUND_TOKEN is unscoped.
+// ACCEPTED_CREDENTIALS lists what is accepted inbound, and CREDENTIAL_SCOPE where each is accepted.
 // MOD_INBOUND_TOKEN is inbound-only — this app never presents it outbound — which is
 // what lets a service that only calls IN hold something narrower than the shared token it used to need. KNIGHTS_TAG_REVIEW_TOKEN is a candidate
 // only on the exact path in `CREDENTIAL_SCOPE`, compared for equality, never as a prefix; on any other
@@ -110,7 +110,6 @@ export const CREDENTIAL_SCOPE: Record<AcceptedCredential, string | null> = {
   KNIGHTS_TAG_REVIEW_TOKEN: '/api/mod/image-tag-moderate',
   // Bearer only; a request on this path carrying `?token=` as well is refused.
   MOD_CASES_READ_TOKEN: '/api/cases/feed',
-  // Bearer only, like the feed.
   MOD_CASE_DETAIL_TOKEN: '/api/cases/detail',
 };
 

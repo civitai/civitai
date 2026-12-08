@@ -53,7 +53,7 @@
             <a class={LINK_CLASS} href="/cases/{c.relatedCaseRef}" data-sveltekit-preload-data="off"
               >{c.relatedCaseRef}</a
             >
-            <span class="text-dark-2">(same email and item, email unverified)</span>
+            {#if c.pii}<span class="text-dark-2">(same email and item, email unverified)</span>{/if}
           </dd>
         {/if}
       </dl>
