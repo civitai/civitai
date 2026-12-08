@@ -144,7 +144,7 @@ import type {
   UpdateImageAcceptableMinorInput,
   UpdateImageNsfwLevelOutput,
 } from './../schema/image.schema';
-import { requiresImageDbPath } from './../schema/image.schema';
+import { isSongsOnlyImageFeed, requiresImageDbPath } from './../schema/image.schema';
 import {
   getAllImages,
   getEntityCoverImage,
@@ -619,7 +619,7 @@ export const getInfiniteImagesHandler = async ({
     return items.filter((item) => !hidden.has(item.id));
   };
 
-  const requiresDbPath = requiresImageDbPath(scopedInput);
+  const requiresDbPath = requiresImageDbPath(scopedInput) || isSongsOnlyImageFeed(scopedInput);
 
   // Use getAllImagesIndex (the feed service) when it can serve the query; otherwise
   // getAllImages (DB).

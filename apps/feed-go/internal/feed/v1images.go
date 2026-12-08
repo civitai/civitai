@@ -154,9 +154,10 @@ func ServeV1(ctx context.Context, d *V1Deps, req V1Request) (*V1Answer, error) {
 	if d.ImageLocation == "" {
 		return nil, fallback.New("v1-image-location-unconfigured")
 	}
-	if songsOnly([]string{in.Type}) {
-		// getImagesFromFeedServiceForRest reads songs alone with getAllImages (servesSongsFromPostgres),
-		// published with the feed arm's shaping but the image's own createdAt: not ported.
+	if in.Type == "audio" {
+		// getImagesFromFeedServiceForRest's songs arm reads the page with getAllImages, in its order and
+		// cursor, but shapes it as the feed arm (sortAt as createdAt, flat meta); neither ported arm does
+		// both, so it is handed back.
 		return nil, fallback.New("v1-songs-db")
 	}
 	usingPaging := in.Page != 0 && in.Cursor == ""

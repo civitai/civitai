@@ -35,14 +35,23 @@ vi.mock('~/env/server', () => ({
 }));
 vi.mock('~/server/clickhouse/client', () => ({ clickhouse: {} }));
 
-// Hydration queries here. It returns no rows unless a test makes it fail.
+// Hydration queries here. It returns no rows unless a test makes it fail, or gives the next image
+// page query `rows`.
 const { pg, emptyPool } = vi.hoisted(() => {
-  const pg = { fail: false, statements: [] as { text: string; values: unknown[] }[] };
+  const pg = {
+    fail: false,
+    rows: [] as Record<string, unknown>[],
+    statements: [] as { text: string; values: unknown[] }[],
+  };
   const query = async (text: string | { text: string; values?: unknown[] }, values?: unknown[]) => {
     if (typeof text === 'string') pg.statements.push({ text, values: values ?? [] });
     else pg.statements.push({ text: text.text, values: text.values ?? [] });
     if (pg.fail) throw new Error('hydrate query failed');
-    return { rows: [] };
+    const sql = typeof text === 'string' ? text : text.text;
+    if (!sql.includes('"Image" i') || !pg.rows.length) return { rows: [] };
+    const rows = pg.rows;
+    pg.rows = [];
+    return { rows };
   };
   const client = { query, release: () => undefined };
   return { pg, emptyPool: { connect: async () => client, query } };
@@ -107,8 +116,30 @@ vi.mock('~/server/services/feed-primary.service', async (importOriginal) => {
 });
 
 import { getAllImagesIndex, getImagesFromFeedServiceForRest } from '../image.service';
+import { getInfiniteImagesHandler } from '~/server/controllers/image.controller';
+import type { Context } from '~/server/createContext';
 import { getNewCreatorUserIds } from '~/server/services/new-creators.service';
 import { restrictedMinorClause } from '~/__tests__/minor-clause';
+
+/** An audio row as the image page query selects it. */
+const songRow = (id: number) => ({
+  id,
+  name: null,
+  url: `uuid-${id}`,
+  hash: null,
+  width: null,
+  height: null,
+  nsfwLevel: 1,
+  type: 'audio',
+  metadata: {},
+  userId: 7,
+  postId: 3,
+  index: 0,
+  createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  sortAt: new Date('2026-01-01T00:00:00.000Z'),
+  publishedAt: new Date('2026-01-01T00:00:00.000Z'),
+  cursorId: id,
+});
 
 const request = () =>
   ({
@@ -124,6 +155,7 @@ describe('getAllImagesIndex on the feed service', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     pg.fail = false;
+    pg.rows = [];
     pg.statements = [];
   });
 
@@ -135,41 +167,55 @@ describe('getAllImagesIndex on the feed service', () => {
     expect(fetchFeedPrimary).toHaveBeenCalledTimes(1);
   });
 
-  // The feed service times out on `types=audio` over wide periods, and the songs-only feed is a
-  // cheap Postgres read on the audio index.
+  // Songs alone are read from Postgres (#11938): the feed service times out on `types=audio` over
+  // wide periods.
   describe('songs only', () => {
-    const songs = () => ({
+    const songs = (period = 'AllTime') => ({
       ...request(),
       sort: 'Newest',
-      period: 'AllTime',
+      period,
       types: ['audio'],
     });
+    const ctx = {
+      user: { id: 42, isModerator: false },
+      features: { imageIndexFeed: true, canViewNsfw: true, datapacketRead: false },
+      req: { headers: {} },
+      ip: '127.0.0.1',
+    } as unknown as Context;
+    const website = (input: object) =>
+      getInfiniteImagesHandler({ input: { cursor: undefined, ...input } as never, ctx });
+    const pagePg = () => pg.statements.find((s) => s.text.includes('"Image" i'));
     beforeEach(() => {
       fetchFeedPrimary.mockRejectedValue(Object.assign(new Error('t'), { name: 'TimeoutError' }));
     });
 
-    it('answers from Postgres without asking the feed service', async () => {
-      const r = await getAllImagesIndex(songs() as Parameters<typeof getAllImagesIndex>[0]);
-      expect(r).toMatchObject({ items: [], source: 'db' });
-      expect(fetchFeedPrimary).not.toHaveBeenCalled();
-      const page = pg.statements.find((s) => s.text.includes('"Image" i'));
-      expect(page, 'the songs page was not read from Postgres').toBeDefined();
-      expect(page?.text).toMatch(/i\.type = ANY/);
-      expect(page?.values).toContain('audio');
-    });
+    it.each([
+      ['AllTime', false],
+      ['Month', true],
+    ])(
+      'answers the %s feed from Postgres without asking the feed service',
+      async (period, windowed) => {
+        const r = await website(songs(period));
+        expect(r).toMatchObject({ items: [], source: 'db' });
+        expect(fetchFeedPrimary).not.toHaveBeenCalled();
+        const page = pagePg();
+        expect(page, 'the songs page was not read from Postgres').toBeDefined();
+        expect(page?.text).toMatch(/i\.type = ANY/);
+        expect(page?.values).toContain('audio');
+        expect(/interval/i.test(page?.text ?? '')).toBe(windowed);
+      }
+    );
 
     it('still asks the feed service for songs beside images', async () => {
-      await expect(
-        getAllImagesIndex({ ...songs(), types: ['image', 'audio'] } as Parameters<
-          typeof getAllImagesIndex
-        >[0])
-      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      await expect(website({ ...songs(), types: ['image', 'audio'] })).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+      });
       expect(fetchFeedPrimary).toHaveBeenCalledTimes(1);
     });
 
     describe('on the public REST endpoint', () => {
-      const rest = (types: string[]) => {
-        const input = { ...songs(), types, withMeta: false };
+      const rest = (over: object = {}) => {
+        const input = { ...songs(), withMeta: false, ...over };
         return getImagesFromFeedServiceForRest(
           input as Parameters<typeof getImagesFromFeedServiceForRest>[0],
           input as Parameters<typeof getImagesFromFeedServiceForRest>[1]
@@ -177,25 +223,38 @@ describe('getAllImagesIndex on the feed service', () => {
       };
 
       it('answers songs from Postgres without asking the feed service', async () => {
-        await expect(rest(['audio'])).resolves.toMatchObject({ items: [] });
+        await expect(rest()).resolves.toMatchObject({ items: [] });
         expect(fetchFeedPrimary).not.toHaveBeenCalled();
-        const page = pg.statements.find((s) => s.text.includes('"Image" i'));
-        expect(page?.values).toContain('audio');
+        expect(pagePg()?.values).toContain('audio');
+      });
+
+      // The feed arm sends sortAt as createdAt; a song keeps that meaning on Postgres.
+      it("publishes a song's sortAt as its createdAt, as the feed arm does", async () => {
+        const createdAt = new Date('2026-01-01T00:00:00.000Z');
+        const sortAt = new Date('2026-03-01T12:00:00.000Z');
+        pg.rows = [{ ...songRow(31), createdAt, sortAt }];
+        const r = await rest();
+        expect(r.items.map((i) => [i.id, i.createdAt])).toEqual([[31, sortAt]]);
+      });
+
+      it('answers an unknown username with an empty page, as the feed arm does', async () => {
+        getUserIdByUsername.mockResolvedValue(undefined);
+        await expect(rest({ username: 'nobody' })).resolves.toEqual({
+          items: [],
+          nextCursor: undefined,
+        });
+        expect(fetchFeedPrimary).not.toHaveBeenCalled();
       });
 
       it('refuses a feed cursor for songs instead of restarting the scroll', async () => {
-        const input = { ...songs(), cursor: 'feed:17:5' };
-        await expect(
-          getImagesFromFeedServiceForRest(
-            input as Parameters<typeof getImagesFromFeedServiceForRest>[0],
-            input as Parameters<typeof getImagesFromFeedServiceForRest>[1]
-          )
-        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+        await expect(rest({ cursor: 'feed:17:5' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
         expect(fetchFeedPrimary).not.toHaveBeenCalled();
       });
 
       it('still asks the feed service for images', async () => {
-        await expect(rest(['image'])).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+        await expect(rest({ types: ['image'] })).rejects.toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+        });
         expect(fetchFeedPrimary).toHaveBeenCalledTimes(1);
       });
     });
@@ -203,8 +262,12 @@ describe('getAllImagesIndex on the feed service', () => {
     // The Postgres query has no hubs; routed there, the hub filter would be dropped.
     it('still asks the feed service for songs in a hub', async () => {
       resolveHubSources.mockResolvedValue(hubSources({ userIds: [7] }));
+      const hubsOn = {
+        ...ctx,
+        features: { ...(ctx as unknown as { features: object }).features, userHubs: true },
+      } as unknown as Context;
       await expect(
-        getAllImagesIndex({ ...songs(), hubId: 12 } as Parameters<typeof getAllImagesIndex>[0])
+        getInfiniteImagesHandler({ input: { ...songs(), hubId: 12 } as never, ctx: hubsOn })
       ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
       expect(fetchFeedPrimary).toHaveBeenCalledTimes(1);
     });
@@ -406,6 +469,7 @@ describe("the feed service's page hydrate, for restricted minor images", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     pg.fail = false;
+    pg.rows = [];
     pg.statements = [];
   });
 
