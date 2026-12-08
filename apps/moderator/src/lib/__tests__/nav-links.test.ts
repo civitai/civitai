@@ -370,6 +370,7 @@ describe('/admin grantable pages', () => {
       '/models/rule-matches',
       '/models/merge-analysis',
       '/models/version-showcases',
+      '/spotlight',
     ]);
     expect(isGrantable('/models/flags')).toBe(false);
     expect(isGrantable('/models/flags/needs-review')).toBe(true);
