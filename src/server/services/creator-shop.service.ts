@@ -2806,18 +2806,30 @@ export const takedownCosmeticShopItem = async ({
     await refundTakedownPurchases();
     // Frozen for every buyer even if a pack still lists the sticker: a taken-down sticker is never
     // sold again.
-    if (item.cosmeticId != null)
+    if (item.cosmeticId != null) {
+      const cosmeticId = item.cosmeticId;
+      const terms = takedownTerms({ reason, moderatorId, at: now.toISOString() });
       topUps = await settleStickerTopUps({
         shopItemId: id,
-        cosmeticId: item.cosmeticId,
+        cosmeticId,
         creatorId,
-        freezeWith: takedownTerms({ reason, moderatorId, at: now.toISOString() }),
+        freezeWith: terms,
         takenDown: true,
         description: `Cosmetic removed - ${item.title}`,
-      }).catch((error) => ({
-        settled: [],
-        failures: [{ userId: 0, error: `Top-ups not settled: ${errorMessage(error)}` }],
-      }));
+      }).catch(async (error) => {
+        // The revoke below leaves top-up holdings alone, so an unfrozen one would stay placeable
+        // on a taken-down sticker: freeze again, owed to the withdrawn-refund job.
+        const frozen = await freezeStickerTopUps({ shopItemId: id, cosmeticId, creatorId, terms })
+          .then(() => 'frozen for the withdrawn-refund job')
+          .catch((again) => `not frozen either (${errorMessage(again)})`);
+        return {
+          settled: [],
+          failures: [
+            { userId: 0, error: `Top-ups not settled, ${frozen}: ${errorMessage(error)}` },
+          ],
+        };
+      });
+    }
     return true;
   };
   // Held from the archive through the buyer refunds. A moderator's or a withdrawn-item refund

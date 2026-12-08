@@ -1170,6 +1170,21 @@ describe('refundWithdrawnShopItem and sticker top-ups', () => {
       expect(mocks.createBuzzTransaction).toHaveBeenCalledTimes(2);
     });
 
+    it('tells the buyer about a top-up refunded after its purchase was', async () => {
+      await manual();
+      mocks.createNotification.mockClear();
+
+      const result = await manual({ includeTopUps: true });
+
+      expect(result.results[0]).toMatchObject({
+        status: 'skipped-already-refunded',
+        topUp: { refunded: 60 },
+      });
+      expect(mocks.createNotification).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'cosmetic-shop-purchase-refunded', userId: 101 })
+      );
+    });
+
     it('leaves top-ups alone by default', async () => {
       await manual();
 

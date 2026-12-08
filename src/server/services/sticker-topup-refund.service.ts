@@ -49,7 +49,9 @@ const TOPUP_SETTLE_MS = 5 * 60 * 1000;
 export type TopUpRefundTerms = NonNullable<CosmeticPurchaseMeta['withdrawnRefund']>;
 
 /** A takedown refunds as a rejection does, whatever the terms said: buyer first, payouts reversed. */
-export const asTakedownTerms = <T extends TopUpRefundTerms>(terms: T) => ({
+export const asTakedownTerms = <T extends Omit<TopUpRefundTerms, 'trigger' | 'clawback'>>(
+  terms: T
+) => ({
   ...terms,
   trigger: 'reject' as const,
   clawback: true as const,

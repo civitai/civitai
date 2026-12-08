@@ -1656,6 +1656,35 @@ describe('takedownCosmeticShopItem and sticker top-ups', () => {
     });
   });
 
+  it('freezes the top-ups again when settling them throws, so none stays placeable', async () => {
+    topUp(101, 1);
+    await hold(101, TOPUP, 3);
+    let failures = 1;
+    const execute = dbMock.dbWrite.$executeRaw.getMockImplementation()!;
+    dbMock.dbWrite.$executeRaw.mockImplementation((async (
+      strings: unknown,
+      ...values: unknown[]
+    ) => {
+      if (failures && Array.isArray(strings) && strings.join('').includes('{topUpRefund}')) {
+        failures--;
+        throw new Error('db blip');
+      }
+      return execute(strings as never, ...values);
+    }) as never);
+
+    const result = await takedownCosmeticShopItem({ id: 42, reason: 'IP', moderatorId: MOD });
+
+    expect(await holding(101)).toMatchObject({
+      remaining: 0,
+      data: { topUpRefund: expect.objectContaining({ shopItemId: 42, unspent: 3 }) },
+    });
+    expect(result.failures).toEqual([
+      expect.objectContaining({
+        error: expect.stringContaining('frozen for the withdrawn-refund job'),
+      }),
+    ]);
+  });
+
   it('never revokes a top-up bought while the takedown ran, and the refund job pays it', async () => {
     const P = topUp(103, 1);
     // Bought after the top-ups were settled, before the holdings are revoked.
