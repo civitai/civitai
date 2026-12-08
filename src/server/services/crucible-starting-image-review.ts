@@ -378,7 +378,7 @@ const flagJudges = (check: StartingImageCheck | undefined): StartingImageFlag['j
  * Writes a check's verdict. The detail is replaced except the review queue's flags (`flag`,
  * `themeFlag`), which are kept as they are: a flag may carry its review.
  */
-const writeVerdict = (
+export const writeVerdict = (
   entryId: number,
   data: { verdict: string; attempts: number; detail: Prisma.InputJsonObject }
 ) =>

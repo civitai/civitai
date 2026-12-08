@@ -475,11 +475,9 @@ export const getFlaggedCrucibleEntriesHandler = async ({
     isModerator,
     isGreen: !!ctx.features?.isGreen,
   });
-  // The removal log is for moderators, on one crucible's page, and only exists with the queue on.
+  // The removal log is for moderators, on one crucible's page, and outlives the queue being on.
   const removals =
-    isModerator && input.crucibleId && result.queueOn
-      ? await getReviewQueueRemovals(input.crucibleId)
-      : undefined;
+    isModerator && input.crucibleId ? await getReviewQueueRemovals(input.crucibleId) : undefined;
   return { ...result, removals };
 };
 

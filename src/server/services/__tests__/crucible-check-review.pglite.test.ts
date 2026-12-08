@@ -18,9 +18,17 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
 const { notifications } = await import('~/server/notifications/client');
 const createNotification = vi.mocked(notifications.createNotification);
 
-const { getFlaggedEntries, getReviewQueueRemovals, handBackUnreviewedFlags, reviewFlaggedEntry } =
-  await import('~/server/services/crucible-check-review');
+const {
+  getFlaggedEntries,
+  getReviewQueueRemovals,
+  handBackUnreviewedFlags,
+  reviewFlaggedEntry,
+  setEntryFlag,
+} = await import('~/server/services/crucible-check-review');
+const { writeVerdict } = await import('~/server/services/crucible-starting-image-review');
 const { startingImagePassedSql } = await import('~/server/services/crucible-entry-accepted');
+const { writeModeratorBlock } = await import('~/server/services/image.service');
+const { calledHybridNodes } = await import('~/__tests__/mocks/hybrid');
 
 const PG = 1;
 const R = 4;
@@ -42,7 +50,14 @@ const SCHEMA = `
     "nsfwLevel" int NOT NULL, ingestion "ImageIngestionStatus" NOT NULL DEFAULT 'Scanned',
     "needsReview" text, "tosViolation" boolean NOT NULL DEFAULT false, "blockedFor" text,
     minor boolean NOT NULL DEFAULT false, "acceptableMinor" boolean NOT NULL DEFAULT false,
-    poi boolean NOT NULL DEFAULT false, "modelRestricted" boolean NOT NULL DEFAULT false
+    poi boolean NOT NULL DEFAULT false, "modelRestricted" boolean NOT NULL DEFAULT false,
+    "pHash" bigint, metadata jsonb DEFAULT '{}', "updatedAt" timestamp(3)
+  );
+  CREATE TABLE "CsamQueueSetAside" ("imageId" int, outcome text);
+  CREATE TABLE "Report" (id SERIAL PRIMARY KEY, "userId" int, reason text, status text, details jsonb);
+  CREATE TABLE "ImageReport" ("reportId" int, "imageId" int);
+  CREATE TABLE "ModActivity" (
+    id SERIAL PRIMARY KEY, "userId" int, "entityType" text, activity text, "entityId" int, details jsonb
   );
   CREATE TABLE "Crucible" (
     id int PRIMARY KEY, "userId" int NOT NULL, name text NOT NULL DEFAULT 'c',
@@ -86,7 +101,7 @@ let h: Awaited<ReturnType<typeof startPglitePrisma>>;
 
 async function seed() {
   await h.pg.exec(`
-    TRUNCATE "CrucibleEntryRemoval", "CrucibleEntry", "Crucible", "Image", "Post", "User" CASCADE;
+    TRUNCATE "Report", "ImageReport", "ModActivity", "CrucibleEntryRemoval", "CrucibleEntry", "Crucible", "Image", "Post", "User" CASCADE;
     INSERT INTO "User" (id, username) VALUES (5, 'owner'), (6, 'other'), (3, 'mod'), (42, 'a'), (43, 'b'), (44, 'c');
     INSERT INTO "Post" (id, "publishedAt") VALUES (1, now() - interval '1 day');
     INSERT INTO "Image" (id, url, "postId", "nsfwLevel", "needsReview") VALUES
@@ -248,7 +263,6 @@ describe('reviewFlaggedEntry', () => {
   });
 
   it('an owner at the removal cap removes a flagged entry without using a slot, logged for moderators', async () => {
-    const imageBefore = await h.prisma.$queryRaw`SELECT * FROM "Image" WHERE id = 102`;
     await review(12, 'remove');
     const [crucible] = await h.prisma.$queryRaw<{ ownerRemovalCount: number }[]>`
       SELECT "ownerRemovalCount" FROM "Crucible" WHERE id = 7`;
@@ -265,8 +279,6 @@ describe('reviewFlaggedEntry', () => {
         removerUsername: 'owner',
       }),
     ]);
-    // The decision touches only the entry: the image row is as it was.
-    expect(await h.prisma.$queryRaw`SELECT * FROM "Image" WHERE id = 102`).toEqual(imageBefore);
     expect(createNotification).toHaveBeenCalledWith(
       expect.objectContaining({
         userId: 43,
@@ -274,6 +286,87 @@ describe('reviewFlaggedEntry', () => {
         details: expect.objectContaining({ removedBy: 'owner' }),
       })
     );
+  });
+});
+
+// Moderation conditions a and b (plan checks h, i): an owner's decision changes the entry, never
+// the image or a user's report on it in the moderators' queue.
+describe('an owner decision on a flagged R entry', () => {
+  const ENTRY_TABLES = /^db(Read|Write)\.(crucible|crucibleEntry|crucibleEntryRemoval|user)\./;
+  const moderationState = async () => ({
+    image: await h.prisma.$queryRaw`SELECT * FROM "Image" WHERE id = 102`,
+    reports: await h.prisma.$queryRaw`
+      SELECT r.*, ir."imageId" FROM "Report" r LEFT JOIN "ImageReport" ir ON ir."reportId" = r.id
+      ORDER BY r.id`,
+    modActivity: await h.prisma.$queryRaw`SELECT * FROM "ModActivity" ORDER BY id`,
+    // Prisma writes on any other model reach the db mock, not PGlite, so list them too.
+    otherWrites: calledHybridNodes(['dbRead', 'dbWrite']).filter(
+      (path) =>
+        /\.(create|createMany|update|updateMany|upsert|delete|deleteMany)$/.test(path) &&
+        !ENTRY_TABLES.test(path)
+    ),
+  });
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    await h.pg.exec(`
+      INSERT INTO "Report" (id, "userId", reason, status) VALUES (1, 44, 'TOSViolation', 'Pending');
+      INSERT INTO "ImageReport" ("reportId", "imageId") VALUES (1, 102);
+    `);
+  });
+
+  it.each(['keep', 'remove'] as const)(
+    "%s leaves the image, and a user's pending report on it, as they were",
+    async (decision) => {
+      const before = await moderationState();
+      await reviewFlaggedEntry({
+        entryId: 12,
+        check: 'starting-image',
+        decision,
+        userId: OWNER,
+        isModerator: false,
+      });
+      expect(await moderationState()).toEqual(before);
+    }
+  );
+
+  it("control: a moderator's image Remove changes what the owner's decision may not", async () => {
+    const before = await moderationState();
+    await writeModeratorBlock([102], undefined, { moderatorId: MODERATOR });
+    // Its home-block eviction reads tables this schema leaves out, which drops the connection.
+    await h.recover();
+    expect(await moderationState()).not.toEqual(before);
+  });
+});
+
+describe('flag writes', () => {
+  it('flags an entry with no detail yet, and never replaces a flag already there', async () => {
+    await h.pg.exec(`UPDATE "CrucibleEntry" SET "referenceDetail" = NULL WHERE id = 14`);
+    await setEntryFlag(14, 'theme', themeFlag);
+    expect(await detailOf(14)).toEqual({ themeFlag });
+    await setEntryFlag(14, 'theme', { ...themeFlag, score: 9 });
+    expect((await detailOf(14)).themeFlag.score).toBe(2);
+  });
+
+  it("a re-run's verdict replaces the detail but keeps both flags and their reviews", async () => {
+    await reviewFlaggedEntry({
+      entryId: 16,
+      check: 'theme',
+      decision: 'keep',
+      userId: OWNER,
+      isModerator: false,
+    });
+    const before = await detailOf(16);
+    await writeVerdict(16, { verdict: 'pass', attempts: 1, detail: { reason: 'rescored' } });
+    expect(await detailOf(16)).toEqual({
+      reason: 'rescored',
+      flag: before.flag,
+      themeFlag: before.themeFlag,
+    });
+    expect(before.themeFlag.review).toMatchObject({ decision: 'keep' });
+    await h.pg.exec(`UPDATE "CrucibleEntry" SET "referenceDetail" = NULL WHERE id = 14`);
+    await writeVerdict(14, { verdict: 'pass', attempts: 1, detail: { reason: 'fresh' } });
+    expect(await detailOf(14)).toEqual({ reason: 'fresh' });
   });
 });
 
