@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import '~/__tests__/mocks/db.mock';
 import '~/__tests__/mocks/redis.mock';
-import type { SendSystemNoticesInput } from '@civitai/notifications';
+import { MAX_NOTICE_RECIPIENTS, type SendSystemNoticesInput } from '@civitai/notifications';
 import { TREE_FARM_CLAIM_END } from '~/server/events/tree-farm/boards.service';
 import { sendDueTreeFarmNotices } from '~/server/events/tree-farm/claim-notices';
 import {
@@ -80,6 +80,30 @@ describe('unlock notices', () => {
           { userId: 8, params: {} },
         ],
       }),
+    ]);
+  });
+
+  // The notices route refuses a call over its recipient cap, so a big audience must go in parts.
+  it('splits an audience over the route cap into parts under one sendId, and adds up the counts', async () => {
+    const users = Array.from({ length: MAX_NOTICE_RECIPIENTS + 1 }, (_, i) => ({
+      userId: i + 1,
+      unclaimed: 1,
+    }));
+    const { deps, calls } = harness(
+      [rung({ rung: 'badge', cosmeticId: 1000, availableStart: opened })],
+      users
+    );
+    const results = await sendDueTreeFarmNotices(at(opened, 0.1), deps);
+
+    expect(calls.map((c) => [c.sendId, c.recipients?.length])).toEqual([
+      ['treefarm2026-unlock-badge', MAX_NOTICE_RECIPIENTS],
+      ['treefarm2026-unlock-badge', 1],
+    ]);
+    expect(calls.flatMap((c) => c.recipients?.map((r) => r.userId))).toEqual(
+      users.map((u) => u.userId)
+    );
+    expect(results).toEqual([
+      { notice: 'unlock-badge', counts: expect.objectContaining({ queued: users.length }) },
     ]);
   });
 

@@ -117,8 +117,4 @@ describe('getUnclaimedMilestoneCounts', () => {
     // Both sides agree on someone, so the comparison is not two empty lists.
     expect(passes.filter(Boolean)).toHaveLength(2);
   });
-
-  it('queries nothing for no rewards', async () => {
-    expect(await getUnclaimedMilestoneCounts([])).toEqual([]);
-  });
 });

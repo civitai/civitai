@@ -448,7 +448,7 @@ export async function getTreeFarmRungState() {
 /** Rungs whose cosmetic has opened by `now`, with its claim window. */
 export async function getOpenedTreeFarmRungs(now = new Date()) {
   return (await getRungCosmetics()).flatMap(({ rung, at, cosmetic }) =>
-    cosmetic?.availableStart && cosmetic.availableStart <= now
+    hasOpened(cosmetic, now)
       ? [
           {
             rung: rung.id,
@@ -463,7 +463,10 @@ export async function getOpenedTreeFarmRungs(now = new Date()) {
 }
 
 // A start set by hand for later does not count until it arrives.
-const hasOpened = (cosmetic: RungCosmetic | null, now = new Date()) =>
+const hasOpened = (
+  cosmetic: RungCosmetic | null,
+  now = new Date()
+): cosmetic is RungCosmetic & { availableStart: Date } =>
   !!cosmetic?.availableStart && cosmetic.availableStart <= now;
 
 /** Index of the first rung whose cosmetic has not opened; -1 once every rung has. */

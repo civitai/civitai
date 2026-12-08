@@ -50,7 +50,7 @@ export const CLOSING_NOTICES = [
   {
     id: 'last-call',
     from: new Date('2027-01-07T16:00:00.000Z'),
-    // It says "8 hours": a send retried after this would be wrong by more than the hour.
+    // Claims close 00:00Z January 8, so the "8 hours" is already 7 at `until`: never widen it.
     until: new Date('2027-01-07T17:00:00.000Z'),
     one: 'Last call: claiming your Tree Farm reward closes in 8 hours.',
     many: 'Last call: claiming your {count} Tree Farm rewards closes in 8 hours.',
