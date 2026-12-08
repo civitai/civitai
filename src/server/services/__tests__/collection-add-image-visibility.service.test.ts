@@ -634,7 +634,7 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
   });
 
   describe('upsertCollection with a first image', () => {
-    const modCreate = () =>
+    const modCreate = (csamReview = false) =>
       upsertCollection({
         input: {
           name: 'Mine',
@@ -644,6 +644,7 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
           userId: MOD,
           isModerator: true,
           ownerView: true,
+          csamReview,
         },
       } as never);
 
@@ -657,12 +658,16 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
 
     it('creates it when nothing is withheld (control)', async () => {
       mockDbWrite.collection.create.mockResolvedValue({ id: 77, userId: MOD } as never);
-      const error = await modCreate().then(
-        () => null,
-        (e: unknown) => e
-      );
-      expect(error).not.toMatchObject({ code: 'FORBIDDEN' });
+      await expect(modCreate()).resolves.toMatchObject({ id: 77 });
       expect(mockDbWrite.collection.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('creates it for a moderator with the grant', async () => {
+      mockDbWrite.collection.create.mockImplementation((async () => {
+        await withholdTarget();
+        return { id: 77, userId: MOD };
+      }) as never);
+      await expect(modCreate(true)).resolves.toMatchObject({ id: 77 });
     });
   });
 });
