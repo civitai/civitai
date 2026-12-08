@@ -1,4 +1,4 @@
-import type { PGlite } from '@electric-sql/pglite';
+import { PGlite as PGliteClass, type PGlite } from '@electric-sql/pglite';
 import type { Kysely } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DB } from '@civitai/db-schema/kysely';
@@ -658,6 +658,50 @@ describe('retiring unreliable mod-confirmed checks', () => {
         payload: { checkId: ref, playerId: 2, at: costAt.toISOString() },
       })
     );
+  });
+
+  it('pardons nothing for a check an overrule retired mid-grading, even when its tally is unreliable', async () => {
+    await seedPlayer(pg, 1);
+    await seedPlayer(pg, 2);
+    await holdShields(1, 0);
+    const ref = await inquisitorRef(10);
+    const costAt = new Date('2026-12-14 06:00:00Z');
+    await pg.query(
+      `INSERT INTO "KnightsVote" ("itemId","playerId","createdAt","questionKey","imageId","stage","answer","weight","verdict","consequence","settledAt")
+       VALUES ($1, 2, $2, $3, 0, 'Knight', '1', 1, 'failed', 'smite', $2)`,
+      [-ref, costAt, Q]
+    );
+    await pg.query(
+      `INSERT INTO "NewOrderSmite" ("targetPlayerId","givenById","reason","size","remaining","createdAt")
+       VALUES (2, $1, $2, 25, 25, $3)`,
+      [SMITES.systemGiverId, SMITE_REASON, costAt]
+    );
+    await priorVotes(ref, [...Array(2).fill('failed'), ...Array(16).fill('correct')]);
+    await answer(1, ref, '1');
+    // An overrule commits its retire after grading has read the check as active, before the tally reads it back.
+    // The raw connection's own query: the fixture `pg` queues behind the statement this runs inside.
+    const query = PGliteClass.prototype.query;
+    let overruled = false;
+    vi.spyOn(pg, 'query').mockImplementation(async function (
+      this: PGlite,
+      ...args: Parameters<PGlite['query']>
+    ) {
+      const result = await query.apply(this, args);
+      if (!overruled && /inner join "Image"/i.test(String(args[0]))) {
+        overruled = true;
+        await query.call(this, `UPDATE "KnightsReferenceImage" SET status='retired' WHERE id=$1`, [
+          ref,
+        ]);
+      }
+      return result;
+    } as PGlite['query']);
+    const pardonedBefore = await counterValue('knights_smites_pardoned_total');
+    await settle(minutes(31));
+    expect(overruled).toBe(true);
+    expect(await vote(1)).toMatchObject([{ verdict: 'failed', consequence: null }]);
+    expect(await smites(1)).toEqual([]);
+    expect(await smites(2)).toHaveLength(1);
+    expect(await counterValue('knights_smites_pardoned_total')).toBe(pardonedBefore);
   });
 
   it('pardons before it resets: a player the pardon takes back under the limit keeps their career', async () => {

@@ -71,7 +71,10 @@ export async function gradeHiddenVotes(
   { now, settings }: { now: Date; settings: HiddenCheckSettings }
 ): Promise<GradeResult> {
   if (due.length === 0) return { outcomes: [], xp: [], resetFor: [], retired: [] };
+  // Retired here as unreliable: free to answer and pardoned. `freeChecks` adds those found already retired by another path,
+  // which cost nothing but whose smites stay: an overrule pardons nothing, and a concurrent grading pardons its own.
   const retiredChecks = new Set<number>();
+  const freeChecks = new Set<number>();
 
   // Player rows first, in id order, before any reference image: the vote path holds its player row when it grades, so both
   // paths lock player then reference and cannot deadlock. A no-op for a player this transaction already holds.
@@ -186,7 +189,7 @@ export async function gradeHiddenVotes(
     // No longer active (retired since `known` was read, by any path) yet unreliable on its tally: it costs nothing here either.
     for (const t of tallies)
       if (t.status !== REFERENCE_STATUS.active && unreliableCheck(t, settings))
-        retiredChecks.add(t.id);
+        freeChecks.add(t.id);
     if (unreliable.length > 0) {
       await trx
         .updateTable('KnightsReferenceImage')
@@ -208,7 +211,10 @@ export async function gradeHiddenVotes(
         payload: { checkId: u.id, rule: u.reason, graded, failed, close },
       });
     }
-    for (const u of unreliable) retiredChecks.add(u.id);
+    for (const u of unreliable) {
+      retiredChecks.add(u.id);
+      freeChecks.add(u.id);
+    }
   }
 
   const paid = await payOutVotes(trx, gradedVotes, now);
@@ -233,9 +239,9 @@ export async function gradeHiddenVotes(
       });
       continue;
     }
-    // A wrong answer from before the last career reset was wiped with it, and a check this grading just retired as
-    // unreliable costs nothing.
-    if (v.verdict !== 'failed' || !since || v.createdAt < since || retiredChecks.has(-v.itemId)) {
+    // A wrong answer from before the last career reset was wiped with it, and an unreliable check retired here or since
+    // `known` was read costs nothing.
+    if (v.verdict !== 'failed' || !since || v.createdAt < since || freeChecks.has(-v.itemId)) {
       outcomes.push({
         playerId: v.playerId,
         verdict: v.verdict,
