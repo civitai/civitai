@@ -191,7 +191,9 @@ async function voteRefusal(
   // Before the other refusals, so a repeat vote from a second tab is told it already landed.
   if (await hasVoted(db, itemId, userId)) return 'already-voted';
   const lateHoldVoid =
-    item.status === 'void' && item.voidReason !== null
+    item.status === 'void' &&
+    item.voidReason !== null &&
+    Object.hasOwn(LATE_HOLD_VOIDS, item.voidReason)
       ? LATE_HOLD_VOIDS[item.voidReason]
       : undefined;
   if (!lateHoldVoid && (item.status !== 'open' || item.votes >= VOTES_PER_ITEM)) return 'not-open';
@@ -204,7 +206,7 @@ async function voteRefusal(
     .executeTakeFirst();
   // Skipped or dropped: another tab still showing the card can neither vote nor load it.
   if (mine?.releasedAt) return 'released';
-  // After `released`: castVote lets a CSAM hold through this one refusal, and only this one.
+  // After `released`: castVote lets a CSAM hold through these refusals (`LATE_HOLD_VOIDS`), and only these.
   if (lateHoldVoid) return lateHoldVoid;
   const holdsLiveLease = !!mine && mine.expiresAt > now;
   if (!holdsLiveLease) {

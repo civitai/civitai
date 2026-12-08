@@ -29,7 +29,9 @@
  * as a minor, per flag source. A new flag on an item it took reopens the item, sorted as new
  * (`recordScanLabelFlag` in the main app); the item's votes stay and count toward its decision, and
  * whoever voted before cannot vote again. The web release carrying that reopen must be live before
- * an apply.
+ * an apply. Its cutoff may not be in the future.
+ * A run, the dry run too, locks every row it voids until it ends: a vote or a new flag on one of them
+ * waits for it. Run it when the queue is quiet.
  * The report is JSON on stdout.
  */
 import { execSync } from 'node:child_process';

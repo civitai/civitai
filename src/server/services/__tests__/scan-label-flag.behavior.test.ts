@@ -199,13 +199,15 @@ describe('recordScanLabelFlag', () => {
     it('reopens a pre-cutoff void as new on a new flag, votes kept', async () => {
       await flag();
       await voidAs(PRE_CUTOFF_VOID_REASON);
+      // Ahead of now, so the flag's own time is the later one.
+      const ahead = new Date(Date.now() + 30 * 86_400_000);
 
-      await flag({ workflowId: 'wf-2', flaggedAt: new Date('2026-12-20T00:00:00Z') });
+      await flag({ workflowId: 'wf-2', flaggedAt: ahead });
 
       expect(await row()).toEqual({
         status: 'open',
         voidReason: null,
-        firstFlaggedAt: new Date('2026-12-20T00:00:00Z'),
+        firstFlaggedAt: ahead,
         votes: 2,
         blockVotes: 1,
       });

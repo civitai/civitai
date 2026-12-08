@@ -139,14 +139,14 @@ const IMAGE_KEEPS: Record<string, string> = {
   ...Object.fromEntries(
     Object.entries(MINOR_SIGNALS).map(([key, signal]) => [
       key,
-      `(${signal}) AND ${LEVEL_R_OR_UNRATED}`,
+      `((${signal}) AND ${LEVEL_R_OR_UNRATED})`,
     ])
   ),
   // Null-safe: a clean image's NULL here must not read as a keep.
-  keptCsamNeedsReview: `lk."needsReview" IS NOT DISTINCT FROM 'csam'`,
-  keptCsamBlockedFor: csamInBlockedForSql('lk."blockedFor"'),
-  keptCsamSignal: csamSignalImageSql('lk'),
-  keptCsamReportListed: csamReportListsImageSql('lk.id'),
+  keptCsamNeedsReview: `(lk."needsReview" IS NOT DISTINCT FROM 'csam')`,
+  keptCsamBlockedFor: `(${csamInBlockedForSql('lk."blockedFor"')})`,
+  keptCsamSignal: `(${csamSignalImageSql('lk')})`,
+  keptCsamReportListed: `(${csamReportListsImageSql('lk.id')})`,
 };
 
 const imageMissing = () =>
@@ -182,9 +182,11 @@ const preCutoffKeeps = (cutoff: Date) => ({
  * Open flagged-lane items first flagged before `cutoff`, less what `preCutoffKeeps` keeps. A new flag
  * reopens an item this void took (`recordScanLabelFlag`); no other void is reopened.
  */
-export function preCutoffScope(cutoff: Date) {
+export function preCutoffScope(cutoff: Date, now = new Date()) {
   if (!(cutoff instanceof Date) || Number.isNaN(cutoff.getTime()))
     throw new Error('the pre-cutoff void needs a valid cutoff');
+  // A future cutoff would make every flagged item a candidate, items just reopened included.
+  if (cutoff > now) throw new Error('the pre-cutoff void refuses a cutoff in the future');
   const keeps = preCutoffKeeps(cutoff);
   const imageLegs = Object.fromEntries(
     Object.entries(IMAGE_KEEPS).map(([key, keep]) => [key, () => imageKept(keep)])

@@ -159,14 +159,13 @@ describe('preCutoffScope', () => {
     ids = {
       stale: await seed(1),
       staleMinorBelowR: await seed(2, { image: { minor: true, nsfwLevel: 2 } }),
+      staleMinorVoteBelowR: await seed(4, { image: { nsfwLevel: 2 }, votes: ['minor-sexual'] }),
       staleMinorScanFlag: await seed(3, {
         flags: [{ snapshot: { minorDetected: 'true' } }],
       }),
-      // Out of the candidates.
       flaggedAtCutoff: await seed(10, { firstFlaggedAt: AFTER, flags: [{ at: AFTER }] }),
       controlLane: await seed(11, { lane: 'control', flags: [{ source: 'control-sample' }] }),
       queueBlocked: await seed(12, { actionResult: 'blocked' }),
-      // Kept.
       lateFlag: await seed(20, { flags: [{}, { at: AFTER, source: 'orchestrator-scan' }] }),
       real: await seed(21, { flags: [{ snapshot: { animeRecognition: { label: 'Real' } } }] }),
       minorAtR: await seed(22, { image: { minor: true, nsfwLevel: 4 } }),
@@ -194,7 +193,7 @@ describe('preCutoffScope', () => {
     );
   });
 
-  const VOIDED = ['stale', 'staleMinorBelowR', 'staleMinorScanFlag'];
+  const VOIDED = ['stale', 'staleMinorBelowR', 'staleMinorVoteBelowR', 'staleMinorScanFlag'];
   const KEPT = [
     'flaggedAtCutoff',
     'controlLane',
@@ -258,8 +257,8 @@ describe('preCutoffScope', () => {
   it('counts each keep over the candidates, non-exclusive, and the void moves none of them', async () => {
     const before = await readScopeCounts(db, scope(), 4);
     expect(before).toEqual({
-      open: 22,
-      inScope: 3,
+      open: 23,
+      inScope: 4,
       held: 1,
       pendingBlock: 1,
       control: 2,
@@ -280,7 +279,7 @@ describe('preCutoffScope', () => {
       ...before,
       open: 19,
       inScope: 0,
-      voided: 3,
+      voided: 4,
     });
   });
 
@@ -291,14 +290,14 @@ describe('preCutoffScope', () => {
     );
     await pg.query(`UPDATE "ScanLabelItem" SET votes = 1 WHERE id = $1`, [ids.staleMinorBelowR]);
     expect(await readInScopeDetail(db, scope(), 5)).toEqual({
-      withVotes: 1,
+      withVotes: 2,
       minorScanFlags: { total: 1, bySource: { 'xguard-prompt': 1 } },
     });
   });
 
   it('a dry run passes every check and writes nothing; an apply with the right count commits', async () => {
     const dry = await runScopeVoid(db, scope(), { apply: false, size: 2 });
-    expect(dry.voided).toBe(3);
+    expect(dry.voided).toBe(4);
     expect(dry.checks).toEqual({
       voidedAllInScope: true,
       voidedSubsetOfStart: true,
@@ -309,10 +308,10 @@ describe('preCutoffScope', () => {
       voidedCountRose: true,
     });
     expect((await statusOf(ids.stale)).status).toBe('open');
-    await expect(runScopeVoid(db, scope(), { apply: true, expected: 2 })).rejects.toThrow(
-      'in scope is 3, --expect was 2: nothing written'
+    await expect(runScopeVoid(db, scope(), { apply: true, expected: 3 })).rejects.toThrow(
+      'in scope is 4, --expect was 3: nothing written'
     );
-    const run = await runScopeVoid(db, scope(), { apply: true, expected: 3 });
+    const run = await runScopeVoid(db, scope(), { apply: true, expected: 4 });
     expect(run.voidedIds).toEqual(VOIDED.map((k) => ids[k]));
     expect((await statusOf(ids.stale)).status).toBe('void');
   });
@@ -355,7 +354,8 @@ describe('preCutoffScope', () => {
     expect((await statusOf(ids.stale)).status).toBe('open');
   });
 
-  it('refuses a cutoff that is not a time', () => {
+  it('refuses a cutoff that is not a time, or is in the future', () => {
     expect(() => preCutoffScope(new Date('nope'))).toThrow('valid cutoff');
+    expect(() => preCutoffScope(new Date(Date.now() + 60_000))).toThrow('in the future');
   });
 });
