@@ -88,7 +88,7 @@ export function SpotlightRowCard({
               {surface === 'Models' && (
                 <Text span c="dimmed">
                   {[
-                    `Version ${row.modelVersionId ?? '-'}`,
+                    `Version ${row.modelVersionId ?? 'latest'}`,
                     `Cover ${row.coverImageId ?? '-'}`,
                     `Article ${row.articleId ?? '-'}`,
                   ].map((part) => (

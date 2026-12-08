@@ -902,12 +902,14 @@ async function resolveSong(
   const reason = songSkipReason(songs.get(songId) ?? null);
   const publishedAt = image.post?.publishedAt;
   const title = (image.metadata as { title?: unknown } | null)?.title;
+  const isSong = image.type === MediaType.audio;
   return {
     kind: 'song',
     entityType: EntityType.Image,
     entityId: image.id,
-    name: typeof title === 'string' && title ? title : `Song ${image.id}`,
-    type: 'Song',
+    name: typeof title === 'string' && title ? title : `${isSong ? 'Song' : 'Image'} ${image.id}`,
+    // A pasted image or video says what it is, beside the "not a song" reason.
+    type: isSong ? 'Song' : image.type === MediaType.video ? 'Video' : 'Image',
     status: publishedAt && publishedAt <= new Date() ? 'Published' : 'Unpublished',
     owner: image.user,
     eligible: !reason,

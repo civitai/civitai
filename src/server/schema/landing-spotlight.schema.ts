@@ -194,7 +194,7 @@ export type ResolvedSpotlight =
   | (ResolvedEntity & {
       kind: 'song';
       entityType: 'Image';
-      type: 'Song';
+      type: 'Song' | 'Image' | 'Video';
       songCover: SpotlightImage | null;
     })
   | { kind: 'article'; id: number; title: string; eligible: boolean; reasons: string[] };

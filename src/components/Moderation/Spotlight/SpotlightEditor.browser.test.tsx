@@ -178,6 +178,21 @@ describe('SpotlightEditor', () => {
     });
   });
 
+  test('filling the title from the link settles: no update loop', async () => {
+    const errors = vi.spyOn(console, 'error');
+    await renderWithDialogs();
+    await page.getByRole('button', { name: 'Add' }).click();
+    await linkInput().fill('https://civitai.com/models/6');
+    await expect.element(page.getByRole('textbox', { name: 'Title' })).toHaveValue('Model 6');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    const loops = errors.mock.calls.filter((args) =>
+      args.some((arg) => String(arg).includes('Maximum update depth'))
+    );
+    errors.mockRestore();
+    expect(loops).toHaveLength(0);
+  });
+
   test('an older link answering after a newer one does not replace it', async () => {
     let releaseOlder: (() => void) | null = null;
     resolveModel = async (id) => {

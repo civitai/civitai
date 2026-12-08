@@ -64,13 +64,16 @@ export function SpotlightForm({ surface, row, submitLabel, onSubmit, onCancel }:
 
   // The title follows the linked entity's name until the moderator writes their own.
   const autoTitle = useRef<string | null>(null);
+  const resolvedName = resolved?.name;
   useEffect(() => {
-    if (!resolved) return;
+    if (!resolvedName) return;
     const current = form.getValues('title');
-    if (current && current !== autoTitle.current) return;
-    autoTitle.current = resolved.name;
-    form.setValue('title', resolved.name);
-  }, [resolved, form]);
+    if (current === resolvedName || (current && current !== autoTitle.current)) return;
+    autoTitle.current = resolvedName;
+    form.setValue('title', resolvedName);
+    // Keyed on the name alone: `form` is not referentially stable, and setting the title re-renders.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resolvedName]);
 
   const cover = candidates.find((candidate) => candidate.id === coverImageId) ?? null;
   const articleReady = !articleUrl?.trim() || !!article.result?.eligible;
@@ -274,7 +277,7 @@ function CoverPicker({
               aria-pressed={candidate.id === selected}
               onClick={() => onSelect(candidate.id)}
               className={clsx(
-                'aspect-square overflow-hidden rounded-md border-2 p-0',
+                'aspect-square overflow-hidden rounded-md border-2 border-solid p-0',
                 candidate.id === selected ? 'border-blue-6' : 'border-transparent'
               )}
             >
