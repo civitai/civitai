@@ -387,7 +387,7 @@ const featureFlags = createFeatureFlags({
   // Serialize-perf: LAZY per-post image load on `image.getImagesAsPostsInfinite` (the #2
   // producer of oversized/event-loop-freezing tRPC responses). Model galleries carry
   // multi-image showcase posts (17% have >12 images; p90/p99 ≈ 20). When ON the server
-  // returns only the first `GALLERY_POST_IMAGE_SLICE` (6) images per post PLUS the true
+  // (the Go feed service, `GalleryPostImageSlice`) returns only the first 6 images per post PLUS the true
   // `imageCount`; the card carousel lazy-loads the remainder on approach via
   // `trpc.image.getInfinite({ postId })`. So the gallery is NOT truncated — only the initial
   // payload shrinks (a large cut on the heavy tail). OFF = byte-identical to today (all

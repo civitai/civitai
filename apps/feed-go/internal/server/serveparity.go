@@ -51,11 +51,12 @@ const ParityReplayHeader = "X-Feed-Go-Parity-Replay"
 // and the REST header list are compared, as their shadow samples are). The images route is replayed
 // only with its own upstream (ServeParity.V1ImagesUpstream, FEED_GO_SERVE_PARITY_V1_IMAGES).
 //
-// Not `GET /api/v1/models/[id]` (EndpointV1ModelsID): the Node app's implementation of it is deleted,
-// so a replay would only reach the app's forwarder back to this service and compare this service with
-// itself. Its replay code (parityReplaysCredential's and parityReplaysQueryToken's `[id]` classes, the
-// v1-models upstream it shared with the list) stays for the list and the unit tests that drive it, and
-// is never reached for `[id]`.
+// Not image.getImagesAsPostsInfinite (EndpointAsPosts) or `GET /api/v1/models/[id]`
+// (EndpointV1ModelsID): the Node app's implementation of each is deleted, so a replay would only reach
+// the app's forwarder back to this service and compare this service with itself. The `[id]` replay
+// code (parityReplaysCredential's and parityReplaysQueryToken's `[id]` classes, the v1-models upstream
+// it shared with the list) stays for the list and the unit tests that drive it, and is never reached
+// for `[id]`.
 //
 // Not site search (EndpointSearch) either, for the same reason (DESIGN.md §20.3); a replay would also
 // charge the viewer's rate-limit window a second time. Its replay code (the replay, its rate-limit
@@ -64,9 +65,10 @@ const ParityReplayHeader = "X-Feed-Go-Parity-Replay"
 // placement.getRemixGalleryVisibility (EndpointRemixVisibility) has no Node shadow at all, so its
 // replays are the only evidence that a served answer is Node's; the one that matters most is a host
 // Node refuses (the router's host check, NOT_FOUND) that Go served, counted apart as ParityNodeNotFound.
-// If its Node implementation is ever deleted, take it out of this list as `[id]` and site search were:
-// tRPC answers a procedure it does not have with a 404 NOT_FOUND too, which would read as node_not_found.
-var ParityEndpoints = []string{EndpointAsPosts, EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1Images, EndpointRemixVisibility}
+// If its Node implementation is ever deleted, take it out of this list as as-posts, `[id]` and site
+// search were: tRPC answers a procedure it does not have with a 404 NOT_FOUND too, which would read as
+// node_not_found.
+var ParityEndpoints = []string{EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1Images, EndpointRemixVisibility}
 
 // Outcomes of feed_go_serve_parity_total. Every sampled served request ends in exactly one.
 const (
@@ -186,7 +188,7 @@ func (p *ServeParity) upstream(endpoint string) http.Handler {
 		return p.V1Upstream
 	case EndpointV1Images:
 		return p.V1ImagesUpstream
-	case EndpointAsPosts, EndpointInfinite, EndpointModelGetAll, EndpointRemixVisibility:
+	case EndpointInfinite, EndpointModelGetAll, EndpointRemixVisibility:
 		return p.Upstream
 	}
 	return nil

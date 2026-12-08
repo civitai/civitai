@@ -553,8 +553,9 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 		// A version's gallery reads every image's resources for the post card's auto-detected and
 		// manually-added resource icons: the page and its completions (`!!input.modelVersionId`), and
 		// the pinned and sponsored posts (only fetched for a version) through extraQuery. A cold
-		// image-resources entry falls the request back to Node unless FEED_GO_COMPUTE_IMAGE_RESOURCES_MISS
-		// is on (see DESIGN.md, `image-resources-miss`).
+		// image-resources entry falls the request back unless FEED_GO_COMPUTE_IMAGE_RESOURCES_MISS is on
+		// (see DESIGN.md, `image-resources-miss`); with Node's implementation deleted (§20.1) that
+		// fallback is the hand-back-off 503, not a Node answer.
 		IncludeBaseModel: in.ModelVersionID != 0,
 	}
 
