@@ -1,5 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import { useInView } from '~/hooks/useInView';
 import { useQueryClient } from '@tanstack/react-query';
 import { getQueryKey } from '@trpc/react-query';
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
@@ -65,6 +66,76 @@ type LineTree = {
   shipsAt: Date | null;
 };
 
+// Live surfaces (the line, the goal card, the shipped list) mounted and on screen. The topic and the
+// polls pause only while every mounted surface is off screen; with none mounted (a page that
+// registers none) nothing pauses.
+let surfacesMounted = 0;
+let surfacesVisible = 0;
+const surfaceListeners = new Set<() => void>();
+const bumpSurfaces = (mounted: number, visible: number) => {
+  surfacesMounted += mounted;
+  surfacesVisible += visible;
+  surfaceListeners.forEach((listener) => listener());
+};
+const subscribeSurfaces = (listener: () => void) => {
+  surfaceListeners.add(listener);
+  return () => void surfaceListeners.delete(listener);
+};
+
+/** Counts the caller as a live surface, on screen while `inView`. */
+export function useMarkLiveSurface(inView: boolean) {
+  useEffect(() => {
+    bumpSurfaces(1, 0);
+    return () => bumpSurfaces(-1, 0);
+  }, []);
+  useEffect(() => {
+    if (!inView) return;
+    bumpSurfaces(0, 1);
+    return () => bumpSurfaces(0, -1);
+  }, [inView]);
+}
+
+/** A ref for a live surface's root. Counts as on screen until the observer says otherwise. */
+export function useTreeFarmLiveSurface<T extends HTMLElement = HTMLDivElement>() {
+  const { ref, inView } = useInView<T>({ initialInView: true });
+  useMarkLiveSurface(inView);
+  return ref;
+}
+
+/** False only while every mounted live surface is off screen: no topic and no polls then. */
+export function useTreeFarmOnScreen() {
+  return useSyncExternalStore(
+    subscribeSurfaces,
+    () => surfacesMounted === 0 || surfacesVisible > 0,
+    () => true
+  );
+}
+
+/**
+ * How often the line and the goal poll. On screen, either the topic is live or they poll, so a
+ * visible surface never goes without both, including with signals down.
+ */
+export function linePollMs({ onScreen, live, signedIn }: PollState) {
+  if (!onScreen) return false;
+  // Live, only a backstop: pushes are fire-and-forget, and pulling a tree for moderation sends none.
+  if (live) return 60_000;
+  return signedIn ? 15_000 : 30_000;
+}
+export function goalPollMs({ onScreen, live }: PollState) {
+  return onScreen && !live ? 60_000 : false;
+}
+type PollState = { onScreen: boolean; live: boolean; signedIn: boolean };
+
+/** Re-reads once when a surface comes back on screen, since its polls were paused. */
+export function useRefetchOnScreen(refetch: () => unknown) {
+  const onScreen = useTreeFarmOnScreen();
+  const was = useRef(onScreen);
+  useEffect(() => {
+    if (onScreen && !was.current) refetch();
+    was.current = onScreen;
+  }, [onScreen, refetch]);
+}
+
 /** A shipped tree as the shipped list draws it, with the level the hook filters it by. */
 export type PushedShippedTree = { id: number; url: string; number: number; nsfwLevel: number };
 
@@ -92,8 +163,8 @@ export function usePushedShippedTrees() {
 }
 
 /**
- * Adds the shipped trees from the cached line at the viewer's level now, whose images the server
- * masked for this viewer; others are skipped. True when every tree was found, so the shipped list
+ * Adds the pushed trees found on the cached line at the viewer's level, skipping any whose image the
+ * server masked for this viewer. True when every tree was found on the line, so the shipped list
  * need not be re-read at once.
  */
 export function addShippedFromLine(
@@ -299,8 +370,20 @@ export function useTreeFarmLive({
   const callbacks = useRef({ onHung, onLine });
   callbacks.current = { onHung, onLine };
 
-  useSignalTopic((topic ?? undefined) as Parameters<typeof useSignalTopic>[0]);
-  useMarkLineLive(topic, useSignalContext().connected);
+  // Off screen, unsubscribed: the polls pause too (useTreeFarmOnScreen).
+  const liveTopic = useTreeFarmOnScreen() ? topic : null;
+  // Hangs pushed while unsubscribed never reached the cached ornaments.
+  useRefetchOnScreen(
+    useCallback(
+      () =>
+        queryClient.invalidateQueries({
+          queryKey: getQueryKey(trpc.placement.getStickerPlacementsAndCounts),
+        }),
+      [queryClient]
+    )
+  );
+  useSignalTopic((liveTopic ?? undefined) as Parameters<typeof useSignalTopic>[0]);
+  useMarkLineLive(liveTopic, useSignalContext().connected);
 
   const handleHung = useCallback(
     (raw: unknown) => {

@@ -9,11 +9,10 @@ import { setTreeFarmRosterOptIn } from '~/server/events/tree-farm/boards.service
 import { getMyTreeFarm } from '~/server/events/tree-farm/tree-farm.service';
 import { CacheTTL } from '~/server/common/constants';
 import { edgeCacheIt, rateLimit } from '~/server/middleware.trpc';
-import { protectedProcedure, publicProcedure, router } from '~/server/trpc';
+import { middleware, protectedProcedure, publicProcedure, router } from '~/server/trpc';
 import { domainServableLevels, viewerBrowsingLevel } from '~/server/utils/browsing-level';
 import {
-  assertLineReadable,
-  assertReadable,
+  assertLiveReadable,
   assertTreeFarmReadable,
   treeFarmBoardProcedures,
 } from '~/server/routers/tree-farm-board.procedures';
@@ -23,6 +22,16 @@ import { TREE_FARM_SHIPPED_NUMBERS_MAX } from '~/shared/constants/treefarm2026.c
 import { usageLimits } from '~/shared/constants/usage-limits';
 
 // Holiday Tree Farm (events/tree-farm). Hanging an ornament is the sticker placement mutation.
+/**
+ * A push re-reads these; signed in, the re-read must reach the origin. assertLiveReadable does the
+ * same, but a skip set in the resolver is invisible to the trpc-batching guard, which reads this.
+ */
+const skipEdgeCacheSignedIn = middleware(async ({ ctx, next }) => {
+  // In place: edgeCacheIt writes the response's TTLs onto this same object.
+  if (ctx.cache && ctx.user) Object.assign(ctx.cache, { skip: !!ctx.user });
+  return next();
+});
+
 export const treeFarmRouter = router({
   ...treeFarmBoardProcedures,
   // protectedProcedure, not guardedProcedure: anyone must be able to take themself off. Who may be
@@ -40,9 +49,10 @@ export const treeFarmRouter = router({
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(z.object({ browsingLevel: z.number().int() }))
     // Short: a signed-out viewer only polls it, and each ship changes it.
+    .use(skipEdgeCacheSignedIn)
     .use(edgeCacheIt({ ttl: 10 }))
     .query(async ({ ctx, input }) => {
-      const { isModerator } = await assertLineReadable(ctx);
+      const { isModerator } = await assertLiveReadable(ctx);
       const line = await getLine();
       const domainLevels = domainServableLevels(ctx);
       const viewerLevels = viewerBrowsingLevel(ctx, input.browsingLevel);
@@ -57,9 +67,10 @@ export const treeFarmRouter = router({
     }),
   getShipped: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
+    .use(skipEdgeCacheSignedIn)
     .use(edgeCacheIt({ ttl: CacheTTL.xs }))
     .query(async ({ ctx }) => {
-      await assertReadable(ctx);
+      await assertLiveReadable(ctx);
       return { collectionId: await getFreshTreesCollectionId() };
     }),
   // Tree N under each shipped tree the list has loaded.

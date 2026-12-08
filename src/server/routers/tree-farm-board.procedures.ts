@@ -47,10 +47,12 @@ export async function assertReadable(ctx: Ctx) {
 }
 
 /**
- * getLine's gate: edge-cached only signed out. A signed-in answer can differ at the same URL: the
- * browsing-level clamp depends on the session (applyDomainFeature), and moderators get the health.
+ * The gate for the reads a line push re-reads (getLine, getGoal, getShipped): edge-cached only signed
+ * out, since signed-out viewers are never live. A signed-in re-read must reach the origin, or it gets
+ * the edge copy from before the push. For getLine a signed-in answer also differs at the same URL:
+ * the browsing-level clamp depends on the session, and moderators get the health.
  */
-export async function assertLineReadable(ctx: Ctx) {
+export async function assertLiveReadable(ctx: Ctx) {
   await assertTreeFarmReadable(ctx);
   if (ctx.user) skipEdgeCache(ctx);
   return { isModerator: eventViewerOf(ctx).isModerator };
@@ -105,7 +107,7 @@ export const treeFarmBoardProcedures = {
     .meta({ requiredScope: TokenScope.MediaRead })
     .use(edgeCacheIt({ ttl: CacheTTL.xs }))
     .query(async ({ ctx }) => {
-      await assertReadable(ctx);
+      await assertLiveReadable(ctx);
       return getTreeFarmGoal({ onDegraded: () => skipEdgeCache(ctx) });
     }),
   getMyMilestones: protectedProcedure

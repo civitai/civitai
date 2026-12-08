@@ -24,7 +24,7 @@ import {
   useTreeFarmMine,
   useTreeFarmMyMilestones,
 } from './tree-farm.data';
-import { useTreeFarmLive } from './tree-farm-live';
+import { useTreeFarmLive, useTreeFarmLiveSurface } from './tree-farm-live';
 import { TREE_FARM_EVENT, TREE_FARM_HERO_VIDEO } from './tree-farm.types';
 
 export function TreeFarmEventPage() {
@@ -105,17 +105,19 @@ export function TreeFarmEventPage() {
             </div>
           )}
           <TreeFarmOrnamentsSection signedIn={signedIn} />
-          <TreeFarmGoalSection
-            goal={goal}
-            mine={signedIn ? mine : []}
-            signedIn={signedIn}
-            onClaimed={() =>
-              Promise.all([
-                utils.user.getById.invalidate(),
-                utils.treeFarm.getMyMilestones.invalidate(),
-              ])
-            }
-          />
+          <GoalSurface>
+            <TreeFarmGoalSection
+              goal={goal}
+              mine={signedIn ? mine : []}
+              signedIn={signedIn}
+              onClaimed={() =>
+                Promise.all([
+                  utils.user.getById.invalidate(),
+                  utils.treeFarm.getMyMilestones.invalidate(),
+                ])
+              }
+            />
+          </GoalSurface>
           <TreeFarmLeaderboardPreview signedIn={signedIn} />
           <TreeFarmShopSection />
           <TreeFarmShippedSection />
@@ -123,4 +125,9 @@ export function TreeFarmEventPage() {
       </Container>
     </>
   );
+}
+
+/** The goal section shows the pushed count: a live surface, measured here so the section stays provider-free. */
+function GoalSurface({ children }: { children: React.ReactNode }) {
+  return <div ref={useTreeFarmLiveSurface()}>{children}</div>;
 }

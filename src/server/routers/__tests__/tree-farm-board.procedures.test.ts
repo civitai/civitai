@@ -23,7 +23,7 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
 }));
 
 const { createCallerFactory, router } = await import('~/server/trpc');
-const { assertLineReadable, treeFarmBoardProcedures } = await import(
+const { assertLiveReadable, treeFarmBoardProcedures } = await import(
   '~/server/routers/tree-farm-board.procedures'
 );
 const { treeFarmRouter } = await import('~/server/routers/tree-farm.router');
@@ -95,6 +95,19 @@ describe('reads', () => {
     expect(cache.skip).toBe(true);
   });
 
+  // A live viewer re-reads it on the first ship's push: the edge copy would still say null.
+  it.each([
+    ['signed out', undefined, undefined],
+    ['signed in', OUTSIDER, true],
+  ])('getShipped is edge-cached only signed out: %s', async (_label, userId, skip) => {
+    flipt.isPublic = true;
+    vi.setSystemTime(AFTER_START);
+    const { ctx, cache } = ctxFor(userId);
+    const caller = createCallerFactory(treeFarmRouter)(ctx as never);
+    await expect(caller.getShipped()).resolves.toEqual({ collectionId: null });
+    expect(cache.skip).toBe(skip);
+  });
+
   it('edge-caches once the event is open to everyone', async () => {
     flipt.isPublic = true;
     vi.setSystemTime(AFTER_START);
@@ -104,7 +117,7 @@ describe('reads', () => {
   });
 });
 
-describe('getLine edge cache', () => {
+describe('the live reads edge cache (getLine, getGoal, getShipped)', () => {
   const ctxWith = (user?: Record<string, unknown>) => {
     const cache: { skip?: boolean } = {};
     const ctx = {
@@ -125,7 +138,7 @@ describe('getLine edge cache', () => {
 
   it('is edge-cached signed out', async () => {
     const { ctx, cache } = ctxWith();
-    await expect(assertLineReadable(ctx as never)).resolves.toEqual({ isModerator: false });
+    await expect(assertLiveReadable(ctx as never)).resolves.toEqual({ isModerator: false });
     expect(cache.skip).toBeUndefined();
   });
 
@@ -136,7 +149,7 @@ describe('getLine edge cache', () => {
     ['a moderator', { id: OUTSIDER, isModerator: true }, true],
   ])('keeps the answer to %s out of the edge cache', async (_label, user, isModerator) => {
     const { ctx, cache } = ctxWith(user);
-    await expect(assertLineReadable(ctx as never)).resolves.toEqual({ isModerator });
+    await expect(assertLiveReadable(ctx as never)).resolves.toEqual({ isModerator });
     expect(cache.skip).toBe(true);
   });
 });

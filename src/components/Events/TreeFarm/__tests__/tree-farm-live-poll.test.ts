@@ -1,10 +1,15 @@
 // @vitest-environment happy-dom
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  goalPollMs,
+  linePollMs,
   useMarkLineLive,
+  useMarkLiveSurface,
+  useRefetchOnScreen,
   useTreeFarmLineIsLive,
+  useTreeFarmOnScreen,
 } from '~/components/Events/TreeFarm/tree-farm-live';
 
 /**
@@ -72,5 +77,72 @@ describe('whether the line polls', () => {
     render({ topic: TOPIC, connected: true }, { topic: TOPIC, connected: true });
     render({ topic: TOPIC, connected: true });
     expect(isLive()).toBe(true);
+  });
+});
+
+/**
+ * Off screen, the page drops the topic and pauses the line and goal polls. A surface on screen must
+ * never be left with neither: with signals down it is not live, so it polls.
+ */
+describe('pausing while every live surface is off screen', () => {
+  let state: { onScreen: boolean; live: boolean }[] = [];
+  const refetch = vi.fn();
+  function Page() {
+    state.push({ onScreen: useTreeFarmOnScreen(), live: useTreeFarmLineIsLive() });
+    useRefetchOnScreen(refetch);
+    return null;
+  }
+  function Surface({ inView }: { inView: boolean }) {
+    useMarkLiveSurface(inView);
+    return null;
+  }
+  const show = (surfaces: boolean[], sub?: Sub) =>
+    act(() => {
+      root ??= createRoot(document.createElement('div'));
+      root.render([
+        createElement(Page, { key: 'p' }),
+        ...surfaces.map((inView, i) => createElement(Surface, { key: i, inView })),
+        ...(sub ? [createElement(Live, { key: 'l', ...sub })] : []),
+      ]);
+    });
+  const now = () => state[state.length - 1];
+  const polls = (signedIn: boolean) => {
+    const { onScreen, live } = now();
+    return [linePollMs({ onScreen, live, signedIn }), goalPollMs({ onScreen, live, signedIn })];
+  };
+
+  afterEach(() => {
+    state = [];
+    refetch.mockClear();
+  });
+
+  // The homepage header registers no surface yet: it must keep polling.
+  it('never pauses a page that registers no surface', () => {
+    show([]);
+    expect(now().onScreen).toBe(true);
+    expect(polls(true)).toEqual([15_000, 60_000]);
+  });
+
+  it('pauses both polls only while every surface is off screen', () => {
+    show([false, false]);
+    expect(polls(true)).toEqual([false, false]);
+    show([false, true]);
+    expect(polls(true)).toEqual([15_000, 60_000]);
+  });
+
+  it('polls a surface on screen while signals are down, and only backstops once live', () => {
+    show([true], { topic: TOPIC, connected: false });
+    expect(polls(true)).toEqual([15_000, 60_000]);
+    expect(polls(false)).toEqual([30_000, 60_000]);
+    show([true], { topic: TOPIC, connected: true });
+    expect(polls(true)).toEqual([60_000, false]);
+  });
+
+  it('re-reads once when a surface comes back on screen, not on mount', () => {
+    show([true]);
+    expect(refetch).not.toHaveBeenCalled();
+    show([false]);
+    show([true]);
+    expect(refetch).toHaveBeenCalledTimes(1);
   });
 });

@@ -11,12 +11,14 @@ import { StickerPlacementBatchProvider } from '~/components/Sticker/StickerPlace
 import styles from './TreeFarm.module.scss';
 import { useTreeFarmShipped } from './tree-farm.data';
 import { TREE_FARM_ART } from './tree-farm.types';
+import { useTreeFarmLiveSurface } from './tree-farm-live';
 
 export function TreeFarmShippedSection() {
+  const surfaceRef = useTreeFarmLiveSurface<HTMLElement>();
   const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useTreeFarmShipped();
   const imageIds = useMemo(() => data.map((t) => t.id), [data]);
   return (
-    <section className="flex flex-col gap-4" aria-label="Shipped trees">
+    <section ref={surfaceRef} className="flex flex-col gap-4" aria-label="Shipped trees">
       <EventSectionHeading
         icon={IconTruckDelivery}
         color="green"

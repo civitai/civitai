@@ -64,8 +64,8 @@ export const sendOrnamentHung = (hang: Parameters<typeof hungPush>[0]) =>
 
 /**
  * The line's set of trees changed: viewers take the count and re-read the line. `shipped`: the trees
- * that left it for the shipped list; null when the list changed some other way (a preview reset), so
- * viewers re-read it.
+ * that left the line for the shipped list; null when the list changed some other way (a preview
+ * reset, or a publish that did not finish), so viewers re-read it.
  */
 export const sendLineChanged = (
   treesShipped: number | null,
