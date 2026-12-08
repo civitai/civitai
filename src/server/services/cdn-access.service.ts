@@ -196,6 +196,8 @@ type CdnCallOptions = {
   gate?: RetractionGate;
   /** Runs in the retraction's slot just before it is sent; throwing holds it back unsent. */
   beforeSend?: () => Promise<void>;
+  /** Labels the edge purge of the blobs a partial-failure answer names as deleted. */
+  purgeAs?: 'takedown' | 'hard-delete';
 };
 
 function cdnCallRequest(url: string, call: CdnCall, { persist = false }: CdnCallOptions = {}) {
@@ -277,7 +279,6 @@ const retractionGaveUpCounter = registerCounterWithLabels({
 
 type RetractionPath = 'hard-delete' | 'takedown' | 'deleted-takedown';
 
-/** Logs and counts a retraction that ran out of attempts. */
 function retractionGaveUp(path: RetractionPath, imageKey: string, error: unknown) {
   const shortfall = error instanceof RetractionShortfallError;
   logToAxiom({
@@ -388,6 +389,8 @@ export async function callCdnAccess(url: string, call: CdnCall, options: CdnCall
             status: res.status,
             payload: { counts },
           });
+          // Purged here, on every attempt: a later answer cannot name blobs this one deleted.
+          await purgeRetractedEdge(url, partial.urls, options.purgeAs ?? 'takedown');
         }
       }
       lastError = new Error(`image server answered ${res.status}`);
@@ -2058,6 +2061,7 @@ export async function retractHardDeletes({
             // checks who it was issued to, not whether a row has it).
             retraction = await callCdnAccess(url, 'retract', {
               gate,
+              purgeAs: 'hard-delete',
               beforeSend: async () => {
                 await claim.renew();
                 if ((await look()) !== 'retract') throw new HardDeleteChangedError();

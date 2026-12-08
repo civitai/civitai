@@ -3783,6 +3783,26 @@ describe('hard deletes', () => {
   // Moderation lead's ruling: a retraction exists so the derived copies stop being served. The edge
   // serves the image host's urls and the deleted blobs themselves until purged, as the takedown path
   // purges its own.
+  // A 503 partial failure that deleted BLOB; the retry that follows names nothing.
+  const partialAnswer = () =>
+    fetchFake.mockImplementationOnce(async (input: string, init?: { method?: string }) => {
+      calls.push({ method: init?.method ?? 'GET', path: input.replace(CACHER, '') });
+      return new Response(
+        JSON.stringify({
+          retracted: [{ variant: '450', url: BLOB }],
+          publicBlobRetraction: { ...FULL_RETRACTION.publicBlobRetraction, failed: 1 },
+        }),
+        { status: 503 }
+      );
+    });
+
+  it('purges the blobs a partial-failure answer deleted', async () => {
+    partialAnswer();
+    await hardDelete(1);
+    await retractHardDeletes();
+    expect(purged.flat()).toContain(BLOB);
+  });
+
   it('purges the image host urls and the deleted blobs at the edge after a retraction', async () => {
     retractAnswer();
     await hardDelete(1);
@@ -3938,8 +3958,8 @@ describe('hard deletes', () => {
     expect(callsFor(u(4))).toEqual(['retract']);
   });
 
-  // Moderation lead's ruling: every retraction path is bounded, as the persist retry is. A url out
-  // of attempts stays owed for a human, logged and counted, never marked retracted.
+  // Every retraction path is bounded by attempts, as the persist retry is. A url out of attempts stays
+  // owed for a human, logged and counted, never marked retracted.
   it('backs off a day at most, then gives up for a human after the last attempt', async () => {
     await hardDelete(1);
     await sql`UPDATE "ImageCdnHardDelete" SET attempts = ${PERSIST_RETRY_MAX_ATTEMPTS - 2}`;
@@ -4264,6 +4284,37 @@ describe('takedown retractions purge the blobs they deleted', () => {
         { status: 200 }
       );
     });
+
+  // A 503 partial failure that deleted BLOB; the retry that follows names nothing.
+  const partialAnswer = () =>
+    fetchFake.mockImplementationOnce(async (input: string, init?: { method?: string }) => {
+      calls.push({ method: init?.method ?? 'GET', path: input.replace(CACHER, '') });
+      return new Response(
+        JSON.stringify({
+          retracted: [{ variant: '450', url: BLOB }],
+          publicBlobRetraction: { ...FULL_RETRACTION.publicBlobRetraction, failed: 1 },
+        }),
+        { status: 503 }
+      );
+    });
+
+  it('the sync purges the blobs a partial-failure answer deleted', async () => {
+    partialAnswer();
+    await image(1);
+    await moderatorBlock(1);
+    await syncCdnAccess();
+    expect(purged.flat()).toContain(BLOB);
+  });
+
+  it("a hard-deleted takedown's retry purges the blobs a partial-failure answer deleted", async () => {
+    combinedOk.add(GONE);
+    await sql`INSERT INTO "JobQueue" ("entityId", "entityType", type, data)
+              VALUES (7, 'Image', 'ImageCdnPersistRetry',
+                      ${JSON.stringify({ url: GONE, retract: true, purgeEdge: false })}::jsonb)`;
+    partialAnswer();
+    await retryTakedownPersists();
+    expect(purged.flat()).toContain(BLOB);
+  });
 
   it("the sync purges a moderator takedown's deleted blobs", async () => {
     retractAnswer();
