@@ -26,7 +26,7 @@ export const TREE_FARM_SHIPPED_NUMBERS_MAX = 200;
  */
 export const TREE_LINE_SLOTS = 3;
 export const TREE_LINE_SLOTS_KEY = 'tree-farm:line-slots';
-/** The slot CHECK's ceiling (migration 20280108160000_event_tree_slot_ceiling): slots 0..11. */
+/** The slot CHECK's ceiling (migration 20280109130000_event_tree_slot_ceiling): slots 0..11. */
 export const TREE_LINE_SLOTS_MAX = 12;
 /**
  * An ornament's size as a fraction of the tree image's width: where a new hang starts, and the most

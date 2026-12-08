@@ -19,7 +19,7 @@ const MIGRATIONS = path.resolve(
   '../../../../../packages/civitai-db-schema/prisma/migrations'
 );
 const CEILING_MIGRATION = readFileSync(
-  path.join(MIGRATIONS, '20280108160000_event_tree_slot_ceiling/migration.sql'),
+  path.join(MIGRATIONS, '20280109130000_event_tree_slot_ceiling/migration.sql'),
   'utf8'
 );
 

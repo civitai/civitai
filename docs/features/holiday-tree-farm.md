@@ -54,7 +54,7 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 - The line holds three trees unless the `KeyValue` row `tree-farm:line-slots` says otherwise (a whole
   number, 1 to 12). A moderator sets it with `treeFarm.setTuning` `{ "lineSlots": <n> }`, logged as
   `tree-farm-tuning-set`; pods pick it up within a minute. Above 3 needs the migration
-  `20280108160000_event_tree_slot_ceiling` applied, which widens the slot CHECK to 0..11: until then
+  `20280109130000_event_tree_slot_ceiling` applied, which widens the slot CHECK to 0..11: until then
   staging stops at slot 2 and logs `treefarm.slot-over-ceiling`. Lowering it never pulls a tree; the
   dropped slots are just not refilled.
 
@@ -136,7 +136,7 @@ refused as `tree-farm-target-auto-refused` (the next run retries), and each open
 
 1. Apply the `EventTree` migration by hand to each writable environment before the code merges (dry
    run, then the scoped drift check in `.claude/rules/database.md`). Apply
-   `20280108160000_event_tree_slot_ceiling` the same way before raising `tree-farm:line-slots` above 3;
+   `20280109130000_event_tree_slot_ceiling` the same way before raising `tree-farm:line-slots` above 3;
    it is safe in either order with the code.
 2. Deploy with `treeFarm2026Line` off.
 3. `tree-farm.concurrency.pg.test.ts` passes in CI: placers racing for the last slot and one placer
