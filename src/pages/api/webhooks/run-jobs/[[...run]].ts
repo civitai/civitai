@@ -53,7 +53,6 @@ import { collectionAiReview } from '~/server/jobs/collection-ai-review';
 import {
   refundMinorReviewFeesCatchUpJob,
   refundMinorReviewFeesJob,
-  refundMinorReviewFeesCatchUpJob,
 } from '~/server/jobs/refund-minor-review-fees';
 import { collectionGameProcessing } from '~/server/jobs/collection-game-processing';
 import { updateCollectionItemRandomId } from '~/server/jobs/collection-item-random-id';
@@ -390,6 +389,7 @@ export const jobs: Job[] = [
   checkImageExistence,
   collectionAiReview,
   refundMinorReviewFeesJob,
+  refundMinorReviewFeesCatchUpJob,
   collectionGameProcessing,
   sendCollectionNotifications,
   checkProcessingResourceTrainingV2,
