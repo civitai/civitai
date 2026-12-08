@@ -47,7 +47,7 @@ import {
 import { ingestionResolveRefusal } from '@civitai/shared/image-ingestion';
 import { mirrorBlockedHashesSql, NEWEST_BLOCKLIST_ROW_SQL } from '@civitai/shared/held-media';
 import { randomUUID } from 'crypto';
-import { chunk, isEqual, uniq, uniqBy } from 'lodash-es';
+import { chunk, countBy, isEqual, uniq, uniqBy } from 'lodash-es';
 import {
   MINOR_CLEARED_ACTIVITY,
   MINOR_KEPT_ACTIVITY,
@@ -333,7 +333,10 @@ import {
 import { bustCachesForPosts, updatePostNsfwLevel } from '~/server/services/post.service';
 import { invalidateImageVisibilityCaches } from '~/server/services/image-visibility-invalidation.service';
 import { bulkSetReportStatus, resolveEntityAppeal } from '~/server/services/report.service';
-import { upsertTagsOnImageNew } from '~/server/services/tagsOnImageNew.service';
+import {
+  disableMinorTagsAfterRuling,
+  upsertTagsOnImageNew,
+} from '~/server/services/tagsOnImageNew.service';
 import {
   getBasicDataForUsers,
   getCosmeticsForUsers,
@@ -352,8 +355,12 @@ import {
   inRetractionSlot,
   MAX_IN_FLIGHT_RETRACTIONS,
   newRetractionGate,
+  retractionCounts,
+  retractedBlobUrls,
   type RetractionGate,
+  retractionShortfall,
 } from '~/server/services/image-cacher-retraction';
+import { purgeRetractedEdge } from '~/server/services/retracted-edge-purge';
 import {
   handleLogError,
   throwAuthorizationError,
@@ -618,6 +625,8 @@ export async function purgeResizeCache({
     if (env.IMAGE_CACHER_ADMIN_SECRET) {
       headers['X-Admin-Secret'] = env.IMAGE_CACHER_ADMIN_SECRET;
     }
+    // Read from a retraction's answer; purged after the slot is freed.
+    let blobUrls: string[] = [];
 
     // 🔴 A retraction waits for the answer. The service does not stop a retraction when the caller
     // aborts, so abandoning it at 2 s only frees this caller's concurrency slot while the work goes
@@ -652,6 +661,11 @@ export async function purgeResizeCache({
             });
             return 'busy';
           }
+          // Read once: a retraction's counts, on a 503 partial failure as on a 2xx, and its deleted blobs.
+          const body: unknown = retract ? await res.json().catch(() => null) : null;
+          const counts = retract ? retractionCounts(body) : null;
+          // Whatever the outcome: a resend's answer cannot name blobs this one already deleted.
+          if (retract) blobUrls = retractedBlobUrls(body);
           // 🔴 `fetch` DOES NOT REJECT ON A NON-2xx. Without this branch a 401 (missing/most likely
           // stale shared secret), a 409 refusal or a 503 partial failure all land in the success
           // path and vanish — so invalidation could stop working COMPLETELY and produce not one log
@@ -667,6 +681,19 @@ export async function purgeResizeCache({
               imageKey: url,
               scope,
               status: res.status,
+              payload: { counts },
+            });
+            return 'unconfirmed';
+          }
+          // A 2xx retraction that may have left copies behind is not confirmed, so the caller's
+          // retry sends it again (`retractionShortfall`).
+          if (retract && retractionShortfall(counts)) {
+            logToAxiom({
+              type: 'error',
+              name: 'image-cacher-retraction-shortfall',
+              message: 'image-cacher retraction answered with a shortfall; not confirmed',
+              imageKey: url,
+              payload: { counts },
             });
             return 'unconfirmed';
           }
@@ -698,7 +725,11 @@ export async function purgeResizeCache({
           return send();
         }, retractionGate).then((outcome) => (outcome === HELD_BACK ? 'busy' : outcome))
       : send();
-    if (waitMs !== undefined) return await invalidation;
+    if (waitMs !== undefined) {
+      const outcome = await invalidation;
+      await purgeRetractedEdge(url, blobUrls, 'image-delete');
+      return outcome;
+    }
   }
   return 'unconfirmed';
 }
@@ -1530,6 +1561,7 @@ export async function handleUnblockImages({
               ruleBlocked: boolean;
               ruleReason: string | null;
               ownReviewId: number | null;
+              minor: boolean;
             }[]
           >`
           WITH written AS (
@@ -1668,6 +1700,16 @@ export async function handleUnblockImages({
             );
           }),
         ]);
+        // A plain accept that left the image unflagged is a ruling too.
+        const fromMinorQueue = new Set(grouped[MINOR_REVIEW_QUEUE] ?? []);
+        if (minorRulingModeratorId)
+          await disableMinorTagsAfterRulingLogged({
+            imageIds: rows
+              .filter((row) => fromMinorQueue.has(row.id) && !row.minor)
+              .map((row) => row.id),
+            moderatorId: minorRulingModeratorId,
+            kind: removeMinorFlag ? 'explicit' : 'implicit',
+          });
         // Bust after the writes above land so a concurrent reader can't refill the cache from pre-update rows.
         if (postIds.length) await bustCachesForPosts(postIds);
 
@@ -9691,8 +9733,34 @@ export const updateImagesFlag = async ({
   // Only the rows it wrote: a gone id is neither reported nor reindexed.
   const written = rows.map((r) => r.id);
   await afterImagesFlagWritten({ ids: written, flag });
+  if (flag === 'minor' && !value && moderatorId !== undefined)
+    await disableMinorTagsAfterRulingLogged({ imageIds: written, moderatorId, kind: 'explicit' });
   return written;
 };
+
+/** The flag is already written: a failed tag disable is logged, never thrown. */
+async function disableMinorTagsAfterRulingLogged(
+  input: Parameters<typeof disableMinorTagsAfterRuling>[0]
+) {
+  if (!input.imageIds.length) return;
+  try {
+    const disabled = await disableMinorTagsAfterRuling(input);
+    if (disabled.length)
+      logToAxiom({
+        type: 'info',
+        name: 'minor-ruling-tag-disable',
+        imageIds: uniq(disabled.map((row) => row.imageId)),
+        payload: { tagCounts: countBy(disabled, 'tagId') },
+      });
+  } catch (error) {
+    logToAxiom({
+      type: 'error',
+      name: 'minor-ruling-tag-disable',
+      imageIds: input.imageIds,
+      error: safeError(error),
+    });
+  }
+}
 
 /**
  * What every write of an image's minor or poi flag must be followed by, whichever path wrote it,

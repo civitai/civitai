@@ -317,13 +317,15 @@ export async function markImageScanError({
   failureClass: string;
 }> {
   const failureClass = classifyImageScanFailure({ reason, failureType, middleware, failedSteps });
-  // undefined keys are dropped by JSON.stringify, so absent reason/middleware
-  // simply don't appear in the stored blob.
+  // undefined keys are dropped by JSON.stringify, so an absent middleware
+  // simply doesn't appear in the stored blob.
   const errorJson = JSON.stringify({
     status,
     failureType,
     failedSteps,
-    reason: reason ?? undefined,
+    // Classified above from what the orchestrator sent; this only records that it sent nothing.
+    reason:
+      reason || `no reason from orchestrator (failed steps: ${failedSteps.join(', ') || 'none'})`,
     middleware: middleware ?? undefined,
     failureClass,
     at: new Date().toISOString(),

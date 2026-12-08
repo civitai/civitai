@@ -8,6 +8,7 @@ import {
   getMyTreeFarmRanks,
   getTreeFarmLeaderboard,
   getOwnedOrnaments,
+  getShowcaseOrnaments,
   getTreeFarmGoal,
   getTreeFarmRoster,
   MILESTONE_TARGETS_KEY,
@@ -17,6 +18,7 @@ import {
   TREE_FARM_CLAIM_END,
   TREE_FARM_MILESTONES,
 } from '~/server/events/tree-farm/boards.service';
+import { SHOWCASE_OFF, SHOWCASE_SETTING } from '~/server/events/showcase-hat';
 import { CosmeticFlag } from '~/shared/constants/cosmetic-flags.constants';
 import {
   TREE_FARM_2026_EVENT as EVENT,
@@ -763,6 +765,81 @@ describe('the roster', () => {
     ]);
     await h.recover();
     expect((await getOwnedOrnaments([2])).get(2)?.map((o) => o.cosmeticId)).toEqual([O1, O2]);
+  });
+
+  // civitai/civitai#11950: with no valid pick, show the first ornament; "off", which the picker's
+  // None tile stores, shows none.
+  describe('showcase', () => {
+    const pick = (userId: number, cosmeticId: number | typeof SHOWCASE_OFF) =>
+      h.pg.query(
+        `UPDATE "User" SET settings = settings || jsonb_build_object($2::text, jsonb_build_object($3::text, $4::jsonb)) WHERE id = $1`,
+        [userId, SHOWCASE_SETTING, EVENT, JSON.stringify(cosmeticId)]
+      );
+    const showcase = async (ids: number[]) => {
+      const shown = await getShowcaseOrnaments(ids);
+      return ids.map((id) => shown.get(id)?.cosmeticId);
+    };
+
+    it('shows the first ornament obtained when there is no pick, and an explicit pick over it', async () => {
+      await pick(1, O2);
+      expect(await showcase([1, 2, 3])).toEqual([O2, O4, undefined]);
+    });
+
+    it('falls back to the first ornament when the pick is no longer held or is rated off', async () => {
+      await pick(1, O4);
+      await pick(2, RATED);
+      expect(await showcase([1, 2])).toEqual([O1, O4]);
+    });
+
+    it('shows nothing for a player who switched the showcase off', async () => {
+      await pick(2, SHOWCASE_OFF);
+      expect(await showcase([1, 2])).toEqual([O1, undefined]);
+    });
+
+    // The roster's user lookup fails on this schema and drops the harness connection, which degrades
+    // the roster to no showcase. Retry only those reads: a dropped connection is the harness, not the
+    // roster.
+    const rosterOnLiveConnection = async () => {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        let dropped = false;
+        dbMock.dbRead.$queryRaw.mockImplementation((async (...args: never[]) => {
+          try {
+            return await (h.prisma.$queryRaw as (...a: never[]) => Promise<unknown>)(...args);
+          } catch (e) {
+            if (String(e).includes('unexpected message from server')) dropped = true;
+            throw e;
+          }
+        }) as never);
+        const page = await getTreeFarmRoster({ sort: 'owned', viewerId: 1 });
+        if (!dropped) return page;
+        await h.recover();
+      }
+      throw new Error('the harness connection dropped on 5 roster reads in a row');
+    };
+
+    it('carries the default and the off switch onto the roster rows', async () => {
+      await pick(2, SHOWCASE_OFF);
+      const page = await rosterOnLiveConnection();
+      expect(page.items.map((i) => [i.userId, i.showcase?.cosmeticId ?? null])).toEqual([
+        [2, null],
+        [1, O1],
+        [3, null],
+      ]);
+    });
+
+    it('skips a first ornament withheld from the shop for the next one', async () => {
+      dbMock.dbRead.cosmeticShopItem.findMany.mockResolvedValue([
+        {
+          cosmeticId: O4,
+          addedById: 7,
+          status: 'Rejected',
+          meta: { displayApproved: false },
+          rejectionReason: 'withheld',
+          cosmetic: { createdById: 7 },
+        },
+      ] as never);
+      expect(await showcase([2])).toEqual([O1]);
+    });
   });
 
   // A job run that read before the opt-out, or a lagging replica, writes them back onto the boards.

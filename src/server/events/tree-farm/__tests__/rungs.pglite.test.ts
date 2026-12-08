@@ -4,6 +4,7 @@ import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import {
   getMyTreeFarmMilestones,
+  getOpenedTreeFarmRungs,
   getTreeFarmGoal,
   MILESTONE_TARGETS_KEY,
   openReachedRungs,
@@ -13,8 +14,12 @@ import {
   TREE_FARM_MILESTONES,
   validTargets,
 } from '~/server/events/tree-farm/boards.service';
-import { DEFAULT_PACE_KNOBS, PACE_WINDOW_HOURS } from '~/server/events/tree-farm/milestone-pace';
-import { PACE_KNOBS_KEY, setTreeFarmTuning } from '~/server/events/tree-farm/tuning';
+import { DEFAULT_PACE_KNOBS } from '~/server/events/tree-farm/milestone-pace';
+import {
+  __clearTuningMemosForTests,
+  PACE_KNOBS_KEY,
+  setTreeFarmTuning,
+} from '~/server/events/tree-farm/tuning';
 import {
   cosmeticQueryPasses,
   isCosmeticAvailable,
@@ -156,6 +161,8 @@ beforeEach(async () => {
   await h.pg.exec(
     `TRUNCATE "User", "EventTree", "Placement", "Cosmetic", "UserCosmetic", "KeyValue"`
   );
+  // The tuning rows are memoized per process: a knob one case stores must not outlive its row.
+  __clearTuningMemosForTests();
   await h.pg.exec(`INSERT INTO "User" (id) VALUES (${PARTICIPANT}), (${BYSTANDER})`);
   await h.pg.query(
     `INSERT INTO "EventTree" (id, event, status, "imageId", "shippedAt") VALUES (1, $1, 'shipped', 501, $2)`,
@@ -329,6 +336,17 @@ describe('only the next milestone leaves the server in full', () => {
   });
 });
 
+describe('getOpenedTreeFarmRungs', () => {
+  // The claim notices go out for these rungs: a start set by hand for later is not an unlock yet.
+  it('counts a rung only once its start has arrived', async () => {
+    const start = new Date(AFTER_START.getTime() + 86_400_000);
+    await h.pg.query(`UPDATE "Cosmetic" SET "availableStart" = $2 WHERE id = $1`, [idOf(0), start]);
+    const opened = async (now: Date) => (await getOpenedTreeFarmRungs(now)).map((r) => r.rung);
+    expect(await opened(new Date(start.getTime() - 60_000))).toEqual([]);
+    expect(await opened(new Date(start.getTime() + 60_000))).toEqual([FIRST.id]);
+  });
+});
+
 describe('setTreeFarmMilestoneTarget', () => {
   const send = vi.fn();
   const set = (
@@ -461,33 +479,21 @@ describe('pacing the next target when a rung opens', () => {
   });
 
   it('paces with the knobs stored in the tuning row', async () => {
-    try {
-      // 70 trees over 72 h instead of 60 over 48 h.
-      await setTreeFarmTuning({ pace: { windowHours: 72 }, moderatorId: 9 });
-      await openReachedRungs(70, NOW);
-      expect(await storedTargets()).toEqual({ [SECOND.id]: 150 });
-    } finally {
-      // The knobs are memoized per process; put the default back for the cases after this one.
-      await setTreeFarmTuning({ pace: { windowHours: PACE_WINDOW_HOURS }, moderatorId: 9 });
-    }
+    // 70 trees over 72 h instead of 60 over 48 h.
+    await setTreeFarmTuning({ pace: { windowHours: 72 }, moderatorId: 9 });
+    await openReachedRungs(70, NOW);
+    expect(await storedTargets()).toEqual({ [SECOND.id]: 150 });
   });
 
   it('stores only the knobs set, keeping earlier ones, and answers with all four', async () => {
-    try {
-      await setTreeFarmTuning({ pace: { windowHours: 72 }, moderatorId: 9 });
-      const { pace } = await setTreeFarmTuning({ pace: { floorMargin: 5 }, moderatorId: 9 });
-      expect(pace).toEqual({ ...DEFAULT_PACE_KNOBS, windowHours: 72, floorMargin: 5 });
-      const { rows } = await h.pg.query<{ value: unknown }>(
-        `SELECT value FROM "KeyValue" WHERE key = $1`,
-        [PACE_KNOBS_KEY]
-      );
-      expect(rows[0]?.value).toEqual({ windowHours: 72, floorMargin: 5 });
-    } finally {
-      await setTreeFarmTuning({
-        pace: { windowHours: PACE_WINDOW_HOURS, floorMargin: DEFAULT_PACE_KNOBS.floorMargin },
-        moderatorId: 9,
-      });
-    }
+    await setTreeFarmTuning({ pace: { windowHours: 72 }, moderatorId: 9 });
+    const { pace } = await setTreeFarmTuning({ pace: { floorMargin: 5 }, moderatorId: 9 });
+    expect(pace).toEqual({ ...DEFAULT_PACE_KNOBS, windowHours: 72, floorMargin: 5 });
+    const { rows } = await h.pg.query<{ value: unknown }>(
+      `SELECT value FROM "KeyValue" WHERE key = $1`,
+      [PACE_KNOBS_KEY]
+    );
+    expect(rows[0]?.value).toEqual({ windowHours: 72, floorMargin: 5 });
   });
 
   it('keeps a target a moderator stores between the pace read and the write', async () => {
