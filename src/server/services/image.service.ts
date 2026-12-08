@@ -352,7 +352,9 @@ import {
   inRetractionSlot,
   MAX_IN_FLIGHT_RETRACTIONS,
   newRetractionGate,
+  retractionCounts,
   type RetractionGate,
+  retractionShortfall,
 } from '~/server/services/image-cacher-retraction';
 import {
   handleLogError,
@@ -659,6 +661,10 @@ export async function purgeResizeCache({
           // with a rejected call, this branch is the only place it becomes visible on this side, and
           // the first symptom of a stale shared secret would otherwise be stale images with no
           // signal anywhere.
+          // A retraction's counts, on a 503 partial failure as on a 2xx.
+          const counts = retract
+            ? retractionCounts(await (async () => res.json())().catch(() => null))
+            : null;
           if (!res.ok) {
             logToAxiom({
               type: 'warning',
@@ -667,6 +673,19 @@ export async function purgeResizeCache({
               imageKey: url,
               scope,
               status: res.status,
+              payload: { counts },
+            });
+            return 'unconfirmed';
+          }
+          // A 2xx retraction that may have left copies behind is not confirmed, so the caller's
+          // retry sends it again (`retractionShortfall`).
+          if (retract && retractionShortfall(counts)) {
+            logToAxiom({
+              type: 'error',
+              name: 'image-cacher-retraction-shortfall',
+              message: 'image-cacher retraction answered with a shortfall; not confirmed',
+              imageKey: url,
+              payload: { counts },
             });
             return 'unconfirmed';
           }

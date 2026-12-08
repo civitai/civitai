@@ -398,6 +398,18 @@ describe('retraction load on the image-cache service', () => {
     }
   });
 
+  // A whole retraction's counts: a 2xx without them is a shortfall, not confirmed.
+  const WHOLE_RETRACTION = {
+    publicBlobRetraction: {
+      candidates: 2,
+      retracted: 2,
+      unverified: 0,
+      failed: 0,
+      notRetracted: 0,
+      lookupErrors: 0,
+    },
+  };
+
   it('keeps at most 5 retractions in flight across every batch of a bulk delete', async () => {
     // 120 ids is two DELETE batches, which run concurrently.
     dbMock.dbWrite.$queryRaw.mockImplementation((async (
@@ -414,7 +426,7 @@ describe('retraction load on the image-cache service', () => {
       maxInFlight = Math.max(maxInFlight, inFlight);
       await new Promise((resolve) => setTimeout(resolve, 5));
       inFlight--;
-      return { ok: true, status: 202 } as never;
+      return { ok: true, status: 202, json: async () => WHOLE_RETRACTION } as never;
     });
 
     const ids = Array.from({ length: 120 }, (_, i) => i + 1);
