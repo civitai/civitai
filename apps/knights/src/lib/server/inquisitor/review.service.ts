@@ -857,8 +857,15 @@ async function voteOrClaim(
       .where('status', '=', REFERENCE_STATUS.active)
       .where('source', '!=', REFERENCE_SOURCE.core)
       .where('answer', '!=', input.answer)
-      .executeTakeFirst();
-    metrics.skillChecksRetired('overruled', Number(overruled.numUpdatedRows));
+      .returning('id')
+      .execute();
+    metrics.skillChecksRetired('overruled', overruled.length);
+    for (const { id } of overruled)
+      void logToAxiom({
+        type: 'info',
+        name: 'knights-skill-check-retired',
+        payload: { checkId: id, rule: 'overruled', reviewId: review.id },
+      });
     await closeReview(trx, review.id, 'confirmed', now, input.answer);
     return done({ status: 'confirmed-no-check' });
   }

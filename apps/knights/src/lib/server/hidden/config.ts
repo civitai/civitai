@@ -21,7 +21,7 @@ export type HiddenCheckSettings = {
   probationShare: number;
 };
 
-/** `rate` and `probationShare` apply while the moderator Config page stores none; the rest are fixed. */
+/** `rate`, `probationShare` and the two skill-check retire rates apply while the moderator Config page stores none; the rest are fixed. */
 export const DEFAULT_HIDDEN_CHECKS: HiddenCheckSettings = {
   rate: GAME.hiddenCheckRate.default,
   failureWindowHours: 24,
@@ -29,17 +29,21 @@ export const DEFAULT_HIDDEN_CHECKS: HiddenCheckSettings = {
   settleDelayMinutes: 30,
   retireMinAnswers: 20,
   retireFailureRate: 0.5,
-  skillCheckRetireFailureRate: 0.15,
+  skillCheckRetireFailureRate: GAME.skillCheckRetireFailureRate.default,
   skillCheckRetireMissMinAnswers: 30,
-  skillCheckRetireMissRate: 0.5,
+  skillCheckRetireMissRate: GAME.skillCheckRetireMissRate.default,
   probationShare: GAME.hiddenCheckProbationShare.default,
 };
 
-/** `rate` and `probationShare` come from the moderator Config page (`stored`), else the default. */
+/** `rate`, `probationShare` and the skill-check retire rates come from the moderator Config page (`stored`), else the default. */
 export function hiddenCheckSettings(stored: StoredSettings = {}): HiddenCheckSettings {
   return {
     ...DEFAULT_HIDDEN_CHECKS,
     rate: stored.hiddenCheckRate ?? DEFAULT_HIDDEN_CHECKS.rate,
     probationShare: stored.hiddenCheckProbationShare ?? DEFAULT_HIDDEN_CHECKS.probationShare,
+    skillCheckRetireFailureRate:
+      stored.skillCheckRetireFailureRate ?? DEFAULT_HIDDEN_CHECKS.skillCheckRetireFailureRate,
+    skillCheckRetireMissRate:
+      stored.skillCheckRetireMissRate ?? DEFAULT_HIDDEN_CHECKS.skillCheckRetireMissRate,
   };
 }

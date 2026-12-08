@@ -242,7 +242,10 @@ describe('saveSourcesConfig', () => {
       restrictedReviewDrip: 150,
     });
 
-    await saveSourcesConfig({ enabled: true, sfwRate: 1, nsfwRate: 0.5, restrictedReviewDrip: 0 }, MOD);
+    await saveSourcesConfig(
+      { enabled: true, sfwRate: 1, nsfwRate: 0.5, restrictedReviewDrip: 0 },
+      MOD
+    );
     expect(JSON.parse(redisStore.get(KEY)!)).toMatchObject({ restrictedReviewDrip: 0 });
   });
 
@@ -436,6 +439,20 @@ describe('saveGameSettings', () => {
     expect(row.after.game).toEqual({ hiddenCheckProbationShare: 0.4 });
   });
 
+  it('stores the skill-check retire rates', async () => {
+    redisStore.set(KEY, JSON.stringify(stored));
+    expect(
+      await saveGameSettings(
+        { skillCheckRetireFailureRate: 0.2, skillCheckRetireMissRate: 0.6 },
+        MOD
+      )
+    ).toEqual({ ok: true, changed: true });
+    expect(JSON.parse(redisStore.get(KEY)!).game).toMatchObject({
+      skillCheckRetireFailureRate: 0.2,
+      skillCheckRetireMissRate: 0.6,
+    });
+  });
+
   it('leaves game out once its last field is cleared', async () => {
     redisStore.set(KEY, JSON.stringify({ ...stored, game: { hiddenCheckProbationShare: 0.4 } }));
     await saveGameSettings({ hiddenCheckProbationShare: null }, MOD);
@@ -445,6 +462,11 @@ describe('saveGameSettings', () => {
   it.each([
     ['a rate above 1', { hiddenCheckRate: 1.5 }],
     ['a negative probation share', { hiddenCheckProbationShare: -0.1 }],
+    [
+      'a retire rate of 0, which would retire a check on its first miss',
+      { skillCheckRetireFailureRate: 0 },
+    ],
+    ['a miss retire rate above 1', { skillCheckRetireMissRate: 1.2 }],
     ['a string number', { hiddenCheckRate: '0.4' }],
     ['a setting that is no longer on the page', { yesNoStretch: 4 }],
     ['a string toggle', { apprenticeSmites: 'off' }],

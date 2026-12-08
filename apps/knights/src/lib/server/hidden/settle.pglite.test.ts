@@ -15,7 +15,8 @@ import { answerHiddenCheck, readHiddenNotices } from './hidden.service';
 import { closeNotice, SHIELD_NOTICE, SMITE_NOTICE, SMITE_REASON, warningNotice } from './notices';
 
 const WARNING = { title: warningNotice(null, '').title };
-import { gradeHiddenVotes, PARDON_REASON, settleHiddenChecks } from './settle';
+import { logToAxiom } from '../axiom';
+import { gradeHiddenVotes, PARDON_REASON, pardonSmitesOf, settleHiddenChecks } from './settle';
 
 const Q = 'knights.image.nsfwLevel';
 const NOW = new Date('2026-12-15T12:00:00Z');
@@ -577,6 +578,58 @@ describe('retiring unreliable mod-confirmed checks', () => {
       { createdAt: costAt, cleansedReason: PARDON_REASON },
       { createdAt: otherAt, cleansedReason: null },
     ]);
+  });
+
+  it('logs each retirement with the check, the rule that fired and the counts', async () => {
+    await seedPlayer(pg, 1);
+    const ref = await inquisitorRef(10);
+    await priorVotes(ref, [...Array(3).fill('failed'), ...Array(16).fill('correct')]);
+    vi.mocked(logToAxiom).mockClear();
+    await answer(1, ref, '16');
+    await settle(minutes(31));
+    expect(logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'knights-skill-check-retired',
+        payload: { checkId: ref, rule: 'failures', graded: 20, failed: 4, close: 0 },
+      })
+    );
+  });
+
+  it('pardons a smite once, and leaves the smite another check cost at the same moment', async () => {
+    await seedPlayer(pg, 1);
+    await seedPlayer(pg, 2);
+    const ref = await inquisitorRef(10);
+    const other = await reference(11, '4');
+    const costAt = new Date('2026-12-14 06:00:00Z');
+    // Both checks were graded in one sweep, so their smites were written at the same moment.
+    for (const itemId of [-ref, -other]) {
+      await pg.query(
+        `INSERT INTO "KnightsVote" ("itemId","playerId","createdAt","questionKey","imageId","stage","answer","weight","verdict","consequence","settledAt")
+         VALUES ($1, 2, $2, $3, 0, 'Knight', '1', 1, 'failed', 'smite', $2)`,
+        [itemId, costAt, Q]
+      );
+      await pg.query(
+        `INSERT INTO "NewOrderSmite" ("targetPlayerId","givenById","reason","size","remaining","createdAt")
+         VALUES (2, $1, $2, 25, 25, $3)`,
+        [SMITES.systemGiverId, SMITE_REASON, costAt]
+      );
+    }
+    await priorVotes(ref, [...Array(2).fill('failed'), ...Array(16).fill('correct')]);
+    vi.mocked(logToAxiom).mockClear();
+    await answer(1, ref, '16');
+    await settle(minutes(31));
+    expect(await statusOf(ref)).toBe('retired');
+    expect(await pardonSmitesOf(db, [ref], minutes(40))).toBe(0);
+    const left = await pg.query<{ cleansedReason: string | null }>(
+      `SELECT "cleansedReason" FROM "NewOrderSmite" WHERE "targetPlayerId"=2 ORDER BY "cleansedReason" NULLS LAST`
+    );
+    expect(left.rows).toEqual([{ cleansedReason: PARDON_REASON }, { cleansedReason: null }]);
+    expect(logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'knights-smites-pardoned',
+        payload: { checkId: ref, smitesCancelled: 1 },
+      })
+    );
   });
 
   it('pardons before it resets: a player the pardon takes back under the limit keeps their career', async () => {

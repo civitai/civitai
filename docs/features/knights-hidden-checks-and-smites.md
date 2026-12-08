@@ -83,10 +83,13 @@ ordinary vote in every way a player can see.
   retires on Knights' answers in the ledger, counting only answers since the check entered the pool (`unreliableCheck`), when
   either holds: more than 15% (`skillCheckRetireFailureRate`) of at least 20 graded answers failed, so players split on it
   (`reason="failures"`); or more than half (`skillCheckRetireMissRate`) of at least 30 (`skillCheckRetireMissMinAnswers`)
-  answers, close ones included, missed it, so it is borderline (`reason="misses"`). The answer that retires a check costs
+  answers, close ones included, missed it, so it is borderline (`reason="misses"`). Both rates are set on the moderator
+  Config page ("Retire on hard failures", "Retire on misses"); the answer counts are fixed. Each retirement is logged to
+  Axiom as `knights-skill-check-retired` with the check id, the rule and its counts. The answer that retires a check costs
   nothing, and once the grading commits, the active smites the check cost (matched through the vote that cost each, settled
   when the smite was written) are cleansed with reason `Skill check retired` (`pardonSmitesOf`,
-  `knights_smites_pardoned_total`). A career the smite limit already reset stays reset.
+  `knights_smites_pardoned_total`, and a `knights-smites-pardoned` log per check). A repeat pardon lifts nothing, and a smite
+  another check cost at the same moment stays. A career the smite limit already reset stays reset.
   A check whose answers were already graded at another level is never moved into the mod-confirmed pool.
   A check still pending when its reference is retired (by this rule or by hand) is graded `inconclusive`: no pay, no penalty.
 - A wrong answer can cost the player a warning or a smite, decided when the check is graded: the first failure (a `warning`,
