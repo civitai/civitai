@@ -42,6 +42,7 @@ import { firstPartyClientForOrigin, originOf, type FirstPartyOriginUse } from '.
 import {
   apiKeyRowScope,
   carriesClientCredentialsOnlyScope,
+  carriesDelegateOnlyScope,
   carriesRunnerOnlyScope,
   hasScope,
   isScopeGrantable,
@@ -49,7 +50,14 @@ import {
   scopeToString,
   stringToScope,
 } from './scope';
-import { readRunnerAdmission, RUNNER_TOKEN_SCOPE, scopeStringCarriesRunner } from './runner-client';
+import {
+  DELEGATE_TOKEN_SCOPE,
+  readDelegateAdmission,
+  readRunnerAdmission,
+  RUNNER_TOKEN_SCOPE,
+  scopeStringCarriesDelegate,
+  scopeStringCarriesRunner,
+} from './runner-client';
 import { hSetWithTTL, type EvalCapableClient } from './redis-atomic';
 
 // Ported from the main app's src/server/oauth/model.ts. Every `prisma.*` call is rewritten to Kysely
@@ -322,7 +330,13 @@ export const oauthModel = {
     if (!apiKey) return false;
     // A client-credentials or runner token is single-purpose: the library's authenticate admits neither.
     const scope = apiKeyRowScope(apiKey);
-    if (carriesClientCredentialsOnlyScope(scope) || carriesRunnerOnlyScope(scope)) return false;
+    if (
+      carriesClientCredentialsOnlyScope(scope) ||
+      carriesRunnerOnlyScope(scope) ||
+      carriesDelegateOnlyScope(scope)
+    ) {
+      return false;
+    }
 
     return {
       accessToken,
@@ -501,6 +515,14 @@ function isClientCredentialsUser(user: User): user is User & ClientCredentialsUs
  */
 async function userGrantScope(token: Token, client: Client, user: GrantUser): Promise<bigint> {
   const requested = stringToScope(token.scope as unknown as string);
+  // A delegate agent likewise never gets more than DELEGATE_TOKEN_SCOPE; a client bound both as a
+  // runner and as a delegate gets neither.
+  const delegate = await readDelegateAdmission(client.id);
+  if (delegate !== null) {
+    const delegateGrant =
+      !user.viaRefresh || scopeStringCarriesDelegate(token.scope as unknown as string);
+    return delegate === 'active' && delegateGrant ? DELEGATE_TOKEN_SCOPE : TokenScope.UserRead;
+  }
   const admission = await readRunnerAdmission(client.id);
   if (admission === null) return requested;
   const runnerGrant =

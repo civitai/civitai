@@ -116,6 +116,8 @@ const DERIVED_BASES: Record<string, string> = {
   guardedPromotionProcedure: 'guardedProcedure',
   // `image-search-upload.router.ts`: a private upload to search by, never shown or posted.
   imageSearchUploadProcedure: 'protectedProcedure',
+  // `feature-pages.router.ts` `comments.*`: reads only, behind two flags.
+  liveReadProcedure: 'protectedProcedure',
   // `orchestrator.router.ts` `enhancePrompt`: `orchestratorGuardedProcedure` with the generation
   // kill switch ahead of the token fetch; the same `guardedProcedure` base it had before.
   orchestratorEnhanceProcedure: 'guardedProcedure',
@@ -144,6 +146,7 @@ const DERIVED_BASES: Record<string, string> = {
   storylineTextProcedure: 'guardedProcedure',
   storylineWriteProcedure: 'guardedProcedure',
   userCodeReviewProcedure: 'remixAppAdminProcedure',
+  watermarkCheckProcedure: 'protectedProcedure',
   // `app-listings.router.ts`: the review reply thread, behind `appReviewReplies`. The reads and the
   // moderator queue count need no verified email; the post itself is on `guardedProcedure`.
   reviewThreadProcedure: 'protectedProcedure',

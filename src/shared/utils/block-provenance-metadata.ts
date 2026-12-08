@@ -1,5 +1,6 @@
 import { FEEDBACK_CAPTURE_METADATA_KEY } from '@civitai/shared/feedback-capture';
 import { GRACE_PRIOR_KEYS } from '@civitai/shared/account-deletion-grace';
+import { SONG_CSAM_HOLD_KEY } from '@civitai/shared/song-csam-hold';
 
 /**
  * `Image.metadata` keys that record which App Block app produced an image. They are
@@ -100,6 +101,13 @@ export const BLOCK_GENERATION_SOURCE_APP_ID_META_KEY =
  */
 export const BLOCK_GENERATION_SOURCE_REF_META_KEY = 'blockGenerationSourceRef' as const;
 
+/**
+ * The delegate agent client that kept a private generation source under a user's delegated grant
+ * (`POST /api/v1/blocks/generation-sources/persist`). Attribution only: no read decides anything
+ * on it. Absent on a source the viewer's own page kept.
+ */
+export const BLOCK_GENERATION_SOURCE_DELEGATE_META_KEY = 'blockDelegateClientId' as const;
+
 /** The provenance keys a post-from-app `published` source accepts. */
 export const BLOCK_POSTABLE_APP_ID_META_KEYS = [
   BLOCK_PUBLISHED_APP_ID_META_KEY,
@@ -126,6 +134,7 @@ export const STORED_OBJECT_ANIMATED_META_KEY = 'storedAnimated' as const;
  *    a rule's or a moderator's is read from them.
  *  - the prior state an account-deletion grace block records, which an account restore writes back.
  *  - `storedEtag` / `storedAnimated`: see `STORED_OBJECT_ETAG_META_KEY`.
+ *  - `csamHold`: see `SONG_CSAM_HOLD_KEY`; a release reads it.
  */
 export const OTHER_SERVER_OWNED_IMAGE_METADATA_KEYS = [
   FEEDBACK_CAPTURE_METADATA_KEY,
@@ -135,6 +144,7 @@ export const OTHER_SERVER_OWNED_IMAGE_METADATA_KEYS = [
   ...GRACE_PRIOR_KEYS,
   STORED_OBJECT_ETAG_META_KEY,
   STORED_OBJECT_ANIMATED_META_KEY,
+  SONG_CSAM_HOLD_KEY,
 ] as const;
 
 const isServerOwnedMetadataKey = (key: string) =>

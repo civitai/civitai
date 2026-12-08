@@ -10,6 +10,7 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/authhub"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/fliptuser"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 )
 
@@ -53,6 +54,30 @@ func (u *SessionUser) FilePreferences() (any, bool) {
 	}
 	v, ok := u.raw["filePreferences"]
 	return v, ok
+}
+
+// FliptTarget is the user as Node's buildFliptContext reads it, read from the cached session entry
+// (fliptuser.TargetFromSession): doubt names the first targeting property whose value is of a type
+// Node's session does not carry (the caller must not evaluate then), "" otherwise. A user built
+// without an entry (tests) is read from its fields, with no doubt.
+func (u *SessionUser) FliptTarget() (t fliptuser.Target, doubt string) {
+	if u.raw == nil {
+		return fliptuser.Target{
+			ID: u.ID, IsModerator: u.IsModerator, Tier: u.Tier, IsEarlyAdopter: u.IsEarlyAdopter,
+			AppBuilderApproved: u.AppBuilderApproved, InCreatorProgram: fliptuser.InCreatorProgram(u.Onboarding),
+		}, ""
+	}
+	return fliptuser.TargetFromSession(u.ID, u.raw)
+}
+
+// Deleted is JS truthiness of the cached session user's `deletedAt`, which protectedProcedure's
+// requireSignedIn reads (a deleted user is UNAUTHORIZED there). known is false for a value whose
+// truthiness this package does not read as JS does; absent is (false, true).
+func (u *SessionUser) Deleted() (deleted, known bool) {
+	if u == nil || u.raw == nil {
+		return false, true
+	}
+	return jsTruthy(u.raw["deletedAt"])
 }
 
 // Resolver turns a request into a viewer. It is deliberately narrow: any credential shape it does not
@@ -136,15 +161,31 @@ func IsModerationAccount(id int, username string, configuredID int) bool {
 // account, the request is signed out; the other slot's cookie is not tried, as getHubSession does not
 // try it.
 func (r *Resolver) Resolve(ctx context.Context, req *http.Request) (*SessionUser, error) {
-	u, err := r.resolve(ctx, req)
+	return r.ResolveWith(ctx, req, ResolveOptions{})
+}
+
+// ResolveOptions widens what Resolve decides for one caller.
+type ResolveOptions struct {
+	// Uncacheable is FEED_GO_SEARCH_SERVE_OAUTH_KEY (site search only): a principal-cache miss whose
+	// primary row the app never caches (an OAuth client's key, an `Access` token) is read from that row
+	// as getSessionFromBearerToken reads it on every request (readPrincipalWith), instead of
+	// `bearer-key-uncacheable`. Such a key is never a full-scope personal key, so it comes back as the
+	// `bearer-scoped-key` hand-back carrying the key with ScopedKey.Uncacheable set, for the caller to
+	// decide. It needs the miss fill (APIKeys.Primary); without it the miss is `bearer-key-cache-miss`.
+	Uncacheable bool
+}
+
+// ResolveWith is Resolve with opts.
+func (r *Resolver) ResolveWith(ctx context.Context, req *http.Request, opts ResolveOptions) (*SessionUser, error) {
+	u, err := r.resolve(ctx, req, opts)
 	if f, ok := ctx.Value(observerKey{}).(func(*SessionUser, error)); ok {
 		f(u, err)
 	}
 	return u, err
 }
 
-// resolve is Resolve without the observer (WithResolveObserver).
-func (r *Resolver) resolve(ctx context.Context, req *http.Request) (*SessionUser, error) {
+// resolve is ResolveWith without the observer (WithResolveObserver).
+func (r *Resolver) resolve(ctx context.Context, req *http.Request, opts ResolveOptions) (*SessionUser, error) {
 	if m, ok := ctx.Value(resolvedKey{}).(*resolved); ok {
 		return m.user, m.err
 	}
@@ -158,7 +199,7 @@ func (r *Resolver) resolve(ctx context.Context, req *http.Request) (*SessionUser
 			return nil, err
 		}
 		if present {
-			return r.resolveBearer(ctx, key)
+			return r.resolveBearer(ctx, key, opts.Uncacheable)
 		}
 	}
 	// Several Cookie header lines are joined with "; ", as Node's http server joins them (and Next's
@@ -208,6 +249,12 @@ func (r *Resolver) resolve(ctx context.Context, req *http.Request) (*SessionUser
 	// Mirrors createSessionClient's confirmElevatedRevocation; the Node path decides.
 	if readFailed && (u.IsModerator || claims.ImpersonatedBy != nil) {
 		return nil, fallback.New("revocation-unconfirmed")
+	}
+	// getHubSession: an impersonation carries the user's view, never a moderator's (@civitai/auth
+	// withoutModeratorPowers). After the check above, which judges the unstripped user as Node's
+	// resolveSessionUser does.
+	if claims.ImpersonatedBy != nil {
+		u.IsModerator = false
 	}
 	if r.OnSlot != nil {
 		r.OnSlot(CookieSlot(tokenCookie))

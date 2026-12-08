@@ -3,6 +3,7 @@ import { freshPglite } from '../../../test/pglite';
 import { Kysely } from 'kysely';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -30,7 +31,8 @@ const { planEnqueue, enqueueUnpublishedVersionPosts, ENQUEUE_SOURCE } = await im
   '../unpublished-version-posts'
 );
 
-const SCHEMA = `
+const SCHEMA =
+  `
 CREATE TABLE "User" (id int PRIMARY KEY, "bannedAt" timestamp(3), meta jsonb);
 CREATE TABLE "Model" (id int PRIMARY KEY, "userId" int NOT NULL, status text NOT NULL, meta jsonb);
 CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int NOT NULL, status text NOT NULL, meta jsonb);
@@ -50,7 +52,7 @@ CREATE TABLE "PostReport" ("reportId" int NOT NULL UNIQUE, "postId" int NOT NULL
 CREATE TABLE "ModActivity" (
   id serial PRIMARY KEY, "userId" int, "entityType" text, "entityId" int, activity text
 );
-`;
+` + csamReportListingSql();
 
 const MOD = 9;
 const OWNER = 1;

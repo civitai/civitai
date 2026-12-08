@@ -11,8 +11,10 @@ import { matchWebhookToken } from '~/server/utils/webhook-token';
 
 /**
  * The thin forwarder to the Go feed service (apps/feed-go DESIGN.md §20): what a route's handler
- * becomes once its Node implementation is deleted. NOTHING calls it yet; each route's deletion PR wires
- * its own handler to it.
+ * becomes once its Node implementation is deleted. Wired: `image.getImagesAsPostsInfinite`
+ * (image.router.ts, tRPC), site search (`src/pages/api/search/[...path].ts`, REST) and
+ * `GET /api/v1/models/[id]` (`src/pages/api/v1/models/[id].ts`, REST). Each other route's deletion PR
+ * wires its own handler to it.
  *
  * Once a route's Node code is gone, the Go service answers that route's public requests itself and,
  * for that route, never hands one back (`FEED_GO_HANDBACK_OFF`): what it cannot answer is its own 503.
@@ -33,7 +35,7 @@ import { matchWebhookToken } from '~/server/utils/webhook-token';
  *   a `?token=` the app reads as the request's credential (no Authorization header, not the webhook
  *   token: `queryTokenBearer`) is sent as `Authorization: Bearer <token>` and every `token` pair is
  *   dropped from the forwarded query; the other pairs are kept as written. On REST only for the routes
- *   in FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES (none yet). Any other `?token=` is passed on as
+ *   in FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES (`site-search`). Any other `?token=` is passed on as
  *   received. The token is never a metric label.
  * - **Anything else** (the env unset, a timeout, a failed call, an answer that is not the route's:
  *   no `x-feed-go-served`, as the mux's own 404 of a release without the route; an envelope that does
@@ -55,8 +57,9 @@ import { matchWebhookToken } from '~/server/utils/webhook-token';
  * for the four that may run under its Node-timeout parity budget (90 s). The shared fetch-timeout
  * off-switch drops the bound.
  *
- * Counted on `civitai_app_feed_go_forward_total` and `civitai_app_feed_go_forward_call_seconds` (route,
- * outcome, the Go service's hand-back reason); the metrics module is loaded lazily.
+ * Counted on `civitai_app_feed_go_forward_total` (route, outcome, the Go service's hand-back reason,
+ * and the Go status the client received: none for the app's own 503) and
+ * `civitai_app_feed_go_forward_call_seconds` (route, call outcome); the metrics module is loaded lazily.
  *
  * 🔴 The forwarded cookie and Authorization are credentials: `FEED_GO_PUBLIC_URL` must be the Go
  * service's listener reached from inside the app's network, never a public hostname.
@@ -99,10 +102,18 @@ export type FeedGoForwardRestRoute = keyof typeof FEED_GO_FORWARD_REST_ROUTES;
  * reads `?token=` as the credential AND the Go route resolves the header through `bearerToken`
  * (apps/feed-go/internal/auth/bearer.go): `v1-models-id`'s Node handler reads only the header, and its
  * Go `DetailCredential` reads no query, so converting there would turn a token Node ignores into a Go
- * fallback. Empty until a route's PR checks both.
+ * fallback (its deleted Node handler, too, read none: the Go route answers a `?token=` request as any
+ * caller's while FEED_GO_V1_BEARER_AUTH is on, which must stay on).
+ *
+ * - `site-search`: its route is `MixedAuthEndpoint`, whose session read (getApiAuthSession →
+ *   getServerAuthSession → readRequestBearerToken) takes `?token=` when there is no Authorization
+ *   header and it is not the webhook token; the Go route resolves an Authorization header through
+ *   `bearerToken` / `resolveBearer` with FEED_GO_SEARCH_SERVE_CREDENTIAL (sitesearch_credential.go),
+ *   and hands a `?token=` alone back (`bearer-query-token`).
  */
-export const FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES: ReadonlySet<FeedGoForwardRestRoute> =
-  new Set();
+export const FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES: ReadonlySet<FeedGoForwardRestRoute> = new Set(
+  ['site-search']
+);
 
 export type FeedGoForwardRoute = FeedGoForwardProcedure | FeedGoForwardRestRoute;
 
@@ -296,7 +307,29 @@ export type ForwardRestRequest = ForwardedRequestLike & {
 export type ForwardRestResponse = {
   statusCode: number;
   setHeader(name: string, value: string | string[]): unknown;
+  /** Read for `keepResponseHeaders` only (a NextApiResponse has it). */
+  getHeader?(name: string): unknown;
   end(body?: Buffer | string): unknown;
+};
+
+/**
+ * Options of one REST forward, for a route that has already answered the request's credential itself
+ * (`/api/v1/models/[id]`'s block-scoped calls, whose token `withBlockScope` verified):
+ *
+ * - `anonymous`: the Go service is asked the public, credential-less form of the request: no
+ *   Authorization header, no `token` query pair (`withoutTokenPairs`), no Origin (the app has already
+ *   decided that call's CORS). Every other header and query pair is sent as received. No `?token=` is
+ *   converted (`FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES` is not read).
+ * - `keepResponseHeaders`: header names (lowercase) the app has already set on the response and that
+ *   the Go answer must not replace: where the response holds a value for one, the Go service's is
+ *   dropped. A name the response does not hold is written from the Go answer as usual.
+ *
+ * Absent (every other caller), the forward is the request as received and the Go answer's headers
+ * win, as before.
+ */
+export type ForwardRestOptions = {
+  anonymous?: boolean;
+  keepResponseHeaders?: readonly string[];
 };
 
 export const FORWARD_UNAVAILABLE_MESSAGE =
@@ -308,7 +341,16 @@ export type FeedGoForwarderDeps = {
   send?: ForwardSend;
   /** Milliseconds clock for the call duration (production: `performance.now`). */
   now?: () => number;
-  record?: (route: FeedGoForwardRoute, outcome: ForwardOutcome, reason?: string) => void;
+  /**
+   * Counts one call. `status` is the Go route's status when its answer is returned, thrown or written
+   * as it is (served, go_status, handed_back); undefined for the app's own 503.
+   */
+  record?: (
+    route: FeedGoForwardRoute,
+    outcome: ForwardOutcome,
+    reason?: string,
+    status?: number
+  ) => void;
   observeCall?: (route: FeedGoForwardRoute, outcome: CallOutcome, seconds: number) => void;
   /** Tests only: the REST routes that convert `?token=` (FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES). */
   restQueryTokenRoutes?: ReadonlySet<FeedGoForwardRestRoute>;
@@ -447,7 +489,7 @@ export function createFeedGoForwarder(deps: FeedGoForwarderDeps) {
       } catch {
         throw unavailable(procedure, 'rejected');
       }
-      record(procedure, servedOutcome(sent.res.status, reason), reason);
+      record(procedure, servedOutcome(sent.res.status, reason), reason, sent.res.status);
       return value;
     }
     if (envelope && typeof envelope === 'object' && envelope.error) {
@@ -459,7 +501,7 @@ export function createFeedGoForwarder(deps: FeedGoForwarderDeps) {
       }
       const code = shape?.data?.code;
       if (typeof code === 'string' && TRPC_CODES.has(code)) {
-        record(procedure, servedOutcome(sent.res.status, reason), reason);
+        record(procedure, servedOutcome(sent.res.status, reason), reason, sent.res.status);
         throw new TRPCError({
           code: code as TRPCErrorCode,
           message: typeof shape?.message === 'string' ? shape.message : FORWARD_UNAVAILABLE_MESSAGE,
@@ -481,12 +523,14 @@ export function createFeedGoForwarder(deps: FeedGoForwarderDeps) {
    * A REST route's answer from the Go service written to `res`: its status, headers and body as they
    * are, or a 503 (never a 404 of this helper's own).
    */
-  async function serveRest(args: {
-    route: FeedGoForwardRestRoute;
-    req: ForwardRestRequest;
-    res: ForwardRestResponse;
-  }): Promise<void> {
-    const { route, req, res } = args;
+  async function serveRest(
+    args: {
+      route: FeedGoForwardRestRoute;
+      req: ForwardRestRequest;
+      res: ForwardRestResponse;
+    } & ForwardRestOptions
+  ): Promise<void> {
+    const { route, req, res, anonymous = false, keepResponseHeaders } = args;
     const method = (req.method ?? 'GET').toUpperCase();
     let body: Buffer | undefined;
     try {
@@ -504,7 +548,14 @@ export function createFeedGoForwarder(deps: FeedGoForwarderDeps) {
     const hashAt = target.indexOf('#');
     const queryEnd = hashAt === -1 ? target.length : hashAt;
     const queryAt = target.indexOf('?');
-    if (restQueryTokenRoutes.has(route) && queryAt !== -1 && queryAt < queryEnd) {
+    if (anonymous) {
+      delete headers.authorization;
+      delete headers.origin;
+      if (queryAt !== -1 && queryAt < queryEnd) {
+        const kept = withoutTokenPairs(target.slice(queryAt + 1, queryEnd));
+        target = target.slice(0, queryAt) + (kept ? `?${kept}` : '') + target.slice(queryEnd);
+      }
+    } else if (restQueryTokenRoutes.has(route) && queryAt !== -1 && queryAt < queryEnd) {
       const query = target.slice(queryAt + 1, queryEnd);
       const bearer = queryTokenBearer(
         headerValue(req.headers.authorization),
@@ -522,11 +573,13 @@ export function createFeedGoForwarder(deps: FeedGoForwarderDeps) {
       return writeUnavailable(res);
     }
     const reason = headerValue(sent.res.headers[FEED_GO_HANDBACK_REASON]);
-    record(route, servedOutcome(sent.res.status, reason), reason);
+    record(route, servedOutcome(sent.res.status, reason), reason, sent.res.status);
     const drop = hopByHop(sent.res.headers);
+    const keep = new Set(keepResponseHeaders ?? []);
     for (const [name, value] of Object.entries(sent.res.headers)) {
       const n = name.toLowerCase();
       if (value === undefined || drop.has(n) || n === 'content-length') continue;
+      if (keep.has(n) && res.getHeader?.(n) !== undefined) continue;
       res.setHeader(n, value);
     }
     res.statusCode = sent.res.status;
@@ -556,8 +609,8 @@ let instance: FeedGoForwarder | undefined;
 function getInstance(): FeedGoForwarder {
   instance ??= createFeedGoForwarder({
     config: readFeedGoForwarderConfig(),
-    record: (route, outcome, reason) =>
-      withMetrics((m) => m.recordFeedGoForward(route, outcome, reason)),
+    record: (route, outcome, reason, status) =>
+      withMetrics((m) => m.recordFeedGoForward(route, outcome, reason, status)),
     observeCall: (route, outcome, seconds) =>
       withMetrics((m) => m.observeFeedGoForwardCall(route, outcome, seconds)),
   });

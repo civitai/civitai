@@ -1,4 +1,5 @@
 import { imageStatsToReactionMetrics } from '~/components/Reaction/image-reaction-metrics';
+import { useImageStatsFillIn } from '~/components/Image/hooks/useImageStatsFillIn';
 import { storedSongDurationSec } from '~/shared/utils/song-play';
 import type { ActionIconProps, BadgeProps, ButtonProps } from '@mantine/core';
 import {
@@ -35,6 +36,7 @@ import {
   IconShare3,
 } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useIsomorphicLayoutEffect } from '~/hooks/useIsomorphicLayoutEffect';
 import {
   StorylineChapterDescription,
   StorylineStageOverlay,
@@ -180,6 +182,79 @@ export function ImageDetail2({ deferredSsr }: { deferredSsr?: boolean } = {}) {
   );
 }
 
+// `expandFor` and the sidebar key on a number: a comment id, or this for the comments as a whole.
+const COMMENTS_LINK = -1;
+// What sits above the Discussion (tags, the post, generation data) loads after it lands.
+const HOLD_DISCUSSION_MS = 3000;
+
+function nearestOverflowScroller(element: HTMLElement) {
+  let node = element.parentElement;
+  while (node && !['auto', 'scroll'].includes(getComputedStyle(node).overflowY))
+    node = node.parentElement;
+  return node;
+}
+
+/**
+ * Scrolls the sidebar (the sheet on a phone) to the Discussion for `imageId`, and holds it there
+ * while the sections around it load, until the reader scrolls or a few seconds pass. Only the
+ * nearest scroll area moves: `scrollIntoView` would also scroll the stage's clipped containers.
+ *
+ * The column below the Discussion is padded to a full scroll area while the comments under it are
+ * still loading, so the first landing can put it at the top and later ones keep it there; without
+ * it the landing stopped short and jumped each time a section arrived.
+ */
+function useLandOnDiscussion(target: HTMLDivElement | null, imageId: number | undefined) {
+  // Before paint, with the column hidden until it has landed: the scroll area takes its overflow
+  // only once it has measured, so a first landing can find nothing to scroll, and the column would
+  // paint unscrolled for a frame and then jump.
+  useIsomorphicLayoutEffect(() => {
+    const column = target?.parentElement;
+    if (imageId === undefined || !target || !column) return;
+    let frame = 0;
+    const reveal = () => {
+      column.style.visibility = '';
+    };
+    // Looked up on each pass, and retried each frame until there is one to scroll.
+    const land = () => {
+      const scroller = nearestOverflowScroller(target);
+      if (!scroller) {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(land);
+        return;
+      }
+      column.style.paddingBottom = '';
+      const below = column.getBoundingClientRect().bottom - target.getBoundingClientRect().top;
+      const short = scroller.clientHeight - below;
+      if (short > 0)
+        column.style.paddingBottom = `${
+          parseFloat(getComputedStyle(column).paddingBottom) + short
+        }px`;
+      scroller.scrollTop +=
+        target.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      reveal();
+    };
+    column.style.visibility = 'hidden';
+    land();
+    const observer = new ResizeObserver(land);
+    observer.observe(column);
+    observer.observe(target);
+    const stop = () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      reveal();
+    };
+    const timer = setTimeout(stop, HOLD_DISCUSSION_MS);
+    const readerEvents = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+    for (const event of readerEvents) window.addEventListener(event, stop, { passive: true });
+    return () => {
+      stop();
+      clearTimeout(timer);
+      for (const event of readerEvents) window.removeEventListener(event, stop);
+      column.style.paddingBottom = '';
+    };
+  }, [target, imageId]);
+}
+
 function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   const theme = useMantineTheme();
   const currentUser = useCurrentUser();
@@ -199,6 +274,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
     collection,
     hideReactions,
     highlight,
+    comments,
   } = useImageDetailContext();
 
   const [storedSidebarOpen, setSidebarOpen] = useLocalStorage({
@@ -208,14 +284,16 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   // A link to a comment (`?highlight=`, as the music player's timed comments open it) shows the
   // sidebar the comment is in, even when the reader folded it away; from the first render, since
   // the comment section scrolls to it on mount.
+  // A link to the comments (`?comments=1`, the phone player's comments button) does the same.
+  const linkedTo = highlight ?? (comments ? COMMENTS_LINK : undefined);
   const [sidebarShownFor, setSidebarShownFor] = useState<number>();
-  const showingHighlight = highlight !== undefined && highlight !== sidebarShownFor;
+  const showingHighlight = linkedTo !== undefined && linkedTo !== sidebarShownFor;
   const sidebarOpen = storedSidebarOpen || showingHighlight;
   useEffect(() => {
     if (!showingHighlight) return;
     setSidebarOpen(true);
-    setSidebarShownFor(highlight);
-  }, [showingHighlight, highlight, setSidebarOpen]);
+    setSidebarShownFor(linkedTo);
+  }, [showingHighlight, linkedTo, setSidebarOpen]);
 
   // Here rather than in the overlay: the overlay is behind the `safe` gate in
   // the carousel, so on a blurred image it never mounts and the link would
@@ -268,6 +346,10 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   const text = current?.type === 'text' ? current.text : undefined;
   const anchorItem = items[anchorImageIndex(items, carouselNavigation.index)];
   const image = anchorItem?.type === 'image' ? anchorItem.image : undefined;
+  // State, not a ref: the sidebar's tail mounts after the detail does. Held only for a link to
+  // the comments, so other details don't render again when it mounts.
+  const [discussion, setDiscussion] = useState<HTMLDivElement | null>(null);
+  useLandOnDiscussion(discussion, comments && !text ? image?.id : undefined);
   const { data: textPost } = trpc.post.get.useQuery({ id: text?.postId ?? 0 }, { enabled: !!text });
 
   const railChapterIds = useMemo(
@@ -1045,18 +1127,20 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                           {/* Its copy and its entries are for images and videos. */}
                           {!isSong && <RemixGalleryCard imageId={image.id} />}
                           <ImageGenerationData imageId={image.id} collapsible />
-                          <CollapsibleCard
-                            title="Discussion"
-                            icon={<IconBrandWechat />}
-                            storageKey="discussion"
-                            expandFor={highlight}
-                          >
-                            <ImageDetailComments
-                              imageId={image.id}
-                              userId={image.user.id}
-                              song={isSong ? image : undefined}
-                            />
-                          </CollapsibleCard>
+                          <div ref={comments ? setDiscussion : undefined}>
+                            <CollapsibleCard
+                              title="Discussion"
+                              icon={<IconBrandWechat />}
+                              storageKey="discussion"
+                              expandFor={linkedTo}
+                            >
+                              <ImageDetailComments
+                                imageId={image.id}
+                                userId={image.user.id}
+                                song={isSong ? image : undefined}
+                              />
+                            </CollapsibleCard>
+                          </div>
                           {isSong && <SongMoreFromCard song={image} />}
                           <ImageContestCollectionDetails
                             key={currentUser?.id}
@@ -1091,12 +1175,9 @@ function ImageDetailReactions({
     ownerId: image.user.id,
     reactions: image.reactions,
   });
+  const stats = useImageStatsFillIn(image.id, image.stats);
   return (
-    <Metrics
-      entityType="Image"
-      entityId={image.id}
-      initial={imageStatsToReactionMetrics(image.stats)}
-    >
+    <Metrics entityType="Image" entityId={image.id} initial={imageStatsToReactionMetrics(stats)}>
       {(metrics) => (
         <ImageReactorsPreview imageId={image.id} ownerId={image.user.id}>
           <Reactions
@@ -1104,7 +1185,7 @@ function ImageDetailReactions({
             entityType="image"
             reactions={image.reactions}
             metrics={metrics}
-            metricsUnknown={image.stats?.statsUnknown}
+            metricsUnknown={stats?.statsUnknown}
             targetUserId={image.user.id}
             disableBuzzTip={image.poi}
             // Wrap, never shrink: a shrunk pill cuts its count off.

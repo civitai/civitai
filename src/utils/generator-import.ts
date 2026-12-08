@@ -2,9 +2,28 @@ import pLimit from 'p-limit';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import type { SelectedImage } from '~/components/Training/Form/ImageSelectModal';
 import { IMAGE_MIME_TYPE, MIME_TYPES, VIDEO_MIME_TYPE } from '~/shared/constants/mime-types';
-import { isDefined } from '~/utils/type-guards';
+import { fetchMediaFiles } from '~/utils/fetch-media-files';
+import { showErrorNotification } from '~/utils/notifications';
 
 const importLimit = pLimit(5);
+
+type GeneratorImport = {
+  file: File;
+  meta?: Record<string, unknown>;
+  generationWorkflowId?: string;
+};
+
+export function notifyGeneratorImportFailures(
+  failedCount: number,
+  hint = 'Try Import from Generator again, or download the file and upload it.'
+) {
+  if (!failedCount) return;
+  showErrorNotification({
+    title: `${failedCount} file${failedCount !== 1 ? 's' : ''} from the generator didn't load`,
+    error: { message: hint },
+    autoClose: false,
+  });
+}
 
 /**
  * Downloads generator images from orchestrator edge URLs and converts them
@@ -14,36 +33,24 @@ const importLimit = pLimit(5);
  */
 export async function downloadGeneratorImages(
   assets: SelectedImage[]
-): Promise<{ file: File; meta?: Record<string, unknown>; generationWorkflowId?: string }[]> {
-  const files = await Promise.all(
-    assets.map((asset, idx) =>
-      importLimit(async () => {
-        try {
-          const result = await fetch(getEdgeUrl(asset.url));
-          if (!result.ok) return;
-
-          const blob = await result.blob();
-          return {
-            file: new File(
-              [blob],
-              `generator_import_${Date.now()}_${idx}.${asset.type === 'video' ? 'mp4' : 'jpg'}`,
-              {
-                type: [...IMAGE_MIME_TYPE, ...VIDEO_MIME_TYPE].includes(blob.type as never)
-                  ? blob.type
-                  : asset.type === 'video'
-                  ? MIME_TYPES.mp4
-                  : MIME_TYPES.jpeg,
-              }
-            ),
-            meta: asset.meta ?? { prompt: asset.label },
-            generationWorkflowId: asset.generationWorkflowId,
-          };
-        } catch (e) {
-          return;
+): Promise<{ files: GeneratorImport[]; failedCount: number }> {
+  return fetchMediaFiles(assets, {
+    limit: importLimit,
+    getUrl: (asset) => getEdgeUrl(asset.url),
+    toFile: (asset, blob, idx) => ({
+      file: new File(
+        [blob],
+        `generator_import_${Date.now()}_${idx}.${asset.type === 'video' ? 'mp4' : 'jpg'}`,
+        {
+          type: [...IMAGE_MIME_TYPE, ...VIDEO_MIME_TYPE].includes(blob.type as never)
+            ? blob.type
+            : asset.type === 'video'
+            ? MIME_TYPES.mp4
+            : MIME_TYPES.jpeg,
         }
-      })
-    )
-  );
-
-  return files.filter(isDefined);
+      ),
+      meta: asset.meta ?? { prompt: asset.label },
+      generationWorkflowId: asset.generationWorkflowId,
+    }),
+  });
 }

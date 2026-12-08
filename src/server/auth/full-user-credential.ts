@@ -1,5 +1,10 @@
 import { constants } from '~/server/common/constants';
-import { TokenScope } from '~/shared/constants/token-scope.constants';
+import {
+  hasScope,
+  parseTokenScope,
+  TokenScope,
+  TokenScopePresets,
+} from '~/shared/constants/token-scope.constants';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
 
 export type BearerCredential = {
@@ -31,6 +36,14 @@ export function isSessionOrFullUserKey(ctx: BearerCredential & { apiKeyId?: numb
   return !presentedBearer || isFullScopeUserKey(ctx);
 }
 
+/**
+ * Whether the credential may use the tRPC App Blocks author procedures: a session, a full-scope
+ * personal key, or a token carrying `AppBlocksSubmit`.
+ */
+export function mayAuthorAppBlocks(ctx: BearerCredential & { apiKeyId?: number | null }) {
+  return isSessionOrFullUserKey(ctx) || hasScope(ctx.tokenScope ?? 0n, TokenScope.AppBlocksSubmit);
+}
+
 export type CredentialViews = ReturnType<typeof credentialViews>;
 
 /**
@@ -43,6 +56,13 @@ export function credentialViews(
 ) {
   const full = isSessionOrFullUserKey(ctx);
   return { asModerator: !!ctx.user?.isModerator && full, asOwner: full };
+}
+
+/** The moderator a moderator-only editor read is for, with the owner view `credentialViews` gives. */
+export function editorViewer(
+  ctx: BearerCredential & { apiKeyId?: number | null; user: { id: number } }
+) {
+  return { userId: ctx.user.id, asOwner: isSessionOrFullUserKey(ctx) };
 }
 
 /**
@@ -78,15 +98,23 @@ export function ownerViewerId(userId: number | undefined, ownerView: boolean) {
 
 /**
  * Whether a moderator presenting this bearer credential loses moderator rights: they come only
- * through a full-scope personal key. The internal system account's keys are limited to read scopes
- * and keep its rights by id.
+ * through a full-scope personal key. The internal system account keeps its rights by id on its own
+ * keys only while their scope is a non-empty part of `TokenScopePresets.ReadOnly`: any bit outside
+ * it, or no bit at all, takes them away.
  */
 export function withholdsModerator(
   user: { id: number; isModerator?: boolean | null },
   credential: BearerCredential | null | undefined
 ): boolean {
   if (!user.isModerator || isFullScopeUserKey(credential)) return false;
-  return !(user.id === constants.system.user.id && credential?.subject?.type === 'apiKey');
+  const scope = parseTokenScope(credential?.tokenScope);
+  return !(
+    user.id === constants.system.user.id &&
+    credential?.subject?.type === 'apiKey' &&
+    scope != null &&
+    scope !== TokenScope.None &&
+    hasScope(TokenScopePresets.ReadOnly, scope)
+  );
 }
 
 /**
@@ -102,17 +130,18 @@ export function withModeratorRightsFor<T extends { id: number; isModerator?: boo
 }
 
 /**
- * The account the App Blocks AUTHOR capability is evaluated for: the request's user as the session
- * resolved it, before `withModeratorRightsFor` withheld moderator rights.
+ * The account the App Blocks author capability and the blocks router's App Blocks flag reads are
+ * evaluated for: the request's user as the session resolved it, before `withModeratorRightsFor`
+ * withheld moderator rights.
  *
- * Read it ONLY for the author capability. It is no moderator check: `ctx.user.isModerator` is.
+ * Read it ONLY for the author capability and the blocks router's flag reads. It is no moderator
+ * check: `ctx.user.isModerator` is.
  *
  * A banned session reads as no one (`trpcViewer` moves it to `bannedUser`), except behind
  * `isAuthedAllowRestricted`, which restores it to `ctx.user`: put no author gate on such a
  * procedure without refusing banned accounts first.
  *
- * Its readers are a ledger (`no-unledgered-app-author-subject-read`): add one only for the author
- * capability.
+ * Its readers are a ledger (`no-unledgered-app-author-subject-read`): add one only for those.
  */
 export function appBlocksAuthorAccount<T extends { id: number }>(ctx: {
   user?: T | null;

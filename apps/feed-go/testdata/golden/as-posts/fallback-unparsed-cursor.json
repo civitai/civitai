@@ -157,7 +157,212 @@
       },
       "packed": "3gADrGVxdWlwcGVkVG9JZM0gDKhub3RGb3VuZMOoY2FjaGVkQXTW/2ov6BQ="
     },
-    "packed:caches:profile-pictures:v4:1001": {
+    "packed:caches:image-resources:8001": {
+      "value": {
+        "imageId": 8001,
+        "resources": [
+          {
+            "imageId": 8001,
+            "modelVersionId": 6001,
+            "strength": null,
+            "detected": true,
+            "modelId": 5001,
+            "modelName": "Golden model 5001",
+            "modelType": "Checkpoint",
+            "versionName": "v6001",
+            "baseModel": "SDXL 1.0",
+            "poi": false,
+            "minor": false
+          },
+          {
+            "imageId": 8001,
+            "modelVersionId": 6002,
+            "strength": 0.8,
+            "detected": false,
+            "modelId": 5001,
+            "modelName": "Golden model 5001",
+            "modelType": "LORA",
+            "versionName": "v6002",
+            "baseModel": "Pony",
+            "poi": false,
+            "minor": false
+          }
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNH0GpcmVzb3VyY2Vzkt4AC6dpbWFnZUlkzR9Brm1vZGVsVmVyc2lvbklkzRdxqHN0cmVuZ3RowKhkZXRlY3RlZMOnbW9kZWxJZM0Tialtb2RlbE5hbWWxR29sZGVuIG1vZGVsIDUwMDGpbW9kZWxUeXBlqkNoZWNrcG9pbnSrdmVyc2lvbk5hbWWldjYwMDGpYmFzZU1vZGVsqFNEWEwgMS4wo3BvacKlbWlub3LC3gALp2ltYWdlSWTNH0GubW9kZWxWZXJzaW9uSWTNF3Koc3RyZW5ndGjLP+mZmZmZmZqoZGV0ZWN0ZWTCp21vZGVsSWTNE4mpbW9kZWxOYW1lsUdvbGRlbiBtb2RlbCA1MDAxqW1vZGVsVHlwZaRMT1JBq3ZlcnNpb25OYW1lpXY2MDAyqWJhc2VNb2RlbKRQb255o3BvacKlbWlub3LCqGNhY2hlZEF01v9qL+gU"
+    },
+    "packed:caches:image-resources:8003": {
+      "value": {
+        "imageId": 8003,
+        "resources": [
+          {
+            "imageId": 8003,
+            "modelVersionId": 6001,
+            "strength": null,
+            "detected": true,
+            "modelId": 5001,
+            "modelName": "Golden model 5001",
+            "modelType": "Checkpoint",
+            "versionName": "v6001",
+            "baseModel": "SDXL 1.0",
+            "poi": false,
+            "minor": false
+          }
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNH0OpcmVzb3VyY2Vzkd4AC6dpbWFnZUlkzR9Drm1vZGVsVmVyc2lvbklkzRdxqHN0cmVuZ3RowKhkZXRlY3RlZMOnbW9kZWxJZM0Tialtb2RlbE5hbWWxR29sZGVuIG1vZGVsIDUwMDGpbW9kZWxUeXBlqkNoZWNrcG9pbnSrdmVyc2lvbk5hbWWldjYwMDGpYmFzZU1vZGVsqFNEWEwgMS4wo3BvacKlbWlub3LCqGNhY2hlZEF01v9qL+gU"
+    },
+    "packed:caches:image-resources:8006": {
+      "value": {
+        "imageId": 8006,
+        "resources": [
+          {
+            "imageId": 8006,
+            "modelVersionId": 6001,
+            "strength": null,
+            "detected": true,
+            "modelId": 5001,
+            "modelName": "Golden model 5001",
+            "modelType": "Checkpoint",
+            "versionName": "v6001",
+            "baseModel": "SDXL 1.0",
+            "poi": false,
+            "minor": false
+          }
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNH0apcmVzb3VyY2Vzkd4AC6dpbWFnZUlkzR9Grm1vZGVsVmVyc2lvbklkzRdxqHN0cmVuZ3RowKhkZXRlY3RlZMOnbW9kZWxJZM0Tialtb2RlbE5hbWWxR29sZGVuIG1vZGVsIDUwMDGpbW9kZWxUeXBlqkNoZWNrcG9pbnSrdmVyc2lvbk5hbWWldjYwMDGpYmFzZU1vZGVsqFNEWEwgMS4wo3BvacKlbWlub3LCqGNhY2hlZEF01v9qL+gU"
+    },
+    "packed:caches:image-resources:8007": {
+      "value": {
+        "imageId": 8007,
+        "resources": [
+          {
+            "imageId": 8007,
+            "modelVersionId": 6001,
+            "strength": null,
+            "detected": true,
+            "modelId": 5001,
+            "modelName": "Golden model 5001",
+            "modelType": "Checkpoint",
+            "versionName": "v6001",
+            "baseModel": "SDXL 1.0",
+            "poi": false,
+            "minor": false
+          }
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNH0epcmVzb3VyY2Vzkd4AC6dpbWFnZUlkzR9Hrm1vZGVsVmVyc2lvbklkzRdxqHN0cmVuZ3RowKhkZXRlY3RlZMOnbW9kZWxJZM0Tialtb2RlbE5hbWWxR29sZGVuIG1vZGVsIDUwMDGpbW9kZWxUeXBlqkNoZWNrcG9pbnSrdmVyc2lvbk5hbWWldjYwMDGpYmFzZU1vZGVsqFNEWEwgMS4wo3BvacKlbWlub3LCqGNhY2hlZEF01v9qL+gU"
+    },
+    "packed:caches:image-resources:8201": {
+      "value": {
+        "imageId": 8201,
+        "resources": [
+          {
+            "imageId": 8201,
+            "modelVersionId": 6401,
+            "strength": null,
+            "detected": true,
+            "modelId": 5005,
+            "modelName": "Golden model 5005",
+            "modelType": "Checkpoint",
+            "versionName": "v6401",
+            "baseModel": "SDXL 1.0",
+            "poi": false,
+            "minor": false
+          }
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNIAmpcmVzb3VyY2Vzkd4AC6dpbWFnZUlkzSAJrm1vZGVsVmVyc2lvbklkzRkBqHN0cmVuZ3RowKhkZXRlY3RlZMOnbW9kZWxJZM0Tjaltb2RlbE5hbWWxR29sZGVuIG1vZGVsIDUwMDWpbW9kZWxUeXBlqkNoZWNrcG9pbnSrdmVyc2lvbk5hbWWldjY0MDGpYmFzZU1vZGVsqFNEWEwgMS4wo3BvacKlbWlub3LCqGNhY2hlZEF01v9qL+gU"
+    },
+    "packed:caches:image-resources:8202": {
+      "value": {
+        "imageId": 8202,
+        "resources": [
+          {
+            "imageId": 8202,
+            "modelVersionId": 6401,
+            "strength": null,
+            "detected": true,
+            "modelId": 5005,
+            "modelName": "Golden model 5005",
+            "modelType": "Checkpoint",
+            "versionName": "v6401",
+            "baseModel": "SDXL 1.0",
+            "poi": false,
+            "minor": false
+          }
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNIAqpcmVzb3VyY2Vzkd4AC6dpbWFnZUlkzSAKrm1vZGVsVmVyc2lvbklkzRkBqHN0cmVuZ3RowKhkZXRlY3RlZMOnbW9kZWxJZM0Tjaltb2RlbE5hbWWxR29sZGVuIG1vZGVsIDUwMDWpbW9kZWxUeXBlqkNoZWNrcG9pbnSrdmVyc2lvbk5hbWWldjY0MDGpYmFzZU1vZGVsqFNEWEwgMS4wo3BvacKlbWlub3LCqGNhY2hlZEF01v9qL+gU"
+    },
+    "packed:caches:image-resources:8203": {
+      "value": {
+        "imageId": 8203,
+        "resources": [
+          {
+            "imageId": 8203,
+            "modelVersionId": 6401,
+            "strength": null,
+            "detected": true,
+            "modelId": 5005,
+            "modelName": "Golden model 5005",
+            "modelType": "Checkpoint",
+            "versionName": "v6401",
+            "baseModel": "SDXL 1.0",
+            "poi": false,
+            "minor": false
+          }
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNIAupcmVzb3VyY2Vzkd4AC6dpbWFnZUlkzSALrm1vZGVsVmVyc2lvbklkzRkBqHN0cmVuZ3RowKhkZXRlY3RlZMOnbW9kZWxJZM0Tjaltb2RlbE5hbWWxR29sZGVuIG1vZGVsIDUwMDWpbW9kZWxUeXBlqkNoZWNrcG9pbnSrdmVyc2lvbk5hbWWldjY0MDGpYmFzZU1vZGVsqFNEWEwgMS4wo3BvacKlbWlub3LCqGNhY2hlZEF01v9qL+gU"
+    },
+    "packed:caches:image-resources:8204": {
+      "value": {
+        "imageId": 8204,
+        "resources": [
+          {
+            "imageId": 8204,
+            "modelVersionId": 6401,
+            "strength": null,
+            "detected": true,
+            "modelId": 5005,
+            "modelName": "Golden model 5005",
+            "modelType": "Checkpoint",
+            "versionName": "v6401",
+            "baseModel": "SDXL 1.0",
+            "poi": false,
+            "minor": false
+          }
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNIAypcmVzb3VyY2Vzkd4AC6dpbWFnZUlkzSAMrm1vZGVsVmVyc2lvbklkzRkBqHN0cmVuZ3RowKhkZXRlY3RlZMOnbW9kZWxJZM0Tjaltb2RlbE5hbWWxR29sZGVuIG1vZGVsIDUwMDWpbW9kZWxUeXBlqkNoZWNrcG9pbnSrdmVyc2lvbk5hbWWldjY0MDGpYmFzZU1vZGVsqFNEWEwgMS4wo3BvacKlbWlub3LCqGNhY2hlZEF01v9qL+gU"
+    },
+    "packed:caches:profile-pictures:v5:1001": {
       "value": {
         "id": 8901,
         "name": null,
@@ -179,7 +384,7 @@
       },
       "packed": "3gAMomlkzSLFpG5hbWXAo3VybNkkMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDA4OTAxqW5zZndMZXZlbAGkaGFzaLJVR09MREVOUFJPRklMRTg5MDGmdXNlcklkzQPpqWluZ2VzdGlvbqdTY2FubmVkpHR5cGWlaW1hZ2Wld2lkdGjNAgCmaGVpZ2h0zQIAqG1ldGFkYXRh3gACpXdpZHRozQIApmhlaWdodM0CAKhjYWNoZWRBdNb/ai/oFA=="
     },
-    "packed:caches:profile-pictures:v4:1002": {
+    "packed:caches:profile-pictures:v5:1002": {
       "value": {
         "userId": 1002,
         "notFound": true,

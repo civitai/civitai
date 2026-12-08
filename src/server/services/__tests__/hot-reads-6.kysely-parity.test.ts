@@ -729,6 +729,7 @@ describe.skipIf(!parityUrl)('hot reads 6: Kysely returns exactly what Prisma ret
           sizeKB: 1234.5,
           pickleScanResult: 'Pending',
           virusScanResult: 'Pending',
+          dataPurged: false,
           hashes: [{ hash: 'SHA-MODEL' }],
         },
         {
@@ -741,6 +742,7 @@ describe.skipIf(!parityUrl)('hot reads 6: Kysely returns exactly what Prisma ret
           sizeKB: 0.25,
           pickleScanResult: 'Pending',
           virusScanResult: 'Pending',
+          dataPurged: false,
           hashes: [],
         },
         {
@@ -753,6 +755,7 @@ describe.skipIf(!parityUrl)('hot reads 6: Kysely returns exactly what Prisma ret
           sizeKB: 2048,
           pickleScanResult: 'Pending',
           virusScanResult: 'Pending',
+          dataPurged: false,
           hashes: [{ hash: 'SHA-SENSITIVE' }],
         },
       ]);

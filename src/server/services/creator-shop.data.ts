@@ -44,7 +44,8 @@ export const buildCosmeticData = (
   }
   if (type === CosmeticType.ProfileBackground)
     return { url: imageUrl, type: MediaType.image, animated: !!animated };
-  if (type === CosmeticType.SidebarBackground) return { url: imageUrl, type: MediaType.image };
+  if (type === CosmeticType.SidebarBackground)
+    return { url: imageUrl, type: MediaType.image, animated: !!animated };
   if (type === CosmeticType.ProfileDecoration)
     return { url: imageUrl, animated: !!animated, ...(offsets ? { offsets } : {}) };
   if (type === CosmeticType.Badge) return { url: imageUrl, animated: !!animated };

@@ -7,7 +7,7 @@ import {
   folderPreviewGap,
 } from '~/components/Profile/Folders/folder-preview';
 
-const gridStyle = {
+export const folderGridStyle = {
   display: 'grid',
   gridTemplateColumns: `repeat(auto-fill, minmax(${folderPreviewCardMin}px, 1fr))`,
   gap: folderPreviewGap,
@@ -55,7 +55,7 @@ export function FolderPreviewGroup<T>({
           None of these are available to you with your current browsing settings.
         </Text>
       ) : (
-        <div style={gridStyle}>{render(shown)}</div>
+        <div style={folderGridStyle}>{render(shown)}</div>
       )}
     </Stack>
   );

@@ -15,12 +15,14 @@ import {
  * civitai's words and the button comes back.
  */
 
-const tool = createSourcePublishTools({ current: () => 'pixel-garden', nextId: () => 'offer-1' })[
-  PUBLISH_APP_SOURCE
-]!;
+const tool = createSourcePublishTools({
+  current: () => 'pixel-garden',
+  nextId: () => 'offer-1',
+  listingStatus: async () => 'approved',
+})[PUBLISH_APP_SOURCE]!;
 
-function offerCall(makePublic: boolean) {
-  const output = tool.execute({ public: makePublic });
+async function offerCall(makePublic: boolean) {
+  const output = await tool.execute({ public: makePublic });
   const call = {
     id: 'call-1',
     name: PUBLISH_APP_SOURCE,
@@ -45,7 +47,7 @@ describe('publish_app_source card', () => {
       url: 'https://git.example.test/civitai-apps-src/pixel-garden',
     }));
     const cards = createSourcePublishCards({ setPublic });
-    const { call, result } = offerCall(true);
+    const { call, result } = await offerCall(true);
     cards.onToolResult(result);
     const el = mount(cards.render(call));
     expect(el.textContent).toContain(sourceWhatText('pixel-garden', true));
@@ -71,7 +73,7 @@ describe('publish_app_source card', () => {
       .mockRejectedValueOnce(refusal)
       .mockRejectedValueOnce(new Error('socket hang up'));
     const cards = createSourcePublishCards({ setPublic });
-    const { call, result } = offerCall(true);
+    const { call, result } = await offerCall(true);
     cards.onToolResult(result);
     const el = mount(cards.render(call));
     button(el)!.click();
@@ -84,10 +86,10 @@ describe('publish_app_source card', () => {
     expect(button(el)).not.toBeNull();
   });
 
-  test('an offer shown again from a saved chat has no button', () => {
+  test('an offer shown again from a saved chat has no button', async () => {
     const setPublic = vi.fn();
     const cards = createSourcePublishCards({ setPublic });
-    const el = mount(cards.render(offerCall(false).call));
+    const el = mount(cards.render((await offerCall(false)).call));
     expect(el.textContent).toContain(SOURCE_OFFER_NOT_LIVE);
     expect(button(el)).toBeNull();
   });

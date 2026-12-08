@@ -11,6 +11,7 @@ import type {
 } from '@civitai/db-schema/enums';
 import { sql } from 'kysely';
 import { dbRead } from './db';
+import { getCurrentFiles, type ModelFile } from './model-files.service';
 import { getModActivityFor } from './mod-activity';
 import { isInt4Id, usersByIds } from './users.service';
 
@@ -145,7 +146,7 @@ export type ModelMetricRow = {
 export type ModelLookupResult = {
   model: ModelDetail;
   flag: ModelFlagRow | null;
-  versions: ModelVersionRow[];
+  versions: (ModelVersionRow & { files: ModelFile[] })[];
   reports: { rows: ModelReportRow[]; total: number };
   modActivity: { rows: ModelModActivityRow[]; truncated: boolean };
   tags: ModelTagRow[];
@@ -598,7 +599,7 @@ export async function getModelLookup(modelId: number): Promise<ModelLookupResult
   // filed against the VERSION), so it cannot join the batch below.
   const versions = await getVersions(modelId);
 
-  const [flag, reports, modActivity, tags, metrics] = await Promise.all([
+  const [flag, reports, modActivity, tags, metrics, files] = await Promise.all([
     getFlag(modelId),
     getReports(modelId),
     getModActivity(
@@ -607,6 +608,7 @@ export async function getModelLookup(modelId: number): Promise<ModelLookupResult
     ),
     getTags(modelId),
     getMetrics(modelId),
+    getCurrentFiles(modelId),
   ]);
 
   const actorIds = [
@@ -619,5 +621,14 @@ export async function getModelLookup(modelId: number): Promise<ModelLookupResult
     [...actorRows].flatMap(([id, user]) => (user.username ? [[id, user.username] as const] : []))
   );
 
-  return { model, flag, versions, reports, modActivity, tags, metrics, actors };
+  return {
+    model,
+    flag,
+    versions: versions.map((v) => ({ ...v, files: files.get(v.id) ?? [] })),
+    reports,
+    modActivity,
+    tags,
+    metrics,
+    actors,
+  };
 }

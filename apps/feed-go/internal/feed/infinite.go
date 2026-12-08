@@ -203,6 +203,11 @@ type InfinitePorts struct {
 	// (z.boolean().optional(); the schema's transform adds 'tags' to `include` when it is true). Off,
 	// a truthy one is the `input-withTags` fallback, as before the port.
 	WithTags bool
+	// ClientKeys is FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS: the keys outside getInfiniteImagesSchema
+	// in strippedClientKeys (`accept_types`, `deletedUser`; sent by a client outside this repo) are read
+	// as absent, as zod strips them, whatever their value. Off, it is the `input-unknown-key` fallback,
+	// as before the port.
+	ClientKeys bool
 }
 
 // maxInputIDs is the `ids` schema's `.max(200)`: a longer list is Node's BAD_REQUEST.
@@ -382,6 +387,10 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 	if ports.NextCursor {
 		// zod strips it too, whatever its value; it alone is lifted (strippedNextCursor).
 		absent = withAbsentKeys(absent, strippedNextCursor)
+	}
+	if ports.ClientKeys {
+		// zod strips them too, whatever their value; only they are lifted (strippedClientKeys).
+		absent = withAbsentKeys(absent, strippedClientKeys...)
 	}
 	base, err := parseInput(parsed, unsupported, absent, true)
 	if err != nil {
@@ -632,6 +641,15 @@ var strippedUnknownKeys = []string{"deleted", "id", "imageIds", "includeMeta", "
 // image.getInfinite requests carry it (2026-12-02: every `input-unknown-key` hand-back over 6h was
 // this key). TestStrippedNextCursorIsStrippedByZod fails when the schema gains it.
 const strippedNextCursor = "nextCursor"
+
+// strippedClientKeys are the keys InfinitePorts.ClientKeys reads as absent: outside
+// getInfiniteImagesSchema, so zod strips them, and nothing in the app reads either one, ahead of the
+// schema or anywhere else (no source in this repository sends or names them: a client outside it
+// does). Production's image.getInfinite requests carry them in bursts (2026-12-02: after the
+// nextCursor port, nearly every `input-unknown-key` hand-back named one of the two). Matched
+// case-sensitively, as zod matches keys. TestStrippedClientKeysAreStrippedByZod fails when the schema
+// gains one.
+var strippedClientKeys = []string{"accept_types", "deletedUser"}
 
 // withStrippedUnknownKeys is absent plus strippedUnknownKeys (a copy).
 func withStrippedUnknownKeys(absent map[string]bool) map[string]bool {
@@ -2038,22 +2056,14 @@ func BuildInfiniteImages(rows []RawImage, hy *Hydrated, viewer Viewer, now time.
 		if r := byID[img.ID]; r != nil {
 			availability, item = r.Availability, r.Collection
 		}
-		// `includeBaseModel`: the detected and the uploader-asserted resources' version ids, in cached
-		// order, and getBaseModelFromResources (as image.service.ts imports it, from
+		// `includeBaseModel`: getBaseModelFromResources (as image.service.ts imports it, from
 		// src/server/redis/caches.ts: the first Checkpoint's raw baseModel, else null; an image with no
-		// entry null too). Without it, `[]`, `[]` and undefined.
+		// entry null too). Without it, undefined. buildImage has set the resources' version ids.
 		var baseModel any = superjson.Undefined{}
-		resourced := hy != nil && hy.Resources != nil
-		versionIDs := map[string][]any{"modelVersionIds": {}, "modelVersionIdsManual": {}}
-		if resourced {
+		if hy != nil && hy.Resources != nil {
 			baseModel = nil
 			checkpoint := false
 			for _, res := range hy.Resources[img.ID] {
-				key := "modelVersionIdsManual"
-				if res.Detected {
-					key = "modelVersionIds"
-				}
-				versionIDs[key] = append(versionIDs[key], int64(res.ModelVersionID))
 				if !checkpoint && res.ModelType == "Checkpoint" {
 					// `resources.find(Checkpoint)?.baseModel ?? null`: the first one only.
 					checkpoint, baseModel = true, res.BaseModel
@@ -2078,10 +2088,6 @@ func BuildInfiniteImages(rows []RawImage, hy *Hydrated, viewer Viewer, now time.
 				wire = append(wire, superjson.Field{Key: "meta", Val: meta})
 			case "user":
 				wire = append(wire, superjson.Field{Key: "baseModel", Val: baseModel})
-			case "modelVersionIds", "modelVersionIdsManual":
-				if resourced {
-					f.Val = versionIDs[f.Key]
-				}
 			}
 			wire = append(wire, f)
 			if item != nil && f.Key == "restricted" {

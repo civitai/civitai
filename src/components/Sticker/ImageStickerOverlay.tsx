@@ -12,15 +12,7 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useStickerPlacementDraftStore } from '~/store/sticker-placement-draft.store';
 import { stickersRevealed, useStickerRevealStore } from '~/store/sticker-reveal.store';
 import { useStickerHistoryStep } from '~/store/sticker-history.store';
-
-/**
- * How much of the slide has to be on screen before its stickers start arriving.
- *
- * Most of it, not a sliver: the reveal is worth watching from the moment the
- * slide is the thing you are looking at, and starting it mid-transition spends
- * it on a strip of image sliding past.
- */
-const ARM_AT = 0.6;
+import { ARM_AT, nextArmed } from '~/components/Sticker/sticker-arm';
 
 /**
  * The overlay for one image: placed stickers, and the one being positioned.
@@ -33,12 +25,25 @@ export function ImageStickerOverlay({
   imageId,
   wearsHat = false,
   isVideo = false,
+  alwaysShow = false,
+  revealOnce = false,
+  compactChrome = false,
 }: {
   imageId: number;
   /** The image wears an event hat, which the owner's peek toggle must not sit under. */
   wearsHat?: boolean;
   /** A video draws its own controls along the bottom edge. */
   isVideo?: boolean;
+  /** Draw the placements whatever the viewer's reveal toggle says: the stickers are the subject. */
+  alwaysShow?: boolean;
+  /**
+   * Play the reveal the first time the image comes on screen, and never again
+   * while it stays mounted. For a page the viewer scrolls up and down, where a
+   * reveal on every return reads as the stickers fading out and back.
+   */
+  revealOnce?: boolean;
+  /** Smaller, translucent draft handles, for small stickers on a busy image (Tree Farm ornaments). */
+  compactChrome?: boolean;
 }) {
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
@@ -69,12 +74,12 @@ export function ImageStickerOverlay({
   // Mounting is not the same event as being looked at: the carousel keeps the
   // slide either side mounted, so an overlay that armed on mount would play its
   // whole reveal off-screen and be settled before anyone swiped to it. Arming on
-  // intersection — and disarming when the slide leaves — is what makes "every
-  // time they become visible" true for arriving at a slide, going next, and
-  // coming back.
+  // intersection — and, unless `revealOnce`, disarming when the slide leaves — is
+  // what makes "every time they become visible" true for arriving at a slide,
+  // going next, and coming back.
   const [armed, setArmed] = useState(false);
   useEffect(() => {
-    if (!surfaceEl) return;
+    if (!surfaceEl || (revealOnce && armed)) return;
 
     // No observer means no way to tell arrival from mounting, and the stickers
     // are held at zero opacity until armed — so the failure has to be "reveal
@@ -87,13 +92,13 @@ export function ImageStickerOverlay({
     const observer = new IntersectionObserver(
       ([entry]) => {
         // Two thresholds rather than one, and it keeps observing after the
-        // first: leaving the screen disarms, so coming back reveals again.
+        // first: leaving the screen disarms (not with `revealOnce`, which stops
+        // observing once armed), so coming back reveals again.
         // Without that, arriving at a slide a second time showed the stickers
         // already settled — the carousel keeps the slide either side mounted,
         // so stepping right and back again never remounts anything, and a
         // one-shot arm has nothing left to play.
-        if (entry.intersectionRatio >= ARM_AT) setArmed(true);
-        else if (entry.intersectionRatio === 0) setArmed(false);
+        setArmed((current) => nextArmed(current, entry.intersectionRatio, revealOnce));
       },
       // The gap between the two is deliberate. Arming at a sliver meant the
       // reveal ran while the slide was still sliding in — and a drag nudged a
@@ -104,7 +109,7 @@ export function ImageStickerOverlay({
     );
     observer.observe(surfaceEl);
     return () => observer.disconnect();
-  }, [surfaceEl]);
+  }, [surfaceEl, revealOnce, armed]);
 
   const imageIds = useMemo(() => [imageId], [imageId]);
   // Signed-in viewers always fetch, because a pending placement is something
@@ -112,17 +117,20 @@ export function ImageStickerOverlay({
   // meant arriving at an image that looked untouched, with no control on the
   // page that would have shown them the thing they came for — the count chip
   // needs the total before it can offer to reveal anything.
-  const { byImage } = useStickerPlacements(imageIds, revealed || isPlacing || !!currentUser);
+  const { byImage } = useStickerPlacements(
+    imageIds,
+    revealed || isPlacing || alwaysShow || !!currentUser
+  );
 
   const all = byImage.get(imageId) ?? [];
   // Off means off, pending included. The owner still finds a pending placement
   // because the count chip counts it and toggles reveal — the fetch above stays
   // ungated so that total is right, which is the part the notification path
   // actually depends on.
-  // A replay in progress shows them regardless: stepping through the history
-  // with the reveal off would drive a panel against a blank image, and the
-  // person stepping has already asked for exactly this.
-  const placements = revealed || isPlacing || historyStep != null ? all : [];
+  // Also shown with the reveal off: while placing, with `alwaysShow`, and during a
+  // replay (stepping through the history with the reveal off would drive a panel
+  // against a blank image, and the person stepping has already asked for it).
+  const placements = revealed || isPlacing || alwaysShow || historyStep != null ? all : [];
 
   const active = placements.length > 0 || isPlacing;
 
@@ -175,7 +183,7 @@ export function ImageStickerOverlay({
               bindPose={bindPose}
             />
           )}
-          {isPlacing && <DraftStickerLayer />}
+          {isPlacing && <DraftStickerLayer compactChrome={compactChrome} />}
         </div>
       )}
       {isPlacing && video && (

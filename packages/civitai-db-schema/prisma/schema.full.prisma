@@ -1559,9 +1559,13 @@ model ModelFile {
   hashes            ModelFileHash[]
   metadata          Json?
   headerData        Json?
+  // + a partial index on its retry markers, added via raw SQL migration
+  tensorSummary     Json?
   visibility        ModelFileVisibility @default(Public)
   dataPurged        Boolean             @default(false)
   replacedAt        DateTime?
+  /// Set when the owner deletes a Training Data file; NULL means live.
+  deletedAt         DateTime?
 
   @@index([modelVersionId], type: Hash)
 }
@@ -2321,6 +2325,7 @@ model Image {
   trackLyrics            TrackLyrics?
   track                  Track?                 @relation("TrackSong")
   trackCover             Track?                 @relation("TrackCover")
+  generatedOutput        GeneratedImageSource?
 
   @@index([featuredAt])
   @@index([postId], type: Hash)
@@ -5657,6 +5662,43 @@ model RunnerRunAttempt {
   @@map("runner_run_attempts")
 }
 
+// The one delegate agent client bound to an app block, written only by Civitai admins. Separate
+// from RunnerClientBinding, so a delegate client is never issued runner tokens. RAW SQL ONLY;
+// CHECKs live in migration `20280103120000_block_delegate_mint`, applied by hand.
+// @no-type
+model BlockDelegateBinding {
+  clientId        String    @id @map("client_id")
+  appBlockId      String    @map("app_block_id")
+  status          String    @default("active")
+  createdByUserId Int       @map("created_by_user_id")
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  suspendedAt     DateTime? @map("suspended_at") @db.Timestamptz(6)
+  suspendedReason String?   @map("suspended_reason")
+
+  @@map("block_delegate_bindings")
+}
+
+// One row per delegate-token submit; the delegate client's spend ledger under the user's offline
+// cap. RAW SQL ONLY; same migration (the partial indexes live only there).
+// @no-type
+model BlockDelegateAttempt {
+  attemptId        String    @id @map("attempt_id")
+  userId           Int       @map("user_id")
+  delegateClientId String    @map("delegate_client_id")
+  appBlockId       String    @map("app_block_id")
+  state            String
+  reservedAmount   Int       @map("reserved_amount")
+  chargedAmount    Int?      @map("charged_amount")
+  workflowId       String?   @map("workflow_id")
+  externalId       String?   @map("external_id")
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime  @default(now()) @map("updated_at") @db.Timestamptz(6)
+  settledAt        DateTime? @map("settled_at") @db.Timestamptz(6)
+
+  @@index([userId, delegateClientId, createdAt], map: "block_delegate_attempts_user_client_created_idx")
+  @@map("block_delegate_attempts")
+}
+
 // A refund transaction re-credits a runner attempt at most once. RAW SQL ONLY; same migration.
 // @no-type
 model RunnerRecredit {
@@ -5915,7 +5957,10 @@ model FeaturePageTopic {
 }
 
 // One row per Feature Pages comment: what the mirror last pushed to the platform, and when it pushes
-// next. No relation to CommentV3, so the row outlives a hard-deleted comment.
+// next. No relation to CommentV3, so the row outlives a hard-deleted comment. Also civitai's moderation
+// state for these comments, which the data platform reads: removing the mirror drops only the push
+// columns, never version, scanClearVersion, liftGranted*, scanHidden*, modHide*, removeWantedAt or
+// goneCause.
 model FeaturePageCommentMirror {
   commentId      Int       @id
   userId         Int
@@ -5963,6 +6008,8 @@ model FeaturePageCommentMirror {
   liftGrantedAt      DateTime? @db.Timestamptz(6)
   liftGrantedBy      Int?
   liftGrantedVersion Int?
+  // The text version whose finished scan was clean, with its author in standing, when it was written.
+  scanClearVersion   Int?
   nextPushAt     DateTime? @db.Timestamptz(6)
   leaseUntil     DateTime? @db.Timestamptz(6)
   createdAt      DateTime  @default(now()) @db.Timestamptz(6)
@@ -5972,6 +6019,17 @@ model FeaturePageCommentMirror {
   @@index([nextPushAt])
   // Partial indexes, in the migration only: unique urn WHERE urn IS NOT NULL, and nextPushAt WHERE
   // restrictedAt IS NOT NULL.
+}
+
+// An author the data platform has erased, from its signed author.erase@1. No relation to User, so
+// the row outlives a hard-deleted account. priorStates: {commentId: pushedState} of the mirror rows
+// the erasure changed.
+model FeaturePageAuthorErasure {
+  userId      Int      @id
+  erasedAt    DateTime @default(now()) @db.Timestamptz(6)
+  signedAt    DateTime @db.Timestamptz(6)
+  kid         String
+  priorStates Json     @default("{}")
 }
 
 // Partitioned by entityType in the database, with the entity FK on each partition. No @relation to
@@ -7632,6 +7690,16 @@ model CsamReport {
   // modelVersionIds  Int[]     @default([])
 }
 
+/// What each CsamReport lists, kept by triggers on CsamReport (migration 20280108130000). Never written by app code.
+model CsamReportListedImage {
+  reportId   Int
+  imageId    String
+  imageIdNum    BigInt?
+  imageIdDigits BigInt?
+
+  @@ignore
+}
+
 enum CsamQueueSetAsideOutcome {
   AfterReport
   Dismissed
@@ -8290,6 +8358,10 @@ enum JobQueueType {
   /// queue instead), or a parent's cleanup of an image something still keeps.
   /// `pending-deletes` carries it out once nothing blocks it.
   PendingDelete
+  /// An Article to re-rate because one of its images was deleted or blocked outside the editor.
+  /// Written by the "Image" triggers (`queue_articles_for_image`); `update-nsfw-levels` drains it
+  /// with a re-rate that never takes an article out of Blocked.
+  UpdateArticleImages
 }
 
 /// What the image CDN has been told about one stored url: `Denied`, or `Retracted` (denied, with
@@ -8311,6 +8383,20 @@ model ImageCdnModeratorDelete {
   userId     Int?
   csamReview Boolean  @default(true)
   deletedAt  DateTime @default(now())
+
+  @@index([url])
+}
+
+/// A hard-deleted image whose url the image server serves, kept after its Image row is gone so the
+/// cdn-access-sync job can retract the url's derived public copies. Written by `deleteImageRows`;
+/// `retractedAt` is set by that job. The partial index on `nextAttemptAt` lives only in the migration.
+model ImageCdnHardDelete {
+  imageId       Int       @id
+  url           String
+  deletedAt     DateTime  @default(now())
+  retractedAt   DateTime?
+  nextAttemptAt DateTime  @default(now())
+  attempts      Int       @default(0)
 
   @@index([url])
 }
@@ -8665,6 +8751,48 @@ model AppealTrainingObjectDeletion {
   createdAt DateTime @default(now()) @db.Timestamptz(3)
 }
 
+/// The moderation review vector set, kept by event-engine's review-set process: one row per image in
+/// the set. Its open rows with no vector are the embed queue. lane is recomputed from Image and
+/// ModActivity, and a lane change clears the stored vector; the other columns are written at insert
+/// or by the drain. CHECKs live in migration 20280107120000_review_vector_set.
+model ReviewVector {
+  imageId     Int                    @id
+  userId      Int
+  /// 'open' or 'blocked'. A blocked row never holds a vector.
+  lane        String
+  enqueuedAt  DateTime               @default(now()) @db.Timestamptz(3)
+  vector      Unsupported("real[]")?
+  embeddedAt  DateTime?              @db.Timestamptz(3)
+  expiresAt   DateTime?              @db.Timestamptz(3)
+  /// The orchestrator's stored copy of the vector; moved to ReviewVectorBlobDeletion when the row goes.
+  orchBlobKey String?
+  skipReason  String?
+  skippedAt   DateTime?              @db.Timestamptz(3)
+
+  @@index([userId])
+}
+
+/// Orchestrator blob keys of removed ReviewVector rows, kept until a read-back confirms each is gone.
+model ReviewVectorBlobDeletion {
+  key       String    @id
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+  /// 'pending' or 'never-visible' (re-read weekly). A confirmed key is deleted from the table.
+  state     String    @default("pending")
+  checkedAt DateTime? @db.Timestamptz(3)
+}
+
+/// One row per UTC day of the review vector set: its counts and the daily proof.
+model ReviewVectorDay {
+  day              DateTime  @id @db.Date
+  counts           Json      @default("{}")
+  lastEventAt      DateTime? @db.Timestamptz(3)
+  /// The Image topic's summed high-water offset at the day's proof, to tell a quiet topic from a stalled consumer.
+  topicOffset      BigInt?
+  sweepCompletedAt DateTime? @db.Timestamptz(3)
+  proofAt          DateTime? @db.Timestamptz(3)
+  proofFailures    String[]  @default([])
+}
+
 /// A removal held for a second moderator because it repeats the reason an approved appeal overturned.
 /// FK, CHECKs and the one-Pending-per-image index live in migration 20261031130000_image_removal_confirmation.
 model ImageRemovalConfirmation {
@@ -8767,6 +8895,19 @@ model TrackLyrics {
   updatedAt DateTime          @updatedAt
 }
 
+/// The generator output a posted image was made from, so the generator queue can mark outputs the user
+/// has posted. Rows past `GENERATED_IMAGE_SOURCE_TTL_DAYS` are deleted daily: orchestrator workflows expire by then.
+model GeneratedImageSource {
+  imageId    Int      @id
+  image      Image    @relation(fields: [imageId], references: [id], onDelete: Cascade)
+  workflowId String
+  blobId     String
+  createdAt  DateTime @default(now())
+
+  @@index([blobId])
+  @@index([createdAt])
+}
+
 /// A song's (an audio Image's) cover and genre. No row means no cover and no genre.
 model Track {
   imageId      Int     @id
@@ -8776,6 +8917,9 @@ model Track {
   coverImage   Image?  @relation("TrackCover", fields: [coverImageId], references: [id], onDelete: SetNull)
   /// One of `SONG_GENRES` (src/shared/constants/song-genres.ts), checked in code.
   genre        String?
+  /// The waveform the player draws: `SONG_WAVEFORM_PEAKS` levels (0-255) from the orchestrator's
+  /// audioPeaks step. Empty until a viewer's request has measured them.
+  peaks        Int[]   @default([]) @db.SmallInt
 }
 
 model ScanLabelVote {
@@ -13012,4 +13156,14 @@ model KnightsShopPurchase {
 
   @@unique([playerId, requestKey])
   @@index([playerId, createdAt])
+}
+
+/// Per recipe-runs URN, the highest relay `seq` the recipe runner has accepted and that record's
+/// `rev`, so a replayed older record is refused across restarts and pods. Written only by
+/// `pgSeqStore` (src/server/services/blocks/recipe-runs.origin-sig.ts), one compare-and-set upsert.
+model RecipeRunSeq {
+  urn       String   @id
+  seq       Decimal  @db.Decimal(40, 0)
+  rev       String
+  updatedAt DateTime @default(now())
 }

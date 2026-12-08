@@ -1,5 +1,18 @@
-import { Button, Center, Chip, Group, Loader, Stack, Text, Title } from '@mantine/core';
-import { IconChevronLeft, IconPencil } from '@tabler/icons-react';
+import {
+  Button,
+  Center,
+  Chip,
+  CloseButton,
+  Group,
+  Loader,
+  Stack,
+  Text,
+  TextInput,
+  Title,
+} from '@mantine/core';
+import { useDebouncedValue } from '@mantine/hooks';
+import { IconChevronLeft, IconPencil, IconSearch } from '@tabler/icons-react';
+import { useState } from 'react';
 import { FolderPrivacyBadges } from '~/components/Profile/Folders/FolderPrivacyBadges';
 import { useRouter } from 'next/router';
 import { NotFound } from '~/components/AppLayout/NotFound';
@@ -20,13 +33,17 @@ import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
 import { ModelsInfinite } from '~/components/Model/Infinite/ModelsInfinite';
 import { useQueryModels } from '~/components/Model/model.utils';
 import { NextLink } from '~/components/NextLink/NextLink';
+import PostsInfinite from '~/components/Post/Infinite/PostsInfinite';
+import { useQueryPosts } from '~/components/Post/post.utils';
+import { FolderPostCard } from '~/components/Profile/Folders/FolderPostCard';
 import { openFolderEditModal } from '~/components/Dialog/triggers/folder-edit';
 import { folderUrl } from '~/components/Profile/Folders/folder.utils';
 import { folderPreviewLimit } from '~/components/Profile/Folders/folder-preview';
 import { FolderPreviewGroup } from '~/components/Profile/Folders/FolderPreviewGroup';
+import { FolderSearchResults } from '~/components/Profile/Folders/FolderSearchResults';
 import { UserProfileLayout } from '~/components/Profile/ProfileLayout2';
 import { constants } from '~/server/common/constants';
-import { ArticleSort, ImageSort, ModelSort } from '~/server/common/enums';
+import { ArticleSort, ImageSort, ModelSort, PostSort } from '~/server/common/enums';
 import { getUserBannedAtByUsername } from '~/server/services/user-banned-at.service';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { CollectionReadConfiguration, MetricTimeframe } from '~/shared/utils/prisma/enums';
@@ -48,12 +65,19 @@ export const getServerSideProps = createServerSideProps({
   },
 });
 
-type View = 'all' | 'models' | 'images' | 'articles';
-const views: { value: View; label: string; count: 'Model' | 'Image' | 'Article' | 'total' }[] = [
+// Folder search covers these types; posts aren't searchable yet.
+type ItemType = 'Model' | 'Image' | 'Article';
+type View = 'all' | 'models' | 'images' | 'articles' | 'posts';
+const views: {
+  value: View;
+  label: string;
+  count: 'Model' | 'Image' | 'Article' | 'Post' | 'total';
+}[] = [
   { value: 'all', label: 'All', count: 'total' },
   { value: 'models', label: 'Models', count: 'Model' },
   { value: 'images', label: 'Images & videos', count: 'Image' },
   { value: 'articles', label: 'Articles', count: 'Article' },
+  { value: 'posts', label: 'Posts', count: 'Post' },
 ];
 
 function UserFolderPage() {
@@ -67,6 +91,9 @@ function UserFolderPage() {
       undefined,
       { shallow: true, scroll: false }
     );
+
+  const [search, setSearch] = useState('');
+  const [query] = useDebouncedValue(search.trim(), 300);
 
   const { data: user, isLoading } = trpc.userProfile.get.useQuery(
     { username },
@@ -92,6 +119,9 @@ function UserFolderPage() {
   if (!user || !folder) return <NotFound />;
 
   const profileUser = { id: user.id, username: user.username ?? username };
+  const viewCount = views.find((v) => v.value === view)?.count ?? 'total';
+  const searchTypes: ItemType[] =
+    viewCount === 'total' ? ['Model', 'Image', 'Article'] : viewCount === 'Post' ? [] : [viewCount];
 
   return (
     <Stack gap="md" py="md">
@@ -131,31 +161,56 @@ function UserFolderPage() {
         </Group>
       )}
 
-      <Group gap="xs">
-        {views
-          .filter((v) => v.value === 'all' || folder.counts[v.count] > 0)
-          .map((v) => (
-            <Chip
-              key={v.value}
-              checked={view === v.value}
-              onChange={() => setView(v.value)}
-              variant="outline"
-              radius="md"
-            >
-              {v.label} {folder.counts[v.count]}
-            </Chip>
-          ))}
+      <Group gap="xs" justify="space-between">
+        <Group gap="xs">
+          {views
+            .filter((v) => v.value === 'all' || folder.counts[v.count] > 0)
+            .map((v) => (
+              <Chip
+                key={v.value}
+                checked={view === v.value}
+                onChange={() => setView(v.value)}
+                variant="outline"
+                radius="md"
+              >
+                {v.label} {folder.counts[v.count]}
+              </Chip>
+            ))}
+        </Group>
+        {folder.counts.total > 0 && (
+          <TextInput
+            className="w-full sm:w-64"
+            radius="xl"
+            placeholder="Search this folder"
+            aria-label="Search this folder"
+            leftSection={<IconSearch size={16} />}
+            rightSection={
+              search ? (
+                <CloseButton size="sm" aria-label="Clear search" onClick={() => setSearch('')} />
+              ) : null
+            }
+            value={search}
+            onChange={(event) => setSearch(event.currentTarget.value)}
+          />
+        )}
       </Group>
 
       {folder.counts.total === 0 ? (
-        <Text c="dimmed" ta="center" py="xl">
+        <Text c="dimmed" ta="center" py="xl" data-profile-panel>
           {folder.isOwner
             ? 'This folder is empty. Use Edit folder to add your work.'
             : 'This folder is empty.'}
         </Text>
       ) : (
         <IsClient>
-          {view === 'all' ? (
+          {query ? (
+            <FolderSearchResults
+              folderId={folder.id}
+              query={query}
+              types={searchTypes}
+              counts={folder.counts}
+            />
+          ) : view === 'all' ? (
             <AllView folderId={folder.id} counts={folder.counts} onSeeAll={setView} />
           ) : (
             <MasonryProvider columnWidth={constants.cardSizes.model}>
@@ -179,11 +234,20 @@ function UserFolderPage() {
                     collectionId={folder.id}
                     disableStoreFilters
                   />
-                ) : (
+                ) : view === 'articles' ? (
                   <ArticlesInfinite
                     filters={{
                       collectionId: folder.id,
                       sort: ArticleSort.Newest,
+                      period: MetricTimeframe.AllTime,
+                    }}
+                    disableStoreFilters
+                  />
+                ) : (
+                  <PostsInfinite
+                    filters={{
+                      collectionId: folder.id,
+                      sort: PostSort.Newest,
                       period: MetricTimeframe.AllTime,
                     }}
                     disableStoreFilters
@@ -204,7 +268,7 @@ function AllView({
   onSeeAll,
 }: {
   folderId: number;
-  counts: { Model: number; Image: number; Article: number };
+  counts: { Model: number; Image: number; Article: number; Post: number };
   onSeeAll: (view: View) => void;
 }) {
   const models = useQueryModels(
@@ -235,6 +299,15 @@ function AllView({
       limit: folderPreviewLimit,
     },
     { enabled: counts.Article > 0 }
+  );
+  const posts = useQueryPosts(
+    {
+      collectionId: folderId,
+      sort: PostSort.Newest,
+      period: MetricTimeframe.AllTime,
+      limit: folderPreviewLimit,
+    },
+    { enabled: counts.Post > 0 }
   );
 
   return (
@@ -280,6 +353,16 @@ function AllView({
               <ArticleCard key={article.id} data={article} aspectRatio="portrait" />
             ))
           }
+        />
+      )}
+      {counts.Post > 0 && (
+        <FolderPreviewGroup
+          title="Posts"
+          count={counts.Post}
+          items={posts.posts}
+          loading={posts.isLoading}
+          onSeeAll={() => onSeeAll('posts')}
+          render={(shown) => shown.map((post) => <FolderPostCard key={post.id} data={post} />)}
         />
       )}
     </Stack>

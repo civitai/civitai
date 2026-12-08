@@ -47,4 +47,33 @@ describe('rate-limit fail-closed ledger', () => {
     // REST callers draw from a procedure's bucket under its router key, so they classify there too.
     expect(new Set([...closed, ...fallback])).toEqual(keys);
   });
+
+  /**
+   * GUARD. A site router's limits are usage-limit registry entries (`rateLimit(usageLimits(...))`),
+   * so each 429 names its id and each limit is tunable from the `usage-limits` KeyValue row. A
+   * literal rule list (`rateLimit({ limit, period })`, or the bare default) fails here. The App
+   * Platform's routers move on their own project, and generation's stays as it is: named below.
+   */
+  const FIXED_RULES_ALLOWED = new Set(['generation.router.ts', 'app-listings.router.ts']);
+  const fixedRuleCalls = (src: string) =>
+    [...src.matchAll(/\brateLimit\(\s*(\{|\[|\))/g)].map((m) => src.slice(0, m.index).split('\n').length);
+
+  it('finds a literal rule (positive control)', () => {
+    expect(fixedRuleCalls('x.use(rateLimit({ limit: 1, period: 60 }))')).toEqual([1]);
+    expect(fixedRuleCalls('x.use(rateLimit([{ limit: 1, period: 60 }]))')).toEqual([1]);
+    expect(fixedRuleCalls('x.use(rateLimit())')).toEqual([1]);
+    expect(fixedRuleCalls("x.use(rateLimit(usageLimits('a.b')))")).toEqual([]);
+  });
+
+  it('no site router keeps a literal rule list', () => {
+    const offenders = rateLimitedRouterFiles(routersDir).flatMap((file) => {
+      if (FIXED_RULES_ALLOWED.has(path.basename(file))) return [];
+      // Comments out, newlines kept, so a reported line is the file's.
+      const src = readFileSync(file, 'utf8').replace(/\/\/.*$|\/\*[\s\S]*?\*\//gm, (c) =>
+        c.replace(/[^\n]/g, '')
+      );
+      return fixedRuleCalls(src).map((line) => `${path.relative(routersDir, file)}:${line}`);
+    });
+    expect(offenders).toEqual([]);
+  });
 });

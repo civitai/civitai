@@ -37,7 +37,7 @@ import {
   resolveBlockWorkflowStep,
 } from './block-workflow-steps';
 import { APP_BLOCK_TAG_PREFIX } from '~/shared/utils/app-block-tags';
-import { safeQuoteReason } from './pass-through-quote-failure';
+import { stepFailureReason, workflowFailure } from './workflow-failure';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { dbRead } from '~/server/db/client';
 import { nsfwLevelFromContentRating } from '~/shared/constants/browsingLevel.constants';
@@ -273,6 +273,8 @@ export function snapshotFromWorkflow(
     : readModelSubstitutionsFromMetadata(workflow.metadata);
   const publishedModel = readBlockPublishedModel(workflow);
   const eta = selectWorkflowEta(workflow.steps ?? [], workflowTerminal);
+  // Failed or expired only — see `workflowFailure`.
+  const failure = workflowFailure(workflow);
   return {
     // The orchestrator stamps a server-minted id on EVERY workflow it returns,
     // whatIf included (`WorkflowGrain.TryInitializeAsync` sets `Id` from the
@@ -315,6 +317,7 @@ export function snapshotFromWorkflow(
     ...(steps.length > 0 ? { steps } : {}),
     // See the field's own doc in `schema/blocks/workflow.schema`. Omitted when null.
     ...(eta ? { eta } : {}),
+    ...(failure ?? {}),
   };
 }
 
@@ -855,25 +858,6 @@ export function buildBlockWorkflowStepsMetadata(
   }));
 }
 
-/** Orchestrator step statuses for which a failure reason is worth reporting. */
-const UNSUCCESSFUL_STEP_STATUSES: ReadonlySet<string> = new Set(['failed', 'expired', 'canceled']);
-
-/**
- * The orchestrator's reason for a step that did not succeed — the first of its
- * jobs to give one — and only when it is plain prose (`safeQuoteReason`).
- */
-function stepFailureReason(step: NonNullable<Workflow['steps']>[number]): string | undefined {
-  if (!UNSUCCESSFUL_STEP_STATUSES.has(step.status)) return undefined;
-  // The SDK stopped declaring `jobs` on a step at 0.2.0-beta.125; the response may still carry them.
-  const jobs = (step as { jobs?: Array<{ reason?: unknown }> | null }).jobs;
-  for (const job of jobs ?? []) {
-    const reason = job.reason;
-    if (typeof reason !== 'string' || reason.length === 0) continue;
-    return safeQuoteReason(reason, '');
-  }
-  return undefined;
-}
-
 type SnapshotStepExtract = {
   /** Output positions (surfaceable and blocked), in the order the step produced them. */
   media: StepOutputSlot[];
@@ -1234,7 +1218,12 @@ export function projectAppWorkflow(
  * `output` is restricted, so it must NEVER be handed to a block — callers check
  * `output` first and refuse a restricted position.
  */
-export type AppWorkflowOutputPosition = { image: AppWorkflowImage; output: BlockWorkflowOutput };
+export type AppWorkflowOutputPosition = {
+  image: AppWorkflowImage;
+  output: BlockWorkflowOutput;
+  /** The orchestrator blob's media type (`'image'`, `'video'`, …), or null when it declared none. */
+  mediaType: string | null;
+};
 
 /**
  * {@link projectAppWorkflow}, plus the server-side media at each output position.
@@ -1351,7 +1340,11 @@ export function projectAppWorkflowWithPositions(
       ...(outputs.length > 0 ? { outputs } : {}),
       ...(anyPending(outputs) ? { ratingPending: true as const } : {}),
     },
-    positions: available.map((m, i) => ({ image: toAppWorkflowImage(m), output: outputs[i] })),
+    positions: available.map((m, i) => ({
+      image: toAppWorkflowImage(m),
+      output: outputs[i],
+      mediaType: m.type,
+    })),
   };
 }
 

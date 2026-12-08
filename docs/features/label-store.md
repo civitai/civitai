@@ -44,7 +44,7 @@ The nightly `appeal-decision-records` job (`sweepLabelStore`) excludes images by
 to appeal records; scan flags, votes and pipeline predictions also check it when they land. An image is
 excluded when it, or another image sharing its stored file, matches. Deleting an appeal record takes its
 image out too. The same job excludes a `model_text` subject as `removed` once its model is deleted (soft or hard),
-so the owner's text goes and the judgements stay; in batches.
+so the owner's text goes and the judgements stay. Every leg runs in batches of 5,000.
 
 The functions belong to the owner of the site tables. App code may call only the routines in the
 allowlist of the `no-ungranted-label-store-routine` guard.
@@ -119,6 +119,32 @@ SELECT label_store.record_label(
   p_snapshot => jsonb_build_object('text', $text), p_owner_user_id => $ownerId
 );
 ```
+
+## V3 shadow predictions
+
+Shadow model heads (`src/server/services/v3-shadow/producer.ts`) write through `submit_predictions` under their own
+question, `v3.<surface>.<head>`, never a human-labelled one, so they cannot move a consensus. Migration
+`20280103120000_label_store_v3_shadow` adds what they need:
+
+- `v3_route(type, id)`: `general` or `restricted`, the one router the producers, the sweep and the moderator Lab
+  call; only `general` is written, and callers treat any other value, unknown included, as restricted. Its legs are
+  `v3_allowed(image_id)`, `v3_allowed_owner(user_id)` and `v3_subject_allowed(type, id)`, false when a leg cannot be
+  read. An image must be
+  scanned and pass the same held-media rule `training_examples` reads, through the views `v3_image_held` and
+  `v3_image_allowed` (readable by their owner only); every other type is judged by its owner and its own holds,
+  and a model's text or training entry also by its model's and version's. A training entry is never judged by its
+  own scan, which the database does not hold: its producer applies that before submitting. `submit_prediction` refuses a V3 question on a subject not routed to `general`, whoever calls it.
+- `subject_owner(type, id)`: `submit_prediction` stores an owner for images, `training_entry`
+  (`<ModelFile.id>:<entry blob id>`) and each `<domain>_text` type, so `erase_owner` reaches them.
+- `delete_predictions(sourceRef, limit)` (one run's undo, `scripts/v3-shadow-undo.ts`) and
+  `delete_v3_subject_predictions(type, ids)` (the sweep): V3 questions only, at most 5,000 rows per call, change
+  rows included, consensus re-run.
+- `predictions_feed` and `changes_feed` leave out V3 questions.
+
+Each prediction is mirrored to the ClickHouse table `v3ShadowPredictions` (DDL in `src/server/clickhouse/migrations/`,
+180-day TTL). The nightly sweep (`sweepV3Shadow`) deletes V3 rows in both stores for subjects no longer routed to
+`general`, ClickHouse rows of erased subjects, and label_store rows past 180 days. It fails the job when its last
+success is over 48 hours old.
 
 ## Reading
 

@@ -52,6 +52,9 @@ type AssocRequest struct {
 	Banned bool
 	// Cap is the domain cap (browsing.DomainCap); 0 = uncapped.
 	Cap int
+	// BoardColor is the request's board color (getRequestBoardDomainColor): the site the cards'
+	// model names are served for.
+	BoardColor string
 }
 
 // AssocAnswer is one computed answer: the array the handler returns.
@@ -196,7 +199,7 @@ func ServeAssociated(ctx context.Context, d *AssocDeps, req AssocRequest) (*Asso
 	if len(ids) > assocModelCap {
 		return nil, fallback.Safef("model-assoc-many", "%d models", len(ids))
 	}
-	cards, loaded, err := assocCards(ctx, d, ids, level, viewer)
+	cards, loaded, err := assocCards(ctx, d, ids, level, viewer, req.BoardColor == "red")
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +254,7 @@ type assocCard struct {
 
 // assocCards is getModelsRaw over the associated ids, the shown versions' images and the completed
 // cards by model id; loaded reports whether the page query returned a row.
-func assocCards(ctx context.Context, d *AssocDeps, ids []int, level int, viewer *Viewer) (map[int]*assocCard, bool, error) {
+func assocCards(ctx context.Context, d *AssocDeps, ids []int, level int, viewer *Viewer, red bool) (map[int]*assocCard, bool, error) {
 	viewerID, isMod, canSeeSongs := 0, false, false
 	if viewer != nil {
 		viewerID, isMod, canSeeSongs = viewer.ID, viewer.IsModerator, viewer.CanSeeSongs
@@ -303,10 +306,15 @@ func assocCards(ctx context.Context, d *AssocDeps, ids []int, level int, viewer 
 		return nil, true, err
 	}
 	showSfwFace := level != 0 && level&table.Levels.NSFW == 0
+	now := clock.Now()
+	if d.Now != nil {
+		now = d.Now()
+	}
+	face := faceOptions{red: red, now: now}
 	// `ids` is set, so hidePrivateModels is off: Private versions are listed.
 	items := make([]*feedItem, 0, len(rows))
 	for i := range rows {
-		if it := buildFeedItem(&rows[i], in, raw, hy, gates, showSfwFace, false); it != nil {
+		if it := buildFeedItem(&rows[i], in, raw, hy, gates, showSfwFace, false, face); it != nil {
 			// getModelsRaw without `include: ['cosmetics']`: `cosmetics[id] ?? null` over {} and
 			// `eventDecorations?.[id] ?? null` over undefined.
 			it.cosmetic, it.decoration = nil, nil

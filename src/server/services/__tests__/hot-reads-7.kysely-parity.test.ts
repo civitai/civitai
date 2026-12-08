@@ -17,8 +17,8 @@ import {
   readHeldItemCountsViaPrisma,
   readPostModelVersionIdsViaKysely,
   readPostModelVersionIdsViaPrisma,
-  readSfwModelNamesViaKysely,
-  readSfwModelNamesViaPrisma,
+  readModelFacesViaKysely,
+  readModelFacesViaPrisma,
   type HeldItemCountsInput,
 } from '~/server/services/hot-reads-7.reads';
 
@@ -64,6 +64,7 @@ const M_FACE = 7201;
 const M_NO_FACE = 7202;
 const M_EMPTY_FACE = 7203;
 const M_FACE_2 = 7204;
+const M_MATURE = 7205;
 const M_GONE = 7299;
 
 const HOLDER = 7101;
@@ -97,9 +98,11 @@ describe.skipIf(!parityUrl)('hot reads 7: Kysely returns exactly what Prisma ret
         (${P_NO_VERSION}, NULL)
     `);
     await exec(`
-      INSERT INTO ${t('Model')} (id, "sfwName") VALUES
-        (${M_FACE}, 'Face title'), (${M_NO_FACE}, NULL), (${M_EMPTY_FACE}, ''),
-        (${M_FACE_2}, 'Second face')
+      INSERT INTO ${t('Model')} (id, "sfwName", nsfw, "nsfwLevel", "sfwCoverImageId", meta) VALUES
+        (${M_FACE}, 'Face title', false, 1, NULL, '{}'), (${M_NO_FACE}, NULL, false, 1, NULL, '{}'),
+        (${M_EMPTY_FACE}, '', false, 1, NULL, '{}'),
+        (${M_FACE_2}, 'Second face', true, 29, 5, '{"comFaceRemoved": true}'),
+        (${M_MATURE}, NULL, true, 28, NULL, '{}')
     `);
     await exec(`
       INSERT INTO ${t('ItemDefinition')} (id, type, status) VALUES
@@ -127,29 +130,41 @@ describe.skipIf(!parityUrl)('hot reads 7: Kysely returns exactly what Prisma ret
     await db.destroy();
   });
 
-  describe("a set of models' .com titles", () => {
+  describe("what decides a set of models' served face", () => {
     it.each([
       [
         'with and without a title, an empty title and a missing model',
         [M_FACE, M_NO_FACE, M_EMPTY_FACE, M_GONE],
       ],
-      ['two titled models', [M_FACE_2, M_FACE]],
-      ['no titled model', [M_NO_FACE, M_GONE]],
+      ['two titled models, one mature', [M_FACE_2, M_FACE]],
+      ['a mature model with no title', [M_MATURE, M_NO_FACE]],
+      ['no titled or mature model', [M_NO_FACE, M_GONE]],
       ['no models', []],
     ])('%s', async (_, ids) => {
-      expect(entries(await readSfwModelNamesViaKysely(kysely, ids))).toStrictEqual(
-        entries(await readSfwModelNamesViaPrisma(prisma, ids))
+      expect(byId(await readModelFacesViaKysely(kysely, ids))).toStrictEqual(
+        byId(await readModelFacesViaPrisma(prisma, ids))
       );
     });
 
     it('control: each branch reads the fixture expected', async () => {
-      expect(
-        entries(await readSfwModelNamesViaKysely(kysely, [M_FACE, M_NO_FACE, M_EMPTY_FACE, M_GONE]))
-      ).toStrictEqual([
-        [M_FACE, 'Face title'],
-        [M_EMPTY_FACE, ''],
+      const rows = await readModelFacesViaKysely(kysely, [
+        M_FACE,
+        M_NO_FACE,
+        M_EMPTY_FACE,
+        M_MATURE,
+        M_FACE_2,
+        M_GONE,
       ]);
-      expect((await readSfwModelNamesViaKysely(kysely, [M_NO_FACE])).size).toBe(0);
+      expect(rows.map((row) => row.id).sort()).toEqual(
+        [M_FACE, M_EMPTY_FACE, M_MATURE, M_FACE_2].sort()
+      );
+      expect(rows.find((row) => row.id === M_FACE_2)).toMatchObject({
+        nsfw: true,
+        nsfwLevel: 29,
+        sfwCoverImageId: 5,
+        meta: { comFaceRemoved: true },
+      });
+      expect(await readModelFacesViaKysely(kysely, [M_NO_FACE])).toEqual([]);
     });
   });
 
@@ -239,7 +254,7 @@ describe('hot reads 7: no statement reads a view', () => {
   });
 
   it.each<[string, (db: never) => Promise<unknown>, string[][]]>([
-    ['.com titles', (db) => readSfwModelNamesViaKysely(db, [1]), [['Model']]],
+    ['.com titles', (db) => readModelFacesViaKysely(db, [1]), [['Model']]],
     ["posts' model versions", (db) => readPostModelVersionIdsViaKysely(db, [1]), [['Post']]],
     [
       'held item counts',
@@ -247,7 +262,7 @@ describe('hot reads 7: no statement reads a view', () => {
       [['Item', 'ItemDefinition']],
     ],
     // An empty list issues no statement.
-    ['an empty id list', (db) => readSfwModelNamesViaKysely(db, []), []],
+    ['an empty id list', (db) => readModelFacesViaKysely(db, []), []],
   ])('%s', async (_, read, expected) => {
     const relations = await compiledRelations(read);
     // An exact ledger: a joined view, or any extra relation or statement, fails here.

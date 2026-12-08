@@ -144,7 +144,7 @@ func (a *arms) node(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Cache-Control", "public, max-age=61")
 	switch r.URL.Path {
-	case "/api/trpc/" + server.Procedure:
+	case "/api/trpc/" + server.ProcedureInfinite:
 		a.checkTRPC(r, "node")
 		_, _ = w.Write([]byte(postsBody))
 	case "/api/v1/models/101":
@@ -180,7 +180,7 @@ func (a *arms) goArm(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Cache-Control", "max-age=61, public")
 	switch r.URL.Path {
-	case "/api/trpc/" + server.Procedure:
+	case "/api/trpc/" + server.ProcedureInfinite:
 		a.checkTRPC(r, "go")
 		_, _ = w.Write([]byte(postsBody))
 	case "/api/v1/models/101":
@@ -209,6 +209,7 @@ func (a *arms) goArm(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestRunEveryVerdict(t *testing.T) {
+	liftNodeDeleted(t) // the corpus's REST cases are `[id]`'s (request_test.go)
 	path := writeAccounts(t, nil, RoleFiltered)
 	accounts, err := LoadAccounts(path, time.Now(), &bytes.Buffer{})
 	if err != nil {
@@ -229,10 +230,14 @@ func TestRunEveryVerdict(t *testing.T) {
 			withCredential(v1Case(0x1111, 111, evalcorpus.ViewerDescriptor{Class: evalcorpus.ViewerUser}), "header"),
 			withCredential(v1Case(0x1112, 112, anon), "query"),
 		},
-		evalcorpus.EndpointAsPosts: {{ID: 0x1110, Endpoint: evalcorpus.EndpointAsPosts, Sig: 0x6110, SigText: `{"v":1}`,
+		evalcorpus.EndpointInfinite: {{ID: 0x1110, Endpoint: evalcorpus.EndpointInfinite, Sig: 0x6110, SigText: `{"v":1}`,
 			Request: evalcapture.StoredRequest{Input: `{"json":{"userId":"$self","limit":20}}`,
 				Headers: map[string]string{"host": testHost, "cf-ipcountry": "DE"}, Credential: "session",
 				Viewer: evalcorpus.ViewerDescriptor{Class: evalcorpus.ViewerUser, Self: true}}}},
+		// image.getImagesAsPostsInfinite: Node's implementation is deleted, so never replayed.
+		evalcorpus.EndpointAsPosts: {{ID: 0x1113, Endpoint: evalcorpus.EndpointAsPosts, Sig: 0x6113, SigText: `{"v":1}`,
+			Request: evalcapture.StoredRequest{Input: `{"json":{"limit":20}}`,
+				Headers: map[string]string{"host": testHost}, Viewer: anon}}},
 	}}
 	var log bytes.Buffer
 	cfg := RunConfig{NodeURL: nodeSrv.URL, GoURL: goSrv.URL, ForceWindow: true, AllowNoHealth: true, RPS: 1000,
@@ -266,6 +271,7 @@ func TestRunEveryVerdict(t *testing.T) {
 		0x1110: {VerdictPass, "", "", []string{}, []string{}, RoleOwner, 200, 200},
 		0x1111: {VerdictPass, "", "", []string{}, []string{}, "apikey:member-filtered", 200, 200},
 		0x1112: {VerdictPass, "", "", []string{}, []string{}, "apikey:member-filtered", 200, 200},
+		0x1113: {VerdictNotReplayable, "node-deleted", "", []string{}, []string{}, "anon", 0, 0},
 	}
 	if len(store.results) != len(wants) {
 		t.Fatalf("%d results, want %d", len(store.results), len(wants))
@@ -287,6 +293,9 @@ func TestRunEveryVerdict(t *testing.T) {
 	// The moderator's case never reached either side; every replayed case is a sandwich.
 	if a.nodeCalls["/api/v1/models/109"] != 0 || a.goCalls["/api/v1/models/109"] != 0 {
 		t.Error("a not_replayable case was sent")
+	}
+	if a.nodeCalls["/api/trpc/"+server.Procedure] != 0 || a.goCalls["/api/trpc/"+server.Procedure] != 0 {
+		t.Error("a node-deleted case was sent")
 	}
 	if a.nodeCalls["/api/v1/models/101"] != 2 || a.goCalls["/api/v1/models/101"] != 1 {
 		t.Errorf("sandwich: node %d go %d", a.nodeCalls["/api/v1/models/101"], a.goCalls["/api/v1/models/101"])
@@ -332,6 +341,7 @@ func withCredential(c Case, credential string) Case {
 }
 
 func TestRunStopsAtMaxCases(t *testing.T) {
+	liftNodeDeleted(t) // the corpus's REST cases are `[id]`'s (request_test.go)
 	soon := time.Now().Add(2 * 24 * time.Hour).UTC().Truncate(time.Second)
 	accounts, err := LoadAccounts(writeAccounts(t, map[string]string{RoleMature: fakeJWT(t, soon.Unix())}, ""), time.Now(), &bytes.Buffer{})
 	if err != nil {
@@ -403,6 +413,7 @@ func TestCallSeparatesCancelFromTimeout(t *testing.T) {
 // TestRunCancelledMidCase: a case in flight when the run is cancelled is infra_miss `canceled`, not a
 // Go timeout (the per-call timeout here is far longer than the test).
 func TestRunCancelledMidCase(t *testing.T) {
+	liftNodeDeleted(t) // the corpus's REST cases are `[id]`'s (request_test.go)
 	accounts, err := LoadAccounts(writeAccounts(t, nil, ""), time.Now(), &bytes.Buffer{})
 	if err != nil {
 		t.Fatal(err)

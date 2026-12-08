@@ -50,15 +50,48 @@ WORKDIR /app
 # Enable corepack for pnpm
 RUN corepack enable && corepack prepare pnpm@10.28.1 --activate
 
-# Install dependencies. Workspace manifests (root + pnpm-workspace.yaml + packages/*)
-# and the lockfile go first; the store cache mount lets pnpm reuse downloads even when
-# this layer is invalidated. `postinstall` runs db:generate, which needs the Prisma
-# schema (now in packages/civitai-db-schema) and the scripts. Copying all of packages/
-# also ensures --frozen-lockfile sees every workspace project.
+# Install dependencies. Only what `pnpm install` reads is copied before it, so source edits
+# under packages/ or scripts/ do not invalidate the install layer. The builder stage
+# (`COPY . .`) brings the full tree.
+#
+# The inputs:
+#   - the lockfile, pnpm-workspace.yaml and the root package.json (which carries the pnpm
+#     overrides and patchedDependencies);
+#   - patches/, which patchedDependencies points into;
+#   - one package.json per packages/* workspace project, so --frozen-lockfile sees each of
+#     them. They are listed one per line: a COPY cannot glob `packages/*/package.json` and
+#     keep the directory structure without the `--parents` flag, which needs a newer
+#     Dockerfile frontend than this file otherwise requires.
+#     src/__tests__/dockerfile-deps-install-layer.test.ts fails when a workspace package
+#     has no line here, or a line names a package that no longer exists;
+#   - what `postinstall` (`pnpm run db:generate`) reads: the full Prisma schema, the
+#     script that derives the slim schema from it, and the two local Prisma generators the
+#     schema names (`node ./scripts/...`).
+# apps/* are not copied: only Training Studio is installed, separately below.
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
-COPY packages ./packages
-COPY scripts ./scripts
 COPY patches ./patches
+COPY packages/civitai-app-assistant/package.json ./packages/civitai-app-assistant/package.json
+COPY packages/civitai-auth/package.json ./packages/civitai-auth/package.json
+COPY packages/civitai-axiom/package.json ./packages/civitai-axiom/package.json
+COPY packages/civitai-brand/package.json ./packages/civitai-brand/package.json
+COPY packages/civitai-buzz/package.json ./packages/civitai-buzz/package.json
+COPY packages/civitai-clickhouse/package.json ./packages/civitai-clickhouse/package.json
+COPY packages/civitai-db/package.json ./packages/civitai-db/package.json
+COPY packages/civitai-db-queries/package.json ./packages/civitai-db-queries/package.json
+COPY packages/civitai-db-schema/package.json ./packages/civitai-db-schema/package.json
+COPY packages/civitai-email/package.json ./packages/civitai-email/package.json
+COPY packages/civitai-flipt/package.json ./packages/civitai-flipt/package.json
+COPY packages/civitai-moderation/package.json ./packages/civitai-moderation/package.json
+COPY packages/civitai-mod-utils/package.json ./packages/civitai-mod-utils/package.json
+COPY packages/civitai-notifications/package.json ./packages/civitai-notifications/package.json
+COPY packages/civitai-post-planner/package.json ./packages/civitai-post-planner/package.json
+COPY packages/civitai-redis/package.json ./packages/civitai-redis/package.json
+COPY packages/civitai-shared/package.json ./packages/civitai-shared/package.json
+COPY packages/civitai-storage/package.json ./packages/civitai-storage/package.json
+COPY packages/civitai-telemetry/package.json ./packages/civitai-telemetry/package.json
+COPY packages/civitai-ui/package.json ./packages/civitai-ui/package.json
+COPY packages/civitai-db-schema/prisma/schema.full.prisma ./packages/civitai-db-schema/prisma/schema.full.prisma
+COPY scripts/generate-slim-schema.js scripts/prisma-enum-generator.mjs scripts/prisma-updated-at-generator.mjs ./scripts/
 
 # The store cache is per LIBC. pnpm keeps the post-install state of every package whose build
 # script ran (its side-effects cache) in the store, keyed by platform, arch, Node major and the
@@ -136,24 +169,6 @@ RUN --mount=type=cache,target=/app/.next/cache \
 # `[root-of-the-server]__*.js` are Turbopack's per-entry loader chunks for server dynamic imports.
 RUN node -e 'const fs=require("fs"),p=require("path");const t={js:[0,0],root:[0,0]};(function w(d){for(const e of fs.readdirSync(d,{withFileTypes:true})){const f=p.join(d,e.name);if(e.isDirectory())w(f);else if(e.name.endsWith(".js")){const n=fs.statSync(f).size;t.js[0]++;t.js[1]+=n;if(e.name.startsWith("[root-of-the-server]__")){t.root[0]++;t.root[1]+=n}}}})("/app/.next/server");console.log(`server-output: js_files=${t.js[0]} js_bytes=${t.js[1]} root_files=${t.root[0]} root_bytes=${t.root[1]}`)'
 
-# Bundle-size budget (report-only during the soak). Next 16 (Turbopack) emits
-# opaque hashed chunks and removed per-route build stats, so scripts/bundle-budget.mjs
-# parses .next/build-manifest.json to reconstruct per-page First Load JS (brotli)
-# + a shared-by-all-pages figure. Runs here because .next exists in this stage
-# and the build already happened — no duplicate build. `|| true` keeps it
-# report-only (numbers print to the build log); to GATE, add `--gate` to the
-# node invocation and replace `|| true; cat ...` with `; rc=$?; cat ...; exit $rc`
-# so a budget breach fails the image build.
-# The report is also written to /app/bundle-budget.txt and COPYied into the
-# runner image so the Tekton bundle-comment task can surface it on the PR
-# (kubectl exec ... cat) without a duplicate build.
-# `--json` additionally writes /app/bundle-budget.json (machine-readable per-route
-# First Load JS) — served at /api/internal/bundle-budget for the perf-trend
-# baseline job + the future PR bundle-regression gate.
-# Invoke node directly (not `pnpm run size`) so pnpm's lifecycle preamble
-# (`> model-share@… size /app`) stays out of the report/comment.
-RUN node scripts/bundle-budget.mjs --json > /app/bundle-budget.txt 2>&1 || true; cat /app/bundle-budget.txt
-
 # Duplicate server chunks -> one-line re-export stubs, in the SHIPPED tree only.
 #
 # Turbopack emits the same server chunk under many file names, and its Node runtime loads
@@ -166,6 +181,32 @@ RUN node scripts/bundle-budget.mjs --json > /app/bundle-budget.txt 2>&1 || true;
 # Touches only `.next/standalone/.next/server`. Exits 1 if a stub does not resolve to a real chunk, 2 if it
 # finds no chunks — both fail the build.
 RUN node scripts/dedupe-server-chunks.mjs /app/.next/standalone/.next/server
+
+##### BUNDLE BUDGET
+
+# Bundle-size budget (report-only during the soak). Next 16 (Turbopack) emits
+# opaque hashed chunks and removed per-route build stats, so scripts/bundle-budget.mjs
+# parses .next/build-manifest.json to reconstruct per-page First Load JS (brotli)
+# + a shared-by-all-pages figure. It reads the build output in .next, so it starts
+# from the builder — no duplicate build.
+#
+# Its own stage, not a RUN in the builder, so it is off the serial builder chain: the
+# runner stage below starts copying from the builder at once, and BuildKit runs this stage
+# alongside it. The runner COPYs the two report files from here as its LAST copies, so
+# only those wait for this stage.
+#
+# `|| true` keeps it report-only (numbers print to the build log); to GATE, add `--gate`
+# to the node invocation and replace `|| true; cat ...` with `; rc=$?; cat ...; exit $rc`
+# so a budget breach fails the image build.
+# The report is written to /app/bundle-budget.txt and COPYied into the runner image so
+# the PR bundle-comment step can read it from the image without a duplicate build.
+# `--json` additionally writes /app/bundle-budget.json (machine-readable per-route
+# First Load JS) — served at /api/internal/bundle-budget for the perf-trend
+# baseline job + the future PR bundle-regression gate.
+# Invoke node directly (not `pnpm run size`) so pnpm's lifecycle preamble
+# (`> model-share@… size /app`) stays out of the report/comment.
+FROM builder AS bundle-budget
+RUN node scripts/bundle-budget.mjs --json > /app/bundle-budget.txt 2>&1 || true; cat /app/bundle-budget.txt
 
 ##### RUNNER
 
@@ -187,12 +228,6 @@ RUN adduser --system --uid 1001 nextjs
 COPY --from=builder /app/next.config.mjs ./
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/package.json ./package.json
-# Bundle-budget report (report-only) — surfaced on the PR by the Tekton
-# bundle-comment task via `kubectl exec ... cat /app/bundle-budget.txt`.
-COPY --from=builder /app/bundle-budget.txt ./bundle-budget.txt
-# Machine-readable per-route First Load JS — served at /api/internal/bundle-budget
-# (main is read by the perf-trend baseline job + the future PR regression gate).
-COPY --from=builder /app/bundle-budget.json ./bundle-budget.json
 
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
@@ -203,11 +238,11 @@ COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 # `served-pages.cjs` is required by server.cjs at module scope, so the boot-graph gate below
 # fails the build if it is missing here.
 COPY --from=builder --chown=nextjs:nodejs /app/scripts/trpc-server/server.cjs /app/scripts/trpc-server/next-compat.cjs /app/scripts/trpc-server/served-pages.cjs ./trpc-server/
-# The image feed benchmark (scripts/feed-bench/README.md): its standalone Node arm
-# (`node -- feed-bench/server.cjs`, which requires ../trpc-server/next-compat.cjs) and its replay
-# harness (`node feed-bench/bench.cjs`). Nothing runs them unless a deployment names the command;
-# deliberately NOT in the boot-graph gate below: a broken benchmark script must not block a release.
-COPY --from=builder --chown=nextjs:nodejs /app/scripts/feed-bench/server.cjs /app/scripts/feed-bench/bench.cjs /app/scripts/feed-bench/lib.cjs ./feed-bench/
+# The image feed benchmark's replay harness (`node feed-bench/bench.cjs`, scripts/feed-bench/README.md).
+# Its standalone Node arm is gone with Node's image.getImagesAsPostsInfinite. Nothing runs it unless a
+# deployment names the command; deliberately NOT in the boot-graph gate below: a broken benchmark
+# script must not block a release.
+COPY --from=builder --chown=nextjs:nodejs /app/scripts/feed-bench/bench.cjs /app/scripts/feed-bench/lib.cjs ./feed-bench/
 # NOTE: server source maps are intentionally NOT copied into the runtime image.
 # They are published as the separate `maps` target above (fetched on-demand by
 # the cpuprofile resolver), keeping the prod pod lean (~761 MB smaller).
@@ -239,6 +274,26 @@ COPY --from=builder --chown=nextjs:nodejs /app/scripts/feed-bench/server.cjs /ap
 # loaded through server.cjs's own require of it.
 COPY --from=builder /app/scripts/ci/assert-standalone-boot-graph.mjs /tmp/assert-standalone-boot-graph.mjs
 RUN node /tmp/assert-standalone-boot-graph.mjs /app server.js trpc-server/server.cjs trpc-server/next-compat.cjs && rm -f /tmp/assert-standalone-boot-graph.mjs
+
+# Build-consistency gate: the server (`.next/standalone`) and the client assets (`.next/static`)
+# above are two separate COPY layers, each cached on its own. If one is reused from an earlier
+# `next build` of the same commit while the other comes from this one, the server names a build id
+# whose `/_next/static/<id>/_buildManifest.js` the image does not have: browsers get 404s for the
+# client manifests while every page still answers 200. This fails the image build instead. It
+# checks `.next/static/$(cat .next/BUILD_ID)/_buildManifest.js` and every static file the shipped
+# `.next/build-manifest.json` names. Runs here, against what ships, for the same reason as the
+# gate above. Exits 2 when it cannot observe its input.
+COPY --from=builder /app/scripts/ci/assert-next-static-matches-build.mjs /tmp/assert-next-static-matches-build.mjs
+RUN node /tmp/assert-next-static-matches-build.mjs /app && rm -f /tmp/assert-next-static-matches-build.mjs
+
+# From the bundle-budget stage, and last on purpose: every step above runs while that stage
+# is still computing the report; only these two wait for it.
+# Bundle-budget report (report-only) — surfaced on the PR by the bundle-comment step,
+# which reads /app/bundle-budget.txt from the image.
+COPY --from=bundle-budget /app/bundle-budget.txt ./bundle-budget.txt
+# Machine-readable per-route First Load JS — served at /api/internal/bundle-budget
+# (main is read by the perf-trend baseline job + the future PR regression gate).
+COPY --from=bundle-budget /app/bundle-budget.json ./bundle-budget.json
 
 USER nextjs
 EXPOSE 3000

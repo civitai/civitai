@@ -9,10 +9,11 @@ import { guard } from '$lib/server/auth';
 import { accessFor } from '$lib/server/access';
 import { logToAxiom } from '$lib/server/axiom';
 import { closedPageHtml } from '$lib/server/closed-page';
+import { csamReportListingReady } from '$lib/server/csam-report-listing-ready';
 import { db } from '$lib/server/db';
 import { JOB_PATHS } from '$lib/server/jobs-auth';
 import { metrics } from '$lib/server/metrics';
-import { readiness } from '$lib/server/readiness';
+import { CSAM_REPORT_LISTING_GATE, readiness } from '$lib/server/readiness';
 import { getCacheRedis, getSysRedis } from '$lib/server/redis';
 import { getStanding } from '$lib/server/standing';
 import { isWelcomeRequest, safeNext, showsNotFound, signedOutLocation } from '$lib/welcome';
@@ -47,6 +48,8 @@ export const init: ServerInit = () => {
       });
     }
   }
+  // The image gate reads CsamReport listings through "CsamReportListedImage": no traffic until it is in step.
+  readiness.provide(CSAM_REPORT_LISTING_GATE, () => csamReportListingReady(db));
   void readiness.check();
 };
 
@@ -116,7 +119,7 @@ export const handle: Handle = async ({ event, resolve }) => {
   }
 
   event.locals.user = result.user;
-  event.locals.sessionSlot = result.slot;
+  event.locals.sessionToken = result.sessionToken;
   return withSetCookies(await resolve(event), result.setCookies);
 };
 

@@ -116,7 +116,7 @@ export default function CosmeticShopMain() {
     document.getElementById(window.location.hash.slice(1))?.scrollIntoView();
   }, [sectionsReady]);
 
-  const { updateLastViewed, isFetched } = useShopLastViewed();
+  const { updateLastViewed, isFetched } = useShopLastViewed({ startsVisit: true });
 
   useEffect(() => {
     setFilters((prev) => ({ ...query, search: prev.search }));

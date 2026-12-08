@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Kysely } from 'kysely';
 import { sql } from 'kysely';
+import { TRPCError } from '@trpc/server';
 import superjson from 'superjson';
 import * as z from 'zod';
 import type { DB } from '@civitai/db-schema/kysely';
@@ -36,17 +37,20 @@ import { getBaseUrl } from '~/server/utils/url-helpers';
  */
 
 const PIPE_PREFIX = 'urn:data.civitai.com:recipe-runs/pipes/';
-/** Requested runs submitted per tick. */
 const PICKUP_LIMIT = 10;
-/** New runs requested per pipe per tick. */
 const REQUEST_LIMIT = 10;
 // shortcut: the request side matches the newest reports against the newest runs of the pipe; a report
 // older than REPORT_SCAN is never requested. Fits V0 volume; a cursor kept between ticks replaces it
 // when a pipe gets more reports between ticks than REPORT_SCAN.
 const REPORT_SCAN = 200;
 const RUN_SCAN = 1000;
-/** In-flight runs checked per pipe and status per tick, newest first. */
 const RECONCILE_SCAN = 50;
+/**
+ * How long a `submitting` run may have no attempt before it is failed. Must stay longer than the
+ * loop's job lock (`lockExpiration` in src/server/jobs/recipe-runner-ledger.ts), so the tick that
+ * claimed it is over and a submit it had in flight has reached the ledger.
+ */
+export const STUCK_SUBMITTING_MS = 30 * 60_000;
 const HTTP_TIMEOUT_MS = 30_000;
 
 type Pipe = {
@@ -73,7 +77,7 @@ export type SubmitResult =
   | { kind: 'attempt'; state: RunnerAttemptOutcome; workflowId: string | null }
   /** Refused before any attempt existed (a 4xx answer). */
   | { kind: 'refused'; status: number }
-  /** No answer, or a 5xx: the submit may have reached the orchestrator. */
+  /** No answer, a 5xx, or a 2xx with no usable ledger state: the submit may have reached it. */
   | { kind: 'ambiguous' };
 
 export interface RecipeRunnerLoopDeps {
@@ -91,10 +95,11 @@ export interface RecipeRunnerLoopDeps {
   submit(blockToken: string, workflow: RecipeWorkflow, runId: string): Promise<SubmitResult>;
   /** Ties the attempt of ledger run `runId` to the recipe-run it mirrors. */
   linkAttempt(runId: string, runUrn: string): Promise<void>;
-  /** The latest attempt of ledger run `runId`, if it is final. */
-  finalAttempt(
+  /** The latest attempt of ledger run `runId`, in any state, or null when it has none. */
+  latestAttempt(
     runId: string
   ): Promise<{ attemptId: string; state: RunnerAttemptState; workflowId: string | null } | null>;
+  now?: () => number;
   mirrorFinal(
     attemptId: string,
     state: RunnerAttemptState,
@@ -177,8 +182,9 @@ export async function runRecipeRunnerLoop(deps: RecipeRunnerLoopDeps) {
   }
   counts.pipes = pipes.size;
 
+  const reports = tickReports(deps);
   for (const { pipe, userId } of pipes.values())
-    counts.requested += await requestRuns(deps, pipe, userId);
+    counts.requested += await requestRuns(deps, reports, pipe, userId);
   await reconcileInFlight(deps, pipes);
 
   let left = PICKUP_LIMIT;
@@ -199,9 +205,7 @@ export async function runRecipeRunnerLoop(deps: RecipeRunnerLoopDeps) {
         counts.skipped++;
         continue;
       }
-      // Only a submit call spends the tick's budget: a pipe whose runs never reach it (its mint
-      // refuses, no token) cannot starve the pipes after it, and an orchestrator that answers every
-      // submit ambiguously still gets no more than the budget per tick.
+      // Only a submit spends the tick's budget, so a pipe whose mint refuses cannot starve the rest.
       const outcome = await submitRun(deps, pipe, runUrn, run);
       if (outcome !== 'none') left--;
       if (outcome === 'attempt') counts.submitted++;
@@ -211,26 +215,48 @@ export async function runRecipeRunnerLoop(deps: RecipeRunnerLoopDeps) {
   return counts;
 }
 
-async function requestRuns(deps: RecipeRunnerLoopDeps, pipe: Pipe, userId: number) {
+/** The newest reports and their bodies, read once per tick and shared by every pipe. */
+function tickReports(deps: RecipeRunnerLoopDeps) {
+  let list: ReturnType<RecipeRunsReader['listIndex']> | null = null;
+  const bodies = new Map<string, Record<string, unknown>>();
+  return {
+    list: () => (list ??= deps.reader.listIndex('reports', { dir: 'desc', cap: REPORT_SCAN })),
+    async bodies(urns: string[]) {
+      const unread = urns.filter((u) => !bodies.has(u));
+      if (unread.length) {
+        const read = await deps.reader.getRecords(RECIPE_RUNS_SCHEMAS.report, unread);
+        for (const [urn, body] of read.records) bodies.set(urn, body);
+      }
+      return bodies;
+    },
+  };
+}
+
+async function requestRuns(
+  deps: RecipeRunnerLoopDeps,
+  reports: ReturnType<typeof tickReports>,
+  pipe: Pipe,
+  userId: number
+) {
   const runs = await deps.reader.listIndex('runs', {
     filter: { pipe: pipe.urn },
     dir: 'desc',
     cap: RUN_SCAN,
   });
-  const runBodies = await deps.reader.getRecords(RECIPE_RUNS_SCHEMAS.run, runs.urns);
   // A report whose run was missed only costs a resend (run-request answers `unchanged`), but a failed
   // read would resend for every report: request nothing this tick. A full window is read as is.
   if (!runs.complete && runs.urns.length < RUN_SCAN) return 0;
-  if (!runBodies.complete) return 0;
+  const runBodies = await deps.reader.getRecords(RECIPE_RUNS_SCHEMAS.run, runs.urns);
+  // A pending run body may be the run of any report, so with one pending no report is known runless.
+  if (!runBodies.complete || runBodies.pending.size > 0) return 0;
   const hasRun = new Set([...runBodies.records.values()].map((r) => String(r.report)));
 
-  const reports = await deps.reader.listIndex('reports', { dir: 'desc', cap: REPORT_SCAN });
-  const noRun = reports.urns.filter((u) => !hasRun.has(u));
+  const noRun = (await reports.list()).urns.filter((u) => !hasRun.has(u));
   if (!noRun.length) return 0;
   // The reason is read before the limit, so reports another pipe serves never crowd this one out.
-  const bodies = await deps.reader.getRecords(RECIPE_RUNS_SCHEMAS.report, noRun);
+  const bodies = await reports.bodies(noRun);
   const fresh = noRun
-    .filter((u) => bodies.records.get(u)?.reason === pipe.reportType)
+    .filter((u) => bodies.get(u)?.reason === pipe.reportType)
     .slice(0, REQUEST_LIMIT);
 
   let requested = 0;
@@ -275,7 +301,8 @@ async function submitRun(
   // Only the recipe the pipe pins. A run requested under another one (the pipe was re-pinned) will
   // never be submitted, so it is closed rather than left to hold its place at the head of the queue.
   if (recipe?.urn !== pipe.recipe.urn || recipe?.digest !== pipe.recipe.digest) {
-    // The tick's pipe read may predate a re-pin: close only against a fresh, complete read.
+    // The tick's pipe read may predate a re-pin: close only against a fresh, complete read that has
+    // the pipe (one pending its key is not in `records`), else leave it for the next tick.
     const read = await deps.reader.getRecords(RECIPE_RUNS_SCHEMAS.pipe, [pipe.urn]);
     const now = read.complete
       ? readPipe(pipe.slug, pipe.authorizationId, read.records.get(pipe.urn))
@@ -376,11 +403,9 @@ async function link(deps: RecipeRunnerLoopDeps, runId: string, runUrn: string) {
 }
 
 /**
- * Runs still in flight on the platform, newest first. Links each one's attempt (a submit that was
- * ambiguous, a link that failed, a tick that died), then mirrors an attempt that is already final:
- * the reconciler mirrors once, and finds nothing to mirror when it settles an attempt before its
- * link, or loses the mirror to a failed call. The ledger run id is the mint's own derivation, so it
- * needs no answer from the mint. Idempotent; a run leaves the scan once its final state is mirrored.
+ * Per served pipe, reads its `submitting`, `unknown` and `submitted` runs (newest `RECONCILE_SCAN`
+ * of each): links each to its ledger attempt, mirrors a final attempt onto the run, and recovers a
+ * run stuck in `submitting`. The reconciler mirrors only once, so this retries any mirror it missed.
  */
 async function reconcileInFlight(
   deps: RecipeRunnerLoopDeps,
@@ -398,15 +423,22 @@ async function reconcileInFlight(
       const runs = await deps.reader.getRecords(RECIPE_RUNS_SCHEMAS.run, listed.urns);
       for (const [runUrn, run] of runs.records) {
         if (run.status !== status || String(run.pipe) !== pipe.urn) continue;
-        await reconcileRun(deps, pipe, runUrn);
+        await reconcileRun(deps, pipe, runUrn, run);
       }
     }
 }
 
-async function reconcileRun(deps: RecipeRunnerLoopDeps, pipe: Pipe, runUrn: string) {
+const ATTEMPT_UNREAD: unique symbol = Symbol('unread');
+
+async function reconcileRun(
+  deps: RecipeRunnerLoopDeps,
+  pipe: Pipe,
+  runUrn: string,
+  run: Record<string, unknown>
+) {
   const runId = standingRunId(pipe.authorizationId, runKeyFor(runUrn));
   await link(deps, runId, runUrn);
-  const final = await deps.finalAttempt(runId).catch((error) => {
+  const attempt = await deps.latestAttempt(runId).catch((error): typeof ATTEMPT_UNREAD => {
     logToAxiom({
       name: 'recipe-runner-loop',
       type: 'error',
@@ -414,9 +446,50 @@ async function reconcileRun(deps: RecipeRunnerLoopDeps, pipe: Pipe, runUrn: stri
       payload: { run: runUrn, runId },
       error: safeError(error),
     });
-    return null;
+    return ATTEMPT_UNREAD;
   });
-  if (final) await deps.mirrorFinal(final.attemptId, final.state, final.workflowId);
+  if (attempt === ATTEMPT_UNREAD) return;
+  if (attempt && FINAL_STATES.has(attempt.state)) {
+    await deps.mirrorFinal(attempt.attemptId, attempt.state, attempt.workflowId);
+    return;
+  }
+  if (run.status === 'submitting') await recoverSubmitting(deps, runUrn, run, attempt);
+}
+
+/**
+ * A run claimed `submitting` whose mirror after submit never landed: the tick died between the claim
+ * and the submit, or its mirror call failed. The platform cannot move it back to requested, so it
+ * takes the state of its attempt, or `failed` once no attempt has come of the claim.
+ */
+async function recoverSubmitting(
+  deps: RecipeRunnerLoopDeps,
+  runUrn: string,
+  run: Record<string, unknown>,
+  attempt: { state: RunnerAttemptState; workflowId: string | null } | null
+) {
+  let input: Extract<RecipeRunsCall, { fn: 'run-update' }>['input'];
+  if (attempt?.state === 'submitted' && attempt.workflowId)
+    input = { run: runUrn, status: 'submitted', workflowId: attempt.workflowId };
+  else if (attempt)
+    // Reserved, mid-submit or ambiguous: held as `unknown` until the ledger settles it.
+    input = { run: runUrn, status: 'unknown' };
+  else {
+    // The platform's time of the claim, the run's last write.
+    const claimedAt = Date.parse(String(run.updatedAt ?? ''));
+    if (Number.isNaN(claimedAt)) {
+      log('warning', 'submitting run has no claim time', { run: runUrn });
+      return;
+    }
+    if ((deps.now ?? Date.now)() - claimedAt < STUCK_SUBMITTING_MS) return;
+    input = { run: runUrn, status: 'failed', error: 'submit_not_reached' };
+  }
+  const moved = await deps.call({ fn: 'run-update', input });
+  log(ok(moved) ? 'warning' : 'error', 'stuck submitting run moved', {
+    run: runUrn,
+    status: input.status,
+    kind: moved.kind,
+    code: codeOf(moved),
+  });
 }
 
 export type RecipeVerdict = {
@@ -453,7 +526,10 @@ export function verdictFromOutput(output: unknown): RecipeVerdict | null {
 
 export const isRecipeRunnerLoopOn = () => isFlipt(FLIPT_FEATURE_FLAGS.RECIPE_RUNNER_LOOP);
 
-/** Its own query, so a reconciler running before the column's migration only fails this mirror. */
+/**
+ * The attempt's recipe-run link and charge. `listRunnerAttempts` also selects `pd_run_urn`, so
+ * settle and refund need the column too (applied on dev and prod 12/02/2026).
+ */
 export async function readAttemptLink(
   attemptId: string,
   db?: Kysely<DB>
@@ -465,18 +541,34 @@ export async function readAttemptLink(
   return rows[0] ?? null;
 }
 
-/** Whether the run's pipe is still listed, enabled and in shadow. An incomplete read is a no. */
-async function liveStillShadow(runUrn: string): Promise<boolean> {
+/** `unread` when the run or its pipe could not be read this time: ask again next tick. */
+export type ShadowCheck = 'shadow' | 'not_shadow' | 'unread';
+
+async function liveStillShadow(runUrn: string): Promise<ShadowCheck> {
   const reader = recipeRunsReader();
-  if (!reader) return false;
-  const run = await reader.getRecords(RECIPE_RUNS_SCHEMAS.run, [runUrn]);
-  const pipeUrn = String(run.records.get(runUrn)?.pipe ?? '');
+  return reader ? stillShadow(runUrn, reader, pipeAuthorizationsFromEnv()) : 'unread';
+}
+
+/**
+ * Whether the run's pipe is still listed, enabled and in shadow. `not_shadow` only on what was read:
+ * the pipe is not in the authorization map, or its record says live or disabled. A run or pipe the
+ * read did not return (incomplete, pending its key, or left out) is `unread`, never a no.
+ */
+export async function stillShadow(
+  runUrn: string,
+  reader: RecipeRunsReader,
+  pipeAuthorizations: Record<string, string>
+): Promise<ShadowCheck> {
+  const run = (await reader.getRecords(RECIPE_RUNS_SCHEMAS.run, [runUrn])).records.get(runUrn);
+  if (!run) return 'unread';
+  const pipeUrn = String(run.pipe ?? '');
   const slug = pipeUrn.startsWith(PIPE_PREFIX) ? pipeUrn.slice(PIPE_PREFIX.length) : '';
-  const authorizationId = pipeAuthorizationsFromEnv()[slug];
-  if (!authorizationId) return false;
+  const authorizationId = pipeAuthorizations[slug];
+  if (!authorizationId) return 'not_shadow';
   const read = await reader.getRecords(RECIPE_RUNS_SCHEMAS.pipe, [pipeUrn]);
   const pipe = readPipe(slug, authorizationId, read.records.get(pipeUrn));
-  return !!pipe && pipe.enabled && pipe.mode === 'shadow';
+  if (!pipe) return 'unread';
+  return pipe.enabled && pipe.mode === 'shadow' ? 'shadow' : 'not_shadow';
 }
 
 const pipeAuthorizationsSchema = z.record(
@@ -515,7 +607,10 @@ const verdictOutput = (workflow: Workflow) =>
 /**
  * Called by the reconciler once an attempt is final: mirrors its state, cost and duration to the
  * recipe-run it serves, then posts the verdict a settled run's output states. An attempt with no
- * recipe-run (made before the loop, or linked by a tick that died) is skipped. Never throws.
+ * recipe-run (made before the loop, or linked by a tick that died) is skipped. A settled attempt whose
+ * pipe cannot be read writes nothing, so the run stays in flight and the loop's next tick retries it:
+ * once the run is mirrored final it leaves that scan, and a verdict not posted then is lost. Never
+ * throws.
  */
 export async function mirrorFinalAttempt(
   attemptId: string,
@@ -525,7 +620,7 @@ export async function mirrorFinalAttempt(
     readAttempt?: typeof readAttemptLink;
     call?: typeof callRecipeRuns;
     on?: () => Promise<boolean>;
-    stillShadow?: (runUrn: string) => Promise<boolean>;
+    stillShadow?: (runUrn: string) => Promise<ShadowCheck>;
   } = {}
 ) {
   const call = deps.call ?? callRecipeRuns;
@@ -536,6 +631,12 @@ export async function mirrorFinalAttempt(
     const runUrn = attempt?.urn;
     if (!runUrn) {
       log('info', 'final attempt not mirrored: no recipe-run', { attemptId });
+      return;
+    }
+    // The pipe may have gone live or been disabled since the run was submitted.
+    const shadow = state === 'settled' ? await (deps.stillShadow ?? liveStillShadow)(runUrn) : null;
+    if (shadow === 'unread') {
+      log('warning', 'final attempt left for the next tick: pipe not read', { run: runUrn });
       return;
     }
     const started = workflow.startedAt ? Date.parse(workflow.startedAt) : NaN;
@@ -561,8 +662,7 @@ export async function mirrorFinalAttempt(
       return;
     }
     if (state !== 'settled') return;
-    // The pipe may have gone live or been disabled since the run was submitted.
-    if (!(await (deps.stillShadow ?? liveStillShadow)(runUrn))) {
+    if (shadow !== 'shadow') {
       log('warning', 'verdict not posted: pipe no longer served in shadow', { run: runUrn });
       return;
     }
@@ -585,8 +685,6 @@ export async function mirrorFinalAttempt(
     });
   }
 }
-
-// ---- live dependencies ----
 
 /**
  * How a recipe version becomes a workflow is not decided yet (a fixed template, or a workflow on
@@ -695,50 +793,141 @@ async function authorizationUser(db: Kysely<DB>, authorizationId: string) {
 
 const FINAL_STATES = new Set<string>(['settled', 'failed', 'refunded']);
 
-export async function finalAttempt(db: Kysely<DB>, runId: string) {
-  const { rows } = await sql<{ attemptId: string; state: string; workflowId: string | null }>`
+export async function latestAttempt(db: Kysely<DB>, runId: string) {
+  const { rows } = await sql<{
+    attemptId: string;
+    state: RunnerAttemptState;
+    workflowId: string | null;
+  }>`
     SELECT attempt_id AS "attemptId", state, workflow_id AS "workflowId"
     FROM runner_run_attempts WHERE run_id = ${runId}
     ORDER BY attempt_no DESC LIMIT 1`.execute(db);
-  const row = rows[0];
-  return row && FINAL_STATES.has(row.state)
-    ? { ...row, state: row.state as RunnerAttemptState }
-    : null;
+  return rows[0] ?? null;
 }
 
-async function fetchWorkflow(workflowId: string): Promise<Workflow> {
+/** Reads a workflow from the orchestrator: null when it no longer exists, throws on any other error. */
+export async function readWorkflowOrNull(workflowId: string): Promise<Workflow | null> {
   const { getWorkflow } = await import('~/server/services/orchestrator/workflows');
   const { internalOrchestratorClient } = await import('~/server/services/orchestrator/client');
-  return getWorkflow({ client: internalOrchestratorClient, path: { workflowId } });
+  try {
+    return await getWorkflow({ client: internalOrchestratorClient, path: { workflowId } });
+  } catch (error) {
+    if (error instanceof TRPCError && error.code === 'NOT_FOUND') return null;
+    throw error;
+  }
+}
+
+const WORKFLOW_UNREAD: unique symbol = Symbol('workflow unread');
+
+/** A second NOT_FOUND must be at least this far on: one `recipe-runner-loop` tick after the first. */
+export const GONE_CONFIRM_MS = 2 * 60_000;
+/** Short, so a marker a failed clear left behind cannot confirm a NOT_FOUND long after. */
+const GONE_MARKER_TTL_S = 30 * 60;
+
+/**
+ * When the attempt's workflow was first read as NOT_FOUND: sets it to `now` if unset (`SET NX`), and
+ * answers the stored time. Null when Redis cannot answer, so nothing is mirrored on its word.
+ */
+export async function noteWorkflowGone(attemptId: string, now: number): Promise<number | null> {
+  try {
+    const { redis, REDIS_KEYS } = await import('~/server/redis/client');
+    const key = `${REDIS_KEYS.BLOCKS.RECIPE_RUNNER_WORKFLOW_GONE}:${attemptId}` as const;
+    const set = await redis.set(key, String(now), { NX: true, EX: GONE_MARKER_TTL_S });
+    if (set === 'OK') return now;
+    const stored = Number(await redis.get(key));
+    return Number.isFinite(stored) && stored > 0 ? stored : null;
+  } catch (error) {
+    logToAxiom({
+      name: 'recipe-runner-loop',
+      type: 'warning',
+      message: 'workflow-gone marker not read',
+      payload: { attemptId },
+      error: safeError(error),
+    });
+    return null;
+  }
+}
+
+/** Clears the attempt's NOT_FOUND marker once its workflow is read again, so a later miss starts over. */
+export async function clearWorkflowGone(attemptId: string): Promise<void> {
+  try {
+    const { redis, REDIS_KEYS } = await import('~/server/redis/client');
+    await redis.del(`${REDIS_KEYS.BLOCKS.RECIPE_RUNNER_WORKFLOW_GONE}:${attemptId}` as const);
+  } catch (error) {
+    // A marker left behind can confirm a later NOT_FOUND until its TTL lapses.
+    logToAxiom({
+      name: 'recipe-runner-loop',
+      type: 'warning',
+      message: 'workflow-gone marker not cleared',
+      payload: { attemptId },
+      error: safeError(error),
+    });
+  }
 }
 
 /**
  * Mirrors a final attempt from the ledger, re-reading its workflow for the output and timings. A
- * settled attempt whose workflow cannot be read is left for the next tick: mirroring it without the
+ * settled attempt whose workflow read fails is left for the next tick: mirroring it without the
  * output would post the final state with no verdict, and the run would then leave the scan for good.
+ * For a settled attempt, a workflow the orchestrator no longer has is mirrored without its output,
+ * since no retry can bring the verdict back, but only once a later tick, at least `GONE_CONFIRM_MS`
+ * on, reads NOT_FOUND again: the first NOT_FOUND only records when it was seen (`noteGone`). Other
+ * final states mirror at once.
  */
 export async function mirrorFinalFromLedger(
   attemptId: string,
   state: RunnerAttemptState,
   workflowId: string | null,
   deps: {
-    fetchWorkflow?: (workflowId: string) => Promise<Workflow>;
+    fetchWorkflow?: (workflowId: string) => Promise<Workflow | null>;
     mirror?: Parameters<typeof mirrorFinalAttempt>[3];
+    noteGone?: (attemptId: string, now: number) => Promise<number | null>;
+    clearGone?: (attemptId: string) => Promise<void>;
+    now?: () => number;
   } = {}
 ) {
   let workflow: Workflow | null = null;
   if (workflowId) {
-    workflow = await (deps.fetchWorkflow ?? fetchWorkflow)(workflowId).catch((error) => {
+    const read = await (deps.fetchWorkflow ?? readWorkflowOrNull)(workflowId).catch(
+      (error): typeof WORKFLOW_UNREAD => {
+        logToAxiom({
+          name: 'recipe-runner-loop',
+          type: 'warning',
+          message: 'workflow not read for the final mirror',
+          payload: { attemptId, workflowId },
+          error: safeError(error),
+        });
+        return WORKFLOW_UNREAD;
+      }
+    );
+    if (read === WORKFLOW_UNREAD && state === 'settled') return;
+    if (read === null) {
+      if (state === 'settled') {
+        // Only a settled attempt has a verdict to lose. No marker (Redis down) or a fresh one:
+        // leave it for a later tick.
+        const now = (deps.now ?? Date.now)();
+        const firstSeen = await (deps.noteGone ?? noteWorkflowGone)(attemptId, now);
+        if (firstSeen === null || now - firstSeen < GONE_CONFIRM_MS) return;
+      }
       logToAxiom({
         name: 'recipe-runner-loop',
         type: 'warning',
-        message: 'workflow not read for the final mirror',
-        payload: { attemptId, workflowId },
-        error: safeError(error),
+        message: 'workflow gone; final mirror has no output',
+        payload: { attemptId, workflowId, state },
       });
-      return null;
-    });
-    if (!workflow && state === 'settled') return;
+    }
+    if (read !== null && read !== WORKFLOW_UNREAD && state === 'settled') {
+      void (deps.clearGone ?? clearWorkflowGone)(attemptId).catch((error) =>
+        logToAxiom({
+          name: 'recipe-runner-loop',
+          type: 'warning',
+          message: 'workflow-gone marker not cleared',
+          payload: { attemptId },
+          error: safeError(error),
+        })
+      );
+    }
+    workflow = read === WORKFLOW_UNREAD ? null : read;
   }
   await mirrorFinalAttempt(
     attemptId,
@@ -754,21 +943,39 @@ export async function linkAttempt(db: Kysely<DB>, runId: string, runUrn: string)
     WHERE run_id = ${runId} AND pd_run_urn IS NULL`.execute(db);
 }
 
+let loggedConfig = false;
+
+/**
+ * Once per process, which of the loop's settings are present: presence and a count, never a value.
+ * Logged set or unset alike, so a config change shows as a changed line, not as a warning going quiet.
+ */
+function logConfigOnce(pipeAuthorizations: Record<string, string>) {
+  if (loggedConfig) return;
+  loggedConfig = true;
+  log('info', 'recipe runner configured', {
+    index: env.RECIPE_RUNS_INDEX_URL ? 'set' : 'unset',
+    registry: env.RECIPE_RUNS_REGISTRY_URL ? 'set' : 'unset',
+    allowList: Object.keys(pipeAuthorizations).length,
+  });
+}
+
 /** The live loop's dependencies, or null when reads are not configured. */
 export function liveRecipeRunnerLoopDeps(db: Kysely<DB>): RecipeRunnerLoopDeps | null {
+  const pipeAuthorizations = pipeAuthorizationsFromEnv();
+  logConfigOnce(pipeAuthorizations);
   const reader = recipeRunsReader();
   if (!reader) return null;
   return {
     reader,
     call: callRecipeRuns,
-    pipeAuthorizations: pipeAuthorizationsFromEnv(),
+    pipeAuthorizations,
     authorizationUser: (id) => authorizationUser(db, id),
     resolveRecipeWorkflow,
     runnerAccessToken,
     mint,
     submit,
     linkAttempt: (runId, runUrn) => linkAttempt(db, runId, runUrn),
-    finalAttempt: (runId) => finalAttempt(db, runId),
+    latestAttempt: (runId) => latestAttempt(db, runId),
     mirrorFinal: mirrorFinalFromLedger,
   };
 }

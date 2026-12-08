@@ -18,6 +18,7 @@ import {
   SERVICE_FINAL_VIDEO_IN_ZIP,
 } from '~/shared/constants/creator-services.constants';
 import type { getS3Client } from '~/utils/s3-utils';
+import { id3TagLength } from '~/shared/utils/mp3-magic-bytes';
 
 /**
  * Reads a zip Final without ever holding more than one entry: the central directory is read with
@@ -208,19 +209,6 @@ const PDF_HEADER = Buffer.from('%PDF-');
 export const PDF_HEADER_WINDOW = 1024;
 export const holdsPdfHeader = (bytes: Buffer) =>
   bytes.subarray(0, PDF_HEADER_WINDOW).includes(PDF_HEADER);
-
-/**
- * The length of the ID3v2 tag `head` opens with (header, body and footer), or 0 if it opens with
- * none. A player skips the tag and plays whatever follows it, whatever that is.
- */
-export function id3TagLength(head: Buffer) {
-  if (head.length < 10 || head.subarray(0, 3).toString('latin1') !== 'ID3') return 0;
-  if (head[3] === 0xff || head[4] === 0xff) return 0;
-  const size = head.subarray(6, 10);
-  if (size.some((byte) => byte >= 0x80)) return 0;
-  const body = (size[0] << 21) | (size[1] << 14) | (size[2] << 7) | size[3];
-  return 10 + body + (head[5] & 0x10 ? 10 : 0);
-}
 
 /**
  * Collects a stream's first `SNIFF_BYTES` past its leading ID3v2 tags, as a player would read it,

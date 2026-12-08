@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { CollectionUploadSettingsWrapper } from '~/components/Collections/components/CollectionUploadSettingsWrapper';
+import { PostEditAboveCapNotice } from '~/components/Post/EditV2/PostEditAboveCapNotice';
 import { PostEditForm } from '~/components/Post/EditV2/PostEditForm';
 import { usePostEditStore, usePostPreviewContext } from '~/components/Post/EditV2/PostEditProvider';
 import { PostEditSidebar } from '~/components/Post/EditV2/PostEditSidebar';
@@ -40,6 +41,7 @@ export function PostEdit() {
           >
             <StorylineEditorHeader post={post} />
             <PostEditForm />
+            <PostEditAboveCapNotice post={post} />
             {!isReordering ? (
               <>
                 <PostImageDropzone />

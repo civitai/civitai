@@ -104,9 +104,11 @@ const search = (
     genres,
     correctedQuery,
     track,
+    asModerator = true,
   }: {
     browsingLevel?: number;
     user?: SessionUser;
+    asModerator?: boolean;
     cap?: number;
     genres?: string[];
     correctedQuery?: string;
@@ -114,6 +116,7 @@ const search = (
   } = {}
 ) =>
   searchSemanticComics({
+    asModerator,
     input: { query: 'space pirates', browsingLevel, genres, limit: 10 },
     user,
     browsingLevelCap: cap,
@@ -208,6 +211,16 @@ describe('semantic comic search', () => {
     const viewer = { id: 500, isModerator: false } as SessionUser;
     expect(ids(await search([11, 10], { browsingLevel: PG | R, user: viewer }))).toEqual([10]);
     expect(sent[0].gate).toEqual({ kind: 'level', nsfwLevels: [PG] });
+  });
+
+  it('holds a moderator without the moderator view (a scoped key) to the safe levels', async () => {
+    h.rows.set(10, comic(10));
+    h.rows.set(11, comic(11, { level: R }));
+    expect(ids(await search([11, 10], { browsingLevel: PG | R, user: MOD }))).toEqual([11, 10]);
+    expect(
+      ids(await search([11, 10], { browsingLevel: PG | R, user: MOD, asModerator: false }))
+    ).toEqual([10]);
+    expect(sent[1].gate).toEqual({ kind: 'level', nsfwLevels: [PG] });
   });
 
   it('searches a signed-in non-moderator at their own level once the switch is disabled', async () => {
@@ -343,6 +356,7 @@ describeSemanticAuditContract({
   run: ({ source, user, cursor }) => {
     for (const id of [10, 12]) h.rows.set(id, comic(id));
     return searchSemanticComics({
+      asModerator: true,
       input: { query: 'space pirates', browsingLevel: PG, limit: 10, cursor },
       user,
       browsingLevelCap: undefined,

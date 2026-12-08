@@ -17,6 +17,7 @@ import { describeSemanticAuditContract } from './semantic-audit.harness';
 
 type FeedCall = {
   input: Record<string, unknown>;
+  user?: SessionUser;
   onlyModelIds?: number[];
   imagesPerModel?: number;
 };
@@ -125,11 +126,15 @@ const run = (
   correctedQuery?: string
 ) =>
   searchSemanticModels({
+    asModerator: true,
     input: input(over),
     user,
     queryOptions: OPTIONS,
     candidateSource: ranking(ids, correctedQuery),
   });
+
+// Only a page that found a hash carries the key; a refused page has no such field at all.
+const hashMatchOf = (result: object) => ('hashMatch' in result ? result.hashMatch : undefined);
 
 beforeEach(() => {
   installFakeCacheRedis();
@@ -194,6 +199,7 @@ describe('hydration through the models feed', () => {
     h.isPrivate = true;
     const onViewerDependent = vi.fn();
     await searchSemanticModels({
+      asModerator: true,
       input: input(),
       user: VIEWER,
       queryOptions: OPTIONS,
@@ -248,6 +254,7 @@ describe('name and keyword matches', () => {
   it('rank a model whose text holds every query word ahead of closer meanings', async () => {
     h.visible = new Set([1, 2, 3, 9]);
     const result = await searchSemanticModels({
+      asModerator: true,
       input: input({ query: 'civetai' }),
       user: VIEWER,
       queryOptions: OPTIONS,
@@ -272,6 +279,7 @@ describe('name and keyword matches', () => {
       [5, { name: 'Lucyon Style v2', thumbsUpCount: 10, downloadCount: 900 }],
     ]);
     const result = await searchSemanticModels({
+      asModerator: true,
       input: input({ query: 'Lucyon Style' }),
       user: VIEWER,
       queryOptions: OPTIONS,
@@ -291,6 +299,7 @@ describe('name and keyword matches', () => {
       [4, { name: 'Kuro', thumbsUpCount: 0, downloadCount: 0 }],
     ]);
     const result = await searchSemanticModels({
+      asModerator: true,
       input: input({ query: 'kuro' }),
       user: VIEWER,
       queryOptions: OPTIONS,
@@ -307,6 +316,7 @@ describe('name and keyword matches', () => {
       [3, { name: 'Kuro', thumbsUpCount: 0, downloadCount: 0 }],
     ]);
     const result = await searchSemanticModels({
+      asModerator: true,
       input: input({ query: '\u201ckuro\u201d' }),
       user: VIEWER,
       queryOptions: OPTIONS,
@@ -324,6 +334,7 @@ describe('name and keyword matches', () => {
       [3, { name: 'Syrup Village Scenery', thumbsUpCount: 0, downloadCount: 0 }],
     ]);
     const result = await searchSemanticModels({
+      asModerator: true,
       input: input({ query: 'Syrup Village' }),
       user: VIEWER,
       queryOptions: OPTIONS,
@@ -351,6 +362,7 @@ describe('name and keyword matches', () => {
       downloadCount: 0,
     });
     const result = await searchSemanticModels({
+      asModerator: true,
       input: input({ query: 'wai', limit: 5 }),
       user: VIEWER,
       queryOptions: OPTIONS,
@@ -370,6 +382,7 @@ describe('name and keyword matches', () => {
     const ids = Array.from({ length: 250 }, (_, i) => i + 1);
     h.visible = new Set(ids);
     const result = await searchSemanticModels({
+      asModerator: true,
       input: input({ query: 'wia' }),
       user: VIEWER,
       queryOptions: OPTIONS,
@@ -385,6 +398,7 @@ describe('name and keyword matches', () => {
     h.visible = new Set([1, 2, 3]);
     dbMock.dbRead.$queryRaw.mockRejectedValue(new Error('replica timeout'));
     const result = await searchSemanticModels({
+      asModerator: true,
       input: input({ query: 'wai' }),
       user: VIEWER,
       queryOptions: OPTIONS,
@@ -448,6 +462,7 @@ describe('the query audit', () => {
   it('searched as typed, asks the index for the text with its spelling correction off', async () => {
     const queries: unknown[] = [];
     await searchSemanticModels({
+      asModerator: true,
       input: input({ query: 'Shikata nee', spellcheck: false }),
       user: VIEWER,
       queryOptions: OPTIONS,
@@ -473,14 +488,53 @@ describe('the query audit', () => {
     await run([], { browsingLevel: PG | PG13 | R });
     expect(sent[0].gate.nsfwLevels).toEqual([PG, PG13]);
   });
+
+  it('judges a moderator without the moderator view (a scoped key) as anyone', async () => {
+    h.includesInappropriate.mockReturnValue('minor');
+    const MOD = { id: 501, isModerator: true } as SessionUser;
+    const asMod = (asModerator: boolean) =>
+      searchSemanticModels({
+        asModerator,
+        input: input({ browsingLevel: PG | PG13 | R }),
+        user: MOD,
+        queryOptions: OPTIONS,
+        candidateSource: ranking([]),
+      });
+    await asMod(true);
+    expect(sent).toHaveLength(0);
+    await asMod(false);
+    expect(sent[0].gate.nsfwLevels).toEqual([PG, PG13]);
+  });
+
+  it('hydrates a moderator without the moderator view (a scoped key) as anyone', async () => {
+    h.visible = new Set([1]);
+    const MOD = { id: 501, isModerator: true } as SessionUser;
+    for (const searchSort of [undefined, ModelSort.HighestRated]) {
+      h.calls = [];
+      await searchSemanticModels({
+        asModerator: false,
+        input: input({ searchSort }),
+        user: MOD,
+        queryOptions: { ...OPTIONS, user: MOD },
+        candidateSource: ranking([1]),
+      });
+      expect(h.calls.length).toBeGreaterThan(0);
+      for (const call of h.calls) expect(call.user).toMatchObject({ id: 501, isModerator: false });
+    }
+  });
 });
 
 describe('a pasted file hash', () => {
   const HASH = 'A5F58EB1C3';
   const findFile = dbMock.dbRead.modelFile.findMany;
-  /** The files' models in the order the canonical query returns them. */
+  /** The files' models in the order the canonical query returns them; model N's version is N * 100. */
   const hashRows = (...modelIds: number[]) =>
-    findFile.mockResolvedValue(modelIds.map((modelId) => ({ modelVersion: { modelId } })) as never);
+    findFile.mockResolvedValue(
+      modelIds.map((modelId) => ({
+        modelVersionId: modelId * 100,
+        modelVersion: { modelId },
+      })) as never
+    );
   beforeEach(() => findFile.mockReset());
 
   it("lands on the hash's model without asking the index", async () => {
@@ -507,7 +561,18 @@ describe('a pasted file hash', () => {
     h.visible = new Set([31, 1]);
     const result = await run([1], { query: HASH });
     expect(result.items.map((m) => m.id)).toEqual([31]);
+    expect(hashMatchOf(result)).toEqual({ modelId: 31, modelVersionId: 3100 });
     expect(sent).toEqual([]);
+  });
+
+  it("opens the version of the holder's first file when it holds several", async () => {
+    findFile.mockResolvedValue([
+      { modelVersionId: 3002, modelVersion: { modelId: 30 } },
+      { modelVersionId: 3001, modelVersion: { modelId: 30 } },
+    ] as never);
+    h.visible = new Set([30, 1]);
+    const result = await run([1], { query: HASH });
+    expect(hashMatchOf(result)).toEqual({ modelId: 30, modelVersionId: 3002 });
   });
 
   it('searches by meaning when the hash belongs to a model the feed would not show', async () => {
@@ -515,6 +580,7 @@ describe('a pasted file hash', () => {
     h.visible = new Set([1]);
     const result = await run([1], { query: HASH });
     expect(result.items.map((m) => m.id)).toEqual([1]);
+    expect(hashMatchOf(result)).toBeUndefined();
   });
 
   it("never shows a hash's model the viewer hid", async () => {
@@ -522,6 +588,7 @@ describe('a pasted file hash', () => {
     h.visible = new Set([7, 1]);
     const result = await run([1], { query: HASH });
     expect(result.items.map((m) => m.id)).toEqual([1]);
+    expect(hashMatchOf(result)).toBeUndefined();
   });
 
   it("pages on by meaning instead of repeating the hash's model", async () => {
@@ -565,6 +632,7 @@ describeSemanticAuditContract({
   run: ({ source, user, cursor }) => {
     h.visible = new Set([1, 2]);
     return searchSemanticModels({
+      asModerator: true,
       input: input({ cursor }),
       user,
       queryOptions: OPTIONS,

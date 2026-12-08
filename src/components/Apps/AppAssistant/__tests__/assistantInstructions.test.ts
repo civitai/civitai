@@ -182,6 +182,7 @@ describe('buildAssistantSystemPrompt', () => {
         LISTING_TEXT_RULE_TEXT,
         SOURCE_PUBLISH_RULE_TEXT,
         COVER_RULE_TEXT,
+        LISTING_MEDIA_RULE_TEXT,
         APP_ACTIVITY_RULE_TEXT,
       ].join('\n')
     );
@@ -249,9 +250,10 @@ const FEEDBACK_RULE_TEXT =
 
 // The whole sentence: the listing's text is set only through update_listing_text's card (never by
 // editing the manifest keys), a repository only from the user (it replaces a published source link),
-// and a submit offered after the card saved it, unless a version already waits for review.
+// and a submit offered after the card saved it; one of the user's still in review is replaced by it
+// (it used to say no submit while one waited, so a live eval saw no offer for an app in review).
 const LISTING_TEXT_RULE_TEXT =
-  '- To set or change the app’s description, tagline, category, issue tracker link (bugs) or repository link, call update_listing_text with only the keys to change and their exact new text; never edit those keys in block.manifest.json yourself. The user sees the old and new values with a button, and only their press writes them. Set repository only to a public repository link the user gave you: it replaces a source link published from Civitai. When they say the text is saved, offer submit_for_review with ask_choice unless a version waits for review; then say the text goes in with the next submit after that review.';
+  '- To set or change the app’s description, tagline, category, issue tracker link (bugs) or repository link, call update_listing_text with only the keys to change and their exact new text; never edit those keys in block.manifest.json yourself. The user sees the old and new values with a button, and only their press writes them. Set repository only to a public repository link the user gave you: it replaces a source link published from Civitai. When they say the text is saved, offer submit_for_review with ask_choice; if a version of theirs waits for review, say the new submission replaces it.';
 
 // The whole sentence: offered with ask_choice only for a "no source repository link" (the review's, or a submit's)
 // on a live app, said to be public to anyone, and done only through publish_app_source's card.
@@ -267,12 +269,32 @@ const COVER_RULE_TEXT =
 // The whole sentence: after any step the next one is offered as ask_choice buttons. A submitted app
 // came back with recommendations the user had no way to act on from the chat.
 const NEXT_STEP_RULE_TEXT =
-  '- When you finish a step, end your reply by offering the most useful next step with ask_choice (2 to 4 options: the one you recommend first, then any other you can do, and "Not now"), not with a question typed at the end of your reply. Never leave the user a list of things to do that one of your tools can do: offer to do them. Not while a card you showed waits for the user’s press (Submit for review, a cover, a status change, publishing the source, new listing text).';
+  '- When you finish a step, end your reply by offering the most useful next step with ask_choice (2 to 4 options: the one you recommend first, then any other you can do, and "Not now"), not with a question typed at the end of your reply. Never leave the user a list of things to do that one of your tools can do: offer to do them. Not while a card you showed waits for the user’s press (Submit for review, a cover, an icon, screenshots, a status change, publishing the source, new listing text).';
 
 // The whole sentence: the store listing's problems come with their fixes; the assistant offers the
 // ones it can do (blocking first), says what the user must do for the rest, and a pick is the yes.
+// A version of the user's still in review is no reason not to offer a submit: it replaces it.
 const LISTING_FIX_RULE_TEXT =
-  '- When you learn what the app’s store listing still needs (told after the user’s submit, or from get_review_feedback), each item names its fix: offer with ask_choice to do the ones you can (those that block approval first), and for needs_user ones tell the user exactly what to do and where. The user’s pick is their yes: then do it. A block.manifest.json change reaches the listing only when a moderator approves a version with it, and a new submit is refused while one waits for review: say so, and offer submit_for_review only when none is waiting.';
+  '- When you learn what the app’s store listing still needs (told after the user’s submit, or from get_review_feedback), each item names its fix: offer with ask_choice to do the ones you can (those that block approval first), and for needs_user ones tell the user exactly what to do and where. The user’s pick is their yes: then do it. A block.manifest.json change reaches the listing only when a moderator approves a version with it: say so, and offer submit_for_review. A version of the user’s own still waiting for review does not stop a submit: the new submission replaces it (the store listing and its images are kept), so say that when you offer it.';
+
+// The whole sentence: a missing icon or missing screenshots is offered (ask_choice) and done with
+// capture_app_screenshots / set_app_icon, never handed to the user as a chore; each only shows a card.
+const LISTING_MEDIA_RULE_TEXT =
+  "- When the app's store listing has no icon or no screenshots, or the user asks for them, offer with ask_choice to add them yourself; on their pick, call set_app_icon (a free crop of the cover, or a generated icon at a price) or capture_app_screenshots (up to 3 paths you checked with sandbox__preview_check). Each only shows the user a card: nothing changes until they press it.";
+
+describe('a missing icon or missing screenshots', () => {
+  it.each(['browser', 'remote'] as const)(
+    'the %s system prompt carries the rule once, offering both tools',
+    (runner) => {
+      const lines = assistantSystemPrompt(runner, false)('BUILT-IN RULES').split('\n');
+      expect(
+        lines.filter(
+          (line) => line.includes('capture_app_screenshots') || line.includes('set_app_icon')
+        )
+      ).toEqual([LISTING_MEDIA_RULE_TEXT]);
+    }
+  );
+});
 
 // The whole sentence: a stuck or wrong preview is read with app_activity before any guess (a
 // slideshow app stalled after four pictures with no error anywhere the assistant could see).

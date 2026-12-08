@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import type * as FailedScan from '~/server/utils/failed-scan';
+import type * as DeliveryWorker from '~/utils/delivery-worker';
+import type * as S3Utils from '~/utils/s3-utils';
 
 /** A vault copy of a model file that failed its scan is refused like the site download. */
 
@@ -16,9 +18,15 @@ vi.mock('~/server/services/vault.service', () => ({
 
 vi.mock('~/server/services/common.service', () => ({ hasEntityAccess: mockHasEntityAccess }));
 
-vi.mock('~/utils/delivery-worker', () => ({ resolveDownloadUrl: mockResolveDownloadUrl }));
+vi.mock('~/utils/delivery-worker', async (importOriginal) => ({
+  ...(await importOriginal<typeof DeliveryWorker>()),
+  resolveDownloadUrl: mockResolveDownloadUrl,
+}));
 
-vi.mock('~/utils/s3-utils', () => ({ getGetUrlByKey: vi.fn() }));
+vi.mock('~/utils/s3-utils', async (importOriginal) => ({
+  parseKey: (await importOriginal<typeof S3Utils>()).parseKey,
+  getGetUrlByKey: vi.fn(),
+}));
 
 const mockRefuseUnjudged = vi.hoisted(() => vi.fn());
 vi.mock('~/server/utils/failed-scan', async (importOriginal) => {
@@ -40,6 +48,7 @@ vi.mock('~/server/utils/endpoint-helpers', () => ({
 
 import handler from '~/pages/api/download/vault/[vaultItemId]';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 const mockVaultItemFindUnique = dbMock.dbRead.vaultItem.findUnique;
 const mockModelVersionFindUnique = dbMock.dbRead.modelVersion.findUnique;
@@ -64,6 +73,8 @@ function run() {
 describe('/api/download/vault/[vaultItemId] — a file that failed its scan', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    installFakeCacheRedis();
+    dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
     mockRefuseUnjudged.mockReset().mockImplementation(realRefuseUnjudged);
     TEST_USER.isModerator = false;
     setEnv({ S3_VAULT_BUCKET: 'vault-bucket' });

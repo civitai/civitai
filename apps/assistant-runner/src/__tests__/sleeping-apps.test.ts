@@ -309,6 +309,8 @@ describe('runnerPageTools', () => {
         'get_user_feedback',
         'set_feedback_status',
         'generate_app_cover',
+        'capture_app_screenshots',
+        'set_app_icon',
         'publish_app_source',
         'update_listing_text',
         'app_activity',

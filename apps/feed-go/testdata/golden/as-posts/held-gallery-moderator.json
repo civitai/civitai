@@ -63,7 +63,55 @@
       },
       "packed": "3gADrGVxdWlwcGVkVG9JZM0gbqhub3RGb3VuZMOoY2FjaGVkQXTW/2ov6BQ="
     },
-    "packed:caches:profile-pictures:v4:1002": {
+    "packed:caches:image-resources:8301": {
+      "value": {
+        "imageId": 8301,
+        "resources": [
+          {
+            "imageId": 8301,
+            "modelVersionId": 6101,
+            "strength": null,
+            "detected": true,
+            "modelId": 5002,
+            "modelName": "Golden model 5002",
+            "modelType": "Checkpoint",
+            "versionName": "v6101",
+            "baseModel": "SDXL 1.0",
+            "poi": false,
+            "minor": false
+          }
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNIG2pcmVzb3VyY2Vzkd4AC6dpbWFnZUlkzSBtrm1vZGVsVmVyc2lvbklkzRfVqHN0cmVuZ3RowKhkZXRlY3RlZMOnbW9kZWxJZM0Tiqltb2RlbE5hbWWxR29sZGVuIG1vZGVsIDUwMDKpbW9kZWxUeXBlqkNoZWNrcG9pbnSrdmVyc2lvbk5hbWWldjYxMDGpYmFzZU1vZGVsqFNEWEwgMS4wo3BvacKlbWlub3LCqGNhY2hlZEF01v9qL+gU"
+    },
+    "packed:caches:image-resources:8302": {
+      "value": {
+        "imageId": 8302,
+        "resources": [
+          {
+            "imageId": 8302,
+            "modelVersionId": 6101,
+            "strength": null,
+            "detected": true,
+            "modelId": 5002,
+            "modelName": "Golden model 5002",
+            "modelType": "Checkpoint",
+            "versionName": "v6101",
+            "baseModel": "SDXL 1.0",
+            "poi": false,
+            "minor": false
+          }
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNIG6pcmVzb3VyY2Vzkd4AC6dpbWFnZUlkzSBurm1vZGVsVmVyc2lvbklkzRfVqHN0cmVuZ3RowKhkZXRlY3RlZMOnbW9kZWxJZM0Tiqltb2RlbE5hbWWxR29sZGVuIG1vZGVsIDUwMDKpbW9kZWxUeXBlqkNoZWNrcG9pbnSrdmVyc2lvbk5hbWWldjYxMDGpYmFzZU1vZGVsqFNEWEwgMS4wo3BvacKlbWlub3LCqGNhY2hlZEF01v9qL+gU"
+    },
+    "packed:caches:profile-pictures:v5:1002": {
       "value": {
         "userId": 1002,
         "notFound": true,
@@ -668,7 +716,9 @@
                 "poi": false,
                 "restricted": false,
                 "thumbnailUrl": null,
-                "modelVersionIds": [],
+                "modelVersionIds": [
+                  6101
+                ],
                 "modelVersionIdsManual": [],
                 "user": {
                   "id": 1002,
@@ -731,7 +781,9 @@
                 "poi": false,
                 "restricted": false,
                 "thumbnailUrl": null,
-                "modelVersionIds": [],
+                "modelVersionIds": [
+                  6101
+                ],
                 "modelVersionIdsManual": [],
                 "user": {
                   "id": 1002,

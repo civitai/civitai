@@ -180,6 +180,11 @@ describe('runSelector', () => {
     expect(await run(null, deps)).toMatchObject({ status: 'skip', reason: 'unconfigured' });
   });
 
+  it("an explicit 'none' runs the gate with no private tags", async () => {
+    const { deps } = fakes({ config: { ...config, excludedTagIds: 'none' } });
+    expect(await run(null, deps)).toMatchObject({ status: 'ran' });
+  });
+
   it('missing private config skips rather than running without the gate', async () => {
     const { deps } = fakes({ config: { ...config, excludedTagIds: undefined } });
     expect(await run(null, deps)).toMatchObject({ status: 'skip', reason: 'unconfigured' });

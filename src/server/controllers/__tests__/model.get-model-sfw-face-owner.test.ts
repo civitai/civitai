@@ -77,7 +77,6 @@ const RED = { canViewNsfw: true };
 
 beforeEach(() => {
   vi.clearAllMocks();
-  // The linked component's own file row, as the linked-file read finds it.
   dbMock.dbRead.modelFile.findMany.mockResolvedValue([
     {
       id: 77,
@@ -564,6 +563,35 @@ describe('model.getById face by host, signed out', () => {
       ]);
     });
 
+    it('names a linked component as its own model is served, under any face of this one', async () => {
+      // The linked model is mature, with no .com cover.
+      dbMock.dbRead.model.findMany.mockResolvedValueOnce([
+        {
+          id: 900,
+          name: 'Red other model',
+          type: 'VAE',
+          nsfw: true,
+          nsfwLevel: 28,
+          sfwName: null,
+          sfwCoverImageId: null,
+          meta: null,
+        },
+      ] as never);
+      dbMock.dbRead.modelVersion.findMany.mockResolvedValueOnce([
+        { id: 900, modelId: 900 },
+      ] as never);
+      const [version] = await versionsOf(matureListed, 'civitai.com', COM);
+      expect(version.name).toBe('Red newest version');
+      expect(version.linkedComponents).toEqual([
+        expect.objectContaining({
+          modelId: 900,
+          modelName: 'VAE on Civitai',
+          versionName: 'V1',
+          fileName: 'VAE.safetensors',
+        }),
+      ]);
+    });
+
     it('leaves no stored version text anywhere in the payload', async () => {
       for (const [model, host, features, user] of [
         [matureNoCover, 'civitai.com', COM, undefined],
@@ -592,19 +620,34 @@ describe('model.getById face by host, signed out', () => {
     });
 
     it.each([
-      ['the .com pair on civitai.com', matureListed, 'civitai.com', COM, undefined],
-      ['the .com pair on civitai.red', matureNoCover, 'civitai.red', RED, undefined],
-      ['the .red pair', matureNoCover, 'civitai.red', RED, matureViewer],
+      ['the .com pair on civitai.com', matureListed, 'civitai.com', COM, undefined, null],
+      ['the .com pair on civitai.red', matureNoCover, 'civitai.red', RED, undefined, null],
+      [
+        'the .red pair',
+        matureNoCover,
+        'civitai.red',
+        RED,
+        matureViewer,
+        'red-override-name.safetensors',
+      ],
     ])(
-      'keeps every stored version field for a viewer shown %s',
-      async (_, model, host, features, user) => {
+      'keeps every stored version field for a viewer shown %s, and the custom file name with the .red pair only',
+      async (_, model, host, features, user, overrideName) => {
         const versions = await versionsOf(model, host, features, user);
         expect(versions.map((v) => v.name)).toEqual(['Red newest version', 'Red oldest version']);
         expect(versions[0].trainedWords).toEqual(['red trigger word']);
         expect(versions[0].files[0].name).toBe('red-file-name.safetensors');
-        expect(versions[0].files[0].overrideName).toBe('red-override-name.safetensors');
+        expect(versions.flatMap((v) => v.files.map((file) => file.overrideName))).toEqual([
+          overrideName,
+          null,
+          null,
+          overrideName,
+          null,
+          null,
+        ]);
         expect(versions[0].trainingDetails).toMatchObject({
           samplePrompts: ['red sample prompt'],
+          samplesOverrides: [{ lyrics: 'red sample lyrics', duration: 30 }],
           negativePrompt: 'red negative prompt',
         });
         expect(versions[0].linkedComponents[0]).toMatchObject({

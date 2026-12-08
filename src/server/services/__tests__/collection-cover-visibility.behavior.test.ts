@@ -1,10 +1,12 @@
 import { PGlite } from '@electric-sql/pglite';
+import { WITHHELD_RULE_TABLES_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import { assertCollectionItemsVisibleToViewer } from '~/server/services/collection-item-visibility';
 import { Prisma } from '@prisma/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as LagHelpers from '~/server/db/db-lag-helpers';
 import type * as UserService from '~/server/services/user.service';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 // assertImageVisibleToViewer reads through Kysely, not Prisma's `$queryRaw`. Its statements get the
 // answers this file's `$queryRaw` fakes give, without counting as `$queryRaw` calls (answerLike).
@@ -124,7 +126,8 @@ const MINOR_PG13 = 227; // the viewer's minor-flagged image rated PG-13, on the 
 const UNFLAGGED_R = 228; // the viewer's image rated R with no minor flag set (NULL)
 
 beforeAll(async () => {
-  const schema = `
+  const schema =
+    `
     CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'Rescan');
     CREATE TABLE "ServiceDealReviewImage" ("reviewId" int NOT NULL, "imageId" int NOT NULL);
     CREATE TABLE "ServiceDealFileEntry" (id serial PRIMARY KEY, "imageId" int, "scanKey" text);
@@ -176,7 +179,7 @@ beforeAll(async () => {
     CREATE TABLE "Bounty" ("id" integer PRIMARY KEY, "userId" integer, "availability" text);
     CREATE TABLE "BountyEntry" ("id" integer PRIMARY KEY, "bountyId" integer);
 
-  `;
+  ` + csamReportListingSql();
   const rows = `
     INSERT INTO "Post" ("id", "userId", "publishedAt", "availability") VALUES
       (1, ${STRANGER}, now() - interval '1 day', 'Public'),
@@ -227,8 +230,8 @@ beforeAll(async () => {
   `;
   holder.db = new PGlite();
   holder.replica = new PGlite();
-  await holder.db.exec(schema + rows);
-  await holder.replica.exec(schema);
+  await holder.db.exec(schema + WITHHELD_RULE_TABLES_SQL + rows);
+  await holder.replica.exec(schema + WITHHELD_RULE_TABLES_SQL);
 });
 
 const servable = async (imageId: number, viewer?: { id?: number; isModerator?: boolean }) =>
@@ -509,6 +512,18 @@ describe('updateCollectionCoverImage', () => {
       code: 'BAD_REQUEST',
     });
     expect(dbMock.dbWrite.collection.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["another user's image awaiting review", NEEDS_REVIEW],
+    ["another user's image on a Private post", PRIVATE_POST],
+  ])('shows %s to a moderator on a session, and not on a scoped key', async (_, imageId) => {
+    await expect(setCover(imageId, true, OWNER, false)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect(dbMock.dbWrite.collection.update).not.toHaveBeenCalled();
+    await setCover(imageId, true);
+    expect(dbMock.dbWrite.collection.update).toHaveBeenCalledTimes(1);
   });
 
   it('sets a cover the owner could see (control)', async () => {

@@ -54,6 +54,7 @@ import {
   resolveNavigateRequest,
   resolvePersistGenerationSourceRequest,
   resolvePublishGenerationOutputsRequest,
+  describePublishSelection,
   resolveResourcePickerMultiple,
   resolveResourcePickerRequest,
   resolveReviewConsentNotice,
@@ -483,7 +484,8 @@ const RESOURCE_FILE_REVIEW_NACK_CODE: ResourceFileErrorCode = 'forbidden';
  * THE ARITHMETIC, which decides who lands in the band:
  *
  *   available = innerHeight − 60 (header) − 57 (AppFooter 45 + its mt-3 12)
- *                           − AdhesiveAd (.red only: 90 desktop / 50 mobile / 0 for paid)
+ *                           − bottom ad (up to 90 desktop, inside AppFooter / 50 mobile,
+ *                             below it / 0 for paid)
  *                           − nav announcement slot (Buzz Bonus ~32 when active,
  *                             plus 44 per event strip)
  *
@@ -3066,7 +3068,12 @@ export function PageBlockHost({
       (raw) => {
         const req = resolvePublishGenerationOutputsRequest(raw);
         if (!req) return; // missing requestId / workflowId — drop, nothing to publish
-        const { requestId, workflowId, imageIndexes } = req;
+        const { requestId } = req;
+        if ('error' in req) {
+          send('PUBLISH_RESULT', { requestId, error: req.error });
+          return;
+        }
+        const items = 'items' in req ? req.items : [req];
         if (!token) {
           reportNoToken('PUBLISH_GENERATION_OUTPUTS');
           send('PUBLISH_RESULT', { requestId, error: 'no block token' });
@@ -3078,8 +3085,7 @@ export function PageBlockHost({
           settled = true;
           send('PUBLISH_RESULT', { requestId, ...payload });
         };
-        const count = imageIndexes?.length;
-        const noun = count == null ? 'these results' : `${count} result${count === 1 ? '' : 's'}`;
+        const noun = describePublishSelection(items);
         openConfirm({
           title: 'Publish to the shared grid?',
           message: `Publish ${noun} to ${
@@ -3089,11 +3095,15 @@ export function PageBlockHost({
           confirmProps: { color: 'blue' },
           onConfirm: async () => {
             try {
-              const result = await publishGenerationOutputsMutation.mutateAsync({
-                blockToken: token,
-                workflowId,
-                ...(imageIndexes ? { imageIndexes } : {}),
-              });
+              const result = await publishGenerationOutputsMutation.mutateAsync(
+                'items' in req
+                  ? { blockToken: token, items: req.items }
+                  : {
+                      blockToken: token,
+                      workflowId: req.workflowId,
+                      ...(req.imageIndexes ? { imageIndexes: req.imageIndexes } : {}),
+                    }
+              );
               reply({ result });
             } catch (err) {
               reply({

@@ -1,3 +1,4 @@
+import type { ListingKind } from '~/shared/constants/app-capabilities.constants';
 import type { AppListingVisibility } from '~/shared/utils/app-listing-visibility';
 import {
   APP_LISTING_VISIBILITIES,
@@ -52,19 +53,24 @@ export function visibilityLevelLabel(level: AppListingVisibility): string {
 }
 
 /**
- * What a level DOES, phrased for the owner.
+ * What a level DOES, phrased for the owner, for a listing of `kind`.
  *
- * 🔴 `private` IS A DISCOVERABILITY CLAIM IN THIS COPY, NEVER AN ACCESS-CONTROL ONE. The
- * copy serves both listing kinds. An ON-SITE app's run page and token mint now refuse a
- * viewer the level excludes (`pageAppRunVisibleTo`), but an OFF-SITE listing's destination
- * is an external URL that stays open to anyone who has it. So "anyone who already has the
- * link can still open it" stays true of the widest case, and copy that said "nobody else can
- * see it" or "only you can access it" would promise something the off-site kind cannot keep.
+ * 🔴 `private` MEANS DIFFERENT THINGS FOR THE TWO KINDS, SO THE COPY TAKES THE KIND. An ON-SITE
+ * app's run page and page-token mint refuse a viewer the level excludes
+ * (`pageAppRunVisibleTo`), admitting only the owner, accepted collaborators and moderators, so
+ * for on-site the level IS an access control on the app's PAGE and the copy says who can still
+ * open it. It names the page, not "the app", because that is all the gate covers: a model-slot
+ * app's renders do not read the level. An OFF-SITE listing's destination is an external URL that stays open to anyone who has it, so
+ * for off-site `private` is a DISCOVERABILITY claim only, and the copy must promise nothing
+ * about access ("nobody else can see it" would be a promise the off-site kind cannot keep).
+ * The other levels are store-visibility claims for both kinds and read the same.
  */
-export function visibilityLevelDescription(level: AppListingVisibility): string {
+export function visibilityLevelDescription(level: AppListingVisibility, kind: ListingKind): string {
   switch (level) {
     case 'private':
-      return 'Not listed in the store or search. Anyone who already has the link can still open it.';
+      return kind === 'onsite'
+        ? 'Not listed in the store or search. Its app page opens only for you, your collaborators and moderators.'
+        : 'Not listed in the store or search. Anyone who already has the link can still open it.';
     case 'moderators':
       return 'Visible in the store to moderators only.';
     case 'testers':
@@ -72,6 +78,20 @@ export function visibilityLevelDescription(level: AppListingVisibility): string 
     case 'public':
       return 'Visible to everyone the store admits.';
   }
+}
+
+/**
+ * The moderator picker's note on what setting a level does, for a listing of `kind`.
+ *
+ * Same split as {@link visibilityLevelDescription}: for an ON-SITE app the level also decides who
+ * can open its page (`pageAppRunVisibleTo`), so a level that leaves a viewer out stops them
+ * opening the page too (model-slot renders do not read it); for an OFF-SITE listing it changes discoverability only, and its link stays open.
+ * Neither takes the app down for its owner, which is what Hide is for.
+ */
+export function modVisibilityNote(kind: ListingKind): string {
+  return kind === 'onsite'
+    ? 'This changes who can find the listing in the store and who can open the app’s page: a viewer the level leaves out cannot open the page either. Its owner, collaborators and moderators always can — use Hide to take it down.'
+    : 'This changes who can DISCOVER the listing in the store. It does not take the app offline and does not revoke access for anyone holding its link — use Hide for that.';
 }
 
 /**
@@ -97,7 +117,7 @@ export function visibilityCeilingReason(status: string): string | null {
  * re-spelled here — the enum's own invariant test pins that its ranks increase. A selector
  * that listed them in a different order would make "wider" and "narrower" unreadable.
  */
-export function visibilityOptionsFor(status: string): VisibilityOption[] {
+export function visibilityOptionsFor(status: string, kind: ListingKind): VisibilityOption[] {
   const ceiling = maxVisibilityForStatus(status);
   const reason = visibilityCeilingReason(status);
   return APP_LISTING_VISIBILITIES.map((value) => {
@@ -117,7 +137,7 @@ export function visibilityOptionsFor(status: string): VisibilityOption[] {
     return {
       value,
       label: visibilityLevelLabel(value),
-      description: visibilityLevelDescription(value),
+      description: visibilityLevelDescription(value, kind),
       enabled,
       ...(enabled
         ? {}
@@ -183,11 +203,13 @@ export type VisibilityBadge = { label: string; tooltip: string };
  * 🔴 `private` IS LABELLED "Unlisted", NOT {@link visibilityLevelLabel}'s "Private". The
  * owner's selector names the setting; this badge describes the listing to someone looking
  * at it, and "Private" would claim an access control the system does not enforce for an
- * off-site listing, whose URL stays open. See {@link visibilityLevelDescription}, which is
- * reused as the tooltip so the copy is spelled once.
+ * off-site listing, whose URL stays open. The TOOLTIP is {@link visibilityLevelDescription}
+ * for the listing's `kind`, reused so the copy is spelled once — so an on-site listing's
+ * tooltip says who can still open it, and an off-site one's says the link stays open.
  */
 export function visibilityBadgeFor(
-  restrictedAudience: AppListingVisibility | null
+  restrictedAudience: AppListingVisibility | null,
+  kind: ListingKind
 ): VisibilityBadge | null {
   // Typed as the FULL level set, not just the restricted subset, so `public` is handled by
   // an explicit branch rather than by falling out of a switch with no case — a `public`
@@ -197,10 +219,10 @@ export function visibilityBadgeFor(
   // level is a compile error here rather than a silently missing badge.
   switch (restrictedAudience) {
     case 'testers':
-      return { label: 'Testers only', tooltip: visibilityLevelDescription('testers') };
+      return { label: 'Testers only', tooltip: visibilityLevelDescription('testers', kind) };
     case 'moderators':
-      return { label: 'Moderators only', tooltip: visibilityLevelDescription('moderators') };
+      return { label: 'Moderators only', tooltip: visibilityLevelDescription('moderators', kind) };
     case 'private':
-      return { label: 'Unlisted', tooltip: visibilityLevelDescription('private') };
+      return { label: 'Unlisted', tooltip: visibilityLevelDescription('private', kind) };
   }
 }

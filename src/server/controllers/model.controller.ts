@@ -1,3 +1,7 @@
+import {
+  ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
+  assertNotImpersonating,
+} from '~/server/auth/refuse-while-impersonating';
 import type { SessionUser } from '~/types/session';
 import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { isSessionOrFullUserKey } from '~/server/services/oauth/enforce-token-scope';
@@ -40,6 +44,7 @@ import {
   countSuggestedResourcesViaKysely,
   readModelPagePostsViaKysely,
   readOwnerSettingsViaKysely,
+  type ModelPagePostsInput,
 } from '~/server/services/hot-reads-3.reads';
 import { getDbWithoutLag, getKyselyWithoutLag } from '~/server/db/db-lag-helpers';
 import { readModelMetaViaKysely } from '~/server/services/hot-reads-5.reads';
@@ -75,7 +80,6 @@ import {
   getUserMetricPrivacyDefaults,
   resolveModelHiddenMetrics,
   resolveVersionHiddenMetrics,
-  type HiddenModelMetrics,
 } from '~/server/utils/model-metric-privacy';
 import { dataForModelsCache, modelTagCache } from '~/server/redis/caches';
 import { getOwnerDonationGoals } from '~/server/services/donation-goal.service';
@@ -130,7 +134,16 @@ import { getArticles } from '~/server/services/article.service';
 import { imageForViewer } from '~/shared/utils/image-blocked';
 import { getCollectionItemCount } from '~/server/services/collection.service';
 import { hasEntityAccess } from '~/server/services/common.service';
-import { getDownloadFilename, getFilesByEntity } from '~/server/services/file.service';
+import {
+  getModelVersionAccessPermissions,
+  getModelVersionsAccessPermissions,
+} from '~/server/services/model-version-access.service';
+import {
+  holdsDownloadGrant,
+  isVersionDownloadableFor,
+} from '~/shared/utils/model-version-download';
+import { getFilesByEntity } from '~/server/services/file.service';
+import { isWeightsLockedStorageKey } from '~/server/services/weights-lock.service';
 import { getImagesForModelVersion } from '~/server/services/image.service';
 import {
   bustMvCache,
@@ -180,6 +193,7 @@ import {
   closeAppealsOnDeletedModel,
 } from '~/server/services/report.service';
 import { trackModActivity } from '~/server/services/moderator.service';
+import { recordModelRepublish } from '~/server/services/model-mod-activity';
 import { latestModelAppealOfKind } from '~/server/services/lock-review.service';
 import { getHighestTierSubscription } from '~/server/services/subscriptions.service';
 import { getCategoryTags, getCreationBlockedTags } from '~/server/services/system-cache';
@@ -204,20 +218,25 @@ import {
 import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import {
+  downloadNameShowsSfwFace,
   getRequestBrowsingLevel,
   relatedPostsBrowsingLevel,
   resolveRequestBrowsingLevels,
+  modelFaceReader,
 } from '~/server/utils/browsing-level';
 import {
+  apiModelFaceSite,
   hasCompleteSfwFace,
-  modelFaceSite,
   resolveModelFace,
   neutralVersionText,
   servedModelFace,
   servedModelText,
-  showsSfwFace,
+  servedVersionName,
   type ServedModelFace,
+  withServedLinkedComponentNames,
 } from '~/shared/utils/model-sfw-face';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
+import { servedModelFileName } from '~/utils/model-file-naming';
 import { getDisplayName, removeTags } from '~/utils/string-helpers';
 import { metaDescriptionText } from '~/components/Model/model-meta-description';
 import { getPrimaryFile, selectLiveLinkedComponents } from '~/server/utils/model-helpers';
@@ -255,10 +274,12 @@ import {
   ModelUsageControl,
 } from '~/shared/utils/prisma/enums';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import {
   isModelDeleted,
   isModelTakenDown,
   isVersionPublished,
+  isVersionWeightsLocked,
 } from '~/server/utils/model-version-gates';
 import { resolveDownloadUrl } from '~/utils/delivery-worker';
 import { failedScanFileWhere } from '~/server/utils/failed-scan';
@@ -323,12 +344,8 @@ export const getModelHandler = async ({
     const isOwner = ownerViewer?.id === model.user.id || !!ownerViewer?.isModerator;
     // The editor needs the stored .red pair; the page shows owners and mods the same face as everyone.
     const editorRead = isOwner && !!forEditor;
-    const site = modelFaceSite(getRequestBoardDomainColor(ctx.req));
-    const servedFace = servedModelFace(model, site, {
-      kind: 'viewer',
-      showSfwFace: showsSfwFace(getRequestBrowsingLevel(ctx)),
-      editorRead,
-    });
+    const { site, showSfwFace } = modelFaceReader(ctx);
+    const servedFace = servedModelFace(model, site, { kind: 'viewer', showSfwFace, editorRead });
     const withSfwFace = servedFace === 'face';
     // The page's og:/twitter: tags are read by link previews, which get their own answer.
     const previewFace = servedModelFace(model, site, { kind: 'linkPreview' });
@@ -349,7 +366,10 @@ export const getModelHandler = async ({
     );
     const modelVersionIds = filteredVersions.map((version) => version.id);
     const { kyselyRead } = await loadKyselyDb();
-    const postsInput = { modelVersionIds, userId: model.user.id };
+    // Owners and moderators see every owner post on the versions; anyone else only published ones.
+    const postsInput: ModelPagePostsInput = isOwner
+      ? { modelVersionIds, userId: model.user.id }
+      : { modelVersionIds, userId: model.user.id, publishedOnly: true };
     // `model-getbyid-skip-owner-posts` on: a viewer who is neither the owner nor a moderator gets
     // `posts: []` on every version without the read — every reader of the field is owner/mod-only.
     const skipOwnerPosts =
@@ -396,6 +416,16 @@ export const getModelHandler = async ({
       userId: ctx.user?.id,
     });
 
+    const heldPermissionsByVersion =
+      ctx.user &&
+      !isOwner &&
+      filteredVersions.some((x) => x.usageControl !== ModelUsageControl.Download)
+        ? await getModelVersionsAccessPermissions(
+            ctx.user.id,
+            filteredVersions.map((x) => x.id)
+          )
+        : new Map<number, number>();
+
     const monetizationByVersion = await getViewerMonetization({
       versions: filteredVersions.map((x) => ({
         id: x.id,
@@ -423,6 +453,7 @@ export const getModelHandler = async ({
     const generationResources = await getResourceData(regularResourceIds, {
       user: ctx?.user,
       browsingLevel: getRequestBrowsingLevel(ctx),
+      site,
     });
 
     // Batch-fetch file data for linked components to enrich sizeKB/fileName at read time
@@ -479,9 +510,15 @@ export const getModelHandler = async ({
       const earlyAccessDeadline = paidAccessGated ? paidAccess?.endsAt ?? undefined : undefined;
 
       const entityAccessForVersion = entityAccess.find((x) => x.entityId === version.id);
-      const isDownloadable = version.usageControl === ModelUsageControl.Download || isOwner;
+      const viewerHoldsDownload = holdsDownloadGrant(heldPermissionsByVersion.get(version.id) ?? 0);
+      const isDownloadable = isVersionDownloadableFor({
+        usageControl: version.usageControl,
+        isOwnerOrMod: isOwner,
+        holdsDownload: viewerHoldsDownload,
+      });
       const canDownload =
         isDownloadable &&
+        !isVersionWeightsLocked(version) &&
         model.mode !== ModelModifier.Archived &&
         entityAccessForVersion?.hasAccess &&
         (!paidAccessGated ||
@@ -557,15 +594,20 @@ export const getModelHandler = async ({
         paidAccess: toModelVersionPaidAccessDto(paidAccess, sale),
         donationGoal: eaDonationGoal ? { goalAmount: eaDonationGoal.goalAmount } : null,
         canDownload,
+        viewerHoldsDownload,
         canGenerate,
         // Raw flags are mod-only — they also carry payout/licensing state that
         // isn't public. `...version` spreads the real value in, so overwrite it
-        // for everyone else.
-        flags: ctx.user?.isModerator ? version.flags : undefined,
+        // for everyone else, who get only the weights-lock bit the page explains.
+        flags: ctx.user?.isModerator
+          ? version.flags
+          : version.flags & ModelVersionFlag.WeightsLocked,
         wildcardSetId,
-        files: files as Array<
-          Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }
-        >,
+        // A weights-locked version's epoch urls reach no one, its owner and moderators included.
+        // A file's custom download name is the owner's text, like the stored model name.
+        files: (isVersionWeightsLocked(version) ? withoutEpochUrls(files) : files).map((file) =>
+          withSfwFace ? { ...file, overrideName: null } : file
+        ) as Array<Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }>,
         baseModel: version.baseModel as BaseModel,
         baseModelType: version.baseModelType as BaseModelType,
         meta: version.meta
@@ -606,6 +648,22 @@ export const getModelHandler = async ({
         ),
       };
     });
+
+    // A neutral name renames every linked component; the editor keeps what the owner linked.
+    const linkedNames =
+      editorRead || servedFace === 'neutral'
+        ? null
+        : await getServedModelNames(
+            mappedVersions.flatMap((v) => v.linkedComponents.map((c) => c.modelId)),
+            site,
+            showSfwFace
+          );
+    const servedVersions = linkedNames
+      ? mappedVersions.map((v) => ({
+          ...v,
+          linkedComponents: withServedLinkedComponentNames(v.linkedComponents, linkedNames),
+        }))
+      : mappedVersions;
 
     // Gated here to skip the query for the vast majority of page views (visitors);
     // resolveMinorAppeal below is the actual enforced boundary, independent of this.
@@ -699,7 +757,7 @@ export const getModelHandler = async ({
       modelVersions:
         servedFace === 'neutral'
           ? neutralVersionText(mappedVersions, getDisplayName(model.type))
-          : mappedVersions,
+          : servedVersions,
     };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
@@ -736,6 +794,7 @@ export async function modelFeedQueryOptions(ctx: Context) {
     user: ctx.user,
     heldViewer: isSessionOrFullUserKey(ctx),
     domain: getRequestBoardDomainColor(ctx.req),
+    site: modelFaceReader(ctx).site,
     imagesPerModel: slim ? GET_ALL_IMAGES_PER_MODEL_SLIM : GET_ALL_IMAGES_PER_MODEL,
     biasImageSlice: slim,
     // Flag-gated (#3266 A/B): pass the once-per-request `modelMetricPrivacyReadtime`
@@ -976,6 +1035,7 @@ export const upsertModelHandler = async ({
       ...input,
       userId,
       isModerator: ctx.user.isModerator,
+      impersonatedBy: ctx.impersonatedBy,
       gallerySettings: {
         ...gallerySettings,
         level:
@@ -1068,6 +1128,15 @@ export const publishModelHandler = async ({
     // Held for review: not published, so no publish side effects below.
     if (updatedModel.status === ModelStatus.UnpublishedViolation) return updatedModel;
 
+    await recordModelRepublish({
+      modelId: input.id,
+      actorId: ctx.user.id,
+      isModerator,
+      republishing,
+      status: updatedModel.status,
+      priorMeta: modelMeta,
+    }).catch(handleLogError);
+
     await queueModelEarlyAccessReindex({ id: updatedModel.id }).catch((e) => {
       console.error('Unable to update model early access deadline');
       console.error(e);
@@ -1119,6 +1188,8 @@ export const unpublishModelHandler = async ({
   input: UnpublishModelSchema;
   ctx: ProtectedContext;
 }) => {
+  // The refund debits the creator's own account, so an impersonated session may not consent to it.
+  if (input.refundEarlyAccess) assertNotImpersonating(ctx, ACTION_UNAVAILABLE_WHILE_IMPERSONATING);
   try {
     const { id } = input;
     const model = await dbRead.model.findUnique({
@@ -1223,6 +1294,8 @@ export const getModelsWithVersionsHandler = async ({
       user: ctx.user,
       browsingLevel: input.browsingLevel,
       pending: input.pending,
+      ownerSeesHeld: isSessionOrFullUserKey(ctx),
+      asModerator: actsAsModerator(ctx),
     });
     const modelIds = rawResults.items.map(({ id }) => id);
     const tagsOnModels = await modelTagCache.fetch(modelIds);
@@ -1365,6 +1438,7 @@ export const getDownloadCommandHandler = async ({
           },
         },
         usageControl: true,
+        flags: true,
         // images: {
         //   select: {
         //     image: { select: { url: true } },
@@ -1407,10 +1481,28 @@ export const getDownloadCommandHandler = async ({
       )
     )
       throw throwNotFoundError();
+    const canDownload =
+      modelVersion.model.mode !== ModelModifier.Archived &&
+      (ctx.user?.isModerator ||
+        isVersionPublished(modelVersion) ||
+        modelVersion.model.userId === ctx.user?.id);
+    if (!canDownload) throw throwNotFoundError();
+    // After the not-found gates, so a caller who can't see the version can't learn it is locked.
+    if (isVersionWeightsLocked(modelVersion))
+      throw throwAuthorizationError('Downloads are locked for this version');
 
     const isOwner = ctx.user?.id === modelVersion.model.userId;
+    const isOwnerOrMod = isOwner || !!ctx.user?.isModerator;
     const isDownloadable =
-      modelVersion.usageControl === ModelUsageControl.Download || isOwner || ctx.user?.isModerator;
+      modelVersion.usageControl === ModelUsageControl.Download ||
+      isOwnerOrMod ||
+      isVersionDownloadableFor({
+        usageControl: modelVersion.usageControl,
+        isOwnerOrMod,
+        holdsDownload: holdsDownloadGrant(
+          await getModelVersionAccessPermissions(ctx.user.id, modelVersion.id)
+        ),
+      });
 
     if (!isDownloadable) {
       throw throwAuthorizationError();
@@ -1450,13 +1542,16 @@ export const getDownloadCommandHandler = async ({
           });
     if (!file) throw throwNotFoundError();
 
-    const isMod = ctx.user?.isModerator;
-    const userId = ctx.user?.id;
-    const canDownload =
-      modelVersion.model.mode !== ModelModifier.Archived &&
-      (isMod || isVersionPublished(modelVersion) || modelVersion.model.userId === userId);
-
-    if (!canDownload) throw throwNotFoundError();
+    // The lock protects the bytes, not the row: a file sharing a locked version's url is refused here
+    // too, the additional files included.
+    const sentUrls = [
+      file,
+      ...Object.keys(additionalFiles).map((t) => files.find((f) => f.type === t)),
+    ]
+      .filter((f) => !!f)
+      .map((f) => f.url);
+    if (await isWeightsLockedStorageKey(...sentUrls))
+      throw throwAuthorizationError('Downloads are locked for this version');
 
     const now = new Date();
 
@@ -1480,7 +1575,27 @@ export const getDownloadCommandHandler = async ({
       }
     }
 
-    const fileName = getDownloadFilename({ model, modelVersion, file, versionFiles: files });
+    // Named as the download route names it; a call with no request is a civitai.com one.
+    const showSfwFace = !ctx.req || downloadNameShowsSfwFace(ctx.req);
+    const served = await getServedModelNames(
+      [model.id],
+      apiModelFaceSite(showSfwFace),
+      showSfwFace
+    );
+    const modelName = served.models.get(model.id) ?? model.name;
+    const modelVersionName = servedVersionName(
+      served,
+      model.id,
+      modelVersion.id,
+      modelVersion.name
+    );
+    const nameFile = (f: (typeof files)[number]) =>
+      servedModelFileName(
+        { modelId: model.id, model, modelVersion, file: f, versionFiles: files },
+        served
+      );
+
+    const fileName = nameFile(file);
     const { url } = await resolveDownloadUrl(file.id, file.url, fileName, {
       caller: 'link',
       actor: resolveActorFor(ctx.user),
@@ -1493,8 +1608,8 @@ export const getDownloadCommandHandler = async ({
         type: model.type,
         hash: file.hashes[0].hash,
         name: fileName,
-        modelName: model.name,
-        modelVersionName: modelVersion.name,
+        modelName,
+        modelVersionName,
         // previewImage: modelVersion.images[0]?.image?.url,
         url,
       },
@@ -1505,20 +1620,15 @@ export const getDownloadCommandHandler = async ({
       const additionalFile = files.find((f) => f.type === type);
       if (!additionalFile) continue;
 
-      const additionalFileName = getDownloadFilename({
-        model,
-        modelVersion,
-        file: additionalFile,
-        versionFiles: files,
-      });
+      const additionalFileName = nameFile(additionalFile);
       commands.push({
         type: 'resources:add',
         resource: {
           type: resourceType,
           hash: additionalFile.hashes[0].hash,
           name: additionalFileName,
-          modelName: model.name,
-          modelVersionName: modelVersion.name,
+          modelName,
+          modelVersionName,
           url: (
             await resolveDownloadUrl(additionalFile.id, additionalFile.url, additionalFileName, {
               caller: 'link',
@@ -1666,6 +1776,7 @@ export const getMyTrainingModelsHandler = async ({
         name: true,
         createdAt: true,
         updatedAt: true,
+        flags: true,
 
         model: {
           select: {
@@ -1689,7 +1800,7 @@ export const getMyTrainingModelsHandler = async ({
             sizeKB: true,
             dataPurged: true,
           },
-          where: { type: { equals: 'Training Data' } },
+          where: { type: { equals: 'Training Data' }, deletedAt: null },
         },
       },
     });
@@ -1728,12 +1839,14 @@ export const getMyTrainingModelsHandler = async ({
     return {
       ...results,
       items: results.items.map((item) => {
-        const version = applyTrainingWorkflowOverlay(item, overlay);
+        // `flags` is read only to apply the weights lock and kept out of the response.
+        const { flags, ...version } = applyTrainingWorkflowOverlay(item, overlay);
         const ownerFiles = trainingDataOwnerView(version.files);
         return {
           ...version,
           files:
-            isModelDeletedOrTakenDown(item.model) && !ctx.user.isModerator
+            isVersionWeightsLocked({ flags }) ||
+            (isModelDeletedOrTakenDown(item.model) && !ctx.user.isModerator)
               ? withoutEpochUrls(ownerFiles)
               : ownerFiles,
           model: {
@@ -2203,6 +2316,8 @@ export const getAssociatedResourcesCardDataHandler = async ({
             user,
             ownerView: isSessionOrFullUserKey(ctx),
             input: modelInput,
+            domain: getRequestBoardDomainColor(ctx.req),
+            site: modelFaceReader(ctx).site,
           })
         : { items: [] };
 
@@ -2224,6 +2339,8 @@ export const getAssociatedResourcesCardDataHandler = async ({
           excludedUserIds: modelInput.excludedUserIds,
           user,
           pending: modelInput.pending,
+          ownerSeesHeld: isSessionOrFullUserKey(ctx),
+          asModerator: actsAsModerator(ctx),
           browsingLevel: modelInput.browsingLevel,
         })
       : [];
@@ -2822,6 +2939,8 @@ export const privateModelFromTrainingHandler = async ({
     const model = await privateModelFromTraining({
       ...input,
       user: ctx.user,
+      impersonatedBy: ctx.impersonatedBy,
+      tracker: ctx.track,
     });
     if (!model) throw throwNotFoundError(`No model with id ${input.id}`);
 

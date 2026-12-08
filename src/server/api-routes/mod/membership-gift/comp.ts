@@ -10,11 +10,11 @@ import { defineModeratorEndpoint, moderatorBoolean } from '~/server/utils/modera
 export default defineModeratorEndpoint('membershipGift.comp', {
   summary: 'Give a member a membership gift that nobody pays for (a comp).',
   returns:
-    "{ outcome: 'would-comp', recipient, tier, months, giftability, compsInLast24h } | { outcome: 'comped', giftId, recipient, tier, months, fulfilled }",
+    "{ outcome: 'would-comp', recipient, tier, months, giftability, compsInLast24h, compLimit } | { outcome: 'comped', giftId, recipient, tier, months, fulfilled }",
   notes: [
     'Requires the moderator app permission `user.membership.gift.comp`.',
     'Dry run unless `execute=true`: reports who would receive it and what their membership can take, and changes nothing.',
-    `The acting moderator is the gifter. ${COMP_GIFT_LIMITS.maxMonths} months at most; at most ${COMP_GIFT_LIMITS.dailyPerModerator} comps per moderator in any 24 hours.`,
+    `The acting moderator is the gifter. ${COMP_GIFT_LIMITS.maxMonths} months at most; comps per moderator in any 24 hours are capped by usage limit \`moderation.comp-gifts\`; the dry run reports the cap as \`compLimit\`.`,
     'Refuses a deleted, banned or muted recipient, your own account, and a membership that cannot take gifted months.',
     'The gift is fulfilled like a paid one: the recipient is notified and emailed, and accepts it themselves. A ModActivity row is written against the recipient.',
   ],

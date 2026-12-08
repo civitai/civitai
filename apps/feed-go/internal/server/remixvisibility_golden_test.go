@@ -1,0 +1,355 @@
+package server
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/auth"
+	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
+	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
+	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
+	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
+)
+
+// remixVisibilityGoldenDir holds Node's answers to placement.getRemixGalleryVisibility and the
+// statements it sends, written by testdata/golden/gen-remix-visibility.mjs and checked against the
+// running service by src/server/services/__tests__/remix-gallery-visibility.feed-go-golden.test.ts.
+const remixVisibilityGoldenDir = "../../testdata/golden/remix-visibility"
+
+type visibilityStatement struct {
+	Name     string           `json:"name"`
+	Pool     string           `json:"pool"`
+	SQL      string           `json:"sql"`
+	Args     []any            `json:"args"`
+	Rows     []map[string]any `json:"rows"`
+	NodeOnly bool             `json:"nodeOnly"`
+}
+
+type visibilityFixture struct {
+	Name    string `json:"name"`
+	Request struct {
+		Host      string `json:"host"`
+		Input     string `json:"input"`
+		ViewerID  *int   `json:"viewerId"`
+		Moderator bool   `json:"moderator"`
+	} `json:"request"`
+	Redis struct {
+		Hosts map[string]struct {
+			Packed string `json:"packed"`
+		} `json:"hosts"`
+		// HiddenPrefs is the viewer's hidden-preferences hash: the blocked-by list the host check reads.
+		HiddenPrefs struct {
+			Key    string            `json:"key"`
+			Fields map[string]string `json:"fields"`
+		} `json:"hiddenPrefs"`
+	} `json:"redis"`
+	Expect struct {
+		Level         int                   `json:"level"`
+		Statements    []visibilityStatement `json:"statements"`
+		SuperjsonBody string                `json:"superjsonBody"`
+		DevalueBody   string                `json:"devalueBody"`
+		// GoHandBack is the reason this route hands the call back with (Node answers it): the hosts
+		// the router's host check refuses, the owner, a moderator.
+		GoHandBack string `json:"goHandBack"`
+	} `json:"expect"`
+}
+
+// visibilityColumns are each statement's result columns, in the order the service scans them.
+// `settings` and `value` are jsonb, which the driver hands over as their JSON text.
+var visibilityColumns = map[string][]string{
+	"hostVisible": {"id", "userId", "nsfwLevel", "postId", "ingestion", "blockedFor", "visibleSignedOut"},
+	"target":      {"id", "userId", "postId", "type", "username"},
+	"spaces":      {"entityType", "mode", "price", "freeSlots", "settings"},
+	"config":      {"key", "value"},
+	"score":       {"score"},
+	"hosts":       {"hostId"},
+	"exists":      {"exists"},
+	"host":        {"nsfwLevel", "minor", "showable"},
+	"pending":     {"id", "amount", "free", "data", "createdAt", "expiresAt"},
+	"subscriptions": {"id", "status", "cancelAtPeriodEnd", "cancelAt", "canceledAt", "currentPeriodStart",
+		"currentPeriodEnd", "createdAt", "endedAt", "metadata", "buzzType", "productId", "productName",
+		"productDescription", "productMetadata", "productProvider", "productActive", "priceId",
+		"priceUnitAmount", "priceInterval", "priceIntervalCount", "priceCurrency", "priceActive"},
+	"count": {"count"},
+}
+
+func visibilityColumnsOf(name string) []string {
+	switch name {
+	case "hasEntries":
+		return visibilityColumns["exists"]
+	case "reserved", "reservedTeam", "reservedEvent", "ownerPendingCount":
+		return visibilityColumns["count"]
+	}
+	return visibilityColumns[name]
+}
+
+func loadVisibilityFixtures(t *testing.T) []visibilityFixture {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(remixVisibilityGoldenDir, "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make([]visibilityFixture, 0, len(paths))
+	kinds := map[string]int{}
+	handBacks := map[string]int{}
+	for _, p := range paths {
+		b, err := os.ReadFile(p) //nolint:gosec // G304: a fixture of this package's testdata
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fx visibilityFixture
+		if err := json.Unmarshal(b, &fx); err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		for _, st := range fx.Expect.Statements {
+			if !st.NodeOnly {
+				kinds[st.Name]++
+			}
+		}
+		handBacks[fx.Expect.GoHandBack]++
+		out = append(out, fx)
+	}
+	// Positive control: the glob found the fixtures, and between them every statement feed-go sends is
+	// exercised, a served reserved count among them, and every hand-back the host check adds.
+	if len(out) < 11 || kinds["hosts"] < 1 || kinds["hasEntries"] < 2 || kinds["reservedTeam"] < 1 || kinds["pending"] < 2 || kinds["hostVisible"] < 9 {
+		t.Fatalf("%d remix-visibility fixtures, statements %v; want at least 11 fixtures, 1 hosts, 2 hasEntries, 1 reservedTeam, 2 pending, 9 hostVisible", len(out), kinds)
+	}
+	if handBacks["remix-visibility-host-not-visible"] < 4 || handBacks["remix-visibility-owner"] < 1 || handBacks["remix-gallery-moderator"] < 1 {
+		t.Fatalf("hand-back fixtures %v; want at least 4 remix-visibility-host-not-visible, 1 remix-visibility-owner, 1 remix-gallery-moderator", handBacks)
+	}
+	return out
+}
+
+// visibilityDB answers the statements of fx sent to one pool from their rows, after checking the text
+// (normalised, with the enum text casts undone), the arguments and the pool against Node's.
+type visibilityDB struct {
+	t    *testing.T
+	fx   visibilityFixture
+	mu   *sync.Mutex
+	used map[string]int
+}
+
+func (d *visibilityDB) on(pool string) *testkit.DB {
+	return &testkit.DB{Routes: []testkit.Route{{Match: "", SQLRows: func(sql string, args []any) (*testkit.Rows, error) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		got := remixgallery.NormalizeSQL(remixgallery.NodeText(sql))
+		a := jsonOf(d.t, args)
+		for _, st := range d.fx.Expect.Statements {
+			if remixgallery.NormalizeSQL(st.SQL) != got || !reflect.DeepEqual(a, jsonOf(d.t, st.Args)) {
+				continue
+			}
+			d.used[st.Name]++
+			if st.Pool != pool {
+				d.t.Errorf("%s sent to the %s, Node sends it to the %s", st.Name, pool, st.Pool)
+			}
+			cols := visibilityColumnsOf(st.Name)
+			rows := testkit.NewRows(cols)
+			for _, r := range st.Rows {
+				row := make([]any, len(cols))
+				for i, c := range cols {
+					v := r[c]
+					if (c == "settings" || c == "value") && v != nil {
+						b, err := json.Marshal(v)
+						if err != nil {
+							return nil, err
+						}
+						v = string(b)
+					}
+					row[i] = v
+				}
+				rows.Data = append(rows.Data, row)
+			}
+			return rows, nil
+		}
+		d.t.Errorf("a statement Node does not send (%s):\n%s\n%v", pool, sql, a)
+		return nil, errors.New("unexpected statement")
+	}}}}
+}
+
+// visibilityServer is a server with the route on over the fixture's rows and hosts cache.
+func visibilityServer(t *testing.T, reg *prometheus.Registry, fx visibilityFixture) (*Server, *testkit.Redis, *proxyRecorder, *visibilityDB) {
+	t.Helper()
+	rdb := testkit.NewRedis()
+	for k, v := range fx.Redis.Hosts {
+		b, err := base64.StdEncoding.DecodeString(v.Packed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rdb.SetString(k, b)
+	}
+	if len(fx.Redis.HiddenPrefs.Fields) > 0 {
+		fields := map[string]string{}
+		for f, v := range fx.Redis.HiddenPrefs.Fields {
+			b, err := base64.StdEncoding.DecodeString(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields[f] = string(b)
+		}
+		rdb.SetHash(fx.Redis.HiddenPrefs.Key, fields)
+	}
+	db := &visibilityDB{t: t, fx: fx, mu: &sync.Mutex{}, used: map[string]int{}}
+	up := &proxyRecorder{}
+	s := &Server{
+		Metrics:              NewMetrics(reg),
+		Log:                  quietLog(),
+		AllowedOrigins:       allowed,
+		Fallback:             up,
+		Resolver:             &auth.Resolver{},
+		Hosts:                remixHosts,
+		ServeRemixVisibility: true,
+		WriteDevalue:         true,
+		RemixGallery: &remixgallery.Deps{
+			Replica:   db.on("replica"),
+			Primary:   db.on("primary"),
+			Hosts:     &hydrate.PackedReader{Redis: rdb},
+			BlockedBy: &modelfeed.PackedHiddenPrefs{Redis: rdb},
+		},
+	}
+	return s, rdb, up, db
+}
+
+// visibilityFixtureRequest is visibilityRequest for fx's viewer, a moderator where fx says so.
+func visibilityFixtureRequest(fx visibilityFixture, headers map[string]string) *http.Request {
+	r := visibilityRequest(fx.Request.Host, fx.Request.Input, fx.Request.ViewerID, headers)
+	if fx.Request.Moderator {
+		r = r.WithContext(auth.WithResolved(r.Context(), &auth.SessionUser{ID: *fx.Request.ViewerID, Username: "viewer", IsModerator: true}, nil))
+	}
+	return r
+}
+
+// visibilityRequest is a browser's GET of the procedure with input on host, signed in as viewerID when
+// set.
+func visibilityRequest(host, input string, viewerID *int, headers map[string]string) *http.Request {
+	r := httptest.NewRequestWithContext(context.Background(), http.MethodGet,
+		"/api/trpc/"+ProcedureRemixVisibility+"?input="+url.QueryEscape(input), nil)
+	r.Host = host
+	r.Header.Set("Origin", "https://site.example")
+	for k, v := range headers {
+		r.Header.Set(k, v)
+	}
+	if viewerID != nil {
+		r = r.WithContext(auth.WithResolved(r.Context(), &auth.SessionUser{ID: *viewerID, Username: "viewer"}, nil))
+	}
+	return r
+}
+
+// The public route answers what Node answers, byte for byte, after sending Node's statements with
+// Node's arguments to Node's pool, each once, except the reserved counts Node reads and shows to nobody
+// (nodeOnly), which are never sent: superjson for every caller, devalue for a signed-in web client. A
+// fixture Node answers otherwise than this route models (a host the router's check refuses, the owner, a
+// moderator) is handed back with its reason, proxied to Node once, after the statements this route sends
+// for it (none for a moderator, the host check alone for the rest).
+func TestRemixVisibilityGolden(t *testing.T) {
+	for _, fx := range loadVisibilityFixtures(t) {
+		t.Run(fx.Name, func(t *testing.T) {
+			formats := []struct {
+				name    string
+				headers map[string]string
+				want    string
+			}{{"superjson", nil, fx.Expect.SuperjsonBody}}
+			if fx.Request.ViewerID != nil {
+				formats = append(formats, struct {
+					name    string
+					headers map[string]string
+					want    string
+				}{"devalue", map[string]string{"x-client": "web", "x-client-version": "5.1.0"}, fx.Expect.DevalueBody})
+			}
+			for _, f := range formats {
+				reg := prometheus.NewRegistry()
+				s, rdb, up, db := visibilityServer(t, reg, fx)
+				before := homeBlockCacheState(rdb)
+				w := httptest.NewRecorder()
+				PublicMux(s).ServeHTTP(w, visibilityFixtureRequest(fx, f.headers))
+				if fx.Expect.GoHandBack != "" {
+					reasons := fallbackReasonsOf(t, reg, EndpointRemixVisibility)
+					if len(reasons) != 1 || reasons[0] != fx.Expect.GoHandBack {
+						t.Errorf("%s: hand-back reasons %v, want [%s]", f.name, reasons, fx.Expect.GoHandBack)
+					}
+					if w.Header().Get(ServedByHeader) == ServedByGo || up.calls != 1 {
+						t.Errorf("%s: served by %q, proxied %d times; want Node and 1", f.name, w.Header().Get(ServedByHeader), up.calls)
+					}
+					checkVisibilityStatements(t, f.name, fx, db)
+					continue
+				}
+				if w.Code != http.StatusOK {
+					t.Fatalf("%s: status %d (served by %q, reasons %v), want 200", f.name, w.Code,
+						w.Header().Get(ServedByHeader), fallbackReasonsOf(t, reg, EndpointRemixVisibility))
+				}
+				body, _ := io.ReadAll(w.Body)
+				if string(body) != f.want {
+					t.Errorf("%s body:\n got %s\nwant %s", f.name, body, f.want)
+				}
+				cc := w.Header().Get("Cache-Control")
+				if public := strings.HasPrefix(cc, "public"); public != (fx.Request.ViewerID == nil) {
+					t.Errorf("%s: Cache-Control %q; public only for a signed-out answer", f.name, cc)
+				}
+				if w.Header().Get(ServedByHeader) != ServedByGo || up.calls != 0 {
+					t.Errorf("%s: served by %q, proxied %d times; want go and 0", f.name, w.Header().Get(ServedByHeader), up.calls)
+				}
+				if after := homeBlockCacheState(rdb); after != before {
+					t.Errorf("%s: the cache changed:\n before %s\n after  %s", f.name, before, after)
+				}
+				checkVisibilityStatements(t, f.name, fx, db)
+			}
+		})
+	}
+}
+
+// checkVisibilityStatements requires each of fx's statements sent once, or never where it is Node's
+// alone (nodeOnly).
+func checkVisibilityStatements(t *testing.T, name string, fx visibilityFixture, db *visibilityDB) {
+	t.Helper()
+	for _, st := range fx.Expect.Statements {
+		want := 1
+		if st.NodeOnly {
+			want = 0
+		}
+		if db.used[st.Name] != want {
+			t.Errorf("%s: statement %s sent %d times, want %d", name, st.Name, db.used[st.Name], want)
+		}
+	}
+}
+
+// fallbackReasonsOf is every feed_go_fallback_total{feed_endpoint=endpoint} reason counted above 0.
+func fallbackReasonsOf(t *testing.T, reg *prometheus.Registry, endpoint string) []string {
+	t.Helper()
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, mf := range mfs {
+		if mf.GetName() != "feed_go_fallback_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			if m.GetCounter().GetValue() == 0 {
+				continue
+			}
+			l := map[string]string{}
+			for _, lp := range m.GetLabel() {
+				l[lp.GetName()] = lp.GetValue()
+			}
+			if l["feed_endpoint"] == endpoint {
+				out = append(out, l["reason"])
+			}
+		}
+	}
+	return out
+}

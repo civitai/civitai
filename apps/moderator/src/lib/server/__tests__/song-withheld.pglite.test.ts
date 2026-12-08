@@ -5,6 +5,7 @@ import { freshPglite } from '../../../test/pglite';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
 import { RETRACTED_REFUSED } from '$lib/held-media';
 import { IMAGE_PAGES_SCHEMA } from './appeal-media-schema';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * A song the media access rule (`withheldImageIds`, civitai/civitai#10170) withholds from a moderator
@@ -52,6 +53,7 @@ beforeEach(async () => {
   dbHandle.writeDown = false;
   db = await freshPglite();
   await db.exec(IMAGE_PAGES_SCHEMA);
+  await applyCsamReportListing((sql) => db.exec(sql));
   await db.exec(`
     ALTER TABLE "Appeal" ADD COLUMN "buzzTransactionId" TEXT, ADD COLUMN "internalNotes" TEXT;
     CREATE TABLE "UserReport" ("userId" INTEGER NOT NULL, "reportId" INTEGER NOT NULL);

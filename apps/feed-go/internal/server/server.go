@@ -23,26 +23,41 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/activesales"
 	"github.com/civitai/civitai/apps/feed-go/internal/apipolicy"
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
+	"github.com/civitai/civitai/apps/feed-go/internal/checknotifications"
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
+	"github.com/civitai/civitai/apps/feed-go/internal/commentv3"
 	"github.com/civitai/civitai/apps/feed-go/internal/config"
 	"github.com/civitai/civitai/apps/feed-go/internal/dbpool"
 	"github.com/civitai/civitai/apps/feed-go/internal/devalue"
+	"github.com/civitai/civitai/apps/feed-go/internal/donationgoal"
+	"github.com/civitai/civitai/apps/feed-go/internal/engagedmodels"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
+	"github.com/civitai/civitai/apps/feed-go/internal/generationdata"
+	"github.com/civitai/civitai/apps/feed-go/internal/hiddenprefs"
+	"github.com/civitai/civitai/apps/feed-go/internal/homeblock"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
+	"github.com/civitai/civitai/apps/feed-go/internal/placementspace"
 	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
+	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
+	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
+	"github.com/civitai/civitai/apps/feed-go/internal/stickerplacements"
+	"github.com/civitai/civitai/apps/feed-go/internal/storylineposts"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
 	"github.com/civitai/civitai/apps/feed-go/internal/trpc"
+	"github.com/civitai/civitai/apps/feed-go/internal/usercreator"
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
+	"github.com/civitai/civitai/apps/feed-go/internal/votabletags"
 )
 
 // Procedure is the one tRPC path this service answers.
@@ -67,6 +82,13 @@ const (
 
 // Endpoints is every feed_endpoint value, in a fixed order (the seeded series are per endpoint).
 var Endpoints = []string{EndpointAsPosts, EndpointV1Images, EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1ModelsID, EndpointAssociated, EndpointSearch}
+
+// ShadowEndpoints are the endpoints a shadow sample is compared for (their shadow-mode series are
+// seeded): every one but site search, whose Node implementation is deleted (DESIGN.md §20.3), so
+// nothing samples it and its shadow endpoint and handler are gone. as-posts (§20.1) and v1-models-id
+// (§20.7) are not sampled either and their shadow endpoints are not mounted, but they stay listed
+// (their series seeded at 0) because their shadow handlers remain for the golden tests.
+var ShadowEndpoints = []string{EndpointAsPosts, EndpointV1Images, EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1ModelsID, EndpointAssociated}
 
 // V1ImagesPath is the REST route the v1-images shadow describes.
 const V1ImagesPath = "/api/v1/images"
@@ -187,6 +209,12 @@ func (s *Server) verifiedBotFallback(r *http.Request) error {
 	return nil
 }
 
+// parseTRPCInput is trpc.ParseInput of r under this server's decode switches: every tRPC route reads
+// its input here, so a switch reaches each of them alike.
+func (s *Server) parseTRPCInput(r *http.Request) (map[string]any, error) {
+	return trpc.ParseInput(r, trpc.DecodeOptions{HandBackNestedUndefined: s.TRPCHandBackNestedUndefined})
+}
+
 // Server wires a request to the port.
 type Server struct {
 	// Version is this binary's release (main.version), sent as VersionHeader on every public answer
@@ -203,7 +231,34 @@ type Server struct {
 	// HostPrimaries is each color's SERVER_DOMAIN_<COLOR> (config.HostPrimaries): the board color of
 	// image.getInfinite's `newCreators` reads it.
 	HostPrimaries map[string]string
-	RegionRules   []browsing.RegionRule
+	// GenerationData reads GenerationDataLoginFlag per host color (gendata.go). While it is on, a
+	// signed-out image.getInfinite answers without `metaSelect` and a served `/api/v1/images?withMeta=
+	// true` is counted against V1MetaRate; while it is unknown, either request is handed back. nil
+	// (no FLIPT_URL): the flag reads off, and nothing changes.
+	GenerationData *GenerationDataGate
+	// V1MetaRate is the cache cluster the `images-meta` rate-limit windows live on (chargeV1Meta);
+	// V1MetaRateKeyPrefix is prefixCacheKey's namespace (CACHE_KEY_NAMESPACE + ":", empty in
+	// production). nil while the flag is on: every `withMeta=true` request is handed back.
+	V1MetaRate          V1MetaCounter
+	V1MetaRateKeyPrefix string
+	// GenerationDataViewer reads GenerationDataLoginFlag per viewer, as Node's getFeatureFlags evaluates
+	// it for a signed-in or keyed caller (entity the user's id, buildFliptContext(user, host)). Read only
+	// with V1ImagesServeMetaViewer on (v1MetaViewerDecision); nil (no FLIPT_URL): such a caller is
+	// decided as before the switch.
+	GenerationDataViewer UserFlagReader
+	// V1ImagesServeMetaViewer is FEED_GO_V1_IMAGES_SERVE_META_VIEWER (default off): a signed-in or keyed
+	// `/api/v1/images?withMeta=true` is decided on the flag as evaluated for its user
+	// (GenerationDataViewer): off, served uncounted; on, counted on its user's `images-meta` window.
+	// Off, such a request is handed back (`generation-data-viewer`) unless the anonymous answer is off.
+	V1ImagesServeMetaViewer bool
+	// V1ImagesAnswerMetaRateLimited is FEED_GO_V1_IMAGES_ANSWER_META_RATE_LIMITED (default off): a
+	// `withMeta=true` request past its `images-meta` window is answered Node's 429 here
+	// (nodeanswer.V1ImagesMetaRateLimited), counted as Node counts it. Off, it is handed back
+	// (`v1-images-meta-rate-limited`) and Node counts and answers it.
+	V1ImagesAnswerMetaRateLimited bool
+	// v1MetaNow is the clock of the images-meta 429's `retryAt` (nil: time.Now).
+	v1MetaNow   func() time.Time
+	RegionRules []browsing.RegionRule
 	// RegionBlockRules is REGION_BLOCK_CONFIG (config.RegionBlockRules): a public request from a region
 	// on it is the app's 451, answered here with AnswerRegionBlocked, else handed to the route's
 	// fallback, where applyApiRequestPolicy answers it.
@@ -237,6 +292,12 @@ type Server struct {
 	// GET, as PublicEndpoint (no method gate) answers it (civitai.com 2026-12-01: each the GET's 200).
 	// Off, each is the `method` fallback.
 	V1ModelsIDServeOtherMethods bool
+	// V1ModelsIDServeOriginPreflight is FEED_GO_V1_MODELS_ID_SERVE_ORIGIN_PREFLIGHT (default off; with
+	// V1ModelsIDServeMethods and V1ModelsServeOrigin): `/api/v1/models/{id}` to a preflight (OPTIONS, no
+	// Authorization) whose Origin the block-app allow-list does not accept (BlockOrigins) is answered
+	// with the preflight's 200, as withBlockScope passes it to PublicEndpoint (v1ModelsIDPreflightOrigin).
+	// Off, any preflight with an Origin is the `method` fallback.
+	V1ModelsIDServeOriginPreflight bool
 	// V1ImagesServeMethods is FEED_GO_V1_IMAGES_SERVE_METHODS: the same on `/api/v1/images` (no
 	// block-scope middleware, so every OPTIONS is the preflight's 200).
 	V1ImagesServeMethods bool
@@ -279,6 +340,11 @@ type Server struct {
 	// 400, as the app answers it, except a primitive `json` (the app's 500, measured). Off, each is its fallback,
 	// handed back as before.
 	TRPCAnswerMalformed bool
+	// TRPCHandBackNestedUndefined is FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED (default off): on every
+	// tRPC route reading an input (parseTRPCInput), a nested superjson `undefined` annotation over a
+	// value that is not null is the `input-envelope` hand-back (trpc.DecodeOptions, branch
+	// `annotation`). Off, the value there is read as it is, as before the switch.
+	TRPCHandBackNestedUndefined bool
 	// InfiniteServeInputEnvelope is FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE: on the public
 	// image.getInfinite route, the app's 400 (its ZodError) to an unbatched GET with no `input` that
 	// carries no credential (errNoInputFor). Off, it is the `input-envelope` fallback, as before.
@@ -380,6 +446,150 @@ type Server struct {
 	// route. Off, every request there is the `model-getall-off` fallback (proxied to the Node app)
 	// before anything is computed or a serve slot taken.
 	ServeModelGetAll bool
+	// HomeBlock serves the public `homeBlock.getHomeBlock` route with ServeHomeBlock (homeblock.go); nil
+	// = every request there is the `home-block-unconfigured` fallback.
+	HomeBlock *homeblock.Deps
+	// ServeHomeBlock is FEED_GO_SERVE_HOME_BLOCK (default off): compute `homeBlock.getHomeBlock` on the
+	// public route. Off, every request there is the `home-block-off` fallback (proxied to the Node app)
+	// before anything is computed or a serve slot taken.
+	ServeHomeBlock bool
+	// RemixGallery serves the public `placement.getRemixGalleryCardSummaries` route with ServeRemixCards
+	// (remixgallery.go); nil = every request there is the `remix-gallery-unconfigured` fallback.
+	RemixGallery *remixgallery.Deps
+	// ServeRemixCards is FEED_GO_REMIX_GALLERY_SERVE_CARDS (default off): compute
+	// `placement.getRemixGalleryCardSummaries` on the public route. Off, every request there is the
+	// `remix-gallery-cards-off` fallback (proxied to the Node app) before anything is computed or a
+	// serve slot taken.
+	ServeRemixCards bool
+	// ServeRemixVisibility is FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY (default off): compute
+	// `placement.getRemixGalleryVisibility` on the public route (remixvisibility.go). Off, every request
+	// there is the `remix-gallery-visibility-off` fallback (proxied to the Node app) before anything is
+	// computed or a serve slot taken.
+	ServeRemixVisibility bool
+	// StorylinesReader and RemixGalleryReader read the `storylines` and `remix-gallery` Flipt flags
+	// per viewer (remixStorylines); nil = every card-summaries request is the
+	// `remix-gallery-flag-unknown` fallback. StorylinesReader is also storyline.getForPosts' flag
+	// (storylinesOn); nil there = the `storyline-posts-flag-unknown` fallback.
+	StorylinesReader   UserFlagReader
+	RemixGalleryReader UserFlagReader
+	// ResourceSelect serves the public `model.getResourceSelect` route with ServeResourceSelect
+	// (resourceselect.go); nil = every request there is the `resource-select-unconfigured` fallback.
+	ResourceSelect *resourceselect.Deps
+	// ServeResourceSelect is FEED_GO_RESOURCE_SELECT_SERVE (default off): compute
+	// `model.getResourceSelect` on the public route. Off, every request there is the
+	// `resource-select-off` fallback (proxied to the Node app) before anything is computed or a serve
+	// slot taken.
+	ServeResourceSelect bool
+	// UserCreator serves the public `user.getCreator` route with ServeUserCreator (usercreator.go); nil
+	// (or no Cache) = every request there is the `user-creator-unconfigured` fallback.
+	UserCreator *usercreator.Deps
+	// ServeUserCreator is FEED_GO_SERVE_USER_CREATOR (default off): compute `user.getCreator` on the
+	// public route. Off, every request there is the `user-creator-off` fallback (proxied to the Node app)
+	// before anything is computed or a serve slot taken.
+	ServeUserCreator bool
+	// ActiveSales serves the public `model.getActiveSales` route with ServeActiveSales (activesales.go);
+	// nil (or no Cache or Replica) = every request there is the `active-sales-unconfigured` fallback.
+	ActiveSales *activesales.Deps
+	// ServeActiveSales is FEED_GO_SERVE_ACTIVE_SALES (default off): compute `model.getActiveSales` on the
+	// public route. Off, every request there is the `active-sales-off` fallback (proxied to the Node app)
+	// before anything is computed or a serve slot taken.
+	ServeActiveSales bool
+	// StorylinePosts serves the public `storyline.getForPosts` route with ServeStorylinePosts
+	// (storylineposts.go); nil (or no Replica, or no resolver) = every request there is the
+	// `storyline-posts-unconfigured` fallback. It reads the `storylines` flag through StorylinesReader.
+	StorylinePosts *storylineposts.Deps
+	// ServeStorylinePosts is FEED_GO_SERVE_STORYLINE_POSTS (default off): compute `storyline.getForPosts`
+	// on the public route. Off, every request there is the `storyline-posts-off` fallback (proxied to the
+	// Node app) before anything is computed or a serve slot taken.
+	ServeStorylinePosts bool
+	// StickerPlacements serves the public `placement.getStickerPlacementsAndCounts` route with
+	// ServeStickerPlacements (stickerplacements.go); nil (or no Cache or Replica) = every request there is
+	// the `sticker-placements-unconfigured` fallback.
+	StickerPlacements *stickerplacements.Deps
+	// ServeStickerPlacements is FEED_GO_SERVE_STICKER_PLACEMENTS (default off): compute
+	// `placement.getStickerPlacementsAndCounts` on the public route. Off, every request there is the
+	// `sticker-placements-off` fallback (proxied to the Node app) before anything is computed or a serve
+	// slot taken.
+	ServeStickerPlacements bool
+	// VotableTags serves the public `tag.getVotableTags` route with ServeVotableTags (votabletags.go);
+	// nil (or no Cache, Replica or Prefs) = every request there is the `votable-tags-unconfigured`
+	// fallback.
+	VotableTags *votabletags.Deps
+	// ServeVotableTags is FEED_GO_SERVE_VOTABLE_TAGS (default off): compute `tag.getVotableTags` on the
+	// public route. Off, every request there is the `votable-tags-off` fallback (proxied to the Node app)
+	// before anything is computed or a serve slot taken.
+	ServeVotableTags bool
+	// EngagedModels serves the public `user.getEngagedModelsByIds` route with ServeEngagedModels
+	// (engagedmodels.go); nil (or no Replica) = every request there is the `engaged-models-unconfigured`
+	// fallback.
+	EngagedModels *engagedmodels.Deps
+	// ServeEngagedModels is FEED_GO_SERVE_ENGAGED_MODELS (default off): compute
+	// `user.getEngagedModelsByIds` on the public route. Off, every request there is the
+	// `engaged-models-off` fallback (proxied to the Node app) before anything is computed or a serve slot
+	// taken.
+	ServeEngagedModels bool
+	// DonationGoal serves the public `modelVersion.donationGoal` route with ServeDonationGoal
+	// (donationgoal.go); nil (or no Cache or Replica) = every request there is the
+	// `donation-goal-unconfigured` fallback.
+	DonationGoal *donationgoal.Deps
+	// ServeDonationGoal is FEED_GO_SERVE_DONATION_GOAL (default off): compute `modelVersion.donationGoal` on
+	// the public route. Off, every request there is the `donation-goal-off` fallback (proxied to the Node
+	// app) before anything is computed or a serve slot taken.
+	ServeDonationGoal bool
+	// PlacementSpace serves the public `placement.getSpace` route with ServePlacementSpace
+	// (placementspace.go); nil (or no Primary or Replica) = every request there is the
+	// `placement-space-unconfigured` fallback.
+	PlacementSpace *placementspace.Deps
+	// ServePlacementSpace is FEED_GO_SERVE_PLACEMENT_SPACE (default off): compute `placement.getSpace` on
+	// the public route. Off, every request there is the `placement-space-off` fallback (proxied to the
+	// Node app) before anything is computed or a serve slot taken.
+	ServePlacementSpace bool
+	// CheckNotifications serves the public `user.checkNotifications` route with ServeCheckNotifications
+	// (checknotifications.go); nil (or no Notifications client or Replica) = every request there is the
+	// `check-notifications-unconfigured` fallback.
+	CheckNotifications *checknotifications.Deps
+	// ServeCheckNotifications is FEED_GO_SERVE_CHECK_NOTIFICATIONS (default off): compute
+	// `user.checkNotifications` on the public route. Off, every request there is the
+	// `check-notifications-off` fallback (proxied to the Node app) before anything is computed or a serve
+	// slot taken.
+	ServeCheckNotifications bool
+	// MysteryBoxReader and UserMenuV2Reader read the `mystery-box` and `user-menu-v2` flags per viewer
+	// (user.checkNotifications' box and prize counts); nil = every request there is handed back.
+	MysteryBoxReader UserFlagReader
+	UserMenuV2Reader UserFlagReader
+	// GenerationDataRoute serves the public `image.getGenerationData` route with ServeGenerationData
+	// (generationdata.go); nil (or no Cache, Replica or Prefs) = every request there is the
+	// `generation-data-unconfigured` fallback. Not GenerationData: that is the login flag's gate
+	// (gendata.go).
+	GenerationDataRoute *generationdata.Deps
+	// ServeGenerationData is FEED_GO_SERVE_GENERATION_DATA (default off): compute
+	// `image.getGenerationData` on the public route. Off, every request there is the
+	// `generation-data-off` fallback (proxied to the Node app) before anything is computed or a serve
+	// slot taken.
+	ServeGenerationData bool
+	// HiddenPrefs answers `hiddenPreferences.getHidden` on the SSR serve endpoint with HiddenPrefsServeSSR
+	// (hiddenprefs.go); nil (or no Cache) = every request there is `hidden-prefs-unconfigured`.
+	HiddenPrefs *hiddenprefs.Deps
+	// HiddenPrefsServeSSR is FEED_GO_HIDDEN_PREFS_SERVE_SSR (default off): answer the SSR serve endpoint
+	// `/internal/serve/hiddenPreferences.getHidden`. Off, every request there is the
+	// `hidden-prefs-ssr-off` hand-back before anything is read or a serve slot taken.
+	HiddenPrefsServeSSR bool
+	// UserCreatorServeSSR is FEED_GO_USER_CREATOR_SERVE_SSR (default off): answer the SSR serve endpoint
+	// `/internal/serve/user.getCreator` (ssr_serve.go). Off, every request there is the
+	// `user-creator-ssr-off` hand-back before anything is read or a serve slot taken.
+	UserCreatorServeSSR bool
+	// CommentSection serves the public `commentv3.getSection` route with ServeCommentSection
+	// (commentv3.go); nil = every request there is the `comment-section-unconfigured` fallback.
+	CommentSection *commentv3.Deps
+	// ServeCommentSection is FEED_GO_SERVE_COMMENT_SECTION (default off): compute `commentv3.getSection`
+	// on the public route. Off, every request there is the `comment-section-off` fallback (proxied to the
+	// Node app) before anything is computed or a serve slot taken.
+	ServeCommentSection bool
+	// CommentProfanity is the masking filter of the comment section's `maskedContent`
+	// (profanity.Checker.Masking): the lists and the `profanity-managed-list` flag
+	// maskProfanityInHtml reads. nil = every comment-section request is the
+	// `comment-mask-unconfigured` fallback.
+	CommentProfanity *profanity.Checker
 	// PersonalHotLead reads the `personal-hot-lead` flag per viewer (personal_lead.go); nil = every
 	// request that flag could lead is the model-getall-personal-hot-lead-unknown fallback.
 	PersonalHotLead UserFlagReader
@@ -474,6 +684,14 @@ type Server struct {
 	// cookie's way (FEED_GO_V1_MODELS_SERVE_SESSION_ANON, read without the Authorization header), and is
 	// handed back `v1-models-key-none` without that switch. The headers stay the credentialed arm.
 	V1ModelsServeKeyNone bool
+	// V1ModelsServeBearerWithCookie is FEED_GO_V1_MODELS_SERVE_BEARER_WITH_COOKIE (default off; needs
+	// FEED_GO_V1_MODELS_SERVE_CREDENTIAL): on the PUBLIC `GET /api/v1/models` route, a request whose
+	// Authorization header carries a token (auth.ListHeaderBearer) beside a session cookie is decided as
+	// the token alone (v1ListCredential) instead of handed back `v1-models-session-cookie`:
+	// resolveSession reads no cookie once readRequestBearerToken gave a token. The headers are the
+	// credentialed arm, as for the token alone. A `?token=`, an empty header, a header with no token
+	// part and several header lines beside a session cookie are handed back as before.
+	V1ModelsServeBearerWithCookie bool
 	// V1ModelsServeOwnList is FEED_GO_V1_MODELS_SERVE_OWN_LIST (default off; needs
 	// FEED_GO_V1_MODELS_SERVE_SIGNED_IN and REST_SCOPE_ENFORCE set): on the PUBLIC `GET /api/v1/models`
 	// route, a query naming the caller's own `hidden`, `followed` or `favorites` list is answered for
@@ -596,6 +814,11 @@ type Server struct {
 	// InfiniteAnswerInputSort is FEED_GO_INFINITE_ANSWER_INPUT_SORT (default off): image.getInfinite's
 	// schema 400 to a sort outside ImageSort (inputSortAfterViewer); off, the `input-sort` hand-back.
 	InfiniteAnswerInputSort bool
+	// InfiniteNullParity is FEED_GO_INFINITE_NULL_PARITY (default off): image.getInfinite's input read
+	// for JSON nulls as its schema reads them (feed.InfiniteNullRefused) before it is parsed: a null the
+	// schema refuses is its 400 (inputNullAfterViewer; a batch handed back), a level null decided by
+	// the domain cap (levelNullAnswer). Off, a null reads as an absent key, as before.
+	InfiniteNullParity bool
 	// InfiniteServeCredential is FEED_GO_INFINITE_SERVE_CREDENTIAL (default off): on image.getInfinite
 	// only, an API key that is not a full-scope personal key (the `bearer-scoped-key` hand-back) is
 	// decided as createContext and enforceTokenScope decide it (infiniteViewer): a key holding
@@ -603,12 +826,51 @@ type Server struct {
 	// (feed.InfiniteRequest.KeyUser), a key without it gets the app's 403 FORBIDDEN
 	// (nodeanswer.InfiniteKeyScope); a moderator's key reads as its user without moderator rights.
 	InfiniteServeCredential bool
+	// InfiniteServeCredentialPaths is FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS (default off; inert without
+	// InfiniteServeCredential): image.getInfinite's paths that read the key outside infiniteViewer decide
+	// it with infiniteViewer too (infiniteCredentialPaths): the refused-Origin path (bearerOrigin) and the
+	// no-input and sort answers (viewerAheadOfInput); a malformed envelope on the refused-Origin path whose
+	// status the app decides otherwise is handed back (originKeyEnvelope). Off, a scoped key on the refused-Origin path is the
+	// `bearer-scoped-key` hand-back with the safe detail `origin`.
+	InfiniteServeCredentialPaths bool
+	// GetAllServeCredential is FEED_GO_GETALL_SERVE_CREDENTIAL (default off): on model.getAll only, an
+	// API key that is not a full-scope personal key (the `bearer-scoped-key` hand-back) is decided as
+	// createContext and enforceTokenScope decide it (getAllViewer), on every path that reads the key: the
+	// compute, the refused-Origin path (bearerOrigin), and the no-input, `page` and null answers. A key
+	// holding ModelsRead is answered as its user without the owner's or the moderator's view
+	// (modelfeed.Viewer.KeyUser), a key without it gets the app's 403 FORBIDDEN
+	// (nodeanswer.GetAllKeyScope); a moderator's key reads as its user without moderator rights.
+	GetAllServeCredential bool
+	// GetAllServeUsernameMiss is FEED_GO_GETALL_SERVE_USERNAME_MISS (default off): with the primary read
+	// wired (modelfeed.Deps.Primary), model.getAll's 404 `User not found` to a creator name neither
+	// database has (nodeanswer.GetAllUserNotFound), written here; off, the `model-username-miss`
+	// hand-back.
+	GetAllServeUsernameMiss bool
+	// GetAllAnswerUnknownKey is FEED_GO_GETALL_ANSWER_UNKNOWN_KEY (default off): on model.getAll, an API
+	// key the primary has no ApiKey row for (auth.UnknownKey) is no session, as createContext reads it
+	// (getAllUnknownKey): the signed-out answer, and on a foreign Origin the app's origin refusal
+	// (bearerOrigin). Off, the `bearer-key-unknown` hand-back.
+	GetAllAnswerUnknownKey bool
 	// SearchServeCredential is FEED_GO_SEARCH_SERVE_CREDENTIAL (default off): a public `/api/search/*`
 	// request carrying an API key in its Authorization header is decided as MixedAuthEndpoint decides
 	// it (searchCredential: the key's session, through Resolver) instead of the `bearer-token`
 	// hand-back; with SearchAnswerRegionBlocked a blocked region's request with such a key gets the
 	// handler's 451 (searchRegionCredential). A `?token=` with no Authorization line is still handed back.
 	SearchServeCredential bool
+	// SearchServeOAuthKey is FEED_GO_SEARCH_SERVE_OAUTH_KEY (default off; needs
+	// FEED_GO_BEARER_KEY_MISS_FILL and REST_SCOPE_ENFORCE set, inert without SearchServeCredential): on the
+	// public `/api/search/*` route only, an API key the app never caches (an OAuth client's key, an
+	// `Access` token) is read from the primary as the app reads it and decided as MixedAuthEndpoint and
+	// the handler decide it under RestScopeEnforce (searchResolve), instead of the
+	// `bearer-key-uncacheable` hand-back; with SearchAnswerRegionBlocked a blocked region's request with
+	// such a key gets the handler's 451.
+	SearchServeOAuthKey bool
+	// SearchServeScopedKey is FEED_GO_SEARCH_SERVE_SCOPED_KEY (default off; needs REST_SCOPE_ENFORCE set,
+	// inert without SearchServeCredential): on the public `/api/search/*` route only, an API key the
+	// principal cache holds that is not a full-scope personal key (`bearer-scoped-key`: a scoped key, a
+	// `System` key, a `User` key holding Full plus another bit) is decided as MixedAuthEndpoint and the
+	// handler decide it under RestScopeEnforce (searchResolve), instead of handed back.
+	SearchServeScopedKey bool
 	// SearchAnswerInvalid is FEED_GO_SEARCH_ANSWER_INVALID (default off): the route's 400 to a body its
 	// schema certainly refuses, its 404 to a path its catch-all does not answer and its 403 to an index
 	// it does not search, written here (nodeanswer.SearchInvalid) after the rate limit and the
@@ -632,6 +894,14 @@ type Server struct {
 	// SearchAnswerBanned is FEED_GO_SEARCH_ANSWER_BANNED (default off): a banned session's request gets
 	// MixedAuthEndpoint's 403 here (nodeanswer.SearchBanned); off, the `search-banned` hand-back.
 	SearchAnswerBanned bool
+	// SearchAnswerUnknownKey is FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY (default off; needs FEED_GO_BEARER_AUTH
+	// and SearchServeCredential, and does anything only with FEED_GO_BEARER_KEY_MISS_FILL): on the
+	// PUBLIC `/api/search/*` route, an API key the primary has no ApiKey row for (auth.UnknownKey) is
+	// searched signed out with the credentialed headers, as Node answers it, instead of handed back
+	// `bearer-key-unknown`; with SearchAnswerRegionBlocked a blocked region's such request gets the 451
+	// (searchUnknownKey; DESIGN.md §16.15). Counted (feed_go_v1_unknown_key_total, feed_endpoint
+	// site-search) on or off. Off, the route behaves exactly as before it existed.
+	SearchAnswerUnknownKey bool
 	// SearchFallback serves what the public `/api/search/*` route does not (FEED_GO_SEARCH_FALLBACK_URL:
 	// the Node app answering it). The route is mounted only when it is set.
 	SearchFallback http.Handler
@@ -687,6 +957,38 @@ type Server struct {
 	computeV1ModelsFn func(context.Context, *http.Request) (*computed, error)
 	// computeAssociatedFn replaces computeAssociated (tests only).
 	computeAssociatedFn func(context.Context, *http.Request) (*computed, error)
+	// computeHomeBlockFn replaces computeHomeBlock (tests only).
+	computeHomeBlockFn func(context.Context, *http.Request) (*computed, error)
+	// computeRemixCardsFn replaces computeRemixCards (tests only).
+	computeRemixCardsFn func(context.Context, *http.Request) (*computed, error)
+	// computeCommentSectionFn replaces computeCommentSection (tests only).
+	computeCommentSectionFn func(context.Context, *http.Request) (*computed, error)
+	// computeUserCreatorFn replaces computeUserCreator (tests only).
+	computeUserCreatorFn func(context.Context, *http.Request) (*computed, error)
+	// computeActiveSalesFn replaces computeActiveSales (tests only).
+	computeActiveSalesFn func(context.Context, *http.Request) (*computed, error)
+	// computeStorylinePostsFn replaces computeStorylinePosts (tests only).
+	computeStorylinePostsFn func(context.Context, *http.Request) (*computed, error)
+	// computeStickerPlacementsFn replaces computeStickerPlacements (tests only).
+	computeStickerPlacementsFn func(context.Context, *http.Request) (*computed, error)
+	// computeVotableTagsFn replaces computeVotableTags (tests only).
+	computeVotableTagsFn func(context.Context, *http.Request) (*computed, error)
+	// computeEngagedModelsFn replaces computeEngagedModels (tests only).
+	computeEngagedModelsFn func(context.Context, *http.Request) (*computed, error)
+	// computeDonationGoalFn replaces computeDonationGoal (tests only).
+	computeDonationGoalFn func(context.Context, *http.Request) (*computed, error)
+	// computePlacementSpaceFn replaces computePlacementSpace (tests only).
+	computePlacementSpaceFn func(context.Context, *http.Request) (*computed, error)
+	// computeCheckNotificationsFn replaces computeCheckNotifications (tests only).
+	computeCheckNotificationsFn func(context.Context, *http.Request) (*computed, error)
+	// computeGenerationDataFn replaces computeGenerationData (tests only).
+	computeGenerationDataFn func(context.Context, *http.Request) (*computed, error)
+	// computeHiddenPrefsFn replaces computeHiddenPrefs (tests only).
+	computeHiddenPrefsFn func(context.Context, *http.Request) (*computed, error)
+	// computeRemixVisibilityFn replaces computeRemixVisibility (tests only).
+	computeRemixVisibilityFn func(context.Context, *http.Request) (*computed, error)
+	// computeResourceSelectFn replaces computeResourceSelect (tests only).
+	computeResourceSelectFn func(context.Context, *http.Request) (*computed, error)
 }
 
 // phaseClock is the start of one shadow phase.
@@ -754,29 +1056,36 @@ type computed struct {
 	// served_empty and result match_empty, so the per-served-call CPU and the match rate cover only
 	// answers that did the work.
 	trivial bool
+	// v1Meta: a `/api/v1/images?withMeta=true` answer computed while generationDataRequiresLogin is on,
+	// to be counted against the `images-meta` limit before it is written (chargeV1Meta); nil otherwise.
+	v1Meta *v1MetaCharge
 	// viewerClass is the sample's viewer class when the endpoint reports one (model-associated:
 	// modelfeed.ViewerClasses; the tRPC feeds: FeedViewerClasses); "" = not reported. The body's
 	// comparison result, and the headers' for the tRPC feeds, are also counted under it.
 	viewerClass string
-	// cached: the answer is a cached response body read as Node read it (v1models.Answer.Cached), no
-	// build. Recorded as outcome served_cached and result match_cached, apart for the same reason.
+	// cached: the answer is a cached response body, no build. Recorded as outcome served_cached and
+	// result match_cached, apart for the same reason. No compute sets it since the `[id]` origin
+	// response cache read was dropped (DESIGN.md §20.7); replays carry it through as before.
 	cached bool
 	// notFound: the `/api/v1/models/[id]` not-found body, which Node answers with a 404
 	// (v1models.Answer.NotFound). Compared in the shadow. The public route writes it as Node's 404 only
 	// when absent is also set, and falls back on every other one (v1models_serve.go).
 	notFound bool
 	// absent: a notFound answer the public route may write as Node's 404 (v1models.Answer.Absent:
-	// FEED_GO_V1_MODELS_ANSWER_NOT_FOUND on, no statement row, the lag flag clean). Recorded as outcome
-	// not_found (OutcomeNotFound).
+	// FEED_GO_V1_MODELS_ANSWER_NOT_FOUND on, and no statement row with the lag flag clean, or a dropped
+	// row with FEED_GO_V1_MODELS_ID_ANSWER_ROWS_DROPPED on). Recorded as outcome not_found
+	// (OutcomeNotFound).
 	absent bool
 	// notFoundWhy: v1models.Answer.NotFoundWhy, the `v1-models-not-found` hand-back's logged detail.
 	notFoundWhy string
+	// trainingDataOmitted: a public model answer with every Training Data file left out on a rules
+	// drift (v1models.Answer.TrainingDataOmitted, FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT). Recorded
+	// as outcome training_data_omitted (OutcomeTrainingDataOmitted), never served, and never replayed
+	// for parity (ParitySkippedTrainingDataOmitted).
+	trainingDataOmitted bool
 	// headers are a REST answer's response headers (v1models.ResponseHeaders): what the public route
 	// writes and what the shadow compares. nil for the tRPC answers and for /api/v1/images.
 	headers []v1models.Header
-	// searchBefore is a served search's churn-check first read (searchCompute: each index's updatedAt
-	// just before the backend call, on a request drawn for the replay); nil elsewhere.
-	searchBefore []indexStamp
 }
 
 // compute answers a request, or returns a fallback/other error.
@@ -831,9 +1140,9 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 	if r.Method != http.MethodGet {
 		return feed.Request{}, nil, fallback.New("method")
 	}
-	raw, err := trpc.ParseInput(r)
+	raw, err := s.parseTRPCInput(r)
 	if err != nil {
-		return feed.Request{}, nil, s.inputEnvelopeError(ctx, r, err)
+		return feed.Request{}, nil, s.inputEnvelopeError(ctx, r, EndpointAsPosts, err)
 	}
 	in, err := feed.ParseGallery(raw, s.galleryPorts())
 	if err != nil {
@@ -901,14 +1210,23 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 	if r.Method != http.MethodGet {
 		return feed.InfiniteRequest{}, nil, false, fallback.New("method")
 	}
-	raw, err := trpc.ParseInput(r)
+	raw, err := s.parseTRPCInput(r)
 	if err != nil {
 		// A GET with no input and no credential is the app's own 400 (errNoInputFor), answered with
 		// InfiniteServeInputEnvelope; any other refusal is inputEnvelopeError's (TRPCAnswerMalformed).
 		if fb := errNoInputFor(r, err); isKind(fb, nodeanswer.InfiniteNoInput) {
 			return feed.InfiniteRequest{}, nil, false, fb
 		}
-		return feed.InfiniteRequest{}, nil, false, s.inputEnvelopeError(ctx, r, err)
+		return feed.InfiniteRequest{}, nil, false, s.inputEnvelopeError(ctx, r, EndpointInfinite, err)
+	}
+	levelNull := ""
+	if s.InfiniteNullParity {
+		// Before the parser: a null the schema refuses is its 400 whatever else the input holds.
+		if levelNull, err = feed.InfiniteNullRefused(raw); err != nil {
+			// Its one error is the refusal (feed.NullRefusedPath names the path).
+			path, _ := feed.NullRefusedPath(err)
+			return feed.InfiniteRequest{}, nil, false, s.inputNullAfterViewer(ctx, r, err, path)
+		}
 	}
 	in, err := feed.ParseInfiniteWith(raw, s.Infinite.Ports)
 	if err != nil {
@@ -922,13 +1240,16 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 	if err != nil {
 		return feed.InfiniteRequest{}, nil, false, err
 	}
-	if in.HubID != 0 {
-		// getInfiniteImagesHandler's first step: the `userHubs` feature gate.
-		if err := s.userHubs(ctx, user); err != nil {
+	authorized := user != nil && !user.Banned
+	if in.MetaSelect {
+		// generationDataRequiresLogin (imageFeedInputForViewer): a signed-out viewer reads the page
+		// without `metaSelect` while the flag is on; a banned session is decided by Node.
+		keep, err := infiniteMetaSelect(s.generationDataStateFor(r.Host), authorized, user != nil && user.Banned)
+		if err != nil {
 			return feed.InfiniteRequest{}, nil, false, err
 		}
+		in.MetaSelect = keep
 	}
-	authorized := user != nil && !user.Banned
 	isModerator := authorized && user.IsModerator
 	color := s.Hosts.ColorOf(r.Host)
 	restricted := regionMatches(s.RegionRules, r)
@@ -937,6 +1258,19 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 		Input:      in,
 		Cap:        browsing.DomainCap(authorized || (crawler && canViewNsfw), canViewNsfw),
 		BoardColor: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries),
+	}
+	if levelNull != "" {
+		// FEED_GO_INFINITE_NULL_PARITY: a level null is the cap under one (applyDomainFeature), the
+		// schema's 400 where nothing is capped; decided ahead of the handler, as the schema runs first.
+		if err := levelNullAnswer(r, levelNull, req.Cap, crawler); err != nil {
+			return feed.InfiniteRequest{}, nil, false, err
+		}
+	}
+	if in.HubID != 0 {
+		// getInfiniteImagesHandler's first step: the `userHubs` feature gate.
+		if err := s.userHubs(ctx, user); err != nil {
+			return feed.InfiniteRequest{}, nil, false, err
+		}
 	}
 	if authorized {
 		v := &feed.Viewer{ID: user.ID, IsModerator: isModerator, CanSeeSongs: s.canSeeSongs(ctx, user, isModerator)}
@@ -998,9 +1332,9 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 	if r.Method != http.MethodGet {
 		return modelfeed.Request{}, nil, fallback.New("method")
 	}
-	raw, err := trpc.ParseInput(r)
+	raw, err := s.parseTRPCInput(r)
 	if err != nil {
-		return modelfeed.Request{}, nil, s.inputEnvelopeError(ctx, r, err)
+		return modelfeed.Request{}, nil, s.inputEnvelopeError(ctx, r, EndpointModelGetAll, err)
 	}
 	in, err := modelfeed.ParseWith(raw, s.Models.Config.Ports)
 	// The schema's 400 for `page` (FEED_GO_GETALL_SERVE_INPUT_PAGE) or a null
@@ -1025,10 +1359,13 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 		}
 		return modelfeed.Request{}, nil, err
 	}
-	user, err := s.Resolver.Resolve(ctx, r)
+	// getAllViewer: createContext's session and, with GetAllServeCredential, enforceTokenScope's
+	// decision of a key that is not a full-scope personal key, whose 403 comes ahead of the schema's
+	// 400 (keyScopeOr).
+	user, keyUser, err := s.getAllViewer(ctx, r)
 	if err != nil {
 		if pageAnswer != nil {
-			return modelfeed.Request{}, nil, plain
+			return modelfeed.Request{}, nil, keyScopeOr(err, plain)
 		}
 		return modelfeed.Request{}, nil, err
 	}
@@ -1047,8 +1384,10 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 		BoardColor: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries),
 	}
 	if authorized {
+		// A key user (getAllViewer) is still the request's user, but read without the owner's view
+		// (credentialViews, modelFeedQueryOptions' heldViewer): modelfeed.Viewer.KeyUser.
 		req.Viewer = &modelfeed.Viewer{ID: user.ID, Username: user.Username, IsModerator: isModerator,
-			CanSeeSongs: s.canSeeSongs(ctx, user, isModerator)}
+			CanSeeSongs: s.canSeeSongs(ctx, user, isModerator), KeyUser: keyUser}
 		// resolveRequestBrowsingLevels: no `browsingLevel` is the viewer's getRequestBrowsingLevel, read
 		// off the session user (FEED_GO_GETALL_SERVE_LEVEL_ABSENT). A saved preference of another kind
 		// is not read (its JavaScript truthiness is not reproduced): left 0 and marked, it falls back
@@ -1133,6 +1472,17 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 		// nextPage is gone (v1ModelsHost). A Node sample is rebuilt in origin form.
 		return nil, fallback.New("v1-host")
 	}
+	// generationDataRequiresLogin: `withMeta` stays, but while the flag is on for the caller a served
+	// request is counted against the `images-meta` limit (its window read here, before the page;
+	// counted by chargeV1Meta once the answer is written); anything this service cannot decide is
+	// handed back (v1MetaDecision; a signed-in or keyed caller with V1ImagesServeMetaViewer is decided
+	// on the flag as evaluated for its user).
+	metaCharged := false
+	if serving && in.WithMeta {
+		if metaCharged, err = s.v1MetaDecision(ctx, r, user, full); err != nil {
+			return nil, err
+		}
+	}
 	var viewer *feed.Viewer
 	viewerUsername := ""
 	sessionUserID := 0
@@ -1149,7 +1499,9 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 		RegionRestricted: restricted, Host: r.Host, Path: r.URL.Path,
 	})
 	if err != nil {
-		return nil, err
+		// A fixed answer of Node's past the count (the paging 429, the cursor 400s, the username 404)
+		// is a counted request there: marked for the public route to count (chargeV1MetaFixed).
+		return nil, withV1MetaCharge(err, metaCharged, user)
 	}
 	buf, err := superjson.PlainBuffer(ans.Body)
 	if err != nil {
@@ -1157,8 +1509,13 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 	}
 	// A header with no token part that reads as nobody is classed as a credential with no session
 	// (its answer carries the credentialed headers); a cookie's user is classed as that session.
-	return &computed{payload: buf.Bytes(), buf: buf, trivial: ans.Trivial,
-		viewerClass: v1ImagesViewerClass(user, apiKey || (keyNone && user == nil), full, verifiedCrawler(r))}, nil
+	c := &computed{payload: buf.Bytes(), buf: buf, trivial: ans.Trivial,
+		viewerClass: v1ImagesViewerClass(user, apiKey || (keyNone && user == nil), full, verifiedCrawler(r))}
+	if metaCharged {
+		// Counted by the public route once it answers (serveV1ImagesLabelled), never by a probe.
+		c.v1Meta = &v1MetaCharge{user: user}
+	}
+	return c, nil
 }
 
 // v1ImagesSessionUser is the images route's session read for a request with no API credential (or,
@@ -1683,11 +2040,33 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 
 // bearerOrigin is fn for a request whose Origin the app would refuse unless its API key resolves to a
 // session: the key is resolved first (inside the serve slot and the budget), the answer kept on the
-// context for fn's own Resolve, and anything but an API-key viewer is the `origin` fallback.
-func (s *Server) bearerOrigin(fn func(context.Context, *http.Request) (*computed, error)) func(context.Context, *http.Request) (*computed, error) {
+// context for fn's own Resolve, and anything but an API-key viewer is the `origin` fallback. A key that
+// is not a full-scope personal key (`bearer-scoped-key`) still stands for a session, so the app admits
+// the Origin (isBearerAuth); on image.getInfinite with infiniteCredentialPaths and on model.getAll with
+// GetAllServeCredential (keyScopePaths), fn runs with that answer kept and keyScopeViewer decides it
+// there, as on an allowed Origin; otherwise on image.getInfinite it is handed back naming this path
+// (`origin`), and on every other endpoint it is handed back unchanged.
+func (s *Server) bearerOrigin(endpoint string, fn func(context.Context, *http.Request) (*computed, error)) func(context.Context, *http.Request) (*computed, error) {
 	return func(ctx context.Context, r *http.Request) (*computed, error) {
 		user, err := s.Resolver.Resolve(ctx, r)
+		if s.getAllUnknownKey(endpoint, err) {
+			// No session (FEED_GO_GETALL_ANSWER_UNKNOWN_KEY): not isBearerAuth, so the app refuses the
+			// Origin, as for a key that resolved to none below.
+			fb := fallback.Safef("origin", "%s", "bearer-unknown-key")
+			if originRefusedCertain(s.AllowedOrigins, r, false) {
+				return nil, originMalformed(fb)
+			}
+			return nil, fb
+		}
 		if err != nil {
+			if _, scoped := auth.ScopedKeyOf(err); scoped {
+				switch {
+				case s.keyScopePaths(endpoint):
+					return fn(withRefusedOriginKey(auth.WithResolved(ctx, nil, err)), r)
+				case endpoint == EndpointInfinite:
+					return nil, fallback.Safef("bearer-scoped-key", "%s", "origin")
+				}
+			}
 			return nil, err
 		}
 		if user == nil || !user.APIKey {
@@ -1757,7 +2136,7 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 		case s.Resolver != nil && s.Resolver.APIKeys != nil && auth.CarriesBearer(r):
 			// createContext accepts any origin for a request whose API key resolved to a session
 			// (isBearerAuth); a key that resolves to none is held to the origin like a cookie caller.
-			c, err = s.computeServe(r, endpoint, s.bearerOrigin(fn))
+			c, err = s.computeServe(r, endpoint, s.bearerOrigin(endpoint, fn))
 		default:
 			// The app's answer differs by environment and credential (non-production and bearer callers
 			// are accepted, a cookie caller in production is refused): decided here only for a request
@@ -1848,11 +2227,14 @@ func (s *Server) handBack(upstream http.Handler, w http.ResponseWriter, r *http.
 		w.WriteHeader(HandbackStatus)
 		return
 	}
-	if s.handBackOff(r, endpoint) {
+	if s.handBackOff(r, endpoint) && !nodeOwnedReason(r, endpoint, reason) {
 		writeHandBackOff(w, r, endpoint, reason)
 		return
 	}
 	w.Header().Set(ServedByHeader, ServedByNode)
+	if privateHandBackEndpoints[endpoint] {
+		w = &privateCacheWriter{ResponseWriter: w}
+	}
 	s.proxyVia(upstream, w, r, endpoint)
 }
 
@@ -2169,9 +2551,6 @@ func (s *Server) compare(ctx context.Context, endpoint string, req ShadowRequest
 	if b, c, ok := s.associatedRoute(endpoint); ok {
 		build, computeFn = b, c
 	}
-	if b, c, ok := s.searchRoute(endpoint); ok {
-		build, computeFn = b, c
-	}
 	// How the two answers are compared: the one selection the parity replay and the eval harness make
 	// too (CompareSelection).
 	sel := CompareSelection(endpoint)
@@ -2191,9 +2570,6 @@ func (s *Server) compare(ctx context.Context, endpoint string, req ShadowRequest
 	start := time.Now()
 	phase := s.startPhase()
 	c, err := s.computeWithin(ctx, r, "shadow", computeFn)
-	// Site search: what the public route would have done with the request, by the compute's final
-	// outcome (the budget's deadline, a cancellation and a panic included).
-	s.observeSearchServable(endpoint, r, err)
 	if err != nil {
 		if reason := fallback.Reason(err); reason != "" {
 			s.endPhase(ctx, phase, endpoint, "compute", "fallback")

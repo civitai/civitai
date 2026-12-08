@@ -6,7 +6,7 @@ import sharp from 'sharp';
 import { isEqual } from 'lodash-es';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import { dbRead, dbWrite } from '~/server/db/client';
-import { refreshOwnedStickerCache } from '~/server/redis/caches';
+import { cosmeticCache, refreshOwnedStickerCache } from '~/server/redis/caches';
 import {
   recordShopTakedownArtwork,
   type ShopTakedownArtwork,
@@ -143,6 +143,7 @@ import {
   RIGHTS_AFFIRMATION_VERSION,
   MYSTERY_PACK_FILTER_VALUE,
   PACK_FILTER_VALUE,
+  LIVE_SELLER_SHOP_ITEM_WHERE,
   PACK_SHOP_ITEM_WHERE,
   cosmeticDimensionsLabel,
   cosmeticDimensionsPass,
@@ -406,7 +407,7 @@ const validateArtwork = async (imageUrl: string, type: CosmeticType) => {
     // that forwards a raw string if the predicate above is ever widened again.
     //
     // 🔴 NOT `safeFetch`, and that is a measured decision rather than an oversight.
-    // `src/server/utils/safe-fetch.ts` is this repo's guarded outbound primitive and is the
+    // `@civitai/shared/safe-fetch` is this repo's guarded outbound primitive and is the
     // right tool for an ARBITRARY url — but it gates on `isPublicHttpsUrl`, i.e. https-only
     // and a public dotted hostname. The url here is OUR OWN edge, and `.env-example` sets
     // `NEXT_PUBLIC_IMAGE_LOCATION=http://localhost:3000`, which that gate rejects on both
@@ -512,6 +513,38 @@ const validateArtwork = async (imageUrl: string, type: CosmeticType) => {
 
   const imageMeta: CosmeticImageMeta = { width, height, hasTransparency };
   return { checks, imageMeta, imageHash, allPassed: checks.every((c) => c.passed) };
+};
+
+/**
+ * A moderator's new image for a cosmetic passes the checks a creator's new artwork does: an upload key
+ * the caller was issued, readable, and meeting the type's format and size rules.
+ */
+export const assertCosmeticArtworkUpload = async ({
+  imageUrl,
+  type,
+  userId,
+  cosmeticId,
+}: {
+  imageUrl: string;
+  type: CosmeticType;
+  userId: number;
+  cosmeticId: number;
+}) => {
+  const { checks, allPassed } = await validateArtwork(imageUrl, type);
+  if (!allPassed)
+    throw throwBadRequestError(
+      `Artwork does not meet the requirements for this cosmetic type: ${checks
+        .filter((check) => !check.passed)
+        .map((check) => check.label)
+        .join(', ')}`
+    );
+  await assertClientImageUrlsUsable({
+    site: 'cosmetic-edit',
+    urls: [imageUrl],
+    userId,
+    shopRow: { cosmeticId },
+  });
+  await assertShopArtworkKeysIssued({ urls: [imageUrl], userId });
 };
 
 // Blocks re-submitting artwork already in the shop. Exact-match (sha256) — a
@@ -1105,6 +1138,7 @@ export const updateCreatorShopItem = async ({
   // nothing else re-hashes it: the old hash survives against new artwork and
   // `pHashUrl` is what tells the two apart afterwards.
   if (artChanged && imageUrl) queueCosmeticPerceptualHash({ id: cosmeticId, url: imageUrl });
+  if (contentChanged) await cosmeticCache.refresh([cosmeticId]);
   await unequipWithheldCosmetic(cosmeticId);
   return updated;
 };
@@ -1499,7 +1533,13 @@ export async function assertCreatorShopVisible({
   settings?: CreatorShopSettings;
 }): Promise<number[]> {
   if (viewerId === userId || isModerator) return [];
-  const { enabled } = settings ?? (await getCreatorShopSettings({ userId }));
+  const owner = await dbRead.user.findUnique({
+    where: { id: userId },
+    select: { deletedAt: true, settings: true },
+  });
+  // A deleted account keeps its settings, so its shop would otherwise stay open and keep selling.
+  if (!owner || owner.deletedAt) throw throwNotFoundError('Shop not found');
+  const { enabled } = settings ?? ((owner.settings ?? {}) as UserSettingsSchema).creatorShop ?? {};
   if (enabled !== true) throw throwNotFoundError('Shop not found');
   // Same NotFound as a private shop so the block isn't revealed.
   const viewerPairIds = viewerId ? await getBlockedPairIds(viewerId) : [];
@@ -1583,9 +1623,11 @@ export const getCreatorShop = async ({
         // Preview has no resale rows to draw on, so it falls back to any item
         // currently on offer for resale.
         ...(preview ? { meta: { path: ['sellableByOthers'], equals: true } } : {}),
-        // Hide resold items whose owner has since made their shop private.
-        addedBy: { settings: { path: ['creatorShop', 'enabled'], equals: true } },
+        // Hide resold items whose owner has since made their shop private, or deleted their account.
+        addedBy: { settings: { path: ['creatorShop', 'enabled'], equals: true }, deletedAt: null },
         ...(blockedPairIds.length ? { addedById: { notIn: blockedPairIds } } : {}),
+        // Purchase refuses these, so a listing here would be a dead end.
+        AND: [LIVE_SELLER_SHOP_ITEM_WHERE],
       },
       select: creatorStorefrontItemSelect,
       ...(preview ? { take: 6, orderBy: { id: 'desc' } } : {}),
@@ -1755,14 +1797,16 @@ export const getCommunityCosmetics = async ({
             },
           ]),
     ],
-    // Only items whose owner's shop is public.
-    addedBy: { settings: { path: ['creatorShop', 'enabled'], equals: true } },
+    // Only items whose owner's shop is public and whose account stands.
+    addedBy: { settings: { path: ['creatorShop', 'enabled'], equals: true }, deletedAt: null },
     ...(blockedPairIds.length ? { addedById: { notIn: blockedPairIds } } : {}),
     ...(viewerId && wishlisted ? { wishlists: { some: { userId: viewerId } } } : {}),
     ...(acceptsBlueBuzz ? { meta: { path: ['acceptsBlueBuzz'], equals: true } } : {}),
     AND: [
       { OR: [{ availableFrom: null }, { availableFrom: { lte: now } }] },
       { OR: [{ availableTo: null }, { availableTo: { gte: now } }] },
+      // Purchase refuses these, so a listing here would be a dead end.
+      LIVE_SELLER_SHOP_ITEM_WHERE,
       ...(limited
         ? [{ OR: [{ availableQuantity: { not: null } }, { availableTo: { not: null } }] }]
         : []),
@@ -1891,8 +1935,10 @@ export const getPublicShopItemsForResale = async ({
         not: userId,
         ...(blockedPairIds.length ? { notIn: blockedPairIds } : {}),
       },
-      // Only surface items from creators whose shop is public (enabled).
-      addedBy: { settings: { path: ['creatorShop', 'enabled'], equals: true } },
+      // Only surface items from creators whose shop is public (enabled) and whose account stands.
+      addedBy: { settings: { path: ['creatorShop', 'enabled'], equals: true }, deletedAt: null },
+      // Purchase refuses these, so a listing here would be a dead end.
+      AND: [LIVE_SELLER_SHOP_ITEM_WHERE],
       ...(query
         ? {
             OR: [

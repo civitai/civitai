@@ -13,6 +13,7 @@ import {
   trainingDataListingSql,
   trainingDataListingSqlSha256,
 } from '~/server/services/training-data-restricted.service';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * feed-go answers `/api/v1/models` and `/api/v1/models/[id]` with Training Data files listed only
@@ -25,7 +26,7 @@ import {
  * (internal/v1models/trainingdata_test.go) and by the golden fixtures. Its version, which feed-go also
  * requires to match, is held below to a hash of exactly: training-data-visibility.ts, the body of
  * `trainingDataListing` between its feed-go-rules markers, and the values of sfwBrowsingLevelsFlag and
- * ScanResultCode.Success. The call sites' inputs (isRedCapableHost in src/pages/api/v1/models/[id].ts
+ * ScanResultCode.Success. The call sites' inputs (isRedCapableHost in src/pages/api/v1/model-versions/[id].ts
  * and in model-search.service.ts) are outside the hash. A bump that is not ported to feed-go passes
  * every check here: nothing compares the two decisions' behaviour beyond the goldens.
  *
@@ -44,7 +45,8 @@ const GO_SQL = readFileSync(
 );
 
 // The tables the statement reads, as training-data-share.behavior.test.ts declares them.
-const SCHEMA = `
+const SCHEMA =
+  `
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'Rescan');
   CREATE TABLE "Image" (
     id int PRIMARY KEY,
@@ -105,7 +107,7 @@ const SCHEMA = `
     "aiNsfwLevel" int,
     "trainingCopyState" text
   );
-`;
+` + csamReportListingSql();
 
 /**
  * One owner, model, version, post, post image and Training Data file per case (ids offset by the
@@ -263,16 +265,32 @@ const RULES_SOURCE_SHA256: Record<number, string> = {
   1: '27f8827e0fcef8aa29249cc65057f1f4dac0719ce1680d79878483e430b66fad',
   // 2: trainingDataListings (one read, the decision for this host and for a red-capable one).
   2: '74438f82a4c2bf886a0322aeccdb259c9a69759f6d45b1e6d355c76153a81946',
+  // 3: trainingDataServableOnHost reads isAboveSfwLevel, now in the hash (same decision as 2).
+  3: '407937fa0dadc483845fc68313c1f8e349c38b320ac7e830b9fe24955a15fa19',
 };
 const SERVICE = path.resolve(__dirname, '../training-data-restricted.service.ts');
 const VISIBILITY = path.resolve(__dirname, '../../../shared/utils/training-data-visibility.ts');
+const BROWSING_LEVEL = path.resolve(
+  __dirname,
+  '../../../shared/constants/browsingLevel.constants.ts'
+);
 const GO_TRAINING_DATA = path.resolve(
   __dirname,
   '../../../../apps/feed-go/internal/v1models/trainingdata.go'
 );
 
-/** The marked decision block of trainingDataListing and the whole visibility module. */
+/**
+ * The marked decision block of trainingDataListing, the whole visibility module, and the source line
+ * of the isAboveSfwLevel it calls.
+ */
 function rulesSource() {
+  const isAboveSfwLevelLines = readFileSync(BROWSING_LEVEL, 'utf8')
+    .split('\n')
+    .filter((line) => line.startsWith('export const isAboveSfwLevel ='));
+  if (isAboveSfwLevelLines.length !== 1)
+    throw new Error(
+      'want exactly one one-line `export const isAboveSfwLevel =` in browsingLevel.constants.ts'
+    );
   const svc = readFileSync(SERVICE, 'utf8');
   const count = (marker: string) => svc.split(marker).length - 1;
   if (count('// feed-go-rules:begin') !== 1 || count('// feed-go-rules:end') !== 1)
@@ -284,6 +302,7 @@ function rulesSource() {
     readFileSync(VISIBILITY, 'utf8'),
     svc.slice(begin, end),
     `sfwBrowsingLevelsFlag=${sfwBrowsingLevelsFlag}`,
+    isAboveSfwLevelLines[0],
     `ScanResultCode.Success=${ScanResultCode.Success}`,
   ].join('\0');
 }
@@ -294,10 +313,10 @@ describe("feed-go's training data decision version", () => {
     expect(
       RULES_SOURCE_SHA256[TRAINING_DATA_LISTING_RULES_VERSION],
       `The Training Data decision (training-data-visibility.ts, trainingDataListing's ` +
-        `feed-go-rules body, sfwBrowsingLevelsFlag or ScanResultCode.Success) changed: bump ` +
+        `feed-go-rules body, sfwBrowsingLevelsFlag, isAboveSfwLevel or ScanResultCode.Success) changed: bump ` +
         `TRAINING_DATA_LISTING_RULES_VERSION and feed-go's TrainingDataRulesVersion, port the change ` +
         `to apps/feed-go/internal/v1models/trainingdata.go, check the call sites outside this hash ` +
-        `(isRedCapableHost in src/pages/api/v1/models/[id].ts and model-search.service.ts, and ` +
+        `(isRedCapableHost in src/pages/api/v1/model-versions/[id].ts and model-search.service.ts, and ` +
         `feed-go's redCapable), and record ${
           TRAINING_DATA_LISTING_RULES_VERSION + 1
         }: '${sha}' here.`

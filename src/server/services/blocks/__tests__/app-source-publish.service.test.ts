@@ -149,6 +149,7 @@ type Listing = {
   appBlockId: string | null;
   revisionOfId: string | null;
   sourceRepoUrl: string | null;
+  userId: number;
 };
 let listings: Map<string, Listing>;
 let blocks: Map<string, { id: string; blockId: string; ownerUserId: number }>;
@@ -302,6 +303,7 @@ function liveApp() {
     appBlockId: BLOCK,
     revisionOfId: null,
     sourceRepoUrl: null,
+    userId: OWNER,
   });
   blocks.set(BLOCK, { id: BLOCK, blockId: SLUG, ownerUserId: OWNER });
   sourceRows.set(SLUG, { slug: SLUG, ownerUserId: OWNER, appBlockId: BLOCK });
@@ -596,6 +598,48 @@ describe('publishAppSource', () => {
     expect(err.code).toBe('NOT_FOUND');
     expect(err.message).toBe(svc.NO_SOURCE_REPO_MESSAGE);
     expect(kv.size).toBe(0);
+  });
+});
+
+describe('publishAppSource on a never-approved app', () => {
+  /** A draft waiting for its first review: no app block yet, though its source repo exists. */
+  const neverApproved = () => {
+    liveApp();
+    listings.get(LISTING)!.status = 'pending';
+    listings.get(LISTING)!.appBlockId = null;
+    blocks.delete(BLOCK);
+    sourceRows.set(SLUG, { slug: SLUG, ownerUserId: OWNER, appBlockId: null });
+  };
+
+  it('tells its owner the source can be made public once the app is approved, not that it has no repo', async () => {
+    neverApproved();
+    const err = await refusal(svc.publishAppSource({ appListingId: LISTING, actor: owner }));
+    expect(err.code).toBe('PRECONDITION_FAILED');
+    expect(err.message).toBe(
+      'The source can be made public once the app is approved and live in the App Store.'
+    );
+    expect(listings.get(LISTING)!.sourceRepoUrl).toBeNull();
+    expect(kv.size).toBe(0);
+  });
+
+  it('tells anyone else, and a banned owner, only that there is nothing to publish', async () => {
+    neverApproved();
+    for (const actor of [
+      { id: STRANGER, isModerator: false },
+      mod,
+      { ...owner, bannedAt: new Date() },
+    ]) {
+      const err = await refusal(svc.publishAppSource({ appListingId: LISTING, actor }));
+      expect(err.code).toBe('NOT_FOUND');
+      expect(err.message).toBe(svc.NO_SOURCE_REPO_MESSAGE);
+    }
+  });
+
+  it('the listing editor still reads it as having no source repo to manage', async () => {
+    neverApproved();
+    expect(
+      await svc.getAppSourcePublishState({ appListingId: LISTING, actor: owner })
+    ).toMatchObject({ hasSourceRepo: false, canPublish: false });
   });
 });
 

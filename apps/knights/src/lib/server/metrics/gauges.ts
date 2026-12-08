@@ -296,7 +296,7 @@ export function registerGauges(register: Registry, load: Load) {
   });
   gauge(
     'knights_harvest_last_run_timestamp_seconds',
-    'When the harvest job last moved its cursor (NaN before its first run).',
+    'When the harvest job last completed (NaN before its first run).',
     [],
     (g, s) => {
       g.set(s.harvestLastRun ? seconds(s.harvestLastRun) : NaN);

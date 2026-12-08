@@ -342,6 +342,7 @@ export function listDownloadFiles(db: Kysely<DB>, where: DownloadFilesWhere) {
       'ModelFile.sizeKB',
       'ModelFile.pickleScanResult',
       'ModelFile.virusScanResult',
+      'ModelFile.dataPurged',
       jsonArrayFrom(
         eb
           .selectFrom('ModelFileHash')
@@ -352,6 +353,7 @@ export function listDownloadFiles(db: Kysely<DB>, where: DownloadFilesWhere) {
     ])
     .where('ModelFile.modelVersionId', '=', where.modelVersionId);
   if (where.notReplaced) query = query.where('ModelFile.replacedAt', 'is', null);
+  query = query.where('ModelFile.deletedAt', 'is', null);
   if (where.type !== undefined) query = query.where('ModelFile.type', '=', where.type);
   if (where.publicOnly) query = query.where('ModelFile.visibility', '=', 'Public');
   return query.execute();

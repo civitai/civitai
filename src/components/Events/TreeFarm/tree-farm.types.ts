@@ -1,4 +1,5 @@
 import type { QueueImage } from '~/server/utils/queue-image';
+import type { TreeFarmMilestoneReason } from '~/shared/constants/treefarm2026.constants';
 import type { SkyBand } from '~/shared/utils/north-pole-time';
 import type { ComponentProps } from 'react';
 import type { UserAvatar } from '~/components/UserAvatar/UserAvatar';
@@ -6,11 +7,16 @@ import type { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 type UserAvatarProps = ComponentProps<typeof UserAvatar>;
 
 export const TREE_FARM_EVENT = 'treefarm2026';
-export const TREE_CAPACITY = 20;
+import { TREE_CAPACITY } from '~/shared/constants/treefarm2026.constants';
+import type { TreeOrnamentScale } from '~/shared/constants/treefarm2026.constants';
+
+export { TREE_CAPACITY };
 
 export type TreeFarmTree = {
   treeId: number;
   slot: number;
+  /** Tree N as the line shows it: a running count, not the slot. */
+  number: number;
   imageId: number;
   postId: number;
   image: QueueImage<{
@@ -28,13 +34,26 @@ export type TreeFarmTree = {
 
 export type TreeFarmLine = {
   capacity: typeof TREE_CAPACITY;
+  /** Signals topic for live hangs and ships; null when the preview topic cannot be keyed. */
+  liveTopic: string | null;
   treesShipped: number;
   trees: TreeFarmTree[];
+  ornamentScale: TreeOrnamentScale;
+};
+
+export type TreeFarmMyOrnament = {
+  cosmeticId: number;
+  name: string;
+  url: string | null;
+  shape: string | null;
+  color: string | null;
+  tier: string | null;
+  hungToday: boolean;
 };
 
 export type TreeFarmMine = {
   starterCosmeticId: number | null;
-  ornaments: { cosmeticId: number; hungToday: boolean }[];
+  ornaments: TreeFarmMyOrnament[];
   readyToday: number;
   nextResetAt: Date;
 };
@@ -51,21 +70,32 @@ export type TreeFarmMilestone = {
   claimsCloseAt: Date;
 };
 
+/** A rung past the next one: shown by name with a placeholder shaped by its cosmetic `type`. */
+export type TreeFarmLockedMilestone = { id: string; name: string; type: string | null };
+
 export type TreeFarmGoal = {
   treesShipped: number;
   claimsCloseAt: Date;
   milestones: TreeFarmMilestone[];
+  lockedMilestones: TreeFarmLockedMilestone[];
 };
 export type TreeFarmMyMilestone = {
   id: string;
   cosmeticId: number | null;
   claimable: boolean;
   claimed: boolean;
+  reason: TreeFarmMilestoneReason;
 };
 
 export type TreeFarmBoard = 'ornaments' | 'trees';
 export type TreeFarmLeaderboard = {
-  rows: { rank: number; count: number; user: NonNullable<UserAvatarProps['user']> | null }[];
+  rows: {
+    rank: number;
+    count: number;
+    user: NonNullable<UserAvatarProps['user']> | null;
+    /** The ornament they picked to show off, while they hold it and it may be shown; else null. */
+    ornament: { cosmeticId: number; name: string; url: string } | null;
+  }[];
   updatedAt: Date | null;
 };
 export type TreeFarmMyRanks = Record<TreeFarmBoard, { rank: number | null; count: number }>;
@@ -74,26 +104,45 @@ export type { SkyBand };
 /** The shape of the backend's skyBlendAt(): draw `from`, then `to` over it at opacity `blend`. */
 export type SkyBlend = { from: SkyBand; to: SkyBand; blend: number };
 
+/** The ornament tile colour, shared by the shop shelf and owned cards so a tier dresses the same. */
+export const TREE_FARM_TIER_COLOR = 'var(--mantine-color-red-5)';
+
 /** Key art on the image CDN. */
 export const TREE_FARM_ART = {
-  hero: 'bcbf8217-9cd7-4961-8067-30c7ce91f6bb',
-  home: 'ad87f140-179c-4771-914c-89fcfae4bc47',
+  hero: '96fff4a0-08cf-4a2d-a638-9ea6df43c7cf',
+  home: '16df2856-ce7c-4f30-aac1-6378d1196a70',
+  /** Home slice scene; not a sky band, so it stays out of the crossfade. */
+  homeSlice: 'af773273-d094-4d26-a33a-5301852d72c3',
   og: '12edfa87-5b44-401d-99ac-e510d2878c9f',
+  starter: '3c8af7c3-d271-4257-954a-005285b98ff4',
+  shippedEmpty: 'bc963d6b-cefb-406e-8636-527c7fa4057b',
 } as const;
+
+export const TREE_FARM_FALLBACK_NAME = 'A tree farmer';
+
+/** Invitation banner image id on the image CDN; the card renders without a banner when null. */
+export const TREE_FARM_CELEBRATION_ART: string | null = '44a93277-1c22-4461-9c64-492c4f38ae47';
+
+/** The music video the hero's Watch button opens; `duration` is the file's own length in seconds. */
+export const TREE_FARM_HERO_VIDEO = {
+  id: '4f81d678-ecba-441d-a2f1-b26189b6a61c',
+  title: 'Holiday Tree Farm',
+  duration: 35.029,
+};
 
 /** Header and banner art per band, pixel-aligned so a crossfade only changes the light. */
 export const SKY_ART: Record<SkyBand, { hero: string; home: string }> = {
   night: { hero: TREE_FARM_ART.hero, home: TREE_FARM_ART.home },
   dawn: {
-    hero: '8b7d873d-be39-4404-b269-6513fd645d31',
-    home: '8411204c-e57c-457e-a83a-d588409a96af',
+    hero: 'a4183d3d-ac42-42ed-ac4b-c3180b4df5c4',
+    home: '4839473a-0e66-4876-9010-88af91f32496',
   },
   day: {
-    hero: 'c01569c0-fa79-44d7-ae33-e0cea2e2172a',
-    home: '8e9cd7b1-5a08-497e-939e-fb290296de28',
+    hero: '67313b0d-e455-488b-85b9-28a30d2a4baa',
+    home: '6b7c5a34-5446-4b1c-9220-c5ce67c72f21',
   },
   dusk: {
-    hero: 'f6ef768d-a309-4960-b81b-02cb60398e77',
-    home: '0d51afb2-0d31-4a4d-9426-f6f0de86d850',
+    hero: '5283eb17-c64f-4878-b61b-f8c3f8b270b7',
+    home: '09468b12-7907-4037-86c3-4d03ab1d5f53',
   },
 };

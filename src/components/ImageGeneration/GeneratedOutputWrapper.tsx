@@ -1,7 +1,8 @@
-import { Checkbox, Loader, Text } from '@mantine/core';
+import { Badge, Checkbox, Loader, Text } from '@mantine/core';
 import { Menu } from '~/components/MantineOverlays';
 import {
   IconAlertTriangle,
+  IconCheck,
   IconDotsVertical,
   IconDownload,
   IconInfoCircle,
@@ -17,6 +18,7 @@ import {
   useIsSelected,
   useIsSelecting,
 } from '~/components/ImageGeneration/utils/generationImage.select';
+import { useIsOutputPosted } from '~/components/ImageGeneration/GeneratedRequestsProvider';
 import { useUpdateImageStepMetadata } from '~/components/ImageGeneration/utils/generationRequestHooks';
 import { useInViewDynamic } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
@@ -76,6 +78,7 @@ export function GeneratedOutputWrapper({
   // current `metadata.output` data. Direct reads off `step.metadata.output` would
   // miss legacy workflows whose per-output state still lives under `images`.
   const outputMeta = image.outputMeta;
+  const posted = useIsOutputPosted(image.id);
   const [state, setState] = useGeneratedItemStore({
     id: `${request.id}_${step.name}_${image.id}`,
     favorite: outputMeta?.favorite === true,
@@ -205,6 +208,17 @@ export function GeneratedOutputWrapper({
                   }
                 />
               </label>
+            )}
+            {posted && !image.blockedReason && (
+              <Badge
+                className="pointer-events-none absolute bottom-3 left-3"
+                color="green"
+                variant="filled"
+                size="sm"
+                leftSection={<IconCheck size={12} />}
+              >
+                Posted
+              </Badge>
             )}
             {!image.blockedReason && (
               <Menu zIndex={400} withinPortal {...menuSheet.menuProps}>

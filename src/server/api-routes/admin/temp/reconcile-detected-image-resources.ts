@@ -1,13 +1,15 @@
 import { Prisma } from '@prisma/client';
 import * as z from 'zod';
 import { dbRead, dbWrite } from '~/server/db/client';
-import { imageResourcesCache } from '~/server/redis/caches';
-import { createImageResources } from '~/server/services/image.service';
+import {
+  detectImageResources,
+  reconcileDetectedImageResources,
+} from '~/server/services/image.service';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { booleanString } from '~/utils/zod-helpers';
 
 /**
- * Reconciles already-stored detected resources against what get_image_resources() returns NOW.
+ * Reconciles already-stored detected resources against what detection returns NOW.
  * Run it AFTER the current get_image_resources.sql is applied (pnpm db:program, or by hand): the
  * new filters stop the function crediting an unrelated creator's model when both bundle the same
  * upstream component file, but they do not touch rows written before that.
@@ -75,11 +77,10 @@ export default WebhookEndpoint(async (req, res) => {
       imagesScanned++;
 
       // Both reads go to the primary even on a dry run: what comes back decides a DELETE, and the
-      // replica can be behind a resource the user just added by hand.
+      // replica can be behind a resource the user just added by hand. `expected` is the set
+      // reconcileDetectedImageResources keeps, so a dry run predicts the rows a live run removes.
       const [expected, current] = await Promise.all([
-        dbWrite.$queryRaw<{ modelversionid: number | null }[]>`
-          SELECT modelversionid FROM get_image_resources(${imageId}::int)
-        `,
+        detectImageResources({ imageId }),
         dbWrite.imageResourceNew.findMany({
           where: { imageId, detected: true },
           select: { modelVersionId: true },
@@ -90,20 +91,17 @@ export default WebhookEndpoint(async (req, res) => {
       const stale = current.map((r) => r.modelVersionId).filter((id) => !keep.has(id));
       if (!stale.length) continue;
 
-      imagesChanged++;
-      rowsRemoved += stale.length;
-      for (const modelVersionId of stale)
-        if (samples.length < 25) samples.push({ imageId, modelVersionId });
+      // A live run reports what it actually deleted: detection runs again inside, and its answer
+      // can differ from the prediction if a grant or detected row changed in between. Also
+      // rewrites meta.unmatchedResources, which the post editor's "could not be matched" list
+      // reads -- without it the warning keeps naming the removed model.
+      const removed = params.dryRun ? stale : await reconcileDetectedImageResources(imageId);
+      if (!removed.length) continue;
 
-      if (!params.dryRun) {
-        await dbWrite.imageResourceNew.deleteMany({
-          where: { imageId, modelVersionId: { in: stale }, detected: true },
-        });
-        // Rewrites meta.unmatchedResources too, which is what the post editor reads for its
-        // "could not be matched" list -- without it the warning keeps naming the removed model.
-        await createImageResources({ imageId });
-        await imageResourcesCache.refresh(imageId);
-      }
+      imagesChanged++;
+      rowsRemoved += removed.length;
+      for (const modelVersionId of removed)
+        if (samples.length < 25) samples.push({ imageId, modelVersionId });
     }
 
     cursor = batch[batch.length - 1].imageId + 1;

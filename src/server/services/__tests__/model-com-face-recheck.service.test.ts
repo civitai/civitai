@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Queues from '~/server/redis/queues';
 import type * as NsfwLevels from '~/server/services/nsfwLevels.service';
-import type * as ModelVersionService from '~/server/services/model-version.service';
 import type * as TextScanPreview from '~/server/services/text-scan/preview';
 
 const {
@@ -10,14 +9,12 @@ const {
   mockPreviewComFaceIntent,
   mockPreviewTextScanNsfw,
   mockUpdateModelNsfwLevels,
-  mockBust,
 } = vi.hoisted(() => ({
   mockPreviewTextScanNsfw: vi.fn(),
   mockAddToQueue: vi.fn(),
   mockCheckoutQueue: vi.fn(),
   mockPreviewComFaceIntent: vi.fn(),
   mockUpdateModelNsfwLevels: vi.fn(),
-  mockBust: vi.fn(),
 }));
 
 vi.mock('~/server/redis/queues', async (importOriginal) => ({
@@ -33,10 +30,6 @@ vi.mock('~/server/services/text-scan/preview', async (importOriginal) => ({
 vi.mock('~/server/services/nsfwLevels.service', async (importOriginal) => ({
   ...(await importOriginal<typeof NsfwLevels>()),
   updateModelNsfwLevels: mockUpdateModelNsfwLevels,
-}));
-vi.mock('~/server/services/model-version.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof ModelVersionService>()),
-  bustPublicModelResponseCache: mockBust,
 }));
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -157,7 +150,6 @@ describe('the .com face listing re-check', () => {
       data: expect.objectContaining({ activity: 'removeComFace', entityId: MODEL_ID }),
     });
     expect(mockUpdateModelNsfwLevels).toHaveBeenCalledWith([MODEL_ID]);
-    expect(mockBust).toHaveBeenCalledWith(MODEL_ID);
     expect(counts.removed).toBe(1);
     // Rated as .com shows them: the stored version names and trigger words.
     const text = (mockPreviewTextScanNsfw.mock.calls[0][0] as { fields: { text: string }[] }).fields
@@ -343,7 +335,6 @@ describe('the .com face listing re-check', () => {
     const counts = await processComFaceRechecks(NOW);
 
     expectFaceKept();
-    expect(mockBust).not.toHaveBeenCalled();
     expect(counts.recorded).toBe(1);
     // The check's reason is kept for moderators (`intent` stubs it as 'stub').
     expect(intentLogs()).toEqual([
@@ -580,7 +571,6 @@ describe('the .com face listing re-check', () => {
 
     expect(mockPreviewComFaceIntent).not.toHaveBeenCalled();
     expect(mockUpdateModelNsfwLevels).toHaveBeenCalledWith([MODEL_ID]);
-    expect(mockBust).toHaveBeenCalledWith(MODEL_ID);
   });
 
   it('saves the retry before retiring the fresh edit it read', async () => {

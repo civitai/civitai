@@ -17,6 +17,7 @@ import {
   queryVerdictLevel,
   refusedTextCandidates,
   resolveSemanticBrowsingLevel,
+  searchViewer,
 } from '~/server/services/semantic-query-guard';
 import {
   MAX_HITS_PER_USER,
@@ -59,18 +60,22 @@ const withinLevel = (levels: number[], browsingLevel: number) => {
 
 export async function searchSemanticComics({
   input,
-  user,
+  user: sessionUser,
+  asModerator,
   browsingLevelCap,
   track,
   candidateSource = searchServiceCandidates,
 }: {
   input: SemanticComicSearchInput;
   user?: SessionUser;
+  /** `actsAsModerator(ctx)`: the moderator view comes from the credential, not the account's role. */
+  asModerator: boolean;
   /** The site's cap (requestDomainBrowsingLevelCap); undefined on an uncapped site. */
   browsingLevelCap: number | undefined;
   track?: QueryTracker;
   candidateSource?: CandidateSource;
 }) {
+  const user = searchViewer(sessionUser, asModerator);
   const none = {
     items: [] as ComicSearchIndexRecord[],
     nextCursor: undefined,

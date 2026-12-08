@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { freshPglite } from '../../../../test/pglite';
 import { pgliteDialect } from '$lib/server/__tests__/abuse-detection-pglite.harness';
 import { IMAGE_PAGES_SCHEMA as SCHEMA } from '$lib/server/__tests__/appeal-media-schema';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * What Image Lookup's server load sends for an image the media access rule (`restrictedImageIds`)
@@ -71,6 +72,7 @@ beforeEach(async () => {
   scanner.hits = [SCANNER_HIT];
   db = await freshPglite();
   await db.exec(SCHEMA);
+  await applyCsamReportListing((sql) => db.exec(sql));
   await db.exec(`
     INSERT INTO "User" (id, username) VALUES (7, 'owner'), (${HELD_OWNER}, 'held'), (13, 'reporter');
     INSERT INTO "Post" (id, "userId") VALUES (${POST}, 7), (51, ${HELD_OWNER});

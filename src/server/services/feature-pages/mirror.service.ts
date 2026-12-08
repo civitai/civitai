@@ -2,6 +2,8 @@ import type { Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import {
   clearFpRestricted,
+  clearFpScans,
+  readFpClearBatch,
   countFpOverduePushes,
   countFpOverdueRestrictions,
   countFpStuckRows,
@@ -23,11 +25,13 @@ import {
   readFpMirrorFacts,
   readFpTextScan,
   readFpMirrorFactsPage,
+  readFpMirrorVersion,
   readFpRunbookCounts,
   readFpScanCandidates,
   recordFpPush,
   recordFpScanAttempt,
   releaseFpLeases,
+  unclearFpScan,
 } from '@civitai/db-queries/feature-page-comments';
 import { constants } from '~/server/common/constants';
 import { dbKV } from '~/server/db/db-helpers';
@@ -36,6 +40,7 @@ import { kyselyWrite } from '~/server/db/kyselyDb';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { logToAxiom } from '~/server/logging/client';
 import { REDIS_KEYS } from '~/server/redis/client';
+import { isMissingColumnError } from '~/server/services/blocks/missing-table-error';
 import {
   afterCommentsV3Deleted,
   deleteCommentsV3,
@@ -52,7 +57,7 @@ import {
 } from '~/server/services/feature-pages.service';
 import {
   type FpCommentState,
-  fpCommentState,
+  fpRowState,
   fpPostDigest,
   fpWantDigest,
 } from '~/server/services/feature-pages/comment-state';
@@ -108,9 +113,15 @@ const SUBJECT_WAIT_ALERT_MINUTES = 24 * 60;
 const log = (type: 'info' | 'error' | 'warning', message: string, payload: MixedObject) =>
   logToAxiom({ name: 'feature-pages-mirror', type, message, payload });
 
+/**
+ * Forgets the author's viewer handle, then marks their rows erased; false, marking nothing, when the
+ * handle could not be forgotten. Forget first: an erased row is never due again, so a forget that
+ * failed after the mark would never be retried.
+ */
 async function markAuthorErased(userId: number) {
+  if (!(await forgetFeaturePageViewerHandle(userId))) return false;
   await markFpAuthorErased(kyselyWrite, userId);
-  await forgetFeaturePageViewerHandle(userId);
+  return true;
 }
 
 const isFpMirrorOn = () => isFlipt(FLIPT_FEATURE_FLAGS.FEATURE_PAGES_MIRROR);
@@ -118,16 +129,7 @@ const isFpMirrorOn = () => isFlipt(FLIPT_FEATURE_FLAGS.FEATURE_PAGES_MIRROR);
 type Evaluated = { row: FpMirrorFactsRow; state: FpCommentState; postDigest: string; want: string };
 
 function evaluate(row: FpMirrorFactsRow): Evaluated {
-  const state = fpCommentState({
-    goneCause: row.goneCause,
-    pushedState: row.pushedState,
-    comment: row.commentExists
-      ? { hidden: !!row.hidden, tosViolation: !!row.tosViolation, deletedAt: row.deletedAt }
-      : null,
-    author: row.authorExists ? { deletedAt: row.authorDeletedAt } : null,
-    csamHeld: row.csamHeld,
-    removeWanted: !!row.removeWantedAt,
-  });
+  const state = fpRowState(row);
   const postDigest = fpPostDigest(state, {
     authorName: row.username ?? '',
     content: row.content ?? '',
@@ -400,7 +402,11 @@ async function pushRow(e: Evaluated): Promise<PushResult> {
       cas
     );
   };
-  const fail = async (status: number | 'unreachable', step: string): Promise<PushResult> => {
+  const fail = async (
+    status: number | 'unreachable',
+    step: string,
+    mayGiveUp = true
+  ): Promise<PushResult> => {
     // Rate limited: due again after the current backoff, without spending an attempt.
     if (status === 429) {
       await record({ ...sofar(), nextPushAt: backoff(Math.max(row.pushAttempts, 1), false) });
@@ -409,7 +415,7 @@ async function pushRow(e: Evaluated): Promise<PushResult> {
     }
     const attempts = row.pushAttempts + 1;
     // Only a visible push gives up at the cap, and never one waiting for its feature subject.
-    const next = backoff(attempts, state === 'visible' && !row.subjectMissingAt);
+    const next = backoff(attempts, mayGiveUp && state === 'visible' && !row.subjectMissingAt);
     // Given up: parked, so the dirty pass does not requeue it until what it should hold changes.
     await record({
       ...sofar(),
@@ -442,7 +448,9 @@ async function pushRow(e: Evaluated): Promise<PushResult> {
     return 'skipped';
   };
   const erased = async () => {
-    await markAuthorErased(row.userId);
+    // Never parked: the want of a row erased only on the platform does not change to requeue it.
+    if (!(await markAuthorErased(row.userId)))
+      return fail('unreachable', 'forget viewer handle', false);
     log('info', 'author erased on the platform', { commentId: row.commentId });
     return 'removed' as const;
   };
@@ -463,7 +471,7 @@ async function pushRow(e: Evaluated): Promise<PushResult> {
   if (state === 'erased') {
     const r = await send(PLATFORM_AUTHOR_ERASE_PATH, { uid: row.userId });
     if (r.kind !== 'ok' && r.kind !== 'erased') return failed(r, 'erase');
-    await markAuthorErased(row.userId);
+    if (!(await markAuthorErased(row.userId))) return fail('unreachable', 'forget viewer handle');
     log('info', 'pushed', { commentId: row.commentId, state, userId: row.userId });
     return 'pushed';
   }
@@ -716,12 +724,122 @@ const finishedFor = (
 
 /**
  * The scan of the comment's current text: clean, finished and not clean (flagged, or failed), or
- * not yet in (none, in flight, or for older text).
+ * not yet in (none, in flight, for older text, or clean but not yet recorded as cleared for an
+ * author in standing). A clean verdict the verdict path never recorded, as after an edit that left
+ * the scanned text unchanged, is recorded here first.
  */
-async function currentTextScan(commentId: number) {
+async function currentTextScan(row: FpMirrorFactsRow) {
+  const { commentId, version } = row;
   const hash = (await currentScanContentHashes('CommentV3', [commentId])).get(commentId);
   if (!hash) return 'pending' as const;
+  try {
+    await clearFpScans(kyselyWrite, [{ commentId, version, hash }]);
+  } catch (error) {
+    // Best effort: the push must not fail on the clear; the next push retries.
+    log('error', 'scan clear failed', { commentId, error: (error as Error).message });
+  }
   return readFpTextScan(kyselyWrite, commentId, hash);
+}
+
+/** The mirror row's text version and its text's scan hash; undefined with no row or no hash. */
+async function currentFpScanKey(commentId: number) {
+  const version = await readFpMirrorVersion(kyselyWrite, commentId);
+  if (version === undefined) return undefined;
+  const hash = (await currentScanContentHashes('CommentV3', [commentId])).get(commentId);
+  return hash ? { version, hash } : undefined;
+}
+
+/**
+ * Records the comment's current text as cleared when its finished scan is clean, after a verdict is
+ * applied. Never throws: a failure here must not fail the verdict, and the sweep's backstop clears
+ * what it misses once its cursor reaches the row.
+ */
+export async function clearFpScanAfterVerdict(commentId: number) {
+  try {
+    const current = await currentFpScanKey(commentId);
+    // The version bound refuses a stale clear.
+    if (current) await clearFpScans(kyselyWrite, [{ commentId, ...current }]);
+  } catch (error) {
+    if (isMissingColumnError(error))
+      return log('warning', 'scan clear skipped: column not migrated', { commentId });
+    log('error', 'scan clear failed', { commentId, error: (error as Error).message });
+  }
+}
+
+/**
+ * Withdraws the clear of the comment's current text when a later verdict on it is not clean. Throws
+ * on failure (except an unmigrated column), so the verdict's apply is retried.
+ */
+export async function unclearFpScanAfterVerdict(commentId: number) {
+  try {
+    const current = await currentFpScanKey(commentId);
+    if (current && (await unclearFpScan(kyselyWrite, { commentId, ...current })))
+      log('info', 'scan clear withdrawn', { commentId, version: current.version });
+  } catch (error) {
+    if (isMissingColumnError(error))
+      return log('warning', 'scan unclear skipped: column not migrated', { commentId });
+    throw error;
+  }
+}
+
+/**
+ * The sweep's backstop for clears the verdict path missed: candidates whose current text has a
+ * finished verdict. `late` counts those cleared past the alert window.
+ */
+async function clearMissedFpScans(
+  candidates: {
+    commentId: number;
+    version: number;
+    scanStatus: string | null;
+    scanContentHash: string | null;
+  }[],
+  hashes: Map<number, string>
+) {
+  const items = candidates.flatMap((c) => {
+    const hash = hashes.get(c.commentId);
+    return hash && finishedFor(c.scanStatus, c.scanContentHash, hash)
+      ? [{ commentId: c.commentId, version: c.version, hash }]
+      : [];
+  });
+  try {
+    const cleared = await clearFpScans(kyselyWrite, items);
+    return { cleared: cleared.length, clearedLate: cleared.filter((c) => c.late).length };
+  } catch (error) {
+    // A backstop failure must not cost the sweep its requeue and heartbeat.
+    if (isMissingColumnError(error))
+      log('warning', 'scan clear skipped: column not migrated', { job: 'sweep' });
+    else log('error', 'scan clear failed', { job: 'sweep', error: (error as Error).message });
+    return { cleared: 0, clearedLate: 0 };
+  }
+}
+
+/**
+ * One pass over every live mirror row in comment id order, on its own cursor: records as cleared
+ * each whose current text has a finished clean scan, and counts the rest by why.
+ */
+export async function backfillFpScanClears({ batch = 500 }: { batch?: number } = {}) {
+  const counts = { cleared: 0, alreadyCleared: 0, unsettled: 0, notClean: 0, notCleared: 0 };
+  for (let after = 0; ; ) {
+    const page = await readFpClearBatch(kyselyWrite, { after, limit: batch });
+    if (!page.length) return counts;
+    after = page[page.length - 1].commentId;
+    const hashes = await currentScanContentHashes(
+      'CommentV3',
+      page.map((r) => r.commentId)
+    );
+    const items: { commentId: number; version: number; hash: string }[] = [];
+    for (const r of page) {
+      const hash = hashes.get(r.commentId);
+      if (r.scanClearVersion === r.version) counts.alreadyCleared++;
+      else if (!hash || !finishedFor(r.scanStatus, r.scanContentHash, hash)) counts.unsettled++;
+      else if (r.textScan !== 'clean') counts.notClean++;
+      else items.push({ commentId: r.commentId, version: r.version, hash });
+    }
+    const cleared = (await clearFpScans(kyselyWrite, items)).length;
+    counts.cleared += cleared;
+    // Author out of standing, or the text changed since the read.
+    counts.notCleared += items.length - cleared;
+  }
 }
 
 /** What the frame shows: shown on civitai, and pushed to the platform as shown. */
@@ -800,7 +918,8 @@ export async function runFpMirror() {
 
 /**
  * The sweep (not behind the mirror flag): re-queues the scans of live rows with no verdict for
- * their current text, and logs what the alerts watch.
+ * their current text, clears the clean ones the verdict path missed, and logs what the alerts
+ * watch.
  */
 export async function runFpSweep() {
   if (!(await fpMirrorTableExists(kyselyWrite))) return notMigrated('sweep');
@@ -813,14 +932,14 @@ export async function runFpSweep() {
   });
   const settled = candidates.filter((c) => c.settled);
   // Past the last settled row, the next sweep starts again from the first.
-  await dbKV.set(
-    SWEEP_CURSOR_KEY,
-    settled.length && candidates.length >= SWEEP_LIMIT ? settled[settled.length - 1].commentId : 0
-  );
+  const cursor =
+    settled.length && candidates.length >= SWEEP_LIMIT ? settled[settled.length - 1].commentId : 0;
+  await dbKV.set(SWEEP_CURSOR_KEY, cursor);
   const hashes = await currentScanContentHashes(
     'CommentV3',
     candidates.map((c) => c.commentId)
   );
+  const { cleared, clearedLate } = await clearMissedFpScans(candidates, hashes);
   let requeued = 0;
   let unscanned = 0;
   let capped = 0;
@@ -853,6 +972,8 @@ export async function runFpSweep() {
   ]);
   const counts = {
     requeued,
+    cleared,
+    clearedLate,
     unscanned,
     capped,
     overdue,
@@ -862,7 +983,9 @@ export async function runFpSweep() {
     subjectWaitMinutes: subjects.oldestMinutes,
   };
   log(
-    restrictionsOverdue || subjects.oldestMinutes > SUBJECT_WAIT_ALERT_MINUTES ? 'error' : 'info',
+    restrictionsOverdue || subjects.oldestMinutes > SUBJECT_WAIT_ALERT_MINUTES || clearedLate
+      ? 'error'
+      : 'info',
     'heartbeat',
     { job: 'sweep', ...counts }
   );
@@ -996,7 +1119,7 @@ async function readDecidingVerdict(
 async function visibleGate(row: FpMirrorFactsRow) {
   if ((await getTextScanMode('CommentV3', row.commentId)) !== 'active')
     return { minutes: SCAN_INACTIVE_WAIT_MINUTES, why: 'text scan not active' };
-  const scan = await currentTextScan(row.commentId);
+  const scan = await currentTextScan(row);
   if (scan === 'not clean' && row.liftGrantedVersion !== row.version)
     return { minutes: UNRESOLVED_WAIT_MINUTES, why: 'current text scanned, not clean' };
   if (scan === 'pending')

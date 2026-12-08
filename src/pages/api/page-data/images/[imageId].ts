@@ -31,6 +31,7 @@ import {
   getServerProxySSGHelpers,
   resolveAdsGated,
 } from '~/server/utils/server-side-helpers';
+import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
 
 /**
  * `GET /api/page-data/images/[imageId]` — everything a server render of `/images/[imageId]`
@@ -96,6 +97,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       host: req.headers.host,
       context: sessionContext,
     });
+    // Dev-database previews: the gate decides on this same fixed-path request, so a `?token=` on
+    // the real URL is not what it resolves either.
+    if (await refusePreviewApiRequest(sessionRequest as unknown as NextApiRequest, res)) return;
     // JSON round-tripped exactly as a server render's bootstrap is
     // (`resolveSettingsBootstrapForRender`), so the session the procedures below see is the one
     // `_app` seeds a render's `req.session` with — dates as ISO strings, not `Date`s.
@@ -118,9 +122,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
     const ssg = await getServerProxySSGHelpers({ req, res }, session, { ...flags });
     const pageData = startImageDetailPageData({
-      ctx: { params: { imageId: req.query.imageId } },
+      ctx: { params: { imageId: req.query.imageId }, req },
       ssg,
       session,
+      features: flags,
     });
     if ('notFound' in pageData) return send(404, { error: 'Not found' });
 

@@ -7,6 +7,7 @@ import type * as SystemCache from '~/server/services/system-cache';
 import type * as UserPreferencesService from '~/server/services/user-preferences.service';
 import type * as FileService from '~/server/services/file.service';
 import type * as CollectionCoverVisibility from '~/server/services/collection-cover-visibility';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * An article's cover that is minor-flagged and rated R or above reaches only the image's owner and
@@ -344,6 +345,76 @@ describe('getArticleById body images', () => {
   });
 });
 
+// Changed in civitai/civitai#11366.
+describe('getArticleById and a body site image linked to nothing', () => {
+  const LINKED = '0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b';
+  const ROWLESS = '7a7a7a7a-1b3d-4e5f-8a9b-0c1d2e3f4a5b';
+  const site = (uuid: string) => `<img src="https://image.civitai.com/abc/${uuid}/width=450">`;
+  const EXTERNAL = '<img src="https://example.com/pic.png">';
+  const linked = {
+    id: 600,
+    url: LINKED,
+    nsfwLevel: 1,
+    minor: false,
+    modelRestricted: false,
+    userId: OWNER,
+    ingestion: 'Scanned',
+    needsReview: null,
+    tosViolation: false,
+    hash: null,
+    width: 10,
+    height: 10,
+  };
+
+  async function read(viewer: Viewer, edit = false) {
+    dbMock.dbRead.article.findFirst.mockResolvedValue({
+      id: 1,
+      userId: OWNER,
+      nsfwLevel: 1,
+      status: ArticleStatus.Published,
+      ingestion: ArticleIngestionStatus.Scanned,
+      tags: [],
+      content: `<p>x</p>${site(LINKED)}${site(ROWLESS)}${EXTERNAL}`,
+      metadata: null,
+      coverImage: null,
+      bannerImage: null,
+    } as never);
+    dbMock.dbRead.imageConnection.findMany.mockResolvedValue([{ image: linked }] as never);
+    // No body uuid outside the links has a row.
+    dbMock.dbRead.image.findMany.mockResolvedValue([] as never);
+    const { content } = await getArticleById({
+      id: 1,
+      userId: viewer?.id,
+      isModerator: viewer?.isModerator,
+      edit,
+    });
+    return {
+      linked: !!content?.includes(LINKED),
+      rowless: !!content?.includes(ROWLESS),
+      external: !!content?.includes('example.com/pic.png'),
+    };
+  }
+
+  it.each(Object.keys(viewers))('🔴 leaves it out of the page for %s', async (who) => {
+    expect(await read(viewers[who])).toEqual({ linked: true, rowless: false, external: true });
+  });
+
+  it("keeps it on the owner's edit form", async () => {
+    expect(await read(viewers['the owner'], true)).toEqual({
+      linked: true,
+      rowless: true,
+      external: true,
+    });
+  });
+
+  it.each([['a stranger'], ['a moderator']] as const)(
+    '🔴 leaves it out of the edit form read by %s',
+    async (who) => {
+      expect((await read(viewers[who], true)).rowless).toBe(false);
+    }
+  );
+});
+
 // Article reads follow the article availability rule: the owner and moderators read, any other
 // viewer gets the not-found answer.
 describe('getArticleById follows the article availability rule', () => {
@@ -503,6 +574,7 @@ describe('the article page body under the report-listed rule', () => {
         (${COVER}, ${OWNER});
       INSERT INTO "CsamReport" (images) VALUES ('[${OWN_BODY}, {"id": ${OTHERS_BODY}}, ${COVER}]');
     `);
+    await applyCsamReportListing((sql) => pg.exec(sql));
   });
   afterAll(() => pg?.close());
 
@@ -512,7 +584,9 @@ describe('the article page body under the report-listed rule', () => {
       ...values: unknown[]
     ) => {
       const sql = Prisma.sql(strings, ...(values as never[]));
-      return sql.text.includes('"CsamReport"') ? (await pg.query(sql.text, sql.values)).rows : [];
+      return /"CsamReport(ListedImage)?"/.test(sql.text)
+        ? (await pg.query(sql.text, sql.values)).rows
+        : [];
     }) as never);
     dbMock.dbRead.article.findFirst.mockResolvedValue({
       id: 1,

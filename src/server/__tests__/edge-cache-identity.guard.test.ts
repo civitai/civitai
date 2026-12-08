@@ -352,9 +352,11 @@ export function findFunctionSource(file: string, name: string): string | null {
 // carry WHO is asking. `ctx.cache`, `ctx.req`, `ctx.ip` etc. are deliberately absent:
 // they are not caller identity. Keep this list in step with `Context` in
 // `src/server/createContext.ts` when a new identity-bearing field is added.
-// `eventViewerOf(ctx)` / `eventUserOf(ctx)` are the session user, read through the credential.
+// `eventViewerOf(ctx)` / `eventUserOf(ctx)` and the credential views (`credentialViewer(ctx)`,
+// `credentialViews(ctx)`, `actsAsModerator(ctx)`, `ownerOrModeratorViewer(ctx)`) are the user,
+// read through the credential.
 const IDENTITY_SOURCE =
-  '\\bctx\\s*\\??\\.\\s*(user|features|session)\\b|\\bevent(?:Viewer|User)Of\\(\\s*ctx\\s*\\)';
+  '\\bctx\\s*\\??\\.\\s*(user|features|session)\\b|\\b(?:event(?:Viewer|User)Of|credentialViewer|credentialViews|actsAsModerator|ownerOrModeratorViewer)\\(\\s*ctx\\s*\\)';
 const IDENTITY_EXPR_RE = new RegExp(IDENTITY_SOURCE);
 const IDENTITY_EXPR_RE_G = new RegExp(IDENTITY_SOURCE, 'g');
 
@@ -679,18 +681,47 @@ const LEDGER: Record<string, LedgerEntry> = {
   'image.getResources': {
     status: 'gate-refuses-then-skips',
     why:
-      'getImageResourcesHandler forwards `viewer: ctx.user` into getImageResources, which reads ' +
-      'it only in assertImageVisibleToViewer, BEFORE the resource query: the viewer gets the ' +
+      'getImageResourcesHandler forwards `viewer` and `ownerView` (credential views of ctx.user) into getImageResources, ' +
+      'which reads them only in assertImageVisibleToViewer, BEFORE the resource query: the viewer gets the ' +
       'same rows or not-found. An image a signed-out viewer may also open answers the same for ' +
       'everyone and stays edge-cached; any other image answers 200 only to its owner or a ' +
       'moderator, so the handler sets ctx.cache.skip when the same read says it is not ' +
       'visibleSignedOut. ' +
-      'Behaviour is pinned by image-resources-visibility.behavior.test.ts.',
+      'It also forwards `features: ctx.features`, read only for generationDataRequiresLogin: ' +
+      'while that flag is on, a signed-out viewer is refused (UNAUTHORIZED) before any read, and ' +
+      'the handler sets ctx.cache.skip for every answer (variesBySignIn), so a signed-in 200 ' +
+      'never reaches the edge. Flag off, `features` changes nothing. ' +
+      'Behaviour is pinned by image-resources-visibility.behavior.test.ts (including its ' +
+      'generationDataRequiresLogin cases).',
     gate: 'assertImageVisibleToViewer(',
     sharedRead: 'dbRead.$queryRaw',
     skipWhen: '!visibleSignedOut',
-    identity: ['ctx.user'],
-    forwards: ['getImageResources|viewer|uses'],
+    identity: ['ctx.features', 'ctx.user'],
+    forwards: [
+      'getImageResources|features|uses',
+      'getImageResources|ownerView|uses',
+      'getImageResources|viewer|uses',
+    ],
+    directUses: 0,
+  },
+  'image.getStats': {
+    status: 'gate-refuses-then-skips',
+    why:
+      'getImageStatsHandler forwards `viewer` and `ownerView` (the credential views of ctx.user) and ' +
+      '`features: ctx.features` into getImageStats, which reads them only in assertImageVisibleToViewer, BEFORE the metric read: the viewer ' +
+      'gets the same counts or not-found. An image a signed-out viewer may also open answers the ' +
+      'same for everyone and stays edge-cached; any other image answers 200 only to a viewer the ' +
+      'gate admits, so the handler sets ctx.cache.skip when the same read says it is not ' +
+      'visibleSignedOut (and when the answer is unknown).',
+    gate: 'assertImageVisibleToViewer(',
+    sharedRead: 'getImageMetricsObject(',
+    skipWhen: '!visibleSignedOut',
+    identity: ['ctx.features', 'ctx.user'],
+    forwards: [
+      'getImageStats|features|uses',
+      'getImageStats|ownerView|uses',
+      'getImageStats|viewer|uses',
+    ],
     directUses: 0,
   },
   'homeBlock.getHomeBlock': {
@@ -738,23 +769,13 @@ const LEDGER: Record<string, LedgerEntry> = {
   // third — which is why `callerAwareOptOut` grew the guard branch above in the same
   // change. If the opt-out is ever removed, the derivation puts the procedure back in
   // `risky` and the `unledgered` assertion fails until someone re-reads this.
-  'user.getCreator': {
-    status: 'accepted-variance',
-    why:
-      'PRE-EXISTING, NOT SAFE. getUserCreatorHandler masks a moderator-only field directly in ' +
-      'the resolver — `if (!ctx.user?.isModerator) user.excludeFromLeaderboards = false` — so ' +
-      'the body differs between a moderator and everyone else. (Its OTHER identity use, ' +
-      'forwarding isModerator into getUserCreator, is inert: that service destructures the ' +
-      'parameter and never references it. Note "destructured" is not "used" — the ledger ' +
-      'records the verdict `ignores` for it, and only the direct use above is real.)',
-    closes:
-      'Remove this entry when the excludeFromLeaderboards masking moves out of the ' +
-      'edge-cached path, or the procedure applies noEdgeCache({ authedOnly: true }). ' +
-      'Checked by: this test failing as a stale entry.',
-    identity: ['ctx.user'],
-    forwards: ['getUserCreator|isModerator|ignores'],
-    directUses: 1,
-  },
+  // `user.getCreator` was here as `accepted-variance` ("PRE-EXISTING, NOT SAFE": the resolver
+  // unmasks `excludeFromLeaderboards` / `excludeFromEventPoints` for a moderator, so a moderator's
+  // body and everyone else's differed under one URL with public cache headers). It now applies
+  // `skipEdgeCacheForModerators` upstream of `edgeCacheIt`, the closing condition the entry named
+  // ("moves out of the edge-cached path"), so `isRisky` no longer selects it and the entry is
+  // retired with the defect. The opt-out is pinned below ('the real user router is derived as
+  // opted-out') and its headers by src/server/routers/__tests__/user.router.get-creator-edge-cache.test.ts.
   // `model.getAll` was here as `accepted-variance` ("PRE-EXISTING, NOT SAFE"):
   // getModelsInfiniteHandler reads two feature flags off ctx.features and forwards
   // `user: ctx.user` into getModelsWithImagesAndModelVersions, which uses it, while the
@@ -861,6 +882,18 @@ describe('parsing primitives (instrument validation)', () => {
     const derived = deriveEdgeCachedProcedures().all.find(
       (d) => d.path === 'leaderboard.getLeaderboard'
     );
+    expect(content).toContain('skipEdgeCacheForModerators');
+    expect({ found: !!derived, optOut: derived?.optOut }).toEqual({
+      found: true,
+      optOut: 'skipEdgeCacheForModerators (skip gated on ctx identity)',
+    });
+  });
+
+  it('the real user router is derived as opted-out, not as risky', () => {
+    // Binds the opt-out to the live tree: if getCreator's skipEdgeCacheForModerators is removed or
+    // renamed, this fails here rather than silently re-listing the procedure.
+    const content = readFileSync(join(SRC, 'server/routers/user.router.ts'), 'utf8');
+    const derived = deriveEdgeCachedProcedures().all.find((d) => d.path === 'user.getCreator');
     expect(content).toContain('skipEdgeCacheForModerators');
     expect({ found: !!derived, optOut: derived?.optOut }).toEqual({
       found: true,
@@ -1183,11 +1216,10 @@ describe('an edge-cached procedure must not vary its body by caller', () => {
   });
 
   it('at least one entry of each status exists (every branch is reachable)', () => {
+    // `accepted-variance` has no live entry since user.getCreator, its last one, gained its
+    // moderator opt-out: the status stays available for the next accepted exception, and this list
+    // gains it back with that entry.
     const statuses = new Set(Object.values(LEDGER).map((e) => e.status));
-    expect([...statuses].sort()).toEqual([
-      'accepted-variance',
-      'callee-ignores-identity',
-      'gate-refuses-then-skips',
-    ]);
+    expect([...statuses].sort()).toEqual(['callee-ignores-identity', 'gate-refuses-then-skips']);
   });
 });

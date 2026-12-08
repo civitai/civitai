@@ -35,6 +35,7 @@ import {
   requestServableLevels,
   resolveRequestBrowsingLevels,
   viewerBrowsingLevel,
+  modelFaceReader,
 } from '~/server/utils/browsing-level';
 import { publishModel3D } from '~/server/services/model3d.service';
 import { createPostOwnerCheck } from '~/server/services/image.service';
@@ -59,6 +60,8 @@ import { CollectionMode, CollectionType, EntityType } from '~/shared/utils/prism
 import { closeAppealsDeletedByOwner } from '~/server/services/report.service';
 import { isDefined } from '~/utils/type-guards';
 import { dbRead, dbWrite } from '../db/client';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
+import { withServedResourceNames } from '~/shared/utils/model-sfw-face';
 import { dbReadFallbackCounter } from '~/server/prom/client';
 import { getGalleryPostIds, getHeldGalleryLevel } from '~/server/services/model.service';
 import { Flags } from '~/shared/utils/flags';
@@ -425,6 +428,7 @@ export const updatePostHandler = async ({
           userId: ctx.user.id,
           isModerator: ctx.user.isModerator,
           canAccessUserChallenges: ctx.features.userChallenges,
+          impersonatedBy: ctx.impersonatedBy,
           postIds,
           imageIds: images.map((i) => i.id),
         });
@@ -496,6 +500,7 @@ export const updatePostHandler = async ({
               tagId: collectionTagId,
               isModerator: ctx.user.isModerator,
               canAccessUserChallenges: ctx.features.userChallenges,
+              impersonatedBy: ctx.impersonatedBy,
               ownerView: credentialViews(ctx).asOwner,
             },
             permissions,
@@ -524,6 +529,7 @@ export const updatePostHandler = async ({
               isModerator: ctx.user.isModerator,
               csamReview: !!ctx.features?.csamReports,
               canAccessUserChallenges: ctx.features.userChallenges,
+              impersonatedBy: ctx.impersonatedBy,
               canUseMusic: ctx.features.music,
               ownerView: credentialViews(ctx).asOwner,
             },
@@ -804,7 +810,11 @@ export const removeResourceFromPostImageHandler = async ({
   ctx: ProtectedContext;
 }) => {
   try {
-    return await removeResourceFromPostImage({ ...input, user: ctx.user });
+    return await removeResourceFromPostImage({
+      ...input,
+      userId: ctx.user.id,
+      isModerator: !!ctx.user.isModerator,
+    });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);
@@ -826,6 +836,7 @@ export const reorderPostImagesHandler = async ({
       user: ctx.user,
       servableLevels: requestServableLevels(ctx),
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
+      asModerator: actsAsModerator(ctx),
     });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
@@ -930,7 +941,9 @@ export const getPostResourcesHandler = async ({
         })
       : [];
     const ownerByModelId = new Map(models.map((m) => [m.id, m.userId]));
-    return rows.map((x) => ({
+    const { site, showSfwFace } = modelFaceReader(ctx);
+    const served = await getServedModelNames(modelIds, site, showSfwFace);
+    return withServedResourceNames(rows, served).map((x) => ({
       ...x,
       modelUserId: x.modelId != null ? ownerByModelId.get(x.modelId) ?? null : null,
     }));

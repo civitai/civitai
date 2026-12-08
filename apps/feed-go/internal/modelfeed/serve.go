@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +18,8 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
+	"github.com/civitai/civitai/apps/feed-go/internal/modelface"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
@@ -102,6 +105,13 @@ type Config struct {
 	// error, or a follow list whose fill failed: `'failed'`, no lead, nothing written), instead of the
 	// model-getall-personal-hot-lead-read-failed / -failed / user-follows-miss hand-backs.
 	ServePersonalLeadFailed bool
+	// ServePendingHeld is FEED_GO_GETALL_SERVE_PENDING_HELD (default off): the `pending` image read
+	// applies getImagesForModelVersion's review-hold rule (pendingImageQuery.Held).
+	ServePendingHeld bool
+	// HandBackPendingHeld is FEED_GO_GETALL_HANDBACK_PENDING_HELD (default off): with ServePendingHeld
+	// off, a `pending` page whose image read the rule changes (pendingImageQuery.heldDiffers) falls
+	// back, ReasonPendingHeld, instead of being answered without it.
+	HandBackPendingHeld bool
 }
 
 // Deps are model.getAll's collaborators.
@@ -126,6 +136,14 @@ type Deps struct {
 	// ObservePersonalLead, when set, counts each PersonalLeadMissCases case Config.ServePersonalLeadFailed
 	// answers (feed_go_personal_lead_miss_total).
 	ObservePersonalLead func(miss string)
+	// ObservePersonalLeadCompute, when set, times each page 1 lead compute by its
+	// PersonalLeadComputeOutcomes outcome (feed_go_personal_lead_compute_seconds).
+	ObservePersonalLeadCompute func(outcome string, took time.Duration)
+	// Primary is the primary database (Node's dbWrite), read only by a creator name (`username ||
+	// user`) the replica has no user for (FEED_GO_GETALL_SERVE_USERNAME_MISS sets it): a user there is
+	// the creator filter, none getModelsRaw's 404 (userNotFound, written by the server behind the same
+	// switch); nil = that miss falls back (`model-username-miss`).
+	Primary hydrate.Querier
 	// Search answers the text search (`query`, Ports.Query): the search index the Node app's
 	// searchClient reads. nil = not configured (such a request falls back, `input-query`).
 	Search v1models.ModelSearcher
@@ -163,6 +181,14 @@ type Viewer struct {
 	IsModerator bool
 	// CanSeeSongs is Node's canSeeSongs: a moderator, or the `music` flag is on for the viewer.
 	CanSeeSongs bool
+	// KeyUser: the viewer is an API key's user read without the owner's view (credentialViews: any key
+	// but a full-scope personal one; withModeratorRightsFor has already cleared IsModerator). As
+	// getModelsFeed reads such a key (modelFeedQueryOptions' `heldViewer: isSessionOrFullUserKey(ctx)`,
+	// getModelsRaw's `ownerView`): the owner's carve-outs of the taken-down, poi and minor clauses
+	// (ownerViewOrModerator) and of the showcase hold (`holdExempt`) are no one's; every other read of
+	// the user's id (hidden, followed, collections, excluded tags, metric privacy, the image filter) is
+	// the session's.
+	KeyUser bool
 }
 
 // Request is one call.
@@ -433,17 +459,19 @@ type modelRow struct {
 	Poi             bool
 	Nsfw            bool
 	NsfwLevel       int
-	Status          string
-	CreatedAt       time.Time
-	LastVersionAt   *time.Time
-	PublishedAt     *time.Time
-	Locked          bool
-	Meta            []byte
-	Mode            *string
-	Availability    string
-	Rank            []byte
-	UserID          int
-	CursorID        *string
+	// ModelNsfwLevel is the model's own level (the face reads it); NsfwLevel is the metric copy.
+	ModelNsfwLevel int
+	Status         string
+	CreatedAt      time.Time
+	LastVersionAt  *time.Time
+	PublishedAt    *time.Time
+	Locked         bool
+	Meta           []byte
+	Mode           *string
+	Availability   string
+	Rank           []byte
+	UserID         int
+	CursorID       *string
 }
 
 func scanModelRows(rows pgx.Rows) ([]modelRow, error) {
@@ -452,7 +480,7 @@ func scanModelRows(rows pgx.Rows) ([]modelRow, error) {
 	for rows.Next() {
 		var r modelRow
 		if err := rows.Scan(&r.ID, &r.Name, &r.SfwName, &r.CoverImageID, &r.SfwCoverImageID, &r.Type, &r.Minor,
-			&r.SfwOnly, &r.Poi, &r.Nsfw, &r.NsfwLevel, &r.Status, &r.CreatedAt, &r.LastVersionAt, &r.PublishedAt,
+			&r.SfwOnly, &r.Poi, &r.Nsfw, &r.NsfwLevel, &r.ModelNsfwLevel, &r.Status, &r.CreatedAt, &r.LastVersionAt, &r.PublishedAt,
 			&r.Locked, &r.Meta, &r.Mode, &r.Availability, &r.Rank, &r.UserID, &r.CursorID); err != nil {
 			return nil, err
 		}
@@ -503,8 +531,8 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 	if viewer != nil {
 		viewerID, isMod = viewer.ID, viewer.IsModerator
 	}
-	// enforceBlockedBrowsingTagsForModels: a blocked tag name is an empty page; then the addons.
-	if in.Tag != "" {
+	// enforceBlockedBrowsingTagsForModels: any blocked tag name is an empty page; then the addons.
+	if len(in.Tags) > 0 {
 		if d.Blocked == nil {
 			return nil, fallback.New("blocked-tags-unconfigured")
 		}
@@ -512,16 +540,19 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		if err != nil {
 			return nil, err
 		}
-		if blocked[strings.ToLower(in.Tag)] {
-			return &page{items: []any{}}, nil
+		for _, name := range in.Tags {
+			if blocked[strings.ToLower(name)] {
+				return &page{items: []any{}}, nil
+			}
 		}
 	}
 	raw := resolveAddons(in, level, d.Addons(ctx), viewer)
 
 	// The text search, on every page (getModelsRaw searches on each call), before the tag and creator
 	// lookups: no hit is an empty page with no other read.
+	// A creator's or a collection's name query (nameQuery) is matched in SQL instead: no search call.
 	var searchIDs []int
-	if in.Query != "" && (!in.HasIDs || len(in.IDs) == 0) {
+	if in.Query != "" && in.NameQuery == "" && (!in.HasIDs || len(in.IDs) == 0) {
 		var err error
 		if searchIDs, err = d.searchModelIDs(ctx, in.Query, level, scope.take); err != nil {
 			return nil, err
@@ -531,14 +562,18 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		}
 	}
 
-	tagID := 0
-	if in.Tag != "" {
-		// A name no tag has is 0: no filter.
-		id, _, err := hydrate.TagIDByName(ctx, d.DB, in.Tag)
+	var tagIDs []int
+	for _, name := range in.Tags {
+		id, found, err := hydrate.TagIDByName(ctx, d.DB, name)
 		if err != nil {
 			return nil, err
 		}
-		tagID = id
+		if found {
+			tagIDs = append(tagIDs, id)
+		} else if len(in.Tags) > 1 {
+			// One name no tag has adds no filter; among several, no model carries it.
+			return &page{items: []any{}}, nil
+		}
 	}
 	targetUserID := 0
 	if name := in.creatorName(); name != "" {
@@ -547,8 +582,17 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 			return nil, err
 		}
 		if !found {
-			// Node reads the primary next, and answers 404 for a name neither holds.
-			return nil, fallback.New("model-username-miss")
+			// `?? (await dbWrite.user.findUnique(userFindArgs))`: the primary next (with
+			// FEED_GO_GETALL_SERVE_USERNAME_MISS), and the 404 for a name neither holds.
+			if d.Primary == nil {
+				return nil, fallback.New("model-username-miss")
+			}
+			if id, found, err = hydrate.UserIDByUsername(ctx, d.Primary, name); err != nil {
+				return nil, err
+			}
+			if !found {
+				return nil, userNotFound()
+			}
 		}
 		targetUserID = id
 	}
@@ -603,13 +647,13 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		}
 	}
 	// `!ids && !username && !user && !followed && !collectionId`: `ids` present at all, `[]` included,
-	// and `followed` signed out too. The page query reads it under Hide Paid (PageQuery.HidePrivate),
-	// the per-row transform for the versions it lists.
+	// and `followed` signed out too. The page query reads it under Hide Paid, a price range and
+	// Download Available (PageQuery.HidePrivate), the per-row transform for the versions it lists.
 	hidePrivateModels := !in.HasIDs && in.Username == "" && in.User == "" && !in.Followed && in.CollectionID == 0
 	q := PageQuery{
 		Take: scope.take, Cursor: cursor, Sort: in.Sort, BrowsingLevel: level, ViewerID: viewerID,
 		IsModerator: isMod, Archived: in.Archived, DisablePoi: raw.disablePoi, DisableMinor: raw.disableMinor,
-		ExcludedTagIDs: raw.excluded, TagID: tagID, FromPlatform: in.FromPlatform, TargetUserID: targetUserID,
+		ExcludedTagIDs: raw.excluded, TagIDs: tagIDs, FromPlatform: in.FromPlatform, TargetUserID: targetUserID,
 		Types: in.Types, BaseModels: in.BaseModels,
 		CheckpointType: in.CheckpointType, AllowCommercialUse: in.AllowCommercialUse,
 		AllowDerivatives: in.AllowDerivatives, AllowDifferentLicense: in.AllowDifferentLicense,
@@ -622,7 +666,10 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		SearchIDs: searchIDs, Hidden: in.Hidden && viewerID != 0,
 		Availability: in.Availability, SupportsGeneration: in.SupportsGeneration, FeaturedModelIDs: featuredIDs,
 		Pending: in.Pending, PoiOnly: in.PoiOnly, MinorOnly: in.MinorOnly,
+		PriceMin: in.PriceMin, PriceMax: in.PriceMax, Downloadable: in.Downloadable, NameQuery: in.NameQuery,
 	}
+	// getModelsRaw's `ownerView` (modelFeedQueryOptions' heldViewer): false for a key user.
+	q.KeyUser = viewer != nil && viewer.KeyUser
 	if in.Period != "AllTime" && in.PeriodMode != "stats" {
 		q.PeriodCutoff = decreaseDate(now, in.Period)
 	}
@@ -680,13 +727,14 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		rows = rows[:len(rows)-1]
 	}
 	showSfwFace := level != 0 && level&table.Levels.NSFW == 0
+	face := faceOptions{red: scope.board != nil && scope.board.color == "red", now: now}
 	// The build phase: the per-row transform and finishItems (whose version-image and membership
 	// reads are their own child spans).
 	bctx, phase := tracing.StartPhase(ctx, tracing.PhaseBuild)
 	phase.SetInt(tracing.AttrItems, len(rows))
 	items := make([]*feedItem, 0, len(rows))
 	for i := range rows {
-		if it := buildFeedItem(&rows[i], in, raw, hy, gates, showSfwFace, hidePrivateModels); it != nil {
+		if it := buildFeedItem(&rows[i], in, raw, hy, gates, showSfwFace, hidePrivateModels, face); it != nil {
 			items = append(items, it)
 		}
 	}
@@ -785,16 +833,33 @@ func paidAccessGates(ctx context.Context, db Querier, modelIDs []int) (map[int]*
 
 // buildFeedItem is getModelsRaw's per-row transform: the face, the visible versions, the selection
 // filters and the excluded-tag drop. nil = the row is left out.
-func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, gates map[int]*paidGate, showSfwFace, hidePrivate bool) *feedItem {
+//
+// face is the served face's options: red is the site (modelFaceSite of the board color), now the
+// clock the neutral version numbering reads publishedAt against.
+func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, gates map[int]*paidGate, showSfwFace, hidePrivate bool, face faceOptions) *feedItem {
 	data, ok := hy.Data[r.ID]
 	if !ok {
 		return nil
 	}
 	it := &feedItem{row: r, name: r.Name, showSfwFace: showSfwFace}
-	it.hasSfwFace = r.SfwName != nil && r.SfwCoverImageID != nil && r.NsfwLevel&table.Levels.SFW != 0
-	faceOn := showSfwFace && r.SfwName != nil
-	if faceOn {
+	it.hasSfwFace = modelface.HasComplete(r.SfwName, r.SfwCoverImageID, r.ModelNsfwLevel)
+	served := modelface.Served(modelface.Model{
+		Nsfw: r.Nsfw, NsfwLevel: r.ModelNsfwLevel, SfwName: r.SfwName, SfwCoverImageID: r.SfwCoverImageID,
+		ComFaceRemoved: metaComFaceRemoved(r.Meta),
+	}, face.red, showSfwFace)
+	var listed []int
+	switch served {
+	case modelface.Com:
 		it.name = *r.SfwName
+	case modelface.Neutral:
+		it.name = modelface.NeutralModelName(modelface.DisplayName(r.Type))
+		for _, v := range data.Versions {
+			id, _ := hydrate.Int(recField(v, "id"))
+			status, _ := recField(v, "status").(string)
+			if modelface.Listed(r.Status, status, recField(v, "publishedAt"), face.now) {
+				listed = append(listed, id)
+			}
+		}
 	}
 	var versions []superjson.Object
 	for _, v := range data.Versions {
@@ -859,9 +924,14 @@ func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, 
 	it.versionID, _ = hydrate.Int(recField(it.version, "id"))
 	it.hashes = data.Hashes
 	it.tagIDs = data.TagIDs
-	if faceOn {
-		// A .com face has no per-version description.
+	if served != modelface.Own {
+		// Neither the .com face nor the neutral name has a per-version description, and the neutral
+		// name hides version names and trigger words too.
 		it.version = withField(it.version, "description", "")
+		if served == modelface.Neutral {
+			it.version = withField(it.version, "name", modelface.NeutralVersionName(listed, it.versionID))
+			it.version = withField(it.version, "trainedWords", []any{})
+		}
 	}
 	it.user = userWire(r.UserID, hy)
 	if f, ok := hy.Frames[r.ID]; ok {
@@ -937,6 +1007,21 @@ type metaPrivacy struct {
 var privacyKeys = [3]string{"buzz", "downloads", "generations"}
 var legacyHideKeys = [3]string{"hideBuzz", "hideDownloads", "hideGenerations"}
 
+// metaComFaceRemoved is `!!meta.comFaceRemoved`.
+func metaComFaceRemoved(raw []byte) bool {
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return false
+	}
+	return modelface.Truthy(m["comFaceRemoved"])
+}
+
+// faceOptions is what buildFeedItem's served face reads from the request.
+type faceOptions struct {
+	red bool
+	now time.Time
+}
+
 func parseMetaPrivacy(raw []byte) metaPrivacy {
 	var p metaPrivacy
 	if len(raw) == 0 {
@@ -1002,6 +1087,12 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 	if viewer != nil {
 		viewerID, isMod, canSeeSongs = viewer.ID, viewer.IsModerator, viewer.CanSeeSongs
 	}
+	// holdExempt (`heldViewer ? user : undefined`): the owner whose own showcase is not held; nobody for
+	// a key user.
+	holdExempt := viewerID
+	if viewer != nil && viewer.KeyUser {
+		holdExempt = 0
+	}
 	var versionIDs []int
 	for _, it := range items {
 		if !it.withheld() {
@@ -1014,8 +1105,15 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 	if len(versionIDs) > 0 {
 		if in.Pending {
 			// `if (input.pending)`: the uncached getImagesForModelVersion read, its tags only beside
-			// excluded tags (`include: excludedTagIds ? ['tags'] : undefined`).
-			images, err = pendingImages(ctx, d, pendingImageQuery{VersionIDs: versionIDs, ViewerID: viewerID, IsModerator: isMod, Level: level}, raw.excluded != nil)
+			// excluded tags (`include: excludedTagIds ? ['tags'] : undefined`), with `ownerSeesHeld:
+			// !!heldViewer` (a key user's read has no owner view).
+			q := pendingImageQuery{VersionIDs: versionIDs, ViewerID: viewerID, IsModerator: isMod, Level: level,
+				Held: d.Config.ServePendingHeld, OwnerSeesHeld: viewer != nil && !viewer.KeyUser}
+			if !q.Held && d.Config.HandBackPendingHeld && q.heldDiffers() {
+				// Without the rule this read would answer otherwise than the app: hand it back.
+				return nil, fallback.New(ReasonPendingHeld)
+			}
+			images, err = pendingImages(ctx, d, q, raw.excluded != nil)
 		} else {
 			images, err = d.Sources.VersionImages(ctx, versionIDs)
 		}
@@ -1028,7 +1126,7 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 			if levels, err = showcaseHeldLevels(ctx, d.holdGallery(), items); err != nil {
 				return nil, err
 			}
-			images = holdForViewer(images, items, levels, viewerID)
+			images = holdForViewer(images, items, levels, holdExempt)
 		}
 	}
 	// sameVersionOnly: `!!input.baseModels?.length || !!input.hidePaid`.
@@ -1042,7 +1140,7 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 				return nil, err
 			}
 		}
-		covers = holdCovers(covers, items, levels, viewerID)
+		covers = holdCovers(covers, items, levels, holdExempt)
 	}
 
 	// Metric privacy: the owners' defaults (read with the page), then the memberships of the owners
@@ -1678,4 +1776,19 @@ func (d *Deps) observePersonalLead(miss string) {
 	if d.ObservePersonalLead != nil {
 		d.ObservePersonalLead(miss)
 	}
+}
+
+func (d *Deps) observePersonalLeadCompute(outcome string, took time.Duration) {
+	if d.ObservePersonalLeadCompute != nil {
+		d.ObservePersonalLeadCompute(outcome, took)
+	}
+}
+
+// userNotFound is getModelsRaw's 404 to a creator name neither database has a user for
+// (throwNotFoundError('User not found'), rethrown by getModelsFeed as the TRPCError it is), on the
+// `model-username-miss` fallback. The server writes it only with FEED_GO_GETALL_SERVE_USERNAME_MISS
+// (nodeanswer.GetAllUserNotFound); off, it is handed back.
+func userNotFound() error {
+	return nodeanswer.Wrap(fallback.New("model-username-miss"), nodeanswer.Answer{Kind: nodeanswer.GetAllUserNotFound,
+		Status: http.StatusNotFound, TRPCCode: "NOT_FOUND", TRPCMessage: "User not found"})
 }

@@ -41,8 +41,18 @@ import rehypeRaw from 'rehype-raw';
 import remarkGfm from 'remark-gfm';
 import { CardColorPicker } from '~/components/Profile/CardColorPicker';
 import { SidebarColorPicker } from '~/components/Profile/SidebarColorPicker';
+import { ProfileSidebarPreview } from '~/components/Profile/ProfileSidebarPreview';
+import {
+  findPickedOption,
+  previewSidebarColor,
+  previewSidebarCosmetics,
+} from '~/components/Profile/profile-sidebar-preview';
 import { CREATOR_STUDIO_URL } from '~/shared/constants/creator-studio.constants';
-import { pageThemeOrNull, profileReactionsOpacityMin } from '~/server/schema/user-profile.schema';
+import {
+  pageThemeColors,
+  pageThemeOrNull,
+  profileReactionsOpacityMin,
+} from '~/server/schema/user-profile.schema';
 import type { ProfilePageTheme } from '~/server/schema/user-profile.schema';
 import type {
   ProfileSectionSchema,
@@ -78,7 +88,7 @@ import type {
   ProfileBackgroundCosmetic,
   SidebarBackgroundCosmetic,
 } from '~/server/selectors/cosmetic.selector';
-import { changedCosmeticId } from '~/components/Modals/profile-cosmetic-ids';
+import { changedCosmeticId, withDefaultCosmetics } from '~/components/Modals/profile-cosmetic-ids';
 import { useResetBaseline } from '~/components/Modals/useResetBaseline';
 import { getDisplayName, titleCase } from '~/utils/string-helpers';
 import type { UserWithProfile } from '~/types/router';
@@ -172,13 +182,23 @@ const chipProps: Partial<ChipProps> = {
 type FormDataSchema = z.infer<typeof schema>;
 
 const comFields = ['sfwBio', 'sfwCoverImage', 'sfwMessage', 'sfwBackgroundImage', 'sfwPageTheme'];
-export default function UserProfileEditModal() {
+// `customizerPanels` is typed against this, so a renamed or unknown tab value fails typecheck.
+type CustomizerTab = 'profile' | 'links' | 'page' | 'sidebar' | 'sections' | 'showcase';
+
+export type UserProfileEditModalProps = {
+  /** Customizer tab to open on (profile redesign only). */
+  initialTab?: CustomizerTab;
+};
+
+export default function UserProfileEditModal({
+  initialTab = 'profile',
+}: UserProfileEditModalProps = {}) {
   const dialog = useDialogContext();
 
   const utils = trpc.useUtils();
   const currentUser = useCurrentUser();
   const featureFlags = useFeatureFlags();
-  const [customizerTab, setCustomizerTab] = useState('profile');
+  const [customizerTab, setCustomizerTab] = useState<string>(initialTab);
   const [pageSite, setPageSite] = useState<'all' | 'com'>('all');
 
   const { data: leaderboards = [], isLoading: loadingLeaderboards } =
@@ -238,6 +258,10 @@ export default function UserProfileEditModal() {
   const { data: aboutData, isLoading: loadingAbout } = trpc.userProfile.about.useQuery(
     { userId: user?.id ?? 0 },
     { enabled: redesign && !!user?.id }
+  );
+  const { data: defaultSidebarBackgrounds } = trpc.cosmetic.getDefaultSidebarBackgrounds.useQuery(
+    undefined,
+    { enabled: redesign }
   );
   // claimKey is null on anyone else's profile; this editor only ever loads the owner's.
   const owned = useMemo(
@@ -322,19 +346,27 @@ export default function UserProfileEditModal() {
     [user, owned]
   );
 
-  const sidebarBackgrounds = useMemo(
-    () =>
-      user
-        ? owned
-            .filter(({ cosmetic: c }) => c.type === CosmeticType.SidebarBackground && !!c.data)
-            .map(({ cosmetic, cosmeticId, ...c }) => ({
-              ...c,
-              ...cosmetic,
-              data: cosmetic.data as SidebarBackgroundCosmetic['data'],
-            }))
-        : [],
-    [user, owned]
-  );
+  const sidebarBackgrounds = useMemo(() => {
+    if (!user) return [];
+    const ownedSidebarBackgrounds = owned
+      .filter(({ cosmetic: c }) => c.type === CosmeticType.SidebarBackground && !!c.data)
+      .map(({ cosmetic, cosmeticId, ...c }) => ({
+        ...c,
+        ...cosmetic,
+        data: cosmetic.data as SidebarBackgroundCosmetic['data'],
+      }));
+    const defaults = (defaultSidebarBackgrounds ?? [])
+      .filter((cosmetic) => !!cosmetic.data)
+      // `claimed` is the claim key the equip-time grant writes, so the tile still matches once owned.
+      .map((cosmetic) => ({
+        ...cosmetic,
+        claimKey: 'claimed',
+        data: cosmetic.data as SidebarBackgroundCosmetic['data'],
+      }));
+    return withDefaultCosmetics<
+      (typeof ownedSidebarBackgrounds)[number] | (typeof defaults)[number]
+    >(ownedSidebarBackgrounds, defaults);
+  }, [user, owned, defaultSidebarBackgrounds]);
 
   // `getLeaderboards` is already domain-scoped, so this list is whatever is visible
   // on the current host — no second filter on `domain` belongs here.
@@ -1043,21 +1075,10 @@ export default function UserProfileEditModal() {
   );
 
   const sidebarGroup = (
-    <>
-      <InputCosmeticSelect
-        name="sidebarBackground"
-        label="Sidebar background"
-        description="Shown behind your profile picture, fading into the sidebar below. Select it again to remove it"
-        shopUrl={`/shop?cosmeticTypes=${CosmeticType.SidebarBackground}`}
-        nothingFound={<Text size="xs">You don&rsquo;t have any sidebar backgrounds yet</Text>}
-        data={sidebarBackgrounds}
-        onShopClick={handleClose}
-      />
-      <SidebarColorField />
-    </>
+    <SidebarFields user={user} backgrounds={sidebarBackgrounds} onShopClick={handleClose} />
   );
 
-  const customizerPanels: ProfileCustomizerPanel[] = [
+  const customizerPanels: (ProfileCustomizerPanel & { value: CustomizerTab })[] = [
     {
       value: 'profile',
       label: 'Profile',
@@ -1109,7 +1130,7 @@ export default function UserProfileEditModal() {
     ...(redesign
       ? [
           {
-            value: 'sidebar',
+            value: 'sidebar' as const,
             label: 'Sidebar',
             fields: ['sidebarBackground'],
             content: sidebarGroup,
@@ -1119,7 +1140,7 @@ export default function UserProfileEditModal() {
     ...(!!user?.profile
       ? [
           {
-            value: 'sections',
+            value: 'sections' as const,
             label: 'Page sections',
             fields: ['profileSectionsSettings'],
             content: sectionsGroup,
@@ -1129,7 +1150,7 @@ export default function UserProfileEditModal() {
     ...(!!displayShowcase
       ? [
           {
-            value: 'showcase',
+            value: 'showcase' as const,
             label: 'Showcase items',
             fields: ['showcaseItems'],
             content: showcaseGroup,
@@ -1367,6 +1388,103 @@ function SidebarColorField() {
 }
 
 /**
+ * The sidebar background picker, colour and preview. Hover state lives here so that moving across
+ * the tiles re-renders this and not the whole customizer.
+ */
+function SidebarFields({
+  user,
+  backgrounds,
+  onShopClick,
+}: {
+  user: UserWithProfile | undefined;
+  backgrounds: React.ComponentProps<typeof InputCosmeticSelect>['data'];
+  onShopClick: () => void;
+}) {
+  const [hovered, setHovered] = useState<SidebarBackgroundCosmetic['data'] | null>(null);
+  return (
+    <div className="flex flex-col-reverse gap-4 sm:flex-row sm:items-start">
+      <Stack gap="md" className="min-w-0 flex-1">
+        <InputCosmeticSelect
+          name="sidebarBackground"
+          label="Sidebar background"
+          description="Shown behind your profile picture, fading into the sidebar below. Select it again to remove it"
+          shopUrl={`/shop?cosmeticTypes=${CosmeticType.SidebarBackground}`}
+          nothingFound={<Text size="xs">You don&rsquo;t have any sidebar backgrounds yet</Text>}
+          data={backgrounds}
+          onShopClick={onShopClick}
+          onItemHover={(item) =>
+            setHovered(item ? (item.data as SidebarBackgroundCosmetic['data']) : null)
+          }
+          // Two or three across, beside the preview.
+          gridProps={{ cols: { base: 2, xs: 3 } }}
+        />
+        <SidebarColorField />
+      </Stack>
+      {user && (
+        <SidebarPreviewField user={user} backgrounds={backgrounds} hoveredBackground={hovered} />
+      )}
+    </div>
+  );
+}
+
+/** The sidebar with what's picked in the form, saved or not; a hovered option replaces the picked one. */
+function SidebarPreviewField({
+  user,
+  backgrounds,
+  hoveredBackground,
+}: {
+  user: NonNullable<UserWithProfile>;
+  backgrounds: React.ComponentProps<typeof InputCosmeticSelect>['data'];
+  hoveredBackground: SidebarBackgroundCosmetic['data'] | null;
+}) {
+  const currentUser = useCurrentUser();
+  const form = useFormContext<FormDataSchema>();
+  const features = useFeatureFlags();
+  const [sidebarBackground, profileDecoration, badge, nameplateId, pageTheme, sfwPageTheme] =
+    form.watch([
+      'sidebarBackground',
+      'profileDecoration',
+      'badge',
+      'nameplateId',
+      'pageTheme',
+      'sfwPageTheme',
+    ]);
+  const background =
+    hoveredBackground ??
+    (findPickedOption(backgrounds, sidebarBackground)?.data as
+      | SidebarBackgroundCosmetic['data']
+      | undefined) ??
+    null;
+
+  return (
+    <Stack gap={4} align="center" className="sm:sticky sm:top-0">
+      <Text size="sm" fw={500}>
+        Preview
+      </Text>
+      <ProfileSidebarPreview
+        user={{
+          ...user,
+          cosmetics: previewSidebarCosmetics(user.cosmetics, {
+            profileDecoration,
+            badge,
+            nameplateId,
+          }),
+        }}
+        background={background}
+        sidebarColor={previewSidebarColor({
+          // The editor only opens on your own profile, so the viewer's membership is the owner's.
+          isMember: !!currentUser?.isPaidMember,
+          green: !!features.isGreen,
+          pageTheme,
+          sfwPageTheme,
+        })}
+        width={240}
+      />
+    </Stack>
+  );
+}
+
+/**
  * civitai.com's own card and sidebar colours, members only. Off, civitai.com shows the colours
  * set for every site.
  */
@@ -1393,7 +1511,9 @@ function SfwColorFields() {
       <Switch
         label="Different colours on civitai.com"
         checked={sfwPageTheme != null}
-        onChange={(e) => set(e.currentTarget.checked ? form.getValues('pageTheme') ?? {} : null)}
+        onChange={(e) =>
+          set(e.currentTarget.checked ? pageThemeColors(form.getValues('pageTheme') ?? {}) : null)
+        }
       />
       {sfwPageTheme != null && (
         <>

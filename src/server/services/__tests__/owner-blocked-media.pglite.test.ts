@@ -7,6 +7,7 @@ import {
   imageBlockedForConditions,
 } from '~/server/common/image-visibility';
 import { entityImageVisibilityConditions } from '~/server/services/image-visibility.service';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * A block refuses an image's media to its owner too, on the reads that serve media, run against
@@ -89,6 +90,7 @@ beforeAll(async () => {
     );
     CREATE TABLE "CsamReport" (id serial PRIMARY KEY, images jsonb);
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
   for (const row of Object.values(ROWS)) {
     await db.query(
       `INSERT INTO "Image" (id, ingestion, "blockedFor", "nsfwLevel", "needsReview")

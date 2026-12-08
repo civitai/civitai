@@ -684,3 +684,71 @@ describe('one pending sticker', () => {
       .not.toBeInTheDocument();
   });
 });
+
+// A video draws its own controls along the bottom 64px. The owner's buttons are interactive
+// layers over the picture, so they have to stay off that strip, and the strip has to stay
+// reachable beside them.
+describe('on a video, the owner can answer and reach the video controls in the same view', () => {
+  const STRIP_PX = 64;
+  const videoStage = (placements: PlacedSticker[], takenCorners?: typeof EVENT_HAT_CORNERS) => (
+    <div data-testid="stage" style={{ position: 'relative', width: 390, height: 390 }}>
+      <style>{CROWDED_LAYOUT}</style>
+      <div
+        data-testid="video-controls"
+        style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: STRIP_PX }}
+      />
+      <StickerPlacementOverlay
+        placements={placements}
+        viewerId={OWNER_ID}
+        sticker={sticker}
+        isVideo
+        takenCorners={takenCorners}
+      />
+    </div>
+  );
+
+  /** The video controls answer at several points along the strip, not hidden under an overlay. */
+  const expectStripReachable = () => {
+    const controls = page.getByTestId('video-controls').element() as HTMLElement;
+    const strip = controls.getBoundingClientRect();
+    expect(strip.height).toBe(STRIP_PX);
+    for (const fraction of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+      const hit = document.elementFromPoint(
+        strip.left + strip.width * fraction,
+        strip.top + strip.height / 2
+      );
+      expect(hit).toBe(controls);
+    }
+    return strip;
+  };
+
+  test('a pending sticker low in the video puts Approve and Decline above the strip', async () => {
+    // Centre at 70%: below the sticker there is room in the box, but not above the strip.
+    renderWithProviders(videoStage([pendingAt(1, 0.5, 0.7)]), { user: { id: 7 } });
+    await expect.element(page.getByRole('button', { name: 'Approve' })).toBeVisible();
+
+    const strip = expectStripReachable();
+    for (const name of ['Approve', 'Decline']) {
+      const button = page.getByRole('button', { name }).element() as HTMLElement;
+      const box = button.getBoundingClientRect();
+      expect(box.bottom).toBeLessThanOrEqual(strip.top);
+      const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      expect(button.contains(hit)).toBe(true);
+    }
+  });
+
+  test('Hide controls stays off the strip when a hat and a sticker leave no top corner', async () => {
+    // Hat in the top-left, sticker by the top-right: the first free corner used to be a bottom one.
+    renderWithProviders(videoStage([pendingAt(1, 0.85, 0.1)], EVENT_HAT_CORNERS), {
+      user: { id: 7 },
+    });
+    const toggle = page.getByRole('button', { name: 'Hide controls' });
+    await expect.element(toggle).toBeVisible();
+
+    const strip = expectStripReachable();
+    const pill = (toggle.element() as HTMLElement).getBoundingClientRect();
+    expect(pill.bottom).toBeLessThanOrEqual(strip.top);
+    const hit = document.elementFromPoint(pill.left + pill.width / 2, pill.top + pill.height / 2);
+    expect((toggle.element() as HTMLElement).contains(hit)).toBe(true);
+  });
+});

@@ -211,6 +211,13 @@ describe('canReusePrompt', () => {
     expect(canReusePrompt(image({ hasMeta: true }))).toBe(true);
     expect(canReusePrompt(image())).toBe(false);
   });
+
+  // MiniMax and ACE songs store a style and lyrics instead of a prompt.
+  it('offers a song with meta but no prompt', () => {
+    const song = image({ type: MediaType.audio, hasPositivePrompt: false, hasMeta: true });
+    expect(canReusePrompt(song)).toBe(true);
+    expect(canReusePrompt({ ...song, hasMeta: false })).toBe(false);
+  });
 });
 
 describe('a song whose owner turned remixing off', () => {

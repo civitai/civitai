@@ -14,7 +14,10 @@ import {
 import { logToAxiom } from '~/server/logging/client';
 import type { BareNotification } from '~/server/notifications/base.notifications';
 import { notifications } from '~/server/notifications/client';
-import { populateNotificationDetails } from '~/server/notifications/detail-fetchers';
+import {
+  OFF_SITE_READER,
+  populateNotificationDetails,
+} from '~/server/notifications/detail-fetchers';
 import {
   DIGEST_ALL_POSITION,
   DIGEST_FALLBACK_PATH,
@@ -234,7 +237,7 @@ async function renderItems(user: UnseenNotifications): Promise<RenderedItem[]> {
     type: item.type,
     details: { ...item.details },
   }));
-  await populateNotificationDetails(bare, { showSfwFace: true });
+  await populateNotificationDetails(bare, OFF_SITE_READER);
   const items: RenderedItem[] = [];
   for (const notification of bare) {
     const prepared = getNotificationMessage(notification);

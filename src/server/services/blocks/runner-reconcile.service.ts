@@ -1,27 +1,24 @@
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
-import { TRPCError } from '@trpc/server';
 import type { CustomComfyStep, Workflow } from '@civitai/orchestration-client';
 import type { Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
-import { env } from '~/env/server';
-import { logToAxiom, safeError } from '~/server/logging/client';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { RUNNER_TOKEN_LIFETIME_SECONDS } from '~/server/services/block-token.service';
+import {
+  alarmStaleUnknownAttempts,
+  ledgerAlarm as alarm,
+  reconcileSubmittedAttempts,
+  UNKNOWN_ALARM_MS,
+} from '~/server/services/blocks/attempt-ledger.service';
 import { settleReservedLegs } from '~/server/services/blocks/custom-comfy-settle.service';
 import {
   listRunnerAttempts,
-  touchRunnerAttempt,
+  RUNNER_LEDGER,
   transitionRunnerAttempt,
   type RunnerAttemptRow,
   type RunnerAttemptState,
 } from '~/server/services/blocks/runner-ledger.service';
-import {
-  appBlockTag,
-  orchestratorBlockStatus,
-  TERMINAL_SNAPSHOT_STATUSES,
-} from '~/server/services/blocks/workflow.service';
-import { isWorkflowOwnedBy } from '~/server/services/orchestrator/assert-workflow-owner';
-import { cancelWorkflow, getWorkflow } from '~/server/services/orchestrator/workflows';
+import { cancelWorkflow } from '~/server/services/orchestrator/workflows';
 
 // The recipe runner's ledger jobs. Runner tokens cannot poll, and a runner submit writes no settle
 // record, so these are the only paths that settle or release a runner attempt.
@@ -30,15 +27,9 @@ import { cancelWorkflow, getWorkflow } from '~/server/services/orchestrator/work
 const SUBMIT_DEADLINE_SECONDS = 10 * 60;
 export const RUNNER_ATTEMPT_STALE_MS =
   (RUNNER_TOKEN_LIFETIME_SECONDS + SUBMIT_DEADLINE_SECONDS) * 1000;
-export const RUNNER_UNKNOWN_ALARM_MS = 60 * 60 * 1000;
+export const RUNNER_UNKNOWN_ALARM_MS = UNKNOWN_ALARM_MS;
 const BATCH = 200;
 const CANCEL_MARKER_TTL_SECONDS = 60 * 60;
-/** A held row is polled again after this; each poll wakes the workflow's recovery paths. */
-const HELD_BACKOFF_SECONDS = 15 * 60;
-/** A running row waits this long before its next GET, so rows past a full batch rotate in. */
-const RUNNING_BACKOFF_SECONDS = 60;
-/** An alarmed `unknown` row is pushed this far forward; with the hour threshold it re-alarms every 6h. */
-const UNKNOWN_REALARM_SECONDS = 5 * 60 * 60;
 
 export interface RunnerReconcileDeps {
   /** The workflow, or null when the orchestrator has none by that id. */
@@ -54,12 +45,10 @@ export interface RunnerReconcileDeps {
 
 const liveDeps: RunnerReconcileDeps = {
   getWorkflow: async (workflowId) => {
-    try {
-      return await getWorkflow({ client: internalOrchestratorClient, path: { workflowId } });
-    } catch (error) {
-      if (error instanceof TRPCError && error.code === 'NOT_FOUND') return null;
-      throw error;
-    }
+    const { readWorkflowOrNull } = await import(
+      '~/server/services/blocks/recipe-runner-loop.service'
+    );
+    return readWorkflowOrNull(workflowId);
   },
   cancelWorkflow: async (workflowId) =>
     cancelWorkflow({ workflowId, client: internalOrchestratorClient, throwOnError: true }),
@@ -83,121 +72,55 @@ const liveDeps: RunnerReconcileDeps = {
   },
 };
 
-function alarm(name: string, payload: Record<string, unknown>, error?: unknown) {
-  logToAxiom({
-    name,
-    type: 'error',
-    payload,
-    error: error === undefined ? undefined : safeError(error),
-  });
-}
-
-type ReconcileOutcome = 'settled' | 'running' | 'held' | 'lost';
-
 /**
- * Settle each `submitted` attempt whose workflow is terminal, from the attempt row. The ledger move
- * out of `submitted` is the gate: only the writer that makes it moves the Redis legs, so two
- * reconciler runs on one attempt settle it once.
+ * Settle each `submitted` attempt whose workflow is terminal, from the attempt row
+ * (`reconcileSubmittedAttempts`). Only the writer that moves the row out of `submitted` moves the
+ * Redis legs, so two reconciler runs on one attempt settle it once.
  */
 export async function reconcileRunnerAttempts(
   db: Kysely<DB>,
   deps: RunnerReconcileDeps = liveDeps,
   now = new Date(),
-  limit = BATCH
+  limit?: number
 ) {
-  const rows = await listRunnerAttempts(db, { state: 'submitted', updatedBefore: now, limit });
-  const counts: Record<ReconcileOutcome | 'errors', number> = {
-    settled: 0,
-    running: 0,
-    held: 0,
-    lost: 0,
-    errors: 0,
-  };
-  for (const row of rows) {
-    try {
-      counts[await reconcileAttempt(db, deps, row)]++;
-    } catch (error) {
-      counts.errors++;
-      alarm('runner-reconcile-error', { attemptId: row.attemptId }, error);
-    }
-  }
-  return counts;
-}
-
-async function reconcileAttempt(
-  db: Kysely<DB>,
-  deps: RunnerReconcileDeps,
-  row: RunnerAttemptRow
-): Promise<ReconcileOutcome> {
-  const held = async (reason: string) => {
-    alarm('runner-reconcile-held', {
-      attemptId: row.attemptId,
-      workflowId: row.workflowId,
-      reason,
-    });
-    // Out of the next passes, so held rows cannot fill every batch or poll the orchestrator hot.
-    await touchRunnerAttempt(db, row.attemptId, 'submitted', HELD_BACKOFF_SECONDS);
-    return 'held' as const;
-  };
-  if (!row.workflowId) return await held('no_workflow_id');
-  const workflow = await deps.getWorkflow(row.workflowId);
-  if (!workflow) return await held('workflow_not_found');
-  // Every dev user shares the system token, so ids carry its owner (as `assertWorkflowOwner`).
-  if (env.ORCHESTRATOR_MODE !== 'dev' && !isWorkflowOwnedBy(workflow.id, row.userId)) {
-    return await held('owner_mismatch');
-  }
-  if (!row.appId || !(workflow.tags ?? []).includes(appBlockTag(row.appId))) {
-    return await held('app_tag_mismatch');
-  }
-
-  const status = orchestratorBlockStatus(workflow);
-  const cost = workflow.cost?.total;
-  const actual = Math.ceil(typeof cost === 'number' && cost > 0 ? cost : 0);
-  if (!TERMINAL_SNAPSHOT_STATUSES.has(status)) {
-    const observed = Math.max(actual, liveCustomComfyCost(workflow));
-    if (observed > row.reservedAmount) await cancelOverCeiling(deps, row, observed);
-    await touchRunnerAttempt(db, row.attemptId, 'submitted', RUNNING_BACKOFF_SECONDS);
-    return 'running';
-  }
-
-  const to: RunnerAttemptState =
-    status === 'succeeded' ? 'settled' : actual === 0 ? 'refunded' : 'failed';
-  // Idempotent, so before the gate: a crash after it would otherwise lose them for good.
-  await deps
-    .markWorkflowStatus(row.workflowId, status)
-    .catch((error) => alarm('runner-reconcile-read-model', { attemptId: row.attemptId }, error));
-  if (status !== 'succeeded') await deps.reverseAuthorFee(row.workflowId, status);
-
-  const moved = await transitionRunnerAttempt(db, row.attemptId, 'submitted', to, {
-    chargedAmount: actual,
-  });
-  if (!moved) return 'lost';
-
-  if (row.reservation) {
-    // Overage is charged too: the ledger and every cap counter adopt the actual charge.
-    await settleReservedLegs(row.reservation, row.reservation.amount, actual, true);
-  } else {
-    alarm('runner-reconcile-no-reservation', { attemptId: row.attemptId });
-  }
-  if (actual > row.reservedAmount) {
-    alarm('runner-charge-drift', {
-      attemptId: row.attemptId,
-      runId: row.runId,
-      ceiling: row.reservedAmount,
-      charged: actual,
-    });
-  }
-
-  logToAxiom({
-    name: 'runner-attempt-settled',
-    type: 'info',
-    payload: { attemptId: row.attemptId, runId: row.runId, state: to, charged: actual },
-  });
-  // After the settle has committed: a failed mirror must not fail the batch (the loop retries it).
-  await deps
-    .mirrorFinal?.(row.attemptId, to, workflow)
-    .catch((error) => alarm('runner-reconcile-mirror', { attemptId: row.attemptId }, error));
-  return 'settled';
+  return reconcileSubmittedAttempts<RunnerAttemptState, RunnerAttemptRow>(
+    RUNNER_LEDGER,
+    db,
+    {
+      getWorkflow: deps.getWorkflow,
+      logIds: (row) => ({ runId: row.runId }),
+      onRunning: async (row, workflow, actual) => {
+        const observed = Math.max(actual, liveCustomComfyCost(workflow));
+        if (observed > row.reservedAmount) await cancelOverCeiling(deps, row, observed);
+      },
+      beforeSettle: async (row, status) => {
+        await deps
+          .markWorkflowStatus(row.workflowId, status)
+          .catch((error) =>
+            alarm('runner-reconcile-read-model', { attemptId: row.attemptId }, error)
+          );
+        if (status !== 'succeeded') await deps.reverseAuthorFee(row.workflowId, status);
+      },
+      afterSettle: async (row, to, actual, workflow) => {
+        if (row.reservation) {
+          // Overage is charged too: the ledger and every cap counter adopt the actual charge.
+          await settleReservedLegs(row.reservation, row.reservation.amount, actual, true);
+        } else {
+          alarm('runner-reconcile-no-reservation', { attemptId: row.attemptId });
+        }
+        // A failed mirror must not fail the batch (the loop retries it). An attempt with no
+        // recipe-run has nothing to mirror, so it costs no read.
+        if (row.pdRunUrn)
+          await deps
+            .mirrorFinal?.(row.attemptId, to, workflow)
+            .catch((error) =>
+              alarm('runner-reconcile-mirror', { attemptId: row.attemptId }, error)
+            );
+      },
+    },
+    now,
+    limit
+  );
 }
 
 /**
@@ -247,8 +170,8 @@ function liveCustomComfyCost(workflow: Workflow): number {
 
 /**
  * Release attempts a submit stalled on. `reserved` (never sent) -> `refunded`. `submitting` (may
- * have been sent) -> `unknown`, never refunded. Alarms on every `unknown` older than an hour,
- * which is resolved by hand, then again every six hours while it stays `unknown`.
+ * have been sent) -> `unknown`, never refunded. Then alarms on stale `unknown` rows
+ * (`alarmStaleUnknownAttempts`), which are resolved by hand.
  */
 export async function sweepRunnerAttempts(db: Kysely<DB>, now = new Date()) {
   const stale = new Date(now.getTime() - RUNNER_ATTEMPT_STALE_MS);
@@ -273,16 +196,6 @@ export async function sweepRunnerAttempts(db: Kysely<DB>, now = new Date()) {
       alarm('runner-attempt-unknown', { attemptId: row.attemptId, reason: 'stalled_submit' });
     }
   }
-  const held = await listRunnerAttempts(db, {
-    state: 'unknown',
-    updatedBefore: new Date(now.getTime() - RUNNER_UNKNOWN_ALARM_MS),
-    limit: BATCH,
-  });
-  if (held.length > 0) {
-    alarm('runner-attempt-unknown-stale', { attemptIds: held.map((r) => r.attemptId) });
-    for (const row of held) {
-      await touchRunnerAttempt(db, row.attemptId, 'unknown', UNKNOWN_REALARM_SECONDS);
-    }
-  }
-  return { refunded, unknown, unknownStale: held.length };
+  const unknownStale = await alarmStaleUnknownAttempts(RUNNER_LEDGER, db, now);
+  return { refunded, unknown, unknownStale };
 }

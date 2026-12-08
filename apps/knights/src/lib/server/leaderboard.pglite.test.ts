@@ -117,7 +117,7 @@ describe('queryBoard', () => {
     expect(await ids()).toEqual([3, 5, 7]);
   });
 
-  it('shows the profile picture at any rated level, but not unrated, Blocked or held csam or minor', async () => {
+  it('shows the profile picture at any rated level, but not unrated, Blocked or under any review hold', async () => {
     await member(1, 'Knight', 3);
     await member(2, 'Knight', 2);
     await member(3, 'Knight', 1);
@@ -148,7 +148,7 @@ describe('queryBoard', () => {
       'img-5',
       'img-6',
       'img-7',
-      'pic-poi',
+      'img-8',
     ]);
   });
 

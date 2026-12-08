@@ -12,6 +12,7 @@ import {
   CARD_STYLE,
   SECONDARY_STYLE,
   line,
+  tellAssistant,
 } from '~/components/Apps/AppAssistant/assistantCards';
 import { MANIFEST_FILE } from '~/components/Apps/AppAssistant/assistantSubmit';
 import { callSandboxTool, toolResultOf } from '~/components/Apps/AppAssistant/previewTunnelStatus';
@@ -20,8 +21,8 @@ import { callSandboxTool, toolResultOf } from '~/components/Apps/AppAssistant/pr
  * The card an `update_listing_text` offer shows, on the page whichever side ran the reply. It reads
  * the open app's `block.manifest.json`, shows each key's old and new value, and refuses a value a
  * submit would refuse (`manifestListingTextError`, the manifest validator's own rule). Only the
- * user's press writes the file; nothing is submitted. After the write the page tells the assistant
- * (`onSaved`), which then offers submit_for_review: an on-site listing takes these keys only from
+ * user's press writes the file; nothing is submitted. After the write the card tells the assistant
+ * (`tell`, {@link listingTextSavedMessage}), which then offers submit_for_review: an on-site listing takes these keys only from
  * the manifest of an approved version.
  */
 
@@ -36,13 +37,15 @@ export interface ListingTextCardDeps {
   openApp: () => string | null;
   files: ManifestFiles;
   /**
-   * Whether a version of `app` waits for moderator review now: then a new submit is refused, and the
-   * card says the text goes in with the next submit after that review. Absent, or a failed read, and
-   * the card says both cases.
+   * Whether a version of `app` waits for moderator review now: then the card says the text goes in
+   * with the next submit, which replaces that version. Absent, or a failed read, and the card says
+   * both cases.
    */
   versionInReview?: (app: string) => Promise<boolean>;
   /** Told once a press wrote the file, with whether a version was waiting for review. */
   onSaved?: (app: string, saved: { versionInReview: boolean | null }) => void;
+  /** Sends a chat message as the user: told {@link listingTextSavedMessage} once a press saved. */
+  tell?: (text: string) => void;
 }
 
 export const LISTING_TEXT_LABELS: Record<ListingTextField, string> = {
@@ -58,9 +61,9 @@ export const LISTING_TEXT_REVIEW_NOTE =
   'Saving writes these to block.manifest.json. They go to moderator review with your next submit. If the app is already live, its store listing keeps the current text until a moderator approves that version.';
 /** Instead of the last sentence of {@link LISTING_TEXT_REVIEW_NOTE} when the review state is known. */
 export const LISTING_TEXT_IN_REVIEW_NOTE =
-  'Saving writes these to block.manifest.json. A version of this app is waiting for review, so they go in with your next submit after that review. Until a moderator approves a version with them, the store listing keeps its current text.';
+  'Saving writes these to block.manifest.json. A version of this app is waiting for review: they go in with your next submit, which replaces that version. Until a moderator approves a version with them, the store listing keeps its current text.';
 export const LISTING_TEXT_UNKNOWN_REVIEW_NOTE =
-  'If a version is already waiting for review, they go in with your next submit after that review.';
+  'If a version is already waiting for review, your next submit replaces it.';
 export const LISTING_TEXT_CATEGORY_NOTE =
   'The store takes the category from block.manifest.json only while the app has no category yet. Once it has one, only a moderator can change it.';
 export const LISTING_TEXT_REPOSITORY_NOTE =
@@ -71,7 +74,7 @@ export const LISTING_TEXT_BUTTON = 'Save to block.manifest.json';
 export const LISTING_TEXT_DONE =
   'Saved to block.manifest.json. It goes to moderator review with your next submit.';
 export const LISTING_TEXT_DONE_IN_REVIEW =
-  'Saved to block.manifest.json. It goes to moderator review with your next submit, after the version waiting now is reviewed.';
+  'Saved to block.manifest.json. It goes to moderator review with your next submit, which replaces the version waiting now.';
 export const LISTING_TEXT_FAILED = 'Could not save just now. Press the button to try again.';
 export const LISTING_TEXT_UNREADABLE =
   'Could not read your app’s block.manifest.json just now. Press the button to try again.';
@@ -372,8 +375,9 @@ export function createListingTextCards(deps: ListingTextCardDeps): ListingTextCa
     try {
       deps.onSaved?.(card.offer.app, { versionInReview: card.inReview });
     } catch {
-      // The file is written; telling the assistant is best effort, and the card says it is saved.
+      // The file is written; the hook is best effort, and the card says it is saved.
     }
+    tellAssistant(deps.tell, listingTextSavedMessage(card.inReview));
   };
 
   const cardFor = (offer: ListingTextOffer) => {

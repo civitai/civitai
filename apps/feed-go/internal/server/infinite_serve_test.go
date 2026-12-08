@@ -226,12 +226,27 @@ func TestServeInfiniteInFlightGaugeByEndpoint(t *testing.T) {
 // (PublicEndpoint), as the other two public routes' are; any other path stays unattributed.
 func TestPublicEndpointCoversEveryPublicRoute(t *testing.T) {
 	for path, want := range map[string]string{
-		"/api/trpc/image.getImagesAsPostsInfinite": "as-posts",
-		"/api/trpc/model.getAll":                   "model-getall",
-		"/api/trpc/image.getInfinite":              "infinite",
-		"/api/trpc/image.getInfinite,model.getAll": "",
-		"/api/trpc/model.getById":                  "",
-		"/api/trpc-go/image.getInfinite":           "",
+		"/api/trpc/image.getImagesAsPostsInfinite":          "as-posts",
+		"/api/trpc/model.getAll":                            "model-getall",
+		"/api/trpc/image.getInfinite":                       "infinite",
+		"/api/trpc/homeBlock.getHomeBlock":                  "home-block",
+		"/api/trpc/placement.getRemixGalleryCardSummaries":  "remix-gallery-cards",
+		"/api/trpc/placement.getRemixGalleryVisibility":     "remix-gallery-visibility",
+		"/api/trpc/image.getInfinite,model.getAll":          "",
+		"/api/trpc/model.getById":                           "",
+		"/api/trpc-go/image.getInfinite":                    "",
+		"/api/trpc/model.getResourceSelect":                 "resource-select",
+		"/api/trpc/commentv3.getSection":                    "comment-section",
+		"/api/trpc/user.getCreator":                         "user-creator",
+		"/api/trpc/model.getActiveSales":                    "active-sales",
+		"/api/trpc/storyline.getForPosts":                   "storyline-posts",
+		"/api/trpc/placement.getStickerPlacementsAndCounts": "sticker-placements",
+		"/api/trpc/tag.getVotableTags":                      "votable-tags",
+		"/api/trpc/user.getEngagedModelsByIds":              "engaged-models",
+		"/api/trpc/modelVersion.donationGoal":               "donation-goal",
+		"/api/trpc/placement.getSpace":                      "placement-space",
+		"/api/trpc/user.checkNotifications":                 "check-notifications",
+		"/api/trpc/image.getGenerationData":                 "generation-data",
 	} {
 		if got := PublicEndpoint(path); got != want {
 			t.Errorf("PublicEndpoint(%q) = %q, want %q", path, got, want)

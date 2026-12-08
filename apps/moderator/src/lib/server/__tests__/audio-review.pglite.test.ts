@@ -9,6 +9,7 @@ import {
   DEFERRED_BLOCK_EFFECT_TABLE_SQL,
   SET_ASIDE_TABLE_SQL,
 } from '../../../test/held-image-tables';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * Audio review's Reported tab (Music T10, docs/features/music.md "Moderating songs"): one row per
@@ -66,6 +67,7 @@ let db: PGlite;
 beforeEach(async () => {
   db = await freshPglite();
   await db.exec(IMAGE_PAGES_SCHEMA);
+  await applyCsamReportListing((sql) => db.exec(sql));
   await db.exec(`
     CREATE TABLE "Track" ("imageId" INTEGER PRIMARY KEY, "coverImageId" INTEGER UNIQUE, genre TEXT);
     CREATE TABLE "TrackLyrics" ("imageId" INTEGER PRIMARY KEY, text TEXT NOT NULL, lines JSONB NOT NULL, source TEXT);
@@ -76,7 +78,7 @@ beforeEach(async () => {
       PRIMARY KEY ("entityType", "entityId", "type"));
     CREATE TABLE "ImageTagForReview" ("imageId" INTEGER, "tagId" INTEGER);
     CREATE FUNCTION update_nsfw_levels_new(ids INTEGER[]) RETURNS VOID LANGUAGE SQL AS $$ SELECT $$;
-    CREATE TABLE "ModerationRule" (id INTEGER PRIMARY KEY, action TEXT NOT NULL);
+    CREATE TABLE "ModerationRule" (id INTEGER PRIMARY KEY, action TEXT NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
     CREATE TABLE "ModerationRuleVersion" (id SERIAL PRIMARY KEY, "ruleId" INTEGER NOT NULL, action TEXT NOT NULL);
     INSERT INTO "ModerationRule" VALUES (1, 'Block');
     CREATE TABLE "UserStrike" ("userId" INTEGER, points INTEGER, status TEXT, "voidedAt" TIMESTAMP, "expiresAt" TIMESTAMP);
