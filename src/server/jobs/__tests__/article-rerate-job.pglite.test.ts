@@ -25,7 +25,10 @@ import {
 } from '~/server/jobs/job-queue';
 import { logToAxiom } from '~/server/logging/client';
 import { notifications } from '~/server/notifications/client';
-import { recomputeArticleIngestionInTx } from '~/server/services/article.service';
+import {
+  recomputeArticleIngestionInTx,
+  updateArticleImageScanStatus,
+} from '~/server/services/article.service';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 30_000 });
 
@@ -460,5 +463,38 @@ describe('a failed re-rate', () => {
     const after = await row();
     expect(after.data).toEqual({ attempts: ARTICLE_RERATE_MAX_ATTEMPTS - 1 });
     expect(after.createdAt.getUTCFullYear()).toBeGreaterThan(2020);
+  });
+});
+
+describe('a scan or editor save', () => {
+  const hideCover = () =>
+    h.pg.exec(`INSERT INTO "Image" (id, "nsfwLevel", ingestion, "blockedFor", metadata)
+      VALUES (${COVER}, 32, 'Blocked', 'moderated', '{"keptHide": "h1"}')`);
+
+  it.each(['coverId', 'bannerId'] as const)(
+    'rates an article whose %s a kept delete hid as it rates one whose image was deleted',
+    async (slot) => {
+      await article({ images: [PG_IMAGE], nsfwLevel: 1 });
+      await updateArticleImageScanStatus([ARTICLE]);
+      const deleted = await state();
+
+      await h.pg.exec(`DELETE FROM "Article"; DELETE FROM "ImageConnection";`);
+      await hideCover();
+      await article({ images: [PG_IMAGE], [slot]: COVER, nsfwLevel: 1 });
+      await updateArticleImageScanStatus([ARTICLE]);
+
+      expect(deleted).toMatchObject({ nsfwLevel: 1, ingestion: 'Scanned' });
+      expect(await state()).toEqual(deleted);
+    }
+  );
+
+  it('still counts a cover blocked without a kept delete', async () => {
+    await h.pg.exec(`INSERT INTO "Image" (id, "nsfwLevel", ingestion, "blockedFor")
+      VALUES (${COVER}, 32, 'Blocked', 'moderated')`);
+    await article({ images: [PG_IMAGE], coverId: COVER, nsfwLevel: 1 });
+
+    await updateArticleImageScanStatus([ARTICLE]);
+
+    expect(await state()).toMatchObject({ nsfwLevel: 32, ingestion: 'Blocked' });
   });
 });

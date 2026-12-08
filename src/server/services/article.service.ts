@@ -3210,12 +3210,12 @@ export async function updateArticleImageScanStatus(articleIds: number[]): Promis
 async function rerateArticleInTx(
   tx: Prisma.TransactionClient,
   articleId: number,
-  opts: { allowUnblock?: boolean; excludeKeptHidden?: boolean } = {}
+  opts: { allowUnblock?: boolean } = {}
 ) {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(${articleId})`;
   // Before the row lock below, in the order every share-link writer takes them.
   await lockAccessTokens(tx, articleId);
-  await updateArticleNsfwLevels([articleId], tx, { excludeKeptHidden: opts.excludeKeptHidden });
+  await updateArticleNsfwLevels([articleId], tx);
   return recomputeArticleIngestionInTx(tx, articleId, opts);
 }
 
@@ -3244,10 +3244,7 @@ export async function rerateArticleForImageChange(
         )[0];
       const before = await read();
       if (!before) return undefined;
-      const postCommit = await rerateArticleInTx(tx, articleId, {
-        allowUnblock: false,
-        excludeKeptHidden: true,
-      });
+      const postCommit = await rerateArticleInTx(tx, articleId, { allowUnblock: false });
       return { before, after: (await read()) ?? before, postCommit };
     },
     { timeout: 30000, maxWait: 10000 }
@@ -3609,12 +3606,9 @@ export async function recomputeArticleIngestionInTx(
   articleId: number,
   {
     allowUnblock = true,
-    excludeKeptHidden = false,
   }: {
     /** false: an article at Blocked stays there, whatever its images and text now say. */
     allowUnblock?: boolean;
-    /** Rate it as if the images a kept delete hid were deleted. */
-    excludeKeptHidden?: boolean;
   } = {}
 ): Promise<RecomputeIngestionResult> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(${articleId})`;
@@ -3677,16 +3671,16 @@ export async function recomputeArticleIngestionInTx(
     : [];
 
   const allImages = [...connections.map((c) => c.image), ...ownImages];
-  const keptHidden =
-    excludeKeptHidden && allImages.length
-      ? new Set(
-          (
-            await tx.$queryRaw<{ id: number }[]>`SELECT i.id FROM "Image" i
+  // Rated as if the images a kept delete hid were deleted.
+  const keptHidden = allImages.length
+    ? new Set(
+        (
+          await tx.$queryRaw<{ id: number }[]>`SELECT i.id FROM "Image" i
               WHERE i.id IN (${Prisma.join(allImages.map((image) => image.id))})
                 AND ${Prisma.raw(keptHiddenSqlText('i'))}`
-          ).map((row) => row.id)
-        )
-      : new Set<number>();
+        ).map((row) => row.id)
+      )
+    : new Set<number>();
   const images = allImages.filter((image) => !keptHidden.has(image.id));
   const imageStates: ImageIngestionStatus[] = images.map((image) => image.ingestion);
 
