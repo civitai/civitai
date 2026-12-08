@@ -28,7 +28,7 @@ export type CheckOutcome = {
 
 /**
  * Why a mod-confirmed check should stop serving, from Knights' answers since it entered the pool, or null to keep it.
- * `failures`: players split on it (too many answers two or more levels off). `misses`: most answers miss it, one level off
+ * `failures`: players split on it (too many answers two or more levels off). `misses`: too many answers miss it, one level off
  * included, so the image is borderline.
  */
 export function unreliableCheck(
@@ -177,7 +177,7 @@ export async function gradeHiddenVotes(
         (join) => join.onTrue()
       )
       .select(['r.id', 't.graded', 't.failed', 't.close'])
-      // Not filtered on `active`: a check a concurrent grading retired after `known` was read must still cost nothing here.
+      // Not filtered on `active`: a check retired since `known` was read, by any path, must still cost nothing here.
       .select('r.status')
       .where('r.id', 'in', counted)
       .where('r.source', '=', REFERENCE_SOURCE.inquisitor)
@@ -186,7 +186,6 @@ export async function gradeHiddenVotes(
       const reason = t.status === REFERENCE_STATUS.active ? unreliableCheck(t, settings) : null;
       return reason ? [{ id: t.id, reason }] : [];
     });
-    // No longer active (retired since `known` was read, by any path) yet unreliable on its tally: it costs nothing here either.
     for (const t of tallies)
       if (t.status !== REFERENCE_STATUS.active && unreliableCheck(t, settings))
         freeChecks.add(t.id);
