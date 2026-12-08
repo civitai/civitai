@@ -353,9 +353,11 @@ import {
   MAX_IN_FLIGHT_RETRACTIONS,
   newRetractionGate,
   retractionCounts,
+  retractedBlobUrls,
   type RetractionGate,
   retractionShortfall,
 } from '~/server/services/image-cacher-retraction';
+import { purgeRetractedEdge } from '~/server/services/retracted-edge-purge';
 import {
   handleLogError,
   throwAuthorizationError,
@@ -620,6 +622,8 @@ export async function purgeResizeCache({
     if (env.IMAGE_CACHER_ADMIN_SECRET) {
       headers['X-Admin-Secret'] = env.IMAGE_CACHER_ADMIN_SECRET;
     }
+    // Read from a 2xx retraction answer; purged after the slot is freed.
+    let blobUrls: string[] = [];
 
     // 🔴 A retraction waits for the answer. The service does not stop a retraction when the caller
     // aborts, so abandoning it at 2 s only frees this caller's concurrency slot while the work goes
@@ -654,10 +658,9 @@ export async function purgeResizeCache({
             });
             return 'busy';
           }
-          // A retraction's counts, on a 503 partial failure as on a 2xx.
-          const counts = retract
-            ? retractionCounts(await (async () => res.json())().catch(() => null))
-            : null;
+          // Read once: a retraction's counts, on a 503 partial failure as on a 2xx, and its deleted blobs.
+          const body: unknown = retract ? await res.json().catch(() => null) : null;
+          const counts = retract ? retractionCounts(body) : null;
           // 🔴 `fetch` DOES NOT REJECT ON A NON-2xx. Without this branch a 401 (missing/most likely
           // stale shared secret), a 409 refusal or a 503 partial failure all land in the success
           // path and vanish — so invalidation could stop working COMPLETELY and produce not one log
@@ -689,6 +692,7 @@ export async function purgeResizeCache({
             });
             return 'unconfirmed';
           }
+          if (retract) blobUrls = retractedBlobUrls(body);
           return 'confirmed';
         })
         .catch((err): ImageCacherOutcome => {
@@ -717,7 +721,11 @@ export async function purgeResizeCache({
           return send();
         }, retractionGate).then((outcome) => (outcome === HELD_BACK ? 'busy' : outcome))
       : send();
-    if (waitMs !== undefined) return await invalidation;
+    if (waitMs !== undefined) {
+      const outcome = await invalidation;
+      await purgeRetractedEdge(url, blobUrls, 'image-delete');
+      return outcome;
+    }
   }
   return 'unconfirmed';
 }

@@ -103,6 +103,17 @@ vi.mock('~/server/services/image-url-ownership', async (importOriginal) => ({
   shopArtworkUrls: mockShopArtworkUrls,
 }));
 
+// The CDN purge, at the Cloudflare SDK. Its client is built at import, so the token is set first.
+const mockCfPurge = vi.hoisted(() =>
+  vi.fn(async (_zone: string, _body: { files: string[] }) => undefined)
+);
+vi.mock('cloudflare', () => ({
+  default: class {
+    zones = { purgeCache: mockCfPurge };
+  },
+}));
+setEnv({ CF_API_TOKEN: 'test-token', CF_ZONE_ID: 'test-zone' });
+
 const { purgeResizeCache, deleteImageFromS3, deleteImages, imagesWithOpenReports } = await import(
   '../image.service'
 );
@@ -214,6 +225,7 @@ beforeEach(async () => {
     IMAGE_CACHER_URL: 'https://image-cacher.test',
     IMAGE_CACHER_ADMIN_SECRET: 'test-shared-secret',
     S3_IMAGE_B2_BUCKET: 'test-b2-bucket',
+    CF_ZONE_ID: 'test-zone',
   });
   // No other row shares the key, so the delete proceeds all the way to the purge.
   dbMock.dbWrite.image.findFirst.mockResolvedValue(null);
@@ -828,5 +840,63 @@ describe('a moderator delete', () => {
       await retract();
       expect(await queuedFiles()).toEqual([{ id: 4242, data: { url: KEY, allVersions: true } }]);
     });
+  });
+});
+
+// Every path that sends a retraction purges the blobs it deleted; the edge caches them past their own
+// headers. The retraction's outcome never depends on the purge.
+describe('a retraction purges the blobs it deleted at the edge', () => {
+  const BLOB = 'https://blobs.example/file/public/BLOB1.jpg';
+  const WHOLE = {
+    candidates: 1,
+    retracted: 1,
+    unverified: 0,
+    failed: 0,
+    notRetracted: 0,
+    lookupErrors: 0,
+  };
+  // A real Response: its body reads once, as the image server's does.
+  const answer = (body: object) =>
+    mockFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ publicBlobRetraction: WHOLE, ...body }), { status: 200 })
+    );
+  const purgedUrls = () => mockCfPurge.mock.calls.map((c) => c[1].files);
+
+  it('purges the deleted blobs the answer names', async () => {
+    answer({ retracted: [{ variant: '450', url: BLOB }, { variant: 'tagged' }] });
+    expect(await purgeResizeCache({ url: KEY, retractPublicBlobs: true })).toBe('confirmed');
+    expect(purgedUrls()).toEqual([[BLOB]]);
+  });
+
+  it('purges nothing for a plain invalidation, whatever its answer says', async () => {
+    answer({ retracted: [{ variant: '450', url: BLOB }] });
+    await purgeResizeCache({ url: KEY, waitForInvalidationMs: 1000 });
+    expect(purgedUrls()).toEqual([]);
+  });
+
+  it('does not confirm a retraction whose answer cannot be read, and purges nothing', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new SyntaxError('Unexpected end of JSON input');
+      },
+    } as any);
+    expect(await purgeResizeCache({ url: KEY, retractPublicBlobs: true })).toBe('unconfirmed');
+    expect(purgedUrls()).toEqual([]);
+    expect(
+      mockLogToAxiom.mock.calls.filter((c) => c[0]?.name === 'image-cacher-retraction-shortfall')
+    ).toHaveLength(1);
+  });
+
+  it('confirms a retraction whose purge fails, and logs the failure', async () => {
+    answer({ retracted: [{ variant: '450', url: BLOB }] });
+    mockCfPurge.mockRejectedValueOnce(new Error('purge refused'));
+    expect(await purgeResizeCache({ url: KEY, retractPublicBlobs: true })).toBe('confirmed');
+    expect(
+      mockLogToAxiom.mock.calls.filter(
+        (c) => c[0]?.name === 'cdn-access-image-delete-edge-purge-failed'
+      )
+    ).toHaveLength(1);
   });
 });
