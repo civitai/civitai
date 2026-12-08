@@ -404,3 +404,73 @@ func TestV1ModelsMissSwitchesAreSeparate(t *testing.T) {
 		}
 	}
 }
+
+// FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS on a stale entry: every listed version's showcase entry is
+// there and holds no row, but one is past ShowcaseTTL. Node's reader that wins the revalidate lock
+// rebuilds it from the database (packages/civitai-redis/src/cached-array.ts:581-582 and :620-627,
+// through getVersionShowcaseCache's lag-aware lookupFn, version-showcase.service.ts:100-101), so with
+// the switch on the replica answers it as it answers a miss: no row and both routes serve the
+// version's own images, a row and the request is curated. Nothing is written back. Off, it is the
+// `v1-models-showcase-stale` fallback, as before, with no lookup; a cached row still wins over the
+// age, and a version a recent write flagged for the primary still falls back as stale.
+// Red before the change: with the switch on, the stale entry was `v1-models-showcase-stale`.
+func TestServeShowcaseStaleRevalidated(t *testing.T) {
+	const image = `"url":"https://image.example.test/u1/original=true/8001.jpeg"`
+	stale := func(w *testWorld) { w.entries[showcaseKey6001] = showcaseAged(61 * time.Minute) }
+	staleFlagged := func(w *testWorld) {
+		stale(w)
+		w.raw["lag-helper:modelVersion:6001"] = "1"
+	}
+	staleCurated := func(w *testWorld) { w.entries[showcaseKey6001] = showcaseAged(3*time.Hour, curatedRow(8001, "com")) }
+	noEntry := func(w *testWorld) { w.entries[showcaseKey6001] = nil }
+	on := func(c *Config) { c.ServeShowcaseMiss = true }
+	for _, c := range []struct {
+		name              string
+		edit              func(*testWorld)
+		sw                func(*Config)
+		serving           bool
+		primary, rowThere bool
+		reason            string
+		replica, prim     int
+	}{
+		{"stale, switch on: the replica decides, no row", stale, on, true, true, false, "", 1, 0},
+		{"stale, switch on, a row: curated", stale, on, true, true, true, "v1-models-curated-showcase", 1, 0},
+		{"stale, switch off", stale, nil, true, true, false, "v1-models-showcase-stale", 0, 0},
+		{"stale, a shadow sample, switch off", stale, nil, false, true, false, "v1-models-showcase-stale", 0, 0},
+		{"stale, a shadow sample, switch on", stale, on, false, true, false, "", 1, 0},
+		{"stale and lag-flagged, switch on: still falls back", staleFlagged, on, true, true, false, "v1-models-showcase-stale", 0, 0},
+		{"stale and lag-flagged, no primary, switch on", staleFlagged, on, true, false, false, "v1-models-showcase-stale", 0, 0},
+		{"stale and lag-flagged, switch off", staleFlagged, nil, true, true, false, "v1-models-showcase-stale", 0, 0},
+		{"stale and curated, switch on: curated wins, no lookup", staleCurated, on, true, true, false, "v1-models-curated-showcase", 0, 0},
+		{"stale and curated, switch off", staleCurated, nil, true, true, false, "v1-models-curated-showcase", 0, 0},
+		{"no entry, switch on: unchanged", noEntry, on, true, true, false, "", 1, 0},
+		{"no entry, switch off: unchanged", noEntry, nil, true, true, false, "v1-models-showcase-miss", 0, 0},
+	} {
+		for _, detail := range []bool{false, true} {
+			w := newTestWorld()
+			c.edit(w)
+			e := newMissEnv(t, w, c.sw, nil, c.primary)
+			e.showcaseRowOnReplica, e.showcaseRowOnPrim = c.rowThere, c.rowThere
+			before, hadBefore := w.cache.String(showcaseKey6001)
+			var ans *Answer
+			var err error
+			if detail {
+				ans, err = e.detail(c.serving)
+			} else {
+				ans, err = e.list(c.serving)
+			}
+			if reason(err) != c.reason || len(e.showcaseReplica) != c.replica || len(e.showcasePrimary) != c.prim {
+				t.Errorf("%s (detail %v): %q (%v), replica %v primary %v; want %q, %d, %d", c.name, detail, reason(err), err,
+					e.showcaseReplica, e.showcasePrimary, c.reason, c.replica, c.prim)
+				continue
+			}
+			if c.reason == "" && !strings.Contains(plain(t, ans), image) {
+				t.Errorf("%s (detail %v): the version's own image is not served:\n%s", c.name, detail, plain(t, ans))
+			}
+			after, hasAfter := w.cache.String(showcaseKey6001)
+			if hadBefore != hasAfter || string(before) != string(after) {
+				t.Errorf("%s (detail %v): the showcase entry was written: %x (%v) -> %x (%v)", c.name, detail, before, hadBefore, after, hasAfter)
+			}
+		}
+	}
+}
