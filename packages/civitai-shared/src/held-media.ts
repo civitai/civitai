@@ -148,6 +148,23 @@ export function csamSignalImageSql(
   )`;
 }
 
+/**
+ * Whether an open "ScanLabelItem" on the image `imageId` (an aliased column, e.g. `img.id`) has a scan flag that reads
+ * the image as photographic. The Knights gate keeps such an image out of Knights; the moderator app's pre-cutoff void
+ * leaves such an item open for the same reason.
+ */
+export function openRealisticFlagSql(imageId: string): string {
+  if (!/^[a-z_][a-z0-9_]*\.(id|"[a-z_][a-z0-9_]*")$/i.test(imageId))
+    throw new Error(`Bad SQL reference: ${imageId}`);
+  return `EXISTS (
+    SELECT 1 FROM "ScanLabelItem" rf_si
+    WHERE rf_si."imageId" = ${imageId} AND rf_si.status = 'open'
+      AND EXISTS (
+        SELECT 1 FROM "ScanLabelFlag" rf_sf
+        WHERE rf_sf."itemId" = rf_si.id AND lower(rf_sf.snapshot -> 'animeRecognition' ->> 'label') = 'real'
+      ))`;
+}
+
 const INT64_MIN = -(2n ** 63n);
 const INT64_MAX = 2n ** 63n - 1n;
 
