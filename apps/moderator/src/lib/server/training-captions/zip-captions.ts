@@ -514,7 +514,10 @@ export async function readZipCaptions(
   } catch (e) {
     // A network failure or timeout is as unavailable as a refused zip: a caller never gets a 500.
     const reason =
-      e instanceof ZipRangeUnavailable ? e.message : `storage read failed: ${String(e)}`;
+      e instanceof ZipRangeUnavailable
+        ? e.message
+        : // Only the error's name: a fetch error's text may carry the signed dataset URL.
+          `storage read failed: ${e instanceof Error ? e.name : typeof e}`;
     return { status: 'unavailable', reason };
   } finally {
     clearTimeout(deadline);

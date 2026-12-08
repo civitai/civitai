@@ -382,6 +382,14 @@ describe('the captions cache', () => {
     expect((await readTrainingCaptions(V, MOD, honest.fetchFn)).status).toBe('ok');
   });
 
+  it("does not hold a failed resolve: it ran on one moderator's session", async () => {
+    callModEndpoint.mockResolvedValueOnce({ ok: false, status: 429, error: 'rate limited' });
+    expect((await readTrainingCaptions(V, MOD, server.fetchFn)).status).toBe('unavailable');
+    expect(server.served).toEqual([]);
+    expect((await readTrainingCaptions(V, MOD, server.fetchFn)).status).toBe('ok');
+    expect(server.served.length).toBeGreaterThan(0);
+  });
+
   it('serves nothing from a held read once the version is weights-locked', async () => {
     expect((await readTrainingCaptions(V, MOD, server.fetchFn)).status).toBe('ok');
     await pg.exec(`UPDATE "ModelVersion" SET flags = ${1 << 7} WHERE id = ${V}`);

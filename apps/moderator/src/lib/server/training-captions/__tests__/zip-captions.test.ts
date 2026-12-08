@@ -422,6 +422,16 @@ describe('a directory that disagrees with its end record', () => {
 });
 
 describe('a storage failure mid-read', () => {
+  it('gives a storage error as its name only, never its text', async () => {
+    const failing = (async () => {
+      throw new TypeError(`fetch failed: ${URL}?X-Amz-Signature=secret`);
+    }) as unknown as typeof fetch;
+    expect(await readZipCaptions(failing, URL)).toEqual({
+      status: 'unavailable',
+      reason: 'storage read failed: TypeError',
+    });
+  });
+
   it('stops issuing requests once the read has failed', async () => {
     // An image between captions, so each caption is its own request.
     const files = Object.fromEntries(

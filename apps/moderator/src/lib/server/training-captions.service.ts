@@ -145,15 +145,19 @@ export async function readCaptionsAfterGate(
   const now = Date.now();
   const hit = zipCache.get(key);
   if (hit && now < hit.until) return hit.value;
-  const value = readFromStorage(versionId, fetchFn);
+  const read = readFromStorage(versionId, fetchFn);
+  const value = read.then((r) => r.captions);
   const held = { until: now + ZIP_CACHE_TTL_MS, value };
   zipCache.delete(key);
   zipCache.set(key, held);
   if (zipCache.size > ZIP_CACHE_MAX) zipCache.delete(zipCache.keys().next().value!);
-  // A failed read is held for less time: long enough that a retry does not repeat the requests.
-  value.then(
-    (v) => {
-      if (v.status !== 'ok') held.until = Math.min(held.until, Date.now() + FAILED_READ_TTL_MS);
+  // A failed storage read is held briefly, so a retry does not repeat its requests. A failed resolve
+  // ran on the caller's own session (refused, rate limited), so it is never held for anyone else.
+  read.then(
+    ({ captions, storageFailed }) => {
+      if (captions.status === 'ok') return;
+      if (storageFailed) held.until = Math.min(held.until, Date.now() + FAILED_READ_TTL_MS);
+      else if (zipCache.get(key) === held) zipCache.delete(key);
     },
     () => zipCache.get(key) === held && zipCache.delete(key)
   );
@@ -220,9 +224,9 @@ async function resolveDatasetUrl(versionId: number): Promise<string | null> {
 async function readFromStorage(
   versionId: number,
   fetchFn: typeof fetch
-): Promise<TrainingCaptions> {
+): Promise<{ captions: TrainingCaptions; storageFailed: boolean }> {
   const url = await resolveDatasetUrl(versionId);
-  if (!url) return { status: 'unavailable' };
+  if (!url) return { captions: { status: 'unavailable' }, storageFailed: false };
   const out = await readZipCaptions(fetchFn, url);
   if (out.status === 'unavailable') {
     logToAxiom({
@@ -231,7 +235,7 @@ async function readFromStorage(
       message: out.reason,
       versionId,
     });
-    return { status: 'unavailable' };
+    return { captions: { status: 'unavailable' }, storageFailed: true };
   }
-  return out;
+  return { captions: out, storageFailed: false };
 }
