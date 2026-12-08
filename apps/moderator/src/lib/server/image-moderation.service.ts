@@ -651,9 +651,14 @@ async function acceptImageUnder(
     await recompute(imageId);
     syncSearchIndex({ entityType: 'image', entityId: imageId, action: 'update' });
   }
-  if (updated.wasMinor && !updated.minor)
-    // The accept has committed: a failed tag disable is logged, never thrown.
-    await disableMinorTagsAfterRuling({ imageIds: [imageId], csamReview }).catch((error) =>
+  // Any minor-queue accept that leaves the image unflagged is a not-a-minor ruling. The accept has
+  // committed: a failed tag disable is logged, never thrown.
+  if (nr === 'minor' && updated.minor === false)
+    await disableMinorTagsAfterRuling({
+      imageIds: [imageId],
+      moderatorId: userId,
+      kind: removeMinorFlag ? 'explicit' : 'implicit',
+    }).catch((error) =>
       console.error('[acceptImage] minor tag disable failed', { imageId, error })
     );
   if (!restored) syncSearchIndex({ entityType: 'image', entityId: imageId, action: 'delete' });

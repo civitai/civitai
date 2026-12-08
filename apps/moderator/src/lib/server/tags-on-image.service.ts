@@ -4,7 +4,11 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { REDIS_KEYS } from '@civitai/redis';
 import type { TagSource } from '@civitai/db-schema/enums';
 import { NsfwLevel } from '@civitai/shared';
-import { liveMinorTagOnClearedImageSql } from '@civitai/shared/minor-review-activity';
+import {
+  liveMinorTagOnClearedImageSql,
+  MINOR_TAGS_DISABLED_ACTIVITY,
+  type MinorTagsDisabledKind,
+} from '@civitai/shared/minor-review-activity';
 import { notWithheldImage } from './withheld-write';
 import { dbRead, dbWrite } from './db';
 import { getRedis } from './redis';
@@ -96,23 +100,53 @@ export async function upsertTagsOnImageNew(
  */
 export async function disableMinorTagsAfterRuling({
   imageIds,
-  csamReview,
+  moderatorId,
+  kind,
 }: {
   imageIds: number[];
-  csamReview: boolean;
-}): Promise<void> {
-  if (!imageIds.length) return;
-  const { rows } = await sql<{ imageId: number; tagId: number }>`
-    SELECT t."imageId", t."tagId"
-    FROM "TagsOnImageNew" t
+  moderatorId: number;
+  kind: MinorTagsDisabledKind;
+}): Promise<{ imageId: number; tagId: number }[]> {
+  if (!imageIds.length) return [];
+  const { rows } = await sql<{ imageId: number; tagId: number; attributes: number }>`
+    SELECT t."imageId", t."tagId", n.attributes
+    FROM "TagsOnImageDetails" t
+    JOIN "TagsOnImageNew" n ON n."imageId" = t."imageId" AND n."tagId" = t."tagId"
     JOIN "Image" i ON i.id = t."imageId"
     WHERE t."imageId" = ANY(${imageIds}::int[])
       AND ${sql.raw(liveMinorTagOnClearedImageSql('t', 'i'))}
+      AND ${notWithheldImage('t."imageId"', false)}
   `.execute(dbWrite);
+  if (!rows.length) return rows;
+  // Without the grant: an image withheld from moderators keeps its tags, whoever ruled.
   await upsertTagsOnImageNew(
-    rows.map(({ imageId, tagId }) => ({ imageId, tagId, disabled: true, needsReview: false })),
-    { withheldFor: { csamReview } }
+    rows.map(({ imageId, tagId }) => ({
+      imageId,
+      tagId,
+      automated: false,
+      disabled: true,
+      needsReview: false,
+    })),
+    { withheldFor: { csamReview: false } }
   );
+  const byImage = new Map<number, { tagId: number; attributes: number }[]>();
+  for (const { imageId, tagId, attributes } of rows)
+    byImage.set(imageId, [...(byImage.get(imageId) ?? []), { tagId, attributes }]);
+  await sql`
+    INSERT INTO "ModActivity" ("userId", "entityType", "entityId", activity, details, "createdAt")
+    VALUES ${sql.join(
+      [...byImage].map(
+        ([imageId, tags]) =>
+          sql`(${moderatorId}, 'image', ${imageId}, ${MINOR_TAGS_DISABLED_ACTIVITY}, ${JSON.stringify(
+            {
+              kind,
+              tags,
+            }
+          )}::jsonb, clock_timestamp())`
+      )
+    )}
+  `.execute(dbWrite);
+  return rows;
 }
 
 /** The rows a write of `args` touches once the tag rules (Replace, Append) are applied. */

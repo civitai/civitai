@@ -100,17 +100,24 @@ export const minorFlagHeldOnLiftSql = (imageAlias: string) =>
 export const ownerSelfFlagUnruledSql = (imageAlias: string) =>
   `(${imageAlias}."nsfwLevel" >= 4 AND ${ownerSelfFlagHeldSql(imageAlias)})`;
 
-/** The `disabled` bit of `TagsOnImageNew.attributes`. */
-const TAG_ON_IMAGE_DISABLED_BIT = 1 << 10;
+/** The ModActivity row a ruling's tag disable writes per image; `details` holds `kind` and each
+ *  tag's attributes before the write, so it can be undone. */
+export const MINOR_TAGS_DISABLED_ACTIVITY = 'minorTagsDisabled';
+/** `explicit`: the moderator chose to clear the flag. `implicit`: an R+ minor-queue accept cleared it.
+ *  `backfill`: disabled later, for a ruling made before rulings did this. */
+export type MinorTagsDisabledKind = 'explicit' | 'implicit' | 'backfill';
+/** SQL: the ModActivity row aliased `alias` is a minor-queue accept that left the image unflagged. */
+export const minorQueueAcceptUnflaggedSql = (alias: string) =>
+  `(${alias}.activity = '${MINOR_KEPT_ACTIVITY}' AND ${alias}.details->>'minor' = 'false')`;
 
 /**
- * SQL: the `TagsOnImageNew` row aliased `tag` is a live minor-related tag on the "Image" row aliased
+ * SQL: the `TagsOnImageDetails` row aliased `tag` is a live minor-related tag on the "Image" row aliased
  * `image`, and that image is now ruled not a minor: unflagged and not marked a realistic depiction
  * of a minor. A moderator's ruling that clears the flag disables these rows on the image.
  */
 export const liveMinorTagOnClearedImageSql = (tag: string, image: string) => `(
   ${tag}."tagId" IN (${minorRelatedTagIds.join(', ')})
-  AND (${tag}.attributes & ${TAG_ON_IMAGE_DISABLED_BIT}) = 0
+  AND ${tag}.disabled = false
   AND ${image}.minor = false
   AND ${image}."acceptableMinor" = false
 )`;

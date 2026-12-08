@@ -59,8 +59,7 @@ beforeAll(async () => {
     CREATE TABLE "Tag" (id int PRIMARY KEY, name text NOT NULL, "nsfwLevel" int NOT NULL DEFAULT 1);
     INSERT INTO "Tag" (id, name) VALUES (${MINOR_TAG}, 'minor-related'), (${OTHER_TAG}, 'other');
     CREATE TABLE "ModActivity" (id serial PRIMARY KEY, "userId" int, "entityType" text,
-      activity text, "entityId" int, details jsonb, "createdAt" timestamp NOT NULL DEFAULT now(),
-      UNIQUE (activity, "entityType", "entityId"));
+      activity text, "entityId" int, details jsonb, "createdAt" timestamp NOT NULL DEFAULT now());
     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS "scanJobs" jsonb;
     DO $$ BEGIN CREATE TYPE "EntityType" AS ENUM ('Image', 'Post', 'Model');
       EXCEPTION WHEN duplicate_object THEN NULL; END $$;
@@ -77,7 +76,7 @@ beforeAll(async () => {
   const raw = pgliteRaw(holder.db);
   // Only the flag writes and the tag reads reach the database: the other follow-ups read tables
   // this schema lacks.
-  const passes = /UPDATE "Image"|FROM "TagsOnImageNew" t|SELECT id FROM "Image"/;
+  const passes = /UPDATE "Image"|FROM "TagsOnImageDetails" t|SELECT id FROM "Image"/;
   dbMock.dbWrite.$queryRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>
     passes.test(s.join('')) ? raw.queryRaw(s, ...v) : Promise.resolve([])) as never);
   dbMock.dbWrite.$executeRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>
@@ -97,6 +96,18 @@ const seed = async (cols: { minor: boolean; nsfwLevel?: number; needsReview?: st
     SELECT upsert_tag_on_image(${IMAGE}, ${OTHER_TAG}, 'WD14'::"TagSource", 90, true, false, false);
   `);
 };
+
+/** The undo rows a ruling's tag disable wrote. */
+const undoRows = async () =>
+  (
+    await holder.db.query<{ userId: number; details: { kind: string; tags: { tagId: number }[] } }>(
+      `SELECT "userId", details FROM "ModActivity" WHERE activity = 'minorTagsDisabled'`
+    )
+  ).rows.map((row) => ({
+    userId: row.userId,
+    kind: row.details.kind,
+    tagIds: row.details.tags.map((tag) => tag.tagId),
+  }));
 
 /** Each tag on the image and whether it is disabled. */
 const tags = async () =>
@@ -124,6 +135,12 @@ describe('a moderator flag write (update-image-flag, the image menu toggle)', ()
       moderatorId: MOD,
     });
     expect(await tags()).toEqual({ [MINOR_TAG]: true, [OTHER_TAG]: false });
+    expect(await undoRows()).toEqual([{ userId: MOD, kind: 'explicit', tagIds: [MINOR_TAG] }]);
+  });
+
+  it('a write with no moderator leaves them', async () => {
+    await updateImagesFlag({ ids: [IMAGE], flag: 'minor', value: false });
+    expect(await tags()).toEqual({ [MINOR_TAG]: false, [OTHER_TAG]: false });
   });
 
   it('the image menu toggle clearing the flag disables them too', async () => {
@@ -177,6 +194,14 @@ describe('a restore out of the minor queue (restore-images)', () => {
     await seed({ minor: true, nsfwLevel: 1, needsReview: 'minor' });
     await unblock(true);
     expect(await tags()).toEqual({ [MINOR_TAG]: true, [OTHER_TAG]: false });
+    expect(await undoRows()).toEqual([{ userId: MOD, kind: 'explicit', tagIds: [MINOR_TAG] }]);
+  });
+
+  it('an accept of an image already unflagged, which stays unflagged, disables them', async () => {
+    await seed({ minor: false, nsfwLevel: 16, needsReview: 'minor' });
+    await unblock(false);
+    expect(await tags()).toEqual({ [MINOR_TAG]: true, [OTHER_TAG]: false });
+    expect(await undoRows()).toEqual([{ userId: MOD, kind: 'implicit', tagIds: [MINOR_TAG] }]);
   });
 
   it('a ruling that keeps the flag leaves them', async () => {

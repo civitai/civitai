@@ -106,19 +106,33 @@ afterAll(async () => {
 const seed = async ({
   nsfwLevel,
   acceptableMinor = false,
+  minor = true,
 }: {
   nsfwLevel: number;
   acceptableMinor?: boolean;
+  minor?: boolean;
 }) => {
   await pg.exec(`
     TRUNCATE "TagsOnImageNew", "Image", "Tag", "ModActivity", "ImageTagForReview";
     INSERT INTO "Tag" (id, name) VALUES (${MINOR_TAG}, 'minor-related'), (${OTHER_TAG}, 'other');
     INSERT INTO "Image" (id, url, "needsReview", minor, "nsfwLevel", "acceptableMinor")
-    VALUES (${IMAGE}, 'key-100', 'minor', true, ${nsfwLevel}, ${acceptableMinor});
+    VALUES (${IMAGE}, 'key-100', 'minor', ${minor}, ${nsfwLevel}, ${acceptableMinor});
     SELECT upsert_tag_on_image(${IMAGE}, ${MINOR_TAG}, 'WD14'::"TagSource", 20, true, false, false);
     SELECT upsert_tag_on_image(${IMAGE}, ${OTHER_TAG}, 'WD14'::"TagSource", 90, true, false, false);
   `);
 };
+
+/** The undo rows a ruling's tag disable wrote. */
+const undoRows = async () =>
+  (
+    await pg.query<{ userId: number; details: { kind: string; tags: { tagId: number }[] } }>(
+      `SELECT "userId", details FROM "ModActivity" WHERE activity = 'minorTagsDisabled'`
+    )
+  ).rows.map((row) => ({
+    userId: row.userId,
+    kind: row.details.kind,
+    tagIds: row.details.tags.map((tag) => tag.tagId),
+  }));
 
 /** Each tag on the image and whether it is disabled. */
 const tags = async () =>
@@ -138,10 +152,18 @@ describe('a minor-queue accept', () => {
     await seed({ nsfwLevel: 1 });
     await accept(true);
     expect(await tags()).toEqual({ [MINOR_TAG]: true, [OTHER_TAG]: false });
+    expect(await undoRows()).toEqual([{ userId: 2, kind: 'explicit', tagIds: [MINOR_TAG] }]);
   });
 
   it('of an R+ image, which leaves the queue unflagged, disables them too', async () => {
     await seed({ nsfwLevel: 16 });
+    await accept(false);
+    expect(await tags()).toEqual({ [MINOR_TAG]: true, [OTHER_TAG]: false });
+    expect(await undoRows()).toEqual([{ userId: 2, kind: 'implicit', tagIds: [MINOR_TAG] }]);
+  });
+
+  it('of an image already unflagged, which stays unflagged, disables them', async () => {
+    await seed({ nsfwLevel: 16, minor: false });
     await accept(false);
     expect(await tags()).toEqual({ [MINOR_TAG]: true, [OTHER_TAG]: false });
   });

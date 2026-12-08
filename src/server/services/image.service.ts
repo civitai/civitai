@@ -47,7 +47,7 @@ import {
 import { ingestionResolveRefusal } from '@civitai/shared/image-ingestion';
 import { mirrorBlockedHashesSql, NEWEST_BLOCKLIST_ROW_SQL } from '@civitai/shared/held-media';
 import { randomUUID } from 'crypto';
-import { chunk, isEqual, uniq, uniqBy } from 'lodash-es';
+import { chunk, countBy, isEqual, uniq, uniqBy } from 'lodash-es';
 import {
   MINOR_CLEARED_ACTIVITY,
   MINOR_KEPT_ACTIVITY,
@@ -1534,7 +1534,6 @@ export async function handleUnblockImages({
               ruleReason: string | null;
               ownReviewId: number | null;
               minor: boolean;
-              wasMinor: boolean | null;
             }[]
           >`
           WITH written AS (
@@ -1673,10 +1672,16 @@ export async function handleUnblockImages({
             );
           }),
         ]);
-        await disableMinorTagsAfterRulingLogged({
-          imageIds: rows.filter((row) => row.wasMinor && !row.minor).map((row) => row.id),
-          csamReview,
-        });
+        // Any minor-queue accept that leaves the image unflagged is a not-a-minor ruling.
+        const fromMinorQueue = new Set(grouped[MINOR_REVIEW_QUEUE] ?? []);
+        if (minorRulingModeratorId)
+          await disableMinorTagsAfterRulingLogged({
+            imageIds: rows
+              .filter((row) => fromMinorQueue.has(row.id) && !row.minor)
+              .map((row) => row.id),
+            moderatorId: minorRulingModeratorId,
+            kind: removeMinorFlag ? 'explicit' : 'implicit',
+          });
         // Bust after the writes above land so a concurrent reader can't refill the cache from pre-update rows.
         if (postIds.length) await bustCachesForPosts(postIds);
 
@@ -9700,19 +9705,25 @@ export const updateImagesFlag = async ({
   // Only the rows it wrote: a gone id is neither reported nor reindexed.
   const written = rows.map((r) => r.id);
   await afterImagesFlagWritten({ ids: written, flag });
-  if (flag === 'minor' && !value)
-    // Without the grant: an image withheld from moderators keeps its tags, whoever cleared the flag.
-    await disableMinorTagsAfterRulingLogged({ imageIds: written, csamReview: false });
+  if (flag === 'minor' && !value && moderatorId !== undefined)
+    await disableMinorTagsAfterRulingLogged({ imageIds: written, moderatorId, kind: 'explicit' });
   return written;
 };
 
 /** The flag is already written: a failed tag disable is logged, never thrown. */
-async function disableMinorTagsAfterRulingLogged(input: {
-  imageIds: number[];
-  csamReview: boolean;
-}) {
+async function disableMinorTagsAfterRulingLogged(
+  input: Parameters<typeof disableMinorTagsAfterRuling>[0]
+) {
+  if (!input.imageIds.length) return;
   try {
-    await disableMinorTagsAfterRuling(input);
+    const disabled = await disableMinorTagsAfterRuling(input);
+    if (disabled.length)
+      logToAxiom({
+        type: 'info',
+        name: 'minor-ruling-tag-disable',
+        imageIds: uniq(disabled.map((row) => row.imageId)),
+        payload: { tagCounts: countBy(disabled, 'tagId') },
+      });
   } catch (error) {
     logToAxiom({
       type: 'error',

@@ -8,7 +8,12 @@ import type { TagSource } from '~/shared/utils/prisma/enums';
 import { pgDbWrite } from '~/server/db/pgDb';
 import { Limiter } from '~/server/utils/concurrency-helpers';
 import { notWithheldImageSql } from '@civitai/shared/retracted-media-tier';
-import { liveMinorTagOnClearedImageSql } from '@civitai/shared/minor-review-activity';
+import {
+  liveMinorTagOnClearedImageSql,
+  MINOR_TAGS_DISABLED_ACTIVITY,
+  type MinorTagsDisabledKind,
+} from '@civitai/shared/minor-review-activity';
+import { groupBy } from 'lodash-es';
 import type { TagRule } from '~/server/services/system-cache';
 import { getModeratedTags, getTagRules } from '~/server/services/system-cache';
 import { createImageTagsForReview } from '~/server/services/image-review.service';
@@ -160,27 +165,56 @@ export async function upsertTagsOnImageNew(
 /**
  * A moderator ruled these images do not show a minor: disable their live minor-related tags, so a
  * tag nobody can see in the tag list stops hiding the image. Disabled, not deleted, so a rescan
- * (insert-or-skip) does not bring it back. An image withheld from the moderator keeps its tags.
+ * (insert-or-skip) does not bring it back. An image withheld from moderators keeps its tags, whatever
+ * the ruling moderator's grant. Each image gets a `MINOR_TAGS_DISABLED_ACTIVITY` row holding the
+ * tags' prior attributes. Returns the rows it disabled.
  */
 export async function disableMinorTagsAfterRuling({
   imageIds,
-  csamReview,
+  moderatorId,
+  kind,
 }: {
   imageIds: number[];
-  csamReview: boolean;
+  moderatorId: number;
+  kind: MinorTagsDisabledKind;
 }) {
-  if (!imageIds.length) return;
-  const rows = await dbWrite.$queryRaw<{ imageId: number; tagId: number }[]>`
-    SELECT t."imageId", t."tagId"
-    FROM "TagsOnImageNew" t
+  if (!imageIds.length) return [];
+  const rows = await dbWrite.$queryRaw<{ imageId: number; tagId: number; attributes: number }[]>`
+    SELECT t."imageId", t."tagId", n.attributes
+    FROM "TagsOnImageDetails" t
+    JOIN "TagsOnImageNew" n ON n."imageId" = t."imageId" AND n."tagId" = t."tagId"
     JOIN "Image" i ON i.id = t."imageId"
     WHERE t."imageId" = ANY(${imageIds}::int[])
       AND ${Prisma.raw(liveMinorTagOnClearedImageSql('t', 'i'))}
+      AND ${Prisma.raw(notWithheldImageSql('t."imageId"', { csamReview: false }))}
   `;
+  if (!rows.length) return rows;
   await upsertTagsOnImageNew(
-    rows.map(({ imageId, tagId }) => ({ imageId, tagId, disabled: true, needsReview: false })),
-    { withheld: { csamReview, then: 'skip' } }
+    rows.map(({ imageId, tagId }) => ({
+      imageId,
+      tagId,
+      automated: false,
+      disabled: true,
+      needsReview: false,
+    })),
+    { withheld: { csamReview: false, then: 'skip' } }
   );
+  const byImage = Object.entries(groupBy(rows, 'imageId'));
+  await dbWrite.$executeRaw`
+    INSERT INTO "ModActivity" ("userId", "entityType", "entityId", activity, details, "createdAt")
+    VALUES ${Prisma.join(
+      byImage.map(
+        ([imageId, tags]) =>
+          Prisma.sql`(${moderatorId}, 'image', ${Number(
+            imageId
+          )}, ${MINOR_TAGS_DISABLED_ACTIVITY}, ${JSON.stringify({
+            kind,
+            tags: tags.map(({ tagId, attributes }) => ({ tagId, attributes })),
+          })}::jsonb, clock_timestamp())`
+      )
+    )}
+  `;
+  return rows;
 }
 
 export async function deleteTagsOnImageNew(
