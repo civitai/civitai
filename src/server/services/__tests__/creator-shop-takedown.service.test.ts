@@ -1837,10 +1837,15 @@ describe('takedownCosmeticShopItem and sticker top-ups', () => {
       cosmeticId: null,
       cosmetic: null,
     });
+    mocks.createNotification.mockClear();
     await refundWithdrawnShopItem(42);
 
     expect(sent()).toEqual(refundOf(101));
     expect(await holding(101)).toBeUndefined();
+    // Settled by the job, not the takedown: the buyer is still told.
+    expect(mocks.createNotification).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'cosmetic-shop-item-refunded', userId: 101 })
+    );
   });
 
   it('stops a pack takedown whose top-up freeze fails before refunding anyone, so a retry finishes it', async () => {

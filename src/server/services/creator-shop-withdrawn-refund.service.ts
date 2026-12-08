@@ -398,6 +398,27 @@ async function runWithdrawnRefund(shopItemId: number, limit?: number) {
     for (const outcome of topUps.settled)
       for (const failure of outcome.payoutFailures)
         await logRefund('error', 'Payout clawback failed', { shopItemId, ...failure });
+    const buyers = topUps.settled.filter((o) => o.uses > 0);
+    if (buyers.length) {
+      for (const userId of new Set(buyers.map((o) => o.userId)))
+        await createNotification({
+          type: 'cosmetic-shop-item-refunded',
+          userId,
+          category: NotificationCategory.System,
+          key: `cosmetic-shop-item-refunded:${shopItemId}:${userId}`,
+          details: { title: item.title },
+        }).catch(() => undefined);
+      const sum = (pick: (o: (typeof buyers)[number]) => number) =>
+        buyers.reduce((total, o) => total + pick(o), 0);
+      await appendHistoryInPlace(shopItemId, {
+        at: new Date().toISOString(),
+        userId: buyers[0].startedBy,
+        kind: 'refunded',
+        note: `${buyers.length} top-up holding(s), ${sum((o) => o.refunded)} Buzz refunded; ${sum(
+          (o) => o.clawedBack
+        )} Buzz reversed from payouts`,
+      });
+    }
     return { purchases: 0, refunded: 0, failures: topUps.failures.length };
   }
   if (!item || item.cosmeticId == null) return { purchases: 0, refunded: 0, failures: 0 };

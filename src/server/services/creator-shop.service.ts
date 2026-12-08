@@ -3227,10 +3227,20 @@ export const takedownCosmeticShopItem = async ({
         { queue: true }
       );
       if (settled) topUps = settled;
-      else
+      else {
         await logTakedown('error', 'Pack top-ups left to the withdrawn-refund job', {
           shopItemId: id,
         });
+        topUps = {
+          settled: [],
+          failures: [
+            {
+              userId: 0,
+              error: 'Top-ups frozen, left to the withdrawn-refund job: refund lock busy',
+            },
+          ],
+        };
+      }
     } catch (error) {
       topUps = {
         settled: [],
