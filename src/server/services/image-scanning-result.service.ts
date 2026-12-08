@@ -76,8 +76,8 @@ type RawStep = { $type?: string; name?: string; status?: string; output?: unknow
 // wdTagging only ever returned general tags; the other categories would write tags no image had before.
 const INGESTED_TAG_CATEGORIES = new Set(['general']);
 
-// A flag from the classifier counts whatever else it reports; zero detections count as clear only
-// when the human recognizer ran and found no one.
+// Fails closed: a flag always counts; anything else is unknown unless the run completed or skipped
+// for no human.
 function readAgeVerdict({
   jointAgeClassification: age,
   humanRecognition: human,

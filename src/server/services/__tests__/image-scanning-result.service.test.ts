@@ -437,7 +437,6 @@ describe('parseImageScanningSteps', () => {
     });
   });
 
-  // A missing or failed recognizer must not read as clear (breakout 12/08, D2-D5).
   describe('reads the age verdict', () => {
     const noHuman = { ran: true, status: 'ran', label: 'no_human' };
     const human = { ran: true, status: 'ran', label: 'human' };

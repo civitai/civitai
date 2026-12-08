@@ -103,7 +103,6 @@ describe('queueDocumentsForImageMinorChanges', () => {
     expect(modelsSearchIndex.queueUpdate).not.toHaveBeenCalled();
   });
 
-  // Counted for the reindex fan-out alarm (breakout 12/08, A5).
   it('counts a fan-out that queues an image, and only that', async () => {
     const before = await scanMinorCounts();
     arm({ models: [600], minorFlagged: [] });

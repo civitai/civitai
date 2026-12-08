@@ -78,7 +78,6 @@ describe('applyIngestionSideEffects: models index', () => {
     expect(queueDocumentsForImageMinorChanges).toHaveBeenCalledWith({ levelImageIds: [IMAGE_ID] });
   });
 
-  // Counted for the minor review inflow alarm (breakout 12/08, A5).
   it('counts a scan sent to minor review, and only that', async () => {
     const before = await scanMinorCounts();
     await applyIngestionSideEffects({

@@ -88,8 +88,7 @@ describe('recordImageScanningResult', () => {
   });
 });
 
-// The minor decision's row is written with the age-verdict flag off too, so the off period counts
-// what on would decide (breakout 12/08, D2-D5).
+// Written with the age-verdict flag off too, so the off period counts what on would decide.
 describe('the minor decision row', () => {
   beforeEach(() => mockInsert.mockReset().mockResolvedValue(undefined));
   const decisionRow = () =>

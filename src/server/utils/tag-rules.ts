@@ -394,7 +394,7 @@ export type AgeVerdict = {
   personCount: number;
 };
 
-/** Opaque codes recorded with each decision. */
+/** Codes for the scan audit row. */
 export const MINOR_DECISION_ROUTE = {
   none: 'md_r0',
   review: 'md_r1',
@@ -408,7 +408,6 @@ export const MINOR_DECISION_SOURCE = {
   tagFallback: 'md_s3',
 } as const;
 
-// The one switch for whether a still image rated below R is held for review.
 const BELOW_R_STILL_HOLD = false;
 
 export type MinorDecision = {

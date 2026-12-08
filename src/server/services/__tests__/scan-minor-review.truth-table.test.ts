@@ -30,10 +30,13 @@ vi.mock('~/server/services/blocklist.service', async (importOriginal) => ({
   stripBenignPhrases: vi.fn(async (text: string) => text),
   getBlocklistData: vi.fn(() => reviewTagList.read()),
 }));
-const ageVerdictFlag = vi.hoisted(() => ({ on: false }));
+const ageVerdictFlag = vi.hoisted(() => ({ on: false, unreadable: false }));
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof Flipt>()),
-  isFlipt: vi.fn(async () => ageVerdictFlag.on),
+  isFlipt: vi.fn(async (key: string) => {
+    if (key === 'scan-age-verdict' && ageVerdictFlag.unreadable) throw new Error('flipt down');
+    return ageVerdictFlag.on;
+  }),
 }));
 vi.mock('~/server/services/image.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageService>()),
@@ -84,6 +87,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   reviewTagList.read = async () => [];
   ageVerdictFlag.on = false;
+  ageVerdictFlag.unreadable = false;
   scan.ruledClear = false;
   vi.mocked(dbMock.dbWrite.$queryRaw).mockImplementation((async (strings: TemplateStringsArray) => {
     const text = strings.join('');
@@ -371,7 +375,7 @@ describe('below R, a minor tag routes to review on the tagger signal list', () =
 });
 
 // Golden: the scan's minor outputs with the age-verdict flag off, recorded from the code before the
-// verdict reached the audit (breakout 12/08, D2-D5). Off must stay byte for byte today's behaviour,
+// verdict reached the audit. Off must stay byte for byte today's behaviour,
 // whatever verdict the scan carries.
 describe('with the age-verdict flag off, the scan decides as before', () => {
   const GOLDEN = path.join(__dirname, '__fixtures__', 'scan-minor-decision.golden.json');
@@ -425,8 +429,6 @@ describe('with the age-verdict flag off, the scan decides as before', () => {
   });
 });
 
-// The age-verdict flag on (breakout 12/08, D2-D5): the age classifier decides the scan's minor
-// flag; the tag rule decides only when the classifier gave no verdict.
 describe('with the age-verdict flag on, the age classifier decides', () => {
   const EXPLICIT_ONLY = { name: 'explicit-only', id: 124418 };
   const MINOR_TAG = tagsNeedingReview[0];
@@ -455,6 +457,8 @@ describe('with the age-verdict flag on, the age classifier decides', () => {
       minor: outcome.audit?.minor,
       reviewKey: outcome.reviewKey,
       blockedFor: outcome.blockedFor,
+      route: outcome.audit?.minorDecision?.record.route,
+      source: outcome.audit?.minorDecision?.record.source,
     };
   }
   const rulingLookups = () =>
@@ -481,7 +485,7 @@ describe('with the age-verdict flag on, the age classifier decides', () => {
     ).toMatchObject({ minor: true, reviewKey: 'minor' });
   });
 
-  it('below R, a model hit flags a still image without holding it, and holds a video', async () => {
+  it('below R, routes a model hit by media type', async () => {
     const tags = [{ name: 'scene', nsfwLevel: PG13 }];
     expect(await decide({ tags, ageFrames: [ageFrame('ran', true)] })).toMatchObject({
       minor: true,
@@ -492,7 +496,7 @@ describe('with the age-verdict flag on, the age classifier decides', () => {
     ).toMatchObject({ minor: true, reviewKey: 'minor' });
   });
 
-  it('a verdict that ran clear overrides a minor tag', async () => {
+  it('a completed verdict decides over the tag rule', async () => {
     expect(
       await decide({ tags: [{ name: MINOR_TAG, nsfwLevel: R }], ageFrames: [ageFrame('ran')] })
     ).toMatchObject({ minor: false, reviewKey: null });
@@ -507,6 +511,52 @@ describe('with the age-verdict flag on, the age classifier decides', () => {
       minor: true,
       reviewKey: 'minor',
     });
+  });
+
+  it('below R, an unknown verdict keeps the tag rule review from the signal list', async () => {
+    reviewTagList.read = async () => ['listed signal'];
+    const tags = [
+      { name: MINOR_TAG, nsfwLevel: PG13 },
+      { name: 'listed signal', nsfwLevel: PG13 },
+    ];
+    expect(await decide({ tags, ageFrames: [ageFrame('unknown')] })).toMatchObject({
+      minor: true,
+      reviewKey: 'minor',
+    });
+  });
+
+  it('a verdict of no person counts as a verdict, not as unknown', async () => {
+    expect(
+      await decide({
+        tags: [{ name: MINOR_TAG, nsfwLevel: R }],
+        ageFrames: [ageFrame('no-person')],
+      })
+    ).toMatchObject({ minor: false, reviewKey: null });
+  });
+
+  it.each([
+    ['md_r1', 'md_s1', [{ name: 'scene', nsfwLevel: R }], [ageFrame('ran', true)]],
+    ['md_r2', 'md_s1', [{ name: 'scene', nsfwLevel: PG13 }], [ageFrame('ran', true)]],
+    ['md_r1', 'md_s2', [{ ...EXPLICIT_ONLY, nsfwLevel: R }], [ageFrame('ran')]],
+    ['md_r1', 'md_s3', [{ name: MINOR_TAG, nsfwLevel: R }], [ageFrame('unknown')]],
+    ['md_r0', 'md_s0', [{ name: MINOR_TAG, nsfwLevel: R }], [ageFrame('ran')]],
+  ])('records route %s and source %s', async (route, source, tags, ageFrames) => {
+    expect(await decide({ tags, ageFrames })).toMatchObject({ route, source });
+  });
+
+  it('records route md_r3 under a standing ruling', async () => {
+    scan.ruledClear = true;
+    expect(
+      await decide({ tags: [{ name: 'scene', nsfwLevel: R }], ageFrames: [ageFrame('ran', true)] })
+    ).toMatchObject({ route: 'md_r3' });
+  });
+
+  it('a flag that cannot be read decides as off', async () => {
+    ageVerdictFlag.unreadable = true;
+    expect(
+      await decide({ tags: [{ name: MINOR_TAG, nsfwLevel: R }], ageFrames: [ageFrame('ran')] })
+    ).toMatchObject({ minor: true, reviewKey: 'minor' });
+    expect(rulingLookups()).toEqual([]);
   });
 
   it('an explicit tag flags the image whatever the verdict', async () => {
@@ -572,11 +622,10 @@ describe('with the age-verdict flag on, the age classifier decides', () => {
   });
 });
 
-// Decision (breakout 12/08, D2): the explicit tags stay out of minorRelatedTagIds. A not-a-minor
-// ruling disables every tag in that list and re-rates the image without it, so a spread would let
-// a ruling lower the level of an image one of these tags blocks. Do not merge the lists.
+// A not-a-minor ruling disables every tag in minorRelatedTagIds and re-rates the image without it,
+// so adding these ids to that list would let a ruling lower the level of an image they block.
 it('a ruling never disables the explicit-only tags', () => {
-  const explicitOnly = explicitMinorTagIds.filter((id) => ![114467, 6641].includes(id));
-  expect(explicitOnly).toHaveLength(5);
+  const explicitOnly = [124418, 190195, 161828, 163790, 164048];
+  expect(explicitOnly.filter((id) => !explicitMinorTagIds.includes(id))).toEqual([]);
   expect(explicitOnly.filter((id) => minorRelatedTagIds.includes(id))).toEqual([]);
 });
