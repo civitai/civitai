@@ -2,7 +2,6 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { TRPCError } from '@trpc/server';
 import { Prisma } from '@prisma/client';
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import { redisMock } from '~/__tests__/mocks/redis.mock';
 import type * as ImageVisibility from '~/server/services/image-visibility.service';
 import type * as SearchIndex from '~/server/search-index';
 import type * as HomeBlockCache from '~/server/services/home-block-cache.service';
@@ -534,12 +533,6 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
     });
 
     describe('to a user challenge with an entry fee', () => {
-      // Redis is a process boundary: the fee lock runs against this in-memory SET NX store.
-      const lockStore = new Map<string, string>();
-      let redisDefaults: Record<
-        'set' | 'get' | 'eval',
-        ((...args: never[]) => unknown) | undefined
-      >;
       beforeEach(() => {
         const contest = { ...collectionRow, mode: 'Contest' };
         mockDbRead.collection.findMany.mockResolvedValue([contest]);
@@ -567,58 +560,15 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
           entryFee: 10,
           buzzType: 'yellow',
         } as never);
-        mockDbWrite.challenge.findMany.mockResolvedValue([
-          { collectionId: COLLECTION_ID },
-        ] as never);
-
-        lockStore.clear();
-        redisDefaults = {
-          set: redisMock.redis.set.getMockImplementation(),
-          get: redisMock.redis.get.getMockImplementation(),
-          eval: redisMock.redis.eval.getMockImplementation(),
-        };
-        redisMock.redis.set.mockImplementation(
-          async (key: string, value: string, opts?: { NX?: boolean }) => {
-            if (opts?.NX && lockStore.has(key)) return null;
-            lockStore.set(key, value);
-            return 'OK';
-          }
-        );
-        redisMock.redis.get.mockImplementation(async (key: string) => lockStore.get(key) ?? null);
-        // Compare-and-delete (one argument) and compare-and-extend (two): both act on a match only.
-        redisMock.redis.eval.mockImplementation(
-          async (
-            _script: string,
-            { keys: [key], arguments: args }: { keys: string[]; arguments: string[] }
-          ) => {
-            if (lockStore.get(key) !== args[0]) return 0;
-            if (args.length === 1) lockStore.delete(key);
-            return 1;
-          }
-        );
-
-        // The Buzz service is reached over HTTP. A charge fails while `failingCharges` lasts
-        // (paying the legs anyway when a concurrent save did), and succeeds after; a ledger
-        // read finds the legs once some charge paid them.
-        ledger = {
-          failingCharges: Infinity,
-          paidByConcurrentSave: false,
-          readsFailAfterCharge: false,
-          charged: false,
-          paid: false,
-        };
+        // The Buzz service is reached over HTTP. Every charge fails here; a ledger read finds
+        // nothing, unless the case settles the legs (a concurrent save paying them) or fails reads.
+        ledger = { settledByConcurrentSave: false, readsFailAfterCharge: false, charged: false };
         vi.stubGlobal('fetch', buzzFetch);
         buzzFetch.mockImplementation(async (url: string, init?: RequestInit) => {
           const isRead = (init?.method ?? 'GET').toUpperCase() === 'GET';
           if (isRead && String(url).includes('/transactions/')) {
             if (ledger.charged && ledger.readsFailAfterCharge) throw new Error('buzz unavailable');
-            const paid = ledger.paid;
-            const afterCharge = ledger.charged ? ledger.onReadAfterCharge : undefined;
-            if (afterCharge) {
-              ledger.onReadAfterCharge = undefined;
-              await afterCharge();
-            }
-            return paid
+            return ledger.charged && ledger.settledByConcurrentSave
               ? new Response(
                   JSON.stringify({
                     date: '2026-12-08T00:00:00Z',
@@ -634,18 +584,7 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
               : new Response(null, { status: 404 });
           }
           ledger.charged = true;
-          await ledger.beforeCharge?.();
-          if (ledger.failingCharges > 0) {
-            ledger.failingCharges--;
-            if (ledger.paidByConcurrentSave) ledger.paid = true;
-            throw new Error('buzz unavailable');
-          }
-          ledger.paid = true;
-          const sent = JSON.parse(String(init?.body)) as unknown[];
-          return new Response(
-            JSON.stringify({ transactions: sent.map((_, i) => ({ id: `t${i}` })), conflicts: [] }),
-            { status: 200 }
-          );
+          throw new Error('buzz unavailable');
         });
         mockDbWrite.collectionItem.deleteMany.mockImplementation((async ({
           where,
@@ -661,19 +600,8 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
       });
       afterEach(() => {
         vi.unstubAllGlobals();
-        redisMock.redis.set.mockImplementation(redisDefaults.set as never);
-        redisMock.redis.get.mockImplementation(redisDefaults.get as never);
-        redisMock.redis.eval.mockImplementation(redisDefaults.eval as never);
       });
-      let ledger: {
-        failingCharges: number;
-        paidByConcurrentSave: boolean;
-        readsFailAfterCharge: boolean;
-        charged: boolean;
-        paid: boolean;
-        beforeCharge?: () => Promise<unknown>;
-        onReadAfterCharge?: () => Promise<unknown>;
-      };
+      let ledger = { settledByConcurrentSave: false, readsFailAfterCharge: false, charged: false };
       const contestSave = () =>
         save({
           imageId: TARGET,
@@ -709,60 +637,13 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
       });
 
       it('keeps its own entry when a concurrent save of the image paid the fee as its charge failed', async () => {
-        ledger.paidByConcurrentSave = true;
+        ledger.settledByConcurrentSave = true;
         await expect(contestSave()).resolves.toBe('added');
         expect(await entries()).toHaveLength(1);
       });
 
       it('keeps its entry and fails when the ledger cannot be read after the charge failed', async () => {
         ledger.readsFailAfterCharge = true;
-        await expect(contestSave()).rejects.toThrow('buzz unavailable');
-        expect(await entries()).toHaveLength(1);
-      });
-
-      it('makes a concurrent save of the image wait out this one, so the entry that save pays for stays', async () => {
-        // This save's charge fails and its ledger re-read finds nothing; the other save starts
-        // then, and pays, before this one removes its entry.
-        ledger.failingCharges = 1;
-        let concurrent: Promise<unknown> | undefined;
-        ledger.onReadAfterCharge = async () => {
-          concurrent = contestSave();
-          concurrent.catch(() => undefined);
-          await Promise.race([concurrent, new Promise((resolve) => setTimeout(resolve, 500))]);
-        };
-        await expect(contestSave()).rejects.toThrow('buzz unavailable');
-        await expect(concurrent).resolves.toBe('added');
-        expect(ledger.paid).toBe(true);
-        expect(await entries()).toHaveLength(1);
-      });
-
-      it('writes the entry again when its charge settles after the row is gone', async () => {
-        ledger.failingCharges = 0;
-        ledger.beforeCharge = () => withheld.db.exec(`DELETE FROM "CollectionItem"`);
-        await expect(contestSave()).resolves.toBe('added');
-        expect(await entries()).toMatchObject([{ imageId: TARGET, status: 'ACCEPTED' }]);
-      });
-
-      it('does not write back a paid entry the withheld fence would now leave out', async () => {
-        ledger.failingCharges = 0;
-        ledger.beforeCharge = async () => {
-          await withheld.db.exec(`DELETE FROM "CollectionItem"`);
-          await withholdTarget();
-        };
-        await expect(contestSave()).rejects.toMatchObject({ code: 'FORBIDDEN' });
-        expect(ledger.paid).toBe(true);
-        expect(await entries()).toEqual([]);
-      });
-
-      it('fails before any write or charge when the entry lock cannot be taken', async () => {
-        redisMock.redis.set.mockRejectedValue(new Error('redis unavailable'));
-        await expect(contestSave()).rejects.toMatchObject({ code: 'CONFLICT' });
-        expect(buzzFetch).not.toHaveBeenCalled();
-        expect(await entries()).toEqual([]);
-      });
-
-      it('keeps its entry when it no longer holds the lock at rollback', async () => {
-        ledger.beforeCharge = async () => lockStore.clear();
         await expect(contestSave()).rejects.toThrow('buzz unavailable');
         expect(await entries()).toHaveLength(1);
       });

@@ -22,7 +22,7 @@ import { assertFolderWriteAllowed } from '~/server/services/profile-folder-guard
 import { canRemoveAnyCollectionItem } from '~/shared/utils/collection-item-removal';
 import type { CreateFolderInput } from '~/server/schema/profile-folders.schema';
 import { profileFolderLimits } from '~/server/schema/profile-folders.schema';
-import { DistributedLock, withDistributedLock } from '~/server/utils/distributed-lock';
+import { withDistributedLock } from '~/server/utils/distributed-lock';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { newTagNames } from '~/server/services/new-tag-names';
 import { getAutoFeatureUserId, isAutoFeaturedRow } from '~/server/common/auto-feature';
@@ -1612,6 +1612,19 @@ export const saveItemInCollections = async ({
   const transactions: Prisma.PrismaPromise<Prisma.BatchPayload | UpsertedCollectionItem[]>[] = [];
   let removedCount = 0;
 
+  if (data.length > 0) {
+    transactions.push(
+      upsertCollectionItemsQuery({
+        itemKey,
+        data,
+        managedCollectionIds: data
+          .filter((d) => permissionsMap.get(d.collectionId)?.manage)
+          .map((d) => d.collectionId),
+        withheld: isModerator && itemKey === 'imageId' ? { csamReview } : undefined,
+      })
+    );
+  }
+
   if (removeFromCollectionIds?.length) {
     const removeAllowedCollectionItemIds = removeFromCollectionIds
       .map((collectionId) => {
@@ -1669,73 +1682,32 @@ export const saveItemInCollections = async ({
   // The user requested at least one add or remove, but every item was filtered
   // out by permission/existence checks. Surface this so the UI can show an error
   // instead of a misleading success toast (see ClickUp 868jefmuv).
-  if (data.length === 0 && transactions.length === 0) {
+  if (transactions.length === 0) {
     throw throwAuthorizationError(
       'No changes were made — the selected collection(s) may no longer exist or you may not have permission to modify them.'
     );
   }
 
-  const contestImageId = itemKey === 'imageId' ? input.imageId : undefined;
-  const contestCollectionIds = contestCollections
-    .map((c) => c.id)
-    .filter((id) => data.some((d) => d.collectionId === id));
-  const feeLocks = contestImageId
-    ? await lockContestEntryFees(await paidEntryCollectionIds(contestCollectionIds), contestImageId)
-    : new Map<number, DistributedLock>();
-  const { withheldCollectionIds, feeCharge } = await (async () => {
-    try {
-      // Built only now: the entry write must not start before the fee locks are held.
-      const [upserted] = await dbWrite.$transaction(
-        data.length > 0
-          ? [
-              upsertCollectionItemsQuery({
-                itemKey,
-                data,
-                managedCollectionIds: data
-                  .filter((d) => permissionsMap.get(d.collectionId)?.manage)
-                  .map((d) => d.collectionId),
-                withheld: isModerator && itemKey === 'imageId' ? { csamReview } : undefined,
-              }),
-              ...transactions,
-            ]
-          : transactions
-      );
-      const upsertedRows = data.length > 0 ? (upserted as UpsertedCollectionItem[]) : [];
-      const withheldCollectionIds = upsertedRows
-        .filter((r) => r.outcome === 'withheld')
-        .map((r) => r.collectionId);
-      const feeCharge = contestImageId
-        ? await chargeSavedContestEntries({
-            collectionIds: contestCollectionIds.filter((id) => !withheldCollectionIds.includes(id)),
-            insertedItemIds: new Map(
-              upsertedRows.flatMap((r) =>
-                r.outcome === 'inserted' ? [[r.collectionId, r.id]] : []
-              )
+  const [upserted] = await dbWrite.$transaction(transactions);
+  const upsertedRows = data.length > 0 ? (upserted as UpsertedCollectionItem[]) : [];
+  const withheldCollectionIds = upsertedRows
+    .filter((r) => r.outcome === 'withheld')
+    .map((r) => r.collectionId);
+  const feeCharge =
+    itemKey === 'imageId' && input.imageId
+      ? await chargeSavedContestEntries({
+          collectionIds: contestCollections
+            .map((c) => c.id)
+            .filter(
+              (id) => data.some((d) => d.collectionId === id) && !withheldCollectionIds.includes(id)
             ),
-            locks: feeLocks,
-            ensureEntry: async (collectionId) => {
-              const rows = await upsertCollectionItemsQuery({
-                itemKey,
-                data: data.filter((d) => d.collectionId === collectionId),
-                managedCollectionIds: permissionsMap.get(collectionId)?.manage
-                  ? [collectionId]
-                  : [],
-                withheld: isModerator ? { csamReview } : undefined,
-              });
-              return !rows.some((r) => r.outcome === 'withheld');
-            },
-            imageId: contestImageId,
-            userId,
-          })
-        : { unpaidCollectionIds: [], withheldCollectionIds: [], error: undefined };
-      return {
-        withheldCollectionIds: [...withheldCollectionIds, ...feeCharge.withheldCollectionIds],
-        feeCharge,
-      };
-    } finally {
-      await Promise.all([...feeLocks.values()].map((lock) => lock.release()));
-    }
-  })();
+          insertedItemIds: new Map(
+            upsertedRows.flatMap((r) => (r.outcome === 'inserted' ? [[r.collectionId, r.id]] : []))
+          ),
+          imageId: input.imageId,
+          userId,
+        })
+      : { unpaidCollectionIds: [], error: undefined };
   const written = data.filter(
     (d) =>
       !withheldCollectionIds.includes(d.collectionId) &&
@@ -1842,124 +1814,59 @@ export const saveItemInCollections = async ({
   return data.length > 0 ? 'added' : removedCount > 0 ? 'removed' : null;
 };
 
-/** The collections among `collectionIds` whose active user challenge charges an entry fee. */
-async function paidEntryCollectionIds(collectionIds: number[]) {
-  if (collectionIds.length === 0) return [];
-  const challenges = await challengeGateDb.challenge.findMany({
-    where: { ...feeChallengeWhere({ in: collectionIds }), entryFee: { gt: 0 } },
-    select: { collectionId: true },
-  });
-  return challenges.map((c) => c.collectionId).filter(isDefined);
-}
-
-/**
- * Holds one lock per (collection, image) entry fee from before the entry write until the charge
- * and any rollback are done: without it, a save whose charge failed can delete an entry a
- * concurrent save of the same image goes on to pay for. Throws, before anything is written or
- * charged, when a lock cannot be taken.
- */
-async function lockContestEntryFees(collectionIds: number[], imageId: number) {
-  const locks = new Map<number, DistributedLock>();
-  for (const collectionId of [...collectionIds].sort((a, b) => a - b)) {
-    const lock = new DistributedLock({
-      key: `contest-entry-fee:${collectionId}:${imageId}`,
-      // A Buzz write has no client deadline, so no fixed TTL outlasts one: the lock renews while
-      // this process lives, and the TTL only frees it after a crash.
-      ttl: 30,
-      autoRenew: true,
-      retryDelay: 200,
-      maxRetries: 50,
-    });
-    if (!(await lock.acquire())) {
-      await Promise.all([...locks.values()].map((held) => held.release()));
-      throw throwConflictError('This image is already being entered. Try again in a moment.');
-    }
-    locks.set(collectionId, lock);
-  }
-  return locks;
-}
-
 // Charged after the write, so an entry the write left out is never charged. An entry this save's
-// statement inserted that could not be paid for is removed by its row id, and only while this
-// save still holds its fee lock; a row another save inserted, or one already there, stays.
+// statement inserted that could not be paid for is removed by its row id: a row another save
+// inserted, or one already there, stays, as it did when the charge ran before the write.
 async function chargeSavedContestEntries({
   collectionIds,
   insertedItemIds,
-  locks,
-  ensureEntry,
   imageId,
   userId,
 }: {
   collectionIds: number[];
   /** By collection id, the entry this save's upsert inserted. */
   insertedItemIds: Map<number, number>;
-  locks: Map<number, DistributedLock>;
-  /** Writes the entry again through the save's own upsert; false if the withheld check left it out. */
-  ensureEntry: (collectionId: number) => Promise<boolean>;
   imageId: number;
   userId: number;
 }) {
   const unpaidCollectionIds: number[] = [];
-  const keptCollectionIds: number[] = [];
-  const withheldCollectionIds: number[] = [];
+  const keptUnverifiedCollectionIds: number[] = [];
   let error: unknown;
-  const logUnverified = (collectionId: number, message: string) =>
-    logToAxiom({
-      type: 'error',
-      name: 'contest-entry-fee-unverified',
-      message,
-      collectionId,
-      payload: { collectionItemId: insertedItemIds.get(collectionId) ?? null },
-      userId,
-      imageIds: [imageId],
-    });
   for (const collectionId of collectionIds) {
-    let settled: boolean | null;
     try {
       const result = await chargeContestEntryFeesForCollection({
         collectionId,
         userId,
         imageIds: [imageId],
       });
-      settled = !result || result.unpaidImageIds.length === 0;
+      if (result && result.unpaidImageIds.length > 0) unpaidCollectionIds.push(collectionId);
     } catch (e) {
-      // Payment state unknown: the ledger decides. An entry whose re-read also fails stays and is
-      // logged; the save still fails, so a retry settles the charge.
-      settled = await contestEntryFeeSettled({ collectionId, imageId }).catch(
+      // Payment state unknown, and a concurrent save of this image may have paid the same legs: the
+      // ledger decides. An entry whose re-read also fails stays and is logged; the save still fails,
+      // so a retry settles the charge.
+      const settled = await contestEntryFeeSettled({ collectionId, imageId }).catch(
         (readError: unknown) => {
-          logUnverified(
+          void logToAxiom({
+            type: 'error',
+            name: 'contest-entry-fee-unverified',
+            message: readError instanceof Error ? readError.message : String(readError),
             collectionId,
-            readError instanceof Error ? readError.message : String(readError)
-          );
+            payload: { collectionItemId: insertedItemIds.get(collectionId) ?? null },
+            userId,
+            imageIds: [imageId],
+          });
           return null;
         }
       );
-      if (!settled) error ??= e;
+      if (settled) continue;
+      error ??= e;
+      if (settled === null) keptUnverifiedCollectionIds.push(collectionId);
+      unpaidCollectionIds.push(collectionId);
     }
-    if (settled) {
-      // A paid entry must exist, whichever save's row it ends up being.
-      if (locks.has(collectionId)) {
-        try {
-          if (!(await ensureEntry(collectionId))) withheldCollectionIds.push(collectionId);
-        } catch (e) {
-          error ??= e;
-        }
-      }
-      continue;
-    }
-    if (settled === null) keptCollectionIds.push(collectionId);
-    unpaidCollectionIds.push(collectionId);
   }
-  const rollbackCollectionIds: number[] = [];
-  for (const collectionId of unpaidCollectionIds) {
-    if (!insertedItemIds.has(collectionId) || keptCollectionIds.includes(collectionId)) continue;
-    // Without the lock (renewal failed) another save may be paying for this row, so it stays.
-    if (!(await locks.get(collectionId)?.isHeld())) {
-      logUnverified(collectionId, 'entry fee lock not held at rollback; entry kept');
-      continue;
-    }
-    rollbackCollectionIds.push(collectionId);
-  }
+  const rollbackCollectionIds = unpaidCollectionIds.filter(
+    (id) => insertedItemIds.has(id) && !keptUnverifiedCollectionIds.includes(id)
+  );
   if (rollbackCollectionIds.length > 0) {
     await dbWrite.collectionItem
       .deleteMany({
@@ -1977,7 +1884,7 @@ async function chargeSavedContestEntries({
           });
       });
   }
-  return { unpaidCollectionIds, withheldCollectionIds, error };
+  return { unpaidCollectionIds, error };
 }
 
 function withStoredModeratorMetadata(
@@ -3924,7 +3831,7 @@ const challengeGateDb = dbWrite;
 
 // The challenge an entry fee on this collection is charged against. Shared by the charge and the
 // impersonation refusal so both look up the same challenge.
-const feeChallengeWhere = (collectionId: number | { in: number[] }) => ({
+const feeChallengeWhere = (collectionId: number) => ({
   collectionId,
   source: ChallengeSource.User,
   status: ChallengeStatus.Active,

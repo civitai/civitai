@@ -100,17 +100,6 @@ export class DistributedLock {
     return false;
   }
 
-  /** False once the lock has expired, been retaken, or cannot be read. */
-  async isHeld(): Promise<boolean> {
-    if (!redis || !this.lockValue) return false;
-    try {
-      return (await redis.get(this.lockKey)) === this.lockValue;
-    } catch (error) {
-      handleLogError(error as Error, `Failed to read lock: ${this.lockKey}`);
-      return false;
-    }
-  }
-
   async release(): Promise<void> {
     this.stopRenewal();
     if (!redis || !this.lockValue) return;
