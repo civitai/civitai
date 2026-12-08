@@ -237,8 +237,12 @@ describe('readZipCaptions: a lying server or zip never gets an image byte fetche
     expect(fetched).toBeLessThanOrEqual(ZIP_READ_LIMITS.captionFetchBytes + slack);
   });
 
-  it('reads at most one chunk past the last real directory record', async () => {
-    // A real directory, then image bytes, all inside the directory the end record claims.
+  // Zero-filled junk passes the record field caps, so only the record signature check stops it.
+  it.each([
+    ['image bytes', () => Buffer.from(fakeImage(60_000))],
+    ['zero-length record lookalikes', () => Buffer.alloc(60_000)],
+  ])('reads at most one chunk past the last real directory record (%s)', async (_, junk) => {
+    // A real directory, then junk, all inside the directory the end record claims.
     const files = Array.from({ length: 40 }, (_, i) => ({
       name: `${String(i).padStart(2, '0')}.txt`,
       data: Buffer.from('cap'),
@@ -247,7 +251,7 @@ describe('readZipCaptions: a lying server or zip never gets an image byte fetche
     const cdOffset = honest.readUInt32LE(honest.length - 6);
     const records = honest.subarray(cdOffset, honest.length - 22);
     expect(records.length).toBeGreaterThan(1024);
-    const tailJunk = Buffer.from(fakeImage(60_000));
+    const tailJunk = junk();
     const body = honest.subarray(0, cdOffset);
     const end = Buffer.from(honest.subarray(honest.length - 22));
     end.writeUInt32LE(records.length + tailJunk.length, 12);
