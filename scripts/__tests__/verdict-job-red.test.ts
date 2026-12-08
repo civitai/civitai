@@ -50,7 +50,27 @@ describe('every verdict job: its check-run is red unless the verdict is success'
     expect(last.env?.STATE).toBe('${{ steps.verdict.outputs.state }}');
     expect(last.run).toContain('if [ "$STATE" != success ]; then');
     expect(last.run).toContain('exit 1');
-    expect(steps.some((s) => s.id === 'verdict')).toBe(true);
+    const verdict = steps.find((s) => s.id === 'verdict');
+    expect(verdict, `${file} ${key} has no verdict step`).toBeDefined();
+    // The verdict step records state= for the red step: inline, or through the script it runs.
+    const run = verdict?.run ?? '';
+    const script = run.match(/scripts\/ci\/[\w-]+\.mjs/)?.[0];
+    const writes = run.includes('>> "${GITHUB_OUTPUT')
+      ? true
+      : !!script &&
+        /^\s+verdictOutput\(/m.test(readFileSync(path.resolve(HERE, '../..', script), 'utf8'));
+    expect(writes, `${file} ${key}: verdict step never records state=`).toBe(true);
+  });
+
+  it('full-ci-status records state= only after its POST succeeds (or on the newer-run exit)', () => {
+    const run =
+      load('lint.yml')['full-ci-status']?.steps?.find((s) => s.id === 'verdict')?.run ?? '';
+    const post = run.indexOf('gh api -X POST');
+    const writes = [...run.matchAll(/echo "state=\$state" >> /g)].map((m) => m.index ?? -1);
+    expect(post).toBeGreaterThan(-1);
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toBeGreaterThan(post);
+    expect(run.slice(writes[0], post)).toContain('exit 0');
   });
 
   // The step itself, run with bash: red for every state but success, and for no state at all

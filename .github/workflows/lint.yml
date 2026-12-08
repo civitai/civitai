@@ -2481,7 +2481,8 @@ jobs:
           set -uo pipefail
           if ! [[ "$PR" =~ ^[0-9]+$ ]]; then echo "::warning::the pr input is not a PR number; no status posted"; exit 0; fi
           read -r state description < <(node scripts/ci/full-ci-status.mjs "$UNIT" "$COMPONENT" "$COMPONENT_LEDGER")
-          echo "state=$state" >> "${GITHUB_OUTPUT:-/dev/null}"
+          # state= is written only after the POST succeeds (or on the newer-run path, where it is
+          # error): a failed POST leaves it empty, and the last step turns this check-run red.
           # A cancelled run was usually replaced by a newer dispatch: post `error` unless the
           # newest `full-ci / unit` status on this commit is another run's AND was posted after
           # this run started, so it never overwrites the newer run's `pending`. A status from
@@ -2498,6 +2499,7 @@ jobs:
               started=$(gh api "repos/$REPO/actions/runs/${RUN_URL##*/}" --jq '.run_started_at // ""' || echo "")
               if [ -z "$at" ] || [ -z "$started" ] || ! [[ "$at" < "$started" ]]; then
                 echo "A newer run owns full-ci / unit on this commit ($url, $at; this run started $started); not posting error."
+                echo "state=$state" >> "${GITHUB_OUTPUT:-/dev/null}"
                 exit 0
               fi
               echo "The newest full-ci / unit ($url, $at) predates this run ($started): replacing it with error."
@@ -2506,6 +2508,7 @@ jobs:
           gh api -X POST "repos/$REPO/statuses/$SHA" -f "state=$state" -f "context=full-ci / unit" \
             -f "description=$description (full-ci for #$PR)" -f "target_url=$RUN_URL" >/dev/null \
             || { echo "::warning::could not post the full-ci / unit status ($state)"; exit 0; }
+          echo "state=$state" >> "${GITHUB_OUTPUT:-/dev/null}"
           echo "Posted full-ci / unit: $state ($description) on $SHA"
 
       # Red unless the suite passed: a cancelled, skipped or failed shard (whatever the status
