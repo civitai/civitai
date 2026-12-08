@@ -124,6 +124,9 @@ export async function sendDueTreeFarmNotices(now = new Date(), deps: Deps = defa
   const notices: Notice[] = [];
   // As the claim path reads it (isCosmeticWindowOpen): no end means closed.
   const claimable = rungs.filter((r) => !!r.availableEnd && r.availableEnd > now);
+  // Every message promises January 7; an eventOnly rung closes before it.
+  const closesEarly = (r: { availableEnd: Date | null }) =>
+    (r.availableEnd ?? now) < TREE_FARM_CLAIM_END;
   for (const rung of claimable) {
     if (now.getTime() - rung.availableStart.getTime() >= UNLOCK_WINDOW_MS) continue;
     const key = `unlock-${rung.rung}`;
@@ -132,7 +135,7 @@ export async function sendDueTreeFarmNotices(now = new Date(), deps: Deps = defa
       send: async () => {
         // No number to put in the message (opened by hand with no target), or claims that close
         // before the January 7 the message promises (an eventOnly rung): skipped for good.
-        if (rung.at === null || (rung.availableEnd ?? now) < TREE_FARM_CLAIM_END) {
+        if (rung.at === null || closesEarly(rung)) {
           logToAxiom({
             type: 'warning',
             name: 'tree-farm-unlock-notice-skipped',
@@ -158,7 +161,8 @@ export async function sendDueTreeFarmNotices(now = new Date(), deps: Deps = defa
     notices.push({
       key: closing.id,
       send: async () => {
-        const users = await deps.getUnclaimed(claimable.map((r) => r.cosmeticId));
+        const waiting = claimable.filter((r) => !closesEarly(r));
+        const users = await deps.getUnclaimed(waiting.map((r) => r.cosmeticId));
         const one = users.filter((u) => u.unclaimed === 1);
         const many = users.filter((u) => u.unclaimed > 1);
         const [oneId, manyId] = [`${EVENT}-${closing.id}-one`, `${EVENT}-${closing.id}`];

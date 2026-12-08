@@ -162,6 +162,8 @@ describe('unlock notices', () => {
     );
     await sendDueTreeFarmNotices(at(opened, 0.1), deps);
     expect(deps.sendSystemNotices).not.toHaveBeenCalled();
+    // Never claimable, so not a skip for good: no marker.
+    expect(deps.markSent).not.toHaveBeenCalled();
   });
 
   // The message promises January 7; an eventOnly rung's claims close at the event end.
@@ -209,6 +211,13 @@ describe('closing notices', () => {
       cosmeticId: 1002,
       availableStart: at(START, 90),
       availableEnd: ENDS_AT,
+    }),
+    // Still claimable on January 1, but closes before the January 7 the message promises.
+    rung({
+      rung: 'background-anim',
+      cosmeticId: 1003,
+      availableStart: at(START, 95),
+      availableEnd: new Date('2027-01-03T00:00:00.000Z'),
     }),
     // No end: the claim path reads it as closed.
     rung({
