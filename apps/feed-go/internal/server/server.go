@@ -85,7 +85,9 @@ var Endpoints = []string{EndpointAsPosts, EndpointV1Images, EndpointInfinite, En
 
 // ShadowEndpoints are the endpoints a shadow sample is compared for (their shadow-mode series are
 // seeded): every one but site search, whose Node implementation is deleted (DESIGN.md §20.3), so
-// nothing samples it and its shadow endpoint is not mounted.
+// nothing samples it and its shadow endpoint and handler are gone. as-posts (§20.1) and v1-models-id
+// (§20.7) are not sampled either and their shadow endpoints are not mounted, but they stay listed
+// (their series seeded at 0) because their shadow handlers remain for the golden tests.
 var ShadowEndpoints = []string{EndpointAsPosts, EndpointV1Images, EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1ModelsID, EndpointAssociated}
 
 // V1ImagesPath is the REST route the v1-images shadow describes.

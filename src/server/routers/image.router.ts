@@ -84,9 +84,10 @@ import {
   getImagePublishedWithAppHandler,
   getImageResourcesHandler,
   getImageStatsHandler,
-  getImagesAsPostsInfiniteHandler,
   getInfiniteImagesHandler,
 } from './../controllers/image.controller';
+import type { ImagesAsPostsInfiniteOutput } from '~/server/controllers/image.controller';
+import { callFeedGoForwardTrpc } from '~/server/trpc/feed-go-forwarder';
 import { withSharedFeedUsers } from '~/server/utils/feed-shared-users';
 import { cacheIt, edgeCacheIt, noEdgeCacheWhen, rateLimit } from './../middleware.trpc';
 import {
@@ -215,7 +216,21 @@ export const imageRouter = router({
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getInfiniteImagesSchema)
     .use(noEdgeCacheWhen(isViewerScopedImageFeed))
-    .query(getImagesAsPostsInfiniteHandler),
+    // The Go feed service computes the Gallery; Node's implementation is deleted. A caller that still
+    // reaches this app (a batched call, a page's in-process SSR call, an API host) is forwarded to the
+    // Go service's public route with the no-hand-back header (feed-go-forwarder.ts): its answer, its
+    // own error, or SERVICE_UNAVAILABLE, never NOT_FOUND. The input is validated here as before, but
+    // forwarded as the caller sent it: the Go service parses it with this schema's rules itself.
+    .use(async ({ next, getRawInput }) => next({ ctx: { forwardInput: await getRawInput() } }))
+    .query(
+      ({ ctx }) =>
+        callFeedGoForwardTrpc({
+          procedure: 'image.getImagesAsPostsInfinite',
+          input: ctx.forwardInput,
+          // A page's SSR request carries no parsed query: forward it with none.
+          req: { headers: ctx.req.headers, query: ctx.req.query ?? {} },
+        }) as Promise<ImagesAsPostsInfiniteOutput>
+    ),
   get: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getImageSchema)

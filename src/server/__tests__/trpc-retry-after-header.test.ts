@@ -2,7 +2,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { NextApiHandler, NextApiRequest, NextApiResponse } from 'next';
 import { TRPCError } from '@trpc/server';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /**
@@ -11,12 +11,40 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
  * sees the header the client sees, not what `retryAfterHeader` returns.
  */
 
+// The caller rate limit cases below sign the caller in as an API key (key 977 of user 41) and set
+// the `trpc-caller-rate-limit` variant; everything else runs signed out, which that limit skips.
+// `~/env/other` is production-like for them: the limit exempts dev/test/preview.
+const { caller, variant } = vi.hoisted(() => ({
+  caller: { signedIn: false },
+  variant: { key: 'log' },
+}));
+vi.mock('~/env/other', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  isDev: false,
+  isTest: false,
+  isPreview: false,
+}));
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  getFliptVariantDetailSync: (flag: string) =>
+    flag === 'trpc-caller-rate-limit'
+      ? { match: true, variantKey: variant.key, segmentKeys: [] }
+      : null,
+}));
 vi.mock('@civitai/next-axiom', () => ({ withAxiom: (fn: unknown) => fn }));
 vi.mock('~/server/createContext', () => ({
   createContext: ({ req, res }: { req: NextApiRequest; res: NextApiResponse }) => ({
     req,
     res,
     user: undefined,
+    ...(caller.signedIn
+      ? {
+          user: { id: 41 },
+          apiKeyId: 977,
+          apiKeyType: 'User',
+          subject: { type: 'apiKey', id: 977 },
+        }
+      : {}),
     acceptableOrigin: true,
     features: { canViewNsfw: false },
     tokenScope: TokenScope.Full,
@@ -38,9 +66,15 @@ vi.mock('~/server/routers', async () => {
         throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'No.' });
       }),
       ok: publicProcedure.query(() => ({ ok: true })),
+      image: router({
+        get: publicProcedure.query(() => ({ image: true })),
+        getDetail: publicProcedure.query(() => ({ detail: true })),
+      }),
     }),
   };
 });
+
+const { redisMock } = await import('~/__tests__/mocks/redis.mock');
 
 let server: http.Server | undefined;
 let baseUrl = '';
@@ -95,5 +129,67 @@ describe('Retry-After on a rate-limited tRPC response', () => {
     const res = await call('bare');
     expect(res.status).toBe(429);
     expect(res.headers.get('retry-after')).toBeNull();
+  });
+});
+
+describe('the caller rate limit on the tRPC route', () => {
+  const store = new Map<string, number>();
+  let seed: (key: string) => number = () => 0;
+  const evalMock = redisMock.redis.eval;
+
+  beforeEach(() => {
+    caller.signedIn = true;
+    variant.key = 'log';
+    store.clear();
+    seed = () => 0;
+    evalMock.mockReset();
+    evalMock.mockImplementation((async (_script: string, { keys }: { keys: string[] }) =>
+      keys.map((key) => {
+        const count = (store.get(key) ?? seed(key)) + 1;
+        store.set(key, count);
+        return count;
+      })) as never);
+  });
+  afterEach(() => {
+    caller.signedIn = false;
+  });
+
+  const countOf = (fragment: string) =>
+    [...store.entries()].filter(([k]) => k.includes(fragment)).reduce((sum, [, c]) => sum + c, 0);
+
+  it('counts each procedure of a batch in the key and account buckets', async () => {
+    const res = await call(`image.get,image.getDetail?${batchInput}`);
+    expect(res.status).toBe(200);
+    await vi.waitFor(() => expect(evalMock).toHaveBeenCalledTimes(2));
+    expect(countOf('{u:41}:key:977:image_detail:60:')).toBe(2);
+    expect(countOf('{u:41}:key:977:general:60:')).toBe(2);
+    expect(countOf('{u:41}:account:image_detail:60:')).toBe(2);
+  });
+
+  it('log-only: a batch over the limit is still answered', async () => {
+    seed = (key) => (key.includes(':key:977:image_detail:60:') ? 600 : 0);
+    const res = await call(`image.get,image.getDetail?${batchInput}`);
+    expect(res.status).toBe(200);
+    expect(res.body_).toContain('"image":true');
+    expect(res.headers.get('retry-after')).toBeNull();
+  });
+
+  it('enforced: a batch whose calls are all over answers 429 with Retry-After', async () => {
+    variant.key = 'enforce';
+    seed = (key) => (key.includes(':key:977:image_detail:10:') ? 150 : 0);
+    const res = await call(`image.get,image.getDetail?${batchInput}`);
+    expect(res.status).toBe(429);
+    expect(res.body_).toContain('TOO_MANY_REQUESTS');
+    expect(res.body_).not.toContain('"image":true');
+    const retryAfter = Number(res.headers.get('retry-after'));
+    expect(retryAfter).toBeGreaterThanOrEqual(1);
+    expect(retryAfter).toBeLessThanOrEqual(10);
+  });
+
+  it('flag off: nothing is counted', async () => {
+    variant.key = 'off';
+    const res = await call(`image.get,image.getDetail?${batchInput}`);
+    expect(res.status).toBe(200);
+    expect(evalMock).not.toHaveBeenCalled();
   });
 });

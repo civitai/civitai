@@ -36,6 +36,15 @@ export const KEPT_HIDE_PRIOR = 'prior';
  */
 export const KEPT_HIDE_MARKER = 'keptHide';
 
+/**
+ * An image a kept delete hid, for the "Image" row aliased `alias`: its `metadata` carries
+ * `KEPT_HIDE_MARKER`. Rated as if deleted where a rating must not tell its owner of the hide.
+ */
+export function keptHiddenSqlText(alias: string): string {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(alias)) throw new Error(`Not an alias: ${alias}`);
+  return `COALESCE(jsonb_typeof(${alias}."metadata") = 'object' AND ${alias}."metadata" ? '${KEPT_HIDE_MARKER}', false)`;
+}
+
 /** The "Image" trigger that drops `KEPT_HIDE_MARKER`. Without it enabled, nothing is lifted. */
 export const KEPT_HIDE_TRIGGER = 'trg_image_kept_hide_drop_marker';
 

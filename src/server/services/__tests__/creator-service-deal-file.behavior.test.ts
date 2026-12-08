@@ -134,9 +134,8 @@ dbMock.dbWrite.$transaction.mockImplementation((async (fn: (tx: unknown) => Prom
 const files = await import('~/server/services/creator-service-deal-file.service');
 const deals = await import('~/server/services/creator-service-deal.service');
 const { PreviewRejectedError } = await import('~/server/utils/service-deal-preview');
-const { SERVICE_PREVIEW_MAX_FILES, SERVICE_FINAL_MAX_FILES } = await import(
-  '~/shared/constants/creator-services.constants'
-);
+const { SERVICE_PREVIEW_MAX_FILES, SERVICE_FINAL_MAX_FILES, SERVICE_FINAL_VIDEO_MAX_BYTES } =
+  await import('~/shared/constants/creator-services.constants');
 
 const MIGRATIONS = [
   '20261025120000_creator_services_foundation',
@@ -984,13 +983,17 @@ describe('who can download what', () => {
     const dealId = await accepted();
     const video = { kind: 'Final', fileName: 'clip.mp4', mimeType: 'video/mp4' };
     await expect(
-      upload(dealId, { ...video, size: constants.mediaUpload.maxVideoFileSize + 1 })
+      upload(dealId, { ...video, size: SERVICE_FINAL_VIDEO_MAX_BYTES + 1 })
     ).rejects.toMatchObject({
       code: 'BAD_REQUEST',
-      message: expect.stringMatching(/video cannot be more/),
+      message: expect.stringMatching(/video cannot be more than 750 MB/),
     });
+    // Below the post upload cap, still refused: completing it would copy the whole object at once.
     await expect(
       upload(dealId, { ...video, size: constants.mediaUpload.maxVideoFileSize })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      upload(dealId, { ...video, size: SERVICE_FINAL_VIDEO_MAX_BYTES })
     ).resolves.toBeTruthy();
   });
 

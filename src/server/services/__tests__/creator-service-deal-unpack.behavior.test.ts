@@ -179,6 +179,7 @@ const {
   SERVICE_FINAL_SCAN_MAX_ATTEMPTS,
   SERVICE_FINAL_SCAN_RETRY_MS,
   SERVICE_FINAL_SCAN_STALE_MS,
+  SERVICE_FINAL_VIDEO_MAX_BYTES,
   SERVICE_UNPACK_STALE_MS,
   SERVICE_ZIP_MAX_ENTRIES,
   SERVICE_ZIP_MAX_ENTRY_BYTES,
@@ -4105,13 +4106,25 @@ describe('a video Final', () => {
     const dealId = await accepted();
     const fileId = await final(dealId, 'clip.mp4', CLIP);
     await q(`UPDATE "ServiceDealFile" SET size = $1 WHERE id = $2`, [
-      constants.mediaUpload.maxVideoFileSize + 1,
+      SERVICE_FINAL_VIDEO_MAX_BYTES + 1,
       fileId,
     ]);
     serveClip();
     await unpack.unpackFinals({ probeVideo: probe.video });
     expect((await fileRow(fileId)).failReason).toMatch(/too large/);
     expect(s3.uploadImageBufferToStore).not.toHaveBeenCalled();
+  });
+
+  it('does not refuse a stored video at exactly the size cap', async () => {
+    const dealId = await accepted();
+    const fileId = await final(dealId, 'clip.mp4', CLIP);
+    await q(`UPDATE "ServiceDealFile" SET size = $1 WHERE id = $2`, [
+      SERVICE_FINAL_VIDEO_MAX_BYTES,
+      fileId,
+    ]);
+    serveClip();
+    await unpack.unpackFinals({ probeVideo: probe.video });
+    expect((await fileRow(fileId)).failReason ?? '').not.toMatch(/too large/);
   });
 
   it('refuses, without retrying or copying, a video whose container cannot be read', async () => {

@@ -33,6 +33,10 @@ overwrite ours).
 
 ## 1. What the Node procedure does
 
+> **Deleted** (§20.1): the Node implementation described here is gone; the procedure forwards to this
+> service. This section is the record of what was ported; the code is at
+> `git show 6914abeda8:src/server/controllers/image.controller.ts` (`getImagesAsPostsInfiniteHandler`).
+
 Router `src/server/routers/image.router.ts` (`heavyProcedure`, input `getInfiniteImagesSchema`) →
 handler `getImagesAsPostsInfiniteHandler` (`src/server/controllers/image.controller.ts`) → read path
 `getAllImages` / `getAllImagesIndex` (`src/server/services/image.service.ts`), picked by the
@@ -233,7 +237,7 @@ produce. `FEED_GO_COMPUTE_MISSES=false` restores the fallbacks.
 | `model-tags-miss` | `modelTagCache` (`packed:caches:model-tags:<modelId>`): model.getAll, asked for the models the data cache answered (the data cache's appendFn) | the same file's lookupFn (a plain fetch's `dbRead`) | `TagsOnModels` of the models on the replica (with write-back on too), `{modelId, tagIds}` in row order, a `notFound` marker for a model with none (whose data entry then keeps its own `tags`); the tag records from `basic-tags` as for a hit |
 | `image-tags-miss` | `imageTagsCache` (`packed:caches:image-tags:<imageId>`): image.getInfinite with `include: ['tags']` | `src/server/redis/caches.ts` lookupFn: `readImageTagsForImages` → `listImageTagsForImages` (`packages/civitai-db-queries/src/hot-reads.db.ts`, the fetch's `kyselyRead`) | the `ImageTag` view's `imageTagCompositeSelect` columns on the replica, `score DESC, tagId ASC`, the numeric `score` and bigint vote counts read as numbers (as `@civitai/db/kysely` parses them), `lastUpvote` a Date; `{imageId, tags}` per image with a row, a `notFound` marker otherwise. ttl an hour, `staleWhileRevalidate` off (an entry is never stale). Not in `FEED_GO_CACHE_WRITEBACK`'s names: computed entries are never written (only kept in process for `recentTTL`) |
 | `v1-models-showcase-miss`, `prioritized-showcase-miss` | `getVersionShowcaseCache` (`packed:caches:version-showcase:<versionId>`): the curated-showcase guard of the model routes and image.getInfinite's carousel (§16.9) | `src/server/services/version-showcase.service.ts` lookupFn (`getDbWithoutLagBatch('modelVersion', ids)`), as `curatedSiteFor` reads it for `withCuratedShowcases` and `getCarouselShowcaseIds` | only the decision: whether any of the missed versions has a `ModelVersionShowcaseItem` row that is not removed, one `LIMIT 1` query on the replica (never the primary), and none while any missed version carries its `lag-helper:modelVersion:<id>` flag (it falls back as a miss) or the flag read fails (it falls back as `<reason>-failed`; §16.9). No entry is built, written or kept in process; a row or a failed read (`<reason>-failed`) falls back. Counted as `version-showcase` in `feed_go_cache_miss_total` |
-| `image-resources-miss` | `imageResourcesCache` (`packed:caches:image-resources:<imageId>`): `GET /api/v1/images`, image.getInfinite with `includeBaseModel` (§14.2.7), and image.getImagesAsPostsInfinite on a version's gallery (its post cards' resource icons; no switch of its own, so with the compute switch off a cold entry falls a version gallery back to Node) | `src/server/redis/caches.ts` lookupFn: on a plain fetch's miss `getDbWithoutLagBatch('imageResource', ids)` (the replica unless an id carries its lag flag), or the primary for every miss while the Flipt flag `image-resource-use-write` is on | the lookupFn's own query (`imageResourcesQuery`, `src/server/redis/image-resources.sql.ts`: `ImageResourceNew` joined to `ModelVersion` and `Model`, `ORDER BY ir."imageId", ir."modelVersionId"` on both sides, since the row order is the cached order) on the replica, ONLY with its own switch `FEED_GO_COMPUTE_IMAGE_RESOURCES_MISS` on (default OFF: a kill for this one computation, apart from `FEED_GO_COMPUTE_MISSES`) and while `image-resource-use-write` is known off (`hydrate.ImageResourceUseWriteFlag`, read from Flipt in the background every 5 s; unread, a last good read older than 1 minute, a flag Flipt does not know (a 404, read as on here), or on, the miss falls back as before); none while any missed image carries `lag-helper:imageResource:<id>` or that read fails (nothing in the Node app sets that flag today), nor for a miss Node would not write back (a bust's debounce marker, a failed cache read). An image with no row is absent, as its `notFound` marker is. Nothing is written back or kept in process (the entry stays a miss until Node fills it); a failed query is `image-resources-miss-failed`. Counted as `image-resources` in `feed_go_cache_miss_total` |
+| `image-resources-miss` | `imageResourcesCache` (`packed:caches:image-resources:<imageId>`): `GET /api/v1/images`, image.getInfinite with `includeBaseModel` (§14.2.7), and image.getImagesAsPostsInfinite on a version's gallery (its post cards' resource icons; no switch of its own, so a miss not computed here falls a version gallery back, which since its Node implementation is deleted (§20.1) is the hand-back-off 503: with the compute switch off every cold version gallery is a 503, and a computed miss still falls back while `image-resource-use-write` is not known off, during a bust's debounce window, or under a lag flag) | `src/server/redis/caches.ts` lookupFn: on a plain fetch's miss `getDbWithoutLagBatch('imageResource', ids)` (the replica unless an id carries its lag flag), or the primary for every miss while the Flipt flag `image-resource-use-write` is on | the lookupFn's own query (`imageResourcesQuery`, `src/server/redis/image-resources.sql.ts`: `ImageResourceNew` joined to `ModelVersion` and `Model`, `ORDER BY ir."imageId", ir."modelVersionId"` on both sides, since the row order is the cached order) on the replica, ONLY with its own switch `FEED_GO_COMPUTE_IMAGE_RESOURCES_MISS` on (default OFF: a kill for this one computation, apart from `FEED_GO_COMPUTE_MISSES`) and while `image-resource-use-write` is known off (`hydrate.ImageResourceUseWriteFlag`, read from Flipt in the background every 5 s; unread, a last good read older than 1 minute, a flag Flipt does not know (a 404, read as on here), or on, the miss falls back as before); none while any missed image carries `lag-helper:imageResource:<id>` or that read fails (nothing in the Node app sets that flag today), nor for a miss Node would not write back (a bust's debounce marker, a failed cache read). An image with no row is absent, as its `notFound` marker is. Nothing is written back or kept in process (the entry stays a miss until Node fills it); a failed query is `image-resources-miss-failed`. Counted as `image-resources` in `feed_go_cache_miss_total` |
 | `user-follows-miss` | `userFollowsCache` (`packed:caches:user-follows:<userId>`): image.getInfinite with `followed: true`, signed in | `src/server/redis/caches.ts` lookupFn (a plain fetch's `dbRead`) | `UserEngagement` rows of type `Follow` on the replica, no `ORDER BY` (Prisma sends none), `{userId, follows}` with the target ids in row order, a `notFound` marker (no follows) for a user with none. ttl a day, `staleWhileRevalidate` off. Not in `FEED_GO_CACHE_WRITEBACK`'s names: computed entries are never written, and not kept in process either (the viewer's own follow set, read back after they change it) |
 
 The tag-ids values are `{imageId, tags}` with the tag ids in row order (Node's lookup has no `ORDER
@@ -1120,7 +1124,8 @@ Nothing is served from Go until the comparator says it matches. In shadow mode N
 every request; for a sampled fraction it also sends what it saw and what it answered to this service,
 which computes its own answer and compares.
 
-**Node side (companion PR, flag-gated, default OFF):** after the response is written, for a sampled
+**Node side (removed with Node's implementation, §20.1; recorded here as it ran):** after the
+response was written, for a sampled
 request (a Flipt percentage flag), fire-and-forget a `POST /internal/shadow/image.getImagesAsPostsInfinite`
 to the service's internal port with:
 
@@ -1476,13 +1481,13 @@ definitions, so read both figures over a window that begins after it.
 The shadow comparison needs Node to serve the request. Once a route is served from Go for every
 user, Node answers only the fallbacks, and the body parity of what Go serves goes dark. The
 serve-side sampler (`internal/server/serveparity.go`) keeps it lit from the Go side: for a sampled
-fraction of the requests this service **served** (`served` / `served_empty`; on `v1-models-id` also
-`served_cached` and `not_found`) on `as-posts`, `infinite`, `model-getall`, `remix-gallery-visibility`
-(§25: no Node shadow, so its replays are the only body parity it has), `v1-models`,
-`v1-models-id` and `v1-images` (only with `FEED_GO_SERVE_PARITY_V1_IMAGES`), it replays the same request to the Node app and compares Node's body
-with what Go served. Not `site-search` any more: its Node implementation is deleted (§20.3), so a
-replay would reach the app's forwarder and compare this service with itself (§18.6 "Serve-side parity"
-is the record of how it was replayed).
+fraction of the requests this service **served** (`served` / `served_empty`) on `infinite`,
+`model-getall`, `remix-gallery-visibility` (§25: no Node shadow, so its replays are the only body parity
+it has), `v1-models` and `v1-images` (only with `FEED_GO_SERVE_PARITY_V1_IMAGES`), it replays the same
+request to the Node app and compares Node's body with what Go served. Not `as-posts` (§20.1),
+`site-search` (§20.3) or `v1-models-id` (§20.7) any more: the Node app's implementation of each is
+deleted, so a replay would reach the app's forwarder back to this service and compare this service
+with itself (§18.6 "Serve-side parity" is the record of how site search was replayed).
 
 - **Off the latency path.** The sample is decided after `trpc.WriteResult` (the model routes: after
   `writeV1Models`); it copies the served superjson envelope (an answer written as devalue keeps its
@@ -6469,7 +6474,9 @@ request it forwarded is never sent back to it even before the route is listed. A
 itself can only turn its own request's hand-back into this 503: it reads nothing else and grants
 nothing. The fallback proxy never forwards it (`fallbackProxy`).
 
-**The app's forwarder** (`src/server/trpc/feed-go-forwarder.ts`; nothing calls it yet). For the callers
+**The app's forwarder** (`src/server/trpc/feed-go-forwarder.ts`; its callers are `image.getImagesAsPostsInfinite`
+through `callFeedGoForwardTrpc`, §20.1, and site search and `GET /api/v1/models/[id]` through
+`serveFeedGoForwardRest`, §20.3 and §20.7). For the callers
 that reach the app directly once its implementation is gone (a batched tRPC call, a page's in-process
 SSR call, an API host), the route's handler forwards to this service's PUBLIC route
 (`FEED_GO_PUBLIC_URL`, the public listener as the app reaches it), with the no-hand-back header:
@@ -6477,10 +6484,12 @@ SSR call, an API host), the route's handler forwards to this service's PUBLIC ro
 - REST: the original request (method, path, query, the parsed body re-serialized, every header but
   the hop-by-hop ones and `Accept-Encoding`, the credential included), and the answer's status,
   headers and body written back as they are;
-- tRPC: `GET /api/trpc/<procedure>?input=<superjson input>` (and the original `?token=`, if any) with
-  the original credential, session cookies, host, region, client-address, user-agent,
-  verified-crawler, Origin and Referer headers; a result is returned decoded, an error envelope
-  thrown as a `TRPCError` with the same code;
+- tRPC: `GET /api/trpc/<procedure>?input=<superjson input>` with the original credential, session
+  cookies, host, region, client-address, user-agent, verified-crawler, Origin and Referer headers; a
+  `?token=` the app reads as the credential (no Authorization header, not the webhook token:
+  `queryTokenBearer`) is sent as `Authorization: Bearer <token>` instead, and any other `?token=` is
+  passed on as received; a result is returned decoded, an error envelope thrown as a `TRPCError` with
+  the same code;
 - an answer without `X-Feed-Go-Served` (the mux's 404 of a release without the route), a timeout, a
   failed call or the URL unset is the app's own 503, never a 404.
 
@@ -6521,6 +6530,26 @@ Node implementation.
 
 **Counted as public traffic.** A forwarded request is a public request here: it is counted under
 `mode="serve"` like any other (its `trpc_entry` is `node-path`, as it carries no rewritten path).
+
+### 20.1 Deleted: `image.getImagesAsPostsInfinite` (`as-posts`)
+
+The Node app's implementation of the Gallery procedure is deleted. The procedure keeps its input
+schema and middleware and answers through the app's forwarder (`image.router.ts`). With it went:
+
+- the app's shadow sample of it and its Go-first probe POST (`feed-go-shadow.ts`), and this service's
+  shadow endpoint for it (`/internal/shadow/image.getImagesAsPostsInfinite` is no longer mounted;
+  `ShadowHandler` stays, the golden comparison tests drive it with Node's recorded answers);
+- its serve-side parity replay (§7.2: `ParityEndpoints`);
+- the eval harness's replay of its cases (`internal/evalharness`: `node-deleted`, not replayable).
+
+Kept: this service's Go-first probe endpoint for it (`/internal/probe/image.getImagesAsPostsInfinite`,
+read-only, never calls Node; nothing posts to it any more), and its golden fixtures.
+
+The deploy lists `as-posts` in `FEED_GO_HANDBACK_OFF` (keeping `FEED_GO_FALLBACK_URL` set). The cache keys
+the deleted implementation rebuilt on a miss, and the Node writers that still fill them, are pinned in
+`src/server/__tests__/images-as-posts-node-deleted.ledger.test.ts`: none lost its only writer. A miss
+this service falls back on there (`gallery-settings-miss`; `metrics-miss` without a ClickHouse reader)
+is now a 503 until a surviving Node path fills the key.
 
 ### 20.3 Site search (`POST /api/search/[...path]`): Node's implementation deleted
 
