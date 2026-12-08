@@ -276,6 +276,7 @@ const owner = { id: OWNER, isModerator: false };
 
 describe('kept Training Data on the download path', () => {
   let getFileForModelVersion: typeof FileService.getFileForModelVersion;
+  let getReportPackTrainingDataFile: typeof FileService.getReportPackTrainingDataFile;
   type Args = Parameters<typeof FileService.getFileForModelVersion>[0];
   const resolve = (args: Partial<Args>) =>
     getFileForModelVersion({
@@ -284,8 +285,8 @@ describe('kept Training Data on the download path', () => {
       redCapable: true,
       ...args,
     } as Args);
-  const archive = (user: Args['user'] = stranger) =>
-    resolve({ type: 'Training Data', user, weightsLockExempt: 'csam-report' });
+  // The report packs' own entry point, so a pack that stops passing the kept fallback fails here.
+  const archive = (user: Args['user'] = stranger) => getReportPackTrainingDataFile(VERSION, user);
   const served = (result: Awaited<ReturnType<typeof resolve>>) =>
     result.status === 'success' ? result.fileId : result.status;
 
@@ -303,7 +304,7 @@ describe('kept Training Data on the download path', () => {
       );
       CREATE TABLE "ModelFileHash" ("fileId" int, type text, hash text);
     `);
-    ({ getFileForModelVersion } = await import('../file.service'));
+    ({ getFileForModelVersion, getReportPackTrainingDataFile } = await import('../file.service'));
   }, 60000);
   afterAll(() => pg.close());
 
@@ -340,7 +341,23 @@ describe('kept Training Data on the download path', () => {
     it('does not reach kept rows of another type', async () => {
       await insert(KEPT_MODEL_FILE, { type: 'Model', deletedAt: 'now()' });
       expect(
-        served(await resolve({ type: 'Model', user: stranger, weightsLockExempt: 'csam-report' }))
+        served(
+          await resolve({
+            type: 'Model',
+            user: stranger,
+            weightsLockExempt: 'csam-report',
+            keptTrainingDataFallback: true,
+          })
+        )
+      ).toBe('not-found');
+    });
+
+    it('the weights-lock exemption alone does not reach a kept dataset', async () => {
+      await insert(KEPT_NEW, { deletedAt: 'now()' });
+      expect(
+        served(
+          await resolve({ type: 'Training Data', user: stranger, weightsLockExempt: 'csam-report' })
+        )
       ).toBe('not-found');
     });
   });

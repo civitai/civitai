@@ -400,6 +400,7 @@ export const getFileForModelVersion = async ({
   redCapable,
   showSfwFace = false,
   weightsLockExempt,
+  keptTrainingDataFallback,
 }: {
   modelVersionId: number;
   type?: ModelFileType;
@@ -437,6 +438,9 @@ export const getFileForModelVersion = async ({
   /** The CSAM report archiver's own server-side fetch, the one path the weights lock exempts.
    *  Every other check still applies. */
   weightsLockExempt?: 'csam-report';
+  /** The report pack's fetch: with no live Training Data on the version, take the latest kept
+   *  (soft-deleted) one. */
+  keptTrainingDataFallback?: boolean;
 }): Promise<ModelVersionFileResult> => {
   // The version and its model. The read's inner join drops a version whose model row was
   // hard-deleted (an orphaned foreign key), so that version is `not-found` (404), not a 500.
@@ -541,7 +545,7 @@ export const getFileForModelVersion = async ({
           candidate.id === fileId && (!candidate.deletedAt || candidate.type === 'Training Data')
       ) as FileResult | undefined) ?? null;
   } else {
-    const keptFallback = weightsLockExempt === 'csam-report' && type === 'Training Data';
+    const keptFallback = !!keptTrainingDataFallback && type === 'Training Data';
     // Try local files on this model version first. A replaced file is a quarantined component whose
     // linked replacement is the fallback below, so it must not win here.
     const files = await readFiles({
@@ -727,6 +731,23 @@ export function getDownloadFilename({
   versionFiles?: NameableFile[];
 }) {
   return resolveModelFileName({ model, modelVersion, file, versionFiles });
+}
+
+/** The Training Data a report pack archives, fetched server-side for the report: the live dataset,
+ *  else the latest kept one. */
+export function getReportPackTrainingDataFile(
+  modelVersionId: number,
+  user: Parameters<typeof getFileForModelVersion>[0]['user']
+) {
+  return getFileForModelVersion({
+    modelVersionId,
+    type: 'Training Data',
+    user,
+    attribution: { caller: 'other', actor: 'internal' },
+    redCapable: true,
+    weightsLockExempt: 'csam-report',
+    keptTrainingDataFallback: true,
+  });
 }
 
 type ModelVersionFileResult =
