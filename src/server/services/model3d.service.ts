@@ -35,6 +35,8 @@ import {
   getAvailableCollectionItemsFilterForUser,
   getUserCollectionPermissionsById,
 } from '~/server/services/collection.service';
+import { resolveFeedAddonExclusions } from '~/server/services/blocked-browsing-tags.service';
+import { model3dListedToOthersWhere } from '~/server/services/semantic-model3d-eligibility';
 import { imageSelect } from '~/server/selectors/image.selector';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import {
@@ -628,6 +630,18 @@ export const getModel3DsInfinite = async ({
 
     if (userId) AND.push({ userId });
     if (username) AND.push({ user: { username } });
+
+    // As the models feed: a model hidden from listings shows only to its owner and moderators,
+    // and the browsing-settings addons are resolved here at the served level, not trusted to the
+    // client. The viewer's own poi/minor models stay, as there.
+    if (!canSeeDrafts) AND.push(model3dListedToOthersWhere);
+    const { disablePoi, disableMinor } = await resolveFeedAddonExclusions({
+      browsingLevel,
+      viewer: { id: user?.id, username: user?.username, isModerator },
+    });
+    if (disablePoi) AND.push(user ? { OR: [{ poi: false }, { userId: user.id }] } : { poi: false });
+    if (disableMinor)
+      AND.push(user ? { OR: [{ minor: false }, { userId: user.id }] } : { minor: false });
     if (query) AND.push({ name: { contains: query, mode: 'insensitive' } });
     if (tagIds?.length) AND.push({ tags: { some: { tagId: { in: tagIds } } } });
 

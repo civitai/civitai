@@ -1,5 +1,24 @@
+import type { Prisma } from '@prisma/client';
 import { NsfwLevel } from '~/server/common/enums';
 import { semanticImageCsamFlaggedText } from '~/server/services/semantic-image-flags.sql';
+import { OWNER_ONLY_LISTING_AVAILABILITY } from '~/server/utils/listing-availability';
+
+/**
+ * Which published 3D models a feed lists to someone other than the owner or a moderator, over
+ * "Model3D" `m` and its owner "User" `u`. The 3D feed reads `model3dListedToOthersWhere`, the
+ * semantic search this text; model3d-listing.parity.test.ts holds the two to the same rows.
+ */
+export const model3dListedToOthersText = ({ m = 'm', u = 'u' } = {}) =>
+  `(NOT ${m}.unlisted AND NOT ${m}."tosViolation"
+  AND ${m}.availability != '${OWNER_ONLY_LISTING_AVAILABILITY}'
+  AND ${u}."bannedAt" IS NULL AND ${u}."deletedAt" IS NULL)`;
+
+export const model3dListedToOthersWhere = {
+  unlisted: false,
+  tosViolation: false,
+  availability: { not: OWNER_ONLY_LISTING_AVAILABILITY },
+  user: { bannedAt: null, deletedAt: null },
+} satisfies Prisma.Model3DWhereInput;
 
 /**
  * Which 3D models the semantic search may return, over "Model3D" `m` and its owner "User" `u`.
@@ -10,9 +29,8 @@ export const model3dSemanticEligibleText = ({ m = 'm', u = 'u' } = {}) =>
   `(${m}.status = 'Published' AND ${m}."deletedAt" IS NULL AND ${m}."nsfwLevel" NOT IN (0, ${
     NsfwLevel.Blocked
   })
-  AND NOT ${m}."tosViolation" AND NOT ${m}.unlisted AND NOT ${m}.minor AND NOT ${m}.poi
-  AND ${m}.availability = 'Public'
-  AND ${u}."bannedAt" IS NULL AND ${u}."deletedAt" IS NULL
+  AND ${model3dListedToOthersText({ m, u })}
+  AND NOT ${m}.minor AND NOT ${m}.poi AND ${m}.availability = 'Public'
   AND EXISTS (SELECT 1 FROM "Image" ti WHERE ti.id = ${m}."thumbnailImageId"
     AND ti.ingestion = 'Scanned' AND ti."needsReview" IS NULL AND NOT ti."tosViolation"
     AND ti."blockedFor" IS NULL AND ti."nsfwLevel" NOT IN (0, ${NsfwLevel.Blocked})
