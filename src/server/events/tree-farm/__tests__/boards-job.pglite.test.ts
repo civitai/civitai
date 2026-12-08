@@ -8,6 +8,7 @@ import {
   getMyTreeFarmRanks,
   getTreeFarmLeaderboard,
   getOwnedOrnaments,
+  getShowcaseOrnaments,
   getTreeFarmGoal,
   getTreeFarmRoster,
   getMyTreeFarmRosterOptIn,
@@ -16,6 +17,7 @@ import {
   TREE_FARM_CLAIM_END,
   TREE_FARM_MILESTONES,
 } from '~/server/events/tree-farm/boards.service';
+import { SHOWCASE_SETTING } from '~/server/events/showcase-hat';
 import { CosmeticFlag } from '~/shared/constants/cosmetic-flags.constants';
 import {
   TREE_FARM_2026_EVENT as EVENT,
@@ -712,6 +714,44 @@ describe('the roster', () => {
     ]);
     await h.recover();
     expect((await getOwnedOrnaments([2])).get(2)?.map((o) => o.cosmeticId)).toEqual([O1, O2]);
+  });
+
+  describe('showcase', () => {
+    const pick = (userId: number, cosmeticId: number) =>
+      h.pg.query(
+        `UPDATE "User" SET settings = settings || jsonb_build_object($2::text, jsonb_build_object($3::text, $4::int)) WHERE id = $1`,
+        [userId, SHOWCASE_SETTING, EVENT, cosmeticId]
+      );
+    const showcase = async (ids: number[]) => {
+      const shown = await getShowcaseOrnaments(ids);
+      return ids.map((id) => shown.get(id)?.cosmeticId);
+    };
+
+    // Justin's call: a player who picked nothing shows their first ornament, not a blank.
+    it('shows the first ornament obtained when there is no pick, and an explicit pick over it', async () => {
+      await pick(1, O2);
+      expect(await showcase([1, 2, 3])).toEqual([O2, O4, undefined]);
+    });
+
+    it('falls back to the first ornament when the pick is no longer held or is rated off', async () => {
+      await pick(1, O4);
+      await pick(2, RATED);
+      expect(await showcase([1, 2])).toEqual([O1, O4]);
+    });
+
+    it('skips a first ornament withheld from the shop for the next one', async () => {
+      dbMock.dbRead.cosmeticShopItem.findMany.mockResolvedValue([
+        {
+          cosmeticId: O4,
+          addedById: 7,
+          status: 'Rejected',
+          meta: { displayApproved: false },
+          rejectionReason: 'withheld',
+          cosmetic: { createdById: 7 },
+        },
+      ] as never);
+      expect(await showcase([2])).toEqual([O1]);
+    });
   });
 
   // A job run that read before the opt-out, or a lagging replica, writes them back onto the boards.
