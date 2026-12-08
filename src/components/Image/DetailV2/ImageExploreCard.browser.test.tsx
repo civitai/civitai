@@ -195,7 +195,8 @@ describe('"More like this" on an image', () => {
     gallery = { ...closedGallery, render: true, open: true };
     render();
     await expect.element(tab('Remixes')).toBeVisible();
-    expect(tab('In collections').element().getAttribute('aria-selected')).toBe('true');
+    await expect.element(tab('In collections')).toHaveAttribute('aria-selected', 'true');
+    expect(tab('Remixes').element().getAttribute('aria-selected')).toBe('false');
   });
 
   test('never shows Remixes on a song', async () => {
