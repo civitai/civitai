@@ -72,6 +72,7 @@ beforeAll(async () => {
       "scanJobs" JSONB, "tosViolation" BOOLEAN NOT NULL DEFAULT false
     );
     ALTER TABLE "Model" ADD "userId" int;
+    ALTER TABLE "ModelVersion" ADD flags int NOT NULL DEFAULT 0;
     ALTER TABLE "CsamReport" ADD type text NOT NULL DEFAULT 'Image';
     CREATE TABLE "ModActivity" (
       id serial PRIMARY KEY, "userId" int, "entityType" text, "entityId" int, activity text NOT NULL
@@ -362,10 +363,18 @@ describe('the captions cache', () => {
     expect((await readTrainingCaptions(V, MOD, rangeServer(zip).fetchFn)).status).toBe('ok');
   });
 
-  it('asks the resolver on a cache hit too, so a version locked after a read serves nothing', async () => {
+  it('serves nothing from a held read once the version is weights-locked', async () => {
     expect((await readTrainingCaptions(V, MOD, server.fetchFn)).status).toBe('ok');
-    callModEndpoint.mockResolvedValue({ ok: false, body: { error: 'locked' } });
+    await pg.exec(`UPDATE "ModelVersion" SET flags = ${1 << 7} WHERE id = ${V}`);
     expect(await readTrainingCaptions(V, MOD, server.fetchFn)).toEqual({ status: 'unavailable' });
+  });
+
+  it('reads again when the dataset file is replaced, not the old held read', async () => {
+    expect((await readTrainingCaptions(V, MOD, server.fetchFn)).status).toBe('ok');
+    await pg.exec(`UPDATE "ModelFile" SET url = 'datasets/new.zip' WHERE id = ${FILE + 1}`);
+    const next = rangeServer(await datasetZip({ 'c.txt': 'a bird' }));
+    const out = await readTrainingCaptions(V, MOD, next.fetchFn);
+    expect(out.status === 'ok' && out.captions.map((c) => c.text)).toEqual(['a bird']);
   });
 });
 

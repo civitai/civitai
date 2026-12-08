@@ -1,6 +1,7 @@
 import { sql } from '@civitai/db/kysely';
 import { liveCsamTextHoldText, MINOR_UNPUBLISH_REASONS } from '@civitai/shared/held-url';
 import { moderatorWithheldSql } from '@civitai/shared/retracted-media-tier';
+import { isWeightsLocked } from '@civitai/shared';
 import type { TrainingCaptions } from '$lib/training-captions';
 import type { SessionUser } from '@civitai/auth';
 import { logToAxiom } from './axiom';
@@ -114,31 +115,39 @@ export async function readCaptionsAfterGate(
 ): Promise<TrainingCaptions> {
   if (await isStudioRun(versionId)) return { status: 'studio' };
 
+  // The resolver refuses a weights-locked version too, but a held read below never reaches it.
+  const version = await dbWrite
+    .selectFrom('ModelVersion')
+    .select('flags')
+    .where('id', '=', versionId)
+    .executeTakeFirst();
+  if (!version || isWeightsLocked(version.flags)) return { status: 'unavailable' };
+
   const files = await dbRead
     .selectFrom('ModelFile')
-    .select('dataPurged')
+    .select(['id', 'url', 'dataPurged'])
     .where('modelVersionId', '=', versionId)
     .where('type', '=', 'Training Data')
     .execute();
   if (!files.length) return { status: 'unavailable' };
   if (files.every((f) => f.dataPurged)) return { status: 'purged' };
 
-  // Resolved on every call, never held: the resolve is what refuses a weights-locked version.
-  const url = await resolveDatasetUrl(versionId);
-  if (!url) return { status: 'unavailable' };
-
+  // Keyed on the stored files too, so a replaced dataset is never answered from the old one's read.
+  const key = `${versionId}|${files
+    .map((f) => `${f.id}:${f.url}:${f.dataPurged}`)
+    .sort()
+    .join('|')}`;
   const now = Date.now();
-  const hit = zipCache.get(versionId);
+  const hit = zipCache.get(key);
   if (hit && now - hit.at < ZIP_CACHE_TTL_MS) return hit.value;
-  const value = readFromStorage(versionId, url, fetchFn);
-  zipCache.delete(versionId);
-  zipCache.set(versionId, { at: now, value });
+  const value = readFromStorage(versionId, fetchFn);
+  zipCache.delete(key);
+  zipCache.set(key, { at: now, value });
   if (zipCache.size > ZIP_CACHE_MAX) zipCache.delete(zipCache.keys().next().value!);
   // A failed read is not kept.
   value.then(
-    (v) =>
-      v.status !== 'ok' && zipCache.get(versionId)?.value === value && zipCache.delete(versionId),
-    () => zipCache.get(versionId)?.value === value && zipCache.delete(versionId)
+    (v) => v.status !== 'ok' && zipCache.get(key)?.value === value && zipCache.delete(key),
+    () => zipCache.get(key)?.value === value && zipCache.delete(key)
   );
   return value;
 }
@@ -178,11 +187,11 @@ async function isStudioRun(versionId: number): Promise<boolean> {
 }
 
 /**
- * The parsed captions per version, held briefly: a tag search asks again per query, and each read is
- * one range request per caption. Only the storage read is held; the audit row, the restriction check
- * and the resolve run on every call.
+ * The parsed captions per version, held briefly: a tag search asks again per query, and each read is a
+ * resolve plus one range request per caption. Only the resolve and storage read are held; the audit
+ * row, the restriction, weights-lock and purge checks run on every call.
  */
-const zipCache = new Map<number, { at: number; value: Promise<TrainingCaptions> }>();
+const zipCache = new Map<string, { at: number; value: Promise<TrainingCaptions> }>();
 const ZIP_CACHE_TTL_MS = 2 * 60_000;
 const ZIP_CACHE_MAX = 32;
 
@@ -201,9 +210,10 @@ async function resolveDatasetUrl(versionId: number): Promise<string | null> {
 
 async function readFromStorage(
   versionId: number,
-  url: string,
   fetchFn: typeof fetch
 ): Promise<TrainingCaptions> {
+  const url = await resolveDatasetUrl(versionId);
+  if (!url) return { status: 'unavailable' };
   const out = await readZipCaptions(fetchFn, url);
   if (out.status === 'unavailable') {
     logToAxiom({
