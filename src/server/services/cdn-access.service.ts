@@ -256,7 +256,11 @@ export class HardDeleteChangedError extends RetractionHeldBackError {
 
 /** A 2xx retraction with a shortfall (`retractionShortfall`): it is retried like a failed one. */
 export class RetractionShortfallError extends Error {
-  constructor(readonly counts: RetractionCounts | null) {
+  constructor(
+    readonly counts: RetractionCounts | null,
+    /** The CDN purge after it also answered busy. */
+    readonly purgeBusy = false
+  ) {
     super('retraction answered 2xx with a shortfall');
     this.name = 'RetractionShortfallError';
   }
@@ -977,7 +981,11 @@ async function sendTakedownPersist(
       );
     } catch (error) {
       // A shortfall outranks a busy purge, whose retry would resend only the purge.
-      if (short) throw new RetractionShortfallError(answer ?? null);
+      if (short)
+        throw new RetractionShortfallError(
+          answer ?? null,
+          error instanceof CloudflarePurgeBusyError
+        );
       throw error;
     }
   }
@@ -1312,7 +1320,11 @@ async function retryTakedownPersist(
         return;
       }
       if (error instanceof RetractionNotDoneError) totals.throttled++;
-      if (error instanceof CloudflarePurgeBusyError) purges.busy = true;
+      if (
+        error instanceof CloudflarePurgeBusyError ||
+        (error instanceof RetractionShortfallError && error.purgeBusy)
+      )
+        purges.busy = true;
       // Only a failure says something about the row: a timeout, a connection failure, an error
       // status. A 429 (image server or CDN) is load shedding and a lost claim is another run's turn;
       // these back off without spending an attempt, so a long busy spell cannot use the cap up.
