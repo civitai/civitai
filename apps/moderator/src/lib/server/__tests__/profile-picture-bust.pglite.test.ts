@@ -57,7 +57,10 @@ vi.mock('../image-moderation-effects', () => ({
   queueComicsForImages: vi.fn(async () => undefined),
   trackImageRestore: vi.fn(async () => undefined),
 }));
-vi.mock('../tags-on-image.service', () => ({ upsertTagsOnImageNew: vi.fn() }));
+vi.mock('../tags-on-image.service', () => ({
+  upsertTagsOnImageNew: vi.fn(),
+  disableMinorTagsAfterRuling: vi.fn(async () => undefined),
+}));
 vi.mock('../mod-activity', () => ({
   insertModActivity: vi.fn(async () => 1),
   recordModActivity: vi.fn(async () => undefined),

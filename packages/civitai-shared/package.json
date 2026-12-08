@@ -69,6 +69,7 @@
     "./csam-report-listing": "./src/csam-report-listing.ts",
     "./csam-report-listing-harness": "./src/csam-report-listing-harness.ts",
     "./minor-review-activity": "./src/minor-review-activity.ts",
+    "./minor-ruling-tags": "./src/minor-ruling-tags.ts",
     "./held-url": "./src/held-url.ts",
     "./retracted-media": "./src/retracted-media.ts",
     "./account-action-texts": "./src/account-action-texts.ts",

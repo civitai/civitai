@@ -410,6 +410,18 @@ describe('retraction load on the image-cache service', () => {
     }
   });
 
+  // A whole retraction's counts: a 2xx without them is a shortfall, not confirmed.
+  const WHOLE_RETRACTION = {
+    publicBlobRetraction: {
+      candidates: 2,
+      retracted: 2,
+      unverified: 0,
+      failed: 0,
+      notRetracted: 0,
+      lookupErrors: 0,
+    },
+  };
+
   it('keeps at most 5 retractions in flight across every batch of a bulk delete', async () => {
     // 120 ids is two DELETE batches, which run concurrently.
     dbMock.dbWrite.$queryRaw.mockImplementation((async (
@@ -426,7 +438,7 @@ describe('retraction load on the image-cache service', () => {
       maxInFlight = Math.max(maxInFlight, inFlight);
       await new Promise((resolve) => setTimeout(resolve, 5));
       inFlight--;
-      return { ok: true, status: 202 } as never;
+      return { ok: true, status: 202, json: async () => WHOLE_RETRACTION } as never;
     });
 
     const ids = Array.from({ length: 120 }, (_, i) => i + 1);
@@ -835,13 +847,41 @@ describe('a moderator delete', () => {
 // headers. The retraction's outcome never depends on the purge.
 describe('a retraction purges the blobs it deleted at the edge', () => {
   const BLOB = 'https://blobs.example/file/public/BLOB1.jpg';
-  const answer = (body: unknown) =>
-    mockFetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => body } as any);
+  const WHOLE = {
+    candidates: 1,
+    retracted: 1,
+    unverified: 0,
+    failed: 0,
+    notRetracted: 0,
+    lookupErrors: 0,
+  };
+  // A real Response: its body reads once, as the image server's does.
+  const answer = (body: object) =>
+    mockFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ publicBlobRetraction: WHOLE, ...body }), { status: 200 })
+    );
   const purgedUrls = () => mockCfPurge.mock.calls.map((c) => c[1].files);
 
   it('purges the deleted blobs the answer names', async () => {
     answer({ retracted: [{ variant: '450', url: BLOB }, { variant: 'tagged' }] });
     expect(await purgeResizeCache({ url: KEY, retractPublicBlobs: true })).toBe('confirmed');
+    expect(purgedUrls()).toEqual([[BLOB]]);
+  });
+
+  it.each([
+    ['a short 2xx', 200],
+    ['a 503 partial failure', 503],
+  ])('purges the blobs %s names as deleted, unconfirmed', async (_, status) => {
+    mockFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          retracted: [{ variant: '450', url: BLOB }],
+          publicBlobRetraction: { ...WHOLE, candidates: 2, failed: 1 },
+        }),
+        { status }
+      )
+    );
+    expect(await purgeResizeCache({ url: KEY, retractPublicBlobs: true })).toBe('unconfirmed');
     expect(purgedUrls()).toEqual([[BLOB]]);
   });
 
@@ -851,7 +891,7 @@ describe('a retraction purges the blobs it deleted at the edge', () => {
     expect(purgedUrls()).toEqual([]);
   });
 
-  it('confirms a retraction whose answer cannot be read, purges nothing, and says so', async () => {
+  it('does not confirm a retraction whose answer cannot be read, and purges nothing', async () => {
     mockFetch.mockResolvedValueOnce({
       ok: true,
       status: 200,
@@ -859,10 +899,10 @@ describe('a retraction purges the blobs it deleted at the edge', () => {
         throw new SyntaxError('Unexpected end of JSON input');
       },
     } as any);
-    expect(await purgeResizeCache({ url: KEY, retractPublicBlobs: true })).toBe('confirmed');
+    expect(await purgeResizeCache({ url: KEY, retractPublicBlobs: true })).toBe('unconfirmed');
     expect(purgedUrls()).toEqual([]);
     expect(
-      mockLogToAxiom.mock.calls.filter((c) => c[0]?.name === 'image-cacher-retraction-unread')
+      mockLogToAxiom.mock.calls.filter((c) => c[0]?.name === 'image-cacher-retraction-shortfall')
     ).toHaveLength(1);
   });
 

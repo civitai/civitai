@@ -101,8 +101,39 @@ const fetchFake = vi.fn(async (input: string, init?: { method?: string }) => {
   const answer = await respond?.(call);
   if (answer instanceof Error) throw answer;
   const status = answer ?? (scripted.length ? (scripted.shift() as number) : 202);
-  return { ok: status >= 200 && status < 300, status, headers: new Headers() } as Response;
+  const body = kind(call) === 'retract' ? retractBody : {};
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: new Headers(),
+    json: async () => body,
+  } as Response;
 });
+/** A whole retraction, as the image server answers one that deleted everything it found. */
+const FULL_RETRACTION = {
+  publicBlobRetraction: {
+    candidates: 2,
+    retracted: 2,
+    unverified: 0,
+    failed: 0,
+    notRetracted: 0,
+    lookupErrors: 0,
+  },
+};
+/** A 2xx retraction answer with these counts changed from a whole one. */
+const shortOf = (counts: Partial<typeof FULL_RETRACTION.publicBlobRetraction>) => ({
+  publicBlobRetraction: { ...FULL_RETRACTION.publicBlobRetraction, ...counts },
+});
+/** Every 2xx answer that may have left copies behind. */
+const SHORTFALLS: [string, unknown][] = [
+  ['a failed delete', shortOf({ failed: 1, retracted: 1 })],
+  ['a delete the time budget skipped', shortOf({ notRetracted: 1, retracted: 1 })],
+  ['a failed lookup', shortOf({ lookupErrors: 1 })],
+  ['no candidates', shortOf({ candidates: 0, retracted: 0 })],
+  ['no counts', {}],
+];
+/** What a retraction call answers with; a test sets a shortfall here. */
+let retractBody: unknown = FULL_RETRACTION;
 
 /**
  * Upload key issue records: who each key was issued to. A key with no entry has no record,
@@ -133,7 +164,9 @@ const {
   recordShopTakedownArtwork,
   retractHardDeletes,
 } = await import('~/server/services/cdn-access.service');
-const { persistDeletedTakedowns } = await import('~/server/services/cdn-access.service');
+const { persistDeletedTakedowns, PERSIST_RETRY_MAX_ATTEMPTS } = await import(
+  '~/server/services/cdn-access.service'
+);
 const { cdnAccessSync } = await import('~/server/jobs/cdn-access-sync');
 const { getImageEdgePurgeUrls } = await import('~/server/services/image-edge-purge');
 const { EVIDENCE_VERIFIED_KEY, CSAM_HOLD_POST_UNPUBLISH_REASON } = await import(
@@ -250,6 +283,7 @@ beforeEach(async () => {
   calls.length = 0;
   scripted = [];
   respond = null;
+  retractBody = FULL_RETRACTION;
   purged.length = 0;
   purgeFails = 0;
   combinedOk.clear();
@@ -3736,7 +3770,11 @@ describe('hard deletes', () => {
       return new Response(
         JSON.stringify({
           retracted: [{ variant: '450', url: BLOB }],
-          publicBlobRetraction: { candidates: 1, retracted: 1, unverified: 0 },
+          publicBlobRetraction: {
+            ...FULL_RETRACTION.publicBlobRetraction,
+            candidates: 1,
+            retracted: 1,
+          },
         }),
         { status: 200 }
       );
@@ -3745,6 +3783,26 @@ describe('hard deletes', () => {
   // Moderation lead's ruling: a retraction exists so the derived copies stop being served. The edge
   // serves the image host's urls and the deleted blobs themselves until purged, as the takedown path
   // purges its own.
+  // A 503 partial failure that deleted BLOB; the retry that follows names nothing.
+  const partialAnswer = () =>
+    fetchFake.mockImplementationOnce(async (input: string, init?: { method?: string }) => {
+      calls.push({ method: init?.method ?? 'GET', path: input.replace(CACHER, '') });
+      return new Response(
+        JSON.stringify({
+          retracted: [{ variant: '450', url: BLOB }],
+          publicBlobRetraction: { ...FULL_RETRACTION.publicBlobRetraction, failed: 1 },
+        }),
+        { status: 503 }
+      );
+    });
+
+  it('purges the blobs a partial-failure answer deleted', async () => {
+    partialAnswer();
+    await hardDelete(1);
+    await retractHardDeletes();
+    expect(purged.flat()).toContain(BLOB);
+  });
+
   it('purges the image host urls and the deleted blobs at the edge after a retraction', async () => {
     retractAnswer();
     await hardDelete(1);
@@ -3900,12 +3958,82 @@ describe('hard deletes', () => {
     expect(callsFor(u(4))).toEqual(['retract']);
   });
 
-  it('keeps backing off a url that has failed for weeks', async () => {
+  // Every retraction path is bounded by attempts, as the persist retry is. A url out of attempts stays
+  // owed for a human, logged and counted, never marked retracted.
+  it('backs off a day at most, then gives up for a human after the last attempt', async () => {
     await hardDelete(1);
-    await sql`UPDATE "ImageCdnHardDelete" SET attempts = 40`;
+    await sql`UPDATE "ImageCdnHardDelete" SET attempts = ${PERSIST_RETRY_MAX_ATTEMPTS - 2}`;
     scripted = [500, 500, 500];
     await expect(retractHardDeletes()).resolves.toMatchObject({ failed: 1 });
-    expect(await owed(u(1))).toMatchObject({ owed: true, attempts: 41, backedOff: true });
+    expect(await owed(u(1))).toMatchObject({
+      owed: true,
+      attempts: PERSIST_RETRY_MAX_ATTEMPTS - 1,
+      dueInDays: 1,
+    });
+    expect(errorLogs('cdn-access-retraction-gave-up')).toEqual([]);
+
+    await sql`UPDATE "ImageCdnHardDelete" SET "nextAttemptAt" = now()`;
+    scripted = [500, 500, 500];
+    await retractHardDeletes();
+    expect(errorLogs('cdn-access-retraction-gave-up')).toEqual([
+      expect.objectContaining({ path: 'hard-delete', imageKey: u(1) }),
+    ]);
+
+    await sql`UPDATE "ImageCdnHardDelete" SET "nextAttemptAt" = now()`;
+    calls.length = 0;
+    await expect(retractHardDeletes()).resolves.toMatchObject({ looked: 0 });
+    expect(calls).toEqual([]);
+    expect(await owed(u(1))).toMatchObject({ owed: true, attempts: PERSIST_RETRY_MAX_ATTEMPTS });
+  });
+
+  it('gives up once when a fresh delete shares a url already out of attempts', async () => {
+    await hardDelete(1);
+    await hardDelete(2, { url: u(1) });
+    await sql`UPDATE "ImageCdnHardDelete"
+              SET attempts = CASE WHEN "imageId" = 1 THEN ${PERSIST_RETRY_MAX_ATTEMPTS}::int
+                                  ELSE ${PERSIST_RETRY_MAX_ATTEMPTS - 1}::int END`;
+    scripted = [500, 500, 500];
+    await retractHardDeletes();
+    const rows = await sql`SELECT "imageId", attempts FROM "ImageCdnHardDelete" ORDER BY "imageId"`;
+    expect(rows.rows).toEqual([
+      { imageId: 1, attempts: PERSIST_RETRY_MAX_ATTEMPTS },
+      { imageId: 2, attempts: PERSIST_RETRY_MAX_ATTEMPTS },
+    ]);
+    expect(errorLogs('cdn-access-retraction-gave-up')).toHaveLength(1);
+  });
+
+  it.each(SHORTFALLS)('leaves a hard delete owed and retries it after %s', async (_, body) => {
+    retractBody = body;
+    await hardDelete(1);
+    await expect(retractHardDeletes()).resolves.toMatchObject({ failed: 1 });
+    expect(await owed(u(1))).toMatchObject({ owed: true, attempts: 1, backedOff: true });
+    expect(errorLogs('cdn-access-hard-delete-retract-shortfall')).toEqual([
+      expect.objectContaining({ imageKey: u(1), attempts: 1 }),
+    ]);
+
+    retractBody = FULL_RETRACTION;
+    await sql`UPDATE "ImageCdnHardDelete" SET "nextAttemptAt" = now()`;
+    await retractHardDeletes();
+    expect(callsFor(u(1))).toEqual(['retract', 'retract']);
+    expect(await owed(u(1))).toMatchObject({ owed: false });
+  });
+
+  it('still purges the blobs a short retraction did delete', async () => {
+    retractBody = { ...shortOf({ failed: 1 }), retracted: [{ variant: '450', url: BLOB }] };
+    await hardDelete(1);
+    await retractHardDeletes();
+    expect(purged.flat()).toContain(BLOB);
+    expect(await owed(u(1))).toMatchObject({ owed: true });
+  });
+
+  // 🔴 `unverified` counts successes the image server cannot confirm existed. Whoever retries on it
+  // resends every retraction.
+  it('marks a hard delete retracted when the only thing short is unverified deletes', async () => {
+    retractBody = shortOf({ unverified: 2 });
+    await hardDelete(1);
+    await retractHardDeletes();
+    expect(await owed(u(1))).toMatchObject({ owed: false });
+    expect(errorLogs('cdn-access-hard-delete-retract-shortfall')).toEqual([]);
   });
 
   it('logs what the image server says it deleted', async () => {
@@ -3915,7 +4043,12 @@ describe('hard deletes', () => {
         JSON.stringify({
           retracted: [{ variant: 'tagged' }, { variant: 'tagged' }, { variant: '450' }],
           notCovered: ['a', 'b'],
-          publicBlobRetraction: { candidates: 4, retracted: 3, unverified: 1 },
+          publicBlobRetraction: {
+            ...FULL_RETRACTION.publicBlobRetraction,
+            candidates: 4,
+            retracted: 3,
+            unverified: 1,
+          },
         }),
         { status: 200 }
       );
@@ -3930,6 +4063,9 @@ describe('hard deletes', () => {
           candidates: 4,
           retracted: 3,
           unverified: 1,
+          failed: 0,
+          notRetracted: 0,
+          lookupErrors: 0,
           tagged: 2,
           notCovered: 2,
         },
@@ -3995,6 +4131,157 @@ describe('hard deletes', () => {
   });
 });
 
+// A takedown retraction that may have left copies behind keeps its deny, is logged, and is sent again
+// by the persist retry, bounded by its attempts.
+describe('takedown retraction shortfall', () => {
+  const retryRow = (data: Record<string, unknown>) =>
+    sql`INSERT INTO "JobQueue" ("entityId", "entityType", type, data)
+        VALUES (1, 'Image', 'ImageCdnPersistRetry', ${JSON.stringify(data)}::jsonb)`;
+  const retried = async () => {
+    const before = calls.length;
+    await retryTakedownPersists();
+    return calls.slice(before).map(kind);
+  };
+
+  it.each(SHORTFALLS)('keeps the deny and sends the retraction again after %s', async (_, body) => {
+    await image(1);
+    await moderatorBlock(1);
+    retractBody = body;
+    await syncCdnAccess();
+    expect(await stateOf(u(1))).toBe('Retracted');
+    expect(errorLogs('cdn-access-takedown-retract-shortfall')).toEqual([
+      expect.objectContaining({ imageKey: u(1) }),
+    ]);
+    expect(await retryRows()).toEqual([
+      {
+        entityId: 1,
+        data: { url: u(1), retract: true, purgeEdge: true, resendRetraction: true },
+      },
+    ]);
+
+    retractBody = FULL_RETRACTION;
+    combinedOk.add(u(1));
+    expect(await retried()).toEqual(['retract']);
+    expect(await retryRows()).toEqual([]);
+  });
+
+  // 🔴 `unverified` is a success. Whoever retries on it resends every takedown retraction.
+  it('queues nothing when the only thing short is unverified deletes', async () => {
+    await image(1);
+    await moderatorBlock(1);
+    retractBody = shortOf({ unverified: 2 });
+    await syncCdnAccess();
+    expect(await retryRows()).toEqual([]);
+    expect(errorLogs('cdn-access-takedown-retract-shortfall')).toEqual([]);
+  });
+
+  it('backs off a resend that falls short again, and gives up for a human after the last', async () => {
+    await image(1);
+    await moderatorBlock(1);
+    await syncCdnAccess();
+    combinedOk.add(u(1));
+    retractBody = shortOf({ failed: 1, retracted: 1 });
+    await retryRow({ url: u(1), retract: true, purgeEdge: false, resendRetraction: true });
+    expect(await retryTakedownPersists()).toMatchObject({ failed: 1 });
+    expect((await retryRows())[0].data).toMatchObject({ attempts: 1 });
+    expect(errorLogs('takedown-persist-retry-failed')).toHaveLength(1);
+
+    await sql`UPDATE "JobQueue" SET data = (data - 'nextAttemptAt')
+                || jsonb_build_object('attempts', ${PERSIST_RETRY_MAX_ATTEMPTS - 1}::int)
+              WHERE type = 'ImageCdnPersistRetry'`;
+    expect(await retryTakedownPersists()).toMatchObject({ gaveUp: 1 });
+    expect(errorLogs('cdn-access-retraction-shortfall-gave-up')).toEqual([
+      expect.objectContaining({ path: 'takedown', imageKey: u(1) }),
+    ]);
+    expect((await retryRows())[0].data).toMatchObject({ gaveUpAt: expect.any(String) });
+  });
+
+  it("gives up on a hard-deleted takedown's retraction under its own path", async () => {
+    combinedOk.add(GONE);
+    await sql`INSERT INTO "JobQueue" ("entityId", "entityType", type, data)
+              VALUES (7, 'Image', 'ImageCdnPersistRetry',
+                      ${JSON.stringify({
+                        url: GONE,
+                        retract: true,
+                        purgeEdge: false,
+                        attempts: PERSIST_RETRY_MAX_ATTEMPTS - 1,
+                      })}::jsonb)`;
+    retractBody = shortOf({ notRetracted: 1, retracted: 1 });
+    expect(await retryTakedownPersists()).toMatchObject({ gaveUp: 1 });
+    expect(errorLogs('cdn-access-retraction-shortfall-gave-up')).toEqual([
+      expect.objectContaining({ path: 'deleted-takedown', imageKey: GONE }),
+    ]);
+  });
+
+  it("gives up on a hard-deleted takedown's retraction that keeps failing outright", async () => {
+    combinedOk.add(GONE);
+    await sql`INSERT INTO "JobQueue" ("entityId", "entityType", type, data)
+              VALUES (7, 'Image', 'ImageCdnPersistRetry',
+                      ${JSON.stringify({
+                        url: GONE,
+                        retract: true,
+                        purgeEdge: false,
+                        attempts: PERSIST_RETRY_MAX_ATTEMPTS - 1,
+                      })}::jsonb)`;
+    respond = (c) => (kind(c) === 'retract' ? 500 : undefined);
+    expect(await retryTakedownPersists()).toMatchObject({ gaveUp: 1 });
+    expect(errorLogs('cdn-access-retraction-gave-up')).toEqual([
+      expect.objectContaining({ path: 'deleted-takedown', imageKey: GONE }),
+    ]);
+  });
+
+  // 🔴 The resend marker widens the retry's guard only for its own rows. A retraction row without
+  // it, on a url an image still uses, sends no retraction: that image was kept by its delete.
+  it('a retry row without the resend marker keeps the gone-only guard', async () => {
+    await image(1);
+    await moderatorBlock(1);
+    await syncCdnAccess();
+    await retryRow({ url: u(1), retract: true, purgeEdge: false });
+    expect(await retried()).toEqual(['deny']);
+
+    combinedOk.add(u(1));
+    await retryRow({ url: u(1), retract: true, purgeEdge: false, resendRetraction: true });
+    expect(await retried()).toEqual(['retract']);
+  });
+
+  // 🔴 A hold that came after the short retraction caps the resend at deny, as it caps the sync.
+  it('a held owner stops a resend', async () => {
+    await image(1);
+    await moderatorBlock(1);
+    await syncCdnAccess();
+    await unsentReport(OWNER);
+    await retryRow({ url: u(1), retract: true, purgeEdge: false, resendRetraction: true });
+    expect(await retried()).toEqual(['deny']);
+  });
+
+  it('a busy CDN purge does not hide a resend that fell short again', async () => {
+    await image(1);
+    await moderatorBlock(1);
+    await syncCdnAccess();
+    combinedOk.add(u(1));
+    retractBody = shortOf({ lookupErrors: 1 });
+    const { CloudflarePurgeBusyError } = await import('~/server/cloudflare/client');
+    purgeUrlsOrThrow.mockImplementationOnce(async () => {
+      throw new CloudflarePurgeBusyError([Object.assign(new Error('429'), { statusCode: 429 })]);
+    });
+    await retryRow({ url: u(1), retract: true, purgeEdge: true, resendRetraction: true });
+    await retryTakedownPersists();
+    const [row] = await retryRows();
+    expect(row.data).toMatchObject({ retract: true, attempts: 1 });
+    expect(row.data.purgeOnly).toBeUndefined();
+    expect(errorLogs('takedown-persist-retry-failed')).toHaveLength(1);
+  });
+
+  it('sends no resend for a url lifted since', async () => {
+    await image(1);
+    await moderatorBlock(1);
+    await syncCdnAccess();
+    await sql`DELETE FROM "ImageCdnAccess" WHERE url = ${u(1)}`;
+    await retryRow({ url: u(1), retract: true, purgeEdge: false, resendRetraction: true });
+    expect(await retried()).toEqual([]);
+    expect(await retryRows()).toEqual([]);
+  });
+});
 // Every path that sends a retraction purges the blobs it deleted; the edge caches them past their own
 // headers.
 describe('takedown retractions purge the blobs they deleted', () => {
@@ -4005,11 +4292,46 @@ describe('takedown retractions purge the blobs they deleted', () => {
       return new Response(
         JSON.stringify({
           retracted: [{ variant: '450', url: BLOB }],
-          publicBlobRetraction: { candidates: 1, retracted: 1, unverified: 0 },
+          publicBlobRetraction: {
+            ...FULL_RETRACTION.publicBlobRetraction,
+            candidates: 1,
+            retracted: 1,
+          },
         }),
         { status: 200 }
       );
     });
+
+  // A 503 partial failure that deleted BLOB; the retry that follows names nothing.
+  const partialAnswer = () =>
+    fetchFake.mockImplementationOnce(async (input: string, init?: { method?: string }) => {
+      calls.push({ method: init?.method ?? 'GET', path: input.replace(CACHER, '') });
+      return new Response(
+        JSON.stringify({
+          retracted: [{ variant: '450', url: BLOB }],
+          publicBlobRetraction: { ...FULL_RETRACTION.publicBlobRetraction, failed: 1 },
+        }),
+        { status: 503 }
+      );
+    });
+
+  it('the sync purges the blobs a partial-failure answer deleted', async () => {
+    partialAnswer();
+    await image(1);
+    await moderatorBlock(1);
+    await syncCdnAccess();
+    expect(purged.flat()).toContain(BLOB);
+  });
+
+  it("a hard-deleted takedown's retry purges the blobs a partial-failure answer deleted", async () => {
+    combinedOk.add(GONE);
+    await sql`INSERT INTO "JobQueue" ("entityId", "entityType", type, data)
+              VALUES (7, 'Image', 'ImageCdnPersistRetry',
+                      ${JSON.stringify({ url: GONE, retract: true, purgeEdge: false })}::jsonb)`;
+    partialAnswer();
+    await retryTakedownPersists();
+    expect(purged.flat()).toContain(BLOB);
+  });
 
   it("the sync purges a moderator takedown's deleted blobs", async () => {
     retractAnswer();
