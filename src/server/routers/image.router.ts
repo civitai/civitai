@@ -536,7 +536,7 @@ export const imageRouter = router({
   // counts free requests only. The paid cap is counted by the service, under the owner's lock.
   requestPaidMinorReview: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
-    // Spends the owner's Buzz, like an appeal: a session or a full-access key, never a scoped one.
+    // Spends the owner's Buzz, like an appeal: gated as the owner's own view (`ownerViewOnly`).
     .use(ownerViewOnly)
     .input(requestPaidMinorReviewSchema)
     .mutation(({ input, ctx }) => {

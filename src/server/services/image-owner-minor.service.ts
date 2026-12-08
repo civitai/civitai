@@ -66,8 +66,8 @@ const reviewableSql = Prisma.sql`
 const requestableSql = (userId: number) => Prisma.sql`
   ${reviewableSql} AND ${ownerQueueBudgetLeftSql(userId)}`;
 
-/** The owner's paid review requests in the last day are under the paid cap. Read under the
- *  owner's lock. */
+/** The owner's paid review requests in the last day are under the paid cap. Authoritative only in
+ *  the write (`writeOwnerMinor`, under the owner's lock); the precheck and state reads are advisory. */
 const paidBudgetLeftSql = (userId: number, paidLimit: number) => Prisma.sql`(
     SELECT count(*) FROM "ModActivity" q
     WHERE q."userId" = ${userId} AND q.details->>'by' = ${OWNER_ACTOR}
@@ -304,8 +304,11 @@ export async function getOwnerMinorReviewState({
 export const MINOR_REVIEW_FEE_REFUNDED_ACTIVITY = 'minorReviewFeeRefunded';
 /** A paid request with no moderator ruling this long after it is refunded; it stays queued. */
 export const MINOR_REVIEW_UNRULED_REFUND_DAYS = 14;
-/** How far back the sweep reads release rulings: a run missed for less than this is caught up. */
-const RELEASE_LOOKBACK = '2 days';
+/** How far back the 10-minute sweep reads: a run missed for less than this is caught up. */
+const SWEEP_LOOKBACK_DAYS = 2;
+/** How far back the daily catch-up reads, for refunds that failed or were missed past the sweep's
+ *  window. Longer than that, a fee stays charged; the error log is the trace. */
+export const MINOR_REVIEW_REFUND_CATCH_UP_DAYS = 30;
 
 type DueRefund = {
   requestId: number;
@@ -325,10 +328,10 @@ type DueRefund = {
  * - unruled: no moderator ruling of any kind on the image `MINOR_REVIEW_UNRULED_REFUND_DAYS` after
  *   the request, with the image still there and not blocked. A deleted or blocked image is not
  *   refunded: the flag was not overturned.
- * Releases are read from the last `RELEASE_LOOKBACK` (`createdAt` index), then joined back to the
- * request on the image (entity index); unruled requests from a two-day band at the cutoff.
+ * Releases are read from the last `lookbackDays` (`createdAt` index), then joined back to the
+ * request on the image (entity index); unruled requests from a `lookbackDays` band at the cutoff.
  */
-async function getDueMinorReviewRefunds(): Promise<DueRefund[]> {
+async function getDueMinorReviewRefunds(lookbackDays: number): Promise<DueRefund[]> {
   const notRefunded = (r: string) =>
     Prisma.raw(`NOT EXISTS (
     SELECT 1 FROM "ModActivity" m
@@ -345,7 +348,7 @@ async function getDueMinorReviewRefunds(): Promise<DueRefund[]> {
     FROM "ModActivity" ruled
     JOIN "ModActivity" r ON r."entityType" = 'image' AND r."entityId" = ruled."entityId"
       AND r."createdAt" < ruled."createdAt"
-    WHERE ruled."createdAt" > now() - ${Prisma.raw(`interval '${RELEASE_LOOKBACK}'`)}
+    WHERE ruled."createdAt" > now() - ${Prisma.raw(`interval '${lookbackDays} days'`)}
       AND ruled."entityType" = 'image' AND ${Prisma.raw(minorReleasedSql('ruled'))}
       AND ruled."userId" IS DISTINCT FROM r."userId"
       AND ${paidRequest('r')} AND ${notRefunded('r')}
@@ -366,7 +369,7 @@ async function getDueMinorReviewRefunds(): Promise<DueRefund[]> {
       `interval '${MINOR_REVIEW_UNRULED_REFUND_DAYS} days'`
     )}
       AND r."createdAt" > now() - ${Prisma.raw(
-        `interval '${MINOR_REVIEW_UNRULED_REFUND_DAYS + 2} days'`
+        `interval '${MINOR_REVIEW_UNRULED_REFUND_DAYS + lookbackDays} days'`
       )}
       AND ${paidRequest('r')} AND ${notRefunded('r')}
       AND NOT ${hasBlockMarkerSql('i')}
@@ -382,10 +385,14 @@ async function getDueMinorReviewRefunds(): Promise<DueRefund[]> {
  * Refunds every paid review request owed its fee (`getDueMinorReviewRefunds`), each once: the
  * refund runs under the fee key's lock only when the ledger shows none yet (`refundAppealFeeOnce`),
  * then a marker row stops the sweep returning it. A crash between the two is caught by the ledger
- * check on the next run. A failed refund is logged and retried next run.
+ * check on the next run. A failed refund is logged and retried while it is inside a run's lookback:
+ * the 10-minute sweep's two days, then the daily catch-up's `MINOR_REVIEW_REFUND_CATCH_UP_DAYS`.
  */
-export async function refundDueMinorReviewFees(ledger: MinorReviewFeeLedger = appealFeeLedger) {
-  const due = await getDueMinorReviewRefunds();
+export async function refundDueMinorReviewFees(
+  ledger: MinorReviewFeeLedger = appealFeeLedger,
+  { lookbackDays = SWEEP_LOOKBACK_DAYS }: { lookbackDays?: number } = {}
+) {
+  const due = await getDueMinorReviewRefunds(lookbackDays);
   let refunded = 0;
   let failed = 0;
   for (const item of due) {

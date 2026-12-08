@@ -339,6 +339,24 @@ describe('the fee refund sweep', () => {
     });
   });
 
+  it('a release past the sweep window is refunded by the daily catch-up', async () => {
+    await paidRequest(6);
+    await ruling('clearMinor', { daysAgo: 5 });
+    expect((await refundDueMinorReviewFees(fakeLedger)).due).toBe(0);
+    expect(await refundDueMinorReviewFees(fakeLedger, { lookbackDays: 30 })).toEqual({
+      due: 1,
+      refunded: 1,
+      failed: 0,
+    });
+    expect(ledger.refunded).toEqual([prefix()]);
+  });
+
+  it('an unruled request past the sweep band is refunded by the daily catch-up', async () => {
+    await paidRequest(20);
+    expect((await refundDueMinorReviewFees(fakeLedger)).due).toBe(0);
+    expect((await refundDueMinorReviewFees(fakeLedger, { lookbackDays: 30 })).due).toBe(1);
+  });
+
   it('does not refund a kept ruling (a decline)', async () => {
     await paidRequest(1);
     await ruling('minorQueueAccept', { daysAgo: 0.5, details: `'{"minor":true}'` });
