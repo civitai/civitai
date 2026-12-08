@@ -6227,7 +6227,7 @@
                                       "id": "q1aA6A",
                                       "layoutPosition": "absolute",
                                       "x": 146,
-                                      "y": 116,
+                                      "y": 92,
                                       "name": "Cover emoji",
                                       "width": 240,
                                       "height": 240,
@@ -6270,7 +6270,7 @@
                                         ]
                                       },
                                       "layout": "vertical",
-                                      "gap": 10,
+                                      "gap": 8,
                                       "padding": [
                                         96,
                                         24,
@@ -6279,85 +6279,92 @@
                                       ],
                                       "children": [
                                         {
-                                          "type": "text",
-                                          "id": "j728q",
-                                          "name": "Tile title",
-                                          "fill": "#FFFFFF",
-                                          "textGrowth": "fixed-width",
-                                          "width": "fill_container",
-                                          "content": "Midnight Arcade",
-                                          "lineHeight": 1.1,
-                                          "fontFamily": "$font-display",
-                                          "fontSize": 36,
-                                          "fontWeight": "800"
-                                        },
-                                        {
                                           "type": "frame",
-                                          "id": "WNhmE",
-                                          "name": "Tile creator",
-                                          "gap": 6,
+                                          "id": "zzHrs",
+                                          "name": "Tile play",
+                                          "width": 48,
+                                          "height": 48,
+                                          "fill": "#FFFFFF",
+                                          "cornerRadius": 24,
+                                          "justifyContent": "center",
                                           "alignItems": "center",
                                           "children": [
                                             {
                                               "type": "icon",
-                                              "id": "a5pX1M",
-                                              "name": "Creator icon",
-                                              "width": 14,
-                                              "height": 14,
-                                              "icon": "user-round",
+                                              "id": "tJAbu",
+                                              "name": "play",
+                                              "width": 20,
+                                              "height": 20,
+                                              "icon": "play",
                                               "library": "lucide",
-                                              "fill": "#FFFFFFD9"
-                                            },
-                                            {
-                                              "type": "text",
-                                              "id": "itUUd",
-                                              "name": "Tile creator name",
-                                              "fill": "#FFFFFFD9",
-                                              "content": "neonwave",
-                                              "fontFamily": "$font-body",
-                                              "fontSize": 14,
-                                              "fontWeight": "600"
+                                              "fill": "#1A1B1E"
                                             }
                                           ]
                                         },
                                         {
-                                          "type": "text",
-                                          "id": "WppTX",
-                                          "name": "Tile hook",
-                                          "fill": "#FFFFFFD9",
-                                          "textGrowth": "fixed-width",
+                                          "type": "frame",
+                                          "id": "imlff",
+                                          "name": "Tile text",
                                           "width": "fill_container",
-                                          "content": "A neon-lit run through an empty arcade at 2 a.m.",
-                                          "lineHeight": 1.45,
-                                          "fontFamily": "$font-body",
-                                          "fontSize": 16,
-                                          "fontWeight": "normal"
-                                        }
-                                      ]
-                                    },
-                                    {
-                                      "type": "frame",
-                                      "id": "UA07S",
-                                      "layoutPosition": "absolute",
-                                      "x": 234,
-                                      "y": 234,
-                                      "name": "Tile play",
-                                      "width": 64,
-                                      "height": 64,
-                                      "fill": "#FFFFFF",
-                                      "cornerRadius": 32,
-                                      "justifyContent": "center",
-                                      "alignItems": "center",
-                                      "children": [
-                                        {
-                                          "type": "icon",
-                                          "id": "cgTpO",
-                                          "name": "play",
-                                          "width": 26,
-                                          "height": 26,
-                                          "icon": "play",
-                                          "library": "lucide",
-                                          "fill": "#1A1B1E"
+                                          "layout": "vertical",
+                                          "gap": 10,
+                                          "children": [
+                                            {
+                                              "type": "text",
+                                              "id": "j728q",
+                                              "name": "Tile title",
+                                              "fill": "#FFFFFF",
+                                              "textGrowth": "fixed-width",
+                                              "width": "fill_container",
+                                              "content": "Midnight Arcade",
+                                              "lineHeight": 1.1,
+                                              "fontFamily": "$font-display",
+                                              "fontSize": 36,
+                                              "fontWeight": "800"
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "WNhmE",
+                                              "name": "Tile creator",
+                                              "gap": 6,
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "icon",
+                                                  "id": "a5pX1M",
+                                                  "name": "Creator icon",
+                                                  "width": 14,
+                                                  "height": 14,
+                                                  "icon": "user-round",
+                                                  "library": "lucide",
+                                                  "fill": "#FFFFFFD9"
+                                                },
+                                                {
+                                                  "type": "text",
+                                                  "id": "itUUd",
+                                                  "name": "Tile creator name",
+                                                  "fill": "#FFFFFFD9",
+                                                  "content": "neonwave",
+                                                  "fontFamily": "$font-body",
+                                                  "fontSize": 14,
+                                                  "fontWeight": "600"
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "type": "text",
+                                              "id": "WppTX",
+                                              "name": "Tile hook",
+                                              "fill": "#FFFFFFD9",
+                                              "textGrowth": "fixed-width",
+                                              "width": "fill_container",
+                                              "content": "A neon-lit run through an empty arcade at 2 a.m.",
+                                              "lineHeight": 1.45,
+                                              "fontFamily": "$font-body",
+                                              "fontSize": 16,
+                                              "fontWeight": "normal"
+                                            }
+                                          ]
                                         }
                                       ]
                                     }
@@ -6371,152 +6378,159 @@
                                   "children": [
                                     {
                                       "type": "frame",
-                                      "id": "a7Tg6",
-                                      "name": "Featured tile Rain on Shibuya",
-                                      "clip": true,
-                                      "width": 256,
-                                      "height": 532,
-                                      "fill": {
-                                        "type": "gradient",
-                                        "gradientType": "linear",
-                                        "enabled": true,
-                                        "rotation": 135,
-                                        "size": {
-                                          "height": 1
-                                        },
-                                        "colors": [
-                                          {
-                                            "color": "#364fc7",
-                                            "position": 0
-                                          },
-                                          {
-                                            "color": "#f59f00",
-                                            "position": 1
-                                          }
-                                        ]
-                                      },
-                                      "cornerRadius": 16,
-                                      "layout": "vertical",
-                                      "children": [
-                                        {
-                                          "type": "frame",
-                                          "id": "eJz3I",
-                                          "layoutPosition": "absolute",
-                                          "x": 72,
-                                          "y": 190,
-                                          "name": "Cover emoji",
-                                          "width": 112,
-                                          "height": 112,
-                                          "fill": {
-                                            "type": "image",
-                                            "enabled": true,
-                                            "url": "images/emoji/emoji_u1f327.png",
-                                            "mode": "contain"
-                                          }
-                                        },
-                                        {
-                                          "type": "frame",
-                                          "id": "k54Uu",
-                                          "name": "Tile spacer",
-                                          "width": "fill_container",
-                                          "height": "fill_container"
-                                        },
-                                        {
-                                          "type": "frame",
-                                          "id": "Z13nBW",
-                                          "name": "Tile footer",
-                                          "width": "fill_container",
-                                          "fill": {
-                                            "type": "gradient",
-                                            "gradientType": "linear",
-                                            "enabled": true,
-                                            "rotation": 180,
-                                            "size": {
-                                              "height": 1
-                                            },
-                                            "colors": [
-                                              {
-                                                "color": "#00000000",
-                                                "position": 0
-                                              },
-                                              {
-                                                "color": "#000000E6",
-                                                "position": 1
-                                              }
-                                            ]
-                                          },
-                                          "layout": "vertical",
-                                          "gap": 4,
-                                          "padding": [
-                                            40,
-                                            14,
-                                            14,
-                                            14
-                                          ],
-                                          "children": [
-                                            {
-                                              "type": "text",
-                                              "id": "JTq96",
-                                              "name": "Tile title",
-                                              "fill": "#FFFFFF",
-                                              "textGrowth": "fixed-width",
-                                              "width": "fill_container",
-                                              "content": "Rain on Shibuya",
-                                              "lineHeight": 1.2,
-                                              "fontFamily": "$font-display",
-                                              "fontSize": 17,
-                                              "fontWeight": "700"
-                                            },
-                                            {
-                                              "type": "text",
-                                              "id": "n8uuDk",
-                                              "name": "Tile hook",
-                                              "fill": "#FFFFFFBF",
-                                              "textGrowth": "fixed-width",
-                                              "width": "fill_container",
-                                              "content": "Lo-fi keys for a rainy night in Tokyo",
-                                              "lineHeight": 1.35,
-                                              "fontFamily": "$font-body",
-                                              "fontSize": 13,
-                                              "fontWeight": "normal"
-                                            }
-                                          ]
-                                        },
-                                        {
-                                          "type": "frame",
-                                          "id": "v7iNtn",
-                                          "layoutPosition": "absolute",
-                                          "x": 100,
-                                          "y": 238,
-                                          "name": "Tile play",
-                                          "width": 56,
-                                          "height": 56,
-                                          "fill": "#FFFFFF",
-                                          "cornerRadius": 28,
-                                          "justifyContent": "center",
-                                          "alignItems": "center",
-                                          "children": [
-                                            {
-                                              "type": "icon",
-                                              "id": "Xuf3D",
-                                              "name": "play",
-                                              "width": 22,
-                                              "height": 22,
-                                              "icon": "play",
-                                              "library": "lucide",
-                                              "fill": "#1A1B1E"
-                                            }
-                                          ]
-                                        }
-                                      ]
-                                    },
-                                    {
-                                      "type": "frame",
                                       "id": "qclFk",
                                       "name": "Featured small column",
                                       "layout": "vertical",
                                       "gap": 20,
                                       "children": [
+                                        {
+                                          "type": "frame",
+                                          "id": "a7Tg6",
+                                          "name": "Featured tile Rain on Shibuya",
+                                          "clip": true,
+                                          "width": 256,
+                                          "height": 256,
+                                          "fill": {
+                                            "type": "gradient",
+                                            "gradientType": "linear",
+                                            "enabled": true,
+                                            "rotation": 135,
+                                            "size": {
+                                              "height": 1
+                                            },
+                                            "colors": [
+                                              {
+                                                "color": "#364fc7",
+                                                "position": 0
+                                              },
+                                              {
+                                                "color": "#f59f00",
+                                                "position": 1
+                                              }
+                                            ]
+                                          },
+                                          "cornerRadius": 16,
+                                          "layout": "vertical",
+                                          "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "eJz3I",
+                                              "layoutPosition": "absolute",
+                                              "x": 72,
+                                              "y": 36,
+                                              "name": "Cover emoji",
+                                              "width": 112,
+                                              "height": 112,
+                                              "fill": {
+                                                "type": "image",
+                                                "enabled": true,
+                                                "url": "images/emoji/emoji_u1f327.png",
+                                                "mode": "contain"
+                                              }
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "k54Uu",
+                                              "name": "Tile spacer",
+                                              "width": "fill_container",
+                                              "height": "fill_container"
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "Z13nBW",
+                                              "name": "Tile footer",
+                                              "width": "fill_container",
+                                              "fill": {
+                                                "type": "gradient",
+                                                "gradientType": "linear",
+                                                "enabled": true,
+                                                "rotation": 180,
+                                                "size": {
+                                                  "height": 1
+                                                },
+                                                "colors": [
+                                                  {
+                                                    "color": "#00000000",
+                                                    "position": 0
+                                                  },
+                                                  {
+                                                    "color": "#000000E6",
+                                                    "position": 1
+                                                  }
+                                                ]
+                                              },
+                                              "layout": "vertical",
+                                              "gap": 8,
+                                              "padding": [
+                                                40,
+                                                14,
+                                                14,
+                                                14
+                                              ],
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "CaFr5",
+                                                  "name": "Tile play",
+                                                  "width": 40,
+                                                  "height": 40,
+                                                  "fill": "#FFFFFF",
+                                                  "cornerRadius": 20,
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "J1sHhr",
+                                                      "name": "play",
+                                                      "width": 17,
+                                                      "height": 17,
+                                                      "icon": "play",
+                                                      "library": "lucide",
+                                                      "fill": "#1A1B1E"
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "IGGnH",
+                                                  "name": "Tile text",
+                                                  "width": "fill_container",
+                                                  "layout": "vertical",
+                                                  "gap": 4,
+                                                  "children": [
+                                                    {
+                                                      "type": "text",
+                                                      "id": "JTq96",
+                                                      "name": "Tile title",
+                                                      "fill": "#FFFFFF",
+                                                      "textGrowth": "fixed-width",
+                                                      "width": "fill_container",
+                                                      "content": "Rain on Shibuya",
+                                                      "lineHeight": 1.2,
+                                                      "fontFamily": "$font-display",
+                                                      "fontSize": 17,
+                                                      "fontWeight": "700"
+                                                    },
+                                                    {
+                                                      "type": "text",
+                                                      "id": "n8uuDk",
+                                                      "name": "Tile hook",
+                                                      "fill": "#FFFFFFBF",
+                                                      "textGrowth": "fixed-width",
+                                                      "width": "fill_container",
+                                                      "content": "Lo-fi keys for a rainy night in Tokyo",
+                                                      "lineHeight": 1.35,
+                                                      "fontFamily": "$font-body",
+                                                      "fontSize": 13,
+                                                      "fontWeight": "normal"
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        },
                                         {
                                           "type": "frame",
                                           "id": "yekNX",
@@ -6551,7 +6565,7 @@
                                               "id": "Yz2RG",
                                               "layoutPosition": "absolute",
                                               "x": 72,
-                                              "y": 52,
+                                              "y": 36,
                                               "name": "Cover emoji",
                                               "width": 112,
                                               "height": 112,
@@ -6594,7 +6608,7 @@
                                                 ]
                                               },
                                               "layout": "vertical",
-                                              "gap": 4,
+                                              "gap": 8,
                                               "padding": [
                                                 40,
                                                 14,
@@ -6603,61 +6617,77 @@
                                               ],
                                               "children": [
                                                 {
-                                                  "type": "text",
-                                                  "id": "yGBZR",
-                                                  "name": "Tile title",
+                                                  "type": "frame",
+                                                  "id": "Aipde",
+                                                  "name": "Tile play",
+                                                  "width": 40,
+                                                  "height": 40,
                                                   "fill": "#FFFFFF",
-                                                  "textGrowth": "fixed-width",
-                                                  "width": "fill_container",
-                                                  "content": "Low Tide",
-                                                  "lineHeight": 1.2,
-                                                  "fontFamily": "$font-display",
-                                                  "fontSize": 17,
-                                                  "fontWeight": "700"
+                                                  "cornerRadius": 20,
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "sbtsU",
+                                                      "name": "play",
+                                                      "width": 17,
+                                                      "height": 17,
+                                                      "icon": "play",
+                                                      "library": "lucide",
+                                                      "fill": "#1A1B1E"
+                                                    }
+                                                  ]
                                                 },
                                                 {
-                                                  "type": "text",
-                                                  "id": "b6t4qH",
-                                                  "name": "Tile hook",
-                                                  "fill": "#FFFFFFBF",
-                                                  "textGrowth": "fixed-width",
+                                                  "type": "frame",
+                                                  "id": "HQRaa",
+                                                  "name": "Tile text",
                                                   "width": "fill_container",
-                                                  "content": "Slow ambient waves, pulling out",
-                                                  "lineHeight": 1.35,
-                                                  "fontFamily": "$font-body",
-                                                  "fontSize": 13,
-                                                  "fontWeight": "normal"
-                                                }
-                                              ]
-                                            },
-                                            {
-                                              "type": "frame",
-                                              "id": "G8XQcg",
-                                              "layoutPosition": "absolute",
-                                              "x": 100,
-                                              "y": 100,
-                                              "name": "Tile play",
-                                              "width": 56,
-                                              "height": 56,
-                                              "fill": "#FFFFFF",
-                                              "cornerRadius": 28,
-                                              "justifyContent": "center",
-                                              "alignItems": "center",
-                                              "children": [
-                                                {
-                                                  "type": "icon",
-                                                  "id": "N7ZVPy",
-                                                  "name": "play",
-                                                  "width": 22,
-                                                  "height": 22,
-                                                  "icon": "play",
-                                                  "library": "lucide",
-                                                  "fill": "#1A1B1E"
+                                                  "layout": "vertical",
+                                                  "gap": 4,
+                                                  "children": [
+                                                    {
+                                                      "type": "text",
+                                                      "id": "yGBZR",
+                                                      "name": "Tile title",
+                                                      "fill": "#FFFFFF",
+                                                      "textGrowth": "fixed-width",
+                                                      "width": "fill_container",
+                                                      "content": "Low Tide",
+                                                      "lineHeight": 1.2,
+                                                      "fontFamily": "$font-display",
+                                                      "fontSize": 17,
+                                                      "fontWeight": "700"
+                                                    },
+                                                    {
+                                                      "type": "text",
+                                                      "id": "b6t4qH",
+                                                      "name": "Tile hook",
+                                                      "fill": "#FFFFFFBF",
+                                                      "textGrowth": "fixed-width",
+                                                      "width": "fill_container",
+                                                      "content": "Slow ambient waves, pulling out",
+                                                      "lineHeight": 1.35,
+                                                      "fontFamily": "$font-body",
+                                                      "fontSize": 13,
+                                                      "fontWeight": "normal"
+                                                    }
+                                                  ]
                                                 }
                                               ]
                                             }
                                           ]
-                                        },
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "jpFxe",
+                                      "name": "Featured small column 2",
+                                      "layout": "vertical",
+                                      "gap": 20,
+                                      "children": [
                                         {
                                           "type": "frame",
                                           "id": "D377C",
@@ -6692,7 +6722,7 @@
                                               "id": "FKqC2",
                                               "layoutPosition": "absolute",
                                               "x": 72,
-                                              "y": 52,
+                                              "y": 36,
                                               "name": "Cover emoji",
                                               "width": 112,
                                               "height": 112,
@@ -6735,7 +6765,7 @@
                                                 ]
                                               },
                                               "layout": "vertical",
-                                              "gap": 4,
+                                              "gap": 8,
                                               "padding": [
                                                 40,
                                                 14,
@@ -6744,56 +6774,63 @@
                                               ],
                                               "children": [
                                                 {
-                                                  "type": "text",
-                                                  "id": "jwsE1",
-                                                  "name": "Tile title",
+                                                  "type": "frame",
+                                                  "id": "JQ7zq",
+                                                  "name": "Tile play",
+                                                  "width": 40,
+                                                  "height": 40,
                                                   "fill": "#FFFFFF",
-                                                  "textGrowth": "fixed-width",
-                                                  "width": "fill_container",
-                                                  "content": "Palm Static",
-                                                  "lineHeight": 1.2,
-                                                  "fontFamily": "$font-display",
-                                                  "fontSize": 17,
-                                                  "fontWeight": "700"
+                                                  "cornerRadius": 20,
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "HdqAM",
+                                                      "name": "play",
+                                                      "width": 17,
+                                                      "height": 17,
+                                                      "icon": "play",
+                                                      "library": "lucide",
+                                                      "fill": "#1A1B1E"
+                                                    }
+                                                  ]
                                                 },
                                                 {
-                                                  "type": "text",
-                                                  "id": "vfE2T",
-                                                  "name": "Tile hook",
-                                                  "fill": "#FFFFFFBF",
-                                                  "textGrowth": "fixed-width",
+                                                  "type": "frame",
+                                                  "id": "OmN3f",
+                                                  "name": "Tile text",
                                                   "width": "fill_container",
-                                                  "content": "Sunset synth-pop with tape crackle",
-                                                  "lineHeight": 1.35,
-                                                  "fontFamily": "$font-body",
-                                                  "fontSize": 13,
-                                                  "fontWeight": "normal"
-                                                }
-                                              ]
-                                            },
-                                            {
-                                              "type": "frame",
-                                              "id": "brequ",
-                                              "layoutPosition": "absolute",
-                                              "x": 100,
-                                              "y": 100,
-                                              "name": "Tile play",
-                                              "width": 56,
-                                              "height": 56,
-                                              "fill": "#FFFFFF",
-                                              "cornerRadius": 28,
-                                              "justifyContent": "center",
-                                              "alignItems": "center",
-                                              "children": [
-                                                {
-                                                  "type": "icon",
-                                                  "id": "v4bXId",
-                                                  "name": "play",
-                                                  "width": 22,
-                                                  "height": 22,
-                                                  "icon": "play",
-                                                  "library": "lucide",
-                                                  "fill": "#1A1B1E"
+                                                  "layout": "vertical",
+                                                  "gap": 4,
+                                                  "children": [
+                                                    {
+                                                      "type": "text",
+                                                      "id": "jwsE1",
+                                                      "name": "Tile title",
+                                                      "fill": "#FFFFFF",
+                                                      "textGrowth": "fixed-width",
+                                                      "width": "fill_container",
+                                                      "content": "Palm Static",
+                                                      "lineHeight": 1.2,
+                                                      "fontFamily": "$font-display",
+                                                      "fontSize": 17,
+                                                      "fontWeight": "700"
+                                                    },
+                                                    {
+                                                      "type": "text",
+                                                      "id": "vfE2T",
+                                                      "name": "Tile hook",
+                                                      "fill": "#FFFFFFBF",
+                                                      "textGrowth": "fixed-width",
+                                                      "width": "fill_container",
+                                                      "content": "Sunset synth-pop with tape crackle",
+                                                      "lineHeight": 1.35,
+                                                      "fontFamily": "$font-body",
+                                                      "fontSize": 13,
+                                                      "fontWeight": "normal"
+                                                    }
+                                                  ]
                                                 }
                                               ]
                                             }
@@ -78226,7 +78263,7 @@
                                   "id": "viqAQ",
                                   "layoutPosition": "absolute",
                                   "x": 79,
-                                  "y": 79,
+                                  "y": 50,
                                   "name": "Featured cover emoji",
                                   "width": 200,
                                   "height": 200,
@@ -78277,6 +78314,29 @@
                                     16
                                   ],
                                   "children": [
+                                    {
+                                      "type": "frame",
+                                      "id": "ew2Bd",
+                                      "name": "Tile play",
+                                      "width": 48,
+                                      "height": 48,
+                                      "fill": "#FFFFFF",
+                                      "cornerRadius": 24,
+                                      "justifyContent": "center",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "icon",
+                                          "id": "vubjU",
+                                          "name": "play",
+                                          "width": 20,
+                                          "height": 20,
+                                          "icon": "play",
+                                          "library": "lucide",
+                                          "fill": "#1A1B1E"
+                                        }
+                                      ]
+                                    },
                                     {
                                       "type": "text",
                                       "id": "P76wT",
@@ -78331,32 +78391,6 @@
                                           "fontWeight": "600"
                                         }
                                       ]
-                                    }
-                                  ]
-                                },
-                                {
-                                  "type": "frame",
-                                  "id": "nqwiP",
-                                  "layoutPosition": "absolute",
-                                  "x": 151,
-                                  "y": 151,
-                                  "name": "Featured play",
-                                  "width": 56,
-                                  "height": 56,
-                                  "fill": "#FFFFFF",
-                                  "cornerRadius": 28,
-                                  "justifyContent": "center",
-                                  "alignItems": "center",
-                                  "children": [
-                                    {
-                                      "type": "icon",
-                                      "id": "vRqJd",
-                                      "name": "play",
-                                      "width": 22,
-                                      "height": 22,
-                                      "icon": "play",
-                                      "library": "lucide",
-                                      "fill": "#1A1B1E"
                                     }
                                   ]
                                 }
@@ -84913,7 +84947,7 @@
                                       "id": "GdSjT",
                                       "layoutPosition": "absolute",
                                       "x": 146,
-                                      "y": 116,
+                                      "y": 92,
                                       "name": "Cover emoji",
                                       "width": 240,
                                       "height": 240,
@@ -84956,7 +84990,7 @@
                                         ]
                                       },
                                       "layout": "vertical",
-                                      "gap": 10,
+                                      "gap": 8,
                                       "padding": [
                                         96,
                                         24,
@@ -84965,85 +84999,92 @@
                                       ],
                                       "children": [
                                         {
-                                          "type": "text",
-                                          "id": "NxaFU",
-                                          "name": "Tile title",
-                                          "fill": "#FFFFFF",
-                                          "textGrowth": "fixed-width",
-                                          "width": "fill_container",
-                                          "content": "Midnight Arcade",
-                                          "lineHeight": 1.1,
-                                          "fontFamily": "$font-display",
-                                          "fontSize": 36,
-                                          "fontWeight": "800"
-                                        },
-                                        {
                                           "type": "frame",
-                                          "id": "k1Pr4",
-                                          "name": "Tile creator",
-                                          "gap": 6,
+                                          "id": "Z3vYmC",
+                                          "name": "Tile play",
+                                          "width": 48,
+                                          "height": 48,
+                                          "fill": "#FFFFFF",
+                                          "cornerRadius": 24,
+                                          "justifyContent": "center",
                                           "alignItems": "center",
                                           "children": [
                                             {
                                               "type": "icon",
-                                              "id": "fzkrz",
-                                              "name": "Creator icon",
-                                              "width": 14,
-                                              "height": 14,
-                                              "icon": "user-round",
+                                              "id": "TODIX",
+                                              "name": "play",
+                                              "width": 20,
+                                              "height": 20,
+                                              "icon": "play",
                                               "library": "lucide",
-                                              "fill": "#FFFFFFD9"
-                                            },
-                                            {
-                                              "type": "text",
-                                              "id": "mbwGX",
-                                              "name": "Tile creator name",
-                                              "fill": "#FFFFFFD9",
-                                              "content": "neonwave",
-                                              "fontFamily": "$font-body",
-                                              "fontSize": 14,
-                                              "fontWeight": "600"
+                                              "fill": "#1A1B1E"
                                             }
                                           ]
                                         },
                                         {
-                                          "type": "text",
-                                          "id": "NzTb5",
-                                          "name": "Tile hook",
-                                          "fill": "#FFFFFFD9",
-                                          "textGrowth": "fixed-width",
+                                          "type": "frame",
+                                          "id": "unu9r",
+                                          "name": "Tile text",
                                           "width": "fill_container",
-                                          "content": "A neon-lit run through an empty arcade at 2 a.m.",
-                                          "lineHeight": 1.45,
-                                          "fontFamily": "$font-body",
-                                          "fontSize": 16,
-                                          "fontWeight": "normal"
-                                        }
-                                      ]
-                                    },
-                                    {
-                                      "type": "frame",
-                                      "id": "mc3IX",
-                                      "layoutPosition": "absolute",
-                                      "x": 234,
-                                      "y": 234,
-                                      "name": "Tile play",
-                                      "width": 64,
-                                      "height": 64,
-                                      "fill": "#FFFFFF",
-                                      "cornerRadius": 32,
-                                      "justifyContent": "center",
-                                      "alignItems": "center",
-                                      "children": [
-                                        {
-                                          "type": "icon",
-                                          "id": "U8EZPs",
-                                          "name": "play",
-                                          "width": 26,
-                                          "height": 26,
-                                          "icon": "play",
-                                          "library": "lucide",
-                                          "fill": "#1A1B1E"
+                                          "layout": "vertical",
+                                          "gap": 10,
+                                          "children": [
+                                            {
+                                              "type": "text",
+                                              "id": "NxaFU",
+                                              "name": "Tile title",
+                                              "fill": "#FFFFFF",
+                                              "textGrowth": "fixed-width",
+                                              "width": "fill_container",
+                                              "content": "Midnight Arcade",
+                                              "lineHeight": 1.1,
+                                              "fontFamily": "$font-display",
+                                              "fontSize": 36,
+                                              "fontWeight": "800"
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "k1Pr4",
+                                              "name": "Tile creator",
+                                              "gap": 6,
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "icon",
+                                                  "id": "fzkrz",
+                                                  "name": "Creator icon",
+                                                  "width": 14,
+                                                  "height": 14,
+                                                  "icon": "user-round",
+                                                  "library": "lucide",
+                                                  "fill": "#FFFFFFD9"
+                                                },
+                                                {
+                                                  "type": "text",
+                                                  "id": "mbwGX",
+                                                  "name": "Tile creator name",
+                                                  "fill": "#FFFFFFD9",
+                                                  "content": "neonwave",
+                                                  "fontFamily": "$font-body",
+                                                  "fontSize": 14,
+                                                  "fontWeight": "600"
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "type": "text",
+                                              "id": "NzTb5",
+                                              "name": "Tile hook",
+                                              "fill": "#FFFFFFD9",
+                                              "textGrowth": "fixed-width",
+                                              "width": "fill_container",
+                                              "content": "A neon-lit run through an empty arcade at 2 a.m.",
+                                              "lineHeight": 1.45,
+                                              "fontFamily": "$font-body",
+                                              "fontSize": 16,
+                                              "fontWeight": "normal"
+                                            }
+                                          ]
                                         }
                                       ]
                                     }
@@ -85057,152 +85098,159 @@
                                   "children": [
                                     {
                                       "type": "frame",
-                                      "id": "x4eW0E",
-                                      "name": "Featured tile Rain on Shibuya",
-                                      "clip": true,
-                                      "width": 256,
-                                      "height": 532,
-                                      "fill": {
-                                        "type": "gradient",
-                                        "gradientType": "linear",
-                                        "enabled": true,
-                                        "rotation": 135,
-                                        "size": {
-                                          "height": 1
-                                        },
-                                        "colors": [
-                                          {
-                                            "color": "#364fc7",
-                                            "position": 0
-                                          },
-                                          {
-                                            "color": "#f59f00",
-                                            "position": 1
-                                          }
-                                        ]
-                                      },
-                                      "cornerRadius": 16,
-                                      "layout": "vertical",
-                                      "children": [
-                                        {
-                                          "type": "frame",
-                                          "id": "y2yW5g",
-                                          "layoutPosition": "absolute",
-                                          "x": 72,
-                                          "y": 190,
-                                          "name": "Cover emoji",
-                                          "width": 112,
-                                          "height": 112,
-                                          "fill": {
-                                            "type": "image",
-                                            "enabled": true,
-                                            "url": "images/emoji/emoji_u1f327.png",
-                                            "mode": "contain"
-                                          }
-                                        },
-                                        {
-                                          "type": "frame",
-                                          "id": "x80Aa3",
-                                          "name": "Tile spacer",
-                                          "width": "fill_container",
-                                          "height": "fill_container"
-                                        },
-                                        {
-                                          "type": "frame",
-                                          "id": "NaEfA",
-                                          "name": "Tile footer",
-                                          "width": "fill_container",
-                                          "fill": {
-                                            "type": "gradient",
-                                            "gradientType": "linear",
-                                            "enabled": true,
-                                            "rotation": 180,
-                                            "size": {
-                                              "height": 1
-                                            },
-                                            "colors": [
-                                              {
-                                                "color": "#00000000",
-                                                "position": 0
-                                              },
-                                              {
-                                                "color": "#000000E6",
-                                                "position": 1
-                                              }
-                                            ]
-                                          },
-                                          "layout": "vertical",
-                                          "gap": 4,
-                                          "padding": [
-                                            40,
-                                            14,
-                                            14,
-                                            14
-                                          ],
-                                          "children": [
-                                            {
-                                              "type": "text",
-                                              "id": "kww0M",
-                                              "name": "Tile title",
-                                              "fill": "#FFFFFF",
-                                              "textGrowth": "fixed-width",
-                                              "width": "fill_container",
-                                              "content": "Rain on Shibuya",
-                                              "lineHeight": 1.2,
-                                              "fontFamily": "$font-display",
-                                              "fontSize": 17,
-                                              "fontWeight": "700"
-                                            },
-                                            {
-                                              "type": "text",
-                                              "id": "gDH0M",
-                                              "name": "Tile hook",
-                                              "fill": "#FFFFFFBF",
-                                              "textGrowth": "fixed-width",
-                                              "width": "fill_container",
-                                              "content": "Lo-fi keys for a rainy night in Tokyo",
-                                              "lineHeight": 1.35,
-                                              "fontFamily": "$font-body",
-                                              "fontSize": 13,
-                                              "fontWeight": "normal"
-                                            }
-                                          ]
-                                        },
-                                        {
-                                          "type": "frame",
-                                          "id": "LgQft",
-                                          "layoutPosition": "absolute",
-                                          "x": 100,
-                                          "y": 238,
-                                          "name": "Tile play",
-                                          "width": 56,
-                                          "height": 56,
-                                          "fill": "#FFFFFF",
-                                          "cornerRadius": 28,
-                                          "justifyContent": "center",
-                                          "alignItems": "center",
-                                          "children": [
-                                            {
-                                              "type": "icon",
-                                              "id": "DWhpq",
-                                              "name": "play",
-                                              "width": 22,
-                                              "height": 22,
-                                              "icon": "play",
-                                              "library": "lucide",
-                                              "fill": "#1A1B1E"
-                                            }
-                                          ]
-                                        }
-                                      ]
-                                    },
-                                    {
-                                      "type": "frame",
                                       "id": "N8rC6",
                                       "name": "Featured small column",
                                       "layout": "vertical",
                                       "gap": 20,
                                       "children": [
+                                        {
+                                          "type": "frame",
+                                          "id": "x4eW0E",
+                                          "name": "Featured tile Rain on Shibuya",
+                                          "clip": true,
+                                          "width": 256,
+                                          "height": 256,
+                                          "fill": {
+                                            "type": "gradient",
+                                            "gradientType": "linear",
+                                            "enabled": true,
+                                            "rotation": 135,
+                                            "size": {
+                                              "height": 1
+                                            },
+                                            "colors": [
+                                              {
+                                                "color": "#364fc7",
+                                                "position": 0
+                                              },
+                                              {
+                                                "color": "#f59f00",
+                                                "position": 1
+                                              }
+                                            ]
+                                          },
+                                          "cornerRadius": 16,
+                                          "layout": "vertical",
+                                          "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "y2yW5g",
+                                              "layoutPosition": "absolute",
+                                              "x": 72,
+                                              "y": 36,
+                                              "name": "Cover emoji",
+                                              "width": 112,
+                                              "height": 112,
+                                              "fill": {
+                                                "type": "image",
+                                                "enabled": true,
+                                                "url": "images/emoji/emoji_u1f327.png",
+                                                "mode": "contain"
+                                              }
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "x80Aa3",
+                                              "name": "Tile spacer",
+                                              "width": "fill_container",
+                                              "height": "fill_container"
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "NaEfA",
+                                              "name": "Tile footer",
+                                              "width": "fill_container",
+                                              "fill": {
+                                                "type": "gradient",
+                                                "gradientType": "linear",
+                                                "enabled": true,
+                                                "rotation": 180,
+                                                "size": {
+                                                  "height": 1
+                                                },
+                                                "colors": [
+                                                  {
+                                                    "color": "#00000000",
+                                                    "position": 0
+                                                  },
+                                                  {
+                                                    "color": "#000000E6",
+                                                    "position": 1
+                                                  }
+                                                ]
+                                              },
+                                              "layout": "vertical",
+                                              "gap": 8,
+                                              "padding": [
+                                                40,
+                                                14,
+                                                14,
+                                                14
+                                              ],
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "cG9CP",
+                                                  "name": "Tile play",
+                                                  "width": 40,
+                                                  "height": 40,
+                                                  "fill": "#FFFFFF",
+                                                  "cornerRadius": 20,
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "blMHJ",
+                                                      "name": "play",
+                                                      "width": 17,
+                                                      "height": 17,
+                                                      "icon": "play",
+                                                      "library": "lucide",
+                                                      "fill": "#1A1B1E"
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "bCixp",
+                                                  "name": "Tile text",
+                                                  "width": "fill_container",
+                                                  "layout": "vertical",
+                                                  "gap": 4,
+                                                  "children": [
+                                                    {
+                                                      "type": "text",
+                                                      "id": "kww0M",
+                                                      "name": "Tile title",
+                                                      "fill": "#FFFFFF",
+                                                      "textGrowth": "fixed-width",
+                                                      "width": "fill_container",
+                                                      "content": "Rain on Shibuya",
+                                                      "lineHeight": 1.2,
+                                                      "fontFamily": "$font-display",
+                                                      "fontSize": 17,
+                                                      "fontWeight": "700"
+                                                    },
+                                                    {
+                                                      "type": "text",
+                                                      "id": "gDH0M",
+                                                      "name": "Tile hook",
+                                                      "fill": "#FFFFFFBF",
+                                                      "textGrowth": "fixed-width",
+                                                      "width": "fill_container",
+                                                      "content": "Lo-fi keys for a rainy night in Tokyo",
+                                                      "lineHeight": 1.35,
+                                                      "fontFamily": "$font-body",
+                                                      "fontSize": 13,
+                                                      "fontWeight": "normal"
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        },
                                         {
                                           "type": "frame",
                                           "id": "i37kJ",
@@ -85237,7 +85285,7 @@
                                               "id": "ntPYo",
                                               "layoutPosition": "absolute",
                                               "x": 72,
-                                              "y": 52,
+                                              "y": 36,
                                               "name": "Cover emoji",
                                               "width": 112,
                                               "height": 112,
@@ -85280,7 +85328,7 @@
                                                 ]
                                               },
                                               "layout": "vertical",
-                                              "gap": 4,
+                                              "gap": 8,
                                               "padding": [
                                                 40,
                                                 14,
@@ -85289,61 +85337,77 @@
                                               ],
                                               "children": [
                                                 {
-                                                  "type": "text",
-                                                  "id": "Y46zYj",
-                                                  "name": "Tile title",
+                                                  "type": "frame",
+                                                  "id": "DRzMh",
+                                                  "name": "Tile play",
+                                                  "width": 40,
+                                                  "height": 40,
                                                   "fill": "#FFFFFF",
-                                                  "textGrowth": "fixed-width",
-                                                  "width": "fill_container",
-                                                  "content": "Low Tide",
-                                                  "lineHeight": 1.2,
-                                                  "fontFamily": "$font-display",
-                                                  "fontSize": 17,
-                                                  "fontWeight": "700"
+                                                  "cornerRadius": 20,
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "vezdt",
+                                                      "name": "play",
+                                                      "width": 17,
+                                                      "height": 17,
+                                                      "icon": "play",
+                                                      "library": "lucide",
+                                                      "fill": "#1A1B1E"
+                                                    }
+                                                  ]
                                                 },
                                                 {
-                                                  "type": "text",
-                                                  "id": "f1UkJn",
-                                                  "name": "Tile hook",
-                                                  "fill": "#FFFFFFBF",
-                                                  "textGrowth": "fixed-width",
+                                                  "type": "frame",
+                                                  "id": "pGhNH",
+                                                  "name": "Tile text",
                                                   "width": "fill_container",
-                                                  "content": "Slow ambient waves, pulling out",
-                                                  "lineHeight": 1.35,
-                                                  "fontFamily": "$font-body",
-                                                  "fontSize": 13,
-                                                  "fontWeight": "normal"
-                                                }
-                                              ]
-                                            },
-                                            {
-                                              "type": "frame",
-                                              "id": "uNMnP",
-                                              "layoutPosition": "absolute",
-                                              "x": 100,
-                                              "y": 100,
-                                              "name": "Tile play",
-                                              "width": 56,
-                                              "height": 56,
-                                              "fill": "#FFFFFF",
-                                              "cornerRadius": 28,
-                                              "justifyContent": "center",
-                                              "alignItems": "center",
-                                              "children": [
-                                                {
-                                                  "type": "icon",
-                                                  "id": "ryOAr",
-                                                  "name": "play",
-                                                  "width": 22,
-                                                  "height": 22,
-                                                  "icon": "play",
-                                                  "library": "lucide",
-                                                  "fill": "#1A1B1E"
+                                                  "layout": "vertical",
+                                                  "gap": 4,
+                                                  "children": [
+                                                    {
+                                                      "type": "text",
+                                                      "id": "Y46zYj",
+                                                      "name": "Tile title",
+                                                      "fill": "#FFFFFF",
+                                                      "textGrowth": "fixed-width",
+                                                      "width": "fill_container",
+                                                      "content": "Low Tide",
+                                                      "lineHeight": 1.2,
+                                                      "fontFamily": "$font-display",
+                                                      "fontSize": 17,
+                                                      "fontWeight": "700"
+                                                    },
+                                                    {
+                                                      "type": "text",
+                                                      "id": "f1UkJn",
+                                                      "name": "Tile hook",
+                                                      "fill": "#FFFFFFBF",
+                                                      "textGrowth": "fixed-width",
+                                                      "width": "fill_container",
+                                                      "content": "Slow ambient waves, pulling out",
+                                                      "lineHeight": 1.35,
+                                                      "fontFamily": "$font-body",
+                                                      "fontSize": 13,
+                                                      "fontWeight": "normal"
+                                                    }
+                                                  ]
                                                 }
                                               ]
                                             }
                                           ]
-                                        },
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "s4pV9w",
+                                      "name": "Featured small column 2",
+                                      "layout": "vertical",
+                                      "gap": 20,
+                                      "children": [
                                         {
                                           "type": "frame",
                                           "id": "T7qjqi",
@@ -85378,7 +85442,7 @@
                                               "id": "yeORI",
                                               "layoutPosition": "absolute",
                                               "x": 72,
-                                              "y": 52,
+                                              "y": 36,
                                               "name": "Cover emoji",
                                               "width": 112,
                                               "height": 112,
@@ -85421,7 +85485,7 @@
                                                 ]
                                               },
                                               "layout": "vertical",
-                                              "gap": 4,
+                                              "gap": 8,
                                               "padding": [
                                                 40,
                                                 14,
@@ -85430,56 +85494,63 @@
                                               ],
                                               "children": [
                                                 {
-                                                  "type": "text",
-                                                  "id": "BJpUc",
-                                                  "name": "Tile title",
+                                                  "type": "frame",
+                                                  "id": "r8TG5",
+                                                  "name": "Tile play",
+                                                  "width": 40,
+                                                  "height": 40,
                                                   "fill": "#FFFFFF",
-                                                  "textGrowth": "fixed-width",
-                                                  "width": "fill_container",
-                                                  "content": "Palm Static",
-                                                  "lineHeight": 1.2,
-                                                  "fontFamily": "$font-display",
-                                                  "fontSize": 17,
-                                                  "fontWeight": "700"
+                                                  "cornerRadius": 20,
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "ywGx2",
+                                                      "name": "play",
+                                                      "width": 17,
+                                                      "height": 17,
+                                                      "icon": "play",
+                                                      "library": "lucide",
+                                                      "fill": "#1A1B1E"
+                                                    }
+                                                  ]
                                                 },
                                                 {
-                                                  "type": "text",
-                                                  "id": "ve1nl",
-                                                  "name": "Tile hook",
-                                                  "fill": "#FFFFFFBF",
-                                                  "textGrowth": "fixed-width",
+                                                  "type": "frame",
+                                                  "id": "PhwlW",
+                                                  "name": "Tile text",
                                                   "width": "fill_container",
-                                                  "content": "Sunset synth-pop with tape crackle",
-                                                  "lineHeight": 1.35,
-                                                  "fontFamily": "$font-body",
-                                                  "fontSize": 13,
-                                                  "fontWeight": "normal"
-                                                }
-                                              ]
-                                            },
-                                            {
-                                              "type": "frame",
-                                              "id": "SbXyA",
-                                              "layoutPosition": "absolute",
-                                              "x": 100,
-                                              "y": 100,
-                                              "name": "Tile play",
-                                              "width": 56,
-                                              "height": 56,
-                                              "fill": "#FFFFFF",
-                                              "cornerRadius": 28,
-                                              "justifyContent": "center",
-                                              "alignItems": "center",
-                                              "children": [
-                                                {
-                                                  "type": "icon",
-                                                  "id": "o3HTGL",
-                                                  "name": "play",
-                                                  "width": 22,
-                                                  "height": 22,
-                                                  "icon": "play",
-                                                  "library": "lucide",
-                                                  "fill": "#1A1B1E"
+                                                  "layout": "vertical",
+                                                  "gap": 4,
+                                                  "children": [
+                                                    {
+                                                      "type": "text",
+                                                      "id": "BJpUc",
+                                                      "name": "Tile title",
+                                                      "fill": "#FFFFFF",
+                                                      "textGrowth": "fixed-width",
+                                                      "width": "fill_container",
+                                                      "content": "Palm Static",
+                                                      "lineHeight": 1.2,
+                                                      "fontFamily": "$font-display",
+                                                      "fontSize": 17,
+                                                      "fontWeight": "700"
+                                                    },
+                                                    {
+                                                      "type": "text",
+                                                      "id": "ve1nl",
+                                                      "name": "Tile hook",
+                                                      "fill": "#FFFFFFBF",
+                                                      "textGrowth": "fixed-width",
+                                                      "width": "fill_container",
+                                                      "content": "Sunset synth-pop with tape crackle",
+                                                      "lineHeight": 1.35,
+                                                      "fontFamily": "$font-body",
+                                                      "fontSize": 13,
+                                                      "fontWeight": "normal"
+                                                    }
+                                                  ]
                                                 }
                                               ]
                                             }
@@ -91265,7 +91336,7 @@
                           "fill": "$text-primary",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "Featured (/music landing, 2026-12-08) uses the /models hero layout: big tile + smaller tiles on desktop (first small tile spans both rows when the count is odd), square hero + thumbnail strip below md. Auto-advances every 6 s on phone, pauses for good on the first interaction. Hidden when empty. Above Recently played (02, 09, 10).",
+                          "content": "Featured (/music landing, 2026-12-08) uses the /models hero layout: big tile + smaller tiles on desktop (small tiles always square; an odd count leaves the last column's lower cell empty), square hero + thumbnail strip below md. Play control always visible above the title (white disc, dark play icon; 48px on the big tile and phone hero, 40px on small tiles). Auto-advances every 6 s on phone, pauses for good on the first interaction. Hidden when empty. Above Recently played (02, 09, 10).",
                           "lineHeight": 1.45,
                           "fontFamily": "$font-body",
                           "fontSize": 14,
