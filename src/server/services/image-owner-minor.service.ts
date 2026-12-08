@@ -15,7 +15,7 @@ import {
   APPEAL_FEE,
   chargeAndRecordAppealFee,
   refundAppealFeeOnce,
-} from '~/server/services/appeal-fee.service';
+} from '~/server/services/report.service';
 import { afterImagesFlagWritten } from '~/server/services/image.service';
 import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
@@ -197,23 +197,36 @@ async function getPaidReviewLimit() {
 export const minorReviewFeePrefix = (userId: number, imageId: number, idempotencyKey: string) =>
   `appeal-k-${userId}-minor-review-${imageId}-${idempotencyKey}`;
 
+/** The Buzz side of a paid request: the appeal fee's keyed charge and its one-time refund. */
+export type MinorReviewFeeLedger = {
+  chargeAndRecord: typeof chargeAndRecordAppealFee;
+  refundOnce: typeof refundAppealFeeOnce;
+};
+const appealFeeLedger: MinorReviewFeeLedger = {
+  chargeAndRecord: chargeAndRecordAppealFee,
+  refundOnce: refundAppealFeeOnce,
+};
+
 /**
  * Sends the caller's own minor-flagged image for review past the free daily budget, at the appeal
  * fee. Charge first, then record under the fee key's lock (`chargeAndRecordAppealFee`): a charge
  * that throws records nothing; a record refused after the charge (the image stopped being
  * requestable, the paid cap filled) refunds it; a retry with the same key reuses the one charge.
  */
-export async function requestPaidImageMinorReview({
-  imageId,
-  userId,
-  buzzType,
-  idempotencyKey,
-}: {
-  imageId: number;
-  userId: number;
-  buzzType: BuzzSpendType;
-  idempotencyKey: string;
-}) {
+export async function requestPaidImageMinorReview(
+  {
+    imageId,
+    userId,
+    buzzType,
+    idempotencyKey,
+  }: {
+    imageId: number;
+    userId: number;
+    buzzType: BuzzSpendType;
+    idempotencyKey: string;
+  },
+  ledger: MinorReviewFeeLedger = appealFeeLedger
+) {
   const paidLimit = await getPaidReviewLimit();
   const prefix = minorReviewFeePrefix(userId, imageId, idempotencyKey);
   // Checked before charging, so a request that cannot be recorded is not charged and refunded.
@@ -228,7 +241,7 @@ export async function requestPaidImageMinorReview({
 
   const { ROUTINE_REFUSAL_REFUND_ATTEMPTS } = await import('~/server/services/buzz-charge-lock');
   const write = ownerMinorWrite('requestReview', userId, { paidLimit });
-  const row = await chargeAndRecordAppealFee({
+  const row = await ledger.chargeAndRecord({
     prefix,
     userId,
     buzzType,
@@ -310,12 +323,14 @@ type DueRefund = {
  * request on the image (entity index); unruled requests from a two-day band at the cutoff.
  */
 async function getDueMinorReviewRefunds(): Promise<DueRefund[]> {
-  const notRefunded = (r: string) => Prisma.raw(`NOT EXISTS (
+  const notRefunded = (r: string) =>
+    Prisma.raw(`NOT EXISTS (
     SELECT 1 FROM "ModActivity" m
     WHERE m."entityType" = 'image' AND m."entityId" = ${r}."entityId"
       AND m.activity = '${MINOR_REVIEW_FEE_REFUNDED_ACTIVITY}' AND m.details->>'fee' = ${r}.details->>'fee'
   )`);
-  const paidRequest = (r: string) => Prisma.raw(`${r}."entityType" = 'image'
+  const paidRequest = (r: string) =>
+    Prisma.raw(`${r}."entityType" = 'image'
     AND ${r}.activity = '${OWNER_MINOR_REVIEW_ACTIVITY}' AND ${r}.details->>'by' = '${OWNER_ACTOR}'
     AND ${r}.details ? 'fee'`);
   return dbWrite.$queryRaw<DueRefund[]>`
@@ -362,13 +377,13 @@ async function getDueMinorReviewRefunds(): Promise<DueRefund[]> {
  * then a marker row stops the sweep returning it. A crash between the two is caught by the ledger
  * check on the next run. A failed refund is logged and retried next run.
  */
-export async function refundDueMinorReviewFees() {
+export async function refundDueMinorReviewFees(ledger: MinorReviewFeeLedger = appealFeeLedger) {
   const due = await getDueMinorReviewRefunds();
   let refunded = 0;
   let failed = 0;
   for (const item of due) {
     try {
-      const result = await refundAppealFeeOnce({
+      const result = await ledger.refundOnce({
         prefix: item.fee,
         userId: item.userId,
         description: `Refund minor flag review fee for image ${item.imageId}`,
@@ -384,10 +399,9 @@ export async function refundDueMinorReviewFees() {
         type: 'info',
         name: 'minor-review-fee-refund',
         reason: item.reason,
-        requestId: item.requestId,
         imageId: item.imageId,
         userId: item.userId,
-        alreadyRefunded: !result.refunded,
+        payload: { requestId: item.requestId, alreadyRefunded: !result.refunded },
       });
     } catch (e) {
       failed++;
@@ -396,9 +410,9 @@ export async function refundDueMinorReviewFees() {
         name: 'minor-review-fee-refund',
         message: 'Failed to refund minor flag review fee',
         reason: item.reason,
-        requestId: item.requestId,
         imageId: item.imageId,
         userId: item.userId,
+        payload: { requestId: item.requestId },
         error: (e as Error).message,
       });
     }

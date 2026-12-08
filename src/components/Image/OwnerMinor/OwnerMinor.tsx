@@ -54,12 +54,11 @@ function useOwnerMinorActions(imageId: number) {
     paidRequest.mutateAsync({ id: imageId, idempotencyKey: paymentIntentKey(intent) });
 
   return {
-    sendPaidRequest,
     paidRequestPending: paidRequest.isPending,
     confirmPaidRequest: (price: number) =>
       openConfirm({
         title: 'Request a review of the minor flag',
-        message: `You have used today's free review requests. This one costs ${price} Buzz, refunded if a moderator clears the flag. The flag stays on until they decide, and the image is hidden from others while pending review.`,
+        message: `You have used today's free review requests. This request charges ${price} Buzz now. The Buzz is refunded only if a moderator approves the request and clears the flag, or if no moderator rules on it within 14 days while the image is still up. If a moderator keeps the flag, the Buzz is not refunded. The flag stays on until they decide, and the image is hidden from others while pending review.`,
         labels: { cancel: 'Cancel', confirm: `Request review (${price} Buzz)` },
         onConfirm: async () => await sendPaidRequest(),
       }),
@@ -110,25 +109,26 @@ export function OwnerMinorMenuItems({ imageId, minor }: { imageId: number; minor
 }
 
 function OwnerMinorReviewPanel({ imageId }: { imageId: number }) {
-  const { confirmRequest, sendPaidRequest, paidRequestPending } = useOwnerMinorActions(imageId);
+  const { confirmRequest, confirmPaidRequest, paidRequestPending } = useOwnerMinorActions(imageId);
   const [mainBuzzType] = useAvailableBuzz();
   const { data } = trpc.image.getOwnerMinorReviewState.useQuery({ id: imageId });
+  const price = data?.canRequest ? data.price : undefined;
   return (
     <div className="flex max-w-64 flex-col gap-2">
       <Text size="sm">This image is flagged as showing a minor.</Text>
-      {data?.canRequest && data.price ? (
+      {price ? (
         <>
           <Text size="xs" c="dimmed">
-            You have used today&apos;s free review requests. This one costs {data.price} Buzz,
-            refunded if a moderator clears the flag.
+            You have used today&apos;s free review requests. This one costs {price} Buzz, refunded
+            only if a moderator approves it.
           </Text>
           <BuzzTransactionButton
             size="xs"
-            buzzAmount={data.price}
+            buzzAmount={price}
             label="Request review"
             accountTypes={[mainBuzzType]}
             loading={paidRequestPending}
-            onPerformTransaction={() => void sendPaidRequest().catch(() => undefined)}
+            onPerformTransaction={() => confirmPaidRequest(price)}
             showPurchaseModal
           />
         </>

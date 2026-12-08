@@ -7,6 +7,7 @@ import { IMAGE_WRITE_TABLES_SQL } from '~/__tests__/pglite-image-writes';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import { getUsageLimitDef } from '~/shared/constants/usage-limits';
+import type { MinorReviewFeeLedger } from '~/server/services/image-owner-minor.service';
 
 // Policy: past the owner's free daily minor-review requests, a request costs the appeal fee, up to
 // a paid daily cap. The price shows only when the free budget is the one thing in the way. The fee
@@ -30,42 +31,34 @@ vi.mock('~/server/redis/caches', async (importOriginal) => {
   };
 });
 
-// The Buzz ledger, faked at the appeal fee's own seam: one charge per prefix, one refund per prefix.
-const ledger = vi.hoisted(() => ({
+// The Buzz ledger, faked at the appeal fee seam the service takes: one charge per prefix, one
+// refund per prefix.
+const ledger = {
   charged: [] as string[],
   refunded: [] as string[],
   chargeThrows: false,
   onCharge: null as null | (() => Promise<void>),
-}));
-vi.mock('~/server/services/appeal-fee.service', () => ({
-  APPEAL_FEE: 100,
-  chargeAndRecordAppealFee: async ({
-    prefix,
-    findRecorded,
-    record,
-  }: {
-    prefix: string;
-    findRecorded: (tx: unknown) => Promise<unknown>;
-    record: (tx: unknown) => Promise<unknown>;
-  }) => {
+};
+const fakeLedger: MinorReviewFeeLedger = {
+  chargeAndRecord: async ({ prefix, findRecorded, record }) => {
     if (ledger.chargeThrows) throw new Error('ledger down');
     if (!ledger.charged.includes(prefix)) ledger.charged.push(prefix);
     await ledger.onCharge?.();
-    const found = await findRecorded(dbMock.dbWrite);
+    const found = await findRecorded(dbMock.dbWrite as never);
     if (found) return found;
     try {
-      return await record(dbMock.dbWrite);
+      return await record(dbMock.dbWrite as never);
     } catch (e) {
       ledger.refunded.push(prefix);
       throw e;
     }
   },
-  refundAppealFeeOnce: async ({ prefix }: { prefix: string }) => {
+  refundOnce: async ({ prefix }) => {
     if (ledger.refunded.includes(prefix)) return { refunded: false };
     ledger.refunded.push(prefix);
     return { refunded: true };
   },
-}));
+};
 
 const IMAGE = 1;
 const OWNER = 99;
@@ -127,7 +120,10 @@ const ownerRows = (n: number, { paid = false, base = 1000 } = {}) =>
     : holder.db.exec(
         Array.from(
           { length: n },
-          (_, i) => `INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details,
+          (
+            _,
+            i
+          ) => `INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details,
             "createdAt") VALUES (${OWNER}, 'image', 'requestMinorReview', ${base + i},
             '{"by":"owner","queued":true${paid ? `,"fee":"appeal-k-other-${base + i}"` : ''}}',
             now() - interval '1 hour')`
@@ -138,12 +134,15 @@ const spendFree = () => ownerRows(FREE);
 const state = (paidEnabled = true) =>
   getOwnerMinorReviewState({ imageId: IMAGE, userId: OWNER, paidEnabled });
 const paid = (key = KEY) =>
-  requestPaidImageMinorReview({
-    imageId: IMAGE,
-    userId: OWNER,
-    buzzType: 'yellow',
-    idempotencyKey: key,
-  });
+  requestPaidImageMinorReview(
+    {
+      imageId: IMAGE,
+      userId: OWNER,
+      buzzType: 'yellow',
+      idempotencyKey: key,
+    },
+    fakeLedger
+  );
 const code = (p: Promise<unknown>) =>
   p.then(
     () => 'ok',
@@ -235,9 +234,7 @@ describe('a paid review request', () => {
     const prefix = minorReviewFeePrefix(OWNER, IMAGE, KEY);
     expect(ledger.charged).toEqual([prefix]);
     expect(await image()).toEqual({ needsReview: 'minor' });
-    expect(await requestRows()).toEqual([
-      { details: { by: 'owner', queued: true, fee: prefix } },
-    ]);
+    expect(await requestRows()).toEqual([{ details: { by: 'owner', queued: true, fee: prefix } }]);
   });
 
   it('a retry with the same key is answered by the first record: one charge, one row', async () => {
@@ -289,9 +286,14 @@ describe('the fee refund sweep', () => {
   /** A ModActivity row on the image, `daysAgo` days ago (fractional allowed). */
   const ruling = (
     activity: string,
-    { by = MOD, daysAgo = 0, details = 'NULL' }: { by?: number; daysAgo?: number; details?: string } = {}
+    {
+      by = MOD,
+      daysAgo = 0,
+      details = 'NULL',
+    }: { by?: number; daysAgo?: number; details?: string } = {}
   ) =>
-    holder.db.exec(`INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details,
+    holder.db
+      .exec(`INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details,
       "createdAt") VALUES (${by}, 'image', '${activity}', ${IMAGE}, ${details},
       now() - interval '${daysAgo} days')`);
 
@@ -300,71 +302,79 @@ describe('the fee refund sweep', () => {
     async (activity) => {
       await paidRequest(1);
       await ruling(activity, { daysAgo: 0.5 });
-      expect(await refundDueMinorReviewFees()).toEqual({ due: 1, refunded: 1, failed: 0 });
+      expect(await refundDueMinorReviewFees(fakeLedger)).toEqual({
+        due: 1,
+        refunded: 1,
+        failed: 0,
+      });
       expect(ledger.refunded).toEqual([prefix()]);
-      expect(await refundDueMinorReviewFees()).toEqual({ due: 0, refunded: 0, failed: 0 });
+      expect(await refundDueMinorReviewFees(fakeLedger)).toEqual({
+        due: 0,
+        refunded: 0,
+        failed: 0,
+      });
     }
   );
 
   it('does not refund a kept ruling (a decline)', async () => {
     await paidRequest(1);
     await ruling('minorQueueAccept', { daysAgo: 0.5, details: `'{"minor":true}'` });
-    expect((await refundDueMinorReviewFees()).due).toBe(0);
+    expect((await refundDueMinorReviewFees(fakeLedger)).due).toBe(0);
     expect(ledger.refunded).toEqual([]);
   });
 
   it('does not refund for a release dated before the request', async () => {
     await paidRequest(0.5);
     await ruling('clearMinor', { daysAgo: 1 });
-    expect((await refundDueMinorReviewFees()).due).toBe(0);
+    expect((await refundDueMinorReviewFees(fakeLedger)).due).toBe(0);
   });
 
   it('does not refund a declined request when a later release follows', async () => {
     await paidRequest(1.5);
     await ruling('minorQueueAccept', { daysAgo: 1, details: `'{"minor":true}'` });
     await ruling('clearMinor', { daysAgo: 0.5 });
-    expect((await refundDueMinorReviewFees()).due).toBe(0);
+    expect((await refundDueMinorReviewFees(fakeLedger)).due).toBe(0);
   });
 
   it("does not refund the owner's own unflag, nor a release from the owner's own account", async () => {
     await paidRequest(1);
     await ruling('minor:false', { by: OWNER, daysAgo: 0.5, details: `'{"by":"owner"}'` });
     await ruling('clearMinor', { by: OWNER, daysAgo: 0.4 });
-    expect((await refundDueMinorReviewFees()).due).toBe(0);
+    expect((await refundDueMinorReviewFees(fakeLedger)).due).toBe(0);
   });
 
   it('does not refund when the owner deletes the image', async () => {
     await paidRequest(15);
     await holder.db.exec(`DELETE FROM "Image" WHERE id = ${IMAGE}`);
-    expect((await refundDueMinorReviewFees()).due).toBe(0);
+    expect((await refundDueMinorReviewFees(fakeLedger)).due).toBe(0);
   });
 
   it('refunds once a paid request has gone 14 days with no ruling; it stays queued', async () => {
     await paidRequest(13);
-    expect((await refundDueMinorReviewFees()).due).toBe(0);
+    expect((await refundDueMinorReviewFees(fakeLedger)).due).toBe(0);
     await paidRequest(15);
-    expect(await refundDueMinorReviewFees()).toEqual({ due: 1, refunded: 1, failed: 0 });
+    expect(await refundDueMinorReviewFees(fakeLedger)).toEqual({ due: 1, refunded: 1, failed: 0 });
     expect(await image()).toEqual({ needsReview: 'minor' });
-    expect((await refundDueMinorReviewFees()).due).toBe(0);
+    expect((await refundDueMinorReviewFees(fakeLedger)).due).toBe(0);
   });
 
   it('does not refund an unruled request whose image was blocked', async () => {
     await paidRequest(15);
     await holder.db.exec(`UPDATE "Image" SET "blockedFor" = 'Moderated' WHERE id = ${IMAGE}`);
-    expect((await refundDueMinorReviewFees()).due).toBe(0);
+    expect((await refundDueMinorReviewFees(fakeLedger)).due).toBe(0);
   });
 
   it('does not refund an old request a moderator kept', async () => {
     await paidRequest(15);
     await ruling('minorQueueAccept', { daysAgo: 10, details: `'{"minor":true}'` });
-    expect((await refundDueMinorReviewFees()).due).toBe(0);
+    expect((await refundDueMinorReviewFees(fakeLedger)).due).toBe(0);
   });
 
   it('never refunds a free request, even when released', async () => {
     await requestImageMinorReview({ imageId: IMAGE, userId: OWNER });
     await holder.db.exec(`UPDATE "ModActivity" SET "createdAt" = now() - interval '1 day'`);
     await ruling('clearMinor', { daysAgo: 0.5 });
-    expect((await refundDueMinorReviewFees()).due).toBe(0);
+    expect((await refundDueMinorReviewFees(fakeLedger)).due).toBe(0);
   });
 
   it('a refund the ledger already holds is marked, not paid again', async () => {
@@ -372,8 +382,8 @@ describe('the fee refund sweep', () => {
     await ruling('clearMinor', { daysAgo: 0.5 });
     // A crash after the refund and before the marker: the ledger has it, the marker does not.
     ledger.refunded.push(prefix());
-    expect(await refundDueMinorReviewFees()).toEqual({ due: 1, refunded: 0, failed: 0 });
+    expect(await refundDueMinorReviewFees(fakeLedger)).toEqual({ due: 1, refunded: 0, failed: 0 });
     expect(ledger.refunded).toEqual([prefix()]);
-    expect((await refundDueMinorReviewFees()).due).toBe(0);
+    expect((await refundDueMinorReviewFees(fakeLedger)).due).toBe(0);
   });
 });
