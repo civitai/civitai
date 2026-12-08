@@ -1,0 +1,75 @@
+import { describe, expect, it } from 'vitest';
+import {
+  planRadioSong,
+  radioCreditHtml,
+  type RadioSong,
+} from '~/server/services/radio-import.service';
+
+const song = (overrides: Partial<RadioSong> = {}): RadioSong => ({
+  id: 'song-1',
+  title: 'Neon Sigh',
+  audioUrl: 'https://orchestration-new.civitai.com/v2/consumer/blobs/A.mp3',
+  coverUrl: null,
+  durationSeconds: 154,
+  bpm: 120,
+  key: 'A minor',
+  channel: { id: 'abyss-fm', displayName: 'ABYSS FM', createdBy: 6 },
+  ...overrides,
+});
+
+describe('planRadioSong', () => {
+  it("posts a song under its station's genre, with its audio details", () => {
+    expect(planRadioSong(song())).toEqual({
+      status: 'ready',
+      genre: 'Metal',
+      title: 'Neon Sigh',
+      metadata: { duration: 154, title: 'Neon Sigh', bpm: 120, key: 'A minor' },
+    });
+  });
+
+  it('maps a renamed station by its id, not its name', () => {
+    const plan = planRadioSong(
+      song({ channel: { id: 'psy-tech', displayName: 'Neural Modulations', createdBy: 6 } })
+    );
+    expect(plan).toMatchObject({ status: 'ready', genre: 'Techno' });
+  });
+
+  it('skips the test station', () => {
+    expect(
+      planRadioSong(song({ channel: { id: 'test', displayName: 'test', createdBy: 6 } }))
+    ).toEqual({ status: 'skipped', reason: 'test-station' });
+  });
+
+  it('fails a station with no genre rather than guessing one', () => {
+    expect(
+      planRadioSong(song({ channel: { id: 'new-station', displayName: 'New', createdBy: 6 } }))
+    ).toEqual({ status: 'failed', reason: 'unmapped-station' });
+  });
+
+  it('leaves out a key too long to store and a missing bpm', () => {
+    const plan = planRadioSong(song({ key: 'C sharp mixolydian', bpm: null }));
+    expect(plan).toMatchObject({ metadata: { duration: 154, title: 'Neon Sigh' } });
+    expect(plan.status === 'ready' && plan.metadata).not.toHaveProperty('key');
+    expect(plan.status === 'ready' && plan.metadata).not.toHaveProperty('bpm');
+  });
+});
+
+describe('radioCreditHtml', () => {
+  it("credits the station and links its creator's profile", () => {
+    expect(radioCreditHtml('ABYSS FM', 'someone')).toBe(
+      '<p>From <strong>ABYSS FM</strong> on Civitai Radio, powered by <a href="/user/someone">@someone</a>.</p>'
+    );
+  });
+
+  it('credits the station alone when its creator is gone', () => {
+    expect(radioCreditHtml('ABYSS FM', null)).toBe(
+      '<p>From <strong>ABYSS FM</strong> on Civitai Radio.</p>'
+    );
+  });
+
+  it('escapes a station name as text', () => {
+    expect(radioCreditHtml('Iron & Neon <FM>', null)).toBe(
+      '<p>From <strong>Iron &amp; Neon &lt;FM&gt;</strong> on Civitai Radio.</p>'
+    );
+  });
+});

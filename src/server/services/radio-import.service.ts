@@ -1,0 +1,358 @@
+import { escape as escapeHtml } from 'he';
+import pLimit from 'p-limit';
+import * as z from 'zod';
+import { NsfwLevel } from '~/server/common/enums';
+import { POST_TITLE_MAX_LENGTH, SONG_KEY_MAX_LENGTH } from '~/server/common/constants';
+import {
+  createPostWithImagesHandler,
+  updatePostHandler,
+} from '~/server/controllers/post.controller';
+import type { ProtectedContext } from '~/server/createContext';
+import { dbRead, dbWrite } from '~/server/db/client';
+import { stageGenerationOutputImage } from '~/server/services/blocks/block-image-upload.service';
+import { setSongCover, setSongGenre } from '~/server/services/post.service';
+import type { SongGenre } from '~/shared/constants/song-genres';
+import { ImageIngestionStatus, MediaType } from '~/shared/utils/prisma/enums';
+
+/**
+ * One-off import of the radio.civitai.com songs: each song becomes its own post, owned by the
+ * account the caller names, posted as a draft so it goes through the song scan like an upload. The
+ * scan's transcript becomes the song's lyrics and is timed. `publishScannedRadioSongs` publishes
+ * the drafts whose scan rated them PG or PG-13.
+ */
+
+/** The station a song played on, keyed by the radio's station id (its name changed on some). */
+export const RADIO_STATION_GENRES: Record<string, SongGenre> = {
+  '80s-boomerang-fm': 'Pop',
+  '813-fm-nihonga-metal': 'Metal',
+  'abyss-fm': 'Metal',
+  'afds-traphouse-edmmetal-station-fm665': 'Electronic',
+  aithug: 'Hip-Hop',
+  'algosurf-exotica-fm': 'Electronic',
+  americana: 'Country',
+  'antigrav-fm': 'Electronic',
+  astrogator: 'Electronic',
+  'atmospheric-breakcore-radio': 'Electronic',
+  'axiom-eq': 'Other',
+  'bedside-passions': 'R&B',
+  'catcappella-pure-vocal-cat-harmonies': 'Other',
+  'celtic-edm': 'Dance',
+  'chill-instrumental-score': 'Ambient',
+  'cyber-monk-fm-909': 'Lo-fi',
+  death: 'Metal',
+  'die-eier-von-satan': 'Other',
+  'f42-metalparty': 'Metal',
+  'f42-punkparty': 'Punk',
+  'fang-clan-radio': 'Soundtrack',
+  fm203: 'Electronic',
+  'focus-mode-lo-fi-hip-hop': 'Lo-fi',
+  'future-funk-fm-897': 'Dance',
+  genx80s: 'Pop',
+  'global-fusion-circuit': 'Jazz',
+  'golden-era-groove': 'Dance',
+  'groovestate-fm-945': 'House',
+  'iron-neon-fm': 'Rock',
+  'latin-ai-fm': 'Latin',
+  'liquid-jazz-fm-986': 'Electronic',
+  'lowlife-hi-fi': 'Lo-fi',
+  'lowlife-hi-fi-2': 'Lo-fi',
+  metalove: 'Metal',
+  'mirage-fm': 'Electronic',
+  'neon-noir-eros': 'Synthwave',
+  'neon-rain-fm': 'Pop',
+  'neuro-fm': 'Techno',
+  'no-mad-metal': 'Metal',
+  nullhypercore: 'Electronic',
+  'post-collapse-capital-fm-718': 'Lo-fi',
+  'progressive-rock': 'Rock',
+  'psy-tech': 'Techno',
+  radiiouzz: 'Electronic',
+  'radio-free-ultramerica': 'Pop',
+  'rain-fm': 'Synthwave',
+  'redshift-fm': 'Electronic',
+  'rileys-all-nighter': 'Electronic',
+  'sci-fi-chill-1015': 'Ambient',
+  scorden3dtm: 'Metal',
+  'soul-fusion-fm': 'R&B',
+  'straight-thuggin-979-2': 'Hip-Hop',
+  'subliminal-radio-xiii': 'Hip-Hop',
+  'succubus-pulse-fm': 'House',
+  'sunset-chill-fm': 'Lo-fi',
+  'swingbot-1035': 'Jazz',
+  techyes: 'Techno',
+  'the-curator-fm-1015': 'Classical',
+  'the-dead-of-night': 'Synthwave',
+  'toku-fm': 'Pop',
+  'undertale-epic-boss-rush': 'Soundtrack',
+  'urban-anarchy-fm': 'Metal',
+  'wheat-life-1015': 'Hip-Hop',
+  'wipout-2097-the-grid': 'Electronic',
+};
+
+/** A station made to try the radio out: its songs are not imported. */
+const SKIPPED_STATIONS = new Set(['test']);
+
+/** One row of the radio's export, only the fields the import reads. */
+export const radioSongSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().trim().min(1),
+  audioUrl: z.url(),
+  coverUrl: z.url().nullish(),
+  durationSeconds: z.number().positive(),
+  bpm: z.number().nullish(),
+  key: z.string().nullish(),
+  channel: z.object({
+    id: z.string().min(1),
+    displayName: z.string().trim().min(1),
+    createdBy: z.coerce.number().int().positive(),
+  }),
+});
+export type RadioSong = z.infer<typeof radioSongSchema>;
+
+/** Where a radio post keeps the song it came from, so a re-run finds it. */
+type RadioPostMetadata = { radioSongId?: string; radioStationId?: string };
+
+export type RadioSongPlan =
+  | { status: 'skipped'; reason: 'test-station' }
+  | { status: 'failed'; reason: 'unmapped-station' }
+  | {
+      status: 'ready';
+      genre: SongGenre;
+      title: string;
+      metadata: { duration: number; title: string; bpm?: number; key?: string };
+    };
+
+/** What the import would post for `song`, before anything is fetched or written. */
+export function planRadioSong(song: RadioSong): RadioSongPlan {
+  if (SKIPPED_STATIONS.has(song.channel.id)) return { status: 'skipped', reason: 'test-station' };
+  const genre = RADIO_STATION_GENRES[song.channel.id];
+  if (!genre) return { status: 'failed', reason: 'unmapped-station' };
+  const title = song.title.slice(0, POST_TITLE_MAX_LENGTH);
+  const key = song.key?.trim();
+  return {
+    status: 'ready',
+    genre,
+    title,
+    metadata: {
+      duration: song.durationSeconds,
+      title,
+      ...(song.bpm ? { bpm: song.bpm } : {}),
+      ...(key && key.length <= SONG_KEY_MAX_LENGTH ? { key } : {}),
+    },
+  };
+}
+
+/** The post's credit: the station, and the station's creator unless their account is gone. */
+export function radioCreditHtml(station: string, creator: string | null) {
+  const from = `From <strong>${escapeHtml(station)}</strong> on Civitai Radio`;
+  if (!creator) return `<p>${from}.</p>`;
+  const name = escapeHtml(creator);
+  return `<p>${from}, powered by <a href="/user/${encodeURIComponent(creator)}">@${name}</a>.</p>`;
+}
+
+async function findRadioPost(ownerId: number, songId: string) {
+  // primary: decides whether this song is posted again
+  return dbWrite.post.findFirst({
+    where: { userId: ownerId, metadata: { path: ['radioSongId'], equals: songId } },
+    select: { id: true },
+  });
+}
+
+async function creatorName(userId: number) {
+  const user = await dbRead.user.findUnique({
+    where: { id: userId },
+    select: { username: true, deletedAt: true },
+  });
+  return user && !user.deletedAt && user.username ? user.username : null;
+}
+
+export type RadioImportResult = {
+  id: string;
+  status: 'imported' | 'exists' | 'skipped' | 'failed' | 'dry-run';
+  reason?: string;
+  genre?: SongGenre;
+  postId?: number;
+  imageId?: number;
+  coverError?: string;
+};
+
+async function importRadioSong(
+  song: RadioSong,
+  ctx: ProtectedContext,
+  dryRun: boolean
+): Promise<RadioImportResult> {
+  const plan = planRadioSong(song);
+  if (plan.status !== 'ready') return { id: song.id, status: plan.status, reason: plan.reason };
+  const { genre } = plan;
+
+  const existing = await findRadioPost(ctx.user.id, song.id);
+  if (existing) return { id: song.id, status: 'exists', genre, postId: existing.id };
+
+  const creator = await creatorName(song.channel.createdBy);
+  if (dryRun) return { id: song.id, status: 'dry-run', genre, reason: creator ?? 'station only' };
+
+  const audio = await stageGenerationOutputImage({
+    imageUrl: song.audioUrl,
+    width: null,
+    height: null,
+    source: 'radio-import',
+    audio: true,
+  });
+  // A draft: the song is scanned first, and only a PG or PG-13 verdict is published.
+  const post = await createPostWithImagesHandler({
+    input: {
+      title: plan.title,
+      detail: radioCreditHtml(song.channel.displayName, creator),
+      publish: false,
+      images: [
+        {
+          ...audio,
+          type: MediaType.audio,
+          index: 0,
+          metadata: { ...audio.metadata, ...plan.metadata },
+          serverMintedUrl: true,
+        },
+      ],
+    },
+    ctx,
+  });
+  const imageId = post.imageIds[0];
+  await dbWrite.post.update({
+    where: { id: post.id },
+    data: {
+      metadata: {
+        radioSongId: song.id,
+        radioStationId: song.channel.id,
+      } satisfies RadioPostMetadata,
+    },
+  });
+  await setSongGenre({ id: imageId, genre, user: ctx.user });
+
+  // A song posts without its cover rather than not at all; the result says why.
+  let coverError: string | undefined;
+  if (song.coverUrl) {
+    try {
+      const cover = await stageGenerationOutputImage({
+        imageUrl: song.coverUrl,
+        width: null,
+        height: null,
+        source: 'radio-import-cover',
+      });
+      await setSongCover({
+        id: imageId,
+        cover: { ...cover, type: MediaType.image },
+        user: ctx.user,
+        asModerator: false,
+      });
+    } catch (error) {
+      coverError = error instanceof Error ? error.message : 'cover failed';
+    }
+  }
+  return { id: song.id, status: 'imported', genre, postId: post.id, imageId, coverError };
+}
+
+export async function importRadioSongs({
+  songs,
+  ctx,
+  dryRun,
+  concurrency,
+}: {
+  songs: RadioSong[];
+  ctx: ProtectedContext;
+  dryRun: boolean;
+  concurrency: number;
+}) {
+  const limit = pLimit(concurrency);
+  return Promise.all(
+    songs.map((song) =>
+      limit(() =>
+        importRadioSong(song, ctx, dryRun).catch(
+          (error): RadioImportResult => ({
+            id: song.id,
+            status: 'failed',
+            reason: error instanceof Error ? error.message : 'unknown error',
+          })
+        )
+      )
+    )
+  );
+}
+
+const PUBLISHABLE_LEVELS: number[] = [NsfwLevel.PG, NsfwLevel.PG13];
+
+export type RadioPublishResult = {
+  postId: number;
+  radioSongId: string;
+  status: 'published' | 'pending-scan' | 'held' | 'no-song' | 'failed' | 'dry-run';
+  ingestion?: string;
+  nsfwLevel?: number;
+  reason?: string;
+};
+
+/**
+ * The owner's radio drafts, each published once its song is scanned at PG or PG-13. A song still
+ * being scanned is left for the next run; one rated higher, or blocked, stays a draft.
+ */
+export async function publishScannedRadioSongs({
+  ctx,
+  dryRun,
+  limit,
+}: {
+  ctx: ProtectedContext;
+  dryRun: boolean;
+  limit: number;
+}) {
+  // primary: a draft published a moment ago must not be published twice
+  const drafts = await dbWrite.post.findMany({
+    // The owner's drafts are few, so the radio ones are picked out below.
+    where: { userId: ctx.user.id, publishedAt: null },
+    orderBy: { id: 'asc' },
+    select: {
+      id: true,
+      metadata: true,
+      images: {
+        where: { type: MediaType.audio },
+        select: { ingestion: true, nsfwLevel: true },
+      },
+    },
+  });
+  const radio = drafts
+    .map((post) => ({ ...post, radioSongId: (post.metadata as RadioPostMetadata)?.radioSongId }))
+    .filter((post): post is typeof post & { radioSongId: string } => !!post.radioSongId)
+    .slice(0, limit);
+
+  const results: RadioPublishResult[] = [];
+  for (const post of radio) {
+    const base = { postId: post.id, radioSongId: post.radioSongId };
+    const [song] = post.images;
+    if (!song) {
+      results.push({ ...base, status: 'no-song' });
+      continue;
+    }
+    const verdict = { ingestion: song.ingestion, nsfwLevel: song.nsfwLevel };
+    if (song.ingestion !== ImageIngestionStatus.Scanned) {
+      results.push({ ...base, ...verdict, status: 'pending-scan' });
+      continue;
+    }
+    if (!PUBLISHABLE_LEVELS.includes(song.nsfwLevel)) {
+      results.push({ ...base, ...verdict, status: 'held' });
+      continue;
+    }
+    if (dryRun) {
+      results.push({ ...base, ...verdict, status: 'dry-run' });
+      continue;
+    }
+    try {
+      await updatePostHandler({ input: { id: post.id, publishedAt: new Date() }, ctx });
+      results.push({ ...base, ...verdict, status: 'published' });
+    } catch (error) {
+      results.push({
+        ...base,
+        ...verdict,
+        status: 'failed',
+        reason: error instanceof Error ? error.message : 'unknown error',
+      });
+    }
+  }
+  return results;
+}
