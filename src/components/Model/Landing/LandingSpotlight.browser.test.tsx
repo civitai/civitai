@@ -48,10 +48,16 @@ const show = (items: LandingSpotlightItem[]) => renderWithProviders(spotlight(it
 
 const heroTitle = () =>
   document.querySelector('[data-testid="spotlight-hero"] h3')?.textContent ?? null;
-const tick = (ms = SPOTLIGHT_ADVANCE_MS) =>
-  act(async () => {
+// The hero schedules each advance in an effect after the previous one renders. On a loaded machine
+// that effect can run after the next advance, which then finds no timer and loses a slide, so each
+// tick first waits (on real animation frames) for the timer to exist.
+async function tick(ms = SPOTLIGHT_ADVANCE_MS) {
+  for (let frame = 0; frame < 60 && vi.getTimerCount() === 0; frame++)
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  await act(async () => {
     vi.advanceTimersByTime(ms);
   });
+}
 
 beforeEach(async () => {
   await page.viewport(390, 844);
