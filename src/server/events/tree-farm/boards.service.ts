@@ -645,7 +645,7 @@ export async function setTreeFarmMilestoneTarget(
       allowImmediateOpen,
     },
   });
-  // Refresh before the push so the re-read sees the new target.
+  // Refresh before the push so the re-read sees the change.
   await refreshRungCache();
   send(null, true, []);
   return getTreeFarmGoal();
@@ -682,8 +682,7 @@ export async function refreshTreeFarmBoards(
     !preview && (await gates.launched())
       ? await openReachedRungs(treesShipped, now, () => (paced = true))
       : [];
-  // Live viewers only backstop-poll the goal: refresh the rung cache first so the re-read this push
-  // triggers sees the change.
+  // Refresh before the push so the re-read sees the change.
   if (opened.length || paced) {
     await refreshRungCache();
     send(treesShipped, true, []);

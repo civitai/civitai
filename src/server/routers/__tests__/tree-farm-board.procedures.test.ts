@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import type * as FliptClient from '~/server/flipt/client';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
@@ -106,6 +107,31 @@ describe('reads', () => {
     const caller = createCallerFactory(treeFarmRouter)(ctx as never);
     await expect(caller.getShipped()).resolves.toEqual({ collectionId: null });
     expect(cache.skip).toBe(skip);
+  });
+
+  // The home bar polls getGoal for every signed-in viewer; only a live page's re-read skips the edge.
+  it.each([
+    ['not live', undefined, undefined],
+    ['live', { live: true }, true],
+  ])('edge-caches a signed-in getGoal only when %s', async (_label, input, skip) => {
+    flipt.isPublic = true;
+    vi.setSystemTime(AFTER_START);
+    const { get, setNxKeepTtlWithEx } = redisMock.redis;
+    const [getImpl, lockImpl] = [
+      get.getMockImplementation(),
+      setNxKeepTtlWithEx.getMockImplementation(),
+    ];
+    // A board-built goal, so the answer is not degraded (a degraded one always skips the edge).
+    get.mockResolvedValue(JSON.stringify({ treesShipped: 3, updatedAt: '' }) as never);
+    setNxKeepTtlWithEx.mockResolvedValue(true as never);
+    try {
+      const { caller, cache } = ctxFor(OUTSIDER);
+      await caller.getGoal(input);
+      expect(cache.skip).toBe(skip);
+    } finally {
+      get.mockImplementation(getImpl as never);
+      setNxKeepTtlWithEx.mockImplementation(lockImpl as never);
+    }
   });
 
   it('edge-caches once the event is open to everyone', async () => {

@@ -84,8 +84,9 @@ export function useTreeFarmGoal() {
   const signedIn = !!useCurrentUser();
   const live = useTreeFarmLineIsLive();
   const onScreen = useTreeFarmOnScreen();
-  const query = trpc.treeFarm.getGoal.useQuery(undefined, {
+  const query = trpc.treeFarm.getGoal.useQuery(live ? { live } : undefined, {
     refetchInterval: goalPollMs({ onScreen, live, signedIn }),
+    placeholderData: keepPreviousData,
   });
   useRefetchOnScreen(useCallback(() => query.refetch({ cancelRefetch: false }), [query]));
   const { data: line } = useTreeFarmLine();
