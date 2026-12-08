@@ -2,8 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { standingMinorClearSql } from '@civitai/shared/minor-review-activity';
 
-// With the age-verdict flag on, a moderator's standing not-a-minor ruling suppresses the scan's own
-// minor sources (Q-S, 12/08). Only a moderator's ruling counts, and a later kept ruling ends it.
+// Only a moderator's ruling counts; a later kept ruling or the owner's own flag ends it.
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -22,11 +21,16 @@ beforeEach(async () => {
   await db.exec(`DELETE FROM "ModActivity"`);
 });
 
-async function log(activity: string, minutesAgo: number, details: object | null = null) {
+async function log(
+  activity: string,
+  minutesAgo: number,
+  details: object | null = null,
+  entityType = 'image'
+) {
   await db.query(
     `INSERT INTO "ModActivity" ("entityType", "entityId", activity, details, "createdAt")
-     VALUES ('image', $1, $2, $3, now() - make_interval(mins => $4::int))`,
-    [IMAGE, activity, details, minutesAgo]
+     VALUES ($5, $1, $2, $3, now() - make_interval(mins => $4::int))`,
+    [IMAGE, activity, details, minutesAgo, entityType]
   );
 }
 
@@ -54,10 +58,25 @@ describe('a standing not-a-minor ruling', () => {
     expect(await stands()).toBe(false);
   });
 
-  it('ends at a later kept ruling', async () => {
-    await log('clearMinor', 10);
-    await log('minorQueueAccept', 5, { minor: true });
+  it("does not count a clear logged on another entity type with the image's id", async () => {
+    await log('clearMinor', 5, null, 'post');
     expect(await stands()).toBe(false);
+  });
+
+  it.each([
+    ['a minor-queue accept that kept the flag', 'minorQueueAccept', { minor: true }],
+    ["a moderator's own flag", 'minor:true', null],
+    ["the owner's own flag", 'minor:true', { by: 'owner' }],
+  ])('ends at a later %s', async (_, activity, details) => {
+    await log('clearMinor', 10);
+    await log(activity, 5, details);
+    expect(await stands()).toBe(false);
+  });
+
+  it("is not ended by the owner's review request", async () => {
+    await log('clearMinor', 10);
+    await log('requestMinorReview', 5, { by: 'owner' });
+    expect(await stands()).toBe(true);
   });
 
   it('stands when the clear came after a kept ruling', async () => {
