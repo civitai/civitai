@@ -55,11 +55,11 @@ const GATE_KIND = {
 
 export type SearchCollection = keyof typeof GATE_KIND;
 
-/** `spellcheck: false`: the service searches the text as typed, without its spelling correction. */
 /** `/v1/steer`'s 404 detail when the anchor is not in the index. */
 const STEER_ANCHOR_NOT_FOUND = 'anchor not found';
 
 export type SearchQuery =
+  // `spellcheck: false`: the service searches the text as typed, without its spelling correction.
   | { text: string; spellcheck?: false }
   // `steer` / `steerNot`: text the results move toward / away from, sent as typed.
   | { similarTo: number; steer?: string; steerNot?: string }

@@ -175,6 +175,7 @@ describe('semanticImageSearch router', () => {
   it.each([
     ['search', true, { steerText: 'monochrome', steerNotText: 'people' }],
     ['search', false, { steerText: undefined, steerNotText: undefined }],
+    ['searchVideos', true, { steerText: 'monochrome', steerNotText: 'people' }],
     ['searchVideos', false, { steerText: undefined, steerNotText: undefined }],
   ] as const)(
     '%s with moreLikeThisText %s passes the steer texts as %o',
