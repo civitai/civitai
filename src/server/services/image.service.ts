@@ -620,7 +620,7 @@ export async function purgeResizeCache({
     if (env.IMAGE_CACHER_ADMIN_SECRET) {
       headers['X-Admin-Secret'] = env.IMAGE_CACHER_ADMIN_SECRET;
     }
-    // Set by a 2xx retraction answer, purged once it is in, outside the retraction slot.
+    // Read from a 2xx retraction answer; purged after the slot is freed.
     let blobUrls: string[] = [];
 
     // 🔴 A retraction waits for the answer. The service does not stop a retraction when the caller
@@ -715,18 +715,17 @@ export async function purgeResizeCache({
 /** Never throws: an unreadable answer purges nothing and leaves the confirmed retraction as it is. */
 async function readRetractedBlobUrls(res: Response, url: string) {
   try {
-    const body = (await res.json()) as { retracted?: unknown } | null;
-    if (Array.isArray(body?.retracted)) return retractedBlobUrls(body);
+    // No `retracted` list means nothing was deleted, as `readRetraction` in cdn-access reads it.
+    return retractedBlobUrls(await res.json());
   } catch {
-    // Logged below.
+    logToAxiom({
+      type: 'warning',
+      name: 'image-cacher-retraction-unread',
+      message: 'retraction confirmed; its answer could not be read, so no deleted blobs are purged',
+      imageKey: url,
+    });
+    return [];
   }
-  logToAxiom({
-    type: 'warning',
-    name: 'image-cacher-retraction-unread',
-    message: 'retraction confirmed; its answer names no deleted blobs, so none are purged',
-    imageKey: url,
-  });
-  return [];
 }
 
 type DeleteImageFromS3Args = {

@@ -792,7 +792,8 @@ type UrlClaim = {
  * longest stretch between renewals: a slot wait (`RETRACTION_SLOT_WAIT_MS`, 60s) before the first,
  * a request (`IMAGE_CACHER_WAIT_MS`, 70s) plus backoff and the next slot wait between attempts
  * (~132s), and after the last the request, its persist (CALL_ATTEMPTS x CALL_TIMEOUT_MS plus
- * backoff, ~18s) and the CDN purge (a 5s bound per batch of `purgeUrlsOrThrow`, ~45s): ~133s.
+ * backoff, ~18s) and the CDN purges (a 5s bound per batch of `purgeUrlsOrThrow`: ~45s, plus ~5s for
+ * the deleted blobs): ~138s.
  */
 async function withUrlClaim<T>(
   url: string,
@@ -890,6 +891,8 @@ async function sendTakedownPersist(
       ...retraction,
     });
     // Whatever `purgeEdge` says: only this answer names the deleted blobs, so a retry cannot purge them.
+    // shortcut: outside the retry's `PurgeBudget`, bounded by the retraction slots; count it there if
+    // purges start meeting 429s.
     if (sent?.urls.length) await purgeRetractedEdge(url, sent.urls, 'takedown');
   }
   if (!purgeEdge) return;
