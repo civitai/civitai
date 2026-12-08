@@ -4,7 +4,7 @@ import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { BlocklistType } from '~/server/common/enums';
 import {
-  RELEASE_NOTES_UNAVAILABLE,
+  carryListingReleaseNotes,
   ReleaseNotesEditError,
   editReleaseNotes,
   getPublicReleaseNotes,
@@ -47,7 +47,8 @@ const SCHEMA = `
     "status" TEXT NOT NULL,
     "version" TEXT NOT NULL,
     "submitted_at" TIMESTAMPTZ NOT NULL,
-    "reviewed_at" TIMESTAMPTZ
+    "reviewed_at" TIMESTAMPTZ,
+    "updated_at" TIMESTAMPTZ NOT NULL DEFAULT now()
   );
   CREATE TABLE "app_listing_publish_requests" (
     "id" TEXT PRIMARY KEY,
@@ -55,7 +56,8 @@ const SCHEMA = `
     "slug" TEXT NOT NULL,
     "status" TEXT NOT NULL,
     "submitted_at" TIMESTAMPTZ NOT NULL,
-    "reviewed_at" TIMESTAMPTZ
+    "reviewed_at" TIMESTAMPTZ,
+    "updated_at" TIMESTAMPTZ NOT NULL DEFAULT now()
   );
   CREATE TABLE "app_listing_moderation_events" (
     "id" TEXT PRIMARY KEY,
@@ -220,6 +222,24 @@ describe('getPublicReleaseNotes (the store page)', () => {
     });
   });
 
+  it('lists a version once after a reset to pending is re-approved', async () => {
+    // The reset clone of v1.2.0 carries its notes (copyReleaseNotes), then is approved again.
+    await h.pg.exec(`
+      INSERT INTO "app_block_publish_requests"
+        ("id", "app_block_id", "slug", "status", "version", "submitted_at", "reviewed_at") VALUES
+        ('pubreq_rn_v3_reset_0016', '${BLOCK}', '${SLUG}', 'approved', '1.2.0', '2026-11-20Z',
+         '2026-11-21Z');
+    `);
+    const { copyReleaseNotes } = await import('~/server/services/blocks/app-release-notes.service');
+    await copyReleaseNotes(db(), V3, 'pubreq_rn_v3_reset_0016');
+    const notes = await getPublicReleaseNotes(db(), LISTING, { flagOn: on });
+    expect(notes?.current).toMatchObject({
+      publishRequestId: 'pubreq_rn_v3_reset_0016',
+      text: TEXT.v3Developer,
+    });
+    expect(notes?.earlier.map((e) => e.publishRequestId)).toEqual([V2, V1]);
+  });
+
   it('shows nothing while the flag is off', async () => {
     expect(await getPublicReleaseNotes(db(), LISTING, { flagOn: off })).toBeNull();
   });
@@ -227,10 +247,7 @@ describe('getPublicReleaseNotes (the store page)', () => {
 
 describe('screenDeveloperNotes + saveDeveloperNotes (a submit)', () => {
   it('stores typed notes, trimmed', async () => {
-    const notes = await screenDeveloperNotes('  Adds offline mode.  ', {
-      isModerator: false,
-      db: db(),
-    });
+    const notes = await screenDeveloperNotes('  Adds offline mode.  ', { isModerator: false });
     expect(notes).toBe('Adds offline mode.');
     await saveDeveloperNotes(db(), {
       publishRequestId: 'pubreq_rn_new_0031',
@@ -244,45 +261,58 @@ describe('screenDeveloperNotes + saveDeveloperNotes (a submit)', () => {
   });
 
   it('passes a submit without notes through untouched', async () => {
-    expect(await screenDeveloperNotes(undefined, { isModerator: false, db: db() })).toBeNull();
-    expect(await screenDeveloperNotes('   ', { isModerator: false, db: db() })).toBeNull();
+    expect(await screenDeveloperNotes(undefined, { isModerator: false })).toBeNull();
+    expect(await screenDeveloperNotes('   ', { isModerator: false })).toBeNull();
   });
 
   it('refuses notes that link a blocked domain', async () => {
     await expect(
       screenDeveloperNotes('See https://blocked-link.example/x for details', {
         isModerator: false,
-        db: db(),
       })
     ).rejects.toThrow(/invalid urls: .*blocked-link\.example/);
   });
 
   it('refuses notes over the changelog bound', async () => {
-    await expect(
-      screenDeveloperNotes('x'.repeat(2001), { isModerator: false, db: db() })
-    ).rejects.toThrow('changelog must be at most 2000 characters');
+    await expect(screenDeveloperNotes('x'.repeat(2001), { isModerator: false })).rejects.toThrow(
+      'changelog must be at most 2000 characters'
+    );
   });
 
   // The PGlite socket reports a failed statement as a dropped connection, not Postgres's error
   // code, so the missing table is the code Prisma raises for it (P2021), from a stand-in client.
-  it('refuses typed notes, rather than dropping them, while the table is missing', async () => {
+  it('does not throw while the table is missing: the submit goes on without the notes', async () => {
     const missing = {
       appReleaseNote: {
-        count: vi.fn(async () => {
+        upsert: vi.fn(async () => {
           throw Object.assign(new Error('table does not exist'), { code: 'P2021' });
         }),
       },
     } as unknown as PrismaClient;
     await expect(
-      screenDeveloperNotes('Adds offline mode.', { isModerator: false, db: missing })
-    ).rejects.toThrow(RELEASE_NOTES_UNAVAILABLE);
-    // A submit without notes never touches the table.
-    expect(await screenDeveloperNotes(undefined, { isModerator: false, db: missing })).toBeNull();
-    expect(missing.appReleaseNote.count).toHaveBeenCalledTimes(1);
+      saveDeveloperNotes(missing, {
+        publishRequestId: 'pubreq_rn_new_0032',
+        requestKind: 'block',
+        slug: SLUG,
+        developerNotes: 'Adds offline mode.',
+      })
+    ).resolves.toBe(false);
   });
 });
 
 describe('generation (best-effort, flag-gated)', () => {
+  // Generation writes only while the request is pending, so each case gets a pending request.
+  beforeEach(async () => {
+    await h.pg.exec(`
+      INSERT INTO "app_block_publish_requests"
+        ("id", "app_block_id", "slug", "status", "version", "submitted_at") VALUES
+        ${[41, 42, 43, 44, 45, 46, 47, 48]
+          .map(
+            (n) => `('pubreq_rn_gen_00${n}', '${BLOCK}', '${SLUG}', 'pending', '2.0.${n}', now())`
+          )
+          .join(',\n')};
+    `);
+  });
   const args = (publishRequestId: string) => ({
     db: db(),
     publishRequestId,
@@ -334,6 +364,44 @@ describe('generation (best-effort, flag-gated)', () => {
     expect(review.generatedNotes).toBeNull();
   });
 
+  it('drops generated text that the blocked-content check refuses', async () => {
+    const outcome = await runReleaseNotesGeneration(args('pubreq_rn_gen_0047'), {
+      callModel: async () => ({ notes: '- See https://blocked-link.example/free' }),
+    });
+    expect(outcome).toBe('blocked');
+    expect((await getReleaseNotesForReview(db(), 'pubreq_rn_gen_0047')).generatedNotes).toBeNull();
+  });
+
+  it('stores nothing when the request was approved before generation finished', async () => {
+    const outcome = await runReleaseNotesGeneration(args('pubreq_rn_gen_0048'), {
+      callModel: async () => {
+        await h.pg.exec(
+          `UPDATE "app_block_publish_requests" SET "status" = 'approved', "reviewed_at" = now()
+           WHERE "id" = 'pubreq_rn_gen_0048'`
+        );
+        return { notes: '- Too late.' };
+      },
+    });
+    expect(outcome).toBe('not-pending');
+    expect((await getReleaseNotesForReview(db(), 'pubreq_rn_gen_0048')).generatedNotes).toBeNull();
+  });
+
+  it("never overwrites a moderator's edit", async () => {
+    await editReleaseNotes(db(), {
+      publishRequestId: PENDING,
+      developerNotes: null,
+      generatedNotes: '- Corrected by a moderator.',
+      actorUserId: MODERATOR,
+    });
+    const outcome = await runReleaseNotesGeneration(args(PENDING), {
+      callModel: async () => ({ notes: '- A late model guess.' }),
+    });
+    expect(outcome).toBe('edited');
+    expect((await getReleaseNotesForReview(db(), PENDING)).generatedNotes).toBe(
+      '- Corrected by a moderator.'
+    );
+  });
+
   it('calls no model for a first version (no diff)', async () => {
     const callModel = vi.fn(async () => ({ notes: 'never' }));
     const outcome = await runReleaseNotesGeneration(
@@ -345,20 +413,15 @@ describe('generation (best-effort, flag-gated)', () => {
   });
 
   it('does nothing while the flag is off', async () => {
-    const callModel = vi.fn(async () => ({ notes: '- never' }));
-    const loadDiff = vi.fn(async () => null);
+    const run = vi.fn(runReleaseNotesGeneration);
     expect(
-      await startReleaseNotesGeneration(
-        { ...args('pubreq_rn_gen_0045'), loadDiff },
-        { flagOn: off, callModel }
-      )
+      await startReleaseNotesGeneration(args('pubreq_rn_gen_0045'), { flagOn: off, run })
     ).toBe('disabled');
-    await new Promise((r) => setTimeout(r, 20));
-    expect(loadDiff).not.toHaveBeenCalled();
-    expect(callModel).not.toHaveBeenCalled();
+    // The run is started synchronously before `start` returns, so its absence here is final.
+    expect(run).not.toHaveBeenCalled();
   });
 
-  it('returns before the model answers, and never rejects when it fails', async () => {
+  it('returns before the model answers, and the run resolves (never rejects) when it fails', async () => {
     let fail!: (e: Error) => void;
     const callModel = vi.fn(
       () =>
@@ -366,12 +429,18 @@ describe('generation (best-effort, flag-gated)', () => {
           fail = reject;
         })
     );
+    let scheduled: Promise<unknown> | undefined;
+    const run: typeof runReleaseNotesGeneration = (a, d) => {
+      const p = runReleaseNotesGeneration(a, d);
+      scheduled = p;
+      return p;
+    };
     await expect(
-      startReleaseNotesGeneration(args('pubreq_rn_gen_0046'), { flagOn: on, callModel })
+      startReleaseNotesGeneration(args('pubreq_rn_gen_0046'), { flagOn: on, callModel, run })
     ).resolves.toBe('started');
     await vi.waitFor(() => expect(callModel).toHaveBeenCalled());
     fail(new Error('provider down'));
-    await new Promise((r) => setTimeout(r, 20));
+    await expect(scheduled).resolves.toBe('failed');
     expect((await getReleaseNotesForReview(db(), 'pubreq_rn_gen_0046')).generatedNotes).toBeNull();
   });
 
@@ -385,6 +454,20 @@ describe('generation (best-effort, flag-gated)', () => {
         { field: 'tagline', from: 'Old tagline', to: 'New tagline' },
       ],
     });
+  });
+});
+
+describe('carryListingReleaseNotes (an off-site re-review of the live listing)', () => {
+  it("gives the new request the listing's latest approved notes", async () => {
+    await h.pg.exec(`
+      INSERT INTO "app_listing_publish_requests"
+        ("id", "app_listing_id", "slug", "status", "submitted_at") VALUES
+        ('alpr_rn_reset_0023', '${OFFSITE}', '${OFFSITE_SLUG}', 'pending', now());
+    `);
+    await carryListingReleaseNotes(db(), OFFSITE, 'alpr_rn_reset_0023');
+    expect((await getReleaseNotesForReview(db(), 'alpr_rn_reset_0023')).developerNotes).toBe(
+      TEXT.offApproved
+    );
   });
 });
 

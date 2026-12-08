@@ -38,7 +38,6 @@ const {
   mockPendingFindFirst,
   mockDeleteStaged,
   mockSiblingFindMany,
-  mockReleaseNoteFindUnique,
 } = vi.hoisted(() => ({
   mockEnv: {
     APPS_KUBE_NAMESPACE: 'civitai-apps',
@@ -70,8 +69,6 @@ const {
   mockDeleteStaged: vi.fn(async (_id: string) => undefined),
   // Other approved listings on the same OAuth client (the review's sibling-declaration check).
   mockSiblingFindMany: vi.fn(async (_a: unknown) => [] as Array<Record<string, unknown>>),
-  // The version's release notes (`app_release_notes`); none by default.
-  mockReleaseNoteFindUnique: vi.fn(async (_a: unknown) => null as Record<string, unknown> | null),
 }));
 
 vi.mock('~/env/server', () => ({ env: mockEnv }));
@@ -83,7 +80,6 @@ vi.mock('~/server/db/client', () => ({
     appReviewAgentReport: { findFirst: mockReportFindFirst },
     appListingPublishRequest: { findUnique: mockListingRequestFindUnique },
     appListing: { findUnique: mockListingFindUnique, findMany: mockSiblingFindMany },
-    appReleaseNote: { findUnique: mockReleaseNoteFindUnique },
   },
   dbWrite: {
     appReviewAgentReport: { create: mockCreate, updateMany: mockUpdateMany },
@@ -317,24 +313,6 @@ describe('startAgentReview — ZIP path', () => {
 
     // Job metadata labels for teardown selection.
     expect(postedJob().metadata.labels['civitai.com/publish-request-id']).toBe(PUBREQ);
-  });
-
-  it("passes the version's release notes to the agent, as RELEASE_NOTES_JSON_B64", async () => {
-    mockFindUnique.mockResolvedValue(pendingRequest());
-    mockReleaseNoteFindUnique.mockResolvedValueOnce({
-      publishRequestId: PUBREQ,
-      developerNotes: 'Adds dark mode.',
-      generatedNotes: '- New theme toggle.',
-      generatedAt: null,
-      editedByUserId: null,
-      editedAt: null,
-    });
-    await startAgentReview({ publishRequestId: PUBREQ, modUserId: 7 });
-    const b64 = jobEnv().RELEASE_NOTES_JSON_B64 as string;
-    expect(JSON.parse(Buffer.from(b64, 'base64').toString('utf8'))).toEqual({
-      developer: 'Adds dark mode.',
-      generated: '- New theme toggle.',
-    });
   });
 
   it('pre-deletes the same-name apply Job before POST (idempotency)', async () => {
@@ -587,7 +565,6 @@ describe('buildAgentReviewApplyScript', () => {
     for (const v of [
       'AGENT_REVIEW_KIND',
       'AGENT_REVIEW_SECTIONS',
-      'RELEASE_NOTES_JSON_B64',
       'ANALYSIS_MODEL',
       'PRICE_IN_PER_M',
       'PRICE_OUT_PER_M',
@@ -1126,22 +1103,6 @@ describe('startAgentReview — CONNECT lane dispatch', () => {
       HOOKS_TOKEN: 'hooks.token',
       AGENT_REVIEW_KIND: 'connect',
     });
-  });
-
-  it("puts the version's release notes in the review JSON for the agent to check", async () => {
-    mockReleaseNoteFindUnique.mockResolvedValueOnce({
-      publishRequestId: ALPR,
-      developerNotes: 'Syncs albums too.',
-      generatedNotes: null,
-      generatedAt: null,
-      editedByUserId: null,
-      editedAt: null,
-    });
-    await startAgentReview({ publishRequestId: ALPR, modUserId: 7 });
-    const { input } = await stagedConnectBundle();
-    expect(input.listing.releaseNotes).toEqual({ developer: 'Syncs albums too.', generated: null });
-    // The connect lane carries them in the JSON, never as an env var.
-    expect(jobEnv().RELEASE_NOTES_JSON_B64).toBeUndefined();
   });
 
   it('stores the Civitai checks in their own table, keyed to the report, with the listing fingerprint', async () => {

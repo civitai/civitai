@@ -1706,6 +1706,11 @@ export async function resetListingToPending(opts: {
     details: { slug, name, listingId: input.appListingId, reason },
   });
 
+  // The re-review is the same listing, so it keeps the approved version's release notes.
+  await (
+    await import('./app-release-notes.service')
+  ).carryListingReleaseNotes(dbWrite, input.appListingId, publishRequestId);
+
   // Catalog bust: reset-to-pending drops the row out of the approved-only catalog.
   await bustAppListingCatalogCache().catch(() => undefined);
 
@@ -2223,6 +2228,7 @@ export async function republishOwnListing(opts: {
   let liveRestore: { slug: string; appBlockId: string } | null = null;
   // Set by the REVIEW arm; `null` means the republish went live immediately.
   let reviewReason: RepublishReviewReason | null = null;
+  let republishRequestId: string | null = null;
 
   const rating = await dbWrite.$transaction(async (tx) => {
     const listing = await loadOwnedListingInTx(tx, input.appListingId, userId);
@@ -2342,7 +2348,7 @@ export async function republishOwnListing(opts: {
     );
 
     if (reviewReason) {
-      await routeRepublishToReviewInTx(tx, {
+      republishRequestId = await routeRepublishToReviewInTx(tx, {
         appListingId: input.appListingId,
         listing,
         userId,
@@ -2421,6 +2427,13 @@ export async function republishOwnListing(opts: {
         )
       )
       .catch(() => undefined);
+  }
+
+  // A republish sent to review keeps the listing's approved release notes.
+  if (republishRequestId) {
+    await (
+      await import('./app-release-notes.service')
+    ).carryListingReleaseNotes(dbWrite, input.appListingId, republishRequestId);
   }
 
   // Catalog bust: owner-republish restores the listing to the catalog (or moves it to pending).
@@ -2516,7 +2529,7 @@ async function routeRepublishToReviewInTx(
     reviewReason: RepublishReviewReason;
     flooredRating: string | null;
   }
-): Promise<void> {
+): Promise<string> {
   const { appListingId, listing, reviewReason, flooredRating } = args;
 
   // Publish-floor pre-check — see the 🔴 note above. `screenshotCount` is not part of the
@@ -2555,9 +2568,10 @@ async function routeRepublishToReviewInTx(
     );
   }
 
+  const publishRequestId = newAppListingPublishRequestId();
   await tx.appListingPublishRequest.create({
     data: {
-      id: newAppListingPublishRequestId(),
+      id: publishRequestId,
       appListingId,
       kind: listing.kind,
       slug: listing.slug,
@@ -2580,6 +2594,7 @@ async function routeRepublishToReviewInTx(
       after: { status: 'pending' },
     },
   });
+  return publishRequestId;
 }
 
 /**

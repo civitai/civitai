@@ -1555,11 +1555,16 @@ export const appListingsRouter = router({
   getReleaseNotesForReview: moderatorProcedure
     .input(releaseNotesRequestSchema)
     .query(async ({ input }) => {
-      const [{ dbRead }, { getReleaseNotesForReview }] = await Promise.all([
+      const [{ dbRead }, { getReleaseNotesForReview, releaseNotesEnabled }] = await Promise.all([
         import('~/server/db/client'),
         import('~/server/services/blocks/app-release-notes.service'),
       ]);
-      return getReleaseNotesForReview(dbRead, input.publishRequestId);
+      const [notes, storeEnabled] = await Promise.all([
+        getReleaseNotesForReview(dbRead, input.publishRequestId),
+        releaseNotesEnabled(),
+      ]);
+      // Whether the store shows notes at all yet (`app-release-notes`), for the card's wording.
+      return { ...notes, storeEnabled };
     }),
 
   /**

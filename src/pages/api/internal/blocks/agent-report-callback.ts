@@ -249,20 +249,21 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
 
   res.status(200).json({ ok: true, applied: true });
 
-  // Both lanes: Civitai's own release-notes check, against this report (see the function).
-  await checkReleaseNotesAfterReport(body.publishRequestId);
-
-  // On-site only: the impersonation check reads an AppBlockPublishRequest, which a connect
-  // listing request is not.
-  if (agentReviewLaneFor(body.publishRequestId) === 'connect') return;
-
-  // The IMPERSONATION check (name, branding, listing art) runs here, once the agent's report
-  // has landed, and writes into that report's security audit. After the response, so the agent
-  // pod is not held open by a second model call; it never throws.
-  const { runImpersonationCheckForRequest } = await import(
-    '~/server/services/blocks/app-impersonation-check.service'
-  );
-  await runImpersonationCheckForRequest(body.publishRequestId);
+  // Two checks after the response, so the agent pod is not held open by more model calls. They
+  // run side by side and neither can delay, fail or skip the other (each also never throws):
+  //   - the release-notes check, both lanes (see the function);
+  //   - the IMPERSONATION check (name, branding, listing art), on-site only: it reads an
+  //     AppBlockPublishRequest, which a connect listing request is not. It writes into the
+  //     report's security audit.
+  const onsite = agentReviewLaneFor(body.publishRequestId) !== 'connect';
+  await Promise.allSettled([
+    checkReleaseNotesAfterReport(body.publishRequestId),
+    onsite
+      ? import('~/server/services/blocks/app-impersonation-check.service').then((m) =>
+          m.runImpersonationCheckForRequest(body.publishRequestId)
+        )
+      : Promise.resolve(),
+  ]);
 });
 
 /**

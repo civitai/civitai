@@ -23,8 +23,8 @@ import {
  *     `app-release-notes`. A failure leaves them empty; it never fails the submit.
  * The store shows {@link pickReleaseNotes} of APPROVED requests only.
  *
- * Every function here takes its database client, so the rules run against PGlite in tests. The
- * table is manual-apply: reads degrade to "no notes" while it is missing.
+ * DB-touching functions take their client so tests can run them against PGlite. The table is
+ * manual-apply: reads degrade to "no notes" while it is missing.
  */
 
 export type ReleaseNotesRequestKind = 'block' | 'listing';
@@ -47,18 +47,17 @@ export function normaliseReleaseNotes(raw: string | null | undefined): string | 
   return text ? text : null;
 }
 
-/** Refused before anything is stored when typed notes cannot be kept (the table is missing). */
-export const RELEASE_NOTES_UNAVAILABLE =
-  "release notes can't be saved yet; submit again without the changelog";
+/** The submit's non-fatal note when its typed notes could not be stored (table not there yet). */
+export const RELEASE_NOTES_NOT_STORED =
+  "Your release notes were not saved: release notes aren't available yet. The version was submitted without them.";
 
 /**
  * The typed notes of a submit, screened and ready to store, or `null` when there are none. Runs
- * the blocked-content check the off-site changelog runs (the notes are public text), and refuses
- * when the table is missing rather than dropping the notes after the request exists.
+ * the blocked-content check the off-site changelog runs: the notes are public text.
  */
 export async function screenDeveloperNotes(
   raw: string | null | undefined,
-  opts: { isModerator: boolean; db: Pick<PrismaClient, 'appReleaseNote'> }
+  opts: { isModerator: boolean }
 ): Promise<string | null> {
   const notes = normaliseReleaseNotes(raw);
   if (notes == null) return null;
@@ -70,16 +69,13 @@ export async function screenDeveloperNotes(
     isModerator: opts.isModerator,
     surface: 'app-release-notes',
   });
-  try {
-    await opts.db.appReleaseNote.count({ where: { publishRequestId: '' } });
-  } catch (err) {
-    if (isMissingTableError(err)) throw new Error(RELEASE_NOTES_UNAVAILABLE);
-    throw err;
-  }
   return notes;
 }
 
-/** Store a request's typed notes. Never throws: the request already exists. */
+/**
+ * Store a request's typed notes. Never throws: the request already exists. `false` when they
+ * were not stored (the manual-apply table is missing, or the write failed), logged server-side.
+ */
 export async function saveDeveloperNotes(
   db: Pick<PrismaClient, 'appReleaseNote'>,
   args: {
@@ -134,6 +130,28 @@ export async function copyReleaseNotes(
     });
   } catch (err) {
     if (!isMissingTableError(err)) warn('copy', toPublishRequestId, err);
+  }
+}
+
+/**
+ * A listing request that re-submits the live listing (a moderator's reset-to-pending, an owner's
+ * republish routed to review) keeps the notes of the listing's latest approved request.
+ * Never throws.
+ */
+export async function carryListingReleaseNotes(
+  db: Pick<PrismaClient, 'appReleaseNote' | 'appListingPublishRequest'>,
+  appListingId: string,
+  toPublishRequestId: string
+): Promise<void> {
+  try {
+    const prior = await db.appListingPublishRequest.findFirst({
+      where: { appListingId, status: 'approved', NOT: { id: toPublishRequestId } },
+      orderBy: [{ reviewedAt: 'desc' }, { submittedAt: 'desc' }],
+      select: { id: true },
+    });
+    if (prior) await copyReleaseNotes(db, prior.id, toPublishRequestId);
+  } catch (err) {
+    warn('carry', toPublishRequestId, err);
   }
 }
 
@@ -244,10 +262,15 @@ const GENERATE_SYSTEM_PROMPT = [
 export type ReleaseNotesGenerationDeps = {
   flagOn?: () => Promise<boolean>;
   callModel?: ReleaseNotesModelCall;
+  /** The background run `startReleaseNotesGeneration` starts; a test captures its promise. */
+  run?: typeof runReleaseNotesGeneration;
 };
 
 export type GenerateReleaseNotesArgs = {
-  db: Pick<PrismaClient, 'appReleaseNote'>;
+  db: Pick<
+    PrismaClient,
+    'appReleaseNote' | 'appBlockPublishRequest' | 'appListingPublishRequest' | '$transaction'
+  >;
   publishRequestId: string;
   requestKind: ReleaseNotesRequestKind;
   slug: string;
@@ -277,7 +300,7 @@ export async function startReleaseNotesGeneration(
 ): Promise<StartReleaseNotesOutcome> {
   try {
     if (!(await (deps.flagOn ?? releaseNotesEnabled)())) return 'disabled';
-    void runReleaseNotesGeneration(args, deps).catch(() => undefined);
+    void (deps.run ?? runReleaseNotesGeneration)(args, deps).catch(() => undefined);
     return 'started';
   } catch (err) {
     warn('start', args.publishRequestId, err);
@@ -285,9 +308,23 @@ export async function startReleaseNotesGeneration(
   }
 }
 
-export type ReleaseNotesGenerationOutcome = 'stored' | 'no-diff' | 'empty' | 'failed';
+export type ReleaseNotesGenerationOutcome =
+  | 'stored'
+  | 'no-diff'
+  | 'empty'
+  | 'blocked'
+  | 'not-pending'
+  | 'edited'
+  | 'failed';
 
-/** The background half: diff → model → `generated_notes`. Never throws. */
+/**
+ * The background half: diff → model → `generated_notes`. Never throws.
+ *
+ * The model's text is public once approved, so it is screened like typed notes and dropped when
+ * blocked. It is written only while the request is still pending: the request row is locked with
+ * a guarded update in the same transaction, so an approve or reject either commits first (and
+ * nothing is written) or waits for this write. A moderator's edit is never overwritten.
+ */
 export async function runReleaseNotesGeneration(
   args: GenerateReleaseNotesArgs,
   deps: ReleaseNotesGenerationDeps = {}
@@ -304,19 +341,42 @@ export async function runReleaseNotesGeneration(
     const notes = typeof raw === 'string' ? normaliseReleaseNotes(raw) : null;
     if (!notes) return 'empty';
     const generatedNotes = notes.slice(0, RELEASE_NOTES_MAX);
-    const generatedAt = new Date();
-    await args.db.appReleaseNote.upsert({
-      where: { publishRequestId: args.publishRequestId },
-      create: {
-        publishRequestId: args.publishRequestId,
-        requestKind: args.requestKind,
-        slug: args.slug,
-        generatedNotes,
-        generatedAt,
-      },
-      update: { generatedNotes, generatedAt },
+    const { throwOnBlockedUserContent } = await import('~/server/services/blocklist.service');
+    try {
+      await throwOnBlockedUserContent(generatedNotes, { surface: 'app-release-notes' });
+    } catch {
+      return 'blocked';
+    }
+    return await args.db.$transaction(async (tx) => {
+      const where = { id: args.publishRequestId, status: 'pending' };
+      const data = { updatedAt: new Date() };
+      const locked =
+        args.requestKind === 'block'
+          ? await tx.appBlockPublishRequest.updateMany({ where, data })
+          : await tx.appListingPublishRequest.updateMany({ where, data });
+      if (locked.count === 0) return 'not-pending' as const;
+      const generatedAt = new Date();
+      const updated = await tx.appReleaseNote.updateMany({
+        where: { publishRequestId: args.publishRequestId, editedAt: null },
+        data: { generatedNotes, generatedAt },
+      });
+      if (updated.count > 0) return 'stored' as const;
+      const existing = await tx.appReleaseNote.findUnique({
+        where: { publishRequestId: args.publishRequestId },
+        select: { publishRequestId: true },
+      });
+      if (existing) return 'edited' as const;
+      await tx.appReleaseNote.create({
+        data: {
+          publishRequestId: args.publishRequestId,
+          requestKind: args.requestKind,
+          slug: args.slug,
+          generatedNotes,
+          generatedAt,
+        },
+      });
+      return 'stored' as const;
     });
-    return 'stored';
   } catch (err) {
     if (!isMissingTableError(err)) warn('generate', args.publishRequestId, err);
     return 'failed';
@@ -490,10 +550,18 @@ export async function getPublicReleaseNotes(
       : null;
   });
   const [live, ...rest] = entries;
-  return {
-    current: live ?? null,
-    earlier: rest.filter((e): e is PublicReleaseNotesEntry => e != null),
+  // A re-review of the same version (a reset to pending, re-approved) is a second approved
+  // request carrying the same notes: list each version and text once, at its newest approval.
+  const seen = new Set<string>();
+  const once = (e: PublicReleaseNotesEntry | null) => {
+    if (!e) return false;
+    const key = `${e.version ?? ''}\u0000${e.text}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
   };
+  const current = live && once(live) ? live : null;
+  return { current, earlier: rest.filter((e): e is PublicReleaseNotesEntry => once(e)) };
 }
 
 // ---------------------------------------------------------------------------

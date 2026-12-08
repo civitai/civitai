@@ -47,11 +47,7 @@ export function ReleaseNotesReviewCard({
               What&apos;s new
             </Text>
             <Badge size="xs" variant="light" color={shown ? 'blue' : 'gray'}>
-              {shown
-                ? `store shows the ${
-                    shown.source === 'developer' ? "developer's" : 'generated'
-                  } notes`
-                : 'store shows none'}
+              {releaseNotesBadge(shown?.source ?? null, notes.storeEnabled)}
             </Badge>
             {notes.editedAt && (
               <Badge size="xs" variant="outline" color="gray">
@@ -166,4 +162,14 @@ function NotesText({
       )}
     </Stack>
   );
+}
+
+/** What the store shows for this version, or, while its section is off, would show. */
+function releaseNotesBadge(source: 'developer' | 'generated' | null, storeEnabled: boolean) {
+  const which =
+    source === 'developer' ? "the developer's notes" : source ? 'the generated notes' : null;
+  if (!storeEnabled) {
+    return which ? `store would show ${which} (not public yet)` : 'store would show none';
+  }
+  return which ? `store shows ${which}` : 'store shows none';
 }

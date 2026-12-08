@@ -1666,7 +1666,6 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   const releaseNotes = await import('./app-release-notes.service');
   const developerNotes = await releaseNotes.screenDeveloperNotes(changelog, {
     isModerator: submitterIsModerator,
-    db: dbWrite,
   });
 
   // Upload bundle to MinIO. PutObject is idempotent on the SHA, so a
@@ -1805,14 +1804,15 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   if (replacedVersion)
     await markReplacedVersion(replacedVersion.publishRequestId, { publishRequestId, version });
 
-  if (developerNotes) {
-    await releaseNotes.saveDeveloperNotes(dbWrite, {
+  // Not stored (the manual-apply table is missing) never fails the submit: it says so instead.
+  const releaseNotesNotStored =
+    !!developerNotes &&
+    !(await releaseNotes.saveDeveloperNotes(dbWrite, {
       publishRequestId,
       requestKind: 'block',
       slug,
       developerNotes,
-    });
-  }
+    }));
   void releaseNotes.startReleaseNotesGeneration({
     db: dbWrite,
     publishRequestId,
@@ -1979,6 +1979,9 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     ...(replacedVersion ? { replaced: replacedVersion } : {}),
     advisories: [
       ...advisories,
+      ...(releaseNotesNotStored
+        ? [{ code: 'release-notes-not-saved', message: releaseNotes.RELEASE_NOTES_NOT_STORED }]
+        : []),
       ...sdkFloorAdvisories(sdkFloor.lockfile, sdkFloor.below),
       ...platformUpdateMissingAdvisories(
         platformUpdatesMissing.missing,

@@ -273,6 +273,7 @@ describe('OffsiteReviewModal — release notes ("What\'s new")', () => {
     editedByUserId: null,
     editedAt: null,
     shown: { text: 'Connect login now remembers you.', source: 'developer' },
+    storeEnabled: true,
   };
 
   test('🔴 a REVISION shows both texts, labelled, in the first view, instead of the reviewer note', async () => {
@@ -321,6 +322,15 @@ describe('OffsiteReviewModal — release notes ("What\'s new")', () => {
     renderWithProviders(<ReleaseNotesReviewCard publishRequestId="req-1" editable />);
     await expect.element(page.getByText('The developer wrote none.')).toBeInTheDocument();
     await expect.element(page.getByText('store shows the generated notes')).toBeInTheDocument();
+  });
+
+  test('while the store section is off, says what the store WOULD show, not what it shows', async () => {
+    mocks.releaseNotes.current = { ...NOTES, storeEnabled: false };
+    renderWithProviders(<ReleaseNotesReviewCard publishRequestId="req-1" editable />);
+    await expect
+      .element(page.getByText("store would show the developer's notes (not public yet)"))
+      .toBeInTheDocument();
+    expect(page.getByText(/^store shows/).elements()).toHaveLength(0);
   });
 
   test('offers no edit on a decided version', async () => {

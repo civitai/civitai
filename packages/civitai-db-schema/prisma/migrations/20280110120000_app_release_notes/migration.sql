@@ -3,9 +3,12 @@
 -- app_block_publish_requests id (request_kind 'block') or an app_listing_publish_requests id
 -- ('listing'), so there is no foreign key.
 --
--- NOT AUTO-APPLIED: a human runs this file by hand, dev first, then production. Until it exists every
--- read treats the table as empty, generation stores nothing, and a submit that carries typed notes is
--- refused with a message naming the field (a submit without them is unaffected).
+-- NOT AUTO-APPLIED: a human runs this file by hand, dev first, then production, before the
+-- `app-release-notes` flag is turned on. Until it exists every read treats the table as empty and
+-- nothing refuses: a hosted submit carrying typed notes still succeeds, without them, with a
+-- server-side warning and a "release notes were not saved" advisory in its response; an off-site
+-- revision still stores its changelog on the request as before; generation, the review-time check
+-- and a moderator's notes edit store nothing (an edit answers an error).
 --
 -- A new table with no foreign keys: it locks no existing table. Additive and idempotent; safe to re-run.
 

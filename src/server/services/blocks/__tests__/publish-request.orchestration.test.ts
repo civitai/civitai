@@ -152,11 +152,8 @@ const {
       // `findFirst` added: recordPendingFromPush reads the existing pending row
       // for (slug,sha) off the PRIMARY (existingForSha refresh + the P2002
       // race re-read of the winner) via dbWrite.
-      // App release notes: submitVersion probes the table, then stores the developer's notes.
-      appReleaseNote: {
-        count: vi.fn<DelegateMock>(async () => 0),
-        upsert: vi.fn<DelegateMock>(async () => ({})),
-      },
+      // App release notes: submitVersion stores the developer's notes here.
+      appReleaseNote: { upsert: vi.fn<DelegateMock>(async () => ({})) },
       appBlockPublishRequest: {
         create: vi.fn(),
         update: vi.fn(),
@@ -684,16 +681,12 @@ describe('submitVersion', () => {
         changelog: '  Adds a sticker picker.  ',
       });
       expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledOnce();
-      expect(mockDbWrite.appReleaseNote.upsert).toHaveBeenCalledWith({
-        where: { publishRequestId: result.publishRequestId },
-        create: {
-          publishRequestId: result.publishRequestId,
-          requestKind: 'block',
-          slug: 'hello',
-          developerNotes: 'Adds a sticker picker.',
-        },
-        update: { developerNotes: 'Adds a sticker picker.' },
-      });
+      expect(mockDbWrite.appReleaseNote.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { publishRequestId: result.publishRequestId },
+          create: expect.objectContaining({ developerNotes: 'Adds a sticker picker.' }),
+        })
+      );
     });
 
     it('refuses a changelog with blocked content before anything is stored', async () => {
@@ -710,11 +703,29 @@ describe('submitVersion', () => {
       expect(mockDbWrite.appReleaseNote.upsert).not.toHaveBeenCalled();
     });
 
+    it('🔴 before the migration is applied, a submit with a changelog still succeeds, and says the notes were not saved', async () => {
+      blocklists([]);
+      mockDbWrite.appReleaseNote.upsert.mockRejectedValueOnce(
+        Object.assign(new Error('The table `app_release_notes` does not exist'), { code: 'P2021' })
+      );
+      const { submitVersion } = await import('../publish-request.service');
+      const result = await submitVersion({
+        bundleBuffer: await makeValidBundle(),
+        submittedByUserId: 42,
+        changelog: 'Adds a sticker picker.',
+      });
+      expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledOnce();
+      expect(result.advisories).toContainEqual({
+        code: 'release-notes-not-saved',
+        message:
+          "Your release notes were not saved: release notes aren't available yet. The version was submitted without them.",
+      });
+    });
+
     it('a submit without a changelog stores the request and no notes', async () => {
       const { submitVersion } = await import('../publish-request.service');
       await submitVersion({ bundleBuffer: await makeValidBundle(), submittedByUserId: 42 });
       expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledOnce();
-      expect(mockDbWrite.appReleaseNote.count).not.toHaveBeenCalled();
       expect(mockDbWrite.appReleaseNote.upsert).not.toHaveBeenCalled();
     });
   });

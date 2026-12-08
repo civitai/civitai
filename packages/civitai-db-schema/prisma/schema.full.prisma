@@ -4046,7 +4046,7 @@ model AppListingMetric {
 /// No foreign key (two parent tables); a row for a request that never got created is inert.
 /// The public store shows only approved requests' rows (`app-release-notes.service.ts`).
 /// MANUAL-APPLY migration `20280110120000_app_release_notes`; every read degrades to "no notes"
-/// while the table is absent, and a submit carrying typed notes is refused until it exists.
+/// while the table is absent, and a submit's typed notes are then not stored (the submit succeeds).
 model AppReleaseNote {
   publishRequestId String    @id @map("publish_request_id")
   requestKind      String    @map("request_kind") // 'block' | 'listing'

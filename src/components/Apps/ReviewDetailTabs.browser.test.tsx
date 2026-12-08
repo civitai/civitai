@@ -267,6 +267,7 @@ describe('OVERVIEW is the default, and it carries the decision signals without i
       editedByUserId: null,
       editedAt: null,
       shown: { text: 'Adds a matrix export button.', source: 'developer' },
+      storeEnabled: true,
     };
     render();
     await expect.element(page.getByTestId('apps-review-overview')).toBeInTheDocument();

@@ -436,6 +436,29 @@ describe('the release-notes check runs after the report lands, in BOTH lanes', (
     }
   );
 
+  it('🔴 the impersonation check is not held behind a slow release-notes check', async () => {
+    mockReleaseNotes.flag = true;
+    let release!: (v: { id: string }) => void;
+    mockReleaseNotes.reportFindFirst.mockReturnValueOnce(
+      new Promise((resolve) => {
+        release = resolve;
+      })
+    );
+    const { req, res } = makeReqRes(goodBody());
+    const done = handler(req, res);
+    await vi.waitFor(() => expect(mockImpersonation).toHaveBeenCalledWith(PUBREQ));
+    release({ id: 'arar_slow_0004' });
+    await done;
+  });
+
+  it('a failing release-notes check does not stop the impersonation check', async () => {
+    mockReleaseNotes.flag = true;
+    mockReleaseNotes.reportFindFirst.mockRejectedValueOnce(new Error('primary unreachable'));
+    const { req, res } = makeReqRes(goodBody());
+    await handler(req, res);
+    expect(mockImpersonation).toHaveBeenCalledWith(PUBREQ);
+  });
+
   it('stores nothing while the flag is off', async () => {
     mockReleaseNotes.reportFindFirst.mockResolvedValue({ id: 'arar_off_0003' });
     mockReleaseNotes.notesFindUnique.mockResolvedValue({ publishRequestId: PUBREQ, ...NOTES });

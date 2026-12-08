@@ -39,8 +39,6 @@ export type ConnectReviewSubject = {
   publishRequestId: string;
   slug: string;
   changelog: string | null;
-  /** The version's "What's new" (`app_release_notes`), when it has any. */
-  releaseNotes?: { developer: string | null; generated: string | null };
   listing: {
     id: string;
     name: string;
@@ -139,8 +137,6 @@ export function buildConnectReviewInput(
       externalUrl: listing.externalUrl,
       sourceRepoUrl: listing.sourceRepoUrl,
       changelog: subject.changelog,
-      // For the agent to check against what the listing changed. Absent when there are none.
-      ...(subject.releaseNotes ? { releaseNotes: subject.releaseNotes } : {}),
       // Listings have no privacy-policy field; the agent looks for one in the text and links.
       privacyPolicyFieldExists: false,
     },
