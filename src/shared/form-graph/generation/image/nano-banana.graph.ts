@@ -110,14 +110,14 @@ const RESOLUTION3 = {
   meta: { options: resolution3Options.map((r) => ({ label: r, value: r })) },
 };
 
-/** `high` matches Google's own default. */
+/** `medium` is Google's own default. */
 const THINKING_LEVEL = enumDef({
   options: [
     { label: 'Minimal', value: 'minimal' },
     { label: 'Medium', value: 'medium' },
     { label: 'High', value: 'high' },
   ],
-  default: 'high',
+  default: 'medium',
 });
 
 /** Aspect-ratio dims scale with the resolution tier; memoize per key. */

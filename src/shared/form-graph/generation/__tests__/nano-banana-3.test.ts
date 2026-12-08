@@ -36,7 +36,7 @@ describe('Nano Banana 3', () => {
 
     expect(store.getField('nanoBananaMode')?.value).toBe('v3');
     expect(optionValues(store, 'resolution')).toEqual(['1K', '2K', '4K', '8K']);
-    expect(store.getField('thinkingMode')?.value).toBe('high');
+    expect(store.getField('thinkingMode')?.value).toBe('medium');
     expect(store.getField('seed')).toBeNull();
   });
 
