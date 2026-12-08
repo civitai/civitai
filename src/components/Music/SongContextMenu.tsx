@@ -118,8 +118,8 @@ function SongMenuItems({ image, leadingMenuItems, additionalMenuItems }: SongCon
   const rescanImage = useRescanImage();
   const reportTos = useReportTosViolation();
   const reportCsamMutation = useReportCsamImages();
-  // The detail view, as a page or as a dialog over another page (whose pathname is that page's).
-  const onSongPage = useOptionalImageDetailContext() != null;
+  // A dialog over another page keeps that page's pathname, so test for the detail context, not the route.
+  const inDetailView = useOptionalImageDetailContext() != null;
   // A collection's own page removes from the collection, not the site.
   const canDelete = !router.pathname.includes('/collections');
 
@@ -162,7 +162,7 @@ function SongMenuItems({ image, leadingMenuItems, additionalMenuItems }: SongCon
       >
         Share
       </Menu.Item>
-      {!onSongPage && (
+      {!inDetailView && (
         <Menu.Item
           component={NextLink}
           href={`/images/${imageId}`}

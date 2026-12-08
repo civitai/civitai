@@ -250,7 +250,7 @@ export function createMusicPlayerStore({
   // Position and listen sampling change on every `timeupdate`; nothing renders from them.
   let position = 0;
   let lastSample: { time: number; at: number } | null = null;
-  // Songs that failed to load since one last loaded or the listener picked one: bounds the skips.
+  // Consecutive load failures since a song last loaded or was picked; bounds the auto-skips.
   let failedInARow = 0;
 
   const shuffled = (tracks: MusicTrack[]) => {
