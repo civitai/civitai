@@ -15,6 +15,8 @@ import { isDevDatabasePreview, isPreviewApiAllowed } from './preview-access';
 import { isPageRenderAuthContext } from './page-render-auth-context';
 import { readRequestBearerToken } from './request-bearer-token';
 import { getSessionFromBearerToken } from './bearer-token';
+import { recordApiKeyClientAccount } from './api-key-client-accounts';
+import { ApiKeyType } from '~/shared/utils/prisma/enums';
 import { applySessionScope, type SessionScope } from './session-scope';
 import { refuseModerationAccountSession } from './moderation-account';
 import { decodePreviewSessionCookie, previewCookieSignInEnabled } from './preview-session-cookie';
@@ -121,6 +123,18 @@ async function resolveSession(req: AuthRequest, res: AuthResponse): Promise<Sess
         req.context.apiKeyId = (result as any).apiKeyId ?? null;
         req.context.apiKeyType = (result as any).apiKeyType ?? null;
         req.context.subject = (result as any).subject ?? null;
+        // Personal API keys only. Not awaited: a detection signal must not hold up authentication,
+        // and it never throws.
+        if (
+          result.user &&
+          result.apiKeyType === ApiKeyType.User &&
+          result.subject.type === 'apiKey'
+        ) {
+          void recordApiKeyClientAccount(req, {
+            userId: result.user.id,
+            apiKeyId: result.apiKeyId,
+          });
+        }
       }
     }
     return req.context.session as Session | null;

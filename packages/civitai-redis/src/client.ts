@@ -3673,6 +3673,10 @@ const REDIS_KEYS_UNPREFIXED = {
     // `<prefix>:<apiKeyId>` — set-if-absent marker that lets one request per key per hour write
     // `ApiKey.lastUsedAt`. Plain string value.
     API_KEY_LAST_USED: 'caches:api-key-last-used',
+    // `<prefix>:<window>:<client address>` -> hash of accountId -> the first API key id that account
+    // presented from that address in the window. One fixed window per key, with a TTL; see
+    // src/server/auth/api-key-client-accounts.ts.
+    API_KEY_CLIENT_ACCOUNTS: 'caches:api-key-client-accounts',
   },
   RESEARCH: {
     RATINGS_COUNT: 'research:ratings-count',

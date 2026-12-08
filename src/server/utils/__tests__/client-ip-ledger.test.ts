@@ -240,6 +240,12 @@ const DERIVATION_SITES: Record<string, { symbol: string; why: string }> = {
     symbol: 'resolveClientIp',
     why: 'Per-address cap on the registry adapter’s open subscriptions — a limiter, not the control.',
   },
+  'server/auth/api-key-client-accounts.ts': {
+    symbol: 'resolveClientIp',
+    why:
+      'Detection signal: how many accounts’ API keys one client presents. Attribution only — ' +
+      'nothing is refused — and the unresolvable label is skipped, not keyed.',
+  },
   // ── Enforcement ──────────────────────────────────────────────────────────
   'pages/api/v1/block-tokens/index.ts': {
     symbol: 'getTrustedClientIp',

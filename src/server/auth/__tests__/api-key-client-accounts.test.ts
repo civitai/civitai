@@ -1,0 +1,178 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { recordApiKeyClientAccount } from '~/server/auth/api-key-client-accounts';
+import { apiKeyMultiAccountClientCounter } from '~/server/prom/api-key-client-accounts.metrics';
+
+/**
+ * The multi-account client signal: one client address presenting personal API keys of several
+ * different accounts within a window. The cache cluster is a hash store with TTLs behind the redis
+ * mock's MULTI (HSETNX / EXPIRE / HLEN) and HGETALL; the counter is the real prom-client counter.
+ */
+
+// Literal, not read from the schema: a mutated default must turn this file red.
+const DEFAULT_THRESHOLD = 3;
+const LOG_NAME = 'api-key-multi-account-client';
+
+const hashes = new Map<string, Map<string, string>>();
+const ttls = new Map<string, number>();
+
+function installHashStore() {
+  hashes.clear();
+  ttls.clear();
+  const hashOf = (key: string) => {
+    let h = hashes.get(key);
+    if (!h) hashes.set(key, (h = new Map()));
+    return h;
+  };
+  redisMock.redis.multi.mockImplementation(() => {
+    const ops: Array<() => unknown> = [];
+    const chain = {
+      hSetNX: (key: string, field: string, value: string) => {
+        ops.push(() => {
+          const h = hashOf(key);
+          if (h.has(field)) return 0;
+          h.set(field, value);
+          return 1;
+        });
+        return chain;
+      },
+      expire: (key: string, seconds: number) => {
+        ops.push(() => {
+          ttls.set(key, seconds);
+          return 1;
+        });
+        return chain;
+      },
+      hLen: (key: string) => {
+        ops.push(() => hashOf(key).size);
+        return chain;
+      },
+      exec: async () => ops.map((op) => op()),
+    };
+    return chain;
+  });
+  redisMock.redis.hGetAll.mockImplementation(async (key: string) =>
+    Object.fromEntries(hashes.get(key) ?? [])
+  );
+}
+
+const fromAddress = (address: string) =>
+  ({ headers: { 'cf-connecting-ip': address }, socket: {} } as unknown);
+
+const counterValue = async () =>
+  (await apiKeyMultiAccountClientCounter.get()).values.reduce((sum, v) => sum + v.value, 0);
+const signalLogs = () =>
+  loggingMock.logToAxiom.mock.calls
+    .map(([payload]: [Record<string, unknown>]) => payload)
+    .filter((payload: Record<string, unknown>) => payload?.name === LOG_NAME);
+
+// Documentation-range addresses; user and key ids pairwise distinct so a log names its source.
+const CLIENT = '203.0.113.7';
+const OTHER_CLIENT = '198.51.100.23';
+const A = { userId: 401, apiKeyId: 9401 };
+const B = { userId: 402, apiKeyId: 9402 };
+const C = { userId: 403, apiKeyId: 9403 };
+const D = { userId: 404, apiKeyId: 9404 };
+
+let before: number;
+
+beforeEach(async () => {
+  vi.clearAllMocks();
+  installHashStore();
+  before = await counterValue();
+});
+
+describe('recordApiKeyClientAccount', () => {
+  it('does not count or log below the threshold', async () => {
+    await recordApiKeyClientAccount(fromAddress(CLIENT), A);
+    await recordApiKeyClientAccount(fromAddress(CLIENT), B);
+
+    // The store was written (positive control: the record ran), and the window carries a TTL.
+    const [[key, accounts]] = [...hashes.entries()];
+    expect(accounts.size).toBe(DEFAULT_THRESHOLD - 1);
+    expect(ttls.get(key)).toBe(3600);
+    expect((await counterValue()) - before).toBe(0);
+    expect(signalLogs()).toHaveLength(0);
+  });
+
+  it('counts once and logs one line with the accounts and key ids when the threshold is reached', async () => {
+    for (const account of [A, B, C]) await recordApiKeyClientAccount(fromAddress(CLIENT), account);
+
+    expect((await counterValue()) - before).toBe(1);
+    const logs = signalLogs();
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({
+      type: 'warning',
+      clientIp: CLIENT,
+      threshold: DEFAULT_THRESHOLD,
+      windowSeconds: 3600,
+      accounts: [A, B, C],
+    });
+
+    // A known account again, then a fourth account, in the same window: neither counts nor logs.
+    await recordApiKeyClientAccount(fromAddress(CLIENT), A);
+    await recordApiKeyClientAccount(fromAddress(CLIENT), D);
+    expect((await counterValue()) - before).toBe(1);
+    expect(signalLogs()).toHaveLength(1);
+  });
+
+  it('does not count the same account twice, even with another of its keys', async () => {
+    await recordApiKeyClientAccount(fromAddress(CLIENT), A);
+    await recordApiKeyClientAccount(fromAddress(CLIENT), { userId: A.userId, apiKeyId: 9999 });
+    await recordApiKeyClientAccount(fromAddress(CLIENT), A);
+    await recordApiKeyClientAccount(fromAddress(CLIENT), B);
+
+    expect([...hashes.values()][0].size).toBe(2);
+    expect((await counterValue()) - before).toBe(0);
+    expect(signalLogs()).toHaveLength(0);
+  });
+
+  it('keeps each client address separate', async () => {
+    await recordApiKeyClientAccount(fromAddress(CLIENT), A);
+    await recordApiKeyClientAccount(fromAddress(CLIENT), B);
+    await recordApiKeyClientAccount(fromAddress(OTHER_CLIENT), C);
+
+    expect(hashes.size).toBe(2);
+    expect((await counterValue()) - before).toBe(0);
+  });
+
+  it('skips a request whose address does not resolve', async () => {
+    for (const account of [A, B, C])
+      await recordApiKeyClientAccount({ headers: {}, socket: {} }, account);
+
+    expect(redisMock.redis.multi).not.toHaveBeenCalled();
+    expect((await counterValue()) - before).toBe(0);
+  });
+
+  it.each([
+    [
+      'rejects',
+      () => ({
+        hSetNX() {
+          return this;
+        },
+        expire() {
+          return this;
+        },
+        hLen() {
+          return this;
+        },
+        exec: () => Promise.reject(new Error('connection lost')),
+      }),
+    ],
+    [
+      'throws synchronously',
+      () => {
+        throw new Error('client closed');
+      },
+    ],
+  ])('resolves without throwing when Redis %s', async (_, multi) => {
+    redisMock.redis.multi.mockImplementation(multi as never);
+
+    await expect(recordApiKeyClientAccount(fromAddress(CLIENT), A)).resolves.toBeUndefined();
+    expect(redisMock.redis.multi).toHaveBeenCalledTimes(1);
+    expect((await counterValue()) - before).toBe(0);
+    expect(signalLogs()).toHaveLength(0);
+  });
+});
