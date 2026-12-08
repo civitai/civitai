@@ -106,15 +106,37 @@ const claimantRawSql = (alias = 'u') =>
  * isCosmeticAvailable runs it through $queryRawUnsafe, substituting only ${userId}.
  */
 export function participationAvailableQuery() {
-  return `SELECT (EXISTS (
+  return `SELECT (${participationText('${userId}')}) AS available`;
+}
+
+/** Whether the user `user` (a SQL expression) may claim a milestone; plain text, no bind parameters. */
+const participationText = (user: string) => `EXISTS (
   SELECT 1 FROM "Placement" p JOIN "EventTree" t ON t."imageId" = p."targetId"
-  WHERE p."placerId" = \${userId} AND p.status = 'approved' AND p.surface = 'sticker'
+  WHERE p."placerId" = ${user} AND p.status = 'approved' AND p.surface = 'sticker'
     AND p."targetType" = 'image' AND p.data->>'event' = '${EVENT}'
     AND p."createdAt" >= '${toUtcTimestamp(START)}'::timestamp
     AND t.event = '${EVENT}' AND t.status <> 'failed'
-) AND EXISTS (SELECT 1 FROM "User" u WHERE u.id = \${userId} AND ${claimantRawSql(
-    'u'
-  )})) AS available`;
+) AND EXISTS (SELECT 1 FROM "User" u WHERE u.id = ${user} AND ${claimantRawSql('u')})`;
+
+/**
+ * Users who may claim a milestone, by the availableQuery itself, with how many of `cosmeticIds` each
+ * does not own yet. Users who own them all are left out.
+ */
+export async function getUnclaimedMilestoneCounts(cosmeticIds: number[]) {
+  if (!cosmeticIds.length) return [];
+  return dbRead.$queryRaw<{ userId: number; unclaimed: number }[]>`
+    SELECT c.id AS "userId", COUNT(*)::int AS unclaimed
+    FROM (
+      SELECT DISTINCT p."placerId" AS id FROM "Placement" p
+      WHERE p.surface = 'sticker' AND p.data->>'event' = ${EVENT}
+    ) c
+    CROSS JOIN unnest(${cosmeticIds}::int[]) AS r("cosmeticId")
+    WHERE ${Prisma.raw(participationText('c.id'))}
+      AND NOT EXISTS (
+        SELECT 1 FROM "UserCosmetic" uc WHERE uc."userId" = c.id AND uc."cosmeticId" = r."cosmeticId"
+      )
+    GROUP BY c.id
+  `;
 }
 
 type BoardRow = { userId: number; ornaments: number; trees: number; optedIn: boolean };
@@ -421,6 +443,23 @@ export async function getTreeFarmRungState() {
     at,
     availableStart: cosmetic?.availableStart ?? null,
   }));
+}
+
+/** Rungs whose cosmetic has opened by `now`, with its claim window. */
+export async function getOpenedTreeFarmRungs(now = new Date()) {
+  return (await getRungCosmetics()).flatMap(({ rung, at, cosmetic }) =>
+    cosmetic?.availableStart && cosmetic.availableStart <= now
+      ? [
+          {
+            rung: rung.id,
+            at,
+            cosmeticId: cosmetic.id,
+            availableStart: cosmetic.availableStart,
+            availableEnd: cosmetic.availableEnd,
+          },
+        ]
+      : []
+  );
 }
 
 // A start set by hand for later does not count until it arrives.
