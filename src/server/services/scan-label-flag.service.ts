@@ -75,10 +75,7 @@ export async function recordScanLabelFlag({
         FROM item
         ON CONFLICT ("workflowId") DO NOTHING
       `;
-      // A new flag puts an item the pre-cutoff void dismissed back in the queue, sorted as new: no
-      // earlier than now, so a late flag dated before the cutoff cannot put it back inside the void's
-      // scope. Votes and older flags stay, and count. A redelivered flag (`recorded` 0) reopens
-      // nothing, and no other void reason is reopened.
+      // No earlier than now: a late flag dated before the cutoff must not land back in the void's scope.
       if (recorded > 0)
         await tx.$executeRaw`
           UPDATE "ScanLabelItem"
