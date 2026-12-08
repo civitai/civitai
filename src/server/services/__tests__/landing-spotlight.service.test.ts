@@ -23,6 +23,7 @@ import {
   getSpotlightSongs,
   listSpotlights,
   reorderSpotlights,
+  resolveSpotlight,
   updateSpotlight,
 } from '~/server/services/landing-spotlight.service';
 import { isSessionCaller } from '~/server/utils/moderator-endpoint';
@@ -57,7 +58,7 @@ const SCHEMA = `
   CREATE TYPE "Availability" AS ENUM ('Public', 'Unsearchable', 'Private', 'EarlyAccess');
  CREATE TYPE "ArticleIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Blocked', 'Error', 'Rescan');
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
-  CREATE TABLE "User" (id int PRIMARY KEY);
+  CREATE TABLE "User" (id int PRIMARY KEY, username text);
   CREATE TABLE "Model" (
     id int PRIMARY KEY, name text NOT NULL, type "ModelType" NOT NULL DEFAULT 'Checkpoint',
     status "ModelStatus" NOT NULL DEFAULT 'Published', "deletedAt" timestamp(3),
@@ -104,6 +105,12 @@ const SCHEMA = `
     status text NOT NULL
   );
   CREATE TABLE "Track" ("imageId" int PRIMARY KEY, "coverImageId" int UNIQUE);
+  CREATE TABLE "ModelVersionShowcaseItem" (
+    "modelVersionId" int NOT NULL, site text NOT NULL, "imageId" int NOT NULL, source text NOT NULL,
+    position smallint, excluded bool NOT NULL DEFAULT false, removed bool NOT NULL DEFAULT false,
+    "addedById" int NOT NULL, "createdAt" timestamp(3) NOT NULL DEFAULT now(),
+    PRIMARY KEY ("modelVersionId", site, "imageId")
+  );
   ${serverCopyTablesSql};
   ${postModelTablesSql};
   ${WITHHELD_RULE_TABLES_SQL}
@@ -123,7 +130,9 @@ const sql = (text: string) => harness.pg.exec(text);
 beforeAll(async () => {
   harness = await startPglitePrisma(SCHEMA);
   db = harness.prisma as never;
-  await sql(`INSERT INTO "User" (id) VALUES (${OFFICIAL}), (${OTHER_USER}), (${MOD})`);
+  await sql(
+    `INSERT INTO "User" (id, username) VALUES (${OFFICIAL}, 'civitai'), (${OTHER_USER}, 'someone'), (${MOD}, 'mod')`
+  );
 });
 afterAll(async () => {
   await harness?.stop();
@@ -700,5 +709,198 @@ describe('the Music surface', () => {
 
     // A bust leaves the old entry to a reader that loses the refill race; wait for the refill.
     await vi.waitFor(async () => expect(await songsShown()).toEqual([later]));
+  });
+});
+
+describe('resolving a pasted link', () => {
+  const resolve = (
+    surface: 'Models' | 'Music',
+    url: string,
+    { target = 'entity' as 'entity' | 'article', csamReview = false } = {}
+  ) => resolveSpotlight({ surface, url, target, csamReview }, db);
+  /** The message a write refuses with, or null when it is accepted. */
+  const refusal = (write: Promise<unknown>) =>
+    write.then(
+      () => null,
+      (e: Error) => e.message
+    );
+
+  it('reads a model link on any domain or as a path, with or without a slug and a version', async () => {
+    const model = await seedModel();
+    const id = model.entityId;
+
+    for (const url of [
+      `https://civitai.com/models/${id}`,
+      `https://civitai.green/models/${id}/some-slug`,
+      `civitai.red/models/${id}/`,
+      `/models/${id}`,
+    ])
+      expect(await resolve('Models', url)).toMatchObject({
+        kind: 'model',
+        entityId: id,
+        modelVersionId: null,
+      });
+    expect(
+      await resolve('Models', `https://civitai.com/models/${id}/slug?modelVersionId=${id}`)
+    ).toMatchObject({
+      kind: 'model',
+      entityType: 'Model',
+      entityId: id,
+      modelVersionId: id,
+      name: `Model ${id}`,
+      type: 'Checkpoint',
+      status: 'Published',
+      owner: { id: OFFICIAL, username: 'civitai' },
+      eligible: true,
+      reasons: [],
+    });
+  });
+
+  it('reads a song and an article link, and refuses a link of the wrong kind or not a Civitai link', async () => {
+    const songId = await seedSong();
+    await sql(`INSERT INTO "Article" (id, title) VALUES (901, 'The launch')`);
+
+    expect(await resolve('Music', `https://civitai.com/images/${songId}`)).toMatchObject({
+      kind: 'song',
+      entityType: 'Image',
+      entityId: songId,
+      type: 'Song',
+      owner: { id: OTHER_USER, username: 'someone' },
+      eligible: true,
+    });
+    expect(
+      await resolve('Models', 'https://civitai.com/articles/901/the-launch', { target: 'article' })
+    ).toEqual({ kind: 'article', id: 901, title: 'The launch', eligible: true, reasons: [] });
+
+    await expect(resolve('Models', `/images/${songId}`)).rejects.toThrow(/model link/);
+    await expect(resolve('Music', '/models/1')).rejects.toThrow(/song link/);
+    await expect(resolve('Models', '/models/1', { target: 'article' })).rejects.toThrow(
+      /article link/
+    );
+    await expect(resolve('Music', '/articles/901', { target: 'article' })).rejects.toThrow(
+      /no article/
+    );
+    for (const garbage of ['hello', 'https://example.com/models/1', '/models/abc', '/models/'])
+      await expect(resolve('Models', garbage)).rejects.toThrow(/model link/);
+  });
+
+  it('gives the reason a write refuses, and the reason the hero would skip, for the same model', async () => {
+    const theirs = await seedModel({ userId: OTHER_USER });
+    const unpublished = await seedModel({ status: 'Unpublished' });
+    const restricted = await seedModel({ poi: true });
+    const create = (model: Awaited<ReturnType<typeof seedModel>>) =>
+      refusal(
+        createSpotlight({ surface: 'Models', title: 'T', ...model, createdById: MOD }, { db })
+      );
+
+    for (const model of [theirs, unpublished]) {
+      const resolved = await resolve('Models', `/models/${model.entityId}`);
+      expect(resolved).toMatchObject({ eligible: false });
+      expect(resolved.reasons[0]).toBe(await create(model));
+    }
+
+    // The write accepts a POI model; the hero skips it, and resolve says so as the list does.
+    expect(await create(restricted)).toBeNull();
+    const [row] = await listed('Models');
+    const resolved = await resolve('Models', `/models/${restricted.entityId}`);
+    expect(resolved).toMatchObject({ eligible: false, reasons: [row.skipReason] });
+    expect(row.skipReason).toBe('model is restricted');
+  });
+
+  it('refuses a version of another model as the write does', async () => {
+    const model = await seedModel();
+    const other = await seedModel();
+    const url = `/models/${model.entityId}?modelVersionId=${other.modelVersionId}`;
+
+    const resolved = await resolve('Models', url);
+    const written = await refusal(
+      createSpotlight(
+        {
+          surface: 'Models',
+          title: 'T',
+          ...model,
+          modelVersionId: other.modelVersionId,
+          createdById: MOD,
+        },
+        { db }
+      )
+    );
+    expect(written).not.toBeNull();
+    expect(resolved).toMatchObject({ eligible: false, reasons: [written] });
+  });
+
+  it('gives the song rule the write and the hero apply', async () => {
+    const above = await seedSong({ nsfwLevel: R });
+    const resolved = await resolve('Music', `/images/${above}`);
+    const written = await refusal(
+      createSpotlight(
+        { surface: 'Music', title: 'T', entityType: 'Image', entityId: above, createdById: MOD },
+        { db }
+      )
+    );
+
+    expect(resolved).toMatchObject({ eligible: false, reasons: ['song not rated PG'] });
+    expect(written).toContain('song not rated PG');
+  });
+
+  it('offers as covers only images the write accepts, withholding a CSAM-listed one without the grant', async () => {
+    const model = await seedModel();
+    const id = model.entityId;
+    await sql(`
+      INSERT INTO "Post" (id, "userId", "publishedAt", "modelVersionId") VALUES
+        (${id + 1000}, ${OFFICIAL}, NULL, ${id}),
+        (${id + 2000}, ${OTHER_USER}, now() - interval '1 day', ${id});
+      INSERT INTO "Image" (id, url, "nsfwLevel", "userId", "postId", "needsReview") VALUES
+        (${id + 100}, 'second', ${PG}, ${OFFICIAL}, ${id}, NULL),
+        (${id + 101}, 'rated-r', ${R}, ${OFFICIAL}, ${id}, NULL),
+        (${id + 102}, 'in-review', ${PG}, ${OFFICIAL}, ${id}, 'poi'),
+        (${id + 103}, 'draft-post', ${PG}, ${OFFICIAL}, ${id + 1000}, NULL),
+        (${id + 104}, 'someone-else', ${PG}, ${OTHER_USER}, ${id + 2000}, NULL),
+        (${id + 105}, 'csam-listed', ${PG}, ${OFFICIAL}, ${id}, NULL);
+      INSERT INTO "CsamReport" ("userId", details, images)
+        VALUES (${OTHER_USER}, '{}', jsonb_build_array(jsonb_build_object('id', ${id + 105})));
+    `);
+    const candidates = async (csamReview: boolean) => {
+      const resolved = await resolve('Models', `/models/${id}`, { csamReview });
+      if (resolved.kind !== 'model') throw new Error('expected a model');
+      return resolved.coverCandidates.map((cover) => cover.id).sort((a, b) => a - b);
+    };
+
+    expect(await candidates(false)).toEqual([id, id + 100]);
+    expect(await candidates(true)).toEqual([id, id + 100, id + 105]);
+    // Every offered cover is one the write takes; every image left out is one it refuses.
+    for (const coverImageId of [id, id + 100, id + 105])
+      expect(
+        await refusal(
+          createSpotlight(
+            { surface: 'Models', title: 'T', ...model, coverImageId, createdById: MOD },
+            { db }
+          )
+        )
+      ).toBeNull();
+    for (const coverImageId of [id + 101, id + 102, id + 103, id + 104])
+      expect(
+        await refusal(
+          createSpotlight(
+            { surface: 'Models', title: 'T', ...model, coverImageId, createdById: MOD },
+            { db }
+          )
+        )
+      ).not.toBeNull();
+  });
+
+  it("shows a song's own cover, withheld without the grant", async () => {
+    const song = await seedSong();
+    await sql(`
+      INSERT INTO "Image" (id, url, "userId", "needsReview") VALUES (970, 'held-cover', ${OTHER_USER}, 'csam');
+      INSERT INTO "Track" ("imageId", "coverImageId") VALUES (${song}, 970);
+    `);
+    const cover = async (csamReview: boolean) => {
+      const resolved = await resolve('Music', `/images/${song}`, { csamReview });
+      return resolved.kind === 'song' ? resolved.songCover?.id ?? null : 'not a song';
+    };
+
+    expect(await cover(false)).toBeNull();
+    expect(await cover(true)).toBe(970);
   });
 });

@@ -4,11 +4,12 @@
 
 import { API_KEY, API_URL, createCli } from './lib.mjs';
 
-const cli = createCli(['writable', 'json', 'launch', 'no-launch']);
+const cli = createCli(['writable', 'json', 'launch', 'no-launch', 'article']);
 const { positional, flags, writable, fail, required, requiredInt, oneOf } = cli;
 
 const help = `Usage:
   node spotlight.mjs list --surface Models|Music [--json]
+  node spotlight.mjs resolve --surface Models|Music --url <link> [--article] [--json]
   node spotlight.mjs create --surface Models --title <text> --model <id> --cover <imageId> [--version <id>] [--article <id>] [--hook <text>] [--launch] [--writable]
   node spotlight.mjs create --surface Music --title <text> --song <id> [--hook <text>] [--writable]
   node spotlight.mjs update <id> [--title <text>] [--hook <text>] [--model <id> | --song <id>] [--version <id>] [--cover <imageId>] [--article <id>] [--launch | --no-launch] [--writable]
@@ -16,6 +17,9 @@ const help = `Usage:
   node spotlight.mjs delete <id> [--writable]
 
   --surface   Which landing page: Models (/models) or Music (/music).
+  --url       resolve: a civitai link on any domain, or its path: /models/<id>[?modelVersionId=<id>] (Models),
+              /images/<id> (Music), /articles/<id> with --article (Models). Prints whether create would take it
+              and why not, and on Models the image ids create accepts as --cover. Writes nothing.
   --model     Models: a published model owned by the Civitai official account.
   --cover     Models: the official account's published PG image on that model, or one in its civitai.com showcase.
   --version   Models: a published version of the model; "Open in generator" opens it (default: the model's first published version).
@@ -98,6 +102,27 @@ cli.dispatch(
             row.skipReason ? `  (skipped: ${row.skipReason})` : ''
           }`
         );
+    },
+    resolve: async () => {
+      const result = await call('resolve', 'GET', {
+        surface: surface(),
+        url: required('url'),
+        target: flags.article ? 'article' : 'entity',
+      });
+      if (flags.json) return console.log(JSON.stringify(result, null, 2));
+      const verdict = result.eligible ? 'can be featured' : `cannot: ${result.reasons.join('; ')}`;
+      if (result.kind === 'article')
+        return console.log(`article ${result.id} "${result.title}": ${verdict}`);
+      console.log(
+        `${result.kind} ${result.entityId} "${result.name}" (${result.type}, ${result.status}) by ${
+          result.owner.username ?? result.owner.id
+        }${result.modelVersionId ? ` version ${result.modelVersionId}` : ''}: ${verdict}`
+      );
+      if (result.kind === 'model')
+        console.log(
+          `covers: ${result.coverCandidates.map((cover) => cover.id).join(', ') || 'none'}`
+        );
+      else console.log(`cover: ${result.songCover?.id ?? 'none'}`);
     },
     create: async () => {
       const isMusic = surface() === 'Music';

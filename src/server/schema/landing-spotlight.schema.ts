@@ -98,6 +98,107 @@ export const reorderSpotlightSchema = z.object({
     ),
 });
 
+export const resolveSpotlightSchema = z.object({
+  surface: spotlightSurfaceSchema,
+  url: z
+    .string()
+    .trim()
+    .min(1)
+    .max(2000)
+    .describe(
+      'A civitai link on any domain, or its path: `/models/<id>[/<slug>][?modelVersionId=<id>]` (Models), `/images/<id>` (Music, a song), `/articles/<id>[/<slug>]` (with `target: article`).'
+    ),
+  target: z
+    .enum(['entity', 'article'])
+    .default('entity')
+    .describe("`entity`: the row's model or song. `article`: a Models row's launch article."),
+});
+export type ResolveSpotlightInput = z.infer<typeof resolveSpotlightSchema>;
+
+export type SpotlightLink =
+  | { kind: 'model'; id: number; modelVersionId: number | null }
+  | { kind: 'song'; id: number }
+  | { kind: 'article'; id: number };
+
+const MAX_INT4 = 2_147_483_647;
+const LINK_PATH = /^\/(models|images|articles)\/(\d+)(?:\/[^/]*)?\/?$/;
+const LINK_KIND = { models: 'model', images: 'song', articles: 'article' } as const;
+const toId = (text: string | null) => {
+  const id = text && /^\d+$/.test(text) ? Number(text) : NaN;
+  return id > 0 && id <= MAX_INT4 ? id : null;
+};
+
+/** A civitai link (any domain color, or a bare path) to what a spotlight row can feature, or null. */
+export function parseSpotlightUrl(input: string): SpotlightLink | null {
+  const text = input.trim();
+  const absolute = /^https?:\/\//i.test(text)
+    ? text
+    : text.startsWith('/')
+    ? null
+    : `https://${text}`;
+  let url: URL;
+  try {
+    url = new URL(absolute ?? text, 'https://civitai.com');
+  } catch {
+    return null;
+  }
+  if (absolute && !/(^|\.)civitai\.[a-z]+$/i.test(url.hostname) && url.hostname !== 'localhost')
+    return null;
+  const match = LINK_PATH.exec(url.pathname);
+  const id = toId(match?.[2] ?? null);
+  if (!match || !id) return null;
+  const kind = LINK_KIND[match[1] as keyof typeof LINK_KIND];
+  if (kind !== 'model') return { kind, id };
+  return { kind, id, modelVersionId: toId(url.searchParams.get('modelVersionId')) };
+}
+
+/** The link a row's ids stand for, as `parseSpotlightUrl` reads it back. */
+export function spotlightUrl(
+  link: { kind: 'model'; id: number; modelVersionId?: number | null } | SpotlightLink
+) {
+  const path = { model: 'models', song: 'images', article: 'articles' }[link.kind];
+  const version =
+    link.kind === 'model' && link.modelVersionId ? `?modelVersionId=${link.modelVersionId}` : '';
+  return `https://civitai.com/${path}/${link.id}${version}`;
+}
+
+export type SpotlightImage = {
+  id: number;
+  url: string;
+  type: MediaType;
+  width: number | null;
+  height: number | null;
+  hash: string | null;
+};
+
+type ResolvedEntity = {
+  entityId: number;
+  name: string;
+  status: string;
+  owner: { id: number; username: string | null };
+  /** False with `reasons` when a write would refuse it or the hero would skip it. */
+  eligible: boolean;
+  reasons: string[];
+};
+
+/** What `/api/mod/landing-spotlight/resolve` returns. */
+export type ResolvedSpotlight =
+  | (ResolvedEntity & {
+      kind: 'model';
+      entityType: 'Model';
+      modelVersionId: number | null;
+      type: ModelType;
+      /** The images the write accepts as this model's cover, without the ones withheld from the caller. */
+      coverCandidates: SpotlightImage[];
+    })
+  | (ResolvedEntity & {
+      kind: 'song';
+      entityType: 'Image';
+      type: 'Song';
+      songCover: SpotlightImage | null;
+    })
+  | { kind: 'article'; id: number; title: string; eligible: boolean; reasons: string[] };
+
 /** One Music hero tile as `image.getSpotlightSongs` returns it; the client reads the song through the image feed. */
 export type SongSpotlightItem = {
   id: number;

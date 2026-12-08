@@ -89,7 +89,10 @@ song's own. The same check runs on create, update and enable, and again on every
 that later turns private, unpublished, removed or above PG drops out and `list` shows why
 (`skipReason`). Moderators and their agents manage rows through `/api/mod/landing-spotlight/*` (the
 mod-actions skill's `spotlight.mjs --surface Music`); enabling and ordering need a signed-in session,
-on the main app's `/moderator/spotlight?surface=Music` page.
+on the main app's `/moderator/spotlight?surface=Music` page. There a row is added by pasting the
+song's link (`/images/<id>`, any domain): `/api/mod/landing-spotlight/resolve` shows the song's name,
+status, owner and cover, and whether it can be featured with the reasons it cannot (the same song
+check); Add stays off until it can. A Music row has no cover, version or article field.
 
 `image.getSpotlightSongs` returns the first 7 live rows as `{ id, title, hook, songId }`, one cached
 list per domain (`CacheTTL.sm`, busted by every write; not edge-cached), and `[]` without reading

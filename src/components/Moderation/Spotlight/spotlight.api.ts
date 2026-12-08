@@ -1,5 +1,10 @@
 import * as z from 'zod';
-import { SPOTLIGHT_HOOK_MAX, SPOTLIGHT_TITLE_MAX } from '~/server/schema/landing-spotlight.schema';
+import type { ResolvedSpotlight } from '~/server/schema/landing-spotlight.schema';
+import {
+  SPOTLIGHT_HOOK_MAX,
+  SPOTLIGHT_TITLE_MAX,
+  spotlightUrl,
+} from '~/server/schema/landing-spotlight.schema';
 import type { MediaType } from '~/shared/utils/prisma/enums';
 
 export const SPOTLIGHT_SURFACES = ['Models', 'Music'] as const;
@@ -31,82 +36,76 @@ export type SpotlightRow = {
 export const SPOTLIGHT_CONFLICT_MESSAGE =
   'This row changed since you loaded it; reload and review it again.';
 
-export const ENTITY_LABEL: Record<SpotlightSurface, string> = {
-  Models: 'Model id',
-  Music: 'Song id',
-};
-
-export const ENTITY_DESCRIPTION: Partial<Record<SpotlightSurface, string>> = {
-  Music: "The number in the song's link: civitai.com/images/<id>",
+/** The write's content: the ids from the resolved links, the text from the form. */
+export type SpotlightContent = {
+  title: string;
+  hook: string | null;
+  entityId: number;
+  modelVersionId?: number | null;
+  coverImageId?: number | null;
+  articleId?: number | null;
+  isLaunch?: boolean;
 };
 
 const ENTITY_TYPE: Record<SpotlightSurface, string> = { Models: 'Model', Music: 'Image' };
-const MAX_INT4 = 2_147_483_647;
 
-/** An id typed as text: blank is null (which clears it on an edit), else a positive int4. */
-const idText = (label: string, { required = false } = {}) =>
-  z
-    .string()
-    .trim()
-    .transform((value, ctx) => {
-      if (!value) {
-        if (!required) return null;
-        ctx.addIssue({ code: 'custom', message: `${label} is required.` });
-        return z.NEVER;
-      }
-      const id = /^\d+$/.test(value) ? Number(value) : NaN;
-      if (id > 0 && id <= MAX_INT4) return id;
-      ctx.addIssue({ code: 'custom', message: `${label} must be a positive whole number.` });
-      return z.NEVER;
-    });
+const title = z
+  .string()
+  .trim()
+  .min(1, 'Title is required.')
+  .max(SPOTLIGHT_TITLE_MAX, `Title is at most ${SPOTLIGHT_TITLE_MAX} characters.`);
+const hook = z
+  .string()
+  .trim()
+  .max(SPOTLIGHT_HOOK_MAX, `Hook is at most ${SPOTLIGHT_HOOK_MAX} characters.`);
+const id = z.number().int().positive();
 
-const sharedFields = (surface: SpotlightSurface) => ({
-  title: z
-    .string()
-    .trim()
-    .min(1, 'Title is required.')
-    .max(SPOTLIGHT_TITLE_MAX, `Title is at most ${SPOTLIGHT_TITLE_MAX} characters.`),
-  hook: z
-    .string()
-    .trim()
-    .max(SPOTLIGHT_HOOK_MAX, `Hook is at most ${SPOTLIGHT_HOOK_MAX} characters.`)
-    .transform((value) => value || null),
-  entityId: idText(ENTITY_LABEL[surface], { required: true }),
+/** Each surface's write content: the API refuses the model-only fields on a Music row, so its schema has none. */
+const modelContentSchema = z.object({
+  title,
+  hook: hook.nullable().transform((value) => value || null),
+  entityId: id,
+  modelVersionId: id.nullish().transform((value) => value ?? null),
+  coverImageId: id,
+  articleId: id.nullish().transform((value) => value ?? null),
+  isLaunch: z.boolean().default(false),
 });
+const songContentSchema = modelContentSchema.pick({ title: true, hook: true, entityId: true });
 
-/** Each surface's own fields: the API refuses the model-only ones on a Music row, so its schema has none. */
-const modelFormSchema = z.object({
-  ...sharedFields('Models'),
-  modelVersionId: idText('Version id'),
-  coverImageId: idText('Cover image id', { required: true }),
-  articleId: idText('Article id'),
-  isLaunch: z.boolean(),
+/** The add/edit form: links are resolved to ids before a write. */
+export const spotlightFormSchema = z.object({
+  url: z.string().trim().min(1, 'Paste a link.'),
+  title,
+  hook,
+  // Models only: a Music form has neither input, and the form drops a field with no input.
+  articleUrl: z.string().trim().optional(),
+  isLaunch: z.boolean().optional(),
 });
-const songFormSchema = z.object(sharedFields('Music'));
+export type SpotlightFormValues = z.input<typeof spotlightFormSchema>;
 
-export const spotlightFormSchema = (surface: SpotlightSurface) =>
-  surface === 'Models' ? modelFormSchema : songFormSchema;
-
-export type SpotlightFormValues = z.input<typeof modelFormSchema>;
-/** What either surface's form holds; a Music form has no model fields. */
-export type SpotlightFormInput = SpotlightFormValues | z.input<typeof songFormSchema>;
-
-export function spotlightFormValues(row?: SpotlightRow): SpotlightFormValues {
-  const text = (value: number | null | undefined) => (value == null ? '' : String(value));
+export function spotlightFormValues(
+  surface: SpotlightSurface,
+  row?: SpotlightRow
+): SpotlightFormValues {
   return {
+    url: row
+      ? spotlightUrl(
+          surface === 'Models'
+            ? { kind: 'model', id: row.entityId, modelVersionId: row.modelVersionId }
+            : { kind: 'song', id: row.entityId }
+        )
+      : '',
     title: row?.title ?? '',
     hook: row?.hook ?? '',
-    entityId: text(row?.entityId),
-    modelVersionId: text(row?.modelVersionId),
-    coverImageId: text(row?.coverImageId),
-    articleId: text(row?.articleId),
+    articleUrl: row?.articleId ? spotlightUrl({ kind: 'article', id: row.articleId }) : '',
     isLaunch: row?.isLaunch ?? false,
   };
 }
 
 /** The write body's content for `surface`; z.object strips keys it does not declare. */
-function contentBody(surface: SpotlightSurface, values: SpotlightFormInput) {
-  const parsed = spotlightFormSchema(surface).safeParse(values);
+function contentBody(surface: SpotlightSurface, content: SpotlightContent) {
+  const schema = surface === 'Models' ? modelContentSchema : songContentSchema;
+  const parsed = schema.safeParse(content);
   if (!parsed.success) throw new Error(parsed.error.issues[0]?.message ?? 'Invalid form.');
   return parsed.data;
 }
@@ -155,18 +154,31 @@ export async function listSpotlights(surface: SpotlightSurface) {
   return items;
 }
 
-export async function createSpotlight(surface: SpotlightSurface, values: SpotlightFormInput) {
-  const content = contentBody(surface, values);
-  return post('create', { surface, entityType: ENTITY_TYPE[surface], ...content });
+/** What a pasted link features and whether it can be featured; `target: article` reads a Models row's article. */
+export const resolveSpotlightLink = (
+  surface: SpotlightSurface,
+  url: string,
+  target: 'entity' | 'article' = 'entity'
+) =>
+  call<ResolvedSpotlight>(`resolve?${new URLSearchParams({ surface, url, target })}`, {
+    method: 'GET',
+  });
+
+export async function createSpotlight(surface: SpotlightSurface, content: SpotlightContent) {
+  return post('create', {
+    surface,
+    entityType: ENTITY_TYPE[surface],
+    ...contentBody(surface, content),
+  });
 }
 
-/** A blank optional id is sent as null, which clears it. */
+/** An optional id left out is sent as null, which clears it. */
 export async function updateSpotlight(
   id: number,
   surface: SpotlightSurface,
-  values: SpotlightFormInput
+  content: SpotlightContent
 ) {
-  return post('update', { id, ...contentBody(surface, values) });
+  return post('update', { id, ...contentBody(surface, content) });
 }
 
 export const enableSpotlight = (row: SpotlightRow) =>

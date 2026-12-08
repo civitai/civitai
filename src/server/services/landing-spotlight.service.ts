@@ -7,17 +7,27 @@ import { REDIS_KEYS } from '~/server/redis/client';
 import type {
   CreateSpotlightInput,
   LandingSpotlightItem,
+  ResolveSpotlightInput,
+  ResolvedSpotlight,
   SongSpotlightItem,
+  SpotlightImage,
+  SpotlightLink,
   UpdateSpotlightInput,
 } from '~/server/schema/landing-spotlight.schema';
-import { SPOTLIGHT_LIMIT } from '~/server/schema/landing-spotlight.schema';
+import { SPOTLIGHT_LIMIT, parseSpotlightUrl } from '~/server/schema/landing-spotlight.schema';
 import { isCoverCore } from '~/server/common/image-visibility';
 import { getVisibleSongIds } from '~/server/services/image-visibility.service';
+import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import { assertCoverImagesValid } from '~/server/services/model-cover.service';
 import { withheldImageIds } from '~/server/services/moderator-withheld.service';
 import { getSongCovers } from '~/server/services/post.service';
+import {
+  getShowcaseCommunityCovers,
+  isShowcaseCoverImage,
+} from '~/server/services/version-showcase.service';
 import { bustFetchThroughCache, fetchThroughCache } from '~/server/utils/cache-helpers';
 import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
+import { isDefined } from '~/utils/type-guards';
 import type { SessionCaller } from '~/server/utils/moderator-endpoint';
 import { CommittedRetryableError, isSessionCaller } from '~/server/utils/moderator-endpoint';
 import { isPublicCoverImage, publicCoverImageSelect } from '~/server/utils/public-cover-image';
@@ -201,12 +211,12 @@ function songSkipReason(song: SpotlightSong | null): string | null {
   return null;
 }
 
-/** Why a row would not show in the hero right now, or null. Stricter than the write checks, so a row that passed on write can still be skipped. */
-export function spotlightSkipReason(row: SpotlightRow, now = new Date()): string | null {
-  const { model, modelVersion, article, coverImage } = row;
-  if (row.entityType !== SURFACE_ENTITY[row.surface])
-    return `${row.entityType} is not supported yet`;
-  if (row.surface === 'Music') return songSkipReason(row.song);
+type CoverImage = NonNullable<StoredRow['coverImage']>;
+
+function modelSkipReason(
+  model: SpotlightModel | null,
+  modelVersion: StoredRow['modelVersion']
+): string | null {
   if (!model) return 'model not found';
   if (model.status !== ModelStatus.Published || model.deletedAt) return 'model not published';
   if (model.userId !== constants.system.officialUserId)
@@ -214,12 +224,27 @@ export function spotlightSkipReason(row: SpotlightRow, now = new Date()): string
   if (model.poi || model.minor || model.tosViolation) return 'model is restricted';
   if (!isPublicModel(model)) return 'model not public';
   if (modelVersion && !isPublicVersion(modelVersion)) return 'version not published';
-  if (article && !isPublicArticle(article)) return 'article not published';
+  return null;
+}
+
+function coverSkipReason(coverImage: CoverImage | null, now: Date): string | null {
   if (!coverImage) return 'cover removed';
   if (!isPublicCover(coverImage)) return 'cover hidden or not rated PG';
   const publishedAt = coverImage.post?.publishedAt;
   if (!publishedAt || publishedAt > now) return 'cover post not published';
   return null;
+}
+
+/** Why a row would not show in the hero right now, or null. Stricter than the write checks, so a row that passed on write can still be skipped. */
+export function spotlightSkipReason(row: SpotlightRow, now = new Date()): string | null {
+  const { article } = row;
+  if (row.entityType !== SURFACE_ENTITY[row.surface])
+    return `${row.entityType} is not supported yet`;
+  if (row.surface === 'Music') return songSkipReason(row.song);
+  const modelReason = modelSkipReason(row.model, row.modelVersion);
+  if (modelReason) return modelReason;
+  if (article && !isPublicArticle(article)) return 'article not published';
+  return coverSkipReason(row.coverImage, now);
 }
 
 function toItem(row: SpotlightRow): LandingSpotlightItem {
@@ -274,8 +299,9 @@ function logReadFailure(e: unknown) {
 
 /**
  * A surface's hero as every viewer at this domain sees it: no viewer or browsing level in the key,
- * since every tile is PG. Fails open: a failed read (a missing table included) logs and caches an
- * empty hero for the TTL, so requests neither fail nor queue on the refill lock.
+ * since every tile is PG. Fails open: a failed build (a missing table included) logs and caches an
+ * empty hero for the TTL, so requests do not queue on the refill lock; a failed cache read logs and
+ * serves an empty hero uncached.
  */
 async function readSpotlight<T>(
   surface: Surface,
@@ -364,6 +390,52 @@ async function assertSong(db: Db, songId: number) {
   if (reason) throw throwBadRequestError(`Song ${songId} cannot be featured: ${reason}.`);
 }
 
+const modelWriteSelect = {
+  status: true,
+  deletedAt: true,
+  userId: true,
+  nsfw: true,
+  unlisted: true,
+  availability: true,
+} as const;
+type WriteModel = Pick<SpotlightModel, keyof typeof modelWriteSelect>;
+type WriteVersion = { modelId: number; status: ModelStatus; availability: Availability };
+const versionWriteSelect = { modelId: true, status: true, availability: true } as const;
+
+/** Why a write refuses this model and version, or null: the one rule for writes and resolve. */
+function modelWriteRefusal(
+  modelId: number,
+  model: WriteModel | null,
+  version?: { id: number; row: WriteVersion | null }
+): string | null {
+  if (!model || model.status !== ModelStatus.Published || model.deletedAt)
+    return `Model ${modelId} is not a published model.`;
+  if (model.userId !== constants.system.officialUserId)
+    return `Model ${modelId} is not owned by the Civitai official account; only official models can be featured.`;
+  if (!isPublicModel(model)) return `Model ${modelId} is private, unlisted or marked mature.`;
+  if (version && (!version.row || version.row.modelId !== modelId || !isPublicVersion(version.row)))
+    return `Version ${version.id} is not a published version of model ${modelId}.`;
+  return null;
+}
+
+type WriteArticle = NonNullable<StoredRow['article']>;
+const articleWriteRefusal = (articleId: number, article: WriteArticle | null) =>
+  article && isPublicArticle(article)
+    ? null
+    : `Article ${articleId} is not a public, published SFW article.`;
+
+async function readVersion(db: Db, modelVersionId: number | null | undefined) {
+  if (!modelVersionId) return undefined;
+  const row = await db.modelVersion.findUnique({
+    where: { id: modelVersionId },
+    select: versionWriteSelect,
+  });
+  return { id: modelVersionId, row };
+}
+
+const readArticle = (db: Db, articleId: number) =>
+  db.article.findUnique({ where: { id: articleId }, select: rowSelect.article.select });
+
 async function assertSpotlightContent(
   db: Db,
   { surface, entityType, entityId, modelVersionId, articleId, coverImageId }: SpotlightContent
@@ -378,42 +450,15 @@ async function assertSpotlightContent(
   if (surface === 'Music') return assertSong(db, entityId);
   if (!coverImageId) throw throwBadRequestError('The row has no cover; set coverImageId.');
   const modelId = entityId;
-  const model = await db.model.findUnique({
-    where: { id: modelId },
-    select: {
-      status: true,
-      deletedAt: true,
-      userId: true,
-      nsfw: true,
-      unlisted: true,
-      availability: true,
-    },
-  });
-  if (!model || model.status !== ModelStatus.Published || model.deletedAt)
-    throw throwBadRequestError(`Model ${modelId} is not a published model.`);
-  if (model.userId !== constants.system.officialUserId)
-    throw throwBadRequestError(
-      `Model ${modelId} is not owned by the Civitai official account; only official models can be featured.`
-    );
-  if (!isPublicModel(model))
-    throw throwBadRequestError(`Model ${modelId} is private, unlisted or marked mature.`);
-  if (modelVersionId) {
-    const version = await db.modelVersion.findUnique({
-      where: { id: modelVersionId },
-      select: { modelId: true, status: true, availability: true },
-    });
-    if (!version || version.modelId !== modelId || !isPublicVersion(version))
-      throw throwBadRequestError(
-        `Version ${modelVersionId} is not a published version of model ${modelId}.`
-      );
-  }
+  const [model, version] = await Promise.all([
+    db.model.findUnique({ where: { id: modelId }, select: modelWriteSelect }),
+    readVersion(db, modelVersionId),
+  ]);
+  const refusal = modelWriteRefusal(modelId, model, version);
+  if (refusal) throw throwBadRequestError(refusal);
   if (articleId) {
-    const article = await db.article.findUnique({
-      where: { id: articleId },
-      select: rowSelect.article.select,
-    });
-    if (!article || !isPublicArticle(article))
-      throw throwBadRequestError(`Article ${articleId} is not a public, published SFW article.`);
+    const articleRefusal = articleWriteRefusal(articleId, await readArticle(db, articleId));
+    if (articleRefusal) throw throwBadRequestError(articleRefusal);
   }
   await assertCover({ modelId, coverImageId });
 }
@@ -670,4 +715,226 @@ export async function reorderSpotlights(
   });
   await bustSpotlight(surface, { landingSpotlightIds: ids });
   return { count: ids.length };
+}
+
+const COVER_CANDIDATE_LIMIT = 24;
+// Read before the cover rule filters them: a model with more images than this offers fewer covers.
+const COVER_SCAN_LIMIT = 100;
+const spotlightImageSelect = {
+  id: true,
+  url: true,
+  type: true,
+  width: true,
+  height: true,
+  hash: true,
+} as const;
+const toSpotlightImage = ({ id, url, type, width, height, hash }: SpotlightImage) => ({
+  id,
+  url,
+  type,
+  width,
+  height,
+  hash,
+});
+
+/** `ids` without a delivery file's copy, which the write refuses as a cover. */
+async function withoutDealFileImages(ids: number[]) {
+  const refused = async (batch: number[]) =>
+    assertNotDealFileImages(batch, 'used here').then(
+      () => false,
+      (e: unknown) => {
+        if (e instanceof TRPCError && e.code === 'FORBIDDEN') return true;
+        throw e;
+      }
+    );
+  if (!(await refused(ids))) return ids;
+  const each = await Promise.all(ids.map(async (id) => ((await refused([id])) ? null : id)));
+  return each.filter(isDefined);
+}
+
+/**
+ * The images the write accepts as this model's cover (`assertCover`) that the hero would also show
+ * (`coverSkipReason`): the official account's published images on the model, then the ones featured
+ * in its civitai.com showcase. Without `csamReview`, the ones withheld from the caller are left out.
+ */
+async function coverCandidates(
+  db: Db,
+  modelId: number,
+  csamReview: boolean
+): Promise<SpotlightImage[]> {
+  const coverSelect = rowSelect.coverImage.select;
+  const [owned, versions] = await Promise.all([
+    db.image.findMany({
+      where: {
+        post: {
+          userId: constants.system.officialUserId,
+          publishedAt: { not: null },
+          modelVersion: { modelId },
+        },
+      },
+      orderBy: { id: 'desc' },
+      take: COVER_SCAN_LIMIT,
+      select: coverSelect,
+    }),
+    db.modelVersion.findMany({ where: { modelId }, select: { id: true } }),
+  ]);
+  const showcased = versions.length
+    ? await db.modelVersionShowcaseItem.findMany({
+        where: {
+          modelVersionId: { in: versions.map((version) => version.id) },
+          site: 'com',
+          source: 'Community',
+          removed: false,
+        },
+        take: COVER_SCAN_LIMIT,
+        select: { imageId: true },
+      })
+    : [];
+  const ownedIds = new Set(owned.map((image) => image.id));
+  const showcaseIds = [...new Set(showcased.map((item) => item.imageId))].filter(
+    (imageId) => !ownedIds.has(imageId)
+  );
+  const community = await getShowcaseCommunityCovers(
+    showcaseIds.map((imageId) => ({ modelId, imageId }))
+  );
+  const featuredIds = showcaseIds.filter((imageId) =>
+    isShowcaseCoverImage(community, { modelId, imageId, site: 'com' })
+  );
+  const featured = featuredIds.length
+    ? await db.image.findMany({ where: { id: { in: featuredIds } }, select: coverSelect })
+    : [];
+
+  const now = new Date();
+  const passing = [...owned, ...featured].filter((image) => !coverSkipReason(image, now));
+  const withheld = await withheldImageIds(
+    passing.map((image) => image.id),
+    { csamReview }
+  );
+  const shown = passing.filter((image) => !withheld.has(image.id)).slice(0, COVER_CANDIDATE_LIMIT);
+  const allowed = new Set(await withoutDealFileImages(shown.map((image) => image.id)));
+  return shown.filter((image) => allowed.has(image.id)).map(toSpotlightImage);
+}
+
+/** What each surface and target takes, and how to say so when the link is something else. */
+function expectedLink(surface: Surface, target: ResolveSpotlightInput['target']) {
+  if (target === 'article') {
+    if (surface !== 'Models') throw throwBadRequestError(`A ${surface} row has no article.`);
+    return { kind: 'article', hint: 'Paste an article link: civitai.com/articles/<id>.' } as const;
+  }
+  return surface === 'Models'
+    ? ({ kind: 'model', hint: 'Paste a model link: civitai.com/models/<id>.' } as const)
+    : ({ kind: 'song', hint: 'Paste a song link: civitai.com/images/<id>.' } as const);
+}
+
+function parseLink(surface: Surface, url: string, target: ResolveSpotlightInput['target']) {
+  const expected = expectedLink(surface, target);
+  const link = parseSpotlightUrl(url);
+  if (!link) throw throwBadRequestError(`Not a civitai ${expected.kind} link. ${expected.hint}`);
+  if (link.kind !== expected.kind)
+    throw throwBadRequestError(
+      `That is a ${link.kind} link; this needs a ${expected.kind} link. ${expected.hint}`
+    );
+  return link;
+}
+
+const ownerSelect = { select: { id: true, username: true } } as const;
+
+async function resolveModel(
+  db: Db,
+  link: Extract<SpotlightLink, { kind: 'model' }>,
+  csamReview: boolean
+): Promise<ResolvedSpotlight> {
+  const [model, version, candidates] = await Promise.all([
+    db.model.findUnique({
+      where: { id: link.id },
+      select: { ...modelSelect, user: ownerSelect },
+    }),
+    readVersion(db, link.modelVersionId),
+    coverCandidates(db, link.id, csamReview),
+  ]);
+  if (!model) throw throwNotFoundError(`Model ${link.id} not found.`);
+  // The write's refusal names the problem; when it accepts, the hero's stricter check may not.
+  const reason =
+    modelWriteRefusal(model.id, model, version) ??
+    modelSkipReason(model, version?.row ? { id: version.id, ...version.row } : null);
+  const reasons = [
+    reason,
+    candidates.length ? null : 'no image on this model passes the cover rule',
+  ].filter(isDefined);
+  return {
+    kind: 'model',
+    entityType: EntityType.Model,
+    entityId: model.id,
+    modelVersionId: link.modelVersionId,
+    name: model.name,
+    type: model.type,
+    status: model.status,
+    owner: model.user,
+    eligible: !reasons.length,
+    reasons,
+    coverCandidates: candidates,
+  };
+}
+
+async function resolveSong(
+  db: Db,
+  songId: number,
+  csamReview: boolean
+): Promise<ResolvedSpotlight> {
+  const [image, songs] = await Promise.all([
+    db.image.findUnique({
+      where: { id: songId },
+      select: {
+        id: true,
+        type: true,
+        metadata: true,
+        user: ownerSelect,
+        post: { select: { publishedAt: true } },
+        track: { select: { coverImageId: true } },
+      },
+    }),
+    readSongs(db, [songId]),
+  ]);
+  if (!image) throw throwNotFoundError(`Song ${songId} not found.`);
+  const covers = await getSongCovers([image], db, spotlightImageSelect);
+  const cover = covers.get(songId) ?? null;
+  const withheld = await withheldImageIds(cover ? [cover.id] : [], { csamReview });
+  const reason = songSkipReason(songs.get(songId) ?? null);
+  const publishedAt = image.post?.publishedAt;
+  const title = (image.metadata as { title?: unknown } | null)?.title;
+  return {
+    kind: 'song',
+    entityType: EntityType.Image,
+    entityId: image.id,
+    name: typeof title === 'string' && title ? title : `Song ${image.id}`,
+    type: 'Song',
+    status: publishedAt && publishedAt <= new Date() ? 'Published' : 'Unpublished',
+    owner: image.user,
+    eligible: !reason,
+    reasons: reason ? [reason] : [],
+    songCover: cover && !withheld.has(cover.id) ? toSpotlightImage(cover) : null,
+  };
+}
+
+/**
+ * Reads a pasted link for the editor: what it features and whether it can be featured, by the
+ * write's and the hero's own checks. Writes nothing.
+ */
+export async function resolveSpotlight(
+  { surface, url, target = 'entity', csamReview }: ResolveSpotlightInput & { csamReview: boolean },
+  db: Db = dbRead
+): Promise<ResolvedSpotlight> {
+  const link = parseLink(surface, url, target);
+  if (link.kind === 'model') return resolveModel(db, link, csamReview);
+  if (link.kind === 'song') return resolveSong(db, link.id, csamReview);
+  const article = await readArticle(db, link.id);
+  if (!article) throw throwNotFoundError(`Article ${link.id} not found.`);
+  const reason = articleWriteRefusal(link.id, article);
+  return {
+    kind: 'article',
+    id: article.id,
+    title: article.title,
+    eligible: !reason,
+    reasons: reason ? [reason] : [],
+  };
 }

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
-  SpotlightFormValues,
+  SpotlightContent,
   SpotlightRow,
 } from '~/components/Moderation/Spotlight/spotlight.api';
 import {
@@ -8,6 +8,7 @@ import {
   createSpotlight,
   enableSpotlight,
   moveSpotlight,
+  resolveSpotlightLink,
   updateSpotlight,
 } from '~/components/Moderation/Spotlight/spotlight.api';
 
@@ -27,13 +28,13 @@ function sent(call = 0) {
   return { url, method: init.method, body: JSON.parse(String(init.body)) };
 }
 
-const filled: SpotlightFormValues = {
+const filled: SpotlightContent = {
   title: ' Flux 3 ',
   hook: '',
-  entityId: '12',
-  modelVersionId: '34',
-  coverImageId: '56',
-  articleId: '',
+  entityId: 12,
+  modelVersionId: 34,
+  coverImageId: 56,
+  articleId: null,
   isLaunch: true,
 };
 
@@ -70,7 +71,7 @@ describe('spotlight form payload per surface', () => {
     expect(sent(1).body).toEqual({ id: 7, title: 'Flux 3', hook: null, entityId: 12 });
   });
 
-  it('a Models form sends its fields, and a blank optional id on edit as null so it clears', async () => {
+  it('a Models form sends its fields, and an optional id left out on edit as null so it clears', async () => {
     await createSpotlight('Models', filled);
     expect(sent().body).toEqual({
       surface: 'Models',
@@ -84,7 +85,7 @@ describe('spotlight form payload per surface', () => {
       isLaunch: true,
     });
 
-    await updateSpotlight(7, 'Models', { ...filled, modelVersionId: ' ' });
+    await updateSpotlight(7, 'Models', { ...filled, modelVersionId: undefined });
     expect(sent(1)).toEqual({
       url: '/api/mod/landing-spotlight/update',
       method: 'POST',
@@ -100,15 +101,26 @@ describe('spotlight form payload per surface', () => {
       },
     });
   });
+});
 
-  it('refuses a form whose id is not a whole number, without calling the API', async () => {
-    await expect(createSpotlight('Models', { ...filled, coverImageId: '5a' })).rejects.toThrow(
-      'Cover image id must be a positive whole number.'
+describe('resolve', () => {
+  it('sends the surface, the link and the target, and gives back the refusal the API names', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ kind: 'article' })));
+    await resolveSpotlightLink('Models', 'https://civitai.com/articles/9?x=1', 'article');
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(init.method).toBe('GET');
+    expect(Object.fromEntries(new URL(url, 'http://x').searchParams)).toEqual({
+      surface: 'Models',
+      url: 'https://civitai.com/articles/9?x=1',
+      target: 'article',
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ message: 'Not a civitai song link.' }), { status: 400 })
     );
-    await expect(createSpotlight('Music', { ...filled, entityId: '' })).rejects.toThrow(
-      'Song id is required.'
+    await expect(resolveSpotlightLink('Music', 'hello')).rejects.toThrow(
+      'Not a civitai song link.'
     );
-    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

@@ -43,7 +43,7 @@ cp .claude/skills/mod-actions/.env.example .claude/skills/mod-actions/.env
 | `csam.mjs` | NCMEC/CSAM reporting | reports, stats, image-resources, create-report |
 | `shop.mjs` | Creator Shop | refund |
 | `blocklists.mjs` | Moderator blocklists | list, add, remove |
-| `spotlight.mjs` | /models and /music landing heroes | list, create, update, disable, delete |
+| `spotlight.mjs` | /models and /music landing heroes | list, resolve, create, update, disable, delete |
 
 ---
 
@@ -360,6 +360,7 @@ prints it: profanity entries can carry `|` word-boundary marks.
 
 ```bash
 node .claude/skills/mod-actions/spotlight.mjs list --surface Models|Music
+node .claude/skills/mod-actions/spotlight.mjs resolve --surface Models|Music --url <link> [--article]
 node .claude/skills/mod-actions/spotlight.mjs create --surface Models --title <text> --model <id> --cover <imageId> [--version <id>] [--article <id>] [--hook <text>] [--launch] [--writable]
 node .claude/skills/mod-actions/spotlight.mjs create --surface Music --title <text> --song <id> [--hook <text>] [--writable]
 node .claude/skills/mod-actions/spotlight.mjs update <id> [--title ...] [--cover <imageId>] ... [--writable]
@@ -370,12 +371,15 @@ node .claude/skills/mod-actions/spotlight.mjs delete <id> [--writable]
 | Command | R/W | Description |
 |---------|-----|-------------|
 | `list` | READ | Every row of a surface in order, live or not, with why a live row is skipped right now and its place on the hero (`heroPosition`) (`/api/mod/landing-spotlight/list`) |
+| `resolve` | READ | What a civitai link features and whether `create` would take it, with the reasons it would not (the write's and the hero's own checks); on Models the image ids `create` accepts as `--cover` (`landing-spotlight/resolve`) |
 | `create` | WRITE | Add a row first in order, disabled (`landing-spotlight/create`) |
 | `update <id>` | WRITE | Change a row; any change disables it (`landing-spotlight/update`) |
 | `disable <id>` | WRITE | Take a row out of the hero (`landing-spotlight/disable`) |
 | `delete <id>` | WRITE | Delete a disabled row (`landing-spotlight/delete`) |
 
-Dry run unless `--writable`. `--surface` is required on `list` and `create`; a row keeps its surface.
+Run `resolve` before `create`: a link on any domain or its path (`/models/<id>[?modelVersionId=<id>]`,
+`/images/<id>` for a song, `/articles/<id>` with `--article`), and pick `--cover` from its list.
+Dry run unless `--writable`. `--surface` is required on `list`, `resolve` and `create`; a row keeps its surface.
 Each hero shows the first 7 enabled rows of its surface that pass its checks. Title ≤ 80 and hook ≤ 160
 characters, plain text.
 

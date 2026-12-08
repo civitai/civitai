@@ -6,7 +6,7 @@ import { Tooltip } from '~/components/MantineOverlays';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { SpotlightForm } from '~/components/Moderation/Spotlight/SpotlightForm';
 import type {
-  SpotlightFormInput,
+  SpotlightContent,
   SpotlightRow,
   SpotlightSurface,
 } from '~/components/Moderation/Spotlight/spotlight.api';
@@ -22,7 +22,7 @@ type Props = {
   busy: boolean;
   /** This row's write in flight, shown as loading on its control. */
   pending: SpotlightRowAction | null;
-  onSave: (values: SpotlightFormInput) => Promise<boolean>;
+  onSave: (content: SpotlightContent) => Promise<boolean>;
   onEnable: () => void;
   onDisable: () => void;
   onDelete: () => void;

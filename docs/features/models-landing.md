@@ -60,6 +60,17 @@ that scrolls sideways. The feed controls (audience, sort, filters) stay in the s
   person side is the main app's `/moderator/spotlight` page (both surfaces; each row shows its
   thumbnail and, from `list`'s `heroPosition`, its place on the hero); the agent side is the
   mod-actions skill (`spotlight.mjs`).
+- Add and edit take a pasted link, not ids: the model link on any domain or its path, with
+  `?modelVersionId=` for a version, and an optional article link. The read-only
+  `/api/mod/landing-spotlight/resolve` reads it 400 ms after typing stops, or at once on paste, and
+  returns the model's name, type, status and owner, whether it can be featured with the reasons it
+  cannot (the message `create` would refuse with, else the hero's `skipReason`), and the covers
+  `create` accepts: the official account's published PG images on the model, then its civitai.com
+  showcase picks, at most 24, without those withheld from a moderator lacking the CSAM grant. The
+  form shows a preview card, fills the title from the name until the moderator writes one, and picks
+  the cover from that grid; Add or Save stays off until the model (and an article, if given) can be
+  featured and a cover is picked. Only the latest link's answer is kept. An edit opens on the row's
+  own links and checks them again. The write API still takes ids.
 - At `md` and up the hero tile sits beside the rest, two per column: a 3x2 grid at 7, fewer columns
   for fewer rows, so no column is left empty.
 - A write busts every domain's entry. Signed-out pages can lag a few minutes: the edge copy lives
