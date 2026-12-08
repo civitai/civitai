@@ -306,8 +306,9 @@ async function readCaption(
       // Sync flush accepts a stream cut short at the compressed-byte bound; output is capped either way.
       plain = inflateRawSync(raw, {
         finishFlush: zlibConstants.Z_SYNC_FLUSH,
-        // Far above any caption; only a deliberate bomb reaches it, and that reads as not text.
-        maxOutputLength: 1024 * 1024,
+        // Far above what real text inflates to from the compressed-byte bound; only a deliberate bomb
+        // reaches it, and that reads as not text. Kept small: inflate runs on the request thread.
+        maxOutputLength: 64 * 1024,
       });
     } catch {
       return { text: null, cut: false };

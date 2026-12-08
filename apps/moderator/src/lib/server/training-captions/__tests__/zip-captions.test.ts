@@ -51,6 +51,12 @@ describe('readZipCaptions: text only', () => {
     ]);
   });
 
+  it('reads a caption that inflates past 64 KB as not text, without inflating it all', async () => {
+    const zip = await datasetZip({ 'a.txt': 'a'.repeat(100 * 1024) }, 'DEFLATE');
+    const out = await readZipCaptions(rangeServer(zip).fetchFn, URL);
+    expect(out.status === 'ok' && out.captions).toEqual([{ file: 'a.txt', text: null, cut: false }]);
+  });
+
   it('passes on no binary content behind a .txt name', async () => {
     const zip = await datasetZip({ 'x.txt': new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0, 1, 2]) });
     const out = await readZipCaptions(rangeServer(zip).fetchFn, URL);
