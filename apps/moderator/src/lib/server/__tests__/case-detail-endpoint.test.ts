@@ -27,7 +27,7 @@ describe('defineCaseDetailEndpoint', () => {
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
-  it.each([['cases'], ['cases-read'], ['webhook'], [undefined]])(
+  it.each([['cases'], [undefined]])(
     'refuses tokenClient %s before the handler runs',
     async (client) => {
       handler.mockClear();

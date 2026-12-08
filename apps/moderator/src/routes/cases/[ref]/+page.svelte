@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { caseDecisionLabel } from '@civitai/moderation/schema';
   import { Badge } from '@civitai/ui/components/ui/badge/index.js';
   import {
     Table,
@@ -9,12 +10,14 @@
     TableRow,
   } from '@civitai/ui/components/ui/table/index.js';
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
+  import { dateTime as when, LINK_CLASS } from '$lib/format';
   import type { PageData } from './$types';
 
   let { data }: { data: PageData } = $props();
   const c = $derived(data.detail);
   const PANEL = 'rounded-xl border border-dark-4 bg-dark-6 p-5';
-  const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
+  // An imported target's url is unchecked text: only http(s) becomes a link.
+  const linkable = (url: string) => /^https?:\/\//i.test(url);
   const show = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v));
 </script>
 
@@ -43,11 +46,13 @@
           <dd>{when(c.restoreWindow.earliest)} to {when(c.restoreWindow.latest)}</dd>
         {/if}
         <dt class="text-dark-2">Decision</dt>
-        <dd>{c.decision ? `${c.decision}, ${when(c.decisionAt)}` : 'none yet'}</dd>
+        <dd>{c.decision ? `${caseDecisionLabel(c.decision)}, ${when(c.decisionAt)}` : 'none yet'}</dd>
         {#if c.relatedCaseRef}
           <dt class="text-dark-2">Possible duplicate</dt>
           <dd>
-            <a class="underline" href="/cases/{c.relatedCaseRef}">{c.relatedCaseRef}</a>
+            <a class={LINK_CLASS} href="/cases/{c.relatedCaseRef}" data-sveltekit-preload-data="off"
+              >{c.relatedCaseRef}</a
+            >
             <span class="text-dark-2">(same email and item, email unverified)</span>
           </dd>
         {/if}
@@ -95,7 +100,11 @@
           {#each c.targets as t (t.id)}
             <TableRow>
               <TableCell class="break-all">
-                <a class="underline" href={t.url} rel="noreferrer" target="_blank">{t.url}</a>
+                {#if linkable(t.url)}
+                  <a class={LINK_CLASS} href={t.url} rel="noreferrer" target="_blank">{t.url}</a>
+                {:else}
+                  {t.url}
+                {/if}
               </TableCell>
               <TableCell>{t.state}</TableCell>
               <TableCell>{when(t.actedAt)}</TableCell>
@@ -120,7 +129,7 @@
           </TableRow>
         </TableHeader>
         <TableBody>
-          {#each c.notices as n, i (i)}
+          {#each c.notices as n (n.id)}
             <TableRow>
               <TableCell>{n.noticeId}{'subject' in n ? `: ${n.subject}` : ''}</TableCell>
               <TableCell>{n.role}{'to' in n && n.to ? ` (${n.to})` : ''}</TableCell>
@@ -132,7 +141,7 @@
           {/each}
         </TableBody>
       </Table>
-      {#each c.notices as n, i (i)}
+      {#each c.notices as n (n.id)}
         {#if 'body' in n && n.body}
           <details class="{PANEL} text-sm">
             <summary class="cursor-pointer text-dark-0">{n.noticeId} text</summary>
@@ -146,7 +155,7 @@
     <section class="space-y-2">
       <h2 class="font-semibold text-white">Timeline</h2>
       <ul class="space-y-1 text-sm text-dark-0">
-        {#each c.timeline as e, i (i)}
+        {#each c.timeline as e (e.id)}
           <li>
             <span class="text-dark-2">{when(e.at)}</span>
             {e.type}{e.actorId ? ` by ${e.actorId}` : ''}

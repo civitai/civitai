@@ -14,7 +14,8 @@ export const POST = defineCaseDetailEndpoint({
   ],
   handler: async (input) => {
     const answer = await serveCaseDetail(input);
-    if (answer.ok) return answer.detail;
-    return json({ message: answer.message, public: true }, { status: answer.status });
+    const headers = { 'cache-control': 'no-store' };
+    if (answer.ok) return json(answer.detail, { headers });
+    return json({ message: answer.message, public: true }, { status: answer.status, headers });
   },
 });

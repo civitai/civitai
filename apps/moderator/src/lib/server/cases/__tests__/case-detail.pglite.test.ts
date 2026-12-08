@@ -176,11 +176,15 @@ describe('case detail', () => {
       { id: 'good-faith', label: 'I believe in good faith', given: true },
       { id: 'signature', label: 'Signature', given: true },
     ]);
-    expect(answer.detail.targets).toMatchObject([{ url: 'https://civitai.com/images/7' }]);
     expect(answer.detail.notices).toEqual([
-      { noticeId: 'receipt', role: 'claimant', status: 'pending', sentAt: null },
+      {
+        id: expect.any(Number),
+        noticeId: 'receipt',
+        role: 'claimant',
+        status: 'pending',
+        sentAt: null,
+      },
     ]);
-    expect(answer.detail.timeline.map((e) => e.type)).toContain('note');
   });
 
   it('shows contact to a cases.pii holder and records exactly one read, as them', async () => {

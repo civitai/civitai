@@ -4,7 +4,8 @@ import { withCaseData } from '$lib/server/cases/case-routes';
 import { PUBLIC_REF_PATTERN } from '$lib/server/cases/public-ref';
 import type { PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ params, locals }) => {
+export const load: PageServerLoad = async ({ params, locals, setHeaders }) => {
+  setHeaders({ 'cache-control': 'no-store' });
   if (!PUBLIC_REF_PATTERN.test(params.ref)) error(404, 'Unknown case.');
   const read = await withCaseData(() =>
     loadCaseDetail(params.ref, {

@@ -10,7 +10,7 @@ import { casesDb, type CasesDb } from './cases.db';
 /** Newest-first rows kept per list; past this the answer says `truncated`. */
 export const CASE_DETAIL_CAP = 500;
 
-export type CaseDetailVia = 'api' | 'page';
+type CaseDetailVia = 'api' | 'page';
 
 type Opts = { pii: boolean; actorId: number; via: CaseDetailVia; db?: CasesDb };
 
@@ -94,6 +94,7 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
     db
       .selectFrom('case_notice')
       .select([
+        'id',
         'notice_id',
         'recipient_role',
         'recipient_address',
@@ -108,7 +109,7 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
       .execute(),
     db
       .selectFrom('case_event')
-      .select(['at', 'type', 'actor_id', 'case_target_id', 'data'])
+      .select(['id', 'at', 'type', 'actor_id', 'case_target_id', 'data'])
       .where('case_id', '=', caseId)
       .orderBy('id', 'desc')
       .limit(CASE_DETAIL_CAP + 1)
@@ -170,6 +171,7 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
       ...(pii ? { uploaderUserId: t.uploader_user_id } : {}),
     })),
     notices: noticeRows.rows.map((n) => ({
+      id: Number(n.id),
       noticeId: n.notice_id,
       role: n.recipient_role,
       status: n.status,
@@ -180,6 +182,7 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
     })),
     noticesTruncated: noticeRows.truncated,
     timeline: timeline.rows.map((e) => ({
+      id: Number(e.id),
       at: iso(e.at),
       type: e.type,
       actorId: e.actor_id,

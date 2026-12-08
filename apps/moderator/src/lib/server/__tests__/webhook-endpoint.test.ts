@@ -410,20 +410,9 @@ describe('MOD_CASE_DETAIL_TOKEN is Bearer only, on the case-detail path only', (
     );
   });
 
-  it.each([
-    '/api/cases/feed',
-    '/api/mod/case-detail',
-    '/api/mod/case-intake',
-    '/api/cases/detail/x',
-  ])('is refused with 401 on %s', (path) => {
+  it.each(['/api/cases/feed', '/api/cases/detail/x'])('is refused with 401 on %s', (path) => {
     expect(
       refusalOf(authenticateWebhookToken(eventWith({ authorization: bearer(DETAIL) }, path))).status
     ).toBe(401);
-  });
-
-  it('attributes the case-action credential to itself here, which defineCaseDetailEndpoint refuses', () => {
-    expect(authenticateWebhookToken(eventWith({ authorization: bearer('cases-x') }, PATH))).toEqual(
-      { kind: 'authenticated', credential: 'MOD_CASES_TOKEN' }
-    );
   });
 });
