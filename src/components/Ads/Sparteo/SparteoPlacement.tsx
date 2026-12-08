@@ -40,7 +40,7 @@ export function SparteoPlacement({
 }: SparteoPlacementProps & { placement: SparteoPlacementName }) {
   const { className: placementClassName, ...sizes } = SPARTEO_PLACEMENTS[placement];
   // Sparteo rescans the whole page on each `_vars` push, so a covered placement must leave the DOM,
-  // not just hide: the key remounts it as a classless box that keeps the height.
+  // not just hide: the key remounts it as a classless box that keeps any height it reserves.
   const front = useIsFrontLayer();
   return (
     <AdUnitRenderable>
