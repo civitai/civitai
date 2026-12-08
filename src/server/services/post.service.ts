@@ -202,7 +202,7 @@ import {
 } from '~/server/services/audio-scan/track-lyrics';
 import {
   claimSongTitleScans,
-  releaseSongTitleScan,
+  submitClaimedTitleScan,
 } from '~/server/services/audio-scan/song-rating';
 import { alignTrackLyrics } from '~/server/services/audio-scan/lyrics-alignment';
 import { queueSongSearchUpdate } from '~/server/search-index/songs-search-queue';
@@ -2192,8 +2192,10 @@ export const addPostImage = async ({
     }).catch(handleLogError);
     if (saved) {
       // The title the song is created with is scanned with its lyrics.
-      await claimSongTitleScans([partialResult.id]);
-      submitTrackLyricsScan({ imageId: partialResult.id }).catch(handleLogError);
+      const [claim] = await claimSongTitleScans([partialResult.id]);
+      submitClaimedTitleScan(claim, () =>
+        submitTrackLyricsScan({ imageId: partialResult.id })
+      ).catch(handleLogError);
       submitTrackLyricsLanguageScan({ imageId: partialResult.id }).catch(handleLogError);
       // Not awaited: the recipe is slow on a cold worker.
       alignTrackLyrics({ imageId: partialResult.id, url: imageProps.url }).catch(handleLogError);
@@ -2357,18 +2359,27 @@ async function refreshModelShowcases(versionIds: number[], modelIds: number[]) {
 
 /**
  * Scans each song whose title changed since its last scan; not awaited, as at post time. A submit
- * that throws wrote no pending scan for the retry job, so its claim is given back for the next save
- * or publish.
+ * that throws gives its claim back (`submitClaimedTitleScan`).
  */
 async function scanChangedSongTitles(
   imageIds: number[],
   options?: Parameters<typeof claimSongTitleScans>[1]
 ) {
-  for (const { id, title } of await claimSongTitleScans(imageIds, options))
-    submitTrackLyricsScan({ imageId: id }).catch(async (error: Error) => {
-      handleLogError(error);
-      await releaseSongTitleScan(id, title).catch(handleLogError);
-    });
+  for (const claim of await claimSongTitleScans(imageIds, options))
+    submitClaimedTitleScan(claim, () => submitTrackLyricsScan({ imageId: claim.id })).catch(
+      handleLogError
+    );
+}
+
+/** Scans the changed song titles of posts put live by a path other than `afterPostsPublish`. */
+export async function scanSongTitlesOfPosts(postIds: number[]) {
+  if (!postIds.length) return;
+  // primary: the posts were just restored
+  const songs = await dbWrite.image.findMany({
+    where: { postId: { in: postIds }, type: MediaType.audio },
+    select: { id: true },
+  });
+  await scanChangedSongTitles(songs.map((song) => song.id));
 }
 
 function writeSongTitle(imageId: number, title: string) {

@@ -72,11 +72,36 @@ export async function claimSongTitleScans(
 }
 
 /** Gives back a claim whose scan was never sent, unless a later claim replaced it. */
-export async function releaseSongTitleScan(imageId: number, title: string | null) {
+async function releaseSongTitleScan(imageId: number, title: string | null) {
   await dbWrite.$executeRaw`
     UPDATE "Image" SET "metadata" = "metadata" - 'scannedTitle'
     WHERE id = ${imageId} AND ("metadata"->>'scannedTitle') IS NOT DISTINCT FROM ${title}
   `;
+}
+
+/**
+ * Runs `submit`, the scan of a song whose title `claim` holds. A submit that throws wrote no pending
+ * scan for the retry job, so the claim is given back for the next save or publish; the error is
+ * rethrown for the caller to log.
+ */
+export async function submitClaimedTitleScan<T>(
+  claim: { id: number; title: string | null } | undefined,
+  submit: () => Promise<T>
+) {
+  try {
+    return await submit();
+  } catch (error) {
+    if (claim)
+      await releaseSongTitleScan(claim.id, claim.title).catch((releaseError: Error) =>
+        logToAxiom({
+          name: 'song-title-scan',
+          type: 'error',
+          message: releaseError.message,
+          payload: { songId: claim.id },
+        })
+      );
+    throw error;
+  }
 }
 
 /** Reads before giving up on a level another writer keeps moving: a race, not a loop. */

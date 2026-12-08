@@ -68,7 +68,9 @@ beforeAll(async () => {
       id serial PRIMARY KEY,
       "postId" int REFERENCES "Post"(id),
       ingestion "ImageIngestionStatus" NOT NULL DEFAULT 'Scanned',
-      "needsReview" text
+      "needsReview" text,
+      type text NOT NULL DEFAULT 'image',
+      metadata jsonb
     );
     CREATE TABLE "TextScanHold" (
       id serial PRIMARY KEY,
@@ -88,7 +90,7 @@ const runOnPglite = async (strings: TemplateStringsArray, values: unknown[]) => 
 // Only the post writes reach the database; everything else upsertCollection touches is mocked.
 const routeRaw = (as: 'count' | 'rows') =>
   (async (strings: TemplateStringsArray, ...values: unknown[]) => {
-    if (!strings.join('').includes('UPDATE "Post"')) return as === 'rows' ? [] : 0;
+    if (!/UPDATE "(Post|Image)"/.test(strings.join(''))) return as === 'rows' ? [] : 0;
     const result = await runOnPglite(strings, values);
     return as === 'rows' ? result.rows : result.affectedRows ?? 0;
   }) as never;
@@ -106,6 +108,18 @@ beforeEach(async () => {
   `);
   vi.mocked(dbMock.dbWrite.$executeRaw).mockImplementation(routeRaw('count'));
   vi.mocked(dbMock.dbWrite.$queryRaw).mockImplementation(routeRaw('rows'));
+  // A restored post's songs, for their title scan.
+  dbMock.dbWrite.image.findMany.mockImplementation(
+    (async ({ where }: { where: { postId: { in: number[] } } }) =>
+      (
+        await holder.db.query(
+          `SELECT id FROM "Image" WHERE "postId" = ANY($1) AND type = 'audio'`,
+          [where.postId.in]
+        )
+      ).rows) as never
+  );
+  dbMock.dbWrite.trackLyrics.findUnique.mockResolvedValue({ text: 'la la' } as never);
+  dbMock.dbWrite.entityModeration.upsert.mockResolvedValue({} as never);
 });
 
 // `by` other than the owner saves as a co-manager, whose `read` the service ignores.
@@ -200,6 +214,30 @@ const modelUnpublishStamps = {
 };
 
 describe('collection privacy toggle and its posts', () => {
+  // A restore puts the post live without afterPostsPublish, so its songs' titles are scanned here.
+  it('scans the title of a song on a post it restores, once', async () => {
+    await insertPost(1);
+    await holder.db.query(
+      `INSERT INTO "Image" ("postId", type, metadata) VALUES (1, 'audio', '{"title":"Solo"}')`
+    );
+    await setRead('Public', 'Private');
+    await setRead('Private', 'Public');
+
+    const { rows } = await holder.db.query<{ metadata: Record<string, unknown> }>(
+      `SELECT metadata FROM "Image" WHERE "postId" = 1`
+    );
+    expect(rows[0].metadata).toEqual({ title: 'Solo', scannedTitle: 'Solo' });
+    await vi.waitFor(() =>
+      expect(
+        dbMock.dbWrite.entityModeration.upsert.mock.calls.filter(
+          ([args]) =>
+            (args as { where: { entityType_entityId: { entityType: string } } }).where
+              .entityType_entityId.entityType === 'TrackLyrics'
+        )
+      ).toHaveLength(1)
+    );
+  });
+
   it('hides published posts on private and restores them, exact date and metadata, on public', async () => {
     await insertPost(1, { metadata: { keep: 'x' } });
     await insertPost(2, { userId: OTHER });

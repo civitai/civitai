@@ -1,7 +1,11 @@
 import { BlockedReason, NsfwLevel } from '~/server/common/enums';
 import { logToAxiom } from '~/server/logging/client';
 import { alignTrackLyrics } from '~/server/services/audio-scan/lyrics-alignment';
-import { claimSongTitleScans, songLevel } from '~/server/services/audio-scan/song-rating';
+import {
+  claimSongTitleScans,
+  songLevel,
+  submitClaimedTitleScan,
+} from '~/server/services/audio-scan/song-rating';
 import { songVerdict } from '~/server/services/audio-scan/song-scan';
 import { songTitle } from '~/server/services/audio-scan/song-title';
 import {
@@ -217,12 +221,13 @@ async function decideSong({ imageId, workflowId, steps, audio, fromLyrics }: Son
       outcome.ingestion === ImageIngestionStatus.Scanned &&
       songTitle(image.metadata)
     ) {
-      await claimSongTitleScans([imageId]);
-      submitTrackLyricsScan({ imageId }).catch((error: Error) =>
-        logToAxiom(
-          { name: SONG_SCAN_LOG.name, type: 'error', message: error.message, imageId },
-          'webhooks'
-        )
+      const [claim] = await claimSongTitleScans([imageId]);
+      submitClaimedTitleScan(claim, () => submitTrackLyricsScan({ imageId })).catch(
+        (error: Error) =>
+          logToAxiom(
+            { name: SONG_SCAN_LOG.name, type: 'error', message: error.message, imageId },
+            'webhooks'
+          )
       );
     }
   } catch (error) {

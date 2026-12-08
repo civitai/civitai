@@ -182,6 +182,41 @@ describe('a song with a title and no lyrics', () => {
     }
   });
 
+  // A submit that throws wrote no pending scan for the retry job: the title is left for publish.
+  it('gives back its title claim when the title scan submit throws', async () => {
+    const db = new PGlite();
+    try {
+      await db.exec(
+        `CREATE TABLE "Image" (id int PRIMARY KEY, type text NOT NULL, metadata jsonb)`
+      );
+      await db.query(`INSERT INTO "Image" VALUES (7, 'audio', '{"duration":30,"title":"Solo"}')`);
+      const run_ = async (strings: TemplateStringsArray, ...values: unknown[]) => {
+        const sql = Prisma.sql(strings, ...values);
+        return db.query(sql.text, sql.values);
+      };
+      dbMock.dbWrite.$queryRaw.mockImplementation(
+        (async (strings: TemplateStringsArray, ...values: unknown[]) =>
+          (await run_(strings, ...values)).rows) as never
+      );
+      dbMock.dbWrite.$executeRaw.mockImplementation(
+        (async (strings: TemplateStringsArray, ...values: unknown[]) =>
+          (await run_(strings, ...values)).affectedRows ?? 0) as never
+      );
+      lyricsScan.submitTitle.mockRejectedValue(new Error('connection reset'));
+
+      await run(scanned(false), song({ metadata: { duration: 30, title: 'Solo' } }));
+
+      await vi.waitFor(async () => {
+        const { rows } = await db.query<{ metadata: Record<string, unknown> }>(
+          `SELECT metadata FROM "Image" WHERE id = 7`
+        );
+        expect(rows[0].metadata).not.toHaveProperty('scannedTitle');
+      });
+    } finally {
+      await db.close();
+    }
+  });
+
   it('sends nothing for a song with neither, or one the scan blocked', async () => {
     await run(scanned(false));
     pipeline.resolveScanOutcome.mockResolvedValue({ ingestion: 'Blocked', blockedFor: 'tos' });
