@@ -9,8 +9,8 @@ export function guardLabelFor(type: string) {
 }
 
 /**
- * A song on a card built for images: its cover, or the default song art once the read says it has
- * none. A blurred song, or one whose cover is still being read, shows a plain tile: the guard's
+ * A song's art on a card (the /music cards, and cards built for images): its cover, or the default
+ * song art once the read says it has none. A blurred song, or one whose cover is still being read, shows a plain tile: the guard's
  * overlay sits on a blurred one, and a cover read in flight may still find one.
  */
 export function SongCardArt({

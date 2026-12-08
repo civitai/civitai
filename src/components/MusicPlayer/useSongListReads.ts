@@ -56,9 +56,9 @@ export function useSongListReadState<P extends SongListProcedure>(procedure: P, 
     stable.current = data;
   const chunks = stable.current;
 
-  const pendingKey = chunkIdLists
-    .flatMap((ids, i) => {
-      const query = queries[i];
+  const pendingKey = queries
+    .flatMap((query, i) => {
+      const ids = chunkIdLists[i];
       if (query.isError) return [];
       if (query.isPlaceholderData) {
         const read = new Set(answered.current[i]?.ids);

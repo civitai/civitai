@@ -108,10 +108,6 @@ export function useFeedSongCoverState(songId: number) {
     : own;
 }
 
-export function useFeedSongCover(songId: number) {
-  return useFeedSongCoverState(songId).cover;
-}
-
 /**
  * A feed song's genre, from the tag ids its feed item carries (`image.getInfinite` always sends
  * them): the genre's tag is its mirror. Outside a `FeedSongsProvider` no genre is known.
