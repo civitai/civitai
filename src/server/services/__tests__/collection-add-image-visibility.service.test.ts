@@ -563,7 +563,17 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
         // The Buzz service is reached over HTTP; every call to it fails here.
         vi.stubGlobal('fetch', buzzFetch);
         buzzFetch.mockRejectedValue(new Error('buzz unavailable'));
-        mockDbWrite.collectionItem.deleteMany.mockResolvedValue({ count: 1 });
+        mockDbWrite.collectionItem.deleteMany.mockImplementation((async ({
+          where,
+        }: {
+          where: { id: { in: number[] } };
+        }) => {
+          const { affectedRows } = await withheld.db.query(
+            `DELETE FROM "CollectionItem" WHERE id = ANY($1::int[])`,
+            [where.id.in]
+          );
+          return { count: affectedRows ?? 0 };
+        }) as never);
       });
       afterEach(() => {
         vi.unstubAllGlobals();
@@ -586,9 +596,20 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
       it('charges once the entry lands, and removes it when the charge fails (control)', async () => {
         await expect(contestSave()).rejects.not.toMatchObject({ code: 'FORBIDDEN' });
         expect(buzzFetch).toHaveBeenCalled();
-        expect(mockDbWrite.collectionItem.deleteMany).toHaveBeenCalledWith({
-          where: { collectionId: { in: [COLLECTION_ID] }, addedById: MOD, imageId: TARGET },
-        });
+        expect(await entries()).toEqual([]);
+      });
+
+      it("keeps the entry a concurrent save of the same image inserted when this one's charge fails", async () => {
+        race = {
+          before: /INSERT INTO "CollectionItem"/,
+          run: () =>
+            withheld.db.exec(
+              `INSERT INTO "CollectionItem" ("collectionId", "addedById", "imageId") VALUES (${COLLECTION_ID}, ${MOD}, ${TARGET})`
+            ),
+        };
+        await expect(contestSave()).rejects.not.toMatchObject({ code: 'FORBIDDEN' });
+        expect(buzzFetch).toHaveBeenCalled();
+        expect(await entries()).toHaveLength(1);
       });
     });
   });

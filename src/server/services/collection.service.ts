@@ -1182,7 +1182,8 @@ async function notifyCollectionSubmissionReceived({
 /**
  * Adds or re-tags collection entries. With `withheld`, an ACCEPTED image entry is inserted only if
  * the image is not withheld from that moderator, read in the write itself; an entry already there
- * for such an image is only re-tagged. Returns the collections whose entry that check left out.
+ * for such an image is only re-tagged. Returns the collections whose entry that check left out
+ * (`withheld`), and the entries this statement inserted (`inserted`, with the row id).
  */
 export function upsertCollectionItemsQuery(
   {
@@ -1223,7 +1224,7 @@ export function upsertCollectionItemsQuery(
     Prisma.sql`v."tagId"`
   )})`;
 
-  return db.$queryRaw<{ collectionId: number }[]>`
+  return db.$queryRaw<UpsertedCollectionItem[]>`
     WITH v AS MATERIALIZED (
       SELECT r.*, ${
         withheld
@@ -1248,6 +1249,8 @@ export function upsertCollectionItemsQuery(
         WHERE ${key} IS NOT NULL
         DO UPDATE SET "tagId" = EXCLUDED."tagId"
         WHERE ${mayRetag('"CollectionItem"', 'EXCLUDED')}
+      -- xmax is 0 only on a row this INSERT created, not on one its ON CONFLICT updated.
+      RETURNING "id", "collectionId", ("xmax" = 0) AS "inserted"
     ), retagged AS (
       -- An UPDATE, never an INSERT: an entry gone since the snapshot is not written back.
       UPDATE "CollectionItem" ci SET "tagId" = v."tagId"
@@ -1257,13 +1260,19 @@ export function upsertCollectionItemsQuery(
         AND ${writableTag}
         AND ${mayRetag('ci', 'v')}
     )
-    SELECT v."collectionId" FROM v
+    SELECT v."collectionId", NULL::int AS "id", 'withheld' AS "outcome" FROM v
     WHERE NOT v."allowed" AND NOT EXISTS (
       SELECT 1 FROM "CollectionItem" ci
       WHERE ci."collectionId" = v."collectionId" AND ci.${key} = v.${key}
-    );
+    )
+    UNION ALL
+    SELECT w."collectionId", w."id", 'inserted' FROM written w WHERE w."inserted";
   `;
 }
+
+export type UpsertedCollectionItem =
+  | { collectionId: number; id: null; outcome: 'withheld' }
+  | { collectionId: number; id: number; outcome: 'inserted' };
 
 /**
  * Adds ACCEPTED image entries for a moderator, each only if the image is not withheld from them,
@@ -1600,7 +1609,7 @@ export const saveItemInCollections = async ({
     )
   ).filter(isDefined);
 
-  const transactions: Prisma.PrismaPromise<Prisma.BatchPayload | { collectionId: number }[]>[] = [];
+  const transactions: Prisma.PrismaPromise<Prisma.BatchPayload | UpsertedCollectionItem[]>[] = [];
   let removedCount = 0;
 
   if (data.length > 0) {
@@ -1680,8 +1689,10 @@ export const saveItemInCollections = async ({
   }
 
   const [upserted] = await dbWrite.$transaction(transactions);
-  const withheldCollectionIds =
-    data.length > 0 ? (upserted as { collectionId: number }[]).map((r) => r.collectionId) : [];
+  const upsertedRows = data.length > 0 ? (upserted as UpsertedCollectionItem[]) : [];
+  const withheldCollectionIds = upsertedRows
+    .filter((r) => r.outcome === 'withheld')
+    .map((r) => r.collectionId);
   const feeCharge =
     itemKey === 'imageId' && input.imageId
       ? await chargeSavedContestEntries({
@@ -1690,8 +1701,8 @@ export const saveItemInCollections = async ({
             .filter(
               (id) => data.some((d) => d.collectionId === id) && !withheldCollectionIds.includes(id)
             ),
-          newCollectionIds: new Set(
-            data.map((d) => d.collectionId).filter((id) => !existingItemsByCollection.has(id))
+          insertedItemIds: new Map(
+            upsertedRows.flatMap((r) => (r.outcome === 'inserted' ? [[r.collectionId, r.id]] : []))
           ),
           imageId: input.imageId,
           userId,
@@ -1803,17 +1814,18 @@ export const saveItemInCollections = async ({
   return data.length > 0 ? 'added' : removedCount > 0 ? 'removed' : null;
 };
 
-// Charged after the write, so an entry the write left out is never charged. An entry this save
-// added that could not be paid for is removed; one that was already there stays, as it did when
-// the charge ran before the write.
+// Charged after the write, so an entry the write left out is never charged. An entry this save's
+// statement inserted that could not be paid for is removed by its row id: a row another save
+// inserted, or one already there, stays, as it did when the charge ran before the write.
 async function chargeSavedContestEntries({
   collectionIds,
-  newCollectionIds,
+  insertedItemIds,
   imageId,
   userId,
 }: {
   collectionIds: number[];
-  newCollectionIds: Set<number>;
+  /** By collection id, the entry this save's upsert inserted. */
+  insertedItemIds: Map<number, number>;
   imageId: number;
   userId: number;
 }) {
@@ -1833,11 +1845,11 @@ async function chargeSavedContestEntries({
       unpaidCollectionIds.push(collectionId);
     }
   }
-  const rollbackCollectionIds = unpaidCollectionIds.filter((id) => newCollectionIds.has(id));
+  const rollbackCollectionIds = unpaidCollectionIds.filter((id) => insertedItemIds.has(id));
   if (rollbackCollectionIds.length > 0) {
     await dbWrite.collectionItem
       .deleteMany({
-        where: { collectionId: { in: rollbackCollectionIds }, addedById: userId, imageId },
+        where: { id: { in: rollbackCollectionIds.map((id) => insertedItemIds.get(id) as number) } },
       })
       .catch((rollbackError) => {
         for (const collectionId of rollbackCollectionIds)
