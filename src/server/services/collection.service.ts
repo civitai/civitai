@@ -1480,6 +1480,7 @@ export const saveItemInCollections = async ({
         canAccessUserChallenges,
         impersonatedBy,
         [`${itemKey}s`]: [input[itemKey]],
+        deferEntryFeeCharge: true,
       });
     }
   }
@@ -1681,7 +1682,26 @@ export const saveItemInCollections = async ({
   const [upserted] = await dbWrite.$transaction(transactions);
   const withheldCollectionIds =
     data.length > 0 ? (upserted as { collectionId: number }[]).map((r) => r.collectionId) : [];
-  const written = data.filter((d) => !withheldCollectionIds.includes(d.collectionId));
+  const feeCharge =
+    itemKey === 'imageId' && input.imageId
+      ? await chargeSavedContestEntries({
+          collectionIds: contestCollections
+            .map((c) => c.id)
+            .filter(
+              (id) => data.some((d) => d.collectionId === id) && !withheldCollectionIds.includes(id)
+            ),
+          newCollectionIds: new Set(
+            data.map((d) => d.collectionId).filter((id) => !existingItemsByCollection.has(id))
+          ),
+          imageId: input.imageId,
+          userId,
+        })
+      : { unpaidCollectionIds: [], error: undefined };
+  const written = data.filter(
+    (d) =>
+      !withheldCollectionIds.includes(d.collectionId) &&
+      !feeCharge.unpaidCollectionIds.includes(d.collectionId)
+  );
   // The save has landed; a flag that cannot be written only leaves the next read on the replica.
   await Promise.all(
     touchedCollectionIds.map((id) =>
@@ -1696,7 +1716,7 @@ export const saveItemInCollections = async ({
     )
   );
   if (itemKey === 'imageId') await bustContestCollectionItemsCache([input.imageId]);
-  const followIds = followCollectionIds.filter((id) => !withheldCollectionIds.includes(id));
+  const followIds = followCollectionIds.filter((id) => written.some((d) => d.collectionId === id));
   if (followIds.length > 0) {
     await Promise.all(
       followIds.map((collectionId) =>
@@ -1773,10 +1793,66 @@ export const saveItemInCollections = async ({
     );
   }
 
-  // Withheld between the check above and the write. Any contest entry fee is already charged.
+  // Withheld between the check above and the write.
   if (withheldCollectionIds.length > 0) throw withheldWriteRefusedError([input.imageId as number]);
+  if (feeCharge.error) throw feeCharge.error;
+  if (feeCharge.unpaidCollectionIds.length > 0)
+    throw throwInsufficientFundsError(
+      'You do not have enough Buzz to pay the entry fee for every submitted image.'
+    );
   return data.length > 0 ? 'added' : removedCount > 0 ? 'removed' : null;
 };
+
+// Charged after the write, so an entry the write left out is never charged. An entry this save
+// added that could not be paid for is removed; one that was already there stays, as it did when
+// the charge ran before the write.
+async function chargeSavedContestEntries({
+  collectionIds,
+  newCollectionIds,
+  imageId,
+  userId,
+}: {
+  collectionIds: number[];
+  newCollectionIds: Set<number>;
+  imageId: number;
+  userId: number;
+}) {
+  const unpaidCollectionIds: number[] = [];
+  let error: unknown;
+  for (const collectionId of collectionIds) {
+    try {
+      const result = await chargeContestEntryFeesForCollection({
+        collectionId,
+        userId,
+        imageIds: [imageId],
+      });
+      if (result && result.unpaidImageIds.length > 0) unpaidCollectionIds.push(collectionId);
+    } catch (e) {
+      // Payment state unknown: treat as unpaid. Any leg that did charge settles idempotently on retry.
+      error ??= e;
+      unpaidCollectionIds.push(collectionId);
+    }
+  }
+  const rollbackCollectionIds = unpaidCollectionIds.filter((id) => newCollectionIds.has(id));
+  if (rollbackCollectionIds.length > 0) {
+    await dbWrite.collectionItem
+      .deleteMany({
+        where: { collectionId: { in: rollbackCollectionIds }, addedById: userId, imageId },
+      })
+      .catch((rollbackError) => {
+        for (const collectionId of rollbackCollectionIds)
+          void logToAxiom({
+            type: 'error',
+            name: 'contest-entry-fee-rollback-failed',
+            message: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
+            collectionId,
+            userId,
+            imageIds: [imageId],
+          });
+      });
+  }
+  return { unpaidCollectionIds, error };
+}
 
 function withStoredModeratorMetadata(
   sent: CollectionMetadataSchema | undefined,
@@ -3787,8 +3863,8 @@ export const validateContestCollectionEntry = async ({
   modelIds = [],
   imageIds = [],
   postIds = [],
-  // bulkSaveItems defers the entry-fee charge until AFTER the CollectionItem write (so a failed
-  // save can't leave a paid-but-missing entry); every other caller charges here, before its write.
+  // A caller that writes the entry itself defers the entry-fee charge until AFTER the CollectionItem
+  // write (so a failed save can't leave a paid-but-missing entry).
   deferEntryFeeCharge = false,
   // `userChallenges` for the submitting user. Defaults to denied: entries arrive through the
   // generic collection mutations, so a caller that forgets to thread the flag must fail closed.

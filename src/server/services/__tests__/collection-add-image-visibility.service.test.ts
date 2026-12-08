@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
 import { Prisma } from '@prisma/client';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -67,6 +67,7 @@ vi.mock('~/server/services/image-visibility.service', async (importOriginal) => 
   assertImagesVisibleToViewer: assertVisible,
 }));
 const { createNotification } = vi.hoisted(() => ({ createNotification: vi.fn() }));
+const buzzFetch = vi.fn();
 vi.mock('~/server/services/notification.service', () => ({ createNotification }));
 vi.mock('~/server/search-index', async (importOriginal) => ({
   ...(await importOriginal<typeof SearchIndex>()),
@@ -529,6 +530,66 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
       race = { before: /INSERT INTO "CollectionItem"/, run: withholdTarget };
       await expect(modSave(true)).resolves.toBe('added');
       expect(await entries()).toHaveLength(1);
+    });
+
+    describe('to a user challenge with an entry fee', () => {
+      beforeEach(() => {
+        const contest = { ...collectionRow, mode: 'Contest' };
+        mockDbRead.collection.findMany.mockResolvedValue([contest]);
+        mockDbRead.collection.findUnique.mockResolvedValue(contest);
+        mockDbRead.$queryRaw.mockImplementation((async (strings: TemplateStringsArray) =>
+          strings.join('').includes('"CommentV3"')
+            ? []
+            : [
+                {
+                  id: COLLECTION_ID,
+                  read: 'Public',
+                  write: 'Public',
+                  userId: OWNER_ID,
+                  type: 'Image',
+                  mode: 'Contest',
+                  contributorPermissions: null,
+                  collaborationDisabledAt: null,
+                },
+              ]) as never);
+        mockDbRead.image.findMany.mockResolvedValue([]);
+        mockDbWrite.challenge.findFirst.mockResolvedValue({
+          id: 5,
+          createdById: OWNER_ID,
+          status: 'Active',
+          entryFee: 10,
+          buzzType: 'yellow',
+        } as never);
+        // The Buzz service is reached over HTTP; every call to it fails here.
+        vi.stubGlobal('fetch', buzzFetch);
+        buzzFetch.mockRejectedValue(new Error('buzz unavailable'));
+        mockDbWrite.collectionItem.deleteMany.mockResolvedValue({ count: 1 });
+      });
+      afterEach(() => {
+        vi.unstubAllGlobals();
+      });
+      const contestSave = () =>
+        save({
+          imageId: TARGET,
+          collections: [{ collectionId: COLLECTION_ID }],
+          userId: MOD,
+          isModerator: true,
+          canAccessUserChallenges: true,
+        });
+
+      it('charges no fee for an entry the withheld fence left out', async () => {
+        race = { before: /INSERT INTO "CollectionItem"/, run: withholdTarget };
+        await expect(contestSave()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect(buzzFetch).not.toHaveBeenCalled();
+      });
+
+      it('charges once the entry lands, and removes it when the charge fails (control)', async () => {
+        await expect(contestSave()).rejects.not.toMatchObject({ code: 'FORBIDDEN' });
+        expect(buzzFetch).toHaveBeenCalled();
+        expect(mockDbWrite.collectionItem.deleteMany).toHaveBeenCalledWith({
+          where: { collectionId: { in: [COLLECTION_ID] }, addedById: MOD, imageId: TARGET },
+        });
+      });
     });
   });
 
