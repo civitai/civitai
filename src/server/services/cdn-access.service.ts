@@ -250,7 +250,7 @@ export class HardDeleteChangedError extends RetractionHeldBackError {
   }
 }
 
-/** What the image server says a 2xx retraction deleted; null when its body does not say. */
+/** What the image server says a 2xx retraction deleted. */
 export type PublicBlobRetraction = {
   candidates: number;
   retracted: number;
@@ -262,6 +262,7 @@ export type PublicBlobRetraction = {
   urls: string[];
 };
 
+/** Null when the body does not say. */
 async function readRetraction(res: Response): Promise<PublicBlobRetraction | null> {
   try {
     const body = (await res.json()) as {
@@ -1787,13 +1788,25 @@ export type HardDeleteStep =
   | 'already-retracted'
   | 'live-row'
   | 'takedown'
-  | 'shop-artwork';
+  | 'shop-artwork'
+  | 'storage-pending';
+
+/**
+ * When a refused url is looked at again: a live row weekly, so standing refusals never crowd out fresh
+ * deletes; a pending storage delete soon, as `image-storage-deletes` retries a failed one each run.
+ */
+const REFUSAL_REVISIT = {
+  'live-row': '7 days',
+  'shop-artwork': '1 day',
+  'storage-pending': '15 minutes',
+} as const;
 
 /**
  * Whether a url whose image rows were hard deleted has its derived public copies retracted. Only when
  * nothing else stands on the url: no live image row (a row re-added with the key keeps it), no
  * moderator delete or shop takedown (the takedown path decides those) and no shop artwork, however
- * many owners deleted it: storage has already deleted the object (`deleteImageFromStorage`).
+ * many owners deleted it, and only once storage has deleted the original: a variant asked for while
+ * it is still in the bucket is derived again, after the retraction (`storagePending`).
  *
  * 🔴 Holds are not read here, on purpose: a hard delete's bytes are purged even when `heldUrlSql` or an
  * owner hold would cap a takedown at deny. Preservation is the evidence archiver's job. Pinned by
@@ -1803,15 +1816,18 @@ export function hardDeleteStep({
   facts,
   shopArtwork,
   state,
+  storagePending,
 }: {
   facts: UrlAccessFacts | undefined;
   shopArtwork: boolean;
   state: StateRow['state'] | undefined;
+  storagePending: boolean;
 }): HardDeleteStep {
   if (facts?.images.length) return 'live-row';
   if (facts?.deletes.length) return 'takedown';
   if (shopArtwork) return 'shop-artwork';
   if (state === 'Retracted') return 'already-retracted';
+  if (storagePending) return 'storage-pending';
   return 'retract';
 }
 
@@ -1879,6 +1895,7 @@ export async function retractHardDeletes({
     'live-row': 0,
     takedown: 0,
     'shop-artwork': 0,
+    'storage-pending': 0,
     failed: 0,
     busy: 0,
     purgeFailed: 0,
@@ -1897,15 +1914,22 @@ export async function retractHardDeletes({
           const ids = recorded.map((r) => r.imageId);
           seen = ids;
           const look = async () => {
-            const [facts, state, shop] = await Promise.all([
+            const [facts, state, shop, [storage]] = await Promise.all([
               loadFacts([url]),
               loadState([url]),
               shopArtworkUrls([url]),
+              // The storage job drops its row once the original is deleted or kept; a failed delete stays.
+              dbWrite.$queryRaw<{ pending: boolean }[]>`
+                SELECT EXISTS (SELECT 1 FROM "JobQueue"
+                  WHERE type = ${JobQueueType.ImageStorageDelete}::"JobQueueType"
+                    AND "entityType" = ${EntityType.Image}::"EntityType"
+                    AND "entityId" = ANY(${ids}::int[])) AS pending`,
             ]);
             return hardDeleteStep({
               facts: facts.get(url),
               shopArtwork: shop.has(url),
               state: state.get(url)?.state,
+              storagePending: !!storage?.pending,
             });
           };
           // Another run marked them while this one waited for the claim.
@@ -1929,14 +1953,14 @@ export async function retractHardDeletes({
               WHERE "imageId" = ANY(${ids}::int[]) AND "retractedAt" IS NULL`;
           // The takedown path owns a taken-down url, so its facts are dropped. Any other refusal is
           // kept, as a live row can go by a delete that records nothing (keep-files), and looked at
-          // again later: a live row weekly, so standing refusals never crowd out fresh deletes.
+          // again later (`REFUSAL_REVISIT`).
           else if (step === 'takedown')
             await dbWrite.$executeRaw`
               DELETE FROM "ImageCdnHardDelete" WHERE "imageId" = ANY(${ids}::int[])`;
           else
             await dbWrite.$executeRaw`
               UPDATE "ImageCdnHardDelete"
-              SET "nextAttemptAt" = now() + ${step === 'live-row' ? '7 days' : '1 day'}::interval
+              SET "nextAttemptAt" = now() + ${REFUSAL_REVISIT[step]}::interval
               WHERE "imageId" = ANY(${ids}::int[]) AND "retractedAt" IS NULL`;
           if (step === 'retract') {
             const { urls = [], ...counts } = retraction ?? {};

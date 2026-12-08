@@ -8,7 +8,6 @@
 CREATE TABLE IF NOT EXISTS "ImageCdnHardDelete" (
   "imageId"       integer PRIMARY KEY,
   url             text NOT NULL,
-  "userId"        integer NOT NULL,
   "deletedAt"     timestamp(3) NOT NULL DEFAULT now(),
   "retractedAt"   timestamp(3),
   "nextAttemptAt" timestamp(3) NOT NULL DEFAULT now(),

@@ -4799,7 +4799,6 @@ export interface ImageCdnModeratorDelete {
 export interface ImageCdnHardDelete {
   imageId: number;
   url: string;
-  userId: number;
   deletedAt: Date;
   retractedAt: Date | null;
   nextAttemptAt: Date;

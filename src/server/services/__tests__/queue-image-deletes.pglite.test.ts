@@ -399,8 +399,7 @@ describe('IMAGE_USES', () => {
 
 describe('deleteImageRows', () => {
   const recorded = async () =>
-    (await pg.query(`SELECT "imageId", url, "userId" FROM "ImageCdnHardDelete" ORDER BY "imageId"`))
-      .rows;
+    (await pg.query(`SELECT "imageId", url FROM "ImageCdnHardDelete" ORDER BY "imageId"`)).rows;
 
   it('records a hard delete that removes files for the CDN retraction, and only that', async () => {
     for (const id of [1, 2, 3]) await addImage(id);
@@ -415,8 +414,6 @@ describe('deleteImageRows', () => {
       files: {},
       cdnTakedown: true,
     });
-    expect(await recorded()).toEqual([
-      { imageId: 1, url: '0a0b0c0d-0000-4000-8000-000000000001', userId: OWNER },
-    ]);
+    expect(await recorded()).toEqual([{ imageId: 1, url: '0a0b0c0d-0000-4000-8000-000000000001' }]);
   });
 });

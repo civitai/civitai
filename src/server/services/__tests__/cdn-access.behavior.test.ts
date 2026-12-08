@@ -75,7 +75,7 @@ vi.mock('~/server/utils/concurrency-helpers', async (importOriginal) => ({
   // The retry backoff; the attempts are what is under test, not the wait between them.
   sleep: async () => undefined,
 }));
-const isFlipt = vi.hoisted(() => vi.fn(async () => true));
+const isFlipt = vi.hoisted(() => vi.fn(async (_flag: string) => true));
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
   isFlipt,
@@ -153,7 +153,7 @@ beforeAll(async () => {
   pg.db = await PGlite.create();
   await pg.db.exec(`
     CREATE TYPE "EntityType" AS ENUM ('Image', 'Post');
-    CREATE TYPE "JobQueueType" AS ENUM ('BlockedImageDelete');
+    CREATE TYPE "JobQueueType" AS ENUM ('BlockedImageDelete', 'ImageStorageDelete');
     CREATE TYPE "ImageIngestionStatus" AS ENUM
       ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'Rescan');
     CREATE TABLE "JobQueue" (
@@ -3615,9 +3615,8 @@ describe('heldUrlSql parity with loadFacts', () => {
 
 describe('hard deletes', () => {
   /** As `deleteImageRows` records an image hard delete that removes its files. */
-  const hardDelete = (id: number, over: { userId?: number; url?: string } = {}) =>
-    sql`INSERT INTO "ImageCdnHardDelete" ("imageId", url, "userId")
-        VALUES (${id}, ${over.url ?? u(id)}, ${over.userId ?? OWNER})`;
+  const hardDelete = (id: number, over: { url?: string } = {}) =>
+    sql`INSERT INTO "ImageCdnHardDelete" ("imageId", url) VALUES (${id}, ${over.url ?? u(id)})`;
   const owed = async (url: string) =>
     (
       await sql`SELECT "retractedAt" IS NULL AS owed, attempts,
@@ -3644,8 +3643,7 @@ describe('hard deletes', () => {
     expect(callsFor(u(1))).toEqual(['retract']);
   });
 
-  // D1, the moderation lead's narrow reversal of the moderation-only rule: a hard delete retracts
-  // only a url no live row uses. Whoever relaxes this deletes what a live image serves.
+  // A hard delete retracts only a url no live row uses. Whoever relaxes this deletes what a live image serves.
   it('never retracts a hard-deleted url a live row still uses', async () => {
     await image(2, { url: u(1) });
     await hardDelete(1);
@@ -3704,7 +3702,7 @@ describe('hard deletes', () => {
     expect(await owed(u(1))).toMatchObject({ owed: true, dueInDays: 7 });
 
     await sql`DELETE FROM "Image" WHERE id = 2`;
-    await hardDelete(2, { url: u(1), userId: OTHER_OWNER });
+    await hardDelete(2, { url: u(1) });
     await sql`UPDATE "ImageCdnHardDelete" SET "nextAttemptAt" = now()`;
     await retractHardDeletes();
     await retractHardDeletes();
@@ -3772,6 +3770,26 @@ describe('hard deletes', () => {
     expect(callsFor(u(1))).toEqual(['retract']);
   });
 
+  // Storage deletes the original first: a variant asked for while it is still in the bucket is
+  // derived again after the retraction, and nothing would retract it then.
+  it('waits for the storage delete of the original before retracting', async () => {
+    await hardDelete(1);
+    await sql`INSERT INTO "JobQueue" ("entityId", "entityType", type, data)
+              VALUES (1, 'Image', 'ImageStorageDelete', ${JSON.stringify({
+                url: u(1),
+                attempted: true,
+              })}::jsonb)`;
+    await retractHardDeletes();
+    expect(callsFor(u(1))).toEqual([]);
+    expect(purged).toEqual([]);
+    expect(await owed(u(1))).toMatchObject({ owed: true, backedOff: true, dueInDays: 0 });
+
+    await sql`DELETE FROM "JobQueue" WHERE type = 'ImageStorageDelete'`;
+    await sql`UPDATE "ImageCdnHardDelete" SET "nextAttemptAt" = now()`;
+    await retractHardDeletes();
+    expect(callsFor(u(1))).toEqual(['retract']);
+  });
+
   it('purges the deleted blobs even when the image host urls fail to purge', async () => {
     retractAnswer();
     await hardDelete(1);
@@ -3810,14 +3828,13 @@ describe('hard deletes', () => {
 
   it('backs off only the deletes a failed attempt read, not one recorded during it', async () => {
     await hardDelete(1);
-    scripted = [500, 500, 500];
     let recordedLate = false;
     respond = async (c) => {
       if (kind(c) === 'retract' && !recordedLate) {
         recordedLate = true;
-        await hardDelete(2, { url: u(1), userId: OTHER_OWNER });
+        await hardDelete(2, { url: u(1) });
       }
-      return undefined;
+      return 500;
     };
     await expect(retractHardDeletes()).resolves.toMatchObject({ failed: 1 });
     const rows = await sql`SELECT "imageId", attempts, "nextAttemptAt" > now() AS "backedOff"
@@ -3831,7 +3848,7 @@ describe('hard deletes', () => {
   it('retracts a url only a non-Image column still names, as storage deletes its object', async () => {
     await sql`ALTER TABLE "User" ADD COLUMN IF NOT EXISTS image text`;
     await sql`INSERT INTO "User" (id, image) VALUES (7701, ${u(1)}) ON CONFLICT DO NOTHING`;
-    await hardDelete(1, { userId: 7701 });
+    await hardDelete(1);
     await retractHardDeletes();
     expect(callsFor(u(1))).toEqual(['retract']);
   });

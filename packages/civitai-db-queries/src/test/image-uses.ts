@@ -54,7 +54,7 @@ export const imageUseTablesSql = [
   `CREATE TABLE IF NOT EXISTS "ImageCdnShopTakedown" (url text PRIMARY KEY)`,
   // Written by `deleteImageRows` for a hard delete that removes files.
   `CREATE TABLE IF NOT EXISTS "ImageCdnHardDelete" (
-    "imageId" int PRIMARY KEY, url text NOT NULL, "userId" int NOT NULL
+    "imageId" int PRIMARY KEY, url text NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS "ModActivity" (id serial PRIMARY KEY)`,
   `ALTER TABLE "ModActivity" ADD COLUMN IF NOT EXISTS "userId" int`,

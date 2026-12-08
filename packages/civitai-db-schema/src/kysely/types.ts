@@ -3752,7 +3752,6 @@ export type ImageCdnAccessClaim = {
 export type ImageCdnHardDelete = {
   imageId: number;
   url: string;
-  userId: number;
   deletedAt: Generated<Timestamp>;
   retractedAt: Timestamp | null;
   nextAttemptAt: Generated<Timestamp>;

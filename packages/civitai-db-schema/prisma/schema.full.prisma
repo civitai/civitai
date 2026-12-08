@@ -8393,7 +8393,6 @@ model ImageCdnModeratorDelete {
 model ImageCdnHardDelete {
   imageId       Int       @id
   url           String
-  userId        Int
   deletedAt     DateTime  @default(now())
   retractedAt   DateTime?
   nextAttemptAt DateTime  @default(now())
