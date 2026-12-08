@@ -61,6 +61,10 @@ const mocks = vi.hoisted(() => ({
   releaseNotes: { current: undefined as unknown },
   /** Every `updateReleaseNotes` input, and every re-read the card asked for after it. */
   releaseNotesSaved: [] as unknown[],
+  /** The options the card passed to `getReleaseNotesForReview.useQuery` (its poll). */
+  releaseNotesOpts: undefined as
+    | { refetchInterval?: (q: { state: { data: unknown } }) => unknown }
+    | undefined,
   releaseNotesInvalidated: [] as unknown[],
 }));
 
@@ -155,7 +159,10 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
           useMutation: () => ({ mutate: vi.fn(), isPending: false }),
         },
         'appListings.getReleaseNotesForReview': {
-          useQuery: () => ({ data: mocks.releaseNotes.current }),
+          useQuery: (_input: unknown, opts?: typeof mocks.releaseNotesOpts) => {
+            mocks.releaseNotesOpts = opts;
+            return { data: mocks.releaseNotes.current };
+          },
         },
         'appListings.updateReleaseNotes': {
           useMutation: (opts?: { onSuccess?: () => unknown }) => ({
@@ -331,6 +338,27 @@ describe('OffsiteReviewModal — release notes ("What\'s new")', () => {
       .element(page.getByText("store would show the developer's notes (not public yet)"))
       .toBeInTheDocument();
     expect(page.getByText(/^store shows/).elements()).toHaveLength(0);
+  });
+
+  test('🔴 polls while the generated notes are still coming, then shows them when they land', async () => {
+    const generating = { ...NOTES, generatedNotes: null, generating: true };
+    mocks.releaseNotes.current = generating;
+    const view = await renderWithProviders(
+      <ReleaseNotesReviewCard publishRequestId="req-1" editable />
+    );
+    await expect.element(page.getByText('Generating from the diff…')).toBeInTheDocument();
+    const poll = mocks.releaseNotesOpts?.refetchInterval;
+    expect(poll?.({ state: { data: generating } })).toBe(3000);
+
+    // The next poll answers with the generated text: the card shows it and stops polling.
+    const landed = { ...NOTES, generating: false };
+    mocks.releaseNotes.current = landed;
+    await view.rerender(<ReleaseNotesReviewCard publishRequestId="req-1" editable />);
+    await expect
+      .element(page.getByTestId('apps-review-release-notes-generated'))
+      .toHaveTextContent('- Renamed to CI External App Two.');
+    expect(page.getByText('Generating from the diff…').elements()).toHaveLength(0);
+    expect(mocks.releaseNotesOpts?.refetchInterval?.({ state: { data: landed } })).toBe(false);
   });
 
   test('offers no edit on a decided version', async () => {

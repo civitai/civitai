@@ -11,6 +11,8 @@ import { OFFSITE_CHANGELOG_MAX, pickReleaseNotes } from '~/shared/utils/app-rele
  * version is pending a moderator can correct either before approving (`updateReleaseNotes`, which
  * records the edit). Both texts are author- or model-written: rendered as plain text only.
  */
+export const RELEASE_NOTES_POLL_MS = 3_000;
+
 export function ReleaseNotesReviewCard({
   publishRequestId,
   editable,
@@ -20,7 +22,12 @@ export function ReleaseNotesReviewCard({
   editable: boolean;
 }) {
   const utils = trpc.useUtils();
-  const query = trpc.appListings.getReleaseNotesForReview.useQuery({ publishRequestId });
+  // Generated notes are written in the background after the submit; poll until they land (or the
+  // server says none will), so a moderator never approves without having seen them.
+  const query = trpc.appListings.getReleaseNotesForReview.useQuery(
+    { publishRequestId },
+    { refetchInterval: (q) => (q.state.data?.generating ? RELEASE_NOTES_POLL_MS : false) }
+  );
   const [draft, setDraft] = useState<{ developer: string; generated: string } | null>(null);
   const update = trpc.appListings.updateReleaseNotes.useMutation({
     onSuccess: async () => {
@@ -81,7 +88,7 @@ export function ReleaseNotesReviewCard({
         />
         <NotesText
           label="Generated from the diff"
-          empty="None generated."
+          empty={notes.generating ? 'Generating from the diff…' : 'None generated.'}
           value={draft ? draft.generated : notes.generatedNotes}
           editing={!!draft}
           onChange={(generated) => draft && setDraft({ ...draft, generated })}

@@ -10,6 +10,7 @@ import {
   getPublicReleaseNotes,
   getReleaseNotesCheck,
   getReleaseNotesForReview,
+  releaseNotesStillGenerating,
   runReleaseNotesCheck,
   runReleaseNotesGeneration,
   saveDeveloperNotes,
@@ -46,6 +47,7 @@ const SCHEMA = `
     "slug" TEXT NOT NULL,
     "status" TEXT NOT NULL,
     "version" TEXT NOT NULL,
+    "manifest_diff_summary" JSONB NOT NULL DEFAULT '{"kind":"first-version"}',
     "submitted_at" TIMESTAMPTZ NOT NULL,
     "reviewed_at" TIMESTAMPTZ,
     "updated_at" TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -454,6 +456,46 @@ describe('generation (best-effort, flag-gated)', () => {
         { field: 'tagline', from: 'Old tagline', to: 'New tagline' },
       ],
     });
+  });
+});
+
+describe('releaseNotesStillGenerating (the review card polls while true)', () => {
+  const SUBMITTED = new Date('2026-12-01T00:00:00Z');
+  const at = (ms: number) => new Date(SUBMITTED.getTime() + ms);
+  const UPDATE = 'pubreq_rn_poll_0061';
+  beforeEach(async () => {
+    await h.pg.exec(`
+      INSERT INTO "app_block_publish_requests"
+        ("id", "app_block_id", "slug", "status", "version", "manifest_diff_summary", "submitted_at")
+      VALUES ('${UPDATE}', '${BLOCK}', '${SLUG}', 'pending', '3.0.0', '{"kind":"update"}',
+        '2026-12-01T00:00:00Z');
+    `);
+  });
+  const none = { publishRequestId: UPDATE, generatedNotes: null, editedAt: null };
+
+  it('is true for a pending update with no generated notes yet, inside the window', async () => {
+    expect(await releaseNotesStillGenerating(db(), none, at(30_000))).toBe(true);
+  });
+
+  it('is false once notes exist, after an edit, past the window, or for a first version', async () => {
+    expect(
+      await releaseNotesStillGenerating(db(), { ...none, generatedNotes: '- x' }, at(30_000))
+    ).toBe(false);
+    expect(
+      await releaseNotesStillGenerating(db(), { ...none, editedAt: at(1_000) }, at(30_000))
+    ).toBe(false);
+    expect(await releaseNotesStillGenerating(db(), none, at(4 * 60_000))).toBe(false);
+    // PENDING (the fixture's own pending row) has no update diff: nothing will be generated.
+    expect(
+      await releaseNotesStillGenerating(db(), { ...none, publishRequestId: PENDING }, at(30_000))
+    ).toBe(false);
+  });
+
+  it('is false once the request is decided', async () => {
+    await h.pg.exec(
+      `UPDATE "app_block_publish_requests" SET "status" = 'approved' WHERE "id" = '${UPDATE}'`
+    );
+    expect(await releaseNotesStillGenerating(db(), none, at(30_000))).toBe(false);
   });
 });
 

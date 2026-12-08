@@ -678,6 +678,7 @@ describe('submitVersion', () => {
       const result = await submitVersion({
         bundleBuffer: await makeValidBundle(),
         submittedByUserId: 42,
+        submitterIsModerator: false,
         changelog: '  Adds a sticker picker.  ',
       });
       expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledOnce();
@@ -696,6 +697,7 @@ describe('submitVersion', () => {
         submitVersion({
           bundleBuffer: await makeValidBundle(),
           submittedByUserId: 42,
+          submitterIsModerator: false,
           changelog: 'Details at https://blocked-link.example/promo',
         })
       ).rejects.toThrow(/invalid urls: .*blocked-link\.example/);
@@ -712,6 +714,7 @@ describe('submitVersion', () => {
       const result = await submitVersion({
         bundleBuffer: await makeValidBundle(),
         submittedByUserId: 42,
+        submitterIsModerator: false,
         changelog: 'Adds a sticker picker.',
       });
       expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledOnce();
@@ -724,7 +727,11 @@ describe('submitVersion', () => {
 
     it('a submit without a changelog stores the request and no notes', async () => {
       const { submitVersion } = await import('../publish-request.service');
-      await submitVersion({ bundleBuffer: await makeValidBundle(), submittedByUserId: 42 });
+      await submitVersion({
+        bundleBuffer: await makeValidBundle(),
+        submittedByUserId: 42,
+        submitterIsModerator: false,
+      });
       expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledOnce();
       expect(mockDbWrite.appReleaseNote.upsert).not.toHaveBeenCalled();
     });

@@ -682,8 +682,9 @@ describe('POST /api/blocks/submit-version — staff platform updates', () => {
     await invoke(makeReq({ body: { bundleBase64, changelog: 'Adds a gallery view.' } }), res);
     expect(res._status).toBe(200);
     expect(mockSubmitVersion.mock.calls[0][0].changelog).toBe('Adds a gallery view.');
-    await invoke(makeReq({ body: { bundleBase64 } }), makeRes());
-    expect(res._status).toBe(200);
+    const second = makeRes();
+    await invoke(makeReq({ body: { bundleBase64 } }), second);
+    expect(second._status).toBe(200);
     expect(mockSubmitVersion.mock.calls[1][0].changelog).toBeUndefined();
   });
 

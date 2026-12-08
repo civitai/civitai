@@ -255,12 +255,13 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
   //   - the IMPERSONATION check (name, branding, listing art), on-site only: it reads an
   //     AppBlockPublishRequest, which a connect listing request is not. It writes into the
   //     report's security audit.
-  const onsite = agentReviewLaneFor(body.publishRequestId) !== 'connect';
+  const publishRequestId = body.publishRequestId;
+  const onsite = agentReviewLaneFor(publishRequestId) !== 'connect';
   await Promise.allSettled([
-    checkReleaseNotesAfterReport(body.publishRequestId),
+    checkReleaseNotesAfterReport(publishRequestId),
     onsite
       ? import('~/server/services/blocks/app-impersonation-check.service').then((m) =>
-          m.runImpersonationCheckForRequest(body.publishRequestId)
+          m.runImpersonationCheckForRequest(publishRequestId)
         )
       : Promise.resolve(),
   ]);

@@ -460,6 +460,40 @@ export async function getReleaseNotesForReview(
   };
 }
 
+/** How long after a submit the review card keeps looking for its generated notes. */
+export const RELEASE_NOTES_GENERATION_WINDOW_MS = 3 * 60_000;
+
+/**
+ * Whether generated notes may still arrive for this request: it is pending, has a diff to
+ * generate from (not a first version), has none yet, no moderator edited it, and it was submitted
+ * within the generation window. The review card polls while this is true, so a moderator sees a
+ * generated text that lands after they opened it.
+ */
+export async function releaseNotesStillGenerating(
+  db: Pick<PrismaClient, 'appBlockPublishRequest' | 'appListingPublishRequest'>,
+  notes: Pick<ReleaseNotesForReview, 'publishRequestId' | 'generatedNotes' | 'editedAt'>,
+  now = new Date()
+): Promise<boolean> {
+  if (notes.generatedNotes || notes.editedAt) return false;
+  let request: { status: string; submittedAt: Date; hasDiff: boolean } | null;
+  if (releaseNotesKindFor(notes.publishRequestId) === 'block') {
+    const row = await db.appBlockPublishRequest.findUnique({
+      where: { id: notes.publishRequestId },
+      select: { status: true, submittedAt: true, manifestDiffSummary: true },
+    });
+    const diff = row?.manifestDiffSummary as { kind?: unknown } | null | undefined;
+    request = row ? { ...row, hasDiff: diff?.kind === 'update' } : null;
+  } else {
+    const row = await db.appListingPublishRequest.findUnique({
+      where: { id: notes.publishRequestId },
+      select: { status: true, submittedAt: true, appListing: { select: { revisionOfId: true } } },
+    });
+    request = row ? { ...row, hasDiff: row.appListing?.revisionOfId != null } : null;
+  }
+  if (!request || request.status !== 'pending' || !request.hasDiff) return false;
+  return now.getTime() - request.submittedAt.getTime() < RELEASE_NOTES_GENERATION_WINDOW_MS;
+}
+
 export type PublicReleaseNotesEntry = {
   publishRequestId: string;
   /** Hosted versions carry the manifest version; listing submits have none. */

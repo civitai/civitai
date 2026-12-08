@@ -1555,16 +1555,20 @@ export const appListingsRouter = router({
   getReleaseNotesForReview: moderatorProcedure
     .input(releaseNotesRequestSchema)
     .query(async ({ input }) => {
-      const [{ dbRead }, { getReleaseNotesForReview, releaseNotesEnabled }] = await Promise.all([
+      const [{ dbRead }, notesService] = await Promise.all([
         import('~/server/db/client'),
         import('~/server/services/blocks/app-release-notes.service'),
       ]);
       const [notes, storeEnabled] = await Promise.all([
-        getReleaseNotesForReview(dbRead, input.publishRequestId),
-        releaseNotesEnabled(),
+        notesService.getReleaseNotesForReview(dbRead, input.publishRequestId),
+        notesService.releaseNotesEnabled(),
       ]);
-      // Whether the store shows notes at all yet (`app-release-notes`), for the card's wording.
-      return { ...notes, storeEnabled };
+      // `storeEnabled`: whether the store shows notes at all yet (the card's wording).
+      // `generating`: generated notes may still land, so the card polls (none generate while off).
+      const generating =
+        storeEnabled &&
+        (await notesService.releaseNotesStillGenerating(dbRead, notes).catch(() => false));
+      return { ...notes, storeEnabled, generating };
     }),
 
   /**
@@ -1588,7 +1592,7 @@ export const appListingsRouter = router({
       } catch (err) {
         if (err instanceof ReleaseNotesEditError) {
           if (err.code === 'NOT_FOUND') throw throwNotFoundError(err.message);
-          throw new TRPCError({ code: 'BAD_REQUEST', message: err.message });
+          throw new TRPCError({ code: 'BAD_REQUEST', message: err.message, cause: err });
         }
         throw err;
       }
