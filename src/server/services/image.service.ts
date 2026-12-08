@@ -355,8 +355,10 @@ import {
   inRetractionSlot,
   MAX_IN_FLIGHT_RETRACTIONS,
   newRetractionGate,
+  retractedBlobUrls,
   type RetractionGate,
 } from '~/server/services/image-cacher-retraction';
+import { purgeRetractedEdge } from '~/server/services/retracted-edge-purge';
 import {
   handleLogError,
   throwAuthorizationError,
@@ -621,6 +623,8 @@ export async function purgeResizeCache({
     if (env.IMAGE_CACHER_ADMIN_SECRET) {
       headers['X-Admin-Secret'] = env.IMAGE_CACHER_ADMIN_SECRET;
     }
+    // Read from a 2xx retraction answer; purged after the slot is freed.
+    let blobUrls: string[] = [];
 
     // 🔴 A retraction waits for the answer. The service does not stop a retraction when the caller
     // aborts, so abandoning it at 2 s only frees this caller's concurrency slot while the work goes
@@ -673,6 +677,7 @@ export async function purgeResizeCache({
             });
             return 'unconfirmed';
           }
+          if (retract) blobUrls = await readRetractedBlobUrls(res, url);
           return 'confirmed';
         })
         .catch((err): ImageCacherOutcome => {
@@ -701,9 +706,29 @@ export async function purgeResizeCache({
           return send();
         }, retractionGate).then((outcome) => (outcome === HELD_BACK ? 'busy' : outcome))
       : send();
-    if (waitMs !== undefined) return await invalidation;
+    if (waitMs !== undefined) {
+      const outcome = await invalidation;
+      await purgeRetractedEdge(url, blobUrls, 'image-delete');
+      return outcome;
+    }
   }
   return 'unconfirmed';
+}
+
+/** Never throws: an unreadable answer purges nothing and leaves the confirmed retraction as it is. */
+async function readRetractedBlobUrls(res: Response, url: string) {
+  try {
+    // No `retracted` list means nothing was deleted, as `readRetraction` in cdn-access reads it.
+    return retractedBlobUrls(await res.json());
+  } catch {
+    logToAxiom({
+      type: 'warning',
+      name: 'image-cacher-retraction-unread',
+      message: 'retraction confirmed; its answer could not be read, so no deleted blobs are purged',
+      imageKey: url,
+    });
+    return [];
+  }
 }
 
 type DeleteImageFromS3Args = {

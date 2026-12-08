@@ -1,10 +1,15 @@
 import { SignalMessages } from '~/server/common/enums';
 import { previewTopicId } from '~/server/events/points/keys';
+import { createHungPusher } from '~/server/events/tree-farm/hung-push';
 import { logToAxiom } from '~/server/logging/client';
 import { isFliptPublic } from '~/server/flipt/tester-segment';
 import { getFeatureFliptKey } from '~/server/services/feature-flags.service';
 import { TREE_FARM_2026_EVENT } from '~/shared/constants/treefarm2026.constants';
-import type { TreeFarmHungPush, TreeFarmLinePush } from '~/shared/utils/tree-farm-live';
+import type {
+  TreeFarmHungBatchPush,
+  TreeFarmHungPush,
+  TreeFarmLinePush,
+} from '~/shared/utils/tree-farm-live';
 import { LIVE_LINE_TOPIC_ID, treeFarmLineTopic } from '~/shared/utils/tree-farm-live';
 import { signalClient } from '~/utils/signal-client';
 
@@ -25,14 +30,15 @@ export const lineTopicId = async (launched: () => Promise<boolean> = isTreeFarmL
 
 // One send per change, never awaited by the caller: a slow or down signals service costs the hang
 // nothing, and a dropped push is caught up by the line's poll.
-function send(target: SignalMessages, data: TreeFarmHungPush | TreeFarmLinePush) {
-  // previewTopicId throws without a server secret: no preview push, never a failed hang.
-  void lineTopicId()
-    .then((topicId) =>
-      signalClient.topicSend({ topic: treeFarmLineTopic(EVENT, topicId), target, data })
-    )
-    .catch((error) => logSendError(target, error));
+function send(target: SignalMessages, data: TreeFarmLinePush) {
+  void sendToLine(target, data).catch((error) => logSendError(target, error));
 }
+
+// previewTopicId throws without a server secret: no preview push, never a failed hang.
+const sendToLine = async (
+  target: SignalMessages,
+  data: TreeFarmHungPush | TreeFarmHungBatchPush | TreeFarmLinePush
+) => signalClient.topicSend({ topic: treeFarmLineTopic(EVENT, await lineTopicId()), target, data });
 
 const logSendError = (target: SignalMessages, error: unknown) =>
   logToAxiom({
@@ -59,8 +65,15 @@ export function hungPush(hang: {
   };
 }
 
-export const sendOrnamentHung = (hang: Parameters<typeof hungPush>[0]) =>
-  send(SignalMessages.TreeFarmHung, hungPush(hang));
+let hungPusher: ReturnType<typeof createHungPusher> | undefined;
+
+/** Never awaited by the hang: queued, and sent with the window's other hangs. */
+export const sendOrnamentHung = (hang: Parameters<typeof hungPush>[0]) => {
+  hungPusher ??= createHungPusher({
+    send: (data) => sendToLine(SignalMessages.TreeFarmHung, data),
+  });
+  hungPusher.add(hungPush(hang));
+};
 
 /** The line's set of trees changed: viewers re-read it. */
 export const sendLineChanged = () => send(SignalMessages.TreeFarmLine, { event: EVENT });

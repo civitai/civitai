@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { shipDueTrees } from '~/server/events/tree-farm/line.service';
-import { setTreeFarmTuning } from '~/server/events/tree-farm/tuning';
+import { __clearTuningMemosForTests, setTreeFarmTuning } from '~/server/events/tree-farm/tuning';
 import {
   TREE_FARM_2026_EVENT as EVENT,
   TREE_LINE_SLOTS_MAX,
@@ -63,6 +63,8 @@ beforeEach(async () => {
     h.prisma.keyValue.findUnique(args)) as never);
 
   await h.pg.exec(`TRUNCATE "EventTree", "KeyValue"`);
+  // The line size is memoized per process: a size one case stores must not outlive its row.
+  __clearTuningMemosForTests();
   // Back to the original 0..2 ceiling, which a case may have widened.
   await h.pg.exec(`
     ALTER TABLE "EventTree" DROP CONSTRAINT "EventTree_slot_check";

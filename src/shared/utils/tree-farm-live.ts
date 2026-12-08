@@ -22,6 +22,9 @@ export type TreeFarmHungPush = {
   placement: PlacedSticker;
 };
 
+/** The hangs of one window, sent as one push when there was more than one. */
+export type TreeFarmHungBatchPush = { event: string; hangs: TreeFarmHungPush[] };
+
 /** Trees shipped off the line or staged onto it: the line's set of trees changed. */
 export type TreeFarmLinePush = { event: string };
 
@@ -51,4 +54,14 @@ export function readHungPush(raw: unknown, event: string): TreeFarmHungPush | nu
 export function readLinePush(raw: unknown, event: string): TreeFarmLinePush | null {
   const push = (raw ?? {}) as Partial<TreeFarmLinePush>;
   return push.event === event ? { event } : null;
+}
+
+/**
+ * The hangs in a hung push, single or batched, as the raw items to read with readHungPush; none
+ * when a batch is not this event's.
+ */
+export function hungPushItems(raw: unknown, event: string): unknown[] {
+  if (typeof raw !== 'object' || raw === null || !('hangs' in raw)) return [raw];
+  const batch = raw as Partial<TreeFarmHungBatchPush>;
+  return batch.event === event && Array.isArray(batch.hangs) ? batch.hangs : [];
 }

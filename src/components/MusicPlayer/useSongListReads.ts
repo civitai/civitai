@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import { chunkIds } from '~/utils/array-helpers';
 import type { RouterOutput } from '~/types/router';
 import { trpc } from '~/utils/trpc';
@@ -34,6 +34,10 @@ export function useSongListReads<P extends SongListProcedure>(
     )
   );
   const data = queries.map((query) => query.data as SongListData<P>);
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- queries unstable; their data is the key
-  return useMemo(() => data, data);
+  // Not `useMemo(..., data)`: React compares deps only up to the shorter length, so a list that
+  // grew by a chunk kept the old array and the new chunk's songs got nothing.
+  const stable = useRef(data);
+  if (stable.current.length !== data.length || data.some((chunk, i) => chunk !== stable.current[i]))
+    stable.current = data;
+  return stable.current;
 }
