@@ -2,7 +2,7 @@
 --   ... WHERE "questionKey" = $1 AND "minRank" = 'Knight' AND "resolvedValue" = $2
 --     AND "status" = 'Resolved' AND "appliedAt" IS NOT NULL AND "resolvedAt" >= $3
 --   ORDER BY "resolvedAt" DESC LIMIT $4
--- Without it the read settles every verdict of the last 14 days before sorting, past the Knights role's 30 s timeout.
+-- Without it the read settles every recent verdict before sorting, past the Knights role's statement timeout.
 --
 -- MANUAL APPLY, per environment. CONCURRENTLY cannot run inside a transaction, so run this ONE statement on its own.
 -- It does not block writes to "KnightsQueueItem".
