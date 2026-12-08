@@ -74,7 +74,7 @@ const WORKFLOW_ID = '5-20260818171734275';
 
 const workflow = (over: Partial<GeneratedWorkflow>): GeneratedWorkflow => ({
   id: WORKFLOW_ID,
-  dashboardUrl: null,
+  requestUrl: null,
   createdAt: null,
   status: 'Succeeded',
   prompt: null,
@@ -87,6 +87,8 @@ const workflow = (over: Partial<GeneratedWorkflow>): GeneratedWorkflow => ({
   media: [],
   withheld: [],
   resources: [],
+  settings: [],
+  charges: null,
   ...over,
 });
 
@@ -105,9 +107,9 @@ describe('a generation card in the per-account history', () => {
     expect(show(workflow({})).querySelector('[data-workflow-id]')?.textContent).toBe(WORKFLOW_ID);
   });
 
-  it('links the workflow id to the dashboard when one is configured, in a new tab', () => {
-    const url = `https://dashboard.example/job-search?workflow=${WORKFLOW_ID}`;
-    const link = show(workflow({ dashboardUrl: url })).querySelector('a:has([data-workflow-id])');
+  it('links the workflow id to its request view when the moderator may open it, in a new tab', () => {
+    const url = `/generation/${WORKFLOW_ID}`;
+    const link = show(workflow({ requestUrl: url })).querySelector('a:has([data-workflow-id])');
     expect(link?.getAttribute('href')).toBe(url);
     expect(link?.getAttribute('target')).toBe('_blank');
     expect(link?.getAttribute('rel')).toBe('noopener noreferrer');
@@ -115,20 +117,20 @@ describe('a generation card in the per-account history', () => {
   });
 
   it("labels a withheld output with the orchestrator's reason", () => {
-    expect(tiles(show(workflow({ withheld: [{ id: 'b.png', reason: 'tos' }] })))).toEqual([
-      'Blocked: tos',
-    ]);
+    expect(
+      tiles(show(workflow({ withheld: [{ id: 'b.png', reason: 'tos', nsfwLevel: null }] })))
+    ).toEqual(['Blocked: tos']);
   });
 
   it('labels a withheld output with no reason as not served', () => {
-    expect(tiles(show(workflow({ withheld: [{ id: null, reason: null }] })))).toEqual([
-      'Not served (expired or no reason given)',
-    ]);
+    expect(
+      tiles(show(workflow({ withheld: [{ id: null, reason: null, nsfwLevel: null }] })))
+    ).toEqual(['Not served (expired or no reason given)']);
   });
 
   it('renders no media or link for a withheld output', () => {
     // The url travels in the payload only if the service leaks it; the card must not draw one anyway.
-    const leaked = { id: 'b.png', reason: 'tos', url: 'https://blobs/b.png' };
+    const leaked = { id: 'b.png', reason: 'tos', nsfwLevel: null, url: 'https://blobs/b.png' };
     const root = show(workflow({ withheld: [leaked] }));
     expect(root.querySelector('[data-withheld]')).not.toBeNull();
     expect(root.querySelectorAll('img, video, a, [src], [href]')).toHaveLength(0);

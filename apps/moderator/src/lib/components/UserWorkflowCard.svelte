@@ -1,20 +1,20 @@
-<script lang="ts">
-  import { Badge } from '@civitai/ui/components/ui/badge/index.js';
-  import { clipboardFeedback } from '$lib/clipboard.svelte';
-  import { dateTime } from '$lib/format';
-  import type {
-    GeneratedWorkflow,
-    WithheldOutput,
-    WorkflowOrigin,
-  } from '$lib/server/user-workflows.service';
+<script lang="ts" module>
+  import type { WorkflowOrigin } from '$lib/server/user-workflows.service';
 
-  const ORIGIN_LABEL: Record<WorkflowOrigin, string> = {
+  export const ORIGIN_LABEL: Record<WorkflowOrigin, string> = {
     appblock: 'app block',
     onsite: 'site generator',
     comfy: 'Comfy Cloud (sends no prompt)',
     untagged: 'no source tag',
     other: 'other source',
   };
+</script>
+
+<script lang="ts">
+  import { Badge } from '@civitai/ui/components/ui/badge/index.js';
+  import { clipboardFeedback } from '$lib/clipboard.svelte';
+  import { dateTime } from '$lib/format';
+  import type { GeneratedWorkflow, WithheldOutput } from '$lib/server/user-workflows.service';
 
   let { workflow, showOrigin }: { workflow: GeneratedWorkflow; showOrigin: boolean } = $props();
 
@@ -40,9 +40,10 @@
       <Badge variant="secondary">{workflow.ecosystem}</Badge>
     {/if}
     <span class="ml-auto flex items-center gap-1">
-      {#if workflow.dashboardUrl}
+      {#if workflow.requestUrl}
+        <!-- A new tab: the card sits inside a queue or a lookup the moderator is still working. -->
         <a
-          href={workflow.dashboardUrl}
+          href={workflow.requestUrl}
           target="_blank"
           rel="noopener noreferrer"
           class="font-mono text-blue-400 underline"><code data-workflow-id>{workflow.id}</code></a

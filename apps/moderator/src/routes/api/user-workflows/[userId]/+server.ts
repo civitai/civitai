@@ -1,12 +1,15 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { RESTRICTION_PAGES } from '$lib/restriction-types';
+import { canAccess } from '$lib/server/access';
 import { requireIdParam, requirePermission } from '$lib/server/api-guard';
+import { GENERATION_REQUEST_PATH } from '$lib/server/generation-request';
 import {
   ORCHESTRATOR_TIMEOUT_MS,
   getUserGeneratedWorkflows,
   getUserWorkflowsByIds,
   isWorkflowSource,
+  type GeneratedWorkflow,
 } from '$lib/server/user-workflows.service';
 import { nameWorkflowResources } from '$lib/server/workflow-resources.service';
 
@@ -19,13 +22,18 @@ const PAGES = [...RESTRICTION_PAGES, '/retool/user-lookup'];
 export const GET: RequestHandler = async ({ params, url, locals }) => {
   const userId = requireIdParam(locals, params.userId, PAGES, 'userId');
   requirePermission(locals, 'user.generations.view');
+  const canOpenRequest = canAccess(locals.user, GENERATION_REQUEST_PATH);
+  const present = async (items: GeneratedWorkflow[]) =>
+    (await nameWorkflowResources(items)).map((w) =>
+      canOpenRequest ? w : { ...w, requestUrl: null }
+    );
   // Present, even empty or all junk, means the moderator asked for a narrowed view: it must never fall
   // through to the account's whole history.
   const ids = url.searchParams.get('ids');
   if (ids !== null) {
     try {
       const result = await getUserWorkflowsByIds(userId, ids);
-      return json({ ...result, items: await nameWorkflowResources(result.items) });
+      return json({ ...result, items: await present(result.items) });
     } catch (e) {
       console.error('[user-workflows] by-id query failed', e);
       return json({ error: 'Could not reach the orchestrator.' }, { status: 503 });
@@ -47,7 +55,7 @@ export const GET: RequestHandler = async ({ params, url, locals }) => {
       cursor,
       source,
     });
-    return json({ ...page, items: await nameWorkflowResources(page.items) });
+    return json({ ...page, items: await present(page.items) });
   } catch (e) {
     console.error('[user-workflows] query failed', e);
     const timedOut = e instanceof Error && e.name === 'TimeoutError';

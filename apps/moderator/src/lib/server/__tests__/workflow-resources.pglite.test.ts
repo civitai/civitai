@@ -5,7 +5,10 @@ import { freshPglite } from '../../../test/pglite';
 import type { GeneratedWorkflow, WorkflowResource } from '../user-workflows.service';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
 
-const { dbHandle } = vi.hoisted(() => ({ dbHandle: { current: null as unknown } }));
+const { dbHandle, deniedPages } = vi.hoisted(() => ({
+  dbHandle: { current: null as unknown },
+  deniedPages: new Set<string>(),
+}));
 
 vi.mock('$lib/server/db', () => ({
   get dbRead() {
@@ -14,7 +17,9 @@ vi.mock('$lib/server/db', () => ({
   },
   dbWrite: {},
 }));
-vi.mock('$lib/server/access', () => ({ canAccess: () => true }));
+vi.mock('$lib/server/access', () => ({
+  canAccess: (_user: unknown, path: string) => !deniedPages.has(path),
+}));
 vi.mock('../axiom', () => ({ logToAxiom: vi.fn(async () => undefined) }));
 
 process.env.ORCHESTRATOR_ENDPOINT = 'https://orchestrator.example';
@@ -41,6 +46,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  deniedPages.clear();
   dbHandle.current = null;
   await db.close();
 });
@@ -122,6 +128,13 @@ describe('/api/user-workflows resource names', () => {
       name: 'Base Model',
       versionName: 'v1.0',
     });
+  });
+
+  it('links each workflow to its request view only for a moderator who can open that page', async () => {
+    expect((await call()).body.items[0].requestUrl).toBe('/generation/5-20260818171734275');
+    deniedPages.add('/generation');
+    expect((await call()).body.items[0].requestUrl).toBeNull();
+    expect((await call('?ids=5-20260818171734275')).body.items[0].requestUrl).toBeNull();
   });
 
   it('still returns the page, resources listed by id, when the name lookup fails', async () => {

@@ -1,6 +1,6 @@
-import { env } from '$env/dynamic/private';
 import { Air } from '@civitai/orchestration-client';
 import { MODERATOR_WORKFLOW_FILTER_MAX } from '@civitai/shared/moderator-paths';
+import { generationRequestUrl } from './generation-request';
 import { logToAxiom } from './axiom';
 import { mapBounded } from './bounded';
 import { orchestratorBase, orchestratorFetch } from './orchestrator';
@@ -66,12 +66,16 @@ export type GeneratedMedia = {
   width: number | null;
   height: number | null;
   nsfwLevel: string | null;
+  /** Set when the orchestrator served the bytes but blocked the output for its owner. Its url serves a
+   *  placeholder or a blur, not the output, so the request view draws it as blocked. */
+  blockedReason: string | null;
 };
 
 export type GeneratedWorkflow = {
   id: string;
-  /** The workflow in the orchestrator dashboard; null where this deploy names no dashboard. */
-  dashboardUrl: string | null;
+  /** This workflow's request view. The reader always sets it; the endpoint clears it for a moderator
+   *  who cannot open that page, so the card never links to a 403. */
+  requestUrl: string | null;
   createdAt: string | null;
   status: string | null;
   prompt: string | null;
@@ -90,13 +94,25 @@ export type GeneratedWorkflow = {
    *  as "they generated nothing". */
   withheld: WithheldOutput[];
   resources: WorkflowResource[];
+  /** The other scalar generation params (size, steps, seed, …), in the order the metadata lists them. */
+  settings: WorkflowSetting[];
+  /** What the orchestrator charged, per Buzz account. Null when the read carried no transactions, which
+   *  is not the same as a free generation. */
+  charges: WorkflowCharge[] | null;
 };
+
+export type WorkflowSetting = { key: string; value: string };
+
+/** Net of refunds already credited back by the orchestrator. */
+export type WorkflowCharge = { accountType: string; debited: number; credited: number };
 
 /** An output with no servable bytes. Deliberately carries no url: the panel must never link to one. */
 export type WithheldOutput = {
   id: string | null;
   /** The orchestrator's `blockedReason`; null when it gave none (expiry, or no reason recorded). */
   reason: string | null;
+  /** The rating the scanner gave it, when it rated it. */
+  nsfwLevel: string | null;
 };
 
 /** A resource the workflow ran with, as its metadata recorded it. `model` is filled from the database
@@ -150,9 +166,7 @@ function readBlob(
   const url = str(b.url);
   // `available: false` still carries a URL, and it 404s.
   if (!url || b.available === false) {
-    const reason = str(b.blockedReason);
-    // `none` is the orchestrator's own "not blocked".
-    return { id: str(b.id), reason: reason === 'none' ? null : reason };
+    return { id: str(b.id), reason: blockedReason(b), nsfwLevel: str(b.nsfwLevel) };
   }
   const id = str(b.id) ?? url;
   return {
@@ -162,7 +176,14 @@ function readBlob(
     width: int(b.width),
     height: int(b.height),
     nsfwLevel: str(b.nsfwLevel),
+    blockedReason: blockedReason(b),
   };
+}
+
+function blockedReason(b: Blobish): string | null {
+  const reason = str(b.blockedReason);
+  // `none` is the orchestrator's own "not blocked".
+  return reason === 'none' ? null : reason;
 }
 
 function readStepMedia(step: unknown): { media: GeneratedMedia[]; withheld: WithheldOutput[] } {
@@ -243,9 +264,51 @@ function dedupeResources(resources: WorkflowResource[]): WorkflowResource[] {
   });
 }
 
-function dashboardUrl(workflowId: string): string | null {
-  const base = env.ORCHESTRATOR_DASHBOARD_URL?.replace(/\/+$/, '');
-  return base ? `${base}/job-search?workflow=${encodeURIComponent(workflowId)}` : null;
+// Read by the request view as one row each; a malformed metadata block must not make it render hundreds.
+export const MAX_SETTINGS_PER_WORKFLOW = 40;
+const MAX_SETTING_LENGTH = 300;
+// Shown in their own places on the card and the request view.
+const NOT_SETTINGS = new Set(['prompt', 'negativePrompt', 'workflow', 'ecosystem', 'resources']);
+
+function readSettings(params: Record<string, unknown>): WorkflowSetting[] {
+  const out: WorkflowSetting[] = [];
+  for (const [key, raw] of Object.entries(params)) {
+    if (out.length >= MAX_SETTINGS_PER_WORKFLOW) break;
+    if (NOT_SETTINGS.has(key)) continue;
+    const value =
+      typeof raw === 'string'
+        ? raw
+        : typeof raw === 'number' || typeof raw === 'boolean'
+        ? String(raw)
+        : null;
+    // Objects and lists (source images, nested graphs) are not settings a moderator reads as a row.
+    if (value === null || value === '') continue;
+    out.push({
+      key,
+      value: value.length > MAX_SETTING_LENGTH ? `${value.slice(0, MAX_SETTING_LENGTH)}…` : value,
+    });
+  }
+  return out;
+}
+
+/** The manager API serialises enums PascalCase (`Debit`, `Yellow`), the consumer API camelCase. */
+function readCharges(transactions: unknown): WorkflowCharge[] | null {
+  const list = (transactions as { list?: unknown } | null | undefined)?.list;
+  if (!Array.isArray(list)) return null;
+  const byAccount = new Map<string, WorkflowCharge>();
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const t = raw as { type?: unknown; amount?: unknown; accountType?: unknown };
+    const amount = int(t.amount);
+    const type = str(t.type)?.toLowerCase();
+    if (amount === null || (type !== 'debit' && type !== 'credit')) continue;
+    const accountType = str(t.accountType)?.toLowerCase() ?? 'unknown';
+    const row = byAccount.get(accountType) ?? { accountType, debited: 0, credited: 0 };
+    if (type === 'debit') row.debited += amount;
+    else row.credited += amount;
+    byAccount.set(accountType, row);
+  }
+  return [...byAccount.values()];
 }
 
 function readWorkflow(raw: unknown): GeneratedWorkflow | null {
@@ -257,6 +320,7 @@ function readWorkflow(raw: unknown): GeneratedWorkflow | null {
     metadata?: { params?: Record<string, unknown>; resources?: unknown };
     steps?: unknown;
     tags?: unknown;
+    transactions?: unknown;
   };
   const id = str(w.id);
   if (!id) return null;
@@ -281,7 +345,7 @@ function readWorkflow(raw: unknown): GeneratedWorkflow | null {
 
   return {
     id,
-    dashboardUrl: dashboardUrl(id),
+    requestUrl: generationRequestUrl(id),
     createdAt: str(w.createdAt),
     status: str(w.status),
     prompt: str(params.prompt),
@@ -298,6 +362,8 @@ function readWorkflow(raw: unknown): GeneratedWorkflow | null {
     media,
     withheld,
     resources: dedupeResources(resources).slice(0, MAX_RESOURCES_PER_WORKFLOW),
+    settings: readSettings(params),
+    charges: readCharges(w.transactions),
   };
 }
 
