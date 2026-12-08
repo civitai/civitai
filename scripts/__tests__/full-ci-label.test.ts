@@ -197,6 +197,14 @@ describe('the full-ci label', () => {
     );
   });
 
+  // Every ready PR, labelled or not, and only a PR: no dispatch reaches it, since a dispatch can
+  // run the whole component suite instead.
+  it('lint.yml runs colocated-browser on every ready PR, and nowhere else', () => {
+    expect(norm(load('lint.yml').jobs?.['colocated-browser']?.if ?? '')).toBe(
+      "github.event_name == 'pull_request' && !github.event.pull_request.draft"
+    );
+  });
+
   // The split tier: the plan, the shards and the ledger take the same gate, the ledger after a
   // `!cancelled()` so a red shard still gets its verdict.
   it('lint.yml:related-ledger keeps the check name and needs the shards', () => {
@@ -261,6 +269,7 @@ describe('the full-ci label', () => {
     [
       'lint.yml',
       [
+        'colocated-browser',
         'component',
         'component-ledger',
         'component-verify',

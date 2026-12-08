@@ -33,6 +33,14 @@ import (
 // was answered) and from the fallbacks (nothing went to the app). Serve mode, `[id]` only.
 const OutcomeNotFound = "not_found"
 
+// OutcomeTrainingDataOmitted is the feed_go_requests_total outcome of a public model answer written
+// here with every Training Data file left out because nothing vouched for this build's Training Data
+// rules (FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT, on a hand-back-off route; computed
+// trainingDataOmitted). Kept apart from `served` (it is not Node's answer while Node lists one of those
+// files) and from the fallbacks (nothing went to the app, no 503 was written). Serve mode, the two model
+// routes only.
+const OutcomeTrainingDataOmitted = "training_data_omitted"
+
 // errV1ModelsOff is the `v1-models-off` fallback: a public model route with ServeV1Models off.
 var errV1ModelsOff = fallback.New("v1-models-off")
 
@@ -87,6 +95,8 @@ func (s *Server) serveV1ModelsLabelled(w http.ResponseWriter, r *http.Request, e
 	if err == nil {
 		served := "served"
 		switch {
+		case c.trainingDataOmitted:
+			served = OutcomeTrainingDataOmitted
 		case c.absent:
 			served = OutcomeNotFound
 		case c.trivial:

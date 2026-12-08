@@ -1,5 +1,6 @@
 import { rateLimitMetaUntil, throwRateLimited } from '~/server/utils/rate-limit-error';
 import { queueImageDeletes } from '@civitai/db-queries/content-deletion';
+import { keptHiddenSqlText } from '@civitai/db-queries/pending-deletes';
 import { ownerMediaAllowed, ownerVisibleBlockedFor } from '~/server/common/image-block-marker';
 import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
 import { kyselyOver } from '~/server/db/prisma-kysely';
@@ -3196,13 +3197,7 @@ export async function updateArticleImageScanStatus(articleIds: number[]): Promis
     // content image finished.
     const result = await dbWrite.$transaction(
       async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${articleId})`;
-        // Before the row lock below, in the order every share-link writer takes them.
-        await lockAccessTokens(tx, articleId);
-
-        await updateArticleNsfwLevels([articleId], tx);
-
-        return recomputeArticleIngestionInTx(tx, articleId);
+        return rerateArticleInTx(tx, articleId);
       },
       { timeout: 30000, maxWait: 10000 }
     );
@@ -3211,7 +3206,56 @@ export async function updateArticleImageScanStatus(articleIds: number[]): Promis
   }
 }
 
+/** An article's rating, then its ingestion, under its lock: the work of one scan update. */
+async function rerateArticleInTx(
+  tx: Prisma.TransactionClient,
+  articleId: number,
+  opts: { allowUnblock?: boolean; excludeKeptHidden?: boolean } = {}
+) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${articleId})`;
+  // Before the row lock below, in the order every share-link writer takes them.
+  await lockAccessTokens(tx, articleId);
+  await updateArticleNsfwLevels([articleId], tx, { excludeKeptHidden: opts.excludeKeptHidden });
+  return recomputeArticleIngestionInTx(tx, articleId, opts);
+}
+
 type ArticleRatingState = { nsfwLevel: number; ingestion: ArticleIngestionStatus };
+
+/**
+ * Re-rates an article after one of its images was deleted or blocked outside the editor (the
+ * `UpdateArticleImages` queue): rating and ingestion as `updateArticleImageScanStatus` sets them,
+ * except that an article at Blocked stays there and an image a kept delete hid counts as deleted.
+ * Throws a lock timeout (`isPrismaLockTimeout`) when the article is locked. Undefined when the
+ * article no longer exists.
+ */
+export async function rerateArticleForImageChange(
+  articleId: number
+): Promise<{ before: ArticleRatingState; after: ArticleRatingState } | undefined> {
+  const result = await dbWrite.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`;
+      // The locks rerateArticleInTx takes, in its order, before the row lock of the read.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${articleId})`;
+      await lockAccessTokens(tx, articleId);
+      const read = async () =>
+        (
+          await tx.$queryRaw<ArticleRatingState[]>`
+            SELECT "nsfwLevel", ingestion FROM "Article" WHERE id = ${articleId} FOR UPDATE`
+        )[0];
+      const before = await read();
+      if (!before) return undefined;
+      const postCommit = await rerateArticleInTx(tx, articleId, {
+        allowUnblock: false,
+        excludeKeptHidden: true,
+      });
+      return { before, after: (await read()) ?? before, postCommit };
+    },
+    { timeout: 30000, maxWait: 10000 }
+  );
+  if (!result) return undefined;
+  await dispatchArticleIngestionPostCommit(result.postCommit);
+  return { before: result.before, after: result.after };
+}
 
 /**
  * Drops an article's connections to images no longer in its body, cover or banner, then recomputes
@@ -3562,7 +3606,16 @@ const carriesImageHold = (image: {
  */
 export async function recomputeArticleIngestionInTx(
   tx: Prisma.TransactionClient,
-  articleId: number
+  articleId: number,
+  {
+    allowUnblock = true,
+    excludeKeptHidden = false,
+  }: {
+    /** false: an article at Blocked stays there, whatever its images and text now say. */
+    allowUnblock?: boolean;
+    /** Rate it as if the images a kept delete hid were deleted. */
+    excludeKeptHidden?: boolean;
+  } = {}
 ): Promise<RecomputeIngestionResult> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(${articleId})`;
   // Held to commit, so a share link cannot be made between the go-live revoke below and the flip.
@@ -3623,7 +3676,18 @@ export async function recomputeArticleIngestionInTx(
       })
     : [];
 
-  const images = [...connections.map((c) => c.image), ...ownImages];
+  const allImages = [...connections.map((c) => c.image), ...ownImages];
+  const keptHidden =
+    excludeKeptHidden && allImages.length
+      ? new Set(
+          (
+            await tx.$queryRaw<{ id: number }[]>`SELECT i.id FROM "Image" i
+              WHERE i.id IN (${Prisma.join(allImages.map((image) => image.id))})
+                AND ${Prisma.raw(keptHiddenSqlText('i'))}`
+          ).map((row) => row.id)
+        )
+      : new Set<number>();
+  const images = allImages.filter((image) => !keptHidden.has(image.id));
   const imageStates: ImageIngestionStatus[] = images.map((image) => image.ingestion);
 
   // A missing image is left out for readers (only Scanned images are served), so it hides the
@@ -3713,12 +3777,16 @@ export async function recomputeArticleIngestionInTx(
   // images it was given, not a url still waiting to be proved. An Error episode ends only past
   // unheld images: the retry job republishes unwatched, so it must not publish past one a
   // moderator has yet to clear.
-  const next =
+  const computed =
     hold?.deferred.length && derived === ArticleIngestionStatus.Scanned
       ? ArticleIngestionStatus.Pending
       : inErrorEpisode && inputHeld && derived === ArticleIngestionStatus.Scanned
       ? ArticleIngestionStatus.Error
       : derived;
+  const next =
+    !allowUnblock && current.ingestion === ArticleIngestionStatus.Blocked
+      ? ArticleIngestionStatus.Blocked
+      : computed;
 
   const flipToPublished =
     next === ArticleIngestionStatus.Scanned && current.status === ArticleStatus.Processing;

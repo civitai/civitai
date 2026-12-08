@@ -116,6 +116,7 @@ func TestServePersonalLeadPage1CachedLead(t *testing.T) {
 		[]testRow{{id: 10, owner: 9, cursor: "5|10"}, {id: 11, owner: 9, cursor: "4|11"}},
 	)
 	cache.SetString(leadKey, jspack.Pack([]any{13, 3, 12}))
+	e.deps.ObservePersonalLeadCompute = func(o string, _ time.Duration) { t.Errorf("cached lead observed as a %q compute", o) }
 	ans, err := servePage1(e, leadPage1Input(), false)
 	if err != nil {
 		t.Fatalf("Serve: %v", err)
@@ -213,13 +214,15 @@ func TestServePersonalLeadPage1EntryShapes(t *testing.T) {
 // 60 s (PERSONAL_LEAD_TIMEOUT_TTL_S). Fake clock: synctest.
 func TestServePersonalLeadPage1Budget(t *testing.T) {
 	for _, c := range []struct {
-		delay  time.Duration
-		items  []int64
-		cached []byte
-		ttl    time.Duration
+		delay   time.Duration
+		items   []int64
+		cached  []byte
+		ttl     time.Duration
+		outcome string
+		took    time.Duration
 	}{
-		{149 * time.Millisecond, []int64{13, 12, 3, 10}, []byte{0x92, 0x0d, 0x0c}, 3600 * time.Second},
-		{151 * time.Millisecond, []int64{3, 10}, []byte{0x90}, 60 * time.Second},
+		{149 * time.Millisecond, []int64{13, 12, 3, 10}, []byte{0x92, 0x0d, 0x0c}, 3600 * time.Second, "computed", 149 * time.Millisecond},
+		{151 * time.Millisecond, []int64{3, 10}, []byte{0x90}, 60 * time.Second, "timeout", 150 * time.Millisecond},
 	} {
 		t.Run(c.delay.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -231,6 +234,10 @@ func TestServePersonalLeadPage1Budget(t *testing.T) {
 				}
 				pages = append(pages, []testRow{{id: 3, owner: 9, cursor: "7|3"}}, []testRow{{id: 10, owner: 9, cursor: "5|10"}})
 				e, cache := page1Env(src, pages...)
+				var observed []string
+				e.deps.ObservePersonalLeadCompute = func(o string, took time.Duration) {
+					observed = append(observed, o+" "+took.String())
+				}
 				start := time.Now()
 				ans, err := servePage1(e, leadPage1Input(), false)
 				if err != nil {
@@ -238,6 +245,9 @@ func TestServePersonalLeadPage1Budget(t *testing.T) {
 				}
 				if took := time.Since(start); c.delay > 150*time.Millisecond && took != 150*time.Millisecond {
 					t.Fatalf("answered after %v, want at the 150ms budget", took)
+				}
+				if want := []string{c.outcome + " " + c.took.String()}; !reflect.DeepEqual(observed, want) {
+					t.Fatalf("compute observed %v, want %v", observed, want)
 				}
 				if got := itemIDs(t, ans); !reflect.DeepEqual(got, c.items) {
 					t.Fatalf("items %v, want %v", got, c.items)
@@ -253,35 +263,55 @@ func TestServePersonalLeadPage1Budget(t *testing.T) {
 	}
 }
 
+// A request that ends mid-compute is observed as canceled, timed to the end of the request.
+func TestServePersonalLeadPage1CanceledObserved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		src := leadSources()
+		src.delay = 100 * time.Millisecond
+		e, _ := page1Env(src, []testRow{{id: 3, owner: 9, cursor: "7|3"}})
+		var observed []string
+		e.deps.ObservePersonalLeadCompute = func(o string, took time.Duration) { observed = append(observed, o+" "+took.String()) }
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		if _, err := Serve(ctx, e.deps, Request{Input: leadPage1Input(), Viewer: &Viewer{ID: leadViewerID}, PersonalLeadFirstPage: true}); err == nil {
+			t.Fatal("Serve answered a cancelled request")
+		}
+		if want := []string{"canceled 50ms"}; !reflect.DeepEqual(observed, want) {
+			t.Fatalf("compute observed %v, want %v", observed, want)
+		}
+	})
+}
+
 // What hands page 1 back, before any page query and with nothing written: a stale or missing
 // candidate list, a hidden-preferences miss, a failed read, an unreadable or undecodable per-viewer
 // entry, and an unconfigured compute.
 func TestServePersonalLeadPage1Fallbacks(t *testing.T) {
 	for _, c := range []struct {
-		name   string
-		src    func() *fakeLeadSources
-		val    []byte
-		err    error
-		reason string
+		name    string
+		src     func() *fakeLeadSources
+		val     []byte
+		err     error
+		reason  string
+		outcome string // the compute's observed outcome; "" = no compute ran
 	}{
 		{"candidates", func() *fakeLeadSources {
 			s := leadSources()
 			s.candErr = fallback.New(ReasonPersonalLeadCandidates)
 			return s
-		}, nil, nil, ReasonPersonalLeadCandidates},
+		}, nil, nil, ReasonPersonalLeadCandidates, "failed"},
 		{"hidden miss", func() *fakeLeadSources {
 			s := leadSources()
 			s.hiddenErr = fallback.New(ReasonPersonalLeadHidden)
 			return s
-		}, nil, nil, ReasonPersonalLeadHidden},
+		}, nil, nil, ReasonPersonalLeadHidden, "failed"},
 		{"stake error", func() *fakeLeadSources {
 			s := leadSources()
 			s.stakeErr = errors.New("pg: connection reset")
 			return s
-		}, nil, nil, ReasonPersonalLeadFailed},
-		{"entry read error", leadSources, nil, errors.New("redis: connection refused"), ReasonPersonalLeadReadFailed},
-		{"entry undecodable", leadSources, []byte{0xc1}, nil, ReasonPersonalLeadUndecodable},
-		{"entry fraction", leadSources, jspack.Pack([]any{7, 2.5}), nil, ReasonPersonalLeadUndecodable},
+		}, nil, nil, ReasonPersonalLeadFailed, "failed"},
+		{"entry read error", leadSources, nil, errors.New("redis: connection refused"), ReasonPersonalLeadReadFailed, ""},
+		{"entry undecodable", leadSources, []byte{0xc1}, nil, ReasonPersonalLeadUndecodable, ""},
+		{"entry fraction", leadSources, jspack.Pack([]any{7, 2.5}), nil, ReasonPersonalLeadUndecodable, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e, cache := page1Env(c.src(), []testRow{{id: 3, owner: 9, cursor: "7|3"}})
@@ -289,9 +319,14 @@ func TestServePersonalLeadPage1Fallbacks(t *testing.T) {
 				cache.SetString(leadKey, c.val)
 			}
 			cache.Err = c.err
+			var observed []string
+			e.deps.ObservePersonalLeadCompute = func(o string, _ time.Duration) { observed = append(observed, o) }
 			_, err := servePage1(e, leadPage1Input(), false)
 			if got := fallback.Reason(err); got != c.reason {
 				t.Fatalf("reason %q (%v), want %q", got, err, c.reason)
+			}
+			if want := []string{c.outcome}; c.outcome == "" && len(observed) != 0 || c.outcome != "" && !reflect.DeepEqual(observed, want) {
+				t.Fatalf("compute observed %v, want %q", observed, c.outcome)
 			}
 			if len(e.queries) != 0 {
 				t.Fatalf("%d page queries before the fallback, want 0", len(e.queries))

@@ -44,6 +44,7 @@ import { responseWriteSerialize, responseWritesDevalue } from '~/server/trpc/res
 import { captureFeedGoShadowResponse } from '~/server/trpc/feed-go-shadow';
 import { logToAxiom } from '~/server/logging/client';
 import { createFallbackDedup, fallbackDedupKeys } from '~/server/logging/devalue-fallback-log';
+import { logViewerNarrowed } from '~/server/logging/trpc-viewer-narrowed-log';
 import { clientNeedsUpdate, getClientConfigCached } from '~/server/utils/client-config';
 import { logSysRedisFailOpen } from '~/server/redis/fail-open-log';
 import type { FeatureAccess, FeatureAccessContext } from '~/server/services/feature-flags.service';
@@ -55,6 +56,7 @@ import {
   runEnforceTokenScope,
 } from '~/server/services/oauth/enforce-token-scope';
 import { errorFormatter } from '~/server/trpc/error-formatter';
+import { runCallerRateLimit } from '~/server/trpc/caller-rate-limit';
 import { toDbUnavailableError } from '~/server/utils/errorHandling';
 import type { Context } from './createContext';
 import { appBlocksAuthorAccount } from '~/server/auth/full-user-credential';
@@ -262,6 +264,12 @@ const enforceTokenScope = t.middleware(({ ctx, meta, path, next }) =>
   runEnforceTokenScope({ ctx, meta, path, next })
 );
 
+// Temporary, runs after the scope check: see logViewerNarrowed.
+const logViewerNarrowedMiddleware = t.middleware(({ ctx, path, next }) => {
+  logViewerNarrowed(ctx, path);
+  return next();
+});
+
 // Time every procedure by path (full chain + resolver) so heavy-pool isolation
 // candidates can be ranked by P99 x rate — the criterion behind the image-feed
 // cutover. Placed first in the chain so it spans all downstream middleware + the
@@ -394,13 +402,22 @@ const mapDbUnavailable = t.middleware(async ({ path, next }) => {
   return result;
 });
 
+// The per-key / per-session / per-account request ceiling (caller-rate-limit.ts). Last, so a call
+// refused by origin or token scope is not counted, and inside recordProcedureDuration, so a refusal
+// is timed and counted as the 429 the client gets. Once per call, so each call in a batch counts.
+const callerRateLimit = t.middleware(({ ctx, path, next }) =>
+  runCallerRateLimit({ ctx, path, next })
+);
+
 export const publicProcedure = t.procedure
   .use(recordProcedureDuration)
   .use(mapDbUnavailable)
   .use(isAcceptableOrigin)
   .use(enforceClientVersion)
   .use(applyDomainFeature)
-  .use(enforceTokenScope);
+  .use(enforceTokenScope)
+  .use(logViewerNarrowedMiddleware)
+  .use(callerRateLimit);
 
 // Per-pod concurrency cap for CPU-heavy procedures (see request-bulkhead.ts).
 // Fast-fails with 429 when a pod already has HEAVY_REQUEST_CONCURRENCY heavy

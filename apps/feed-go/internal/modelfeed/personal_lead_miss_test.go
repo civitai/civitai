@@ -79,12 +79,17 @@ func TestServePersonalLeadPage1NoCandidates(t *testing.T) {
 		[]testRow{{id: 3, owner: 9, cursor: "7|3"}, {id: 1, owner: 9, cursor: "6|1"}},
 		[]testRow{{id: 10, owner: 9, cursor: "5|10"}, {id: 11, owner: 9, cursor: "4|11"}},
 	)
+	var observed []string
+	e.deps.ObservePersonalLeadCompute = func(o string, _ time.Duration) { observed = append(observed, o) }
 	ans, err := servePage1(e, leadPage1Input(), false)
 	if err != nil {
 		t.Fatalf("Serve: %v", err)
 	}
 	if got := itemIDs(t, ans); !reflect.DeepEqual(got, []int64{3, 1, 10, 11}) {
 		t.Fatalf("items %v, want [3 1 10 11]", got)
+	}
+	if !reflect.DeepEqual(observed, []string{"no-candidates"}) {
+		t.Fatalf("compute observed %v, want [no-candidates]", observed)
 	}
 	if cache.Has(leadKey) {
 		raw, _ := cache.String(leadKey)
