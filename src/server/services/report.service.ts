@@ -2,6 +2,7 @@ import { credentialViews } from '~/server/auth/full-user-credential';
 import { Prisma } from '@prisma/client';
 import { notWithheldTargetSql } from '@civitai/shared/retracted-media-tier';
 import { randomUUID } from 'crypto';
+import { lowerFirst } from 'lodash-es';
 import { MERGE_PERMISSION_REPORT_REASON } from '@civitai/shared/merge-permission';
 import { NO_REPORT_REWARD_KEY, reportersWithoutReward } from '@civitai/shared/report-reward';
 import {
@@ -1258,8 +1259,6 @@ export async function refundAppealFeeOnce({
     return { refunded: true };
   });
 }
-
-const lowerFirst = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
 
 // The failure path refunds by this prefix, so two submits in the same millisecond must not share it.
 const getAppealPrefix = (userId: number) =>

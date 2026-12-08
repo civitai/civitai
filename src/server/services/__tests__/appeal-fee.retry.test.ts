@@ -31,6 +31,11 @@ vi.mock('~/server/services/buzz-prefix-refund', async (importOriginal) => ({
 }));
 
 import { createEntityAppeal, refundAppealFeeOnce } from '~/server/services/report.service';
+import {
+  minorReviewFeePrefix,
+  requestPaidImageMinorReview,
+} from '~/server/services/image-owner-minor.service';
+import { setUsageLimitConfigForTests } from '~/server/services/usage-limit-config.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
 // Literal: the user-facing contract.
@@ -93,6 +98,7 @@ beforeEach(() => {
       cb,
       {
         $executeRaw: (...args: unknown[]) => dbMock.dbWrite.$executeRaw(...(args as [never])),
+        $queryRaw: (...args: unknown[]) => dbMock.dbWrite.$queryRaw(...(args as [never])),
         appeal: {
           create: (args: unknown) => dbMock.dbWrite.appeal.create(args as never),
           findFirst: (args: unknown) => dbMock.dbWrite.appeal.findFirst(args as never),
@@ -488,5 +494,44 @@ describe('refundAppealFeeOnce', () => {
     const results = await Promise.all([refundOnce(), refundOnce()]);
     expect(results.map((r) => r.refunded).sort()).toEqual([false, true]);
     expect(ledger.refunds()).toHaveLength(1);
+  });
+});
+
+// The paid minor-flag review request on its default ledger (this fee path), not an injected one.
+describe('a paid minor-flag review request', () => {
+  const MINOR_PREFIX = minorReviewFeePrefix(USER, IMAGE_ID, KEY);
+  const request = () =>
+    requestPaidImageMinorReview({
+      imageId: IMAGE_ID,
+      userId: USER,
+      buzzType: 'yellow',
+      idempotencyKey: KEY,
+    });
+  /** The precheck answers `state`; every other read (the recorded lookup, the write) `rows`. */
+  const reads = (state: { paid: boolean; recorded: boolean }, rows: unknown[] = []) =>
+    dbMock.dbWrite.$queryRaw.mockImplementation(((strings: TemplateStringsArray) =>
+      Promise.resolve(strings.join('').includes('AS paid') ? [state] : rows)) as never);
+
+  beforeEach(() => setUsageLimitConfigForTests(new Map()));
+
+  it('a record refused after the charge refunds the one charge', async () => {
+    // Requestable at the check; the write then matches no row (the image left the owner's reach).
+    reads({ paid: true, recorded: false });
+
+    await expect(request()).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(ledger.charges().map((c) => c.externalTransactionId)).toEqual([
+      expect.stringMatching(new RegExp(`^${MINOR_PREFIX}`)),
+    ]);
+    expect(ledger.charges()[0].amount).toBe(FEE);
+    expect(ledger.refunds()).toHaveLength(1);
+  });
+
+  it('two calls under one key charge once and answer from the record', async () => {
+    reads({ paid: false, recorded: true }, [{ id: IMAGE_ID, queued: true }]);
+
+    await expect(request()).resolves.toEqual({ requested: true });
+    await expect(request()).resolves.toEqual({ requested: true });
+    expect(ledger.charges()).toHaveLength(1);
+    expect(ledger.refunds()).toHaveLength(0);
   });
 });

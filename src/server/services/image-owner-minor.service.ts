@@ -57,11 +57,12 @@ const ownerQueueBudgetLeftSql = (userId: number) => Prisma.sql`(
       AND q."createdAt" > now() - interval '1 day'
   ) < ${getUsageLimitDef('images.minor-review-requests').base}`;
 
-/** A review request also needs a flagged image that is in no review queue, had no moderator ruling
- *  on the flag within the cooldown, and an owner with daily queue budget left. Every failed
- *  condition gives the owner the same answer, so the refusal never says which one held. */
+/** A flagged image that is in no review queue and had no moderator ruling on the flag within the
+ *  cooldown. */
 const reviewableSql = Prisma.sql`
   "Image".minor AND "Image"."needsReview" IS NULL AND ${notRuledRecentlySql}`;
+/** `reviewableSql` plus the owner's free daily queue budget. Every failed condition gives the owner
+ *  the same answer, so the refusal never says which one held. */
 const requestableSql = (userId: number) => Prisma.sql`
   ${reviewableSql} AND ${ownerQueueBudgetLeftSql(userId)}`;
 
@@ -82,7 +83,8 @@ const paidRequestableSql = (userId: number, paidLimit: number) => Prisma.sql`
 
 /**
  * The minor rule outranks the rating, so a flag on a >PG-13 image queues it unless another queue
- * holds it, a moderator ruled within the cooldown, or the daily budget is spent.
+ * holds it or a moderator ruled within the cooldown. A free request needs free budget left; a paid
+ * one needs it spent and room under the paid cap.
  */
 export function ownerMinorWrite(
   action: OwnerMinorAction,
