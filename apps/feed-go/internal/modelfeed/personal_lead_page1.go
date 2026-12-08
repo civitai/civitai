@@ -229,8 +229,8 @@ func personalLeadFirstPage(ctx context.Context, d *Deps, req Request, level int)
 		return []int{}, nil
 	}
 	if out.err != nil && d.Config.ServePersonalLeadFailed && ctx.Err() == nil {
-		// computePersonalLead threw: `.catch(…) => 'failed'`, then `return [];` before the write. A
-		// database error here.
+		// computePersonalLead threw (a database error): `.catch(…) => 'failed'`, then `return [];` before
+		// the write.
 		if fallback.Reason(out.err) == "" {
 			d.observePersonalLead("compute-failed")
 			return []int{}, nil
