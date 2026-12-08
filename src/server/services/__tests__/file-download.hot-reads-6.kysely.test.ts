@@ -413,8 +413,7 @@ describe('kept Training Data on the download path', () => {
     });
   });
 
-  // Reaching a kept row is never easier than reaching a live one: each case resolves the same file
-  // state live and kept, and the two answers must match.
+  // A kept row must pass every gate a live one does.
   describe('a kept dataset passes the gates a live one does', () => {
     const cases: Array<{
       name: string;

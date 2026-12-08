@@ -323,7 +323,7 @@ export type DownloadFilesWhere = {
   type?: string;
   /** Only `visibility = 'Public'` files. */
   publicOnly?: boolean;
-  /** Also kept (soft-deleted) files. Off unless set. */
+  /** Also kept (soft-deleted) files. */
   includeDeleted?: boolean;
 };
 

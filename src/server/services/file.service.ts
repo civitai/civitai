@@ -438,8 +438,7 @@ export const getFileForModelVersion = async ({
   /** The CSAM report archiver's own server-side fetch, the one path the weights lock exempts.
    *  Every other check still applies. */
   weightsLockExempt?: 'csam-report';
-  /** The report pack's fetch: with no live Training Data on the version, take the latest kept
-   *  (soft-deleted) one. */
+  /** Take the latest kept (soft-deleted) Training Data when none is live. Only the report pack sets it. */
   keptTrainingDataFallback?: boolean;
 }): Promise<ModelVersionFileResult> => {
   // The version and its model. The read's inner join drops a version whose model row was
@@ -528,7 +527,7 @@ export const getFileForModelVersion = async ({
   let file: FileResult | null = null;
   let versionFiles: FileResult[] = [];
   const readFiles = (where: DownloadFilesWhere) => readDownloadFilesViaKysely(kyselyRead, where);
-  // A kept (soft-deleted) Training Data row is evidence, so the two paths below can still reach it.
+  // Kept Training Data is evidence: only moderators (by file id) and the report pack reach it.
   if (fileId) {
     // Direct file lookup by ID — bypasses type-based resolution. Fetched as the whole version's
     // files rather than the one row so the siblings come along; it is the same single query.
@@ -732,8 +731,7 @@ export function getDownloadFilename({
   return resolveModelFileName({ model, modelVersion, file, versionFiles });
 }
 
-/** The Training Data a report pack archives, fetched server-side for the report: the live dataset,
- *  else the latest kept one. */
+/** The report pack's server-side Training Data fetch. */
 export function getReportPackTrainingDataFile(
   modelVersionId: number,
   user: Parameters<typeof getFileForModelVersion>[0]['user']
