@@ -135,9 +135,9 @@ export const serverSchema = z
     REDIS_SYS_READ_TIMEOUT_MS: z.coerce.number().default(1000),
     // How long an enforcing tRPC caller rate-limit count (trpc/caller-rate-limit.ts) waits on the
     // store before the call is admitted uncounted. The store answers in well under a millisecond;
-    // this covers stalls on the calling side. Log-only counts run off the request path and keep
-    // their own, longer deadline.
-    TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS: z.coerce.number().int().positive().default(500),
+    // this covers stalls on the calling side. Capped at the log-only deadline (1000 ms): log-only
+    // counts run off the request path, and a larger value would only hold signed-in calls longer.
+    TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS: z.coerce.number().int().positive().max(1000).default(500),
     // Process-wide breakers for the hot request-path reads (redis/sys-read-breaker.ts): one shared by the
     // reads that opt in with withSysReadBreaker, and one for the session revocation read alone
     // (withRevocationReadBreaker); these three settings apply to both. After THRESHOLD consecutive failed
