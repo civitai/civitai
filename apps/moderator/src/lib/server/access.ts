@@ -176,8 +176,6 @@ export const NAVIGATION: NavLink[] = [
       { path: MODEL_RULE_MATCHES_PATH, label: 'Model rule matches' },
       { path: MERGE_ANALYSIS_PATH, label: 'Model merge analysis' },
       { path: '/models/version-showcases', label: 'Featured community images' },
-      // The Featured hero of /models and /music; one page for both surfaces.
-      { path: '/spotlight', label: 'Landing spotlight' },
     ],
   },
   {
