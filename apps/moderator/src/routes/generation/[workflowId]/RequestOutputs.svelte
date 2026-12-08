@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { orchestratorBlockedReasonLabel } from '@civitai/shared/orchestrator-blocked-reason';
   import {
     ORCHESTRATOR_NSFW_LEVEL_LABELS,
     type OrchestratorNsfwLevel,
@@ -12,6 +13,8 @@
     !level || level.toLowerCase() === 'na'
       ? 'Unrated'
       : (ORCHESTRATOR_NSFW_LEVEL_LABELS[level.toLowerCase() as OrchestratorNsfwLevel] ?? level);
+
+  const anyBlocked = $derived(withheld.some((o) => o.reason));
 </script>
 
 <section aria-label="Outputs" class="space-y-2">
@@ -19,6 +22,11 @@
   {#if !media.length && !withheld.length}
     <p class="text-sm text-dark-2">This request has no outputs.</p>
   {:else}
+    {#if anyBlocked}
+      <p data-blocked-note class="text-xs text-dark-2">
+        Blocked outputs show as placeholders: their images aren't available to moderators yet.
+      </p>
+    {/if}
     <ul
       class="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-3 p-0"
     >
@@ -35,14 +43,17 @@
             >
               {output.reason ? 'Blocked' : 'Not served'}
             </span>
-            <span class="text-xs text-dark-2">
-              {output.reason
-                ? "The image isn't available to moderators yet."
-                : 'Expired, or the orchestrator gave no reason.'}
-            </span>
+            {#if !output.reason}
+              <span class="text-xs text-dark-2">Expired, or the orchestrator gave no reason.</span>
+            {/if}
           </div>
           <div class="space-y-0.5 p-3 text-xs">
-            {#if output.reason}<p class="break-all text-red-300">{output.reason}</p>{/if}
+            {#if output.reason}
+              <p data-reason class="break-all text-red-300">
+                {orchestratorBlockedReasonLabel(output.reason)}
+                <code class="ml-1 font-mono text-[10px] text-dark-2">{output.reason}</code>
+              </p>
+            {/if}
             <p class="text-dark-2">
               Scanner rating <span class="text-white">{levelLabel(output.nsfwLevel)}</span>
             </p>

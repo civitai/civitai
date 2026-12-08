@@ -116,10 +116,20 @@ describe('a generation card in the per-account history', () => {
     expect(show(workflow({})).querySelector('a:has([data-workflow-id])')).toBeNull();
   });
 
-  it("labels a withheld output with the orchestrator's reason", () => {
-    expect(
-      tiles(show(workflow({ withheld: [{ id: 'b.png', reason: 'tos', nsfwLevel: null }] })))
-    ).toEqual(['Blocked: tos']);
+  it("labels a withheld output with the moderator name of the orchestrator's reason, code beside it", () => {
+    const root = show(
+      workflow({
+        withheld: [
+          { id: 'b.png', reason: 'tos', nsfwLevel: null },
+          { id: 'c.png', reason: 'SomethingNew', nsfwLevel: null },
+        ],
+      })
+    );
+    expect(tiles(root)).toEqual(['Blocked: Terms of service', 'Blocked: SomethingNew']);
+    expect([...root.querySelectorAll('[data-withheld] code')].map((c) => c.textContent)).toEqual([
+      'tos',
+      'SomethingNew',
+    ]);
   });
 
   it('labels a withheld output with no reason as not served', () => {

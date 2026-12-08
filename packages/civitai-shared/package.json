@@ -30,6 +30,7 @@
     "./image-ingestion": "./src/image-ingestion.ts",
     "./training-audio": "./src/training-audio.ts",
     "./training-review": "./src/training-review.ts",
+    "./orchestrator-blocked-reason": "./src/orchestrator-blocked-reason.ts",
     "./orchestrator-nsfw-level": "./src/orchestrator-nsfw-level.ts",
     "./training-custom-model": "./src/training-custom-model.ts",
     "./training-options": "./src/training-options.ts",

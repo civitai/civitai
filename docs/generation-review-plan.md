@@ -325,11 +325,15 @@ read. Also confirm that blue Buzz from a non-member sets `allowMatureContent: fa
 
 ## How it ships
 
-0. **Mock-up review (gate).** The moderation lead or a mod-team lead reviews the clickable mock-ups.
-   No PR starts before that review, and its answers update this plan.
-1. **PR (a), the request view.** Read-only, off `main`, behind its page grant. Brake: un-tick the grant on
-   `/admin`. It merges before item 1, and closes when item 1 lands.
-2. **PR (b), dispute from the generator.** Off `main`. It contains:
+**One PR for the whole project.** (a), (b) and (c) land in it in that order, as successive groups of commits,
+each behind its own switch. Nothing turns on for moderators or users until that switch is turned on.
+
+0. **Mock-up review (gate, done).** The mod team reviewed the clickable mock-ups before any code.
+1. **(a) The request view.** Read-only, behind the "Generation Requests" page grant. Brake: un-tick the
+   grant on `/admin`. It is complete once orchestrator item 1 lands and blocked outputs show their images.
+2. **(b) Dispute from the generator.** Its code is added only once these are settled: open questions 1–6
+   for the product owner (retention, refund amount, cap, child-safety exclusion, green-paid outputs on
+   civitai.red, who switches it on), and the mod-team answers from the mock-up review. It adds:
 
    - the table and migration, applied by hand to each environment **before** the release tag that carries
      the code;
@@ -337,20 +341,16 @@ read. Also confirm that blue Buzz from a non-member sets `allowMatureContent: fa
 
    **Brake:** a Flipt flag, `generationBlockDisputes`, read on the server by the filing procedure and the
    dispute-state read, and by the generator UI. Its targeting rules are off for everyone; `enabled`
-   alone is not relied on as a switch. **The flag stays off in prod until PR (c) is merged and
-   orchestrator item 2 is live**, so no dispute is filed that nobody can rule on.
+   alone is not relied on as a switch. **The flag stays off in prod until (c) is in and orchestrator
+   item 2 is live**, so no dispute is filed that nobody can rule on.
 
-3. **PR (c), queue and re-rating.** Off `main`, after (b). It contains the queue, re-rating on the
-   request view, the resolve endpoint, refunds, notifications, ModActivity and permissions. Its pages and
-   permissions are held by nobody until ticked on `/admin`.
+3. **(c) Queue and re-rating.** Its code is added only once orchestrator item 2 (the re-rate write) exists
+   and the refund rule (open question 2) is decided. It adds the queue, re-rating on the request view,
+   the resolve endpoint, refunds, notifications, ModActivity and permissions. Its pages and permissions
+   are held by nobody until ticked on `/admin`.
 
-**Release constraint for the flag stage:** each subtask is tracked and checked on its own, so each gets
-its own PR. The orchestrator re-rate write also ships on its own schedule. **Removal condition:** the
-flag and the external-form link are deleted once the moderation lead has checked the goal on prod. That
-removal is filed as a task when PR (b) opens.
+**Removal condition for the flag:** the flag and the generator's external-form link are deleted once the
+moderation lead has checked the goal on prod. That removal is filed as a task when (b) lands.
 
 **Reverting (b) or (c):** turn the flag off first. Keep the queue page up until every Pending dispute is
 settled.
-
-Three PRs, one per subtask. (a) needs no orchestrator write and is useful now, while (b) and (c) wait on
-orchestrator item 2.

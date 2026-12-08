@@ -12,6 +12,7 @@
 
 <script lang="ts">
   import { Badge } from '@civitai/ui/components/ui/badge/index.js';
+  import { orchestratorBlockedReasonLabel } from '@civitai/shared/orchestrator-blocked-reason';
   import { clipboardFeedback } from '$lib/clipboard.svelte';
   import { dateTime } from '$lib/format';
   import type { GeneratedWorkflow, WithheldOutput } from '$lib/server/user-workflows.service';
@@ -21,7 +22,9 @@
   const clipboard = clipboardFeedback();
 
   const withheldLabel = (o: WithheldOutput) =>
-    o.reason ? `Blocked: ${o.reason}` : 'Not served (expired or no reason given)';
+    o.reason
+      ? `Blocked: ${orchestratorBlockedReasonLabel(o.reason)}`
+      : 'Not served (expired or no reason given)';
 </script>
 
 <li class="rounded-md border border-dark-4 p-3">
@@ -107,6 +110,9 @@
           class="flex aspect-square flex-col items-center justify-center gap-1 rounded border border-dashed border-dark-4 p-2 text-center text-xs text-amber-300"
         >
           <span>{withheldLabel(output)}</span>
+          {#if output.reason}
+            <code class="font-mono text-[10px] text-dark-2">{output.reason}</code>
+          {/if}
           {#if output.id}<span class="break-all font-mono text-dark-2">{output.id}</span>{/if}
         </div>
       {/each}
