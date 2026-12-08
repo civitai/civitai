@@ -75,7 +75,7 @@ beforeAll(async () => {
     );
     CREATE TABLE "ModelFile" (
       id int PRIMARY KEY, "modelVersionId" int NOT NULL, type text NOT NULL,
-      "dataPurged" boolean NOT NULL DEFAULT false, "headerData" jsonb
+      "dataPurged" boolean NOT NULL DEFAULT false, "headerData" jsonb, metadata jsonb
     );
   `);
   dbHandle.current = new Kysely({ dialect: pgliteDialect(pg) });
@@ -205,6 +205,26 @@ describe('readTrainingCaptions', () => {
     expect(callModEndpoint).not.toHaveBeenCalled();
     expect(server.served).toEqual([]);
     expect(await audits()).toEqual([`${MOD.id}:${V}`]);
+  });
+
+  it('answers studio for a Training Studio run, audited, with no resolve or storage request', async () => {
+    // The model's Studio link alone does not make this version a Studio run: its own run must match.
+    await pg.exec(`
+      UPDATE "Model" SET meta = '{"trainingStudioWorkflowId":"wf-studio"}' WHERE id = ${MODEL};
+      UPDATE "ModelFile" SET metadata = '{"trainingResults":{"workflowId":"wf-zip"}}' WHERE id = ${
+        FILE + 1
+      };
+    `);
+    expect((await readTrainingCaptions(V, MOD, server.fetchFn)).status).toBe('ok');
+
+    vi.clearAllMocks();
+    server.served.length = 0;
+    await pg.exec(`UPDATE "ModelFile" SET metadata = '{"trainingResults":{"workflowId":"wf-studio"}}'
+      WHERE id = ${FILE + 1}`);
+    expect(await readTrainingCaptions(V, MOD, server.fetchFn)).toEqual({ status: 'studio' });
+    expect(callModEndpoint).not.toHaveBeenCalled();
+    expect(server.served).toEqual([]);
+    expect(await audits()).toEqual([`${MOD.id}:${V}`, `${MOD.id}:${V}`]);
   });
 
   it('serves the CSAM review grant holder on a restricted version, and still audits it', async () => {

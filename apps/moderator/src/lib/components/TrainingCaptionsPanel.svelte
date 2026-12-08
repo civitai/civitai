@@ -47,6 +47,8 @@
       <div class="mt-2 space-y-2 text-sm">
         {#if c.status === 'purged'}
           <p class="text-dark-2">The training data was purged, so no captions remain.</p>
+        {:else if c.status === 'studio'}
+          <p class="text-dark-2">Captions are unavailable for Training Studio runs.</p>
         {:else if c.status === 'unavailable'}
           <p class="text-dark-2">Captions are unavailable for this version.</p>
         {:else if c.captionFiles === 0}

@@ -96,6 +96,8 @@ export async function readTrainingCaptions(
   if (!holdsCsamReview(user) && (await isCaptionsRestricted(versionId)))
     return { status: 'unavailable' };
 
+  if (await isStudioRun(versionId)) return { status: 'studio' };
+
   const files = await dbRead
     .selectFrom('ModelFile')
     .select('dataPurged')
@@ -119,6 +121,28 @@ export async function readTrainingCaptions(
     () => zipCache.get(versionId)?.value === value && zipCache.delete(versionId)
   );
   return value;
+}
+
+/**
+ * A Training Studio run keeps its captions in the workflow, not in a zip, and its `Training Data` row
+ * points at the trained model. Same link rule as `getTrainingVersionDetail`: the version's (else its
+ * model's) Studio workflow id must be this version's own run. The primary, because the replica drops
+ * the TOASTed `metadata`.
+ */
+async function isStudioRun(versionId: number): Promise<boolean> {
+  const row = await dbWrite
+    .selectFrom('ModelVersion as mv')
+    .innerJoin('Model as m', 'm.id', 'mv.modelId')
+    .innerJoin('ModelFile as f', (j) =>
+      j.onRef('f.modelVersionId', '=', 'mv.id').on('f.type', '=', 'Training Data')
+    )
+    .select('f.id')
+    .where('mv.id', '=', versionId)
+    .where(
+      sql<boolean>`f.metadata->'trainingResults'->>'workflowId' = COALESCE(mv.meta->>'trainingStudioWorkflowId', m.meta->>'trainingStudioWorkflowId')`
+    )
+    .executeTakeFirst();
+  return !!row;
 }
 
 /**

@@ -17,6 +17,8 @@ export type TrainingCaption = { file: string; text: string | null; cut: boolean 
 export type TrainingCaptions =
   | { status: 'ok'; captions: TrainingCaption[]; captionFiles: number; truncated: boolean }
   | { status: 'purged' }
+  /** A Training Studio run: its captions are not read here. */
+  | { status: 'studio' }
   | { status: 'unavailable' };
 
 export const CAPTIONS_CAVEAT =
