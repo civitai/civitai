@@ -10,6 +10,7 @@ import { Meta } from '~/components/Meta/Meta';
 import { ModelsInfinite } from '~/components/Model/Infinite/ModelsInfinite';
 import { LandingHeading } from '~/components/Model/Landing/LandingShelf';
 import { ModelsLanding } from '~/components/Model/Landing/ModelsLanding';
+import { useHiddenLandingSections } from '~/components/Model/Landing/useHiddenLandingSections';
 import {
   useModelBrowseFilters,
   useModelBrowseUrlSync,
@@ -33,7 +34,9 @@ function ModelsPage() {
 
   useModelBrowseUrlSync();
 
-  const showLanding = !!features.modelsLanding && !username && !(features.modelFeedSearch && query);
+  const { allHidden } = useHiddenLandingSections();
+  const showLanding =
+    !!features.modelsLanding && !allHidden && !username && !(features.modelFeedSearch && query);
   const [feedLoaded, setFeedLoaded] = useState(false);
   const onFirstPageLoaded = useCallback(() => setFeedLoaded(true), []);
 
@@ -53,7 +56,10 @@ function ModelsPage() {
           className={showLanding ? 'mt-11 flex flex-col gap-4 max-sm:mt-8 max-sm:gap-3' : undefined}
         >
           {showLanding && (
-            <LandingHeading icon={<IconLayoutGrid size={22} stroke={2} className="max-sm:size-[18px]" />} title="All models" />
+            <LandingHeading
+              icon={<IconLayoutGrid size={22} stroke={2} className="max-sm:size-[18px]" />}
+              title="All models"
+            />
           )}
           <div className="flex flex-col gap-2">
             <CategoryTags />

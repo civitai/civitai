@@ -2,6 +2,8 @@ import { useRouter } from 'next/router';
 import { NavCustomizeNotice } from '~/components/Alerts/NavCustomizeNotice';
 import { HomeTabs } from '~/components/HomeContentToggle/HomeContentToggle';
 import { SubNavSettingsButton } from '~/components/HomeContentToggle/SubNavSettingsButton';
+import type { SubNavPageOption } from '~/components/HomeContentToggle/SubNavSettingsButton';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import clsx from 'clsx';
 
 // The filter group is the wrapper's first child. It gives up its full-width rule to leave room for
@@ -26,6 +28,13 @@ const PHONE_FILTER_ROW = [
  */
 export function SubNav2({ filters }: { filters?: React.ReactNode }) {
   const router = useRouter();
+  const features = useFeatureFlags();
+  const pageOption: SubNavPageOption | undefined =
+    router.pathname === '/'
+      ? 'home'
+      : router.pathname === '/models' && features.modelsLanding
+      ? 'models'
+      : undefined;
 
   return (
     // `items-start`, not `items-center`: `HomeTabs` is a horizontal scroller, and on platforms
@@ -50,10 +59,10 @@ export function SubNav2({ filters }: { filters?: React.ReactNode }) {
         <div className={PHONE_FILTER_ROW}>
           {filters}
           {/* Pushes the gear right when the group is hidden on phones (the hub pages). */}
-          <SubNavSettingsButton className="@max-sm:ml-auto" />
+          <SubNavSettingsButton pageOption={pageOption} className="@max-sm:ml-auto" />
         </div>
       ) : (
-        <SubNavSettingsButton withHomepageOption={router.pathname === '/'} className="ml-auto" />
+        <SubNavSettingsButton pageOption={pageOption} className="ml-auto" />
       )}
     </div>
   );

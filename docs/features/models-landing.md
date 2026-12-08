@@ -11,6 +11,16 @@ that scrolls sideways. The feed controls (audience, sort, filters) stay in the s
 - Not on a creator's listing (`?username=`), and not while the feed answers a search
   (`?query=` with `modelFeedSearch` on).
 
+## Customizing
+
+- A signed-in viewer the flag grants can switch all of it off under Settings > Features.
+- On `/models` the sub-navigation gear opens a menu: "Customize this page" and "Customize
+  navigation". The page modal turns Featured, Hot, For you and Recently viewed on or off, one by one
+  or all together, and saves them to `settings.modelsLanding.hidden`.
+- A hidden section is not fetched. With Featured and Hot both hidden there is no `getLanding` call;
+  with every section hidden the page is the plain feed. Hiding Recently viewed also stops recording
+  model page views.
+
 ## Shelves
 
 | Shelf | Procedure | Shown when |

@@ -36,6 +36,7 @@ import {
   numericString,
 } from '~/utils/zod-helpers';
 import { HIDDEN_APP_SLUG_MAX, HIDDEN_APPS_MAX } from '~/shared/utils/my-apps-hidden';
+import { MODELS_LANDING_SECTIONS } from '~/shared/constants/models-landing.constants';
 
 export const userTierSchema = z.enum(userTiers);
 export type UserTier = z.infer<typeof userTierSchema>;
@@ -366,6 +367,14 @@ export const remixAppsSettingsSchema = z.object({
     .refine((slugs) => new Set(slugs).size === slugs.length, 'An app cannot be pinned twice'),
 });
 
+/** The /models sections the viewer hid. An object for the same reason as `userMenuSettingsSchema`. */
+export const modelsLandingSettingsSchema = z.object({
+  hidden: z
+    .array(z.enum(MODELS_LANDING_SECTIONS))
+    .max(MODELS_LANDING_SECTIONS.length)
+    .refine((keys) => new Set(keys).size === keys.length, 'A section cannot be hidden twice'),
+});
+
 /** `hiddenApps` — see the key in `userSettingsSchema`. */
 export const hiddenAppsSettingSchema = z
   .record(z.string().min(1).max(HIDDEN_APP_SLUG_MAX), z.iso.datetime())
@@ -444,6 +453,7 @@ export const userSettingsSchema = z.object({
   // shared/utils/my-apps-hidden.ts). Written only by appListings.hideMyApp / unhideMyApp, as an
   // atomic per-slug merge/remove; capped at HIDDEN_APPS_MAX entries, oldest dropped.
   hiddenApps: hiddenAppsSettingSchema.optional(),
+  modelsLanding: modelsLandingSettingsSchema.optional(),
   // Opt-out: the arrival pop and idle sway on placed stickers. Animation that
   // never ends is the kind a viewer wants a way out of, and `prefers-reduced-motion`
   // only covers people who set it at the OS level.
@@ -544,6 +554,8 @@ export const setUserSettingsInput = z.object({
   userMenu: userMenuSettingsSchema.optional(),
   // Whole-object writes: the Remix menu sends every pin.
   remixApps: remixAppsSettingsSchema.optional(),
+  // Whole-object writes: the page modal sends every hidden section.
+  modelsLanding: modelsLandingSettingsSchema.optional(),
   creatorProgramToSAccepted: z.date().optional(),
   assistantPersonality: userAssistantPersonality.optional(),
   tosLastSeenDate: z.date().optional(),
