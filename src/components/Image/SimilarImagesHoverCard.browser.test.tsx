@@ -3,11 +3,12 @@ import type { ReactElement } from 'react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { LOADABLE_IMAGE_DATA_URI } from '../../../test/component-setup';
+import { advanceBy, fakeTimeouts } from '../../../test/fakeTimeouts';
 import { installTrpcWire, renderWithTrpcWire } from '../../../test/trpcWireHarness';
 import { BrowsingModeOverrideCtx } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { UserHoverCard } from '~/components/UserAvatar/UserHoverCard';
 import { MoreLikeThisButton } from './MoreLikeThisButton';
-import { SimilarImagesPreview } from './SimilarImagesHoverCard';
+import { PREVIEW_OPEN_DELAY_MS, SimilarImagesPreview } from './SimilarImagesHoverCard';
 
 const match = {
   id: 21,
@@ -47,6 +48,7 @@ function render(
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   wire?.restore();
   wire = undefined;
   vi.restoreAllMocks();
@@ -72,8 +74,9 @@ function movePointer(from: Element | null, to: Element) {
 async function expectNoPreviewOnHover(requests: ReturnType<typeof installTrpcWire>) {
   const target = page.getByRole('button', { name: 'More like this' });
   await expect.element(target).toBeVisible();
+  fakeTimeouts({ animationFrames: true });
   movePointer(null, target.element());
-  await new Promise((resolve) => setTimeout(resolve, 1000));
+  await advanceBy(PREVIEW_OPEN_DELAY_MS + 250);
   expect(page.getByRole('link', { name: /^Open similar image / }).query()).toBeNull();
   expect(requests.callsTo('semanticImageSearch.search')).toHaveLength(0);
 }
@@ -100,7 +103,7 @@ describe('similar images hover preview', () => {
 
     movePointer(creator.element(), target.element());
     await expect.element(result).toHaveAttribute('href', '/images/21');
-    expect(creatorPanel.query()).toBeNull();
+    await expect.element(creatorPanel).not.toBeInTheDocument();
     expect(result.element().closest('[data-testid="card"]')).toBeNull();
     expect(root.element().getBoundingClientRect().toJSON()).toEqual(geometry);
     expect(
@@ -116,7 +119,7 @@ describe('similar images hover preview', () => {
 
     movePointer(target.element(), creator.element());
     await expect.element(creatorPanel).toBeVisible();
-    expect(result.query()).toBeNull();
+    await expect.element(result).not.toBeInTheDocument();
   });
 
   test('keeps the normal button while the preview flag is off', async () => {

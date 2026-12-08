@@ -9,6 +9,8 @@ import { HoverCard } from '~/components/MantineOverlays';
 import { useHoverCapable } from '~/components/UserAvatar/UserHoverCard';
 import { trpc } from '~/utils/trpc';
 
+export const PREVIEW_OPEN_DELAY_MS = 650;
+
 export function SimilarImagesHoverCard({
   imageId,
   children,
@@ -24,7 +26,7 @@ export function SimilarImagesHoverCard({
     <HoverCard
       width={310}
       position="right-start"
-      openDelay={650}
+      openDelay={PREVIEW_OPEN_DELAY_MS}
       closeDelay={150}
       withinPortal
       withArrow
