@@ -16,7 +16,7 @@ const input = (over: Partial<NextMilestoneTargetInput> & { hours: number }) => {
   const { hours, ...rest } = over;
   return {
     shipped: 0,
-    shippedLast48h: 0,
+    shippedInWindow: 0,
     hoursSinceStart: hours,
     now: at(hours),
     rungsRemaining: 5,
@@ -31,7 +31,7 @@ describe('computeNextMilestoneTarget', () => {
   // five rungs left. By hand it is 1007; the procedure rounded up to 1010, the nearest-100 step gives 1000.
   it('reproduces the worked example from the manual procedure', () => {
     const result = computeNextMilestoneTarget(
-      input({ hours: 48, shipped: 399, shippedLast48h: 299, prevTarget: 250, prevPrevTarget: 50 })
+      input({ hours: 48, shipped: 399, shippedInWindow: 299, prevTarget: 250, prevPrevTarget: 50 })
     );
     expect(result?.perDay).toBeCloseTo(149.5);
     expect(result?.daysForNext).toBeCloseTo(20 / 5 + 8 / 24 / 5);
@@ -42,7 +42,7 @@ describe('computeNextMilestoneTarget', () => {
   it('caps the jump at four times the previous gap', () => {
     // The worked example straight after the 50-tree first rung: the cap, 50 + 4 * 50, decides.
     const result = computeNextMilestoneTarget(
-      input({ hours: 48, shipped: 399, shippedLast48h: 299, prevTarget: 50, prevPrevTarget: 0 })
+      input({ hours: 48, shipped: 399, shippedInWindow: 299, prevTarget: 50, prevPrevTarget: 0 })
     );
     expect(result?.cap).toBe(250);
     // Shipping already passed the cap: the floor wins, so the rung never opens on the spot.
@@ -52,7 +52,7 @@ describe('computeNextMilestoneTarget', () => {
   it('measures pace since the start when that is shorter than the window', () => {
     // 60 trees in 12 h is 120/day, not 60 trees over a 48 h window (30/day).
     const result = computeNextMilestoneTarget(
-      input({ hours: 12, shipped: 60, shippedLast48h: 60, prevTarget: 50 })
+      input({ hours: 12, shipped: 60, shippedInWindow: 60, prevTarget: 50 })
     );
     expect(result?.windowHours).toBe(12);
     expect(result?.perDay).toBeCloseTo(120);
@@ -85,7 +85,7 @@ describe('pace knobs', () => {
   const worked = input({
     hours: 72,
     shipped: 399,
-    shippedLast48h: 299,
+    shippedInWindow: 299,
     prevTarget: 250,
     prevPrevTarget: 50,
   });
@@ -93,13 +93,12 @@ describe('pace knobs', () => {
   it('each knob moves the target off the default', () => {
     const at = (knobs: Partial<typeof DEFAULT_PACE_KNOBS>) =>
       computeNextMilestoneTarget(worked, { ...DEFAULT_PACE_KNOBS, ...knobs })?.at;
-    // Raw 977: 399 + 149.5/day over 19.3 days / 5 rungs.
+    // Raw 977 before rounding.
     expect(at({})).toBe(1000);
-    // The same 299 trees over 72 h instead of 48: a slower pace.
     expect(at({ windowHours: 72 })).toBe(800);
-    // Cap 250 + 1 * 200.
+    // Cap 250 + 1 * (250 - 50).
     expect(at({ capGapMultiplier: 1 })).toBe(450);
-    // Floor 399 + 700 is above the raw 977.
+    // Floor 399 + 700 exceeds the raw 977.
     expect(at({ floorMargin: 700 })).toBe(1100);
     expect(at({ roundingSteps: [{ below: Infinity, step: 7 }] })).toBe(980);
   });

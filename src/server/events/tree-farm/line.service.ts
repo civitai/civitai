@@ -495,7 +495,7 @@ async function stageTrees(now = new Date()) {
     `.catch((error) => {
       // A concurrent stage took the slot first; the partial unique index refused this one.
       if (String(error?.message).includes('EventTree_event_slot_live_key')) return 0;
-      // A line size above the slot CHECK's ceiling, set before the migration widening it is applied.
+      // Line size set past the CHECK's ceiling before the widening migration was applied.
       if (String(error?.message).includes('EventTree_slot_check')) {
         logToAxiom({
           type: 'warning',

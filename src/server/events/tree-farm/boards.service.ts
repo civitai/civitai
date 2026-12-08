@@ -513,7 +513,7 @@ async function paceNextTarget(snapshot: Rung[], openedIds: number[], now: Date) 
     .reverse();
   const inputs = {
     shipped: count?.shipped ?? 0,
-    shippedLast48h: count?.recent ?? 0,
+    shippedInWindow: count?.recent ?? 0,
     hoursSinceStart: hoursSinceTreeFarmStart(now),
     now,
     rungsRemaining: rungs.length - index,

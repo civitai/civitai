@@ -20,13 +20,13 @@ export function resolveLineSlots(value: unknown) {
     : TREE_LINE_SLOTS;
 }
 
-// Per pod for a minute: the line job stages every few seconds, and a size change can wait that long.
+// Per pod for a minute: staging runs every minute from the job and up to every 3 s from page polling.
 const lineSlotsMemo = createTtlMemo(
   async () => resolveLineSlots(await dbKV.get<unknown>(TREE_LINE_SLOTS_KEY)),
   60_000
 );
 
-/** The compiled size when the row cannot be read: the line keeps staging on a failed config read. */
+/** Falls back to the compiled size so a failed config read never stops staging. */
 export const getLineSlots = () => lineSlotsMemo().catch(() => TREE_LINE_SLOTS);
 
 export const PACE_KNOBS_KEY = `${TREE_FARM_2026_EVENT}:pace-knobs`;
@@ -71,12 +71,11 @@ const paceKnobsMemo = createTtlMemo(
   60_000
 );
 
-/** The compiled knobs when the row cannot be read. */
 export const getPaceKnobs = () => paceKnobsMemo().catch(() => DEFAULT_PACE_KNOBS);
 
 /**
- * Moderator tuning without a deploy. Other pods pick a change up within a minute. Lowering the line
- * size never pulls a tree: trees in the dropped slots stay until they ship, and the slots are not refilled.
+ * Moderator tuning without a deploy; other pods pick a change up within a minute. Lowering the line
+ * size never pulls a tree; the dropped slots are just not refilled.
  */
 export async function setTreeFarmTuning({
   lineSlots,
@@ -84,7 +83,6 @@ export async function setTreeFarmTuning({
   moderatorId,
 }: {
   lineSlots?: number;
-  /** Only the fields given change; the rest keep their stored (or default) value. */
   pace?: Partial<PaceKnobs>;
   moderatorId: number;
 }) {

@@ -448,7 +448,7 @@ describe('pacing the next target when a rung opens', () => {
 
   it('paces with the knobs stored in the tuning row', async () => {
     try {
-      // All 70 trees over 72 h instead of 60 over 48 h: a slower pace, a lower target.
+      // 70 trees over 72 h instead of 60 over 48 h.
       await setTreeFarmTuning({ pace: { windowHours: 72 }, moderatorId: 9 });
       await openReachedRungs(70, NOW);
       expect(await storedTargets()).toEqual({ [SECOND.id]: 150 });

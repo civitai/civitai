@@ -41,7 +41,7 @@ const stepFor = (steps: PaceKnobs['roundingSteps'], value: number) =>
 export type NextMilestoneTargetInput = {
   shipped: number;
   /** Trees shipped in the pace window: since max(start, now - windowHours). */
-  shippedLast48h: number;
+  shippedInWindow: number;
   hoursSinceStart: number;
   now: Date;
   /** Rungs not yet opened, the one being set included. */
@@ -59,13 +59,13 @@ export function computeNextMilestoneTarget(
   input: NextMilestoneTargetInput,
   knobs: PaceKnobs = DEFAULT_PACE_KNOBS
 ) {
-  const { shipped, shippedLast48h, hoursSinceStart, now, rungsRemaining } = input;
+  const { shipped, shippedInWindow, hoursSinceStart, now, rungsRemaining } = input;
   const { prevTarget, prevPrevTarget } = input;
   const daysLeft = (TREE_FARM_2026_ENDS_AT.getTime() - now.getTime()) / DAY_MS;
   if (daysLeft <= 0 || rungsRemaining <= 0) return null;
 
   const windowHours = Math.min(knobs.windowHours, Math.max(0, hoursSinceStart));
-  const perDay = windowHours > 0 ? shippedLast48h / (windowHours / 24) : 0;
+  const perDay = windowHours > 0 ? shippedInWindow / (windowHours / 24) : 0;
   const daysForNext = daysLeft / rungsRemaining;
   const raw = shipped + perDay * daysForNext;
   // prevTarget is in the floor because a rung opened by hand can still be below its own target.

@@ -131,7 +131,7 @@ export const treeFarmBoardProcedures = {
     .mutation(({ ctx, input }) =>
       setTreeFarmMilestoneTarget({ ...input, moderatorId: ctx.user.id })
     ),
-  /** Tuning without a deploy; omitted fields keep their stored value. Answers with what is now in effect. */
+  /** Tuning without a deploy; omitted fields keep their stored value. */
   setTuning: moderatorProcedure
     .input(
       z.object({
