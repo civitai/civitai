@@ -1,27 +1,32 @@
 import { describe, expect, it } from 'vitest';
-import { detectUpscalerArchitecture } from '~/utils/upscaler-architecture';
-import layouts from './fixtures/upscaler-tensor-names.json';
+import { describeUpscaler } from '~/utils/upscaler-architecture';
+import networks from './fixtures/upscaler-tensors.json';
 
-// Fixture: each network's reference tensor names, labelled with what spandrel 0.4.2 detects.
-describe('detectUpscalerArchitecture', () => {
-  it.each(Object.entries(layouts))(
-    'names %s as spandrel does',
-    (_network, { architecture, names }) => {
-      expect(detectUpscalerArchitecture(names)).toBe(architecture);
-    }
-  );
+const tensorsOf = ({ tensors }: { tensors: Record<string, number[]> }) =>
+  Object.entries(tensors).map(([name, shape]) => ({ name, shape }));
 
-  it('reads through the prefix a wrapped network saves every name under', () => {
-    expect(detectUpscalerArchitecture(layouts.ESRGAN.names.map((name) => `module.${name}`))).toBe(
-      'ESRGAN'
+// Fixture: each network's reference tensors, labelled with what spandrel 0.4.2 loads them as.
+describe('describeUpscaler', () => {
+  it.each(Object.entries(networks))('describes %s as spandrel loads it', (_network, network) => {
+    const { architecture, scale } = network;
+    expect(describeUpscaler(tensorsOf(network))).toEqual(
+      architecture ? { architecture, scale: scale ?? undefined } : null
     );
   });
 
-  it('names nothing for a diffusion checkpoint', () => {
+  it('reads through the prefix a wrapped network saves every name under', () => {
+    const wrapped = tensorsOf(networks['ESRGAN x4']).map((tensor) => ({
+      ...tensor,
+      name: `module.${tensor.name}`,
+    }));
+    expect(describeUpscaler(wrapped)).toEqual({ architecture: 'ESRGAN', scale: 4 });
+  });
+
+  it('describes nothing for a diffusion checkpoint', () => {
     expect(
-      detectUpscalerArchitecture([
-        'model.diffusion_model.input_blocks.0.0.weight',
-        'first_stage_model.decoder.conv_in.weight',
+      describeUpscaler([
+        { name: 'model.diffusion_model.input_blocks.0.0.weight', shape: [320, 4, 3, 3] },
+        { name: 'first_stage_model.decoder.conv_in.weight', shape: [512, 4, 3, 3] },
       ])
     ).toBeNull();
   });

@@ -1,6 +1,6 @@
 import type { ModelType } from '~/shared/utils/prisma/enums';
 import type { UpscalerArchitecture } from '~/utils/upscaler-architecture';
-import { detectUpscalerArchitecture } from '~/utils/upscaler-architecture';
+import { describeUpscaler } from '~/utils/upscaler-architecture';
 
 const MiB = 1024 * 1024;
 const GiB = 1024 * MiB;
@@ -65,8 +65,10 @@ export type ModelTensorAnalysis = {
   vramEstimate: ModelVramEstimate | null;
   /** fp8, bf16, int8 and so on, for safetensors; null for GGUF. See getWeightPrecision. */
   precision: string | null;
-  /** Set when the file holds a known upscaler network (detectUpscalerArchitecture). */
+  /** Set when the file holds a known upscaler network (describeUpscaler). */
   upscalerArchitecture?: UpscalerArchitecture;
+  /** How many times that network enlarges its input, where its layers say. */
+  upscalerScale?: number;
   tensors: ModelTensorInfo[];
 };
 
@@ -120,7 +122,7 @@ export function analyzeModelTensors(
     dtypeCounts.set(tensor.dtype, summary);
   }
 
-  const upscalerArchitecture = detectUpscalerArchitecture(tensors.map(({ name }) => name));
+  const upscaler = describeUpscaler(tensors);
 
   return {
     format,
@@ -131,7 +133,10 @@ export function analyzeModelTensors(
     vramEstimate: estimateVram ? estimateComfyDynamicOffloadVram(tensors) : null,
     // Pricing reads safetensors only, and a GGUF quantisation names no precision.
     precision: format === 'SafeTensor' ? getWeightPrecision(tensors) : null,
-    ...(upscalerArchitecture ? { upscalerArchitecture } : {}),
+    ...(upscaler && {
+      upscalerArchitecture: upscaler.architecture,
+      ...(upscaler.scale && { upscalerScale: upscaler.scale }),
+    }),
     tensors,
   };
 }

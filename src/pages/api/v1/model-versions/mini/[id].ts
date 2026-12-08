@@ -901,6 +901,7 @@ async function handler(
     format, // nullable
     precision: tensorSummary?.precision ?? null,
     upscalerArchitecture: tensorSummary?.upscalerArchitecture ?? null,
+    upscalerScale: tensorSummary?.upscalerScale ?? null,
     canGenerate,
     isFeatured,
     isPromoted: modelVersion.isPromoted,

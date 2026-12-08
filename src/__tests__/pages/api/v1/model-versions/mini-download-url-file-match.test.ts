@@ -287,6 +287,7 @@ type Body = {
   evictable?: boolean;
   precision?: string | null;
   upscalerArchitecture?: string | null;
+  upscalerScale?: number | null;
 };
 
 async function run(
@@ -484,19 +485,22 @@ describe('GET /api/v1/model-versions/mini/[id] — precision', () => {
     expect(body.precision).toBe(expected);
   });
 
-  it('reports the upscaler architecture the stored summary names, and none without one', async () => {
-    const upscaler = { version: 1, precision: 'fp32', upscalerArchitecture: 'ESRGAN' };
-    const named = await run([{ ...SAFETENSOR, tensorSummary: upscaler }]);
-    expect(named.body.upscalerArchitecture).toBe('ESRGAN');
+  it('reports the upscaler network the stored summary describes, and none without one', async () => {
+    const upscaler = { version: 1, upscalerArchitecture: 'ESRGAN', upscalerScale: 4 };
+    const described = await run([{ ...SAFETENSOR, tensorSummary: upscaler }]);
+    expect(described.body).toMatchObject({ upscalerArchitecture: 'ESRGAN', upscalerScale: 4 });
 
-    const unnamed = await run([
-      { ...SAFETENSOR, tensorSummary: { version: 1, precision: 'bf16' } },
-    ]);
-    expect(unnamed.body.upscalerArchitecture).toBeNull();
+    const other = await run([{ ...SAFETENSOR, tensorSummary: { version: 1, precision: 'bf16' } }]);
+    expect(other.body).toMatchObject({ upscalerArchitecture: null, upscalerScale: null });
   });
 
   it('reports none for an epoch download, whose bytes the summary does not describe', async () => {
-    const summary = { version: 1, precision: 'bf16', upscalerArchitecture: 'ESRGAN' };
+    const summary = {
+      version: 1,
+      precision: 'bf16',
+      upscalerArchitecture: 'ESRGAN',
+      upscalerScale: 4,
+    };
     const { status, body } = await run(
       [{ ...TRAINING_FILE, tensorSummary: summary }],
       {},
@@ -504,8 +508,11 @@ describe('GET /api/v1/model-versions/mini/[id] — precision', () => {
     );
     expect(status).toBe(200);
     expect(body.downloadUrls[0]).toContain('/jobs/');
-    expect(body.precision).toBeNull();
-    expect(body.upscalerArchitecture).toBeNull();
+    expect(body).toMatchObject({
+      precision: null,
+      upscalerArchitecture: null,
+      upscalerScale: null,
+    });
   });
 });
 
