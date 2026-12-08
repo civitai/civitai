@@ -44,6 +44,7 @@ import { createHunyuanInput } from './hunyuan.handler';
 import { createFlux3VideoInput } from './flux3-video.handler';
 import { createMiniMaxInput } from './minimax.handler';
 import { createHappyHorseInput } from './happy-horse.handler';
+import { createHappyWanInput } from './happy-wan.handler';
 import { createVeo3Input } from './veo3.handler';
 import { createGeminiOmniInput } from './gemini-omni.handler';
 import { createViduInput } from './vidu.handler';
@@ -102,6 +103,7 @@ export { createHunyuanInput } from './hunyuan.handler';
 export { createFlux3VideoInput } from './flux3-video.handler';
 export { createMiniMaxInput } from './minimax.handler';
 export { createHappyHorseInput } from './happy-horse.handler';
+export { createHappyWanInput } from './happy-wan.handler';
 export { createVeo3Input } from './veo3.handler';
 export { createGeminiOmniInput } from './gemini-omni.handler';
 export { createViduInput } from './vidu.handler';
@@ -280,6 +282,8 @@ function createStep(
 
     case 'HappyHorse':
       return createHappyHorseInput(data, handlerCtx);
+    case 'HappyWan':
+      return createHappyWanInput(data, handlerCtx);
 
     case 'Veo3':
       return createVeo3Input(data, handlerCtx);

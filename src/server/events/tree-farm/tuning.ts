@@ -73,6 +73,11 @@ const paceKnobsMemo = createTtlMemo(
 
 export const getPaceKnobs = () => paceKnobsMemo().catch(() => DEFAULT_PACE_KNOBS);
 
+export function __clearTuningMemosForTests() {
+  lineSlotsMemo.clear();
+  paceKnobsMemo.clear();
+}
+
 /**
  * Moderator tuning without a deploy; other pods pick a change up within a minute. Lowering the line
  * size never pulls a tree; the dropped slots are just not refilled.
