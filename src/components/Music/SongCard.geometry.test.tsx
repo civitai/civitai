@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { useRef } from 'react';
 import { describe, expect, test, vi } from 'vitest';
 import { PHONE_VIEWPORT, renderAtViewport } from '../../../test/geometry-setup';
+import { ScriptedTrpcNetwork } from '../../../test/scriptedTrpcNetwork';
 import type * as AdsProvider from '~/components/Ads/AdsProvider';
 import type * as AdsUtils from '~/components/Ads/ads.utils';
 import type * as BrowsingLevelProvider from '~/components/BrowsingLevel/BrowsingLevelProvider';
@@ -23,7 +24,8 @@ vi.mock('~/components/Ads/ads.utils', async (importOriginal) => ({
 // Covers are a separate read; every song here shows the fallback art.
 vi.mock('~/components/MusicPlayer/useMusicPlayerCover', () => ({
   useMusicPlayerCovers: () => new Map(),
-  useSongListCovers: () => new Map(),
+  useSongListCovers: () => ({ covers: new Map(), pending: new Set() }),
+  useLooseSongCover: () => ({ cover: undefined, loading: false }),
 }));
 vi.mock('~/components/Music/useSongPlays', () => ({
   useSongListPlays: () => ({ 1: 9700 }),
@@ -61,7 +63,18 @@ import {
   SONG_COVER_RATIO,
 } from '~/components/Music/song-card.constants';
 import { ScrollAreaContext } from '~/components/ScrollArea/ScrollAreaContext';
+import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
+
+/** A song's cover read asks the feature flags whether music is on; no read is answered here. */
+const renderSongs = (ui: React.ReactElement, viewport?: Parameters<typeof renderAtViewport>[1]) =>
+  renderAtViewport(
+    <ScriptedTrpcNetwork answer={() => undefined}>
+      <FeatureFlagsProvider flags={{ music: true } as FeatureAccess}>{ui}</FeatureFlagsProvider>
+    </ScriptedTrpcNetwork>,
+    viewport
+  );
 
 /** The Synthwave genre's mirror tag id; the feed's songs carry it. */
 const SYNTHWAVE_TAG = 29;
@@ -116,7 +129,7 @@ describe('the Song Card at phone width', () => {
   // The masonry sizes the slot at the column width and draws the card wider (358px), so the slot is
   // shorter than the card's own proportions: the cover gives up the difference, the text none.
   test('in the slot the feed gives it, every text row keeps its height', async () => {
-    await renderAtViewport(<PhoneFeed />, PHONE_VIEWPORT);
+    await renderSongs(<PhoneFeed />, PHONE_VIEWPORT);
     await vi.waitFor(() => expect(title('Palm Static')).toBeTruthy());
     const card = cardOf(title('Palm Static'));
     const { cover, rows } = parts(card);
@@ -136,7 +149,7 @@ test('a song with no genre and no creator keeps every row and the cover its size
     user: { id: 103, username: null },
   } as unknown as ImagesInfiniteModel;
   const height = Math.floor(MUSIC_FEED_COLUMN_WIDTH * SONG_COVER_RATIO + SONG_CARD_TEXT_HEIGHT);
-  await renderAtViewport(
+  await renderSongs(
     <div style={{ width: MUSIC_FEED_COLUMN_WIDTH }}>
       <SongCard data={bare} height={height} />
     </div>,
@@ -165,7 +178,7 @@ test('the music feed lays Song Cards six across at 1440 (Pencil `xNZ0Z`)', async
       </ScrollAreaContext.Provider>
     );
   }
-  await renderAtViewport(<DesktopFeed />, { width: 1440, height: 900 });
+  await renderSongs(<DesktopFeed />, { width: 1440, height: 900 });
   await vi.waitFor(() => expect(title('Song 6')).toBeTruthy());
   const cards = many.slice(0, 6).map((s) => cardOf(title(`Song ${s.id}`)).getBoundingClientRect());
   expect(new Set(cards.map((c) => Math.round(c.top))).size).toBe(1);
@@ -174,7 +187,7 @@ test('the music feed lays Song Cards six across at 1440 (Pencil `xNZ0Z`)', async
 
 test("the menu's ⋯ is small, and the menu and the duration badge share the cover's right edge", async () => {
   const height = Math.floor(MUSIC_FEED_COLUMN_WIDTH * SONG_COVER_RATIO + SONG_CARD_TEXT_HEIGHT);
-  await renderAtViewport(
+  await renderSongs(
     <div style={{ width: MUSIC_FEED_COLUMN_WIDTH }}>
       <SongCard data={songs[0]} height={height} />
     </div>,
@@ -195,7 +208,7 @@ test("the menu's ⋯ is small, and the menu and the duration badge share the cov
 
 test('a song with no cover shows the gradient tile, not a flat grey one', async () => {
   const height = Math.floor(MUSIC_FEED_COLUMN_WIDTH * SONG_COVER_RATIO + SONG_CARD_TEXT_HEIGHT);
-  await renderAtViewport(
+  await renderSongs(
     <div style={{ width: MUSIC_FEED_COLUMN_WIDTH }}>
       <SongCard data={songs[1]} height={height} />
     </div>,
@@ -208,7 +221,7 @@ test('a song with no cover shows the gradient tile, not a flat grey one', async 
 
 test('the text sits on the card surface, padded 12px under the cover', async () => {
   const height = Math.floor(MUSIC_FEED_COLUMN_WIDTH * SONG_COVER_RATIO + SONG_CARD_TEXT_HEIGHT);
-  await renderAtViewport(
+  await renderSongs(
     <div style={{ width: MUSIC_FEED_COLUMN_WIDTH }}>
       <SongCard data={songs[0]} height={height} />
     </div>,
