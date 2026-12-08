@@ -352,8 +352,10 @@ import {
   inRetractionSlot,
   MAX_IN_FLIGHT_RETRACTIONS,
   newRetractionGate,
+  retractedBlobUrls,
   type RetractionGate,
 } from '~/server/services/image-cacher-retraction';
+import { purgeRetractedEdge } from '~/server/services/retracted-edge-purge';
 import {
   handleLogError,
   throwAuthorizationError,
@@ -618,6 +620,8 @@ export async function purgeResizeCache({
     if (env.IMAGE_CACHER_ADMIN_SECRET) {
       headers['X-Admin-Secret'] = env.IMAGE_CACHER_ADMIN_SECRET;
     }
+    // Set by a 2xx retraction answer, purged once it is in, outside the retraction slot.
+    let blobUrls: string[] = [];
 
     // 🔴 A retraction waits for the answer. The service does not stop a retraction when the caller
     // aborts, so abandoning it at 2 s only frees this caller's concurrency slot while the work goes
@@ -670,6 +674,7 @@ export async function purgeResizeCache({
             });
             return 'unconfirmed';
           }
+          if (retract) blobUrls = await readRetractedBlobUrls(res, url);
           return 'confirmed';
         })
         .catch((err): ImageCacherOutcome => {
@@ -698,9 +703,30 @@ export async function purgeResizeCache({
           return send();
         }, retractionGate).then((outcome) => (outcome === HELD_BACK ? 'busy' : outcome))
       : send();
-    if (waitMs !== undefined) return await invalidation;
+    if (waitMs !== undefined) {
+      const outcome = await invalidation;
+      await purgeRetractedEdge(url, blobUrls, 'image-delete');
+      return outcome;
+    }
   }
   return 'unconfirmed';
+}
+
+/** Never throws: an unreadable answer purges nothing and leaves the confirmed retraction as it is. */
+async function readRetractedBlobUrls(res: Response, url: string) {
+  try {
+    const body = (await res.json()) as { retracted?: unknown } | null;
+    if (Array.isArray(body?.retracted)) return retractedBlobUrls(body);
+  } catch {
+    // Logged below.
+  }
+  logToAxiom({
+    type: 'warning',
+    name: 'image-cacher-retraction-unread',
+    message: 'retraction confirmed; its answer names no deleted blobs, so none are purged',
+    imageKey: url,
+  });
+  return [];
 }
 
 type DeleteImageFromS3Args = {

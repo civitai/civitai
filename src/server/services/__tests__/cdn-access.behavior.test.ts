@@ -3994,3 +3994,57 @@ describe('hard deletes', () => {
     expect(await stateOf(u(1))).toBe('Denied');
   });
 });
+
+// Moderation lead's ruling: every path that sends a retraction purges the blobs it deleted at the
+// edge, which caches them past their own headers, as the hard-delete path does.
+describe('takedown retractions purge the blobs they deleted', () => {
+  const BLOB = 'https://blobs.example/file/public/BLOB1.jpg';
+  const retractAnswer = () =>
+    fetchFake.mockImplementationOnce(async (input: string, init?: { method?: string }) => {
+      calls.push({ method: init?.method ?? 'GET', path: input.replace(CACHER, '') });
+      return new Response(
+        JSON.stringify({
+          retracted: [{ variant: '450', url: BLOB }],
+          publicBlobRetraction: { candidates: 1, retracted: 1, unverified: 0 },
+        }),
+        { status: 200 }
+      );
+    });
+
+  it("the sync purges a moderator takedown's deleted blobs", async () => {
+    retractAnswer();
+    await image(1);
+    await moderatorBlock(1);
+    await syncCdnAccess();
+    expect(callsFor(u(1))).toEqual(['retract']);
+    expect(purged).toContainEqual([BLOB]);
+    expect(await stateOf(u(1))).toBe('Retracted');
+  });
+
+  it("a hard-deleted takedown's retried retraction purges its deleted blobs", async () => {
+    combinedOk.add(GONE);
+    await sql`INSERT INTO "JobQueue" ("entityId", "entityType", type, data)
+              VALUES (7, 'Image', 'ImageCdnPersistRetry',
+                      ${JSON.stringify({ url: GONE, retract: true, purgeEdge: false })}::jsonb)`;
+    retractAnswer();
+    expect(await retryTakedownPersists()).toMatchObject({ sent: 1 });
+    expect(purged).toEqual([[BLOB]]);
+    expect(await retryRows()).toEqual([]);
+  });
+
+  it('a failed blob purge leaves the takedown standing and queues no retry', async () => {
+    retractAnswer();
+    await image(1);
+    await moderatorBlock(1);
+    // The image host purge lands; the blob purge is refused.
+    purgeUrlsOrThrow
+      .mockImplementationOnce(async (urls: string[]) => void purged.push(urls))
+      .mockImplementationOnce(async () => {
+        throw new Error('purge refused');
+      });
+    await syncCdnAccess();
+    expect(await stateOf(u(1))).toBe('Retracted');
+    expect(await retryRows()).toEqual([]);
+    expect(errorLogs('cdn-access-takedown-edge-purge-failed')).toHaveLength(1);
+  });
+});
