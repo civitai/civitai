@@ -151,9 +151,8 @@ async function readDirectoryLocation(fetchFn: Fetch, url: string) {
 }
 
 /**
- * The central directory's bytes, fetched in small chunks and checked record by record as they
- * arrive: every record must start where the last ended and carry only short variable fields. A directory that is really entry data, or that hides an
- * entry inside a record's fields, stops within one chunk.
+ * The central directory's bytes, fetched in small chunks and checked record by record as they arrive,
+ * so a directory that is really entry data stops within one chunk.
  */
 async function readDirectoryBytes(
   fetchFn: Fetch,

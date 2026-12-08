@@ -1,11 +1,11 @@
 import { sql } from '@civitai/db/kysely';
-import { liveCsamTextHoldText, MINOR_UNPUBLISH_REASONS } from '@civitai/shared/held-url';
+import { csamQueueHeldText, MINOR_UNPUBLISH_REASONS } from '@civitai/shared/held-url';
 import { moderatorWithheldSql } from '@civitai/shared/retracted-media-tier';
 import { isWeightsLocked } from '@civitai/shared';
 import type { TrainingCaptions } from '$lib/training-captions';
 import type { SessionUser } from '@civitai/auth';
 import { logToAxiom } from './axiom';
-import { dbRead, dbWrite } from './db';
+import { dbWrite } from './db';
 import { holdsCsamReview } from './held-media';
 import { insertModActivity } from './mod-activity';
 import { readZipCaptions } from './training-captions/zip-captions';
@@ -35,9 +35,7 @@ export async function isCaptionsRestricted(versionId: number): Promise<boolean> 
         SELECT (
           COALESCE(v.vmeta ->> 'unpublishedReason', '') IN (${sql.raw(reasons)})
           OR COALESCE(v.mmeta ->> 'unpublishedReason', '') IN (${sql.raw(reasons)})
-          OR EXISTS (SELECT 1 FROM "TextScanHold" cth
-            WHERE cth."entityType" = 'Model' AND cth."entityId" = v."modelId"
-              AND ${sql.raw(liveCsamTextHoldText('cth'))})
+          OR ${sql.raw(csamQueueHeldText('Model', 'v."modelId"'))}
           OR EXISTS (SELECT 1 FROM "CsamReport" r
             WHERE r.type = 'TrainingData'
               AND (r.details -> 'modelVersionIds' @> to_jsonb(v.id)
@@ -123,18 +121,25 @@ export async function readCaptionsAfterGate(
     .executeTakeFirst();
   if (!version || isWeightsLocked(version.flags)) return { status: 'unavailable' };
 
-  const files = await dbRead
+  // Primary: the replica drops the TOASTed `metadata`.
+  const files = await dbWrite
     .selectFrom('ModelFile')
-    .select(['id', 'url', 'dataPurged'])
+    .select([
+      'id',
+      'url',
+      'dataPurged',
+      'deletedAt',
+      sql<string | null>`md5(metadata->>'trainingResults')`.as('results'),
+    ])
     .where('modelVersionId', '=', versionId)
     .where('type', '=', 'Training Data')
     .execute();
   if (!files.length) return { status: 'unavailable' };
   if (files.every((f) => f.dataPurged)) return { status: 'purged' };
 
-  // Keyed on the stored files too, so a replaced dataset is never answered from the old one's read.
+  // Keyed on everything the resolver picks a file by, so a replaced or re-picked dataset is read again.
   const key = `${versionId}|${files
-    .map((f) => `${f.id}:${f.url}:${f.dataPurged}`)
+    .map((f) => `${f.id}:${f.url}:${f.dataPurged}:${String(f.deletedAt)}:${f.results}`)
     .sort()
     .join('|')}`;
   const now = Date.now();
@@ -188,8 +193,8 @@ async function isStudioRun(versionId: number): Promise<boolean> {
 
 /**
  * The parsed captions per version, held briefly: a tag search asks again per query, and each read is a
- * resolve plus one range request per caption. Only the resolve and storage read are held; the audit
- * row, the restriction, weights-lock and purge checks run on every call.
+ * resolve plus one range request per caption. Only those are held; every check before them runs on
+ * every call.
  */
 const zipCache = new Map<string, { at: number; value: Promise<TrainingCaptions> }>();
 const ZIP_CACHE_TTL_MS = 2 * 60_000;

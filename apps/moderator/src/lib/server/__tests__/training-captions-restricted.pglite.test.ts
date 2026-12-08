@@ -32,11 +32,6 @@ vi.mock('../db', () => ({
     return dbHandle.current;
   },
 }));
-// The grant is the auth hub's; a role stands in for it here.
-vi.mock('../access', () => ({
-  canAccess: (user: { roles?: string[] } | null, path: string) =>
-    path === '/images/csam' ? !!user?.roles?.includes('csam') : true,
-}));
 vi.mock('../user-actions.service', () => ({ callModEndpoint }));
 vi.mock('../axiom', () => ({ logToAxiom: vi.fn() }));
 vi.mock('$env/dynamic/private', () => ({ env: {} }));
@@ -46,18 +41,25 @@ const { isCaptionsRestricted, readTrainingCaptions, CAPTIONS_ACTIVITY } = await 
 );
 const { getTrainingTags } = await import('../training-tags.service');
 const { HELD_MEDIA_PAGE } = await import('../held-media');
+const { applyGrants } = await import('../access');
 
 const OWNER = 7;
 const MODEL = 10;
 const V = 100;
 const FILE = 1000;
-const MOD = { id: 2, roles: ['moderator'] };
-const GRANTED = { id: 3, roles: ['moderator', 'csam'] };
+// The real access rule decides who holds the grant: both users reach Model Lookup, and only GRANTED
+// holds a role granted the CSAM review page. Changing how that page maps to the grant turns these red.
+const MOD = { id: 2, roles: ['test-lookup'] };
+const GRANTED = { id: 3, roles: ['test-lookup', 'test-review'] };
 
 let pg: PGlite;
 
 beforeAll(async () => {
   expect(HELD_MEDIA_PAGE).toBe('/images/csam');
+  applyGrants({
+    '/retool/model-lookup': ['test-lookup'],
+    [HELD_MEDIA_PAGE]: ['test-review'],
+  });
   pg = await freshPglite();
   await pg.exec(CSAM_LINK_TABLES_SQL);
   await pg.exec(WITHHELD_TABLES_SQL);
@@ -105,7 +107,7 @@ beforeEach(async () => {
   vi.setSystemTime(clock);
   vi.clearAllMocks();
   await pg.exec(`
-    TRUNCATE "Model", "ModelVersion", "Post", "Image", "CsamReport", "TextScanHold", "ModelFile", "ModActivity" CASCADE;
+    TRUNCATE "Model", "ModelVersion", "Post", "Image", "CsamReport", "TextScanHold", "EntityModeration", "ModelFile", "ModActivity" CASCADE;
     INSERT INTO "Model" (id, meta, "userId") VALUES (${MODEL}, '{}', ${OWNER});
     INSERT INTO "ModelVersion" (id, meta, "modelId") VALUES (${V}, '{}', ${MODEL});
     INSERT INTO "Post" (id, "modelVersionId", "userId", metadata) VALUES (1, ${V}, ${OWNER}, '{}'), (2, ${V}, 99, '{}');
@@ -186,6 +188,15 @@ describe('isCaptionsRestricted', () => {
       VALUES ('Model', ${MODEL}, 'csam', 'Pending')`);
     expect(await isCaptionsRestricted(V)).toBe(true);
     await pg.exec(`UPDATE "TextScanHold" SET status = 'Dismissed'`);
+    expect(await isCaptionsRestricted(V)).toBe(false);
+  });
+
+  it('leg 3c: a csam verdict on the model whose hold is not written yet', async () => {
+    await pg.exec(`INSERT INTO "EntityModeration" ("entityType", "entityId", status, "triggeredLabels", result)
+      VALUES ('Model', ${MODEL}, 'Succeeded', '{csam}', '{"textHash":"h1"}')`);
+    expect(await isCaptionsRestricted(V)).toBe(true);
+    await pg.exec(`INSERT INTO "TextScanHold" ("entityType", "entityId", label, status, "textHash")
+      VALUES ('Model', ${MODEL}, 'csam', 'Dismissed', 'h1')`);
     expect(await isCaptionsRestricted(V)).toBe(false);
   });
 
@@ -367,6 +378,21 @@ describe('the captions cache', () => {
     expect((await readTrainingCaptions(V, MOD, server.fetchFn)).status).toBe('ok');
     await pg.exec(`UPDATE "ModelVersion" SET flags = ${1 << 7} WHERE id = ${V}`);
     expect(await readTrainingCaptions(V, MOD, server.fetchFn)).toEqual({ status: 'unavailable' });
+  });
+
+  it('reads again when what the resolver picks a file by changes', async () => {
+    for (const change of [
+      `UPDATE "ModelFile" SET metadata = '{"trainingResults":{"epochs":[1]}}' WHERE id = ${
+        FILE + 1
+      }`,
+      `UPDATE "ModelFile" SET "deletedAt" = now() WHERE id = ${FILE + 1}`,
+    ]) {
+      expect((await readTrainingCaptions(V, MOD, server.fetchFn)).status).toBe('ok');
+      const requests = server.served.length;
+      await pg.exec(change);
+      expect((await readTrainingCaptions(V, MOD, server.fetchFn)).status, change).toBe('ok');
+      expect(server.served.length, change).toBeGreaterThan(requests);
+    }
   });
 
   it('reads again when the dataset file is replaced, not the old held read', async () => {
