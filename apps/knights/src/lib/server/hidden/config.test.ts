@@ -21,6 +21,16 @@ describe('hiddenCheckSettings', () => {
       probationShare: 0.25,
     });
   });
+
+  it('takes the skill-check retire rates from the Config page', () => {
+    expect(
+      hiddenCheckSettings({ skillCheckRetireFailureRate: 0.2, skillCheckRetireMissRate: 0.6 })
+    ).toEqual({
+      ...DEFAULT_HIDDEN_CHECKS,
+      skillCheckRetireFailureRate: 0.2,
+      skillCheckRetireMissRate: 0.6,
+    });
+  });
 });
 
 describe('hiddenSettings', () => {
@@ -46,6 +56,8 @@ describe('DEFAULT_HIDDEN_CHECKS', () => {
     expect(DEFAULT_HIDDEN_CHECKS).toMatchObject({
       rate: KNIGHTS_GAME_SETTINGS.hiddenCheckRate.default,
       probationShare: KNIGHTS_GAME_SETTINGS.hiddenCheckProbationShare.default,
+      skillCheckRetireFailureRate: KNIGHTS_GAME_SETTINGS.skillCheckRetireFailureRate.default,
+      skillCheckRetireMissRate: KNIGHTS_GAME_SETTINGS.skillCheckRetireMissRate.default,
     });
   });
 });

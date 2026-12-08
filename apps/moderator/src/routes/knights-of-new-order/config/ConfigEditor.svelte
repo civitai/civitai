@@ -91,6 +91,8 @@
     'hiddenCheckRate',
     'skillCheckServeJudged',
     'hiddenCheckProbationShare',
+    'skillCheckRetireFailureRate',
+    'skillCheckRetireMissRate',
     'apprenticeSmites',
   ];
   const DANGER: ToggleKey[] = ['shopDisabled', 'conversionDisabled', 'signalsDisabled'];

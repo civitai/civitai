@@ -75,6 +75,7 @@ export const routes: ApiRoutes = {
   'image/kono-report-image': () => import('~/server/api-routes/mod/image/kono-report-image'),
   'image/kono-set-nsfw-level': () => import('~/server/api-routes/mod/image/kono-set-nsfw-level'),
   'image/report-csam': () => import('~/server/api-routes/mod/image/report-csam'),
+  'image/rerate-song': () => import('~/server/api-routes/mod/image/rerate-song'),
   'image/set-nsfw-level': () => import('~/server/api-routes/mod/image/set-nsfw-level'),
   'image/tag-vote': () => import('~/server/api-routes/mod/image/tag-vote'),
   'knights/enqueue': () => import('~/server/api-routes/mod/knights/enqueue'),

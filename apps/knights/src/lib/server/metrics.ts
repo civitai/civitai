@@ -33,7 +33,7 @@ const ESCALATION_REASONS = [
   ...new Set([...KNIGHTS_ESCALATION_REASONS, ...KNIGHTS_WRITEBACK_REASONS]),
 ] as const;
 const HIDDEN_VERDICTS = ['correct', 'failed', 'inconclusive'] as const;
-const SKILL_CHECK_RETIRE_REASONS = ['cap', 'failures'] as const;
+const SKILL_CHECK_RETIRE_REASONS = ['cap', 'failures', 'misses', 'overruled'] as const;
 const REVIEW_OUTCOMES = ['confirmed', 'split', 'excluded', 'expired'] as const;
 const SKILL_CHECK_READ_SITES = [
   'pool-insert',
@@ -161,6 +161,10 @@ const hiddenChecksGraded = counter(
   { verdict: HIDDEN_VERDICTS }
 );
 const smites = counter('knights_smites_total', 'Smites issued by hidden-check grading.');
+const smitesPardoned = counter(
+  'knights_smites_pardoned_total',
+  'Active hidden-check smites lifted because the skill check that cost them was retired as unreliable.'
+);
 const reviewsClosed = counter(
   'knights_inquisitor_reviews_closed_total',
   'In-game inquisitor reviews closed, by outcome: two agreeing moderators, a split, or excluded (ruled, blocked, moved, held, or sent to the Inquisitors).',
@@ -177,7 +181,7 @@ const overridesUnclosed = counter(
 );
 const skillChecksRetired = counter(
   'knights_skill_checks_retired_total',
-  'Mod-confirmed skill checks retired, by reason: pushed out by the pool cap, or failed by too many Knights.',
+  'Mod-confirmed skill checks retired, by reason: pushed out by the pool cap, hard-failed or missed by too many Knights, or overruled by two moderators.',
   { reason: SKILL_CHECK_RETIRE_REASONS }
 );
 const careerResets = counter(
@@ -244,6 +248,10 @@ export const metrics = {
   hiddenCheckGraded: (verdict: string) =>
     safely(() => hiddenChecksGraded.inc({ verdict: bounded(verdict, HIDDEN_VERDICTS) })),
   smite: () => safely(() => smites.inc()),
+  smitesPardoned: (count: number) =>
+    safely(() => {
+      if (count > 0) smitesPardoned.inc(count);
+    }),
   reviewClosed: (outcome: ReviewOutcome) => safely(() => reviewsClosed.inc({ outcome })),
   overrideUnclosed: () => safely(() => overridesUnclosed.inc()),
   skillCheckReadUnreadable: (site: SkillCheckReadSite) =>

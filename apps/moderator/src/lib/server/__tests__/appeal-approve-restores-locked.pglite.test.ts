@@ -16,11 +16,15 @@ import {
   WITHHELD_TABLES_SQL,
 } from '../../../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 
-const { dbHandle, chQuery, chInsert } = vi.hoisted(() => ({
+const { dbHandle, chQuery, chInsert, callModEndpoint } = vi.hoisted(() => ({
   dbHandle: { current: null as unknown },
   chQuery: vi.fn(),
   chInsert: vi.fn(async () => undefined),
+  callModEndpoint: vi.fn(async () => ({ ok: true, body: {} })),
 }));
+
+// The main app's song re-rate, over HTTP with the moderator's session.
+vi.mock('../user-actions.service', () => ({ callModEndpoint }));
 
 vi.mock('../db', () => ({
   get dbRead() {
@@ -209,6 +213,34 @@ const approve = () =>
     resolvedReason: 'misclassified',
     userId: 2,
   });
+
+// A lifted song's level 0 is rated again only by the main app's song rating (PR #11931).
+describe('approving an appeal on a blocked song', () => {
+  it('asks the main app to re-rate the restored song', async () => {
+    await db.query(`UPDATE "Image" SET "type" = 'audio' WHERE "id" = $1`, [IMAGE_ID]);
+    // The block's own review row, which keeps the lift from rescanning it.
+    await db.query(
+      `INSERT INTO "ModActivity" ("entityType", "entityId", "activity") VALUES ('image', $1, 'review')`,
+      [IMAGE_ID]
+    );
+    callModEndpoint.mockClear();
+
+    await approve();
+
+    expect(await imageRow()).toMatchObject({ ingestion: 'Scanned' });
+    expect(callModEndpoint).toHaveBeenCalledExactlyOnceWith(
+      'image/rerate-song',
+      { songId: IMAGE_ID },
+      expect.any(String)
+    );
+  });
+
+  it('asks for no re-rate of an image that is not a song', async () => {
+    callModEndpoint.mockClear();
+    await approve();
+    expect(callModEndpoint).not.toHaveBeenCalled();
+  });
+});
 
 describe('approving an appeal on a rating-locked Blocked image', () => {
   it('resets the Blocked level so the recompute restores the real one', async () => {
