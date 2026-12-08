@@ -246,24 +246,6 @@ export async function chargeEntryFees({
   return { paidImageIds, unpaidImageIds };
 }
 
-/** The images whose entry fee is settled on the ledger (every leg `chargeEntryFees` sends). */
-export async function paidEntryImageIds({
-  challengeId,
-  imageIds,
-  entryFee,
-}: {
-  challengeId: number;
-  imageIds: number[];
-  entryFee: number;
-}): Promise<number[]> {
-  if (entryFee <= 0 || imageIds.length === 0) return imageIds;
-  const housePaid = await filterChargedImageIds(imageIds, (imageId) =>
-    houseFeeExternalId(challengeId, imageId)
-  );
-  if (entryFee - Math.min(entryFee, CHALLENGE_ENTRY_HOUSE_CUT) <= 0) return housePaid;
-  return filterChargedImageIds(housePaid, (imageId) => poolFeeExternalId(challengeId, imageId));
-}
-
 /** Ledger truth for "was this image's leg charged?" — survives crashes and unknown batch results. */
 async function filterChargedImageIds(
   imageIds: number[],

@@ -1815,8 +1815,8 @@ export const saveItemInCollections = async ({
 };
 
 // Charged after the write, so an entry the write left out is never charged. An entry this save's
-// statement inserted that could not be paid for is removed by its row id: a row another save
-// inserted, or one already there, stays, as it did when the charge ran before the write.
+// statement inserted is removed by its row id only when Buzz refused the charge; a row another
+// save inserted, or one already there, stays, as it did when the charge ran before the write.
 async function chargeSavedContestEntries({
   collectionIds,
   insertedItemIds,
@@ -1841,26 +1841,22 @@ async function chargeSavedContestEntries({
       });
       if (result && result.unpaidImageIds.length > 0) unpaidCollectionIds.push(collectionId);
     } catch (e) {
-      // Payment state unknown, and a concurrent save of this image may have paid the same legs: the
-      // ledger decides. An entry whose re-read also fails stays and is logged; the save still fails,
-      // so a retry settles the charge.
-      const settled = await contestEntryFeeSettled({ collectionId, imageId }).catch(
-        (readError: unknown) => {
-          void logToAxiom({
-            type: 'error',
-            name: 'contest-entry-fee-unverified',
-            message: readError instanceof Error ? readError.message : String(readError),
-            collectionId,
-            payload: { collectionItemId: insertedItemIds.get(collectionId) ?? null },
-            userId,
-            imageIds: [imageId],
-          });
-          return null;
-        }
-      );
-      if (settled) continue;
+      // Not a refusal: Buzz may still commit the legs, so the entry stays and the save fails. A
+      // retry settles the charge without charging twice (the legs are idempotent per image).
+      void logToAxiom({
+        type: 'error',
+        name: 'contest-entry-fee-unverified',
+        message: e instanceof Error ? e.message : String(e),
+        payload: {
+          collectionId,
+          imageId,
+          userId,
+          collectionItemId: insertedItemIds.get(collectionId) ?? null,
+          errorClass: e instanceof Error ? e.constructor.name : typeof e,
+        },
+      });
       error ??= e;
-      if (settled === null) keptUnverifiedCollectionIds.push(collectionId);
+      keptUnverifiedCollectionIds.push(collectionId);
       unpaidCollectionIds.push(collectionId);
     }
   }
@@ -3885,28 +3881,6 @@ const chargeContestEntryFeesForCollection = async ({
     count: result.paidImageIds.length,
   });
   return result;
-};
-
-/** Whether this image's entry fee for the collection's fee challenge is settled on the ledger. */
-const contestEntryFeeSettled = async ({
-  collectionId,
-  imageId,
-}: {
-  collectionId: number;
-  imageId: number;
-}) => {
-  const feeChallenge = await challengeGateDb.challenge.findFirst({
-    where: feeChallengeWhere(collectionId),
-    select: { id: true, entryFee: true },
-  });
-  if (!feeChallenge) return true;
-  const { paidEntryImageIds } = await import('~/server/games/daily-challenge/challenge-funding');
-  const paid = await paidEntryImageIds({
-    challengeId: feeChallenge.id,
-    imageIds: [imageId],
-    entryFee: feeChallenge.entryFee,
-  });
-  return paid.includes(imageId);
 };
 
 export const validateContestCollectionEntry = async ({
