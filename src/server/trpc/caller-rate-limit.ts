@@ -1,4 +1,5 @@
 import { isDev, isPreview, isTest } from '~/env/other';
+import { env } from '~/env/server';
 import { FLIPT_FEATURE_FLAGS, getFliptVariantDetailSync } from '~/server/flipt/client';
 import { logToAxiom } from '~/server/logging/client';
 import {
@@ -90,8 +91,11 @@ export const CALLER_RATE_LIMITS: Record<
 export const CALLER_RATE_LIMIT_MESSAGE =
   'Too many requests from this account or API key. Please slow down and retry shortly.';
 
-/** How long the enforcing count may wait on the store before the call is admitted uncounted. */
-const ENFORCE_DEADLINE_MS = 250;
+/**
+ * How long the enforcing count may wait on the store before the call is admitted uncounted:
+ * `TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS`, read per call.
+ */
+const enforceDeadlineMs = () => env.TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS;
 /** The same for a log-only count, which runs off the request path. */
 const LOG_DEADLINE_MS = 1000;
 /** A window's counter outlives its window by this much, so a late call never re-creates it. */
@@ -270,7 +274,7 @@ export async function countCallerCall({
   path,
   mode,
   nowMs = Date.now(),
-  deadlineMs = mode === 'enforce' ? ENFORCE_DEADLINE_MS : LOG_DEADLINE_MS,
+  deadlineMs = mode === 'enforce' ? enforceDeadlineMs() : LOG_DEADLINE_MS,
 }: {
   subject: CallerSubject;
   path: string;

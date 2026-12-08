@@ -181,3 +181,81 @@ describe('an image whose ComfyUI graph is over the size limit (dropOversizedComf
     expect(meta.comfy).toBeDefined();
   });
 });
+
+// An image-saver PNG: A1111 `parameters` (hashes, no <lora:> tags) beside a ComfyUI graph whose
+// LoraLoader nodes hold the strengths. The text path wins, so the weights have to come from the graph.
+describe('LoRA weights on an image carrying both A1111 parameters and a ComfyUI graph', () => {
+  const loraGraph = {
+    ...PROMPT_GRAPH,
+    '10': {
+      class_type: 'LoraLoader',
+      inputs: {
+        lora_name: 'Krea 2\\detail_tweaker.safetensors',
+        strength_model: 0.6,
+        strength_clip: 1,
+        model: ['4', 0],
+        clip: ['4', 1],
+      },
+    },
+    '11': {
+      class_type: 'LoraLoader',
+      inputs: {
+        lora_name: 'styles/ink_wash.safetensors',
+        strength_model: 0.9,
+        strength_clip: 1,
+        model: ['10', 0],
+        clip: ['10', 1],
+      },
+    },
+    '12': {
+      class_type: 'LoraLoaderModelOnly',
+      inputs: { lora_name: 'tagged_lora.safetensors', strength_model: 0.8, model: ['11', 0] },
+    },
+  };
+  const hashes = {
+    model: 'aaaaaaaaaa',
+    'lora:detail_tweaker': 'bbbbbbbbbb',
+    'lora:ink_wash': 'cccccccccc',
+    'lora:tagged_lora': 'dddddddddd',
+    'lora:not_in_graph': 'eeeeeeeeee',
+  };
+  const loraHashes = Object.entries(hashes)
+    .filter(([key]) => key.startsWith('lora:'))
+    .map(([key, hash]) => `${key.slice('lora:'.length)}: ${hash}`)
+    .join(', ');
+  const params = (prompt: string) =>
+    `${prompt}\nNegative prompt: blurry\nSteps: 20, Sampler: Euler, CFG scale: 7, Seed: 1234, Size: 512x768, Model hash: aaaaaaaaaa, Model: dreamshaper_8, Generator: ComfyUI, Lora hashes: "${loraHashes}", Hashes: ${JSON.stringify(
+      hashes
+    )}`;
+
+  const read = (prompt: string) =>
+    getMetadata(
+      png([
+        { key: 'parameters', value: params(prompt), kind: 'tEXt' },
+        { key: 'prompt', value: JSON.stringify(loraGraph), kind: 'tEXt' },
+        { key: 'workflow', value: JSON.stringify(WORKFLOW_GRAPH), kind: 'tEXt' },
+      ])
+    );
+  const weights = (meta: Awaited<ReturnType<typeof getMetadata>>) =>
+    Object.fromEntries((meta.resources ?? []).map((r) => [r.name, r.weight]));
+
+  it("fills each LoRA's weight from the graph's strength_model, matched by file name", async () => {
+    const meta = await read('a lighthouse at dusk');
+    expect(weights(meta)).toMatchObject({
+      detail_tweaker: 0.6,
+      ink_wash: 0.9,
+      tagged_lora: 0.8,
+    });
+  });
+
+  it('leaves a LoRA the graph does not load, and the checkpoint, without a weight', async () => {
+    const w = weights(await read('a lighthouse at dusk'));
+    expect(w).toHaveProperty('not_in_graph', undefined);
+    expect(w).toHaveProperty('dreamshaper_8', undefined);
+  });
+
+  it('keeps a weight the prompt already gave in a <lora:> tag', async () => {
+    const meta = await read('a lighthouse at dusk <lora:tagged_lora:0.3>');
+    expect(weights(meta)).toMatchObject({ detail_tweaker: 0.6, tagged_lora: 0.3 });
+  });
+});

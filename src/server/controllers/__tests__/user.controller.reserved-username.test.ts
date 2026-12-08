@@ -75,6 +75,19 @@ describe('self-service usernames and the reserved moderation username', () => {
   });
 });
 
+describe('self-service usernames and the reserved system names', () => {
+  // The static blocklist is mocked empty above, so only the reserved-name check can refuse these.
+  it.each(['CivitaiRadio', 'civitairadio', 'CIVITAIRADIO'])(
+    'refuses %j everywhere a user picks a name',
+    async (username) => {
+      expect(await available(username)).toBe(false);
+      await expect(rename(username)).rejects.toThrow('Invalid username');
+      await expect(onboard(username)).rejects.toThrow('Invalid username');
+      expect(dbMock.dbWrite.user.update).not.toHaveBeenCalled();
+    }
+  );
+});
+
 describe('onboarding a username -> owned content documents', () => {
   it('a changed username re-queues the owned content once', async () => {
     dbMock.dbWrite.user.findUnique.mockResolvedValueOnce({
