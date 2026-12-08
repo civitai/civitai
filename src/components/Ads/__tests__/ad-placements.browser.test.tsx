@@ -1,15 +1,19 @@
 import type { ReactNode } from 'react';
-import { useRef } from 'react';
+import { act, useRef } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AdhesiveAd } from '~/components/Ads/AdhesiveAd';
 import { AdBanner, AdFeed, AdPostBanner, AdSideTallComOnly } from '~/components/Ads/AdPlacements';
 import { AdsContext } from '~/components/Ads/AdsProvider';
 import { ContainerProvider } from '~/components/ContainerProvider/ContainerProvider';
+import { dialogStore } from '~/components/Dialog/dialogStore';
 import { ScrollAreaContext } from '~/components/ScrollArea/ScrollAreaContext';
 import { cleanup } from 'vitest-browser-react';
 import { renderWithProviders } from '../../../../test/component-setup';
 
-afterEach(() => cleanup());
+afterEach(() => {
+  dialogStore.closeAll();
+  cleanup();
+});
 
 async function renderOn(domain: 'com' | 'red', ui: ReactNode, containerWidth?: number) {
   return await renderWithProviders(
@@ -99,6 +103,15 @@ describe('ad placements by domain', () => {
   it('renders the .com-only placement nowhere on .red', async () => {
     const { container } = await renderOn('red', <AdSideTallComOnly />);
     expect(container.querySelector('.civ-p, .box-content')).toBeNull();
+  });
+
+  it('takes the page box out of the DOM while a dialog is open, and puts it back after', async () => {
+    const { container } = await renderOn('com', <AdFeed />);
+    expect(container.querySelector('.civ-p-feed')).not.toBeNull();
+    act(() => dialogStore.trigger({ id: 'cover', component: () => null }));
+    expect(container.querySelector('.civ-p')).toBeNull();
+    act(() => dialogStore.closeById('cover'));
+    expect(container.querySelector('.civ-p-feed')).not.toBeNull();
   });
 
   it('keeps the footer on .red', async () => {
