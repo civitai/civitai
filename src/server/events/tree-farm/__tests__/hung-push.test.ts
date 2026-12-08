@@ -4,6 +4,7 @@ import {
   createHungPusher,
   HUNG_WINDOW_MS,
   MAX_HANGS_PER_PUSH,
+  MAX_PUSHES_PER_WINDOW,
 } from '~/server/events/tree-farm/hung-push';
 import type { TreeFarmHungPush } from '~/shared/utils/tree-farm-live';
 
@@ -47,28 +48,53 @@ describe('createHungPusher', () => {
     expect(p.send.mock.calls).toEqual([[hang(1)]]);
   });
 
-  it('carries the hangs over the per-push cap into the next window', async () => {
+  it('sends up to the per-window cap at once and carries the rest into the next window', async () => {
     const p = pusher();
-    for (let id = 0; id < MAX_HANGS_PER_PUSH + 1; id++) p.add(hang(id));
+    const perWindow = MAX_HANGS_PER_PUSH * MAX_PUSHES_PER_WINDOW;
+    for (let id = 0; id <= perWindow; id++) p.add(hang(id));
     await vi.advanceTimersByTimeAsync(HUNG_WINDOW_MS);
-    expect(p.send).toHaveBeenCalledTimes(1);
+    expect(p.send).toHaveBeenCalledTimes(MAX_PUSHES_PER_WINDOW);
     expect(p.pending()).toBe(1);
     await vi.advanceTimersByTimeAsync(HUNG_WINDOW_MS);
-    expect(p.send.mock.calls[1]).toEqual([hang(MAX_HANGS_PER_PUSH)]);
+    expect(p.send.mock.calls[MAX_PUSHES_PER_WINDOW]).toEqual([hang(perWindow)]);
   });
 
-  it('opens after two failed sends in a row, drops what it holds, and takes hangs again after the cool-off', async () => {
-    const p = pusher(vi.fn(async () => Promise.reject(new Error('signals down'))));
+  it('sends a hang that arrives while a send is in flight once that send ends', async () => {
+    let finish = () => undefined as unknown;
+    const p = pusher(vi.fn(() => new Promise((resolve) => (finish = resolve))));
     p.add(hang(1));
     await vi.advanceTimersByTimeAsync(HUNG_WINDOW_MS);
-    expect(p.isOpen()).toBe(false);
     p.add(hang(2));
+    await vi.advanceTimersByTimeAsync(HUNG_WINDOW_MS * 3);
+    expect(p.send).toHaveBeenCalledTimes(1);
+    finish();
+    await vi.advanceTimersByTimeAsync(HUNG_WINDOW_MS);
+    expect(p.send.mock.calls).toEqual([[hang(1)], [hang(2)]]);
+  });
+
+  it('opens after two failed sends in a row and drops the hangs it still holds', async () => {
+    const p = pusher(vi.fn(async () => Promise.reject(new Error('signals down'))));
+    const held = 10;
+    for (let id = 0; id < MAX_HANGS_PER_PUSH * MAX_PUSHES_PER_WINDOW + held; id++) p.add(hang(id));
     await vi.advanceTimersByTimeAsync(HUNG_WINDOW_MS);
     expect(p.isOpen()).toBe(true);
-    expect(p.add(hang(3))).toBe(false);
     expect(p.pending()).toBe(0);
+    expect(p.add(hang(1))).toBe(false);
     await vi.advanceTimersByTimeAsync(BREAKER_COOL_OFF_MS);
-    expect(p.send).toHaveBeenCalledTimes(2);
-    expect(p.add(hang(4))).toBe(true);
+    expect(p.send).toHaveBeenCalledTimes(MAX_PUSHES_PER_WINDOW);
+    expect(p.add(hang(2))).toBe(true);
+  });
+
+  it('opens after four failures inside one cool-off, though none came in a row', async () => {
+    let n = 0;
+    const p = pusher(
+      vi.fn(async () => (n++ % 2 ? undefined : Promise.reject(new Error('signals flaky'))))
+    );
+    for (let window = 0; window < 7; window++) {
+      expect(p.isOpen()).toBe(false);
+      p.add(hang(window));
+      await vi.advanceTimersByTimeAsync(HUNG_WINDOW_MS);
+    }
+    expect(p.isOpen()).toBe(true);
   });
 });

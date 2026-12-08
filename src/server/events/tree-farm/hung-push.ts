@@ -4,8 +4,10 @@ import type { TreeFarmHungBatchPush, TreeFarmHungPush } from '~/shared/utils/tre
 // Hangs inside one window go out as one push: every hang is on the same line topic, so this turns
 // one signals POST per hang into one per window per server.
 export const HUNG_WINDOW_MS = 1_000;
-// Most hangs one push carries; the rest wait for the next window.
+// Most hangs one push carries, and most pushes one window sends at once; the rest wait for the
+// next window, which starts when this one's sends finish.
 export const MAX_HANGS_PER_PUSH = 50;
+export const MAX_PUSHES_PER_WINDOW = 4;
 // Most hangs one server holds. Past it a hang is not pushed; viewers see it on their next read.
 export const MAX_QUEUED_HANGS = 2_000;
 // A load-shed for this pusher only, as in events/points/push.ts: it stops pushing on this server
@@ -68,10 +70,7 @@ export function createHungPusher(deps: HungPushDeps) {
     log('warning', { message: 'signals sends failed, hang pushes paused' });
   }
 
-  async function flushOnce() {
-    timer = undefined;
-    const hangs = queue.splice(0, MAX_HANGS_PER_PUSH);
-    if (!hangs.length) return;
+  async function sendOne(hangs: TreeFarmHungPush[]) {
     const data: TreeFarmHungPush | TreeFarmHungBatchPush =
       hangs.length === 1 ? hangs[0] : { event: hangs[0].event, hangs };
     try {
@@ -80,8 +79,18 @@ export function createHungPusher(deps: HungPushDeps) {
       capLogged = false;
     } catch (error) {
       log('warning', { message: (error as Error).message, dropped: hangs.length });
-      recordFailure();
+      // A send still in flight when the breaker opened must not open it again.
+      if (!isOpen()) recordFailure();
     }
+  }
+
+  async function flushOnce() {
+    if (timer) clearTimeout(timer);
+    timer = undefined;
+    const pushes: TreeFarmHungPush[][] = [];
+    while (queue.length && pushes.length < MAX_PUSHES_PER_WINDOW)
+      pushes.push(queue.splice(0, MAX_HANGS_PER_PUSH));
+    await Promise.all(pushes.map(sendOne));
   }
 
   function flush() {
