@@ -47,10 +47,11 @@ const OWNER = 7;
 const MODEL = 10;
 const V = 100;
 const FILE = 1000;
-// The real access rule decides who holds the grant: both users reach Model Lookup, and only GRANTED
-// holds a role granted the CSAM review page. Changing how that page maps to the grant turns these red.
-const MOD = { id: 2, roles: ['test-lookup'] };
-const GRANTED = { id: 3, roles: ['test-lookup', 'test-review'] };
+// The real access rule decides who holds the grant: both users reach Model Lookup and a sibling image
+// queue, and only GRANTED holds a role granted the CSAM review page. Pointing the check at another page,
+// or widening it to the section, turns these red.
+const MOD = { id: 2, roles: ['test-lookup', 'test-queue'] };
+const GRANTED = { id: 3, roles: ['test-lookup', 'test-queue', 'test-review'] };
 
 let pg: PGlite;
 
@@ -58,6 +59,7 @@ beforeAll(async () => {
   expect(HELD_MEDIA_PAGE).toBe('/images/csam');
   applyGrants({
     '/retool/model-lookup': ['test-lookup'],
+    '/images/re-removals': ['test-queue'],
     [HELD_MEDIA_PAGE]: ['test-review'],
   });
   pg = await freshPglite();
