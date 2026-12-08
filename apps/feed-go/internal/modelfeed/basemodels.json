@@ -35,8 +35,7 @@
       "Checkpoint",
       "DoRA",
       "LORA",
-      "LoCon",
-      "VAE"
+      "LoCon"
     ],
     "Boogu": [
       "Checkpoint",
@@ -213,15 +212,13 @@
       "Checkpoint",
       "DoRA",
       "LORA",
-      "LoCon",
-      "VAE"
+      "LoCon"
     ],
     "Krea 2 Turbo": [
       "Checkpoint",
       "DoRA",
       "LORA",
-      "LoCon",
-      "VAE"
+      "LoCon"
     ],
     "Krea 3": [
       "Checkpoint"
@@ -230,8 +227,7 @@
       "Checkpoint",
       "DoRA",
       "LORA",
-      "LoCon",
-      "VAE"
+      "LoCon"
     ],
     "Krea3": [
       "Checkpoint"
