@@ -7,6 +7,7 @@ import {
   storesTensorSummary,
   type ModelTensorInfo,
 } from '~/utils/model-tensor-metadata';
+import networks from './fixtures/upscaler-tensors.json';
 
 const tensor = (name: string, dtype: string, sizeBytes: number): ModelTensorInfo => ({
   name,
@@ -59,17 +60,20 @@ describe('getWeightPrecision', () => {
 });
 
 describe('analyzeModelTensors', () => {
-  it('names the upscaler network a file holds, and leaves other files without one', () => {
-    const esrgan = ['model.0.weight', 'model.1.sub.0.RDB1.conv1.0.weight', 'model.3.weight'];
-    expect(
-      analyzeModelTensors(
-        'SafeTensor',
-        esrgan.map((name) => tensor(name, 'F32', 64))
-      ).upscalerArchitecture
-    ).toBe('ESRGAN');
-    expect(
-      analyzeModelTensors('SafeTensor', [tensor('model.diffusion_model.w', 'BF16', 64)])
-    ).not.toHaveProperty('upscalerArchitecture');
+  it('describes the upscaler network a file holds, and leaves other files without one', () => {
+    const esrgan = Object.entries(networks['ESRGAN x4'].tensors).map(
+      ([name, shape]): ModelTensorInfo => ({ name, shape, dtype: 'F32', sizeBytes: 4 })
+    );
+    expect(analyzeModelTensors('SafeTensor', esrgan)).toMatchObject({
+      upscalerArchitecture: 'ESRGAN',
+      upscalerScale: 4,
+    });
+
+    const checkpoint = analyzeModelTensors('SafeTensor', [
+      tensor('model.diffusion_model.w', 'BF16', 64),
+    ]);
+    expect(checkpoint).not.toHaveProperty('upscalerArchitecture');
+    expect(checkpoint).not.toHaveProperty('upscalerScale');
   });
 });
 
