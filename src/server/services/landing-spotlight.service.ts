@@ -14,11 +14,14 @@ import { SPOTLIGHT_LIMIT } from '~/server/schema/landing-spotlight.schema';
 import { isCoverCore } from '~/server/common/image-visibility';
 import { getVisibleSongIds } from '~/server/services/image-visibility.service';
 import { assertCoverImagesValid } from '~/server/services/model-cover.service';
+import { withheldImageIds } from '~/server/services/moderator-withheld.service';
+import { getSongCovers } from '~/server/services/post.service';
 import { bustFetchThroughCache, fetchThroughCache } from '~/server/utils/cache-helpers';
 import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
 import type { SessionCaller } from '~/server/utils/moderator-endpoint';
 import { CommittedRetryableError, isSessionCaller } from '~/server/utils/moderator-endpoint';
 import { isPublicCoverImage, publicCoverImageSelect } from '~/server/utils/public-cover-image';
+import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import {
   getIsSafeBrowsingLevel,
   isPublicOnlyBrowsingLevel,
@@ -198,11 +201,7 @@ function songSkipReason(song: SpotlightSong | null): string | null {
   return null;
 }
 
-/**
- * Why a row would not show in the hero right now, or null when it would. For a Models row it is
- * stricter than the write checks (it also covers poi/minor/ToS on the model and a scheduled cover
- * post), so a row that passed on write can still be skipped here.
- */
+/** Why a row would not show in the hero right now, or null. Stricter than the write checks, so a row that passed on write can still be skipped. */
 export function spotlightSkipReason(row: SpotlightRow, now = new Date()): string | null {
   const { model, modelVersion, article, coverImage } = row;
   if (row.entityType !== SURFACE_ENTITY[row.surface])
@@ -312,11 +311,13 @@ export function getLandingSpotlight(
  * the songs through the image feed, which applies the viewer's own visibility and hidden preferences.
  */
 export async function getSpotlightSongs(
-  { features, domain }: { features: { music?: boolean }; domain?: ColorDomain },
+  ctx: { features: { music?: boolean }; req: { headers: { host?: string } } },
   db: Db = dbRead
 ): Promise<SongSpotlightItem[]> {
-  if (!features.music) return [];
-  return readSpotlight('Music', domain, async () => (await liveRows('Music', db)).map(toSongItem));
+  if (!ctx.features.music) return [];
+  return readSpotlight('Music', getRequestBoardDomainColor(ctx.req), async () =>
+    (await liveRows('Music', db)).map(toSongItem)
+  );
 }
 
 /** Busts every domain's entry for `surface`; a write calls it after it commits. */
@@ -420,20 +421,23 @@ async function assertSpotlightContent(
 type WriteDeps = { db?: Db };
 
 type Thumbnail = { id: number; url: string; type: MediaType };
+const thumbnailSelect = { id: true, url: true, type: true } as const;
 
-/** The songs' own covers (Track.coverImageId), keyed by song id, in one read. */
+/** The songs' own covers, keyed by song id. */
 async function songCovers(db: Db, songIds: number[]): Promise<Map<number, Thumbnail>> {
   if (!songIds.length) return new Map();
-  const tracks = await db.track.findMany({
-    where: { imageId: { in: songIds }, coverImageId: { not: null } },
-    select: { imageId: true, coverImage: { select: { id: true, url: true, type: true } } },
+  const songs = await db.image.findMany({
+    where: { id: { in: songIds } },
+    select: { id: true, type: true, track: { select: { coverImageId: true } } },
   });
-  return new Map(
-    tracks.flatMap((track) => (track.coverImage ? [[track.imageId, track.coverImage]] : []))
-  );
+  return getSongCovers(songs, db, thumbnailSelect);
 }
 
-export async function listSpotlights({ surface }: { surface: Surface }, db: Db = dbRead) {
+/** The editor's rows; `csamReview` is the caller's CSAM grant, without which a withheld cover is null. */
+export async function listSpotlights(
+  { surface, csamReview }: { surface: Surface; csamReview: boolean },
+  db: Db = dbRead
+) {
   const stored = await db.landingSpotlight.findMany({
     where: { surface },
     orderBy: [{ position: 'asc' }, { id: 'asc' }],
@@ -443,26 +447,34 @@ export async function listSpotlights({ surface }: { surface: Surface }, db: Db =
     withEntities(db, stored),
     songCovers(db, idsOf(stored, EntityType.Image)),
   ]);
+  const thumbnails = new Map(rows.map((row) => [row.id, thumbnailOf(row, covers)]));
+  const withheld = await withheldImageIds(
+    [...thumbnails.values()].flatMap((thumbnail) => (thumbnail ? [thumbnail.id] : [])),
+    { csamReview }
+  );
   const heroPosition = new Map(heroRows(rows).map((row, index) => [row.id, index + 1]));
-  return rows.map((row) => ({
-    id: row.id,
-    position: row.position,
-    enabled: row.enabled,
-    title: row.title,
-    hook: row.hook,
-    isLaunch: row.isLaunch,
-    entityType: row.entityType,
-    entityId: row.entityId,
-    modelVersionId: row.modelVersion?.id ?? null,
-    articleId: row.article?.id ?? null,
-    coverImageId: row.coverImage?.id ?? null,
-    createdById: row.createdById,
-    updatedAt: row.updatedAt,
-    skipReason: spotlightSkipReason(row),
-    /** 1-based place in the hero, or null when the row is not on it. */
-    heroPosition: heroPosition.get(row.id) ?? null,
-    thumbnail: thumbnailOf(row, covers),
-  }));
+  return rows.map((row) => {
+    const thumbnail = thumbnails.get(row.id) ?? null;
+    return {
+      id: row.id,
+      position: row.position,
+      enabled: row.enabled,
+      title: row.title,
+      hook: row.hook,
+      isLaunch: row.isLaunch,
+      entityType: row.entityType,
+      entityId: row.entityId,
+      modelVersionId: row.modelVersion?.id ?? null,
+      articleId: row.article?.id ?? null,
+      coverImageId: row.coverImage?.id ?? null,
+      createdById: row.createdById,
+      updatedAt: row.updatedAt,
+      skipReason: spotlightSkipReason(row),
+      /** 1-based place in the hero, or null when the row is not on it. */
+      heroPosition: heroPosition.get(row.id) ?? null,
+      thumbnail: thumbnail && !withheld.has(thumbnail.id) ? thumbnail : null,
+    };
+  });
 }
 
 function thumbnailOf(row: SpotlightRow, songCovers: Map<number, Thumbnail>): Thumbnail | null {

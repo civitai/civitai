@@ -315,6 +315,7 @@ describe('Featured (MusicSpotlight)', () => {
     server.catalog = catalog.filter((s) => s.id !== 9);
     await renderHero();
 
+    await expect.element(page.getByRole('region', { name: 'Featured' })).toBeInTheDocument();
     await expect.element(page.getByRole('heading', { name: 'Pick 1' })).toBeVisible();
     await expect.element(page.getByText('Hook 1')).toBeVisible();
     expect(playLabels()).toEqual(['Play Pick 1', 'Play Pick 3', 'Play Pick 4']);

@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import '~/__tests__/mocks/logging.mock';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import { constants } from '~/server/common/constants';
@@ -32,6 +33,12 @@ import { isSessionCaller } from '~/server/utils/moderator-endpoint';
  */
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
+
+// The withheld-cover check reads through the app's Kysely client; answer it from the harness.
+vi.mock('~/server/db/kyselyDb', () => {
+  const db = pgliteKysely(() => harness.pg);
+  return { kyselyRead: db, kyselyWrite: db };
+});
 
 const MIGRATION = fs.readFileSync(
   path.resolve(
@@ -214,9 +221,11 @@ async function seedSongRow(songId: number, { enabled = true, position = 0 } = {}
   return row.id;
 }
 
-const MUSIC_ON = { music: true };
-const songsShown = async (domain?: 'green' | 'blue') =>
-  (await getSpotlightSongs({ features: MUSIC_ON, domain }, db)).map((item) => item.songId);
+/** The tRPC context a procedure hands the service unchanged. */
+const MUSIC_ON = { features: { music: true }, req: { headers: {} } };
+const songsShown = async () => (await getSpotlightSongs(MUSIC_ON, db)).map((item) => item.songId);
+/** The editor list as a moderator without the CSAM grant sees it. */
+const listed = (surface: 'Models' | 'Music') => listSpotlights({ surface, csamReview: false }, db);
 
 const titlesShown = async (domain?: 'green') =>
   (await getLandingSpotlight({ domain }, db)).map((item) => item.title);
@@ -266,15 +275,14 @@ describe('the hero read', () => {
   });
 
   it('shows at most 7 of 8 live rows, in position order', async () => {
+    const byPosition: number[] = [];
     for (let position = 7; position >= 0; position--)
-      await seedRow(await seedModel(), { position });
+      byPosition[position] = await seedRow(await seedModel(), { position });
 
-    const items = await getLandingSpotlight({}, db);
+    const ids = (await getLandingSpotlight({}, db)).map((item) => item.id);
 
-    expect(items).toHaveLength(7);
-    expect(items.map((item) => item.title)).toEqual(
-      [...items].sort((a, b) => b.model.id - a.model.id).map((item) => item.title)
-    );
+    expect(ids).toEqual(byPosition.slice(0, 7));
+    expect(ids).not.toContain(byPosition[7]);
   });
 
   it('caches an empty hero when the table cannot be read, so the next request does not retry it', async () => {
@@ -302,7 +310,7 @@ describe('the editor list', () => {
     for (let position = 3; position <= 9; position++)
       rest.push(await seedRow(await seedModel(), { position }));
 
-    const rows = await listSpotlights({ surface: 'Models' }, db);
+    const rows = await listed('Models');
     const heroPosition = Object.fromEntries(rows.map((row) => [row.id, row.heroPosition]));
 
     expect(heroPosition[first]).toBe(1);
@@ -330,10 +338,7 @@ describe('the editor list', () => {
     const coveredRow = await seedSongRow(withCover, { position: 0 });
     const bareRow = await seedSongRow(withoutCover, { position: 1 });
 
-    const [models, music] = await Promise.all([
-      listSpotlights({ surface: 'Models' }, db),
-      listSpotlights({ surface: 'Music' }, db),
-    ]);
+    const [models, music] = await Promise.all([listed('Models'), listed('Music')]);
     const thumb = (rows: typeof models, id: number) => rows.find((r) => r.id === id)?.thumbnail;
 
     expect(thumb(models, modelRow)).toEqual({
@@ -343,6 +348,40 @@ describe('the editor list', () => {
     });
     expect(thumb(music, coveredRow)).toEqual({ id: 950, url: 'song-cover', type: 'image' });
     expect(thumb(music, bareRow)).toBeNull();
+  });
+
+  it('withholds a cover on CSAM review from a moderator without the grant, and shows it with the grant', async () => {
+    const model = await seedModel();
+    const modelRow = await seedRow(model, { position: 0 });
+    const held = await seedModel({ needsReview: 'csam' });
+    const heldRow = await seedRow(held, { position: 1 });
+    const song = await seedSong();
+    const heldSong = await seedSong();
+    await sql(`
+      INSERT INTO "Image" (id, url, "userId") VALUES (960, 'song-cover-ok', ${OTHER_USER});
+      INSERT INTO "Image" (id, url, "userId", "needsReview") VALUES (961, 'song-cover-held', ${OTHER_USER}, 'csam');
+      INSERT INTO "Track" ("imageId", "coverImageId") VALUES (${song}, 960), (${heldSong}, 961);
+    `);
+    const songRow = await seedSongRow(song, { position: 0 });
+    const heldSongRow = await seedSongRow(heldSong, { position: 1 });
+    const thumbs = async (surface: 'Models' | 'Music', csamReview: boolean) =>
+      Object.fromEntries(
+        (await listSpotlights({ surface, csamReview }, db)).map((row) => [
+          row.id,
+          row.thumbnail?.id ?? null,
+        ])
+      );
+
+    expect(await thumbs('Models', false)).toEqual({
+      [modelRow]: model.coverImageId,
+      [heldRow]: null,
+    });
+    expect(await thumbs('Music', false)).toEqual({ [songRow]: 960, [heldSongRow]: null });
+    expect(await thumbs('Models', true)).toEqual({
+      [modelRow]: model.coverImageId,
+      [heldRow]: held.coverImageId,
+    });
+    expect(await thumbs('Music', true)).toEqual({ [songRow]: 960, [heldSongRow]: 961 });
   });
 });
 
@@ -425,7 +464,7 @@ describe('writes by any moderator credential', () => {
 
     expect(await titlesShown()).toEqual([`Row ${live.entityId}`]);
     const reasons = Object.fromEntries(
-      (await listSpotlights({ surface: 'Models' }, db)).map((row) => [row.id, row.skipReason])
+      (await listed('Models')).map((row) => [row.id, row.skipReason])
     );
     expect(reasons[goneRow]).toBe('model not found');
     expect(reasons[imageRow]).toBe('Image is not supported yet');
@@ -608,8 +647,8 @@ describe('the Music surface', () => {
     // A Models row never shows on Music.
     await seedRow(await seedModel(), { position: 4 });
 
-    expect(await songsShown('green')).toEqual([first, hidden, third]);
-    const [item] = await getSpotlightSongs({ features: MUSIC_ON, domain: 'green' }, db);
+    expect(await songsShown()).toEqual([first, hidden, third]);
+    const [item] = await getSpotlightSongs(MUSIC_ON, db);
     expect(item).toEqual({
       id: expect.any(Number),
       title: `Song ${first}`,
@@ -618,10 +657,12 @@ describe('the Music surface', () => {
     });
 
     await sql(`UPDATE "Post" SET "publishedAt" = NULL WHERE id = ${hidden}`);
+    // The cached entry expires, as the TTL would.
+    installFakeCacheRedis();
 
-    expect(await songsShown('blue')).toEqual([first, third]);
+    expect(await songsShown()).toEqual([first, third]);
     const reasons = Object.fromEntries(
-      (await listSpotlights({ surface: 'Music' }, db)).map((row) => [row.id, row.skipReason])
+      (await listed('Music')).map((row) => [row.id, row.skipReason])
     );
     expect(reasons[hiddenRow]).toBe('song not visible to signed-out viewers');
     expect(await titlesShown()).toHaveLength(1);
@@ -632,11 +673,32 @@ describe('the Music surface', () => {
     const tracked = { landingSpotlight: { findMany } } as never;
 
     expect(
-      await getSpotlightSongs({ features: { music: false }, domain: 'green' }, tracked)
+      await getSpotlightSongs({ features: { music: false }, req: { headers: {} } }, tracked)
     ).toEqual([]);
     expect(findMany).not.toHaveBeenCalled();
 
-    await getSpotlightSongs({ features: MUSIC_ON, domain: 'green' }, tracked);
+    await getSpotlightSongs(MUSIC_ON, tracked);
     expect(findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the Music hero in its own cache entry, and a Music write reaches its readers', async () => {
+    const song = await seedSong();
+    const songRow = await seedSongRow(song, { position: 0 });
+    const model = await seedModel();
+    await seedRow(model, { position: 0 });
+
+    // Both surfaces at the same domain: neither reads the other's entry.
+    expect(await titlesShown()).toEqual([`Row ${model.entityId}`]);
+    expect(await songsShown()).toEqual([song]);
+
+    // A row added past the write path is not seen: the read is cached.
+    const later = await seedSong();
+    await seedSongRow(later, { position: 1 });
+    expect(await songsShown()).toEqual([song]);
+
+    await disableSpotlight({ id: songRow }, { db });
+
+    // A bust leaves the old entry to a reader that loses the refill race; wait for the refill.
+    await vi.waitFor(async () => expect(await songsShown()).toEqual([later]));
   });
 });

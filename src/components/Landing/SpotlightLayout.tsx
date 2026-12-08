@@ -16,8 +16,8 @@ const gridColumns = (count: number) =>
 /**
  * A landing page's Featured hero. At `md` and up: the first item as a big tile beside the rest, two
  * per column (a 3x2 grid at 7), with only as many columns as they fill; with an odd count the first
- * small tile is as tall as the hero. Below `md` (phones and tablets, where the grid's tiles get too small for their type):
- * one hero tile plus a thumbnail strip of every item, auto-advancing until touched.
+ * small tile is as tall as the hero. Below `md`: one hero tile plus a thumbnail strip of every
+ * item, auto-advancing until touched.
  *
  * Each render prop returns an element (not hook calls): `hero` for the big tile, `tile` for a grid
  * tile, `thumb` for a strip thumbnail's content, `preload` for the next hero's cover.
@@ -64,7 +64,7 @@ export function SpotlightLayout<T extends SpotlightLayoutItem>({
         className={clsx(
           'grid gap-5 max-md:grid-cols-1',
           gridColumns(items.length),
-          // A lone item stays hero-sized, as a lone Rising song does, rather than a page-wide square.
+          // A lone item would otherwise stretch to a page-wide square.
           items.length === 1 && 'md:max-w-[440px]'
         )}
       >
@@ -81,8 +81,6 @@ export function SpotlightLayout<T extends SpotlightLayoutItem>({
           items.slice(1).map((item, index, rest) => (
             <div
               key={item.id}
-              // With an odd tile count one column has a single tile: the first, so the row-by-row fill
-              // still closes both rows.
               className={clsx(
                 rest.length % 2 === 1 && index === 0 && 'row-span-2 [&>*]:aspect-auto [&>*]:h-full'
               )}

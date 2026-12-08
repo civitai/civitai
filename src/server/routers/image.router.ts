@@ -46,7 +46,6 @@ import { rerateSong } from '~/server/services/image-scan-pipeline';
 import { getSongGenreTagIds } from '~/server/services/song-genre.service';
 import { getRisingSongIds } from '~/server/services/song-rising.service';
 import { getSpotlightSongs } from '~/server/services/landing-spotlight.service';
-import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import { searchSongs } from '~/server/services/song-search.service';
 import { searchSongsSchema } from '~/server/schema/song-search.schema';
 import { getSongLyrics } from '~/server/services/track-lyrics.service';
@@ -377,13 +376,11 @@ export const imageRouter = router({
         ownerView: credentialViews(ctx).asOwner,
       })
     ),
-  // Per viewer (the music flag), so no edgeCacheIt; the list itself is cached per domain.
+  // Per viewer (the music flag), so no edgeCacheIt.
   getSpotlightSongs: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .use(rateLimit(usageLimits('music.reads')))
-    .query(({ ctx }) =>
-      getSpotlightSongs({ features: ctx.features, domain: getRequestBoardDomainColor(ctx.req) })
-    ),
+    .query(({ ctx }) => getSpotlightSongs(ctx)),
   // Per viewer (the music flag, and the owner's own songs without it), so no edgeCacheIt.
   searchSongs: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })

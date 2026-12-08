@@ -1,4 +1,5 @@
 import { listSpotlightSchema } from '~/server/schema/landing-spotlight.schema';
+import { getFeatureFlags } from '~/server/services/feature-flags.service';
 import { listSpotlights } from '~/server/services/landing-spotlight.service';
 import { defineModeratorEndpoint } from '~/server/utils/moderator-endpoint';
 
@@ -9,10 +10,14 @@ export default defineModeratorEndpoint('landingSpotlight.list', {
     '{ items: { id, position, enabled, title, hook, isLaunch, entityType, entityId, modelVersionId, articleId, coverImageId, createdById, updatedAt, skipReason, heroPosition, thumbnail }[] }',
   notes: [
     '`skipReason` says why an enabled row would not show right now (null when it would); the hero shows the first 7 enabled rows that pass. A Music row has no model fields (they are null).',
-    "`heroPosition` is the row's place on the hero right now (1-7), null when it is not shown; `thumbnail` is the row's cover (the song's own cover on a Music row), null when there is none.",
+    "`heroPosition` is the row's place on the hero right now (1-7), null when it is not shown; `thumbnail` is the row's cover (the song's own cover on a Music row), null when there is none or it is withheld from a moderator without the CSAM grant.",
   ],
   input: listSpotlightSchema,
-  async handler(input) {
-    return { items: await listSpotlights(input) };
+  async handler(input, ctx) {
+    const items = await listSpotlights({
+      ...input,
+      csamReview: !!getFeatureFlags({ user: ctx.actor, req: ctx.req }).csamReports,
+    });
+    return { items };
   },
 });

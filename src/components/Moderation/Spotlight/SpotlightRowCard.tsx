@@ -18,7 +18,7 @@ type Props = {
   row: SpotlightRow;
   isFirst: boolean;
   isLast: boolean;
-  /** Any write in flight on the page: one at a time, so a reorder never races an edit. */
+  /** A write is in flight on the page. */
   busy: boolean;
   /** This row's write in flight, shown as loading on its control. */
   pending: SpotlightRowAction | null;

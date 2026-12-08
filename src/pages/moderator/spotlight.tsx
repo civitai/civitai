@@ -4,15 +4,7 @@ import { Meta } from '~/components/Meta/Meta';
 import { SpotlightEditor } from '~/components/Moderation/Spotlight/SpotlightEditor';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 
-export const getServerSideProps = createServerSideProps({
-  requireModerator: true,
-  useSession: true,
-  resolver: async ({ session }) => {
-    if (!session || !session.user?.isModerator)
-      return { redirect: { destination: '/', permanent: false } };
-    return { props: {} };
-  },
-});
+export const getServerSideProps = createServerSideProps({ requireModerator: true });
 
 function SpotlightPage() {
   return (
