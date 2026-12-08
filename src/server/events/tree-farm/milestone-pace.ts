@@ -17,16 +17,31 @@ export const PACE_ROUNDING_STEPS = [
   { below: Infinity, step: 100 },
 ] as const;
 
+export type PaceKnobs = {
+  windowHours: number;
+  capGapMultiplier: number;
+  floorMargin: number;
+  /** Ascending by `below`; a value past the last `below` uses the last step. */
+  roundingSteps: readonly { below: number; step: number }[];
+};
+
+export const DEFAULT_PACE_KNOBS: PaceKnobs = {
+  windowHours: PACE_WINDOW_HOURS,
+  capGapMultiplier: PACE_CAP_GAP_MULTIPLIER,
+  floorMargin: PACE_FLOOR_MARGIN,
+  roundingSteps: PACE_ROUNDING_STEPS,
+};
+
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
-const stepFor = (value: number) =>
-  PACE_ROUNDING_STEPS.find((s) => value < s.below)?.step ?? PACE_ROUNDING_STEPS.at(-1)!.step;
+const stepFor = (steps: PaceKnobs['roundingSteps'], value: number) =>
+  steps.find((s) => value < s.below)?.step ?? steps.at(-1)!.step;
 
 export type NextMilestoneTargetInput = {
   shipped: number;
-  /** Trees shipped in the pace window: since max(start, now - PACE_WINDOW_HOURS). */
-  shippedLast48h: number;
+  /** Trees shipped in the pace window: since max(start, now - windowHours). */
+  shippedInWindow: number;
   hoursSinceStart: number;
   now: Date;
   /** Rungs not yet opened, the one being set included. */
@@ -40,23 +55,27 @@ export type NextMilestoneTargetInput = {
  * The next rung's target: the shipped count plus the current pace over this rung's share of the days
  * left. Null once the event has ended or no rung is left. Returns the working for the log.
  */
-export function computeNextMilestoneTarget(input: NextMilestoneTargetInput) {
-  const { shipped, shippedLast48h, hoursSinceStart, now, rungsRemaining } = input;
+export function computeNextMilestoneTarget(
+  input: NextMilestoneTargetInput,
+  knobs: PaceKnobs = DEFAULT_PACE_KNOBS
+) {
+  const { shipped, shippedInWindow, hoursSinceStart, now, rungsRemaining } = input;
   const { prevTarget, prevPrevTarget } = input;
   const daysLeft = (TREE_FARM_2026_ENDS_AT.getTime() - now.getTime()) / DAY_MS;
   if (daysLeft <= 0 || rungsRemaining <= 0) return null;
 
-  const windowHours = Math.min(PACE_WINDOW_HOURS, Math.max(0, hoursSinceStart));
-  const perDay = windowHours > 0 ? shippedLast48h / (windowHours / 24) : 0;
+  const windowHours = Math.min(knobs.windowHours, Math.max(0, hoursSinceStart));
+  const perDay = windowHours > 0 ? shippedInWindow / (windowHours / 24) : 0;
   const daysForNext = daysLeft / rungsRemaining;
   const raw = shipped + perDay * daysForNext;
   // prevTarget is in the floor because a rung opened by hand can still be below its own target.
-  const floor = Math.max(shipped, prevTarget) + PACE_FLOOR_MARGIN;
-  const cap = prevTarget + PACE_CAP_GAP_MULTIPLIER * (prevTarget - prevPrevTarget);
+  const floor = Math.max(shipped, prevTarget) + knobs.floorMargin;
+  const cap = prevTarget + knobs.capGapMultiplier * (prevTarget - prevPrevTarget);
   const bounded = Math.max(floor, Math.min(raw, cap));
 
-  let at = Math.round(bounded / stepFor(bounded)) * stepFor(bounded);
-  while (at < floor) at += stepFor(at);
+  const step = (value: number) => stepFor(knobs.roundingSteps, value);
+  let at = Math.round(bounded / step(bounded)) * step(bounded);
+  while (at < floor) at += step(at);
 
   return { at, perDay, windowHours, daysLeft, daysForNext, raw, floor, cap };
 }
@@ -64,7 +83,5 @@ export function computeNextMilestoneTarget(input: NextMilestoneTargetInput) {
 export const hoursSinceTreeFarmStart = (now: Date) =>
   (now.getTime() - TREE_FARM_2026_STARTS_AT.getTime()) / HOUR_MS;
 
-export const paceWindowStart = (now: Date) =>
-  new Date(
-    Math.max(TREE_FARM_2026_STARTS_AT.getTime(), now.getTime() - PACE_WINDOW_HOURS * HOUR_MS)
-  );
+export const paceWindowStart = (now: Date, windowHours = PACE_WINDOW_HOURS) =>
+  new Date(Math.max(TREE_FARM_2026_STARTS_AT.getTime(), now.getTime() - windowHours * HOUR_MS));

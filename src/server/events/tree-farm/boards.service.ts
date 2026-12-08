@@ -23,6 +23,7 @@ import {
   paceWindowStart,
 } from './milestone-pace';
 import { stickerOrnamentSql } from './ornament-row';
+import { getPaceKnobs } from './tuning';
 import { SHOWCASE_SETTING } from '~/server/events/showcase-hat';
 import { getWithheldCosmeticIds } from '~/server/services/creator-shop-withheld';
 import { STICKER_PLACEMENT_RATING_MASK } from '~/shared/constants/cosmetic-flags.constants';
@@ -501,9 +502,10 @@ async function paceNextTarget(snapshot: Rung[], openedIds: number[], now: Date) 
   const next = rungs[index];
   if (index <= 0 || next.stored || !next.cosmetic || next.cosmetic.availableStart) return;
 
+  const knobs = await getPaceKnobs();
   // Primary count; the board's copy can lag.
   const [count] = await dbWrite.$queryRaw<{ shipped: number; recent: number }[]>(
-    treesShippedPaceSql(paceWindowStart(now))
+    treesShippedPaceSql(paceWindowStart(now, knobs.windowHours))
   );
   const [prevTarget = 0, prevPrevTarget = 0] = rungs
     .slice(0, index)
@@ -511,14 +513,14 @@ async function paceNextTarget(snapshot: Rung[], openedIds: number[], now: Date) 
     .reverse();
   const inputs = {
     shipped: count?.shipped ?? 0,
-    shippedLast48h: count?.recent ?? 0,
+    shippedInWindow: count?.recent ?? 0,
     hoursSinceStart: hoursSinceTreeFarmStart(now),
     now,
     rungsRemaining: rungs.length - index,
     prevTarget,
     prevPrevTarget,
   };
-  const result = computeNextMilestoneTarget(inputs);
+  const result = computeNextMilestoneTarget(inputs, knobs);
   if (!result) return;
   try {
     const written = await applyMilestoneTarget(rungs, next.rung.id, result.at, {
@@ -528,14 +530,14 @@ async function paceNextTarget(snapshot: Rung[], openedIds: number[], now: Date) 
     logToAxiom({
       type: 'info',
       name: 'tree-farm-target-auto-set',
-      payload: { rung: next.rung.id, ...inputs, ...result },
+      payload: { rung: next.rung.id, ...inputs, ...result, knobs },
     });
   } catch (e) {
     // The guard refused (e.g. trees shipped past the target since our count); the next run tries again.
     logToAxiom({
       type: 'warning',
       name: 'tree-farm-target-auto-refused',
-      payload: { rung: next.rung.id, ...inputs, ...result },
+      payload: { rung: next.rung.id, ...inputs, ...result, knobs },
       error: safeError(e),
     });
   }
