@@ -10,7 +10,8 @@ import {
 import type { ProtectedContext } from '~/server/createContext';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { stageGenerationOutputImage } from '~/server/services/blocks/block-image-upload.service';
-import { setSongCover, setSongGenre } from '~/server/services/post.service';
+import { deletePost, setSongCover, setSongGenre } from '~/server/services/post.service';
+import { withDistributedLock } from '~/server/utils/distributed-lock';
 import type { SongGenre } from '~/shared/constants/song-genres';
 import { ImageIngestionStatus, MediaType } from '~/shared/utils/prisma/enums';
 
@@ -110,7 +111,13 @@ export const radioSongSchema = z.object({
 export type RadioSong = z.infer<typeof radioSongSchema>;
 
 /** Where a radio post keeps the song it came from, so a re-run finds it. */
-type RadioPostMetadata = { radioSongId?: string; radioStationId?: string };
+type RadioPostMetadata = {
+  radioSongId?: string;
+  radioStationId?: string;
+  /** Set when a moderator or a hold took the post down; such a post is never republished here. */
+  unpublishedAt?: string;
+  prevPublishedAt?: string;
+};
 
 export type RadioSongPlan =
   | { status: 'skipped'; reason: 'test-station' }
@@ -154,7 +161,7 @@ async function findRadioPost(ownerId: number, songId: string) {
   // primary: decides whether this song is posted again
   return dbWrite.post.findFirst({
     where: { userId: ownerId, metadata: { path: ['radioSongId'], equals: songId } },
-    select: { id: true },
+    select: { id: true, images: { where: { type: MediaType.audio }, select: { id: true } } },
   });
 }
 
@@ -168,13 +175,66 @@ async function creatorName(userId: number) {
 
 export type RadioImportResult = {
   id: string;
-  status: 'imported' | 'exists' | 'skipped' | 'failed' | 'dry-run';
+  status: 'imported' | 'exists' | 'repaired' | 'skipped' | 'failed' | 'dry-run';
   reason?: string;
   genre?: SongGenre;
   postId?: number;
   imageId?: number;
   coverError?: string;
 };
+
+const errorMessage = (error: unknown) =>
+  (error instanceof Error ? error.message : 'unknown error').slice(0, 300);
+
+/**
+ * Gives a posted song whatever of its genre and cover it lacks: run after the post is made, and
+ * again on a re-run, so a step that failed once is finished rather than reported as done.
+ */
+async function finishRadioSong({
+  imageId,
+  song,
+  genre,
+  ctx,
+}: {
+  imageId: number;
+  song: RadioSong;
+  genre: SongGenre;
+  ctx: ProtectedContext;
+}) {
+  // primary: decides which steps still have to run
+  const track = await dbWrite.track.findUnique({
+    where: { imageId },
+    select: { genre: true, coverImageId: true },
+  });
+  let changed = false;
+  if (!track?.genre) {
+    await setSongGenre({ id: imageId, genre, user: ctx.user });
+    changed = true;
+  }
+
+  // A song posts without its cover rather than not at all; the result says why.
+  let coverError: string | undefined;
+  if (song.coverUrl && !track?.coverImageId) {
+    try {
+      const cover = await stageGenerationOutputImage({
+        imageUrl: song.coverUrl,
+        width: null,
+        height: null,
+        source: 'radio-import-cover',
+      });
+      await setSongCover({
+        id: imageId,
+        cover: { ...cover, type: MediaType.image },
+        user: ctx.user,
+        asModerator: false,
+      });
+      changed = true;
+    } catch (error) {
+      coverError = errorMessage(error);
+    }
+  }
+  return { changed, coverError };
+}
 
 async function importRadioSong(
   song: RadioSong,
@@ -186,7 +246,17 @@ async function importRadioSong(
   const { genre } = plan;
 
   const existing = await findRadioPost(ctx.user.id, song.id);
-  if (existing) return { id: song.id, status: 'exists', genre, postId: existing.id };
+  if (existing) {
+    const imageId = existing.images[0]?.id;
+    const base = { id: song.id, genre, postId: existing.id, imageId };
+    if (dryRun || !imageId) return { ...base, status: 'exists' };
+    const finished = await finishRadioSong({ imageId, song, genre, ctx });
+    return {
+      ...base,
+      status: finished.changed ? 'repaired' : 'exists',
+      coverError: finished.coverError,
+    };
+  }
 
   const creator = await creatorName(song.channel.createdBy);
   if (dryRun) return { id: song.id, status: 'dry-run', genre, reason: creator ?? 'station only' };
@@ -217,38 +287,39 @@ async function importRadioSong(
     ctx,
   });
   const imageId = post.imageIds[0];
-  await dbWrite.post.update({
-    where: { id: post.id },
-    data: {
-      metadata: {
-        radioSongId: song.id,
-        radioStationId: song.channel.id,
-      } satisfies RadioPostMetadata,
-    },
-  });
-  await setSongGenre({ id: imageId, genre, user: ctx.user });
-
-  // A song posts without its cover rather than not at all; the result says why.
-  let coverError: string | undefined;
-  if (song.coverUrl) {
-    try {
-      const cover = await stageGenerationOutputImage({
-        imageUrl: song.coverUrl,
-        width: null,
-        height: null,
-        source: 'radio-import-cover',
-      });
-      await setSongCover({
-        id: imageId,
-        cover: { ...cover, type: MediaType.image },
-        user: ctx.user,
-        asModerator: false,
-      });
-    } catch (error) {
-      coverError = error instanceof Error ? error.message : 'cover failed';
-    }
+  try {
+    await dbWrite.post.update({
+      where: { id: post.id },
+      data: {
+        metadata: {
+          radioSongId: song.id,
+          radioStationId: song.channel.id,
+        } satisfies RadioPostMetadata,
+      },
+    });
+  } catch (error) {
+    // Without its radio id a re-run cannot find the post and would post the song again.
+    await deletePost({ id: post.id, isModerator: ctx.user.isModerator, actor: ctx.user });
+    throw error;
   }
-  return { id: song.id, status: 'imported', genre, postId: post.id, imageId, coverError };
+
+  const base = { id: song.id, genre, postId: post.id, imageId };
+  try {
+    const { coverError } = await finishRadioSong({ imageId, song, genre, ctx });
+    return { ...base, status: 'imported', coverError };
+  } catch (error) {
+    // The post stands and a re-run finishes it.
+    return { ...base, status: 'failed', reason: errorMessage(error) };
+  }
+}
+
+/** One import of a song at a time, so a chunk sent again while the first is running posts nothing twice. */
+async function importRadioSongOnce(song: RadioSong, ctx: ProtectedContext, dryRun: boolean) {
+  const result = await withDistributedLock(
+    { key: `radio-import:${ctx.user.id}:${song.id}`, ttl: 30, maxRetries: 0, autoRenew: true },
+    () => importRadioSong(song, ctx, dryRun)
+  );
+  return result ?? { id: song.id, status: 'skipped' as const, reason: 'in-progress' };
 }
 
 export async function importRadioSongs({
@@ -266,11 +337,11 @@ export async function importRadioSongs({
   return Promise.all(
     songs.map((song) =>
       limit(() =>
-        importRadioSong(song, ctx, dryRun).catch(
+        importRadioSongOnce(song, ctx, dryRun).catch(
           (error): RadioImportResult => ({
             id: song.id,
             status: 'failed',
-            reason: error instanceof Error ? error.message : 'unknown error',
+            reason: errorMessage(error),
           })
         )
       )
@@ -283,7 +354,7 @@ const PUBLISHABLE_LEVELS: number[] = [NsfwLevel.PG, NsfwLevel.PG13];
 export type RadioPublishResult = {
   postId: number;
   radioSongId: string;
-  status: 'published' | 'pending-scan' | 'held' | 'no-song' | 'failed' | 'dry-run';
+  status: 'published' | 'pending-scan' | 'held' | 'taken-down' | 'no-song' | 'failed' | 'dry-run';
   ingestion?: string;
   nsfwLevel?: number;
   reason?: string;
@@ -291,7 +362,8 @@ export type RadioPublishResult = {
 
 /**
  * The owner's radio drafts, each published once its song is scanned at PG or PG-13. A song still
- * being scanned is left for the next run; one rated higher, or blocked, stays a draft.
+ * being scanned is left for the next run; one rated higher, or blocked, stays a draft. A post a
+ * moderator or a hold took down is never republished.
  */
 export async function publishScannedRadioSongs({
   ctx,
@@ -317,13 +389,24 @@ export async function publishScannedRadioSongs({
     },
   });
   const radio = drafts
-    .map((post) => ({ ...post, radioSongId: (post.metadata as RadioPostMetadata)?.radioSongId }))
+    .map((post) => {
+      const metadata = (post.metadata ?? {}) as RadioPostMetadata;
+      return {
+        ...post,
+        radioSongId: metadata.radioSongId,
+        takenDown: !!(metadata.unpublishedAt || metadata.prevPublishedAt),
+      };
+    })
     .filter((post): post is typeof post & { radioSongId: string } => !!post.radioSongId)
     .slice(0, limit);
 
   const results: RadioPublishResult[] = [];
   for (const post of radio) {
     const base = { postId: post.id, radioSongId: post.radioSongId };
+    if (post.takenDown) {
+      results.push({ ...base, status: 'taken-down' });
+      continue;
+    }
     const [song] = post.images;
     if (!song) {
       results.push({ ...base, status: 'no-song' });
@@ -356,7 +439,7 @@ export async function publishScannedRadioSongs({
         ...base,
         ...verdict,
         status: after?.publishedAt ? 'published' : 'failed',
-        reason: (error instanceof Error ? error.message : 'unknown error').slice(0, 300),
+        reason: errorMessage(error),
       });
     }
   }

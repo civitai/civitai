@@ -46,6 +46,11 @@ describe('planRadioSong', () => {
     ).toEqual({ status: 'failed', reason: 'unmapped-station' });
   });
 
+  it('cuts a title to the longest a post title can be', () => {
+    const plan = planRadioSong(song({ title: 'x'.repeat(300) }));
+    expect(plan).toMatchObject({ title: 'x'.repeat(255), metadata: { title: 'x'.repeat(255) } });
+  });
+
   it('leaves out a key too long to store and a missing bpm', () => {
     const plan = planRadioSong(song({ key: 'C sharp mixolydian', bpm: null }));
     expect(plan).toMatchObject({ metadata: { duration: 154, title: 'Neon Sigh' } });
@@ -58,6 +63,12 @@ describe('radioCreditHtml', () => {
   it("credits the station and links its creator's profile", () => {
     expect(radioCreditHtml('ABYSS FM', 'someone')).toBe(
       '<p>From <strong>ABYSS FM</strong> on Civitai Radio, powered by <a href="/user/someone">@someone</a>.</p>'
+    );
+  });
+
+  it("escapes the creator's name as text and in the link", () => {
+    expect(radioCreditHtml('ABYSS FM', 'a&b <c>')).toBe(
+      '<p>From <strong>ABYSS FM</strong> on Civitai Radio, powered by <a href="/user/a%26b%20%3Cc%3E">@a&amp;b &lt;c&gt;</a>.</p>'
     );
   });
 
