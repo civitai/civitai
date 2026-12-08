@@ -125,7 +125,7 @@ export async function listRecentlyVersionedModels(
  * The creators a viewer followed after `since`, with when, newest first and capped at `limit`, for the
  * personalised Hot lead's creator arm (older follows no longer feed it; the newest weigh the most). The
  * (type, userId) index serves it with createdAt as a filter, so a heavy follower's read sorts every
- * recent follow before the cap applies; the caller also bounds it with a timeout.
+ * recent follow before the cap applies.
  */
 export async function listRecentFollows(
   db: Kysely<DB>,

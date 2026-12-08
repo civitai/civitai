@@ -320,7 +320,6 @@ func pickPersonalLead(viewerID, browsingLevel int, stake []PersonalLeadStake, fo
 			muted[s.ModelID] = true
 			continue
 		}
-		// Math.max(touchedAt.get(modelId) ?? 0, toMs(touchedAt)).
 		touchedAt[s.ModelID] = max(touchedAt[s.ModelID], s.TouchedMs)
 		w := 1.0
 		if !s.Notify {
