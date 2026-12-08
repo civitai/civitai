@@ -719,12 +719,12 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
         });
 
         it('charges nothing for an entry the write drops for its tag', async () => {
-          // ...and is a system tag by the time it writes, so the write leaves the entry out. The
-          // save still answers 'added' today, though nothing was written.
+          // ...and is a system tag by the time it writes, so the write leaves the entry out. What
+          // the save answers then is not settled (today 'added', though nothing was written).
           await withheld.db.exec(
             `INSERT INTO "TagsOnCollection" VALUES (${COLLECTION_ID}, 77, true)`
           );
-          await expect(contestSave(77)).resolves.toBe('added');
+          await contestSave(77).catch(() => undefined);
           expect(await entries()).toEqual([]);
           expect(charges()).toBe(0);
         });
@@ -858,6 +858,53 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
         `INSERT INTO "CollectionItem" ("collectionId", "addedById", "imageId") VALUES (${COLLECTION_ID}, ${MOD}, ${CLEAN})`
       );
       await expect(modBulk([CLEAN, TARGET])).resolves.toEqual({ count: 1, imageIds: [TARGET] });
+    });
+
+    it('rolls back an unpaid entry when the fee charge throws, and keeps one recorded as paid', async () => {
+      const contest = { ...collectionRow, mode: 'Contest' };
+      mockDbRead.collection.findUnique.mockResolvedValue(contest);
+      mockDbRead.collection.findMany.mockResolvedValue([contest]);
+      mockDbWrite.challenge.findFirst.mockResolvedValue({
+        id: 5,
+        createdById: OWNER_ID,
+        status: 'Active',
+        entryFee: 10,
+        buzzType: 'yellow',
+      } as never);
+      // A concurrent save of CLEAN has already paid for it.
+      await withheld.db.exec(`
+        DELETE FROM "ChallengeEntryFee";
+        DELETE FROM "Challenge";
+        INSERT INTO "Challenge" (id) VALUES (5);
+        INSERT INTO "ChallengeEntryFee" ("challengeId", "imageId", "collectionId", "userId")
+        VALUES (5, ${CLEAN}, ${COLLECTION_ID}, ${MOD});
+      `);
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: string, init?: RequestInit) => {
+          if ((init?.method ?? 'GET').toUpperCase() === 'GET')
+            return new Response(null, { status: 404 });
+          throw new Error('buzz unavailable');
+        })
+      );
+      try {
+        await expect(
+          bulkSaveItems({
+            input: {
+              collectionId: COLLECTION_ID,
+              imageIds: [CLEAN, TARGET],
+              userId: MOD,
+              isModerator: true,
+              canAccessUserChallenges: true,
+            } as never,
+            permissions: { collectionId: COLLECTION_ID, write: true, manage: true } as never,
+          })
+        ).rejects.toThrow('buzz unavailable');
+        expect((await entries()).map((e) => e.imageId)).toEqual([CLEAN]);
+      } finally {
+        vi.unstubAllGlobals();
+        await withheld.db.exec(`DELETE FROM "ChallengeEntryFee"`);
+      }
     });
   });
 

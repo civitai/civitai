@@ -1,11 +1,14 @@
 -- One row per (challenge, image) whose entry fee is fully paid: both ledger legs confirmed by
 -- chargeEntryFees. The row is written in the same statement that grows Challenge.prizePool, so a
--- pool contribution is credited exactly once per entry even when a pool leg commits and the call
--- then throws. It is state, not an event log. entryRemovedAt is stamped when the entry's
--- CollectionItem is deleted, so a reconcile can tell a withdrawn entry from one that never landed.
+-- pool contribution is credited at most once per entry even when a pool leg commits and the call
+-- then throws. A pool leg charged by code older than this table is recorded without a credit. It
+-- is state, not an event log. entryRemovedAt is stamped when the entry's CollectionItem is
+-- deleted, so a reconcile can tell a withdrawn entry from one that never landed.
 --
--- MANUAL APPLY, per environment, BEFORE the code that writes it deploys, and followed by the
--- ChallengeEntryFee backfill for legs already on the ledger, also before the deploy.
+-- MANUAL APPLY, per environment, BEFORE the code that writes it deploys: that code fails every
+-- paid contest save while the table is missing. Then run the ChallengeEntryFee backfill once
+-- after the migration and once more after the rollout ends. The pool does not depend on it; the
+-- reconcile's withdrawal verdicts do.
 CREATE TABLE "ChallengeEntryFee" (
   "challengeId" INTEGER NOT NULL REFERENCES "Challenge"("id") ON DELETE CASCADE,
   "imageId" INTEGER NOT NULL,

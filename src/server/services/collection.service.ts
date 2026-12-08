@@ -3866,6 +3866,14 @@ const feeChallengeWhere = (collectionId: number) => ({
   status: ChallengeStatus.Active,
 });
 
+// The active source=User challenge for the collection. No entryFee > 0 filter: free-entry
+// challenges are counted too (chargeEntryFees returns every image as paid).
+const findFeeChallenge = (collectionId: number) =>
+  challengeGateDb.challenge.findFirst({
+    where: feeChallengeWhere(collectionId),
+    select: { id: true, entryFee: true, buzzType: true },
+  });
+
 // Charge the active user-challenge entry fee for `imageIds` on this collection, if any.
 // Idempotent per (challenge, image) — see chargeEntryFees. No-op for empty input or collections
 // without an Active fee challenge. Returns the paid/unpaid partition when a charge ran; entry
@@ -3875,15 +3883,6 @@ const feeChallengeWhere = (collectionId: number) => ({
 // Moderators are charged like everyone else: a fee-exempt entry is still eligible to win, so it
 // would pay out from a pool it never funded (challenge 413 completed with 2 mod entries and a
 // prizePool of 0).
-// The active source=User challenge for this collection, WITHOUT an `entryFee > 0` filter, so
-// free-entry User challenges are counted too (chargeEntryFees no-ops on entryFee<=0, returning
-// every image as paid). System/Mod (daily) + community-contest collections have no source=User row.
-const findFeeChallenge = (collectionId: number) =>
-  challengeGateDb.challenge.findFirst({
-    where: feeChallengeWhere(collectionId),
-    select: { id: true, entryFee: true, buzzType: true },
-  });
-
 const chargeContestEntryFeesForCollection = async ({
   collectionId,
   userId,
@@ -4670,7 +4669,6 @@ export const bulkSaveItems = async ({
   if (collection.mode === CollectionMode.Contest) {
     const chargeImageIds = savedImageIds;
     const rollbackItems = async (imageIds: number[], originalError: unknown) => {
-      // A row a concurrent save has paid for stays.
       await deleteUnpaidContestEntries(kyselyWrite, {
         collectionId,
         addedById: userId,

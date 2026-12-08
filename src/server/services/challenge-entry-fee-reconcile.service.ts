@@ -162,8 +162,8 @@ export async function scanChallengeEntryFees(challenge: {
 /**
  * Records as paid, with `backfilled`, every image of the challenge whose house and pool legs are
  * on the ledger (pool not refunded) and that has no paid record. Never touches prizePool: those
- * legs were credited when they were charged. Must run after the migration and before the code
- * that reads the records deploys. Returns how many it would insert, or inserted with `write`.
+ * legs were credited when they were charged. Run after the migration and again once no old pods
+ * remain. Returns how many it would insert, or inserted with `write`.
  */
 export async function backfillChallengeEntryFees(
   challenge: { id: number; collectionId: number },

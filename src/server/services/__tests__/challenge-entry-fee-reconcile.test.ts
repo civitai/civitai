@@ -1,8 +1,26 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
-import { describe, expect, it } from 'vitest';
-import { classifyEntryFees } from '~/server/services/challenge-entry-fee-reconcile.service';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
+import {
+  backfillChallengeEntryFees,
+  classifyEntryFees,
+} from '~/server/services/challenge-entry-fee-reconcile.service';
+
+const migrationSql = () =>
+  readFileSync(
+    path.resolve(
+      __dirname,
+      '../../../../packages/civitai-db-schema/prisma/migrations/20280111120000_challenge_entry_fee/migration.sql'
+    ),
+    'utf8'
+  );
+const pg = vi.hoisted(() => ({ db: null as unknown as PGlite }));
+vi.mock('~/server/db/kyselyDb', () => {
+  const db = pgliteKysely(() => pg.db);
+  return { kyselyRead: db, kyselyWrite: db };
+});
 
 // The reconcile's candidate list (civitai/civitai#11969 follow-up): a fee paid in full with no entry
 // is a candidate, and what is known about a withdrawal decides its verdict.
@@ -62,15 +80,7 @@ describe('the removal stamp (migration 20280111120000_challenge_entry_fee)', () 
       CREATE TABLE "Challenge" (id int PRIMARY KEY, "prizePool" int NOT NULL DEFAULT 0);
       CREATE TABLE "CollectionItem" (id serial PRIMARY KEY, "collectionId" int, "imageId" int);
     `);
-    await db.exec(
-      readFileSync(
-        path.resolve(
-          __dirname,
-          '../../../../packages/civitai-db-schema/prisma/migrations/20280111120000_challenge_entry_fee/migration.sql'
-        ),
-        'utf8'
-      )
-    );
+    await db.exec(migrationSql());
     await db.exec(`
       INSERT INTO "Challenge" (id) VALUES (5);
       INSERT INTO "ChallengeEntryFee" ("challengeId", "imageId", "collectionId", "userId")
@@ -86,5 +96,92 @@ describe('the removal stamp (migration 20280111120000_challenge_entry_fee)', () 
       { imageId: 2, removed: false },
     ]);
     await db.close();
+  });
+});
+
+describe('backfillChallengeEntryFees', () => {
+  // The Buzz ledger, reached over HTTP: the legs each prefix lists, and the transactions (charges
+  // and refunds) a lookup by external id finds.
+  const listed = new Map<string, { transactionId: string; externalTransactionId: string }[]>();
+  const transactions = new Map<string, { fromAccountId: number }>();
+  const legOf = (kind: 'house' | 'fee', imageId: number) => {
+    const externalTransactionId = `challenge-entry-${kind}-5-${imageId}`;
+    const transactionId = `${kind}-5-${imageId}`;
+    const prefix = `challenge-entry-${kind}-5-`;
+    listed.set(prefix, [...(listed.get(prefix) ?? []), { transactionId, externalTransactionId }]);
+    transactions.set(externalTransactionId, { fromAccountId: 40 + imageId });
+    return transactionId;
+  };
+  const recorded = async () =>
+    (
+      await pg.db.query<{ imageId: number; userId: number; backfilled: boolean }>(
+        `SELECT "imageId", "userId", backfilled FROM "ChallengeEntryFee" ORDER BY "imageId"`
+      )
+    ).rows;
+  const backfill = (write: boolean) =>
+    backfillChallengeEntryFees({ id: 5, collectionId: 50 }, { write });
+
+  beforeAll(async () => {
+    pg.db = new PGlite();
+    await pg.db.exec(`
+      CREATE TABLE "Challenge" (id int PRIMARY KEY, "prizePool" int NOT NULL DEFAULT 0);
+      CREATE TABLE "CollectionItem" (id serial PRIMARY KEY, "collectionId" int, "imageId" int);
+    `);
+    await pg.db.exec(migrationSql());
+    await pg.db.exec(`INSERT INTO "Challenge" (id) VALUES (5)`);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const u = new URL(String(url));
+        const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+        if (u.pathname.endsWith('/multi-transactions')) {
+          const prefix = u.searchParams.get('externalTransactionIdPrefix') ?? '';
+          return json(
+            (listed.get(prefix) ?? []).map((leg) => ({
+              ...leg,
+              accountType: 'yellow',
+              accountId: 0,
+              amount: 75,
+            }))
+          );
+        }
+        const externalId = decodeURIComponent(u.pathname.split('/transactions/')[1] ?? '');
+        const found = transactions.get(externalId);
+        if (!found) return new Response(null, { status: 404 });
+        return json({
+          date: '2026-12-08T00:00:00Z',
+          type: 'Purchase',
+          fromAccountId: found.fromAccountId,
+          toAccountId: 0,
+          fromAccountType: 'yellow',
+          toAccountType: 'yellow',
+          amount: 75,
+        });
+      })
+    );
+    legOf('house', 1);
+    legOf('fee', 1); // paid in full
+    legOf('house', 2); // house leg only
+    legOf('fee', 4); // pool leg only
+    legOf('house', 3);
+    const refunded = legOf('fee', 3); // pool leg refunded
+    transactions.set(`refund-${refunded}`, { fromAccountId: 0 });
+  }, 60_000);
+  afterEach(async () => {
+    await pg.db.exec(`DELETE FROM "ChallengeEntryFee"`);
+  });
+
+  it('counts only images paid in full, and inserts nothing without write', async () => {
+    expect(await backfill(false)).toBe(1);
+    expect(await recorded()).toEqual([]);
+  });
+
+  it('records each image paid in full once, with its payer, however often it runs', async () => {
+    expect(await backfill(true)).toBe(1);
+    expect(await backfill(true)).toBe(0);
+    expect(await recorded()).toEqual([{ imageId: 1, userId: 41, backfilled: true }]);
+    expect(
+      (await pg.db.query<{ prizePool: number }>(`SELECT "prizePool" FROM "Challenge"`)).rows[0]
+    ).toEqual({ prizePool: 0 });
   });
 });
