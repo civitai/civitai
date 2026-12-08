@@ -124,7 +124,7 @@ describe('Images option while image search is off', () => {
 
     await expect.element(selectedCategory()).toHaveValue('Models');
     await selectedCategory().click();
-    await expect.element(page.getByRole('option', { name: 'Models' })).toBeInTheDocument();
+    await expect.element(page.getByRole('option', { name: 'Models', exact: true })).toBeInTheDocument();
     expect(page.getByRole('option', { name: 'Images' }).elements()).toHaveLength(0);
   });
 
@@ -138,7 +138,7 @@ describe('Images option while image search is off', () => {
     );
 
     await page.getByRole('textbox').click();
-    await expect.element(page.getByRole('option', { name: 'Models' })).toBeInTheDocument();
+    await expect.element(page.getByRole('option', { name: 'Models', exact: true })).toBeInTheDocument();
     expect(page.getByRole('option', { name: 'Images' }).elements()).toHaveLength(0);
   });
 
