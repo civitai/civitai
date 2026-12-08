@@ -817,10 +817,7 @@ async function coverCandidates(
   return shown.filter((image) => allowed.has(image.id)).map(toSpotlightImage);
 }
 
-/**
- * The CSAM grant `list` and `resolve` read covers with: the caller's own `csamReports`. An object to
- * spread, so the routes set `csamReview` only through here.
- */
+/** Routes set `csamReview` only through here, so no other flag can grant it. */
 export function spotlightCsamReview(flags: { csamReports?: boolean }) {
   return { csamReview: !!flags.csamReports };
 }

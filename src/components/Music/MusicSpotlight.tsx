@@ -1,5 +1,8 @@
 import clsx from 'clsx';
+import type { ReactNode } from 'react';
 import { useMemo } from 'react';
+import { MasonryProvider, useMasonryContext } from '~/components/MasonryColumns/MasonryProvider';
+import { constants } from '~/server/common/constants';
 import { RoutedDialogLink } from '~/components/Dialog/RoutedDialogLink';
 import { SpotlightLayout } from '~/components/Landing/SpotlightLayout';
 import {
@@ -51,15 +54,21 @@ export function MusicSpotlight() {
 
   if (!tiles.length) return null;
   return (
-    <SongListProviders name={FEATURED} songs={songs}>
-      <SpotlightLayout
-        items={tiles}
-        hero={(tile) => <SongTile tile={tile} large />}
-        tile={(tile) => <SongTile tile={tile} />}
-        thumb={(tile) => <TileCover songId={tile.id} width={96} iconSize={16} />}
-        preload={(tile) => <TileCover songId={tile.id} width={700} iconSize={64} />}
-      />
-    </SongListProviders>
+    // Sized as the /models page sizes its hero (320px card columns), not by the narrower song
+    // columns around it, so the tiles are the same size on both pages.
+    <MasonryProvider columnWidth={constants.cardSizes.model} maxSingleColumnWidth={450}>
+      <ModelsColumnsWidth>
+        <SongListProviders name={FEATURED} songs={songs}>
+          <SpotlightLayout
+            items={tiles}
+            hero={(tile) => <SongTile tile={tile} large />}
+            tile={(tile) => <SongTile tile={tile} />}
+            thumb={(tile) => <TileCover songId={tile.id} width={96} iconSize={16} />}
+            preload={(tile) => <TileCover songId={tile.id} width={700} iconSize={64} />}
+          />
+        </SongListProviders>
+      </ModelsColumnsWidth>
+    </MasonryProvider>
   );
 }
 
@@ -141,6 +150,16 @@ function SongTile({ tile, large = false }: { tile: SongSpotlightTile; large?: bo
           playing || large ? 'opacity-100' : 'opacity-0'
         )}
       />
+    </div>
+  );
+}
+
+/** As wide as the /models columns that fit here, left-aligned with the sections below. */
+function ModelsColumnsWidth({ children }: { children: ReactNode }) {
+  const { columnCount, combinedWidth } = useMasonryContext();
+  return (
+    <div style={{ width: columnCount > 1 && combinedWidth ? combinedWidth : undefined }}>
+      {children}
     </div>
   );
 }
