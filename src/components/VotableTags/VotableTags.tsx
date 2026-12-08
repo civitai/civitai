@@ -19,6 +19,8 @@ import { NsfwLevel } from '~/server/common/enums';
 import type { MediaType } from '~/shared/utils/prisma/enums';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
+import { CompactVotableTags } from '~/components/VotableTags/CompactVotableTags';
+import { openContentDialog } from '~/components/Dialog/Common/ContentDialog';
 
 export function VotableTags({
   entityId: id,
@@ -32,6 +34,8 @@ export function VotableTags({
   highlightContested,
   onTagsLoaded,
   mediaType,
+  variant = 'full',
+  startAdding,
   ...props
 }: GalleryTagProps) {
   const currentUser = useCurrentUser();
@@ -46,7 +50,7 @@ export function VotableTags({
   const sendSidebarEvent = useImageSidebarEvent();
 
   const [showAll, setShowAll] = useLocalStorage({ key: SHOW_ALL_TAGS_KEY, defaultValue: false });
-  const displayedTags = useMemo(() => {
+  const visibleTags = useMemo(() => {
     if (!tags) return [];
     let displayTags = [...tags].sort((a, b) => {
       const aMod = !getIsPublicBrowsingLevel(a.nsfwLevel);
@@ -61,9 +65,12 @@ export function VotableTags({
     });
     if (!features.canViewNsfw)
       displayTags = displayTags.filter((x) => getIsPublicBrowsingLevel(x.nsfwLevel));
-    if (!collapsible || showAll) return displayTags;
-    return displayTags.slice(0, limit);
-  }, [tags, showAll, collapsible, limit, features.canViewNsfw]);
+    return displayTags;
+  }, [tags, features.canViewNsfw]);
+  const displayedTags = useMemo(
+    () => (!collapsible || showAll ? visibleTags : visibleTags.slice(0, limit)),
+    [visibleTags, showAll, collapsible, limit]
+  );
 
   useEffect(() => {
     if (onTagsLoaded && tags && !initialTags) {
@@ -93,24 +100,59 @@ export function VotableTags({
     );
   if (!tags) return null;
 
+  const ratingBadge = (nsfwLevel || currentUser?.isModerator) && type === 'image' && (
+    <BrowsingLevelBadge
+      radius="xs"
+      browsingLevel={nsfwLevel}
+      className="cursor-pointer"
+      onClick={() =>
+        currentUser
+          ? openSetBrowsingLevelModal({ imageId: id, nsfwLevel: nsfwLevel ?? NsfwLevel.XXX })
+          : undefined
+      }
+    />
+  );
+
+  if (variant === 'compact')
+    return (
+      <CompactVotableTags
+        entityId={id}
+        entityType={type}
+        tags={visibleTags}
+        ratingBadge={ratingBadge || null}
+        expanded={showAll}
+        onToggleExpanded={() => {
+          setShowAll((prev) => !prev);
+          sendSidebarEvent('tags', showAll ? 'close' : 'expandTags');
+        }}
+        canAdd={canAdd}
+        mediaType={mediaType}
+        onOpenTags={(startAdding) =>
+          openContentDialog({
+            title: 'Tags',
+            size: 'lg',
+            children: (
+              <VotableTags
+                entityType={type}
+                entityId={id}
+                canAdd={canAdd}
+                nsfwLevel={nsfwLevel}
+                mediaType={mediaType}
+                startAdding={startAdding}
+              />
+            ),
+          })
+        }
+      />
+    );
+
   const showAddibles = !collapsible || showAll;
   return (
     <Group gap={4} {...props}>
-      {(nsfwLevel || currentUser?.isModerator) && type === 'image' && (
-        <BrowsingLevelBadge
-          radius="xs"
-          browsingLevel={nsfwLevel}
-          className="cursor-pointer"
-          onClick={() =>
-            currentUser
-              ? openSetBrowsingLevelModal({ imageId: id, nsfwLevel: nsfwLevel ?? NsfwLevel.XXX })
-              : undefined
-          }
-          // sfwClassName="bg-blue-9"
-        />
-      )}
+      {ratingBadge}
       {canAdd && (
         <VotableTagAdd
+          defaultAdding={startAdding}
           addTag={(tag) => {
             handleVote({ tags: [tag], vote: 1 });
           }}
@@ -179,4 +221,8 @@ type GalleryTagProps = {
   highlightContested?: boolean;
   onTagsLoaded?: (tags: VotableTagModel[]) => void;
   mediaType?: MediaType;
+  /** `compact`: plain chips in at most two rows, voting in a modal (the image detail sidebar). */
+  variant?: 'compact' | 'full';
+  /** Opens with the add input showing. */
+  startAdding?: boolean;
 } & Omit<GroupProps, 'id'>;

@@ -1,0 +1,244 @@
+import { beforeEach, describe, expect, test } from 'vitest';
+import { page, userEvent } from 'vitest/browser';
+// The two-row cut is measured layout: both sheets must load or chips have no real width.
+import '~/styles/globals.css';
+import '@mantine/core/styles.layer.css';
+import { renderWithProviders } from '../../../test/component-setup';
+import { ScriptedTrpcNetwork, type ScriptedAnswer } from '../../../test/scriptedTrpcNetwork';
+import { DialogProvider } from '~/components/Dialog/DialogProvider';
+import { dialogStore } from '~/components/Dialog/dialogStore';
+import { HiddenPreferencesProvider } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
+import { BrowserSettingsProvider } from '~/providers/BrowserSettingsProvider';
+import { VotableTags } from '~/components/VotableTags/VotableTags';
+import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
+import { EMPTY_HIDDEN_CACHE } from '~/shared/hidden-preferences/compact';
+
+const IMAGE_ID = 77;
+const PG = 1;
+const R = 4;
+
+const tag = (id: number, name: string, nsfwLevel = PG) => ({
+  id,
+  name,
+  type: 'Label' as const,
+  nsfwLevel,
+  score: 5,
+  upVotes: 0,
+  downVotes: 0,
+  automated: true,
+  needsReview: false,
+  concrete: true,
+  lastUpvote: null,
+});
+
+const manyTags = Array.from({ length: 30 }, (_, i) => tag(i + 1, `tag number ${i + 1}`));
+
+let tags = manyTags;
+let calls: { path: string; input: unknown }[] = [];
+const answer: ScriptedAnswer = (path, input) => {
+  calls.push({ path, input });
+  if (path === 'tag.getVotableTags') return tags;
+  if (path === 'hiddenPreferences.getHidden') return EMPTY_HIDDEN_CACHE;
+  if (path === 'tag.addTagVotes' || path === 'tag.removeTagVotes') return null;
+  return undefined;
+};
+const sent = (path: string) => calls.filter((call) => call.path === path).map((c) => c.input);
+
+const user = { id: 5, username: 'viewer', isModerator: false };
+
+function render(
+  ui: React.ReactElement,
+  { flags = { canViewNsfw: true }, viewer = user as typeof user | null, width = 450 } = {}
+) {
+  return renderWithProviders(
+    <ScriptedTrpcNetwork answer={answer}>
+      <FeatureFlagsProvider flags={flags as unknown as FeatureAccess}>
+        <BrowserSettingsProvider>
+          <HiddenPreferencesProvider>
+            <DialogProvider />
+            <div data-testid="sidebar" style={{ width }}>
+              {ui}
+            </div>
+          </HiddenPreferencesProvider>
+        </BrowserSettingsProvider>
+      </FeatureFlagsProvider>
+    </ScriptedTrpcNetwork>,
+    viewer ? { user: viewer } : {}
+  );
+}
+
+const compact = (
+  <VotableTags entityType="image" entityId={IMAGE_ID} canAdd collapsible variant="compact" />
+);
+
+/** The chips a reader can see (computed visibility, not markup), as rows of distinct `top`s. */
+const sidebarLinks = () => [...document.querySelectorAll<HTMLElement>('[data-testid="sidebar"] a')];
+const isShown = (link: HTMLElement) => getComputedStyle(link).visibility !== 'hidden';
+function visibleChipRows() {
+  const chips = sidebarLinks().filter(isShown);
+  return {
+    count: chips.length,
+    rows: new Set(chips.map((c) => Math.round(c.getBoundingClientRect().top))).size,
+  };
+}
+const hiddenChips = () => sidebarLinks().filter((link) => !isShown(link)).length;
+const moreChip = () => page.getByRole('button', { name: /^\+\d+$/ });
+
+beforeEach(() => {
+  tags = manyTags;
+  calls = [];
+  localStorage.removeItem('showAllTags');
+  dialogStore.closeAll();
+  // `requireLogin` (the vote buttons' gate) reads the page's signed-in marker.
+  window.isAuthed = true;
+});
+
+describe('compact tags', () => {
+  test.each([450, 375])('show at most two rows at %ipx, and +N counts the rest', async (width) => {
+    render(compact, { width });
+    await expect.element(moreChip()).toBeVisible();
+
+    const { count, rows } = visibleChipRows();
+    expect(rows).toBeLessThanOrEqual(2);
+    expect(count).toBeGreaterThan(0);
+    expect(count + hiddenChips()).toBe(30);
+    await expect.element(moreChip()).toHaveTextContent(`+${hiddenChips()}`);
+  });
+
+  test('+N expands in place and Show less folds back', async () => {
+    render(compact);
+    await moreChip().click();
+    await expect.element(page.getByRole('button', { name: 'Show less' })).toBeVisible();
+    expect(hiddenChips()).toBe(0);
+    expect(visibleChipRows().count).toBe(30);
+
+    await page.getByRole('button', { name: 'Show less' }).click();
+    await expect.element(moreChip()).toBeVisible();
+    expect(hiddenChips()).toBeGreaterThan(0);
+  });
+
+  test('a wider sidebar shows more chips', async () => {
+    render(compact, { width: 300 });
+    await expect.element(moreChip()).toBeVisible();
+    const narrow = visibleChipRows().count;
+
+    (document.querySelector('[data-testid="sidebar"]') as HTMLElement).style.width = '900px';
+    await expect.poll(() => visibleChipRows().count).toBeGreaterThan(narrow);
+    expect(visibleChipRows().rows).toBeLessThanOrEqual(2);
+  });
+
+  test('+N never counts tags this viewer may not see', async () => {
+    tags = [
+      ...Array.from({ length: 20 }, (_, i) => tag(i + 1, `public ${i + 1}`)),
+      ...Array.from({ length: 10 }, (_, i) => tag(100 + i, `restricted ${i + 1}`, R)),
+    ];
+    render(compact, { flags: { canViewNsfw: false } });
+    await expect.element(moreChip()).toBeVisible();
+
+    expect(visibleChipRows().count + hiddenChips()).toBe(20);
+    expect(document.body.textContent).not.toContain('restricted');
+  });
+
+  test('chips have no vote arrows, and still link to the tag feed', async () => {
+    render(compact);
+    await expect.element(moreChip()).toBeVisible();
+    const sidebar = document.querySelector('[data-testid="sidebar"]')!;
+    expect(sidebar.querySelectorAll('.tabler-icon-arrow-big-up').length).toBe(0);
+    expect(sidebar.querySelector('a')?.getAttribute('href')).toContain('tags=1');
+  });
+});
+
+describe('the ⋯ menu', () => {
+  const openMenuItem = async (name: string) => {
+    await page.getByRole('button', { name: 'Tag options' }).click();
+    await page.getByRole('menuitem', { name }).click();
+  };
+  const modal = () => page.getByRole('dialog', { name: 'Tags' });
+  const modalChip = (name: string) =>
+    [...document.querySelectorAll<HTMLElement>('[role="dialog"] a')]
+      .find((link) => link.textContent === name)!
+      .closest('.mantine-Badge-root') as HTMLElement;
+  const settleDebounce = () => new Promise((resolve) => setTimeout(resolve, 600));
+
+  test('Vote on tags opens every chip with arrows; up, down and un-vote reach the server', async () => {
+    tags = manyTags.slice(0, 3);
+    render(compact);
+    await openMenuItem('Vote on tags');
+    await expect.element(modal()).toBeVisible();
+
+    const [up, down] = modalChip('tag number 1').querySelectorAll('button');
+    (up as HTMLElement).click();
+    await expect.poll(() => sent('tag.addTagVotes').length).toBe(1);
+    await settleDebounce();
+    (down as HTMLElement).click();
+    await expect.poll(() => sent('tag.addTagVotes').length).toBe(2);
+    await settleDebounce();
+    (down as HTMLElement).click();
+    await expect.poll(() => sent('tag.removeTagVotes').length).toBe(1);
+
+    expect(sent('tag.addTagVotes')).toEqual([
+      { tags: ['tag number 1'], vote: 1, type: 'image', id: IMAGE_ID },
+      { tags: ['tag number 1'], vote: -1, type: 'image', id: IMAGE_ID },
+    ]);
+    expect(sent('tag.removeTagVotes')).toEqual([
+      { tags: ['tag number 1'], type: 'image', id: IMAGE_ID },
+    ]);
+  });
+
+  test('Suggest a tag opens with the input ready and adds the tag', async () => {
+    tags = manyTags.slice(0, 3);
+    render(compact);
+    await openMenuItem('Suggest a tag');
+    const input = page.getByPlaceholder('Type your tag');
+    await expect.element(input).toBeVisible();
+    await userEvent.type(input, 'castle{Enter}');
+
+    await expect
+      .poll(() => sent('tag.addTagVotes'))
+      .toEqual([{ tags: ['castle'], vote: 1, type: 'image', id: IMAGE_ID }]);
+  });
+
+  test('only moderators get Edit tags, which shows the moderation tag adder', async () => {
+    tags = manyTags.slice(0, 3);
+    render(compact);
+    await page.getByRole('button', { name: 'Tag options' }).click();
+    await expect.element(page.getByRole('menuitem', { name: 'Vote on tags' })).toBeVisible();
+    expect(page.getByRole('menuitem', { name: 'Edit tags' }).query()).toBeNull();
+  });
+
+  test('a moderator adds a moderation tag from Edit tags', async () => {
+    tags = manyTags.slice(0, 3);
+    render(compact, { viewer: { ...user, isModerator: true } });
+    await openMenuItem('Edit tags');
+    await expect.element(modal()).toBeVisible();
+    // The moderation adder is the badge without a "Tag" label beside the add control.
+    const adders = [
+      ...document.querySelectorAll<HTMLElement>('[role="dialog"] .mantine-Badge-root'),
+    ].filter((badge) => badge.querySelector('.tabler-icon-plus'));
+    expect(adders.length).toBe(2);
+    adders[1].click();
+    await expect.element(page.getByRole('checkbox').first()).toBeInTheDocument();
+    (page.getByRole('checkbox').first().element() as HTMLElement).click();
+
+    await expect.poll(() => sent('tag.addTagVotes').length).toBe(1);
+    expect(sent('tag.addTagVotes')[0]).toMatchObject({ vote: 1, type: 'image', id: IMAGE_ID });
+  });
+});
+
+describe('with the flag off (variant "full")', () => {
+  test('chips keep their vote arrows, and an upvote reaches the server', async () => {
+    tags = manyTags.slice(0, 3);
+    render(<VotableTags entityType="image" entityId={IMAGE_ID} canAdd collapsible />);
+    await expect.element(page.getByRole('link', { name: 'tag number 1' })).toBeVisible();
+    const chip = page
+      .getByRole('link', { name: 'tag number 1' })
+      .element()
+      .closest('.mantine-Badge-root')!;
+    (chip.querySelector('button') as HTMLElement).click();
+
+    await expect
+      .poll(() => sent('tag.addTagVotes'))
+      .toEqual([{ tags: ['tag number 1'], vote: 1, type: 'image', id: IMAGE_ID }]);
+  });
+});

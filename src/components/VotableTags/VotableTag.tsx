@@ -55,6 +55,8 @@ type VotableTagProps = VotableTagConnectorInput & {
   onChange: (changed: { name: string; vote: number }) => void;
   highlightContested?: boolean;
   mediaType?: MediaType;
+  /** Off: a plain chip, without the vote arrows, remove control and score bar. */
+  voting?: boolean;
 };
 
 type VotableTagStore = {
@@ -100,6 +102,7 @@ export function VotableTag({
   onChange,
   highlightContested,
   mediaType,
+  voting = true,
 }: VotableTagProps) {
   const currentUser = useCurrentUser();
   const sendSidebarEvent = useImageSidebarEvent();
@@ -183,15 +186,15 @@ export function VotableTag({
         '--badge-bg': badgeBg,
         '--badge-color': badgeColor.color,
         '--progress-bg': progressBg,
-        '--progress-width': `${opacity * 100}%`,
+        '--progress-width': voting ? `${opacity * 100}%` : '0%',
         borderWidth: moderatorVariant ? 3 : 1,
       }}
       className={classes.mainBadge}
-      pl={canVote ? 3 : 4}
+      pl={voting && canVote ? 3 : 4}
       pr={!!currentUser ? 0 : undefined}
     >
       <Group gap={0} wrap="nowrap">
-        {canVote && (
+        {voting && canVote && (
           <LoginPopover>
             <UnstyledButton onClick={handleUpvote} className="z-10">
               <IconArrowBigUp
@@ -208,7 +211,7 @@ export function VotableTag({
             </UnstyledButton>
           </LoginPopover>
         )}
-        {canVote && (
+        {voting && canVote && (
           <LoginPopover>
             <UnstyledButton onClick={handleDownvote} className="z-10 mr-1">
               <IconArrowBigDown
@@ -225,7 +228,7 @@ export function VotableTag({
             </UnstyledButton>
           </LoginPopover>
         )}
-        {!canVote && (
+        {voting && !canVote && (
           <LegacyActionIcon variant="transparent" size="sm" onClick={handleRemove}>
             <IconX strokeWidth={2.5} size=".75rem" />
           </LegacyActionIcon>

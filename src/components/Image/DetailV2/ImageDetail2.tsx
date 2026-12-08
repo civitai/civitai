@@ -1119,6 +1119,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                             entityId={image.id}
                             canAdd
                             collapsible
+                            variant={features.imageDetailCompactTags ? 'compact' : 'full'}
                             nsfwLevel={image.nsfwLevel}
                             mediaType={image.type}
                           />

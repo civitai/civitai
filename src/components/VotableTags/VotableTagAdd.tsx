@@ -6,12 +6,12 @@ import { TagTarget } from '~/shared/utils/prisma/enums';
 import { getDisplayName } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
 
-export function VotableTagAdd({ addTag, autosuggest }: VotableTagAddProps) {
+export function VotableTagAdd({ addTag, autosuggest, defaultAdding = false }: VotableTagAddProps) {
   const theme = useMantineTheme();
   // Autocomplete logic
   const [search, setSearch] = useState('');
   const [debouncedSearch] = useDebouncedValue(search, 300);
-  const [adding, { open, close }] = useDisclosure(false);
+  const [adding, { open, close }] = useDisclosure(defaultAdding);
 
   const { data } = trpc.tag.getAll.useQuery(
     {
@@ -76,6 +76,8 @@ export function VotableTagAdd({ addTag, autosuggest }: VotableTagAddProps) {
             }}
             onBlur={handleClose}
             autoFocus
+            // A modal's focus trap focuses this rather than its first control, which would blur it shut.
+            data-autofocus
           />
         ) : (
           <form
@@ -93,6 +95,7 @@ export function VotableTagAdd({ addTag, autosuggest }: VotableTagAddProps) {
               onKeyDown={getHotkeyHandler([['Enter', handleSubmit]])}
               onBlur={handleClose}
               autoFocus
+              data-autofocus
             />
           </form>
         )}
@@ -105,4 +108,6 @@ type VotableTagAddProps = {
   addTag: (tag: string) => void;
   excludeTags?: string[];
   autosuggest?: boolean;
+  /** Opens with the input showing (the compact tags' "Suggest a tag"). */
+  defaultAdding?: boolean;
 };
