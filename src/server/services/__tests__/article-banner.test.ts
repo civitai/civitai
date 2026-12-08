@@ -132,7 +132,6 @@ describe('article ingestion recompute', () => {
         writes.push(Prisma.sql(strings, ...values));
         return 1;
       }),
-      // No image is kept-hidden.
       $queryRaw: vi.fn(async () => []),
       imageConnection: { findMany: vi.fn(async () => []) },
       article: {
