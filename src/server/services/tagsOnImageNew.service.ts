@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { Prisma } from '@prisma/client';
 import { tagLevelRecomputeSql } from '~/server/utils/tag-level-recompute-sql';
 import { dbWrite } from '~/server/db/client';
 import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
@@ -7,6 +8,7 @@ import type { TagSource } from '~/shared/utils/prisma/enums';
 import { pgDbWrite } from '~/server/db/pgDb';
 import { Limiter } from '~/server/utils/concurrency-helpers';
 import { notWithheldImageSql } from '@civitai/shared/retracted-media-tier';
+import { liveMinorTagOnClearedImageSql } from '@civitai/shared/minor-review-activity';
 import type { TagRule } from '~/server/services/system-cache';
 import { getModeratedTags, getTagRules } from '~/server/services/system-cache';
 import { createImageTagsForReview } from '~/server/services/image-review.service';
@@ -153,6 +155,32 @@ export async function upsertTagsOnImageNew(
     ids: args.map((x) => x.imageId),
     action: SearchIndexUpdateQueueAction.Update,
   });
+}
+
+/**
+ * A moderator ruled these images do not show a minor: disable their live minor-related tags, so a
+ * tag nobody can see in the tag list stops hiding the image. Disabled, not deleted, so a rescan
+ * (insert-or-skip) does not bring it back. An image withheld from the moderator keeps its tags.
+ */
+export async function disableMinorTagsAfterRuling({
+  imageIds,
+  csamReview,
+}: {
+  imageIds: number[];
+  csamReview: boolean;
+}) {
+  if (!imageIds.length) return;
+  const rows = await dbWrite.$queryRaw<{ imageId: number; tagId: number }[]>`
+    SELECT t."imageId", t."tagId"
+    FROM "TagsOnImageNew" t
+    JOIN "Image" i ON i.id = t."imageId"
+    WHERE t."imageId" = ANY(${imageIds}::int[])
+      AND ${Prisma.raw(liveMinorTagOnClearedImageSql('t', 'i'))}
+  `;
+  await upsertTagsOnImageNew(
+    rows.map(({ imageId, tagId }) => ({ imageId, tagId, disabled: true, needsReview: false })),
+    { withheld: { csamReview, then: 'skip' } }
+  );
 }
 
 export async function deleteTagsOnImageNew(

@@ -1,0 +1,187 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { PGlite } from '@electric-sql/pglite';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { minorRelatedTagIds } from '@civitai/shared';
+import type * as Caches from '~/server/redis/caches';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { IMAGE_WRITE_TABLES_SQL, withholdImageSql } from '~/__tests__/pglite-image-writes';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
+import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
+
+// Policy (Justin, 2026-12-08): a moderator's ruling that an image does not show a minor also removes
+// its minor-related tags; the moderator should not have to clear the flag and then the tags. The
+// tags are disabled, not deleted. A ruling that keeps the flag leaves them.
+
+vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
+
+const holder = vi.hoisted(() => ({ db: null as unknown as PGlite }));
+
+vi.mock('~/server/db/kyselyDb', () => {
+  const db = pgliteKysely(() => holder.db);
+  return { kyselyRead: db, kyselyWrite: db };
+});
+vi.mock('~/server/db/pgDb', () => ({
+  pgDbRead: {},
+  pgDbReadLong: {},
+  pgDbWrite: { query: (text: string) => holder.db.query(text) },
+}));
+vi.mock('~/server/redis/caches', async (importOriginal) => {
+  const actual = await importOriginal<typeof Caches>();
+  return {
+    ...actual,
+    refreshThumbnailCache: vi.fn(() => Promise.resolve()),
+    imageMetadataCache: { ...actual.imageMetadataCache, refresh: vi.fn(() => Promise.resolve()) },
+    profilePictureCache: { ...actual.profilePictureCache, refresh: vi.fn(async () => undefined) },
+    userBasicCache: { ...actual.userBasicCache, refresh: vi.fn(async () => undefined) },
+  };
+});
+
+const IMAGE = 1;
+const MINOR_TAG = minorRelatedTagIds[0];
+const OTHER_TAG = 1;
+const MOD = 5;
+
+const migration = (name: string) =>
+  readFileSync(
+    join(process.cwd(), 'packages/civitai-db-schema/prisma/migrations', name, 'migration.sql'),
+    'utf8'
+  );
+// The migrations define the real TagsOnImageDetails view; drop the shared schema's stub of it.
+const noDetailsStub = (sql: string) => sql.replace(/^[^;\n]*"TagsOnImageDetails"[^;]*;/gm, '');
+
+beforeAll(async () => {
+  holder.db = new PGlite();
+  await holder.db.exec(noDetailsStub(IMAGE_WRITE_TABLES_SQL));
+  await holder.db.exec(`
+    CREATE TYPE "TagSource" AS ENUM ('User', 'Rekognition', 'WD14', 'Computed', 'ImageHash', 'Hive',
+      'MinorDetection', 'HiveDemographics', 'SpineRating', 'AiRecognition', 'AnimeRecognition');
+    CREATE TABLE "Tag" (id int PRIMARY KEY, name text NOT NULL, "nsfwLevel" int NOT NULL DEFAULT 1);
+    INSERT INTO "Tag" (id, name) VALUES (${MINOR_TAG}, 'minor-related'), (${OTHER_TAG}, 'other');
+    CREATE TABLE "ModActivity" (id serial PRIMARY KEY, "userId" int, "entityType" text,
+      activity text, "entityId" int, details jsonb, "createdAt" timestamp NOT NULL DEFAULT now(),
+      UNIQUE (activity, "entityType", "entityId"));
+    ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS "scanJobs" jsonb;
+    DO $$ BEGIN CREATE TYPE "EntityType" AS ENUM ('Image', 'Post', 'Model');
+      EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+    CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
+    CREATE TABLE "Appeal" ("entityType" "EntityType", "entityId" int, status "AppealStatus");
+    CREATE TABLE "ModerationRule" (id int PRIMARY KEY, action text NOT NULL, "enabled" boolean NOT NULL DEFAULT true);
+    CREATE TABLE "ModerationRuleVersion" (id serial PRIMARY KEY, "ruleId" int NOT NULL, action text NOT NULL);
+    CREATE DOMAIN "JobQueueType" AS text;
+    CREATE TABLE "JobQueue" (type text, "entityType" "EntityType", "entityId" int);
+  `);
+  await holder.db.exec(migration('20250303170613_tags_on_image_new'));
+  await holder.db.exec(migration('20250414192734_tag_type'));
+  await holder.db.exec(migration('20271208140000_tag_source_codes_8_12'));
+  const raw = pgliteRaw(holder.db);
+  // Only the flag writes and the tag reads reach the database: the other follow-ups read tables
+  // this schema lacks.
+  const passes = /UPDATE "Image"|FROM "TagsOnImageNew" t|SELECT id FROM "Image"/;
+  dbMock.dbWrite.$queryRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>
+    passes.test(s.join('')) ? raw.queryRaw(s, ...v) : Promise.resolve([])) as never);
+  dbMock.dbWrite.$executeRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>
+    /INSERT INTO "ModActivity"/.test(s.join(''))
+      ? raw.executeRaw(s, ...v)
+      : Promise.resolve(0)) as never);
+});
+
+const seed = async (cols: { minor: boolean; nsfwLevel?: number; needsReview?: string | null }) => {
+  await holder.db.exec(`
+    DELETE FROM "Image"; DELETE FROM "TagsOnImageNew"; DELETE FROM "ModActivity";
+    INSERT INTO "Image" (id, url, minor, "nsfwLevel", "needsReview")
+    VALUES (${IMAGE}, 'a', ${cols.minor}, ${cols.nsfwLevel ?? 4}, ${
+    cols.needsReview ? `'${cols.needsReview}'` : 'NULL'
+  });
+    SELECT upsert_tag_on_image(${IMAGE}, ${MINOR_TAG}, 'WD14'::"TagSource", 20, true, false, false);
+    SELECT upsert_tag_on_image(${IMAGE}, ${OTHER_TAG}, 'WD14'::"TagSource", 90, true, false, false);
+  `);
+};
+
+/** Each tag on the image and whether it is disabled. */
+const tags = async () =>
+  Object.fromEntries(
+    (
+      await holder.db.query<{ tagId: number; disabled: boolean }>(
+        `SELECT "tagId", disabled FROM "TagsOnImageDetails" WHERE "imageId" = ${IMAGE}`
+      )
+    ).rows.map((row) => [row.tagId, row.disabled])
+  );
+
+const { updateImagesFlag, toggleImageFlag, handleUnblockImages } = await import(
+  '~/server/services/image.service'
+);
+
+describe('a moderator flag write (update-image-flag, the image menu toggle)', () => {
+  beforeEach(() => seed({ minor: true }));
+
+  it('minor:false disables the minor-related tags and leaves the others', async () => {
+    await updateImagesFlag({
+      ids: [IMAGE],
+      flag: 'minor',
+      value: false,
+      withheldFor: { csamReview: false },
+      moderatorId: MOD,
+    });
+    expect(await tags()).toEqual({ [MINOR_TAG]: true, [OTHER_TAG]: false });
+  });
+
+  it('the image menu toggle clearing the flag disables them too', async () => {
+    dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: true } as never);
+    await toggleImageFlag({ id: IMAGE, flag: 'minor', csamReview: false, moderatorId: MOD });
+    expect(await tags()).toEqual({ [MINOR_TAG]: true, [OTHER_TAG]: false });
+  });
+
+  it('minor:true leaves them', async () => {
+    await seed({ minor: false });
+    await updateImagesFlag({ ids: [IMAGE], flag: 'minor', value: true, moderatorId: MOD });
+    expect(await tags()).toEqual({ [MINOR_TAG]: false, [OTHER_TAG]: false });
+  });
+
+  it('leaves them on an image a moderator marked a realistic depiction of a minor', async () => {
+    await holder.db.exec(`UPDATE "Image" SET "acceptableMinor" = true`);
+    await updateImagesFlag({ ids: [IMAGE], flag: 'minor', value: false, moderatorId: MOD });
+    expect(await tags()).toEqual({ [MINOR_TAG]: false, [OTHER_TAG]: false });
+  });
+
+  it('leaves them on an image withheld from the moderator', async () => {
+    await holder.db.exec(withholdImageSql(IMAGE));
+    // Cleared without the fence, as a moderator with the grant would; the tag write keeps its own.
+    await updateImagesFlag({ ids: [IMAGE], flag: 'minor', value: false, moderatorId: MOD });
+    expect(await tags()).toEqual({ [MINOR_TAG]: false, [OTHER_TAG]: false });
+  });
+});
+
+describe('a restore out of the minor queue (restore-images)', () => {
+  const unblock = (removeMinorFlag: boolean) => {
+    dbMock.dbRead.image.findMany.mockResolvedValue([
+      {
+        id: IMAGE,
+        userId: 1,
+        pHash: null,
+        postId: null,
+        nsfwLevel: 1,
+        blockedFor: null,
+        needsReview: 'minor',
+      },
+    ] as never);
+    return handleUnblockImages({
+      ids: [IMAGE],
+      minorRulingModeratorId: MOD,
+      csamReview: false,
+      removeMinorFlag,
+    });
+  };
+
+  it('a ruling that clears the flag disables the minor-related tags', async () => {
+    await seed({ minor: true, nsfwLevel: 1, needsReview: 'minor' });
+    await unblock(true);
+    expect(await tags()).toEqual({ [MINOR_TAG]: true, [OTHER_TAG]: false });
+  });
+
+  it('a ruling that keeps the flag leaves them', async () => {
+    await seed({ minor: true, nsfwLevel: 1, needsReview: 'minor' });
+    await unblock(false);
+    expect(await tags()).toEqual({ [MINOR_TAG]: false, [OTHER_TAG]: false });
+  });
+});

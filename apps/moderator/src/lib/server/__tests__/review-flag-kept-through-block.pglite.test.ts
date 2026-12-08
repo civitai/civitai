@@ -61,7 +61,10 @@ vi.mock('../thumbnail-cache', async (importOriginal) => ({
   ...(await importOriginal<typeof ThumbnailCache>()),
   invalidateThumbnails: vi.fn(async () => undefined),
 }));
-vi.mock('../tags-on-image.service', () => ({ upsertTagsOnImageNew: vi.fn() }));
+vi.mock('../tags-on-image.service', () => ({
+  upsertTagsOnImageNew: vi.fn(),
+  disableMinorTagsAfterRuling: vi.fn(async () => undefined),
+}));
 // The single-row log is a spy; the in-transaction insert runs for real, so its row is read back below.
 vi.mock('../mod-activity', async (importOriginal) => ({
   ...(await importOriginal<typeof ModActivity>()),

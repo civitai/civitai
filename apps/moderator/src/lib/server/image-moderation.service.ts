@@ -26,7 +26,7 @@ import {
   ownerSelfFlagUnruledSql,
 } from '@civitai/shared/minor-review-activity';
 import { syncSearchIndex } from './search-index';
-import { upsertTagsOnImageNew } from './tags-on-image.service';
+import { disableMinorTagsAfterRuling, upsertTagsOnImageNew } from './tags-on-image.service';
 import {
   applyBlockSideEffects,
   applyAcceptSideEffects,
@@ -651,6 +651,11 @@ async function acceptImageUnder(
     await recompute(imageId);
     syncSearchIndex({ entityType: 'image', entityId: imageId, action: 'update' });
   }
+  if (updated.wasMinor && !updated.minor)
+    // The accept has committed: a failed tag disable is logged, never thrown.
+    await disableMinorTagsAfterRuling({ imageIds: [imageId], csamReview }).catch((error) =>
+      console.error('[acceptImage] minor tag disable failed', { imageId, error })
+    );
   if (!restored) syncSearchIndex({ entityType: 'image', entityId: imageId, action: 'delete' });
   // A minor-queue accept rewrites "minor", which no trigger watches.
   if (nr === 'minor') {

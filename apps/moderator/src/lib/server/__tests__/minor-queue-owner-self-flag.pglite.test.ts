@@ -29,7 +29,10 @@ vi.mock('../image-moderation-effects', () => ({
   emailAppealResolution: vi.fn(async () => undefined),
   trackImageRestore: vi.fn(async () => undefined),
 }));
-vi.mock('../tags-on-image.service', () => ({ upsertTagsOnImageNew: vi.fn() }));
+vi.mock('../tags-on-image.service', () => ({
+  upsertTagsOnImageNew: vi.fn(),
+  disableMinorTagsAfterRuling: vi.fn(async () => undefined),
+}));
 vi.mock('../search-index', () => ({ syncSearchIndex: vi.fn() }));
 // Covered in image-models-reindex.pglite.test.ts; this schema has no Post table.
 vi.mock('../image-models-reindex', () => ({

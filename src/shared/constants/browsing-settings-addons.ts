@@ -1,4 +1,4 @@
-import { childBrowsingTagIds, peopleBrowsingTagIds } from '@civitai/shared';
+import { childBrowsingTagIds, minorRelatedTagIds, peopleBrowsingTagIds } from '@civitai/shared';
 import { NsfwLevel } from '~/server/common/enums';
 import { Flags } from '~/shared/utils/flags';
 
@@ -146,25 +146,7 @@ export function resolveStrictestAddons(
 // stays subject to the normal browsing-level rules. Hiding the content was WD14's call to
 // make and it isn't good enough at it — 459,896 `loli` tags at ~59% average confidence,
 // unreviewed. Don't "re-sync" the two lists.
-export const BLOCKED_BROWSING_TAG_IDS: number[] = [
-  5161, //actor
-  5162, //actress
-  5188, //celebrity
-  5249, //real person
-  130818, //porn actress
-  130820, //adult actress
-  133182, //porn star
-  130401, //deepfake
-  110980, //public figure
-  5351, //child
-  306619, //child present
-  154326, //toddler
-  161829, //male child
-  163032, //female child
-  114467, //loli
-  6641, //shota
-  115249, //teenager
-];
+export const BLOCKED_BROWSING_TAG_IDS: number[] = [...peopleBrowsingTagIds, ...minorRelatedTagIds];
 
 export const DEFAULT_BROWSING_SETTINGS_ADDONS: BrowsingSettingsAddon[] = [
   {

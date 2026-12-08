@@ -1,3 +1,5 @@
+import { minorRelatedTagIds } from './browsing-addon-tags';
+
 /**
  * ModActivity kinds the minor review flow writes and reads, shared by the main app (an owner's flag
  * and review request) and the moderator app (the minor queue), so a new ruling kind reaches both.
@@ -28,7 +30,7 @@ export const notOwnerWrittenSql = (alias: string) =>
  * the minor queue's clear (Mod Studio's accept or the main app's unblock) or a moderator's own
  * `minor:false`. A ruling that kept the flag releases nothing: the moderator clears it explicitly.
  */
-const minorReleasedSql = (alias: string) => `(
+export const minorReleasedSql = (alias: string) => `(
   ${alias}.activity = '${MINOR_CLEARED_ACTIVITY}'
   OR (${alias}.activity = 'minor:false' AND ${notOwnerWrittenSql(alias)})
 )`;
@@ -51,7 +53,7 @@ export const minorRuledSql = (alias: string) => `(
  * `details.minor` is not false. One with no `details.minor` (written before it was recorded) is read
  * as kept.
  */
-const minorKeptSql = (alias: string) => `(
+export const minorKeptSql = (alias: string) => `(
   (${alias}.activity = '${OWNER_MINOR_FLAG_ACTIVITY}' AND ${notOwnerWrittenSql(alias)})
   OR (${alias}.activity = '${MINOR_KEPT_ACTIVITY}' AND ${alias}.details->>'minor' IS DISTINCT FROM 'false')
 )`;
@@ -97,3 +99,18 @@ export const minorFlagHeldOnLiftSql = (imageAlias: string) =>
  */
 export const ownerSelfFlagUnruledSql = (imageAlias: string) =>
   `(${imageAlias}."nsfwLevel" >= 4 AND ${ownerSelfFlagHeldSql(imageAlias)})`;
+
+/** The `disabled` bit of `TagsOnImageNew.attributes`. */
+const TAG_ON_IMAGE_DISABLED_BIT = 1 << 10;
+
+/**
+ * SQL: the `TagsOnImageNew` row aliased `tag` is a live minor-related tag on the "Image" row aliased
+ * `image`, and that image is now ruled not a minor: unflagged and not marked a realistic depiction
+ * of a minor. A moderator's ruling that clears the flag disables these rows on the image.
+ */
+export const liveMinorTagOnClearedImageSql = (tag: string, image: string) => `(
+  ${tag}."tagId" IN (${minorRelatedTagIds.join(', ')})
+  AND (${tag}.attributes & ${TAG_ON_IMAGE_DISABLED_BIT}) = 0
+  AND ${image}.minor = false
+  AND ${image}."acceptableMinor" = false
+)`;

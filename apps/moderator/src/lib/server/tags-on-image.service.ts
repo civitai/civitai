@@ -4,6 +4,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { REDIS_KEYS } from '@civitai/redis';
 import type { TagSource } from '@civitai/db-schema/enums';
 import { NsfwLevel } from '@civitai/shared';
+import { liveMinorTagOnClearedImageSql } from '@civitai/shared/minor-review-activity';
 import { notWithheldImage } from './withheld-write';
 import { dbRead, dbWrite } from './db';
 import { getRedis } from './redis';
@@ -86,6 +87,32 @@ export async function upsertTagsOnImageNew(
   const items = await withTagRules(args);
   await writeTagRows(dbWrite, items, { withheldFor });
   await afterTagWrite(items);
+}
+
+/**
+ * A moderator ruled these images do not show a minor: disable their live minor-related tags, so a
+ * tag nobody can see in the tag list stops hiding the image. The main app's
+ * `disableMinorTagsAfterRuling` is the same rule.
+ */
+export async function disableMinorTagsAfterRuling({
+  imageIds,
+  csamReview,
+}: {
+  imageIds: number[];
+  csamReview: boolean;
+}): Promise<void> {
+  if (!imageIds.length) return;
+  const { rows } = await sql<{ imageId: number; tagId: number }>`
+    SELECT t."imageId", t."tagId"
+    FROM "TagsOnImageNew" t
+    JOIN "Image" i ON i.id = t."imageId"
+    WHERE t."imageId" = ANY(${imageIds}::int[])
+      AND ${sql.raw(liveMinorTagOnClearedImageSql('t', 'i'))}
+  `.execute(dbWrite);
+  await upsertTagsOnImageNew(
+    rows.map(({ imageId, tagId }) => ({ imageId, tagId, disabled: true, needsReview: false })),
+    { withheldFor: { csamReview } }
+  );
 }
 
 /** The rows a write of `args` touches once the tag rules (Replace, Append) are applied. */

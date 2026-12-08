@@ -333,7 +333,10 @@ import {
 import { bustCachesForPosts, updatePostNsfwLevel } from '~/server/services/post.service';
 import { invalidateImageVisibilityCaches } from '~/server/services/image-visibility-invalidation.service';
 import { bulkSetReportStatus, resolveEntityAppeal } from '~/server/services/report.service';
-import { upsertTagsOnImageNew } from '~/server/services/tagsOnImageNew.service';
+import {
+  disableMinorTagsAfterRuling,
+  upsertTagsOnImageNew,
+} from '~/server/services/tagsOnImageNew.service';
 import {
   getBasicDataForUsers,
   getCosmeticsForUsers,
@@ -1530,6 +1533,8 @@ export async function handleUnblockImages({
               ruleBlocked: boolean;
               ruleReason: string | null;
               ownReviewId: number | null;
+              minor: boolean;
+              wasMinor: boolean | null;
             }[]
           >`
           WITH written AS (
@@ -1668,6 +1673,10 @@ export async function handleUnblockImages({
             );
           }),
         ]);
+        await disableMinorTagsAfterRulingLogged({
+          imageIds: rows.filter((row) => row.wasMinor && !row.minor).map((row) => row.id),
+          csamReview,
+        });
         // Bust after the writes above land so a concurrent reader can't refill the cache from pre-update rows.
         if (postIds.length) await bustCachesForPosts(postIds);
 
@@ -9691,8 +9700,28 @@ export const updateImagesFlag = async ({
   // Only the rows it wrote: a gone id is neither reported nor reindexed.
   const written = rows.map((r) => r.id);
   await afterImagesFlagWritten({ ids: written, flag });
+  if (flag === 'minor' && !value)
+    // Without the grant: an image withheld from moderators keeps its tags, whoever cleared the flag.
+    await disableMinorTagsAfterRulingLogged({ imageIds: written, csamReview: false });
   return written;
 };
+
+/** The flag is already written: a failed tag disable is logged, never thrown. */
+async function disableMinorTagsAfterRulingLogged(input: {
+  imageIds: number[];
+  csamReview: boolean;
+}) {
+  try {
+    await disableMinorTagsAfterRuling(input);
+  } catch (error) {
+    logToAxiom({
+      type: 'error',
+      name: 'minor-ruling-tag-disable',
+      imageIds: input.imageIds,
+      error: safeError(error),
+    });
+  }
+}
 
 /**
  * What every write of an image's minor or poi flag must be followed by, whichever path wrote it,

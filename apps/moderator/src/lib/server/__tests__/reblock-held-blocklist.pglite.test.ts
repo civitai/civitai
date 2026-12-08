@@ -68,7 +68,10 @@ vi.mock('../removal-hold', () => ({
     proceed: requests.map((r) => r.imageId),
   })),
 }));
-vi.mock('../tags-on-image.service', () => ({ upsertTagsOnImageNew: vi.fn() }));
+vi.mock('../tags-on-image.service', () => ({
+  upsertTagsOnImageNew: vi.fn(),
+  disableMinorTagsAfterRuling: vi.fn(async () => undefined),
+}));
 vi.mock('../mod-activity', () => ({
   recordModActivity: spies.recordModActivity,
   recordLikenessRequest: spies.recordLikenessRequest,
