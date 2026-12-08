@@ -7,6 +7,7 @@ import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApp
 import { ModelContextMenuProvider } from '~/components/Model/Actions/ModelCardContextMenu';
 import { LandingShelf, LandingShelfSkeleton } from '~/components/Model/Landing/LandingShelf';
 import { LandingSpotlight } from '~/components/Model/Landing/LandingSpotlight';
+import { useHiddenLandingSections } from '~/components/Model/Landing/useHiddenLandingSections';
 import type { UseQueryModelReturn } from '~/components/Model/model.utils';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -30,20 +31,25 @@ export function ModelsLanding({ feedLoaded }: { feedLoaded: boolean }) {
   const isClient = useIsClient();
   const storedIds = useRecentModelsStore((state) => state.ids);
   // The store is read from localStorage, which the server render never sees.
-  const recentIds = isClient ? storedIds : [];
+  const { isShown } = useHiddenLandingSections();
+  const showRecent = isShown('recent');
+  const recentIds = isClient && showRecent ? storedIds : [];
 
-  const landing = trpc.model.getLanding.useQuery({ browsingLevel });
+  const landing = trpc.model.getLanding.useQuery(
+    { browsingLevel },
+    { enabled: isShown('featured') || isShown('hot') }
+  );
   const forYou = trpc.model.getForYouShelf.useQuery(
     { browsingLevel },
-    { enabled: !!currentUser && feedLoaded }
+    { enabled: !!currentUser && feedLoaded && isShown('forYou') }
   );
   const recent = trpc.model.getRecentShelf.useQuery(
     { ids: recentIds, browsingLevel },
     { enabled: recentIds.length > 0, placeholderData: keepPreviousData }
   );
 
-  const hot = useVisibleModels(landing.data?.hot);
-  const forYouModels = useVisibleModels(forYou.data);
+  const hot = useVisibleModels(isShown('hot') ? landing.data?.hot : undefined);
+  const forYouModels = useVisibleModels(isShown('forYou') ? forYou.data : undefined);
   const recentModels = useVisibleModels(recent.data).filter((model) =>
     recentIds.includes(model.id)
   );
@@ -55,11 +61,13 @@ export function ModelsLanding({ feedLoaded }: { feedLoaded: boolean }) {
     <ModelCardContextProvider salesByModelId={salesByModelId} hasSaleProvider>
       <div className="flex flex-col gap-11 max-sm:gap-8">
         {/* No skeleton: the hero is often empty, and a placeholder that collapses shifts the page. */}
-        <LandingSpotlight
-          items={landing.data?.spotlight ?? []}
-          canGenerate={features.imageGeneration}
-        />
-        {landing.isLoading ? (
+        {isShown('featured') && (
+          <LandingSpotlight
+            items={landing.data?.spotlight ?? []}
+            canGenerate={features.imageGeneration}
+          />
+        )}
+        {!isShown('hot') ? null : landing.isLoading ? (
           <LandingShelfSkeleton icon={<IconFlame {...iconProps} />} title="Hot" />
         ) : hot.length ? (
           <LandingShelf icon={<IconFlame {...iconProps} />} title="Hot" models={hot} />

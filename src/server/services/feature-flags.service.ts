@@ -583,7 +583,7 @@ const featureFlags = createFeatureFlags({
     toggleable: true,
     default: true,
     displayName: 'Models page shelves',
-    description: 'Show the Hot, For you and Recently viewed rows above the models feed.',
+    description: 'Show the Featured, Hot, For you and Recently viewed rows above the models feed.',
     availability: [],
     fliptKey: 'models-landing',
   },

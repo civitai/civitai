@@ -12,15 +12,25 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 const openSubNavSettings = () =>
   openDialog(() => import('~/components/HomeContentToggle/SubNavSettingsModal'));
 
-/**
- * `withHomepageOption` is passed only from the route that already had a gear of its own, where a
- * single icon would otherwise have to mean two different things.
- */
+/** The "customize this page" entry for routes whose own layout the viewer can change. */
+const pageOptions = {
+  home: {
+    label: 'Customize homepage',
+    open: () => openDialog(() => import('~/components/HomeBlocks/ManageHomeBlocksModal')),
+  },
+  models: {
+    label: 'Customize this page',
+    open: () => openDialog(() => import('~/components/Model/Landing/ModelsLandingSettingsModal')),
+  },
+};
+export type SubNavPageOption = keyof typeof pageOptions;
+
+/** With `pageOption` the gear opens a menu, so one icon never has to mean two different things. */
 export function SubNavSettingsButton({
-  withHomepageOption,
+  pageOption,
   className,
 }: {
-  withHomepageOption?: boolean;
+  pageOption?: SubNavPageOption;
   className?: string;
 }) {
   const currentUser = useCurrentUser();
@@ -28,7 +38,7 @@ export function SubNavSettingsButton({
   // keeping this branch first is what keeps the modal chunk off their page.
   if (!currentUser) return null;
 
-  if (!withHomepageOption)
+  if (!pageOption)
     return (
       <LegacyActionIcon
         size={32}
@@ -64,9 +74,9 @@ export function SubNavSettingsButton({
       <Menu.Dropdown>
         <Menu.Item
           leftSection={<IconLayoutGrid size={16} />}
-          onClick={() => openDialog(() => import('~/components/HomeBlocks/ManageHomeBlocksModal'))}
+          onClick={pageOptions[pageOption].open}
         >
-          Customize homepage
+          {pageOptions[pageOption].label}
         </Menu.Item>
         <Menu.Item
           leftSection={<IconLayoutNavbar size={16} />}
