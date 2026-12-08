@@ -43,13 +43,26 @@ const (
 	// personalLeadWriteTimeout bounds the lead's cache write, as the app's cluster-cache guard bounds
 	// writeBestEffort (REDIS_CACHE_READ_DEADLINE_MS, 250 by default). The write is best effort.
 	personalLeadWriteTimeout = 250 * time.Millisecond
+	// personalLeadHalfLife is PERSONAL_LEAD_HALF_LIFE_MS and personalLeadFollowMaxAge is
+	// PERSONAL_LEAD_FOLLOW_MAX_AGE_MS: the recency weighting, pinned on both sides by the shared fixture
+	// testdata/personal_lead_vectors.json. A like or favourite halves in weight every half-life; a
+	// follow older than the cap no longer feeds the creator arm.
+	personalLeadHalfLife     = 30 * 24 * time.Hour
+	personalLeadFollowMaxAge = 180 * 24 * time.Hour
+	// personalLeadFollowsBudget is PERSONAL_LEAD_FOLLOWS_BUDGET_MS: past it follows are dropped
+	// ("follows-timeout") so the lead is still cached for personalLeadTTL, not retried after
+	// personalLeadTimeoutTTL.
+	personalLeadFollowsBudget = 100 * time.Millisecond
+	// personalLeadFollowsLimit is PERSONAL_LEAD_FOLLOWS_LIMIT: the newest follows read.
+	personalLeadFollowsLimit = 1000
 )
 
-// PersonalLeadMissCases are the cases PersonalLeadStore answers with its miss switches on, counted by
-// Observe (feed_go_personal_lead_miss_total): a stale candidate list served, a missing or unreadable
-// one answered with no lead, and a hidden-preferences field read from the database.
+// PersonalLeadMissCases are the cases counted in feed_go_personal_lead_miss_total: a stale candidate
+// list served, a missing or unreadable one answered with no lead, a hidden-preferences field read from
+// the database, a compute or lead read failure answered as Node does (ServePersonalLeadFailed), and a
+// follow read past its budget.
 var PersonalLeadMissCases = []string{"candidates-stale", "candidates-missing", "candidates-unavailable", "hidden-filled",
-	"compute-failed", "follows-miss", "lead-unavailable"}
+	"compute-failed", "follows-timeout", "lead-unavailable"}
 
 // PersonalLeadComputeOutcomes label page 1's lead computes, observed by Deps.ObservePersonalLeadCompute
 // (feed_go_personal_lead_compute_seconds): a lead computed inside personalLeadBudget, the budget
@@ -102,13 +115,20 @@ type PersonalLeadCandidate struct {
 }
 
 // PersonalLeadStake is one listModelStake row: a like (Muted false) or a Favorite / Notify / Mute
-// engagement (Muted for Mute).
+// engagement (Muted for Mute, Notify for Notify: an explicit ask for new versions, so it does not decay).
 type PersonalLeadStake struct {
 	ModelID int
 	UserID  int
 	// TouchedMs is toMs(touchedAt): epoch milliseconds.
 	TouchedMs int64
 	Muted     bool
+	Notify    bool
+}
+
+// PersonalLeadFollow is one listRecentFollows row: a creator the viewer follows and when.
+type PersonalLeadFollow struct {
+	UserID     int
+	FollowedMs int64
 }
 
 // PersonalLeadHidden is what computePersonalLead reads of getAllHiddenForUser: the hidden models, and
@@ -125,8 +145,8 @@ type PersonalLeadSources interface {
 	Candidates(ctx context.Context) ([]PersonalLeadCandidate, error)
 	// Stake is listModelStake on the replica: likes, then Favorite, Notify and Mute engagements.
 	Stake(ctx context.Context, userID int) ([]PersonalLeadStake, error)
-	// Follows is getUserFollows.
-	Follows(ctx context.Context, userID int) ([]int, error)
+	// Follows is listRecentFollows: the creators the viewer followed after sinceMs.
+	Follows(ctx context.Context, userID int, sinceMs int64) ([]PersonalLeadFollow, error)
 	// Hidden is getAllHiddenForUser's hidden models and users.
 	Hidden(ctx context.Context, userID int) (PersonalLeadHidden, error)
 }
@@ -226,16 +246,10 @@ func personalLeadFirstPage(ctx context.Context, d *Deps, req Request, level int)
 		return []int{}, nil
 	}
 	if out.err != nil && d.Config.ServePersonalLeadFailed && ctx.Err() == nil {
-		// computePersonalLead threw: `.catch(…) => 'failed'`, then `return [];` before the write. A
-		// database error here, or a follow list whose replica fill failed (`user-follows-miss-failed`:
-		// userFollowsCache's lookupFn threw). A plain `user-follows-miss` (no fill ran: misses not
-		// computed) is one Node fills and serves a lead for, so it still hands back.
-		switch fallback.Reason(out.err) {
-		case "":
+		// computePersonalLead threw (a database error): `.catch(…) => 'failed'`, then `return [];` before
+		// the write.
+		if fallback.Reason(out.err) == "" {
 			d.observePersonalLead("compute-failed")
-			return []int{}, nil
-		case "user-follows-miss-failed":
-			d.observePersonalLead("follows-miss")
 			return []int{}, nil
 		}
 	}
@@ -250,51 +264,71 @@ func personalLeadFirstPage(ctx context.Context, d *Deps, req Request, level int)
 }
 
 // computePersonalLead is Node's computePersonalLead: the candidates first, then the viewer's stake,
-// follows and hidden preferences together, then pickPersonalLead.
+// follows and hidden preferences together, then pickPersonalLead, with `now` read once.
 func computePersonalLead(ctx context.Context, src PersonalLeadSources, userID, level int) ([]int, error) {
 	candidates, err := src.Candidates(ctx)
 	if err != nil {
 		return nil, err
 	}
+	now := clock.Now().UnixMilli()
 	var (
 		stake   []PersonalLeadStake
-		follows []int
+		follows []PersonalLeadFollow
 		hidden  PersonalLeadHidden
 	)
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() (err error) { stake, err = src.Stake(gctx, userID); return err })
-	g.Go(func() (err error) { follows, err = src.Follows(gctx, userID); return err })
+	g.Go(func() (err error) {
+		follows, err = src.Follows(gctx, userID, now-personalLeadFollowMaxAge.Milliseconds())
+		return err
+	})
 	g.Go(func() (err error) { hidden, err = src.Hidden(gctx, userID); return err })
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
-	return pickPersonalLead(userID, level, stake, follows, hidden, candidates, personalLeadK), nil
+	return pickPersonalLead(userID, level, stake, follows, hidden, candidates, now, personalLeadK), nil
 }
 
-// pickPersonalLead is Node's pickPersonalLead, returning its `ids`. Stake arm: a candidate the viewer
-// has a non-muted stake in whose version was published after their latest touch. Creator arm: a
-// candidate they have no stake in, by a creator they follow or hold a stake with, one per creator.
-// Both drop the viewer's own models, muted and hidden models, hidden / blocked users, and versions
-// outside the browsing level; each arm is in Hot order (a stable sort on `hotScore ?? 0`, descending,
-// over the candidate list's order), stake arm first, then the first k.
-func pickPersonalLead(viewerID, browsingLevel int, stake []PersonalLeadStake, follows []int, hidden PersonalLeadHidden,
-	candidates []PersonalLeadCandidate, k int) []int {
+// leadDecay is Node's leadDecay: 0.5^(age / half-life), linear between half-lives, from + − × ÷ and
+// exact halvings only, so it is bit-identical to V8 (math.Pow is not guaranteed to match Math.pow in
+// the last bit). The float64 conversions keep the compiler from fusing a multiply-add.
+func leadDecay(ageMs int64) float64 {
+	a := float64(max(ageMs, 0)) / float64(personalLeadHalfLife.Milliseconds())
+	n := math.Floor(a)
+	w := float64(1 - float64(a-n)/2)
+	for i := 0.0; i < n && w > 0; i++ {
+		w /= 2
+	}
+	return w
+}
+
+// pickPersonalLead is Node's pickPersonalLead (its doc has the rules), returning its `ids`. Each arm's
+// sort is stable over the candidate list's order, as V8's Array.prototype.sort.
+func pickPersonalLead(viewerID, browsingLevel int, stake []PersonalLeadStake, follows []PersonalLeadFollow,
+	hidden PersonalLeadHidden, candidates []PersonalLeadCandidate, now int64, k int) []int {
 	touchedAt := map[int]int64{}
+	modelWeight := map[int]float64{}
+	creatorWeight := map[int]float64{}
 	muted := map[int]bool{}
-	creators := map[int]bool{}
-	for _, id := range follows {
-		creators[id] = true
+	for _, f := range follows {
+		if age := now - f.FollowedMs; age < personalLeadFollowMaxAge.Milliseconds() {
+			creatorWeight[f.UserID] = max(creatorWeight[f.UserID], leadDecay(age))
+		}
 	}
 	for _, s := range stake {
 		if s.Muted {
 			muted[s.ModelID] = true
 			continue
 		}
-		// Math.max(touchedAt.get(modelId) ?? 0, toMs(touchedAt)).
 		touchedAt[s.ModelID] = max(touchedAt[s.ModelID], s.TouchedMs)
-		creators[s.UserID] = true
+		w := 1.0
+		if !s.Notify {
+			w = leadDecay(now - s.TouchedMs)
+		}
+		modelWeight[s.ModelID] = max(modelWeight[s.ModelID], w)
+		creatorWeight[s.UserID] = max(creatorWeight[s.UserID], w)
 	}
-	delete(creators, viewerID)
+	delete(creatorWeight, viewerID)
 	hiddenModels := map[int]bool{}
 	for _, id := range hidden.ModelIDs {
 		hiddenModels[id] = true
@@ -308,39 +342,46 @@ func pickPersonalLead(viewerID, browsingLevel int, stake []PersonalLeadStake, fo
 		return c.UserID != viewerID && !muted[c.ModelID] && !hiddenModels[c.ModelID] && !hiddenUsers[c.UserID] &&
 			int32(c.VersionNsfwLevel)&int32(browsingLevel) != 0 //nolint:gosec // G115: JS's ToInt32, deliberately
 	}
-	byHot := func(list []PersonalLeadCandidate) {
-		sort.SliceStable(list, func(i, j int) bool { return list[i].HotScore > list[j].HotScore })
+	type scored struct {
+		c     PersonalLeadCandidate
+		score float64
+	}
+	byScore := func(list []scored) {
+		sort.SliceStable(list, func(i, j int) bool { return list[i].score > list[j].score })
+	}
+	score := func(c PersonalLeadCandidate, w float64) scored {
+		return scored{c, float64(max(c.HotScore, 0) * w)}
 	}
 
-	var stakeArm, creatorPool []PersonalLeadCandidate
+	var stakeArm, creatorPool []scored
 	for _, c := range candidates {
 		touched, staked := touchedAt[c.ModelID]
 		if staked && c.VersionPublishedMs > touched && visible(c) {
-			stakeArm = append(stakeArm, c)
+			stakeArm = append(stakeArm, score(c, modelWeight[c.ModelID]))
 		}
-		if !staked && creators[c.UserID] && visible(c) {
-			creatorPool = append(creatorPool, c)
+		if cw, ok := creatorWeight[c.UserID]; !staked && ok && visible(c) {
+			creatorPool = append(creatorPool, score(c, cw))
 		}
 	}
-	byHot(stakeArm)
-	byHot(creatorPool)
+	byScore(stakeArm)
+	byScore(creatorPool)
 	used := map[int]bool{}
 	ids := make([]int, 0, k)
-	for _, c := range stakeArm {
+	for _, s := range stakeArm {
 		if len(ids) == k {
 			return ids
 		}
-		ids = append(ids, c.ModelID)
+		ids = append(ids, s.c.ModelID)
 	}
-	for _, c := range creatorPool {
-		if used[c.UserID] {
+	for _, s := range creatorPool {
+		if used[s.c.UserID] {
 			continue
 		}
-		used[c.UserID] = true
+		used[s.c.UserID] = true
 		if len(ids) == k {
 			return ids
 		}
-		ids = append(ids, c.ModelID)
+		ids = append(ids, s.c.ModelID)
 	}
 	return ids
 }
@@ -395,14 +436,13 @@ func (p *PackedPersonalLeads) WriteLead(ctx context.Context, userID, browsingLev
 }
 
 // PersonalLeadStore is computePersonalLead's reads (PersonalLeadSources): the candidate list and the
-// hidden-preferences hash from the cache Redis, the stake from the replica, the follows through
-// Follows (getUserFollows: hydrate.Sources.UserFollows). Read-only: it never refreshes the candidate
-// list nor fills a hidden-preferences field (a stale list or a missing field hands the page back).
+// hidden-preferences hash from the cache Redis, the stake and the recent follows from the replica.
+// Read-only: it never refreshes the candidate list nor fills a hidden-preferences field (a stale list or
+// a missing field hands the page back).
 type PersonalLeadStore struct {
-	Redis     redis.UniversalClient
-	Prefix    string
-	DB        Querier
-	FollowsOf func(ctx context.Context, userID int) ([]int, error)
+	Redis  redis.UniversalClient
+	Prefix string
+	DB     Querier
 	// ServeCandidatesMiss is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CANDIDATES_MISS: answer the candidate list
 	// as getPersonalLeadCandidates does instead of handing the page back. A stale entry is served (and
 	// kept per process), a missing or unreadable one is no lead with nothing written
@@ -573,14 +613,15 @@ func (s *PersonalLeadStore) Stake(ctx context.Context, userID int) ([]PersonalLe
 		return nil, errors.New("personal lead: no database")
 	}
 	stmts := []struct {
-		sql   string
-		args  []any
-		muted bool
+		sql    string
+		args   []any
+		muted  bool
+		notify bool
 	}{
-		{sqlLeadLikes, []any{userID, true, false, false, personalLeadStakeLimit}, false},
-		{sqlLeadFavorites, []any{userID, personalLeadStakeLimit}, false},
-		{sqlLeadNotifies, []any{userID, personalLeadStakeLimit}, false},
-		{sqlLeadMutes, []any{userID}, true},
+		{sqlLeadLikes, []any{userID, true, false, false, personalLeadStakeLimit}, false, false},
+		{sqlLeadFavorites, []any{userID, personalLeadStakeLimit}, false, false},
+		{sqlLeadNotifies, []any{userID, personalLeadStakeLimit}, false, true},
+		{sqlLeadMutes, []any{userID}, true, false},
 	}
 	parts := make([][]PersonalLeadStake, len(stmts))
 	g, gctx := errgroup.WithContext(ctx)
@@ -600,7 +641,7 @@ func (s *PersonalLeadStore) Stake(ctx context.Context, userID int) ([]PersonalLe
 					return err
 				}
 				parts[i] = append(parts[i], PersonalLeadStake{ModelID: int(modelID), UserID: int(owner),
-					TouchedMs: touched.UnixMilli(), Muted: st.muted})
+					TouchedMs: touched.UnixMilli(), Muted: st.muted, Notify: st.notify})
 			}
 			return rows.Err()
 		})
@@ -615,12 +656,44 @@ func (s *PersonalLeadStore) Stake(ctx context.Context, userID int) ([]PersonalLe
 	return out, nil
 }
 
-// Follows implements PersonalLeadSources.
-func (s *PersonalLeadStore) Follows(ctx context.Context, userID int) ([]int, error) {
-	if s.FollowsOf == nil {
-		return nil, fallback.Safef("user-follows-miss", "unconfigured")
+// sqlLeadFollows is listRecentFollows (packages/civitai-db-queries/src/model.db.ts).
+const sqlLeadFollows = `select "targetUserId" as "userId", "createdAt" as "followedAt" from "UserEngagement" ` +
+	`where "userId" = $1 and "type" = 'Follow' and "createdAt" > $2 order by "createdAt" desc limit $3`
+
+// Follows implements PersonalLeadSources: listRecentFollows on the replica, bounded by
+// personalLeadFollowsBudget. Past the budget it answers no follows ("follows-timeout"), as Node does.
+func (s *PersonalLeadStore) Follows(ctx context.Context, userID int, sinceMs int64) ([]PersonalLeadFollow, error) {
+	if s.DB == nil {
+		return nil, errors.New("personal lead: no database")
 	}
-	return s.FollowsOf(ctx, userID)
+	fctx, cancel := context.WithTimeout(ctx, personalLeadFollowsBudget)
+	defer cancel()
+	out, err := s.queryFollows(fctx, userID, sinceMs)
+	if err != nil && ctx.Err() == nil && errors.Is(fctx.Err(), context.DeadlineExceeded) {
+		s.observe("follows-timeout")
+		return nil, nil
+	}
+	return out, err
+}
+
+func (s *PersonalLeadStore) queryFollows(ctx context.Context, userID int, sinceMs int64) ([]PersonalLeadFollow, error) {
+	rows, err := s.DB.Query(ctx, sqlLeadFollows, userID, time.UnixMilli(sinceMs), personalLeadFollowsLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PersonalLeadFollow
+	for rows.Next() {
+		var (
+			target   int32
+			followed time.Time
+		)
+		if err := rows.Scan(&target, &followed); err != nil {
+			return nil, err
+		}
+		out = append(out, PersonalLeadFollow{UserID: int(target), FollowedMs: followed.UnixMilli()})
+	}
+	return out, rows.Err()
 }
 
 // The hidden-preferences hash's fields getAllHiddenForUsersCached resolves (createUserCache keys,

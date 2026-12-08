@@ -3514,12 +3514,17 @@ Node's whichever are on.
   version new in 14 days, hottest first, at most 5000; kept in process for 60 s as Node's
   `candidatesL1`), then together the viewer's stake (`listModelStake` on the replica: recommended
   reviews and the Favorite and Notify engagements, each capped at 500, Notify newest first, and every
-  Mute), their follows (`getUserFollows`, as the image feed reads it) and their hidden preferences
+  Mute), their follows of the last 180 days with when (`listRecentFollows` on the replica, the newest 1000, bounded at
+  100 ms: past it the pick runs with no follows, counted `follows-timeout`, so the lead is still cached
+  for the hour) and their hidden preferences
   (`getAllHiddenForUser`'s hidden models and hidden / blocked / blocked-by users, from
   `packed:user:<id>:hidden-prefs`). The pick: a stake arm of the models they hold a non-muted stake
   in whose new version came after their latest touch, then a creator arm of one model per creator
-  they follow or hold a stake with (models they have no stake in), each arm in Hot order (a stable
-  sort on `hotScore ?? 0`); the viewer's own, muted, hidden and blocked-owner models and versions
+  they followed in the last 180 days or hold a stake with (models they have no stake in). Each arm is a
+  stable sort on `max(hotScore ?? 0, 0)` × a recency weight: a model's strongest touch (`leadDecay` of a
+  like or favourite's age, half-life 30 days, linear between half-lives so Node and Go agree bit for
+  bit; 1 for Notify), a creator's strongest follow or touch; `now` is read once per compute. Both
+  sides are pinned by `internal/modelfeed/testdata/personal_lead_vectors.json`. The viewer's own, muted, hidden and blocked-owner models and versions
   outside the browsing level are dropped; the first 6 (`PERSONAL_LEAD_K`). The lead is cached at the
   entry for an hour (`PERSONAL_LEAD_TTL_S`), msgpackr's bytes for the list (so the later-page read,
   Go's or Node's, sees it). Past the budget the page has no lead and `[]` is cached for 60 s
@@ -3532,7 +3537,7 @@ Node's whichever are on.
   background, and gives no lead on a missing one; this service never refreshes the list, so handing
   those pages back is what keeps it refreshed); a hidden-preferences hash lacking a field
   `getAllHiddenForUser` would fill from the database, or holding one this side cannot read
-  (`model-getall-personal-hot-lead-hidden`); a follows miss this side cannot compute (`user-follows-miss`);
+  (`model-getall-personal-hot-lead-hidden`);
   a failed compute (`model-getall-personal-hot-lead-failed`: Node answers its own failure with no lead,
   which a page computed here could not tell from one Node would not have failed); and the entry's
   `-read-failed` / `-undecodable` as on a later page. Timing is the one input not shared: a compute
@@ -3614,13 +3619,11 @@ deleted, the candidate list is written only by the `model-feed-cache-writers` jo
 - `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED` answers the rest of `getPersonalLeadModelIds`' failures as
   it does: a per-viewer lead read the cache guard cannot answer (`'unavailable'`) is no lead on page 1
   (nothing computed or written) and no exclusion on a later page; a page 1 compute that throws
-  (`.catch(…) => 'failed'`: a database error in the stake, follows or hidden fill, or a follow list whose
-  fill failed, `user-follows-miss-failed`) is no lead with nothing written. A follow-list miss is first
-  filled from the replica as `userFollowsCache`'s lookup does (`FEED_GO_COMPUTE_MISSES`); a plain
-  `user-follows-miss` (no fill ran) still hands back, as Node would fill it and serve a lead. Shape mismatches and a cancelled request still hand back.
+  (`.catch(…) => 'failed'`: a database error in the stake, follows or hidden fill) is no lead with
+  nothing written. Shape mismatches and a cancelled request still hand back.
 
 All three count each case in `feed_go_personal_lead_miss_total{feed_endpoint,case}` (`candidates-stale`,
-`candidates-missing`, `candidates-unavailable`, `hidden-filled`, `compute-failed`, `follows-miss`,
+`candidates-missing`, `candidates-unavailable`, `hidden-filled`, `compute-failed`, `follows-timeout`,
 `lead-unavailable`).
 
 Every page 1 compute (a cached lead is no compute) is timed in
