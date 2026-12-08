@@ -272,6 +272,19 @@ describe('choosing among files that share a hash', () => {
     expect(tried(gate)).toEqual([1, 2, 3]);
   });
 
+  // Unranked, a status sorts at -1 and beats every refusal, so purged training data would win over
+  // the purchase redirect.
+  it('ranks early-access over data-removed over not-found', async () => {
+    await copy(1);
+    await copy(2);
+    await copy(3);
+    const refusals = { 1: 'data-removed', 2: 'early-access', 3: 'not-found' };
+    expect((await pick(fakeGate([], refusals))).fileResult.status).toBe('early-access');
+    expect((await pick(fakeGate([], { ...refusals, 2: 'not-found' }))).fileResult.status).toBe(
+      'data-removed'
+    );
+  });
+
   it('logs a refusal as capped only when copies were left untried', async () => {
     await copy(1);
     await copy(2, { modelStatus: 'Deleted' });

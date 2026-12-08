@@ -342,6 +342,8 @@ export function createModelDownloadHandler(
         }
         if (fileResult.status === 'archived')
           return errorResponse(410, 'Model archived, not available for download');
+        if (fileResult.status === 'data-removed')
+          return errorResponse(410, 'Training data removed after 30 days');
         if (fileResult.status === 'early-access') {
           if (!isBrowser)
             return res.status(403).json({
