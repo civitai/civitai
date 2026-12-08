@@ -36,10 +36,9 @@ func TestServeInfiniteSongsFromPostgres(t *testing.T) {
 	}
 }
 
-// The gallery reads songs alone on its own Postgres arm, with the image index feed on: no feed call
-// and no hand-back for the songs themselves (Node's gallery is deleted). Random is the probe: the
-// feed path answers its 400, the Postgres path falls back as gallery-sort-query
-// (TestServeGalleryUnmappedSortPostgresNotAnswered).
+// The gallery reads songs alone on its own Postgres arm, with the image index feed on: no feed call.
+// Random is the probe: the feed path answers its 400, the Postgres path falls back as
+// gallery-sort-query (TestServeGalleryUnmappedSortPostgresNotAnswered).
 func TestServeGallerySongsFromPostgres(t *testing.T) {
 	_, queries, err := serveSorted(t, `{"model3dId":5,"limit":10,"sort":"Random","types":["audio"]}`, &Deps{Config: Config{ImageIndexFeed: true}})
 	if fallback.Reason(err) != "gallery-sort-query" || len(queries) != 0 {

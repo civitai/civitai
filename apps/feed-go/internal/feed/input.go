@@ -699,10 +699,8 @@ func cursor(v any) (int, string, error) {
 	return 0, "", fallback.Safef("input-cursor", "%T", v)
 }
 
-// songsOnly is isSongsOnlyImageFeed (src/server/schema/image.schema.ts): exactly `types: ['audio']`,
-// read from Postgres rather than the feed service, which times out on `types=audio` over wide
-// periods; a hub's songs stay on the feed. Not part of dbPath, which is also what a hub is refused
-// beside (parseHub).
+// songsOnly mirrors isSongsOnlyImageFeed (src/server/schema/image.schema.ts). Not part of dbPath,
+// which parseHub also refuses a hub beside; callers keep hubs on the feed.
 func songsOnly(types []string) bool {
 	return len(types) == 1 && types[0] == "audio"
 }

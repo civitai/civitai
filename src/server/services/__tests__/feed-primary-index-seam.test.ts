@@ -35,8 +35,7 @@ vi.mock('~/env/server', () => ({
 }));
 vi.mock('~/server/clickhouse/client', () => ({ clickhouse: {} }));
 
-// Hydration queries here. It returns no rows unless a test makes it fail, or gives the next image
-// page query `rows`.
+// Hydration queries here. It returns no rows unless a test makes it fail.
 const { pg, emptyPool } = vi.hoisted(() => {
   const pg = {
     fail: false,
@@ -228,7 +227,6 @@ describe('getAllImagesIndex on the feed service', () => {
         expect(pagePg()?.values).toContain('audio');
       });
 
-      // The feed arm sends sortAt as createdAt; a song keeps that meaning on Postgres.
       it("publishes a song's sortAt as its createdAt, as the feed arm does", async () => {
         const createdAt = new Date('2026-01-01T00:00:00.000Z');
         const sortAt = new Date('2026-03-01T12:00:00.000Z');
@@ -238,7 +236,7 @@ describe('getAllImagesIndex on the feed service', () => {
       });
 
       it('answers an unknown username with an empty page, as the feed arm does', async () => {
-        getUserIdByUsername.mockResolvedValue(undefined);
+        getUserIdByUsername.mockResolvedValueOnce(undefined);
         await expect(rest({ username: 'nobody' })).resolves.toEqual({
           items: [],
           nextCursor: undefined,
@@ -249,6 +247,12 @@ describe('getAllImagesIndex on the feed service', () => {
       it('refuses a feed cursor for songs instead of restarting the scroll', async () => {
         await expect(rest({ cursor: 'feed:17:5' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
         expect(fetchFeedPrimary).not.toHaveBeenCalled();
+      });
+
+      it('still asks the feed service for songs in a hub', async () => {
+        resolveHubSources.mockResolvedValue(hubSources({ userIds: [7] }));
+        await expect(rest({ hubId: 12 })).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+        expect(fetchFeedPrimary).toHaveBeenCalledTimes(1);
       });
 
       it('still asks the feed service for images', async () => {

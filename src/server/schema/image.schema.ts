@@ -464,8 +464,8 @@ export function requiresImageDbPath(input: {
 
 /**
  * Songs alone are read from Postgres (Image_audio_id_idx): the feed service times out on
- * `types=audio` over wide periods. The Postgres query has no hubs, so a hub's songs stay on the
- * feed. Kept out of requiresImageDbPath, which is also the set a hub is refused beside. The type
+ * `types=audio` over wide periods. The Postgres query has no hubs, so callers keep a hub's songs on
+ * the feed. Kept out of requiresImageDbPath, which is also the set a hub is refused beside. The type
  * test is mirrored by feed-go (songsOnly).
  */
 export function isSongsOnlyImageFeed(input: { types?: MediaType[] | null }) {
