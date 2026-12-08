@@ -7,9 +7,11 @@
 
   let { media, withheld }: { media: GeneratedMedia[]; withheld: WithheldOutput[] } = $props();
 
+  // A level this list does not know is shown as written: reading it as "Unrated" would be false.
   const levelLabel = (level: string | null) =>
-    (level && ORCHESTRATOR_NSFW_LEVEL_LABELS[level.toLowerCase() as OrchestratorNsfwLevel]) ||
-    'Unrated';
+    !level || level.toLowerCase() === 'na'
+      ? 'Unrated'
+      : (ORCHESTRATOR_NSFW_LEVEL_LABELS[level.toLowerCase() as OrchestratorNsfwLevel] ?? level);
 </script>
 
 <section aria-label="Outputs" class="space-y-2">
