@@ -101,7 +101,7 @@ Staff can turn on an AI theme review for a crucible. It is internal for now: the
 - **Flag:** an off-theme entry is reported to moderators (or flagged to the owner's review queue, below) and accepted. A moderator who agrees removes it, which takes back what it earned; one who keeps it has nothing to do.
 - **Enforce:** an off-theme entry is removed with the reason "Off-topic for this crucible", its fee is refunded, and the entrant is told the theme review removed it.
 
-An entry that passes is accepted. When the judge can't score an entry, or the review fails outright, it is tried again a few times; after that it is reported to moderators and accepted. Entries tried least go first, so ones that keep failing never hold up new entries. If a step fails partway (say the report is filed but the accept fails), the next run finishes the remaining steps without reviewing or reporting the entry again. Code: `src/server/services/crucible-theme-review.ts`.
+An entry that passes is accepted. When the judge can't score an entry, or the review fails outright, it is tried again a few times; after that it is reported to moderators (or flagged to the owner's review queue, below) and accepted. Entries tried least go first, so ones that keep failing never hold up new entries. If a step fails partway (say the report is filed, or the flag recorded, but the accept fails), the next run finishes the remaining steps without reviewing or reporting the entry again. Code: `src/server/services/crucible-theme-review.ts`.
 
 ## Starting-image check
 
@@ -120,10 +120,10 @@ Behind the `crucible-check-review-queue` Flipt flag, evaluated per crucible (the
 - The owner gets one notification a day while new entries are flagged, and one when no starting image can be used any more.
 - The queue is the **Flagged by checks** panel on the crucible page, for the owner and moderators. Each row is one check's flag on one entry: the check, its verdict, each judge's reason (or the theme score and review), the entry image and the starting image it matched. An image outside the viewer's browsing level shows as hidden; one held or blocked is left out, as on the entries grid.
 - **Keep** settles that flag; the entry stays. Under enforce, Keep on the starting-image flag of an entry the check could not finish also accepts it. **Remove** is the owner's removal (fee refunded, entrant told the owner removed it) and does not count toward the owner's removal limit; a moderator's Remove is a moderator removal. Every removal from the queue is logged, and moderators see the log on the crucible page.
-- A flag can be decided once, and only while the crucible runs: a flag left undecided at the end stays undecided, and the entry stays in.
+- A flag can be decided once. The queue lists only running crucibles, and a Remove is refused once the crucible has ended; a flag left undecided at the end stays undecided, and the entry stays in.
 - Turning the flag off for a crucible hands its undecided flags to moderators as reports at the next check run. They do not come back if it is turned on again. If the flag cannot be read, nothing is handed back.
 
-Only the owner's decision on the entry is made here: user reports, scan blocks and moderator holds on an entry's image work as they always have.
+User reports, scan blocks and moderator holds on the image are unaffected.
 
 ### Working the queue through the API
 
@@ -152,7 +152,7 @@ An entry hidden this way counts again once it is shown. The points never count t
 - **Followers and entrants:** a reminder once, 8 hours before the end.
 - **Followers:** the results, unless they are the creator or an entrant, who already hear about the end.
 
-Anyone signed in can follow an upcoming or active crucible with the bell on its page. Every crucible notification except a cancellation, a moderator's removal and the notices about its review can be turned off in notification settings.
+Anyone signed in can follow an upcoming or active crucible with the bell on its page. Every crucible notification except a cancellation, a moderator's removal, the notices about its review and the check review queue's two owner notices can be turned off in notification settings.
 
 A crucible's name appears in notifications and Buzz transaction descriptions only once its text has passed review as safe for everyone; a crucible with mature text is never named there.
 

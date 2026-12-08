@@ -348,7 +348,7 @@ export type StartingImageReviewResult = Record<
   number
 > & { paused?: true };
 
-/** A disputed entry is never removed: a moderator decides it outside shadow, and it stays in meanwhile. */
+/** A disputed entry is never removed: outside shadow it is flagged (to the owner's review queue when that is on, else to a moderator) and stays in meanwhile. */
 export function startingImageActions(
   mode: CrucibleStartingImageMode,
   verdict: EntryVerdict['verdict'],
@@ -436,7 +436,7 @@ export async function runCrucibleStartingImageReview({
     flagged: 0,
     handedBack: 0,
   };
-  // Before the pause: pausing the checks must not hold back flags the queue was turned off for.
+  // Before the job flag's pause return: turning the queue off must still hand its flags back.
   result.handedBack = await handBackUnreviewedFlags<StartingImageFlag>(
     'starting-image',
     (row, flag) =>

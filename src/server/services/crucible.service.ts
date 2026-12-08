@@ -5667,7 +5667,6 @@ export const removeCrucibleEntryFromReviewQueue = ({
 
 async function removeEntry(entryId: number, remover: EntryRemover) {
   const fromQueue = remover.role === 'review' ? undefined : remover.fromQueue;
-  // A capped owner removal reserves one of the owner's slots.
   const isOwnerRemoval = remover.role === 'owner' && !fromQueue;
   const actor =
     remover.role === 'owner'

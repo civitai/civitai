@@ -455,8 +455,8 @@ const ECHO_WINDOW = 48;
 export const PROMPT_ECHO_WITHHELD = 'The review summary is withheld.';
 
 /**
- * The model's text, or a placeholder when it repeats any stretch of 72+ characters of one of its
- * prompts: the owner sees the review, never the operator's prompt.
+ * The model's text, or a placeholder when it repeats a long stretch of one of its prompts: the
+ * owner sees the review, never the operator's prompt.
  */
 export function withoutPromptEcho(text: string, prompts: string[]) {
   const norm = (value: string) => value.toLowerCase().replace(/\s+/g, ' ');

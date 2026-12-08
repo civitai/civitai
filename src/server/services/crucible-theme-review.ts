@@ -94,7 +94,7 @@ export type ThemeAction = 'accepted' | 'reported' | 'removed' | 'retry';
 
 /**
  * shadow accepts whatever the verdict. flag and enforce accept a pass; enforce removes a fail and
- * flag reports and accepts it, so a moderator who keeps it has nothing to undo (a removal revokes).
+ * flag reports (or queues) and accepts it, so whoever keeps it has nothing to undo (a removal revokes).
  * An unscored entry is retried, then reported and accepted, so a model outage never costs an entrant.
  */
 export function themeActions(

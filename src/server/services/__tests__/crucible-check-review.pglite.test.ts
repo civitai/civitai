@@ -289,8 +289,8 @@ describe('reviewFlaggedEntry', () => {
   });
 });
 
-// Moderation conditions a and b (plan checks h, i): an owner's decision changes the entry, never
-// the image or a user's report on it in the moderators' queue.
+// An owner's decision changes the entry only: not the image, nor a user's report on it (#12018
+// retires #11830's moderator decision on R+ fails on this condition).
 describe('an owner decision on a flagged R entry', () => {
   const ENTRY_TABLES = /^db(Read|Write)\.(crucible|crucibleEntry|crucibleEntryRemoval|user)\./;
   const moderationState = async () => ({
