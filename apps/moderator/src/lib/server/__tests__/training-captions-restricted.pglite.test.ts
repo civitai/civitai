@@ -304,6 +304,48 @@ describe('getTrainingTags falling back to captions', () => {
   });
 });
 
+// Ruled with the captions feature: a file's metadata tag counts are caption text in another form, so a
+// restricted version shows them only to a CSAM review grant holder, exactly like its captions. Before
+// relaxing this for metadata, change the rule, not the test.
+describe('getTrainingTags metadata tags pass the captions gate', () => {
+  const restrict = () =>
+    pg.exec(`INSERT INTO "CsamReport" ("userId", type, details)
+      VALUES (500, 'TrainingData', '{"modelVersionIds":[${V}]}')`);
+  beforeEach(async () => {
+    await pg.exec(`UPDATE "ModelFile"
+      SET "headerData" = '{"ss_tag_frequency":{"d":{"a dog":3}},"ss_network_dim":"16"}'
+      WHERE id = ${FILE}`);
+  });
+
+  it('serves metadata tags on an unrestricted version, audited (the gate does not close everything)', async () => {
+    const view = await getTrainingTags(FILE, '', MOD, server.fetchFn);
+    expect(view?.source).toBe('metadata');
+    expect(view?.tags).toEqual([{ tag: 'a dog', count: 3 }]);
+    expect(await audits()).toEqual([`${MOD.id}:${V}`]);
+  });
+
+  it('refuses metadata tags on a restricted version without the grant, as a file with no header', async () => {
+    await restrict();
+    const view = await getTrainingTags(FILE, '', MOD, server.fetchFn);
+    expect(view).toMatchObject({
+      source: 'metadata',
+      status: 'no-header',
+      tags: [],
+      otherKeys: [],
+    });
+    expect(callModEndpoint).not.toHaveBeenCalled();
+    expect(server.served).toEqual([]);
+    expect(await audits()).toEqual([`${MOD.id}:${V}`]);
+  });
+
+  it('serves metadata tags on a restricted version to the grant holder, audited', async () => {
+    await restrict();
+    const view = await getTrainingTags(FILE, '', GRANTED, server.fetchFn);
+    expect(view?.tags).toEqual([{ tag: 'a dog', count: 3 }]);
+    expect(await audits()).toEqual([`${GRANTED.id}:${V}`]);
+  });
+});
+
 describe('the captions cache', () => {
   it('answers a repeat read without storage, but re-reads after a failed one', async () => {
     await readTrainingCaptions(V, MOD, server.fetchFn);
@@ -318,6 +360,12 @@ describe('the captions cache', () => {
       (await readTrainingCaptions(V, MOD, rangeServer(zip, { ranges: false }).fetchFn)).status
     ).toBe('unavailable');
     expect((await readTrainingCaptions(V, MOD, rangeServer(zip).fetchFn)).status).toBe('ok');
+  });
+
+  it('asks the resolver on a cache hit too, so a version locked after a read serves nothing', async () => {
+    expect((await readTrainingCaptions(V, MOD, server.fetchFn)).status).toBe('ok');
+    callModEndpoint.mockResolvedValue({ ok: false, body: { error: 'locked' } });
+    expect(await readTrainingCaptions(V, MOD, server.fetchFn)).toEqual({ status: 'unavailable' });
   });
 });
 

@@ -17,9 +17,9 @@ export const CAPTIONS_CHECK_TIMEOUT_MS = 3_000;
 const reasons = MINOR_UNPUBLISH_REASONS.map((r) => `'${r}'`).join(', ');
 
 /**
- * Whether a version's captions are withheld from a viewer without the CSAM review grant. One query,
- * read on the primary so a mark the replica has not seen still counts. Anything but a clean `false` (no such version, NULL, an error,
- * the timeout) reads as restricted.
+ * Whether a version's captions are withheld from a viewer without the CSAM review grant. Read on the
+ * primary so a mark the replica has not seen still counts. Anything but a clean `false` (no such
+ * version, NULL, error, timeout) reads as restricted.
  */
 export async function isCaptionsRestricted(versionId: number): Promise<boolean> {
   try {
@@ -66,17 +66,14 @@ export async function isCaptionsRestricted(versionId: number): Promise<boolean> 
 }
 
 /**
- * A version's training captions for the moderator `user`, read straight from the dataset zip. Every
- * call writes the audit row first; if that write fails nothing is read and the result is `unavailable`.
- * The restriction check runs before any file lookup or storage request, and a restricted version reads
- * as `unavailable`, like one with no dataset.
+ * Whether `user` may see this version's caption text, or tags derived from it. Writes the audit row
+ * first, so every view has one, restricted or not; a failed write is a no. Then a restricted version is
+ * a no without the CSAM review grant. Every such view passes this before reading anything.
  */
-export async function readTrainingCaptions(
+export async function mayViewCaptions(
   versionId: number,
-  user: Pick<SessionUser, 'id' | 'roles'>,
-  fetchFn: typeof fetch
-): Promise<TrainingCaptions> {
-  // Awaited, and a failed write serves nothing: every view of captions has its audit row.
+  user: Pick<SessionUser, 'id' | 'roles'>
+): Promise<boolean> {
   try {
     await insertModActivity({
       userId: user.id,
@@ -91,12 +88,30 @@ export async function readTrainingCaptions(
       message: e instanceof Error ? e.message : String(e),
       versionId,
     });
-    return { status: 'unavailable' };
+    return false;
   }
+  return holdsCsamReview(user) || !(await isCaptionsRestricted(versionId));
+}
 
-  if (!holdsCsamReview(user) && (await isCaptionsRestricted(versionId)))
-    return { status: 'unavailable' };
+/**
+ * A version's training captions for the moderator `user`, read straight from the dataset zip. A
+ * version `mayViewCaptions` refuses reads as `unavailable`, like one with no dataset, before any file
+ * lookup or storage request.
+ */
+export async function readTrainingCaptions(
+  versionId: number,
+  user: Pick<SessionUser, 'id' | 'roles'>,
+  fetchFn: typeof fetch
+): Promise<TrainingCaptions> {
+  if (!(await mayViewCaptions(versionId, user))) return { status: 'unavailable' };
+  return readCaptionsAfterGate(versionId, fetchFn);
+}
 
+/** `readTrainingCaptions` without the gate, for a caller that has just passed `mayViewCaptions`. */
+export async function readCaptionsAfterGate(
+  versionId: number,
+  fetchFn: typeof fetch
+): Promise<TrainingCaptions> {
   if (await isStudioRun(versionId)) return { status: 'studio' };
 
   const files = await dbRead
@@ -108,10 +123,14 @@ export async function readTrainingCaptions(
   if (!files.length) return { status: 'unavailable' };
   if (files.every((f) => f.dataPurged)) return { status: 'purged' };
 
+  // Resolved on every call, never held: the resolve is what refuses a weights-locked version.
+  const url = await resolveDatasetUrl(versionId);
+  if (!url) return { status: 'unavailable' };
+
   const now = Date.now();
   const hit = zipCache.get(versionId);
   if (hit && now - hit.at < ZIP_CACHE_TTL_MS) return hit.value;
-  const value = readFromStorage(versionId, fetchFn);
+  const value = readFromStorage(versionId, url, fetchFn);
   zipCache.delete(versionId);
   zipCache.set(versionId, { at: now, value });
   if (zipCache.size > ZIP_CACHE_MAX) zipCache.delete(zipCache.keys().next().value!);
@@ -159,18 +178,15 @@ async function isStudioRun(versionId: number): Promise<boolean> {
 }
 
 /**
- * The parsed captions per version, held briefly: a tag search asks again per query, and each read is a
- * resolve plus one range request per caption. Only the storage read is held; the restriction check and
- * the audit row above run on every call.
+ * The parsed captions per version, held briefly: a tag search asks again per query, and each read is
+ * one range request per caption. Only the storage read is held; the audit row, the restriction check
+ * and the resolve run on every call.
  */
 const zipCache = new Map<number, { at: number; value: Promise<TrainingCaptions> }>();
 const ZIP_CACHE_TTL_MS = 2 * 60_000;
 const ZIP_CACHE_MAX = 32;
 
-async function readFromStorage(
-  versionId: number,
-  fetchFn: typeof fetch
-): Promise<TrainingCaptions> {
+async function resolveDatasetUrl(versionId: number): Promise<string | null> {
   const resolved = await callModEndpoint(
     'training-data/resolve',
     { modelVersionId: versionId },
@@ -179,9 +195,15 @@ async function readFromStorage(
   const url = resolved.ok ? (resolved.body as { url?: string }).url : undefined;
   // Only an absolute https URL, which keeps a relative one off this app's own routes; the host is
   // the first-party resolver's choice and is not checked here.
-  if (!url || !URL.canParse(url) || new URL(url).protocol !== 'https:')
-    return { status: 'unavailable' };
+  if (!url || !URL.canParse(url) || new URL(url).protocol !== 'https:') return null;
+  return url;
+}
 
+async function readFromStorage(
+  versionId: number,
+  url: string,
+  fetchFn: typeof fetch
+): Promise<TrainingCaptions> {
   const out = await readZipCaptions(fetchFn, url);
   if (out.status === 'unavailable') {
     logToAxiom({
