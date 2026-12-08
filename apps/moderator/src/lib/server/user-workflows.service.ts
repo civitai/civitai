@@ -111,6 +111,20 @@ export type WithheldOutput = {
   reason: string | null;
   /** The rating the scanner gave it, when it rated it. */
   nsfwLevel: string | null;
+  /** Why an output with no reason has no bytes, from its step's status; null once the step finished. */
+  unserved: UnservedState | null;
+};
+
+export type UnservedState = 'generating' | 'failed' | 'canceled' | 'expired';
+
+const UNSERVED_BY_STEP_STATUS: Record<string, UnservedState> = {
+  unassigned: 'generating',
+  preparing: 'generating',
+  scheduled: 'generating',
+  processing: 'generating',
+  failed: 'failed',
+  canceled: 'canceled',
+  expired: 'expired',
 };
 
 /** A resource the workflow ran with, as its metadata recorded it. `model` is filled from the database
@@ -157,6 +171,8 @@ function mediaTypeFromName(name: string): 'image' | 'video' {
 
 /** The blocked reason the main app's generator gives an output over its workflow's rating cap. */
 export const NSFW_CAPPED_REASON = 'nsfwCapped';
+/** The orchestrator's reason for a mature output of a request that doesn't allow mature content. */
+export const MATURE_CONTENT_REASON = 'MatureContent';
 
 /**
  * An output is media only when its url serves the output itself. Withheld (`available: false`, whose url
@@ -167,7 +183,9 @@ export const NSFW_CAPPED_REASON = 'nsfwCapped';
 function readBlob(
   raw: unknown,
   type: 'image' | 'video' | 'byName',
-  nsfwCap: string | null
+  nsfwCap: string | null,
+  stepStatus: string | null,
+  allowsMature: boolean
 ): GeneratedMedia | WithheldOutput | null {
   if (!raw || typeof raw !== 'object') return null;
   const b = raw as Blobish;
@@ -176,8 +194,22 @@ function readBlob(
   const reason = blockedReason(b);
   const capRank = orchestratorNsfwSeverity(nsfwCap);
   const overCap = capRank >= 0 && orchestratorNsfwSeverity(nsfwLevel) > capRank;
-  if (!url || b.available === false || reason || overCap) {
-    return { id: str(b.id), reason: reason ?? (overCap ? NSFW_CAPPED_REASON : null), nsfwLevel };
+  // The manager read leaves out the reason the owner sees, and serves these blurred.
+  const matureNotAllowed =
+    !allowsMature && orchestratorNsfwSeverity(nsfwLevel) > orchestratorNsfwSeverity('pg13');
+  if (!url || b.available === false || reason || overCap || matureNotAllowed) {
+    const withheldReason =
+      reason ??
+      (overCap ? NSFW_CAPPED_REASON : null) ??
+      (matureNotAllowed ? MATURE_CONTENT_REASON : null);
+    return {
+      id: str(b.id),
+      reason: withheldReason,
+      nsfwLevel,
+      unserved: withheldReason
+        ? null
+        : UNSERVED_BY_STEP_STATUS[(stepStatus ?? '').toLowerCase()] ?? null,
+    };
   }
   const id = str(b.id) ?? url;
   return {
@@ -198,12 +230,14 @@ function blockedReason(b: Blobish): string | null {
 
 function readStepMedia(
   step: unknown,
-  nsfwCap: string | null
+  nsfwCap: string | null,
+  allowsMature: boolean
 ): { media: GeneratedMedia[]; withheld: WithheldOutput[] } {
   const media: GeneratedMedia[] = [];
   const withheld: WithheldOutput[] = [];
   const output = (step as { output?: unknown } | null)?.output;
   if (!output || typeof output !== 'object') return { media, withheld };
+  const stepStatus = str((step as { status?: unknown }).status);
 
   const o = output as { images?: unknown; video?: unknown; blob?: unknown; blobs?: unknown };
   const candidates: [unknown, 'image' | 'video' | 'byName'][] = [
@@ -216,7 +250,7 @@ function readStepMedia(
   ];
 
   for (const [raw, type] of candidates) {
-    const read = readBlob(raw, type, nsfwCap);
+    const read = readBlob(raw, type, nsfwCap, stepStatus, allowsMature);
     if (!read) continue;
     if ('url' in read) media.push(read);
     else withheld.push(read);
@@ -335,6 +369,7 @@ function readWorkflow(raw: unknown): GeneratedWorkflow | null {
     tags?: unknown;
     transactions?: unknown;
     nsfwLevel?: unknown;
+    allowMatureContent?: unknown;
   };
   const id = str(w.id);
   if (!id) return null;
@@ -351,7 +386,8 @@ function readWorkflow(raw: unknown): GeneratedWorkflow | null {
   const withheld: WithheldOutput[] = [];
   const resources = readResources(w.metadata);
   for (const step of steps) {
-    const read = readStepMedia(step, str(w.nsfwLevel));
+    // Absent reads as allowed: only an explicit `false` withholds mature outputs.
+    const read = readStepMedia(step, str(w.nsfwLevel), w.allowMatureContent !== false);
     media.push(...read.media);
     withheld.push(...read.withheld);
     resources.push(...readResources((step as { metadata?: unknown } | null)?.metadata));

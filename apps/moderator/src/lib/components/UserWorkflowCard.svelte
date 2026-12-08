@@ -16,15 +16,18 @@
   import { clipboardFeedback } from '$lib/clipboard.svelte';
   import { dateTime } from '$lib/format';
   import type { GeneratedWorkflow, WithheldOutput } from '$lib/server/user-workflows.service';
+  import { unservedCopy } from '$lib/unserved-output';
 
   let { workflow, showOrigin }: { workflow: GeneratedWorkflow; showOrigin: boolean } = $props();
 
   const clipboard = clipboardFeedback();
 
-  const withheldLabel = (o: WithheldOutput) =>
-    o.reason
-      ? `Blocked: ${orchestratorBlockedReasonLabel(o.reason)}`
-      : 'Not served (expired or no reason given)';
+  const withheldLabel = (o: WithheldOutput) => {
+    if (o.reason) return `Blocked for the user: ${orchestratorBlockedReasonLabel(o.reason)}`;
+    if (!o.unserved) return 'Not served (expired or no reason given)';
+    const copy = unservedCopy(o.unserved);
+    return `${copy.badge}: ${copy.detail}`;
+  };
 </script>
 
 <li class="rounded-md border border-dark-4 p-3">

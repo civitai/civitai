@@ -5,6 +5,7 @@
     type OrchestratorNsfwLevel,
   } from '@civitai/shared/orchestrator-nsfw-level';
   import type { GeneratedMedia, WithheldOutput } from '$lib/server/user-workflows.service';
+  import { unservedCopy } from '$lib/unserved-output';
 
   let { media, withheld }: { media: GeneratedMedia[]; withheld: WithheldOutput[] } = $props();
 
@@ -32,19 +33,35 @@
     >
       {#each withheld as output, i ((output.id ?? '') + '@b' + i)}
         <li
-          data-blocked
-          class="overflow-hidden rounded-xl border border-red-500/40 bg-dark-6"
+          data-blocked={output.reason ? '' : undefined}
+          data-unserved={output.reason ? undefined : (output.unserved ?? 'unknown')}
+          class={[
+            'overflow-hidden rounded-xl border bg-dark-6',
+            output.reason || output.unserved !== 'generating' ? 'border-red-500/40' : 'border-dark-4',
+          ]}
         >
           <div
             class="flex aspect-square flex-col items-center justify-center gap-1 bg-dark-7 p-3 text-center"
           >
-            <span
-              class="rounded bg-red-500/20 px-1.5 py-px text-[11px] font-semibold text-red-200"
-            >
-              {output.reason ? 'Blocked' : 'Not served'}
-            </span>
-            {#if !output.reason}
-              <span class="text-xs text-dark-2">Expired, or the orchestrator gave no reason.</span>
+            {#if output.reason}
+              <span
+                class="rounded bg-red-500/20 px-1.5 py-px text-[11px] font-semibold text-red-200"
+              >
+                Blocked for the user
+              </span>
+            {:else}
+              {@const copy = unservedCopy(output.unserved)}
+              <span
+                class={[
+                  'rounded px-1.5 py-px text-[11px] font-semibold',
+                  output.unserved === 'generating'
+                    ? 'bg-blue-500/20 text-blue-200'
+                    : 'bg-red-500/20 text-red-200',
+                ]}
+              >
+                {copy.badge}
+              </span>
+              <span class="text-xs text-dark-2">{copy.detail}</span>
             {/if}
           </div>
           <div class="space-y-0.5 p-3 text-xs">

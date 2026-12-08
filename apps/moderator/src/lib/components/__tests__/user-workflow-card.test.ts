@@ -29,6 +29,11 @@ const IMPORTS: [RegExp, string][] = [
   ],
   [/import \{ dateTime \} from '\$lib\/format';/, 'const dateTime = (v) => String(v);'],
   [/import type \{[^}]*\} from '\$lib\/server\/user-workflows\.service';/, ''],
+  // The real copy, so the tiles' wording is what ships.
+  [
+    /from '\$lib\/unserved-output';/,
+    `from '${pathToFileURL(path.resolve(import.meta.dirname, '../../unserved-output.ts')).href}';`,
+  ],
 ];
 
 const cache = path.resolve(import.meta.dirname, '../../../../node_modules/.cache');
@@ -125,7 +130,10 @@ describe('a generation card in the per-account history', () => {
         ],
       })
     );
-    expect(tiles(root)).toEqual(['Blocked: Terms of service', 'Blocked: SomethingNew']);
+    expect(tiles(root)).toEqual([
+      'Blocked for the user: Terms of service',
+      'Blocked for the user: SomethingNew',
+    ]);
     expect([...root.querySelectorAll('[data-withheld] code')].map((c) => c.textContent)).toEqual([
       'tos',
       'SomethingNew',
@@ -134,7 +142,9 @@ describe('a generation card in the per-account history', () => {
 
   it('labels a withheld output with no reason as not served', () => {
     expect(
-      tiles(show(workflow({ withheld: [{ id: null, reason: null, nsfwLevel: null }] })))
+      tiles(
+        show(workflow({ withheld: [{ id: null, reason: null, nsfwLevel: null, unserved: null }] }))
+      )
     ).toEqual(['Not served (expired or no reason given)']);
   });
 

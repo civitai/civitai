@@ -19,6 +19,7 @@ const {
   MAX_RESOURCES_PER_WORKFLOW,
   MAX_SETTINGS_PER_WORKFLOW,
   NSFW_CAPPED_REASON,
+  MATURE_CONTENT_REASON,
 } = await import('../user-workflows.service');
 
 const fetchMock = vi.fn();
@@ -142,7 +143,9 @@ describe('getUserGeneratedWorkflows', () => {
     expect(image.ecosystem).toBe('Flux1');
     expect(image.media.map((m) => m.id)).toEqual(['a.png']);
     expect(image.media[0]).toMatchObject({ type: 'image', width: 1024, height: 768 });
-    expect(image.withheld).toStrictEqual([{ id: 'b.png', reason: null, nsfwLevel: null }]);
+    expect(image.withheld).toStrictEqual([
+      { id: 'b.png', reason: null, nsfwLevel: null, unserved: null },
+    ]);
 
     expect(video.media).toEqual([expect.objectContaining({ id: 'c.mp4', type: 'video' })]);
     // The unknown step type contributed neither media nor a withheld output.
@@ -186,9 +189,9 @@ describe('getUserGeneratedWorkflows', () => {
     const page = await getUserGeneratedWorkflows(7);
 
     expect(page.items[0].withheld).toStrictEqual([
-      { id: 'x.png', reason: 'tos', nsfwLevel: null },
-      { id: 'y.png', reason: null, nsfwLevel: null },
-      { id: 'z.png', reason: 'siteRestricted', nsfwLevel: null },
+      { id: 'x.png', reason: 'tos', nsfwLevel: null, unserved: null },
+      { id: 'y.png', reason: null, nsfwLevel: null, unserved: null },
+      { id: 'z.png', reason: 'siteRestricted', nsfwLevel: null, unserved: null },
     ]);
     expect(JSON.stringify(page)).not.toContain('https://blobs/');
   });
@@ -223,7 +226,7 @@ describe('getUserGeneratedWorkflows', () => {
 
     const [w] = (await getUserGeneratedWorkflows(7)).items;
 
-    expect(Object.keys(w.withheld[0]).sort()).toEqual(['id', 'nsfwLevel', 'reason']);
+    expect(Object.keys(w.withheld[0]).sort()).toEqual(['id', 'nsfwLevel', 'reason', 'unserved']);
   });
 
   it('points each workflow at its request view, by its encoded id', async () => {
@@ -351,10 +354,64 @@ describe('getUserGeneratedWorkflows', () => {
     expect(w.media.map((m) => m.id)).toEqual(['k.png', 'n.png']);
     // A blob with no id must not fall back to its url as one.
     expect(w.withheld).toStrictEqual([
-      { id: null, reason: 'tos', nsfwLevel: 'pg13' },
-      { id: 'c.png', reason: NSFW_CAPPED_REASON, nsfwLevel: 'x' },
+      { id: null, reason: 'tos', nsfwLevel: 'pg13', unserved: null },
+      { id: 'c.png', reason: NSFW_CAPPED_REASON, nsfwLevel: 'x', unserved: null },
     ]);
     expect(JSON.stringify(w)).not.toMatch(/blobs\/(m|c)\.png/);
+  });
+
+  it("withholds a mature output of a request that doesn't allow mature content, which the manager read serves blurred", async () => {
+    const mature = { id: 'x.png', url: 'https://blobs/x.png', available: true, nsfwLevel: 'x' };
+    const safe = { id: 'p.png', url: 'https://blobs/p.png', available: true, nsfwLevel: 'pg' };
+    respond({
+      items: [
+        {
+          id: '5-20261208215807410',
+          allowMatureContent: false,
+          steps: [{ $type: 'imageGen', output: { images: [mature, safe] } }],
+        },
+        {
+          id: '5-20261208215807411',
+          allowMatureContent: true,
+          steps: [{ $type: 'imageGen', output: { images: [mature] } }],
+        },
+      ],
+      next: null,
+    });
+
+    const [notAllowed, allowed] = (await getUserGeneratedWorkflows(7)).items;
+
+    expect(notAllowed.media.map((m) => m.id)).toEqual(['p.png']);
+    expect(notAllowed.withheld).toStrictEqual([
+      { id: 'x.png', reason: MATURE_CONTENT_REASON, nsfwLevel: 'x', unserved: null },
+    ]);
+    expect(JSON.stringify(notAllowed)).not.toMatch(/blobs\/x\.png/);
+    expect(allowed.media.map((m) => m.id)).toEqual(['x.png']);
+  });
+
+  it('says an unserved output of a step still running is generating, in any status casing', async () => {
+    const pending = { id: 'q.png', url: 'https://blobs/q.png', available: false };
+    respond({
+      items: [
+        {
+          id: '5-1',
+          steps: [{ $type: 'imageGen', status: 'Processing', output: { images: [pending] } }],
+        },
+        {
+          id: '5-2',
+          steps: [{ $type: 'imageGen', status: 'failed', output: { images: [pending] } }],
+        },
+        {
+          id: '5-3',
+          steps: [{ $type: 'imageGen', status: 'succeeded', output: { images: [pending] } }],
+        },
+      ],
+      next: null,
+    });
+
+    const items = (await getUserGeneratedWorkflows(7)).items;
+
+    expect(items.map((w) => w.withheld[0].unserved)).toEqual(['generating', 'failed', null]);
   });
 
   it('keeps at most MAX_RESOURCES_PER_WORKFLOW resources per workflow', async () => {
@@ -518,7 +575,7 @@ describe('getUserGeneratedWorkflows', () => {
     // `tempBlobs` are the graph's intermediates; counting them would overstate what the account made.
     expect(comfy.media.map((m) => m.url)).not.toContain('https://blobs/temp.png');
     expect(comfy.withheld).toEqual([
-      { id: 'customcomfy-XYZ-asset-gone.png', reason: null, nsfwLevel: null },
+      { id: 'customcomfy-XYZ-asset-gone.png', reason: null, nsfwLevel: null, unserved: null },
     ]);
     // `metadata: {}` — asserted so a future parser that invents a prompt for these is caught here.
     expect(comfy.prompt).toBeNull();
