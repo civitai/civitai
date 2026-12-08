@@ -126,8 +126,11 @@ describe('RelayVSR is the default image upscaler', () => {
 });
 
 function parseUpscaler(workflow: string) {
+  const images = workflow.startsWith('img2img')
+    ? [{ url: 'https://example.test/a.png', width: 1024, height: 1024 }]
+    : undefined;
   const result = generationHub.parse(
-    { workflow, ecosystem: 'SDXL', model: { id: 1 }, prompt: 'a cat' },
+    { workflow, ecosystem: 'SDXL', model: { id: 1 }, prompt: 'a cat', images },
     EXT
   );
   if (!result.success) throw new Error(`parse failed: ${JSON.stringify(result.errors)}`);
@@ -137,7 +140,9 @@ function parseUpscaler(workflow: string) {
 describe('Hi-res Fix offers an upscaler picker', () => {
   it('defaults the picker to RelayVSR, and only on the hires workflows', () => {
     expect(parseUpscaler('txt2img:hires-fix')?.id).toBe(RELAYVSR_VERSION);
+    expect(parseUpscaler('img2img:hires-fix')?.id).toBe(RELAYVSR_VERSION);
     expect(parseUpscaler('txt2img')).toBeUndefined();
+    expect(parseUpscaler('img2img')).toBeUndefined();
   });
 
   it('sends the AIR of any other pick, Remacri included', async () => {
