@@ -1686,6 +1686,26 @@ describe('image server busy (429)', () => {
     ]);
   });
 
+  // The image server took it; only the CDN purge after it was refused (429). So it is a sent
+  // retraction, not one held back or failed.
+  it('counts a retraction whose CDN purge was refused busy as sent', async () => {
+    await image(1);
+    await moderatorBlock(1);
+    const { CloudflarePurgeBusyError } = await import('~/server/cloudflare/client');
+    let refused = 0;
+    purgeUrlsOrThrow.mockImplementationOnce(async () => {
+      refused++;
+      throw new CloudflarePurgeBusyError([Object.assign(new Error('429'), { statusCode: 429 })]);
+    });
+
+    expect(await syncCdnAccess()).toMatchObject({ retracts: 1, failed: 0 });
+    expect(refused).toBe(1);
+    expect(logsOf('info', 'cdn-access-sync-retracts')).toEqual([
+      expect.objectContaining({ retracts: 1, payload: { retractsNotSent: 0, retractsFailed: 0 } }),
+    ]);
+    expect(await stateOf(u(1))).toBe('Retracted');
+  });
+
   it('the persist retry keeps a busy row for the next run instead of dropping it', async () => {
     combinedOk.add(GONE);
     await sql`INSERT INTO "JobQueue" ("entityId", "entityType", type, data)
