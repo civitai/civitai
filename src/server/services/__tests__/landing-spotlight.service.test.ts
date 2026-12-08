@@ -316,6 +316,17 @@ const reviewed = async (id: number) =>
   (await harness.prisma.landingSpotlight.findUniqueOrThrow({ where: { id } })).updatedAt;
 
 describe('the steps only a signed-in person may take', () => {
+  it('refuses to enable a row whose model stopped being eligible after it was added', async () => {
+    const model = await seedModel();
+    const id = await seedRow(model, { enabled: false });
+    await sql(`UPDATE "Model" SET status = 'Unpublished' WHERE id = ${model.entityId}`);
+
+    await expect(
+      enableSpotlight({ id, updatedAt: await reviewed(id), caller: SESSION }, { db })
+    ).rejects.toThrow(/not a published model/);
+    expect(await titlesShown()).toEqual([]);
+  });
+
   it('enables and reorders for a session, and refuses an agent', async () => {
     const first = await seedRow(await seedModel(), { enabled: false, position: 0 });
     const second = await seedRow(await seedModel(), { enabled: false, position: 1 });

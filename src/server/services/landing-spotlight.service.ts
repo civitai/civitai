@@ -29,13 +29,13 @@ import {
   ModelStatus,
 } from '~/shared/utils/prisma/enums';
 import type { ColorDomain } from '~/shared/constants/domain.constants';
+import { colorDomainNames } from '~/shared/constants/domain.constants';
 
 type Db = typeof dbWrite;
 type Surface = LandingSpotlightSurface;
 
-// Every domain a reader can be keyed under: getRequestBoardDomainColor's colors, and `none` for an
-// unknown host, as the Hot key spells it.
-const SPOTLIGHT_DOMAINS = ['red', 'green', 'blue', 'none'] as const;
+// Every domain a reader can be keyed under, and `none` for an unknown host, as the Hot key spells it.
+const SPOTLIGHT_DOMAINS = [...colorDomainNames, 'none'] as const;
 
 const spotlightCacheKey = (surface: Surface, domain: ColorDomain | 'none') =>
   `${REDIS_KEYS.CACHES.LANDING_SPOTLIGHT}:${surface}:${domain}` as const;

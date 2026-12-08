@@ -7,7 +7,6 @@ export const SPOTLIGHT_HOOK_MAX = 160;
 /** One big tile plus a 3x2 grid. */
 export const SPOTLIGHT_LIMIT = 7;
 
-// Models only until Music has a hero; the enum already carries Music.
 export const spotlightSurfaceSchema = z
   .literal('Models')
   .default('Models')
