@@ -33,5 +33,6 @@ export const minorRelatedTagIds = [
 ];
 
 /** Tags that set an image's minor flag on their own. A ruling disables `minorRelatedTagIds` and
- *  re-rates the image without them, so ids added here stay out of that list. */
+ *  re-rates the image without them, so a new id here must stay out of that list (114467 and 6641
+ *  were in both before this list existed). */
 export const explicitMinorTagIds = [114467, 124418, 6641, 190195, 161828, 163790, 164048];
