@@ -223,8 +223,8 @@ describe('purgeResizeCache', () => {
     });
   });
 
-  // Legal condition, via the moderation lead: a 2xx retraction that may have left copies behind is
-  // not confirmed, so the delete's own retry sends it again.
+  // A 2xx retraction that may have left copies behind is not confirmed, so the delete's own retry
+  // sends it again.
   describe('retraction shortfall', () => {
     const whole = {
       candidates: 2,

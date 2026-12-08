@@ -992,7 +992,7 @@ async function sendTakedownPersist(
         )
       );
     } catch (error) {
-      // A shortfall outranks a busy purge, whose retry would resend only the purge.
+      // A shortfall outranks any failed purge: a busy purge's retry would resend only the purge.
       if (short)
         throw new RetractionShortfallError(
           answer ?? null,

@@ -3982,7 +3982,6 @@ describe('hard deletes', () => {
     expect(errorLogs('cdn-access-retraction-gave-up')).toHaveLength(1);
   });
 
-  // Legal condition, via the moderation lead: a 2xx that may have left copies behind is retried.
   it.each(SHORTFALLS)('leaves a hard delete owed and retries it after %s', async (_, body) => {
     retractBody = body;
     await hardDelete(1);
@@ -4112,8 +4111,8 @@ describe('hard deletes', () => {
   });
 });
 
-// Legal condition, via the moderation lead: a takedown retraction that may have left copies behind
-// keeps its deny, is logged, and is sent again by the persist retry, bounded by its attempts.
+// A takedown retraction that may have left copies behind keeps its deny, is logged, and is sent again
+// by the persist retry, bounded by its attempts.
 describe('takedown retraction shortfall', () => {
   const retryRow = (data: Record<string, unknown>) =>
     sql`INSERT INTO "JobQueue" ("entityId", "entityType", type, data)
