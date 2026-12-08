@@ -538,7 +538,6 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
       // can), is refused for lack of funds ('refuse'), or succeeds ('ok'). A ledger read finds
       // each leg once a charge has committed it.
       let buzz: { charge: 'throw' | 'commit-then-throw' | 'refuse' | 'ok'; ledger: Set<string> };
-      // How many entries existed as each charge was sent.
       let entriesAtCharge: number[];
       const charges = () =>
         buzzFetch.mock.calls.filter(([, init]) => (init?.method ?? 'GET').toUpperCase() !== 'GET')
@@ -563,6 +562,16 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
                 },
               ]) as never);
         mockDbRead.image.findMany.mockResolvedValue([]);
+        // A retry reads the entry an earlier save left, as the primary would.
+        mockDbRead.collectionItem.findMany.mockImplementation(
+          (async () =>
+            (
+              await withheld.db.query(
+                `SELECT id, "collectionId", "tagId", "addedById", NULL AS note FROM "CollectionItem" WHERE "imageId" = $1`,
+                [TARGET]
+              )
+            ).rows) as never
+        );
         mockDbWrite.challenge.findFirst.mockResolvedValue({
           id: 5,
           createdById: OWNER_ID,
@@ -656,9 +665,13 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
         expect(await entries()).toHaveLength(1);
       });
 
-      it('keeps its entry and fails the save when the charge throws', async () => {
+      it('removes its entry and fails the save when the charge throws, and a retry charges it', async () => {
         await expect(contestSave()).rejects.toThrow('buzz unavailable');
+        expect(await entries()).toEqual([]);
+        buzz.charge = 'ok';
+        await expect(contestSave()).resolves.toBe('added');
         expect(await entries()).toHaveLength(1);
+        expect(buzz.ledger.size).toBe(1);
       });
 
       it('charges nothing for an entry the write drops for its tag', async () => {
@@ -697,9 +710,10 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
         );
       });
 
-      it('settles a kept entry on retry without charging it again', async () => {
+      it('re-adds an entry whose charge committed and then threw, without charging it again', async () => {
         buzz.charge = 'commit-then-throw';
         await expect(contestSave()).rejects.toThrow('buzz unavailable');
+        expect(await entries()).toEqual([]);
         buzz.charge = 'ok';
         await expect(contestSave()).resolves.toBe('added');
         expect(charges()).toBe(1);

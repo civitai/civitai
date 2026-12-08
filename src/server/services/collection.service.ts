@@ -1708,7 +1708,6 @@ export const saveItemInCollections = async ({
   const feeCharge =
     itemKey === 'imageId' && input.imageId
       ? await chargeSavedContestEntries({
-          // Only an entry that exists after the write is charged.
           collectionIds: contestCollections
             .map((c) => c.id)
             .filter((id) =>
@@ -1828,8 +1827,8 @@ export const saveItemInCollections = async ({
 };
 
 // Charged after the write, so an entry the write left out is never charged. An entry this save's
-// statement inserted is removed by its row id only when Buzz refused the charge; a row another
-// save inserted, or one already there, stays, as it did when the charge ran before the write.
+// statement inserted is removed by its row id when the charge refuses or throws; a row another
+// save inserted, or one already there, stays.
 async function chargeSavedContestEntries({
   collectionIds,
   insertedItemIds,
@@ -1843,7 +1842,6 @@ async function chargeSavedContestEntries({
   userId: number;
 }) {
   const unpaidCollectionIds: number[] = [];
-  const keptUnverifiedCollectionIds: number[] = [];
   let error: unknown;
   for (const collectionId of collectionIds) {
     try {
@@ -1854,8 +1852,8 @@ async function chargeSavedContestEntries({
       });
       if (result && result.unpaidImageIds.length > 0) unpaidCollectionIds.push(collectionId);
     } catch (e) {
-      // Not a refusal: Buzz may still commit the legs, so the entry stays and the save fails. A
-      // retry settles the charge without charging twice (the legs are idempotent per image).
+      // Buzz may still commit the legs. The entry goes, and a retry re-inserts it and sends only
+      // the legs the ledger lacks; a kept entry would never be charged again (the retry skips it).
       void logToAxiom({
         type: 'error',
         name: 'contest-entry-fee-unverified',
@@ -1869,13 +1867,10 @@ async function chargeSavedContestEntries({
         },
       });
       error ??= e;
-      keptUnverifiedCollectionIds.push(collectionId);
       unpaidCollectionIds.push(collectionId);
     }
   }
-  const rollbackCollectionIds = unpaidCollectionIds.filter(
-    (id) => insertedItemIds.has(id) && !keptUnverifiedCollectionIds.includes(id)
-  );
+  const rollbackCollectionIds = unpaidCollectionIds.filter((id) => insertedItemIds.has(id));
   if (rollbackCollectionIds.length > 0) {
     await dbWrite.collectionItem
       .deleteMany({
