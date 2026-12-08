@@ -106,7 +106,7 @@ export const treeFarmBoardProcedures = {
   getGoal: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     // `live` only from a subscribed page; the home bar's polls keep sharing the edge copy.
-    .input(z.object({ live: z.boolean() }).optional())
+    .input(z.object({ live: z.boolean().optional() }).optional())
     .use(edgeCacheIt({ ttl: CacheTTL.xs }))
     .query(async ({ ctx, input }) => {
       await (input?.live ? assertLiveReadable(ctx) : assertReadable(ctx));
