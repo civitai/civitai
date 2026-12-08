@@ -27,11 +27,14 @@ export function FeaturePageHost({
   src,
   origin,
   feature,
+  title,
   viewerAuthor,
 }: {
   src: string;
   origin: string;
   feature: string;
+  /** The feature's name: the frame's accessible title. */
+  title: string;
   viewerAuthor: string | null;
 }) {
   const router = useRouter();
@@ -99,16 +102,18 @@ export function FeaturePageHost({
     ]
   );
 
-  return <FeaturePageFrame src={src} origin={origin} deps={deps} />;
+  return <FeaturePageFrame src={src} origin={origin} title={title} deps={deps} />;
 }
 
 export function FeaturePageFrame({
   src,
   origin,
+  title = 'Feature',
   deps,
 }: {
   src: string;
   origin: string;
+  title?: string;
   deps: FrameDeps;
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -131,7 +136,7 @@ export function FeaturePageFrame({
       ref={iframeRef}
       onLoad={() => sendInitRef.current?.()}
       src={src}
-      title="Feature"
+      title={title}
       sandbox={FEATURE_PAGE_SANDBOX}
       referrerPolicy="no-referrer"
       className="block w-full border-0"

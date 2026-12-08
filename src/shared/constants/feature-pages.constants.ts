@@ -3,6 +3,12 @@
 export const FEATURE_PAGES_FEATURE_URN_PREFIX = 'urn:data.civitai.com:feature-pages/features/';
 
 export const featurePageSlugRegex = /^[a-z0-9-]{1,64}$/;
+/** The page title for a feature slug ("team-rally" -> "Team Rally"), so the tab names the feature. */
+export function featurePageTitleFromSlug(slug: string) {
+  const words = slug.split('-').filter(Boolean);
+  if (!words.length) return 'Feature';
+  return words.map((w) => w[0].toUpperCase() + w.slice(1)).join(' ');
+}
 /** The longest comment text the platform takes. */
 export const FEATURE_PAGES_TEXT_MAX_LENGTH = 4000;
 export const featurePageRequestUrnRegex =
