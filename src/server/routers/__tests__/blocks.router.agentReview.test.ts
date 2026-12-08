@@ -233,8 +233,6 @@ describe('blocks.getAgentReview', () => {
 });
 
 describe('blocks.startAgentReview — moderators only', () => {
-  // The service now accepts an APPROVED request for a moderator's start, so the moderator check
-  // is what keeps a re-run on a live app out of anyone else's hands.
   it('🔴 non-moderator: FORBIDDEN, service NOT reached', async () => {
     const caller = blocksRouter.createCaller(fakeCtx(normalUser) as never);
     await expect(caller.startAgentReview({ publishRequestId: PUBREQ })).rejects.toMatchObject({
