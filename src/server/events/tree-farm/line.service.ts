@@ -7,7 +7,7 @@ import { logToAxiom } from '~/server/logging/client';
 import { getLineSlots } from '~/server/events/tree-farm/tuning';
 import { redis } from '~/server/redis/client';
 import { claimOnce } from '~/server/redis/claim-once';
-import { bustFetchThroughCache, fetchThroughCache } from '~/server/utils/cache-helpers';
+import { fetchThroughCache, refreshFetchThroughCache } from '~/server/utils/cache-helpers';
 import { publishedPlacementImageWhere } from '~/server/selectors/placement-image.selector';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import { uploadImageFromUrl } from '~/server/services/image.service';
@@ -377,15 +377,16 @@ async function shipTree(treeId: number, { endOfEvent = false } = {}) {
     return false;
   }
   // Shipped either way: a side effect that fails is finished by repairShipped on a later run.
-  await publishTree(shipped.id).catch((error) =>
+  const published = await publishTree(shipped.id).catch((error) => {
     logToAxiom({
       name: 'treefarm.publish',
       type: 'error',
       message: (error as Error).message,
       payload: { treeId: shipped.id },
-    })
-  );
-  return true;
+    });
+    return false;
+  });
+  return { published };
 }
 
 /**
@@ -436,10 +437,11 @@ async function publishTree(treeId: number) {
       await redis.del(keys.freshTrees as never).catch(() => null);
       throw error;
     });
-  if (!postId) return;
+  if (!postId) return false;
   // Safe to repeat: the search queue and the count refreshes it runs are idempotent.
   await afterPostPublish({ postId, userId: OFFICIAL });
   await dbWrite.$executeRaw`UPDATE "EventTree" SET "shipDoneAt" = now() WHERE id = ${treeId}`;
+  return true;
 }
 
 /** Shipped trees whose ship side effects have not all finished, oldest first. */
@@ -526,9 +528,18 @@ export async function shipDueTrees({ endOfEvent = false } = {}) {
           )})
       `;
   let shipped = 0;
-  for (const { id } of due) if (await shipTree(id, { endOfEvent })) shipped++;
+  const ids: number[] = [];
+  for (const { id } of due) {
+    const result = await shipTree(id, { endOfEvent });
+    if (!result) continue;
+    shipped++;
+    if (result.published) ids.push(id);
+  }
   const staged = endOfEvent ? 0 : await stageTrees();
-  return { shipped, staged };
+  // The trees now in the shipped list, which viewers add without re-reading it; null when a publish
+  // did not finish (blocked, or failed partway), so they re-read it.
+  const published = ids.length === shipped ? ids : null;
+  return { shipped, staged, published };
 }
 
 /** The `tree-farm-line` job's body. */
@@ -542,8 +553,8 @@ export async function runTreeFarmLine(now = new Date()) {
   }
 
   await unstageBadTrees();
-  const ship = await shipDueTrees();
-  if (ship.shipped || ship.staged) await bustLineCache();
+  const { published, ...ship } = await shipDueTrees();
+  if (ship.shipped || ship.staged) await refreshLineCache({ shipped: published });
   await repairShipped();
   await collectTrees();
   const generation = await submitTrees(now);
@@ -571,6 +582,7 @@ export async function getLineHealth() {
 }
 
 const LINE_CACHE_KEY = `${EVENT}:line:view` as const;
+const LINE_CACHE_OPTIONS = { ttl: 5 };
 
 type LineTreeRow = {
   treeId: number;
@@ -624,19 +636,31 @@ async function readLine() {
     WHERE t.event = ${EVENT} AND t.status IN ('line', 'full')
     ORDER BY t.slot
   `;
-  // The goal's count, live: the page shows the larger of this and the job's.
+  const treesShipped = await readTreesShipped();
+  // A tree pulled for moderation since the job last ran is left off rather than shown.
+  const passing = await Promise.all(trees.map((t) => treeImagePasses(t.imageId)));
+  return { trees: trees.filter((_, i) => passing[i]), treesShipped };
+}
+
+/** The goal's count, live: the page shows the larger of this and the job's. */
+async function readTreesShipped() {
   const [shipped] = await dbWrite.$queryRaw<{ shipped: number }[]>(
     treesShippedSql(isTreeFarmPreview(new Date()))
   );
-  // A tree pulled for moderation since the job last ran is left off rather than shown.
-  const passing = await Promise.all(trees.map((t) => treeImagePasses(t.imageId)));
-  return { trees: trees.filter((_, i) => passing[i]), treesShipped: shipped?.shipped ?? 0 };
+  return shipped?.shipped ?? 0;
 }
 
-/** After the line's set of trees changes: the shared read is dropped and viewers are told to re-read. */
-export async function bustLineCache() {
-  await bustFetchThroughCache(LINE_CACHE_KEY).catch(() => null);
-  sendLineChanged();
+/**
+ * Rewrites the shared read before the push, so viewers re-read the new line; a bust would leave lock
+ * losers the old one.
+ */
+export async function refreshLineCache({
+  shipped = null as number[] | null,
+  read = readLine,
+  send = sendLineChanged,
+} = {}) {
+  const line = await refreshFetchThroughCache(LINE_CACHE_KEY, read, LINE_CACHE_OPTIONS);
+  send(line?.treesShipped ?? null, false, shipped);
 }
 
 async function liveLineTopic() {
@@ -652,8 +676,8 @@ const SHIP_ON_READ_EVERY_S = 3;
 
 async function shipOnRead() {
   if (!(await claimOnce(keys.shipOnRead as never, SHIP_ON_READ_EVERY_S))) return;
-  const { shipped, staged } = await shipDueTrees();
-  if (shipped || staged) await bustLineCache();
+  const { shipped, staged, published } = await shipDueTrees();
+  if (shipped || staged) await refreshLineCache({ shipped: published });
 }
 
 /**
@@ -673,7 +697,7 @@ export async function getLine() {
 
   // Switch off: no line to show, and no read of EventTree at all.
   const line: Awaited<ReturnType<typeof readLine>> = isTreeLineOn()
-    ? await fetchThroughCache(LINE_CACHE_KEY, readLine, { ttl: 5 })
+    ? await fetchThroughCache(LINE_CACHE_KEY, readLine, LINE_CACHE_OPTIONS)
     : { trees: [], treesShipped: 0 };
   return {
     capacity: TREE_CAPACITY,

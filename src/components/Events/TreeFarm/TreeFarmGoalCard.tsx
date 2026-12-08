@@ -6,6 +6,7 @@ import { IconTreeFarmPine } from './TreeFarmPineIcon';
 import { useNameplateSampleName } from './tree-farm.data';
 import type { TreeFarmGoal } from './tree-farm.types';
 import { goalProgress } from './tree-farm.utils';
+import { useTreeFarmLiveSurface } from './tree-farm-live';
 
 /**
  * The next community-goal reward and how close the farm is to it. The reward slot has a dark backing
@@ -16,9 +17,11 @@ export function TreeFarmGoalCard({ goal, className }: { goal: TreeFarmGoal; clas
   const { next } = goalProgress(goal.treesShipped, goal.milestones);
   const reward = next?.cosmetic ?? null;
   const sampleName = useNameplateSampleName();
+  const surfaceRef = useTreeFarmLiveSurface();
 
   return (
     <div
+      ref={surfaceRef}
       className={clsx(
         'flex max-w-[480px] flex-col gap-3 rounded-2xl border border-white/20 bg-white/10 p-4 backdrop-blur-md',
         className

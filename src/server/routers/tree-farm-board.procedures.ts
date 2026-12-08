@@ -43,9 +43,19 @@ export async function assertTreeFarmReadable(ctx: Ctx) {
 }
 
 /** A viewer who sees more than a signed-out one is not edge-cached. */
-async function assertReadable(ctx: Ctx) {
+export async function assertReadable(ctx: Ctx) {
   const access = await assertTreeFarmReadable(ctx);
   if (ctx.user && access !== (await getEventAccess(treefarm2026, undefined))) skipEdgeCache(ctx);
+}
+
+/**
+ * The gate for the reads a line push re-reads (getLine, getShipped, a live getGoal). Edge-cached only
+ * signed out: a signed-in re-read must reach the origin or it gets the pre-push edge copy.
+ */
+export async function assertLiveReadable(ctx: Ctx) {
+  await assertTreeFarmReadable(ctx);
+  if (ctx.user) skipEdgeCache(ctx);
+  return { isModerator: eventViewerOf(ctx).isModerator };
 }
 
 async function assertPlayable(ctx: Ctx) {
@@ -95,9 +105,11 @@ export const treeFarmBoardProcedures = {
     }),
   getGoal: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
+    // `live` only from a subscribed page; the home bar's polls keep sharing the edge copy.
+    .input(z.object({ live: z.boolean() }).optional())
     .use(edgeCacheIt({ ttl: CacheTTL.xs }))
-    .query(async ({ ctx }) => {
-      await assertReadable(ctx);
+    .query(async ({ ctx, input }) => {
+      await (input?.live ? assertLiveReadable(ctx) : assertReadable(ctx));
       return getTreeFarmGoal({ onDegraded: () => skipEdgeCache(ctx) });
     }),
   getMyMilestones: protectedProcedure

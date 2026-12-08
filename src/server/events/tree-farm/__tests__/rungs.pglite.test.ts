@@ -132,6 +132,14 @@ const rungRow = async (id: number) =>
   ).rows[0];
 
 beforeEach(async () => {
+  // fetchThroughCache (the rung cache): its refill lock and its entries, empty per test.
+  const packed = new Map<string, unknown>();
+  redisMock.redis.setNxKeepTtlWithEx.mockImplementation(async () => true as never);
+  redisMock.redis.packed.get.mockImplementation(async (key: string) => packed.get(key) ?? null);
+  redisMock.redis.packed.set.mockImplementation(async (key: string, value: unknown) => {
+    packed.set(key, value);
+    return 'OK' as never;
+  });
   for (const root of [dbMock.dbRead, dbMock.dbWrite]) {
     root.$queryRaw.mockImplementation(((...args: never[]) =>
       (h.prisma.$queryRaw as (...a: never[]) => unknown)(...args)) as never);
@@ -340,11 +348,12 @@ describe('getOpenedTreeFarmRungs', () => {
 });
 
 describe('setTreeFarmMilestoneTarget', () => {
+  const send = vi.fn();
   const set = (
     rung: (typeof TREE_FARM_MILESTONES)[number]['id'],
     at: number,
     allowImmediateOpen?: boolean
-  ) => setTreeFarmMilestoneTarget({ rung, at, allowImmediateOpen, moderatorId: 9 });
+  ) => setTreeFarmMilestoneTarget({ rung, at, allowImmediateOpen, moderatorId: 9 }, send);
 
   // 60 trees shipped in Postgres; the board's Redis copy is set per test.
   beforeEach(async () => {
@@ -360,14 +369,19 @@ describe('setTreeFarmMilestoneTarget', () => {
   });
 
   it('sets the next rung, keeps the others, and answers with the revealed rungs only', async () => {
+    send.mockClear();
     const goal = await set(SECOND.id, 180);
     expect(await storedTargets()).toEqual({ [SECOND.id]: 180 });
+    // Live viewers stopped polling the goal: the push is what shows them the new target.
+    expect(send.mock.calls).toEqual([[null, true, []]]);
     expect(goal.milestones.map((m) => [m.id, m.at])).toEqual([
       [FIRST.id, 50],
       [SECOND.id, 180],
     ]);
-    await set(SECOND.id, 200);
+    // The first answer cached the rungs: the second must not come back with 180.
+    const again = await set(SECOND.id, 200);
     expect(await storedTargets()).toEqual({ [SECOND.id]: 200 });
+    expect(again.milestones.find((m) => m.id === SECOND.id)?.at).toBe(200);
   });
 
   // A rung opened by hand with no target must not jam the ladder: the next rung can still be set.
@@ -427,7 +441,7 @@ describe('pacing the next target when a rung opens', () => {
       [SECOND.id, 175],
     ]);
 
-    await setTreeFarmMilestoneTarget({ rung: SECOND.id, at: 400, moderatorId: 9 });
+    await setTreeFarmMilestoneTarget({ rung: SECOND.id, at: 400, moderatorId: 9 }, vi.fn());
     expect(await openReachedRungs(70, NOW)).toEqual([]);
     expect(await storedTargets()).toEqual({ [SECOND.id]: 400 });
   });

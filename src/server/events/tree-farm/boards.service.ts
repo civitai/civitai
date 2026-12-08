@@ -6,6 +6,7 @@ import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { cosmeticCache } from '~/server/redis/caches';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
+import { fetchThroughCache, refreshFetchThroughCache } from '~/server/utils/cache-helpers';
 import { cosmeticQueryPasses, isCosmeticWindowOpen } from '~/server/services/cosmetic.service';
 import type { TreeFarmMilestoneReason } from '~/shared/constants/treefarm2026.constants';
 import { toUtcTimestamp } from '~/server/services/creator-milestone-exclusions';
@@ -16,7 +17,7 @@ import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import { keptOffPlacementIds } from '~/server/services/sticker-placement.service';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { inlineSqlValues } from '~/server/utils/sql-inline';
-import { isTreeFarmLaunched } from './live';
+import { isTreeFarmLaunched, sendLineChanged } from './live';
 import {
   computeNextMilestoneTarget,
   hoursSinceTreeFarmStart,
@@ -413,7 +414,7 @@ async function getMilestoneTargets(db: typeof dbRead | typeof dbWrite) {
 }
 
 /** A name matching 2+ cosmetics yields null; openReachedRungs logs it. */
-async function getRungCosmetics(db: typeof dbRead | typeof dbWrite = dbRead) {
+async function readRungCosmetics(db: typeof dbRead | typeof dbWrite) {
   const names = TREE_FARM_MILESTONES.map((rung) => rung.cosmeticName);
   const [rows, rawTargets] = await Promise.all([
     db.$queryRaw<RungCosmetic[]>`
@@ -440,11 +441,23 @@ async function getRungCosmetics(db: typeof dbRead | typeof dbWrite = dbRead) {
   }));
 }
 
-type Rung = Awaited<ReturnType<typeof getRungCosmetics>>[number];
+const RUNG_CACHE_KEY = `${EVENT}:rungs:view` as const;
+const RUNG_CACHE_OPTIONS = { ttl: 30 };
+/**
+ * For page reads, up to the TTL stale. The refill reads the primary: a replica read finishing after
+ * refreshRungCache would put a just-opened rung back to closed for a TTL.
+ */
+const getRungCosmetics = () =>
+  fetchThroughCache(RUNG_CACHE_KEY, () => readRungCosmetics(dbWrite), RUNG_CACHE_OPTIONS);
+
+const refreshRungCache = () =>
+  refreshFetchThroughCache(RUNG_CACHE_KEY, () => readRungCosmetics(dbWrite), RUNG_CACHE_OPTIONS);
+
+type Rung = Awaited<ReturnType<typeof readRungCosmetics>>[number];
 
 /** Each rung's target and its cosmetic's start, from the primary: what the preview reset reports. */
 export async function getTreeFarmRungState() {
-  return (await getRungCosmetics(dbWrite)).map(({ rung, at, cosmetic }) => ({
+  return (await readRungCosmetics(dbWrite)).map(({ rung, at, cosmetic }) => ({
     rung: rung.id,
     at,
     availableStart: cosmetic?.availableStart ?? null,
@@ -494,10 +507,13 @@ const claimEnd = (cosmetic: RungCosmetic) =>
     ? TREE_FARM_2026_ENDS_AT
     : TREE_FARM_CLAIM_END;
 
-/** Opens rungs strictly in order: one opens only after the rung before it has. */
-export async function openReachedRungs(treesShipped: number, now: Date) {
+/**
+ * Opens rungs strictly in order: one opens only after the rung before it has. `onPaced` runs when
+ * the next rung's target was set from the pace, which changes the goal with no rung opening.
+ */
+export async function openReachedRungs(treesShipped: number, now: Date, onPaced?: () => void) {
   const opened: number[] = [];
-  const rungs = await getRungCosmetics(dbWrite);
+  const rungs = await readRungCosmetics(dbWrite);
   for (const { rung, at, cosmetic, matches } of rungs) {
     if (!cosmetic) {
       if (now >= START)
@@ -527,7 +543,7 @@ export async function openReachedRungs(treesShipped: number, now: Date) {
     });
   }
   if (opened.length) await cosmeticCache.refresh(opened);
-  await paceNextTarget(rungs, opened, now);
+  if (await paceNextTarget(rungs, opened, now)) onPaced?.();
   return opened;
 }
 
@@ -537,18 +553,18 @@ export async function openReachedRungs(treesShipped: number, now: Date) {
  * after the last.
  */
 async function paceNextTarget(snapshot: Rung[], openedIds: number[], now: Date) {
-  if (now >= TREE_FARM_2026_ENDS_AT) return;
+  if (now >= TREE_FARM_2026_ENDS_AT) return false;
   const isOpen = (r: Rung) =>
     (!!r.cosmetic && openedIds.includes(r.cosmetic.id)) || hasOpened(r.cosmetic, now);
   // Decided on the snapshot first, so a run with nothing to pace makes no query.
   const candidate = snapshot.findIndex((r) => !isOpen(r));
   const c = snapshot[candidate];
-  if (candidate <= 0 || c.stored || !c.cosmetic || c.cosmetic.availableStart) return;
+  if (candidate <= 0 || c.stored || !c.cosmetic || c.cosmetic.availableStart) return false;
 
-  const rungs = await getRungCosmetics(dbWrite);
+  const rungs = await readRungCosmetics(dbWrite);
   const index = nextRungIndex(rungs);
   const next = rungs[index];
-  if (index <= 0 || next.stored || !next.cosmetic || next.cosmetic.availableStart) return;
+  if (index <= 0 || next.stored || !next.cosmetic || next.cosmetic.availableStart) return false;
 
   const knobs = await getPaceKnobs();
   // Primary count; the board's copy can lag.
@@ -569,17 +585,18 @@ async function paceNextTarget(snapshot: Rung[], openedIds: number[], now: Date) 
     prevPrevTarget,
   };
   const result = computeNextMilestoneTarget(inputs, knobs);
-  if (!result) return;
+  if (!result) return false;
   try {
     const written = await applyMilestoneTarget(rungs, next.rung.id, result.at, {
       onlyIfUnset: true,
     });
-    if (!written) return;
+    if (!written) return false;
     logToAxiom({
       type: 'info',
       name: 'tree-farm-target-auto-set',
       payload: { rung: next.rung.id, ...inputs, ...result, knobs },
     });
+    return true;
   } catch (e) {
     // The guard refused (e.g. trees shipped past the target since our count); the next run tries again.
     logToAxiom({
@@ -589,6 +606,7 @@ async function paceNextTarget(snapshot: Rung[], openedIds: number[], now: Date) 
       error: safeError(e),
     });
   }
+  return false;
 }
 
 const treesShippedPaceSql = (windowStart: Date) => Prisma.sql`
@@ -648,18 +666,21 @@ async function applyMilestoneTarget(
  * read or a reply reveal it. A target at or below the current count opens the rung on the job's next
  * run (every 2 minutes once the event is public), so it needs `allowImmediateOpen`.
  */
-export async function setTreeFarmMilestoneTarget({
-  rung: rungId,
-  at,
-  allowImmediateOpen = false,
-  moderatorId,
-}: {
-  rung: TreeFarmRungId;
-  at: number;
-  allowImmediateOpen?: boolean;
-  moderatorId: number;
-}) {
-  const rungs = await getRungCosmetics(dbWrite);
+export async function setTreeFarmMilestoneTarget(
+  {
+    rung: rungId,
+    at,
+    allowImmediateOpen = false,
+    moderatorId,
+  }: {
+    rung: TreeFarmRungId;
+    at: number;
+    allowImmediateOpen?: boolean;
+    moderatorId: number;
+  },
+  send: typeof sendLineChanged = sendLineChanged
+) {
+  const rungs = await readRungCosmetics(dbWrite);
   await applyMilestoneTarget(rungs, rungId, at, { allowImmediateOpen });
   logToAxiom({
     type: 'info',
@@ -672,6 +693,9 @@ export async function setTreeFarmMilestoneTarget({
       allowImmediateOpen,
     },
   });
+  // Refresh before the push so the re-read sees the change.
+  await refreshRungCache();
+  send(null, true, []);
   return getTreeFarmGoal();
 }
 
@@ -681,7 +705,11 @@ const treeFarmGates = {
 };
 
 /** Opening rungs needs treeFarm2026 fully on: a no-user Flipt evaluation never matches the tester segment. */
-export async function refreshTreeFarmBoards(now = new Date(), gates = treeFarmGates) {
+export async function refreshTreeFarmBoards(
+  now = new Date(),
+  gates = treeFarmGates,
+  send: typeof sendLineChanged = sendLineChanged
+) {
   if (now < TREE_FARM_2026_PREVIEW_FROM || now >= TREE_FARM_CLAIM_END)
     return { skipped: 'outside window' };
   if (!(await gates.machineryOn())) return { skipped: 'machinery off' };
@@ -697,8 +725,16 @@ export async function refreshTreeFarmBoards(now = new Date(), gates = treeFarmGa
   // Before the rungs, so a rung failure cannot leave the roster to expire.
   await writeRosterBoards(rows, owned ?? (await lastOwnedRows(rows)));
   // Never on a preview count: a rung makes cosmetics claimable, and the preview reset cannot un-claim them.
+  let paced = false;
   const opened =
-    !preview && (await gates.launched()) ? await openReachedRungs(treesShipped, now) : [];
+    !preview && (await gates.launched())
+      ? await openReachedRungs(treesShipped, now, () => (paced = true))
+      : [];
+  // Refresh before the push so the re-read sees the change.
+  if (opened.length || paced) {
+    await refreshRungCache();
+    send(treesShipped, true, []);
+  }
   const owners = owned?.length ?? null;
   const ms = Date.now() - started;
   if (ms > 30_000) logToAxiom({ type: 'warning', name: 'tree-farm-boards-slow', payload: { ms } });

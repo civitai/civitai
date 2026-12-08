@@ -12,6 +12,7 @@ import { TreeFarmOrnamentTray } from './TreeFarmOrnamentTray';
 import { IconTreeFarmPine } from './TreeFarmPineIcon';
 import { TreeFarmTreeImage } from './TreeFarmTreeImage';
 import { useNow } from './tree-farm.data';
+import { useTreeFarmLiveSurface } from './tree-farm-live';
 import { treeElementId, useRefreshAfterHang } from './tree-farm.hang';
 import { useTreeFarmImagesStore } from './tree-farm.store';
 import type { TreeOrnamentScale } from '~/shared/constants/treefarm2026.constants';
@@ -26,6 +27,7 @@ export function TreeFarmLineSection({
   trees: TreeFarmTree[];
   ornamentScale: TreeOrnamentScale | undefined;
 }) {
+  const surfaceRef = useTreeFarmLiveSurface<HTMLElement>();
   const now = useNow(trees.some((t) => t.status === 'full'));
   useRefreshAfterHang(trees);
   const { mark, setOrnamentScale } = useTreeFarmImagesStore.getState();
@@ -33,7 +35,12 @@ export function TreeFarmLineSection({
   useEffect(() => trees.forEach((t) => mark(t.imageId)), [trees, mark]);
   useEffect(() => setOrnamentScale(ornamentScale), [ornamentScale, setOrnamentScale]);
   return (
-    <section id="the-line" className="flex scroll-mt-20 flex-col gap-4" aria-label="The line">
+    <section
+      ref={surfaceRef}
+      id="the-line"
+      className="flex scroll-mt-20 flex-col gap-4"
+      aria-label="The line"
+    >
       <EventSectionHeading
         icon={IconTreeFarmPine}
         color="yellow"
