@@ -59,11 +59,18 @@ import {
 import {
   refundWithdrawnShopItem,
   reversePurchase,
+  settlePackTopUps,
+  takedownTerms,
   withShopItemRefundLock,
 } from '~/server/services/creator-shop-withdrawn-refund.service';
+import {
+  freezeStickerTopUps,
+  settleStickerTopUps,
+} from '~/server/services/sticker-topup-refund.service';
 import type { StickerEconomics } from '~/shared/utils/sticker-token';
 import { CosmeticFlag } from '~/shared/constants/cosmetic-flags.constants';
 import {
+  STICKER_TOPUP_CLAIM_KEY,
   stickerEconomicsFromCosmeticData,
   stickerSlugSearchTerm,
 } from '~/shared/utils/sticker-token';
@@ -2726,6 +2733,7 @@ export const takedownCosmeticShopItem = async ({
   const refundedUserIds: number[] = [];
 
   let boxesPulled: Awaited<ReturnType<typeof pullCosmeticFromBoxes>> = { pulled: [], failed: [] };
+  let topUps: Awaited<ReturnType<typeof settleStickerTopUps>> = { settled: [], failures: [] };
 
   const archiveAndRefundBuyers = async () => {
     updated = await archive();
@@ -2750,6 +2758,21 @@ export const takedownCosmeticShopItem = async ({
       purchases: purchases.length,
     });
     await refundTakedownPurchases();
+    // Top-ups have no purchase row. Every buyer's is frozen, whether or not a pack still lists the
+    // sticker (a taken-down sticker is never sold again), and settled here; one left owed stays for
+    // the withdrawn-refund job, never revoked unpaid.
+    if (item.cosmeticId != null)
+      topUps = await settleStickerTopUps({
+        shopItemId: id,
+        cosmeticId: item.cosmeticId,
+        creatorId,
+        freezeWith: takedownTerms({ reason, moderatorId, at: now.toISOString() }),
+        takenDown: true,
+        description: `Cosmetic removed - ${item.title}`,
+      }).catch((error) => ({
+        settled: [],
+        failures: [{ userId: 0, error: `Top-ups not settled: ${errorMessage(error)}` }],
+      }));
     return true;
   };
   // Held from the archive through the buyer refunds. A moderator's or a withdrawn-item refund
@@ -3139,18 +3162,93 @@ export const takedownCosmeticShopItem = async ({
             cosmeticId: { in: memberIds },
             ...(packClaimKeys ? { claimKey: { in: packClaimKeys } } : {}),
           },
-          select: { userId: true },
+          select: { userId: true, claimKey: true },
         })
       : [];
-  const ownerIds = [...new Set(owners.map((o) => o.userId))];
-  const { revoked } =
+  // A buyer's top-up holding is paid for: it is refunded above, or left owed for the job, and never
+  // revoked here. Only the creator's own top-ups, which no one paid for, go with the rest.
+  const granted = owners.filter((o) => o.claimKey !== STICKER_TOPUP_CLAIM_KEY);
+  const ownerIds = [...new Set(granted.map((o) => o.userId))];
+  let { revoked } =
     ownerIds.length && memberIds.length
       ? await revokeCosmeticsFromUsers({
           userIds: ownerIds,
           cosmeticIds: memberIds,
-          claimKeys: packClaimKeys,
+          claimKeys:
+            packClaimKeys ??
+            (granted.length < owners.length
+              ? [...new Set(granted.map((o) => o.claimKey))]
+              : undefined),
         })
       : { revoked: 0 };
+  if (!isPack && creatorId != null && owners.some((o) => o.claimKey === STICKER_TOPUP_CLAIM_KEY))
+    revoked += (
+      await revokeCosmeticsFromUsers({
+        userIds: [creatorId],
+        cosmeticIds: memberIds,
+        claimKeys: [STICKER_TOPUP_CLAIM_KEY],
+      })
+    ).revoked;
+
+  // A pack's buyers just lost the members it granted. A top-up of a member they now hold no other way
+  // tops up nothing, so it is refunded as the sticker's own takedown would refund it.
+  if (isPack && ownerIds.length) {
+    const terms = takedownTerms({ reason, moderatorId, at: now.toISOString() });
+    const members = await dbRead.cosmeticShopItemCosmetic.findMany({
+      where: { shopItemId: id },
+      select: { cosmeticId: true, cosmetic: { select: { createdById: true } } },
+    });
+    try {
+      for (const member of members)
+        await freezeStickerTopUps({
+          shopItemId: id,
+          cosmeticId: member.cosmeticId,
+          creatorId: member.cosmetic?.createdById ?? null,
+          terms,
+          scope: { userIds: ownerIds, orphansOnly: true },
+        });
+      // Frozen first, so a lock not had leaves them stamped for the job rather than unrefunded.
+      const settled = await withShopItemRefundLock(
+        id,
+        () => settlePackTopUps({ id }, `Cosmetic removed - ${item.title}`),
+        { queue: true }
+      );
+      if (settled) topUps = settled;
+      else
+        await logTakedown('error', 'Pack top-ups left to the withdrawn-refund job', {
+          shopItemId: id,
+        });
+    } catch (error) {
+      topUps = {
+        settled: [],
+        failures: [{ userId: 0, error: `Top-ups not settled: ${errorMessage(error)}` }],
+      };
+    }
+  }
+
+  let topUpValue = 0;
+  for (const failure of topUps.failures) {
+    // Still frozen and owed: the withdrawn-refund job, or a retried takedown, pays it.
+    failures.push({ stage: 'refund', userId: failure.userId, error: `Top-up: ${failure.error}` });
+    await logTakedown('error', 'Top-up refund failed', { shopItemId: id, ...failure });
+  }
+  for (const outcome of topUps.settled) {
+    topUpValue += outcome.refunded;
+    clawedBack += outcome.clawedBack;
+    owedFromLedger += outcome.clawedBack;
+    revoked += outcome.revoked;
+    if (outcome.uses > 0) refundedUserIds.push(outcome.userId);
+    for (const failure of outcome.payoutFailures) {
+      owedFromLedger += failure.amount;
+      failures.push({
+        stage: 'clawback',
+        userId: failure.recipientId,
+        amount: failure.amount,
+        error: `Top-up payout ${failure.id} not reversed: ${failure.error}`,
+      });
+      await logTakedown('error', 'Payout refund failed', { shopItemId: id, ...failure });
+    }
+  }
 
   // Revoking the holding does not touch stickers already placed on other
   // people's images — those live in `Placement` with the cosmetic id inside a
@@ -3293,6 +3391,8 @@ export const takedownCosmeticShopItem = async ({
     boxesPulled: boxesPulled.pulled,
     boxOpeningsRefunded: boxRefundedUserIds.length,
     boxRefundedValue,
+    /** Unspent sticker top-up uses paid back; not counted in `refundedValue`. */
+    topUpRefundedValue: topUpValue,
     failures,
     leftToWithdrawnRefund,
     artwork,
@@ -3323,6 +3423,8 @@ export const takedownCosmeticShopItem = async ({
     // Openers paid back the price of the box that drew it; not counted in `refunded`.
     boxOpeningsRefunded: boxRefundedUserIds.length,
     boxRefundedValue,
+    /** Unspent sticker top-up uses paid back; not counted in `refundedValue`. */
+    topUpRefundedValue: topUpValue,
     failures,
     /** Artwork keys this takedown did not record for the image CDN, left for a moderator. */
     artworkLeftServing: artwork ? artwork.unproven + artwork.otherOwner + artwork.inUse : 0,

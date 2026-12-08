@@ -226,7 +226,7 @@ const quantityOf = (details: unknown) => {
  * refunded whole because its grant failed is skipped. Quantities are looked up only for the charges
  * the uses reach, so an older charge that predates recording its quantity does not stop the refund.
  */
-async function readTopUpCharges(
+export async function readTopUpCharges(
   buyerId: number,
   cosmeticId: number,
   unspent: number
@@ -311,7 +311,7 @@ export type TopUpOutcome = {
 };
 export type TopUpFailure = { userId: number; error: string; refunded?: number };
 
-async function stillSold(cosmeticId: number) {
+export async function topUpsStillSold(cosmeticId: number) {
   // primary: decides whether to freeze holdings; a listing restored inside the replica lag must count.
   const listing = await dbWrite.cosmeticShopItem.findFirst({
     where: stickerListingWhere(cosmeticId),
@@ -320,15 +320,72 @@ async function stillSold(cosmeticId: number) {
   return !!listing;
 }
 
+/** Who a freeze reaches; absent, every buyer's top-up holding of the sticker. */
+export type TopUpFreezeScope = {
+  userIds?: number[];
+  /** Only holdings whose owner holds the sticker by no other route: a top-up with nothing to top up. */
+  orphansOnly?: boolean;
+};
+
 /**
- * Freezes the top-up holdings of a withdrawn sticker under `freezeWith`, then settles every holding
- * a run for this item froze, now or earlier. The caller holds the item's refund lock.
+ * Stamps top-up holdings with `terms` and takes their uses away, before any money moves. The
+ * creator's own holding is never a sale. A holding already stamped keeps the terms it has.
+ */
+export async function freezeStickerTopUps({
+  shopItemId,
+  cosmeticId,
+  creatorId,
+  terms,
+  scope,
+}: {
+  shopItemId: number;
+  cosmeticId: number;
+  creatorId: number | null;
+  terms: TopUpRefundTerms;
+  scope?: TopUpFreezeScope;
+}) {
+  if (scope?.userIds && !scope.userIds.length) return 0;
+  const { trigger, clawback, userId, at } = terms;
+  const stamp = JSON.stringify({ trigger, clawback, userId, at, shopItemId });
+  return dbWrite.$executeRaw`
+    UPDATE "UserCosmetic" uc
+    SET data = jsonb_set(
+          CASE WHEN jsonb_typeof(uc.data) = 'object' THEN uc.data ELSE '{}'::jsonb END,
+          '{topUpRefund}',
+          ${stamp}::jsonb || jsonb_build_object('unspent', coalesce(uc."remaining", 0))
+        ),
+        "remaining" = 0
+    WHERE uc."cosmeticId" = ${cosmeticId}
+      AND uc."claimKey" = ${TOPUP_CLAIM_KEY_SQL}
+      AND uc."userId" IS DISTINCT FROM ${creatorId}
+      AND NOT coalesce(uc.data ? 'topUpRefund', false)
+      ${scope?.userIds ? Prisma.sql`AND uc."userId" = ANY(${scope.userIds})` : Prisma.empty}
+      ${
+        scope?.orphansOnly
+          ? Prisma.sql`AND NOT EXISTS (
+              SELECT 1 FROM "UserCosmetic" o
+              WHERE o."userId" = uc."userId"
+                AND o."cosmeticId" = uc."cosmeticId"
+                AND o."claimKey" <> ${TOPUP_CLAIM_KEY_SQL}
+            )`
+          : Prisma.empty
+      }
+  `;
+}
+
+/**
+ * Freezes top-up holdings under `freezeWith` (every buyer's, or `freezeScope`'s), then settles every
+ * holding stamped for this item, now or earlier. Whether the sticker is still sold is the caller's
+ * call. The caller holds the item's refund lock.
  */
 export async function settleStickerTopUps({
   shopItemId,
   cosmeticId,
   creatorId,
   freezeWith,
+  freezeScope,
+  settleUserIds,
+  takenDown = false,
   description,
 }: {
   shopItemId: number;
@@ -336,25 +393,26 @@ export async function settleStickerTopUps({
   creatorId: number | null;
   /** The terms new holdings are frozen on; absent when the item owes no new refunds. */
   freezeWith?: TopUpRefundTerms;
+  freezeScope?: TopUpFreezeScope;
+  /** Settles only these buyers' holdings. */
+  settleUserIds?: number[];
+  /**
+   * The sticker is taken down: every stamped holding of it is settled, whichever item stamped it,
+   * and one not yet planned is planned as a takedown refunds a purchase, buyer first and payouts
+   * reversed. A plan already stamped stands.
+   */
+  takenDown?: boolean;
   description: string;
 }) {
-  if (freezeWith && !(await stillSold(cosmeticId))) {
-    const { trigger, clawback, userId, at } = freezeWith;
-    const stamp = JSON.stringify({ trigger, clawback, userId, at, shopItemId });
-    await dbWrite.$executeRaw`
-      UPDATE "UserCosmetic"
-      SET data = jsonb_set(
-            CASE WHEN jsonb_typeof(data) = 'object' THEN data ELSE '{}'::jsonb END,
-            '{topUpRefund}',
-            ${stamp}::jsonb || jsonb_build_object('unspent', coalesce("remaining", 0))
-          ),
-          "remaining" = 0
-      WHERE "cosmeticId" = ${cosmeticId}
-        AND "claimKey" = ${TOPUP_CLAIM_KEY_SQL}
-        AND "userId" IS DISTINCT FROM ${creatorId}
-        AND NOT coalesce(data ? 'topUpRefund', false)
-    `;
-  }
+  if (freezeWith)
+    await freezeStickerTopUps({
+      shopItemId,
+      cosmeticId,
+      creatorId,
+      terms: freezeWith,
+      scope: freezeScope,
+    });
+  if (settleUserIds && !settleUserIds.length) return { settled: [], failures: [] };
 
   // primary: holdings this run froze a moment ago, read under the item's refund lock.
   const owed = await dbWrite.$queryRaw<{ userId: number; stamp: TopUpStamp }[]>`
@@ -362,13 +420,20 @@ export async function settleStickerTopUps({
     FROM "UserCosmetic"
     WHERE "cosmeticId" = ${cosmeticId}
       AND "claimKey" = ${TOPUP_CLAIM_KEY_SQL}
-      AND data->'topUpRefund'->>'shopItemId' = ${String(shopItemId)}
+      AND ${
+        takenDown
+          ? Prisma.sql`coalesce(data ? 'topUpRefund', false)`
+          : Prisma.sql`data->'topUpRefund'->>'shopItemId' = ${String(shopItemId)}`
+      }
+      ${settleUserIds ? Prisma.sql`AND "userId" = ANY(${settleUserIds})` : Prisma.empty}
     ORDER BY "userId"
   `;
 
   const settled: TopUpOutcome[] = [];
   const failures: TopUpFailure[] = [];
-  for (const { userId, stamp } of owed) {
+  for (const { userId, stamp: stamped } of owed) {
+    const stamp: TopUpStamp =
+      takenDown && !stamped.plan ? { ...stamped, trigger: 'reject', clawback: true } : stamped;
     try {
       const outcome = await settleHolding({ userId, cosmeticId, stamp, description });
       if ('error' in outcome) failures.push({ userId, ...outcome });
