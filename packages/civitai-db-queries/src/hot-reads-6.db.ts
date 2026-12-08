@@ -342,6 +342,7 @@ export function listDownloadFiles(db: Kysely<DB>, where: DownloadFilesWhere) {
       'ModelFile.sizeKB',
       'ModelFile.pickleScanResult',
       'ModelFile.virusScanResult',
+      'ModelFile.dataPurged',
       jsonArrayFrom(
         eb
           .selectFrom('ModelFileHash')

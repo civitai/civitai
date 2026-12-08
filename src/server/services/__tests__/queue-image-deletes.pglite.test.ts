@@ -56,6 +56,7 @@ beforeEach(async () => {
     'ItemDefinition',
     'ImageCdnShopTakedown',
     'CsamReportListedImage',
+    'ImageCdnHardDelete',
     ...new Set(
       [...Object.values(IMAGE_USES), ...Object.values(IMAGE_USES_WITHOUT_RELATION)].map(
         ([table]) => table
@@ -393,5 +394,26 @@ describe('IMAGE_USES', () => {
     );
 
     expect(actual).toEqual(IMAGE_USES);
+  });
+});
+
+describe('deleteImageRows', () => {
+  const recorded = async () =>
+    (await pg.query(`SELECT "imageId", url FROM "ImageCdnHardDelete" ORDER BY "imageId"`)).rows;
+
+  it('records a hard delete that removes files for the CDN retraction, and only that', async () => {
+    for (const id of [1, 2, 3]) await addImage(id);
+    await addImage(4, { url: 'https://example.com/legacy.png' });
+    await addImage(5, { url: '0A0B0C0D-0000-4000-8000-000000000005' });
+    await addImage(6, { url: '0a0b0c0d-0000-4000-8000-000000000006.png' });
+    await deleteImageRows(db, { ids: [1, 4, 5, 6], actor: { system: 'test' }, files: {} });
+    await deleteImageRows(db, { ids: [2], actor: { system: 'test' } });
+    await deleteImageRows(db, {
+      ids: [3],
+      actor: { system: 'test' },
+      files: {},
+      cdnTakedown: true,
+    });
+    expect(await recorded()).toEqual([{ imageId: 1, url: '0a0b0c0d-0000-4000-8000-000000000001' }]);
   });
 });

@@ -1,87 +1,100 @@
 import { ActionIcon, Button, Text } from '@mantine/core';
-import { IconX } from '@tabler/icons-react';
+import { IconGift, IconX } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useNavBannersDismissed } from '~/components/AppLayout/NavAnnouncementSlot/nav-banners-dismissed';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { HeroBulbs } from '~/components/Events/ScoredEvent/HeroBulbs';
+import { HomeBlockWrapper } from '~/components/HomeBlocks/HomeBlockWrapper';
 import { NextLink } from '~/components/NextLink/NextLink';
 import {
   eventHomeBlockCollapseId,
-  eventHomeBlockDismissId,
+  eventHomeBlockCollapsedIds,
   eventHomeBlockDisplay,
 } from '~/components/HomeBlocks/scored-event-home-block.utils';
-import { TreeFarmGoalCard } from './TreeFarmGoalCard';
+import { CosmeticSample } from '~/components/Shop/CosmeticSample';
 import styles from './TreeFarm.module.scss';
-import { useTreeFarmAccess, useTreeFarmGoal, useTreeFarmLine } from './tree-farm.data';
+import { TreeFarmGoalBar } from './TreeFarmGoalCard';
+import {
+  useNameplateSampleName,
+  useTreeFarmAccess,
+  useTreeFarmGoal,
+  useTreeFarmLine,
+} from './tree-farm.data';
+import { useTreeFarmLive } from './tree-farm-live';
+import type { TreeFarmGoal } from './tree-farm.types';
 import { TREE_FARM_ART, TREE_FARM_EVENT } from './tree-farm.types';
 import { firstOpenTree, goalProgress } from './tree-farm.utils';
 
 const BULB_COLORS = ['#fa5252', '#fab005', '#40c057', '#4dabf7'];
 
 export function TreeFarmHomeHeader() {
+  const { dismissed, dismiss, restore } = useNavBannersDismissed();
+  const collapseId = eventHomeBlockCollapseId(TREE_FARM_EVENT);
+  const collapsed = eventHomeBlockDisplay(TREE_FARM_EVENT, dismissed) === 'collapsed';
+
+  return (
+    <HomeBlockWrapper py={collapsed ? 16 : 32}>
+      {collapsed ? (
+        <TreeFarmHomeBar onExpand={() => restore(...eventHomeBlockCollapsedIds(TREE_FARM_EVENT))} />
+      ) : (
+        <TreeFarmHomeBanner onCollapse={() => dismiss(collapseId)} />
+      )}
+    </HomeBlockWrapper>
+  );
+}
+
+function TreeFarmHomeBar({ onExpand }: { onExpand: () => void }) {
+  const { data: goal } = useTreeFarmGoal();
+  const { next } = goalProgress(goal.treesShipped, goal.milestones);
+  return (
+    <div
+      className={clsx(
+        styles.surface,
+        'mx-auto flex max-w-[1400px] items-center gap-3 rounded-2xl p-2 pr-3'
+      )}
+      data-testid="tree-farm-home-collapsed"
+    >
+      <HeroBulbs colors={BULB_COLORS} count={22} />
+      <div className="relative z-[3] h-10 w-[60px] shrink-0 overflow-hidden rounded-lg">
+        <EdgeMedia
+          src={TREE_FARM_ART.homeSlice}
+          width={160}
+          className="size-full object-cover object-right"
+          alt=""
+        />
+      </div>
+      <Text size="sm" className="relative z-[3] min-w-0 flex-1 truncate">
+        <b>Holiday Tree Farm</b> ·{' '}
+        {next?.at != null
+          ? `${goal.treesShipped} / ${next.at} trees shipped`
+          : `${goal.treesShipped} trees shipped`}
+      </Text>
+      <Button
+        size="compact-sm"
+        radius="xl"
+        variant="white"
+        color="dark"
+        className="relative z-[3]"
+        onClick={onExpand}
+      >
+        Show
+      </Button>
+    </div>
+  );
+}
+
+function TreeFarmHomeBanner({ onCollapse }: { onCollapse: () => void }) {
   const { data: line } = useTreeFarmLine();
+  useTreeFarmLive({ topic: line.liveTopic });
   const { data: goal } = useTreeFarmGoal();
   const { canPlay } = useTreeFarmAccess();
   const tree = firstOpenTree(line.trees);
-  const { dismissed, dismiss, restore } = useNavBannersDismissed();
-  const display = eventHomeBlockDisplay(TREE_FARM_EVENT, dismissed);
-  if (display === 'hidden') return null;
-
-  if (display === 'collapsed') {
-    const { next } = goalProgress(goal.treesShipped, goal.milestones);
-    return (
-      <div
-        className={clsx(styles.surface, 'mb-4 flex items-center gap-3 rounded-2xl p-2 pr-3')}
-        data-testid="tree-farm-home-collapsed"
-      >
-        <HeroBulbs colors={BULB_COLORS} count={22} />
-        <div className="relative z-[3] h-10 w-[60px] shrink-0 overflow-hidden rounded-lg">
-          <EdgeMedia
-            src={TREE_FARM_ART.homeSlice}
-            width={160}
-            className="size-full object-cover object-right"
-            alt=""
-          />
-        </div>
-        <Text size="sm" className="relative z-[3] min-w-0 flex-1 truncate">
-          <b>Holiday Tree Farm</b> ·{' '}
-          {next?.at != null
-            ? `${goal.treesShipped} / ${next.at} trees shipped`
-            : `${goal.treesShipped} trees shipped`}
-        </Text>
-        <Button
-          size="compact-sm"
-          radius="xl"
-          variant="white"
-          color="dark"
-          className="relative z-[3]"
-          onClick={() => restore(eventHomeBlockCollapseId(TREE_FARM_EVENT))}
-        >
-          Show
-        </Button>
-        <ActionIcon
-          variant="subtle"
-          color="gray"
-          className="relative z-[3]"
-          aria-label="Hide the Tree Farm"
-          onClick={() =>
-            dismiss(
-              eventHomeBlockDismissId(TREE_FARM_EVENT),
-              eventHomeBlockCollapseId(TREE_FARM_EVENT)
-            )
-          }
-        >
-          <IconX size={16} />
-        </ActionIcon>
-      </div>
-    );
-  }
 
   return (
     <div
       className={clsx(
         styles.surface,
-        'mb-4 grid rounded-[18px] @md:grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)]'
+        'mx-auto grid max-w-[1400px] rounded-[18px] @md:h-[212px] @md:grid-cols-[minmax(0,1fr)_340px]'
       )}
       data-testid="tree-farm-home-header"
     >
@@ -92,28 +105,24 @@ export function TreeFarmHomeHeader() {
         radius="xl"
         className="!absolute right-3 top-3 z-[7] opacity-80"
         aria-label="Collapse the Tree Farm"
-        onClick={() => dismiss(eventHomeBlockCollapseId(TREE_FARM_EVENT))}
+        onClick={onCollapse}
       >
         <IconX size={14} />
       </ActionIcon>
-      <div className="relative z-[3] flex min-w-0 flex-col gap-3 p-5 pt-7 @md:p-7">
+      <div className="relative z-[3] flex min-w-0 flex-col justify-center gap-2.5 px-[22px] py-4 pt-7">
         <Text size="xs" fw={700} tt="uppercase" lts={0.5} c="gray.4">
           Holiday event
         </Text>
         <Text component="div" className="text-2xl font-extrabold leading-tight">
           Fill the trees together.{' '}
           <span
-            className="block w-fit whitespace-nowrap bg-clip-text text-transparent"
+            className="bg-clip-text text-transparent"
             style={{ backgroundImage: `linear-gradient(90deg, ${BULB_COLORS.join(', ')})` }}
           >
             Hang an ornament.
           </span>
         </Text>
-        <Text size="sm" c="gray.4" maw={520}>
-          Hang an ornament on a tree. When a tree fills it ships to the feed, and every ship moves
-          the community goal.
-        </Text>
-        <TreeFarmGoalCard goal={goal} />
+        <SlimGoal goal={goal} />
         <div className="flex flex-wrap gap-2">
           <Button
             component={NextLink}
@@ -136,29 +145,40 @@ export function TreeFarmHomeHeader() {
           </Button>
         </div>
       </div>
-      <div className="max-@md:order-first max-@md:h-[200px] relative min-h-[200px] overflow-hidden">
+      <div className="relative h-[130px] overflow-hidden @md:h-auto @max-md:order-first">
         <EdgeMedia
           src={TREE_FARM_ART.homeSlice}
           width={900}
           alt=""
-          className="absolute inset-0 size-full object-cover object-center"
-        />
-        <div
-          aria-hidden
-          className="absolute inset-0 hidden @md:block"
-          style={{
-            background: 'linear-gradient(to right, var(--mantine-color-indigo-9), transparent 55%)',
-          }}
-        />
-        <div
-          aria-hidden
-          className="absolute inset-0 @md:hidden"
-          style={{
-            background:
-              'linear-gradient(to bottom, transparent 55%, var(--mantine-color-indigo-9))',
-          }}
+          // EdgeImage caps its own width at the requested width; the column decides it here.
+          style={{ maxWidth: 'none' }}
+          className="absolute inset-0 size-full object-cover object-right [mask-image:linear-gradient(to_top,transparent,#000_55%)] @md:[mask-image:linear-gradient(to_right,transparent,#000_45%)]"
         />
       </div>
+    </div>
+  );
+}
+
+/** The next reward as a thumbnail beside the bar of trees shipped toward it. */
+function SlimGoal({ goal }: { goal: TreeFarmGoal }) {
+  const { next } = goalProgress(goal.treesShipped, goal.milestones);
+  const sampleName = useNameplateSampleName();
+  if (!next) return null;
+  const reward = next.cosmetic;
+
+  return (
+    <div className="flex max-w-[480px] items-center gap-2.5">
+      <div
+        className="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-black/55 ring-1 ring-inset ring-white/10 [&>div]:!w-auto [&_img]:max-h-8 [&_img]:w-auto [&_img]:object-contain"
+        title={reward?.name}
+      >
+        {reward ? (
+          <CosmeticSample cosmetic={reward as never} size="sm" sampleText={sampleName} />
+        ) : (
+          <IconGift size={20} aria-hidden />
+        )}
+      </div>
+      <TreeFarmGoalBar goal={goal} className="min-w-0 flex-1" />
     </div>
   );
 }

@@ -177,6 +177,7 @@ const REFUSAL_PRECEDENCE: GateStatus[] = [
   'downloads-disabled',
   'failed-scan',
   'archived',
+  'data-removed',
   'resolve-failed',
   'error',
   'not-found',
