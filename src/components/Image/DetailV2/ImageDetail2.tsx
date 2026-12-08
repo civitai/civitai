@@ -186,7 +186,7 @@ const COMMENTS_LINK = -1;
 // What sits above the Discussion (tags, the post, generation data) loads after it lands.
 const HOLD_DISCUSSION_MS = 3000;
 
-function scrollParentOf(element: HTMLElement) {
+function nearestOverflowScroller(element: HTMLElement) {
   let node = element.parentElement;
   while (node && !['auto', 'scroll'].includes(getComputedStyle(node).overflowY))
     node = node.parentElement;
@@ -203,7 +203,7 @@ function useLandOnDiscussion(target: HTMLDivElement | null, imageId: number | un
     if (imageId === undefined || !target) return;
     // Looked up on each pass: the scroll area takes its overflow once it has measured.
     const land = () => {
-      const scroller = scrollParentOf(target);
+      const scroller = nearestOverflowScroller(target);
       if (!scroller) return;
       scroller.scrollTop +=
         target.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
@@ -314,7 +314,8 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   const text = current?.type === 'text' ? current.text : undefined;
   const anchorItem = items[anchorImageIndex(items, carouselNavigation.index)];
   const image = anchorItem?.type === 'image' ? anchorItem.image : undefined;
-  // State, not a ref: the sidebar's tail mounts after the detail does.
+  // State, not a ref: the sidebar's tail mounts after the detail does. Held only for a link to
+  // the comments, so other details don't render again when it mounts.
   const [discussion, setDiscussion] = useState<HTMLDivElement | null>(null);
   useLandOnDiscussion(discussion, comments && !text ? image?.id : undefined);
   const { data: textPost } = trpc.post.get.useQuery({ id: text?.postId ?? 0 }, { enabled: !!text });
@@ -1094,7 +1095,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                           {/* Its copy and its entries are for images and videos. */}
                           {!isSong && <RemixGalleryCard imageId={image.id} />}
                           <ImageGenerationData imageId={image.id} collapsible />
-                          <div ref={setDiscussion}>
+                          <div ref={comments ? setDiscussion : undefined}>
                             <CollapsibleCard
                               title="Discussion"
                               icon={<IconBrandWechat />}
