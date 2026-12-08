@@ -181,6 +181,7 @@ export const BM = {
   url: 'https://...',
   notice: 'Optional legal notice text',
   poweredBy: 'Optional powered by text',
+  usageTerms: ['Using X means you agree to the ', { text: 'X License', href: '/content/licenses/x' }, '.'], // Optional; relative hrefs. See fiboUsageTerms
 },
 ```
 

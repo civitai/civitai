@@ -85,7 +85,9 @@ var Endpoints = []string{EndpointAsPosts, EndpointV1Images, EndpointInfinite, En
 
 // ShadowEndpoints are the endpoints a shadow sample is compared for (their shadow-mode series are
 // seeded): every one but site search, whose Node implementation is deleted (DESIGN.md §20.3), so
-// nothing samples it and its shadow endpoint is not mounted.
+// nothing samples it and its shadow endpoint and handler are gone. as-posts (§20.1) and v1-models-id
+// (§20.7) are not sampled either and their shadow endpoints are not mounted, but they stay listed
+// (their series seeded at 0) because their shadow handlers remain for the golden tests.
 var ShadowEndpoints = []string{EndpointAsPosts, EndpointV1Images, EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1ModelsID, EndpointAssociated}
 
 // V1ImagesPath is the REST route the v1-images shadow describes.
@@ -1076,6 +1078,11 @@ type computed struct {
 	absent bool
 	// notFoundWhy: v1models.Answer.NotFoundWhy, the `v1-models-not-found` hand-back's logged detail.
 	notFoundWhy string
+	// trainingDataOmitted: a public model answer with every Training Data file left out on a rules
+	// drift (v1models.Answer.TrainingDataOmitted, FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT). Recorded
+	// as outcome training_data_omitted (OutcomeTrainingDataOmitted), never served, and never replayed
+	// for parity (ParitySkippedTrainingDataOmitted).
+	trainingDataOmitted bool
 	// headers are a REST answer's response headers (v1models.ResponseHeaders): what the public route
 	// writes and what the shadow compares. nil for the tRPC answers and for /api/v1/images.
 	headers []v1models.Header

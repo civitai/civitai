@@ -4,7 +4,6 @@ import { sql, type Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { toPrismaSql } from '~/server/db/prisma-sql-kysely';
 import { finalCsamHeldSql } from '~/server/services/creator-service-deal-file-held-sql';
-import { constants } from '~/server/common/constants';
 import { Prisma } from '@prisma/client';
 import { NsfwLevel } from '~/server/common/enums';
 import { Flags } from '~/shared/utils/flags';
@@ -53,6 +52,7 @@ import {
   SERVICE_FINAL_EXTENSIONS,
   SERVICE_FINAL_PDF_REFUSAL,
   SERVICE_FINAL_VIDEO_EXTENSIONS,
+  SERVICE_FINAL_VIDEO_MAX_BYTES,
   SERVICE_FINAL_VIDEO_TOO_LARGE,
   SERVICE_FINAL_MAX_BYTES,
   SERVICE_FINAL_MAX_FILES,
@@ -156,7 +156,7 @@ export function assertFinalFileType(fileName: string, { video = true } = {}) {
 function assertScannableFile(fileName: string, size: number, { video = true } = {}) {
   assertFinalFileType(fileName, { video });
   if (size > SERVICE_FINAL_MAX_BYTES) throw throwBadRequestError('That file is too large.');
-  if (isFinalVideoName(fileName) && size > constants.mediaUpload.maxVideoFileSize)
+  if (isFinalVideoName(fileName) && size > SERVICE_FINAL_VIDEO_MAX_BYTES)
     throw throwBadRequestError(SERVICE_FINAL_VIDEO_TOO_LARGE);
   // An image is scanned whole, so it has its own, lower, cap.
   if (

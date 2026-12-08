@@ -173,10 +173,14 @@ const board = async (keptOff: number[] = [], preview = false) =>
     .sort((a, b) => a.userId - b.userId);
 
 describe('tree farm boards', () => {
+  // Moderators and the site-leaderboard opt-out play like anyone; only the event flag, a ban or a
+  // mute keeps a player off, as in the Birthday event.
   it('counts ornaments since the start, and each shipped tree once per player', async () => {
     expect(await board()).toEqual([
       { userId: USERS.player, ornaments: 3, trees: 1, optedIn: false },
       { userId: USERS.second, ornaments: 1, trees: 1, optedIn: false },
+      { userId: USERS.moderator, ornaments: 1, trees: 1, optedIn: false },
+      { userId: USERS.excludedFromLeaderboards, ornaments: 1, trees: 1, optedIn: false },
     ]);
   });
 
@@ -199,7 +203,9 @@ describe('tree farm boards', () => {
     expect(await board([], true)).toEqual([
       { userId: USERS.player, ornaments: 3, trees: 1, optedIn: false },
       { userId: USERS.second, ornaments: 2, trees: 2, optedIn: false },
+      { userId: USERS.moderator, ornaments: 1, trees: 1, optedIn: false },
       { userId: USERS.testerOnly, ornaments: 1, trees: 1, optedIn: false },
+      { userId: USERS.excludedFromLeaderboards, ornaments: 1, trees: 1, optedIn: false },
     ]);
     // The tree the preview reset unpublished no longer counts.
     expect(await raw.queryRaw(treesShippedSql(true))).toEqual([{ shipped: 2 }]);
