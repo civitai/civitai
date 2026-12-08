@@ -372,7 +372,7 @@ describe('refreshTreeFarmBoards gates', () => {
     }
   });
 
-  // The push makes live viewers re-read the goal, which reads the rungs through a 30 s cache.
+  // The push makes live viewers re-read the goal, which reads the rungs through a short cache.
   it('shows the rung open to the re-read the push asks for, though the goal was cached before', async () => {
     const reached = async () => (await getTreeFarmGoal()).milestones[0]?.reached;
     expect(await reached()).toBe(false);

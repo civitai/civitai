@@ -17,7 +17,7 @@ import {
 } from '~/shared/constants/treefarm2026.constants';
 
 // The reset busts the line, which tells viewers over signals: the request is answered and kept here.
-const signalsSent = vi.fn<(url: string) => Promise<Response>>(
+const signalsSent = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
   async () => new Response(null, { status: 200 })
 );
 vi.stubGlobal('fetch', signalsSent);
@@ -214,6 +214,11 @@ describe('resetTreeFarmPreview', () => {
         expect.stringMatching(new RegExp(`/signals/${SignalMessages.TreeFarmLine}$`))
       )
     );
+    // The reset rewrites the line read and pushes its count; a bust alone pushed none.
+    const [, linePush] = signalsSent.mock.calls.find(([url]) =>
+      url.endsWith(`/signals/${SignalMessages.TreeFarmLine}`)
+    )!;
+    expect(JSON.parse(String(linePush?.body))).toMatchObject({ treesShipped: expect.any(Number) });
     expect(await rows(`SELECT id, status, "fullAt" FROM "EventTree" ORDER BY id`)).toEqual([
       { id: 1, status: 'shipped', fullAt: null },
       { id: 2, status: 'failed', fullAt: null },
