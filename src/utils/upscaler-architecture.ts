@@ -1,9 +1,9 @@
 /** Tensor names a network has; an array entry needs any one of its names. */
-type KeyRule = (string | string[])[];
+type KeyRule = readonly (string | readonly string[])[];
 
 // Subsets of the key checks of spandrel (ComfyUI's upscale model loader), in its order, so a file
 // gets the name the loader gives it. Change a rule only against spandrel's registry.
-const UPSCALER_ARCHITECTURES: [architecture: string, keys: KeyRule][] = [
+const UPSCALER_ARCHITECTURES = [
   ['Compact', ['body.0.weight', 'body.1.weight']],
   [
     'HAT',
@@ -75,20 +75,22 @@ const UPSCALER_ARCHITECTURES: [architecture: string, keys: KeyRule][] = [
       ['feats.1.channe_mixer.0.weight', 'feats.1.channel_mixer.0.weight'],
     ],
   ],
-];
+] as const satisfies readonly (readonly [architecture: string, keys: KeyRule])[];
+
+export type UpscalerArchitecture = (typeof UPSCALER_ARCHITECTURES)[number][0];
 
 // A prefix every name carries when the network was saved inside a wrapper; spandrel strips these.
 const WRAPPER_PREFIXES = ['module.', 'netG.'];
 
 /** The upscaler network these tensor names describe, or null when it is none of the above. */
-export function detectUpscalerArchitecture(tensorNames: string[]): string | null {
+export function detectUpscalerArchitecture(tensorNames: string[]): UpscalerArchitecture | null {
   let names = tensorNames;
   for (const prefix of WRAPPER_PREFIXES)
     if (names.length && names.every((name) => name.startsWith(prefix)))
       names = names.map((name) => name.slice(prefix.length));
 
   const present = new Set(names);
-  const has = (key: string | string[]) =>
+  const has = (key: KeyRule[number]) =>
     typeof key === 'string' ? present.has(key) : key.some((name) => present.has(name));
   return UPSCALER_ARCHITECTURES.find(([, keys]) => keys.every(has))?.[0] ?? null;
 }

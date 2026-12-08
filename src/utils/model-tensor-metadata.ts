@@ -1,4 +1,5 @@
 import type { ModelType } from '~/shared/utils/prisma/enums';
+import type { UpscalerArchitecture } from '~/utils/upscaler-architecture';
 import { detectUpscalerArchitecture } from '~/utils/upscaler-architecture';
 
 const MiB = 1024 * 1024;
@@ -65,7 +66,7 @@ export type ModelTensorAnalysis = {
   /** fp8, bf16, int8 and so on, for safetensors; null for GGUF. See getWeightPrecision. */
   precision: string | null;
   /** Set when the file holds a known upscaler network (detectUpscalerArchitecture). */
-  upscalerArchitecture?: string;
+  upscalerArchitecture?: UpscalerArchitecture;
   tensors: ModelTensorInfo[];
 };
 
