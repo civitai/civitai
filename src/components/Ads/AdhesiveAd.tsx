@@ -201,7 +201,8 @@ export function ImageDetailFooterAd() {
 
   return (
     // `!h-auto`: ContainerProvider is `h-full`, which would take the column's height. Rendered from the
-    // server so desktop keeps its space at first paint; touch devices hide it until the device is known.
+    // server so desktop keeps its space at first paint. CSS hides it on touch devices, which
+    // ImageDetail2 then stops rendering it for once `useIsMobileDevice` resolves.
     <ContainerProvider
       containerName="image-detail-footer-ad"
       className="!h-auto w-full shrink-0 [@media(any-pointer:coarse)]:hidden"
