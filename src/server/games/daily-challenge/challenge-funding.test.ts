@@ -1,7 +1,11 @@
 import { BuzzApiError } from '@civitai/buzz';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { TRPCError } from '@trpc/server';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { PGlite } from '@electric-sql/pglite';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 
 // Verifies chargeEntryFees' two-leg (house + pool) charging and its NO-REFUND partial-failure
@@ -26,7 +30,31 @@ const {
 }));
 const mockChallengeFindUnique = dbMock.dbRead.challenge.findUnique;
 const mockCollectionItemCount = dbMock.dbRead.collectionItem.count;
-const mockChallengeUpdate = dbMock.dbWrite.challenge.update;
+// The paid-entry record and the prizePool credit are one statement on the primary.
+const pg = vi.hoisted(() => ({ db: null as unknown as PGlite }));
+vi.mock('~/server/db/kyselyDb', () => {
+  const db = pgliteKysely(() => pg.db);
+  return { kyselyRead: db, kyselyWrite: db };
+});
+beforeAll(async () => {
+  pg.db = new PGlite();
+  await pg.db.exec(`
+    CREATE TABLE "Challenge" (id int PRIMARY KEY, "prizePool" int NOT NULL DEFAULT 0);
+    CREATE TABLE "CollectionItem" (id serial PRIMARY KEY, "collectionId" int, "imageId" int);
+  `);
+  await pg.db.exec(
+    readFileSync(
+      path.resolve(
+        __dirname,
+        '../../../../packages/civitai-db-schema/prisma/migrations/20280111120000_challenge_entry_fee/migration.sql'
+      ),
+      'utf8'
+    )
+  );
+}, 60_000);
+const prizePool = async () =>
+  (await pg.db.query<{ prizePool: number }>(`SELECT "prizePool" FROM "Challenge"`)).rows[0]
+    .prizePool;
 const mockLogToAxiom = loggingMock.logToAxiom;
 
 vi.mock('~/server/services/buzz.service', () => ({
@@ -51,6 +79,7 @@ const { CHALLENGE_ENTRY_HOUSE_CUT, getEntryPoolContribution } = await import(
 const { ChallengeSource } = await import('~/shared/utils/prisma/enums');
 
 const CHALLENGE_ID = 7;
+const ENTRY_COLLECTION_ID = 30;
 const USER_ID = 42;
 const ENTRY_FEE = 100; // pool part = 75 with the 25 house cut
 
@@ -60,7 +89,12 @@ const batchResult = (n: number, conflicts: string[] = []) => ({
   conflicts,
 });
 
-beforeEach(() => {
+beforeEach(async () => {
+  await pg.db.exec(`
+    DELETE FROM "ChallengeEntryFee";
+    DELETE FROM "Challenge";
+    INSERT INTO "Challenge" (id) VALUES (${CHALLENGE_ID});
+  `);
   vi.clearAllMocks();
   mockGetMultiAccountTransactionsByPrefix.mockReset();
   mockGetTransactionByExternalId.mockReset();
@@ -73,6 +107,7 @@ describe('chargeEntryFees — happy paths', () => {
   it('no-op for zero fee: everything is committable, no buzz calls', async () => {
     const result = await chargeEntryFees({
       challengeId: CHALLENGE_ID,
+      collectionId: ENTRY_COLLECTION_ID,
       userId: USER_ID,
       imageIds: [1, 2],
       entryFee: 0,
@@ -89,6 +124,7 @@ describe('chargeEntryFees — happy paths', () => {
 
     const result = await chargeEntryFees({
       challengeId: CHALLENGE_ID,
+      collectionId: ENTRY_COLLECTION_ID,
       userId: USER_ID,
       imageIds: [10, 11],
       entryFee: ENTRY_FEE,
@@ -112,20 +148,20 @@ describe('chargeEntryFees — happy paths', () => {
       true
     );
 
-    // Pool grows by contribution × NEW pool charges.
-    expect(mockChallengeUpdate).toHaveBeenCalledWith({
-      where: { id: CHALLENGE_ID },
-      data: { prizePool: { increment: getEntryPoolContribution(ENTRY_FEE) * 2 } },
-    });
+    expect(await prizePool()).toBe(getEntryPoolContribution(ENTRY_FEE) * 2);
   });
 
-  it('retry with everything already paid: all conflicts, paid, and NO pool growth', async () => {
+  it('retry with everything already paid and credited: all conflicts, paid, and NO pool growth', async () => {
+    await pg.db.exec(
+      `INSERT INTO "ChallengeEntryFee" ("challengeId", "imageId", "collectionId", "userId") VALUES (${CHALLENGE_ID}, 10, ${ENTRY_COLLECTION_ID}, ${USER_ID})`
+    );
     mockCreateBuzzTransactionMany
       .mockResolvedValueOnce(batchResult(0, ['challenge-entry-house-7-10']))
       .mockResolvedValueOnce(batchResult(0, ['challenge-entry-fee-7-10']));
 
     const result = await chargeEntryFees({
       challengeId: CHALLENGE_ID,
+      collectionId: ENTRY_COLLECTION_ID,
       userId: USER_ID,
       imageIds: [10],
       entryFee: ENTRY_FEE,
@@ -133,7 +169,7 @@ describe('chargeEntryFees — happy paths', () => {
     });
 
     expect(result).toEqual({ paidImageIds: [10], unpaidImageIds: [] });
-    expect(mockChallengeUpdate).not.toHaveBeenCalled();
+    expect(await prizePool()).toBe(0);
   });
 
   it('fee at or below the house cut: single house-only leg, no pool batch', async () => {
@@ -141,6 +177,7 @@ describe('chargeEntryFees — happy paths', () => {
 
     const result = await chargeEntryFees({
       challengeId: CHALLENGE_ID,
+      collectionId: ENTRY_COLLECTION_ID,
       userId: USER_ID,
       imageIds: [10],
       entryFee: CHALLENGE_ENTRY_HOUSE_CUT,
@@ -149,7 +186,7 @@ describe('chargeEntryFees — happy paths', () => {
 
     expect(result).toEqual({ paidImageIds: [10], unpaidImageIds: [] });
     expect(mockCreateBuzzTransactionMany).toHaveBeenCalledTimes(1);
-    expect(mockChallengeUpdate).not.toHaveBeenCalled();
+    expect(await prizePool()).toBe(0);
   });
 });
 
@@ -167,6 +204,7 @@ describe('chargeEntryFees — partial failure (the no-refund contract)', () => {
 
     const result = await chargeEntryFees({
       challengeId: CHALLENGE_ID,
+      collectionId: ENTRY_COLLECTION_ID,
       userId: USER_ID,
       imageIds: [10, 11, 12],
       entryFee: ENTRY_FEE,
@@ -182,10 +220,7 @@ describe('chargeEntryFees — partial failure (the no-refund contract)', () => {
     expect(mockRefundMultiAccountTransaction).not.toHaveBeenCalled();
 
     // Pool still grows by the ONE new pool charge (that image is committable).
-    expect(mockChallengeUpdate).toHaveBeenCalledWith({
-      where: { id: CHALLENGE_ID },
-      data: { prizePool: { increment: getEntryPoolContribution(ENTRY_FEE) * 1 } },
-    });
+    expect(await prizePool()).toBe(getEntryPoolContribution(ENTRY_FEE) * 1);
 
     // House-only orphans surfaced for monitoring.
     expect(mockLogToAxiom).toHaveBeenCalledWith(
@@ -208,6 +243,7 @@ describe('chargeEntryFees — partial failure (the no-refund contract)', () => {
 
     const result = await chargeEntryFees({
       challengeId: CHALLENGE_ID,
+      collectionId: ENTRY_COLLECTION_ID,
       userId: USER_ID,
       imageIds: [10, 11, 12],
       entryFee: ENTRY_FEE,
@@ -231,6 +267,7 @@ describe('chargeEntryFees — partial failure (the no-refund contract)', () => {
 
     const result = await chargeEntryFees({
       challengeId: CHALLENGE_ID,
+      collectionId: ENTRY_COLLECTION_ID,
       userId: USER_ID,
       imageIds: [10],
       entryFee: ENTRY_FEE,
@@ -238,10 +275,7 @@ describe('chargeEntryFees — partial failure (the no-refund contract)', () => {
     });
 
     expect(result).toEqual({ paidImageIds: [10], unpaidImageIds: [] });
-    expect(mockChallengeUpdate).toHaveBeenCalledWith({
-      where: { id: CHALLENGE_ID },
-      data: { prizePool: { increment: getEntryPoolContribution(ENTRY_FEE) * 1 } },
-    });
+    expect(await prizePool()).toBe(getEntryPoolContribution(ENTRY_FEE) * 1);
   });
 });
 
@@ -300,6 +334,7 @@ describe.each(['existing-id', 'conflict'] as const)(
     const charge = (imageIds: number[]) =>
       chargeEntryFees({
         challengeId: CHALLENGE_ID,
+        collectionId: ENTRY_COLLECTION_ID,
         userId: USER_ID,
         imageIds,
         entryFee: ENTRY_FEE,
@@ -308,29 +343,26 @@ describe.each(['existing-id', 'conflict'] as const)(
 
     it('grows the pool and counts the fee once, not on every re-validation', async () => {
       await charge([10]);
-      mockChallengeUpdate.mockClear();
+      const poolBefore = await prizePool();
       const before = await entryFeesBuzz();
 
       const result = await charge([10]);
 
       expect(result).toEqual({ paidImageIds: [10], unpaidImageIds: [] });
-      expect(mockChallengeUpdate).not.toHaveBeenCalled();
+      expect(await prizePool()).toBe(poolBefore);
       expect(await entryFeesBuzz()).toBe(before);
       expect(ledger.size).toBe(2);
     });
 
     it('grows the pool only for the images charged for the first time', async () => {
       await charge([10]);
-      mockChallengeUpdate.mockClear();
+      const poolBefore = await prizePool();
       const before = await entryFeesBuzz();
 
       const result = await charge([10, 11]);
 
       expect(result).toEqual({ paidImageIds: [10, 11], unpaidImageIds: [] });
-      expect(mockChallengeUpdate).toHaveBeenCalledWith({
-        where: { id: CHALLENGE_ID },
-        data: { prizePool: { increment: getEntryPoolContribution(ENTRY_FEE) * 1 } },
-      });
+      expect(await prizePool()).toBe(poolBefore + getEntryPoolContribution(ENTRY_FEE));
       expect(await entryFeesBuzz()).toBe(before + ENTRY_FEE);
     });
 
@@ -341,10 +373,7 @@ describe.each(['existing-id', 'conflict'] as const)(
       const result = await charge([10]);
 
       expect(result).toEqual({ paidImageIds: [10], unpaidImageIds: [] });
-      expect(mockChallengeUpdate).toHaveBeenCalledWith({
-        where: { id: CHALLENGE_ID },
-        data: { prizePool: { increment: getEntryPoolContribution(ENTRY_FEE) * 1 } },
-      });
+      expect(await prizePool()).toBe(getEntryPoolContribution(ENTRY_FEE));
       expect(await entryFeesBuzz()).toBe(before + ENTRY_FEE - CHALLENGE_ENTRY_HOUSE_CUT);
     });
   }
@@ -398,7 +427,8 @@ describe('chargeEntryFees fromAccountType', () => {
       .mockResolvedValueOnce(batchResult(1)); // pool batch
 
     await chargeEntryFees({
-      challengeId: 3,
+      challengeId: CHALLENGE_ID,
+      collectionId: ENTRY_COLLECTION_ID,
       userId: 1,
       imageIds: [10],
       entryFee: 100,

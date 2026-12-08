@@ -28,7 +28,9 @@
  * non-numeric token so one challenge's refund can't collide with another's (5 vs 50, 51, ...).
  */
 import { TRPCError } from '@trpc/server';
-import { dbRead, dbWrite } from '~/server/db/client';
+import { recordPaidChallengeEntries } from '@civitai/db-queries/challenge-entry-fee';
+import { dbRead } from '~/server/db/client';
+import { kyselyWrite } from '~/server/db/kyselyDb';
 import type { ChallengeBuzzType } from '~/server/games/daily-challenge/challenge-currency';
 import { dedupeWinnersForPayout } from '~/server/games/daily-challenge/challenge-winner-reconcile';
 import { logToAxiom } from '~/server/logging/client';
@@ -118,12 +120,14 @@ export type ChargeEntryFeesResult = {
  */
 export async function chargeEntryFees({
   challengeId,
+  collectionId,
   userId,
   imageIds,
   entryFee,
   fromAccountType,
 }: {
   challengeId: number;
+  collectionId: number;
   userId: number;
   imageIds: number[];
   entryFee: number;
@@ -204,17 +208,17 @@ export async function chargeEntryFees({
   const paidSet = new Set(paidImageIds);
   const unpaidImageIds = imageIds.filter((id) => !paidSet.has(id));
 
-  // Grow the pool only by pool legs charged for the FIRST time (conflicts were already counted
-  // on the original charge), so re-validation of the same images can't inflate the pool. A pool
-  // leg for an image the caller ends up not committing still backs the pool with real Buzz —
-  // safe direction (never minted), and the void refund returns it.
-  const poolDelta = getEntryPoolContribution(entryFee) * newPoolCharges;
-  if (poolDelta > 0) {
-    await dbWrite.challenge.update({
-      where: { id: challengeId },
-      data: { prizePool: { increment: poolDelta } },
-    });
-  }
+  // The pool grows once per paid image, when it is first recorded, so neither re-validation nor
+  // a retry after a pool leg committed and the call threw can miss or double the credit. A paid
+  // image the caller ends up not committing still backs the pool with real Buzz (never minted),
+  // and the void refund returns it.
+  await recordPaidChallengeEntries(kyselyWrite, {
+    challengeId,
+    collectionId,
+    userId,
+    imageIds: paidImageIds,
+    poolContribution: poolAmount > 0 ? getEntryPoolContribution(entryFee) : 0,
+  });
 
   if (unpaidImageIds.length > 0) {
     const houseOrphans =

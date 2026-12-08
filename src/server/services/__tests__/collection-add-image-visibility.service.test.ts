@@ -699,23 +699,38 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
         expect(buzz.ledger.size).toBe(1);
       });
 
-      it('charges nothing for an entry the write drops for its tag', async () => {
-        // The tag was a category tag when the save read the collection, and is a system tag by
-        // the time it writes, so the write leaves the entry out.
-        const contest = {
-          ...collectionRow,
-          mode: 'Contest',
-          tags: [{ tag: { id: 77, name: 'cat' }, filterableOnly: false }],
-        };
-        mockDbRead.collection.findMany.mockResolvedValue([contest]);
-        mockDbRead.collection.findUnique.mockResolvedValue(contest);
-        await withheld.db.exec(
-          `INSERT INTO "TagsOnCollection" VALUES (${COLLECTION_ID}, 77, true)`
-        );
-        buzz.charge = 'ok';
-        await contestSave(77).catch(() => undefined);
-        expect(await entries()).toEqual([]);
-        expect(charges()).toBe(0);
+      describe('with a tag', () => {
+        // The tag was a category tag when the save read the collection.
+        beforeEach(() => {
+          const contest = {
+            ...collectionRow,
+            mode: 'Contest',
+            tags: [{ tag: { id: 77, name: 'cat' }, filterableOnly: false }],
+          };
+          mockDbRead.collection.findMany.mockResolvedValue([contest]);
+          mockDbRead.collection.findUnique.mockResolvedValue(contest);
+          buzz.charge = 'ok';
+        });
+
+        it('charges nothing for an entry the write drops for its tag', async () => {
+          // ...and is a system tag by the time it writes, so the write leaves the entry out. The
+          // save still answers 'added' today, though nothing was written.
+          await withheld.db.exec(
+            `INSERT INTO "TagsOnCollection" VALUES (${COLLECTION_ID}, 77, true)`
+          );
+          await expect(contestSave(77)).resolves.toBe('added');
+          expect(await entries()).toEqual([]);
+          expect(charges()).toBe(0);
+        });
+
+        it('inserts and charges once when the tag is still writable (control)', async () => {
+          await withheld.db.exec(
+            `INSERT INTO "TagsOnCollection" VALUES (${COLLECTION_ID}, 77, false)`
+          );
+          await expect(contestSave(77)).resolves.toBe('added');
+          expect(await entries()).toMatchObject([{ imageId: TARGET, tagId: 77 }]);
+          expect(charges()).toBe(1);
+        });
       });
 
       it('charges both legs of a fee above the house cut, each after the entry landed', async () => {
@@ -730,9 +745,7 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
         await expect(contestSave()).resolves.toBe('added');
         expect(entriesAtCharge).toEqual([1, 1]);
         // 50 splits into the 25 house cut and 25 for the pool.
-        expect(mockDbWrite.challenge.update).toHaveBeenCalledWith(
-          expect.objectContaining({ data: { prizePool: { increment: 25 } } })
-        );
+        expect(await prizePool()).toBe(25);
       });
 
       it('re-adds an entry whose charge committed and then threw, without charging it again', async () => {
@@ -774,8 +787,8 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
       });
 
       it('never answers added for an entry a concurrent save then removes', async () => {
-        // Save A inserts the entry and its charge hangs. Save B finds the entry there, pays and
-        // answers. Only then does A's charge throw.
+        // Save B reads no entry, and save A inserts one before B writes, so B's write finds it
+        // there and B pays for it. A's charge hangs until B has answered, then throws.
         buzz.charge = 'ok';
         let saveBSettled!: () => void;
         const saveBDone = new Promise<void>((r) => (saveBSettled = r));
@@ -787,11 +800,20 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
           await Promise.race([saveBDone, new Promise((r) => setTimeout(r, 2_000))]);
           throw new Error('buzz unavailable');
         });
-        const saveA = contestSave();
-        await vi.waitFor(async () => expect(await entries()).toHaveLength(1));
+        let saveA: Promise<unknown> = Promise.resolve();
+        race = {
+          before: /INSERT INTO "CollectionItem"/,
+          run: async () => {
+            race = null;
+            saveA = contestSave();
+            saveA.catch(() => undefined);
+            await vi.waitFor(async () => expect(await entries()).toHaveLength(1));
+          },
+        };
         const saveB = contestSave().finally(saveBSettled);
         await expect(saveB).resolves.toBe('added');
         await expect(saveA).rejects.toThrow('buzz unavailable');
+        expect(posts).toBe(2);
         expect(await entries()).toHaveLength(1);
       });
     });

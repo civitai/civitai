@@ -2274,6 +2274,14 @@ export type ChallengeEntryComparison = {
   buzzCost: Generated<number>;
   createdAt: Generated<Timestamp>;
 };
+export type ChallengeEntryFee = {
+  challengeId: number;
+  imageId: number;
+  collectionId: number;
+  userId: number;
+  paidAt: Generated<Timestamp>;
+  entryRemovedAt: Timestamp | null;
+};
 export type ChallengeEntryStanding = {
   challengeId: number;
   imageId: number;
@@ -7467,6 +7475,7 @@ export type DB = {
   ChallengeCategory: ChallengeCategory;
   ChallengeEngagement: ChallengeEngagement;
   ChallengeEntryComparison: ChallengeEntryComparison;
+  ChallengeEntryFee: ChallengeEntryFee;
   ChallengeEntryStanding: ChallengeEntryStanding;
   ChallengeEvent: ChallengeEvent;
   ChallengeJudge: ChallengeJudge;
