@@ -622,7 +622,7 @@ export async function purgeResizeCache({
     if (env.IMAGE_CACHER_ADMIN_SECRET) {
       headers['X-Admin-Secret'] = env.IMAGE_CACHER_ADMIN_SECRET;
     }
-    // Read from a 2xx retraction answer; purged after the slot is freed.
+    // Read from a retraction's answer; purged after the slot is freed.
     let blobUrls: string[] = [];
 
     // 🔴 A retraction waits for the answer. The service does not stop a retraction when the caller
@@ -661,6 +661,8 @@ export async function purgeResizeCache({
           // Read once: a retraction's counts, on a 503 partial failure as on a 2xx, and its deleted blobs.
           const body: unknown = retract ? await res.json().catch(() => null) : null;
           const counts = retract ? retractionCounts(body) : null;
+          // Whatever the outcome: a resend's answer cannot name blobs this one already deleted.
+          if (retract) blobUrls = retractedBlobUrls(body);
           // 🔴 `fetch` DOES NOT REJECT ON A NON-2xx. Without this branch a 401 (missing/most likely
           // stale shared secret), a 409 refusal or a 503 partial failure all land in the success
           // path and vanish — so invalidation could stop working COMPLETELY and produce not one log
@@ -692,7 +694,6 @@ export async function purgeResizeCache({
             });
             return 'unconfirmed';
           }
-          if (retract) blobUrls = retractedBlobUrls(body);
           return 'confirmed';
         })
         .catch((err): ImageCacherOutcome => {

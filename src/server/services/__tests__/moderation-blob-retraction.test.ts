@@ -868,6 +868,23 @@ describe('a retraction purges the blobs it deleted at the edge', () => {
     expect(purgedUrls()).toEqual([[BLOB]]);
   });
 
+  it.each([
+    ['a short 2xx', 200],
+    ['a 503 partial failure', 503],
+  ])('purges the blobs %s names as deleted, unconfirmed', async (_, status) => {
+    mockFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          retracted: [{ variant: '450', url: BLOB }],
+          publicBlobRetraction: { ...WHOLE, candidates: 2, failed: 1 },
+        }),
+        { status }
+      )
+    );
+    expect(await purgeResizeCache({ url: KEY, retractPublicBlobs: true })).toBe('unconfirmed');
+    expect(purgedUrls()).toEqual([[BLOB]]);
+  });
+
   it('purges nothing for a plain invalidation, whatever its answer says', async () => {
     answer({ retracted: [{ variant: '450', url: BLOB }] });
     await purgeResizeCache({ url: KEY, waitForInvalidationMs: 1000 });
