@@ -21,8 +21,7 @@ import { refundExternalTransactionId } from '~/server/services/buzz-refund-id';
 import {
   asTakedownTerms,
   orphanTopUpSql,
-  planTopUpRefund,
-  readTopUpCharges,
+  planHoldingRefund,
   settleStickerTopUps,
   TOPUP_CLAIM_KEY_SQL,
   topUpsStillSold,
@@ -911,11 +910,7 @@ async function planTopUp(
   // A real run settles only this listing's stamps; another's is settled by that listing's run.
   if (holding.frozenBy != null && holding.frozenBy !== shopItemId)
     return { uses: 0, error: `frozen by listing ${holding.frozenBy}; its refund settles it` };
-  const read = await readTopUpCharges(userId, cosmeticId, uses);
-  const planned =
-    'error' in read
-      ? read
-      : planTopUpRefund({ buyerId: userId, unspent: uses, charges: read.charges, clawback });
+  const planned = await planHoldingRefund(userId, cosmeticId, uses, clawback);
   return 'error' in planned ? { uses, error: planned.error } : { uses, legs: planned.plan.legs };
 }
 

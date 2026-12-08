@@ -374,6 +374,19 @@ export async function freezeStickerTopUps({
   `;
 }
 
+/** The refund plan for a buyer's unspent uses, from their charges on the ledger. Reads only. */
+export async function planHoldingRefund(
+  userId: number,
+  cosmeticId: number,
+  unspent: number,
+  clawback: boolean
+) {
+  const read = await readTopUpCharges(userId, cosmeticId, unspent);
+  return 'error' in read
+    ? read
+    : planTopUpRefund({ buyerId: userId, unspent, charges: read.charges, clawback });
+}
+
 /**
  * True for a top-up holding `uc` whose holder has the sticker by no other route (ignoring
  * `revoking`, holdings about to go). The freeze and the withdrawn-refund sweep must agree on it.
@@ -450,7 +463,12 @@ export async function settleStickerTopUps({
   const settled: TopUpOutcome[] = [];
   const failures: TopUpFailure[] = [];
   for (const { userId, stamp: stamped } of owed) {
-    const stamp: TopUpStamp = takenDown && !stamped.plan ? asTakedownTerms(stamped) : stamped;
+    // A plan's legs are fixed when stamped; a takedown still settles it buyer first.
+    const stamp: TopUpStamp = !takenDown
+      ? stamped
+      : stamped.plan
+      ? { ...stamped, trigger: 'reject' }
+      : asTakedownTerms(stamped);
     try {
       const outcome = await settleHolding({ userId, cosmeticId, stamp, description });
       if ('error' in outcome) failures.push({ userId, ...outcome });
@@ -490,16 +508,7 @@ async function settleHolding({
       plan: { uses: 0, refund: 0, legs: [] },
     };
     if (stamp.unspent > 0) {
-      const read = await readTopUpCharges(userId, cosmeticId, stamp.unspent);
-      planned =
-        'error' in read
-          ? read
-          : planTopUpRefund({
-              buyerId: userId,
-              unspent: stamp.unspent,
-              charges: read.charges,
-              clawback: stamp.clawback,
-            });
+      planned = await planHoldingRefund(userId, cosmeticId, stamp.unspent, stamp.clawback);
     }
     // Still frozen and unpaid: the caller reports it as a failed refund, every run, until a person
     // settles it.

@@ -996,6 +996,34 @@ describe('refundWithdrawnShopItem and sticker top-ups', () => {
     expect(await holding(101)).toBeUndefined();
   });
 
+  it('refunds the buyer first once the item is taken down, even on a plan stamped under archive', async () => {
+    itemMeta = { purchases: 0, withdrawnRefund: { ...marker('archive'), clawback: true } };
+    const P = topUp(101, 1, { debits: [['yellow', 100]], payouts: [['yellow', 70]], quantity: 5 });
+    await hold(101, 3);
+    const working = mocks.createBuzzTransaction.getMockImplementation()!;
+    // The archive run dies at its first clawback with the plan already stamped.
+    let planned: unknown;
+    mocks.createBuzzTransaction.mockImplementation(async (t: { externalTransactionId: string }) => {
+      if (t.externalTransactionId.includes(':sell:')) {
+        planned ??= (await holding(101))?.data;
+        throw new Error('insufficient funds');
+      }
+      return working(t);
+    });
+    await refundWithdrawnShopItem(ITEM);
+    expect(planned).toMatchObject({ topUpRefund: { trigger: 'archive', plan: expect.anything() } });
+    await db.query(
+      `UPDATE "UserCosmetic" SET remaining = 0, data = $1 WHERE "userId" = 101 AND "claimKey" = '${TOPUP}'`,
+      [JSON.stringify(planned)]
+    );
+
+    itemMeta = { ...itemMeta, takedown: { reason: 'tos', moderatorId: MOD, at: MARKED_AT } };
+    await refundWithdrawnShopItem(ITEM);
+
+    expect(refundLegsOnLedger()).toContain(`sticker-topup-refund:${P}-yellow`);
+    expect((await holding(101))?.remaining ?? 0).toBe(0);
+  });
+
   it('on archive without clawback, refunds the buyer and leaves the creator paid', async () => {
     itemMeta = { purchases: 0, withdrawnRefund: marker('archive') };
     topUp(101, 1, { debits: [['yellow', 100]], payouts: [['yellow', 70]], quantity: 5 });
