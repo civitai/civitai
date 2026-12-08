@@ -6,11 +6,8 @@ import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { usernameInputSchema } from '~/server/schema/user.schema';
 import { trackModActivity } from '~/server/services/moderator.service';
-import { isUsernamePermitted } from '~/server/services/username-permitted';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { isSystemAccountMeta, SYSTEM_ACCOUNT_META } from '@civitai/auth';
-import { isReservedModerationUsername } from '~/server/auth/moderation-account';
-import { isReservedSystemUsername } from '~/server/auth/reserved-system-usernames';
 import { isPrismaUniqueViolation } from '~/server/utils/errorHandling';
 import { UserFlag } from '~/shared/constants/user-flags.constants';
 
@@ -21,6 +18,9 @@ import { UserFlag } from '~/shared/constants/user-flags.constants';
  * registration event. Roles and API keys are granted separately.
  *
  * Idempotent: the same email + username returns the existing account with `created: false`.
+ *
+ * The username blocklist does not apply: system account names are chosen by whoever holds the admin
+ * token, including names a person may not pick (CivitaiRadio).
  */
 
 const SYSTEM_ACCOUNT_EMAIL_DOMAIN = 'civitai.com';
@@ -83,11 +83,6 @@ export default WebhookEndpoint(async function (req: AxiomAPIRequest, res: NextAp
 
   const existing = await resolve(email, username);
   if (existing.kind !== 'available') return respond(existing);
-
-  // Held names (the moderation account, named system accounts) the blocklist refuses everyone else.
-  const reserved = isReservedModerationUsername(username) || isReservedSystemUsername(username);
-  if (!reserved && !(await isUsernamePermitted(username)))
-    return res.status(400).json({ error: 'Username is not permitted' });
 
   let userId: number;
   try {

@@ -1032,7 +1032,7 @@
   "src/server/__tests__/cosmetic-pack-purchase.test.ts": 2,
   "src/server/__tests__/cosmetic-pack-replay.test.ts": 2,
   "src/server/__tests__/cosmetic-revoke-scope.test.ts": 3,
-  "src/server/__tests__/create-system-account-endpoint.test.ts": 2,
+  "src/server/__tests__/create-system-account-endpoint.test.ts": 1,
   "src/server/__tests__/createContext.api-key-type.test.ts": 6,
   "src/server/__tests__/createContext.batch-cache.test.ts": 6,
   "src/server/__tests__/createContext.client-ip.test.ts": 6,
