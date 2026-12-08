@@ -19,6 +19,7 @@ vi.mock('~/server/jobs/job', () => ({
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { leaderboardJobs } from '../prepare-leaderboard';
+import { updateLeaderboardRankForUsers } from '~/server/services/user.service';
 
 /**
  * UserRank backs the profile rank badge and is rebuilt from the day's LeaderboardResult rows.
@@ -214,5 +215,128 @@ describe('update-user-leaderboard-rank', () => {
     expect(await rankOf(B_USER)).toBe(7);
     expect(outcome).toBeInstanceOf(Error);
     expect((outcome as Error).message).toBe('Leaderboard not populated');
+  });
+});
+
+describe('update-user-leaderboard-rank — -red twin boards', () => {
+  const TOP = 10; // tied #2 on images-new and images-new-red
+  const RED_ONLY = 11; // #5 on images-new-red, absent from images-new
+  const DIAMOND = 'diamond.png';
+  const GOLD = 'gold.png';
+  const SILVER = 'silver.png';
+
+  const rankRow = async (userId: number) => {
+    const { rows } = await harness.pg.query<{
+      leaderboardId: string;
+      leaderboardRank: number;
+      leaderboardCosmetic: string | null;
+    }>(
+      `SELECT "leaderboardId", "leaderboardRank", "leaderboardCosmetic" FROM "UserRank" WHERE "userId" = $1`,
+      [userId]
+    );
+    return rows[0] ?? null;
+  };
+
+  const addBoard = (id: string, title: string) =>
+    q(`INSERT INTO "Leaderboard" VALUES ('${id}', '${title}', 'SELECT 1', true, true);
+       INSERT INTO "KeyValue" VALUES ('leaderboard:populated:${id}', to_jsonb(current_date::text));`);
+  const place = (board: string, userId: number, position: number) =>
+    q(`INSERT INTO "User" (id) VALUES (${userId}) ON CONFLICT DO NOTHING;
+       INSERT INTO "LeaderboardResult" ("leaderboardId", date, "userId", position)
+         VALUES ('${board}', current_date, ${userId}, ${position});`);
+  const tiers = (board: string) =>
+    q(`INSERT INTO "Cosmetic" ("leaderboardId", "leaderboardPosition", data) VALUES
+         ('${board}', 1, '{"url":"${DIAMOND}"}'),
+         ('${board}', 3, '{"url":"${GOLD}"}'),
+         ('${board}', 10, '{"url":"${SILVER}"}');`);
+
+  beforeEach(async () => {
+    await addBoard('images-new', 'New Master Generators');
+    await addBoard('images-new-red', 'New Master Generators');
+    await tiers('images-new');
+  });
+
+  it.each([
+    ['the -red row first', ['images-new-red', 'images-new']],
+    ['the twin row first', ['images-new', 'images-new-red']],
+  ])(
+    'stores the non-red board on a tie, with its badge, whichever is read first (%s)',
+    async (_l, order) => {
+      for (const board of order) await place(board, TOP, 2);
+
+      await job.run({}).result;
+
+      expect(await rankRow(TOP)).toEqual({
+        leaderboardId: 'images-new',
+        leaderboardRank: 2,
+        leaderboardCosmetic: GOLD,
+      });
+    }
+  );
+
+  it('gives a member stored on the -red board the twin tier that covers their position', async () => {
+    await place('images-new-red', RED_ONLY, 5);
+
+    await job.run({}).result;
+
+    expect(await rankRow(RED_ONLY)).toEqual({
+      leaderboardId: 'images-new-red',
+      leaderboardRank: 5,
+      leaderboardCosmetic: SILVER,
+    });
+  });
+
+  it('applies the same fallback on the per-user path', async () => {
+    await place('images-new-red', RED_ONLY, 1);
+
+    await updateLeaderboardRankForUsers({ userIds: RED_ONLY });
+
+    expect((await rankRow(RED_ONLY))?.leaderboardCosmetic).toBe(DIAMOND);
+  });
+
+  it("keeps a -red board's own cosmetics when it has them", async () => {
+    // The mature Master Generators board shape: a red board with its own art. Its tier is wider
+    // than the twin's, so a lookup that merely ranked both boards' tiers would pick the twin's.
+    await q(`INSERT INTO "Cosmetic" ("leaderboardId", "leaderboardPosition", data)
+               VALUES ('images-new-red', 25, '{"url":"mature.png"}');`);
+    await place('images-new-red', RED_ONLY, 5);
+
+    await job.run({}).result;
+
+    expect((await rankRow(RED_ONLY))?.leaderboardCosmetic).toBe('mature.png');
+  });
+
+  it('leaves the image empty for a -red board with no twin', async () => {
+    await addBoard('lonely-red', 'Lonely');
+    await place('lonely-red', RED_ONLY, 1);
+
+    await job.run({}).result;
+
+    expect(await rankRow(RED_ONLY)).toMatchObject({
+      leaderboardId: 'lonely-red',
+      leaderboardCosmetic: null,
+    });
+  });
+
+  it('leaves the image empty for a non-red board with no cosmetics', async () => {
+    await place('board-a', RED_ONLY, 1);
+
+    await job.run({}).result;
+
+    expect(await rankRow(RED_ONLY)).toMatchObject({
+      leaderboardId: 'board-a',
+      leaderboardCosmetic: null,
+    });
+  });
+
+  it.each([
+    ['board-b first', ['board-b', 'board-a']],
+    ['board-a first', ['board-a', 'board-b']],
+  ])('breaks a tie between unrelated boards by id (%s)', async (_l, order) => {
+    for (const board of order) await place(board, RED_ONLY, 3);
+
+    await job.run({}).result;
+
+    expect((await rankRow(RED_ONLY))?.leaderboardId).toBe('board-a');
   });
 });
