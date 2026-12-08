@@ -2,7 +2,7 @@
   import { getModelVersionFlagLabels } from '@civitai/shared';
   import { Badge } from '@civitai/ui/components/ui/badge/index.js';
   import { bulkImageManagerUrl, modelVersionUrl } from '$lib/entity-url';
-  import { humanizeUnpublishReason } from '$lib/articles';
+  import { modelUnpublishReasonLabel } from '$lib/model-unpublish-reasons';
   import TrainingDataSheet from '$lib/components/TrainingDataSheet.svelte';
   import TrainingTagsPanel from '$lib/components/TrainingTagsPanel.svelte';
   import { LINK_CLASS, dateTime, num, plural } from '$lib/format';
@@ -54,7 +54,7 @@
     const by = typeof m.unpublishedBy === 'number' ? (actors[m.unpublishedBy] ?? `#${m.unpublishedBy}`) : null;
     return {
       reason:
-        typeof m.unpublishedReason === 'string' ? humanizeUnpublishReason(m.unpublishedReason) : null,
+        typeof m.unpublishedReason === 'string' ? modelUnpublishReasonLabel(m.unpublishedReason) : null,
       at: typeof m.unpublishedAt === 'string' ? m.unpublishedAt : null,
       by,
       message: typeof m.customMessage === 'string' ? m.customMessage : null,
