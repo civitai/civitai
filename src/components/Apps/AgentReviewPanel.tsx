@@ -365,8 +365,8 @@ export function AgentReviewPanel({
         )}
       </Group>
       <Text size="xs" c="dimmed">
-        Dispatch an ephemeral, sandboxed agent to code-review + security-audit this pending bundle.
-        Advisory decision-support only.
+        Dispatch an ephemeral, sandboxed agent to code-review + security-audit this bundle. Advisory
+        decision-support only.
       </Text>
       {report?.civitaiChecks && <CivitaiChecksBlock view={report.civitaiChecks} />}
       {runs.length > 1 && (
@@ -528,7 +528,7 @@ export function AgentReviewPanel({
           includes `failed` for exactly that reason. So a PARTIALLY failed report — whose
           surviving sections are precisely what a mod would want to ask about — is chattable
           too. Still hidden for no-report and torn-down: there is nothing persisted to ground
-          on. Inherits the panel's client-flag + onsite-pending gate. */}
+          on. Inherits the panel's client-flag + on-site gate. */}
       {(running || hasReport || partiallyUsable) && report && (
         // Keyed and grounded on the run on screen: switching runs starts a fresh conversation
         // about the report now shown, never one that mixes two runs' answers.

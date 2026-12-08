@@ -260,4 +260,18 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     '~/server/services/blocks/app-impersonation-check.service'
   );
   await runImpersonationCheckForRequest(body.publishRequestId);
+
+  // A review a moderator re-ran on an already-approved request has no later decision to tear
+  // its agent down, so the report landing is the last chance to.
+  const { dbRead } = await import('~/server/db/client');
+  const request = await dbRead.appBlockPublishRequest.findUnique({
+    where: { id: body.publishRequestId },
+    select: { status: true },
+  });
+  if (request && request.status !== 'pending') {
+    const { teardownAgentReviewForRequest } = await import(
+      '~/server/services/blocks/publish-request.service'
+    );
+    await teardownAgentReviewForRequest(body.publishRequestId);
+  }
 });

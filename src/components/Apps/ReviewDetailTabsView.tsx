@@ -267,7 +267,7 @@ function ReviewDetailTabsViewInner({
       </Tabs.Panel>
 
       {/*
-        AGENT REPORT — `ReviewAgentSection` carries the whole gate (on-site pending +
+        AGENT REPORT — `ReviewAgentSection` carries the whole gate (on-site pending or approved +
         the mod-only `appBlocksAgenticReview` flag, fail-closed), so this tab is simply
         empty for a submission that has no agent surface. An empty state is rendered
         rather than nothing at all: a tab that paints blank reads as broken.

@@ -13,26 +13,48 @@ import type * as ImpersonationCheckService from '~/server/services/blocks/app-im
  *   - UPDATE guarded to status='running' — a torn-down/decided review is a no-op
  */
 
-const { mockFlag, mockVerify, mockUpdateMany, mockFindFirst, mockTs, mockImpersonation } =
-  vi.hoisted(() => ({
-    // Connect lane: the running row's seeded sections, read before the update.
-    mockFindFirst: vi.fn(async (_args: unknown) => null as Record<string, unknown> | null),
-    mockImpersonation: vi.fn(async (_id: string) => 'checked'),
-    mockFlag: { enabled: true },
-    mockVerify: vi.fn((): { ok: boolean; publishRequestId?: string } => ({
-      ok: true,
-      publishRequestId: 'x',
-    })),
-    mockUpdateMany: vi.fn(async (_args: { where: unknown; data: any }) => ({ count: 1 })),
-    // Faithful ±300s stand-in for the reused checkCallbackTimestamp.
-    mockTs: vi.fn((ts: unknown) => {
-      if (ts === undefined || ts === null) return { ok: true };
-      if (typeof ts !== 'number' || !Number.isFinite(ts)) return { ok: false, reason: 'bad' };
-      return Math.abs(Math.floor(Date.now() / 1000) - ts) > 300
-        ? { ok: false, reason: 'skew' }
-        : { ok: true };
-    }),
-  }));
+const {
+  mockFlag,
+  mockVerify,
+  mockUpdateMany,
+  mockFindFirst,
+  mockTs,
+  mockImpersonation,
+  mockRequestFindUnique,
+  mockReportFindFirst,
+} = vi.hoisted(() => ({
+  // The on-site request's status, read after the report lands.
+  mockRequestFindUnique: vi.fn(
+    async (_args: unknown) =>
+      ({ status: 'pending' } as {
+        status: string;
+      } | null)
+  ),
+  // The agent teardown's "did a review run" lookup.
+  mockReportFindFirst: vi.fn(
+    async (_args: unknown) =>
+      ({ id: 'arar_TEST' } as {
+        id: string;
+      } | null)
+  ),
+  // Connect lane: the running row's seeded sections, read before the update.
+  mockFindFirst: vi.fn(async (_args: unknown) => null as Record<string, unknown> | null),
+  mockImpersonation: vi.fn(async (_id: string) => 'checked'),
+  mockFlag: { enabled: true },
+  mockVerify: vi.fn((): { ok: boolean; publishRequestId?: string } => ({
+    ok: true,
+    publishRequestId: 'x',
+  })),
+  mockUpdateMany: vi.fn(async (_args: { where: unknown; data: any }) => ({ count: 1 })),
+  // Faithful ±300s stand-in for the reused checkCallbackTimestamp.
+  mockTs: vi.fn((ts: unknown) => {
+    if (ts === undefined || ts === null) return { ok: true };
+    if (typeof ts !== 'number' || !Number.isFinite(ts)) return { ok: false, reason: 'bad' };
+    return Math.abs(Math.floor(Date.now() / 1000) - ts) > 300
+      ? { ok: false, reason: 'skew' }
+      : { ok: true };
+  }),
+}));
 
 vi.mock('@civitai/next-axiom', () => ({ withAxiom: (h: unknown) => h }));
 vi.mock('~/server/services/app-blocks-flag', () => ({
@@ -49,8 +71,11 @@ vi.mock('~/server/services/blocks/app-impersonation-check.service', async (impor
   runImpersonationCheckForRequest: mockImpersonation,
 }));
 vi.mock('~/server/db/client', () => ({
+  dbRead: {
+    appBlockPublishRequest: { findUnique: mockRequestFindUnique },
+  },
   dbWrite: {
-    appReviewAgentReport: { updateMany: mockUpdateMany },
+    appReviewAgentReport: { updateMany: mockUpdateMany, findFirst: mockReportFindFirst },
     appListingPublishRequest: { findFirst: mockFindFirst },
   },
 }));
@@ -104,6 +129,8 @@ beforeEach(() => {
   mockFlag.enabled = true;
   mockVerify.mockReturnValue({ ok: true, publishRequestId: PUBREQ });
   mockUpdateMany.mockResolvedValue({ count: 1 });
+  mockRequestFindUnique.mockResolvedValue({ status: 'pending' });
+  mockReportFindFirst.mockResolvedValue({ id: 'arar_TEST' });
 });
 afterEach(() => vi.clearAllMocks());
 
@@ -372,6 +399,35 @@ describe('POST /api/internal/blocks/agent-report-callback', () => {
     const { req, res } = makeReqRes(goodBody());
     await handler(req, res);
     expect(mockImpersonation).not.toHaveBeenCalled();
+  });
+});
+
+describe('agent teardown once the report lands', () => {
+  const tornDownWrites = () =>
+    mockUpdateMany.mock.calls.filter(([a]) => a.data?.status === 'torn-down');
+
+  it('🔴 tears the agent down when the request was already approved (a moderator re-run)', async () => {
+    mockRequestFindUnique.mockResolvedValue({ status: 'approved' });
+    const { req, res } = makeReqRes(goodBody());
+    await handler(req, res);
+    expect(res.body).toMatchObject({ ok: true, applied: true });
+    // The report was stored first, as complete, and the teardown never overwrites it: it only
+    // touches a row still `running`.
+    expect(mockUpdateMany.mock.calls[0][0].data.status).toBe('complete');
+    expect(mockReportFindFirst).toHaveBeenCalledWith({
+      where: { publishRequestId: PUBREQ },
+      select: { id: true },
+    });
+    expect(tornDownWrites()).toHaveLength(1);
+    expect(tornDownWrites()[0][0].where).toEqual({ publishRequestId: PUBREQ, status: 'running' });
+  });
+
+  it('leaves a pending request alone (its decision tears the agent down)', async () => {
+    const { req, res } = makeReqRes(goodBody());
+    await handler(req, res);
+    expect(res.body).toMatchObject({ ok: true, applied: true });
+    expect(mockReportFindFirst).not.toHaveBeenCalled();
+    expect(tornDownWrites()).toHaveLength(0);
   });
 });
 

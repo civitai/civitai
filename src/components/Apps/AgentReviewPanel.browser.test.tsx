@@ -384,7 +384,7 @@ describe('AgentReviewPanel — render gate (through OnsiteReviewModal)', () => {
     expect(page.getByText('Agentic code review').elements()).toHaveLength(0);
   });
 
-  test('does NOT render for a non-pending (approved) selection even with the flag on', async () => {
+  test('🔴 DOES render for an approved selection, so a moderator can re-run the review', async () => {
     renderWithProviders(
       <OnsiteReviewModal
         selection={{ request: ONSITE_APPROVED, mode: 'approved' }}
@@ -392,6 +392,23 @@ describe('AgentReviewPanel — render gate (through OnsiteReviewModal)', () => {
       />
     );
     await expect.element(page.getByText('looks good')).toBeInTheDocument();
+    await expect.element(page.getByText('Agentic code review')).toBeInTheDocument();
+    await expect
+      .element(page.getByRole('button', { name: 'Run agentic review' }))
+      .toBeInTheDocument();
+  });
+
+  test('does NOT render for a rejected selection', async () => {
+    renderWithProviders(
+      <OnsiteReviewModal
+        selection={{
+          request: { ...ONSITE_APPROVED, rejectionReason: 'missing privacy policy' },
+          mode: 'rejected',
+        }}
+        onClose={vi.fn()}
+      />
+    );
+    await expect.element(page.getByText('missing privacy policy')).toBeInTheDocument();
     expect(page.getByText('Agentic code review').elements()).toHaveLength(0);
   });
 
