@@ -22,6 +22,7 @@ import {
 } from '@civitai/shared/media-signals';
 import { clickhouse } from '~/server/clickhouse/client';
 import type { ImageScanningResult } from '~/server/services/image-scanning-result.service';
+import type { MinorAuditDecision } from '~/server/utils/tag-rules';
 import { logToAxiom } from '~/server/logging/client';
 import {
   applyDerivedLabels,
@@ -539,17 +540,48 @@ export async function recordImageScan({
 // aggregate with version 1.
 const IMAGE_SCANNING_AUDIT_VERSION = '2';
 
+type ImageScanningBaseRow = Omit<LabelRowSeed, 'label' | 'labelValue' | 'score' | 'triggered'>;
+
+/** The minor decision's row, written in both modes. It runs before the verdict's side effects, so
+ *  it never throws: a row it cannot build is skipped. */
+export function minorDecisionAuditRow(
+  baseRow: ImageScanningBaseRow,
+  decision: MinorAuditDecision | undefined,
+  imageId: number
+): LabelRowSeed | null {
+  try {
+    if (!decision || !(decision.record.minor || decision.tagRuleMinor)) return null;
+    return {
+      ...baseRow,
+      label: decision.record.route,
+      labelValue: decision.record.source,
+      score: decision.record.flaggedFrames,
+      triggered: decision.tagRuleMinor ? 1 : 0,
+    };
+  } catch (e) {
+    logToAxiom({
+      type: 'error',
+      name: 'scan-minor-decision-row',
+      message: (e as Error).message,
+      imageId,
+    });
+    return null;
+  }
+}
+
 /** `recordImageScan` for the imageScanning step. */
 export async function recordImageScanningResult({
   workflowId,
   imageId,
   scan,
+  minorDecision,
   startedAt,
   completedAt,
 }: {
   workflowId: string;
   imageId: number;
   scan: ImageScanningResult;
+  minorDecision?: MinorAuditDecision;
   startedAt?: Date | string | null;
   completedAt?: Date | string | null;
 }) {
@@ -595,6 +627,9 @@ export async function recordImageScanningResult({
       triggered: scan.minorDetected ? 1 : 0,
     });
   }
+
+  const decisionRow = minorDecisionAuditRow(baseRow, minorDecision, imageId);
+  if (decisionRow) labels.push(decisionRow);
 
   for (const [recognition, labelValue] of [
     [scan.aiRecognition, 'ai_recognition'],

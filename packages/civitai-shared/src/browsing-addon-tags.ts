@@ -31,3 +31,16 @@ export const minorRelatedTagIds = [
   6641, //shota
   115249, //teenager
 ];
+
+/** Tags that set an image's minor flag on their own when its scan reads them. Kept apart from
+ *  `minorRelatedTagIds`: a ruling's tag disable reads that list, and a spread here would let a
+ *  ruling re-rate an image these tags block. */
+export const explicitMinorTagIds = [
+  114467, //loli
+  124418, //lolicon
+  6641, //shota
+  190195, //shotacon
+  161828, //aged down
+  163790, //oppai loli
+  164048, //child on child
+];

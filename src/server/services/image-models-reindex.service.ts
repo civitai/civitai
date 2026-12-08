@@ -1,6 +1,7 @@
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
+import { countMinorReindexQueue } from '~/server/metrics/scan-minor.metrics';
 import { tagIdsForImagesCache } from '~/server/redis/caches';
 import { sleep } from '~/server/utils/concurrency-helpers';
 
@@ -98,6 +99,7 @@ async function queueChanged({ levelImageIds = [], minorImageIds = [] }: ImageMin
   }
 
   if (!imageIds.size) return;
+  countMinorReindexQueue();
   const ids = [...imageIds];
   await Promise.all([
     queueModels(ids),

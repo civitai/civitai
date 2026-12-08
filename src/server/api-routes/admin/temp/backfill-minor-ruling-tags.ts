@@ -3,9 +3,8 @@ import { chunk, countBy, groupBy } from 'lodash-es';
 import * as z from 'zod';
 import {
   liveMinorTagOnClearedImageSql,
+  minorClearedSql,
   minorKeptSql,
-  minorQueueAcceptUnflaggedSql,
-  minorReleasedSql,
 } from '@civitai/shared/minor-review-activity';
 import { notWithheldImageSql } from '@civitai/shared/retracted-media-tier';
 import { dataProcessor } from '~/server/db/db-helpers';
@@ -32,10 +31,6 @@ const schema = z.object({
   start: z.coerce.number().min(0).default(0),
   end: z.coerce.number().min(0).optional(),
 });
-
-/** A moderator's ruling that the image does not show a minor, through any door. */
-const rulingSql = (alias: string) =>
-  Prisma.raw(`(${minorReleasedSql(alias)} OR ${minorQueueAcceptUnflaggedSql(alias)})`);
 
 type Target = { id: number; moderatorId: number; ruling: string; tagIds: number[] };
 
@@ -72,7 +67,7 @@ export default WebhookEndpoint(async (req, res) => {
         JOIN "Image" i ON i.id = ma."entityId"
         WHERE ma."entityType" = 'image'
           AND ma."entityId" BETWEEN ${start} AND ${end}
-          AND ${rulingSql('ma')}
+          AND ${Prisma.raw(minorClearedSql('ma'))}
           AND ${Prisma.raw(notWithheldImageSql('i."id"', { csamReview: false }))}
           AND EXISTS (
             SELECT 1 FROM "TagsOnImageDetails" t

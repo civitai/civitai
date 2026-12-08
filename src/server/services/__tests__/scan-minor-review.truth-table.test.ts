@@ -4,7 +4,9 @@ import path from 'node:path';
 import type * as Audit from '~/utils/metadata/audit';
 import type * as Blocklist from '~/server/services/blocklist.service';
 import type * as ImageService from '~/server/services/image.service';
+import type * as Flipt from '~/server/flipt/client';
 import { NsfwLevel } from '~/server/common/enums';
+import { auditPostImageMeta } from '~/utils/metadata/audit';
 import { styleTags, tagsNeedingReview } from '~/libs/tags';
 import { scanTagsNeedMinorReview } from '~/server/utils/tag-rules';
 import { TagSource } from '~/shared/utils/prisma/enums';
@@ -26,6 +28,11 @@ vi.mock('~/server/services/blocklist.service', async (importOriginal) => ({
   ...(await importOriginal<typeof Blocklist>()),
   stripBenignPhrases: vi.fn(async (text: string) => text),
   getBlocklistData: vi.fn(() => reviewTagList.read()),
+}));
+const ageVerdictFlag = vi.hoisted(() => ({ on: false }));
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof Flipt>()),
+  isFlipt: vi.fn(async () => ageVerdictFlag.on),
 }));
 vi.mock('~/server/services/image.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageService>()),
@@ -58,18 +65,31 @@ const image = {
 } as unknown as ScanImage;
 
 const scan = {
-  tags: [] as { name: string; nsfwLevel: number; source?: TagSource }[],
+  tags: [] as { name: string; nsfwLevel: number; source?: TagSource; id?: number }[],
   associatedMinor: false,
+  /** A moderator's not-a-minor ruling stands on the image. */
+  ruledClear: false,
 };
+
+const ageFrame = (state: string, minor = false, child = false) => ({
+  state,
+  skipReason: null,
+  minor,
+  child,
+  personCount: state === 'ran' ? 1 : 0,
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
   reviewTagList.read = async () => [];
+  ageVerdictFlag.on = false;
+  scan.ruledClear = false;
   vi.mocked(dbMock.dbWrite.$queryRaw).mockImplementation((async (strings: TemplateStringsArray) => {
     const text = strings.join('');
     if (text.includes('TagsOnImageDetails'))
       return scan.tags.map((tag, i) => ({ id: 10 + i, type: 'Label', confidence: 90, ...tag }));
     if (text.includes('is_new_user')) return [{ isNewUser: false }];
+    if (text.includes(' AS stands')) return [{ stands: scan.ruledClear }];
     return [{ poi: false, minor: scan.associatedMinor, hasResource: scan.associatedMinor }];
   }) as never);
 });
@@ -365,13 +385,7 @@ describe('with the age-verdict flag off, the scan decides as before', () => {
     [{ name: tagsNeedingReview[0] }, { name: 'adult' }],
     [{ name: 'scene' }, { name: 'explicit-only', id: EXPLICIT_ONLY_ID }],
   ];
-  const frame = (state: string, minor = false, child = false) => ({
-    state,
-    skipReason: null,
-    minor,
-    child,
-    personCount: state === 'ran' ? 1 : 0,
-  });
+  const frame = ageFrame;
   const verdicts = [
     undefined,
     [frame('ran', true)],
@@ -407,5 +421,152 @@ describe('with the age-verdict flag off, the scan decides as before', () => {
                 ];
               }
     expect(results).toEqual(JSON.parse(fs.readFileSync(GOLDEN, 'utf8')));
+  });
+});
+
+// The age-verdict flag on (breakout 12/08, D2-D5): the age classifier decides the scan's minor
+// flag; the tag rule decides only when the classifier gave no verdict.
+describe('with the age-verdict flag on, the age classifier decides', () => {
+  const EXPLICIT_ONLY = { name: 'explicit-only', id: 124418 };
+  const MINOR_TAG = tagsNeedingReview[0];
+
+  async function decide({
+    tags,
+    ageFrames,
+    type = 'image',
+    stored = {},
+    prompt,
+  }: {
+    tags: { name: string; nsfwLevel: number; id?: number }[];
+    ageFrames?: ReturnType<typeof ageFrame>[];
+    type?: string;
+    stored?: Partial<ScanImage>;
+    prompt?: string;
+  }) {
+    scan.tags = tags;
+    const outcome = await resolveScanOutcome({
+      image: { ...image, type, ...stored } as ScanImage,
+      workflowId: 'wf',
+      ageFrames,
+      prompt,
+    } as Parameters<typeof resolveScanOutcome>[0]);
+    return {
+      minor: outcome.audit?.minor,
+      reviewKey: outcome.reviewKey,
+      blockedFor: outcome.blockedFor,
+    };
+  }
+  const rulingLookups = () =>
+    vi
+      .mocked(dbMock.dbWrite.$queryRaw)
+      .mock.calls.filter(([strings]) =>
+        (strings as TemplateStringsArray).join('').includes(' AS stands')
+      );
+
+  beforeEach(() => {
+    ageVerdictFlag.on = true;
+    scan.associatedMinor = false;
+  });
+
+  it('a model hit flags an image with no minor tag and sends it to minor review at R', async () => {
+    expect(
+      await decide({ tags: [{ name: 'scene', nsfwLevel: R }], ageFrames: [ageFrame('ran', true)] })
+    ).toMatchObject({ minor: true, reviewKey: 'minor' });
+    expect(
+      await decide({
+        tags: [{ name: 'scene', nsfwLevel: R }],
+        ageFrames: [ageFrame('ran', false, true)],
+      })
+    ).toMatchObject({ minor: true, reviewKey: 'minor' });
+  });
+
+  it('below R, a model hit flags a still image without holding it, and holds a video', async () => {
+    const tags = [{ name: 'scene', nsfwLevel: PG13 }];
+    expect(await decide({ tags, ageFrames: [ageFrame('ran', true)] })).toMatchObject({
+      minor: true,
+      reviewKey: null,
+    });
+    expect(
+      await decide({ tags, ageFrames: [ageFrame('ran'), ageFrame('ran', true)], type: 'video' })
+    ).toMatchObject({ minor: true, reviewKey: 'minor' });
+  });
+
+  it('a verdict that ran clear overrides a minor tag', async () => {
+    expect(
+      await decide({ tags: [{ name: MINOR_TAG, nsfwLevel: R }], ageFrames: [ageFrame('ran')] })
+    ).toMatchObject({ minor: false, reviewKey: null });
+  });
+
+  it.each([
+    ['an unknown verdict', [ageFrame('unknown')]],
+    ['no verdict', undefined],
+    ['one unknown frame among clear ones', [ageFrame('ran'), ageFrame('unknown')]],
+  ])('the tag rule decides on %s', async (_, ageFrames) => {
+    expect(await decide({ tags: [{ name: MINOR_TAG, nsfwLevel: R }], ageFrames })).toMatchObject({
+      minor: true,
+      reviewKey: 'minor',
+    });
+  });
+
+  it('an explicit tag flags the image whatever the verdict', async () => {
+    expect(
+      await decide({ tags: [{ ...EXPLICIT_ONLY, nsfwLevel: R }], ageFrames: [ageFrame('ran')] })
+    ).toMatchObject({ minor: true, reviewKey: 'minor' });
+  });
+
+  it.each([
+    ['a model hit', [{ name: 'scene', nsfwLevel: R }], [ageFrame('ran', true)]],
+    ['an explicit tag', [{ ...EXPLICIT_ONLY, nsfwLevel: R }], [ageFrame('ran')]],
+    ['the tag fallback', [{ name: MINOR_TAG, nsfwLevel: R }], [ageFrame('unknown')]],
+  ])("a moderator's standing not-a-minor ruling wins over %s", async (_, tags, ageFrames) => {
+    scan.ruledClear = true;
+    expect(await decide({ tags, ageFrames })).toMatchObject({ minor: false, reviewKey: null });
+  });
+
+  describe('a standing not-a-minor ruling shields nothing else the scan checks', () => {
+    beforeEach(() => {
+      scan.ruledClear = true;
+    });
+
+    it('a minor resource still flags the image and sends it to review', async () => {
+      scan.associatedMinor = true;
+      expect(
+        await decide({ tags: [{ name: 'scene', nsfwLevel: R }], ageFrames: [ageFrame('ran')] })
+      ).toMatchObject({ minor: true, reviewKey: 'minor' });
+    });
+
+    it('a stored csam review key stays', async () => {
+      expect(
+        await decide({
+          tags: [{ name: 'scene', nsfwLevel: R }],
+          ageFrames: [ageFrame('ran', true)],
+          stored: { needsReview: 'csam' } as Partial<ScanImage>,
+        })
+      ).toMatchObject({ minor: false, reviewKey: 'csam' });
+    });
+
+    it('a prompt that fails the audit still blocks the image', async () => {
+      vi.mocked(auditPostImageMeta).mockReturnValueOnce({
+        success: false,
+        blockedFor: ['listed'],
+      } as never);
+      expect(
+        await decide({
+          tags: [{ name: 'scene', nsfwLevel: X }],
+          ageFrames: [ageFrame('ran', true)],
+          prompt: 'a prompt',
+        })
+      ).toMatchObject({ minor: false, blockedFor: 'listed' });
+    });
+  });
+
+  it('with the flag off, the ruling is never looked up', async () => {
+    ageVerdictFlag.on = false;
+    scan.ruledClear = true;
+    await decide({ tags: [{ name: MINOR_TAG, nsfwLevel: R }], ageFrames: [ageFrame('ran')] });
+    expect(rulingLookups()).toEqual([]);
+    ageVerdictFlag.on = true;
+    await decide({ tags: [{ name: MINOR_TAG, nsfwLevel: R }], ageFrames: [ageFrame('ran')] });
+    expect(rulingLookups()).toHaveLength(1);
   });
 });

@@ -30,12 +30,19 @@ import {
 } from '~/utils/metadata/audit';
 import { decideAgeRegexHit } from '~/server/services/age-prompt-shadow.service';
 import {
+  decideMinor,
   getComputedTags,
   getConditionalTagsForReview,
   isMinorRestrictedScanLevel,
   isMinorTagName,
   scanTagsNeedMinorReview,
+  type AgeVerdict,
+  type MinorAuditDecision,
 } from '~/server/utils/tag-rules';
+import { explicitMinorTagIds } from '@civitai/shared';
+import { MINOR_REVIEW_QUEUE, standingMinorClearSql } from '@civitai/shared/minor-review-activity';
+import { countScanMinorReview } from '~/server/metrics/scan-minor.metrics';
+import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { getTagRules } from '~/server/services/system-cache';
 import { Prisma } from '@prisma/client';
 import { insertTagsOnImageNew } from '~/server/services/tagsOnImageNew.service';
@@ -717,6 +724,7 @@ export async function resolveScanOutcome({
   negativePrompt,
   fixed,
   axes,
+  ageFrames,
   log = LEGACY_SCAN_LOG,
 }: {
   image: ScanImage;
@@ -739,6 +747,8 @@ export async function resolveScanOutcome({
   };
   /** Rating axes, written with the verdict while `image-axis-shadow-write` is on. */
   axes?: RatingAxes;
+  /** The age classifier's verdict per frame; none reads as unknown. */
+  ageFrames?: AgeVerdict[];
   log?: ScanLog;
 }): Promise<ScanOutcome> {
   const updatedAt = new Date();
@@ -789,6 +799,8 @@ export async function resolveScanOutcome({
         prompt,
         negativePrompt,
         floorLevel,
+        ageFrames: ageFrames ?? [],
+        isVideo: image.type === MediaType.video,
       });
   let reviewKey = audit.reviewKey ?? null;
 
@@ -1279,7 +1291,30 @@ function fixedAudit({
     poi: false,
     reviewKey: undefined,
     blockedFor,
+    minorDecision: undefined,
   };
+}
+
+async function readScanAgeVerdictFlag(imageId: number) {
+  try {
+    return await isFlipt(FLIPT_FEATURE_FLAGS.SCAN_AGE_VERDICT, String(imageId));
+  } catch (e) {
+    logToAxiom({
+      type: 'error',
+      name: 'scan-age-verdict-flag-unreadable',
+      message: (e as Error).message,
+    });
+    return false;
+  }
+}
+
+async function hasStandingMinorClear(imageId: number) {
+  // primary: a ruling moments before a rescan must hold.
+  const [row] = await dbWrite.$queryRaw<{ stands: boolean }[]>`
+    SELECT ${Prisma.raw(standingMinorClearSql('img.id'))} AS stands
+    FROM (SELECT ${imageId}::int AS id) img
+  `;
+  return !!row?.stands;
 }
 
 async function readScanMinorReviewTags(): Promise<string[] | null> {
@@ -1302,6 +1337,8 @@ async function auditScanResults(args: {
   negativePrompt?: string;
   /** A collection judge's level: every check below runs at no less than it. */
   floorLevel?: number;
+  ageFrames: AgeVerdict[];
+  isVideo: boolean;
 }) {
   // Moderator-managed benign phrases (proper nouns / technical terms that coincidentally
   // contain a detection token) are blanked up front so every downstream check — minor,
@@ -1334,13 +1371,28 @@ async function auditScanResults(args: {
   const tagReview = reviewTags.length > 0;
   let poiReview = poiTags.length > 0;
   const imageTagIds = new Set(imageTags.map((tag) => tag.id));
-  let minorReview = scanTagsNeedMinorReview({
-    imageTags,
-    promptTags: tags.filter((tag) => !imageTagIds.has(tag.id)),
+  const tagRule = {
+    minor: minorTags.length > 0,
+    review: scanTagsNeedMinorReview({
+      imageTags,
+      promptTags: tags.filter((tag) => !imageTagIds.has(tag.id)),
+      checkedLevel: nsfwLevel,
+      signalTags:
+        minorTags.length > 0 && !minorRestrictedScan ? await readScanMinorReviewTags() : null,
+    }),
+  };
+  const ageVerdictOn = await readScanAgeVerdictFlag(args.imageId);
+  const explicitIds = new Set(explicitMinorTagIds);
+  const minorDecision = decideMinor({
+    on: ageVerdictOn,
+    ageFrames: args.ageFrames,
+    explicitTagHit: tags.some((tag) => explicitIds.has(tag.id)),
+    tagRule,
     checkedLevel: nsfwLevel,
-    signalTags:
-      minorTags.length > 0 && !minorRestrictedScan ? await readScanMinorReviewTags() : null,
+    isVideo: args.isVideo,
+    standingClearRuling: ageVerdictOn && (await hasStandingMinorClear(args.imageId)),
   });
+  let minorReview = minorDecision.review;
   let newUserReview = false;
 
   const inappropriate = includesInappropriate(
@@ -1362,7 +1414,7 @@ async function auditScanResults(args: {
     newUserReview = await getIsNewUser(args.userId);
   }
 
-  const minor = minorTags.length > 0 || !!associatedEntities.minor;
+  const minor = minorDecision.minor || !!associatedEntities.minor;
   const poi = poiTags.length > 0 || !!associatedEntities.poi || (!!prompt && !!includesPoi(prompt));
 
   let reviewKey: string | undefined;
@@ -1419,6 +1471,10 @@ async function auditScanResults(args: {
     poi,
     reviewKey,
     blockedFor,
+    minorDecision: {
+      record: minorDecision.record,
+      tagRuleMinor: tagRule.minor,
+    } as MinorAuditDecision | undefined,
   };
 }
 
@@ -1574,6 +1630,7 @@ export async function applyIngestionSideEffects({
     if (outcome.tightened) await followRefusedTightening(image, outcome.tightened);
     return;
   }
+  if (outcome.reviewKey === MINOR_REVIEW_QUEUE) countScanMinorReview();
   if (image.type === MediaType.image && image.postId == null) await rerateSongOfCover(image.id);
 
   // handle blocked image updates
