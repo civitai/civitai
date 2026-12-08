@@ -3671,7 +3671,6 @@ export async function recomputeArticleIngestionInTx(
     : [];
 
   const allImages = [...connections.map((c) => c.image), ...ownImages];
-  // Rated as if the images a kept delete hid were deleted.
   const keptHidden = allImages.length
     ? new Set(
         (
