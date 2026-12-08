@@ -34,7 +34,7 @@ scripts touch it; its CI is `.github/workflows/feed-go.yml`.
 |                                   | `GET /api/trpc/modelVersion.donationGoal`              | computed only with `FEED_GO_SERVE_DONATION_GOAL=true` (default off: proxied to the Node app as the `donation-goal-off` fallback); a signed-in session that neither owns the version's model nor moderates (not API keys or banned sessions), answered from the public donation-goal cache and, for its misses, the replica with the cache's own lookup statements; behind a goal, the paid-access entry, the goal owner's settings and membership entry; every shape this port does not read as Node does handed back under its own reason; writes nothing (DESIGN.md §34) |
 |                                   | `GET /api/trpc/placement.getSpace`                     | computed only with `FEED_GO_SERVE_PLACEMENT_SPACE=true` (default off: proxied to the Node app as the `placement-space-off` fallback); a sticker space on an image, signed out and signed in (not API keys or banned sessions), while Flipt `placement-space-read-cache` is known off: the target, space rows and owner's subscriptions on the primary, the config, score and reserved count on the replica; every other surface or target, and every settings value this port does not write as Node does, handed back; writes nothing (DESIGN.md §32) |
 |                                   | `GET /api/trpc/user.checkNotifications`                | computed only with `FEED_GO_SERVE_CHECK_NOTIFICATIONS=true` (default off: proxied to the Node app as the `check-notifications-off` fallback); a signed-in session (not moderators, API keys or banned sessions), the `mystery-box` and `user-menu-v2` flags read per viewer from Flipt: the unread counts from the notification service (`POST /notifications/count` only, its own timeout and retry) and the menu's box, prize, placement and review counts from the replica with Node's statements, each degraded to zero as Node degrades it; an event's box and every answer this port does not read as Node does handed back; writes nothing (DESIGN.md §35) |
-|                                   | `GET /api/trpc/image.getGenerationData`                | computed only with `FEED_GO_SERVE_GENERATION_DATA=true` (default off: proxied to the Node app as the `generation-data-off` fallback); an image's generation data for a signed-in session (not moderators, API keys or banned sessions), the music flag read per viewer from Flipt: the image's visibility statement and owner block check, the image-resources cache, the generation fields and the model faces with Node's statements; on-site generations, ComfyUI meta, an external source, recorded source images, songs, an image whose media Node withholds, a resources-cache miss, a model served neutral and every meta value this port does not read as Node does handed back; writes nothing (DESIGN.md §36) |
+|                                   | `GET /api/trpc/image.getGenerationData`                | computed only with `FEED_GO_SERVE_GENERATION_DATA=true` (default off: proxied to the Node app as the `generation-data-off` fallback); an image's generation data for a signed-in session (not moderators, API keys or banned sessions), the music flag read per viewer from Flipt: the image's visibility statement and owner block check, the image-resources cache, the generation fields and the model faces with Node's statements; on-site generations, ComfyUI meta (served instead with `FEED_GO_GENERATION_DATA_COMFY=true`, default off), an external source, recorded source images, songs, an image whose media Node withholds, a resources-cache miss (looked up on the replica instead with `FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP=true`, default off), a model served neutral and every meta value this port does not read as Node does handed back; writes nothing (DESIGN.md §36) |
 |                                   | `GET /api/trpc/model.getResourceSelect`                | computed only with `FEED_GO_RESOURCE_SELECT_SERVE=true` (default off: proxied to the Node app as the `resource-select-off` fallback); the `all`, `official` and `mine` tabs and lookups, signed out and signed in, the search call Node makes; the pinned first page served only with `FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN=true` (default off), from Node's 60 s record cache; the featured tab and the other recent tabs handed back (DESIGN.md §23) |
 |                                   | `GET /api/trpc/image.getInfinite`                      | computed only with `FEED_GO_SERVE_INFINITE=true` (default off: proxied to the Node app as the `infinite-off` fallback; DESIGN.md §14.8); a collection's Random sort only with `FEED_GO_INFINITE_SERVE_SORT_RANDOM=true` too (default off, §14.9) |
 |                                   | `GET /api/v1/models`, `GET /api/v1/models/{id}`        | mounted only with `FEED_GO_V1_FALLBACK_URL`; computed only with `FEED_GO_SERVE_V1_MODELS=true` (default off: proxied as `v1-models-off`; §16.8) |
@@ -42,7 +42,7 @@ scripts touch it; its CI is `.github/workflows/feed-go.yml`.
 | `FEED_GO_INTERNAL_ADDR` (`:9090`) | `GET /healthz`                                         | liveness (200 while the process runs, draining included)                                                                                        |
 |                                   | `GET /readyz`                                          | readiness: 503 from SIGTERM on, for `FEED_GO_SHUTDOWN_DELAY_MS` (default 10 s) before the listeners close (DESIGN.md §6.1 Shutdown)           |
 |                                   | `GET /metrics`                                         | Prometheus (`feed_go_*`, Go runtime, process CPU)                                                                                               |
-|                                   | `POST /internal/shadow/image.getImagesAsPostsInfinite` | shadow comparison (DESIGN.md §7)                                                                                                                |
+|                                   | `POST /internal/shadow/image.getImagesAsPostsInfinite` | not mounted: Node's implementation is deleted (DESIGN.md §20.1); was the shadow comparison (DESIGN.md §7) |
 |                                   | `POST /internal/shadow/api/v1/images`                  | shadow comparison of the REST images endpoint, body and response headers (DESIGN.md §13)                                                        |
 |                                   | `POST /internal/shadow/image.getInfinite`              | shadow comparison of `image.getInfinite` (DESIGN.md §14); a sample with `"source": "ssr"` (a page prefetch) is counted in the `feed_go_ssr_shadow_*` families instead (§14.12) |
 |                                   | `POST /internal/serve/image.getInfinite`               | SSR serve: a page prefetch (the shadow sample's body) answered with the superjson envelope, or handed back with its reason; no switch here, the Node app's flag gates it: `FEED_GO_SERVE_INFINITE` off does not stop it (DESIGN.md §14.12) |
@@ -104,6 +104,7 @@ each behind its own default-off switch (`FEED_GO_V1_MODELS_ANSWER_METHOD`,
 `FEED_GO_V1_MODELS_ID_SERVE_METHODS`, `FEED_GO_V1_IMAGES_SERVE_METHODS`,
 `FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY`, `FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT`,
 `FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT`, `FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED`,
+`FEED_GO_V1_IMAGES_ANSWER_META_RATE_LIMITED` (the `withMeta=true` images-meta 429),
 `FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS` (a bodyless PUT, PATCH or DELETE as a GET), the images route's
 schema 400s per kind of issue (`FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER`, `_INPUT_USERNAME`,
 `_INPUT_PERIOD`, `_INPUT_TYPE`, `_INPUT_IDS`, `_TAGS`, `_DATE_CURSOR` for a cursor in the Date
@@ -266,12 +267,14 @@ cursor parseCursor certainly refuses, with the app's own 400 body, byte for byte
 them back (DESIGN.md §16.3). `FEED_GO_V1_MODELS_SERVE_FILTERS`,
 `_SERVE_AVAILABILITY` and `_SERVE_USER` (default off) compute the list's `hidePaid`, `onSale`,
 `checkpointType`, `fileFormats`, `modelVersionIds`, `rating`, `availability` and `user` filters as the app
-computes them instead of handing them back (DESIGN.md §16.3). `FEED_GO_V1_MODELS_SERVE_IDS_NUMBER` and
+computes them instead of handing them back (DESIGN.md §16.3). `FEED_GO_V1_MODELS_SERVE_TAGNAME` (default
+off) reads the list's `tagname` as the app does (a present `tagname` replaces `tag`) instead of handing it
+back. `FEED_GO_V1_MODELS_SERVE_IDS_NUMBER` and
 `FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING` (default off) read an `ids` part spelled as Number() spells an
 int4 integer, and a `%` not followed by two hex digits, as the app reads them, and
 `FEED_GO_V1_MODELS_SERVE_QUERY_UTF8` (default off; needs `_SERVE_QUERY_ENCODING`) escaped bytes that are
 not UTF-8, each maximal invalid subpart one U+FFFD as URLSearchParams reads it; on `[id]`,
-`FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED` (default off) answers the not-found 404 for a model whose lag flag is set too, as the app does; `FEED_GO_V1_MODELS_ID_ANSWER_ID` (default off) reads the path segment as its schema does and answers a
+`FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED` (default off) answers the not-found 404 for a model whose lag flag is set too, as the app does; `FEED_GO_V1_MODELS_ID_ANSWER_ROWS_DROPPED` (default off) answers it for a model the statement finds but whose row is then dropped (no model data, no Published version it may show), as the app's handler did; `FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT` (default off) answers a Training Data rules drift on a hand-back-off route with every Training Data file left out (outcome `training_data_omitted`) instead of the hand-back-off 503 (DESIGN.md §16.8); `FEED_GO_V1_MODELS_ID_ANSWER_ID` (default off) reads the path segment as its schema does and answers a
 refused one with the app's own 400 body (DESIGN.md §16.3). On `GET /api/v1/images`,
 `FEED_GO_V1_IMAGES_SERVE_BEARER` answers an Authorization key, and `FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN`
 (default off; needs `FEED_GO_V1_IMAGES_SERVE_BEARER` and `FEED_GO_BEARER_AUTH`) a `?token=` sent with
@@ -294,7 +297,12 @@ caches from the primary and decides it as any non-full key (DESIGN.md §13.8.1, 
 routes as Node does, with the signed-out body and the credentialed headers, instead of handing it back
 (`bearer-key-unknown`); a `?token=` sent with a session cookie is still handed back
 (`v1-unknown-key-cookie`, it may be the webhook token) (DESIGN.md §16.15;
-`feed_go_v1_unknown_key_total`). A list request
+`feed_go_v1_unknown_key_total`). `FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY` (default off; needs
+`FEED_GO_BEARER_AUTH` and `FEED_GO_SEARCH_SERVE_CREDENTIAL`, and acts only with
+`FEED_GO_BEARER_KEY_MISS_FILL`) does the same on `POST /api/search/*`: the signed-out search with the
+credentialed headers, or a blocked region's 451 with them with `FEED_GO_SEARCH_ANSWER_REGION_BLOCKED`,
+instead of `bearer-key-unknown`; a `?token=` stays `bearer-query-token` (DESIGN.md §16.15). A refused
+key's fallback log line carries `key_hash8`, the first 8 hex characters of its hash, never the key. A list request
 with a text `query` is answered from the search index the Node app reads (`SEARCH_HOST`,
 `SEARCH_API_KEY`, `MEILI_CALL_TIMEOUT_MS` capped at 2.5 s, the `MEILI_CIRCUIT_*` breaker settings)
 only with `FEED_GO_V1_MODELS_SERVE_QUERY` on (default off: `v1-models-query`; DESIGN.md §16.11); a
@@ -313,15 +321,10 @@ REST endpoint's shadow also needs
 `NEXT_PUBLIC_IMAGE_LOCATION` (the same edge URL prefix the Node app publishes); it builds
 `metadata.nextPage` as the production Node app does (`https://<host>`).
 
-The site search's serve-side parity replay (`POST /api/search/*`, under
-`FEED_GO_SERVE_PARITY_SAMPLE_RATE`) counts a replay whose only difference is a count over the same
-hits as `membership`. With `FEED_GO_SEARCH_PARITY_FACET_COUNTS=true` (default off) such a replay is
-`facet_counts` instead only when every index the request read moved between a read of its
-`updatedAt` just before the served backend call and one after Node's answer (the search backend's own
-host, read with `FEED_GO_SEARCH_METADATA_API_KEY` when set, else the search key; a key without the
-backend's `indexes.get` action counts `result="forbidden"`; `feed_go_search_parity_index_reads_total`, `feed_go_search_parity_churn_total`); a
-failed read, an index that did not move, a zero-hit query, a facet search, and a facet value or count
-on one side only stay `membership` (DESIGN.md §18.6).
+The site search's serve-side parity replay and shadow are deleted with its Node implementation
+(DESIGN.md §20.3): `site-search` is not in `ParityEndpoints`, `/internal/shadow/api/search` is not
+mounted, and `FEED_GO_SEARCH_PARITY_FACET_COUNTS` and `FEED_GO_SEARCH_METADATA_API_KEY` are read by
+nothing (a deployment that still sets them starts as before).
 
 The Node app counts every serve-side parity replay (it carries `X-Feed-Go-Parity-Replay`) in
 `civitai_app_api_route_requests_total` with `parity_replay="true"`, so a read of direct traffic to
@@ -369,7 +372,15 @@ fallbacks; DESIGN.md §15.2.21), and a signed-in request with no `browsingLevel`
 viewer's saved level only behind `FEED_GO_GETALL_SERVE_LEVEL_ABSENT` (default off: the
 `model-level-absent` fallback; DESIGN.md §15.2.22). The price range (`priceMin` / `priceMax`) is
 computed only behind `FEED_GO_GETALL_SERVE_PRICE` (default off: the `input-priceMin` /
-`input-priceMax` fallbacks; DESIGN.md §15.2.23). A `pending` page's showcase images are read with
+`input-priceMax` fallbacks; DESIGN.md §15.2.23), and the Download Available filter (`downloadable`)
+only behind `FEED_GO_GETALL_SERVE_INPUT_DOWNLOADABLE` (default off: the `input-downloadable`
+fallback; DESIGN.md §15.2.25). A creator's name query, a creator name only the primary has, and an
+API key with no ApiKey row are each answered only behind their own switch
+(`FEED_GO_GETALL_SERVE_INPUT_CREATOR_QUERY`, `FEED_GO_GETALL_SERVE_USERNAME_MISS`,
+`FEED_GO_GETALL_ANSWER_UNKNOWN_KEY`; default off: the `input-query`, `model-username-miss` and
+`bearer-key-unknown` fallbacks; DESIGN.md §15.2.26–§15.2.28), and a collection's name query only
+behind `FEED_GO_GETALL_SERVE_INPUT_COLLECTION_QUERY` (default off: the `input-query` fallback, detail
+`collection`; DESIGN.md §15.2.29). A `pending` page's showcase images are read with
 the app's review-hold rule only behind `FEED_GO_GETALL_SERVE_PENDING_HELD` (default off). With it off,
 `FEED_GO_GETALL_HANDBACK_PENDING_HELD` (default off) hands back a page that the rule changes
 (`model-getall-pending-held`; DESIGN.md §15.2.24). `image.getInfinite`'s

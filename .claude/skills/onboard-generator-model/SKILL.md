@@ -69,7 +69,7 @@ Show the user the case, the kind, the phases and where the run will stop, for de
 3. **Version and coverage.**
    1. `official-model-admin create-version --kind <kind>`, using the kind from Phase 0.
    2. **Hosted weights only:** get the files onto the version. If the weights are on Hugging Face, ask the user to queue the repo at `/moderator/huggingface-import`, then attach each transferred file with `official-model-admin attach-import` — see "From Hugging Face" in that skill's step 4; you choose the file type, so read the filenames rather than guessing. Otherwise give the user the upload link `create-version` prints and **stop until they say the upload is done**. Either way, then run `official-model-admin files --version <id>` until it reports READY. If it reports NOT READY, pass its reason on to the user.
-   3. `generation-coverage add`, labelled with the base model name.
+   3. `generation-coverage add`, labelled with the base model name. Required for the version you set as the ecosystem default unless it is `ExternalGeneration` (see "A generator default must not depend on its model's licence" in `add-generation-support`).
    4. **Partner disclosure.** If a partner, not Civitai, runs the model, ask the user to choose
       **Mark partner service** on the version's moderator menu, and **Mark partner trains** too if that
       partner may use prompts and results to improve its models. The generator shows the icons from those bits. A 3D

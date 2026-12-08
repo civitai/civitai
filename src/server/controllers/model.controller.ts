@@ -1,3 +1,7 @@
+import {
+  ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
+  assertNotImpersonating,
+} from '~/server/auth/refuse-while-impersonating';
 import type { SessionUser } from '~/types/session';
 import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { isSessionOrFullUserKey } from '~/server/services/oauth/enforce-token-scope';
@@ -189,6 +193,7 @@ import {
   closeAppealsOnDeletedModel,
 } from '~/server/services/report.service';
 import { trackModActivity } from '~/server/services/moderator.service';
+import { recordModelRepublish } from '~/server/services/model-mod-activity';
 import { latestModelAppealOfKind } from '~/server/services/lock-review.service';
 import { getHighestTierSubscription } from '~/server/services/subscriptions.service';
 import { getCategoryTags, getCreationBlockedTags } from '~/server/services/system-cache';
@@ -1030,6 +1035,7 @@ export const upsertModelHandler = async ({
       ...input,
       userId,
       isModerator: ctx.user.isModerator,
+      impersonatedBy: ctx.impersonatedBy,
       gallerySettings: {
         ...gallerySettings,
         level:
@@ -1122,6 +1128,15 @@ export const publishModelHandler = async ({
     // Held for review: not published, so no publish side effects below.
     if (updatedModel.status === ModelStatus.UnpublishedViolation) return updatedModel;
 
+    await recordModelRepublish({
+      modelId: input.id,
+      actorId: ctx.user.id,
+      isModerator,
+      republishing,
+      status: updatedModel.status,
+      priorMeta: modelMeta,
+    }).catch(handleLogError);
+
     await queueModelEarlyAccessReindex({ id: updatedModel.id }).catch((e) => {
       console.error('Unable to update model early access deadline');
       console.error(e);
@@ -1173,6 +1188,8 @@ export const unpublishModelHandler = async ({
   input: UnpublishModelSchema;
   ctx: ProtectedContext;
 }) => {
+  // The refund debits the creator's own account, so an impersonated session may not consent to it.
+  if (input.refundEarlyAccess) assertNotImpersonating(ctx, ACTION_UNAVAILABLE_WHILE_IMPERSONATING);
   try {
     const { id } = input;
     const model = await dbRead.model.findUnique({
@@ -2922,6 +2939,8 @@ export const privateModelFromTrainingHandler = async ({
     const model = await privateModelFromTraining({
       ...input,
       user: ctx.user,
+      impersonatedBy: ctx.impersonatedBy,
+      tracker: ctx.track,
     });
     if (!model) throw throwNotFoundError(`No model with id ${input.id}`);
 

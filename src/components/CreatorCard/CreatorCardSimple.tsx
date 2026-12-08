@@ -31,7 +31,6 @@ import { CosmeticType } from '~/shared/utils/prisma/enums';
 import { BadgeDisplay, Username } from '../User/Username';
 import type { UserPublicSettingsSchema } from '~/server/schema/user.schema';
 import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
-import { useBrowsingSettings } from '~/providers/BrowserSettingsProvider';
 import { ElementInView, useElementInView } from '~/components/IntersectionObserver/ElementInView';
 import { Metrics } from '~/components/Metrics';
 import classes from './CreatorCard.module.css';
@@ -58,7 +57,6 @@ const CreatorCardSimpleContent = ({
 }: CreatorCardSimpleProps) => {
   const theme = useMantineTheme();
   const colorScheme = useComputedColorScheme('dark');
-  const autoplayGifs = useBrowsingSettings((x) => x.autoplayGifs);
   const { data } = trpc.user.getCreator.useQuery(
     { id: user.id },
     { enabled: user.id !== constants.system.user.id }
@@ -148,8 +146,8 @@ const CreatorCardSimpleContent = ({
             src={backgroundImage.data.url}
             type={backgroundImage.data.type ?? 'image'}
             width={450}
-            // Animated image backgrounds always play; video follows the setting (it lags weak GPUs).
-            anim={isVideo ? autoplayGifs : true}
+            // Purchased backgrounds always animate, video included: a page shows few cards at once.
+            anim
             wrapperProps={{
               style: {
                 position: 'absolute',
@@ -204,23 +202,26 @@ const CreatorCardSimpleContent = ({
                 <Box
                   style={{ minWidth: 0, flex: `1 1 ${NAME_SIDE_MIN_WIDTH}px`, overflow: 'hidden' }}
                 >
-                  <UserProfileLink user={creator} linkToProfile>
-                    <Group wrap="nowrap">
-                      <Box className={classes.avatar}>
-                        <UserAvatarBase
-                          size="lg"
-                          avatarProps={{
-                            size: 60,
-                            style: {
-                              minHeight: '100%',
-                              objectFit: 'cover',
-                            },
-                          }}
-                          user={creatorWithCosmetics}
-                          withShowcaseHat
-                        />
-                      </Box>
-                      <Stack gap={0} ml={70} style={{ minWidth: 0 }}>
+                  {/* Avatar and name link separately: a mod's avatar click opens the profile picture. */}
+                  <Group wrap="nowrap">
+                    <Box className={classes.avatar}>
+                      <UserAvatarBase
+                        size="lg"
+                        avatarProps={{
+                          size: 60,
+                          style: {
+                            minHeight: '100%',
+                            objectFit: 'cover',
+                          },
+                        }}
+                        user={creatorWithCosmetics}
+                        withShowcaseHat
+                        linkToProfile
+                        modPictureLink
+                      />
+                    </Box>
+                    <Stack gap={0} ml={70} style={{ minWidth: 0 }}>
+                      <UserProfileLink user={creator} linkToProfile>
                         <Username
                           username={creator?.username}
                           deletedAt={creator?.deletedAt}
@@ -228,20 +229,20 @@ const CreatorCardSimpleContent = ({
                           size="md"
                           badgeSize={0}
                         />
-                        {!!subText ? (
-                          <>{subText}</>
-                        ) : (
-                          <>
-                            {creator.createdAt && (
-                              <Text size="xs" lh={1} lineClamp={1} className="text-white/75">
-                                Joined {formatDate(creator.createdAt)}
-                              </Text>
-                            )}
-                          </>
-                        )}
-                      </Stack>
-                    </Group>
-                  </UserProfileLink>
+                      </UserProfileLink>
+                      {!!subText ? (
+                        <>{subText}</>
+                      ) : (
+                        <>
+                          {creator.createdAt && (
+                            <Text size="xs" lh={1} lineClamp={1} className="text-white/75">
+                              Joined {formatDate(creator.createdAt)}
+                            </Text>
+                          )}
+                        </>
+                      )}
+                    </Stack>
+                  </Group>
                 </Box>
                 {actions ? (
                   <Box style={{ flexShrink: 0, marginLeft: 'auto' }}>{actions(creator)}</Box>

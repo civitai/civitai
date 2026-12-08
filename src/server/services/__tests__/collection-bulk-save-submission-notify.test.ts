@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { UpsertedCollectionItem } from '~/server/services/collection.service';
 import type * as ImageVisibility from '~/server/services/image-visibility.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 const mockDbRead = dbMock.dbRead;
@@ -110,6 +111,12 @@ function mixedSave(contestIds: number[], itemKey: 'imageId' | 'postId' = 'imageI
   mockDbRead.collection.findMany.mockResolvedValue(targets);
   mockDbRead.user.findUnique.mockResolvedValue({ id: SUBMITTER_ID, meta: {} });
   mockDbRead.$queryRaw.mockResolvedValue(targets);
+  const writtenRows: UpsertedCollectionItem[] = targets.map(({ id }) => ({
+    collectionId: id,
+    id: 1000 + id,
+    outcome: 'inserted',
+  }));
+  mockDbWrite.$queryRaw.mockResolvedValue(writtenRows);
   mockDbWrite.challenge.findFirst.mockImplementation(
     async ({ where }: { where: { collectionId: number; source?: string } }) =>
       where.source === 'User'
@@ -127,6 +134,7 @@ function mixedSave(contestIds: number[], itemKey: 'imageId' | 'postId' = 'imageI
       [itemKey]: 42,
       userId: SUBMITTER_ID,
       ownerView: true,
+      impersonatedBy: null,
       canAccessUserChallenges: true,
       collections: targets.map((c) => ({ collectionId: c.id })),
       removeFromCollectionIds: [],
@@ -217,7 +225,7 @@ describe('bulkSaveItems — submission notification', () => {
       submitBuzzBatch.mock.calls.flatMap(([batch]) => batch.map((tx) => tx.externalTransactionId))
     ).toEqual(['challenge-entry-house-120-42', 'challenge-entry-house-130-42']);
     expect(mockDbWrite.collectionItem.deleteMany).toHaveBeenCalledWith({
-      where: { collectionId: 20, addedById: SUBMITTER_ID, imageId: { in: [42] } },
+      where: { id: { in: [1020] } },
     });
   });
 
@@ -231,6 +239,7 @@ describe('bulkSaveItems — submission notification', () => {
           imageIds: [42],
           userId: SUBMITTER_ID,
           ownerView: true,
+          impersonatedBy: null,
         },
         permissions: reviewPermissions(),
       })
@@ -252,6 +261,7 @@ describe('bulkSaveItems — submission notification', () => {
         imageIds: [42, 42, 43],
         userId: SUBMITTER_ID,
         ownerView: true,
+        impersonatedBy: null,
       },
       permissions: reviewPermissions(),
     });

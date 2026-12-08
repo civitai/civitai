@@ -1,7 +1,6 @@
 import { Container } from '@mantine/core';
 import { openDialog } from '~/components/Dialog/openDialog';
 import { HeroVideoButton } from '~/components/Events/ScoredEvent/HeroVideoButton';
-import { ShowEventHomeBlock } from '~/components/HomeBlocks/ShowEventHomeBlock';
 import { Meta } from '~/components/Meta/Meta';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { trpc } from '~/utils/trpc';
@@ -24,8 +23,8 @@ import {
   useTreeFarmMine,
   useTreeFarmMyMilestones,
 } from './tree-farm.data';
-import { useTreeFarmLive } from './tree-farm-live';
-import { TREE_FARM_EVENT, TREE_FARM_HERO_VIDEO } from './tree-farm.types';
+import { useTreeFarmLive, useTreeFarmLiveSurface } from './tree-farm-live';
+import { TREE_FARM_HERO_VIDEO } from './tree-farm.types';
 
 export function TreeFarmEventPage() {
   const currentUser = useCurrentUser();
@@ -44,7 +43,6 @@ export function TreeFarmEventPage() {
       <Meta title="Holiday Tree Farm | Civitai" canonical="/events/treefarm2026" />
       <Container size="lg" className="@container">
         <div className="flex flex-col gap-10 pb-10">
-          <ShowEventHomeBlock event={TREE_FARM_EVENT} title="the Tree Farm" />
           <header
             className={clsx(styles.surface, 'relative flex flex-col rounded-3xl @md:min-h-[360px]')}
           >
@@ -98,24 +96,26 @@ export function TreeFarmEventPage() {
               <TreeFarmGoalCard goal={goal} />
             </div>
           </header>
-          <TreeFarmOrnamentsSection signedIn={signedIn} />
           {ownsOrnament && (
             <div className="flex flex-col gap-4">
               <TreeFarmHangHint />
               <TreeFarmLineSection trees={line.trees} ornamentScale={line.ornamentScale} />
             </div>
           )}
-          <TreeFarmGoalSection
-            goal={goal}
-            mine={signedIn ? mine : []}
-            signedIn={signedIn}
-            onClaimed={() =>
-              Promise.all([
-                utils.user.getById.invalidate(),
-                utils.treeFarm.getMyMilestones.invalidate(),
-              ])
-            }
-          />
+          <TreeFarmOrnamentsSection signedIn={signedIn} />
+          <GoalSurface>
+            <TreeFarmGoalSection
+              goal={goal}
+              mine={signedIn ? mine : []}
+              signedIn={signedIn}
+              onClaimed={() =>
+                Promise.all([
+                  utils.user.getById.invalidate(),
+                  utils.treeFarm.getMyMilestones.invalidate(),
+                ])
+              }
+            />
+          </GoalSurface>
           <TreeFarmLeaderboardPreview signedIn={signedIn} />
           <TreeFarmShopSection />
           <TreeFarmShippedSection />
@@ -123,4 +123,8 @@ export function TreeFarmEventPage() {
       </Container>
     </>
   );
+}
+
+function GoalSurface({ children }: { children: React.ReactNode }) {
+  return <div ref={useTreeFarmLiveSurface()}>{children}</div>;
 }

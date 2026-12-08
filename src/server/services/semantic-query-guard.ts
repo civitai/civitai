@@ -63,10 +63,7 @@ export type QueryRefusal =
   | 'error'
   | false;
 
-/**
- * The search viewer with its moderator view taken from the credential (`actsAsModerator`) and the
- * account's role together: every clamp, verdict and refusal mark downstream reads this.
- */
+/** The viewer whose `isModerator` is true only when the account is a moderator AND the credential acts as one. */
 export function searchViewer(user: SessionUser | undefined, asModerator: boolean) {
   return user && { ...user, isModerator: asModerator && !!user.isModerator };
 }

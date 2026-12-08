@@ -43,9 +43,11 @@ export const sessionCookiesOf = (
   host: string | undefined
 ): string => pickSessionCookies(siteCookieHeader(cookieHeader ?? '', host)) ?? '';
 
-export type StudioForwardResult = { status: number; body: unknown };
+/** `upstreamStatus` is set only when this app wrote the answer itself: the status the Studio sent,
+ *  or null when it never answered. */
+export type StudioForwardResult = { status: number; body: unknown; upstreamStatus?: number | null };
 
-const UNCONFIRMED: StudioForwardResult = {
+const UNCONFIRMED = {
   status: 502,
   body: {
     message:
@@ -53,7 +55,7 @@ const UNCONFIRMED: StudioForwardResult = {
   },
 };
 
-const NOT_STARTED: StudioForwardResult = {
+const NOT_STARTED = {
   status: 403,
   body: { message: "Training didn't start. Reload the page and try again." },
 };
@@ -104,13 +106,14 @@ export async function forwardToStudio({
       timeoutMs: FORWARD_TIMEOUT_MS,
     });
   } catch {
-    return UNCONFIRMED;
+    return { ...UNCONFIRMED, upstreamStatus: null };
   }
   if ((res.status >= 300 && res.status < 400) || res.status === 401)
     return { status: 401, body: { message: 'Sign in again to continue.' } };
   const json = await readJson(res);
   // No readable JSON. The Studio answers 403 only before anything is submitted (its closed-beta
   // page, a withheld run); any other status, a 2xx included, may follow a submit that landed.
-  if (json === null) return res.status === 403 ? NOT_STARTED : UNCONFIRMED;
+  if (json === null)
+    return { ...(res.status === 403 ? NOT_STARTED : UNCONFIRMED), upstreamStatus: res.status };
   return { status: res.status, body: json };
 }

@@ -299,6 +299,8 @@ export const downloadFileSelect = {
   sizeKB: true,
   pickleScanResult: true,
   virusScanResult: true,
+  dataPurged: true,
+  deletedAt: true,
   hashes: { select: { hash: true }, where: { type: 'SHA256' as const } },
 };
 
@@ -318,6 +320,8 @@ export async function readDownloadFilesViaKysely(
     sizeKB: row.sizeKB,
     pickleScanResult: row.pickleScanResult,
     virusScanResult: row.virusScanResult,
+    dataPurged: row.dataPurged,
+    deletedAt: row.deletedAt,
     hashes: row.hashes.map((hash) => ({ hash: hash.hash })),
   }));
 }

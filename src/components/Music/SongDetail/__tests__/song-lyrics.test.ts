@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { currentLyricIndex, isSyncedLyrics, toLyricRows } from '../song-lyrics';
+import { currentLyricIndex, hasSungLines, isSyncedLyrics, toLyricRows } from '../song-lyrics';
 
 const lines = [
   { t: 0, text: '[Verse 1]' },
@@ -47,5 +47,47 @@ describe('currentLyricIndex', () => {
   it('is -1 before the first sung line, and never a section label or an untimed line', () => {
     expect(currentLyricIndex(lines, 500)).toBe(-1);
     expect(currentLyricIndex([{ t: null, text: 'plain' }], 5000)).toBe(-1);
+  });
+});
+
+describe('colon section labels', () => {
+  const labelled = [
+    { t: 0, text: 'Verse:' },
+    { t: 1000, text: 'Coins in the slot' },
+    { t: 4000, text: 'Bridge:' },
+    { t: 5000, text: 'Pre-Chorus 2:' },
+    { t: 6000, text: 'And I said:' },
+  ];
+
+  it('turns "Verse:" / "Bridge:" style labels into section labels, but not a sung line ending in a colon', () => {
+    expect(toLyricRows(labelled)).toEqual([
+      { kind: 'section', label: 'Verse' },
+      { kind: 'line', index: 1, t: 1000, text: 'Coins in the slot' },
+      { kind: 'section', label: 'Bridge' },
+      { kind: 'section', label: 'Pre-Chorus 2' },
+      { kind: 'line', index: 4, t: 6000, text: 'And I said:' },
+    ]);
+  });
+
+  it('never highlights a colon label as the current sung line', () => {
+    expect(currentLyricIndex(labelled, 4500)).toBe(1);
+    expect(currentLyricIndex(labelled, 5500)).toBe(1);
+    expect(currentLyricIndex(labelled, 6000)).toBe(4);
+  });
+});
+
+describe('hasSungLines', () => {
+  it('is false when every line is a bracketed direction, as an instrumental is generated', () => {
+    expect(
+      hasSungLines([
+        { t: null, text: '[Instrumental Intro]' },
+        { t: null, text: '[Acoustic guitar, bass, and percussion enter]' },
+        { t: null, text: 'Chorus:' },
+      ])
+    ).toBe(false);
+  });
+
+  it('is true when any line is sung', () => {
+    expect(hasSungLines(lines)).toBe(true);
   });
 });

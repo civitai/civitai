@@ -51,12 +51,15 @@ export function EventHatTile({
   color = 'var(--mantine-color-blue-5)',
   tier = 0,
   owned = false,
+  frame,
 }: {
   item: CosmeticShopItemGetById;
   color?: string;
   /** The item's price tier on the shelf, 0 for the cheapest. */
   tier?: number;
   owned?: boolean;
+  /** Replaces the tier's dress (`tierStyle`) with the caller's own TIERED variables. */
+  frame?: CSSProperties;
 }) {
   const { url, fit } = (item.cosmetic?.data ?? {}) as { url?: unknown; fit?: EventDecorationFit };
   const purchases = (item.meta as CosmeticShopItemMeta | null)?.purchases ?? 0;
@@ -87,7 +90,7 @@ export function EventHatTile({
         'motion-reduce:transition-none motion-reduce:hover:translate-y-0',
         tier > 0 && TIERED
       )}
-      style={tierStyle(tier, color)}
+      style={frame ?? tierStyle(tier, color)}
     >
       {owned && <CornerCheck color="green" testId="tile-owned" />}
       {typeof url === 'string' && <HatArt url={url} color={color} width={192} fit={fit} />}

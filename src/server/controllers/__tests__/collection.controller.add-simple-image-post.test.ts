@@ -140,6 +140,8 @@ describe('addSimpleImagePostHandler', () => {
     const flagged = {
       user: { id: USER_ID, isModerator: false },
       features: { userChallenges: true },
+      // The entry fee is refused for an impersonated session, so the session's impersonator rides along.
+      impersonatedBy: 3,
     };
 
     await addSimpleImagePostHandler({ input, ctx: flagged as never });
@@ -151,7 +153,12 @@ describe('addSimpleImagePostHandler', () => {
       canAccessUserChallenges: true,
       deferEntryFeeCharge: true,
       metadata: {},
+      impersonatedBy: 3,
     });
+    expect(mocks.validateContestCollectionEntry).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ imageIds: expect.any(Array), impersonatedBy: 3 })
+    );
   });
 
   it('skips both contest validations for a non-contest collection', async () => {

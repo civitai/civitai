@@ -60,6 +60,25 @@ func TestParseInput(t *testing.T) {
 	if _, err := ParseInput(with("targetId", json.Number("2147483647"))); err != nil {
 		t.Errorf("the largest int4 id: %v", err)
 	}
+	// `authed` is the key the site's tRPC client adds to a signed-in browser's input
+	// (authedCacheBypassLink): the schema strips it whatever its value, so it is ignored.
+	for _, v := range []any{true, false} {
+		if in, err := ParseInput(with("authed", v)); err != nil || in != (Input{Surface: "galleryPromotion", TargetType: "model", TargetID: 7}) {
+			t.Errorf("authed %v: %+v, %v; want the input, the key ignored", v, in, err)
+		}
+	}
+	for name, raw := range map[string]map[string]any{
+		"another key beside authed":     {"surface": "sticker", "targetType": "image", "targetId": float64(7), "authed": true, "x": 1},
+		"an infinite query's direction": {"surface": "sticker", "targetType": "image", "targetId": float64(7), "direction": "forward"},
+		"authed spelled otherwise":      {"surface": "sticker", "targetType": "image", "targetId": float64(7), "Authed": true},
+	} {
+		if _, err := ParseInput(raw); fallback.Reason(err) != "input-unknown-key" {
+			t.Errorf("%s: %v, want input-unknown-key", name, err)
+		}
+	}
+	if _, err := ParseInput(map[string]any{"authed": true}); fallback.Reason(err) != "input-invalid" {
+		t.Errorf("authed alone: %v, want input-invalid", err)
+	}
 }
 
 // scenario is one target's rows on the two pools, matched by statement.

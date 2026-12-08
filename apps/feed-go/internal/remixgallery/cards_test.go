@@ -47,6 +47,14 @@ func TestParseCardsInput(t *testing.T) {
 		{`{"imageIds":[9007199254740991]}`, "", []int{9007199254740991}, nil},
 		{`{"imageIds":` + hundred + `}`, "", nil, nil},
 		{`{"imageIds":[1],"limit":2}`, "input-unknown-key", nil, nil},
+		// `authed` is the key the site's tRPC client adds to a signed-in browser's input
+		// (authedCacheBypassLink): the schema strips it whatever its value, so it is ignored.
+		{`{"imageIds":[4],"authed":true}`, "", []int{4}, nil},
+		{`{"imageIds":[5],"browsingLevel":3,"authed":false}`, "", []int{5}, intp(3)},
+		{`{"authed":true}`, "input-invalid", nil, nil},
+		{`{"imageIds":[1],"authed":true,"limit":2}`, "input-unknown-key", nil, nil},
+		{`{"imageIds":[1],"direction":"forward"}`, "input-unknown-key", nil, nil},
+		{`{"imageIds":[1],"Authed":true}`, "input-unknown-key", nil, nil},
 		{`{}`, "input-invalid", nil, nil},
 		{`{"imageIds":[]}`, "input-invalid", nil, nil},
 		{`{"imageIds":[` + strings.Repeat("1,", 100) + `1]}`, "input-invalid", nil, nil},

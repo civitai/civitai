@@ -1,7 +1,7 @@
 import { useComputedColorScheme } from '@mantine/core';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { openLoginHere } from '~/components/Login/requireLogin';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -27,11 +27,13 @@ export function FeaturePageHost({
   src,
   origin,
   feature,
+  title,
   viewerAuthor,
 }: {
   src: string;
   origin: string;
   feature: string;
+  title: string;
   viewerAuthor: string | null;
 }) {
   const router = useRouter();
@@ -99,19 +101,23 @@ export function FeaturePageHost({
     ]
   );
 
-  return <FeaturePageFrame src={src} origin={origin} deps={deps} />;
+  return <FeaturePageFrame src={src} origin={origin} title={title} deps={deps} />;
 }
 
 export function FeaturePageFrame({
   src,
   origin,
+  title = 'Feature',
   deps,
 }: {
   src: string;
   origin: string;
+  title?: string;
   deps: FrameDeps;
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  // Null until the frame posts fp-height; an older frame keeps the viewport-height sizing.
+  const [height, setHeight] = useState<number | null>(null);
   const sendInitRef = useRef<(() => void) | undefined>(undefined);
 
   useEffect(() => {
@@ -119,6 +125,7 @@ export function FeaturePageFrame({
       ...deps,
       embedOrigin: origin,
       frameWindow: () => iframeRef.current?.contentWindow,
+      onHeight: setHeight,
     });
     window.addEventListener('message', host.onMessage);
     sendInitRef.current = host.sendInit;
@@ -131,11 +138,16 @@ export function FeaturePageFrame({
       ref={iframeRef}
       onLoad={() => sendInitRef.current?.()}
       src={src}
-      title="Feature"
+      title={title}
       sandbox={FEATURE_PAGE_SANDBOX}
       referrerPolicy="no-referrer"
-      className="block w-full border-0"
-      style={{ height: 'calc(100dvh - var(--header-height, 60px))', minHeight: 640 }}
+      // -mt-3 cancels the sub nav's mb-3 so the banner meets it.
+      className="-mt-3 block w-full border-0"
+      style={
+        height !== null
+          ? { height }
+          : { height: 'calc(100dvh - var(--header-height, 60px))', minHeight: 640 }
+      }
     />
   );
 }

@@ -372,6 +372,7 @@ export const saveItemHandler = async ({
         isModerator: user.isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        impersonatedBy: ctx.impersonatedBy,
         canUseMusic: ctx.features?.music,
         folderAccess: folderAccessFrom(ctx),
         ownerView: credentialViews(ctx).asOwner,
@@ -464,6 +465,7 @@ export const bulkSaveItemsHandler = async ({
         isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        impersonatedBy: ctx.impersonatedBy,
         canUseMusic: ctx.features?.music,
         folderAccess: folderAccessFrom(ctx),
         ownerView: credentialViews(ctx).asOwner,
@@ -768,6 +770,7 @@ export const addSimpleImagePostHandler = async ({
         userId,
         isModerator,
         canAccessUserChallenges: ctx.features.userChallenges,
+        impersonatedBy: ctx.impersonatedBy,
         deferEntryFeeCharge: true,
       });
     }
@@ -822,6 +825,7 @@ export const addSimpleImagePostHandler = async ({
           userId,
           isModerator,
           canAccessUserChallenges: ctx.features.userChallenges,
+          impersonatedBy: ctx.impersonatedBy,
           imageIds,
           deferEntryFeeCharge: true,
         });
@@ -840,6 +844,7 @@ export const addSimpleImagePostHandler = async ({
         isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        impersonatedBy: ctx.impersonatedBy,
         canUseMusic: ctx.features?.music,
         ownerView: credentialViews(ctx).asOwner,
       },

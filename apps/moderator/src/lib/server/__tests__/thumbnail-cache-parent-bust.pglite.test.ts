@@ -10,6 +10,7 @@ import { Kysely } from 'kysely';
 import { REDIS_KEYS } from '@civitai/redis';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * The main app caches a video's custom thumbnail under the VIDEO's id, so every moderator write that
@@ -56,7 +57,10 @@ vi.mock('../image-moderation-effects', () => ({
   bustPostGalleryCaches: vi.fn(async () => undefined),
   queueComicsForImages: vi.fn(async () => undefined),
 }));
-vi.mock('../tags-on-image.service', () => ({ upsertTagsOnImageNew: vi.fn() }));
+vi.mock('../tags-on-image.service', () => ({
+  upsertTagsOnImageNew: vi.fn(),
+  disableMinorTagsAfterRuling: vi.fn(async () => undefined),
+}));
 vi.mock('../mod-activity', () => ({
   insertModActivity: vi.fn(async () => 1),
   recordModActivity: vi.fn(async () => undefined),
@@ -70,7 +74,8 @@ const { deleteImages: deleteModeratorImages } = await import('../image-deletion'
 const deleteImages = (ids: number[]) => deleteModeratorImages(ids, MODERATOR);
 const { bustPostGalleryCaches } = await import('../image-moderation-effects');
 
-const SCHEMA = `
+const SCHEMA =
+  `
 CREATE TABLE "User" ("id" INTEGER PRIMARY KEY, "deletedAt" TIMESTAMP(3), "profilePictureId" INTEGER, "image" TEXT);
 CREATE DOMAIN "ImageIngestionStatus" AS TEXT;
 CREATE TABLE IF NOT EXISTS "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
@@ -116,7 +121,7 @@ CREATE TABLE "Model3D" (
 );
 CREATE TABLE "Model3DMetric" ("model3dId" INTEGER, "nsfwLevel" INTEGER NOT NULL DEFAULT 0);
 CREATE FUNCTION update_nsfw_levels_new(ids INTEGER[]) RETURNS VOID LANGUAGE SQL AS $$ SELECT $$;
-`;
+` + csamReportListingSql();
 
 const VIDEO_ID = 500;
 const THUMBNAIL_ID = 501;

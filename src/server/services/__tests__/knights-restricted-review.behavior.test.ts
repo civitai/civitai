@@ -8,6 +8,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { matureRestrictedBaseModels } from '~/shared/constants/basemodel.constants';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * Restricted review (docs/features/knights-sources.md): the selector, the arrival hooks, the backlog and
@@ -151,6 +152,7 @@ beforeAll(async () => {
        "createdAt" timestamp NOT NULL DEFAULT now(), details jsonb
      );`
   );
+  await applyCsamReportListing((sql) => h.pg.exec(sql));
   await h.pg.exec(
     readFileSync(
       path.resolve(

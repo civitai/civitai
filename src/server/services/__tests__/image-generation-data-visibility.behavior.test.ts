@@ -38,6 +38,12 @@ import {
   imageVisibilityConditions,
 } from '~/server/services/image-visibility.service';
 import type { MediaViewer } from '~/server/utils/image-media-visibility';
+import {
+  assertImageMediaVisible,
+  imageMediaVisibleColumn,
+  imageMediaVisibleFields,
+  mediaVisibleImageIds,
+} from '~/server/utils/image-media-visibility';
 import { amIBlockedByUser } from '~/server/services/user.service';
 import { getImageGenerationFields } from '@civitai/db-queries/image';
 import { kyselyRead } from '~/server/db/kyselyDb';
@@ -490,6 +496,103 @@ describe('getImageGenerationData visibility', () => {
     expect(await sees(MOD)).toBe(true);
     expect(await sees(ANON)).toBe(true);
     expect(amIBlockedByUser).not.toHaveBeenCalled();
+  });
+});
+
+// What a sticker or a remix gallery submission may be put on: the same rows image.get would open.
+describe('assertImageMediaVisible', () => {
+  const opens = (viewer: Viewer) =>
+    assertImageMediaVisible(ctxFor(viewer), 1).then(
+      () => true,
+      (e: { code?: string }) => {
+        if (e.code === 'NOT_FOUND') return false;
+        throw e;
+      }
+    );
+
+  it('admits an image in a published public post', async () => {
+    await seed({});
+    expect(await opens(OTHER)).toBe(true);
+  });
+
+  it.each([
+    ['in an unpublished post', { post: { '"publishedAt"': 'NULL' } }],
+    ['in a Private post', { post: { availability: `'Private'` } }],
+  ] as const)('refuses an image %s to anyone but its owner', async (_, state) => {
+    await seed(state);
+    expect(await opens(OTHER)).toBe(false);
+    expect(await opens(SELF)).toBe(true);
+  });
+});
+
+/** The batch form (`getRemixSourcesForImage`'s source hosts) answers as the single-image check does. */
+describe('mediaVisibleImageIds', () => {
+  const batchAdmits = async (viewer: Viewer, opts?: Parameters<typeof ctxFor>[1]) => {
+    const ctx = ctxFor(viewer, opts);
+    const sql = Prisma.sql`
+      SELECT i.id, ${imageMediaVisibleFields}, ${imageMediaVisibleColumn(ctx)} AS visible
+      FROM "Image" i LEFT JOIN "Post" p ON p.id = i."postId"
+      WHERE i.id = 1`;
+    const { rows } = await db.query<Parameters<typeof mediaVisibleImageIds>[1][number]>(
+      sql.text,
+      sql.values
+    );
+    return (await mediaVisibleImageIds(ctx, rows)).has(1);
+  };
+  const opens = (viewer: Viewer, opts?: Parameters<typeof ctxFor>[1]) =>
+    assertImageMediaVisible(ctxFor(viewer, opts), 1).then(
+      () => true,
+      () => false
+    );
+  const VIEWERS = [
+    ['OTHER', OTHER],
+    ['SELF', SELF],
+    ['MOD', MOD],
+  ] as const;
+
+  it.each([
+    ['in a published public post', {}, {}, { OTHER: true, SELF: true, MOD: true }],
+    [
+      'in an unpublished post',
+      { post: { '"publishedAt"': 'NULL' } },
+      {},
+      { OTHER: false, SELF: true, MOD: true },
+    ],
+    [
+      'in a Private post',
+      { post: { availability: `'Private'` } },
+      {},
+      { OTHER: false, SELF: true, MOD: true },
+    ],
+    // Signed-in viewers here hold no `music` flag.
+    ['that is a song', { image: { type: `'audio'` } }, {}, { OTHER: false, SELF: true, MOD: true }],
+    [
+      'rated above the domain',
+      { image: { '"nsfwLevel"': '4' } },
+      { canViewNsfw: false },
+      { OTHER: false, SELF: true, MOD: true },
+    ],
+  ] as const)('an image %s', async (_, state, opts, expected) => {
+    await seed(state);
+    for (const [name, viewer] of VIEWERS) {
+      expect(await batchAdmits(viewer, opts), name).toBe(expected[name]);
+      expect(await opens(viewer, opts), `${name}: the single-image check`).toBe(expected[name]);
+    }
+  });
+
+  it('refuses an image to a viewer its owner blocked, but not to a moderator', async () => {
+    await seed({});
+    vi.mocked(amIBlockedByUser).mockImplementation(
+      async ({ userId, targetUserId }) => userId === VIEWER && targetUserId === OWNER
+    );
+    for (const [name, viewer, expected] of [
+      ['OTHER', OTHER, false],
+      ['UNBLOCKED', { userId: VIEWER + 1 }, true],
+      ['MOD', MOD, true],
+    ] as const) {
+      expect(await batchAdmits(viewer), name).toBe(expected);
+      expect(await opens(viewer), `${name}: the single-image check`).toBe(expected);
+    }
   });
 });
 

@@ -1,3 +1,7 @@
+import {
+  ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
+  assertNotImpersonating,
+} from '~/server/auth/refuse-while-impersonating';
 import { ownerViewerId } from '~/server/auth/full-user-credential';
 import {
   assertMayLoosenImages,
@@ -125,7 +129,7 @@ import {
 } from '~/server/services/image-url-ownership';
 import { startUploadBytesCheck } from '~/server/services/upload-bytes-check';
 import type { PostsInfiniteModel } from '~/server/services/post.service';
-import { getPostsInfinite } from '~/server/services/post.service';
+import { getPostsInfinite, scanSongTitlesOfPosts } from '~/server/services/post.service';
 import { enqueueJobs } from '~/server/services/job-queue.service';
 import {
   collectionBecameVisible,
@@ -134,6 +138,7 @@ import {
 import { scanEntityInBackground } from '~/server/services/text-scan/submit';
 import { amIBlockedByUser } from '~/server/services/user.service';
 import {
+  handleLogError,
   throwAuthorizationError,
   throwBadRequestError,
   throwConflictError,
@@ -156,6 +161,7 @@ import { MediaType } from '~/shared/utils/prisma/enums';
 import {
   ArticleStatus,
   ChallengeSource,
+  ChallengeStatus,
   CollectionContributorPermission,
   Availability,
   CollectionInviteStatus,
@@ -1178,7 +1184,9 @@ async function notifyCollectionSubmissionReceived({
 /**
  * Adds or re-tags collection entries. With `withheld`, an ACCEPTED image entry is inserted only if
  * the image is not withheld from that moderator, read in the write itself; an entry already there
- * for such an image is only re-tagged. Returns the collections whose entry that check left out.
+ * for such an image is only re-tagged. Returns the collections whose entry that check left out
+ * (`withheld`), the entries this statement inserted (`inserted`, with the row id), and those that
+ * were already there (`present`). A collection in none of them has no entry: the write dropped it.
  */
 export function upsertCollectionItemsQuery(
   {
@@ -1219,7 +1227,7 @@ export function upsertCollectionItemsQuery(
     Prisma.sql`v."tagId"`
   )})`;
 
-  return db.$queryRaw<{ collectionId: number }[]>`
+  return db.$queryRaw<UpsertedCollectionItem[]>`
     WITH v AS MATERIALIZED (
       SELECT r.*, ${
         withheld
@@ -1244,6 +1252,8 @@ export function upsertCollectionItemsQuery(
         WHERE ${key} IS NOT NULL
         DO UPDATE SET "tagId" = EXCLUDED."tagId"
         WHERE ${mayRetag('"CollectionItem"', 'EXCLUDED')}
+      -- xmax is 0 only on a row this INSERT created, not on one its ON CONFLICT updated.
+      RETURNING "id", "collectionId", ("xmax" = 0) AS "inserted"
     ), retagged AS (
       -- An UPDATE, never an INSERT: an entry gone since the snapshot is not written back.
       UPDATE "CollectionItem" ci SET "tagId" = v."tagId"
@@ -1253,13 +1263,30 @@ export function upsertCollectionItemsQuery(
         AND ${writableTag}
         AND ${mayRetag('ci', 'v')}
     )
-    SELECT v."collectionId" FROM v
+    SELECT v."collectionId", NULL::int AS "id", 'withheld' AS "outcome" FROM v
     WHERE NOT v."allowed" AND NOT EXISTS (
       SELECT 1 FROM "CollectionItem" ci
       WHERE ci."collectionId" = v."collectionId" AND ci.${key} = v.${key}
+    )
+    UNION ALL
+    SELECT w."collectionId", w."id", 'inserted' FROM written w WHERE w."inserted"
+    UNION ALL
+    -- An entry already there, or one a concurrent save inserted that ON CONFLICT updated; that
+    -- second half needs two connections to reach, so no unit test covers it. It matches written
+    -- rows on collectionId alone, which holds only while a save writes one item per collection.
+    SELECT v."collectionId", NULL::int, 'present' FROM v
+    WHERE EXISTS (
+      SELECT 1 FROM "CollectionItem" ci
+      WHERE ci."collectionId" = v."collectionId" AND ci.${key} = v.${key}
+    ) OR EXISTS (
+      SELECT 1 FROM written w WHERE w."collectionId" = v."collectionId" AND NOT w."inserted"
     );
   `;
 }
+
+export type UpsertedCollectionItem =
+  | { collectionId: number; id: null; outcome: 'withheld' | 'present' }
+  | { collectionId: number; id: number; outcome: 'inserted' };
 
 /**
  * Adds ACCEPTED image entries for a moderator, each only if the image is not withheld from them,
@@ -1305,6 +1332,7 @@ export const saveItemInCollections = async ({
     canUseMusic,
     folderAccess,
     ownerView,
+    impersonatedBy,
     ...input
   },
 }: {
@@ -1315,6 +1343,7 @@ export const saveItemInCollections = async ({
     canAccessUserChallenges?: boolean;
     canUseMusic?: boolean;
     folderAccess?: FolderWriteAccess;
+    impersonatedBy: number | null | undefined;
     /** `credentialViews(ctx).asOwner`, for the added image's visibility check. */
     ownerView: boolean;
   };
@@ -1459,16 +1488,6 @@ export const saveItemInCollections = async ({
   )
     await assertMayLoosenImages([input.imageId], { csamReview });
 
-  const deferContestFees =
-    itemKey === 'imageId' &&
-    !isModerator &&
-    writableCollections.some(
-      (c) =>
-        c.mode !== CollectionMode.Contest &&
-        (c.metadata as CollectionMetadataSchema | null)?.maxItemsPerUser &&
-        !unwrittenCollectionIds.has(c.id)
-    );
-
   // Check if any contest collections are involved and validate ONCE
   const contestCollections = writableCollections.filter(
     (c) => c.mode === CollectionMode.Contest && !unwrittenCollectionIds.has(c.id)
@@ -1482,8 +1501,9 @@ export const saveItemInCollections = async ({
         userId,
         isModerator,
         canAccessUserChallenges,
-        deferEntryFeeCharge: deferContestFees,
+        impersonatedBy,
         [`${itemKey}s`]: [input[itemKey]],
+        deferEntryFeeCharge: true,
       });
     }
   }
@@ -1603,10 +1623,9 @@ export const saveItemInCollections = async ({
     )
   ).filter(isDefined);
 
-  const withheld = isModerator && itemKey === 'imageId' ? { csamReview } : undefined;
   const transactions: ((
     tx: Prisma.TransactionClient
-  ) => Prisma.PrismaPromise<Prisma.BatchPayload | { collectionId: number }[]>)[] = [];
+  ) => Prisma.PrismaPromise<Prisma.BatchPayload | UpsertedCollectionItem[]>)[] = [];
   let removedCount = 0;
 
   if (data.length > 0) {
@@ -1618,7 +1637,7 @@ export const saveItemInCollections = async ({
           managedCollectionIds: data
             .filter((d) => permissionsMap.get(d.collectionId)?.manage)
             .map((d) => d.collectionId),
-          withheld,
+          withheld: isModerator && itemKey === 'imageId' ? { csamReview } : undefined,
         },
         tx
       )
@@ -1703,35 +1722,30 @@ export const saveItemInCollections = async ({
           }
         )
       : await dbWrite.$transaction(transactions.map((transaction) => transaction(dbWrite)));
-  const withheldCollectionIds =
-    withheld && data.length > 0
-      ? (upserted as { collectionId: number }[]).map((r) => r.collectionId)
-      : [];
-  let written = data.filter((item) => !withheldCollectionIds.includes(item.collectionId));
-  let deferredFeeError: unknown;
-  if (deferContestFees && itemKey === 'imageId' && input.imageId) {
-    const imageId = input.imageId;
-    const chargedCollections = contestCollections.filter(
-      (collection) =>
-        !existingItemsByCollection.has(collection.id) &&
-        written.some((item) => item.collectionId === collection.id)
-    );
-    const failedIds = new Set<number>();
-    for (const collection of chargedCollections) {
-      try {
-        await finalizeContestEntryFees({
-          collectionId: collection.id,
+  const upsertedRows = data.length > 0 ? (upserted as UpsertedCollectionItem[]) : [];
+  const withheldCollectionIds = upsertedRows
+    .filter((r) => r.outcome === 'withheld')
+    .map((r) => r.collectionId);
+  const feeCharge =
+    itemKey === 'imageId' && input.imageId
+      ? await chargeSavedContestEntries({
+          collectionIds: contestCollections
+            .map((c) => c.id)
+            .filter((id) =>
+              upsertedRows.some((r) => r.collectionId === id && r.outcome !== 'withheld')
+            ),
+          insertedItemIds: new Map(
+            upsertedRows.flatMap((r) => (r.outcome === 'inserted' ? [[r.collectionId, r.id]] : []))
+          ),
+          imageId: input.imageId,
           userId,
-          imageIds: [imageId],
-          metadata: (collection.metadata ?? {}) as CollectionMetadataSchema,
-        });
-      } catch (error) {
-        deferredFeeError ??= error;
-        failedIds.add(collection.id);
-      }
-    }
-    written = written.filter((item) => !failedIds.has(item.collectionId));
-  }
+        })
+      : { unpaidCollectionIds: [], error: undefined };
+  const written = data.filter(
+    (d) =>
+      !withheldCollectionIds.includes(d.collectionId) &&
+      !feeCharge.unpaidCollectionIds.includes(d.collectionId)
+  );
   // The save has landed; a flag that cannot be written only leaves the next read on the replica.
   await Promise.all(
     touchedCollectionIds.map((id) =>
@@ -1746,9 +1760,7 @@ export const saveItemInCollections = async ({
     )
   );
   if (itemKey === 'imageId') await bustContestCollectionItemsCache([input.imageId]);
-  const followIds = followCollectionIds.filter((id) =>
-    written.some((item) => item.collectionId === id)
-  );
+  const followIds = followCollectionIds.filter((id) => written.some((d) => d.collectionId === id));
   if (followIds.length > 0) {
     await Promise.all(
       followIds.map((collectionId) =>
@@ -1825,11 +1837,81 @@ export const saveItemInCollections = async ({
     );
   }
 
-  // Withheld between the check above and the write. Any contest entry fee is already charged.
+  // Withheld between the check above and the write.
   if (withheldCollectionIds.length > 0) throw withheldWriteRefusedError([input.imageId as number]);
-  if (deferredFeeError) throw deferredFeeError;
+  if (feeCharge.error) throw feeCharge.error;
+  if (feeCharge.unpaidCollectionIds.length > 0)
+    throw throwInsufficientFundsError(
+      'You do not have enough Buzz to pay the entry fee for every submitted image.'
+    );
   return data.length > 0 ? 'added' : removedCount > 0 ? 'removed' : null;
 };
+
+// Charged after the write, so an entry the write left out is never charged. An entry this save's
+// statement inserted is removed by its row id when the charge refuses or throws; a row another
+// save inserted, or one already there, stays.
+async function chargeSavedContestEntries({
+  collectionIds,
+  insertedItemIds,
+  imageId,
+  userId,
+}: {
+  collectionIds: number[];
+  /** By collection id, the entry this save's upsert inserted. */
+  insertedItemIds: Map<number, number>;
+  imageId: number;
+  userId: number;
+}) {
+  const unpaidCollectionIds: number[] = [];
+  let error: unknown;
+  for (const collectionId of collectionIds) {
+    try {
+      const result = await chargeContestEntryFeesForCollection({
+        collectionId,
+        userId,
+        imageIds: [imageId],
+      });
+      if (result && result.unpaidImageIds.length > 0) unpaidCollectionIds.push(collectionId);
+    } catch (e) {
+      // Buzz may still commit the legs. The entry goes, and a retry re-inserts it and sends only
+      // the legs the ledger lacks; a kept entry would never be charged again (the retry skips it).
+      void logToAxiom({
+        type: 'error',
+        name: 'contest-entry-fee-unverified',
+        message: e instanceof Error ? e.message : String(e),
+        payload: {
+          collectionId,
+          imageId,
+          userId,
+          collectionItemId: insertedItemIds.get(collectionId) ?? null,
+          errorClass: e instanceof Error ? e.constructor.name : typeof e,
+        },
+      });
+      error ??= e;
+      unpaidCollectionIds.push(collectionId);
+    }
+  }
+  const rollbackCollectionIds = unpaidCollectionIds.filter((id) => insertedItemIds.has(id));
+  if (rollbackCollectionIds.length > 0) {
+    await dbWrite.collectionItem
+      .deleteMany({
+        where: { id: { in: rollbackCollectionIds.map((id) => insertedItemIds.get(id) as number) } },
+      })
+      .catch((rollbackError) => {
+        for (const collectionId of rollbackCollectionIds)
+          void logToAxiom({
+            type: 'error',
+            name: 'contest-entry-fee-rollback-failed',
+            message: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
+            collectionId,
+            userId,
+            imageIds: [imageId],
+            payload: { collectionItemId: insertedItemIds.get(collectionId) ?? null },
+          });
+      });
+  }
+  return { unpaidCollectionIds, error };
+}
 
 function withStoredModeratorMetadata(
   sent: CollectionMetadataSchema | undefined,
@@ -2180,6 +2262,8 @@ export const upsertCollection = async ({
         postIds: restored.map((post) => post.id),
         onReviews: (reviews) => refreshHasReceivedReviews(reviews),
       });
+      // Restore bypasses afterPostsPublish.
+      await scanSongTitlesOfPosts(restored.map((post) => post.id)).catch(handleLogError);
     } else if (!updated.mode && updated.read !== CollectionReadConfiguration.Public) {
       // otherwise set publishedAt to null when no mode is setup. Already-unpublished posts are
       // left alone so their own stamps survive.
@@ -3773,6 +3857,14 @@ export function getContributorCount({ collectionIds: ids }: { collectionIds: num
 // not come from a replica that can lag the challenge's creation or a status change.
 const challengeGateDb = dbWrite;
 
+// The challenge an entry fee on this collection is charged against. Shared by the charge and the
+// impersonation refusal so both look up the same challenge.
+const feeChallengeWhere = (collectionId: number) => ({
+  collectionId,
+  source: ChallengeSource.User,
+  status: ChallengeStatus.Active,
+});
+
 // Charge the active user-challenge entry fee for `imageIds` on this collection, if any.
 // Idempotent per (challenge, image) — see chargeEntryFees. No-op for empty input or collections
 // without an Active fee challenge. Returns the paid/unpaid partition when a charge ran; entry
@@ -3798,7 +3890,7 @@ const chargeContestEntryFeesForCollection = async ({
   // when unpaidImageIds is empty). System/Mod (daily) + community-contest collections have no
   // source=User row → null → undefined (unchanged, no metric).
   const feeChallenge = await challengeGateDb.challenge.findFirst({
-    where: { collectionId, source: 'User', status: 'Active' },
+    where: feeChallengeWhere(collectionId),
     select: { id: true, entryFee: true, buzzType: true },
   });
   if (!feeChallenge) return undefined;
@@ -3832,11 +3924,13 @@ export const validateContestCollectionEntry = async ({
   modelIds = [],
   imageIds = [],
   postIds = [],
-  // Bulk saves and quota-checked mixed image saves can defer the entry fee until after the write.
+  // A caller that writes the entry itself defers the entry-fee charge until AFTER the CollectionItem
+  // write (so a failed save can't leave a paid-but-missing entry).
   deferEntryFeeCharge = false,
   // `userChallenges` for the submitting user. Defaults to denied: entries arrive through the
   // generic collection mutations, so a caller that forgets to thread the flag must fail closed.
   canAccessUserChallenges = false,
+  impersonatedBy,
 }: {
   collectionId: number;
   userId: number;
@@ -3848,8 +3942,20 @@ export const validateContestCollectionEntry = async ({
   postIds?: number[];
   deferEntryFeeCharge?: boolean;
   canAccessUserChallenges?: boolean;
+  impersonatedBy: number | null | undefined;
 }) => {
   if (await isParticipationBanned(userId)) throw throwBadRequestError(PARTICIPATION_BANNED_MESSAGE);
+
+  // An entry fee spends the user's Buzz, so an impersonated session may not pay one. Checked before
+  // any caller writes, against the challenge the fee would be charged on, and only when it has a fee.
+  if (impersonatedBy != null && imageIds.length > 0) {
+    const feeChallenge = await challengeGateDb.challenge.findFirst({
+      where: { ...feeChallengeWhere(collectionId), entryFee: { gt: 0 } },
+      select: { id: true },
+    });
+    if (feeChallenge)
+      assertNotImpersonating({ impersonatedBy }, ACTION_UNAVAILABLE_WHILE_IMPERSONATING);
+  }
 
   // The source=User challenge (if any) that owns this collection. One lookup, reused by the flag
   // gate, the block gate, and the accepting-entries timing gate below — System/Mod (daily) and
@@ -4291,75 +4397,6 @@ const validateFeaturedCollectionEntry = async ({
   }
 };
 
-async function finalizeContestEntryFees({
-  collectionId,
-  userId,
-  imageIds,
-  metadata,
-}: {
-  collectionId: number;
-  userId: number;
-  imageIds: number[];
-  metadata: CollectionMetadataSchema;
-}) {
-  const chargeImageIds = imageIds;
-  const rollbackItems = async (imageIds: number[], originalError: unknown) => {
-    await dbWrite.collectionItem
-      .deleteMany({
-        where: { collectionId, addedById: userId, imageId: { in: imageIds } },
-      })
-      .catch((rollbackError) => {
-        // Rollback failed → unpaid entries persist. Surface loudly; the caller still throws
-        // the original error so the user sees the real failure.
-        logToAxiom({
-          type: 'error',
-          name: 'contest-entry-fee-rollback-failed',
-          message: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
-          stack: rollbackError instanceof Error ? rollbackError.stack : undefined,
-          originalError: originalError instanceof Error ? originalError.message : undefined,
-          collectionId,
-          userId,
-          imageIds,
-        });
-      });
-    await bustContestCollectionItemsCache(imageIds);
-  };
-
-  let chargeResult;
-  try {
-    chargeResult = await chargeContestEntryFeesForCollection({
-      collectionId,
-      userId,
-      imageIds: chargeImageIds,
-    });
-  } catch (e) {
-    // Transport/service failure — per-image payment state is unknown, so remove every row
-    // this call wrote (leaving one would risk an unpaid committed entry). Any legs that DID
-    // charge stay in the ledger and settle as idempotency conflicts on retry.
-    if (chargeImageIds.length > 0) await rollbackItems(chargeImageIds, e);
-    throw e;
-  }
-
-  if (chargeResult && chargeResult.unpaidImageIds.length > 0) {
-    await rollbackItems(chargeResult.unpaidImageIds, new Error('insufficient funds'));
-    // The paid entries above stay committed, so tag and bust the cache before aborting
-    // the request. The unpaid ones were just deleted and must NOT be tagged — a rolled-back
-    // submission that stayed tagged would be filtered out of feeds for an entry that never
-    // landed, with nothing to undo it.
-    if (chargeResult.paidImageIds.length > 0) {
-      await applyCollectionAutoTag(metadata, chargeResult.paidImageIds);
-      await homeBlockCacheBust(HomeBlockType.Collection, collectionId);
-    }
-    throw throwInsufficientFundsError(
-      chargeResult.paidImageIds.length > 0
-        ? `You ran out of Buzz partway through: ${chargeResult.paidImageIds.length} ${
-            chargeResult.paidImageIds.length === 1 ? 'entry was' : 'entries were'
-          } submitted, ${chargeResult.unpaidImageIds.length} could not be paid for.`
-        : 'You do not have enough Buzz to pay the entry fee.'
-    );
-  }
-}
-
 export const bulkSaveItems = async ({
   input: {
     userId,
@@ -4375,6 +4412,7 @@ export const bulkSaveItems = async ({
     canUseMusic,
     folderAccess,
     ownerView,
+    impersonatedBy,
   },
   permissions,
 }: {
@@ -4385,6 +4423,7 @@ export const bulkSaveItems = async ({
     canAccessUserChallenges?: boolean;
     canUseMusic?: boolean;
     folderAccess?: FolderWriteAccess;
+    impersonatedBy: number | null | undefined;
     /** `credentialViews(ctx).asOwner`, for the added images' visibility check. */
     ownerView: boolean;
   };
@@ -4473,6 +4512,7 @@ export const bulkSaveItems = async ({
       userId,
       isModerator,
       canAccessUserChallenges,
+      impersonatedBy,
       articleIds,
       modelIds,
       imageIds,
@@ -4631,7 +4671,62 @@ export const bulkSaveItems = async ({
   // refunded (see challenge-funding.ts) — on a partial charge we keep the paid entries and
   // roll back only the unpaid rows; a Buzz charge can't be undone by a Postgres rollback.
   if (collection.mode === CollectionMode.Contest) {
-    await finalizeContestEntryFees({ collectionId, userId, imageIds: savedImageIds, metadata });
+    const chargeImageIds = savedImageIds;
+    const rollbackItems = async (imageIds: number[], originalError: unknown) => {
+      await dbWrite.collectionItem
+        .deleteMany({
+          where: { collectionId, addedById: userId, imageId: { in: imageIds } },
+        })
+        .catch((rollbackError) => {
+          // Rollback failed → unpaid entries persist. Surface loudly; the caller still throws
+          // the original error so the user sees the real failure.
+          logToAxiom({
+            type: 'error',
+            name: 'contest-entry-fee-rollback-failed',
+            message: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
+            stack: rollbackError instanceof Error ? rollbackError.stack : undefined,
+            originalError: originalError instanceof Error ? originalError.message : undefined,
+            collectionId,
+            userId,
+            imageIds,
+          });
+        });
+      await bustContestCollectionItemsCache(imageIds);
+    };
+
+    let chargeResult;
+    try {
+      chargeResult = await chargeContestEntryFeesForCollection({
+        collectionId,
+        userId,
+        imageIds: chargeImageIds,
+      });
+    } catch (e) {
+      // Transport/service failure — per-image payment state is unknown, so remove every row
+      // this call wrote (leaving one would risk an unpaid committed entry). Any legs that DID
+      // charge stay in the ledger and settle as idempotency conflicts on retry.
+      if (chargeImageIds.length > 0) await rollbackItems(chargeImageIds, e);
+      throw e;
+    }
+
+    if (chargeResult && chargeResult.unpaidImageIds.length > 0) {
+      await rollbackItems(chargeResult.unpaidImageIds, new Error('insufficient funds'));
+      // The paid entries above stay committed, so tag and bust the cache before aborting
+      // the request. The unpaid ones were just deleted and must NOT be tagged — a rolled-back
+      // submission that stayed tagged would be filtered out of feeds for an entry that never
+      // landed, with nothing to undo it.
+      if (chargeResult.paidImageIds.length > 0) {
+        await applyCollectionAutoTag(metadata, chargeResult.paidImageIds);
+        await homeBlockCacheBust(HomeBlockType.Collection, collectionId);
+      }
+      throw throwInsufficientFundsError(
+        chargeResult.paidImageIds.length > 0
+          ? `You ran out of Buzz partway through: ${chargeResult.paidImageIds.length} ${
+              chargeResult.paidImageIds.length === 1 ? 'entry was' : 'entries were'
+            } submitted, ${chargeResult.unpaidImageIds.length} could not be paid for.`
+          : 'You do not have enough Buzz to pay the entry fee.'
+      );
+    }
   }
 
   // Tag AFTER the entry-fee block, so anything rolled back for non-payment is never tagged.

@@ -133,6 +133,11 @@ export const serverSchema = z
     // 1000: a 1s bound rarely fires on a healthy store and halves what each read costs while the
     // store is hung.
     REDIS_SYS_READ_TIMEOUT_MS: z.coerce.number().default(1000),
+    // How long an enforcing tRPC caller rate-limit count (trpc/caller-rate-limit.ts) waits on the
+    // store before the call is admitted uncounted. The store answers in well under a millisecond;
+    // this covers stalls on the calling side. Capped at the log-only deadline (1000 ms): log-only
+    // counts run off the request path, and a larger value would only hold signed-in calls longer.
+    TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS: z.coerce.number().int().positive().max(1000).default(500),
     // Process-wide breakers for the hot request-path reads (redis/sys-read-breaker.ts): one shared by the
     // reads that opt in with withSysReadBreaker, and one for the session revocation read alone
     // (withRevocationReadBreaker); these three settings apply to both. After THRESHOLD consecutive failed
@@ -674,9 +679,9 @@ export const serverSchema = z
     // back to SEARCH_HOST when it does not answer. Same backend, same key. Unset = SEARCH_HOST only.
     SEARCH_CLIENT_INTERNAL_HOST: z.url().optional(),
     SEARCH_API_KEY: z.string().optional(),
-    // Search-only Meilisearch key (value + uid). With `siteSearchProxy` on, /api/search queries with
-    // it (unset = SEARCH_API_KEY); off, it signs per-viewer browser search tokens (unset = browsers
-    // search through /api/search).
+    // Search-only Meilisearch key (value + uid). With `siteSearchProxy` off, it signs per-viewer
+    // browser search tokens (unset = browsers search through /api/search). /api/search itself is the
+    // Go feed service's, which reads its own copy of this key.
     SEARCH_TOKEN_API_KEY: z.string().optional(),
     SEARCH_TOKEN_API_KEY_UID: z.string().optional(),
     // The values SEARCH_API_KEY and SEARCH_TOKEN_API_KEY take after the backend's master key is
@@ -684,9 +689,9 @@ export const serverSchema = z
     // accepts (`search-key-pair.ts`). Unset = the one key only.
     SEARCH_API_KEY_NEXT: z.string().optional(),
     SEARCH_TOKEN_API_KEY_NEXT: z.string().optional(),
-    // Server-only address of the search backend for /api/search's own calls, for a deployment where
-    // the server can reach it more directly than the browser-facing NEXT_PUBLIC_SEARCH_HOST. Same
-    // backend, same key. Unset = NEXT_PUBLIC_SEARCH_HOST.
+    // Server-only address of the search backend, for a deployment where the server can reach it more
+    // directly than the browser-facing NEXT_PUBLIC_SEARCH_HOST: read by /api/search/token's signing-key
+    // probe (`probeSearchTokenKey`). Same backend, same key. Unset = NEXT_PUBLIC_SEARCH_HOST.
     SEARCH_INTERNAL_HOST: z.url().optional(),
     // The search service in front of Qdrant, behind semantic image search. Unset = the search page errors.
     SEARCH_SERVICE_URL: z.url().optional(),
@@ -1242,6 +1247,33 @@ export const serverSchema = z
       .optional(),
     FEATURE_PAGES_ERASE_KIDS: commaDelimitedStringArray().default([]),
     FEATURE_PAGES_ERASE_HOURLY_CAP: z.coerce.number().int().positive().default(20),
+    // Live comment reads from the data platform's connector, through its relay: the relay's base URL,
+    // and the connector's public signing keys as a JSON list of Ed25519 JWKs (more than one during a
+    // key rotation; each kid is recomputed from x). Either unset or malformed: the reads answer
+    // not_configured.
+    FEATURE_PAGES_CONN_URL: z.url().optional().catch(undefined),
+    FEATURE_PAGES_CONN_KEYS: z
+      .preprocess(
+        (raw) => {
+          try {
+            return typeof raw === 'string' ? JSON.parse(raw) : raw;
+          } catch {
+            return null;
+          }
+        },
+        z
+          .array(
+            z.object({
+              kty: z.literal('OKP'),
+              crv: z.literal('Ed25519'),
+              x: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+            })
+          )
+          .min(1)
+          .transform((keys) => keys.map((k) => k.x))
+      )
+      .optional()
+      .catch(undefined),
     // The recipe runner's writes to data.civitai.com's recipe-runs app (runs, verdicts): the internal
     // route's URL and the runner's own service client, whose token the hub at AUTH_JWT_ISSUER mints.
     // Any of the four unset: the runner makes no data calls.
@@ -1376,6 +1408,9 @@ export const serverSchema = z
     // makes; each retraction also purges. The rest wait for a later call. Anything but a positive
     // integer (including 0) falls back to 15 rather than failing boot.
     CDN_ACCESS_SYNC_MAX_RETRACTS_PER_RUN: z.coerce.number().int().positive().catch(15),
+    // Per run, the most hard-deleted urls retractHardDeletes looks at, spent after every takedown.
+    // Anything but a positive integer falls back to 30 rather than failing boot.
+    CDN_ACCESS_SYNC_MAX_HARD_DELETE_RETRACTS_PER_RUN: z.coerce.number().int().positive().catch(30),
 
     // Color environment domains (server-only; delivered to client via AppProvider).
     // SERVER_DOMAIN_<COLOR> is the canonical host used for all outbound URLs.

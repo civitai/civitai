@@ -380,9 +380,11 @@ func TestServeTextSearchNoHits(t *testing.T) {
 	}
 }
 
-// A creator's list (`username || user`) matches the query against the name in SQL, not the index: Node's.
+// A creator's list (`username || user`) or a collection (civitai#11864) matches the query against the
+// name in SQL, not the index: Node's. With the query port alone (Ports.CreatorQuery and
+// Ports.CollectionQuery off, collection_query_test.go has them on) each is handed back.
 func TestParseCreatorQueryFallsBack(t *testing.T) {
-	for _, extra := range []string{`,"username":"someone"`, `,"user":"someone"`} {
+	for _, extra := range []string{`,"username":"someone"`, `,"user":"someone"`, `,"collectionId":7`} {
 		_, err := parseWith(t, `{"json":{"query":"cat girl"`+extra+`}}`, Ports{Query: true})
 		if fallback.Reason(err) != "input-query" {
 			t.Errorf("%s: %v (%q), want input-query", extra, err, fallback.Reason(err))

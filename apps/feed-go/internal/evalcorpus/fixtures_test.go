@@ -78,7 +78,7 @@ var (
 		"as-posts": EndpointAsPosts, "infinite": EndpointInfinite, "model-getall": EndpointModelGetAll,
 		"v1-models": EndpointV1ModelsID, "v1-models-headers": EndpointV1ModelsID,
 	}
-	otherDirs = []string{"active-sales", "check-notifications", "comment-section", "comment-section-route", "devalue", "donation-goal", "engaged-models", "generation-data", "hidden-prefs", "home-block", "home-block-viewer", "metrics", "model-assoc", "model-getall-zod", "placement-space", "profanity-mask", "profanity-unicode", "region-blocked", "resource-select", "remix-gallery", "remix-visibility", "site-search", "site-search-refusal", "sticker-placements", "storyline-posts", "user-creator", "v1-filenames", "v1-images", "v1-images-input", "v1-models-input", "v1-models-malformed", "votable-tags", "zod-errors"}
+	otherDirs = []string{"active-sales", "check-notifications", "comment-section", "comment-section-route", "devalue", "donation-goal", "engaged-models", "generation-data", "hidden-prefs", "home-block", "home-block-viewer", "metrics", "model-assoc", "model-getall-zod", "placement-space", "profanity-mask", "profanity-unicode", "region-blocked", "resource-select", "remix-gallery", "remix-visibility", "site-search", "site-search-refusal", "site-search-unknown-key", "sticker-placements", "storyline-posts", "user-creator", "v1-filenames", "v1-images", "v1-images-input", "v1-images-meta", "v1-models-input", "v1-models-malformed", "votable-tags", "zod-errors"}
 )
 
 // goldenMinSigned is, per directory, how many fixtures at least must get a signature (the counts on
@@ -215,9 +215,9 @@ func TestEveryGoldenFixtureHasASignature(t *testing.T) {
 	if seenPinned != len(pinned) {
 		t.Errorf("%d pinned fixtures found, want %d (one was renamed or removed)", seenPinned, len(pinned))
 	}
-	// v1-models list fixtures span v1-models/ and v1-models-headers/.
-	if unsupported != 44 {
-		t.Errorf("%d v1-models list fixtures, want 44", unsupported)
+	// v1-models list fixtures span v1-models/ and v1-models-headers/ (49 with the five list-tagname-*).
+	if unsupported != 49 {
+		t.Errorf("%d v1-models list fixtures, want 49", unsupported)
 	}
 	// Positive control on the count of distinct shapes: the fixtures exist to cover different shapes,
 	// so far more than one distinct signature must come out (a constant signature would pass every

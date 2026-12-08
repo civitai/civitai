@@ -12,8 +12,11 @@ const OPEN_REPORT = ['Pending', 'Processing'] as const;
 
 const none = (eb: Builder, query: Expression<unknown>) => eb.not(eb.exists(query as never));
 
-/** What a clause may be asked about the image: `level`, the level it would have (default: the one it has). */
-export type ClauseOptions = { level?: number };
+/**
+ * What a clause may be asked about the image: `level`, the level it would have (default: the one it has). `probe`: its
+ * CSAM report listings are probed per image (`csamReportListsImageSql`), for a statement over one image.
+ */
+export type ClauseOptions = { level?: number; probe?: boolean };
 
 /**
  * The level half of 'minor-signal': it passes when the level the image has, or would have (`level`), is rated and
@@ -98,7 +101,8 @@ export const SKILL_CHECK_EXCLUSIONS: {
   },
   {
     name: 'reported-image',
-    clause: () => sql<SqlBool>`NOT ${sql.raw(reportListedUrlSql('img."url"'))}`,
+    clause: (_eb, options) =>
+      sql<SqlBool>`NOT ${sql.raw(reportListedUrlSql('img."url"', { probe: options?.probe }))}`,
   },
   {
     name: 'open-report',

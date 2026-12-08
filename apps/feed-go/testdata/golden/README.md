@@ -328,10 +328,11 @@ feed-go is fixed.
 `site-search-refusal/refused.json` is the Node app's answer on the SFW site to a site search its
 profanity check refuses: the `request`, the `status` (422), the handler's own `cacheControl` and the
 exact `body` text. Written by hand from `src/pages/api/search/[...path].ts` and held to the real
-handler (verdict profane, and a clean control) by `src/server/__tests__/feed-go-site-search.golden.test.ts`.
-`internal/server/sitesearch_profanity_answer_test.go` requires feed-go's answer with
-`FEED_GO_SEARCH_SERVE_PROFANITY` on to be the same status and bytes. When the Node test fails, correct
-the file from the app's answer, never from feed-go's.
+handler (verdict profane, and a clean control) by `src/server/__tests__/feed-go-site-search.golden.test.ts`
+until the Node implementation of the route was deleted (DESIGN.md §20.3): the file is now a frozen
+record of Node's answer. `internal/server/sitesearch_profanity_answer_test.go` requires feed-go's answer
+with `FEED_GO_SEARCH_SERVE_PROFANITY` on to be the same status and bytes. Never correct the file from
+feed-go's answer.
 
 ## `site-search/`
 
@@ -343,9 +344,18 @@ user's `id`, `isModerator`, `browsingLevel`, `showNsfw`; null when signed out), 
 (the exact text Node writes), or `fallback` (the reason feed-go's public route must hand the
 request back with; the harness runs those fixtures as the public route) and
 `nodeStatus` (what Node then answers). Written by hand from the Node code; held to the real handler by
-`src/server/__tests__/feed-go-site-search.golden.test.ts`, whose failure prints `GOLDEN-ACTUAL` — set a
-fixture's expectation from that output only. `internal/server/sitesearch_golden_test.go` runs feed-go
-over the same files. Upstream bodies are written in `JSON.stringify`'s form, so the bytes compare equal.
+`src/server/__tests__/feed-go-site-search.golden.test.ts` until the Node implementation of the route was
+deleted (DESIGN.md §20.3): the fixtures are now a frozen record of Node's answers, never to be
+re-derived from feed-go's. `internal/server/sitesearch_golden_test.go` runs feed-go over the same files. Upstream bodies are written in `JSON.stringify`'s form, so the bytes compare equal.
+
+## `site-search-unknown-key/`
+
+`answers.json`: `POST /api/search/*` with an API key that has no ApiKey row (DESIGN.md §18.7). Each
+case runs the signed-out request of a `site-search/` fixture with the case's headers and pins Node's
+status, headers and body. Held to the real Node route (wrapper and session layer, only the key lookup
+faked) by `src/server/__tests__/feed-go-site-search.golden.test.ts` until the Node implementation of
+the route was deleted (DESIGN.md §20.3): the file is now a frozen record of Node's answers, never to be
+re-derived from feed-go's. `internal/server/sitesearch_unknown_key_test.go` holds feed-go to it.
 
 ## `home-block/`
 
@@ -355,7 +365,10 @@ clone of the Feed and of the Collection block, each with Dates), holding the req
 `metadata` as the text Postgres prints for the jsonb), the one cache entry (`redis`: its key, the
 msgpackr bytes as base64 and the readable `value`) and Node's answer (`expect`: status, every
 response header, the body); a clone's file also holds `now` and `systemRedis`, the system-metadata
-entry (`{ data, cachedAt }`) its metadata resolves from. `hosts.json` is the host → domain table for the same `SERVER_DOMAIN_*`
+entry (`{ data, cachedAt }`) its metadata resolves from. `feed-green-authed` and
+`clone-collection-www-authed` are the same requests with the `authed: true` a signed-in browser's tRPC
+client adds; the generator writes them only once Node's answer is the same bytes as without it.
+`hosts.json` is the host → domain table for the same `SERVER_DOMAIN_*`
 config. `gen-home-block.mjs` writes them through the real msgpackr, superjson, tRPC `resolveResponse`,
 `getHomeBlockByIdInputSchema`, `getRequestBoardDomainColor` and `buildTrpcCacheHeaders`; the hit's
 spread, the cache key and `edgeCacheIt`'s assignments are transcribed (each names its source line).
@@ -371,7 +384,9 @@ TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-home-block.mjs   # fro
 `homeBlock.getHomeBlock` for the shapes whose answer or cache policy could depend on the caller
 (DESIGN.md §21.5): a signed-in caller on an ungated block, and a user's Public and own-Unlisted
 Collection blocks. Each file holds the viewer, the request (with its headers), the HomeBlock and
-Collection rows, the cache entry and Node's answer. `gen-home-block-viewer.mjs` writes them through the
+Collection rows, the cache entry and Node's answer. `signed-in-ungated-authed` and
+`user-collection-public-authed` are the signed-in requests with the client's `authed: true`, written only
+once Node's answer is the same bytes as without it. `gen-home-block-viewer.mjs` writes them through the
 real msgpackr, superjson, tRPC `resolveResponse`, input schema, host mapping, `buildTrpcCacheHeaders`
 and `PRIVATE_CACHE_CONTROL`; createContext's cache, edgeCacheIt and the audience are transcribed.
 `internal/server/homeblock_viewer_golden_test.go` compares body and headers byte for byte.

@@ -107,6 +107,12 @@ type PageQuery struct {
 	// Public versions under HidePrivate. PriceMin 0 is no lower bound, a nil PriceMax no upper one.
 	PriceMin int
 	PriceMax *int
+	// Downloadable is `downloadable` (Input.Downloadable): the page is held to the models with a
+	// Published version whose usageControl is Download, held to Public versions under HidePrivate.
+	Downloadable bool
+	// NameQuery is getModelsRaw's `nameQuery` (Input.NameQuery): the creator's or the collection's models
+	// whose name contains it, case-insensitively (`m."name" ILIKE ilikeContains(nameQuery)`). "" = none.
+	NameQuery string
 }
 
 // SQL is one statement and its arguments.
@@ -198,6 +204,33 @@ func (b *builder) priceRangeSQL(min int, max *int, publicOnly bool) string {
 	}
 	return `(` + freePublishedVersionExistsSQL(publicOnly) + ` OR ` + gated + `)`
 }
+
+// downloadableSQL is getModelsRaw's Download Available clause (civitai#11689, `if (downloadable)`,
+// after supportsGeneration): a Published version of the model whose usageControl is Download, held to
+// Public versions when publicOnly (`hidePrivateModels || publicVersionsOnly`; model.getAll never sets
+// publicVersionsOnly). Paid versions count (Hide Paid is the filter for those). It binds nothing.
+func downloadableSQL(publicOnly bool) string {
+	public := ""
+	if publicOnly {
+		public = `
+          AND dmv.availability = 'Public'::"Availability"`
+	}
+	return `EXISTS (
+        SELECT 1 FROM "ModelVersion" dmv
+        WHERE dmv."modelId" = m.id
+          AND dmv.status = 'Published'::"ModelStatus"
+          AND dmv."usageControl" = 'Download'::"ModelUsageControl"` + public + `
+      )`
+}
+
+// ilikeContains is ilikeContains (src/server/utils/ilike.ts): the text with `\`, `%` and `_` each
+// backslash-escaped (escapeLike), between two `%`. ILIKE's default escape character is the backslash.
+func ilikeContains(text string) string {
+	return "%" + likeEscaper.Replace(text) + "%"
+}
+
+// likeEscaper is escapeLike's `text.replace(/[\\%_]/g, '\\$&')`.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 // orderBy is getModelsRaw's ORDER BY for a sort, over the alias that carries the per-base-model
 // columns.
@@ -504,6 +537,11 @@ func (q *PageQuery) Build() (SQL, error) {
 	if q.TargetUserID != 0 {
 		and = append(and, `mm."userId" = `+b.arg(q.TargetUserID))
 	}
+	// getModelsRaw's `if (nameQuery)`: `m."name" ILIKE ${ilikeContains(nameQuery)}`, right after the
+	// creator filter (nameQuery implies a creator or a collection; the collection's semi-join follows).
+	if q.NameQuery != "" {
+		and = append(and, `m."name" ILIKE `+b.arg(ilikeContains(q.NameQuery)))
+	}
 	if len(q.Types) > 0 {
 		and = append(and, `m.type = ANY(`+b.arg(q.Types)+`::text[]::"ModelType"[])`)
 	}
@@ -661,6 +699,9 @@ func (q *PageQuery) Build() (SQL, error) {
 	// `supportsGeneration`: coveredForUserSql({ next: true, member: true }, 'gc') is `gc."coveredNext"`.
 	if q.SupportsGeneration {
 		and = append(and, `EXISTS (SELECT 1 FROM "GenerationCoverage" gc WHERE gc."modelId" = m."id" AND gc."coveredNext")`)
+	}
+	if q.Downloadable {
+		and = append(and, downloadableSQL(q.HidePrivate))
 	}
 	// `isFeatured`: `mm."modelId" IN (${Prisma.join(featured ids)})`. The `int8[]` cast keeps its text
 	// apart from the other id lists'.

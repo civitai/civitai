@@ -10,6 +10,7 @@ import { isUsernamePermitted } from '~/server/services/username-permitted';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { isSystemAccountMeta, SYSTEM_ACCOUNT_META } from '@civitai/auth';
 import { isReservedModerationUsername } from '~/server/auth/moderation-account';
+import { isReservedSystemUsername } from '~/server/auth/reserved-system-usernames';
 import { isPrismaUniqueViolation } from '~/server/utils/errorHandling';
 import { UserFlag } from '~/shared/constants/user-flags.constants';
 
@@ -83,8 +84,8 @@ export default WebhookEndpoint(async function (req: AxiomAPIRequest, res: NextAp
   const existing = await resolve(email, username);
   if (existing.kind !== 'available') return respond(existing);
 
-  // Reserved for the shared moderation account, which the blocklist would otherwise refuse.
-  const reserved = isReservedModerationUsername(username);
+  // Held names (the moderation account, named system accounts) the blocklist refuses everyone else.
+  const reserved = isReservedModerationUsername(username) || isReservedSystemUsername(username);
   if (!reserved && !(await isUsernamePermitted(username)))
     return res.status(400).json({ error: 'Username is not permitted' });
 

@@ -57,7 +57,7 @@ import {
 } from '~/server/services/feature-pages.service';
 import {
   type FpCommentState,
-  fpCommentState,
+  fpRowState,
   fpPostDigest,
   fpWantDigest,
 } from '~/server/services/feature-pages/comment-state';
@@ -129,16 +129,7 @@ const isFpMirrorOn = () => isFlipt(FLIPT_FEATURE_FLAGS.FEATURE_PAGES_MIRROR);
 type Evaluated = { row: FpMirrorFactsRow; state: FpCommentState; postDigest: string; want: string };
 
 function evaluate(row: FpMirrorFactsRow): Evaluated {
-  const state = fpCommentState({
-    goneCause: row.goneCause,
-    pushedState: row.pushedState,
-    comment: row.commentExists
-      ? { hidden: !!row.hidden, tosViolation: !!row.tosViolation, deletedAt: row.deletedAt }
-      : null,
-    author: row.authorExists ? { deletedAt: row.authorDeletedAt } : null,
-    csamHeld: row.csamHeld,
-    removeWanted: !!row.removeWantedAt,
-  });
+  const state = fpRowState(row);
   const postDigest = fpPostDigest(state, {
     authorName: row.username ?? '',
     content: row.content ?? '',

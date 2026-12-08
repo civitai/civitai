@@ -83,6 +83,13 @@ const (
 // Endpoints is every feed_endpoint value, in a fixed order (the seeded series are per endpoint).
 var Endpoints = []string{EndpointAsPosts, EndpointV1Images, EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1ModelsID, EndpointAssociated, EndpointSearch}
 
+// ShadowEndpoints are the endpoints a shadow sample is compared for (their shadow-mode series are
+// seeded): every one but site search, whose Node implementation is deleted (DESIGN.md §20.3), so
+// nothing samples it and its shadow endpoint and handler are gone. as-posts (§20.1) and v1-models-id
+// (§20.7) are not sampled either and their shadow endpoints are not mounted, but they stay listed
+// (their series seeded at 0) because their shadow handlers remain for the golden tests.
+var ShadowEndpoints = []string{EndpointAsPosts, EndpointV1Images, EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1ModelsID, EndpointAssociated}
+
 // V1ImagesPath is the REST route the v1-images shadow describes.
 const V1ImagesPath = "/api/v1/images"
 
@@ -234,7 +241,24 @@ type Server struct {
 	// production). nil while the flag is on: every `withMeta=true` request is handed back.
 	V1MetaRate          V1MetaCounter
 	V1MetaRateKeyPrefix string
-	RegionRules         []browsing.RegionRule
+	// GenerationDataViewer reads GenerationDataLoginFlag per viewer, as Node's getFeatureFlags evaluates
+	// it for a signed-in or keyed caller (entity the user's id, buildFliptContext(user, host)). Read only
+	// with V1ImagesServeMetaViewer on (v1MetaViewerDecision); nil (no FLIPT_URL): such a caller is
+	// decided as before the switch.
+	GenerationDataViewer UserFlagReader
+	// V1ImagesServeMetaViewer is FEED_GO_V1_IMAGES_SERVE_META_VIEWER (default off): a signed-in or keyed
+	// `/api/v1/images?withMeta=true` is decided on the flag as evaluated for its user
+	// (GenerationDataViewer): off, served uncounted; on, counted on its user's `images-meta` window.
+	// Off, such a request is handed back (`generation-data-viewer`) unless the anonymous answer is off.
+	V1ImagesServeMetaViewer bool
+	// V1ImagesAnswerMetaRateLimited is FEED_GO_V1_IMAGES_ANSWER_META_RATE_LIMITED (default off): a
+	// `withMeta=true` request past its `images-meta` window is answered Node's 429 here
+	// (nodeanswer.V1ImagesMetaRateLimited), counted as Node counts it. Off, it is handed back
+	// (`v1-images-meta-rate-limited`) and Node counts and answers it.
+	V1ImagesAnswerMetaRateLimited bool
+	// v1MetaNow is the clock of the images-meta 429's `retryAt` (nil: time.Now).
+	v1MetaNow   func() time.Time
+	RegionRules []browsing.RegionRule
 	// RegionBlockRules is REGION_BLOCK_CONFIG (config.RegionBlockRules): a public request from a region
 	// on it is the app's 451, answered here with AnswerRegionBlocked, else handed to the route's
 	// fallback, where applyApiRequestPolicy answers it.
@@ -817,6 +841,16 @@ type Server struct {
 	// (modelfeed.Viewer.KeyUser), a key without it gets the app's 403 FORBIDDEN
 	// (nodeanswer.GetAllKeyScope); a moderator's key reads as its user without moderator rights.
 	GetAllServeCredential bool
+	// GetAllServeUsernameMiss is FEED_GO_GETALL_SERVE_USERNAME_MISS (default off): with the primary read
+	// wired (modelfeed.Deps.Primary), model.getAll's 404 `User not found` to a creator name neither
+	// database has (nodeanswer.GetAllUserNotFound), written here; off, the `model-username-miss`
+	// hand-back.
+	GetAllServeUsernameMiss bool
+	// GetAllAnswerUnknownKey is FEED_GO_GETALL_ANSWER_UNKNOWN_KEY (default off): on model.getAll, an API
+	// key the primary has no ApiKey row for (auth.UnknownKey) is no session, as createContext reads it
+	// (getAllUnknownKey): the signed-out answer, and on a foreign Origin the app's origin refusal
+	// (bearerOrigin). Off, the `bearer-key-unknown` hand-back.
+	GetAllAnswerUnknownKey bool
 	// SearchServeCredential is FEED_GO_SEARCH_SERVE_CREDENTIAL (default off): a public `/api/search/*`
 	// request carrying an API key in its Authorization header is decided as MixedAuthEndpoint decides
 	// it (searchCredential: the key's session, through Resolver) instead of the `bearer-token`
@@ -860,6 +894,14 @@ type Server struct {
 	// SearchAnswerBanned is FEED_GO_SEARCH_ANSWER_BANNED (default off): a banned session's request gets
 	// MixedAuthEndpoint's 403 here (nodeanswer.SearchBanned); off, the `search-banned` hand-back.
 	SearchAnswerBanned bool
+	// SearchAnswerUnknownKey is FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY (default off; needs FEED_GO_BEARER_AUTH
+	// and SearchServeCredential, and does anything only with FEED_GO_BEARER_KEY_MISS_FILL): on the
+	// PUBLIC `/api/search/*` route, an API key the primary has no ApiKey row for (auth.UnknownKey) is
+	// searched signed out with the credentialed headers, as Node answers it, instead of handed back
+	// `bearer-key-unknown`; with SearchAnswerRegionBlocked a blocked region's such request gets the 451
+	// (searchUnknownKey; DESIGN.md §16.15). Counted (feed_go_v1_unknown_key_total, feed_endpoint
+	// site-search) on or off. Off, the route behaves exactly as before it existed.
+	SearchAnswerUnknownKey bool
 	// SearchFallback serves what the public `/api/search/*` route does not (FEED_GO_SEARCH_FALLBACK_URL:
 	// the Node app answering it). The route is mounted only when it is set.
 	SearchFallback http.Handler
@@ -1030,17 +1072,20 @@ type computed struct {
 	// when absent is also set, and falls back on every other one (v1models_serve.go).
 	notFound bool
 	// absent: a notFound answer the public route may write as Node's 404 (v1models.Answer.Absent:
-	// FEED_GO_V1_MODELS_ANSWER_NOT_FOUND on, no statement row, the lag flag clean). Recorded as outcome
-	// not_found (OutcomeNotFound).
+	// FEED_GO_V1_MODELS_ANSWER_NOT_FOUND on, and no statement row with the lag flag clean, or a dropped
+	// row with FEED_GO_V1_MODELS_ID_ANSWER_ROWS_DROPPED on). Recorded as outcome not_found
+	// (OutcomeNotFound).
 	absent bool
 	// notFoundWhy: v1models.Answer.NotFoundWhy, the `v1-models-not-found` hand-back's logged detail.
 	notFoundWhy string
+	// trainingDataOmitted: a public model answer with every Training Data file left out on a rules
+	// drift (v1models.Answer.TrainingDataOmitted, FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT). Recorded
+	// as outcome training_data_omitted (OutcomeTrainingDataOmitted), never served, and never replayed
+	// for parity (ParitySkippedTrainingDataOmitted).
+	trainingDataOmitted bool
 	// headers are a REST answer's response headers (v1models.ResponseHeaders): what the public route
 	// writes and what the shadow compares. nil for the tRPC answers and for /api/v1/images.
 	headers []v1models.Header
-	// searchBefore is a served search's churn-check first read (searchCompute: each index's updatedAt
-	// just before the backend call, on a request drawn for the replay); nil elsewhere.
-	searchBefore []indexStamp
 }
 
 // compute answers a request, or returns a fallback/other error.
@@ -1427,13 +1472,14 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 		// nextPage is gone (v1ModelsHost). A Node sample is rebuilt in origin form.
 		return nil, fallback.New("v1-host")
 	}
-	// generationDataRequiresLogin: `withMeta` stays, but while the flag is on a served signed-out
+	// generationDataRequiresLogin: `withMeta` stays, but while the flag is on for the caller a served
 	// request is counted against the `images-meta` limit (its window read here, before the page;
-	// counted by chargeV1Meta once the answer is written); anything the anonymous answer cannot decide
-	// is handed back (v1MetaDecision).
+	// counted by chargeV1Meta once the answer is written); anything this service cannot decide is
+	// handed back (v1MetaDecision; a signed-in or keyed caller with V1ImagesServeMetaViewer is decided
+	// on the flag as evaluated for its user).
 	metaCharged := false
 	if serving && in.WithMeta {
-		if metaCharged, err = s.v1MetaDecision(ctx, r, user); err != nil {
+		if metaCharged, err = s.v1MetaDecision(ctx, r, user, full); err != nil {
 			return nil, err
 		}
 	}
@@ -1453,7 +1499,9 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 		RegionRestricted: restricted, Host: r.Host, Path: r.URL.Path,
 	})
 	if err != nil {
-		return nil, err
+		// A fixed answer of Node's past the count (the paging 429, the cursor 400s, the username 404)
+		// is a counted request there: marked for the public route to count (chargeV1MetaFixed).
+		return nil, withV1MetaCharge(err, metaCharged, user)
 	}
 	buf, err := superjson.PlainBuffer(ans.Body)
 	if err != nil {
@@ -2001,6 +2049,15 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) bearerOrigin(endpoint string, fn func(context.Context, *http.Request) (*computed, error)) func(context.Context, *http.Request) (*computed, error) {
 	return func(ctx context.Context, r *http.Request) (*computed, error) {
 		user, err := s.Resolver.Resolve(ctx, r)
+		if s.getAllUnknownKey(endpoint, err) {
+			// No session (FEED_GO_GETALL_ANSWER_UNKNOWN_KEY): not isBearerAuth, so the app refuses the
+			// Origin, as for a key that resolved to none below.
+			fb := fallback.Safef("origin", "%s", "bearer-unknown-key")
+			if originRefusedCertain(s.AllowedOrigins, r, false) {
+				return nil, originMalformed(fb)
+			}
+			return nil, fb
+		}
 		if err != nil {
 			if _, scoped := auth.ScopedKeyOf(err); scoped {
 				switch {
@@ -2494,9 +2551,6 @@ func (s *Server) compare(ctx context.Context, endpoint string, req ShadowRequest
 	if b, c, ok := s.associatedRoute(endpoint); ok {
 		build, computeFn = b, c
 	}
-	if b, c, ok := s.searchRoute(endpoint); ok {
-		build, computeFn = b, c
-	}
 	// How the two answers are compared: the one selection the parity replay and the eval harness make
 	// too (CompareSelection).
 	sel := CompareSelection(endpoint)
@@ -2516,9 +2570,6 @@ func (s *Server) compare(ctx context.Context, endpoint string, req ShadowRequest
 	start := time.Now()
 	phase := s.startPhase()
 	c, err := s.computeWithin(ctx, r, "shadow", computeFn)
-	// Site search: what the public route would have done with the request, by the compute's final
-	// outcome (the budget's deadline, a cancellation and a panic included).
-	s.observeSearchServable(endpoint, r, err)
 	if err != nil {
 		if reason := fallback.Reason(err); reason != "" {
 			s.endPhase(ctx, phase, endpoint, "compute", "fallback")

@@ -1,3 +1,4 @@
+import { csamReportListingSql } from '../../../../packages/civitai-shared/src/csam-report-listing-harness';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { PGlite } from '@electric-sql/pglite';
@@ -34,6 +35,7 @@ const SCHEMA = `
   CREATE TABLE "Appeal" (id serial PRIMARY KEY, "entityType" text NOT NULL, "entityId" int NOT NULL,
     status text NOT NULL);
   CREATE TABLE "CsamReport" (id serial PRIMARY KEY, images jsonb);
+${csamReportListingSql()}
 `;
 
 let pg: PGlite;

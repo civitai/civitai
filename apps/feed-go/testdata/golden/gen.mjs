@@ -1930,6 +1930,7 @@ function asPostsHandler({ input: { limit, cursor, hidden, ...input }, ctx }) {
       limit: 20 * 20,
       followed: false,
       postIds: versionPinnedPosts,
+      includeBaseModel: true,
       user,
       domain: ctx.domain,
       include: [...input.include, 'tagIds', 'profilePictures'],
@@ -1979,6 +1980,7 @@ function asPostsHandler({ input: { limit, cursor, hidden, ...input }, ctx }) {
       limit: 20,
       followed: false,
       postIds: [sponsoredPost.postId],
+      includeBaseModel: true,
       user,
       domain: ctx.domain,
       include: [...input.include, 'tagIds', 'profilePictures'],
@@ -1988,7 +1990,7 @@ function asPostsHandler({ input: { limit, cursor, hidden, ...input }, ctx }) {
   }
   const sponsoredPostId = sponsored.length ? sponsoredPost?.postId : undefined;
 
-  const pageFetchArgs = { ...input, followed: false, domain: ctx.domain, ids: undefined, user, include: [...input.include, 'tagIds', 'profilePictures'] };
+  const pageFetchArgs = { ...input, followed: false, domain: ctx.domain, ids: undefined, includeBaseModel: !!input.modelVersionId, user, include: [...input.include, 'tagIds', 'profilePictures'] };
   while (true) {
     const { nextCursor, items } = fetchFn(structuredCloneInput({ ...pageFetchArgs, cursor, limit: Math.ceil(limit * 2) }));
     for (const image of items) {
@@ -5247,7 +5249,7 @@ function redisEntries(dropKeys = []) {
  *  world for the images it could touch. */
 function traceWorldFor(imageIds, userIds, modelIds) {
   for (const id of imageIds) {
-    for (const k of [K.tagIds, K.frames]) T.packed.set(`${k}:${id}`, worldPacked(k, id));
+    for (const k of [K.tagIds, K.frames, K.resources]) T.packed.set(`${k}:${id}`, worldPacked(k, id));
     T.hashes.set(`metrics:Image:${id}`, metricsOf(id));
     T.posts.add(IMAGES[id].postId);
   }

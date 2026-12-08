@@ -31,6 +31,9 @@ export interface FlowDraftState {
   excludeTags: string[];
   excludeCharacter: boolean;
   excludeSource: boolean;
+  /** Absent in drafts saved before the labeler had them. */
+  prependTags?: string[];
+  maxTags?: number | null;
   reviewName: string;
   reviewNameSeed: string | null;
   samplePrompts: SamplePrompt[];

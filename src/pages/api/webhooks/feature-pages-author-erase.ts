@@ -14,6 +14,8 @@ import {
   verifyFpAuthorErase,
 } from '~/server/services/feature-pages/author-erase';
 import { claimRateLimitAttempt } from '~/server/utils/rate-limit-bucket';
+import { sendRestRateLimited } from '~/server/utils/endpoint-helpers';
+import { rateLimitMetaOf } from '~/server/utils/rate-limit-error';
 
 export const config = { api: { bodyParser: { sizeLimit: '16kb' } } };
 
@@ -47,7 +49,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if (error instanceof TRPCError && error.code === 'TOO_MANY_REQUESTS') {
       if (Math.random() * RATE_LIMIT_LOG_SAMPLE < 1)
         await log({ outcome: 'refused', refusal: 'rate_limited' });
-      return res.status(429).json({ error: 'rate_limited' });
+      const rateLimit = rateLimitMetaOf(error);
+      return rateLimit
+        ? sendRestRateLimited(res, 'rate_limited', rateLimit)
+        : res.status(429).json({ error: 'rate_limited' });
     }
     throw error;
   }

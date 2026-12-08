@@ -49,6 +49,7 @@ import {
   publicProcedure,
   router,
   verifiedProcedure,
+  refuseImpersonatedMoney,
 } from '~/server/trpc';
 import { eventViewerOf } from '~/server/events/event-viewer';
 import { mysteryBoxesShownTo } from '~/server/utils/mystery-box-viewer';
@@ -146,6 +147,7 @@ export const cosmeticShopRouter = router({
       });
     }),
   purchaseShopItem: verifiedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.CollectionsWrite, blockApiKeys: true })
     .input(purchaseCosmeticShopItemInput)
     .use(itemHolderInFlightLimit)

@@ -1,14 +1,14 @@
 # Knights: the in-game inquisitor queue
 
-Moderators review settled player ratings inside the Knights game. Two moderators who give an image the same level make it a
+Moderators review settled player ratings inside the Knights game. Two moderators who give an image the players' level make it a
 mod-confirmed skill check ([hidden checks and smites](knights-hidden-checks-and-smites.md)), served to Acolytes and Knights.
 Code: `apps/knights/src/lib/server/inquisitor/`. Tables: `KnightsInquisitorReview`, `KnightsInquisitorVote` (migration
 `20271120160000_knights_inquisitor_review`, applied by hand).
 
 ## The switch
 
-The whole feature sits behind the `inquisitorQueue` game setting (Config page "In-game inquisitor queue", else
-`KNIGHTS_INQUISITOR_QUEUE`), off by default. Off, no review opens (neither on write-back nor in the tick's sweep), moderators
+The whole feature sits behind the `inquisitorQueue` game setting (Config page "In-game inquisitor queue"),
+off by default. Off, no review opens (neither on write-back nor in the tick's sweep), moderators
 get the player game on `/play`, the review actions answer 404, and the mod-confirmed pool is served to nobody.
 
 On, a moderator plays as the Inquisitor (`inquisitorQueueOpen`, `lib/server/inquisitor/mode.ts`): `/play` serves reviews, and their
@@ -21,8 +21,8 @@ the last 7 days, agreement, from `moderatorStats`) and how a review closes, in p
 Every rating item the players settle opens one review once its level is written to the image (`markApplied`), whether it
 settled by agreement or by a re-rate. A review stores the players' level (`consensusValue`). Opening it never undoes the
 write-back or the payout; if it fails, the tick's sweep (`sweepMissingReviews`, `reviewsOpened` in the tick response) opens it
-for items written back in the last two hours, a bounded number per run. The open backlog is capped (`inquisitorMaxOpen`,
-Config page, default 5,000): each tick expires the oldest open reviews no moderator has voted on beyond it (status
+for items written back in the last two hours, a bounded number per run. The open backlog is capped (5,000, `DEFAULT_SKILL_CHECKS.maxOpen`,
+a code constant): each tick expires the oldest open reviews no moderator has voted on beyond it (status
 `expired`, `reviewsExpired`); a review with a vote is never expired. The queue is played a little each week and is not a
 backlog to clear.
 
@@ -37,7 +37,9 @@ served, so the queue ends once every level is full; "Waiting for you" counts on 
 needs. Each is read as one bounded batch (`skill-check/quota.ts`). They answer with a rating level (Blocked is not a vote; see below). The first vote
 is recorded. The second closes the review:
 
-- the same level: `confirmed`, and the image enters the skill-check pool at that level when the pool can take it (see below);
+- the same level: `confirmed`. When it is the players' consensus, the image enters the skill-check pool at that level when the
+  pool can take it (see below). When it overrules the players, the image is borderline: no check (`confirmed-no-check`), and a
+  check or probation candidate it already was at another level retires (logged as `knights-skill-check-retired`, rule `overruled`);
 - another level: `split`, no check, the image keeps the players' level, both votes are kept.
 
 When the two moderators agree on a level other than the image's, that level is written to the image as a moderator ruling

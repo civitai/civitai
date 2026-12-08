@@ -52,6 +52,7 @@ const {
 const {
   recordUploadKeyOwner,
   ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE,
+  ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE,
   MAX_KEYS,
   UNFINISHED_UPLOAD_MESSAGE,
   UNRECORDED_KEYS_ACCEPTED_UNTIL,
@@ -223,7 +224,8 @@ beforeAll(async () => {
       "moderatorNsfwLevel" int);
     ${serverCopyTablesSql};
     CREATE TABLE "Image" (id serial PRIMARY KEY, url text NOT NULL UNIQUE, "userId" int NOT NULL,
-      ingestion text NOT NULL DEFAULT 'Pending');
+      ingestion text NOT NULL DEFAULT 'Pending', "needsReview" text, "blockedFor" text, metadata jsonb);
+    CREATE TABLE "CsamQueueSetAside" ("imageId" int, outcome text);
     CREATE TABLE "ImageConnection" ("imageId" int, "entityId" int, PRIMARY KEY ("imageId", "entityId"));
   `);
   await db.exec(MIGRATION);
@@ -556,6 +558,89 @@ describe('content naming an existing row by url', () => {
     await givenRow(EDITOR);
     await link({ userId: EDITOR });
     expect(await connected()).toEqual([]);
+  });
+});
+
+describe('content linking to a site image', () => {
+  const href = (key: string) =>
+    `<p><a href="https://image.civitai.com/x/${key}/original=true/a.jpeg">see</a></p>`;
+  const save = (content: string, storedContent: string | null) =>
+    assertArticleContentUrlsUsable({
+      content,
+      storedContent,
+      userId: AUTHOR,
+      ownerId: AUTHOR,
+    }).then(
+      () => 'accepted',
+      (e: Error) => e.message
+    );
+
+  it('🔴 refuses a save that adds a link to an image with no row', async () => {
+    expect(await save(href(KEY2), null)).toBe(ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE);
+  });
+
+  it('🔴 refuses a link to an image with no row on every site image host', async () => {
+    for (const host of [
+      'https://s3.us-east-1.wasabisys.com/civitai-media',
+      'https://civitai-prod.s3.amazonaws.com',
+    ])
+      expect(await save(`<p><a href="${host}/${KEY2}/a.jpeg">see</a></p>`, null)).toBe(
+        ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE
+      );
+  });
+
+  it('🔴 refuses a link the parser reads past a kept-looking spelling', async () => {
+    await q(`INSERT INTO "Image" (url, "userId") VALUES ($1, $2)`, [KEY, AUTHOR]);
+    const kept = `https://image.civitai.com/x/${KEY}/a.jpeg`;
+    const bad = `https://image.civitai.com/x/${KEY2}/a.jpeg`;
+    for (const tag of [
+      `<a title=" href="${kept}" title=">x" href="${bad}">`,
+      `<a x=a"b\vhref="${kept}" y=">" href="${bad}">`,
+      `<a title=' href="${kept}">' href="${bad}">`,
+    ])
+      expect(await save(`<p>${tag}see</a></p>`, null)).toBe(
+        ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE
+      );
+  });
+
+  it('🔴 refuses a link to an image with no row beside media the save keeps', async () => {
+    await recordUploadKeyOwner(KEY, AUTHOR);
+    expect(await save(`${CONTENT}${href(KEY2)}`, CONTENT)).toBe(
+      ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE
+    );
+  });
+
+  it('🔴 refuses a link to an image with no row however the tag is spelled', async () => {
+    const bad = `https://image.civitai.com/x/${KEY2}/a.jpeg`;
+    for (const tag of [`<A HREF="${bad}">`, `<a\nhref="${bad}">`, `<a/href="${bad}">`])
+      expect(await save(`<p>${tag}see</a></p>`, null)).toBe(
+        ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE
+      );
+  });
+
+  it('🔴 accepts a link to a row stored with an upper-case key', async () => {
+    await q(`INSERT INTO "Image" (url, "userId") VALUES ($1, $2)`, [KEY2.toUpperCase(), OTHER]);
+    expect(await save(href(KEY2.toUpperCase()), null)).toBe('accepted');
+  });
+
+  it('🔴 accepts a link to an image in the body that is not linked yet', async () => {
+    await recordUploadKeyOwner(KEY, AUTHOR);
+    expect(await save(`${CONTENT}${href(KEY)}`, CONTENT)).toBe('accepted');
+  });
+
+  it('🔴 accepts a link naming a uuid on another host', async () => {
+    expect(await save(`<p><a href="https://example.com/${KEY2}">see</a></p>`, null)).toBe(
+      'accepted'
+    );
+  });
+
+  it('accepts a link to an image that has a row', async () => {
+    await q(`INSERT INTO "Image" (url, "userId") VALUES ($1, $2)`, [KEY2, OTHER]);
+    expect(await save(href(KEY2), null)).toBe('accepted');
+  });
+
+  it('accepts a link already stored', async () => {
+    expect(await save(href(KEY2), href(KEY2))).toBe('accepted');
   });
 });
 

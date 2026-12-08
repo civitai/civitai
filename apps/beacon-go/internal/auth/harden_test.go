@@ -630,3 +630,35 @@ func TestResolveReportsTheCookieSlot(t *testing.T) {
 		t.Fatalf("slots %v, want %v", slots, want)
 	}
 }
+
+// Decision (civitai/civitai#11816): a moderator's impersonation of an account that is itself a
+// moderator resolves to that account WITHOUT the moderator flag, as getHubSession's
+// withoutModeratorPowers does. Without it the Go port hands the impersonator the moderator view.
+func TestResolveImpersonationCarriesNoModeratorPowers(t *testing.T) {
+	f := newResolveFixture(t)
+	f.session(t, 42, map[string]any{"id": 42, "username": "moderator-b", "isModerator": true})
+	direct := f.token(t, nil)
+	impersonated := f.token(t, func(m map[string]any) {
+		m["jti"] = "tok-42-imp"
+		m["impersonatedBy"], m["impExp"] = 7, f.now.Add(time.Hour).UnixMilli()
+	})
+	for _, c := range []struct {
+		name      string
+		token     string
+		moderator bool
+	}{
+		{"direct session keeps the flag", direct, true},
+		{"impersonated session drops it", impersonated, false},
+	} {
+		u, err := f.r.Resolve(context.Background(), request(map[string]string{"Cookie": "__Secure-civ-token=" + c.token}, "/x"))
+		if err != nil || u == nil || u.ID != 42 {
+			t.Fatalf("%s: got %+v, %v; want user 42", c.name, u, err)
+		}
+		if u.IsModerator != c.moderator {
+			t.Errorf("%s: IsModerator %v, want %v", c.name, u.IsModerator, c.moderator)
+		}
+		if u.FliptTarget.IsModerator != c.moderator {
+			t.Errorf("%s: FliptTarget.IsModerator %v, want %v", c.name, u.FliptTarget.IsModerator, c.moderator)
+		}
+	}
+}

@@ -44,7 +44,11 @@ export const IMAGE_FEED_SEARCH_UNAVAILABLE_REASON =
   'Search ranks images by what they show, so these filters only work on the feed without a query.';
 
 export const imageFeedFilterLabels: Record<
-  (typeof imageFeedSearchUnavailableKeys)[number] | 'followed' | 'newCreators',
+  | (typeof imageFeedSearchUnavailableKeys)[number]
+  | 'followed'
+  | 'newCreators'
+  | 'modelId'
+  | 'modelVersionId',
   string
 > = {
   // As the Filters menu and the Followed button word them, so a greyed control reads the same.
@@ -70,6 +74,9 @@ export const imageFeedFilterLabels: Record<
   hideWornHats: 'Worn hats',
   followed: 'Followed',
   newCreators: 'New & Upcoming',
+  // URL-only, from a model page's "view all images" link.
+  modelId: 'Model',
+  modelVersionId: 'Model version',
 };
 
 type FeedFilters = Partial<
@@ -88,9 +95,19 @@ type FeedFilters = Partial<
 const isActive = (value: unknown) =>
   Array.isArray(value) ? value.length > 0 : value !== undefined && value !== false;
 
-/** The unavailable filters that are switched on, so the feed can say they are being ignored. */
-export function ignoredWhileSearching(filters: FeedFilters) {
-  const keys = [...imageFeedSearchUnavailableKeys, 'followed', 'newCreators'] as const;
+/**
+ * The unavailable filters that are switched on, so the feed can say they are being ignored. The
+ * index carries the versions an image used but not their model, so `?modelVersionId=` is applied
+ * when resource search is on (`resources`) and `?modelId=` never is.
+ */
+export function ignoredWhileSearching(filters: FeedFilters, { resources = false } = {}) {
+  const keys = [
+    ...imageFeedSearchUnavailableKeys,
+    'followed',
+    'newCreators',
+    'modelId',
+    ...(resources ? [] : (['modelVersionId'] as const)),
+  ] as const;
   return keys.filter((key) => isActive(filters[key]));
 }
 
@@ -147,6 +164,35 @@ export function parseModelVersionIds(value: unknown) {
   const raw = Array.isArray(value) ? value : typeof value === 'string' ? value.split(',') : [];
   const ids = raw.map(Number).filter((id) => Number.isInteger(id) && id > 0);
   return [...new Set(ids)].slice(0, MAX_SEARCH_MODEL_VERSIONS);
+}
+
+/**
+ * The versions a search narrows to: the feed's own `?modelVersionId=` (a model page's "view all
+ * images" link), then the picked `?modelVersionIds=`. The feed's comes first so the cap never drops it.
+ */
+export const searchModelVersionIds = (picked: unknown, feedVersionId: unknown) =>
+  parseModelVersionIds([
+    ...(feedVersionId ? [feedVersionId] : []),
+    ...parseModelVersionIds(picked),
+  ]);
+
+/**
+ * The route query once the "Made with" picker settles on `ids`: the feed's own version stays in
+ * `?modelVersionId=` while it is kept, so the feed still has it once the search is cleared; the rest
+ * go to `?modelVersionIds=`.
+ */
+export function searchResourceQuery<T extends Record<string, unknown>>(
+  query: T,
+  ids: number[],
+  feedVersionId: number | undefined
+) {
+  const keepsFeedVersion = !!feedVersionId && ids.includes(feedVersionId);
+  const picked = ids.filter((id) => id !== feedVersionId);
+  return {
+    ...query,
+    modelVersionId: keepsFeedVersion ? String(feedVersionId) : undefined,
+    modelVersionIds: picked.join(',') || undefined,
+  };
 }
 
 /** The `?similarTo=` image id, when it is one. */

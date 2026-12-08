@@ -63,7 +63,7 @@ export function TreeFarmOrnamentsSection({ signedIn }: { signedIn: boolean }) {
         subtitle="Each ornament you own can be hung once a day."
       >
         {cards && canPlay && mine.ornaments.length > 0 && (
-          <ShowcaseHatButton event={TREE_FARM_EVENT} color="red" />
+          <ShowcaseHatButton event={TREE_FARM_EVENT} />
         )}
       </EventSectionHeading>
       {needsStarter ? (
@@ -72,7 +72,7 @@ export function TreeFarmOrnamentsSection({ signedIn }: { signedIn: boolean }) {
         </div>
       ) : cards ? (
         <SimpleGrid
-          cols={{ base: 3, xs: 4, sm: 5, md: 6 }}
+          cols={{ base: 2, xs: 3, sm: 4, md: 5, lg: 6 }}
           spacing="sm"
           data-testid="my-ornaments-grid"
         >

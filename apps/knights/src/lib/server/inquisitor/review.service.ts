@@ -5,12 +5,18 @@ import {
   type QueryCreator,
   type Transaction,
 } from 'kysely';
-import { ESCALATED_FROM_LEVEL_META_KEY, readWithoutJit } from '@civitai/db/knights';
+import {
+  ESCALATED_FROM_LEVEL_META_KEY,
+  readWithoutJit,
+  REFERENCE_SOURCE,
+  REFERENCE_STATUS,
+} from '@civitai/db/knights';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { KNIGHTS_NSFW_LEVEL_QUESTION } from '@civitai/shared/new-order';
 import { logToAxiom } from '../axiom';
 import { metrics, type ReviewOutcome } from '../metrics';
+import { MODERATOR_RULING_ACTIVITY } from '../moderation/activity';
 import { readImageState } from '../queue/image-state';
 import { hasBlockMarker, moderatorRuling, type ImageState } from '../queue/resolution';
 import { failClosed, skillCheckEligible, skillCheckLasting } from '../skill-check/eligible';
@@ -103,7 +109,6 @@ type PermanentExclusion = 'missing' | 'blocked' | 'moderator-ruled' | 'level-mov
  */
 type Exclusion = { permanent: PermanentExclusion } | 'held' | 'unreadable' | null;
 
-const MODERATOR_RULING_ACTIVITY = 'setNsfwLevel';
 const CLOCK_SKEW_MS = 30_000;
 
 /**
@@ -446,7 +451,7 @@ export const expireCandidates = (db: Executor, excess: number) =>
     .skipLocked();
 
 /**
- * Keeps the open backlog at `maxOpen` (`inquisitorMaxOpen`): the oldest open reviews no moderator voted on beyond it are
+ * Keeps the open backlog at `maxOpen`: the oldest open reviews no moderator voted on beyond it are
  * closed `expired`, at most `limit` per run. A review with a vote is never expired: the update repeats the check under
  * the candidates' row locks. Run by the tick. Returns how many.
  */
@@ -602,7 +607,7 @@ export type ReviewVoteResult =
 
 export type ReviewVoteDeps = {
   now: () => Date;
-  /** Mod-confirmed checks kept (`skillCheckPoolCap`). */
+  /** Mod-confirmed checks kept. */
   poolCap: number;
   /**
    * Writes the agreed level as the closing moderator's ruling (`setImageLevelAsModerator` with their session). Throws an
@@ -841,6 +846,29 @@ async function voteOrClaim(
   if (!agrees) {
     await closeReview(trx, review.id, 'split', now);
     return done({ status: 'split' });
+  }
+  // Two moderators overruling the players' consensus set the image's level, but players split from moderators on it, so
+  // it is borderline: no check, and a check it already was at another level stops serving.
+  if (input.answer !== review.consensusValue) {
+    const overruled = await trx
+      .updateTable('KnightsReferenceImage')
+      .set({ status: REFERENCE_STATUS.retired, updatedAt: utc(now) })
+      .where('imageId', '=', review.imageId)
+      // Probation too: players agreed at the level moderators overruled, so it would otherwise be promoted to a check.
+      .where('status', '!=', REFERENCE_STATUS.retired)
+      .where('source', '!=', REFERENCE_SOURCE.core)
+      .where('answer', '!=', input.answer)
+      .returning('id')
+      .execute();
+    metrics.skillChecksRetired('overruled', overruled.length);
+    for (const { id } of overruled)
+      void logToAxiom({
+        type: 'info',
+        name: 'knights-skill-check-retired',
+        payload: { checkId: id, rule: 'overruled', reviewId: review.id },
+      });
+    await closeReview(trx, review.id, 'confirmed', now, input.answer);
+    return done({ status: 'confirmed-no-check' });
   }
   const pooled = await addSkillCheck(trx, {
     imageId: review.imageId,

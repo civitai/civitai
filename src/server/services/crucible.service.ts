@@ -1109,16 +1109,13 @@ export const getAllBlockedCreatorIds = async (
 export async function getJudgingCrucibleIdsForImage({
   imageId,
   viewerId,
-  isModerator,
-  asModerator = false,
+  isModerator = false,
   isGreen,
 }: {
   imageId: number;
   viewerId: number;
-  /** The account's role: a moderator may judge whatever their creator score. */
+  /** `actsAsModerator(ctx)`: judges whatever their creator score, past the visibility gates. */
   isModerator?: boolean;
-  /** `actsAsModerator(ctx)`: the crucible's visibility gates are lifted. */
-  asModerator?: boolean;
   isGreen?: boolean;
 }): Promise<number[]> {
   // From the active crucibles: CrucibleEntry has no imageId index.
@@ -1138,9 +1135,9 @@ export async function getJudgingCrucibleIdsForImage({
   if (!canJudge) return [];
   const viewer = {
     viewerId,
-    isModerator: asModerator,
+    isModerator,
     isGreen,
-    blockedCreatorIds: await getAllBlockedCreatorIds({ id: viewerId, isModerator: asModerator }),
+    blockedCreatorIds: await getAllBlockedCreatorIds({ id: viewerId, isModerator }),
   };
   const visible = await Promise.all(
     entries.map(({ crucibleId }) =>
@@ -3416,10 +3413,9 @@ async function getJudgePairKeys(crucibleId: number, userId: number) {
       : clusterOutcomes;
   const withDismissed = (decided: string[]) =>
     dismissed.length ? [...new Set([...decided, ...dismissed])] : decided;
-  // A counted vote adds one voted pair and one outcome. Fewer outcomes than voted pairs means some
-  // are missing (a rating update or outcome write that failed, an eviction), and a partial set can
-  // break a cycle and decide a pair the full set leaves open, so it is not used.
-  if (!outcomes || outcomes.length < voted.length) return { voted, decided: withDismissed(voted) };
+  if (!outcomes) return { voted, decided: withDismissed(voted) };
+  // Outcomes can be lost (best-effort write, eviction). A partial set can turn a cycle into a chain
+  // and skip pairs the full set leaves open. Accepted: ranking reads every vote, not this set.
   return { voted, decided: withDismissed(decidedPairKeys(voted, outcomes)) };
 }
 
@@ -4559,7 +4555,7 @@ export const submitVote = async ({
   // Only once the vote has counted: a refused or failed vote must not decide pairs for this judge.
   const outcomesKey = getVoteOutcomesKey(crucibleId, userId);
   await Promise.all([
-    // A lost outcome only means this judge is served a pair they could have skipped.
+    // Best effort: a lost outcome only changes which pairs this judge is served.
     (async () => {
       await redis.sAdd(outcomesKey, createVoteOutcome(winnerEntryId, loserEntryId));
       await redis.expire(outcomesKey, JUDGE_KEY_TTL_SECONDS);

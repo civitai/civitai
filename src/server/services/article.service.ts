@@ -1,9 +1,11 @@
 import { rateLimitMetaUntil, throwRateLimited } from '~/server/utils/rate-limit-error';
 import { queueImageDeletes } from '@civitai/db-queries/content-deletion';
+import { keptHiddenSqlText } from '@civitai/db-queries/pending-deletes';
 import { ownerMediaAllowed, ownerVisibleBlockedFor } from '~/server/common/image-block-marker';
 import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import {
+  appendStoredMedia,
   keepWithheldMedia,
   restoreWithheldMedia,
   withheldMediaPlaceholders,
@@ -16,6 +18,7 @@ import type { EventViewer } from '~/server/events/event-access';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
 import { Prisma } from '@prisma/client';
+import { csamHeldImageSql } from '@civitai/shared/csam-held';
 import { TRPCError } from '@trpc/server';
 import type { ManipulateType } from 'dayjs';
 import { truncate } from 'lodash-es';
@@ -41,8 +44,10 @@ import {
   CSAM_HELD_REVIEW,
   isCsamHeldBodyImage,
   isServableBodyImage,
+  siteLinkUuidsIn,
   readerArticleBody,
   removeBodyMedia,
+  siteMediumKept,
 } from '~/server/utils/article-body-media';
 import { eventEngine } from '~/server/events';
 import { userArticleCountCache, articleStatCache } from '~/server/redis/caches';
@@ -169,6 +174,7 @@ import {
 } from '~/server/services/article-content-link-hold';
 import {
   ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE,
+  ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE,
   assertClientImageUrlsUsable,
   assertClientKeysIssuedToCaller,
   COVER_IMAGE_UNAVAILABLE_MESSAGE,
@@ -1061,9 +1067,13 @@ export const getArticleById = async ({
           rowUrls,
           ownerId: article.userId,
         }).content
-      : isModerator && !withheld.length
-      ? body
-      : removeBodyMedia(body, { withheld });
+      : removeBodyMedia(body, {
+          withheld,
+          // The owner's edit form keeps site media the article has no link to, so a save keeps an
+          // upload not yet linked.
+          keepSiteMedia:
+            edit && isOwner ? undefined : new Set(bodyImages.map((image) => image.url)),
+        });
     // `content` is always sanitized HTML — the editor only ever emits `editor.getHTML()`.
     // Never parse it as JSON: sanitize-html passes a JSON body through untouched, so that
     // branch let any author store a doc with node types the renderer has no schema entry for
@@ -1262,9 +1272,20 @@ export const upsertArticle = async ({
           .map((c) => c.image.url)
       );
       const restored = restoreWithheldMedia(sent, article?.content, hiddenUrls);
-      const kept = editForm ? restored : keepWithheldMedia(restored, article?.content, hiddenUrls);
+      const withheldKept = editForm
+        ? restored
+        : keepWithheldMedia(restored, article?.content, hiddenUrls);
+      // Anyone but the owner was not shown the site media the article has no link to
+      // (`getArticleById`), so their save puts back what that same rule withholds.
+      let kept = withheldKept;
+      if (article?.content && article.userId !== userId) {
+        const shown = siteMediumKept(new Set(connected.map((c) => c.image.url)));
+        kept = appendStoredMedia(withheldKept, article.content, (src, tag) => !shown(tag, src));
+      }
       // What was put back skipped the input sanitizer, so the whole body goes through it again.
-      data.content = kept === sent ? sent : sanitizeHtml(kept, { allowBlurbs: true });
+      // The same options as `articleContentSchema`, so a re-sanitize keeps what the input allowed.
+      data.content =
+        kept === sent ? sent : sanitizeHtml(kept, { allowBlurbs: true, allowTables: true });
     }
 
     if (data.content) {
@@ -2466,6 +2487,23 @@ export async function assertArticleContentUrlsUsable({
   const added = [...new Set(getContentMedia(content).map((m) => m.url))].filter(
     (url) => !stored.has(url)
   );
+  // A link adds no row, so one to a site image with none (and not uploaded by this save) is refused.
+  const media = new Set(getContentMedia(content).map((m) => m.url.toLowerCase()));
+  const storedLinks = new Set(storedContent ? siteLinkUuidsIn(storedContent) : []);
+  const addedLinks = siteLinkUuidsIn(content).filter(
+    (uuid) => !storedLinks.has(uuid) && !media.has(uuid)
+  );
+  if (addedLinks.length) {
+    // primary: guards the save, as the media check below.
+    const rows = await dbWrite.image.findMany({
+      // Both cases, as keys are stored; `lower(url)` would skip the url index.
+      where: { url: { in: [...addedLinks, ...addedLinks.map((uuid) => uuid.toUpperCase())] } },
+      select: { url: true },
+    });
+    const rowed = new Set(rows.map((row) => row.url.toLowerCase()));
+    if (addedLinks.some((uuid) => !rowed.has(uuid)))
+      throw imageUrlUnavailableError(ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE);
+  }
   if (added.length) {
     // primary: guards the save, and a copy recorded moments ago must already refuse.
     const rows = await dbWrite.image.findMany({
@@ -2609,6 +2647,41 @@ async function queueArticleImageDeletes(
     imageIds.filter((imageId) => !listed.has(imageId)),
     options
   );
+}
+
+/**
+ * The images linked to an article but not in `keepImageIds`. A csam-held image (`csamHeldImageSql`,
+ * or flagged `CSAM_HELD_REVIEW` as the editor withholds it) is never one: its owner's save never
+ * carries it, and only a moderator may drop its link.
+ */
+export async function orphanedArticleImageIds(
+  db: Pick<Prisma.TransactionClient, 'imageConnection' | '$queryRaw'>,
+  articleId: number,
+  keepImageIds: number[]
+) {
+  const linked = (
+    await db.imageConnection.findMany({
+      where: {
+        entityType: ImageConnectionType.Article,
+        entityId: articleId,
+        imageId: { notIn: keepImageIds },
+      },
+      select: { imageId: true },
+    })
+  ).map((conn) => conn.imageId);
+  // A deleted image (no foreign key in production) has no row here, so its connection is pruned.
+  const heldIds = new Set(await csamHeldImageIds(db, linked));
+  return linked.filter((imageId) => !heldIds.has(imageId));
+}
+
+async function csamHeldImageIds(db: Pick<Prisma.TransactionClient, '$queryRaw'>, ids: number[]) {
+  if (!ids.length) return [];
+  const held = await db.$queryRaw<{ id: number }[]>`
+    SELECT i.id FROM "Image" i
+    WHERE i.id IN (${Prisma.join(ids)})
+      AND (${Prisma.raw(csamHeldImageSql('i'))} OR i."needsReview" = ${CSAM_HELD_REVIEW})
+  `;
+  return held.map((row) => row.id);
 }
 
 /**
@@ -2801,7 +2874,8 @@ export async function linkArticleContentImages({
         });
       }
 
-      contentImageIds = Array.from(existingUrlMap.values()).map((img) => img.id);
+      // Every row of a body url, not one per url: `Image.url` is not unique.
+      contentImageIds = [...existingImages, ...newlyCreatedImages].map((img) => img.id);
 
       // Queue images for ingestion
       const pendingExistingImages = existingImages.filter(
@@ -2825,19 +2899,7 @@ export async function linkArticleContentImages({
       ...articleOwnImageIds({ coverId: coverId ?? null, bannerId: bannerId ?? null }),
     ];
 
-    // Get orphaned connections for this article. A csam-held image is withheld from its owner's
-    // editor, so their save never carries it; its connection stays while the review is open.
-    const orphanedConnections = await tx.imageConnection.findMany({
-      where: {
-        entityType: ImageConnectionType.Article,
-        entityId: articleId,
-        imageId: { notIn: excludeImageIds },
-        NOT: { image: { needsReview: CSAM_HELD_REVIEW } },
-      },
-      select: { imageId: true },
-    });
-
-    const orphanedIds = orphanedConnections.map((conn) => conn.imageId);
+    const orphanedIds = await orphanedArticleImageIds(tx, articleId, excludeImageIds);
 
     // Delete the orphaned connections
     if (orphanedIds.length > 0) {
@@ -3135,19 +3197,192 @@ export async function updateArticleImageScanStatus(articleIds: number[]): Promis
     // content image finished.
     const result = await dbWrite.$transaction(
       async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${articleId})`;
-        // Before the row lock below, in the order every share-link writer takes them.
-        await lockAccessTokens(tx, articleId);
-
-        await updateArticleNsfwLevels([articleId], tx);
-
-        return recomputeArticleIngestionInTx(tx, articleId);
+        return rerateArticleInTx(tx, articleId);
       },
       { timeout: 30000, maxWait: 10000 }
     );
 
     await dispatchArticleIngestionPostCommit(result);
   }
+}
+
+/** An article's rating, then its ingestion, under its lock: the work of one scan update. */
+async function rerateArticleInTx(
+  tx: Prisma.TransactionClient,
+  articleId: number,
+  opts: { allowUnblock?: boolean } = {}
+) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${articleId})`;
+  // Before the row lock below, in the order every share-link writer takes them.
+  await lockAccessTokens(tx, articleId);
+  await updateArticleNsfwLevels([articleId], tx);
+  return recomputeArticleIngestionInTx(tx, articleId, opts);
+}
+
+type ArticleRatingState = { nsfwLevel: number; ingestion: ArticleIngestionStatus };
+
+/**
+ * Re-rates an article after one of its images was deleted or blocked outside the editor (the
+ * `UpdateArticleImages` queue): rating and ingestion as `updateArticleImageScanStatus` sets them,
+ * except that an article at Blocked stays there and an image a kept delete hid counts as deleted.
+ * Throws a lock timeout (`isPrismaLockTimeout`) when the article is locked. Undefined when the
+ * article no longer exists.
+ */
+export async function rerateArticleForImageChange(
+  articleId: number
+): Promise<{ before: ArticleRatingState; after: ArticleRatingState } | undefined> {
+  const result = await dbWrite.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`;
+      // The locks rerateArticleInTx takes, in its order, before the row lock of the read.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${articleId})`;
+      await lockAccessTokens(tx, articleId);
+      const read = async () =>
+        (
+          await tx.$queryRaw<ArticleRatingState[]>`
+            SELECT "nsfwLevel", ingestion FROM "Article" WHERE id = ${articleId} FOR UPDATE`
+        )[0];
+      const before = await read();
+      if (!before) return undefined;
+      const postCommit = await rerateArticleInTx(tx, articleId, { allowUnblock: false });
+      return { before, after: (await read()) ?? before, postCommit };
+    },
+    { timeout: 30000, maxWait: 10000 }
+  );
+  if (!result) return undefined;
+  await dispatchArticleIngestionPostCommit(result.postCommit);
+  return { before: result.before, after: result.after };
+}
+
+/**
+ * Drops an article's connections to images no longer in its body, cover or banner, then recomputes
+ * its rating and ingestion, as a save would have. For connections a save left behind: it neither
+ * queues the pruned images for deletion nor touches the body.
+ */
+export async function pruneArticleOrphanConnectionsInTx(
+  tx: Prisma.TransactionClient,
+  articleId: number
+): Promise<
+  | {
+      pruned: number[];
+      before: ArticleRatingState;
+      after: ArticleRatingState;
+      /** Connections it keeps to csam-held images. */
+      csamHeld: number;
+      postCommit?: RecomputeIngestionResult;
+    }
+  | undefined
+> {
+  // The order every share-link writer takes them in, then the row, so a save waits for this.
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${articleId})`;
+  await lockAccessTokens(tx, articleId);
+  const read = async () =>
+    (
+      await tx.$queryRaw<
+        (ArticleRatingState & {
+          content: string | null;
+          userId: number;
+          coverId: number | null;
+          bannerId: number | null;
+        })[]
+      >`SELECT content, "userId", "coverId", "bannerId", "nsfwLevel", ingestion
+        FROM "Article" WHERE id = ${articleId} FOR UPDATE`
+    )[0];
+  const article = await read();
+  if (!article) return undefined;
+  const urls = getContentMedia(article.content ?? '').map((media) => media.url);
+  const inBody = await tx.image.findMany({
+    where: { url: { in: urls }, userId: article.userId },
+    select: { id: true },
+  });
+  const pruned = await orphanedArticleImageIds(tx, articleId, [
+    ...inBody.map((image) => image.id),
+    ...articleOwnImageIds(article),
+  ]);
+  const before = { nsfwLevel: article.nsfwLevel, ingestion: article.ingestion };
+  if (!pruned.length) return { pruned, before, after: before, csamHeld: 0 };
+
+  await tx.imageConnection.deleteMany({
+    where: {
+      entityType: ImageConnectionType.Article,
+      entityId: articleId,
+      imageId: { in: pruned },
+    },
+  });
+  await updateArticleNsfwLevels([articleId], tx);
+  const postCommit = await recomputeArticleIngestionInTx(tx, articleId);
+  const after = (await read()) ?? article;
+  const kept = await tx.imageConnection.findMany({
+    where: { entityType: ImageConnectionType.Article, entityId: articleId },
+    select: { imageId: true },
+  });
+  return {
+    pruned,
+    before,
+    after: { nsfwLevel: after.nsfwLevel, ingestion: after.ingestion },
+    csamHeld: (
+      await csamHeldImageIds(
+        tx,
+        kept.map((conn) => conn.imageId)
+      )
+    ).length,
+    postCommit,
+  };
+}
+
+/**
+ * `pruneArticleOrphanConnectionsInTx` in its own transaction. `dryRun` rolls it back, so its
+ * `after` is what a real run would leave; only the rating's (idempotent) search-index queue entry
+ * survives the rollback.
+ */
+export async function pruneArticleOrphanConnections(
+  articleId: number,
+  { dryRun }: { dryRun: boolean }
+) {
+  const rollback = Symbol('dry run');
+  let outcome: Awaited<ReturnType<typeof pruneArticleOrphanConnectionsInTx>>;
+  try {
+    await dbWrite.$transaction(
+      async (tx) => {
+        outcome = await pruneArticleOrphanConnectionsInTx(tx, articleId);
+        if (dryRun) throw rollback;
+      },
+      { timeout: 30000, maxWait: 10000 }
+    );
+  } catch (e) {
+    if (e !== rollback) throw e;
+  }
+  if (!outcome) return undefined;
+  const { postCommit, ...result } = outcome;
+  if (!dryRun && postCommit) await dispatchArticleIngestionPostCommit(postCommit);
+  return result;
+}
+
+/** The backfill's totals, split by whether pruning takes each article out of Blocked. */
+export function summarizeArticleOrphanPrune(
+  articles: {
+    pruned: number[];
+    before: ArticleRatingState;
+    after: ArticleRatingState;
+    csamHeld: number;
+  }[]
+) {
+  const tally = (group: typeof articles) => ({
+    articles: group.length,
+    connections: group.reduce((sum, a) => sum + a.pruned.length, 0),
+  });
+  const leaves = (a: (typeof articles)[number]) =>
+    a.before.ingestion === ArticleIngestionStatus.Blocked &&
+    a.after.ingestion !== ArticleIngestionStatus.Blocked;
+  return {
+    ...tally(articles),
+    leavesBlocked: tally(articles.filter(leaves)),
+    // Expected 0: a csam-held connection is never pruned, so its article stays Blocked.
+    leavesBlockedWithCsamHeld: articles.filter((a) => leaves(a) && a.csamHeld > 0).length,
+    otherwise: tally(articles.filter((a) => !leaves(a))),
+    ratingLowered: articles.filter((a) => a.after.nsfwLevel < a.before.nsfwLevel).length,
+    ingestionChanged: articles.filter((a) => a.after.ingestion !== a.before.ingestion).length,
+  };
 }
 
 /**
@@ -3368,7 +3603,13 @@ const carriesImageHold = (image: {
  */
 export async function recomputeArticleIngestionInTx(
   tx: Prisma.TransactionClient,
-  articleId: number
+  articleId: number,
+  {
+    allowUnblock = true,
+  }: {
+    /** false: an article at Blocked stays there, whatever its images and text now say. */
+    allowUnblock?: boolean;
+  } = {}
 ): Promise<RecomputeIngestionResult> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(${articleId})`;
   // Held to commit, so a share link cannot be made between the go-live revoke below and the flip.
@@ -3429,7 +3670,17 @@ export async function recomputeArticleIngestionInTx(
       })
     : [];
 
-  const images = [...connections.map((c) => c.image), ...ownImages];
+  const allImages = [...connections.map((c) => c.image), ...ownImages];
+  const keptHidden = allImages.length
+    ? new Set(
+        (
+          await tx.$queryRaw<{ id: number }[]>`SELECT i.id FROM "Image" i
+              WHERE i.id IN (${Prisma.join(allImages.map((image) => image.id))})
+                AND ${Prisma.raw(keptHiddenSqlText('i'))}`
+        ).map((row) => row.id)
+      )
+    : new Set<number>();
+  const images = allImages.filter((image) => !keptHidden.has(image.id));
   const imageStates: ImageIngestionStatus[] = images.map((image) => image.ingestion);
 
   // A missing image is left out for readers (only Scanned images are served), so it hides the
@@ -3519,12 +3770,16 @@ export async function recomputeArticleIngestionInTx(
   // images it was given, not a url still waiting to be proved. An Error episode ends only past
   // unheld images: the retry job republishes unwatched, so it must not publish past one a
   // moderator has yet to clear.
-  const next =
+  const computed =
     hold?.deferred.length && derived === ArticleIngestionStatus.Scanned
       ? ArticleIngestionStatus.Pending
       : inErrorEpisode && inputHeld && derived === ArticleIngestionStatus.Scanned
       ? ArticleIngestionStatus.Error
       : derived;
+  const next =
+    !allowUnblock && current.ingestion === ArticleIngestionStatus.Blocked
+      ? ArticleIngestionStatus.Blocked
+      : computed;
 
   const flipToPublished =
     next === ArticleIngestionStatus.Scanned && current.status === ArticleStatus.Processing;

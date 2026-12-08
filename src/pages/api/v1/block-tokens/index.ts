@@ -1825,6 +1825,8 @@ const blockTokensHandler = withAxiom(async function handler(
   const maxBrowsingLevel = redCapableHost
     ? allBrowsingLevelsFlag
     : domainBrowsingCeiling(domainColor);
+  // Same red test as the ceiling: `getRequestDomainColor` reads civitai.red as blue.
+  const tokenDomain = redCapableHost ? 'red' : domainColor ?? null;
 
   // DEFENSE-IN-DEPTH cross-check (fail-closed, refuse): a mature-rated app
   // (contentRating ∈ {r, x}, the authoritative manifest field the validator
@@ -1901,7 +1903,7 @@ const blockTokensHandler = withAxiom(async function handler(
           scopes: manifestScopes,
           ctx,
           buzzBudget,
-          domain: domainColor ?? null,
+          domain: tokenDomain,
           maxBrowsingLevel,
           viewerBrowsingLevel: effectiveBrowsingLevel,
         });
@@ -1956,7 +1958,7 @@ const blockTokensHandler = withAxiom(async function handler(
     // enforcement is the same claim baked into the token above; this is the
     // plaintext mirror so the host doesn't JWT-decode and blocks can
     // self-filter their catalog reads / blur. See projectBlockInit.ts.
-    domain: domainColor ?? null,
+    domain: tokenDomain,
     maxBrowsingLevel,
     // The PER-VIEWER narrowing of the line above. `maxBrowsingLevel` is a
     // property of the domain and is identical for every viewer on it; this is

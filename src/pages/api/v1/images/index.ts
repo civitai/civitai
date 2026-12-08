@@ -6,7 +6,11 @@ import client from 'prom-client';
 import { ensureRegisterFeedImageExistenceCheckMetrics } from '~/server/metrics/feed-image-existence-check.metrics';
 import { isTransientMeiliError } from '~/server/meilisearch/client';
 import { runImageSearch, withoutHeldImages } from '~/server/services/image-search.service';
-import { handleEndpointError, PublicEndpoint } from '~/server/utils/endpoint-helpers';
+import {
+  handleEndpointError,
+  PublicEndpoint,
+  sendRestRateLimited,
+} from '~/server/utils/endpoint-helpers';
 import { isClientAbortError } from '~/server/utils/errorHandling';
 import { longTaskLabelsArmed, runWithLongTaskLabel } from '~/server/eventloop-longtask';
 import {
@@ -164,11 +168,12 @@ async function handleImagesRequest(req: NextApiRequest, res: NextApiResponse) {
           family: 'images-meta',
           userId: session?.user?.id,
         });
-        if (!rateLimit.allowed) {
-          res.setHeader('Retry-After', String(rateLimit.retryAfterSeconds));
-          res.setHeader('Cache-Control', 'no-store');
-          return res.status(429).json({ error: 'Rate limit exceeded, please retry shortly.' });
-        }
+        if (!rateLimit.allowed)
+          return sendRestRateLimited(
+            res,
+            'Rate limit exceeded, please retry shortly.',
+            rateLimit.rateLimit
+          );
       }
     }
 

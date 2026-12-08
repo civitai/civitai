@@ -255,6 +255,44 @@ describe('/api/training-studio/studio/[route]', () => {
     expect(res.body).toEqual({ message: expect.stringMatching(/check your runs/) });
   });
 
+  // A 502 at Start otherwise leaves no trace: the Studio's log is not shipped anywhere readable.
+  it.each([
+    [
+      "the Studio's own failure, with its reason",
+      () =>
+        fetchMock.mockResolvedValueOnce(
+          Response.json({ message: 'Could not start training: bad model.' }, { status: 502 })
+        ),
+      // Its own 502 carries no upstreamStatus: that marks an answer this app wrote.
+      { message: 'Could not start training: bad model.', payload: undefined },
+    ],
+    [
+      'a page the Studio answered with, with its status',
+      () =>
+        fetchMock.mockResolvedValueOnce(new Response('<html>bad gateway</html>', { status: 503 })),
+      { payload: { upstreamStatus: 503 } },
+    ],
+    [
+      'a Studio that never answered',
+      () => fetchMock.mockRejectedValueOnce(new TypeError('fetch failed')),
+      { payload: { upstreamStatus: null } },
+    ],
+  ])('logs %s as a failed forward', async (_label, arrange, logged) => {
+    arrange();
+    const res = await call({ route: 'train' });
+    expect(res.statusCode).toBeGreaterThanOrEqual(500);
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'training-studio-forward-failed',
+        type: 'error',
+        userId: 7,
+        route: 'train',
+        status: res.statusCode,
+        ...logged,
+      })
+    );
+  });
+
   it("sends the session cookie's bytes as the browser sent them", async () => {
     const raw = '__Host-civ-token=a%2fb.c';
     await call({ route: 'train', headers: { cookie: `x=1; ${raw}` } });

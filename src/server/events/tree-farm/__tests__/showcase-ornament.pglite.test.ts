@@ -70,14 +70,18 @@ afterAll(async () => {
 });
 
 describe('showcasePicksSql', () => {
-  it('returns only a held ornament pick, per player', async () => {
+  it('returns only a held ornament pick, or off, per player', async () => {
     const rows = (await raw.queryRaw(showcasePicksSql([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]))) as {
       userId: number;
-      cosmeticId: number;
+      cosmeticId: number | null;
+      off: boolean;
     }[];
-    expect(rows.map((r) => [r.userId, r.cosmeticId]).sort((a, b) => a[0] - b[0])).toEqual([
-      [1, ORNAMENT],
-      [7, OTHER_ORNAMENT],
+    expect(
+      rows.map((r) => [r.userId, r.cosmeticId, r.off]).sort((a, b) => Number(a[0]) - Number(b[0]))
+    ).toEqual([
+      [1, ORNAMENT, false],
+      [4, null, true],
+      [7, OTHER_ORNAMENT, false],
     ]);
   });
 

@@ -2,6 +2,8 @@ import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { REDIS_KEYS } from '~/server/redis/client';
 import type { PatchCosmeticInput } from '~/server/schema/cosmetic.schema';
 import { patchCosmeticSchema } from '~/server/schema/cosmetic.schema';
 import type { Tracker } from '~/server/clickhouse/client';
@@ -36,7 +38,7 @@ const caches = vi.hoisted(() => {
 vi.mock('~/server/redis/caches', () => caches);
 
 const { patchCosmetic } = await import('~/server/services/cosmetic-edit.service');
-const { getPaginatedCosmetics, updateCosmetic } = await import(
+const { deleteCosmetic, getPaginatedCosmetics, updateCosmetic } = await import(
   '~/server/services/cosmetic.service'
 );
 const { upsertCosmetic } = await import('~/server/services/cosmetic-shop.service');
@@ -540,5 +542,46 @@ describe('the master list filter', () => {
     expect(await filterFor('ddd')).toEqual({
       OR: [{ name: { contains: 'ddd', mode: 'insensitive' } }],
     });
+  });
+});
+
+// The profile picker caches every default sidebar background's name, artwork and window.
+describe('the default sidebar background picker list', () => {
+  const pickerCleared = () =>
+    redisMock.redis.packed.set.mock.calls.some(
+      ([key, value]) =>
+        key === REDIS_KEYS.CACHES.DEFAULT_COSMETICS &&
+        (value as { cachedAt: number }).cachedAt === 0
+    );
+  beforeEach(() => {
+    redisMock.redis.packed.get.mockResolvedValue({ data: [], cachedAt: Date.now() });
+  });
+
+  it('is cleared when a sidebar background changes through the editor, the REST update or a delete', async () => {
+    await seed({ id: 8, type: 'SidebarBackground', data: { url: 'art.png' } });
+    await save({ id: 8, type: 'SidebarBackground', name: 'Aurora' });
+    expect(pickerCleared()).toBe(true);
+
+    redisMock.redis.packed.set.mockClear();
+    db.cosmetic.update.mockResolvedValue({
+      id: 8,
+      type: 'SidebarBackground',
+      data: { url: 'art.png' },
+    } as never);
+    await updateCosmetic({ id: 8, data: { name: 'Aurora II' } });
+    expect(pickerCleared()).toBe(true);
+
+    redisMock.redis.packed.set.mockClear();
+    db.cosmetic.delete.mockResolvedValue({ type: 'SidebarBackground' } as never);
+    await deleteCosmetic({ id: 8 });
+    expect(pickerCleared()).toBe(true);
+  });
+
+  it('is left alone when another type changes', async () => {
+    await seed({ id: 9, type: 'Badge', data: BADGE });
+    await save({ id: 9, type: 'Badge', name: 'Renamed' });
+    db.cosmetic.delete.mockResolvedValue({ type: 'Badge' } as never);
+    await deleteCosmetic({ id: 9 });
+    expect(pickerCleared()).toBe(false);
   });
 });

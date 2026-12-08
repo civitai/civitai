@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelface"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
@@ -134,6 +136,14 @@ type Deps struct {
 	// ObservePersonalLead, when set, counts each PersonalLeadMissCases case Config.ServePersonalLeadFailed
 	// answers (feed_go_personal_lead_miss_total).
 	ObservePersonalLead func(miss string)
+	// ObservePersonalLeadCompute, when set, times each page 1 lead compute by its
+	// PersonalLeadComputeOutcomes outcome (feed_go_personal_lead_compute_seconds).
+	ObservePersonalLeadCompute func(outcome string, took time.Duration)
+	// Primary is the primary database (Node's dbWrite), read only by a creator name (`username ||
+	// user`) the replica has no user for (FEED_GO_GETALL_SERVE_USERNAME_MISS sets it): a user there is
+	// the creator filter, none getModelsRaw's 404 (userNotFound, written by the server behind the same
+	// switch); nil = that miss falls back (`model-username-miss`).
+	Primary hydrate.Querier
 	// Search answers the text search (`query`, Ports.Query): the search index the Node app's
 	// searchClient reads. nil = not configured (such a request falls back, `input-query`).
 	Search v1models.ModelSearcher
@@ -540,8 +550,9 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 
 	// The text search, on every page (getModelsRaw searches on each call), before the tag and creator
 	// lookups: no hit is an empty page with no other read.
+	// A creator's or a collection's name query (nameQuery) is matched in SQL instead: no search call.
 	var searchIDs []int
-	if in.Query != "" && (!in.HasIDs || len(in.IDs) == 0) {
+	if in.Query != "" && in.NameQuery == "" && (!in.HasIDs || len(in.IDs) == 0) {
 		var err error
 		if searchIDs, err = d.searchModelIDs(ctx, in.Query, level, scope.take); err != nil {
 			return nil, err
@@ -571,8 +582,17 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 			return nil, err
 		}
 		if !found {
-			// Node reads the primary next, and answers 404 for a name neither holds.
-			return nil, fallback.New("model-username-miss")
+			// `?? (await dbWrite.user.findUnique(userFindArgs))`: the primary next (with
+			// FEED_GO_GETALL_SERVE_USERNAME_MISS), and the 404 for a name neither holds.
+			if d.Primary == nil {
+				return nil, fallback.New("model-username-miss")
+			}
+			if id, found, err = hydrate.UserIDByUsername(ctx, d.Primary, name); err != nil {
+				return nil, err
+			}
+			if !found {
+				return nil, userNotFound()
+			}
 		}
 		targetUserID = id
 	}
@@ -627,8 +647,8 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		}
 	}
 	// `!ids && !username && !user && !followed && !collectionId`: `ids` present at all, `[]` included,
-	// and `followed` signed out too. The page query reads it under Hide Paid and a price range
-	// (PageQuery.HidePrivate), the per-row transform for the versions it lists.
+	// and `followed` signed out too. The page query reads it under Hide Paid, a price range and
+	// Download Available (PageQuery.HidePrivate), the per-row transform for the versions it lists.
 	hidePrivateModels := !in.HasIDs && in.Username == "" && in.User == "" && !in.Followed && in.CollectionID == 0
 	q := PageQuery{
 		Take: scope.take, Cursor: cursor, Sort: in.Sort, BrowsingLevel: level, ViewerID: viewerID,
@@ -646,7 +666,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		SearchIDs: searchIDs, Hidden: in.Hidden && viewerID != 0,
 		Availability: in.Availability, SupportsGeneration: in.SupportsGeneration, FeaturedModelIDs: featuredIDs,
 		Pending: in.Pending, PoiOnly: in.PoiOnly, MinorOnly: in.MinorOnly,
-		PriceMin: in.PriceMin, PriceMax: in.PriceMax,
+		PriceMin: in.PriceMin, PriceMax: in.PriceMax, Downloadable: in.Downloadable, NameQuery: in.NameQuery,
 	}
 	// getModelsRaw's `ownerView` (modelFeedQueryOptions' heldViewer): false for a key user.
 	q.KeyUser = viewer != nil && viewer.KeyUser
@@ -1756,4 +1776,19 @@ func (d *Deps) observePersonalLead(miss string) {
 	if d.ObservePersonalLead != nil {
 		d.ObservePersonalLead(miss)
 	}
+}
+
+func (d *Deps) observePersonalLeadCompute(outcome string, took time.Duration) {
+	if d.ObservePersonalLeadCompute != nil {
+		d.ObservePersonalLeadCompute(outcome, took)
+	}
+}
+
+// userNotFound is getModelsRaw's 404 to a creator name neither database has a user for
+// (throwNotFoundError('User not found'), rethrown by getModelsFeed as the TRPCError it is), on the
+// `model-username-miss` fallback. The server writes it only with FEED_GO_GETALL_SERVE_USERNAME_MISS
+// (nodeanswer.GetAllUserNotFound); off, it is handed back.
+func userNotFound() error {
+	return nodeanswer.Wrap(fallback.New("model-username-miss"), nodeanswer.Answer{Kind: nodeanswer.GetAllUserNotFound,
+		Status: http.StatusNotFound, TRPCCode: "NOT_FOUND", TRPCMessage: "User not found"})
 }

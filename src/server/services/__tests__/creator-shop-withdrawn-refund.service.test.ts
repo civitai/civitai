@@ -21,18 +21,34 @@ const ledger = vi.hoisted(() => ({
   rows: new Map<string, Row[]>(),
   refunded: new Set<string>(),
   failNext: new Set<string>(),
+  // Transactions filed under their external id: top-up charges, payouts and the refund legs sent.
+  byExternalId: new Map<string, { date?: string; amount: number; details?: unknown }>(),
 }));
 const mocks = vi.hoisted(() => ({
   refundTransaction: vi.fn(),
+  createBuzzTransaction: vi.fn(),
   revokeCosmeticsFromUsers: vi.fn(),
   createNotification: vi.fn(),
 }));
+// Raw SQL on "UserCosmetic" (sticker top-up holdings) goes to Postgres where a test provides one.
+const holdingsDb = vi.hoisted(() => ({
+  raw: null as null | {
+    executeRaw: (...args: unknown[]) => Promise<number>;
+    queryRaw: (...args: unknown[]) => Promise<unknown[]>;
+  },
+}));
+const touchesHoldings = (sql: unknown) =>
+  Array.isArray(sql) && (sql as string[]).join('').includes('"UserCosmetic"');
 const locks = vi.hoisted(() => ({ held: new Set<string>(), calls: [] as unknown[] }));
 
 vi.mock('~/server/services/buzz.service', () => ({
-  getMultiAccountTransactionsByPrefix: async (prefix: string) => ledger.rows.get(prefix) ?? [],
   getTransactionByExternalId: async (externalId: string) =>
-    ledger.refunded.has(externalId.replace(/^refund-/, '')) ? { amount: 1 } : null,
+    ledger.byExternalId.get(externalId) ??
+    (ledger.refunded.has(externalId.replace(/^refund-/, '')) ? { amount: 1 } : null),
+  getMultiAccountTransactionsByPrefix: async (prefix: string) =>
+    ledger.rows.get(prefix) ??
+    [...ledger.rows.entries()].flatMap(([key, rows]) => (key.startsWith(prefix) ? rows : [])),
+  createBuzzTransaction: mocks.createBuzzTransaction,
   refundTransaction: mocks.refundTransaction,
   refundMultiAccountTransaction: vi.fn(),
 }));
@@ -66,6 +82,12 @@ vi.mock('~/server/utils/errorHandling', async (importOriginal) => {
 const { refundShopPurchases, refundWithdrawnShopItem, sweepWithdrawnShopRefunds } = await import(
   '../creator-shop-withdrawn-refund.service'
 );
+
+/** Sticker holdings, where top-up uses live (no purchase row). */
+const HOLDINGS_TABLE = `CREATE TABLE "UserCosmetic" (
+  "userId" int, "cosmeticId" int, "claimKey" text, remaining int, data jsonb,
+  PRIMARY KEY ("userId", "cosmeticId", "claimKey")
+)`;
 
 const ITEM = 42;
 const COSMETIC = 7;
@@ -123,6 +145,8 @@ beforeEach(() => {
   ledger.rows.clear();
   ledger.refunded.clear();
   ledger.failNext.clear();
+  ledger.byExternalId.clear();
+  holdingsDb.raw = null;
   locks.held.clear();
   locks.calls = [];
   Object.values(mocks).forEach((m) => m.mockReset());
@@ -166,9 +190,17 @@ beforeEach(() => {
     });
   // The history append is one SQL statement whose values are the new entries and the cap; it
   // touches only `history`, so this applies it to the meta as it stands NOW.
+  dbMock.dbWrite.$queryRaw
+    .mockReset()
+    .mockImplementation(async (sql: TemplateStringsArray, ...values: unknown[]) =>
+      touchesHoldings(sql) && holdingsDb.raw ? holdingsDb.raw.queryRaw(sql, ...values) : []
+    );
   dbMock.dbWrite.$executeRaw
     .mockReset()
-    .mockImplementation(async (_sql: TemplateStringsArray, entries: string, cap: number) => {
+    .mockImplementation(async (_sql: TemplateStringsArray, ...values: unknown[]) => {
+      if (touchesHoldings(_sql))
+        return holdingsDb.raw ? holdingsDb.raw.executeRaw(_sql, ...values) : 0;
+      const [entries, cap] = values as [string, number];
       const history = [...((itemMeta.history as unknown[]) ?? []), ...JSON.parse(entries)];
       itemMeta = { ...itemMeta, history: history.slice(-cap) };
       return 1;
@@ -526,7 +558,11 @@ describe('sweepWithdrawnShopRefunds, run against Postgres', () => {
     db = new PGlite();
     await db.exec(`
       CREATE TABLE "Cosmetic" (id int PRIMARY KEY, "createdById" int);
-      CREATE TABLE "CosmeticShopItem" (id int PRIMARY KEY, "cosmeticId" int, "addedById" int, meta jsonb);
+      CREATE TABLE "CosmeticShopItem" (
+        id int PRIMARY KEY, "cosmeticId" int, "addedById" int, meta jsonb, status text DEFAULT 'Rejected'
+      );
+      CREATE TABLE "CosmeticShopItemCosmetic" ("shopItemId" int, "cosmeticId" int);
+      ${HOLDINGS_TABLE};
       CREATE TABLE "UserCosmeticShopPurchases" (
         "buzzTransactionId" text PRIMARY KEY, "shopItemId" int, "userId" int,
         refunded boolean, "purchasedAt" timestamp(3), meta jsonb
@@ -589,9 +625,413 @@ describe('sweepWithdrawnShopRefunds, run against Postgres', () => {
     await purchase('e4', 5, { refunded: true, meta: stamped });
     await purchase('e5', 5, { userId: CREATOR, meta: stamped });
 
+    // Sticker top-ups (no purchase row): a holding frozen for item 7 and not settled is owed; so is
+    // an unfrozen one under item 8's marker, unless another listing still sells the sticker (9).
+    await db.exec(`
+      INSERT INTO "Cosmetic" VALUES (70, ${CREATOR}), (80, ${CREATOR}), (90, ${CREATOR});
+      INSERT INTO "CosmeticShopItem" (id, "cosmeticId", "addedById", meta) VALUES
+        (7, 70, ${CREATOR}, '{"purchases": 0}'),
+        (8, 80, ${CREATOR}, '{"withdrawnRefund": {"at": "${MARKED_AT}"}}'),
+        (9, 90, ${CREATOR}, '{"withdrawnRefund": {"at": "${MARKED_AT}"}}'),
+        (10, NULL, ${CREATOR}, '{}');
+      UPDATE "CosmeticShopItem" SET status = 'Published' WHERE id = 10;
+      INSERT INTO "CosmeticShopItemCosmetic" VALUES (10, 90);
+      INSERT INTO "UserCosmetic" VALUES
+        (101, 70, 'sticker-topup', 0, '{"topUpRefund": {"shopItemId": 7, "unspent": 2}}'),
+        (101, 80, 'sticker-topup', 3, NULL),
+        (101, 90, 'sticker-topup', 3, NULL),
+        (${CREATOR}, 70, 'sticker-topup', 3, NULL);
+    `);
+
     await sweepWithdrawnShopRefunds();
 
-    expect(picked.sort()).toEqual([1, 2, 4]);
+    expect(picked.sort((a, b) => a - b)).toEqual([1, 2, 4, 7, 8]);
+  });
+
+  it('takes the newest withdrawn stickers first when more top-ups are owed than it takes', async () => {
+    await db.exec(`
+      INSERT INTO "Cosmetic" VALUES (70, ${CREATOR}), (80, ${CREATOR});
+      INSERT INTO "CosmeticShopItem" (id, "cosmeticId", "addedById", meta) VALUES
+        (7, 70, ${CREATOR}, '{"withdrawnRefund": {"at": "2026-10-01T00:00:00.000Z"}}'),
+        (8, 80, ${CREATOR}, '{"withdrawnRefund": {"at": "2026-10-20T00:00:00.000Z"}}');
+      INSERT INTO "UserCosmetic" VALUES
+        (101, 70, 'sticker-topup', 0, '{"topUpRefund": {"shopItemId": 7, "unspent": 2}}'),
+        (102, 70, 'sticker-topup', 0, '{"topUpRefund": {"shopItemId": 7, "unspent": 1}}'),
+        (101, 80, 'sticker-topup', 3, NULL);
+    `);
+
+    await sweepWithdrawnShopRefunds({ limit: 1 });
+
+    expect(picked).toEqual([8]);
+  });
+});
+
+// Policy: refund the top-up uses still held, in the colours paid; spent uses stay paid; the creator
+// gives back only the payout on the refunded uses (civitai#11863).
+describe('refundWithdrawnShopItem and sticker top-ups', () => {
+  let db: PGlite;
+  const TOPUP = 'sticker-topup';
+  const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  const sent = () =>
+    mocks.createBuzzTransaction.mock.calls.map(([t]) => ({
+      from: t.fromAccountId,
+      to: t.toAccountId,
+      colour: t.toAccountType ?? t.fromAccountType,
+      amount: t.amount,
+    }));
+  const refundLegsOnLedger = () =>
+    [...ledger.byExternalId.keys()].filter((id) => id.startsWith('sticker-topup-refund:'));
+  const holding = async (userId: number) =>
+    (
+      await db.query<{ remaining: number; data: Record<string, unknown> | null }>(
+        `SELECT remaining, data FROM "UserCosmetic" WHERE "userId" = $1 AND "claimKey" = '${TOPUP}'`,
+        [userId]
+      )
+    ).rows[0];
+  const hold = (userId: number, remaining: number) =>
+    db.query(`INSERT INTO "UserCosmetic" VALUES ($1, ${COSMETIC}, '${TOPUP}', $2, NULL)`, [
+      userId,
+      remaining,
+    ]);
+
+  /** One top-up charge on the ledger: the buyer's debit per colour and the creator's payouts. */
+  const topUp = (
+    buyer: number,
+    n: number,
+    {
+      debits,
+      payouts = [],
+      quantity,
+      day = 5,
+      at,
+      recordedOn = 'charge' as 'charge' | 'payout' | 'nowhere',
+    }: {
+      debits: [string, number][];
+      payouts?: [string, number][];
+      quantity: number;
+      day?: number;
+      at?: string;
+      recordedOn?: 'charge' | 'payout' | 'nowhere';
+    }
+  ) => {
+    const P = `${TOPUP}-${buyer}-${COSMETIC}-${uuid(n)}`;
+    const date = at ?? `2026-10-${String(day).padStart(2, '0')}T00:00:00.000Z`;
+    ledger.rows.set(P, [
+      ...debits.map(([colour, amount]) => ({
+        transactionId: `${P}-tx-${colour}`,
+        externalTransactionId: `${P}-${colour}`,
+        accountType: colour,
+        accountId: buyer,
+        amount,
+      })),
+      ...payouts.map(([colour, amount]) => ({
+        transactionId: `${P}-payout-${colour}`,
+        externalTransactionId: `${P}:sell:${CREATOR}:${colour}`,
+        accountType: colour,
+        accountId: 0,
+        amount,
+      })),
+    ]);
+    const paid = debits.reduce((sum, [, amount]) => sum + amount, 0);
+    ledger.byExternalId.set(`${P}-${debits[0][0]}`, {
+      date,
+      amount: paid,
+      details: recordedOn === 'charge' ? { quantity } : {},
+    });
+    for (const [colour, amount] of payouts)
+      ledger.byExternalId.set(`${P}:sell:${CREATOR}:${colour}`, {
+        date,
+        amount,
+        details: recordedOn === 'payout' ? { quantity } : {},
+      });
+    return P;
+  };
+
+  beforeEach(async () => {
+    db = new PGlite();
+    await db.exec(HOLDINGS_TABLE);
+    holdingsDb.raw = pgliteRaw(db) as never;
+    purchases = [];
+    mocks.createBuzzTransaction.mockImplementation(async (t: { externalTransactionId: string }) => {
+      if (ledger.failNext.delete(t.externalTransactionId)) throw new Error('buzz 503');
+      if (ledger.byExternalId.has(t.externalTransactionId)) throw new Error('duplicate');
+      ledger.byExternalId.set(t.externalTransactionId, { amount: 1 });
+      return { transactionId: t.externalTransactionId };
+    });
+    mocks.revokeCosmeticsFromUsers.mockImplementation(
+      async ({ userIds, claimKeys }: { userIds: number[]; claimKeys: string[] }) => {
+        if (!claimKeys.includes(TOPUP)) return { revoked: userIds.length };
+        const { affectedRows } = await db.query(
+          `DELETE FROM "UserCosmetic" WHERE "userId" = ANY($1) AND "claimKey" = '${TOPUP}'`,
+          [userIds]
+        );
+        return { revoked: affectedRows ?? 0 };
+      }
+    );
+    dbMock.dbWrite.cosmeticShopItem.findFirst.mockReset().mockResolvedValue(null);
+  });
+
+  it('refunds the base purchase and the unspent top-up uses, and keeps what was spent', async () => {
+    purchases = [sale(101, 'p-1')];
+    const P = topUp(101, 1, { debits: [['yellow', 100]], payouts: [['yellow', 70]], quantity: 5 });
+    await hold(101, 3); // 5 bought, 2 spent
+    await hold(CREATOR, 4); // the creator's own top-ups are not a sale
+
+    await refundWithdrawnShopItem(ITEM);
+
+    expect(refundedIds()).toEqual(['p-1-debit', 'p-1-payout']);
+    expect(sent()).toEqual([
+      { from: 0, to: 101, colour: 'yellow', amount: 60 },
+      { from: CREATOR, to: 0, colour: 'yellow', amount: 42 },
+    ]);
+    expect(mocks.createBuzzTransaction.mock.calls.map(([t]) => t.externalTransactionId)).toEqual([
+      `sticker-topup-refund:${P}-yellow`,
+      `sticker-topup-refund:${P}:sell:${CREATOR}:yellow`,
+    ]);
+    expect(await holding(101)).toBeUndefined();
+    expect(await holding(CREATOR)).toMatchObject({ remaining: 4, data: null });
+    expect(mocks.createNotification).toHaveBeenCalledTimes(1);
+    const history = itemMeta.history as { note: string }[];
+    expect(history.at(-1)!.note).toBe(
+      '1 purchase(s), 1000 Buzz refunded; 1 top-up holding(s), 60 Buzz refunded; 742 Buzz reversed from payouts'
+    );
+  });
+
+  it('pays exactly uses x price across colours, and the payout share on those uses', async () => {
+    // 3 uses at 10, 2 unspent: 20 back across 11 blue / 19 yellow, 14 of the 21 paid out.
+    topUp(101, 1, {
+      debits: [
+        ['blue', 11],
+        ['yellow', 19],
+      ],
+      payouts: [
+        ['blue', 7],
+        ['yellow', 14],
+      ],
+      quantity: 3,
+    });
+    await hold(101, 2);
+
+    await refundWithdrawnShopItem(ITEM);
+
+    expect(sent()).toEqual([
+      { from: 0, to: 101, colour: 'blue', amount: 7 },
+      { from: 0, to: 101, colour: 'yellow', amount: 13 },
+      { from: CREATOR, to: 0, colour: 'blue', amount: 5 },
+      { from: CREATOR, to: 0, colour: 'yellow', amount: 9 },
+    ]);
+  });
+
+  it('refunds the newest top-ups first, skipping one already refunded because its grant failed', async () => {
+    topUp(101, 1, { debits: [['yellow', 20]], quantity: 2, day: 1 });
+    topUp(101, 2, { debits: [['blue', 30]], quantity: 2, day: 2 });
+    const failed = topUp(101, 3, { debits: [['green', 40]], quantity: 4, day: 3 });
+    ledger.refunded.add(`${failed}-tx-green`);
+    await hold(101, 3);
+
+    await refundWithdrawnShopItem(ITEM);
+
+    expect(sent()).toEqual([
+      { from: 0, to: 101, colour: 'blue', amount: 30 },
+      { from: 0, to: 101, colour: 'yellow', amount: 10 },
+    ]);
+  });
+
+  it('takes the quantity from the payout when the charge predates recording it', async () => {
+    topUp(101, 1, {
+      debits: [['yellow', 50]],
+      payouts: [['yellow', 35]],
+      quantity: 5,
+      recordedOn: 'payout',
+    });
+    await hold(101, 1);
+
+    await refundWithdrawnShopItem(ITEM);
+
+    expect(sent()).toEqual([
+      { from: 0, to: 101, colour: 'yellow', amount: 10 },
+      { from: CREATOR, to: 0, colour: 'yellow', amount: 7 },
+    ]);
+  });
+
+  it('pays the count frozen by the first run when a retry finds the holding changed', async () => {
+    topUp(101, 1, { debits: [['yellow', 100]], payouts: [['yellow', 70]], quantity: 5 });
+    await hold(101, 3);
+    const working = mocks.createBuzzTransaction.getMockImplementation()!;
+    mocks.createBuzzTransaction.mockRejectedValue(new Error('buzz 503'));
+
+    const first = await refundWithdrawnShopItem(ITEM);
+    mocks.createBuzzTransaction.mockReset().mockImplementation(working);
+
+    expect(first!.failures).toBe(1);
+    expect(refundLegsOnLedger()).toEqual([]);
+    // Frozen: nothing left to spend, the count kept for the retry.
+    expect(await holding(101)).toMatchObject({
+      remaining: 0,
+      data: { topUpRefund: { unspent: 3 } },
+    });
+
+    await db.query(`UPDATE "UserCosmetic" SET remaining = 5 WHERE "userId" = 101`);
+    await refundWithdrawnShopItem(ITEM);
+    await refundWithdrawnShopItem(ITEM);
+
+    expect(sent()).toEqual([
+      { from: 0, to: 101, colour: 'yellow', amount: 60 },
+      { from: CREATOR, to: 0, colour: 'yellow', amount: 42 },
+    ]);
+    expect(await holding(101)).toBeUndefined();
+  });
+
+  it('reports a top-up it cannot price as a failed refund, every run, and moves no money', async () => {
+    topUp(101, 1, { debits: [['yellow', 100]], quantity: 5, recordedOn: 'nowhere' });
+    await hold(101, 3);
+    loggingMock.logToAxiom.mockClear();
+
+    const result = await refundWithdrawnShopItem(ITEM);
+    await refundWithdrawnShopItem(ITEM);
+
+    expect(result!.failures).toBe(1);
+    expect(sent()).toEqual([]);
+    expect(await holding(101)).toMatchObject({
+      remaining: 0,
+      data: { topUpRefund: { unspent: 3 } },
+    });
+    const errors = loggingMock.logToAxiom.mock.calls
+      .map(([entry]) => entry)
+      .filter((entry) => entry.level === 'error')
+      .map((entry) => [entry.message, entry.data.failures?.length ?? entry.data.error]);
+    expect(errors).toEqual([
+      ['Top-up refund failed', expect.stringContaining('quantity not recorded')],
+      ['Withdrawn refund finished', 1],
+      ['Top-up refund failed', expect.stringContaining('quantity not recorded')],
+      ['Withdrawn refund finished', 1],
+    ]);
+  });
+
+  it('does not need the quantity of an older top-up the unspent uses never reach', async () => {
+    topUp(101, 1, { debits: [['yellow', 100]], quantity: 5, day: 1, recordedOn: 'nowhere' });
+    topUp(101, 2, { debits: [['yellow', 40]], quantity: 4, day: 2 });
+    await hold(101, 3);
+
+    await refundWithdrawnShopItem(ITEM);
+
+    expect(sent()).toEqual([{ from: 0, to: 101, colour: 'yellow', amount: 30 }]);
+    expect(await holding(101)).toBeUndefined();
+  });
+
+  it('finishes a refund whose first leg landed and second failed, paying each leg once', async () => {
+    const P = topUp(101, 1, {
+      debits: [
+        ['blue', 40],
+        ['yellow', 60],
+      ],
+      quantity: 5,
+    });
+    await hold(101, 5);
+    const working = mocks.createBuzzTransaction.getMockImplementation()!;
+    mocks.createBuzzTransaction.mockImplementation(async (t: { externalTransactionId: string }) => {
+      if (t.externalTransactionId.endsWith('-yellow')) throw new Error('buzz 503');
+      return working(t);
+    });
+
+    expect((await refundWithdrawnShopItem(ITEM))!.failures).toBe(1);
+    mocks.createBuzzTransaction.mockImplementation(working);
+    await refundWithdrawnShopItem(ITEM);
+
+    // The blue leg is sent once, never again; the yellow leg until it lands.
+    const sends = mocks.createBuzzTransaction.mock.calls.map(([t]) => [
+      t.externalTransactionId.endsWith('-blue') ? '-blue' : 'other',
+      t.amount,
+    ]);
+    expect(sends.filter(([leg]) => leg === '-blue')).toEqual([['-blue', 40]]);
+    expect(sends.filter(([leg]) => leg !== '-blue').every(([, amount]) => amount === 60)).toBe(
+      true
+    );
+    expect(refundLegsOnLedger().sort()).toEqual([
+      `sticker-topup-refund:${P}-blue`,
+      `sticker-topup-refund:${P}-yellow`,
+    ]);
+    expect(await holding(101)).toBeUndefined();
+  });
+
+  it('on archive without clawback, refunds the buyer and leaves the creator paid', async () => {
+    itemMeta = { purchases: 0, withdrawnRefund: marker('archive') };
+    topUp(101, 1, { debits: [['yellow', 100]], payouts: [['yellow', 70]], quantity: 5 });
+    await hold(101, 3);
+
+    await refundWithdrawnShopItem(ITEM);
+
+    expect(sent()).toEqual([{ from: 0, to: 101, colour: 'yellow', amount: 60 }]);
+  });
+
+  it('on archive with clawback, refunds nothing and keeps the uses until the creator has paid back', async () => {
+    itemMeta = { purchases: 0, withdrawnRefund: { ...marker('archive'), clawback: true } };
+    const P = topUp(101, 1, { debits: [['yellow', 100]], payouts: [['yellow', 70]], quantity: 5 });
+    await hold(101, 3);
+    const working = mocks.createBuzzTransaction.getMockImplementation()!;
+    mocks.createBuzzTransaction.mockImplementation(async (t: { externalTransactionId: string }) => {
+      if (t.externalTransactionId.includes(':sell:')) throw new Error('insufficient funds');
+      return working(t);
+    });
+
+    expect((await refundWithdrawnShopItem(ITEM))!.failures).toBe(1);
+    expect(refundLegsOnLedger()).toEqual([]);
+    // Usable again, as a purchase keeps its cosmetic, until the creator pays.
+    expect(await holding(101)).toMatchObject({ remaining: 3, data: {} });
+
+    // Spent one meanwhile: the next run refunds what is left then.
+    await db.query(`UPDATE "UserCosmetic" SET remaining = 2 WHERE "userId" = 101`);
+    mocks.createBuzzTransaction.mockImplementation(working);
+    await refundWithdrawnShopItem(ITEM);
+
+    expect(refundLegsOnLedger()).toEqual([
+      `sticker-topup-refund:${P}:sell:${CREATOR}:yellow`,
+      `sticker-topup-refund:${P}-yellow`,
+    ]);
+    expect(sent().slice(-2)).toEqual([
+      { from: CREATOR, to: 0, colour: 'yellow', amount: 28 },
+      { from: 0, to: 101, colour: 'yellow', amount: 40 },
+    ]);
+    expect(await holding(101)).toBeUndefined();
+  });
+
+  it('waits for a top-up bought moments before the withdrawal to settle before planning', async () => {
+    const P = topUp(101, 1, { debits: [['yellow', 100]], quantity: 5, day: 1 });
+    // Debited just now: its payout, or a refused grant's whole refund, may still be landing.
+    const fresh = topUp(101, 2, {
+      debits: [['yellow', 40]],
+      quantity: 4,
+      at: new Date().toISOString(),
+    });
+    await hold(101, 3);
+
+    expect((await refundWithdrawnShopItem(ITEM))!.failures).toBe(1);
+    expect(sent()).toEqual([]);
+    expect(await holding(101)).toMatchObject({
+      remaining: 0,
+      data: { topUpRefund: { unspent: 3 } },
+    });
+
+    // Its grant was refused by the freeze and the charge refunded whole: no uses came of it.
+    ledger.refunded.add(`${fresh}-tx-yellow`);
+    ledger.byExternalId.get(`${fresh}-yellow`)!.date = '2026-10-02T00:00:00.000Z';
+    await refundWithdrawnShopItem(ITEM);
+
+    expect(sent()).toEqual([{ from: 0, to: 101, colour: 'yellow', amount: 60 }]);
+    expect(mocks.createBuzzTransaction.mock.calls[0][0].externalTransactionId).toBe(
+      `sticker-topup-refund:${P}-yellow`
+    );
+  });
+
+  it('leaves top-ups alone while another listing still sells the sticker', async () => {
+    topUp(101, 1, { debits: [['yellow', 100]], quantity: 5 });
+    await hold(101, 3);
+    dbMock.dbWrite.cosmeticShopItem.findFirst.mockResolvedValue({ id: 77 });
+
+    await refundWithdrawnShopItem(ITEM);
+
+    expect(sent()).toEqual([]);
+    expect(await holding(101)).toMatchObject({ remaining: 3, data: null });
   });
 });
 
@@ -824,7 +1264,8 @@ describe('refundWithdrawnShopItem on a sale from before payouts were recorded', 
 
 describe('sweepWithdrawnShopRefunds', () => {
   it('runs the refund for every item the query returns', async () => {
-    dbMock.dbRead.$queryRaw.mockResolvedValueOnce([{ id: ITEM }]);
+    // Owed purchases, then owed top-ups (none).
+    dbMock.dbRead.$queryRaw.mockResolvedValueOnce([{ id: ITEM }]).mockResolvedValueOnce([]);
 
     const result = await sweepWithdrawnShopRefunds();
 
@@ -855,6 +1296,7 @@ describe('the history append, run against Postgres', () => {
   beforeEach(async () => {
     db = new PGlite();
     await db.exec('CREATE TABLE "CosmeticShopItem" (id int PRIMARY KEY, meta jsonb)');
+    await db.exec(HOLDINGS_TABLE);
     dbMock.dbWrite.$executeRaw.mockImplementation(pgliteRaw(db).executeRaw as never);
   });
 

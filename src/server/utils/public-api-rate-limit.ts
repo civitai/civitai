@@ -2,9 +2,17 @@ import type { NextApiRequest } from 'next';
 // From the package rather than the `~/server/redis/client` shim on purpose: it is a pure helper
 // with no client state, and importing it through the shim would force every suite that mocks the
 // shim to add it to its mock factory.
-import { checkFixedWindowWith, type FixedWindowCounter, prefixCacheKey } from '@civitai/redis';
+import {
+  checkFixedWindowWith,
+  type FixedWindowCounter,
+  type FixedWindowResult,
+  prefixCacheKey,
+} from '@civitai/redis';
 import { redis } from '~/server/redis/client';
+import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
 import { resolveClientIp } from '~/server/utils/client-ip';
+import { rateLimitMetaFor, usageLimitMeta } from '~/server/utils/rate-limit-error';
+import type { RateLimitMeta } from '~/shared/utils/rate-limit-meta';
 
 // Re-exported so existing importers (and this module's own test file) keep their
 // import path. `resolveClientIp` now lives in `~/server/utils/client-ip` so the
@@ -68,8 +76,9 @@ export type PublicApiRateLimitFamily =
   | 'images-meta';
 
 // /api/v1/verify parses an uploaded file of up to 10 MiB in-process, so it gets a tighter budget.
-const FAMILY_MAX: Partial<Record<PublicApiRateLimitFamily, { unauth: number; auth: number }>> = {
-  verify: { unauth: 10, auth: 30 },
+// A signed-in verify's limit is `api.v1.verify` in the usage-limit registry.
+const FAMILY_MAX: Partial<Record<PublicApiRateLimitFamily, { unauth: number; auth?: number }>> = {
+  verify: { unauth: 10 },
   // Keyed by IP across signed-in callers, so one address can't multiply its budget with accounts.
   'verify-signed-in-ip': { unauth: 60, auth: 60 },
   // `/api/v1/images?withMeta=true` while `generationDataRequiresLogin` is on: the field stays, but a
@@ -77,16 +86,32 @@ const FAMILY_MAX: Partial<Record<PublicApiRateLimitFamily, { unauth: number; aut
   'images-meta': { unauth: 30, auth: 120 },
 };
 
+// A signed-in caller's limit for these families comes from the usage-limit registry. The others
+// keep their code numbers: `verify-signed-in-ip` is keyed by IP, and `images-meta` has a Go port
+// that mirrors these keys and numbers.
+const SIGNED_IN_USAGE_LIMIT = {
+  articles: 'api.v1.reads',
+  collections: 'api.v1.reads',
+  posts: 'api.v1.reads',
+  comics: 'api.v1.reads',
+  verify: 'api.v1.verify',
+} as const satisfies Partial<Record<PublicApiRateLimitFamily, string>>;
+
 export type PublicApiRateLimitResult =
   | { allowed: true }
   | { allowed: false; retryAfterSeconds: number };
+
+/** A refusal also carries the retry meta for `sendRestRateLimited`. */
+export type PublicApiRateLimitCheck =
+  | { allowed: true }
+  | { allowed: false; retryAfterSeconds: number; rateLimit: RateLimitMeta };
 
 export function checkFixedWindow(
   key: string,
   max: number,
   windowSeconds: number,
   options: { failOpen?: boolean } = {}
-): Promise<PublicApiRateLimitResult> {
+): Promise<FixedWindowResult> {
   // Fails open by default: a redis incident must never break a public read. A caller guarding
   // something other than a public read can ask to fail closed.
   return checkFixedWindowWith(
@@ -121,10 +146,15 @@ export async function checkPublicApiRateLimit({
   family: PublicApiRateLimitFamily;
   userId?: number;
   failOpen?: boolean;
-}): Promise<PublicApiRateLimitResult> {
+}): Promise<PublicApiRateLimitCheck> {
   const authed = typeof userId === 'number';
   const limits = FAMILY_MAX[family];
-  const max = authed
+  const usageLimitId = authed
+    ? SIGNED_IN_USAGE_LIMIT[family as keyof typeof SIGNED_IN_USAGE_LIMIT]
+    : undefined;
+  const max = usageLimitId
+    ? (await resolveUsageLimit(usageLimitId, { id: userId })).limit
+    : authed
     ? limits?.auth ?? PUBLIC_API_RATE_LIMIT_AUTH_MAX
     : limits?.unauth ?? PUBLIC_API_RATE_LIMIT_UNAUTH_MAX;
   const bucket = authed ? `user:${userId}` : `ip:${resolveClientIp(req)}`;
@@ -133,5 +163,18 @@ export async function checkPublicApiRateLimit({
   // deployment burns PRODUCTION users' rate-limit budget and can 429 real traffic. No-op in
   // production.
   const key = prefixCacheKey(`${KEY_PREFIX}:${family}:${bucket}`);
-  return checkFixedWindow(key, max, PUBLIC_API_RATE_LIMIT_WINDOW_SECONDS, { failOpen });
+  const result = await checkFixedWindow(key, max, PUBLIC_API_RATE_LIMIT_WINDOW_SECONDS, {
+    failOpen,
+  });
+  if (result.allowed) return result;
+  const { retryAfterSeconds } = result;
+  return {
+    allowed: false,
+    retryAfterSeconds,
+    // No count: the store failed closed, so the caller did not reach their own limit.
+    rateLimit:
+      usageLimitId && result.count !== undefined
+        ? usageLimitMeta(usageLimitId, retryAfterSeconds)
+        : rateLimitMetaFor(retryAfterSeconds),
+  };
 }

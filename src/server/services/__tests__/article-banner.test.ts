@@ -63,7 +63,7 @@ describe('article nsfwLevel recompute', () => {
     await db.exec(`
       CREATE TYPE "ReportReason" AS ENUM ('NSFW', 'TOSViolation');
       CREATE TYPE "ReportStatus" AS ENUM ('Pending', 'Actioned', 'Unactioned');
-      CREATE TABLE "Image" (id int PRIMARY KEY, "nsfwLevel" int NOT NULL, ingestion text NOT NULL);
+      CREATE TABLE "Image" (id int PRIMARY KEY, "nsfwLevel" int NOT NULL, ingestion text NOT NULL, metadata jsonb);
       CREATE TABLE "Article" (
         id int PRIMARY KEY, "coverId" int, "bannerId" int, "nsfwLevel" int NOT NULL DEFAULT 0,
         "userNsfwLevel" int NOT NULL DEFAULT 0, "moderatorNsfwLevel" int
@@ -132,6 +132,7 @@ describe('article ingestion recompute', () => {
         writes.push(Prisma.sql(strings, ...values));
         return 1;
       }),
+      $queryRaw: vi.fn(async () => []),
       imageConnection: { findMany: vi.fn(async () => []) },
       article: {
         findUniqueOrThrow: vi.fn(async () => ({
@@ -527,6 +528,35 @@ describe("getArticleById and an author's blocked images", () => {
       });
     }
   );
+
+  describe('a link to a site image not in the article', () => {
+    const LINK =
+      '<a href="https://image.civitai.com/x/66666666-6666-4666-8666-666666666666/a.jpeg">';
+    const readLink = (viewer: { userId: number; isModerator?: boolean; edit?: boolean }) => {
+      dbMock.dbRead.article.findFirst.mockResolvedValue({
+        id: ARTICLE_ID,
+        userId: OWNER,
+        nsfwLevel: NsfwLevel.PG,
+        cover: null,
+        content: `<p>${LINK}see</a></p>`,
+        tags: [],
+        metadata: null,
+      } as never);
+      dbMock.dbRead.imageConnection.findMany.mockResolvedValue([] as never);
+      dbMock.dbRead.image.findMany.mockResolvedValue([] as never);
+      return getArticleById({ id: ARTICLE_ID, ...viewer }).then((article) => article.content);
+    };
+
+    it('🔴 keeps its href for the author, their edit form and a moderator', async () => {
+      expect(await readLink({ userId: OWNER })).toContain(LINK);
+      expect(await readLink({ userId: OWNER, edit: true })).toContain(LINK);
+      expect(await readLink({ userId: MODERATOR, isModerator: true })).toContain(LINK);
+    });
+
+    it('is shown as text to another reader', async () => {
+      expect(await readLink({ userId: 99 })).toBe('<p><a>see</a></p>');
+    });
+  });
 
   describe('getArticleById for the author of an image under an exempt block', () => {
     it('serves the cover and the body image with their media', async () => {

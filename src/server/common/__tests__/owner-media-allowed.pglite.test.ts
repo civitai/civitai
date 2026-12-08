@@ -12,6 +12,7 @@ import {
   ownerMediaAllowedWhere,
   ownerMediaSql,
 } from '~/server/common/image-visibility';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * Blocked images show their owner the block notice, not the media (civitai/civitai#10505), except
@@ -191,7 +192,8 @@ let h: Awaited<ReturnType<typeof startPglitePrisma>>;
 let csamMarked: Map<number, boolean>;
 
 beforeAll(async () => {
-  h = await startPglitePrisma(`
+  h = await startPglitePrisma(
+    `
     CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int NOT NULL DEFAULT ${OWNER}, url text,
@@ -205,7 +207,8 @@ beforeAll(async () => {
     CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, details jsonb NOT NULL DEFAULT '{}',
       images jsonb NOT NULL DEFAULT '[]', "reportSentAt" timestamp);
     CREATE TABLE "ImageCdnModeratorDelete" ("imageId" int, url text, "userId" int, "csamReview" boolean);
-  `);
+  ` + csamReportListingSql()
+  );
   for (const { id, url, ingestion, blockedFor } of MATRIX)
     await h.prisma.$executeRaw`INSERT INTO "Image" (id, url, ingestion, "blockedFor")
       VALUES (${id}, ${url}, ${ingestion}::"ImageIngestionStatus", ${blockedFor})`;

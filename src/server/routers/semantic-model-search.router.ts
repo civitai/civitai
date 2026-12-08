@@ -1,3 +1,4 @@
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { usageLimits } from '~/shared/constants/usage-limits';
 import { modelFeedQueryOptions } from '~/server/controllers/model.controller';
 import { timeSemanticSearch } from '~/server/metrics/semantic-search.metrics';
@@ -20,6 +21,7 @@ export const semanticModelSearchRouter = router({
       const result = await searchSemanticModels({
         input,
         user: ctx.user,
+        asModerator: actsAsModerator(ctx),
         queryOptions: await modelFeedQueryOptions(ctx),
         track: ctx.track,
         // As model.getAll: rows that depend on who asked are never cached for another viewer.

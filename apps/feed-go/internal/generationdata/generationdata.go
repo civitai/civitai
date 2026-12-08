@@ -4,14 +4,18 @@
 // the image's visibility statement Node runs (assertImageVisibleToViewer, commentv3.ImageVisible) and
 // the owner block check from the viewer's cached blocked-by list, decides the media rule
 // (viewerCanSeeImageMedia) from that row, reads the image-resources cache Node reads
-// (imageResourcesCache), the image's generation fields with Node's own statement
-// (getImageGenerationFields) and, where the viewer is served a model's other face, the models' faces
-// with Node's statement (listModelFaces). It writes nothing. DESIGN.md §36.
+// (imageResourcesCache) and, with Deps.Resources, looks a miss up on the replica as the cache's lookupFn
+// does, the image's generation fields with Node's own statement (getImageGenerationFields) and, where
+// the viewer is served a model's other face, the models' faces with Node's statement (listModelFaces).
+// It writes nothing. DESIGN.md §36.
 //
 // Every shape it does not model is handed back by name, so Node answers it: the on-site generations
-// (their displayKeys run the generation graph), ComfyUI meta, an external source, recorded source
-// images, songs, an image whose media Node withholds from this viewer, a resources-cache miss, a model
-// served neutral, and every meta value zod reads with a coercion, a default or a failure.
+// (their displayKeys run the generation graph), ComfyUI meta it does not read (Deps.Comfy off, or a
+// value parseComfy does not model), an external source, recorded source
+// images, songs, an image whose media Node withholds from this viewer, a resources-cache miss it does
+// not look up, a model served neutral, and every meta value zod reads with a coercion, a default or a
+// failure. The on-site generations stay handed back for good: their displayKeys come from the
+// generation form graph (src/shared/form-graph, about 10.5k lines, and its engine), not a port.
 package generationdata
 
 import (
@@ -71,9 +75,14 @@ const (
 	// ReasonAudio: a song. Node reads its metadata cache for the remix rule (songAllowsRemix).
 	ReasonAudio = "generation-data-audio"
 	// ReasonResourcesMiss: the image-resources cache does not answer (no key, a debounce marker, an
-	// unreadable value, a failed read). Node looks it up, on the primary when the image's lag flag is
-	// set, and writes it back.
+	// unreadable value, a failed read) and the miss is not looked up here: no Deps.Resources
+	// (FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP off), or a lookup gate refuses it
+	// (hydrate.ImageResourceLookup: the use-write flag not known off, a miss Node would not write
+	// back, a lag flag). Node looks it up, on the primary when the image's lag flag is set, and writes
+	// it back.
 	ReasonResourcesMiss = "generation-data-resources-miss"
+	// ReasonResourcesLookupFailed: the replica lookup of a miss failed.
+	ReasonResourcesLookupFailed = "generation-data-resources-lookup-failed"
 	// ReasonCacheID: an entry whose `imageId` is not the id it is filed under.
 	ReasonCacheID = "generation-data-cache-id"
 	// ReasonCacheValue: an entry or resource record Node would read with a JS coercion this port does
@@ -82,8 +91,8 @@ const (
 	// ReasonModelNeutral: a resource's model is served neutral to this viewer. Node then names its
 	// versions from the model's listed versions (a Prisma read).
 	ReasonModelNeutral = "generation-data-model-neutral"
-	// ReasonComfy: ComfyUI meta (`comfy`). zod parses its string with two replacements, and the answer
-	// carries the parsed graph.
+	// ReasonComfy: ComfyUI meta (`comfy`) not read here: Deps.Comfy off (FEED_GO_GENERATION_DATA_COMFY),
+	// or a value parseComfy does not model (see parseComfy).
 	ReasonComfy = "generation-data-comfy"
 	// ReasonExternal: an external source (`external`), whose URLs zod validates.
 	ReasonExternal = "generation-data-external"
@@ -113,30 +122,47 @@ type BlockedBy interface {
 	BlockedByUserIDs(ctx context.Context, userID int) (ids []int, ok bool, err error)
 }
 
+// ResourcesLookup answers an image-resources miss as the cache's lookupFn does
+// (hydrate.ImageResourceLookup.Records): the image's records in row order, ok false where the miss is
+// handed back instead.
+type ResourcesLookup interface {
+	Records(ctx context.Context, id int, writable bool) (records []superjson.Object, ok bool, err error)
+}
+
 // Deps are what Serve reads.
 type Deps struct {
 	// Cache reads the ResourcesKey entries; never written here.
 	Cache *hydrate.PackedReader
+	// Resources looks an image-resources miss up on the replica (FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP);
+	// nil hands every miss back (ReasonResourcesMiss), before the generation fields are read.
+	Resources ResourcesLookup
 	// Replica answers the visibility statement, the generation fields and the model faces.
 	Replica Querier
 	// Prefs reads the viewer's blocked-by list.
 	Prefs BlockedBy
+	// Comfy answers ComfyUI meta (FEED_GO_GENERATION_DATA_COMFY): the parsed graph in the meta and the
+	// `comfy` process. Off, any `comfy` key is the ReasonComfy hand-back.
+	Comfy bool
 	// Observe, when set, is told how the image-resources cache answered each call that reached it:
-	// CacheHit, CacheNotFound or CacheMiss (feed_go_generation_data_resources_cache_total).
+	// CacheHit, CacheNotFound, CacheLookup or CacheMiss (feed_go_generation_data_resources_cache_total).
+	// A miss handed back for another reason before its lookup (the generation fields, a song, the meta)
+	// is told nothing.
 	Observe func(outcome string)
 }
 
 // The image-resources cache outcomes Deps.Observe is told: an entry with resources (CacheHit), a
-// notFound marker (CacheNotFound: no resources), or a miss handed back as ReasonResourcesMiss
-// (CacheMiss: no key, a debounce marker, an unreadable value or a failed read).
+// notFound marker (CacheNotFound: no resources), a miss looked up on the replica (CacheLookup, rows or
+// none), or a miss handed back as ReasonResourcesMiss or ReasonResourcesLookupFailed (CacheMiss: no
+// key, a debounce marker, an unreadable value or a failed read, not looked up or its lookup failed).
 const (
 	CacheHit      = "hit"
 	CacheNotFound = "not_found"
+	CacheLookup   = "lookup"
 	CacheMiss     = "miss"
 )
 
 // CacheOutcomes are the outcomes, in that order (the metric is seeded on each).
-var CacheOutcomes = []string{CacheHit, CacheNotFound, CacheMiss}
+var CacheOutcomes = []string{CacheHit, CacheNotFound, CacheLookup, CacheMiss}
 
 var errInvalid = fallback.New("input-invalid")
 
@@ -241,9 +267,15 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 	if err := mediaVisible(row, req); err != nil {
 		return nil, err
 	}
-	resources, err := cachedResources(entry.Entries(), req.ImageID, d.Observe)
-	if err != nil {
-		return nil, err
+	got := entry.Entries()
+	_, cached := got[req.ImageID]
+	var resources []resource
+	if cached || d.Resources == nil {
+		r, err := cachedResources(got, req.ImageID, d.Observe)
+		if err != nil {
+			return nil, err
+		}
+		resources = r
 	}
 	f, err := readFields(ctx, d.Replica, req.ImageID)
 	if err != nil {
@@ -255,9 +287,16 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 	if f.typ == "audio" {
 		return nil, fallback.New(ReasonAudio)
 	}
-	m, err := readMeta(f)
+	m, err := readMeta(f, d.Comfy)
 	if err != nil {
 		return nil, err
+	}
+	if !cached && d.Resources != nil {
+		// Node fetches the cache after the generation fields; a miss is looked up here, once nothing
+		// else hands the call back, so a hand-back costs no replica read.
+		if resources, err = lookedUp(ctx, d, req.ImageID, entry.Writable()[req.ImageID]); err != nil {
+			return nil, err
+		}
 	}
 	if resources, err = servedNames(ctx, d.Replica, resources, req); err != nil {
 		return nil, err
@@ -334,6 +373,36 @@ func cachedResources(got map[int]hydrate.OrderedEntry, id int, observe func(stri
 	if observe != nil {
 		observe(CacheHit)
 	}
+	return out, nil
+}
+
+// lookedUp is imageResourcesCache's lookupFn for a miss (d.Resources): the image's records read as a
+// cached entry's are (resourceOf), none for an image with no row. ReasonResourcesMiss where a lookup
+// gate refuses it, ReasonResourcesLookupFailed for a failed lookup.
+func lookedUp(ctx context.Context, d *Deps, id int, writable bool) ([]resource, error) {
+	observe := func(o string) {
+		if d.Observe != nil {
+			d.Observe(o)
+		}
+	}
+	records, ok, err := d.Resources.Records(ctx, id, writable)
+	switch {
+	case err != nil:
+		observe(CacheMiss)
+		return nil, fallback.Wrap(ReasonResourcesLookupFailed, err)
+	case !ok:
+		observe(CacheMiss)
+		return nil, fallback.New(ReasonResourcesMiss)
+	}
+	out := make([]resource, 0, len(records))
+	for _, o := range records {
+		r, err := resourceOf(o)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	observe(CacheLookup)
 	return out, nil
 }
 
@@ -494,9 +563,10 @@ type meta struct {
 // readMeta is the meta half of getImageGenerationData: imageMetaOutput.safeParse(image.meta), then,
 // unless hideMeta, removeEmpty({ ...rest, clipSkip }) with `Clip skip` folded into clipSkip. A meta
 // that is not an object fails the parse, as SQL NULL does: no meta. Handed back before the parse:
-// ReasonComfy, ReasonExternal, ReasonSourceImages (on the raw meta, as Node reads it); then
-// ReasonMetaValue for a value the parse reads otherwise; then ReasonOnSite on the served meta.
-func readMeta(f *fields) (meta, error) {
+// ReasonComfy (unless comfy: the comfy port is on), ReasonExternal, ReasonSourceImages (on the raw
+// meta, as Node reads it); then ReasonMetaValue for a value the parse reads otherwise (and ReasonComfy
+// for a comfy value parseComfy does not model); then ReasonOnSite on the served meta.
+func readMeta(f *fields, comfy bool) (meta, error) {
 	if f.meta == nil {
 		return meta{}, nil
 	}
@@ -509,7 +579,7 @@ func readMeta(f *fields) (meta, error) {
 		// safeParse fails on anything but an object: data is {}, meta undefined.
 		return meta{}, nil
 	}
-	if _, ok := raw.Get("comfy"); ok {
+	if _, ok := raw.Get("comfy"); ok && !comfy {
 		return meta{}, fallback.New(ReasonComfy)
 	}
 	if _, ok := raw.Get("external"); ok {
@@ -523,7 +593,8 @@ func readMeta(f *fields) (meta, error) {
 		}
 	}
 	if f.hideMeta {
-		// The parse's outcome reaches only `external`, absent here.
+		// The parse's outcome reaches only `external`, absent here (a comfy value it would refuse
+		// changes nothing either: the meta is withheld whatever it holds).
 		return meta{}, nil
 	}
 	data, err := parseMeta(raw)
@@ -578,10 +649,16 @@ func removeEmpty(o superjson.Object) superjson.Object {
 	return out
 }
 
-// onSite is isImageMetaOnSite: civitaiResources present, no Version key, and no Model key unless it
-// is an AIR string.
+// onSiteAudioEcosystems is ON_SITE_AUDIO_ECOSYSTEMS (src/server/utils/image-onsite.ts), which
+// src/server/utils/__tests__/image-onsite.test.ts holds to the generator's audio ecosystems.
+var onSiteAudioEcosystems = map[string]bool{
+	"Ace": true, "MiniMaxMusic3": true, "YuE2": true, "Sonilo": true, "SeedAudio": true,
+}
+
+// onSite is isImageMetaOnSite: civitaiResources present, or a song's `txt2music` workflow with an
+// audio ecosystem (isOnSiteSongMeta); no Version key, and no Model key unless it is an AIR string.
 func onSite(m superjson.Object) bool {
-	if _, ok := m.Get("civitaiResources"); !ok {
+	if _, ok := m.Get("civitaiResources"); !ok && !onSiteSong(m) {
 		return false
 	}
 	if _, ok := m.Get("Version"); ok {
@@ -592,6 +669,14 @@ func onSite(m superjson.Object) bool {
 		return isString && strings.HasPrefix(s, "urn:air:")
 	}
 	return true
+}
+
+// Mirrors isOnSiteSongMeta (src/server/utils/image-onsite.ts).
+func onSiteSong(m superjson.Object) bool {
+	workflow, _ := m.Get("workflow")
+	ecosystem, _ := m.Get("ecosystem")
+	e, isString := ecosystem.(string)
+	return workflow == "txt2music" && isString && onSiteAudioEcosystems[e]
 }
 
 // answer is getImageGenerationData's return value.
@@ -672,9 +757,11 @@ var strengthTypes = []string{"TextualInversion", "LORA", "DoRA", "LoCon"}
 func strengthType(t string) bool { return slices.Contains(strengthTypes, t) }
 
 // processOf is the process rule over a served meta: `meta.process ?? meta.type` when it has `engine`;
-// then, when that is falsy, the image's generationProcess (txt2imgHiRes renamed), with ' + ControlNet'
-// when a meta key starts with controlnet (case-insensitively). A string or null. A key that is not
-// ASCII is ReasonMetaValue (JS and Go lower-case other scripts differently).
+// then, when that is falsy, `comfy` for ComfyUI meta (the meta holds a parsed `comfy`: isComfy) with
+// ' + ControlNet' when its controlNets list is not empty, else the image's generationProcess
+// (txt2imgHiRes renamed), with ' + ControlNet' when a meta key starts with controlnet
+// (case-insensitively). A string or null. Outside ComfyUI meta, a key that is not ASCII is
+// ReasonMetaValue (JS and Go lower-case other scripts differently).
 func processOf(m superjson.Object, generationProcess *string) (any, error) {
 	var process any = superjson.Undefined{}
 	if _, ok := m.Get("engine"); ok {
@@ -686,6 +773,15 @@ func processOf(m superjson.Object, generationProcess *string) (any, error) {
 	}
 	if truthy(process) {
 		return process, nil
+	}
+	if _, isComfy := m.Get("comfy"); isComfy {
+		// removeEmpty dropped an empty controlNets list.
+		if cn, ok := m.Get("controlNets"); ok {
+			if list, ok := cn.([]any); ok && len(list) > 0 {
+				return "comfy + ControlNet", nil
+			}
+		}
+		return "comfy", nil
 	}
 	controlNet := false
 	for _, f := range m {

@@ -66,6 +66,7 @@ import {
 } from '~/server/services/placement-moderation.service';
 import {
   actOnStickerPlacements,
+  assertImageMediaVisible,
   createStickerPlacement,
   getMyStickerPlacements,
   getPendingStickerPlacements,
@@ -101,6 +102,7 @@ import {
   protectedProcedure,
   publicProcedure,
   router,
+  refuseImpersonatedMoney,
 } from '~/server/trpc';
 import { domainSpendType } from '~/server/utils/buzz-helpers';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
@@ -313,8 +315,9 @@ export const placementRouter = router({
 
   startStickerAutoTrack: guardedProcedure
     .input(startStickerAutoTrackSchema)
-    .mutation(({ input, ctx }) => {
+    .mutation(async ({ input, ctx }) => {
       assertAutoTrackEnabled(ctx);
+      await assertImageMediaVisible(ctx, input.imageId);
       return startStickerAutoTrack({ ...input, user: ctx.user });
     }),
 
@@ -338,14 +341,16 @@ export const placementRouter = router({
    * — the moderator suspension and the block pair — lives in `assertCanPlace`.
    */
   createSticker: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .input(createStickerPlacementSchema)
     .mutation(async ({ input, ctx }) => {
-      // Trees on the Tree Farm line skip the sticker flags; createStickerPlacement hands them to
-      // placeOrnament, which has its own gate.
-      if (!placementEnabled(ctx) && !(await findEventTreeByImage(input.imageId)))
-        assertPlacementEnabled(ctx);
+      // Trees on the Tree Farm line skip the sticker flags and the target check;
+      // createStickerPlacement hands them to placeOrnament, which has its own gate.
+      const tree = await findEventTreeByImage(input.imageId);
+      if (!placementEnabled(ctx) && !tree) assertPlacementEnabled(ctx);
       if (input.track && !ctx.features.stickerVideoTracks)
         throw throwAuthorizationError('placement: moving stickers are not available yet');
+      if (!tree) await assertImageMediaVisible(ctx, input.imageId);
       return createStickerPlacement({
         ...input,
         // After the spread, and the schema has no `placerId` to strip anyway —
@@ -372,6 +377,7 @@ export const placementRouter = router({
    * that already has rules.
    */
   actOnStickers: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .input(actOnStickerPlacementsSchema)
     .mutation(({ input, ctx }) =>
       actOnStickerPlacements({ ...input, userId: ctx.user.id, isModerator: ctx.user.isModerator })
@@ -531,10 +537,13 @@ export const placementRouter = router({
   // Whether to draw the card at all, and at what price. Its own query because
   // the answer is needed on every image detail view while the gallery contents
   // are needed only where one exists.
+  // A host the viewer could not open answers NOT_FOUND, checked first so a hidden image and a
+  // missing one answer alike.
   getRemixGalleryVisibility: publicProcedure
     .input(getRemixGalleryVisibilitySchema)
-    .query(({ input, ctx }) =>
-      getRemixGalleryVisibility({
+    .query(async ({ input, ctx }) => {
+      await assertImageMediaVisible(ctx, input.imageId);
+      return getRemixGalleryVisibility({
         hostImageId: input.imageId,
         browsingLevel: viewerBrowsingLevel(ctx, input.browsingLevel),
         domainLevels: domainServableLevels(ctx),
@@ -542,11 +551,12 @@ export const placementRouter = router({
         // space owner, so a signed-out or unrelated viewer never learns how
         // many someone has waiting.
         viewerId: ctx.user?.id,
-      })
-    ),
+      });
+    }),
 
   /** `guardedProcedure` for the same reason `createSticker` is. */
   submitToRemixGallery: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .input(submitToRemixGallerySchema)
     .mutation(({ input, ctx }) => {
       assertRemixGalleryEnabled(ctx);
@@ -559,6 +569,7 @@ export const placementRouter = router({
         // submit under their account with nothing raising. `...input` spreads
         // first, so no client value can survive this line.
         placerId: ctx.user.id,
+        viewer: ctx,
         spendType: domainSpendType(ctx.features),
       });
     }),
@@ -585,6 +596,7 @@ export const placementRouter = router({
         // allowed to be sent.
         domainLevels: domainServableLevels(ctx),
         viewerLevels: viewerBrowsingLevel(ctx, input.browsingLevel),
+        viewer: ctx,
       })
     ),
 
@@ -594,6 +606,7 @@ export const placementRouter = router({
    * way to decline them. Ownership is still enforced in the service.
    */
   actOnRemixGallerySubmission: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .input(actOnRemixGallerySubmissionSchema)
     .mutation(({ input, ctx }) =>
       actOnRemixGallerySubmission({
@@ -613,6 +626,7 @@ export const placementRouter = router({
    * someone else's gallery would be a bulk action attributed to the owner.
    */
   declineOutOfBandRemixGallerySubmissions: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .input(declineOutOfBandRemixGallerySubmissionsSchema)
     .mutation(({ input, ctx }) =>
       declineOutOfBandRemixGallerySubmissions({ ...input, userId: ctx.user.id })
@@ -621,6 +635,7 @@ export const placementRouter = router({
   // Also ungated: a submitter must be able to get their Buzz back out of escrow
   // whatever the flag says.
   retractRemixGallerySubmission: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .input(retractRemixGallerySubmissionSchema)
     .mutation(({ input, ctx }) =>
       retractRemixGallerySubmission({ placementId: input.placementId, placerId: ctx.user.id })
@@ -698,6 +713,7 @@ export const placementRouter = router({
    * them. Ownership is enforced in the service.
    */
   actOnStorylineContinuation: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .input(actOnStorylineContinuationSchema)
     .mutation(({ input, ctx }) =>
       actOnStorylineContinuation({
@@ -713,6 +729,7 @@ export const placementRouter = router({
    * cap bounds one placer per creator, not one placer across many.
    */
   submitStorylineContinuation: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .use(rateLimit(usageLimits('storylines.continuations')))
     .input(submitStorylineContinuationSchema)
     .mutation(({ input, ctx }) => {
@@ -734,6 +751,7 @@ export const placementRouter = router({
 
   // Ungated: a contributor must be able to get their Buzz back whatever the flag says.
   retractStorylineContinuation: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .input(storylinePlacementIdSchema)
     .mutation(({ input, ctx }) =>
       retractStorylineContinuation({ placementId: input.placementId, placerId: ctx.user.id })

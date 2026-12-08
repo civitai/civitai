@@ -1,3 +1,4 @@
+import { keptHiddenSqlText } from '@civitai/db-queries/pending-deletes';
 import { Prisma } from '@prisma/client';
 import { chunk, uniq } from 'lodash-es';
 import {
@@ -385,8 +386,10 @@ export async function updatePostNsfwLevels(postIds: number[]): Promise<PostNsfwL
   return changes;
 }
 
+/** Images a kept delete hid are left out, as if deleted. */
 export async function updateArticleNsfwLevels(articleIds: number[], tx?: Prisma.TransactionClient) {
   if (!articleIds.length) return;
+  const visible = (alias: string) => Prisma.raw(`AND NOT ${keptHiddenSqlText(alias)}`);
   // Run the UPDATE under the caller's transaction when one is supplied so the
   // write participates in any advisory lock / snapshot the caller established
   // (see updateArticleImageScanStatus). The search index queue call below is
@@ -419,11 +422,13 @@ export async function updateArticleNsfwLevels(articleIds: number[], tx?: Prisma.
         LEFT JOIN "Image" cover
           ON a."coverId" = cover.id
           AND cover."ingestion" IN ('Scanned', 'Blocked')
+          ${visible('cover')}
 
         -- Banner image: same rule as the cover.
         LEFT JOIN "Image" banner
           ON a."bannerId" = banner.id
           AND banner."ingestion" IN ('Scanned', 'Blocked')
+          ${visible('banner')}
 
         -- Content images (left join - may not exist)
         LEFT JOIN "ImageConnection" ic
@@ -432,6 +437,7 @@ export async function updateArticleNsfwLevels(articleIds: number[], tx?: Prisma.
         LEFT JOIN "Image" content_imgs
           ON ic."imageId" = content_imgs.id
           AND content_imgs."ingestion" = 'Scanned'
+          ${visible('content_imgs')}
 
         WHERE a.id IN (${Prisma.join(articleIds)})
         GROUP BY a.id

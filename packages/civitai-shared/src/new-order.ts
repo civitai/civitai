@@ -83,7 +83,7 @@ export type KnightsSourcesConfig = {
   nsfwRate: number;
   /** Scan sampling pauses while more than this many Knight-stage rating items are open (yes/no questions do not count). Absent when not stored: read it with `knightsSourcesMaxOpen`. */
   maxOpen?: number;
-  /** Share of yes/no questions Knights serves, 0 to 1 (0 turns them off). Absent when not stored: Knights then uses its environment default. */
+  /** Share of yes/no questions Knights serves, 0 to 1 (0 turns them off). Absent when not stored: Knights then uses its built-in default. */
   yesNoShare?: number;
   /** Knights game tuning saved on the moderator Config page. Absent when nothing is stored. */
   game?: KnightsGameSettings;
@@ -100,122 +100,68 @@ const isFiniteNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value);
 
 /**
- * Each Knights game setting the moderator Config page can store, with the environment variable it overrides. A field
- * that is not stored leaves Knights on that variable (or its built-in default). Number ranges match the Knights
- * environment readers (`hidden/config.ts`, `yesno/config.ts`, `trials/config.ts`, `skill-check/config.ts`), so a stored value is never one the environment would refuse.
+ * Each Knights game setting the moderator Config page can store, with the built-in `default` Knights uses while none is
+ * stored. The `*Disabled` toggles are kill switches: true turns the feature off.
  */
 export const KNIGHTS_GAME_SETTINGS = {
   hiddenCheckRate: {
     kind: 'number',
-    env: 'KNIGHTS_HIDDEN_CHECK_RATE',
+    default: 0.05,
     label: 'Skill check rate',
     range: 'from 0 to 1 (0 stops serving skill checks)',
     valid: (n: number) => n >= 0 && n <= 1,
   },
-  hiddenCheckFailureWindowHours: {
+  hiddenCheckProbationShare: {
     kind: 'number',
-    env: 'KNIGHTS_HIDDEN_CHECK_FAILURE_WINDOW_HOURS',
-    label: 'Failure window',
-    range: 'greater than 0',
-    valid: (n: number) => n > 0,
+    default: 0,
+    label: 'Probation share',
+    range: 'from 0 to 1 (0 serves no probation checks)',
+    valid: (n: number) => n >= 0 && n <= 1,
   },
-  hiddenCheckSevereDistance: {
+  skillCheckRetireFailureRate: {
     kind: 'number',
-    env: 'KNIGHTS_HIDDEN_CHECK_SEVERE_DISTANCE',
-    label: 'Severe miss distance',
-    range: 'a whole number greater than 0',
-    valid: (n: number) => Number.isInteger(n) && n > 0,
+    default: 0.15,
+    label: 'Retire on hard failures',
+    range: 'from 0.05 to 1',
+    valid: (n: number) => n >= 0.05 && n <= 1,
   },
-  hiddenCheckSettleDelayMinutes: {
+  skillCheckRetireMissRate: {
     kind: 'number',
-    env: 'KNIGHTS_HIDDEN_CHECK_SETTLE_DELAY_MINUTES',
-    label: 'Settle delay',
-    range: '0 or more',
-    valid: (n: number) => n >= 0,
-  },
-  hiddenCheckRetireMinAnswers: {
-    kind: 'number',
-    env: 'KNIGHTS_HIDDEN_CHECK_RETIRE_MIN_ANSWERS',
-    label: 'Answers before retiring',
-    range: 'a whole number greater than 0',
-    valid: (n: number) => Number.isInteger(n) && n > 0,
-  },
-  hiddenCheckRetireFailureRate: {
-    kind: 'number',
-    env: 'KNIGHTS_HIDDEN_CHECK_RETIRE_FAILURE_RATE',
-    label: 'Retire failure rate',
-    range: 'greater than 0, up to 1',
-    valid: (n: number) => n > 0 && n <= 1,
-  },
-  yesNoStretch: {
-    kind: 'number',
-    env: 'KNIGHTS_YESNO_STRETCH',
-    label: 'Questions per topic in a row',
-    range: 'a whole number greater than 0',
-    valid: (n: number) => Number.isInteger(n) && n > 0,
-  },
-  yesNoMaxAgeDays: {
-    kind: 'number',
-    env: 'KNIGHTS_YESNO_MAX_AGE_DAYS',
-    label: 'Close unanswered after',
-    range: 'greater than 0',
-    valid: (n: number) => n > 0,
+    default: 0.5,
+    label: 'Retire on misses',
+    range: 'from 0.05 to 1',
+    valid: (n: number) => n >= 0.05 && n <= 1,
   },
   yesNoPlayerDefault: {
     kind: 'toggle',
-    env: 'KNIGHTS_YESNO_PLAYER_DEFAULT',
+    default: false,
     label: 'Questions for players who have not chosen',
-  },
-  yesNoReportThreshold: {
-    kind: 'number',
-    env: 'KNIGHTS_YESNO_REPORT_THRESHOLD',
-    label: 'Reports to pull a question',
-    range: 'a whole number greater than 0',
-    valid: (n: number) => Number.isInteger(n) && n > 0,
   },
   apprenticeSmites: {
     kind: 'toggle',
-    env: 'KNIGHTS_APPRENTICE_SMITES',
+    default: true,
     label: 'Acolyte wrong-answer smites',
   },
-  shopDisabled: { kind: 'toggle', env: 'KNIGHTS_SHOP_DISABLED', label: 'Shop' },
+  shopDisabled: { kind: 'toggle', default: false, label: 'Shop' },
   conversionDisabled: {
     kind: 'toggle',
-    env: 'KNIGHTS_CONVERSION_DISABLED',
+    default: false,
     label: 'Gold to Buzz conversion',
   },
-  signalsDisabled: { kind: 'toggle', env: 'KNIGHTS_SIGNALS_DISABLED', label: 'Live updates' },
-  harvest: { kind: 'toggle', env: 'KNIGHTS_HARVEST', label: 'Harvest' },
-  harvestHiddenCheckShare: {
-    kind: 'number',
-    env: 'KNIGHTS_HARVEST_HIDDEN_CHECK_SHARE',
-    label: 'Rulings used as skill checks',
-    range: 'from 0 to 1',
-    valid: (n: number) => n >= 0 && n <= 1,
-  },
-  skillCheckPoolCap: {
-    kind: 'number',
-    env: 'KNIGHTS_SKILL_CHECK_POOL_CAP',
-    label: 'Mod-confirmed checks kept',
-    range: 'a whole number greater than 0',
-    valid: (n: number) => Number.isInteger(n) && n > 0,
+  signalsDisabled: {
+    kind: 'toggle',
+    default: false,
+    label: 'Live updates',
   },
   skillCheckServeJudged: {
     kind: 'toggle',
-    env: 'KNIGHTS_SKILL_CHECK_SERVE_JUDGED',
+    default: false,
     label: 'Checks on images already seen',
   },
   inquisitorQueue: {
     kind: 'toggle',
-    env: 'KNIGHTS_INQUISITOR_QUEUE',
+    default: false,
     label: 'In-game inquisitor queue',
-  },
-  inquisitorMaxOpen: {
-    kind: 'number',
-    env: 'KNIGHTS_INQUISITOR_MAX_OPEN',
-    label: 'Open inquisitor reviews kept',
-    range: 'a whole number greater than 0',
-    valid: (n: number) => Number.isInteger(n) && n > 0,
   },
 } as const;
 
@@ -250,6 +196,9 @@ function readGame(value: unknown): KnightsGameSettings | undefined {
     if (isValidKnightsGameSetting(key, stored[key])) game[key] = stored[key] as number | boolean;
   return Object.keys(game).length ? (game as KnightsGameSettings) : undefined;
 }
+
+/** The yes/no share Knights uses while the Config page stores none. */
+export const KNIGHTS_YESNO_DEFAULT_SHARE = 0.7;
 
 /** The rates used when the stored JSON omits one. Reading never turns a missing key on. */
 export const KNIGHTS_SOURCES_DEFAULT_RATES = { sfwRate: 1, nsfwRate: 0.3 } as const;

@@ -8,6 +8,7 @@ import {
   csamCaseCleanupSql,
 } from '../../../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * Which images `/api/retracted-media` serves, and to whom. The SQL is shared with the main app's
@@ -64,7 +65,8 @@ const getRetractedMedia = async (imageId: number, opts: { csamReview: boolean })
 };
 const { URL_SIBLING_CAP } = await import('@civitai/shared/retracted-media-tier');
 
-const SCHEMA = `
+const SCHEMA =
+  `
 CREATE TABLE "Image" (
   id INTEGER PRIMARY KEY, url TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'image', "mimeType" TEXT,
   ingestion TEXT NOT NULL DEFAULT 'Blocked', "needsReview" TEXT, "blockedFor" TEXT,
@@ -93,7 +95,7 @@ CREATE TABLE "CsamReport" (
   id SERIAL PRIMARY KEY, "userId" INTEGER, details JSONB, images JSONB, "reportSentAt" TIMESTAMP
 );
 CREATE TABLE "TextScanHold" (id SERIAL PRIMARY KEY, "entityType" TEXT NOT NULL, "entityId" INTEGER NOT NULL, label TEXT NOT NULL, status TEXT NOT NULL, "textHash" TEXT, meta JSONB);
-`;
+` + csamReportListingSql();
 
 let db: PGlite;
 

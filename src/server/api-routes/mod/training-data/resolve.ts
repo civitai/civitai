@@ -33,6 +33,7 @@ export default defineModeratorEndpoint('trainingData.resolve', {
         url: true,
         name: true,
         metadata: true,
+        deletedAt: true,
         modelVersion: { select: { meta: true, flags: true, model: { select: { meta: true } } } },
       },
     });
