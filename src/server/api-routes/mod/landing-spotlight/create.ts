@@ -7,7 +7,7 @@ export default defineModeratorEndpoint('landingSpotlight.create', {
     'Add a row to a landing spotlight (the Featured hero of /models or /music), first in its order and disabled.',
   returns: '{ id }',
   notes: [
-    "A new row is never live: enabling it needs a moderator's signed-in session (the moderator app's spotlight screen, once it ships); API keys and tokens cannot enable.",
+    "A new row is never live: enabling it needs a moderator's signed-in session (the main app's /moderator/spotlight page); API keys and tokens cannot enable.",
     '`surface: Models`: the model must be published and owned by the Civitai official account; the cover must be its published PG image on that model, or one featured in its civitai.com showcase.',
     "`surface: Music`: `entityType: Image` and the song's image id. Any creator's song, published, open to a signed-out viewer, rated PG and not removed or blocked; the tile shows the song's own cover, so no cover, version, article or isLaunch.",
   ],

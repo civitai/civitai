@@ -387,8 +387,8 @@ characters, plain text.
   Music row takes no `--cover`, `--version`, `--article` or `--launch` (refused, on update too). The
   hero is behind the `music` flag.
 
-An agent prepares rows; a person puts them live. Enabling, reordering and deleting a live row are
-need a moderator's signed-in session (the moderator app screen is not built yet): those routes refuse
+An agent prepares rows; a person puts them live. Enabling, reordering and deleting a live row need a
+moderator's signed-in session, on the main app's `/moderator/spotlight` page: those routes refuse
 every API key and token. To take something down fast, `disable` it; signed-out pages can keep showing
 it for a few minutes (edge copy 180 s plus 30 s stale, then up to 60 s in a browser; the /music hero
 is not edge-cached, so only its 180 s server cache applies). The `models-landing` Flipt flag hides the
