@@ -5,6 +5,7 @@ import { IconPhotoOff } from '@tabler/icons-react';
 import { ViewMoreItem } from '~/components/AutocompleteSearch/renderItems/common';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
+import { getModel3DEffectiveNsfwLevel } from '~/components/Model3D/model3d-nsfw-level';
 import type { SearchIndexDataMap } from '~/components/Search/search.utils2';
 import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 
@@ -15,10 +16,9 @@ export const Model3DSearchItem = forwardRef<
   if (!hit) return <ViewMoreItem ref={ref} value={value} {...props} />;
 
   const { name, user, thumbnailImage, nsfwLevel } = hit;
-  // As Model3DCard: the stricter of the model's and its thumbnail's level decides the blur.
   const blurred =
     !!thumbnailImage &&
-    !getIsSafeBrowsingLevel(Math.max(thumbnailImage.nsfwLevel ?? 0, nsfwLevel ?? 0));
+    !getIsSafeBrowsingLevel(getModel3DEffectiveNsfwLevel({ nsfwLevel, thumbnailImage }));
 
   return (
     <Group ref={ref} {...props} key={hit.id} gap="md" align="flex-start" wrap="nowrap">
