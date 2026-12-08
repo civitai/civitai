@@ -70,6 +70,7 @@ const featureFlags = createFeatureFlags({
   imageDetailCompactTags: { availability: ['mod'], fliptKey: 'image-detail-compact-tags' },
   imageDetailHowMade: { availability: ['mod'], fliptKey: 'image-detail-how-made' },
   imageDetailPostCard: { availability: ['mod'], fliptKey: 'image-detail-post-card' },
+  imageDetailExplore: { availability: ['mod'], fliptKey: 'image-detail-explore' },
   // App mode of /intent/post (manifest links from approved apps). Off: every intent is open mode.
   appPostIntent: { availability: ['mod'], fliptKey: 'app-post-intent' },
   // Faro RUM frontend observability. Default OFF (mods only); widen the cohort via

@@ -1,6 +1,6 @@
 # Plan: image detail sidebar rework (tasks 2–7)
 
-**Status:** In progress — tasks 2 and 3 planned (v2: two plan-review rounds, five lanes, all thumbs up; the scale lane was skipped because neither adds a query) and built; task 4 planned (v3: a redesign after round 1, then two rounds, six lanes, all thumbs up) and built; later tasks are added as sections when they are
+**Status:** In progress — tasks 2 and 3 planned (v2: two plan-review rounds, five lanes, all thumbs up; the scale lane was skipped because neither adds a query) and built; task 4 planned (v3: a redesign after round 1, then two rounds, six lanes, all thumbs up) and built; task 5 planned (v3: three rounds, six lanes, all thumbs up); later tasks are added as sections when they are
 planned. The interaction events (task 1) are in `docs/image-sidebar-events-plan.md`.
 
 The rework ships as one PR. Each task is its own section, behind its own Flipt flag, mods first,
@@ -253,3 +253,117 @@ controller's `assertImageVisibleToViewer`) replaced by `post.get`'s own visibili
 image page's own `image.get` gate; the contest `post` field kept while the
 flag exists; the owner's pending images not shown as siblings; no strip on contest posts. Default
 until answered: this plan.
+
+## Task 5 · "More like this": In collections + Remixes
+
+Flag: `imageDetailExplore` (`image-detail-explore`, the spec's name).
+
+The panel has no discovery surface. A tabbed card after "How it was made": **In collections**
+(public collections that hold this image), **Remixes** (today's remix gallery, moved in), and a
+reserved **Similar** slot, hidden until task 7. Each tab is hidden when empty; the card is hidden
+when all are.
+
+Decided with the spec author (mail, 2026-12-08): contest-mode collections are excluded (the Contests
+card already shows them); order by item count, newest first on ties.
+
+### Existing systems
+
+Searches: `grep -rn "CollectionItem" src/server/services/collection.service.ts`,
+`grep -rn eligibleCollectionIds src/server`, `grep -rn getAllCollectionsInfiniteHandler src/server`,
+`grep -rn "createCachedObject" src/server/services/*.cache.ts`, `grep -rn RemixGalleryCard src`,
+`ls src/server/search-index` (the metrics-images index the spec names is retired: no `collectionIds`).
+
+| Part | Exists today | Extend or new |
+| --- | --- | --- |
+| Collections holding an image | None for public collections. `getUserCollectionItemsByItem` (the viewer's own, for the save modal), `getContestsFromEntity` (contest mode only) | New query, `CollectionItem` by `imageId` (hash index), `status = ACCEPTED` |
+| Which collections may be shown | `collectionSemanticEligibleText` (`semantic-collection-eligibility.ts`): read Public, availability not Unsearchable/Private, owner not -1/banned/deleted, nsfwLevel set and not Blocked; `eligibleCollectionIds(ids, browsingLevel)` re-checks it live (`semantic-collection-search.service.ts`) | Reuse the rule in the cached query, plus `availability = 'Public'` (the spec's rule; the shared rule also admits EarlyAccess) and `mode` not Contest and not Folder; per request a live check of the same rule **and** that this image is still an accepted item, at the viewer's clamped level |
+| Card data for a list of ids | `getAllCollectionsInfiniteHandler({ input: { ids, limit, browsingLevel } })`, which semantic collection search hydrates through | Not reused: it re-sorts by `createdAt` and cuts at `limit`, runs a live unbounded `COUNT(*)` per collection (`getCollectionItemCount`), a contributor count and up to 10 fallback cover images per cover-less collection, none of which the row shows, and item-count ordering aims every request at the largest collections. The row's fields (name, owner, cover, item count) are cached per image instead |
+| Cover checks | `getAllCollectionsInfiniteHandler` (`collection.controller.ts`) runs three on each cover: `withServableCovers` (servable/withheld for this viewer), `isCoverWithinBrowsingLevel` (the cover's rating and ToS at the clamped level), `getRequestImageFilter` (the browsing-settings tag/POI/minor exclusions; the viewer's own hidden tags are filtered on the client) | Extract those three into one exported helper, `filterCollectionCovers(rows, ctx, browsingLevel)`, used by the handler (unchanged behaviour) and by this procedure on the at most 5 rows, over the covers' **live** rows; plus drop a cover whose uploader the viewer hid or blocked |
+| Client hidden preferences for collections | `useApplyHiddenPreferences({ type: 'collections' })`: level, hidden owner, hidden cover image, hidden/system tags on the cover, POI and minor on the cover (as the collections feed uses it) | Reuse on the rows |
+| Hidden and blocked owners | `getAllHiddenForUser` + `viewerExcludedUserIds` (hidden, blocked, blocked-by) | Reuse on the server too |
+| Item counts for ordering | `CollectionMetric.itemCount` (timeframe `AllTime`, written by the metrics job) | Reuse, cached with the row |
+| Per-image cache, empty results cached | `createCachedObject`, lazy instance, `idKey: 'imageId'`, notFound markers for empty (`contest-collection-items.cache.ts`) | New `image-public-collections.cache.ts` on that pattern, TTL `CacheTTL.md` (10 min, the spec's 10–30), no bust |
+| Remixes | `RemixGalleryCard` (`remixGallery` flag, `placement.getRemixGalleryVisibility` → `render`, its own grid, manage buttons, submit button, events) | Split: `useRemixGalleryVisibility(imageId)` (the flag + visibility query, unchanged) and `RemixGalleryBody` (everything inside today's card, the header's manage buttons included, without the card and title). The old card wraps the body; the tab renders it |
+| Tabbed card | `TabbedCollapsibleCard` (task 3) | Reuse |
+| Collection tiles | `CollectionCard` (feed card, up to 4 covers) | Not reused: a sidebar row is a cover thumbnail, name, owner and count, as the mockup draws. The cover is `AspectRatioImageCard aspectRatio="square"` (wraps `ImageGuard2`: blur per the viewer), as the post card's strip |
+
+### Design
+
+- **`collection.getPublicByImage({ imageId, browsingLevel })`**, `publicProcedure` behind
+  `isFlagProtected('imageDetailExplore')`, limit 5 (fixed). Steps:
+  1. **Per-image cache first** (viewer-independent, 10 min): up to 50 rows for collections holding
+     the image as an accepted item, matching the shared rule plus `availability = 'Public'`, not
+     Contest or Folder mode, ordered by AllTime item count desc then newest. Each row: id, name,
+     type, owner (id, username), item count, collection `nsfwLevel`, cover (`Collection.imageId` with
+     its url, type, size, hash, nsfwLevel, tagIds, poi, minor, userId). Images in no public
+     collection (about 94%) cache as notFound and return `[]` here, before any other read.
+  2. Only when there are candidates: `assertImageVisibleToViewer` on the current image (NOT_FOUND →
+     `[]`), as the contest controller does.
+  3. Clamp the level (`relatedPostsBrowsingLevel(ctx, input.browsingLevel)`); live re-check of the
+     candidate ids: still eligible (the same rule, including `availability = 'Public'` and not
+     Contest or Folder mode), still holding this image as an accepted item,
+     collection level within the clamped level. Drop Music collections for viewers who cannot see
+     songs; drop owners in `viewerExcludedUserIds(getAllHiddenForUser(viewer))`.
+  4. Keep cached order, take 5. Re-read those covers' live rows (one primary-key read: nsfwLevel,
+     tosViolation, tags, poi, minor, userId) and run `filterCollectionCovers` on them, then drop a
+     cover whose uploader is in the viewer's excluded users. A failed check shows the row with no
+     cover (no fallback item images); the cached cover fields are never trusted for a decision.
+  So a collection made private, archived, re-rated or emptied of this image disappears on the next
+  request; a new membership appears within 10 minutes.
+- **Client:** `ImageExploreCard` on `TabbedCollapsibleCard`, `storageKey="explore"`. Tabs in order:
+  Similar (hidden until task 7), In collections, Remixes. Default tab: In collections when it has
+  rows, else Remixes. The collections query runs only with the flag on, at the viewer's own level,
+  once per image; rows go through `useApplyHiddenPreferences({ type: 'collections' })`. A failed
+  query (including FORBIDDEN after the flag is pulled) hides the In collections tab only.
+- **Remixes** is shown exactly when today's remix gallery card renders (its `remixGallery` flag, its
+  `visibility.render`, and not on songs, as `ImageDetail2` guards it today). `render` is true for an
+  open gallery with no entries (it shows its pitch), so the card is hidden only when there are no
+  collections **and** the gallery would not render. That is narrower than the spec's "hidden on
+  images with no public collection and no remixes": today's card shows an open gallery's pitch, and
+  moving it into a tab should not drop it. Put to the spec author.
+- Placed after "How it was made" (or Generation data with that flag off). With this flag on, the
+  standalone `RemixGalleryCard` is not rendered (it is the Remixes tab). Flag off: unchanged.
+- Events: `explore` `open`/`close`, `tab` (so task 1's baseline covers the new card); a collection
+  click is `click` with `tab: 'collections'` and `targetId` = collection id; remix entries keep their
+  `remixGallery` click.
+
+### How it ships
+
+Inside the one PR, behind its flag. No migration. The new procedure is flag-protected on the server,
+so turning the flag off refuses every request, open tabs included (they hide the tab).
+
+### Cost
+
+Per detail view with the flag on: one Redis read (the per-image cache). About 94% of images stop
+there (cached notFound). A miss is one query: the image's `CollectionItem` rows by `imageId` (hash
+index; every membership row of the image, private bookmarks included, filtered by the join) joined
+to `Collection`, `User`, `CollectionMetric` and the cover `Image`, capped at 50. For the ~6% with
+candidates: one image-visibility read, one live re-check of at most 50 ids by primary key (with an
+`EXISTS` on this image's item), the viewer's hidden lists (already cached per user), and one
+cover-servability read for at most 5 covers. The remix gallery's queries are today's (moved, not
+multiplied). Before widening past mods, the PR author runs `EXPLAIN ANALYZE` of the miss query on
+the read replica for the most-collected image (top `ImageMetric.collectedCount`) and records it.
+
+### Tests
+
+- Service (PGlite): a cover above the viewer's clamped level, a cover a browsing-settings rule
+  excludes (a POI image for a mature viewer), a cover by a user the viewer blocked, and a cover re-rated after caching each come back with no
+  cover; the handler's own cover behaviour is unchanged after the helper extraction (its existing
+  tests). Private, unlisted, unsearchable, early-access, contest-mode, folder and
+  banned-owner collections never return (the spec's "private and unlisted never appear"); a
+  collection the image was removed from after caching is dropped; a collection above the viewer's
+  clamped level is dropped (including when the client asks for a higher level than allowed); a
+  hidden or blocked owner is dropped; order is item count desc; at most 5 even when hidden owners
+  are dropped from the top; an image the viewer may not see returns `[]`.
+- Browser (scripted network): the card hides when there are no collections and the gallery would not
+  render; the In collections tab lists rows linking to `/collections/{id}`, with a hidden-owner row dropped
+  and a cover with a tag the viewer hid removed and an X cover blurred; a failed collections query hides only that
+  tab; the Remixes tab shows today's gallery body (manage buttons included) and is absent on a song;
+  the Similar tab never renders; flag off renders today's `RemixGalleryCard` where it is. Phone width.
+
+### Questions for the spec author
+
+- Remixes visibility: an open gallery with no entries still shows (today's card does); the card is
+  hidden only with no collections and no gallery. Default: as described.
+- Collection names are user text shown on another creator's image (anyone can add any image to their
+  own public collection). Run them through the profanity mask? Default: no, as on collection pages.

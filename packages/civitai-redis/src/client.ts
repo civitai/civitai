@@ -3638,6 +3638,9 @@ const REDIS_KEYS_UNPREFIXED = {
     CONTEST_COMMUNITY_SCORE: 'packed:caches:contest-community-score',
     // Contest entries per image; see src/server/services/contest-collection-items.cache.ts.
     CONTEST_COLLECTION_ITEMS: 'packed:caches:contest-collection-items',
+    // Public collections holding each image, for the image page; see
+    // src/server/services/image-public-collections.service.ts.
+    IMAGE_PUBLIC_COLLECTIONS: 'packed:caches:image-public-collections',
     // Which host images have any remix-gallery placement, so the card and gallery reads skip
     // the database for the hosts that have none; see
     // src/server/services/remix-gallery-hosts.cache.ts.

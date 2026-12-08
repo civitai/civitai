@@ -38,6 +38,7 @@ import type {
 } from '~/server/schema/collection.schema';
 import type { ImageMetaProps } from '~/server/schema/image.schema';
 import { imageSelect } from '~/server/selectors/image.selector';
+import { filterCollectionCovers } from '~/server/services/collection-cover-filter';
 import { imageForViewer } from '~/shared/utils/image-blocked';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import {
@@ -72,11 +73,7 @@ import {
   upsertCollection,
   validateContestCollectionEntry,
 } from '~/server/services/collection.service';
-import {
-  getServableCoverCollectionIds,
-  isCoverWithinBrowsingLevel,
-  withServableCovers,
-} from '~/server/services/collection-cover-visibility';
+import { getServableCoverCollectionIds } from '~/server/services/collection-cover-visibility';
 import { enableCollectionYoutubeSupport } from '~/server/services/collection-youtube.service';
 import type { Collaborator } from '~/server/services/collection-collaborator.service';
 import { getCollectionRoster } from '~/server/services/collection-collaborator.service';
@@ -141,14 +138,7 @@ export const getAllCollectionsInfiniteHandler = async ({
     const browsingLevel = relatedPostsBrowsingLevel(ctx, input.browsingLevel);
     const showsImage = await getRequestImageFilter(ctx, input.browsingLevel);
     // A cover the viewer may not see falls through to the item covers below.
-    const coverViewer = credentialViews(ctx).asOwner ? ctx.user : undefined;
-    const items = (await withServableCovers(rows, coverViewer)).map((row) =>
-      row.image &&
-      (!isCoverWithinBrowsingLevel(row.image, browsingLevel) ||
-        !showsImage({ ...row.image, tags: row.image.tags.map((t) => t.tag) }))
-        ? { ...row, image: null }
-        : row
-    );
+    const items = await filterCollectionCovers(rows, ctx, input.browsingLevel, showsImage);
 
     let nextCursor: number | undefined;
     if (items.length > input.limit) {
