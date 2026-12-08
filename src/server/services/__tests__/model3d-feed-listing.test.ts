@@ -1,16 +1,28 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { peopleBrowsingTagIds } from '@civitai/shared';
 import { NsfwLevel } from '~/server/common/enums';
+import { DEFAULT_BROWSING_SETTINGS_ADDONS } from '~/shared/constants/browsing-settings-addons';
 import { getModel3DsInfinite } from '~/server/services/model3d.service';
 import type { SessionUser } from '~/types/session';
 
 /**
  * Which published 3D models the feed's `where` lets through, run against real rows. The browsing
- * settings addons are the defaults (no override in the system store): poi is hidden at every
- * level, minor only once the level reaches R. Ids are invented.
+ * settings addons are the defaults (poi hidden at every level, minor once the level reaches R) plus
+ * one entry scoped to a single surface, as the system store may hold. Ids are invented.
  */
+const SCOPED_TAG_ID = 777;
+const ADDONS = [
+  ...DEFAULT_BROWSING_SETTINGS_ADDONS,
+  {
+    type: 'some',
+    nsfwLevels: [NsfwLevel.PG, NsfwLevel.PG13, NsfwLevel.R, NsfwLevel.X, NsfwLevel.XXX],
+    scope: 'newCreators',
+    excludedTagIds: [SCOPED_TAG_ID],
+  },
+];
 const SCHEMA = `
   CREATE TYPE "Model3DStatus" AS ENUM ('Draft', 'Published', 'Unpublished');
   CREATE TYPE "Availability" AS ENUM ('Public', 'Unsearchable', 'Private', 'EarlyAccess');
@@ -37,7 +49,7 @@ const SCHEMA = `
     (10, 4, false, 'EarlyAccess', false, false, false),
     (11, 4, false, 'Public', false, false, false);
   CREATE TABLE "TagsOnModel3D" ("model3dId" int NOT NULL, "tagId" int NOT NULL);
-  INSERT INTO "TagsOnModel3D" VALUES (11, ${peopleBrowsingTagIds[0]}), (9, 1);
+  INSERT INTO "TagsOnModel3D" VALUES (11, ${peopleBrowsingTagIds[0]}), (9, 1), (10, ${SCOPED_TAG_ID});
 `;
 
 const owner = { id: 1, username: 'maker', isModerator: false } as SessionUser;
@@ -48,6 +60,7 @@ const WITH_R = SFW | NsfwLevel.R;
 
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
 beforeAll(async () => {
+  redisMock.sysRedis.get.mockResolvedValue(JSON.stringify(ADDONS));
   h = await startPglitePrisma(SCHEMA);
 });
 afterAll(async () => {
@@ -88,6 +101,10 @@ describe('3D models feed listing', () => {
     expect(await listed({})).not.toContain(11);
     dbMock.dbRead.model3D.findMany.mockClear();
     expect(await listed({ userId: stranger.id, user: stranger })).toEqual([9, 10, 11]);
+  });
+
+  it('leaves out an addon entry scoped to another surface', async () => {
+    expect(await listed({})).toContain(10);
   });
 
   it('hides minor once the served level carries the addon that disables it', async () => {
