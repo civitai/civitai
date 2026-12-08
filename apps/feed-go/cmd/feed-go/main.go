@@ -1027,8 +1027,8 @@ func run(log *slog.Logger) error {
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED's cases, counted with the store's.
 		ObservePersonalLead: metrics.ObservePersonalLeadMiss,
 		// A flagged viewer's page 1 lead (FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1): the same cache entry,
-		// written as Node writes it; the candidate list and hidden preferences from the cache, the stake
-		// from the replica, the recent follows from the replica. Read only when the switch marks a page.
+		// written as Node writes it; the candidate list and hidden preferences from the cache, the stake and
+		// recent follows from the replica. Read only when the switch marks a page.
 		PersonalLeadPage1: &modelfeed.PersonalLeadPage1{
 			Cache: &modelfeed.PackedPersonalLeads{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 			Sources: &modelfeed.PersonalLeadStore{Redis: cache, Prefix: cfg.CacheKeyPrefix, DB: pool,

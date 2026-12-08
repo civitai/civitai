@@ -307,7 +307,7 @@ describe('toggleFollowUser — scoped writes', () => {
 
     expect(engagement.updateMany).toHaveBeenCalledWith({
       where: { ...scoped, type: 'Hide' },
-      data: { type: 'Follow' },
+      data: { type: 'Follow', createdAt: expect.any(Date) },
     });
   });
 

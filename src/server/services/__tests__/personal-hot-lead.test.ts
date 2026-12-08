@@ -298,6 +298,7 @@ describe('getPersonalLeadModelIds', () => {
 
 describe('computePersonalLead', () => {
   it('feeds likes, engagements, follows and hidden lists into the pick', async () => {
+    let followsSince: Date | undefined;
     const result = await computePersonalLead(VIEWER, PG, {
       getCandidates: async () => [
         candidate({ modelId: 10, userId: 50 }), // liked
@@ -314,7 +315,10 @@ describe('computePersonalLead', () => {
           { modelId: 12, userId: 52, type: 'Mute' as const, touchedAt: ago(9) },
         ],
       }),
-      listFollows: async () => followed(60, 61, 62),
+      listFollows: async (_userId, since) => {
+        followsSince = since;
+        return followed(60, 61, 62);
+      },
       getHidden: async () => ({
         hiddenModels: [{ id: 22 }],
         hiddenUsers: [],
@@ -323,6 +327,8 @@ describe('computePersonalLead', () => {
       }),
     });
     expect(result !== 'no-candidates' && result.ids.sort()).toEqual([10, 11, 20]);
+    // The read itself drops follows older than 180 days, not only the pick.
+    expect(Math.abs(followsSince!.getTime() - ago(180).getTime())).toBeLessThan(60_000);
   });
 
   it('keeps an old Notify engagement undecayed, ahead of a fresher like', async () => {
