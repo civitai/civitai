@@ -7,7 +7,7 @@ import type { PlayerSongCover } from '~/server/services/post.service';
 import {
   MAX_SONG_IDS_PER_READ,
   SONG_LIST_STALE_MS,
-  useSongListReads,
+  useSongListReadState,
 } from '~/components/MusicPlayer/useSongListReads';
 import { Flags } from '~/shared/utils/flags';
 import { chunkIds } from '~/utils/array-helpers';
@@ -37,12 +37,12 @@ export function shownCovers(covers: PlayerSongCover[], browsingLevel: number) {
 }
 
 /**
- * `useMusicPlayerCovers` for a list of any length (a feed), read in chunks, and the songs whose
- * chunk has not answered yet (`pending`).
+ * `useMusicPlayerCovers` for a list of any length (a feed), read in chunks, and the songs no read
+ * has answered for yet (`pending`).
  */
 export function useSongListCovers(songIds: number[]) {
   const browsingLevel = useBrowsingLevelDebounced();
-  const chunks = useSongListReads('getSongCovers', songIds);
+  const { chunks, pending } = useSongListReadState('getSongCovers', songIds);
   const covers = useMemo(
     () =>
       shownCovers(
@@ -50,14 +50,6 @@ export function useSongListCovers(songIds: number[]) {
         browsingLevel
       ),
     [chunks, browsingLevel]
-  );
-  const pendingKey = chunkIds(songIds, MAX_SONG_IDS_PER_READ)
-    .filter((_, i) => !chunks[i])
-    .flat()
-    .join(',');
-  const pending = useMemo(
-    () => new Set(pendingKey ? pendingKey.split(',').map(Number) : []),
-    [pendingKey]
   );
   return useMemo(() => ({ covers, pending }), [covers, pending]);
 }
