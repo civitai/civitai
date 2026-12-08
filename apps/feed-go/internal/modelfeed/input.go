@@ -157,9 +157,9 @@ type Input struct {
 	// truthy value falls back): the page is held to the models with a Published version whose
 	// usageControl is Download (civitai#11689).
 	Downloadable bool
-	// NameQuery is getModelsRaw's `nameQuery` (read only with Ports.CreatorQuery, otherwise it falls
-	// back as `input-query`): a non-empty `query` beside a creator name (`username || user`) and no
-	// `ids`, matched against the model's name in SQL instead of the search index. Query keeps the same
+	// NameQuery is getModelsRaw's `nameQuery` (read only with Ports.CreatorQuery, or for a collection
+	// with no creator Ports.CollectionQuery, otherwise it falls back as `input-query`): a non-empty
+	// `query` beside a creator name (`username || user`) or a `collectionId`, and no `ids`, matched against the model's name in SQL instead of the search index. Query keeps the same
 	// text, as every other reader of `query` reads it. "" = none.
 	NameQuery string
 }
@@ -234,6 +234,11 @@ type Ports struct {
 	// a creator name and no `ids` (getModelsRaw's `nameQuery`: `m."name" ILIKE`, no search index). Off,
 	// it is the `input-query` fallback (detail `creator`).
 	CreatorQuery bool
+	// CollectionQuery is FEED_GO_GETALL_SERVE_INPUT_COLLECTION_QUERY: with Query, compute a text `query`
+	// beside a `collectionId` (no creator) and no `ids` (getModelsRaw's `nameQuery` since civitai#11864:
+	// the same `m."name" ILIKE`, no search index). Off, it is the `input-query` fallback (detail
+	// `collection`).
+	CollectionQuery bool
 }
 
 // modelsSchema is model.getAll's allow-list and defaults (why: the inputschema package doc).
@@ -535,10 +540,13 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		if strings.ContainsRune(s, utf8.RuneError) {
 			return nil, fallback.NewfSafe("input-query", "replacement-char", "query holds U+FFFD")
 		}
-		// getModelsRaw's `nameQuery` also covers a `collectionId` (no creator): Node matches the name in
-		// SQL. feed-go doesn't compute that shape, so it falls back.
+		// getModelsRaw's `nameQuery` also covers a `collectionId` (no creator; civitai#11864): Node matches
+		// the name in SQL, the same clause as a creator's (Ports.CollectionQuery).
 		if s != "" && in.creatorName() == "" && in.CollectionID != 0 && !in.HasIDs {
-			return nil, fallback.NewfSafe("input-query", "collection", "query beside a collection")
+			if !p.CollectionQuery {
+				return nil, fallback.NewfSafe("input-query", "collection", "query beside a collection")
+			}
+			in.NameQuery = s
 		}
 		// getModelsRaw's `nameQuery = query && (username || user) && !ids ? query : undefined`: with a
 		// creator and no `ids` (present at all), Node matches the name in SQL instead of the index search.

@@ -55,7 +55,7 @@ import { fileURLToPath } from 'node:url';
 
 // The one paths matcher (GitHub's filter semantics), shared with full-ci.yml.
 import { decide } from './full-ci-paths.mjs';
-import { BATCH_WORKFLOWS, statusLine } from './unit-batched.mjs';
+import { BATCH_WORKFLOWS, statusLine, verdictOutput } from './unit-batched.mjs';
 
 export const SUITES_CONTEXT = 'Batch suites (main batch)';
 const BOT = 'github-actions[bot]';
@@ -350,6 +350,8 @@ function run() {
     postStatus(repoName, sha, v);
     if (v.state === 'failure')
       console.log(`::error title=Batch suites red (main batch)::${v.description}`);
+    // After the POST: the job's last step turns the check-run red unless this is success.
+    verdictOutput(v.state);
   };
 
   // A dispatch runs on main's head, not on a commit. If main already moved, the suites would run

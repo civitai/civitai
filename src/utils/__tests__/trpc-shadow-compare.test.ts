@@ -218,11 +218,8 @@ const settleAll = async () => {
 };
 
 describe('the allowlist', () => {
-  it('is exactly these two procedures', () => {
-    expect([...SHADOW_COMPARE_PROCEDURES].sort()).toEqual([
-      'image.getImagesAsPostsInfinite',
-      'image.getInfinite',
-    ]);
+  it('is exactly this one procedure (the Gallery and model.getAll are Go against Go once their Node code is deleted)', () => {
+    expect([...SHADOW_COMPARE_PROCEDURES].sort()).toEqual(['image.getInfinite']);
   });
 
   it('model.getAll is not shadowed, with every flag on: one request, to the Go path', async () => {
@@ -314,9 +311,18 @@ describe('gating: no candidate request at all', () => {
   // Shadow only where Go already serves: each procedure needs its OWN transport flag on for this
   // user. Literal per-procedure cases, so a gate keyed on the wrong flag turns one of them red.
   const transportCases: Array<[string, Record<string, unknown>, (on: boolean) => void]> = [
-    ['image.getImagesAsPostsInfinite', { modelId: 3, limit: 50 }, setFeedGoTransportEnabled],
     ['image.getInfinite', INFINITE_INPUT, setFeedGoTransportInfiniteEnabled],
   ];
+  it('image.getImagesAsPostsInfinite: transport on, flag on: one request, never shadowed', async () => {
+    browser(true);
+    setClientShadowCompareEnabled(true);
+    setFeedGoTransportEnabled(true);
+    await callQuery('image.getImagesAsPostsInfinite', { modelId: 3, limit: 50 });
+    await settleAll();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(shadowPushes()).toHaveLength(0);
+  });
+
   for (const [procedure, input, setOwnTransport] of transportCases) {
     it(`${procedure}: its transport flag off, flag on: one request to /api/trpc`, async () => {
       shadowOn();

@@ -1002,7 +1002,7 @@ func run(log *slog.Logger) error {
 				UnknownKeys: cfg.GetAllServeInputUnknownKey, Pending: cfg.GetAllServeInputPending,
 				NullParity: cfg.GetAllNullParity, PoiMinorOnly: cfg.GetAllServeInputPoiMinorOnly,
 				Price: cfg.GetAllServePrice, Downloadable: cfg.GetAllServeInputDownloadable,
-				CreatorQuery: cfg.GetAllServeInputCreatorQuery},
+				CreatorQuery: cfg.GetAllServeInputCreatorQuery, CollectionQuery: cfg.GetAllServeInputCollectionQuery},
 			ServeUserCosmeticsMiss:   cfg.GetAllServeUserCosmeticsMiss,
 			ServeMembershipMiss:      cfg.GetAllServeMembershipMiss,
 			ServeGallerySettingsMiss: cfg.GetAllServeGallerySettingsMiss,
@@ -1026,13 +1026,14 @@ func run(log *slog.Logger) error {
 		PersonalLeads: &modelfeed.PackedPersonalLeads{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED's cases, counted with the store's.
 		ObservePersonalLead: metrics.ObservePersonalLeadMiss,
+		// Page 1's lead compute wall time by outcome, and its budget exits.
+		ObservePersonalLeadCompute: metrics.ObservePersonalLeadCompute,
 		// A flagged viewer's page 1 lead (FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1): the same cache entry,
-		// written as Node writes it; the candidate list and hidden preferences from the cache, the stake
-		// from the replica, the follows as the image feed reads them. Read only when the switch marks a page.
+		// written as Node writes it; the candidate list and hidden preferences from the cache, the stake and
+		// recent follows from the replica. Read only when the switch marks a page.
 		PersonalLeadPage1: &modelfeed.PersonalLeadPage1{
 			Cache: &modelfeed.PackedPersonalLeads{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 			Sources: &modelfeed.PersonalLeadStore{Redis: cache, Prefix: cfg.CacheKeyPrefix, DB: pool,
-				FollowsOf: sources.UserFollows,
 				// The candidate list and hidden-preferences misses answered as Node answers them
 				// (FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CANDIDATES_MISS / _HIDDEN_MISS); the block lists' fill
 				// reads the primary (nil when it is not opened: such a miss still hands back).
@@ -1201,6 +1202,9 @@ func run(log *slog.Logger) error {
 				IDAnswerLagFlagged: mc.IDAnswerLagFlagged,
 				// FEED_GO_V1_MODELS_ID_ANSWER_ROWS_DROPPED: a dropped statement row's 404 (off: `rows-dropped`).
 				IDAnswerRowsDropped: mc.IDAnswerRowsDropped,
+				// FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT: a rules drift on a hand-back-off route
+				// answered with every Training Data file left out (off: `v1-models-training-data-drift`).
+				TrainingDataDriftOmit: mc.TrainingDataDriftOmit,
 				// FEED_GO_V1_MODELS_SERVE_OWN_USERNAME: a viewer's own username filter.
 				ServeOwnUsername: mc.ServeOwnUsername,
 				// FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT: a favorites list sorted Recently Added.
@@ -1245,6 +1249,13 @@ func run(log *slog.Logger) error {
 	genData, err := generationDataGate(ctx, cfg, log)
 	if err != nil {
 		return err
+	}
+	// generationDataRequiresLogin per viewer, for FEED_GO_V1_IMAGES_SERVE_META_VIEWER. nil (no FLIPT_URL,
+	// or a bad one): a signed-in or keyed withMeta request is decided as without the switch.
+	genDataViewer, err := flagReader(cfg, server.GenerationDataLoginFlag)
+	if err != nil {
+		log.Error("flag not read per viewer; signed-in withMeta requests are decided as before",
+			"flag", server.GenerationDataLoginFlag, "err", err)
 	}
 	// nil (no FLIPT_URL, or a bad one): every page the flag could lead falls back.
 	personalHotLead, err := personalHotLeadReader(cfg)
@@ -1450,7 +1461,11 @@ func run(log *slog.Logger) error {
 		GenerationData:      genData,
 		V1MetaRate:          cache,
 		V1MetaRateKeyPrefix: cfg.CacheKeyPrefix,
-		RegionRules:         cfg.RegionRules,
+		// FEED_GO_V1_IMAGES_SERVE_META_VIEWER: the flag read per viewer (genDataViewer).
+		GenerationDataViewer:          genDataViewer,
+		V1ImagesServeMetaViewer:       cfg.V1ImagesServeMetaViewer,
+		V1ImagesAnswerMetaRateLimited: cfg.V1ImagesAnswerMetaRateLimited,
+		RegionRules:                   cfg.RegionRules,
 		// REGION_BLOCK_CONFIG, else the app's default list (apipolicy.json).
 		RegionBlockRules: cfg.RegionBlockRules,
 		// FEED_GO_ANSWER_REGION_BLOCKED: the app's 451 written here instead of handed back.
@@ -1746,6 +1761,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GETALL_SERVE_PRICE", cfg.GetAllServePrice,
 		"FEED_GO_GETALL_SERVE_INPUT_DOWNLOADABLE", cfg.GetAllServeInputDownloadable,
 		"FEED_GO_GETALL_SERVE_INPUT_CREATOR_QUERY", cfg.GetAllServeInputCreatorQuery,
+		"FEED_GO_GETALL_SERVE_INPUT_COLLECTION_QUERY", cfg.GetAllServeInputCollectionQuery,
 		"FEED_GO_GETALL_SERVE_USERNAME_MISS", cfg.GetAllServeUsernameMiss,
 		"FEED_GO_GETALL_ANSWER_UNKNOWN_KEY", cfg.GetAllAnswerUnknownKey,
 		"FEED_GO_GETALL_SERVE_PENDING_HELD", cfg.GetAllServePendingHeld,
@@ -1793,6 +1809,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", cfg.V1ImagesAnswerPageLimit,
 		"FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", cfg.V1ImagesAnswerFeedRefused,
 		"FEED_GO_V1_IMAGES_ANSWER_CURSOR", cfg.V1ImagesAnswerCursor,
+		"FEED_GO_V1_IMAGES_ANSWER_META_RATE_LIMITED", cfg.V1ImagesAnswerMetaRateLimited,
+		"FEED_GO_V1_IMAGES_SERVE_META_VIEWER", cfg.V1ImagesServeMetaViewer, "generation_data_viewer_read", genDataViewer != nil,
 		"FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS", cfg.V1ImagesServeUsernameMiss,
 		"FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY", cfg.V1ImagesServeFeedHydrateEmpty,
 		"FEED_GO_TRPC_ANSWER_ORIGIN", cfg.TRPCAnswerOrigin,
@@ -1803,6 +1821,7 @@ func run(log *slog.Logger) error {
 	log.Info("public /api/v1/models", "FEED_GO_SERVE_V1_MODELS", mc.Serve, "mounted", srv.V1Fallback != nil,
 		"FEED_GO_V1_BEARER_AUTH", mc.BearerAuth, "FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", mc.AnswerNotFound,
 		"FEED_GO_V1_MODELS_ID_ANSWER_ROWS_DROPPED", mc.IDAnswerRowsDropped,
+		"FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT", mc.TrainingDataDriftOmit,
 		"FEED_GO_V1_MODELS_SERVE_ORIGIN", mc.ServeOrigin, "FEED_GO_V1_MODELS_SERVE_CREDENTIAL", mc.ServeCredential,
 		"FEED_GO_V1_MODELS_ID_SERVE_OTHER_METHODS", mc.IDServeOtherMethods, "FEED_GO_V1_MODELS_ID_SERVE_ORIGIN_PREFLIGHT", mc.IDServeOriginPreflight,
 		"FEED_GO_V1_MODELS_SERVE_SESSION_ANON", mc.ServeSessionAnon,

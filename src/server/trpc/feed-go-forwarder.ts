@@ -11,11 +11,11 @@ import { matchWebhookToken } from '~/server/utils/webhook-token';
 
 /**
  * The thin forwarder to the Go feed service (apps/feed-go DESIGN.md §20): what a route's handler
- * becomes once its Node implementation is deleted. Wired: `model.getAll` (`callFeedGoForwardTrpc`,
- * model.router.ts), site search (`serveFeedGoForwardRest`, route `site-search`,
- * pages/api/search/[...path].ts) and `GET /api/v1/models/[id]` (`serveFeedGoForwardRest`, route
- * `v1-models-id`, pages/api/v1/models/[id].ts). Each other route's deletion PR wires its own handler
- * to it.
+ * becomes once its Node implementation is deleted. Wired: `image.getImagesAsPostsInfinite`
+ * (image.router.ts, tRPC), `model.getAll` (`callFeedGoForwardTrpc`, model.router.ts, tRPC), site
+ * search (`src/pages/api/search/[...path].ts`, REST) and `GET /api/v1/models/[id]`
+ * (`src/pages/api/v1/models/[id].ts`, REST). Each other route's deletion PR wires its own handler to
+ * it.
  *
  * Once a route's Node code is gone, the Go service answers that route's public requests itself and,
  * for that route, never hands one back (`FEED_GO_HANDBACK_OFF`): what it cannot answer is its own 503.
@@ -36,7 +36,7 @@ import { matchWebhookToken } from '~/server/utils/webhook-token';
  *   a `?token=` the app reads as the request's credential (no Authorization header, not the webhook
  *   token: `queryTokenBearer`) is sent as `Authorization: Bearer <token>` and every `token` pair is
  *   dropped from the forwarded query; the other pairs are kept as written. On REST only for the routes
- *   in FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES (none yet). Any other `?token=` is passed on as
+ *   in FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES (`site-search`). Any other `?token=` is passed on as
  *   received. The token is never a metric label.
  * - **Anything else** (the env unset, a timeout, a failed call, an answer that is not the route's:
  *   no `x-feed-go-served`, as the mux's own 404 of a release without the route; an envelope that does

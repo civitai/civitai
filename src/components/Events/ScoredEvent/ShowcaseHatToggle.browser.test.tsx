@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
     off: boolean;
   } | null,
   hats: [{ cosmeticId: 11, name: 'Party Cap' }] as { cosmeticId: number; name: string }[],
+  ornaments: [{ cosmeticId: 21, name: 'Otter', url: 'otter.webp' }],
   live: true,
   user: { id: 1 } as { id: number } | null,
   set: vi.fn(),
@@ -22,6 +23,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
     trpc: makeTrpcProxy({
       'event.getMyShowcaseHat': { useQuery: () => ({ data: h.state }) },
       'event.getMyHats': { useQuery: () => ({ data: h.hats }) },
+      'treeFarm.getMine': { useQuery: () => ({ data: { ornaments: h.ornaments } }) },
       'event.setShowcaseHat': { useMutation: () => ({ isPending: false, mutate: h.set }) },
     }),
   };
@@ -32,7 +34,9 @@ vi.mock('~/shared/constants/showcase-hat.constants', async (importOriginal) => (
   isShowcaseLive: () => h.live,
 }));
 
+import { SHOWCASE_ORNAMENT_EVENT } from '~/shared/constants/showcase-hat.constants';
 import { DialogProvider } from '~/components/Dialog/DialogProvider';
+import { dialogStore } from '~/components/Dialog/dialogStore';
 import { ShowcaseHatButton } from './ShowcaseHatPicker';
 import { ShowcaseHatPickerToggle, ShowcaseHatSetting } from './ShowcaseHatToggle';
 import { renderWithProviders } from '../../../../test/component-setup';
@@ -44,11 +48,16 @@ const toggle = () =>
 beforeEach(() => {
   h.state = { pick: null, showing: 11, off: false };
   h.hats = [{ cosmeticId: 11, name: 'Party Cap' }];
+  h.ornaments = [{ cosmeticId: 21, name: 'Otter', url: 'otter.webp' }];
   h.live = true;
   h.user = { id: 1 };
   h.set.mockReset();
 });
-afterEach(() => cleanup());
+afterEach(() => {
+  // The store outlives cleanup(): an open picker would answer the next test's queries.
+  dialogStore.closeAll();
+  cleanup();
+});
 
 describe.each([
   ['picker', () => <ShowcaseHatPickerToggle />],
@@ -92,24 +101,24 @@ describe('account settings gate', () => {
   });
 });
 
-describe('picker Automatic tile', () => {
-  const openPicker = async () => {
-    renderWithProviders(
-      <>
-        <DialogProvider />
-        <ShowcaseHatButton event="birthday2026" />
-      </>
-    );
-    await vi.waitFor(() =>
-      expect(document.querySelector('[data-testid="showcase-hat-button"]')).not.toBeNull()
-    );
-    (document.querySelector('[data-testid="showcase-hat-button"]') as HTMLElement).click();
-    await vi.waitFor(() =>
-      expect(document.querySelector('[data-testid="showcase-hat-auto"]')).not.toBeNull()
-    );
-    return document.querySelector('[data-testid="showcase-hat-auto"]') as HTMLElement;
-  };
+const openPicker = async (event = 'birthday2026') => {
+  renderWithProviders(
+    <>
+      <DialogProvider />
+      <ShowcaseHatButton event={event} />
+    </>
+  );
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-testid="showcase-hat-button"]')).not.toBeNull()
+  );
+  (document.querySelector('[data-testid="showcase-hat-button"]') as HTMLElement).click();
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-testid="showcase-hat-auto"]')).not.toBeNull()
+  );
+  return document.querySelector('[data-testid="showcase-hat-auto"]') as HTMLElement;
+};
 
+describe('picker Automatic tile', () => {
   test('says so when the default shows no hat yet', async () => {
     h.state = { pick: null, showing: null, off: false };
     expect((await openPicker()).textContent).toContain('No hat until you place one');
@@ -122,5 +131,28 @@ describe('picker Automatic tile', () => {
   test('is not marked selected while the hat is off', async () => {
     h.state = { pick: null, showing: null, off: true };
     expect((await openPicker()).getAttribute('aria-pressed')).toBe('false');
+  });
+});
+
+describe('ornament picker', () => {
+  const offTile = () => document.querySelector<HTMLElement>('[data-testid="showcase-hat-off"]')!;
+
+  test('Automatic reads "Your first ornament"; None writes { off: true }', async () => {
+    const auto = await openPicker(SHOWCASE_ORNAMENT_EVENT);
+    expect(auto.textContent).toContain('Your first ornament');
+    expect(auto.getAttribute('aria-pressed')).toBe('true');
+    expect(offTile().getAttribute('aria-pressed')).toBe('false');
+    expect(document.querySelectorAll('[data-testid="showcase-hat-option"]')).toHaveLength(1);
+    offTile().click();
+    expect(h.set).toHaveBeenCalledWith({ event: SHOWCASE_ORNAMENT_EVENT, off: true });
+  });
+
+  test('while off, None is selected and Automatic writes { cosmeticId: null }', async () => {
+    h.state = { pick: null, showing: null, off: true };
+    const auto = await openPicker(SHOWCASE_ORNAMENT_EVENT);
+    expect(offTile().getAttribute('aria-pressed')).toBe('true');
+    expect(auto.getAttribute('aria-pressed')).toBe('false');
+    auto.click();
+    expect(h.set).toHaveBeenCalledWith({ event: SHOWCASE_ORNAMENT_EVENT, cosmeticId: null });
   });
 });

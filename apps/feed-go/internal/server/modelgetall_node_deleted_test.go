@@ -26,7 +26,7 @@ func modelsRequest() *http.Request {
 
 // The replayed routes, as a literal: a route added or removed must be named here.
 func TestServeParityEndpointsWithoutModelGetAll(t *testing.T) {
-	want := []string{"as-posts", "infinite", "v1-models", "v1-images", "remix-gallery-visibility"}
+	want := []string{"infinite", "v1-models", "v1-images", "remix-gallery-visibility"}
 	if !reflect.DeepEqual(ParityEndpoints, want) {
 		t.Fatalf("ParityEndpoints = %v, want %v", ParityEndpoints, want)
 	}
@@ -78,10 +78,10 @@ func TestServeParityNeverReplaysModelGetAll(t *testing.T) {
 func TestServeParitySeriesWithoutModelGetAll(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := NewMetrics(reg)
-	// 5 replayed routes x 10 outcomes, less node_not_found on the 4 that are not
-	// remix-gallery-visibility.
-	if n := testutil.CollectAndCount(m.ServeParity); n != 5*10-4 {
-		t.Fatalf("feed_go_serve_parity_total has %d series, want 46", n)
+	// 4 replayed routes x 11 outcomes, less node_not_found on the 3 that are not
+	// remix-gallery-visibility and skipped_training_data_omitted on the 3 that are not the model list.
+	if n := testutil.CollectAndCount(m.ServeParity); n != 4*11-3-3 {
+		t.Fatalf("feed_go_serve_parity_total has %d series, want 38", n)
 	}
 	mfs, err := reg.Gather()
 	if err != nil {
@@ -106,9 +106,10 @@ func TestServeParitySeriesWithoutModelGetAll(t *testing.T) {
 			}
 		}
 	}
-	// Every outcome but node_not_found (remix-gallery-visibility's alone).
-	if infinite != len(ServeParityOutcomes)-1 {
-		t.Fatalf("control: %d infinite serve-parity series, want %d", infinite, len(ServeParityOutcomes)-1)
+	// Every outcome but node_not_found (remix-gallery-visibility's alone) and skipped_training_data_omitted
+	// (the model list's alone).
+	if infinite != len(ServeParityOutcomes)-2 {
+		t.Fatalf("control: %d infinite serve-parity series, want %d", infinite, len(ServeParityOutcomes)-2)
 	}
 	// Nor a serve-parity comparison series (source="serve-parity" of feed_go_shadow_compare_total).
 	for _, r := range []string{"match", "fields", "order", "membership", "match_empty"} {

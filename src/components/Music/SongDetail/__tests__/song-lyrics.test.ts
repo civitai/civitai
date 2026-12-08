@@ -49,3 +49,29 @@ describe('currentLyricIndex', () => {
     expect(currentLyricIndex([{ t: null, text: 'plain' }], 5000)).toBe(-1);
   });
 });
+
+describe('colon section labels', () => {
+  const labelled = [
+    { t: 0, text: 'Verse:' },
+    { t: 1000, text: 'Coins in the slot' },
+    { t: 4000, text: 'Bridge:' },
+    { t: 5000, text: 'Pre-Chorus 2:' },
+    { t: 6000, text: 'And I said:' },
+  ];
+
+  it('turns "Verse:" / "Bridge:" style labels into section labels, but not a sung line ending in a colon', () => {
+    expect(toLyricRows(labelled)).toEqual([
+      { kind: 'section', label: 'Verse' },
+      { kind: 'line', index: 1, t: 1000, text: 'Coins in the slot' },
+      { kind: 'section', label: 'Bridge' },
+      { kind: 'section', label: 'Pre-Chorus 2' },
+      { kind: 'line', index: 4, t: 6000, text: 'And I said:' },
+    ]);
+  });
+
+  it('never highlights a colon label as the current sung line', () => {
+    expect(currentLyricIndex(labelled, 4500)).toBe(1);
+    expect(currentLyricIndex(labelled, 5500)).toBe(1);
+    expect(currentLyricIndex(labelled, 6000)).toBe(4);
+  });
+});

@@ -1,8 +1,7 @@
 import { useMemo } from 'react';
 import { useViewerBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
-import { useSongList } from '~/components/Music/useSongList';
+import { creatorSongsFilters, useSongList } from '~/components/Music/useSongList';
 import type { SongImage } from '~/components/MusicPlayer/PostSong';
-import { ImageSort } from '~/server/common/enums';
 import { MediaType } from '~/shared/utils/prisma/enums';
 
 const MORE_FROM_LIMIT = 6;
@@ -14,7 +13,7 @@ const MORE_FROM_LIMIT = 6;
 export function useMoreFromCreator(song: SongImage, { enabled = true } = {}) {
   const browsingLevel = useViewerBrowsingLevelDebounced();
   const { songs: items, isLoading } = useSongList(
-    { userId: song.user.id, sort: ImageSort.Newest, limit: MORE_FROM_LIMIT + 1, browsingLevel },
+    { ...creatorSongsFilters(song.user.id), limit: MORE_FROM_LIMIT + 1, browsingLevel },
     { enabled }
   );
   const songs = useMemo(

@@ -42,7 +42,7 @@ scripts touch it; its CI is `.github/workflows/feed-go.yml`.
 | `FEED_GO_INTERNAL_ADDR` (`:9090`) | `GET /healthz`                                         | liveness (200 while the process runs, draining included)                                                                                        |
 |                                   | `GET /readyz`                                          | readiness: 503 from SIGTERM on, for `FEED_GO_SHUTDOWN_DELAY_MS` (default 10 s) before the listeners close (DESIGN.md §6.1 Shutdown)           |
 |                                   | `GET /metrics`                                         | Prometheus (`feed_go_*`, Go runtime, process CPU)                                                                                               |
-|                                   | `POST /internal/shadow/image.getImagesAsPostsInfinite` | shadow comparison (DESIGN.md §7)                                                                                                                |
+|                                   | `POST /internal/shadow/image.getImagesAsPostsInfinite` | not mounted: Node's implementation is deleted (DESIGN.md §20.1); was the shadow comparison (DESIGN.md §7) |
 |                                   | `POST /internal/shadow/api/v1/images`                  | shadow comparison of the REST images endpoint, body and response headers (DESIGN.md §13)                                                        |
 |                                   | `POST /internal/shadow/image.getInfinite`              | shadow comparison of `image.getInfinite` (DESIGN.md §14); a sample with `"source": "ssr"` (a page prefetch) is counted in the `feed_go_ssr_shadow_*` families instead (§14.12) |
 |                                   | `POST /internal/serve/image.getInfinite`               | SSR serve: a page prefetch (the shadow sample's body) answered with the superjson envelope, or handed back with its reason; no switch here, the Node app's flag gates it: `FEED_GO_SERVE_INFINITE` off does not stop it (DESIGN.md §14.12) |
@@ -104,6 +104,7 @@ each behind its own default-off switch (`FEED_GO_V1_MODELS_ANSWER_METHOD`,
 `FEED_GO_V1_MODELS_ID_SERVE_METHODS`, `FEED_GO_V1_IMAGES_SERVE_METHODS`,
 `FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY`, `FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT`,
 `FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT`, `FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED`,
+`FEED_GO_V1_IMAGES_ANSWER_META_RATE_LIMITED` (the `withMeta=true` images-meta 429),
 `FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS` (a bodyless PUT, PATCH or DELETE as a GET), the images route's
 schema 400s per kind of issue (`FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER`, `_INPUT_USERNAME`,
 `_INPUT_PERIOD`, `_INPUT_TYPE`, `_INPUT_IDS`, `_TAGS`, `_DATE_CURSOR` for a cursor in the Date
@@ -271,7 +272,7 @@ computes them instead of handing them back (DESIGN.md §16.3). `FEED_GO_V1_MODEL
 int4 integer, and a `%` not followed by two hex digits, as the app reads them, and
 `FEED_GO_V1_MODELS_SERVE_QUERY_UTF8` (default off; needs `_SERVE_QUERY_ENCODING`) escaped bytes that are
 not UTF-8, each maximal invalid subpart one U+FFFD as URLSearchParams reads it; on `[id]`,
-`FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED` (default off) answers the not-found 404 for a model whose lag flag is set too, as the app does; `FEED_GO_V1_MODELS_ID_ANSWER_ROWS_DROPPED` (default off) answers it for a model the statement finds but whose row is then dropped (no model data, no Published version it may show), as the app's handler did; `FEED_GO_V1_MODELS_ID_ANSWER_ID` (default off) reads the path segment as its schema does and answers a
+`FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED` (default off) answers the not-found 404 for a model whose lag flag is set too, as the app does; `FEED_GO_V1_MODELS_ID_ANSWER_ROWS_DROPPED` (default off) answers it for a model the statement finds but whose row is then dropped (no model data, no Published version it may show), as the app's handler did; `FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT` (default off) answers a Training Data rules drift on a hand-back-off route with every Training Data file left out (outcome `training_data_omitted`) instead of the hand-back-off 503 (DESIGN.md §16.8); `FEED_GO_V1_MODELS_ID_ANSWER_ID` (default off) reads the path segment as its schema does and answers a
 refused one with the app's own 400 body (DESIGN.md §16.3). On `GET /api/v1/images`,
 `FEED_GO_V1_IMAGES_SERVE_BEARER` answers an Authorization key, and `FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN`
 (default off; needs `FEED_GO_V1_IMAGES_SERVE_BEARER` and `FEED_GO_BEARER_AUTH`) a `?token=` sent with
@@ -375,7 +376,9 @@ fallback; DESIGN.md §15.2.25). A creator's name query, a creator name only the 
 API key with no ApiKey row are each answered only behind their own switch
 (`FEED_GO_GETALL_SERVE_INPUT_CREATOR_QUERY`, `FEED_GO_GETALL_SERVE_USERNAME_MISS`,
 `FEED_GO_GETALL_ANSWER_UNKNOWN_KEY`; default off: the `input-query`, `model-username-miss` and
-`bearer-key-unknown` fallbacks; DESIGN.md §15.2.26–§15.2.28). A `pending` page's showcase images are read with
+`bearer-key-unknown` fallbacks; DESIGN.md §15.2.26–§15.2.28), and a collection's name query only
+behind `FEED_GO_GETALL_SERVE_INPUT_COLLECTION_QUERY` (default off: the `input-query` fallback, detail
+`collection`; DESIGN.md §15.2.29). A `pending` page's showcase images are read with
 the app's review-hold rule only behind `FEED_GO_GETALL_SERVE_PENDING_HELD` (default off). With it off,
 `FEED_GO_GETALL_HANDBACK_PENDING_HELD` (default off) hands back a page that the rule changes
 (`model-getall-pending-held`; DESIGN.md §15.2.24). `image.getInfinite`'s

@@ -467,9 +467,12 @@ describe('the approve/reject bar is OUTSIDE the tabs', () => {
       // page whose panel is blank. Pin the panel that is supposed to be on screen: the
       // right tab is selected AND its panel actually painted something.
       expect(selectedTab()).toBe(REVIEW_DETAIL_TAB_LABELS[tab]);
-      const panel = visiblePanel();
-      expect(panel, `the ${tab} panel must be on screen`).not.toBeNull();
-      expect((panel!.textContent ?? '').trim().length).toBeGreaterThan(0);
+      // The panel mounts on first visit, a render after the banner: poll, don't read once.
+      await expect
+        .poll(() => (visiblePanel()?.textContent ?? '').trim().length, {
+          message: `the ${tab} panel must be on screen and painted`,
+        })
+        .toBeGreaterThan(0);
       expect(page.getByRole('group', { name: 'Review actions' }).elements()).toHaveLength(0);
     }
   );

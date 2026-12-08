@@ -28,7 +28,7 @@ import {
 // module (no `node:dns`, so this validator stays client-bundle-safe — it is
 // imported by `ManifestEditForm.tsx`). `safe-fetch.ts` imports the same helpers,
 // so the manifest validator and the fetch-time guard share ONE source of truth.
-import { isPublicHttpsUrl } from '~/server/utils/ssrf-hostname';
+import { isPublicHttpsUrl } from '@civitai/shared/ssrf-hostname';
 // The manifest `repository` rule. `external-app.schema` is dependency-free (plain TS
 // over the WHATWG `URL`), so importing it keeps this module client-bundle-safe while
 // giving the manifest path and the off-site listing path ONE validator. See the
@@ -356,7 +356,7 @@ const HEIGHT_MIN_FLOOR = 40;
 const HEIGHT_MAX_CEILING = 4000;
 
 // SSRF gate for iframe.src and assetBundleUrl. `isPublicHttpsUrl` (and the
-// `PRIVATE_HOSTNAME_PATTERNS` it uses) live in `~/server/utils/ssrf-hostname` (a
+// `PRIVATE_HOSTNAME_PATTERNS` it uses) live in `@civitai/shared/ssrf-hostname` (a
 // shared, dependency-free module) so this validator, the read-path anchors, and
 // the fetch-time guard in `safe-fetch.ts` can't drift. It is PURELY LEXICAL — a
 // server-side fetch of one of these URLs must additionally DNS-resolve + check

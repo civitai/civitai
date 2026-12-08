@@ -36,6 +36,7 @@ import {
   IconShare3,
 } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useIsomorphicLayoutEffect } from '~/hooks/useIsomorphicLayoutEffect';
 import {
   StorylineChapterDescription,
   StorylineStageOverlay,
@@ -181,6 +182,87 @@ export function ImageDetail2({ deferredSsr }: { deferredSsr?: boolean } = {}) {
   );
 }
 
+// `expandFor` and the sidebar key on a number: a comment id, or this for the comments as a whole.
+const COMMENTS_LINK = -1;
+// What sits above the Discussion (tags, the post, generation data) loads after it lands.
+const HOLD_DISCUSSION_MS = 3000;
+
+/**
+ * The scroll container `element` is in. A scroll area that has not measured yet has `overflow:
+ * hidden`, and still scrolls from script.
+ */
+function nearestScrollContainer(element: HTMLElement) {
+  let node = element.parentElement;
+  while (node && ['visible', 'clip'].includes(getComputedStyle(node).overflowY))
+    node = node.parentElement;
+  return node;
+}
+
+/**
+ * Scrolls the sidebar (the sheet on a phone) to the Discussion for `imageId`, and holds it there
+ * while the sections around it load, until the reader scrolls or a few seconds pass. Only the
+ * nearest scroll area moves: `scrollIntoView` would also scroll the stage's clipped containers.
+ *
+ * While it holds, the column is padded by a whole scroll area, so nothing below the Discussion
+ * shrinking can pull it down: a resize observer corrects that only a frame later when another
+ * observer's resize came first in the frame. The hold's end trims the padding to what still keeps
+ * the Discussion at the top.
+ */
+function useLandOnDiscussion(target: HTMLDivElement | null, imageId: number | undefined) {
+  // Before paint, so the first frame the Discussion is in is already landed; a detail mounted again
+  // (the creator's songs replacing a lone song) lands in place.
+  useIsomorphicLayoutEffect(() => {
+    const column = target?.parentElement;
+    if (imageId === undefined || !target || !column) return;
+    const basePadding = parseFloat(getComputedStyle(column).paddingBottom);
+    let frame = 0;
+    const land = () => {
+      const scroller = nearestScrollContainer(target);
+      if (!scroller) {
+        // Hidden until there is one to scroll, retried each frame.
+        column.style.visibility = 'hidden';
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(land);
+        return;
+      }
+      column.style.paddingBottom = `${basePadding + scroller.clientHeight}px`;
+      scroller.scrollTop +=
+        target.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      column.style.visibility = '';
+    };
+    land();
+    const observer = new ResizeObserver(land);
+    observer.observe(column);
+    observer.observe(target);
+    let holding = true;
+    const stop = () => {
+      if (!holding) return;
+      holding = false;
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      column.style.visibility = '';
+      const scroller = nearestScrollContainer(target);
+      if (!scroller) return;
+      const padding = parseFloat(column.style.paddingBottom) || basePadding;
+      const below =
+        column.getBoundingClientRect().bottom -
+        target.getBoundingClientRect().top -
+        (padding - basePadding);
+      const short = scroller.clientHeight - below;
+      column.style.paddingBottom = short > 0 ? `${basePadding + short}px` : '';
+    };
+    const timer = setTimeout(stop, HOLD_DISCUSSION_MS);
+    const readerEvents = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+    for (const event of readerEvents) window.addEventListener(event, stop, { passive: true });
+    return () => {
+      stop();
+      clearTimeout(timer);
+      for (const event of readerEvents) window.removeEventListener(event, stop);
+      column.style.paddingBottom = '';
+    };
+  }, [target, imageId]);
+}
+
 function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   const theme = useMantineTheme();
   const currentUser = useCurrentUser();
@@ -200,6 +282,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
     collection,
     hideReactions,
     highlight,
+    comments,
   } = useImageDetailContext();
 
   const [storedSidebarOpen, setSidebarOpen] = useLocalStorage({
@@ -209,14 +292,16 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   // A link to a comment (`?highlight=`, as the music player's timed comments open it) shows the
   // sidebar the comment is in, even when the reader folded it away; from the first render, since
   // the comment section scrolls to it on mount.
+  // A link to the comments (`?comments=1`, the phone player's comments button) does the same.
+  const linkedTo = highlight ?? (comments ? COMMENTS_LINK : undefined);
   const [sidebarShownFor, setSidebarShownFor] = useState<number>();
-  const showingHighlight = highlight !== undefined && highlight !== sidebarShownFor;
+  const showingHighlight = linkedTo !== undefined && linkedTo !== sidebarShownFor;
   const sidebarOpen = storedSidebarOpen || showingHighlight;
   useEffect(() => {
     if (!showingHighlight) return;
     setSidebarOpen(true);
-    setSidebarShownFor(highlight);
-  }, [showingHighlight, highlight, setSidebarOpen]);
+    setSidebarShownFor(linkedTo);
+  }, [showingHighlight, linkedTo, setSidebarOpen]);
 
   // Here rather than in the overlay: the overlay is behind the `safe` gate in
   // the carousel, so on a blurred image it never mounts and the link would
@@ -269,6 +354,10 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   const text = current?.type === 'text' ? current.text : undefined;
   const anchorItem = items[anchorImageIndex(items, carouselNavigation.index)];
   const image = anchorItem?.type === 'image' ? anchorItem.image : undefined;
+  // State, not a ref: the sidebar's tail mounts after the detail does. Held only for a link to
+  // the comments, so other details don't render again when it mounts.
+  const [discussion, setDiscussion] = useState<HTMLDivElement | null>(null);
+  useLandOnDiscussion(discussion, comments && !text ? image?.id : undefined);
   const { data: textPost } = trpc.post.get.useQuery({ id: text?.postId ?? 0 }, { enabled: !!text });
 
   const railChapterIds = useMemo(
@@ -1046,18 +1135,20 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                           {/* Its copy and its entries are for images and videos. */}
                           {!isSong && <RemixGalleryCard imageId={image.id} />}
                           <ImageGenerationData imageId={image.id} collapsible />
-                          <CollapsibleCard
-                            title="Discussion"
-                            icon={<IconBrandWechat />}
-                            storageKey="discussion"
-                            expandFor={highlight}
-                          >
-                            <ImageDetailComments
-                              imageId={image.id}
-                              userId={image.user.id}
-                              song={isSong ? image : undefined}
-                            />
-                          </CollapsibleCard>
+                          <div ref={comments ? setDiscussion : undefined}>
+                            <CollapsibleCard
+                              title="Discussion"
+                              icon={<IconBrandWechat />}
+                              storageKey="discussion"
+                              expandFor={linkedTo}
+                            >
+                              <ImageDetailComments
+                                imageId={image.id}
+                                userId={image.user.id}
+                                song={isSong ? image : undefined}
+                              />
+                            </CollapsibleCard>
+                          </div>
                           {isSong && <SongMoreFromCard song={image} />}
                           <ImageContestCollectionDetails
                             key={currentUser?.id}

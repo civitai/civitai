@@ -21,7 +21,7 @@ var procedures = map[string]string{
 // nodeDeleted are the endpoints whose Node implementation is deleted: the Node app answers them by
 // forwarding to this service (its no-hand-back forwarder), so a replay "to Node" would compare this
 // service with itself. Their cases are not_replayable (`node-deleted`), never a pass.
-var nodeDeleted = map[string]bool{evalcorpus.EndpointModelGetAll: true, evalcorpus.EndpointV1ModelsID: true}
+var nodeDeleted = map[string]bool{evalcorpus.EndpointAsPosts: true, evalcorpus.EndpointModelGetAll: true, evalcorpus.EndpointV1ModelsID: true}
 
 // Prepared is one case's request, sent the same to Node (with server.ParityReplayHeader) and to Go.
 type Prepared struct {

@@ -39,9 +39,9 @@ vi.mock('@civitai/orchestration-client', () => ({
   Air: {
     isAir: () => false,
     parseSafe: (air: string) => {
-      const match = /^urn:air:([^:]+):([^:]+):([^:]+):(.+)$/.exec(air);
+      const match = /^urn:air:([^:]+):([^:]+):([^:]+):([^@]+)(?:@(.+))?$/.exec(air);
       return match
-        ? { ecosystem: match[1], type: match[2], source: match[3], id: match[4] }
+        ? { ecosystem: match[1], type: match[2], source: match[3], id: match[4], version: match[5] }
         : undefined;
     },
     stringify: (p: Record<string, string>) =>
@@ -627,6 +627,22 @@ describe('custom base model', () => {
     submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-custom' } });
     await submitTrainingBatch(client, [{ ...baseRun(), customModel: custom }], { checkText });
     expect(submitWorkflow.mock.calls.at(-1)![0].body.steps[0].input.model).toBe(custom);
+  });
+
+  it('refuses a base the site removed before charging, asking about the version it resolved to', async () => {
+    const calls = submitWorkflow.mock.calls.length;
+    getResource.mockResolvedValueOnce({
+      data: { air: 'urn:air:sdxl:checkpoint:civitai:9@2', fileFormat: 'SafeTensor' },
+    });
+    const customModelTrainable = vi.fn().mockResolvedValue(false);
+    await expect(
+      submitTrainingBatch(client, [{ ...baseRun(), customModel: custom }], {
+        checkText,
+        customModelTrainable,
+      })
+    ).rejects.toThrow(/runs\[0\]\.customModel: model could not be found/);
+    expect(customModelTrainable).toHaveBeenCalledWith(2);
+    expect(submitWorkflow.mock.calls.length).toBe(calls);
   });
 
   it('refuses a custom base on an ecosystem that would train on its official base instead', async () => {

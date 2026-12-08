@@ -28,7 +28,7 @@ import {
   TREE_FARM_MILESTONES,
 } from '~/server/events/tree-farm/boards.service';
 import {
-  bustLineCache,
+  refreshLineCache,
   getFreshTreesCollectionId,
   getLine,
   shipDueTrees,
@@ -173,7 +173,7 @@ async function seed() {
   await seedBuffer();
   await seedRungs();
   const { staged } = await shipDueTrees();
-  await bustLineCache();
+  await refreshLineCache();
   console.log({ players: ids, staged });
 }
 
@@ -223,7 +223,7 @@ async function fill(slot: number) {
     `;
     if (count >= TREE_CAPACITY) break;
   }
-  await bustLineCache();
+  await refreshLineCache();
   console.log(await treeRow(tree.id));
 }
 
@@ -246,7 +246,7 @@ async function ship() {
   }
   console.log(await shipDueTrees());
   // The job's repair finishes the ship side effects; the ship itself ran them inline.
-  await bustLineCache();
+  await refreshLineCache();
 }
 
 /** DEV ONLY before launch: moves this run's ships and hangs past START, then runs the boards job. */

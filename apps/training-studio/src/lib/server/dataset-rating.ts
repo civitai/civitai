@@ -390,6 +390,21 @@ export async function runRatingJob(
   };
 }
 
+/** Whether nothing will rate this user's unrated images for a while: this pod stopped sending for every
+ *  user after the all-users limit refused, or the user's sends for today are spent and no job of theirs
+ *  is still sending on this pod (its claim counts toward the cap). A Redis failure answers false, so
+ *  the poll reads as still rating. */
+export async function ratingPaused(userId: number): Promise<boolean> {
+  if (Date.now() < globalPauseUntil) return true;
+  if (activeJobs.has(userId)) return false;
+  try {
+    const sent = await getCacheRedis().get(dailyKey('calls', userId));
+    return Number(sent) >= DATASET_RATING_DAILY_CALLS;
+  } catch {
+    return false;
+  }
+}
+
 interface WarmRequest {
   token: string;
   matureLevel: number;

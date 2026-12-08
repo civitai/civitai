@@ -56,6 +56,14 @@ const REMOVED_SYMBOLS = [
   'PERSONAL_LEAD_CANDIDATES_FRESH_MS',
   'PERSONAL_LEAD_CANDIDATES_L1_MS',
   'PersonalLeadStake',
+  // ...and the recency weighting main added to it (#11913) before the deletion merged: the Go service's
+  // copy (personal_lead_page1.go) is the only one.
+  'leadDecay',
+  'PersonalLeadFollow',
+  'PERSONAL_LEAD_HALF_LIFE_MS',
+  'PERSONAL_LEAD_FOLLOW_MAX_AGE_MS',
+  'PERSONAL_LEAD_FOLLOWS_BUDGET_MS',
+  'PERSONAL_LEAD_FOLLOWS_LIMIT',
   // feed-go-shadow.ts: the Node shadow sample and Go-first probe of model.getAll
   'FEED_GO_SHADOW_MODEL_GET_ALL_PROCEDURE',
   'FEED_GO_SHADOW_MODEL_GET_ALL_PATH',

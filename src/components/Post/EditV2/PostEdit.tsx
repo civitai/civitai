@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { CollectionUploadSettingsWrapper } from '~/components/Collections/components/CollectionUploadSettingsWrapper';
-import { OffDomainNotice } from '~/components/OffDomain/OffDomainNotice';
+import { PostEditAboveCapNotice } from '~/components/Post/EditV2/PostEditAboveCapNotice';
 import { PostEditForm } from '~/components/Post/EditV2/PostEditForm';
 import { usePostEditStore, usePostPreviewContext } from '~/components/Post/EditV2/PostEditProvider';
 import { PostEditSidebar } from '~/components/Post/EditV2/PostEditSidebar';
@@ -10,7 +10,6 @@ import { PostResourceReviewsSync } from '~/components/Post/EditV2/PostResourceRe
 import { PostReorderImages } from '~/components/Post/EditV2/PostReorderImages';
 import { StorylineEditorHeader } from '~/components/Storyline/editor/StorylineEditorHeader';
 import { useTourContext } from '~/components/Tours/ToursProvider';
-import { useRedHref } from '~/hooks/useRedHref';
 import { removeDuplicates } from '~/utils/array-helpers';
 import { isDefined } from '~/utils/type-guards';
 
@@ -22,7 +21,6 @@ export function PostEdit() {
   ]);
   const { showPreview } = usePostPreviewContext();
   const { runTour, running } = useTourContext();
-  const redHref = useRedHref();
 
   useEffect(() => {
     if (!running && post?.id) runTour({ key: 'post-generation', step: 0 });
@@ -43,14 +41,7 @@ export function PostEdit() {
           >
             <StorylineEditorHeader post={post} />
             <PostEditForm />
-            {!!post.aboveCapImageCount && (
-              <OffDomainNotice
-                noun="image"
-                count={post.aboveCapImageCount}
-                href={redHref()}
-                testId="post-edit-above-cap-images"
-              />
-            )}
+            <PostEditAboveCapNotice post={post} />
             {!isReordering ? (
               <>
                 <PostImageDropzone />

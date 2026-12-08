@@ -47,6 +47,7 @@ import {
 import { collectStepWarnings } from './step-warnings';
 import type { GenerationData, LooseGenerationData } from './form-graph/types';
 import { AVATAR_WORKFLOW } from '~/shared/constants/avatar-styles.constants';
+import { upscalerStepModel } from '~/shared/form-graph/generation/workflows/image-upscale.graph';
 import { capsGenerationOutput, outputRestrictions } from './form-graph/output-restrictions';
 import {
   getInputTypeForWorkflow,
@@ -970,9 +971,9 @@ function createVideoUpscaleInput(data: LooseGenerationData): VideoUpscalerStepTe
  * Handle img2img:upscale workflow.
  * Returns an array of step inputs — one per non-excluded image in the batch.
  */
-function createImageUpscaleSteps(
+export function createImageUpscaleSteps(
   data: LooseGenerationData,
-  handlerCtx: GenerationHandlerCtx,
+  handlerCtx: Pick<GenerationHandlerCtx, 'airs'>,
   sourceCtx?: SourceCtx
 ): StepInput[] {
   const images = data.images ?? [];
@@ -999,7 +1000,7 @@ function createImageUpscaleSteps(
       input: removeEmpty({
         engine: 'comfy',
         image: image.url,
-        model: upscalerAir,
+        model: upscalerStepModel(data.upscaler.id, upscalerAir, image),
         scale: dims.effectiveMultiplier,
         outputFormat: data.outputFormat,
       }),

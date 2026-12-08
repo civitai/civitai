@@ -156,7 +156,6 @@ src/server/clickhouse/__tests__/tracker.userActivity-columns.test.ts
 src/server/controllers/__tests__/entities-cover-image-viewer.test.ts
 src/server/controllers/__tests__/get-image-event-decoration.test.ts
 src/server/controllers/__tests__/image.controller.app-chip.test.ts
-src/server/controllers/__tests__/images-as-posts-event-decoration-viewer.test.ts
 src/server/controllers/__tests__/user.controller.email-verification-stamp.test.ts
 src/server/email/templates/__tests__/all-templates.render.test.ts
 src/server/email/transport-ledger.test.ts

@@ -43,7 +43,7 @@ import { CardColorPicker } from '~/components/Profile/CardColorPicker';
 import { SidebarColorPicker } from '~/components/Profile/SidebarColorPicker';
 import { ProfileSidebarPreview } from '~/components/Profile/ProfileSidebarPreview';
 import {
-  findOwnedCosmetic,
+  findPickedOption,
   previewSidebarColor,
   previewSidebarCosmetics,
 } from '~/components/Profile/profile-sidebar-preview';
@@ -88,7 +88,7 @@ import type {
   ProfileBackgroundCosmetic,
   SidebarBackgroundCosmetic,
 } from '~/server/selectors/cosmetic.selector';
-import { changedCosmeticId } from '~/components/Modals/profile-cosmetic-ids';
+import { changedCosmeticId, withDefaultCosmetics } from '~/components/Modals/profile-cosmetic-ids';
 import { useResetBaseline } from '~/components/Modals/useResetBaseline';
 import { getDisplayName, titleCase } from '~/utils/string-helpers';
 import type { UserWithProfile } from '~/types/router';
@@ -259,6 +259,10 @@ export default function UserProfileEditModal({
     { userId: user?.id ?? 0 },
     { enabled: redesign && !!user?.id }
   );
+  const { data: defaultSidebarBackgrounds } = trpc.cosmetic.getDefaultSidebarBackgrounds.useQuery(
+    undefined,
+    { enabled: redesign }
+  );
   // claimKey is null on anyone else's profile; this editor only ever loads the owner's.
   const owned = useMemo(
     () =>
@@ -342,19 +346,27 @@ export default function UserProfileEditModal({
     [user, owned]
   );
 
-  const sidebarBackgrounds = useMemo(
-    () =>
-      user
-        ? owned
-            .filter(({ cosmetic: c }) => c.type === CosmeticType.SidebarBackground && !!c.data)
-            .map(({ cosmetic, cosmeticId, ...c }) => ({
-              ...c,
-              ...cosmetic,
-              data: cosmetic.data as SidebarBackgroundCosmetic['data'],
-            }))
-        : [],
-    [user, owned]
-  );
+  const sidebarBackgrounds = useMemo(() => {
+    if (!user) return [];
+    const ownedSidebarBackgrounds = owned
+      .filter(({ cosmetic: c }) => c.type === CosmeticType.SidebarBackground && !!c.data)
+      .map(({ cosmetic, cosmeticId, ...c }) => ({
+        ...c,
+        ...cosmetic,
+        data: cosmetic.data as SidebarBackgroundCosmetic['data'],
+      }));
+    const defaults = (defaultSidebarBackgrounds ?? [])
+      .filter((cosmetic) => !!cosmetic.data)
+      // `claimed` is the claim key the equip-time grant writes, so the tile still matches once owned.
+      .map((cosmetic) => ({
+        ...cosmetic,
+        claimKey: 'claimed',
+        data: cosmetic.data as SidebarBackgroundCosmetic['data'],
+      }));
+    return withDefaultCosmetics<
+      (typeof ownedSidebarBackgrounds)[number] | (typeof defaults)[number]
+    >(ownedSidebarBackgrounds, defaults);
+  }, [user, owned, defaultSidebarBackgrounds]);
 
   // `getLeaderboards` is already domain-scoped, so this list is whatever is visible
   // on the current host — no second filter on `domain` belongs here.
@@ -1408,7 +1420,9 @@ function SidebarFields({
         />
         <SidebarColorField />
       </Stack>
-      {user && <SidebarPreviewField user={user} hoveredBackground={hovered} />}
+      {user && (
+        <SidebarPreviewField user={user} backgrounds={backgrounds} hoveredBackground={hovered} />
+      )}
     </div>
   );
 }
@@ -1416,9 +1430,11 @@ function SidebarFields({
 /** The sidebar with what's picked in the form, saved or not; a hovered option replaces the picked one. */
 function SidebarPreviewField({
   user,
+  backgrounds,
   hoveredBackground,
 }: {
   user: NonNullable<UserWithProfile>;
+  backgrounds: React.ComponentProps<typeof InputCosmeticSelect>['data'];
   hoveredBackground: SidebarBackgroundCosmetic['data'] | null;
 }) {
   const currentUser = useCurrentUser();
@@ -1435,12 +1451,13 @@ function SidebarPreviewField({
     ]);
   const background =
     hoveredBackground ??
-    (findOwnedCosmetic(user.cosmetics, CosmeticType.SidebarBackground, sidebarBackground)?.cosmetic
-      .data as SidebarBackgroundCosmetic['data'] | undefined) ??
+    (findPickedOption(backgrounds, sidebarBackground)?.data as
+      | SidebarBackgroundCosmetic['data']
+      | undefined) ??
     null;
 
   return (
-    <Stack gap={4} align="center">
+    <Stack gap={4} align="center" className="sm:sticky sm:top-0">
       <Text size="sm" fw={500}>
         Preview
       </Text>

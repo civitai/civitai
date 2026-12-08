@@ -181,6 +181,10 @@ export interface SubmitOptions {
   /** Whether this user may train with Kohya (the `KOHYA_FLAG_KEY` gate). Anything but true refuses a
    *  Kohya run before any orchestrator call, and a Kohya continuation once its source run is read. */
   kohyaAllowed?: boolean;
+  /** Whether a custom base model's version may be trained on (not deleted or taken down, and
+   *  published unless it is the user's own). The orchestrator still resolves versions the site has
+   *  removed, which then fail on the worker after the charge. Omitted, no such check runs. */
+  customModelTrainable?: (modelVersionId: number) => Promise<boolean>;
 }
 
 export const KOHYA_UNAVAILABLE = 'Kohya training is not available right now.';
@@ -701,7 +705,8 @@ function validatePairs(run: TrainingRunInput, field: string): void {
 async function assertCustomModelTrainable(
   client: OrchestratorClient,
   air: string,
-  field: string
+  field: string,
+  isTrainable?: SubmitOptions['customModelTrainable']
 ): Promise<void> {
   const { data, response } = await getResource({ client, path: { air } });
   if (!data) {
@@ -717,6 +722,9 @@ async function assertCustomModelTrainable(
     throw new TrainingBatchValidationError(
       `${field}.customModel: ${NON_SAFETENSOR_CUSTOM_MODEL_MESSAGE}`
     );
+  const versionId = Number(Air.parseSafe(data.air)?.version);
+  if (isTrainable && Number.isInteger(versionId) && !(await isTrainable(versionId)))
+    throw new TrainingBatchValidationError(`${field}.customModel: model could not be found.`);
 }
 
 /** Whether each run's dataset is mature, which keeps its charge out of Green. The client's own count is not
@@ -805,7 +813,8 @@ export async function submitTrainingBatch(
     if (run.customModel && !customModels.has(run.customModel))
       customModels.set(run.customModel, `runs[${i}]`);
   });
-  for (const [air, field] of customModels) await assertCustomModelTrainable(client, air, field);
+  for (const [air, field] of customModels)
+    await assertCustomModelTrainable(client, air, field, opts.customModelTrainable);
 
   const workflowIds: string[] = [];
   try {

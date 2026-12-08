@@ -144,7 +144,7 @@ func TestServeParityRemixVisibilitySeeded(t *testing.T) {
 		}
 	}
 	// No other replayed route counts node_not_found: their 404s stay upstream_status.
-	for _, e := range []string{EndpointAsPosts, EndpointInfinite, EndpointV1Models, EndpointV1Images} {
+	for _, e := range []string{EndpointInfinite, EndpointV1Models, EndpointV1Images} {
 		if _, ok := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": e, "outcome": "node_not_found"}); ok {
 			t.Errorf("feed_go_serve_parity_total{%s,node_not_found} seeded", e)
 		}
@@ -157,12 +157,14 @@ func TestServeParityNodeNotFoundOnlyOnRemixVisibility(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	s, _ := paritySrv(reg, served(nil), &nodeStub{status: http.StatusNotFound, body: nodeNotFoundBody})
 	w := httptest.NewRecorder()
-	s.ServeHTTP(w, publicRequest())
+	// image.getInfinite, not the gallery: as-posts is no longer replayed (its Node implementation is
+	// deleted).
+	s.ServeInfiniteHTTP(w, parityRequest())
 	s.shadows.Wait()
-	if v := parityOutcome(t, reg, EndpointAsPosts, "upstream_status"); v != 1 {
-		t.Fatalf("serve_parity{as-posts,upstream_status} = %v, want 1", v)
+	if v := parityOutcome(t, reg, EndpointInfinite, "upstream_status"); v != 1 {
+		t.Fatalf("serve_parity{infinite,upstream_status} = %v, want 1", v)
 	}
-	if v := parityOutcome(t, reg, EndpointAsPosts, "node_not_found"); v != 0 {
-		t.Fatalf("serve_parity{as-posts,node_not_found} = %v, want 0", v)
+	if v := parityOutcome(t, reg, EndpointInfinite, "node_not_found"); v != 0 {
+		t.Fatalf("serve_parity{infinite,node_not_found} = %v, want 0", v)
 	}
 }

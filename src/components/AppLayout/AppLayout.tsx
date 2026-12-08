@@ -1,6 +1,5 @@
 import clsx from 'clsx';
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { useRouter } from 'next/router';
 import { AppFooter } from '~/components/AppLayout/AppFooter';
 import type { RenderSearchComponentProps } from '~/components/AppLayout/AppHeader/AppHeader';
 import { AppHeader } from '~/components/AppLayout/AppHeader/AppHeader';
@@ -10,8 +9,7 @@ import { PageLoader } from '~/components/PageLoader/PageLoader';
 import { ScrollArea } from '~/components/ScrollArea/ScrollArea';
 import { useScrollAreaRef } from '~/components/ScrollArea/ScrollAreaContext';
 import type { ScrollAreaProps } from '~/components/ScrollArea/ScrollArea';
-import { AdhesiveAd } from '~/components/Ads/AdhesiveAd';
-import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { AdhesiveAd, useBottomAdHidden } from '~/components/Ads/AdhesiveAd';
 import { useHideOnScroll } from '~/hooks/useHideOnScroll';
 import { openReadOnlyModal } from '~/components/Dialog/triggers/read-only';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -23,7 +21,6 @@ import { useRegionWarning } from '~/components/RegionBlock/useRegionWarning';
 import { useRegionRedirectDetection } from '~/components/RegionBlock/useRegionRedirectDetection';
 import { useToSUpdateModal } from '~/hooks/useToSUpdateModal';
 import { useTosReacceptancePrompt } from '~/hooks/useTosReacceptancePrompt';
-import { useMusicPlayerActive } from '~/store/music-player.store';
 
 let shownReadonly = false;
 const readonlyAlertCutoff = Date.now() - 1000 * 60 * 30; // 30 minutes
@@ -116,15 +113,8 @@ export function AppLayout({
 }
 
 export function AdhesiveFooter() {
-  const currentUser = useCurrentUser();
-  const router = useRouter();
-  // The music player takes the ad's place at the bottom while it is active.
-  const musicPlayerActive = useMusicPlayerActive();
-
-  if (musicPlayerActive || currentUser?.isPaidMember || router.asPath.includes('/moderator'))
-    return null;
-  // Reserve the bar's height for logged-out users so it doesn't shove content when it fills.
-  return <AdhesiveAd preserveLayout={!currentUser} />;
+  const hidden = useBottomAdHidden();
+  return hidden ? null : <AdhesiveAd belowAppFooter />;
 }
 
 const CollapseSubnavContext = createContext<((collapse: boolean) => void) | null>(null);

@@ -9,6 +9,22 @@ type OwnedCosmetic = {
 };
 type Chosen = { id: number; claimKey?: string } | null | undefined;
 
+/**
+ * The picker option matching the form's pick. The picker lists defaults the user doesn't own yet,
+ * so the preview reads from it rather than from what the user owns.
+ */
+export function findPickedOption<T extends { id: number; claimKey?: string | null }>(
+  options: T[],
+  chosen: Chosen
+) {
+  if (!chosen) return undefined;
+  return options.find((o) => isPick(chosen, o.id, o.claimKey));
+}
+
+// A pick without a claim key matches any copy of the cosmetic.
+const isPick = (chosen: NonNullable<Chosen>, id: number, claimKey?: string | null) =>
+  id === chosen.id && (chosen.claimKey === undefined || claimKey === chosen.claimKey);
+
 /** One owned cosmetic; `claimKey` tells apart two copies of the same cosmetic. */
 export function findOwnedCosmetic<T extends OwnedCosmetic>(
   owned: T[],
@@ -16,12 +32,7 @@ export function findOwnedCosmetic<T extends OwnedCosmetic>(
   chosen: Chosen
 ) {
   if (!chosen) return undefined;
-  return owned.find(
-    (c) =>
-      c.cosmetic.type === type &&
-      c.cosmetic.id === chosen.id &&
-      (chosen.claimKey === undefined || c.claimKey === chosen.claimKey)
-  );
+  return owned.find((c) => c.cosmetic.type === type && isPick(chosen, c.cosmetic.id, c.claimKey));
 }
 
 const pickedInForm: string[] = [

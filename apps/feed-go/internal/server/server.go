@@ -85,7 +85,9 @@ var Endpoints = []string{EndpointAsPosts, EndpointV1Images, EndpointInfinite, En
 
 // ShadowEndpoints are the endpoints a shadow sample is compared for (their shadow-mode series are
 // seeded): every one but site search, whose Node implementation is deleted (DESIGN.md §20.3), so
-// nothing samples it and its shadow endpoint is not mounted.
+// nothing samples it and its shadow endpoint and handler are gone. as-posts (§20.1) and v1-models-id
+// (§20.7) are not sampled either and their shadow endpoints are not mounted, but they stay listed
+// (their series seeded at 0) because their shadow handlers remain for the golden tests.
 var ShadowEndpoints = []string{EndpointAsPosts, EndpointV1Images, EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1ModelsID, EndpointAssociated}
 
 // V1ImagesPath is the REST route the v1-images shadow describes.
@@ -239,7 +241,24 @@ type Server struct {
 	// production). nil while the flag is on: every `withMeta=true` request is handed back.
 	V1MetaRate          V1MetaCounter
 	V1MetaRateKeyPrefix string
-	RegionRules         []browsing.RegionRule
+	// GenerationDataViewer reads GenerationDataLoginFlag per viewer, as Node's getFeatureFlags evaluates
+	// it for a signed-in or keyed caller (entity the user's id, buildFliptContext(user, host)). Read only
+	// with V1ImagesServeMetaViewer on (v1MetaViewerDecision); nil (no FLIPT_URL): such a caller is
+	// decided as before the switch.
+	GenerationDataViewer UserFlagReader
+	// V1ImagesServeMetaViewer is FEED_GO_V1_IMAGES_SERVE_META_VIEWER (default off): a signed-in or keyed
+	// `/api/v1/images?withMeta=true` is decided on the flag as evaluated for its user
+	// (GenerationDataViewer): off, served uncounted; on, counted on its user's `images-meta` window.
+	// Off, such a request is handed back (`generation-data-viewer`) unless the anonymous answer is off.
+	V1ImagesServeMetaViewer bool
+	// V1ImagesAnswerMetaRateLimited is FEED_GO_V1_IMAGES_ANSWER_META_RATE_LIMITED (default off): a
+	// `withMeta=true` request past its `images-meta` window is answered Node's 429 here
+	// (nodeanswer.V1ImagesMetaRateLimited), counted as Node counts it. Off, it is handed back
+	// (`v1-images-meta-rate-limited`) and Node counts and answers it.
+	V1ImagesAnswerMetaRateLimited bool
+	// v1MetaNow is the clock of the images-meta 429's `retryAt` (nil: time.Now).
+	v1MetaNow   func() time.Time
+	RegionRules []browsing.RegionRule
 	// RegionBlockRules is REGION_BLOCK_CONFIG (config.RegionBlockRules): a public request from a region
 	// on it is the app's 451, answered here with AnswerRegionBlocked, else handed to the route's
 	// fallback, where applyApiRequestPolicy answers it.
@@ -1059,6 +1078,11 @@ type computed struct {
 	absent bool
 	// notFoundWhy: v1models.Answer.NotFoundWhy, the `v1-models-not-found` hand-back's logged detail.
 	notFoundWhy string
+	// trainingDataOmitted: a public model answer with every Training Data file left out on a rules
+	// drift (v1models.Answer.TrainingDataOmitted, FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT). Recorded
+	// as outcome training_data_omitted (OutcomeTrainingDataOmitted), never served, and never replayed
+	// for parity (ParitySkippedTrainingDataOmitted).
+	trainingDataOmitted bool
 	// headers are a REST answer's response headers (v1models.ResponseHeaders): what the public route
 	// writes and what the shadow compares. nil for the tRPC answers and for /api/v1/images.
 	headers []v1models.Header
@@ -1448,13 +1472,14 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 		// nextPage is gone (v1ModelsHost). A Node sample is rebuilt in origin form.
 		return nil, fallback.New("v1-host")
 	}
-	// generationDataRequiresLogin: `withMeta` stays, but while the flag is on a served signed-out
+	// generationDataRequiresLogin: `withMeta` stays, but while the flag is on for the caller a served
 	// request is counted against the `images-meta` limit (its window read here, before the page;
-	// counted by chargeV1Meta once the answer is written); anything the anonymous answer cannot decide
-	// is handed back (v1MetaDecision).
+	// counted by chargeV1Meta once the answer is written); anything this service cannot decide is
+	// handed back (v1MetaDecision; a signed-in or keyed caller with V1ImagesServeMetaViewer is decided
+	// on the flag as evaluated for its user).
 	metaCharged := false
 	if serving && in.WithMeta {
-		if metaCharged, err = s.v1MetaDecision(ctx, r, user); err != nil {
+		if metaCharged, err = s.v1MetaDecision(ctx, r, user, full); err != nil {
 			return nil, err
 		}
 	}
@@ -1474,7 +1499,9 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 		RegionRestricted: restricted, Host: r.Host, Path: r.URL.Path,
 	})
 	if err != nil {
-		return nil, err
+		// A fixed answer of Node's past the count (the paging 429, the cursor 400s, the username 404)
+		// is a counted request there: marked for the public route to count (chargeV1MetaFixed).
+		return nil, withV1MetaCharge(err, metaCharged, user)
 	}
 	buf, err := superjson.PlainBuffer(ans.Body)
 	if err != nil {

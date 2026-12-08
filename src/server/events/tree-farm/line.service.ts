@@ -4,9 +4,10 @@ import { Prisma } from '@prisma/client';
 import { constants } from '~/server/common/constants';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
+import { getLineSlots } from '~/server/events/tree-farm/tuning';
 import { redis } from '~/server/redis/client';
 import { claimOnce } from '~/server/redis/claim-once';
-import { bustFetchThroughCache, fetchThroughCache } from '~/server/utils/cache-helpers';
+import { fetchThroughCache, refreshFetchThroughCache } from '~/server/utils/cache-helpers';
 import { publishedPlacementImageWhere } from '~/server/selectors/placement-image.selector';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import { uploadImageFromUrl } from '~/server/services/image.service';
@@ -19,12 +20,12 @@ import {
   TREE_FARM_2026_ENDS_AT,
   TREE_FARM_2026_STARTS_AT,
   TREE_FARM_2026_EVENT,
-  TREE_LINE_SLOTS,
   TREE_LOAD_IN_MS,
 } from '~/shared/constants/treefarm2026.constants';
 import { areOrnamentNotesOn, countOrnaments, isTreeLineOn, shipsAt } from './tree-farm.service';
 import { treeFarmLineTopic } from '~/shared/utils/tree-farm-live';
 import { lineTopicId, sendLineChanged } from './live';
+import { isTreeFarmPreview, treesShippedSql } from './boards.service';
 import { ornamentOnImageSql, utcDayStartSql } from './ornament-row';
 import { getOrnamentScale } from './ornament-scale';
 import { ACTIVE_TREE_RECIPE, recipeLabel } from './recipes';
@@ -300,6 +301,16 @@ export async function getFreshTreesCollectionId() {
   return (await findFreshTrees(dbRead))?.id ?? null;
 }
 
+/** Tree N (treeNumberSql) of each shipped tree among `imageIds`, keyed by image id. */
+export async function getShippedTreeNumbers(imageIds: number[]) {
+  if (!imageIds.length) return {};
+  const rows = await dbRead.$queryRaw<{ imageId: number; number: number }[]>`
+    SELECT t."imageId", ${treeNumberSql()} AS number FROM "EventTree" t
+    WHERE t.event = ${EVENT} AND t.status = 'shipped' AND t."imageId" = ANY(${imageIds}::int[])
+  `;
+  return Object.fromEntries(rows.map((row) => [row.imageId, row.number])) as Record<number, number>;
+}
+
 /** The CivitaiOfficial "Fresh Trees" collection, created on first use. */
 async function freshTreesCollectionId() {
   const cached = await redis.get(keys.freshTrees as never).catch(() => null);
@@ -366,15 +377,16 @@ async function shipTree(treeId: number, { endOfEvent = false } = {}) {
     return false;
   }
   // Shipped either way: a side effect that fails is finished by repairShipped on a later run.
-  await publishTree(shipped.id).catch((error) =>
+  const published = await publishTree(shipped.id).catch((error) => {
     logToAxiom({
       name: 'treefarm.publish',
       type: 'error',
       message: (error as Error).message,
       payload: { treeId: shipped.id },
-    })
-  );
-  return true;
+    });
+    return false;
+  });
+  return { published };
 }
 
 /**
@@ -425,10 +437,11 @@ async function publishTree(treeId: number) {
       await redis.del(keys.freshTrees as never).catch(() => null);
       throw error;
     });
-  if (!postId) return;
+  if (!postId) return false;
   // Safe to repeat: the search queue and the count refreshes it runs are idempotent.
   await afterPostPublish({ postId, userId: OFFICIAL });
   await dbWrite.$executeRaw`UPDATE "EventTree" SET "shipDoneAt" = now() WHERE id = ${treeId}`;
+  return true;
 }
 
 /** Shipped trees whose ship side effects have not all finished, oldest first. */
@@ -466,7 +479,8 @@ async function unstageBadTrees() {
 async function stageTrees(now = new Date()) {
   const order: SkyBand[] = bandsNearest(skyBandAt(now));
   let staged = 0;
-  for (let slot = 0; slot < TREE_LINE_SLOTS; slot++) {
+  const slots = await getLineSlots();
+  for (let slot = 0; slot < slots; slot++) {
     const moved = await dbWrite.$executeRaw`
       UPDATE "EventTree" SET status = 'line', slot = ${slot}, "stagedAt" = now()
       WHERE id = (
@@ -483,8 +497,18 @@ async function stageTrees(now = new Date()) {
     `.catch((error) => {
       // A concurrent stage took the slot first; the partial unique index refused this one.
       if (String(error?.message).includes('EventTree_event_slot_live_key')) return 0;
+      // Line size set past the CHECK's ceiling before the widening migration was applied.
+      if (String(error?.message).includes('EventTree_slot_check')) {
+        logToAxiom({
+          type: 'warning',
+          name: 'treefarm.slot-over-ceiling',
+          payload: { slot, slots },
+        });
+        return -1;
+      }
       throw error;
     });
+    if (moved < 0) break;
     staged += moved;
   }
   return staged;
@@ -504,9 +528,18 @@ export async function shipDueTrees({ endOfEvent = false } = {}) {
           )})
       `;
   let shipped = 0;
-  for (const { id } of due) if (await shipTree(id, { endOfEvent })) shipped++;
+  const ids: number[] = [];
+  for (const { id } of due) {
+    const result = await shipTree(id, { endOfEvent });
+    if (!result) continue;
+    shipped++;
+    if (result.published) ids.push(id);
+  }
   const staged = endOfEvent ? 0 : await stageTrees();
-  return { shipped, staged };
+  // The trees now in the shipped list, which viewers add without re-reading it; null when a publish
+  // did not finish (blocked, or failed partway), so they re-read it.
+  const published = ids.length === shipped ? ids : null;
+  return { shipped, staged, published };
 }
 
 /** The `tree-farm-line` job's body. */
@@ -520,8 +553,8 @@ export async function runTreeFarmLine(now = new Date()) {
   }
 
   await unstageBadTrees();
-  const ship = await shipDueTrees();
-  if (ship.shipped || ship.staged) await bustLineCache();
+  const { published, ...ship } = await shipDueTrees();
+  if (ship.shipped || ship.staged) await refreshLineCache({ shipped: published });
   await repairShipped();
   await collectTrees();
   const generation = await submitTrees(now);
@@ -549,6 +582,7 @@ export async function getLineHealth() {
 }
 
 const LINE_CACHE_KEY = `${EVENT}:line:view` as const;
+const LINE_CACHE_OPTIONS = { ttl: 5 };
 
 type LineTreeRow = {
   treeId: number;
@@ -602,18 +636,31 @@ async function readLine() {
     WHERE t.event = ${EVENT} AND t.status IN ('line', 'full')
     ORDER BY t.slot
   `;
-  const [shipped] = await dbWrite.$queryRaw<{ n: number }[]>`
-    SELECT COUNT(*)::int AS n FROM "EventTree" WHERE event = ${EVENT} AND status = 'shipped'
-  `;
+  const treesShipped = await readTreesShipped();
   // A tree pulled for moderation since the job last ran is left off rather than shown.
   const passing = await Promise.all(trees.map((t) => treeImagePasses(t.imageId)));
-  return { trees: trees.filter((_, i) => passing[i]), treesShipped: shipped?.n ?? 0 };
+  return { trees: trees.filter((_, i) => passing[i]), treesShipped };
 }
 
-/** After the line's set of trees changes: the shared read is dropped and viewers are told to re-read. */
-export async function bustLineCache() {
-  await bustFetchThroughCache(LINE_CACHE_KEY).catch(() => null);
-  sendLineChanged();
+/** The goal's count, live: the page shows the larger of this and the job's. */
+async function readTreesShipped() {
+  const [shipped] = await dbWrite.$queryRaw<{ shipped: number }[]>(
+    treesShippedSql(isTreeFarmPreview(new Date()))
+  );
+  return shipped?.shipped ?? 0;
+}
+
+/**
+ * Rewrites the shared read before the push, so viewers re-read the new line; a bust would leave lock
+ * losers the old one.
+ */
+export async function refreshLineCache({
+  shipped = null as number[] | null,
+  read = readLine,
+  send = sendLineChanged,
+} = {}) {
+  const line = await refreshFetchThroughCache(LINE_CACHE_KEY, read, LINE_CACHE_OPTIONS);
+  send(line?.treesShipped ?? null, false, shipped);
 }
 
 async function liveLineTopic() {
@@ -629,8 +676,8 @@ const SHIP_ON_READ_EVERY_S = 3;
 
 async function shipOnRead() {
   if (!(await claimOnce(keys.shipOnRead as never, SHIP_ON_READ_EVERY_S))) return;
-  const { shipped, staged } = await shipDueTrees();
-  if (shipped || staged) await bustLineCache();
+  const { shipped, staged, published } = await shipDueTrees();
+  if (shipped || staged) await refreshLineCache({ shipped: published });
 }
 
 /**
@@ -650,7 +697,7 @@ export async function getLine() {
 
   // Switch off: no line to show, and no read of EventTree at all.
   const line: Awaited<ReturnType<typeof readLine>> = isTreeLineOn()
-    ? await fetchThroughCache(LINE_CACHE_KEY, readLine, { ttl: 5 })
+    ? await fetchThroughCache(LINE_CACHE_KEY, readLine, LINE_CACHE_OPTIONS)
     : { trees: [], treesShipped: 0 };
   return {
     capacity: TREE_CAPACITY,
