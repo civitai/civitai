@@ -34,6 +34,7 @@ import {
   runCallerRateLimit,
 } from '~/server/trpc/caller-rate-limit';
 import { rateLimitMetaOf } from '~/server/utils/rate-limit-error';
+import { envMock } from '~/__tests__/mocks/env.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 
@@ -362,15 +363,44 @@ describe('a call over a limit, enforced', () => {
     expect(countTrpcCallerLimited).not.toHaveBeenCalled();
   });
 
-  it('a store that does not answer admits the call within the enforce deadline', async () => {
+  /**
+   * Calls against a store that never answers, and reports whether the call has been answered
+   * 1 ms before `deadlineMs` and at it.
+   */
+  async function answeredAround(deadlineMs: number) {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(NOW);
     evalMock.mockImplementation(() => new Promise(() => undefined));
-    const started = performance.now();
-    const { next, error } = await refusal(keyCtx, 'image.get');
-    expect(error).toBe('answered');
-    expect(next).toHaveBeenCalledTimes(1);
-    // The enforce deadline is 250 ms; the log-only one is a second.
-    expect(performance.now() - started).toBeLessThan(900);
-    expect(countTrpcCallerLimitStoreFailure).toHaveBeenCalledWith('enforce', 'timeout');
+    const next = vi.fn(async () => 'answered');
+    let settled = false;
+    const result = runCallerRateLimit({ ctx: keyCtx as never, path: 'image.get', next }).finally(
+      () => (settled = true)
+    );
+    await vi.advanceTimersByTimeAsync(deadlineMs - 1);
+    const before = settled;
+    await vi.advanceTimersByTimeAsync(1);
+    return { before, at: settled, next, result };
+  }
+
+  describe('a store that does not answer admits the call at the enforce deadline', () => {
+    afterEach(() => envMock.reset());
+
+    it('500 ms when TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS is unset', async () => {
+      const { before, at, next, result } = await answeredAround(500);
+      expect(before).toBe(false);
+      expect(at).toBe(true);
+      expect(await result).toBe('answered');
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(countTrpcCallerLimitStoreFailure).toHaveBeenCalledWith('enforce', 'timeout');
+    });
+
+    it('the value of TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS when set', async () => {
+      envMock.set({ TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS: 730 });
+      const { before, at, next } = await answeredAround(730);
+      expect(before).toBe(false);
+      expect(at).toBe(true);
+      expect(next).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('a store failure admits the call, and is counted', async () => {
