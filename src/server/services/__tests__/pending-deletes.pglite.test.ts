@@ -1354,6 +1354,16 @@ describe('releasePendingDeletes', () => {
     expect(await imageState()).toEqual(hidden);
   });
 
+  it("a ruling's minor tag disable since the hide is not a moderator acting", async () => {
+    const before = await hideFor();
+    await pg.exec(`INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId")
+      VALUES (-1, 'minorTagsDisabled', 'image', ${IMAGE})`);
+
+    await release();
+
+    expect(await imageState()).toEqual(before);
+  });
+
   it('counts only moderator activity since the hide', async () => {
     const before = await hideFor();
     await pg.exec(`INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId", "createdAt")
