@@ -140,7 +140,8 @@ async function readFromStorage(
     'Training data'
   );
   const url = resolved.ok ? (resolved.body as { url?: string }).url : undefined;
-  // Only an absolute https URL: the event fetch would send a relative one to this app's own routes.
+  // Only an absolute https URL, which keeps a relative one off this app's own routes; the host is
+  // the first-party resolver's choice and is not checked here.
   if (!url || !URL.canParse(url) || new URL(url).protocol !== 'https:')
     return { status: 'unavailable' };
 

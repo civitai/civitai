@@ -33,7 +33,15 @@ export const ZIP_READ_LIMITS = {
   centralDirectoryBytes: 32 * 1024 * 1024,
   entries: 500_000,
   /** Compressed bytes read for one caption; enough to inflate `CAPTION_LIMITS.captionBytes` of text. */
-  compressedCaptionBytes: 16 * 1024,
+  compressedCaptionBytes: 2560,
+  /** Directory bytes fetched per request: the most non-directory bytes a crafted zip can make us read. */
+  directoryChunk: 16 * 1024,
+  /** A record's name, extra and comment: far above any real writer's, far below an image. */
+  recordName: 1024,
+  recordExtra: 4096,
+  recordComment: 1024,
+  /** Bytes fetched for captions in one read; reads past it are not made. */
+  captionFetchBytes: 4 * 1024 * 1024,
   concurrency: 16,
 } as const;
 
@@ -136,31 +144,31 @@ async function readDirectoryLocation(fetchFn: Fetch, url: string) {
 }
 
 /**
- * The central directory's bytes, fetched in growing chunks and checked record by record as they
- * arrive, so an end record that points the directory at entry data stops after the first small chunk
- * instead of reading the whole claimed size.
+ * The central directory's bytes, fetched in small chunks and checked record by record as they
+ * arrive: every record must start where the last ended and carry only short variable fields. A directory that is really entry data, or that hides an
+ * entry inside a record's fields, stops within one chunk.
  */
 async function readDirectoryBytes(fetchFn: Fetch, url: string, offset: number, size: number) {
   const chunks: Buffer[] = [];
   let have = 0;
   let next = 0; // offset of the next record not yet checked
   let chunk = 1024;
+  const L = ZIP_READ_LIMITS;
   while (have < size) {
     const end = Math.min(size, have + chunk);
     chunks.push(
       (await rangeGet(fetchFn, url, { start: offset + have, end: offset + end - 1 })).bytes
     );
     have = end;
-    chunk = Math.min(chunk * 2, 1024 * 1024);
+    chunk = L.directoryChunk;
     const buf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
     while (next + 46 <= have) {
       if (buf.readUInt32LE(next) !== CD_SIG)
         throw new ZipRangeUnavailable('malformed central directory');
-      next +=
-        46 +
-        buf.readUInt16LE(next + 28) +
-        buf.readUInt16LE(next + 30) +
-        buf.readUInt16LE(next + 32);
+      const [name, extra, comment] = [28, 30, 32].map((at) => buf.readUInt16LE(next + at));
+      if (name > L.recordName || extra > L.recordExtra || comment > L.recordComment)
+        throw new ZipRangeUnavailable('oversized directory record');
+      next += 46 + name + extra + comment;
     }
   }
   return Buffer.concat(chunks);
@@ -234,8 +242,10 @@ async function readCaption(
   fetchFn: Fetch,
   url: string,
   entry: Entry,
-  regionEnd: number
-): Promise<{ text: string | null; cut: boolean }> {
+  regionEnd: number,
+  budget: { left: number }
+): Promise<{ text: string | null; cut: boolean; skipped?: true }> {
+  if (budget.left <= 0) return { text: null, cut: false, skipped: true };
   if (entry.flags & 0x1) return { text: null, cut: false }; // encrypted
   if (entry.method !== 0 && entry.method !== 8) return { text: null, cut: false };
   const cap = CAPTION_LIMITS.captionBytes;
@@ -247,6 +257,7 @@ async function readCaption(
   // from the directory's, so the guess is bounded and topped up below.
   const guessEnd = Math.min(entry.offset + 30 + entry.nameLen + 64 + dataWanted, regionEnd) - 1;
   if (guessEnd < entry.offset + 29) throw new ZipRangeUnavailable('entry has no room for a header');
+  budget.left -= guessEnd - entry.offset + 1;
   const head = await rangeGet(fetchFn, url, { start: entry.offset, end: guessEnd });
   const h = head.bytes;
   if (h.length < 30 || h.readUInt32LE(0) !== LOCAL_SIG)
@@ -260,6 +271,7 @@ async function readCaption(
     throw new ZipRangeUnavailable('entry overruns its region');
   let raw = h.subarray(dataStart, dataEnd);
   if (raw.length < dataWanted) {
+    budget.left -= dataWanted - raw.length;
     const more = await rangeGet(fetchFn, url, {
       start: entry.offset + dataStart + raw.length,
       end: entry.offset + dataEnd - 1,
@@ -338,15 +350,20 @@ export async function readZipCaptions(fetchFn: Fetch, url: string): Promise<ZipC
     const picked = all
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
       .slice(0, CAPTION_LIMITS.files);
+    const budget = { left: ZIP_READ_LIMITS.captionFetchBytes };
     const read = await mapLimit(picked, ZIP_READ_LIMITS.concurrency, (e) =>
-      readCaption(fetchFn, url, e, regionEnd(e.offset))
+      readCaption(fetchFn, url, e, regionEnd(e.offset), budget)
     );
 
     let total = 0;
     let truncated = all.length > picked.length;
     const captions: TrainingCaption[] = [];
     for (let i = 0; i < picked.length; i++) {
-      const { text, cut } = read[i];
+      const { text, cut, skipped } = read[i];
+      if (skipped) {
+        truncated = true;
+        break;
+      }
       if (text !== null) {
         const bytes = Buffer.byteLength(text, 'utf8');
         if (total + bytes > CAPTION_LIMITS.totalBytes) {

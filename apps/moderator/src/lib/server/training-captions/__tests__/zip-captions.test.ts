@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CAPTION_LIMITS } from '$lib/training-captions';
-import { readZipCaptions } from '../zip-captions';
+import { readZipCaptions, ZIP_READ_LIMITS } from '../zip-captions';
 import {
   datasetZip,
   fakeImage,
@@ -199,5 +199,64 @@ describe('readZipCaptions: a lying server or zip never gets an image byte fetche
     const out = await readZipCaptions(rangeServer(zip).fetchFn, URL);
     expect(out.status).toBe('unavailable');
     expect(JSON.stringify(out)).not.toContain('hey!');
+  });
+
+  it('refuses a directory record that carries an entry in its comment', async () => {
+    const caption = Buffer.concat([localHeader('a.txt', 5), Buffer.from('a cat')]);
+    const smuggled = Buffer.concat([localHeader('a.png', image.length), image]);
+    const record = directoryEntry({ name: 'a.txt', size: 5, offset: smuggled.length });
+    record.writeUInt16LE(Math.min(smuggled.length, 0xffff), 32);
+    const comment = smuggled.subarray(0, 0xffff);
+    const body = Buffer.concat([smuggled, caption]);
+    const cd = Buffer.concat([record, comment]);
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0);
+    end.writeUInt16LE(1, 8);
+    end.writeUInt16LE(1, 10);
+    end.writeUInt32LE(cd.length, 12);
+    end.writeUInt32LE(body.length, 16);
+    const zip = Buffer.concat([body, cd, end]);
+    const server = rangeServer(zip);
+    expect((await readZipCaptions(server.fetchFn, URL)).status).toBe('unavailable');
+    const cdRead = server.served
+      .filter(([s]) => s >= body.length)
+      .reduce((n, [s, e]) => n + e - s + 1, 0);
+    expect(cdRead).toBeLessThanOrEqual(1024 + 42);
+  });
+
+  it(`fetches at most about ${ZIP_READ_LIMITS.captionFetchBytes} bytes for captions in one read`, async () => {
+    const files: Record<string, Uint8Array> = {};
+    const junk = new Uint8Array(3000).fill(0xff);
+    for (let i = 0; i < 2000; i++) files[`${String(i).padStart(4, '0')}.txt`] = junk;
+    const zip = await datasetZip(files);
+    const server = rangeServer(zip);
+    const out = await readZipCaptions(server.fetchFn, URL);
+    expect(out.status === 'ok' && out.truncated).toBe(true);
+    const fetched = server.served.reduce((n, [s, e]) => n + e - s + 1, 0);
+    const slack = ZIP_READ_LIMITS.concurrency * 3000 + 200_000; // reads in flight + the directory
+    expect(fetched).toBeLessThanOrEqual(ZIP_READ_LIMITS.captionFetchBytes + slack);
+  });
+
+  it('reads at most one chunk past the last real directory record', async () => {
+    // A real directory, then image bytes, all inside the directory the end record claims.
+    const files = Array.from({ length: 40 }, (_, i) => ({
+      name: `${String(i).padStart(2, '0')}.txt`,
+      data: Buffer.from('cap'),
+    }));
+    const honest = handZip(files);
+    const cdOffset = honest.readUInt32LE(honest.length - 6);
+    const records = honest.subarray(cdOffset, honest.length - 22);
+    expect(records.length).toBeGreaterThan(1024);
+    const tailJunk = Buffer.from(fakeImage(60_000));
+    const body = honest.subarray(0, cdOffset);
+    const end = Buffer.from(honest.subarray(honest.length - 22));
+    end.writeUInt32LE(records.length + tailJunk.length, 12);
+    const zip = Buffer.concat([body, records, tailJunk, end]);
+    const server = rangeServer(zip);
+    expect((await readZipCaptions(server.fetchFn, URL)).status).toBe('unavailable');
+    const cdRead = server.served
+      .filter(([s]) => s >= cdOffset)
+      .reduce((n, [s, e]) => n + e - s + 1, 0);
+    expect(cdRead).toBeLessThanOrEqual(records.length + ZIP_READ_LIMITS.directoryChunk + 42);
   });
 });
