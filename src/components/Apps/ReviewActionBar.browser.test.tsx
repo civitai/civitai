@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type * as TrpcMod from '~/utils/trpc';
 import type * as NotificationsMod from '@mantine/notifications';
+import type * as FeatureFlagsMod from '~/providers/FeatureFlagsProvider';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
 import { makeTrpcProxy } from '../../../test/trpcProxyStub';
@@ -47,7 +48,17 @@ const mocks = vi.hoisted(() => ({
   versionPreview: undefined as unknown,
   versionPreviewError: false,
   versionPreviewQuery: vi.fn(),
+  flags: null as Record<string, boolean> | null,
+  agentRuns: undefined as { status: string }[] | undefined,
 }));
+
+vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => {
+  const actual = await importOriginal<typeof FeatureFlagsMod>();
+  return {
+    ...actual,
+    useFeatureFlags: () => mocks.flags ?? {},
+  };
+});
 
 const notified = vi.hoisted(() => [] as Record<string, unknown>[]);
 vi.mock('@mantine/notifications', async (importOriginal) => {
@@ -64,6 +75,7 @@ vi.mock('@mantine/notifications', async (importOriginal) => {
 const showError = vi.fn();
 vi.mock('~/utils/notifications', () => ({
   showSuccessNotification: vi.fn(),
+  showWarningNotification: vi.fn(),
   showErrorNotification: (...a: unknown[]) => showError(...a),
 }));
 
@@ -86,6 +98,8 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
       listApprovedRequests: inert,
       listRejectedRequests: inert,
       listPublishRequestHolds: inert,
+      listAgentReviews: inert,
+      getAgentReview: inert,
     },
     appListings: { listPendingRequests: inert },
   };
@@ -97,6 +111,13 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
         'blocks.rejectRequest': { useMutation: mutation('reject') },
         'blocks.listPublishRequestHolds': { useQuery: () => ({ data: mocks.holds }) },
         'blocks.clearPublishRequestHold': { useMutation: mutation('clearHold') },
+        'blocks.startAgentReview': { useMutation: mutation('startAgentReview') },
+        'blocks.listAgentReviews': {
+          useQuery: (_input: unknown, opts?: { enabled?: boolean }) =>
+            opts?.enabled === false || !mocks.agentRuns
+              ? { data: undefined, isSuccess: false, isError: false }
+              : { data: mocks.agentRuns, isSuccess: true, isError: false },
+        },
         'blocks.placePublishRequestHold': { useMutation: mutation('placeHold') },
         'blocks.getVersionListingRatingPreview': {
           useQuery: (input: unknown, opts: unknown) => {
@@ -129,7 +150,80 @@ beforeEach(() => {
   mocks.versionPreview = undefined;
   mocks.versionPreviewError = false;
   mocks.versionPreviewQuery.mockClear();
+  mocks.flags = null;
+  mocks.agentRuns = undefined;
   showError.mockClear();
+});
+
+describe('ReviewActionBar — agentic review gate', () => {
+  const laneOn = () => {
+    mocks.flags = { appBlocks: true, appBlocksAgenticReview: true };
+  };
+  const render = () =>
+    renderWithProviders(
+      <ReviewActionBar selection={{ request: PENDING, mode: 'pending' }} onClose={vi.fn()} />
+    );
+
+  test('🔴 a failed review: Approve disabled, the failure and Re-run shown; a reason enables Approve and is sent', async () => {
+    laneOn();
+    mocks.agentRuns = [{ status: 'failed' }, { status: 'complete' }];
+    render();
+    await expect.element(page.getByText('The agentic review failed.')).toBeInTheDocument();
+    const approve = page.getByRole('button', { name: 'Approve + build' });
+    await expect.element(approve).toBeDisabled();
+    await page.getByTestId('apps-review-approve-agent-rerun').click();
+    expect(mocks.mutate).toHaveBeenCalledWith('startAgentReview', { publishRequestId: 'req-1' });
+    const reason = page.getByTestId('apps-review-approve-agent-override-reason');
+    await reason.fill('too short');
+    await expect.element(approve).toBeDisabled();
+    await reason.fill('  reviewed by hand; provider outage  ');
+    await expect.element(approve).toBeEnabled();
+    await approve.click();
+    expect(mocks.mutate).toHaveBeenCalledWith('approve', {
+      publishRequestId: 'req-1',
+      agentReviewOverrideReason: 'reviewed by hand; provider outage',
+    });
+  });
+
+  test('🔴 no review has run: Approve disabled until a reason', async () => {
+    laneOn();
+    mocks.agentRuns = [];
+    render();
+    await expect
+      .element(page.getByText('No agentic review has run for this version.'))
+      .toBeInTheDocument();
+    await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeDisabled();
+  });
+
+  test('🔴 a running review: Approve disabled with no override field', async () => {
+    laneOn();
+    mocks.agentRuns = [{ status: 'running' }];
+    render();
+    await expect.element(page.getByTestId('apps-review-approve-agent-running')).toBeInTheDocument();
+    await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeDisabled();
+    await expect
+      .element(page.getByTestId('apps-review-approve-agent-override-reason'))
+      .not.toBeInTheDocument();
+  });
+
+  test('a complete review: Approve enabled, no notice, no override sent', async () => {
+    laneOn();
+    mocks.agentRuns = [{ status: 'complete' }];
+    render();
+    const approve = page.getByRole('button', { name: 'Approve + build' });
+    await expect.element(approve).toBeEnabled();
+    await expect
+      .element(page.getByTestId('apps-review-approve-agent-gate'))
+      .not.toBeInTheDocument();
+    await approve.click();
+    expect(mocks.mutate).toHaveBeenCalledWith('approve', { publishRequestId: 'req-1' });
+  });
+
+  test('lane off: a failed review does not gate Approve', async () => {
+    mocks.agentRuns = [{ status: 'failed' }];
+    render();
+    await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeEnabled();
+  });
 });
 
 describe('ReviewActionBar — a new version re-rates the live listing', () => {

@@ -283,6 +283,7 @@ export const approveRequestSchema = z.object({
   mediaSplit: z.enum(LISTING_MEDIA_SPLIT_DECISIONS).optional(),
   holdOverrideReason: holdReasonSchema.optional(),
   holdOverrideIds: z.array(z.number().int().positive()).max(MAX_OPEN_HOLDS_PER_APP).optional(),
+  agentReviewOverrideReason: holdReasonSchema.optional(),
 });
 
 export type ApproveRequestInput = z.infer<typeof approveRequestSchema>;

@@ -1351,6 +1351,13 @@ approval**, never on a git push:
    `app_blocks.current_version_sha`**, finalises the publish request
    (`status='approved'`, `forgejo_commit_sha=<sha>`), and **triggers the Tekton
    build itself**. → build-callback → apply Job → deploy.
+   - **Agentic-review gate** (only when the `app-blocks-agentic-review` flag is on for the
+     moderator; `checkAgentReviewBeforeApprove` in `publish-request-holds.service.ts`, UI
+     `AgentReviewApproveGate` in `ReviewActionBar`): Approve is refused while the newest agent
+     review report is running, and needs a typed override reason when there is no complete report.
+     The reason is stored in `app_block_publish_requests.agent_review_override_reason` (never in
+     the developer-visible approval notes) and logged as a `publishRequestAgentReviewOverride`
+     ModActivity row.
 3. **git-push webhook** (`/api/internal/blocks/git-push`) — fires on every push
    to `civitai-apps/<slug>:main`, including the moderator's commit from (2).
    It **never auto-approves and never triggers a build**:

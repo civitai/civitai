@@ -3805,6 +3805,12 @@ export const blocksRouter = router({
       if (!ctx.user?.isModerator) {
         throw throwAuthorizationError('Approving publish requests is restricted to civitai team');
       }
+      const { isAgentReviewLaneEnabled } = await import(
+        '~/server/services/blocks/agent-review-lane'
+      );
+      const agentReviewRequired = await isAgentReviewLaneEnabled(input.publishRequestId, {
+        user: ctx.user,
+      });
       try {
         return await approveRequest({
           publishRequestId: input.publishRequestId,
@@ -3813,6 +3819,8 @@ export const blocksRouter = router({
           mediaSplit: input.mediaSplit,
           holdOverrideReason: input.holdOverrideReason,
           holdOverrideIds: input.holdOverrideIds,
+          agentReviewRequired,
+          agentReviewOverrideReason: input.agentReviewOverrideReason,
         });
       } catch (err) {
         throw new TRPCError({

@@ -2439,6 +2439,7 @@ export interface AppBlockPublishRequest {
   reviewedAt: Date | null;
   rejectionReason: string | null;
   approvalNotes: string | null;
+  agentReviewOverrideReason: string | null;
   forgejoCommitSha: string | null;
   sourceCommit: string | null;
   sourceDirty: boolean | null;

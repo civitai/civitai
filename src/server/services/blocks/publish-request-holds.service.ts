@@ -18,6 +18,13 @@ import {
   type PublishRequestHoldKind,
 } from '~/shared/constants/publish-request-holds.constants';
 import {
+  AGENT_REVIEW_OVERRIDE_COLUMN_MISSING_REFUSAL,
+  AGENT_REVIEW_OVERRIDE_REFUSAL,
+  AGENT_REVIEW_RUNNING_REFUSAL,
+  agentReviewApproveGate,
+  agentReviewOverrideReasonValid,
+} from '~/shared/utils/agent-review-approve-gate';
+import {
   NO_LONGER_PENDING_REFUSAL,
   REPLACED_BY_KEY,
   ReplaceDuringApproveError,
@@ -419,6 +426,37 @@ export async function checkReviewGatesBeforeApprove(
   if (bootCheckOverrideMissing(summary, input.overrideReason))
     throw new PublishRequestHeldError(BOOT_CHECK_DETAIL_REFUSAL, []);
   return { bootCheckOverridden: summary?.mode === 'enforce' && summary.result === 'failed' };
+}
+
+/**
+ * The on-site approve's agent-review gate ({@link agentReviewApproveGate}). Runs before any write
+ * (only the boot-check override's audit log precedes it), so a refused approve changes no row and
+ * commits nothing. An override is refused while the manual-apply
+ * column that records it is absent, so a reason is never dropped.
+ */
+export async function checkAgentReviewBeforeApprove(
+  db: Pick<Prisma.TransactionClient, '$queryRaw'>,
+  input: { publishRequestId: string; overrideReason?: string | null }
+): Promise<{ overrideReason: string | null }> {
+  const [newest] = await db.$queryRaw<{ status: string }[]>`
+    SELECT status FROM app_review_agent_reports
+    WHERE publish_request_id = ${input.publishRequestId}
+    ORDER BY started_at DESC, id DESC
+    LIMIT 1`;
+  const gate = agentReviewApproveGate(newest?.status);
+  if (gate === 'clear') return { overrideReason: null };
+  if (gate === 'running') throw new PublishRequestHeldError(AGENT_REVIEW_RUNNING_REFUSAL, []);
+  if (!agentReviewOverrideReasonValid(input.overrideReason))
+    throw new PublishRequestHeldError(AGENT_REVIEW_OVERRIDE_REFUSAL, []);
+  const [column] = await db.$queryRaw<{ present: boolean }[]>`
+    SELECT EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_name = 'app_block_publish_requests'
+        AND column_name = 'agent_review_override_reason'
+    ) AS present`;
+  if (!column?.present)
+    throw new PublishRequestHeldError(AGENT_REVIEW_OVERRIDE_COLUMN_MISSING_REFUSAL, []);
+  return { overrideReason: (input.overrideReason ?? '').trim() };
 }
 
 /**

@@ -4131,6 +4131,13 @@ export type ApproveRequestParams = {
   holdOverrideReason?: string | null;
   /** The open holds the moderator was shown; an open hold not in this list refuses. */
   holdOverrideIds?: number[] | null;
+  /**
+   * Whether the on-site agentic review lane is on for this reviewer: when it is, the approve needs
+   * the request's newest agent review complete, or {@link agentReviewOverrideReason}. The caller
+   * reads the lane flag with the session user, which this service does not have.
+   */
+  agentReviewRequired?: boolean;
+  agentReviewOverrideReason?: string | null;
 };
 
 export type ApproveRequestResult = {
@@ -4295,6 +4302,16 @@ async function approveRequestUnderClaim(
       'webhooks'
     );
   }
+  const agentReviewOverrideReason = params.agentReviewRequired
+    ? (
+        await (
+          await import('./publish-request-holds.service')
+        ).checkAgentReviewBeforeApprove(dbWrite, {
+          publishRequestId: request.id,
+          overrideReason: params.agentReviewOverrideReason,
+        })
+      ).overrideReason
+    : null;
   // Captured BEFORE markRequestDeployState below flips deploy_state to a
   // production 'building' value — drives the end-of-flow review teardown.
   const hadReviewPreview =
@@ -5687,6 +5704,7 @@ async function approveRequestUnderClaim(
       holdDecision,
       reviewerUserId: params.reviewerUserId,
       approvalNotes: params.approvalNotes,
+      agentReviewOverrideReason,
       publishRequestId: request.id,
       appBlockId,
       forgejoCommitSha,

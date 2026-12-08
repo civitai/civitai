@@ -3516,6 +3516,10 @@ model AppBlockPublishRequest {
   reviewedAt            DateTime? @map("reviewed_at") @db.Timestamptz(6)
   rejectionReason       String?   @map("rejection_reason")
   approvalNotes         String?   @map("approval_notes")
+  /// Moderator-only: why the version was approved while its newest agentic review had not
+  /// completed. Never shown to the developer (`approvalNotes` is). MANUAL-APPLY column, applied
+  /// before the deploy.
+  agentReviewOverrideReason String? @map("agent_review_override_reason")
   forgejoCommitSha      String?   @map("forgejo_commit_sha")                                // populated on approve after Forgejo commit succeeds
   // #4059 build provenance — an UNTRUSTED CLIENT CLAIM about the tree the bundle
   // was built from. NOT interchangeable with forgejoCommitSha above: that is a
