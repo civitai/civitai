@@ -24,9 +24,9 @@ import { PageLoader } from '~/components/PageLoader/PageLoader';
 import { parseIdParam } from '~/components/Storyline/storyline-mode.utils';
 import { useCloseOnEscape } from '~/components/Image/Detail/useCloseOnEscape';
 import { useHiddenPreferencesData } from '~/hooks/hidden-preferences';
+import { creatorSongsFilters } from '~/components/Music/useSongList';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
-import { ImageSort } from '~/server/common/enums';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 import { useHasClientHistory } from '~/store/ClientHistoryStore';
@@ -65,7 +65,7 @@ type ImageDetailState = {
   comments: boolean;
 };
 
-const MAX_PAGES_TO_FIND_SONG = 10;
+const MAX_PAGES_TO_FIND_SONG = 3;
 
 const ImageDetailContext = createContext<ImageDetailState | null>(null);
 export const useImageDetailContext = () => {
@@ -162,7 +162,8 @@ export function ImageDetailProvider({
   );
 
   // A song with no feed behind it (a reload of one opened from a profile's music tab, whose URL
-  // carries no filters) steps through its creator's songs, as the music tab lists them.
+  // carries no filters) steps through its creator's songs, as the music tab lists them. Its own
+  // query, not the feed's: this one needs `image.get`'s answer, the feed's decides whether to ask.
   const songCreatorId =
     !shouldFetchMany &&
     usingQueryImages &&
@@ -170,12 +171,10 @@ export function ImageDetailProvider({
     prefetchedImage?.type === MediaType.audio
       ? prefetchedImage.user.id
       : undefined;
-  const songFilters = {
-    userId: songCreatorId,
-    types: [MediaType.audio],
-    sort: ImageSort.Newest,
-    browsingLevel,
-  };
+  const songListQuery = songCreatorId
+    ? { ...creatorSongsFilters(songCreatorId), types: [MediaType.audio] }
+    : undefined;
+  const songFilters = { ...songListQuery, browsingLevel };
   const {
     data: creatorSongPages,
     images: creatorSongs = [],
@@ -184,13 +183,18 @@ export function ImageDetailProvider({
     isFetchingNextPage: isFetchingNextSongs,
   } = useQueryImages(songFilters, { enabled: !!songCreatorId });
   const songsLoaded = !!songCreatorId && creatorSongs.some((x) => x.id === imageId);
-  // An older song is further down the list: page on to it, but not through a whole catalogue for a
-  // song the list never holds (one hidden from it), which stays on its own.
+  // An older song is further down the list: page on to it, but only a few pages, and not past a
+  // page that brought nothing new. A song the list doesn't reach stays on its own.
+  const songPages = creatorSongPages?.pages ?? [];
+  const seenBefore = new Set(songPages.slice(0, -1).flatMap((p) => p.items.map((x) => x.id)));
+  const lastPageAddedSongs =
+    songPages.length < 2 || !!songPages.at(-1)?.items.some((x) => !seenBefore.has(x.id));
   const findingSong =
     !!songCreatorId &&
     !songsLoaded &&
     !!hasNextSong &&
-    (creatorSongPages?.pages.length ?? 0) < MAX_PAGES_TO_FIND_SONG;
+    lastPageAddedSongs &&
+    songPages.length < MAX_PAGES_TO_FIND_SONG;
   useEffect(() => {
     if (findingSong && !isFetchingNextSongs) fetchNextSongs();
   }, [findingSong, isFetchingNextSongs, fetchNextSongs, creatorSongPages?.pages.length]);
@@ -320,6 +324,9 @@ export function ImageDetailProvider({
 
   const navigate = (id: number, textId?: number) => {
     lastNavigatedIdRef.current = id;
+    // Stepping through a creator's songs: the next detail reads them as its feed, from the cache,
+    // rather than starting over from the one song. Router state only; the address stays clean.
+    const listQuery = songsLoaded ? songListQuery : undefined;
     // A link into the comments named the image it opened on, not the ones stepped to.
     const { [TEXT_SLIDE_PARAM]: _text, comments: _comments, ...query } = browserRouter.query;
     const [, queryString] = browserRouter.asPath.split('?');
@@ -329,7 +336,14 @@ export function ImageDetailProvider({
       ...asQuery
     } = QS.parse(queryString) as any;
     browserRouter.replace(
-      { query: { ...query, imageId: id, ...(textId ? { [TEXT_SLIDE_PARAM]: textId } : {}) } },
+      {
+        query: {
+          ...query,
+          ...listQuery,
+          imageId: id,
+          ...(textId ? { [TEXT_SLIDE_PARAM]: textId } : {}),
+        },
+      },
       {
         pathname: `/images/${id}`,
         query: textId ? { ...asQuery, [TEXT_SLIDE_PARAM]: textId } : asQuery,
@@ -398,9 +412,9 @@ export function ImageDetailProvider({
         comments,
       }}
     >
-      {/* Remounted once when a song's creator songs replace it alone, so the carousel starts at its
-      index among them. */}
-      <Fragment key={`${externalMoves}-${songsLoaded}`}>{children}</Fragment>
+      {/* Remounted once, when a lone song's creator songs replace it, so the carousel starts at
+      its index among them; from then on the list is the feed and the key stays put. */}
+      <Fragment key={`${externalMoves}-${songsLoaded || shouldFetchMany}`}>{children}</Fragment>
     </ImageDetailContext.Provider>
   );
 }
