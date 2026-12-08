@@ -33,7 +33,7 @@ export const treeFarmRouter = router({
       await assertTreeFarmReadable(ctx);
       return setTreeFarmRosterOptIn(ctx.user.id, input.optIn);
     }),
-  // The three trees on the line, masked per viewer; moderators also get the line job's health.
+  // The trees on the line, masked per viewer; moderators also get the line job's health.
   getLine: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(z.object({ browsingLevel: z.number().int() }))

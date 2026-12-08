@@ -7,9 +7,11 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,9 +35,10 @@ type v1MetaGoldenCase struct {
 		ID         int    `json:"id"`
 		Credential string `json:"credential"`
 	} `json:"viewer"`
-	Flag   bool  `json:"flag"`
-	Count  int64 `json:"count"`
-	TTL    int64 `json:"ttl"`
+	Flag   bool              `json:"flag"`
+	Query  map[string]string `json:"query"`
+	Count  int64             `json:"count"`
+	TTL    int64             `json:"ttl"`
 	Expect struct {
 		Status  int               `json:"status"`
 		Counted *string           `json:"counted"`
@@ -119,10 +122,18 @@ func v1MetaGoldenServer(t *testing.T, reg *prometheus.Registry, g v1MetaGolden, 
 	s.V1ImagesServeMetaViewer = on
 	s.V1ImagesAnswerMetaRateLimited = on
 	s.v1MetaNow = func() time.Time { return g.Now }
+	s.V1ImagesAnswerPageLimit = true
 	s.computeV1Fn = func(ctx context.Context, r *http.Request) (*computed, error) {
 		mark, err := s.v1MetaDecision(ctx, r, user, true)
 		if err != nil {
 			return nil, err
+		}
+		if c.Query["page"] != "" {
+			// The paging guard's 429 feed.ServeV1 returns past the decision, marked as computeV1For
+			// marks it (TestV1WithMetaFixedAnswerCarriesCharge holds computeV1For to that).
+			return nil, withV1MetaCharge(nodeanswer.Wrap(fallback.New("v1-page-limit"), nodeanswer.Answer{
+				Kind: nodeanswer.V1ImagesPageLimit, Status: http.StatusTooManyRequests, Body: []byte(nodeanswer.PageLimitBody),
+			}), mark, user)
 		}
 		out := &computed{payload: []byte(v1ListBody)}
 		if mark {
@@ -133,9 +144,16 @@ func v1MetaGoldenServer(t *testing.T, reg *prometheus.Registry, g v1MetaGolden, 
 	return s, up, rate, viewer, key
 }
 
-func v1MetaGoldenRequest(g v1MetaGolden) *http.Request {
-	return methodRequest(http.MethodGet, "/api/v1/images?limit=10&withMeta=true", nil,
-		map[string]string{"Cf-Connecting-Ip": g.IP})
+func v1MetaGoldenRequest(g v1MetaGolden, c v1MetaGoldenCase) *http.Request {
+	target := "/api/v1/images?limit=10&withMeta=true"
+	if c.Query != nil {
+		q := url.Values{}
+		for k, v := range c.Query {
+			q.Set(k, v)
+		}
+		target = "/api/v1/images?" + q.Encode()
+	}
+	return methodRequest(http.MethodGet, target, nil, map[string]string{"Cf-Connecting-Ip": g.IP})
 }
 
 // Every golden case, both switches on: Node's status; the window Node counts, counted once (or none);
@@ -150,7 +168,7 @@ func TestV1MetaMatchesNodeGolden(t *testing.T) {
 		reg := prometheus.NewRegistry()
 		s, up, rate, viewer, key := v1MetaGoldenServer(t, reg, g, c, true)
 		w := httptest.NewRecorder()
-		s.ServeV1ImagesHTTP(w, v1MetaGoldenRequest(g))
+		s.ServeV1ImagesHTTP(w, v1MetaGoldenRequest(g, c))
 		seen[c.Expect.Status]++
 		if w.Code != c.Expect.Status {
 			t.Errorf("%s: status %d, want Node's %d (proxied %d)", c.Name, w.Code, c.Expect.Status, up.count())
@@ -190,10 +208,17 @@ func TestV1MetaMatchesNodeGolden(t *testing.T) {
 		if got := w.Body.String(); got != c.Expect.Body {
 			t.Errorf("%s: body\n  %s\nwant Node's\n  %s", c.Name, got, c.Expect.Body)
 		}
-		want := restHeaders(map[string]string{"etag": c.Expect.ETag, "content-type": "application/json; charset=utf-8"})
-		maps.Copy(want, c.Expect.Headers)
-		if got := responseHeaders(w.Header()); !maps.Equal(got, want) {
-			t.Errorf("%s: headers\n  %v\nwant\n  %v", c.Name, got, want)
+		if c.Expect.Headers == nil {
+			// An answer whose headers the handler leaves to the endpoint wrapper (the paging 429).
+			if got := w.Header().Get("ETag"); got != c.Expect.ETag {
+				t.Errorf("%s: ETag %q, want Next's %q", c.Name, got, c.Expect.ETag)
+			}
+		} else {
+			want := restHeaders(map[string]string{"etag": c.Expect.ETag, "content-type": "application/json; charset=utf-8"})
+			maps.Copy(want, c.Expect.Headers)
+			if got := responseHeaders(w.Header()); !maps.Equal(got, want) {
+				t.Errorf("%s: headers\n  %v\nwant\n  %v", c.Name, got, want)
+			}
 		}
 		if fixedCount(t, reg, EndpointV1Images) != 1 {
 			t.Errorf("%s: not counted fixed_answer", c.Name)
@@ -215,7 +240,7 @@ func TestV1MetaGoldenSwitchesOffHandBack(t *testing.T) {
 		s, up, rate, viewer, key := v1MetaGoldenServer(t, reg, g, c, false)
 		before := rate.count(key)
 		w := httptest.NewRecorder()
-		s.ServeV1ImagesHTTP(w, v1MetaGoldenRequest(g))
+		s.ServeV1ImagesHTTP(w, v1MetaGoldenRequest(g, c))
 		if len(viewer.calls) != 0 {
 			t.Errorf("%s: evaluated per viewer with the switch off", c.Name)
 		}
@@ -224,7 +249,7 @@ func TestV1MetaGoldenSwitchesOffHandBack(t *testing.T) {
 		case c.Viewer != nil && !c.Flag:
 			// The anonymous evaluation (seeded the opposite) is on.
 			reason = "generation-data-viewer"
-		case c.Viewer == nil && c.Expect.Status == http.StatusTooManyRequests:
+		case c.Viewer == nil && c.Expect.Headers["retry-after"] != "":
 			reason = "v1-images-meta-rate-limited"
 		default:
 			continue
@@ -384,5 +409,97 @@ func TestV1MetaRateLimitedAnswerBody(t *testing.T) {
 	want := `{"error":"Rate limit exceeded, please retry shortly.","message":"Rate limit exceeded, please retry shortly.","code":"TOO_MANY_REQUESTS","rateLimit":{"retryAfterSeconds":17,"retryAt":"2026-12-07T12:00:17.123Z"}}`
 	if string(a.Body) != want || a.RetryAfter != "17" || a.CacheControl != "no-store, max-age=0" || a.Status != http.StatusTooManyRequests {
 		t.Fatalf("%+v\nbody %s\nwant %s", a, a.Body, want)
+	}
+}
+
+// computeV1For marks an answer of Node's own that comes after the images-meta decision (the paging
+// guard's 429 here) with the count it decided (withV1MetaCharge), so the public route can count it as
+// Node does; a request not marked (the flag off) carries no mark. Red before the fix: unmarked.
+func TestV1WithMetaFixedAnswerCarriesCharge(t *testing.T) {
+	fx := goldenLoad(t, filepath.Join(goldenDir, "v1-images", "with-meta-feed-flat.json"))
+	for _, on := range []bool{true, false} {
+		env := goldenSetup(t, fx)
+		var colors []string
+		if on {
+			colors = []string{"", "green", "blue", "red"}
+		}
+		env.server.GenerationData = gateWith(t, colors)
+		env.server.V1MetaRate = newFakeRate()
+		ctx := context.Background()
+		r, err := SyntheticV1Request(ctx, ShadowRequest{Input: "withMeta=true&limit=10&page=200", Path: fx.Request.Path, Headers: env.headers})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("Cf-Connecting-Ip", "203.0.113.7")
+		_, err = env.server.computeV1For(ctx, r, true)
+		a, ok := nodeanswer.From(err)
+		if !ok || a.Kind != nodeanswer.V1ImagesPageLimit {
+			t.Fatalf("on=%v: %v, want the paging 429", on, err)
+		}
+		var marked *v1MetaChargedError
+		if got := errors.As(err, &marked); got != on {
+			t.Fatalf("on=%v: marked=%v", on, got)
+		}
+		if on && marked.charge.user != nil {
+			t.Fatalf("signed out: marked for user %+v", marked.charge.user)
+		}
+	}
+}
+
+// The public route counts a marked fixed answer it writes: under the ceiling the answer is written and
+// counted once; at the ceiling Node's 429 replaces it (the count kept), or with the 429 switch off it
+// is refunded and handed back; a fixed answer whose switch is off is handed back uncounted (Node
+// counts it). Red before the fix: never counted.
+func TestV1ImagesServeChargesMarkedFixedAnswer(t *testing.T) {
+	key := "public-api:rate-limit:images-meta:ip:203.0.113.7"
+	pageLimit := nodeanswer.Wrap(fallback.New("v1-page-limit"), nodeanswer.Answer{
+		Kind: nodeanswer.V1ImagesPageLimit, Status: http.StatusTooManyRequests, Body: []byte(nodeanswer.PageLimitBody),
+	})
+	for _, c := range []struct {
+		name           string
+		seed           int64
+		pageOn, rateOn bool
+		code           int
+		body           string
+		count          int64
+		proxied        int
+	}{
+		{"under the ceiling", 4, true, true, 429, nodeanswer.PageLimitBody, 5, 0},
+		{"at the ceiling, 429 on", 30, true, true, 429, "Rate limit exceeded", 31, 0},
+		{"at the ceiling, 429 off", 30, true, false, http.StatusTeapot, "", 30, 1},
+		{"page answer off", 4, false, true, http.StatusTeapot, "", 4, 1},
+	} {
+		reg := prometheus.NewRegistry()
+		s, up, _ := serveV1ImagesServer(t, reg, true)
+		rate := newFakeRate()
+		rate.counts[key], rate.expires[key] = c.seed, 20*time.Second
+		s.V1MetaRate = rate
+		s.V1ImagesAnswerPageLimit, s.V1ImagesAnswerMetaRateLimited = c.pageOn, c.rateOn
+		s.computeV1Fn = func(context.Context, *http.Request) (*computed, error) {
+			return nil, withV1MetaCharge(pageLimit, true, nil)
+		}
+		w := httptest.NewRecorder()
+		s.ServeV1ImagesHTTP(w, methodRequest(http.MethodGet, "/api/v1/images?withMeta=true&page=200", nil,
+			map[string]string{"Cf-Connecting-Ip": "203.0.113.7"}))
+		if w.Code != c.code || up.count() != c.proxied || rate.count(key) != c.count {
+			t.Errorf("%s: code %d proxied %d count %d, want %d %d %d", c.name, w.Code, up.count(), rate.count(key), c.code, c.proxied, c.count)
+		}
+		if c.body != "" && !strings.Contains(w.Body.String(), c.body) {
+			t.Errorf("%s: body %q, want %q", c.name, w.Body.String(), c.body)
+		}
+	}
+	// Unmarked (the flag off for the caller): written, never counted.
+	reg := prometheus.NewRegistry()
+	s, _, _ := serveV1ImagesServer(t, reg, true)
+	rate := newFakeRate()
+	s.V1MetaRate, s.V1ImagesAnswerPageLimit = rate, true
+	s.computeV1Fn = func(context.Context, *http.Request) (*computed, error) {
+		return nil, withV1MetaCharge(pageLimit, false, nil)
+	}
+	w := httptest.NewRecorder()
+	s.ServeV1ImagesHTTP(w, methodRequest(http.MethodGet, "/api/v1/images?withMeta=true&page=200", nil,
+		map[string]string{"Cf-Connecting-Ip": "203.0.113.7"}))
+	if w.Code != 429 || rate.charged() != 0 {
+		t.Fatalf("unmarked: code %d counted %d, want 429 and nothing counted", w.Code, rate.charged())
 	}
 }

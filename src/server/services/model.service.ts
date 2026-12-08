@@ -116,13 +116,17 @@ import {
   refreshHasReceivedReviews,
   userBasicCache,
   userModelCountCache,
-  getUserFollows,
 } from '~/server/redis/caches';
 import { syncReviewsOfMovedPosts } from '~/server/services/resourceReview.visibility';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { bustOfficialPinRecords } from '~/server/services/official-pin-bust';
 import { clusterCacheGuard } from '~/server/redis/cluster-cache-guard';
-import { listModelStake, listRecentlyVersionedModels } from '@civitai/db-queries/model';
+import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
+import {
+  listModelStake,
+  listRecentFollows,
+  listRecentlyVersionedModels,
+} from '@civitai/db-queries/model';
 import {
   getAllHiddenForUser,
   getUsersBlockingViewer,
@@ -261,6 +265,7 @@ import {
 } from '~/server/services/model-version.service';
 import { availabilityToRestoreAfterPublish } from '~/server/services/model-version-availability';
 import { trackModActivity } from '~/server/services/moderator.service';
+import { recordModelUnpublish } from '~/server/services/model-mod-activity';
 import { getHighestTierSubscription } from '~/server/services/subscriptions.service';
 import { getCategoryTags } from '~/server/services/system-cache';
 import {
@@ -5940,6 +5945,7 @@ export const unpublishModelById = async ({
     }
   }
 
+  let preservedModStatus = false;
   const model = await dbWrite.$transaction(
     async (tx) => {
       // 🔴 Never write a moderator's verdict down. A reasonless unpublish — every owner-initiated
@@ -5964,6 +5970,7 @@ export const unpublishModelById = async ({
       // clearing it lets an owner republish a soft-deleted model.
       const preserveModStatus =
         !reason && constants.modPublishOnlyStatuses.includes(existing.status);
+      preservedModStatus = preserveModStatus;
 
       const stored =
         existing.meta && typeof existing.meta === 'object' && !Array.isArray(existing.meta)
@@ -6072,6 +6079,23 @@ export const unpublishModelById = async ({
       return updatedModel;
     },
     { timeout: 30000, maxWait: 10000 }
+  );
+
+  // After the commit: a failed audit insert must not roll back a take-down.
+  await recordModelUnpublish({
+    modelId: id,
+    ownerId: model.userId,
+    actorId: userId,
+    isModerator,
+    reason,
+    preservedModStatus,
+  }).catch((error) =>
+    logToAxiom({
+      type: 'error',
+      name: 'model-unpublish-track-activity',
+      message: `Failed to track mod activity for model ${id}`,
+      error,
+    })
   );
 
   // Flag replica-lag and refresh feed-side caches so the unpublished model
@@ -9536,6 +9560,17 @@ const PERSONAL_LEAD_TTL_S = 60 * 60;
 const PERSONAL_LEAD_TIMEOUT_TTL_S = 60;
 const PERSONAL_LEAD_CANDIDATES_FRESH_MS = 5 * 60 * 1000;
 const PERSONAL_LEAD_CANDIDATES_TTL_S = 60 * 60;
+// Recency weighting, mirrored in feed-go's personal_lead_page1.go and pinned on both sides by the shared
+// fixture apps/feed-go/internal/modelfeed/testdata/personal_lead_vectors.json. A like or favourite
+// halves in weight every half-life; a follow older than the cap no longer feeds the creator arm.
+const PERSONAL_LEAD_HALF_LIFE_MS = 30 * 24 * 60 * 60 * 1000;
+const PERSONAL_LEAD_FOLLOW_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000;
+// Past this, follows are dropped so the lead is still cached for PERSONAL_LEAD_TTL_S, not retried after
+// PERSONAL_LEAD_TIMEOUT_TTL_S.
+const PERSONAL_LEAD_FOLLOWS_BUDGET_MS = 100;
+// Newest follows only: a heavy follower has far more follows than candidates, and only creators with
+// a candidate matter.
+const PERSONAL_LEAD_FOLLOWS_LIMIT = 1000;
 
 export type PersonalLeadCandidate = {
   modelId: number;
@@ -9549,16 +9584,35 @@ export type PersonalLeadStake = {
   userId: number;
   touchedAt: Date | string | null;
   muted?: boolean;
+  /** A Notify engagement: an explicit ask for new versions, so it does not decay. */
+  notify?: boolean;
 };
+export type PersonalLeadFollow = { userId: number; followedAt: Date | string };
 
 const toMs = (d: Date | string | null) => (d ? new Date(d).getTime() : 0);
 
 /**
+ * 0.5^(age / half-life), linear between half-lives. Only + − × ÷ and exact halvings, so it is
+ * bit-identical to feed-go's leadDecay (Math.pow and Go's math.Pow may differ in the last bit, which
+ * would reorder near-ties between the two sides).
+ */
+export function leadDecay(ageMs: number) {
+  const a = Math.max(ageMs, 0) / PERSONAL_LEAD_HALF_LIFE_MS;
+  const n = Math.floor(a);
+  let w = 1 - (a - n) / 2;
+  for (let i = 0; i < n && w > 0; i++) w /= 2;
+  return w;
+}
+
+/**
  * The lead, from the global candidate list. Stake arm: a model the viewer liked, favourited or set
  * Notify on whose new version came out after their latest touch. Creator arm: a model by a creator
- * they follow or whose model they hold a stake in, one per creator. Muted, hidden and blocked models
- * and users, the viewer's own models, and versions outside their browsing level are dropped. Stake
- * arm first, Hot order within each arm.
+ * they followed within PERSONAL_LEAD_FOLLOW_MAX_AGE_MS or whose model they hold a stake in, one per
+ * creator. Muted, hidden and blocked models and users, the viewer's own models, and versions outside
+ * their browsing level are dropped. Stake arm first. Each arm orders by hotScore × recency weight: a
+ * model's weight is the highest weight among its touches (leadDecay of a like or favourite's age, 1
+ * for Notify); a creator's is the highest of leadDecay(follow age) and the weights of the viewer's
+ * touches on that creator's models.
  */
 export function pickPersonalLead({
   viewerId,
@@ -9568,29 +9622,41 @@ export function pickPersonalLead({
   hiddenModelIds,
   hiddenUserIds,
   candidates,
+  now,
   k = PERSONAL_LEAD_K,
 }: {
   viewerId: number;
   browsingLevel: number;
   stake: PersonalLeadStake[];
-  follows: number[];
+  follows: PersonalLeadFollow[];
   hiddenModelIds: Set<number>;
   hiddenUserIds: Set<number>;
   candidates: PersonalLeadCandidate[];
+  now: number;
   k?: number;
 }) {
   const touchedAt = new Map<number, number>();
+  const modelWeight = new Map<number, number>();
+  const creatorWeight = new Map<number, number>();
   const muted = new Set<number>();
-  const creators = new Set<number>(follows);
+  const raise = (m: Map<number, number>, id: number, w: number) =>
+    m.set(id, Math.max(m.get(id) ?? 0, w));
+  for (const f of follows) {
+    const age = now - toMs(f.followedAt);
+    if (age < PERSONAL_LEAD_FOLLOW_MAX_AGE_MS) raise(creatorWeight, f.userId, leadDecay(age));
+  }
   for (const s of stake) {
     if (s.muted) {
       muted.add(s.modelId);
       continue;
     }
-    touchedAt.set(s.modelId, Math.max(touchedAt.get(s.modelId) ?? 0, toMs(s.touchedAt)));
-    creators.add(s.userId);
+    const touched = toMs(s.touchedAt);
+    touchedAt.set(s.modelId, Math.max(touchedAt.get(s.modelId) ?? 0, touched));
+    const w = s.notify ? 1 : leadDecay(now - touched);
+    raise(modelWeight, s.modelId, w);
+    raise(creatorWeight, s.userId, w);
   }
-  creators.delete(viewerId);
+  creatorWeight.delete(viewerId);
 
   const visible = (c: PersonalLeadCandidate) =>
     c.userId !== viewerId &&
@@ -9598,20 +9664,24 @@ export function pickPersonalLead({
     !hiddenModelIds.has(c.modelId) &&
     !hiddenUserIds.has(c.userId) &&
     Flags.intersects(c.versionNsfwLevel, browsingLevel);
-  const byHot = (a: PersonalLeadCandidate, b: PersonalLeadCandidate) =>
-    (b.hotScore ?? 0) - (a.hotScore ?? 0);
+  const hot = (c: PersonalLeadCandidate) => Math.max(c.hotScore ?? 0, 0);
+  const scored = (c: PersonalLeadCandidate, w: number) => ({ c, score: hot(c) * w });
+  const byScore = (a: { score: number }, b: { score: number }) => b.score - a.score;
 
   const stakeArm = candidates
     .filter((c) => {
       const touched = touchedAt.get(c.modelId);
       return touched !== undefined && toMs(c.versionPublishedAt) > touched && visible(c);
     })
-    .sort(byHot);
+    .map((c) => scored(c, modelWeight.get(c.modelId) ?? 0))
+    .sort(byScore)
+    .map((s) => s.c);
   const creatorArm: PersonalLeadCandidate[] = [];
   const creatorsUsed = new Set<number>();
-  for (const c of candidates
-    .filter((c) => !touchedAt.has(c.modelId) && creators.has(c.userId) && visible(c))
-    .sort(byHot)) {
+  for (const { c } of candidates
+    .filter((c) => !touchedAt.has(c.modelId) && creatorWeight.has(c.userId) && visible(c))
+    .map((c) => scored(c, creatorWeight.get(c.userId) ?? 0))
+    .sort(byScore)) {
     if (creatorsUsed.has(c.userId)) continue;
     creatorsUsed.add(c.userId);
     creatorArm.push(c);
@@ -9706,14 +9776,20 @@ const personalLeadSources = {
   getCandidates: getPersonalLeadCandidates,
   listStake: async (userId: number) =>
     listModelStake((await loadKyselyDb()).kyselyRead, { userId, limit: PERSONAL_LEAD_STAKE_LIMIT }),
-  getFollows: (userId: number) => getUserFollows(userId),
+  listFollows: async (userId: number, since: Date) =>
+    listRecentFollows((await loadKyselyDb()).kyselyRead, {
+      userId,
+      since,
+      limit: PERSONAL_LEAD_FOLLOWS_LIMIT,
+    }),
   getHidden: (userId: number) => getAllHiddenForUser({ userId }),
 };
 
 export async function computePersonalLead(
   userId: number,
   browsingLevel: number,
-  sources: Pick<typeof personalLeadSources, 'getCandidates' | 'listStake' | 'getFollows'> & {
+  sources: Pick<typeof personalLeadSources, 'getCandidates' | 'listStake'> & {
+    listFollows: (userId: number, since: Date) => Promise<PersonalLeadFollow[]>;
     getHidden: (userId: number) => Promise<{
       hiddenModels: { id: number }[];
       hiddenUsers: { id: number }[];
@@ -9724,22 +9800,36 @@ export async function computePersonalLead(
 ) {
   const candidates = await sources.getCandidates();
   if (!candidates) return 'no-candidates' as const;
+  const now = Date.now();
+  let followsTimedOut = false;
   const [{ likes, engagements }, follows, hidden] = await Promise.all([
     sources.listStake(userId),
-    sources.getFollows(userId),
+    withTimeoutFallback(
+      sources.listFollows(userId, new Date(now - PERSONAL_LEAD_FOLLOW_MAX_AGE_MS)),
+      PERSONAL_LEAD_FOLLOWS_BUDGET_MS,
+      [] as PersonalLeadFollow[],
+      () => {
+        followsTimedOut = true;
+      }
+    ),
     sources.getHidden(userId),
   ]);
-  return pickPersonalLead({
+  const picked = pickPersonalLead({
     viewerId: userId,
     browsingLevel,
-    stake: [...likes, ...engagements.map((e) => ({ ...e, muted: e.type === 'Mute' }))],
+    stake: [
+      ...likes,
+      ...engagements.map((e) => ({ ...e, muted: e.type === 'Mute', notify: e.type === 'Notify' })),
+    ],
     follows,
     hiddenModelIds: new Set(hidden.hiddenModels.map((m) => m.id)),
     hiddenUserIds: new Set(
       [...hidden.hiddenUsers, ...hidden.blockedUsers, ...hidden.blockedByUsers].map((u) => u.id)
     ),
     candidates,
+    now,
   });
+  return { ...picked, followsTimedOut };
 }
 
 /**
@@ -9801,6 +9891,7 @@ export async function getPersonalLeadModelIds(
       size: ids.length,
       stakeArm: result === 'timeout' ? 0 : result.stakeArm,
       creatorArm: result === 'timeout' ? 0 : result.creatorArm,
+      followsTimedOut: result !== 'timeout' && result.followsTimedOut,
       timedOut: result === 'timeout',
       ms: Date.now() - started,
     },

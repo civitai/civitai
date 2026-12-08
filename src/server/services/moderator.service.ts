@@ -36,6 +36,8 @@ type ModelModActivity = {
     | 'dismissPoiHashMatch'
     | 'approveLockReview'
     | 'rejectLockReview'
+    | 'unpublish'
+    | 'republish'
     | 'editName'
     | 'editDescription'
     | 'editSfwName'

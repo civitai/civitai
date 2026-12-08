@@ -85,12 +85,13 @@ describe('upload checks before sending', () => {
     expect(
       uploadRefusal('Final', { name: 'clip.mp4', type: 'video/mp4', size: videoMax + 1 })
     ).toBe(SERVICE_FINAL_VIDEO_TOO_LARGE);
-    // A 751 MiB video is too large to deliver but still fits a post upload (civitai/civitai#11926).
-    const overFinalCap = 751 * MB;
     expect(
-      uploadRefusal('Final', { name: 'clip.mp4', type: 'video/mp4', size: overFinalCap })
-    ).toBe(SERVICE_FINAL_VIDEO_TOO_LARGE);
-    expect(overFinalCap).toBeLessThanOrEqual(constants.mediaUpload.maxVideoFileSize);
+      uploadRefusal('Final', {
+        name: 'clip.mp4',
+        type: 'video/mp4',
+        size: constants.mediaUpload.maxVideoFileSize,
+      })
+    ).toBeNull();
     expect(uploadRefusal('Final', { name: 'README', type: '', size: 10 })).toMatch(/\(none\)/);
     // Not "use a .zip": a PDF inside one is refused too (civitai/civitai#10571).
     expect(

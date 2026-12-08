@@ -562,6 +562,7 @@ CREATE TABLE "UserEngagement" (
   "userId"       integer NOT NULL,
   "targetUserId" integer NOT NULL,
   type           "UserEngagementType" NOT NULL,
+  "createdAt"    timestamp(3) NOT NULL DEFAULT now(),
   PRIMARY KEY ("userId", "targetUserId")
 );
 

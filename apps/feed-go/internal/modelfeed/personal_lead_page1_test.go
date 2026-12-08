@@ -21,7 +21,7 @@ type fakeLeadSources struct {
 	candErr    error
 	stake      []PersonalLeadStake
 	stakeErr   error
-	follows    []int
+	follows    []PersonalLeadFollow
 	hidden     PersonalLeadHidden
 	hiddenErr  error
 	delay      time.Duration
@@ -55,7 +55,7 @@ func (f *fakeLeadSources) Stake(ctx context.Context, _ int) ([]PersonalLeadStake
 	return f.stake, f.stakeErr
 }
 
-func (f *fakeLeadSources) Follows(context.Context, int) ([]int, error) {
+func (f *fakeLeadSources) Follows(context.Context, int, int64) ([]PersonalLeadFollow, error) {
 	f.called("follows")
 	return f.follows, nil
 }
@@ -72,7 +72,7 @@ func (f *fakeLeadSources) callCount() int {
 }
 
 // leadSources computes the lead [13, 12] for viewer 4101 at level 3: 13 is a staked model (touched at
-// 1000) with a newer version (2000), 12 is by a followed creator (502).
+// 1000) with a newer version (2000), 12 is by a creator (502) followed a minute ago.
 func leadSources() *fakeLeadSources {
 	return &fakeLeadSources{
 		candidates: []PersonalLeadCandidate{
@@ -80,7 +80,7 @@ func leadSources() *fakeLeadSources {
 			{ModelID: 13, UserID: 501, HotScore: 5, VersionPublishedMs: 2000, VersionNsfwLevel: 1},
 		},
 		stake:   []PersonalLeadStake{{ModelID: 13, UserID: 501, TouchedMs: 1000}},
-		follows: []int{502},
+		follows: []PersonalLeadFollow{{UserID: 502, FollowedMs: time.Now().Add(-time.Minute).UnixMilli()}},
 	}
 }
 
@@ -408,11 +408,11 @@ func TestServePersonalLeadPage1MarkOnLaterPage(t *testing.T) {
 //	10 u13 hot 40                               hidden model
 //	11 u15 hot 30       liked and muted         muted (u15 still a creator, via the like)
 //	12 u15 hot 20                               creator pick for u15
-//	13 u10 hot 50 v4000 staked at 3000          stake arm, after 1 (same hot, list order kept)
+//	13 u10 hot 50 v4000 staked at 3000          stake arm, before 1 (same hot, touched later)
 //	14 u16 hot 10       muted only              muted; u16 is no creator
 //	15 u16 hot 5                                u16 is no creator
 //
-// Stake arm [1, 13], creator arm [6, 12, 7]: [1 13 6 12 7]; with k 3, [1 13 6].
+// Stake arm [13, 1], creator arm [6, 12, 7]: [13 1 6 12 7]; with k 3, [13 1 6].
 func TestPickPersonalLead(t *testing.T) {
 	cands := []PersonalLeadCandidate{
 		{ModelID: 1, UserID: 10, HotScore: 50, VersionPublishedMs: 3000, VersionNsfwLevel: 1},
@@ -443,15 +443,17 @@ func TestPickPersonalLead(t *testing.T) {
 		{ModelID: 14, UserID: 16, TouchedMs: 1000, Muted: true},
 	}
 	hidden := PersonalLeadHidden{ModelIDs: []int{10}, UserIDs: []int{14}}
-	follows := []int{13, 14, 100}
-	if got := pickPersonalLead(100, 3, stake, follows, hidden, cands, 6); !reflect.DeepEqual(got, []int{1, 13, 6, 12, 7}) {
-		t.Fatalf("k 6: %v, want [1 13 6 12 7]", got)
+	// Every touch and follow within seconds of now, so each weight is just under 1 and Hot order holds.
+	follows := []PersonalLeadFollow{{UserID: 13}, {UserID: 14}, {UserID: 100}}
+	const now = 10_000
+	if got := pickPersonalLead(100, 3, stake, follows, hidden, cands, now, 6); !reflect.DeepEqual(got, []int{13, 1, 6, 12, 7}) {
+		t.Fatalf("k 6: %v, want [13 1 6 12 7]", got)
 	}
-	if got := pickPersonalLead(100, 3, stake, follows, hidden, cands, 3); !reflect.DeepEqual(got, []int{1, 13, 6}) {
-		t.Fatalf("k 3: %v, want [1 13 6]", got)
+	if got := pickPersonalLead(100, 3, stake, follows, hidden, cands, now, 3); !reflect.DeepEqual(got, []int{13, 1, 6}) {
+		t.Fatalf("k 3: %v, want [13 1 6]", got)
 	}
-	if got := pickPersonalLead(100, 3, stake, follows, hidden, cands, 1); !reflect.DeepEqual(got, []int{1}) {
-		t.Fatalf("k 1: %v, want [1]", got)
+	if got := pickPersonalLead(100, 3, stake, follows, hidden, cands, now, 1); !reflect.DeepEqual(got, []int{13}) {
+		t.Fatalf("k 1: %v, want [13]", got)
 	}
 	// Seven stake-arm models cap at k = 6 (PERSONAL_LEAD_K), creators never reached.
 	var many []PersonalLeadCandidate
@@ -461,7 +463,7 @@ func TestPickPersonalLead(t *testing.T) {
 		manyStake = append(manyStake, PersonalLeadStake{ModelID: id, UserID: 30, TouchedMs: 1})
 	}
 	many = append(many, PersonalLeadCandidate{ModelID: 28, UserID: 30, HotScore: 99, VersionNsfwLevel: 1})
-	if got := pickPersonalLead(100, 1, manyStake, nil, PersonalLeadHidden{}, many, personalLeadK); !reflect.DeepEqual(got, []int{27, 26, 25, 24, 23, 22}) {
+	if got := pickPersonalLead(100, 1, manyStake, nil, PersonalLeadHidden{}, many, now, personalLeadK); !reflect.DeepEqual(got, []int{27, 26, 25, 24, 23, 22}) {
 		t.Fatalf("capped: %v, want [27 26 25 24 23 22]", got)
 	}
 }
@@ -618,7 +620,7 @@ func TestPersonalLeadStoreStake(t *testing.T) {
 	want := []PersonalLeadStake{
 		{ModelID: 31, UserID: 41, TouchedMs: 1001},
 		{ModelID: 32, UserID: 42, TouchedMs: 1002},
-		{ModelID: 33, UserID: 43, TouchedMs: 1003},
+		{ModelID: 33, UserID: 43, TouchedMs: 1003, Notify: true},
 		{ModelID: 34, UserID: 44, TouchedMs: 1004, Muted: true},
 	}
 	if !reflect.DeepEqual(got, want) {

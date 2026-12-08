@@ -150,11 +150,8 @@ var v1FixedKinds = map[string][]nodeanswer.Kind{
 // whose headers Next's fresh reads differently from v1models.Fresh is handed back too: the answer
 // carries an ETag (a preflight excepted), so Next may answer it 304.
 func (s *Server) answerV1Fixed(ctx context.Context, span trace.Span, start time.Time, w http.ResponseWriter, r *http.Request, endpoint string, err error) bool {
-	a, ok := nodeanswer.From(err)
-	if !ok || !s.fixedAnswerOn(a.Kind) || !slices.Contains(v1FixedKinds[endpoint], a.Kind) {
-		return false
-	}
-	if !a.Preflight && v1models.ConditionalUnsupported(r.Header) {
+	a, ok := s.v1FixedAnswer(r, endpoint, err)
+	if !ok {
 		return false
 	}
 	writeV1Fixed(w, r, a)
@@ -165,6 +162,20 @@ func (s *Server) answerV1Fixed(ctx context.Context, span trace.Span, start time.
 		}
 	}
 	return true
+}
+
+// v1FixedAnswer is the fixed answer answerV1Fixed writes for err on a REST route, and whether it
+// writes one: err carries one (nodeanswer.From), its switch is on, the route answers that kind, and the
+// request is not a conditional one whose headers Next's fresh reads differently (a preflight excepted).
+func (s *Server) v1FixedAnswer(r *http.Request, endpoint string, err error) (nodeanswer.Answer, bool) {
+	a, ok := nodeanswer.From(err)
+	if !ok || !s.fixedAnswerOn(a.Kind) || !slices.Contains(v1FixedKinds[endpoint], a.Kind) {
+		return nodeanswer.Answer{}, false
+	}
+	if !a.Preflight && v1models.ConditionalUnsupported(r.Header) {
+		return nodeanswer.Answer{}, false
+	}
+	return a, true
 }
 
 // countFixed counts a fixed answer: outcome fixed_answer, and on the span its kind and the fallback
