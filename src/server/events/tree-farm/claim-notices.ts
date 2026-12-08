@@ -133,8 +133,7 @@ export async function sendDueTreeFarmNotices(now = new Date(), deps: Deps = defa
     notices.push({
       key,
       send: async () => {
-        // No number to put in the message (opened by hand with no target), or claims that close
-        // before the January 7 the message promises (an eventOnly rung): skipped for good.
+        // Skipped for good (the marker is still set): no count to show, or closesEarly.
         if (rung.at === null || closesEarly(rung)) {
           logToAxiom({
             type: 'warning',

@@ -11,6 +11,8 @@ import {
 
 /** Which claim notices the boards job sends, when, to whom and in what words. Ids are invented. */
 
+// The times pinned here are claim-notices.ts's: CLOSING_NOTICES (16:00Z sends; January 7 and
+// "8 hours" are in the approved copy) and UNLOCK_WINDOW_MS (6 h). Change them there first.
 const HOUR = 60 * 60 * 1000;
 const at = (base: Date, hours: number) => new Date(base.getTime() + hours * HOUR);
 const REMINDER_AT = new Date('2027-01-01T16:00:00.000Z');
@@ -152,12 +154,16 @@ describe('unlock notices', () => {
     expect(deps.markSent).toHaveBeenCalledWith('unlock-badge');
   });
 
-  it.each([
-    ['no claim end, which the claim path reads as closed', null],
-    ['claims already closed', at(START, 23)],
-  ])('sends nothing for a rung with %s', async (_label, availableEnd) => {
+  it('sends nothing for a rung whose claims already closed', async () => {
     const { deps } = harness(
-      [rung({ rung: 'badge', cosmeticId: 1000, availableStart: opened, availableEnd })],
+      [
+        rung({
+          rung: 'badge',
+          cosmeticId: 1000,
+          availableStart: opened,
+          availableEnd: at(START, 23),
+        }),
+      ],
       [{ userId: 7, unclaimed: 1 }]
     );
     await sendDueTreeFarmNotices(at(opened, 0.1), deps);

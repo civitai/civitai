@@ -125,14 +125,17 @@ const participationText = (user: string) => `EXISTS (
 export async function getUnclaimedMilestoneCounts(cosmeticIds: number[]) {
   if (!cosmeticIds.length) return [];
   return dbRead.$queryRaw<{ userId: number; unclaimed: number }[]>`
+    WITH c AS MATERIALIZED (
+      SELECT id FROM (
+        SELECT DISTINCT p."placerId" AS id FROM "Placement" p
+        WHERE p.surface = 'sticker' AND p.data->>'event' = ${EVENT}
+      ) placers
+      WHERE ${Prisma.raw(participationText('placers.id'))}
+    )
     SELECT c.id AS "userId", COUNT(*)::int AS unclaimed
-    FROM (
-      SELECT DISTINCT p."placerId" AS id FROM "Placement" p
-      WHERE p.surface = 'sticker' AND p.data->>'event' = ${EVENT}
-    ) c
+    FROM c
     CROSS JOIN unnest(${cosmeticIds}::int[]) AS r("cosmeticId")
-    WHERE ${Prisma.raw(participationText('c.id'))}
-      AND NOT EXISTS (
+    WHERE NOT EXISTS (
         SELECT 1 FROM "UserCosmetic" uc WHERE uc."userId" = c.id AND uc."cosmeticId" = r."cosmeticId"
       )
     GROUP BY c.id
