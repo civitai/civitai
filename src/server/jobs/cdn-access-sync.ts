@@ -1,4 +1,5 @@
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
+import { logToAxiom } from '~/server/logging/client';
 import {
   reconcileCdnAccess,
   retractHardDeletes,
@@ -18,7 +19,16 @@ export const cdnAccessSync = createJob('cdn-access-sync', '* * * * *', async () 
     ? 'flag-off'
     : sync.throttled
     ? 'throttled'
+    : sync.deferred
+    ? 'takedowns-deferred'
     : await retractHardDeletes();
+  if (hardDeletes === 'takedowns-deferred')
+    logToAxiom({
+      type: 'info',
+      name: 'cdn-access-hard-deletes-skipped',
+      message: 'hard-delete retractions skipped: takedown retractions were deferred this run',
+      deferred: sync.deferred,
+    });
   return { ...sync, persistRetries, hardDeletes };
 });
 

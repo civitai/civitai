@@ -3660,7 +3660,7 @@ describe('hard deletes', () => {
     expect(callsFor(u(1))).toEqual(['retract']);
   });
 
-  // 🔴 No holds, on purpose (moderation lead, policy of 11/24): preservation is the evidence
+  // 🔴 No holds, on purpose (moderation lead's policy): preservation is the evidence
   // archiver's job, so a hard delete is purged even where a takedown of the same url would be held.
   // The control shows the hold is live in this fixture.
   it('retracts a hard delete whose owner is held, where a takedown would be capped at deny', async () => {
@@ -3758,7 +3758,7 @@ describe('hard deletes', () => {
   });
 
   // Moderation lead's ruling: the retraction is sent once per url. A failed purge is left to the edge
-  // TTL (48 h, measured), never answered with a second retraction.
+  // TTL, never answered with a second retraction.
   it('marks a url whose edge purge failed, and never sends its retraction again', async () => {
     retractAnswer();
     await hardDelete(1);
@@ -3770,6 +3770,62 @@ describe('hard deletes', () => {
     await sql`UPDATE "ImageCdnHardDelete" SET "nextAttemptAt" = now()`;
     await retractHardDeletes();
     expect(callsFor(u(1))).toEqual(['retract']);
+  });
+
+  it('purges the deleted blobs even when the image host urls fail to purge', async () => {
+    retractAnswer();
+    await hardDelete(1);
+    purgeFails = 1;
+    await retractHardDeletes();
+    expect(purged.flat()).toContain(BLOB);
+  });
+
+  // Sent once: the url is marked straight after the send. A read that failed in between would leave
+  // it owed, and the next run would send the retraction again.
+  it('sends a retraction once when a read after it fails', async () => {
+    await hardDelete(1);
+    const real = dbMock.dbWrite.$queryRaw.getMockImplementation()!;
+    let sent = false;
+    let failed = 0;
+    respond = (c) => {
+      if (kind(c) === 'retract') sent = true;
+      return undefined;
+    };
+    dbMock.dbWrite.$queryRaw.mockImplementation(((
+      strings: TemplateStringsArray,
+      ...v: unknown[]
+    ) => {
+      if (!sent || failed) return (real as (...a: unknown[]) => unknown)(strings, ...v);
+      failed++;
+      return Promise.reject(new Error('db blip'));
+    }) as never);
+    await retractHardDeletes();
+    expect(failed).toBe(1);
+    expect(await owed(u(1))).toMatchObject({ owed: false });
+
+    await sql`UPDATE "ImageCdnHardDelete" SET "nextAttemptAt" = now()`;
+    await retractHardDeletes();
+    expect(callsFor(u(1))).toEqual(['retract']);
+  });
+
+  it('backs off only the deletes a failed attempt read, not one recorded during it', async () => {
+    await hardDelete(1);
+    scripted = [500, 500, 500];
+    let recordedLate = false;
+    respond = async (c) => {
+      if (kind(c) === 'retract' && !recordedLate) {
+        recordedLate = true;
+        await hardDelete(2, { url: u(1), userId: OTHER_OWNER });
+      }
+      return undefined;
+    };
+    await expect(retractHardDeletes()).resolves.toMatchObject({ failed: 1 });
+    const rows = await sql`SELECT "imageId", attempts, "nextAttemptAt" > now() AS "backedOff"
+                           FROM "ImageCdnHardDelete" ORDER BY "imageId"`;
+    expect(rows.rows).toEqual([
+      { imageId: 1, attempts: 1, backedOff: true },
+      { imageId: 2, attempts: 0, backedOff: false },
+    ]);
   });
 
   it('retracts a url only a non-Image column still names, as storage deletes its object', async () => {
@@ -3881,6 +3937,23 @@ describe('hard deletes', () => {
     scripted = [429];
     expect(await cdnAccessSync.run({}).result).toMatchObject({ hardDeletes: 'throttled' });
     expect(callsFor(u(1))).toEqual([]);
+  });
+
+  // Moderation lead's ruling: takedowns go first. A run that deferred takedown retractions past the
+  // cap spends nothing on hard deletes.
+  it('holds hard-delete retractions while takedown retractions are deferred', async () => {
+    setEnv({ CDN_ACCESS_SYNC_MAX_RETRACTS_PER_RUN: 1 });
+    await image(2);
+    await image(3);
+    await moderatorBlock(2);
+    await moderatorBlock(3);
+    await hardDelete(1);
+    expect(await cdnAccessSync.run({}).result).toMatchObject({
+      deferred: 1,
+      hardDeletes: 'takedowns-deferred',
+    });
+    expect(callsFor(u(1))).toEqual([]);
+    expect(logsOf('info', 'cdn-access-hard-deletes-skipped')).toHaveLength(1);
   });
 
   it('keeps the state of a url still owed a retraction through the reconciler', async () => {

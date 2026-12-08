@@ -1821,25 +1821,43 @@ export function hardDeleteStep({
  * the copies to the edge TTL. The rows are gone, so the image host urls are keyed by id only.
  */
 async function purgeHardDeleteEdge(url: string, ids: number[], blobUrls: string[]) {
+  const hostUrls = uniq(
+    [null, ...ids].flatMap((id) => getImageEdgePurgeUrls({ url, id, name: null, type: null }))
+  );
+  // Purged apart, so a refused blob url never costs the image host urls batched with it.
+  const purged = await Promise.all(
+    [hostUrls, uniq(blobUrls)].map(async (urls) => {
+      if (!urls.length) return true;
+      try {
+        await purgeUrlsOrThrow(urls);
+        return true;
+      } catch (error) {
+        logToAxiom({
+          type: 'error',
+          name: 'cdn-access-hard-delete-edge-purge-failed',
+          message: 'hard-delete retraction sent; edge purge failed, left to the edge TTL',
+          imageKey: url,
+          error: safeError(error),
+        });
+        return false;
+      }
+    })
+  );
+  return purged.every(Boolean);
+}
+
+/** Diagnostic only, so it never throws: the retraction is already sent and marked. */
+async function warnIfLiveRowTookKey(url: string) {
   try {
-    await purgeUrlsOrThrow(
-      uniq([
-        ...[null, ...ids].flatMap((id) =>
-          getImageEdgePurgeUrls({ url, id, name: null, type: null })
-        ),
-        ...blobUrls,
-      ])
-    );
-    return true;
-  } catch (error) {
+    if (!(await loadFacts([url])).get(url)?.images.length) return;
     logToAxiom({
       type: 'error',
-      name: 'cdn-access-hard-delete-edge-purge-failed',
-      message: 'hard-delete retraction sent; edge purge failed, left to the edge TTL',
+      name: 'cdn-access-hard-delete-live-row-retracted',
+      message: 'a live row took the key while its hard-delete retraction was in flight',
       imageKey: url,
-      error: safeError(error),
     });
-    return false;
+  } catch {
+    // The check is lost; the retraction it would have logged about is not.
   }
 }
 
@@ -1890,36 +1908,21 @@ export async function retractHardDeletes({
               state: state.get(url)?.state,
             });
           };
+          // Another run marked them while this one waited for the claim.
+          if (!ids.length) return;
           const step = await look();
-          let blobUrls: string[] = [];
-          if (step === 'retract') {
+          let retraction: Awaited<ReturnType<typeof callCdnAccess>> | undefined;
+          if (step === 'retract')
             // Looked at again after the slot wait: an owner can re-add their own key (`createImage`
             // checks who it was issued to, not whether a row has it).
-            const retraction = await callCdnAccess(url, 'retract', {
+            retraction = await callCdnAccess(url, 'retract', {
               gate,
               beforeSend: async () => {
                 await claim.renew();
                 if ((await look()) !== 'retract') throw new HardDeleteChangedError();
               },
             });
-            if ((await loadFacts([url])).get(url)?.images.length)
-              logToAxiom({
-                type: 'error',
-                name: 'cdn-access-hard-delete-live-row-retracted',
-                message: 'a live row took the key while its hard-delete retraction was in flight',
-                imageKey: url,
-              });
-            const { urls = [], ...counts } = retraction ?? {};
-            blobUrls = urls;
-            logToAxiom({
-              type: 'info',
-              name: 'cdn-access-retraction',
-              message: 'retracted the public copies of a hard-deleted image',
-              imageKey: url,
-              payload: { requestedBy: 'hard-delete', ...(retraction ? counts : {}) },
-            });
-          }
-          // Marked before the purge, so a purge that fails never sends the retraction again.
+          // Marked straight after the send, before anything that can throw, so it is sent once.
           if (step === 'retract' || step === 'already-retracted')
             await dbWrite.$executeRaw`
               UPDATE "ImageCdnHardDelete" SET "retractedAt" = now()
@@ -1935,8 +1938,18 @@ export async function retractHardDeletes({
               UPDATE "ImageCdnHardDelete"
               SET "nextAttemptAt" = now() + ${step === 'live-row' ? '7 days' : '1 day'}::interval
               WHERE "imageId" = ANY(${ids}::int[]) AND "retractedAt" IS NULL`;
-          if (step === 'retract' && !(await purgeHardDeleteEdge(url, ids, blobUrls)))
-            totals.purgeFailed++;
+          if (step === 'retract') {
+            const { urls = [], ...counts } = retraction ?? {};
+            logToAxiom({
+              type: 'info',
+              name: 'cdn-access-retraction',
+              message: 'retracted the public copies of a hard-deleted image',
+              imageKey: url,
+              payload: { requestedBy: 'hard-delete', ...(retraction ? counts : {}) },
+            });
+            await warnIfLiveRowTookKey(url);
+            if (!(await purgeHardDeleteEdge(url, ids, urls))) totals.purgeFailed++;
+          }
           totals[step]++;
         });
         if (!result.claimed) totals.busy++;
