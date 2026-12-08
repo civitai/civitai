@@ -55,6 +55,9 @@ const tick = (ms = SPOTLIGHT_ADVANCE_MS) =>
 
 beforeEach(async () => {
   await page.viewport(390, 844);
+  // The hero reads its compact layout from matchMedia at render; wait until the viewport applies,
+  // or the layout arrives later through a change event and the timer starts a tick late.
+  await vi.waitFor(() => expect(window.matchMedia('(max-width: 1023px)').matches).toBe(true));
 });
 
 afterEach(async () => {
