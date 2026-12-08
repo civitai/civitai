@@ -330,6 +330,21 @@ describe('update-user-leaderboard-rank — -red twin boards', () => {
   });
 
   it.each([
+    ['the -red row first', ['a-red', 'board-a']],
+    ['board-a first', ['board-a', 'a-red']],
+  ])(
+    'puts any -red board after a tied non-red one, even when its id sorts first (%s)',
+    async (_l, order) => {
+      await addBoard('a-red', 'Unrelated');
+      for (const board of order) await place(board, RED_ONLY, 3);
+
+      await job.run({}).result;
+
+      expect((await rankRow(RED_ONLY))?.leaderboardId).toBe('board-a');
+    }
+  );
+
+  it.each([
     ['board-b first', ['board-b', 'board-a']],
     ['board-a first', ['board-a', 'board-b']],
   ])('breaks a tie between unrelated boards by id (%s)', async (_l, order) => {

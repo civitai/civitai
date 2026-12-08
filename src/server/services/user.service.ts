@@ -2770,7 +2770,7 @@ const leaderboardRankInsert = ({
         ORDER BY
           (lr."leaderboardId" IS NOT DISTINCT FROM u."leaderboardShowcase") DESC,
           lr."position",
-          -- A tie between a board and its -red twin would otherwise pick either, flipping between runs.
+          -- Without a full tiebreak, a tied member's stored board could change between runs.
           (lr."leaderboardId" LIKE '%-red'),
           lr."leaderboardId"
       ) row_num
