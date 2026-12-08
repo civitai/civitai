@@ -22,6 +22,10 @@ const pageOptions = {
     label: 'Customize this page',
     open: () => openDialog(() => import('~/components/Model/Landing/ModelsLandingSettingsModal')),
   },
+  music: {
+    label: 'Customize this page',
+    open: () => openDialog(() => import('~/components/Music/MusicLandingSettingsModal')),
+  },
 };
 export type SubNavPageOption = keyof typeof pageOptions;
 

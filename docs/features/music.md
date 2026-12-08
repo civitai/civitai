@@ -109,6 +109,16 @@ Play counts (`image.getSongPlays`) are the songs' counted plays (see `entity-met
 songs the viewer can open. A count cached before plays were read shows no number until the
 count is next refreshed.
 
+### Customize this page
+
+- On `/music`, signed in, the sub-navigation gear opens a menu: "Customize this page" and
+  "Customize navigation". The page modal turns Featured, Recently played and Rising this week on or
+  off, one by one or all together, and saves them to `settings.musicLanding.hidden`, apart from the
+  /models choice (`models-landing.md`, Customizing; both use `LandingSectionsSettingsModal`).
+- A hidden section is not rendered, so its songs are not read; before the settings load no section
+  shows. Hiding Recently played also stops recording plays into it, on every page, while hidden.
+- Signed out, every section shows. Search results (`?query=`) are unchanged.
+
 ## Song detail view
 
 A song opens in the image detail view (`/images/[id]`, `ImageDetail2`); there is no separate route. The
