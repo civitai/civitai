@@ -361,7 +361,7 @@ describe('getTrainingTags metadata tags pass the captions gate', () => {
 });
 
 describe('the captions cache', () => {
-  it('answers a repeat read without storage, but re-reads after a failed one', async () => {
+  it('answers a repeat read without storage, and holds a failed read for less time', async () => {
     await readTrainingCaptions(V, MOD, server.fetchFn);
     const requests = server.served.length;
     expect(requests).toBeGreaterThan(0);
@@ -370,10 +370,16 @@ describe('the captions cache', () => {
 
     vi.setSystemTime((clock += 3 * 60_000));
     const zip = await datasetZip({ 'a.txt': 'a cat' });
-    expect(
-      (await readTrainingCaptions(V, MOD, rangeServer(zip, { ranges: false }).fetchFn)).status
-    ).toBe('unavailable');
-    expect((await readTrainingCaptions(V, MOD, rangeServer(zip).fetchFn)).status).toBe('ok');
+    const refusing = rangeServer(zip, { ranges: false });
+    expect((await readTrainingCaptions(V, MOD, refusing.fetchFn)).status).toBe('unavailable');
+    expect(refusing.state.wholeFile).toBe(1);
+    // A retry inside the window repeats none of the failed read's requests...
+    const honest = rangeServer(zip);
+    expect((await readTrainingCaptions(V, MOD, honest.fetchFn)).status).toBe('unavailable');
+    expect(honest.served).toEqual([]);
+    // ...and one after it reads again, well before an ok read would expire.
+    vi.setSystemTime((clock += 31_000));
+    expect((await readTrainingCaptions(V, MOD, honest.fetchFn)).status).toBe('ok');
   });
 
   it('serves nothing from a held read once the version is weights-locked', async () => {

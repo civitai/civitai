@@ -144,15 +144,18 @@ export async function readCaptionsAfterGate(
     .join('|')}`;
   const now = Date.now();
   const hit = zipCache.get(key);
-  if (hit && now - hit.at < ZIP_CACHE_TTL_MS) return hit.value;
+  if (hit && now < hit.until) return hit.value;
   const value = readFromStorage(versionId, fetchFn);
+  const held = { until: now + ZIP_CACHE_TTL_MS, value };
   zipCache.delete(key);
-  zipCache.set(key, { at: now, value });
+  zipCache.set(key, held);
   if (zipCache.size > ZIP_CACHE_MAX) zipCache.delete(zipCache.keys().next().value!);
-  // A failed read is not kept.
+  // A failed read is held for less time: long enough that a retry does not repeat the requests.
   value.then(
-    (v) => v.status !== 'ok' && zipCache.get(key)?.value === value && zipCache.delete(key),
-    () => zipCache.get(key)?.value === value && zipCache.delete(key)
+    (v) => {
+      if (v.status !== 'ok') held.until = Math.min(held.until, Date.now() + FAILED_READ_TTL_MS);
+    },
+    () => zipCache.get(key) === held && zipCache.delete(key)
   );
   return value;
 }
@@ -193,11 +196,13 @@ async function isStudioRun(versionId: number): Promise<boolean> {
 
 /**
  * The parsed captions per version, held briefly: a tag search asks again per query, and each read is a
- * resolve plus one range request per caption. Only those are held; every check before them runs on
+ * resolve plus up to `ZIP_READ_LIMITS.captionRequests` caption range requests. Only those are held;
+ * every check before them runs on
  * every call.
  */
-const zipCache = new Map<string, { at: number; value: Promise<TrainingCaptions> }>();
+const zipCache = new Map<string, { until: number; value: Promise<TrainingCaptions> }>();
 const ZIP_CACHE_TTL_MS = 2 * 60_000;
+const FAILED_READ_TTL_MS = 30_000;
 const ZIP_CACHE_MAX = 32;
 
 async function resolveDatasetUrl(versionId: number): Promise<string | null> {

@@ -1,4 +1,4 @@
-import { inflateRawSync, constants as zlibConstants } from 'node:zlib';
+import { createInflateRaw, constants as zlibConstants } from 'node:zlib';
 import { CAPTION_LIMITS, type TrainingCaption } from '$lib/training-captions';
 import { cleanText } from '$lib/training-tags';
 
@@ -43,6 +43,11 @@ export const ZIP_READ_LIMITS = {
   recordComment: 1024,
   /** Bytes fetched for captions in one read; reads past it are not made. */
   captionFetchBytes: 4 * 1024 * 1024,
+  /** Caption range requests in one read; captions past it are left out, as past the byte bound. */
+  captionRequests: 1000,
+  /** Caption entries that sit back to back share one request while the bytes between them stay this small. */
+  coalesceGap: 4096,
+  coalesceSpan: 64 * 1024,
   concurrency: 16,
 } as const;
 
@@ -258,28 +263,91 @@ export function decodeCaption(bytes: Buffer): string | null {
     .text;
 }
 
-async function readCaption(
-  fetchFn: Fetch,
-  url: string,
-  entry: Entry,
-  regionEnd: number,
-  budget: { left: number }
-): Promise<{ text: string | null; cut: boolean; skipped?: true }> {
-  if (budget.left <= 0) return { text: null, cut: false, skipped: true };
+type CaptionRead = { text: string | null; cut: boolean; skipped?: true };
+type CaptionPlan = { index: number; entry: Entry; region: number; dataWanted: number; end: number };
+type ReadBounds = { bytes: number; requests: number };
+
+/** What to fetch for one caption: its header and up to `dataWanted` data bytes, ending at byte `end` (inclusive). */
+function planCaption(index: number, entry: Entry, region: number): CaptionPlan | CaptionRead {
   if (entry.flags & 0x1) return { text: null, cut: false }; // encrypted
   if (entry.method !== 0 && entry.method !== 8) return { text: null, cut: false };
-  const cap = CAPTION_LIMITS.captionBytes;
   const dataWanted =
     entry.method === 0
-      ? Math.min(entry.compressedSize, cap)
+      ? Math.min(entry.compressedSize, CAPTION_LIMITS.captionBytes)
       : Math.min(entry.compressedSize, ZIP_READ_LIMITS.compressedCaptionBytes);
   // Never past the next entry's first byte: the local header's own extra field may differ in length
   // from the directory's, so the guess is bounded and topped up below.
-  const guessEnd = Math.min(entry.offset + 30 + entry.nameLen + 64 + dataWanted, regionEnd) - 1;
-  if (guessEnd < entry.offset + 29) throw new ZipRangeUnavailable('entry has no room for a header');
-  budget.left -= guessEnd - entry.offset + 1;
-  const head = await rangeGet(fetchFn, url, { start: entry.offset, end: guessEnd });
-  const h = head.bytes;
+  const end = Math.min(entry.offset + 30 + entry.nameLen + 64 + dataWanted, region) - 1;
+  if (end < entry.offset + 29) throw new ZipRangeUnavailable('entry has no room for a header');
+  return { index, entry, region, dataWanted, end };
+}
+
+/**
+ * Groups plans, in offset order, into shared requests: a plan joins the one before only when no other
+ * entry lies between them, so a shared range never covers another entry's bytes.
+ */
+function coalesce(plans: CaptionPlan[]): CaptionPlan[][] {
+  const groups: CaptionPlan[][] = [];
+  for (const p of [...plans].sort((a, b) => a.entry.offset - b.entry.offset)) {
+    const g = groups.at(-1);
+    const last = g?.at(-1);
+    if (
+      g &&
+      last &&
+      last.region === p.entry.offset &&
+      p.entry.offset - last.end - 1 <= ZIP_READ_LIMITS.coalesceGap &&
+      p.end - g[0].entry.offset + 1 <= ZIP_READ_LIMITS.coalesceSpan
+    )
+      g.push(p);
+    else groups.push([p]);
+  }
+  // The captions first in name order are read first, so a cut leaves the longest readable prefix.
+  return groups.sort(
+    (a, b) => Math.min(...a.map((p) => p.index)) - Math.min(...b.map((p) => p.index))
+  );
+}
+
+/** Claims one request of `bytes` against the read's bounds, or false once either is spent. */
+function claim(left: ReadBounds, bytes: number): boolean {
+  if (left.bytes <= 0 || left.requests <= 0) return false;
+  left.bytes -= bytes;
+  left.requests -= 1;
+  return true;
+}
+
+async function readGroup(
+  fetchFn: Fetch,
+  url: string,
+  group: CaptionPlan[],
+  left: ReadBounds
+): Promise<CaptionRead[]> {
+  const start = group[0].entry.offset;
+  const end = group.at(-1)!.end;
+  if (!claim(left, end - start + 1))
+    return group.map(() => ({ text: null, cut: false, skipped: true }));
+  const got = await rangeGet(fetchFn, url, { start, end });
+  const out: CaptionRead[] = [];
+  for (const p of group)
+    out.push(
+      await readCaption(
+        fetchFn,
+        url,
+        p,
+        got.bytes.subarray(p.entry.offset - start, p.end - start + 1),
+        left
+      )
+    );
+  return out;
+}
+
+async function readCaption(
+  fetchFn: Fetch,
+  url: string,
+  { entry, region, dataWanted }: CaptionPlan,
+  h: Buffer,
+  left: ReadBounds
+): Promise<CaptionRead> {
+  const cap = CAPTION_LIMITS.captionBytes;
   if (h.length < 30 || h.readUInt32LE(0) !== LOCAL_SIG)
     throw new ZipRangeUnavailable('bad local header');
   const localName = h.toString('utf8', 30, 30 + h.readUInt16LE(26));
@@ -287,11 +355,10 @@ async function readCaption(
     throw new ZipRangeUnavailable('local header does not match directory');
   const dataStart = 30 + h.readUInt16LE(26) + h.readUInt16LE(28);
   const dataEnd = dataStart + dataWanted;
-  if (entry.offset + dataEnd > regionEnd)
-    throw new ZipRangeUnavailable('entry overruns its region');
+  if (entry.offset + dataEnd > region) throw new ZipRangeUnavailable('entry overruns its region');
   let raw = h.subarray(dataStart, dataEnd);
   if (raw.length < dataWanted) {
-    budget.left -= dataWanted - raw.length;
+    if (!claim(left, dataWanted - raw.length)) return { text: null, cut: false, skipped: true };
     const more = await rangeGet(fetchFn, url, {
       start: entry.offset + dataStart + raw.length,
       end: entry.offset + dataEnd - 1,
@@ -299,23 +366,39 @@ async function readCaption(
     raw = Buffer.concat([raw, more.bytes]);
   }
 
-  let plain: Buffer;
-  if (entry.method === 0) plain = raw;
-  else {
-    try {
-      // Sync flush accepts a stream cut short at the compressed-byte bound; output is capped either way.
-      plain = inflateRawSync(raw, {
-        finishFlush: zlibConstants.Z_SYNC_FLUSH,
-        // Far above what real text inflates to from the compressed-byte bound; only a deliberate bomb
-        // reaches it, and that reads as not text. Kept small: inflate runs on the request thread.
-        maxOutputLength: 64 * 1024,
-      });
-    } catch {
-      return { text: null, cut: false };
-    }
-  }
+  // One byte past the cap, so a longer caption still reads as cut.
+  const plain = entry.method === 0 ? raw : await inflateAtMost(raw, cap + 1);
+  if (plain === null) return { text: null, cut: false };
   const cut = entry.size > cap || plain.length > cap;
   return { text: decodeCaption(plain.subarray(0, cap)), cut };
+}
+
+/**
+ * Inflates up to `limit` bytes and stops there, or null for a stream that is not deflate. A stream cut
+ * short at the compressed-byte bound is accepted. Stopping at the limit keeps a deflate bomb to one
+ * output chunk of work, and its start is still shown, cut, like any long caption.
+ */
+export function inflateAtMost(raw: Buffer, limit: number): Promise<Buffer | null> {
+  return new Promise((resolve) => {
+    const z = createInflateRaw({ finishFlush: zlibConstants.Z_SYNC_FLUSH });
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let settled = false;
+    const settle = (v: Buffer | null) => {
+      if (settled) return;
+      settled = true;
+      z.destroy();
+      resolve(v);
+    };
+    z.on('data', (c: Buffer) => {
+      chunks.push(c);
+      size += c.length;
+      if (size >= limit) settle(Buffer.concat(chunks).subarray(0, limit));
+    });
+    z.on('end', () => settle(Buffer.concat(chunks)));
+    z.on('error', () => settle(null));
+    z.end(raw);
+  });
 }
 
 /**
@@ -389,10 +472,22 @@ export async function readZipCaptions(
     const picked = all
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
       .slice(0, CAPTION_LIMITS.files);
-    const budget = { left: ZIP_READ_LIMITS.captionFetchBytes };
-    const read = await mapLimit(picked, ZIP_READ_LIMITS.concurrency, (e) =>
-      readCaption(fetchFn, url, e, regionEnd(e.offset), budget)
+    const read: CaptionRead[] = new Array(picked.length);
+    const plans: CaptionPlan[] = [];
+    picked.forEach((e, i) => {
+      const plan = planCaption(i, e, regionEnd(e.offset));
+      if ('entry' in plan) plans.push(plan);
+      else read[i] = plan;
+    });
+    const left = {
+      bytes: ZIP_READ_LIMITS.captionFetchBytes,
+      requests: ZIP_READ_LIMITS.captionRequests,
+    };
+    const groups = coalesce(plans);
+    const results = await mapLimit(groups, ZIP_READ_LIMITS.concurrency, (g) =>
+      readGroup(fetchFn, url, g, left)
     );
+    groups.forEach((g, gi) => g.forEach((p, pi) => (read[p.index] = results[gi][pi])));
 
     let total = 0;
     let truncated = all.length > picked.length;

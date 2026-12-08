@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CAPTION_LIMITS } from '$lib/training-captions';
-import { readZipCaptions, ZIP_READ_LIMITS } from '../zip-captions';
+import { deflateRawSync } from 'node:zlib';
+import { inflateAtMost, readZipCaptions, ZIP_READ_LIMITS } from '../zip-captions';
 import {
   datasetZip,
   fakeImage,
@@ -51,10 +52,20 @@ describe('readZipCaptions: text only', () => {
     ]);
   });
 
-  it('reads a caption that inflates past 64 KB as not text, without inflating it all', async () => {
-    const zip = await datasetZip({ 'a.txt': 'a'.repeat(100 * 1024) }, 'DEFLATE');
+  it('shows the start of a deflate bomb, cut, without inflating it all', async () => {
+    // About 1000:1: the compressed-byte bound alone would let this inflate to megabytes.
+    const zip = await datasetZip({ 'a.txt': 'a'.repeat(4 * 1024 * 1024) }, 'DEFLATE');
+    expect(zip.length).toBeLessThan(10_000);
     const out = await readZipCaptions(rangeServer(zip).fetchFn, URL);
-    expect(out.status === 'ok' && out.captions).toEqual([{ file: 'a.txt', text: null, cut: false }]);
+    expect(out.status === 'ok' && out.captions).toEqual([
+      { file: 'a.txt', text: 'a'.repeat(CAPTION_LIMITS.captionBytes), cut: true },
+    ]);
+  });
+
+  it('stops inflating at the limit, and reads a stream that is not deflate as null', async () => {
+    const bomb = deflateRawSync(Buffer.alloc(8 * 1024 * 1024, 'a'));
+    expect((await inflateAtMost(bomb, 2049))?.length).toBe(2049);
+    expect(await inflateAtMost(Buffer.from([0xff, 0xff, 0xff]), 2049)).toBeNull();
   });
 
   it('passes on no binary content behind a .txt name', async () => {
@@ -243,6 +254,45 @@ describe('readZipCaptions: a lying server or zip never gets an image byte fetche
     expect(fetched).toBeLessThanOrEqual(ZIP_READ_LIMITS.captionFetchBytes + slack);
   });
 
+  it(`makes at most ${ZIP_READ_LIMITS.captionRequests} caption requests, then says it was cut`, async () => {
+    // Every caption behind an image: no two can share a request.
+    const files: Record<string, string> = {};
+    for (let i = 0; i < 1100; i++) {
+      const n = String(i).padStart(4, '0');
+      files[`${n}.png`] = fakeImage(200);
+      files[`${n}.txt`] = `caption ${n}`;
+    }
+    const zip = await datasetZip(files);
+    const server = rangeServer(zip);
+    const out = await readZipCaptions(server.fetchFn, URL);
+    const cdOffset = zip.readUInt32LE(zip.length - 6);
+    const captionRequests = server.served.filter(([s]) => s < cdOffset).length;
+    expect(captionRequests).toBe(ZIP_READ_LIMITS.captionRequests);
+    expect(out.status === 'ok' && out.truncated).toBe(true);
+    expect(out.status === 'ok' && out.captions.length).toBe(ZIP_READ_LIMITS.captionRequests);
+    expect(out.status === 'ok' && out.captions.at(-1)).toEqual({
+      file: '0999.txt',
+      text: 'caption 0999',
+      cut: false,
+    });
+  });
+
+  it('reads captions that sit back to back in shared requests, and no image byte', async () => {
+    const files: Record<string, string> = { 'a.png': fakeImage() };
+    for (let i = 0; i < 1100; i++) files[`${String(i).padStart(4, '0')}.txt`] = `caption ${i}`;
+    files['z.png'] = fakeImage();
+    const zip = await datasetZip(files);
+    const markers = imageMarkerOffsets(zip);
+    const server = rangeServer(zip);
+    const out = await readZipCaptions(server.fetchFn, URL);
+    expect(out.status === 'ok' && out.truncated).toBe(false);
+    expect(out.status === 'ok' && out.captions.length).toBe(1100);
+    expect(out.status === 'ok' && out.captions[1099].text).toBe('caption 1099');
+    const cdOffset = zip.readUInt32LE(zip.length - 6);
+    expect(server.served.filter(([s]) => s < cdOffset).length).toBeLessThan(10);
+    expect(markers.filter((at) => server.served.some(([s, e]) => at <= e && at >= s))).toEqual([]);
+  });
+
   // Zero-filled junk passes the record field caps, so only the record signature check stops it.
   it.each([
     ['image bytes', () => Buffer.from(fakeImage(60_000))],
@@ -350,8 +400,12 @@ describe('a directory that disagrees with its end record', () => {
 
 describe('a storage failure mid-read', () => {
   it('stops issuing requests once the read has failed', async () => {
+    // An image between captions, so each caption is its own request.
     const files = Object.fromEntries(
-      Array.from({ length: 400 }, (_, i) => [`${String(i).padStart(3, '0')}.txt`, 'a cat'])
+      Array.from({ length: 400 }, (_, i) => [
+        [`${String(i).padStart(3, '0')}.png`, fakeImage(100)],
+        [`${String(i).padStart(3, '0')}.txt`, 'a cat'],
+      ]).flat()
     );
     const server = rangeServer(await datasetZip(files));
     let calls = 0;
