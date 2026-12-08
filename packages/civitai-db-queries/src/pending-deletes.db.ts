@@ -135,7 +135,7 @@ const timestampOr = (text: RawBuilder<unknown>) =>
 
 /**
  * A moderator has acted on the item since `since` (text); an unreadable `since` counts any earlier
- * activity. A ruling's tag disable is a follow-up the ruling wrote, not a moderator acting.
+ * activity. A tag disable (a ruling's follow-up, or a backfill's) is not a moderator acting.
  */
 export const moderatorActedSince = (
   entityType: 'image' | 'post' | 'user',

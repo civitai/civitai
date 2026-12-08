@@ -1672,7 +1672,7 @@ export async function handleUnblockImages({
             );
           }),
         ]);
-        // An accept that never cleared the flag (the image was already unflagged) is a ruling too.
+        // A plain accept that left the image unflagged is a ruling too.
         const fromMinorQueue = new Set(grouped[MINOR_REVIEW_QUEUE] ?? []);
         if (minorRulingModeratorId)
           await disableMinorTagsAfterRulingLogged({

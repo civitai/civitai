@@ -103,7 +103,8 @@ export const ownerSelfFlagUnruledSql = (imageAlias: string) =>
 /** The ModActivity row a ruling's tag disable writes per image; `details` holds `kind` and each
  *  tag's attributes before the write, so it can be undone. */
 export const MINOR_TAGS_DISABLED_ACTIVITY = 'minorTagsDisabled';
-/** `explicit`: the moderator chose to clear the flag. `implicit`: an R+ minor-queue accept cleared it.
+/** `explicit`: the moderator chose to clear the flag. `implicit`: a plain minor-queue accept left the
+ *  image unflagged (it cleared the flag itself at R+, or the image was already unflagged).
  *  `backfill`: disabled later, for a ruling made before rulings did this. */
 export type MinorTagsDisabledKind = 'explicit' | 'implicit' | 'backfill';
 /** The `MINOR_TAGS_DISABLED_ACTIVITY` rows for the tags `minorTagsToDisableSql` returned, one per
