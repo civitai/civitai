@@ -249,6 +249,9 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
 
   res.status(200).json({ ok: true, applied: true });
 
+  // Both lanes: Civitai's own release-notes check, against this report (see the function).
+  await checkReleaseNotesAfterReport(body.publishRequestId);
+
   // On-site only: the impersonation check reads an AppBlockPublishRequest, which a connect
   // listing request is not.
   if (agentReviewLaneFor(body.publishRequestId) === 'connect') return;
@@ -261,3 +264,38 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
   );
   await runImpersonationCheckForRequest(body.publishRequestId);
 });
+
+/**
+ * The agent review's release-notes section: compare the version's notes with what its diff
+ * changed and store the result against the report that just landed (`runReleaseNotesCheck`, gated
+ * on `app-release-notes`). After the response, like the impersonation check; never throws.
+ */
+async function checkReleaseNotesAfterReport(publishRequestId: string): Promise<void> {
+  try {
+    const [{ dbWrite }, notes] = await Promise.all([
+      import('~/server/db/client'),
+      import('~/server/services/blocks/app-release-notes.service'),
+    ]);
+    // primary: the report row was written just above.
+    const report = await dbWrite.appReviewAgentReport.findFirst({
+      where: { publishRequestId },
+      orderBy: { startedAt: 'desc' },
+      select: { id: true },
+    });
+    if (!report) return;
+    await notes.runReleaseNotesCheck({
+      db: dbWrite,
+      publishRequestId,
+      reportId: report.id,
+      loadDiff:
+        notes.releaseNotesKindFor(publishRequestId) === 'listing'
+          ? () => notes.loadListingReleaseNotesDiff(dbWrite, publishRequestId)
+          : async () =>
+              (
+                await import('~/server/services/blocks/publish-request.service')
+              ).loadBlockReleaseNotesDiff(publishRequestId),
+    });
+  } catch {
+    // Best-effort: the report has landed; the panel shows no release-notes section.
+  }
+}

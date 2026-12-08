@@ -126,6 +126,17 @@ export async function loadConnectReviewSubject(
       `listing publish request ${publishRequestId} is not an OAuth-connect listing; only those are reviewed`
     );
   }
+  // The version's release notes, for the agent to check against the listing. Advisory input: a
+  // read failure starts the review without them.
+  const { dbRead } = await import('~/server/db/client');
+  const { getReleaseNotesForReview } = await import('./app-release-notes.service');
+  const notes = await getReleaseNotesForReview(dbRead, publishRequestId).catch(() => null);
+  if (notes?.developerNotes || notes?.generatedNotes) {
+    return {
+      ...read.subject,
+      releaseNotes: { developer: notes.developerNotes, generated: notes.generatedNotes },
+    };
+  }
   return read.subject;
 }
 

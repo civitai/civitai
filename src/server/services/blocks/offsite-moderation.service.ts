@@ -1787,6 +1787,7 @@ export async function resetOnsiteListingToPending(opts: {
     where: { slug: listing.slug, status: 'approved' },
     orderBy: [{ submittedAt: 'desc' }],
     select: {
+      id: true,
       appBlockId: true,
       version: true,
       manifest: true,
@@ -1938,6 +1939,11 @@ export async function resetOnsiteListingToPending(opts: {
     key: `app-listing-reset-to-pending:${eventId}`,
     details: { slug: listing.slug, name: listing.name, listingId: input.appListingId, reason },
   });
+
+  // The clone is the same version, so it keeps the approved one's release notes.
+  await (
+    await import('./app-release-notes.service')
+  ).copyReleaseNotes(dbWrite, lastApproved.id, publishRequestId);
 
   // Catalog bust: onsite reset-to-pending — same membership change as the offsite path.
   await bustAppListingCatalogCache().catch(() => undefined);

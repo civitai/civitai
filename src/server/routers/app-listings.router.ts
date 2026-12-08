@@ -80,6 +80,11 @@ import {
 } from '~/server/schema/blocks/offsite-moderation.schema';
 import { messageAppOwnerSchema } from '~/server/schema/blocks/app-moderator-message.schema';
 import {
+  getPublicReleaseNotesSchema,
+  releaseNotesRequestSchema,
+  updateReleaseNotesSchema,
+} from '~/server/schema/blocks/app-release-notes.schema';
+import {
   postReviewMessageSchema,
   reviewThreadSubjectSchema,
 } from '~/server/schema/blocks/app-review-thread.schema';
@@ -1426,6 +1431,26 @@ export const appListingsRouter = router({
       });
     }),
 
+  /**
+   * PUBLIC: an app's "What's new" — its live version's release notes and earlier approved
+   * versions' — under the store detail's own gates. `null` while `app-release-notes` is off.
+   */
+  getReleaseNotes: publicProcedure
+    .use(enforceAppListingsReadFlag)
+    .use(rateLimit(usageLimits('apps.marketplace-reads')))
+    .input(getPublicReleaseNotesSchema)
+    .query(async ({ ctx, input }) => {
+      const [{ dbRead }, { getPublicReleaseNotes, releaseNotesEnabled }] = await Promise.all([
+        import('~/server/db/client'),
+        import('~/server/services/blocks/app-release-notes.service'),
+      ]);
+      // Flag first, so a store page view costs no listing read while the feature is off.
+      if (!(await releaseNotesEnabled())) return null;
+      const ref = await storeVisibleListingRef(ctx, input.slug);
+      if (!ref) return null;
+      return getPublicReleaseNotes(dbRead, ref.id, { flagOn: async () => true });
+    }),
+
   /** PUBLIC: a one-minute download link for the zip of an app's published source. */
   getPublishedSourceDownload: publicProcedure
     .use(enforceAppListingsReadFlag)
@@ -1524,6 +1549,44 @@ export const appListingsRouter = router({
         '~/server/services/blocks/offsite-listing.service'
       );
       return listPendingOffsiteRequests(input);
+    }),
+
+  /** MOD: a pending or decided version's release notes, both texts, for the review screens. */
+  getReleaseNotesForReview: moderatorProcedure
+    .input(releaseNotesRequestSchema)
+    .query(async ({ input }) => {
+      const [{ dbRead }, { getReleaseNotesForReview }] = await Promise.all([
+        import('~/server/db/client'),
+        import('~/server/services/blocks/app-release-notes.service'),
+      ]);
+      return getReleaseNotesForReview(dbRead, input.publishRequestId);
+    }),
+
+  /**
+   * MOD: correct either release-notes text before approving (pending versions only). Recorded
+   * on the row (who, when) and as a `moderator-edit` moderation event with the before and after.
+   */
+  updateReleaseNotes: moderatorProcedure
+    .input(updateReleaseNotesSchema)
+    .mutation(async ({ ctx, input }) => {
+      const [{ dbWrite }, { editReleaseNotes, ReleaseNotesEditError }] = await Promise.all([
+        import('~/server/db/client'),
+        import('~/server/services/blocks/app-release-notes.service'),
+      ]);
+      try {
+        return await editReleaseNotes(dbWrite, {
+          publishRequestId: input.publishRequestId,
+          developerNotes: input.developerNotes,
+          generatedNotes: input.generatedNotes,
+          actorUserId: ctx.user.id,
+        });
+      } catch (err) {
+        if (err instanceof ReleaseNotesEditError) {
+          if (err.code === 'NOT_FOUND') throw throwNotFoundError(err.message);
+          throw new TRPCError({ code: 'BAD_REQUEST', message: err.message });
+        }
+        throw err;
+      }
     }),
 
   /** MOD: approved off-site request history. */

@@ -676,6 +676,38 @@ describe('POST /api/blocks/submit-version — staff platform updates', () => {
     expect(mockSubmitVersion.mock.calls[1][0].allowUnmergedPlatformUpdate).toBeUndefined();
   });
 
+  // Release notes: an optional `changelog` reaches the service, which screens and stores it.
+  it("passes the developer's changelog through to the service; absent stays absent", async () => {
+    const res = makeRes();
+    await invoke(makeReq({ body: { bundleBase64, changelog: 'Adds a gallery view.' } }), res);
+    expect(res._status).toBe(200);
+    expect(mockSubmitVersion.mock.calls[0][0].changelog).toBe('Adds a gallery view.');
+    await invoke(makeReq({ body: { bundleBase64 } }), makeRes());
+    expect(res._status).toBe(200);
+    expect(mockSubmitVersion.mock.calls[1][0].changelog).toBeUndefined();
+  });
+
+  // A notes file saved as UTF-16 sends NULs, which a Postgres text column refuses (a 500).
+  it('strips NUL characters from the changelog before it reaches the service', async () => {
+    const res = makeRes();
+    await invoke(
+      makeReq({ body: { bundleBase64, changelog: 'F\u0000i\u0000x\u0000e\u0000s' } }),
+      res
+    );
+    expect(res._status).toBe(200);
+    expect(mockSubmitVersion.mock.calls[0][0].changelog).toBe('Fixes');
+  });
+
+  it('400s a changelog over 2000 characters with a message naming the field, and never submits', async () => {
+    const res = makeRes();
+    await invoke(makeReq({ body: { bundleBase64, changelog: 'y'.repeat(2001) } }), res);
+    expect(res._status).toBe(400);
+    expect(res._body).toEqual({
+      message: 'Invalid submit payload: changelog must be a string of at most 2000 characters',
+    });
+    expect(mockSubmitVersion).not.toHaveBeenCalled();
+  });
+
   it('400s a non-boolean allowUnmergedPlatformUpdate with a message naming the field', async () => {
     const res = makeRes();
     await invoke(makeReq({ body: { bundleBase64, allowUnmergedPlatformUpdate: 'yes' } }), res);

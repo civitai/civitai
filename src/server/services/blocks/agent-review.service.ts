@@ -198,6 +198,10 @@ export async function startAgentReview(
     prior = await getPriorAgentReport({ slug: subject.slug, version: subject.version });
   }
   const priorReportJsonB64 = prior ? Buffer.from(JSON.stringify(prior)).toString('base64') : '';
+  // The version's release notes, for the agent to check against the diff. A connect listing
+  // carries them in its review JSON instead.
+  const releaseNotesJsonB64 =
+    subject.lane === 'onsite' ? await releaseNotesForAgent(publishRequestId, dbRead) : undefined;
 
   // (d') TARGETED RE-RUN — carry forward the sections we are NOT re-running.
   //
@@ -270,6 +274,7 @@ export async function startAgentReview(
     reportId,
     bundlePresignedUrl,
     priorReportJsonB64,
+    releaseNotesJsonB64,
     sections: targeted ? requested : undefined,
     analysisModel: analysisModel
       ? {
@@ -279,6 +284,19 @@ export async function startAgentReview(
         }
       : undefined,
   });
+}
+
+/** The release notes as the on-site agent gets them, or `undefined` when there are none. */
+async function releaseNotesForAgent(
+  publishRequestId: string,
+  dbRead: DbRead
+): Promise<string | undefined> {
+  const { getReleaseNotesForReview } = await import('./app-release-notes.service');
+  // Advisory input: a read failure starts the review without them.
+  const notes = await getReleaseNotesForReview(dbRead, publishRequestId).catch(() => null);
+  if (!notes?.developerNotes && !notes?.generatedNotes) return undefined;
+  const payload = { developer: notes.developerNotes, generated: notes.generatedNotes };
+  return Buffer.from(JSON.stringify(payload)).toString('base64');
 }
 
 const RERUN_ALL_HINT =
@@ -513,6 +531,7 @@ async function provisionAndRecordStart(opts: {
   reportId: string;
   bundlePresignedUrl: string;
   priorReportJsonB64: string;
+  releaseNotesJsonB64: string | undefined;
   sections: readonly AgentReviewSection[] | undefined;
   analysisModel: AnalysisModelEnv | undefined;
 }): Promise<StartAgentReviewResult> {
@@ -558,6 +577,8 @@ async function provisionAndRecordStart(opts: {
       callbackUrl,
       callbackToken,
       priorReportJsonB64: opts.priorReportJsonB64,
+      // Only when the version has release notes: otherwise the Job body is unchanged.
+      releaseNotesJsonB64: opts.releaseNotesJsonB64,
       costCapUsd: env.AGENT_REVIEW_COST_CAP_USD,
       hooksToken,
       // Only on a targeted re-run, so a full dispatch's Job body is byte-identical to what
@@ -656,6 +677,15 @@ type ProvisionAgentReviewJobArgs = {
    * and its report says so.
    */
   analysisModel?: AnalysisModelEnv;
+  /**
+   * The version's release notes, `{ developer, generated }` as base64 JSON ⇒
+   * `RELEASE_NOTES_JSON_B64`; omitted when it has none, so that Job body is unchanged.
+   *
+   * 🔴 LIKE `AGENT_REVIEW_SECTIONS`, THE POD SIDE SHIPS SEPARATELY: until the agent template passes
+   * it on, the runner never sees the notes. Civitai's own release-notes check
+   * (`runReleaseNotesCheck`, after the report lands) compares them with the diff either way.
+   */
+  releaseNotesJsonB64?: string;
 };
 
 /** The chosen-model env values, already in the agent's format (`openrouter/<id>`, USD per M). */
@@ -734,6 +764,9 @@ export async function provisionAgentReviewJob(
                 { name: 'CALLBACK_URL', value: args.callbackUrl },
                 { name: 'CALLBACK_TOKEN', value: args.callbackToken },
                 { name: 'PRIOR_REPORT_JSON_B64', value: args.priorReportJsonB64 },
+                ...(args.releaseNotesJsonB64
+                  ? [{ name: 'RELEASE_NOTES_JSON_B64', value: args.releaseNotesJsonB64 }]
+                  : []),
                 { name: 'COST_CAP_USD', value: args.costCapUsd },
                 // Derived per-review gateway secret for the in-modal chat proxy
                 // (P3). The infra review-agent.yaml.tmpl consumes ${HOOKS_TOKEN}.
@@ -818,9 +851,10 @@ set -euo pipefail
 # envsubst only substitutes EXPORTED env vars; container env vars are already
 # exported into the process env, so AGENT_NAME / PUBLISH_REQUEST_ID / APP_SLUG /
 # BUNDLE_PRESIGNED_URL / CALLBACK_URL / CALLBACK_TOKEN / PRIOR_REPORT_JSON_B64 /
-# COST_CAP_USD / HOOKS_TOKEN all substitute. AGENT_REVIEW_KIND, AGENT_REVIEW_SECTIONS and
-# the chosen-model trio (ANALYSIS_MODEL, PRICE_IN_PER_M, PRICE_OUT_PER_M) are set only on the
-# connect lane / a targeted re-run / a chosen-model run, so the sed fallback reads them with
+# COST_CAP_USD / HOOKS_TOKEN all substitute. AGENT_REVIEW_KIND, AGENT_REVIEW_SECTIONS,
+# RELEASE_NOTES_JSON_B64 and the chosen-model trio (ANALYSIS_MODEL, PRICE_IN_PER_M,
+# PRICE_OUT_PER_M) are set only on the connect lane / a targeted re-run / a version with release
+# notes / a chosen-model run, so the sed fallback reads them with
 # \${VAR:-}: under set -u a bare \${VAR} would abort the apply on every other run.
 if command -v envsubst >/dev/null 2>&1; then
   envsubst < /templates/review-agent.yaml.tmpl > /tmp/rendered.yaml
@@ -836,6 +870,7 @@ else
       -e "s|\\\${HOOKS_TOKEN}|\${HOOKS_TOKEN}|g" \\
       -e "s|\\\${AGENT_REVIEW_KIND}|\${AGENT_REVIEW_KIND:-}|g" \\
       -e "s|\\\${AGENT_REVIEW_SECTIONS}|\${AGENT_REVIEW_SECTIONS:-}|g" \\
+      -e "s|\\\${RELEASE_NOTES_JSON_B64}|\${RELEASE_NOTES_JSON_B64:-}|g" \\
       -e "s|\\\${ANALYSIS_MODEL}|\${ANALYSIS_MODEL:-}|g" \\
       -e "s|\\\${PRICE_IN_PER_M}|\${PRICE_IN_PER_M:-}|g" \\
       -e "s|\\\${PRICE_OUT_PER_M}|\${PRICE_OUT_PER_M:-}|g" \\

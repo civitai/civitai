@@ -1905,6 +1905,28 @@ export async function submitListingRevision(opts: {
   // writers that correctly do not bust).
   await bustAppListingCatalogCache().catch(() => undefined);
 
+  // RELEASE NOTES: a revision's changelog is its public "What's new" once approved, and notes are
+  // generated from the listing fields it changes (flag-gated, in the background, never throws).
+  {
+    const releaseNotes = await import('./app-release-notes.service');
+    const developerNotes = releaseNotes.normaliseReleaseNotes(changelog);
+    if (developerNotes) {
+      await releaseNotes.saveDeveloperNotes(dbWrite, {
+        publishRequestId,
+        requestKind: 'listing',
+        slug: parentSlug,
+        developerNotes,
+      });
+    }
+    void releaseNotes.startReleaseNotesGeneration({
+      db: dbWrite,
+      publishRequestId,
+      requestKind: 'listing',
+      slug: parentSlug,
+      loadDiff: () => releaseNotes.loadListingReleaseNotesDiff(dbWrite, publishRequestId),
+    });
+  }
+
   // IMPERSONATION CHECK for an approved app whose edit changes its name, icon or cover. Gated
   // on the review-automation flags and the daily budget. Awaited: it writes a `pending` row
   // before returning (so a lost background run still badges the edit), and starts the model

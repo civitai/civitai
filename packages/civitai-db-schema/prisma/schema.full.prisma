@@ -4040,6 +4040,30 @@ model AppListingMetric {
   @@map("app_listing_metrics")
 }
 
+/// "What's new" for one App version: the developer's typed notes and the notes generated from
+/// the version's diff, keyed by the publish request they describe — an `AppBlockPublishRequest`
+/// (`pubreq_…`, request_kind 'block') or an `AppListingPublishRequest` (`alpr_…`, 'listing').
+/// No foreign key (two parent tables); a row for a request that never got created is inert.
+/// The public store shows only approved requests' rows (`app-release-notes.service.ts`).
+/// MANUAL-APPLY migration `20280110120000_app_release_notes`; every read degrades to "no notes"
+/// while the table is absent, and a submit carrying typed notes is refused until it exists.
+model AppReleaseNote {
+  publishRequestId String    @id @map("publish_request_id")
+  requestKind      String    @map("request_kind") // 'block' | 'listing'
+  slug             String
+  developerNotes   String?   @map("developer_notes")
+  generatedNotes   String?   @map("generated_notes")
+  generatedAt      DateTime? @map("generated_at") @db.Timestamptz(6)
+  // The last moderator to edit either text; the edit itself is in app_listing_moderation_events.
+  editedByUserId   Int?      @map("edited_by_user_id")
+  editedAt         DateTime? @map("edited_at") @db.Timestamptz(6)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([slug], map: "app_release_notes_slug_idx")
+  @@map("app_release_notes")
+}
+
 /// Sibling to AppBlockPublishRequest, for the OFF-SITE submission + unified
 /// moderation queue (P3). Off-site has no bundle/build/manifest/deploy, so this
 /// is deliberately lighter (no bundle/forgejo/deploy columns) and keeps the
