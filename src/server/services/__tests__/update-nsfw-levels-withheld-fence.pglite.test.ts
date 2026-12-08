@@ -173,6 +173,12 @@ describe('update_nsfw_levels_new on a withheld image', () => {
     }
   );
 
+  it('does not send a minor-flagged withheld image kept at Blocked to review when the tags rate it PG', async () => {
+    expect(
+      await recompute({ stored: 32, tagId: PG_TAG, hasMinor: true }, withheldStates[0].mark)
+    ).toEqual({ withheld: true, nsfwLevel: 32, needsReview: null });
+  });
+
   it('does not send a minor-flagged image nothing withholds to review when the tags rate it PG', async () => {
     expect(await recompute({ stored: X, tagId: PG_TAG, hasMinor: true }, '')).toEqual({
       withheld: false,

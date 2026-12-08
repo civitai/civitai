@@ -52,12 +52,13 @@ BEGIN
   UPDATE "Image" i SET ("nsfwLevel", "needsReview") = (
     SELECT lv."nsfwLevel", CASE
       WHEN i."needsReview" IN ('csam', 'appeal') THEN i."needsReview"
-      -- lv is f, or a kept level above it, so this is "either level is between PG and Blocked".
-      WHEN (i."scanJobs"->'hasMinor')::boolean AND lv."nsfwLevel" > 1 AND f."nsfwLevel" < 32
+      -- The tags' level, or the level a refused lowering keeps.
+      WHEN (i."scanJobs"->'hasMinor')::boolean
+        AND ((f."nsfwLevel" > 1 AND f."nsfwLevel" < 32) OR (lv."nsfwLevel" > 1 AND lv."nsfwLevel" < 32))
         THEN 'minor'
         ELSE i."needsReview"
       END
-    -- Read on the row being written, so a hold that lands while the statement waits on the row counts.
+    -- Read on the row being written: a hold set on the row itself while this waits on it counts.
     FROM (SELECT CASE WHEN (f."nsfwLevel" <= i."nsfwLevel" AND COALESCE((
     (
     COALESCE((i."needsReview" = 'csam' OR EXISTS (
