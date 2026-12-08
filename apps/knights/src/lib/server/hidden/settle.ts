@@ -153,8 +153,7 @@ export async function gradeHiddenVotes(
       .execute();
     // Acolytes answer mod-confirmed checks too, by exact match, so the shared counters would let them retire a check two
     // moderators agreed on. These retire on Knights' own answers in the ledger instead, counted from when the row entered the
-    // pool (`harvestedAt`), so votes on its earlier life do not count. Two rules, either one retires: too many hard failures
-    // (players split on the image), or most answers missing it, one level off included (the image is borderline).
+    // pool (`harvestedAt`), so votes on its earlier life do not count (`unreliableCheck`).
     const tallies = await trx
       .selectFrom('KnightsReferenceImage as r')
       .innerJoinLateral(
@@ -184,7 +183,7 @@ export async function gradeHiddenVotes(
       const reason = t.status === REFERENCE_STATUS.active ? unreliableCheck(t, settings) : null;
       return reason ? [{ id: t.id, reason }] : [];
     });
-    // Retired since `known` was read, by another grading's tally: skip its consequences and pardon it again once committed.
+    // No longer active (retired since `known` was read, by any path) yet unreliable on its tally: it costs nothing here either.
     for (const t of tallies)
       if (t.status !== REFERENCE_STATUS.active && unreliableCheck(t, settings))
         retiredChecks.add(t.id);

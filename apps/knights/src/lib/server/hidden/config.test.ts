@@ -56,8 +56,8 @@ describe('DEFAULT_HIDDEN_CHECKS', () => {
     expect(DEFAULT_HIDDEN_CHECKS).toMatchObject({
       rate: KNIGHTS_GAME_SETTINGS.hiddenCheckRate.default,
       probationShare: KNIGHTS_GAME_SETTINGS.hiddenCheckProbationShare.default,
-      skillCheckRetireFailureRate: 0.15,
-      skillCheckRetireMissRate: 0.5,
+      skillCheckRetireFailureRate: KNIGHTS_GAME_SETTINGS.skillCheckRetireFailureRate.default,
+      skillCheckRetireMissRate: KNIGHTS_GAME_SETTINGS.skillCheckRetireMissRate.default,
     });
   });
 });
