@@ -20,7 +20,7 @@ import {
   useTreeFarmGoal,
   useTreeFarmLine,
 } from './tree-farm.data';
-import { useTreeFarmLive } from './tree-farm-live';
+import { useTreeFarmLive, useTreeFarmLiveSurface } from './tree-farm-live';
 import type { TreeFarmGoal } from './tree-farm.types';
 import { TREE_FARM_ART, TREE_FARM_EVENT } from './tree-farm.types';
 import { firstOpenTree, goalProgress } from './tree-farm.utils';
@@ -45,9 +45,11 @@ export function TreeFarmHomeHeader() {
 
 function TreeFarmHomeBar({ onExpand }: { onExpand: () => void }) {
   const { data: goal } = useTreeFarmGoal();
+  const ref = useTreeFarmLiveSurface();
   const { next } = goalProgress(goal.treesShipped, goal.milestones);
   return (
     <div
+      ref={ref}
       className={clsx(
         styles.surface,
         'mx-auto flex max-w-[1400px] items-center gap-3 rounded-2xl p-2 pr-3'
@@ -88,10 +90,12 @@ function TreeFarmHomeBanner({ onCollapse }: { onCollapse: () => void }) {
   useTreeFarmLive({ topic: line.liveTopic });
   const { data: goal } = useTreeFarmGoal();
   const { canPlay } = useTreeFarmAccess();
+  const ref = useTreeFarmLiveSurface();
   const tree = firstOpenTree(line.trees);
 
   return (
     <div
+      ref={ref}
       className={clsx(
         styles.surface,
         'mx-auto grid max-w-[1400px] rounded-[18px] @md:h-[212px] @md:grid-cols-[minmax(0,1fr)_340px]'

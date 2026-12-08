@@ -8,6 +8,7 @@ import { TreeFarmHomeHeader } from '~/components/Events/TreeFarm/TreeFarmHomeHea
 import type { TreeFarmGoal, TreeFarmLine } from '~/components/Events/TreeFarm/tree-farm.types';
 import { TREE_FARM_EVENT } from '~/components/Events/TreeFarm/tree-farm.types';
 import { eventHomeBlockDismissId } from '~/components/HomeBlocks/scored-event-home-block.utils';
+import { IntersectionObserverProvider } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
 import { SignalProvider } from '~/components/Signals/SignalsProvider';
 import { TREE_ORNAMENT_SCALE } from '~/shared/constants/treefarm2026.constants';
@@ -45,9 +46,11 @@ function Home() {
   return (
     <ScriptedTrpcNetwork answer={answer}>
       <SignalProvider>
-        <MasonryProvider>
-          <TreeFarmHomeHeader />
-        </MasonryProvider>
+        <IntersectionObserverProvider>
+          <MasonryProvider>
+            <TreeFarmHomeHeader />
+          </MasonryProvider>
+        </IntersectionObserverProvider>
         <button onClick={() => dismiss(eventHomeBlockDismissId(TREE_FARM_EVENT))}>old hide</button>
       </SignalProvider>
     </ScriptedTrpcNetwork>
