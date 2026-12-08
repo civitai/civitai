@@ -419,8 +419,8 @@ async function readRungCosmetics(db: typeof dbRead | typeof dbWrite) {
 const RUNG_CACHE_KEY = `${EVENT}:rungs:view` as const;
 const RUNG_CACHE_OPTIONS = { ttl: 30 };
 /**
- * For page reads, up to 30 s stale. The refill reads the primary: a replica read finishing after
- * refreshRungCache would put a just-opened rung back to closed for 30 s.
+ * For page reads, up to the TTL stale. The refill reads the primary: a replica read finishing after
+ * refreshRungCache would put a just-opened rung back to closed for a TTL.
  */
 const getRungCosmetics = () =>
   fetchThroughCache(RUNG_CACHE_KEY, () => readRungCosmetics(dbWrite), RUNG_CACHE_OPTIONS);

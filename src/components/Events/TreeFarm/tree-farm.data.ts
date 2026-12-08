@@ -89,7 +89,7 @@ export function useTreeFarmGoal() {
   useRefetchOnScreen(useCallback(() => query.refetch({ cancelRefetch: false }), [query]));
   const { data: line } = useTreeFarmLine();
   const goal = query.data ?? EMPTY_GOAL;
-  // The goal's count is rebuilt by a job every 2 minutes; the line's is pushed on every ship.
+  // The goal's count is rebuilt by the boards job; the line's is pushed on every ship.
   const treesShipped = Math.max(goal.treesShipped, line.treesShipped);
   return {
     data: treesShipped === goal.treesShipped ? goal : { ...goal, treesShipped },
