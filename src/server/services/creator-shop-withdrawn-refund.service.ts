@@ -362,14 +362,15 @@ export const takedownTerms = (
 });
 
 /**
- * A pack takedown leaves top-ups of its members that the buyer no longer holds any other way. They
- * are frozen under the pack (`freezeStickerTopUps`) and settled here, the run and its retries alike.
+ * Settles the member top-ups a pack takedown froze under the pack, for the takedown and for the
+ * withdrawn-refund job.
  */
 export async function settlePackTopUps(
   pack: { id: number },
   description: string
 ): Promise<Awaited<ReturnType<typeof settleStickerTopUps>>> {
-  // primary: read under the refund lock right after the takedown; a missed member leaves its stamps unpaid
+  // primary: read under the refund lock right after the takedown; a lagging replica could miss a
+  // member and leave its stamps unsettled
   const members = await dbWrite.cosmeticShopItemCosmetic.findMany({
     where: { shopItemId: pack.id },
     select: { cosmeticId: true, cosmetic: { select: { createdById: true } } },
@@ -392,8 +393,8 @@ async function runWithdrawnRefund(shopItemId: number, limit?: number) {
   const item = await loadItem(shopItemId);
   const meta = (item?.meta ?? {}) as CosmeticShopItemMeta;
   const marker = meta.withdrawnRefund;
-  // A pack's members are listed, and withheld, on their own, so withdrawing the pack withholds
-  // nothing its buyers hold. A pack takedown may have left member top-ups frozen under it.
+  // A pack's members are withheld on their own, so withdrawing a pack refunds no purchases. A pack
+  // takedown may have left member top-ups frozen under it.
   if (item && item.cosmeticId == null) {
     const topUps = await settlePackTopUps(item, DESCRIPTIONS.reject);
     for (const failure of topUps.failures)
@@ -619,7 +620,8 @@ export async function sweepWithdrawnShopRefunds({ limit = 50 }: { limit?: number
           coalesce(i2.meta ? 'takedown', false)
           OR (
             i2.meta ? 'withdrawnRefund'
-            -- Still sold elsewhere (stickerListingWhere), so not withdrawn: the run would freeze nothing.
+            -- Still sold elsewhere (stickerListingWhere): the run freezes only orphans, and those it
+            -- stamps, so it is reached here only while a purchase is still due.
             AND NOT EXISTS (
               SELECT 1 FROM "CosmeticShopItem" live
               LEFT JOIN "CosmeticShopItemCosmetic" m ON m."shopItemId" = live.id
@@ -675,7 +677,10 @@ type TopUpRefundResult = {
   legs?: TopUpLeg[];
   refunded?: number;
   clawedBack?: number;
-  /** Left frozen and owed; the withdrawn-refund job retries it. */
+  /**
+   * Not refunded. Usually left frozen and owed for the withdrawn-refund job; if the freeze failed,
+   * or a creator-first clawback failed before any leg landed, the holding keeps its uses.
+   */
   error?: string;
 };
 type RefundablePurchase = OwedPurchase & { shopItemId: number; refunded: boolean };
@@ -698,6 +703,19 @@ const loadPurchases = (ids: string[]) =>
       meta: true,
     },
   });
+
+/** Why a refunded purchase's top-up is not this call's to refund; null when it is. */
+function topUpRefusal(
+  purchase: RefundablePurchase,
+  item: RefundableItem | null,
+  clawback: boolean
+): string | null {
+  // The purchase's own terms are spent; the top-up is refunded on this call's.
+  return (
+    refusal({ ...purchase, meta: null }, item, clawback) ??
+    (item?.cosmeticId == null ? 'shop item not found' : null)
+  );
+}
 
 function refusal(purchase: RefundablePurchase, item: RefundableItem | null, clawback: boolean) {
   if (!item) return 'shop item not found';
@@ -837,7 +855,17 @@ async function planItem(
     const id = purchase.buzzTransactionId;
     const base = { buzzTransactionId: id, userId: purchase.userId, shopItemId };
     if (purchase.refunded) {
-      results.set(id, { ...base, status: 'skipped-already-refunded' });
+      // Refunded earlier without its top-up: this call can still refund that.
+      const refused = includeTopUps ? topUpRefusal(purchase, item, clawback) : undefined;
+      results.set(id, {
+        ...base,
+        status: 'skipped-already-refunded',
+        ...(!includeTopUps
+          ? {}
+          : refused !== null
+          ? { topUp: { uses: 0, error: refused } }
+          : { topUp: await planTopUp(purchase.userId, item!.cosmeticId!, clawback, shopItemId) }),
+      });
       continue;
     }
     const refused = refusal(purchase, item, clawback);
@@ -851,7 +879,7 @@ async function planItem(
             status: 'planned',
             legs: plan.legs,
             ...(includeTopUps && item?.cosmeticId != null
-              ? { topUp: await planTopUp(purchase.userId, item.cosmeticId, clawback) }
+              ? { topUp: await planTopUp(purchase.userId, item.cosmeticId, clawback, shopItemId) }
               : {}),
           }
     );
@@ -862,10 +890,14 @@ async function planItem(
 async function planTopUp(
   userId: number,
   cosmeticId: number,
-  clawback: boolean
+  clawback: boolean,
+  shopItemId: number
 ): Promise<TopUpRefundResult> {
-  const [holding] = await dbWrite.$queryRaw<{ remaining: number | null }[]>`
-    SELECT coalesce((data->'topUpRefund'->>'unspent')::int, "remaining") AS remaining
+  const [holding] = await dbWrite.$queryRaw<
+    { remaining: number | null; frozenBy: number | null }[]
+  >`
+    SELECT coalesce((data->'topUpRefund'->>'unspent')::int, "remaining") AS remaining,
+      (data->'topUpRefund'->>'shopItemId')::int AS "frozenBy"
     FROM "UserCosmetic"
     WHERE "userId" = ${userId}
       AND "cosmeticId" = ${cosmeticId}
@@ -873,6 +905,9 @@ async function planTopUp(
   `;
   const uses = holding?.remaining ?? 0;
   if (uses <= 0) return { uses: 0, legs: [] };
+  // A real run settles only this listing's stamps; another's is settled by that listing's run.
+  if (holding.frozenBy != null && holding.frozenBy !== shopItemId)
+    return { uses: 0, error: `frozen by listing ${holding.frozenBy}; its refund settles it` };
   const read = await readTopUpCharges(userId, cosmeticId, uses);
   const planned =
     'error' in read
@@ -957,11 +992,28 @@ async function refundItemPurchases(
   let title: string | undefined;
   let refundedValue = 0;
   let clawedBack = 0;
+  // Refunded earlier without its top-up: this call can still refund that.
+  const skip = async (purchase: RefundablePurchase, base: PurchaseRefundResult) => {
+    if (!includeTopUps)
+      return results.set(base.buzzTransactionId, { ...base, status: 'skipped-already-refunded' });
+    const item = await loadItem(shopItemId);
+    const refused = topUpRefusal(purchase, item, clawback);
+    const topUp =
+      refused !== null
+        ? { result: { uses: 0, error: refused }, payoutFailures: [] }
+        : await settleBuyerTopUp(purchase.userId, item!, item!.cosmeticId!, shopItemId, terms);
+    results.set(base.buzzTransactionId, {
+      ...base,
+      status: 'skipped-already-refunded',
+      payoutFailures: topUp.payoutFailures,
+      topUp: topUp.result,
+    });
+  };
   for (const purchase of purchases) {
     const id = purchase.buzzTransactionId;
     const base = { buzzTransactionId: id, userId: purchase.userId, shopItemId };
     if (purchase.refunded) {
-      results.set(id, { ...base, status: 'skipped-already-refunded' });
+      await skip(purchase, base);
       continue;
     }
     try {
@@ -1012,7 +1064,7 @@ async function refundItemPurchases(
           PURCHASE_REFUND_LOG
         );
       if (!outcome.marked) {
-        results.set(id, { ...base, status: 'skipped-already-refunded' });
+        await skip(purchase, base);
         continue;
       }
       // After the purchase, on its terms: stamped before money moves, so the job finishes a

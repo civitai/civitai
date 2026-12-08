@@ -234,9 +234,9 @@ describe('takedownCosmeticShopItem', () => {
     }));
     mocks.purchaseFindMany.mockResolvedValue(purchases);
     mocks.userCosmeticFindMany.mockResolvedValue([
-      { userId: 101 },
-      { userId: 102 },
-      { userId: 11 }, // the creator's own grant
+      { userId: 101, claimKey: 'claimed' },
+      { userId: 102, claimKey: 'claimed' },
+      { userId: 11, claimKey: 'approved' }, // the creator's own grant
     ]);
     mocks.userFindUnique.mockResolvedValue({ settings: {} });
     mocks.resaleFindMany.mockResolvedValue([]);
@@ -386,6 +386,7 @@ describe('takedownCosmeticShopItem', () => {
     expect(mocks.revokeCosmeticsFromUsers).toHaveBeenCalledWith({
       userIds: [101, 102, 11],
       cosmeticIds: [7],
+      claimKeys: ['claimed', 'claimed', 'approved'],
     });
 
     expect(result).toMatchObject({
@@ -1417,7 +1418,6 @@ describe('takedownCosmeticShopItem and sticker top-ups', () => {
   const CREATOR = 11;
   const MOD = 999;
   let db: PGlite;
-  // The Buzz ledger: rows under a prefix, transactions by external id, and refunded transaction ids.
   let rows: Map<string, (LedgerRow & { accountType?: string })[]>;
   let byExternalId: Map<string, { date?: string; amount: number; details?: unknown }>;
   let refunded: Set<string>;
@@ -1560,7 +1560,6 @@ describe('takedownCosmeticShopItem and sticker top-ups', () => {
       }
     );
 
-    // Holdings live in Postgres: the owner read and the revoke both go there.
     mocks.userCosmeticFindMany.mockImplementation(
       async ({ where }: { where: { cosmeticId: { in: number[] }; claimKey?: { in: string[] } } }) =>
         (
@@ -1644,7 +1643,12 @@ describe('takedownCosmeticShopItem and sticker top-ups', () => {
     expect(sent()).toEqual(refundOf(101));
     expect(await holding(101)).toBeUndefined();
     expect(await holding(CREATOR)).toBeUndefined();
-    expect(result).toMatchObject({ topUpRefundedValue: 60, failures: [] });
+    expect(result).toMatchObject({
+      topUpRefundedValue: 60,
+      owedBack: 42,
+      clawedBackPct: 70,
+      failures: [],
+    });
   });
 
   it('never revokes a top-up bought while the takedown ran, and the refund job pays it', async () => {
@@ -1667,6 +1671,26 @@ describe('takedownCosmeticShopItem and sticker top-ups', () => {
     expect(mocks.createBuzzTransaction.mock.calls[0][0].externalTransactionId).toBe(
       `sticker-topup-refund:${P}-yellow`
     );
+    expect(await holding(103)).toBeUndefined();
+  });
+
+  it('revokes only the keys it read, so a top-up granted after the read survives for the job', async () => {
+    topUp(103, 1);
+    await hold(103, 'sticker-1', 0);
+    mocks.userCosmeticFindMany.mockImplementationOnce(async (args: unknown) => {
+      const owners = await mocks.userCosmeticFindMany.getMockImplementation()!(args);
+      await hold(103, TOPUP, 3);
+      return owners;
+    });
+
+    await takedownCosmeticShopItem({ id: 42, reason: 'IP', moderatorId: MOD });
+
+    expect(await holding(103)).toMatchObject({ remaining: 3 });
+
+    mocks.shopItemFindUnique.mockResolvedValue(takenDownItem());
+    await refundWithdrawnShopItem(42);
+
+    expect(sent()).toEqual(refundOf(103));
     expect(await holding(103)).toBeUndefined();
   });
 

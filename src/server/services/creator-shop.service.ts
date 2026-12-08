@@ -2758,9 +2758,8 @@ export const takedownCosmeticShopItem = async ({
       purchases: purchases.length,
     });
     await refundTakedownPurchases();
-    // Top-ups have no purchase row. Every buyer's is frozen, whether or not a pack still lists the
-    // sticker (a taken-down sticker is never sold again), and settled here; one left owed stays for
-    // the withdrawn-refund job, never revoked unpaid.
+    // Frozen for every buyer even if a pack still lists the sticker: a taken-down sticker is never
+    // sold again.
     if (item.cosmeticId != null)
       topUps = await settleStickerTopUps({
         shopItemId: id,
@@ -3165,8 +3164,9 @@ export const takedownCosmeticShopItem = async ({
           select: { userId: true, claimKey: true },
         })
       : [];
-  // A buyer's top-up holding is paid for: it is refunded above, or left owed for the job, and never
-  // revoked here. Only the creator's own top-ups, which no one paid for, go with the rest.
+  // A buyer's top-up holding is paid for: settled or left owed for the job, never revoked here. The
+  // revoke names the keys it read, so a top-up granted after the read is not swept up unscoped. The
+  // creator's own top-up is not paid for, so it goes below.
   const granted = owners.filter((o) => o.claimKey !== STICKER_TOPUP_CLAIM_KEY);
   const ownerIds = [...new Set(granted.map((o) => o.userId))];
   let { revoked } =
@@ -3174,11 +3174,7 @@ export const takedownCosmeticShopItem = async ({
       ? await revokeCosmeticsFromUsers({
           userIds: ownerIds,
           cosmeticIds: memberIds,
-          claimKeys:
-            packClaimKeys ??
-            (granted.length < owners.length
-              ? [...new Set(granted.map((o) => o.claimKey))]
-              : undefined),
+          claimKeys: packClaimKeys ?? granted.map((o) => o.claimKey),
         })
       : { revoked: 0 };
   if (!isPack && creatorId != null && owners.some((o) => o.claimKey === STICKER_TOPUP_CLAIM_KEY))
@@ -3190,8 +3186,8 @@ export const takedownCosmeticShopItem = async ({
       })
     ).revoked;
 
-  // A pack's buyers just lost the members it granted. A top-up of a member they now hold no other way
-  // tops up nothing, so it is refunded as the sticker's own takedown would refund it.
+  // A top-up of a member the buyer now holds no other way tops up nothing: refund it as the
+  // sticker's own takedown would.
   if (isPack && ownerIds.length) {
     const terms = takedownTerms({ reason, moderatorId, at: now.toISOString() });
     const members = await dbRead.cosmeticShopItemCosmetic.findMany({
@@ -3207,7 +3203,7 @@ export const takedownCosmeticShopItem = async ({
           terms,
           scope: { userIds: ownerIds, orphansOnly: true },
         });
-      // Frozen first, so a lock not had leaves them stamped for the job rather than unrefunded.
+      // Frozen before locking: if the lock is not had, the job still finds them stamped.
       const settled = await withShopItemRefundLock(
         id,
         () => settlePackTopUps({ id }, `Cosmetic removed - ${item.title}`),
@@ -3391,7 +3387,6 @@ export const takedownCosmeticShopItem = async ({
     boxesPulled: boxesPulled.pulled,
     boxOpeningsRefunded: boxRefundedUserIds.length,
     boxRefundedValue,
-    /** Unspent sticker top-up uses paid back; not counted in `refundedValue`. */
     topUpRefundedValue: topUpValue,
     failures,
     leftToWithdrawnRefund,
@@ -3416,7 +3411,10 @@ export const takedownCosmeticShopItem = async ({
     // what was due, so a failed transfer is visible as the gap between them.
     owedBack,
     clawedBack,
-    clawedBackPct: refundedValue > 0 ? Math.round((owedBack / refundedValue) * 100) : 0,
+    clawedBackPct:
+      refundedValue + topUpValue > 0
+        ? Math.round((owedBack / (refundedValue + topUpValue)) * 100)
+        : 0,
     revokedFrom: revoked,
     placementsRemoved,
     boxesPulled: boxesPulled.pulled.length,

@@ -312,7 +312,8 @@ export type TopUpOutcome = {
 export type TopUpFailure = { userId: number; error: string; refunded?: number };
 
 export async function topUpsStillSold(cosmeticId: number) {
-  // primary: decides whether to freeze holdings; a listing restored inside the replica lag must count.
+  // primary: decides the freeze scope (orphans only while still sold); a listing restored inside the
+  // replica lag must count.
   const listing = await dbWrite.cosmeticShopItem.findFirst({
     where: stickerListingWhere(cosmeticId),
     select: { id: true },

@@ -272,16 +272,19 @@ describe('takedownCosmeticShopItem — pack scoping', () => {
     expect(result.placementsRemoved.skippedForPack).toBe(false);
   });
 
-  it('a single-item takedown is still unscoped', async () => {
+  it('a single-item takedown revokes every holding it read, not just purchases', async () => {
     mocks.shopItemFindUnique.mockResolvedValue({
       ...packRow,
       cosmeticId: MEMBER_A,
       cosmetic: { createdById: 4001, creator: { username: 'someone' } },
     });
     mocks.purchaseFindMany.mockResolvedValue([purchase('single-tx')]);
-    mocks.userCosmeticFindMany.mockResolvedValue([{ userId: PACK_BUYER }]);
+    mocks.userCosmeticFindMany.mockResolvedValue([
+      { userId: PACK_BUYER, claimKey: 'single-tx' },
+      { userId: PACK_BUYER, claimKey: 'gift' },
+    ]);
     await takedownCosmeticShopItem({ id: PACK_ID, reason: 'test', moderatorId: MODERATOR });
-    expect(revokeArgs()?.claimKeys).toBeUndefined();
+    expect(revokeArgs()?.claimKeys).toEqual(['single-tx', 'gift']);
     expect(revokeArgs()?.cosmeticIds).toEqual([MEMBER_A]);
   });
 });

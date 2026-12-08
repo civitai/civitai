@@ -1143,6 +1143,66 @@ describe('refundWithdrawnShopItem and sticker top-ups', () => {
       expect(sent()).toEqual([]);
       expect(await holding(101)).toMatchObject({ remaining: 3, data: null });
     });
+
+    it("a dry run leaves a top-up another listing froze to that listing's refund", async () => {
+      await db.query(
+        `UPDATE "UserCosmetic" SET remaining = 0, data = $1 WHERE "userId" = 101 AND "claimKey" = '${TOPUP}'`,
+        [JSON.stringify({ topUpRefund: { shopItemId: ITEM + 1, unspent: 3 } })]
+      );
+
+      const result = await manual({ includeTopUps: true, dryRun: true });
+
+      expect(result.results[0].topUp).toEqual({
+        uses: 0,
+        error: `frozen by listing ${ITEM + 1}; its refund settles it`,
+      });
+    });
+
+    it('refunds the top-up when a purchase refunded without it is named again', async () => {
+      await manual();
+      expect(sent()).toEqual([]);
+
+      const planned = await manual({ includeTopUps: true, dryRun: true });
+      expect(planned.results[0]).toMatchObject({
+        status: 'skipped-already-refunded',
+        topUp: { uses: 3, legs: [expect.anything(), expect.anything()] },
+      });
+      expect(sent()).toEqual([]);
+
+      const result = await manual({ includeTopUps: true });
+      expect(result.results[0]).toMatchObject({
+        status: 'skipped-already-refunded',
+        topUp: { uses: 3, refunded: 60, clawedBack: 42 },
+      });
+      expect(sent()).toEqual([
+        { from: 0, to: 101, colour: 'yellow', amount: 60 },
+        { from: CREATOR, to: 0, colour: 'yellow', amount: 42 },
+      ]);
+      expect(await holding(101)).toBeUndefined();
+    });
+
+    it('reports a top-up it could not refund and leaves it frozen, with the purchase refunded', async () => {
+      const send = mocks.createBuzzTransaction.getMockImplementation()!;
+      mocks.createBuzzTransaction.mockImplementation(
+        async (t: { externalTransactionId?: string }) => {
+          if (t.externalTransactionId?.startsWith('sticker-topup-refund:'))
+            throw new Error('buzz down');
+          return send(t);
+        }
+      );
+
+      const result = await manual({ includeTopUps: true });
+
+      expect(result.results[0]).toMatchObject({
+        status: 'refunded',
+        topUp: { error: expect.stringContaining('buzz down') },
+      });
+      expect(refundedIds()).toEqual(['p-1-debit', 'p-1-payout']);
+      expect(await holding(101)).toMatchObject({
+        remaining: 0,
+        data: { topUpRefund: expect.objectContaining({ shopItemId: ITEM, unspent: 3 }) },
+      });
+    });
   });
 });
 
