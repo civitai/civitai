@@ -54,7 +54,7 @@ const PERSIST_RETRY_MIGRATION = path.join(
 
 const HARD_DELETE_MIGRATION = path.join(
   MIGRATIONS,
-  '20280108160000_image_cdn_hard_delete/migration.sql'
+  '20280109163700_image_cdn_hard_delete/migration.sql'
 );
 
 const CACHER = 'http://image-cacher.test';
@@ -135,6 +135,7 @@ const {
 } = await import('~/server/services/cdn-access.service');
 const { persistDeletedTakedowns } = await import('~/server/services/cdn-access.service');
 const { cdnAccessSync } = await import('~/server/jobs/cdn-access-sync');
+const { getImageEdgePurgeUrls } = await import('~/server/services/image-edge-purge');
 const { EVIDENCE_VERIFIED_KEY, CSAM_HOLD_POST_UNPUBLISH_REASON } = await import(
   '~/server/services/cdn-access.service'
 );
@@ -3620,9 +3621,12 @@ describe('hard deletes', () => {
   const owed = async (url: string) =>
     (
       await sql`SELECT "retractedAt" IS NULL AS owed, attempts,
-                   "nextAttemptAt" > now() AS "backedOff"
+                   "nextAttemptAt" > now() AS "backedOff",
+                   round(extract(epoch FROM "nextAttemptAt" - now()) / 86400)::int AS "dueInDays"
                  FROM "ImageCdnHardDelete" WHERE url = ${url} ORDER BY "imageId" LIMIT 1`
-    ).rows[0] as { owed: boolean; attempts: number; backedOff: boolean } | undefined;
+    ).rows[0] as
+      | { owed: boolean; attempts: number; backedOff: boolean; dueInDays: number }
+      | undefined;
   const hardDeletesFlag = (on: boolean) =>
     isFlipt.mockImplementation(async (flag: string) =>
       flag === 'cdn-access-retract-hard-deletes' ? on : true
@@ -3647,7 +3651,7 @@ describe('hard deletes', () => {
     await hardDelete(1);
     await retractHardDeletes();
     expect(callsFor(u(1))).toEqual([]);
-    expect(await owed(u(1))).toMatchObject({ owed: true, backedOff: true });
+    expect(await owed(u(1))).toMatchObject({ owed: true, dueInDays: 7 });
 
     // The live row goes by a delete that records nothing (keep-files): the kept fact still retracts.
     await sql`DELETE FROM "Image" WHERE id = 2`;
@@ -3684,7 +3688,7 @@ describe('hard deletes', () => {
     await retractHardDeletes();
     expect(calls).toEqual([]);
     expect(await owed(u(1))).toBeUndefined();
-    for (const n of [2, 3]) expect(await owed(u(n))).toMatchObject({ owed: true, backedOff: true });
+    for (const n of [2, 3]) expect(await owed(u(n))).toMatchObject({ owed: true, dueInDays: 1 });
   });
 
   it('retracts a url denied before its hard delete', async () => {
@@ -3704,12 +3708,69 @@ describe('hard deletes', () => {
     expect(await owed(u(1))).toMatchObject({ owed: false });
   });
 
+  // Moderation lead's ruling: a retraction exists so the derived copies stop being served, and the
+  // edge serves them until its TTL unless purged, as the takedown path does.
+  it('purges the edge after a hard-delete retraction, and keeps it owed until the purge lands', async () => {
+    await hardDelete(1);
+    purgeFails = 1;
+    await retractHardDeletes();
+    expect(callsFor(u(1))).toEqual(['retract']);
+    expect(await owed(u(1))).toMatchObject({ owed: true });
+
+    await sql`UPDATE "ImageCdnHardDelete" SET "nextAttemptAt" = now()`;
+    await retractHardDeletes();
+    expect(purged.flat()).toEqual(
+      expect.arrayContaining(getImageEdgePurgeUrls({ url: u(1), id: 1 }))
+    );
+    expect(await owed(u(1))).toMatchObject({ owed: false });
+  });
+
+  // Matches storage: once its rows are gone, `image-storage-deletes` deletes the stored object even
+  // where a non-Image column names it (only an Image row or shop artwork keeps it,
+  // `deleteImageFromStorage`). Refuse on such a column here only if storage keeps the object too.
+  it('retracts a url only a non-Image column still names, as storage deletes its object', async () => {
+    await sql`ALTER TABLE "User" ADD COLUMN IF NOT EXISTS image text`;
+    await sql`INSERT INTO "User" (id, image) VALUES (7701, ${u(1)}) ON CONFLICT DO NOTHING`;
+    await hardDelete(1, { userId: 7701 });
+    await retractHardDeletes();
+    expect(callsFor(u(1))).toEqual(['retract']);
+  });
+
+  it('counts only the owners of deletes not yet retracted', async () => {
+    await sql`INSERT INTO "ImageCdnAccess" (url, state, "retractedAt") VALUES (${u(
+      1
+    )}, 'Retracted', now())`;
+    await hardDelete(1);
+    await retractHardDeletes();
+    await hardDelete(2, { url: u(1), userId: OTHER_OWNER });
+    await retractHardDeletes();
+    const rows = await sql`SELECT "imageId" FROM "ImageCdnHardDelete"
+                           WHERE url = ${u(1)} AND "retractedAt" IS NULL`;
+    expect(rows.rows).toEqual([]);
+  });
+
+  // An owner can re-add their own key while the retraction waits for a slot; the facts are read
+  // again just before the call.
+  it('does not send a retraction once a live row has taken the key back', async () => {
+    await hardDelete(1);
+    const executeRaw = dbMock.dbWrite.$executeRaw.getMockImplementation();
+    dbMock.dbWrite.$executeRaw.mockImplementation((async (...a: unknown[]) => {
+      if ((a[0] as readonly string[]).join('').includes('SET "claimedUntil"'))
+        await sql`INSERT INTO "Image" (id, "userId", url) VALUES (9, ${OWNER}, ${u(1)})
+                  ON CONFLICT DO NOTHING`;
+      return executeRaw?.(...(a as Parameters<NonNullable<typeof executeRaw>>));
+    }) as never);
+    await retractHardDeletes();
+    expect(callsFor(u(1))).toEqual([]);
+    expect(await owed(u(1))).toMatchObject({ owed: true });
+  });
+
   it('backs a failing url off, so backed-off urls never fill the run', async () => {
     setEnv({ CDN_ACCESS_SYNC_MAX_HARD_DELETE_RETRACTS_PER_RUN: 2 });
     scripted = [500, 500, 500];
     await hardDelete(1);
     await retractHardDeletes();
-    expect(await owed(u(1))).toEqual({ owed: true, attempts: 1, backedOff: true });
+    expect(await owed(u(1))).toMatchObject({ owed: true, attempts: 1, backedOff: true });
 
     for (const n of [2, 3]) {
       await hardDelete(n);
@@ -3727,7 +3788,7 @@ describe('hard deletes', () => {
     await sql`UPDATE "ImageCdnHardDelete" SET attempts = 40`;
     scripted = [500, 500, 500];
     await expect(retractHardDeletes()).resolves.toMatchObject({ failed: 1 });
-    expect(await owed(u(1))).toEqual({ owed: true, attempts: 41, backedOff: true });
+    expect(await owed(u(1))).toMatchObject({ owed: true, attempts: 41, backedOff: true });
   });
 
   it('logs what the image server says it deleted', async () => {
@@ -3767,6 +3828,15 @@ describe('hard deletes', () => {
     hardDeletesFlag(true);
     await cdnAccessSync.run({}).result;
     expect(callsFor(u(1))).toEqual(['retract']);
+  });
+
+  it('holds hard-delete retractions while the image server sheds load', async () => {
+    await image(2);
+    await moderatorBlock(2);
+    await hardDelete(1);
+    scripted = [429];
+    expect(await cdnAccessSync.run({}).result).toMatchObject({ hardDeletes: 'throttled' });
+    expect(callsFor(u(1))).toEqual([]);
   });
 
   it('keeps the state of a url still owed a retraction through the reconciler', async () => {

@@ -3,7 +3,7 @@ import { sql, type Kysely, type RawBuilder } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { GRACE_PRIOR_KEYS } from '@civitai/shared/account-deletion-grace';
 import { csamInBlockedForSql } from '@civitai/shared/csam-blocked-for';
-import { isSongsOwnCover } from './profile-picture-clear.db';
+import { isSongsOwnCover, UPLOAD_KEY_PATTERN } from './profile-picture-clear.db';
 import {
   IMAGE_REVIEW_PRECEDENCE,
   REVIEWS_KEPT_WHEN_LIFTED,
@@ -451,7 +451,6 @@ export async function deleteImageRows(
       ON CONFLICT ("entityType", "entityId", "type") DO UPDATE
         SET "data" = COALESCE("JobQueue"."data", '{}'::jsonb) || EXCLUDED."data"
     )${
-      // Only in a statement that records one, so no other delete reads the table.
       files && !cdnTakedown
         ? sql`,
     hard AS (
@@ -460,7 +459,7 @@ export async function deleteImageRows(
       -- them: lowercase uuids, so the url compares exactly with the live rows it is checked against.
       INSERT INTO "ImageCdnHardDelete" ("imageId", url, "userId")
       SELECT id, url, "userId" FROM deleted
-      WHERE url ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      WHERE url ~ ${sql.lit(`^${UPLOAD_KEY_PATTERN}$`)}
       ON CONFLICT ("imageId") DO NOTHING
     )`
         : sql``
