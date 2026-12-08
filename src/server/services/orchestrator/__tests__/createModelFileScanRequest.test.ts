@@ -1304,7 +1304,7 @@ describe('createImageIngestionRequest video frame sampling', () => {
 });
 
 describe('videoFrameSampling for a clip shorter than one second', () => {
-  it("keeps main's 1fps pass first and adds a pass fast enough to catch a frame", () => {
+  it('keeps the usual first pass and adds one fast enough to catch a frame', () => {
     const { first, spreadRates } = videoFrameSampling(0.4);
     expect(first).toEqual(videoFrameSampling(30).first);
     expect(Math.max(...spreadRates)).toBeGreaterThan(1 / 0.4);

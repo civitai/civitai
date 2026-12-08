@@ -21,8 +21,8 @@ export function isFrameRepeatOf(step: unknown, frameType: string) {
 }
 
 /**
- * Whether the workflow ran frame extraction and every extraction finished with no frames: the
- * video is shorter than the frame interval, and a resubmit extracts nothing again.
+ * Whether the workflow ran frame extraction and every extraction finished with no frames, so a
+ * resubmit extracts nothing again.
  */
 export function extractedNoFrames(steps: unknown[]) {
   const extractions = (steps as RepeatLike[]).filter(

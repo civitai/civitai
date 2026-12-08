@@ -146,7 +146,7 @@ export function parseImageScanningSteps(workflowSteps: unknown[], workflowId: st
     // "Unscannable" classifies permanent, so the video is not resubmitted to extract nothing again.
     if (extractedNoFrames(steps))
       throw new Error(
-        `Unscannable video: ${workflowId}. Frame extraction returned no frames (shorter than the frame interval)`
+        `Unscannable video: ${workflowId}. Every frame extraction returned no frames`
       );
     throw new Error(`Incomplete workflow: ${workflowId}. Missing imageScanning output`);
   }

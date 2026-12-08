@@ -85,7 +85,6 @@ type MediaUrlRef = { $ref: string; path: string };
 
 const VIDEO_FRAME_EXTRACTION = { frameRate: 1, uniqueThreshold: 0.9, maxFrames: 50 } as const;
 const MAX_FRAMES_KEPT = 100;
-// A clip shorter than one 1fps interval yields no frame at 1fps; this rate samples a few.
 const SHORT_CLIP_FRAME_RATE = 10;
 // Keeps every frame: the extractor drops a frame only when it is MORE than uniqueThreshold similar
 // to a kept one, or past maxFrames.
