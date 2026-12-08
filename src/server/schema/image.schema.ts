@@ -354,8 +354,6 @@ export const ingestImageSchema = z.object({
   type: z.enum(MediaType).optional(),
   height: z.coerce.number().nullish(),
   width: z.coerce.number().nullish(),
-  /** Bytes, from `metadata.size`; absent on rows that never recorded it. */
-  size: z.coerce.number().nullish(),
   prompt: z.string().nullish(),
 });
 

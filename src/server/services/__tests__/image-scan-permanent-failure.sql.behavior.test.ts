@@ -53,6 +53,7 @@ setEnv({
 const { ingestImage } = await import('~/server/services/image.service');
 const { ingestImages } = await import('~/server/jobs/image-ingestion');
 const { markImageScanError } = await import('~/server/services/image-scan-pipeline');
+const { effectiveScanFailureClass } = await import('~/server/services/image-scan-failure');
 const { createImageIngestionRequest } = await vi.importActual<typeof Orchestrator>(
   '~/server/services/orchestrator/orchestrator.service'
 );
@@ -361,42 +362,19 @@ type StoredError = { reason?: string; failureClass?: string };
 const storedError = async (id: number) =>
   ((await stored(id)).scanJobs as { error?: StoredError }).error;
 
-describe('a very large still', () => {
-  it('fails permanently with a reason before anything is submitted', async () => {
+describe('a still whose recorded dimensions and size are very large', () => {
+  // Width, height and metadata.size can come from the uploader, so they must not decide that a
+  // still skips the scanner: it is submitted, and only the scanner's own failure is recorded.
+  it('is still submitted to the scanner', async () => {
     await insert(20, { retryCount: 0 }, { ingestion: 'Pending' });
+    await pg.query(`UPDATE "Image" SET metadata = '{"size": 200000000}' WHERE id = 20`);
     submitSucceeds();
 
     const result = await ingestImage({
       image: { id: 20, url: url(20), type: 'image', width: 19437, height: 9226 },
     });
 
-    expect(result).toBe(false);
-    expect(mockCreateImageIngestionRequest).not.toHaveBeenCalled();
-    expect((await stored(20)).ingestion).toBe('Error');
-    const error = await storedError(20);
-    expect(error?.failureClass).toBe('permanent');
-    expect(error?.reason).toContain('exceeds scanner limit');
-  });
-
-  it('is refused by the cron from the byte size the row recorded', async () => {
-    await insert(21, { retryCount: 1, error: transient }, { requestedAgo: 2 * HOUR });
-    await pg.query(`UPDATE "Image" SET metadata = '{"size": 200000000}' WHERE id = 21`);
-    submitSucceeds();
-
-    await runCron([21]);
-
-    expect(mockCreateImageIngestionRequest).not.toHaveBeenCalled();
-    expect((await storedError(21))?.reason).toContain('exceeds scanner limit');
-  });
-
-  it('still submits a large still under the limit', async () => {
-    await insert(22, { retryCount: 0 }, { ingestion: 'Pending' });
-    submitSucceeds();
-
-    await ingestImage({
-      image: { id: 22, url: url(22), type: 'image', width: 3040, height: 3808 },
-    });
-
+    expect(result).toBe(true);
     expect(mockCreateImageIngestionRequest).toHaveBeenCalledTimes(1);
   });
 });
@@ -417,5 +395,7 @@ describe('a failed scan the orchestrator gave no reason for', () => {
     const error = await storedError(23);
     expect(error?.reason).toBe('no reason from orchestrator (failed steps: scan)');
     expect(error?.failureClass).toBe('unknown');
+    // The cron re-classifies a stored unknown from its reason text; the fallback must not move it.
+    expect(effectiveScanFailureClass(error?.failureClass, error?.reason)).toBe('unknown');
   });
 });

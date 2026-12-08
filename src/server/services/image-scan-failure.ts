@@ -48,33 +48,3 @@ export function getImageScanRetryDelayMinutes(failureClass?: string | null): num
 
 /** Absolute retry ceiling for a stored failure class (defaults to the conservative cap). */
 export const getImageScanRetryLimit = imageScanRetryLimit;
-
-// @ai: unconfirmed. The orchestrator team has not stated the scanner's input limit. These sit just
-// under the smallest stills seen failing every attempt with no reason (about 179 megapixels; 21 MB)
-// and well above stills that scan. Replace them with the real figures once stated.
-export const IMAGE_SCAN_MAX_PIXELS = 150_000_000;
-export const IMAGE_SCAN_MAX_BYTES = 100 * 1024 * 1024;
-
-/**
- * The error to record for a still the scanner cannot take, or null. Only a known value over a limit
- * refuses; videos are scanned as extracted frames and pass.
- */
-export function stillOverScannerLimit({
-  type,
-  width,
-  height,
-  size,
-}: {
-  type?: string | null;
-  width?: number | null;
-  height?: number | null;
-  size?: number | null;
-}): Error | null {
-  if (type && type !== 'image') return null;
-  const pixels = width && height ? width * height : 0;
-  if (pixels <= IMAGE_SCAN_MAX_PIXELS && (size ?? 0) <= IMAGE_SCAN_MAX_BYTES) return null;
-  return new Error(
-    `exceeds scanner limit: ${width ?? '?'}x${height ?? '?'}, ${size ?? '?'} bytes ` +
-      `(max ${IMAGE_SCAN_MAX_PIXELS} pixels, ${IMAGE_SCAN_MAX_BYTES} bytes)`
-  );
-}
