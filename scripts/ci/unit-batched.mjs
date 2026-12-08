@@ -39,6 +39,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  appendFileSync,
   copyFileSync,
   existsSync,
   readdirSync,
@@ -69,6 +70,9 @@ export const SUITES = {
     label: 'Unit',
     noun: 'unit',
     article: 'A',
+    // A green needs every shard's report, passing: `unit-verify` downloads them on success too, so
+    // a shard that never ran (dropped from the matrix, no report) is `error`, never a green.
+    reportsOnSuccess: true,
   },
   component: {
     context: 'Component tests (main batch)',
@@ -152,7 +156,13 @@ export function statusTarget({
 }) {
   const { label, noun, article } = suite;
   if (unitResult === 'success')
-    return { sha: head, state: 'success', description: `${label} suite passed at this commit.` };
+    return incomplete
+      ? {
+          sha: head,
+          state: 'error',
+          description: `Not every ${noun} shard reported a pass; no verdict. Re-verified next batch.`,
+        }
+      : { sha: head, state: 'success', description: `${label} suite passed at this commit.` };
   // The suite did not finish (cancelled or skipped): no verdict, so `error` and a re-verify.
   if (unitResult !== 'failure')
     return {
@@ -505,6 +515,16 @@ function bisect(green, head, failed, suite = SUITES.unit) {
   }
 }
 
+/** Writes `state=<s>` to the step's outputs (nothing outside Actions). */
+export function verdictOutput(state) {
+  if (process.env.GITHUB_OUTPUT)
+    appendFileSync(
+      process.env.GITHUB_OUTPUT,
+      `state=${state ?? ''}
+`
+    );
+}
+
 function post(target, suite = SUITES.unit) {
   const url = `${process.env.GITHUB_SERVER_URL}/${repo()}/actions/runs/${
     process.env.GITHUB_RUN_ID
@@ -530,9 +550,11 @@ function verify(unitResult, reportsDir, shards, suiteKey = 'unit') {
   const root = process.cwd();
   const head = sh('git', ['rev-parse', 'HEAD']);
   const ref = process.env.GITHUB_REF_NAME;
-  const reports = unitResult === 'failure' ? readReports(reportsDir) : [];
+  const needReports =
+    unitResult === 'failure' || (unitResult === 'success' && suite.reportsOnSuccess === true);
+  const reports = needReports ? readReports(reportsDir) : [];
   const failed = failedFiles(reports, root);
-  const incomplete = unitResult === 'failure' && !reportsComplete(reports, Number(shards));
+  const incomplete = needReports && !reportsComplete(reports, Number(shards));
   const lines = [];
   let firstBad = null;
   if (incomplete)
@@ -607,6 +629,12 @@ function verify(unitResult, reportsDir, shards, suiteKey = 'unit') {
         }`
       );
   }
+  // Only once every status is posted (a failed POST crashes the step before this, and the crash
+  // step posts `error`): the job's last step reads it and turns the check-run red unless it is
+  // success. A release cut reads check-run conclusions, not commit statuses, and before this the
+  // job concluded success over any posted verdict (run 48023393444: green over `error`, a unit
+  // shard cancelled).
+  verdictOutput(targets.find((t) => t.sha === head)?.state);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
