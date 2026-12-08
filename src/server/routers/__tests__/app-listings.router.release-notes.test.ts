@@ -32,7 +32,7 @@ const LISTINGS: Record<string, Record<string, unknown>> = {
   'notes-pending': { id: PENDING_LISTING, status: 'pending', revisionOfId: null },
   'rev-notes-shadow': { id: SHADOW, status: 'approved', revisionOfId: VISIBLE },
 };
-const rowFor = (slug: string) => {
+const rowFor = (slug: string): Record<string, unknown> | null => {
   const own = LISTINGS[slug];
   return own
     ? {
