@@ -433,7 +433,7 @@ export type MinorAuditDecision = {
 
 /**
  * The tag part of a scan's minor decision: the minor flag and minor review that tags or the age
- * classifier set. Off, today's tag rule decides. Resources and the prompt text check are added by
+ * classifier set. Off, `tagRule` decides. Resources and the prompt text check are added by
  * the caller in both modes. `record` is what on decides, kept while off so the audit can count it.
  */
 export function decideMinor({

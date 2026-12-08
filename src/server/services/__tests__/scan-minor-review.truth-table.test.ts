@@ -31,13 +31,17 @@ vi.mock('~/server/services/blocklist.service', async (importOriginal) => ({
   getBlocklistData: vi.fn(() => reviewTagList.read()),
 }));
 const ageVerdictFlag = vi.hoisted(() => ({ on: false, unreadable: false }));
-vi.mock('~/server/flipt/client', async (importOriginal) => ({
-  ...(await importOriginal<typeof Flipt>()),
-  isFlipt: vi.fn(async (key: string) => {
-    if (key === 'scan-age-verdict' && ageVerdictFlag.unreadable) throw new Error('flipt down');
-    return ageVerdictFlag.on;
-  }),
-}));
+vi.mock('~/server/flipt/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof Flipt>();
+  return {
+    ...actual,
+    isFlipt: vi.fn(async (key: string) => {
+      if (key !== actual.FLIPT_FEATURE_FLAGS.SCAN_AGE_VERDICT) return false;
+      if (ageVerdictFlag.unreadable) throw new Error('flipt down');
+      return ageVerdictFlag.on;
+    }),
+  };
+});
 vi.mock('~/server/services/image.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageService>()),
   getImagesModRules: vi.fn(async () => []),

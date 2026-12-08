@@ -200,6 +200,30 @@ describe('processImageScanningWorkflow', () => {
     });
   });
 
+  it("hands the outcome's minor decision to the scan audit, and none without an audit", async () => {
+    const minorDecision = { record: { route: 'md_r1' }, tagRuleMinor: true };
+    pipeline.resolveScanOutcome.mockResolvedValue({
+      ingestion: 'Scanned',
+      blockedFor: null,
+      reviewKey: null,
+      audit: { minorDecision },
+    });
+    await deliver('succeeded', [scanStep, hashStep]);
+    expect(mockRecordAudit).toHaveBeenCalledWith(expect.objectContaining({ minorDecision }));
+
+    vi.clearAllMocks();
+    pipeline.loadImageForScan.mockResolvedValue(image);
+    pipeline.resolveScanOutcome.mockResolvedValue({
+      ingestion: 'Scanned',
+      blockedFor: null,
+      reviewKey: null,
+    });
+    await deliver('succeeded', [scanStep, hashStep]);
+    expect(mockRecordAudit).toHaveBeenCalledWith(
+      expect.objectContaining({ minorDecision: undefined })
+    );
+  });
+
   it('signals the outcome the pipeline resolved, blocked included', async () => {
     pipeline.resolveScanOutcome.mockResolvedValue({
       ingestion: 'Blocked',

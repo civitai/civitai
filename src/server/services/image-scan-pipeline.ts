@@ -1310,7 +1310,7 @@ async function readScanAgeVerdictFlag(imageId: number) {
 }
 
 async function hasStandingMinorClear(imageId: number) {
-  // primary: a ruling moments before a rescan must hold.
+  // primary: a replica can lag a ruling made moments before a rescan, and that ruling must hold.
   const [row] = await dbWrite.$queryRaw<{ stands: boolean }[]>`
     SELECT ${Prisma.raw(standingMinorClearSql('img.id'))} AS stands
     FROM (SELECT ${imageId}::int AS id) img
