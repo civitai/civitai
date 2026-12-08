@@ -377,9 +377,12 @@ describe('getGenerationData - songs', () => {
       Object.fromEntries(Object.keys(args.select).map((key) => [key, row[key]]))) as never);
   }
 
-  const fetchSong = (user?: { id: number; isModerator: boolean }, type = 'audio' as const) =>
+  const fetchSong = (
+    user?: { id: number; isModerator: boolean },
+    type: 'audio' | 'image' | 'video' = 'audio'
+  ) =>
     getGenerationData({
-      query: { type, id: 1, generation: false },
+      query: { type, id: 1, generation: false, withPreview: false },
       site: 'com',
       user: user as SessionUser | undefined,
       mediaViewer: { user, features: {}, req: { headers: {} } } as never,
@@ -407,7 +410,7 @@ describe('getGenerationData - songs', () => {
   it('serves a song asked for as an image the same way', async () => {
     mockSong(minimaxCustom);
 
-    const data = await fetchSong(otherUser, 'image' as never);
+    const data = await fetchSong(otherUser, 'image');
 
     expect(data.params).toMatchObject(minimaxCustom);
   });
