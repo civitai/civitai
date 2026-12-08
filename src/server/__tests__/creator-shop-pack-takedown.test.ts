@@ -10,6 +10,9 @@ dbMock.dbRead.cosmeticShopItem.findFirst.mockImplementation((...args: unknown[])
 dbMock.dbRead.cosmeticShopItemCosmetic.findMany.mockImplementation((...args: unknown[]) =>
   (mocks.packMemberFindMany as (...a: unknown[]) => unknown)(...args)
 );
+dbMock.dbWrite.cosmeticShopItemCosmetic.findMany.mockImplementation((...args: unknown[]) =>
+  (mocks.packMemberFindMany as (...a: unknown[]) => unknown)(...args)
+);
 dbMock.dbRead.userCosmeticShopPurchases.findMany.mockImplementation((...args: unknown[]) =>
   (mocks.purchaseFindMany as (...a: unknown[]) => unknown)(...args)
 );

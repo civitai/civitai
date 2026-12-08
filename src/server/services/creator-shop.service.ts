@@ -58,6 +58,7 @@ import {
 } from '~/server/services/creator-shop.data';
 import {
   refundWithdrawnShopItem,
+  packMembersForTopUps,
   reversePurchase,
   settlePackTopUps,
   takedownTerms,
@@ -3143,14 +3144,8 @@ export const takedownCosmeticShopItem = async ({
   // D14 again: a taken-down cosmetic can never be sold, in a pack or otherwise.
   if (item.cosmeticId != null) await delistPacksContaining(item.cosmeticId);
 
-  const memberIds = isPack
-    ? (
-        await dbRead.cosmeticShopItemCosmetic.findMany({
-          where: { shopItemId: id },
-          select: { cosmeticId: true },
-        })
-      ).map((m) => m.cosmeticId)
-    : [item.cosmeticId as number];
+  const members = isPack ? await packMembersForTopUps(id) : [];
+  const memberIds = isPack ? members.map((m) => m.cosmeticId) : [item.cosmeticId as number];
   // Empty is meaningful, and must not read as "unscoped": a pack that never
   // sold (or whose only sale was already refunded) grants nothing, so there is
   // nothing to revoke. Widening it here would strip every member cosmetic from
@@ -3176,10 +3171,6 @@ export const takedownCosmeticShopItem = async ({
   if (isPack && ownerIds.length) {
     const terms = takedownTerms({ reason, moderatorId, at: now.toISOString() });
     try {
-      const members = await dbRead.cosmeticShopItemCosmetic.findMany({
-        where: { shopItemId: id },
-        select: { cosmeticId: true, cosmetic: { select: { createdById: true } } },
-      });
       for (const member of members)
         await freezeStickerTopUps({
           shopItemId: id,
@@ -3192,8 +3183,10 @@ export const takedownCosmeticShopItem = async ({
       packFreezeError = errorMessage(error);
     }
   }
+  // Unfrozen, the pack grants stay: revoked, they would orphan the buyers' member top-ups unpaid,
+  // and nothing finds those again (a retry sees only unrefunded purchases).
   let { revoked } =
-    ownerIds.length && memberIds.length
+    ownerIds.length && memberIds.length && !packFreezeError
       ? await revokeCosmeticsFromUsers({
           userIds: ownerIds,
           cosmeticIds: memberIds,
@@ -3213,7 +3206,10 @@ export const takedownCosmeticShopItem = async ({
     topUps = {
       settled: [],
       failures: [
-        { userId: 0, error: `Top-ups not frozen, so not owed to the job: ${packFreezeError}` },
+        {
+          userId: 0,
+          error: `Top-ups not frozen, so pack grants kept and nothing owed to the job: ${packFreezeError}`,
+        },
       ],
     };
   else if (isPack && ownerIds.length) {

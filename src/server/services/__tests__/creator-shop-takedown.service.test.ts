@@ -120,6 +120,9 @@ dbMock.dbRead.cosmeticShopItem.findFirst.mockImplementation((...args: unknown[])
 dbMock.dbRead.cosmeticShopItemCosmetic.findMany.mockImplementation((...args: unknown[]) =>
   (mocks.packMemberFindMany as (...a: unknown[]) => unknown)(...args)
 );
+dbMock.dbWrite.cosmeticShopItemCosmetic.findMany.mockImplementation((...args: unknown[]) =>
+  (mocks.packMemberFindMany as (...a: unknown[]) => unknown)(...args)
+);
 dbMock.dbRead.userCosmeticShopPurchases.findMany.mockImplementation((...args: unknown[]) =>
   (mocks.purchaseFindMany as (...a: unknown[]) => unknown)(...args)
 );
@@ -1808,6 +1811,44 @@ describe('takedownCosmeticShopItem and sticker top-ups', () => {
 
     expect(sent()).toEqual(refundOf(101));
     expect(await holding(101)).toBeUndefined();
+  });
+
+  it('keeps the pack grants when the top-up freeze fails, so the unpaid top-up is not orphaned', async () => {
+    mocks.shopItemFindUnique.mockResolvedValue({
+      ...shopItemRow,
+      cosmeticId: null,
+      cosmetic: null,
+    });
+    mocks.packMemberFindMany.mockImplementation(
+      async ({ where }: { where: { shopItemId?: number } }) =>
+        where.shopItemId === 42
+          ? [{ cosmeticId: COSMETIC, cosmetic: { createdById: CREATOR } }]
+          : []
+    );
+    rows.set('pack-1', [sale('pack-1', 101)[0]]);
+    mocks.purchaseFindMany.mockResolvedValue([
+      { userId: 101, buzzTransactionId: 'pack-1', unitAmount: 1000, meta: null },
+    ]);
+    topUp(101, 1);
+    await hold(101, 'pack-1', 0);
+    await hold(101, TOPUP, 3);
+    const execute = dbMock.dbWrite.$executeRaw.getMockImplementation()!;
+    dbMock.dbWrite.$executeRaw.mockImplementation((async (
+      strings: unknown,
+      ...values: unknown[]
+    ) => {
+      if (Array.isArray(strings) && strings.join('').includes('{topUpRefund}'))
+        throw new Error('db down');
+      return execute(strings as never, ...values);
+    }) as never);
+
+    const result = await takedownCosmeticShopItem({ id: 42, reason: 'IP', moderatorId: MOD });
+
+    expect(mocks.revokeCosmeticsFromUsers).not.toHaveBeenCalled();
+    expect(await holding(101)).toMatchObject({ remaining: 3, data: null });
+    expect(result.failures).toContainEqual(
+      expect.objectContaining({ error: expect.stringMatching(/Top-ups not frozen.*db down$/) })
+    );
   });
 
   it('refunds the top-up of a pack buyer left without the sticker, and keeps one still topping up', async () => {

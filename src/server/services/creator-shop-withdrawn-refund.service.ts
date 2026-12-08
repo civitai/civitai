@@ -361,6 +361,15 @@ export const takedownTerms = (
   at: takedown.at,
 });
 
+/** A pack's members and their creators, as the pack takedown freezes and settles their top-ups. */
+export const packMembersForTopUps = (packId: number) =>
+  // primary: read right after the takedown and under the refund lock; a member a lagging replica
+  // misses would have its top-ups revoked unpaid or left unsettled
+  dbWrite.cosmeticShopItemCosmetic.findMany({
+    where: { shopItemId: packId },
+    select: { cosmeticId: true, cosmetic: { select: { createdById: true } } },
+  });
+
 /**
  * Settles the member top-ups a pack takedown froze under the pack, for the takedown and for the
  * withdrawn-refund job.
@@ -369,12 +378,7 @@ export async function settlePackTopUps(
   pack: { id: number },
   description: string
 ): Promise<Awaited<ReturnType<typeof settleStickerTopUps>>> {
-  // primary: read under the refund lock right after the takedown; a lagging replica could miss a
-  // member and leave its stamps unsettled
-  const members = await dbWrite.cosmeticShopItemCosmetic.findMany({
-    where: { shopItemId: pack.id },
-    select: { cosmeticId: true, cosmetic: { select: { createdById: true } } },
-  });
+  const members = await packMembersForTopUps(pack.id);
   const settled: Awaited<ReturnType<typeof settleStickerTopUps>> = { settled: [], failures: [] };
   for (const member of members) {
     const run = await settleStickerTopUps({
@@ -1000,7 +1004,6 @@ async function refundItemPurchases(
   let title: string | undefined;
   let refundedValue = 0;
   let clawedBack = 0;
-  // Refunded earlier without its top-up: this call can still refund that.
   const skip = async (purchase: RefundablePurchase, base: Omit<PurchaseRefundResult, 'status'>) => {
     if (!includeTopUps)
       return results.set(base.buzzTransactionId, { ...base, status: 'skipped-already-refunded' });
