@@ -12,7 +12,6 @@ import {
   assertMayLoosenImages,
   assertMayLoosenImagesAs,
   loosensImageLevel,
-  loosensImageLevelSql,
 } from '~/server/services/moderator-withheld.service';
 import { reviewOfImageSql } from '~/server/services/creator-service-review-image-sql';
 import { IMAGE_RESCAN_RETRY_LIMIT } from '~/server/services/image-scan-failure';
@@ -26,7 +25,11 @@ import {
 } from '~/server/auth/full-user-credential';
 import { credentialLogFields, type RequestCredential } from '~/server/auth/request-credential';
 import { Prisma } from '@prisma/client';
-import { moderatorWithheldSql, notWithheldTargetSql } from '@civitai/shared/retracted-media-tier';
+import {
+  keepsWithheldLevelSql,
+  moderatorWithheldSql,
+  notWithheldTargetSql,
+} from '@civitai/shared/retracted-media-tier';
 import { heldGalleryImageSql } from '~/server/utils/held-gallery-level.sql';
 import { decreaseDate } from '~/utils/date-helpers';
 import {
@@ -7552,10 +7555,9 @@ async function writeKnightsLevel({
     AND img."type" <> 'audio'
     AND (NOT img."nsfwLevelLocked"
       OR COALESCE(img."metadata"->>'nsfwLevelReason', '') = ${KNIGHTS_VOTE_NSFW_LEVEL_REASON})
-    AND NOT (
-      ${sql.raw(loosensImageLevelSql(nsfwLevel, 'img."nsfwLevel"'))}
-      AND ${sql.raw(moderatorWithheldSql('img', { csamReview: false }))}
-    )
+    AND NOT ${sql.raw(
+      keepsWithheldLevelSql('img', { next: nsfwLevel, unrated: 'loosens', csamReview: false })
+    )}
   )`;
   const liftAllowed = eb.and([
     eb('img.ingestion', '=', 'Scanned'),
@@ -7789,8 +7791,9 @@ export async function updateImageNsfwLevel({
       // A non-loosening rating can still lower a row that moved since the read.
       const fence = loosens
         ? notWithheldRowSql({ csamReview })
-        : sql<boolean>`NOT (${sql.raw(loosensImageLevelSql(nsfwLevel, 'i."nsfwLevel"'))}
-            AND ${sql.raw(moderatorWithheldSql('i', { csamReview }))})`;
+        : sql<boolean>`NOT ${sql.raw(
+            keepsWithheldLevelSql('i', { next: nsfwLevel, unrated: 'loosens', csamReview })
+          )}`;
       // A blocked image keeps its level unless this rates it Blocked again.
       const noBlockMarker = reblock
         ? sql<boolean>`true`

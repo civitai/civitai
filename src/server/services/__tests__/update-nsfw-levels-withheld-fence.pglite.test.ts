@@ -2,7 +2,10 @@ import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { moderatorWithheldSql } from '../../../../packages/civitai-shared/src/retracted-media-tier';
+import {
+  keepsWithheldLevelSql,
+  moderatorWithheldSql,
+} from '../../../../packages/civitai-shared/src/retracted-media-tier';
 import {
   CSAM_LINK_TABLES_SQL,
   CSAM_RESTRICTION_CASES,
@@ -12,14 +15,14 @@ import {
 
 /**
  * The tag recompute (`update_nsfw_levels_new`, from its migration) on an image withheld from a
- * moderator without the CSAM grant: a raise lands, a lowering does not. Each withheld state comes from
+ * moderator without the CSAM grant: a raise lands, a lowering does not, a first rating does. Each withheld state comes from
  * the shared cases, decided by the real rule. Ids are invented.
  */
 
 const PRISMA = path.resolve(__dirname, '../../../../packages/civitai-db-schema/prisma');
 const MIGRATION = path.join(
   PRISMA,
-  'migrations/20280108130400_update_nsfw_levels_new_listed_image_table/migration.sql'
+  'migrations/20280110120000_update_nsfw_levels_withheld_one_rule/migration.sql'
 );
 const PROGRAMMABILITY = path.join(PRISMA, 'programmability/update_nsfw_level.sql');
 
@@ -27,6 +30,7 @@ const PG13 = 2;
 const X = 8;
 const PG13_TAG = 1;
 const X_TAG = 2;
+const PG_TAG = 3;
 const TARGET = { id: 990800101, url: 'withheld-fence-target' };
 
 let db: PGlite;
@@ -52,7 +56,7 @@ beforeAll(async () => {
       minor boolean NOT NULL DEFAULT false,
       poi boolean NOT NULL DEFAULT false
     );
-    INSERT INTO "Tag" VALUES (${PG13_TAG}, ${PG13}), (${X_TAG}, ${X});
+    INSERT INTO "Tag" VALUES (${PG13_TAG}, ${PG13}), (${X_TAG}, ${X}), (${PG_TAG}, 1);
   `);
   await db.exec(readFileSync(MIGRATION, 'utf8'));
 }, 60_000);
@@ -64,7 +68,12 @@ beforeEach(async () => {
 });
 
 async function recompute(
-  { stored, tagId, hasMinor = false }: { stored: number; tagId: number; hasMinor?: boolean },
+  {
+    stored,
+    tagId,
+    hasMinor = false,
+    call = `update_nsfw_levels_new(ARRAY[${TARGET.id}])`,
+  }: { stored: number; tagId: number; hasMinor?: boolean; call?: string },
   mark: string,
   needsReview: string | null = null
 ) {
@@ -82,7 +91,7 @@ async function recompute(
      FROM "Image" i WHERE i.id = $1`,
     [TARGET.id]
   );
-  await db.exec(`SELECT update_nsfw_levels_new(ARRAY[${TARGET.id}])`);
+  await db.exec(`SELECT ${call}`);
   const after = await db.query<{ nsfwLevel: number; needsReview: string | null }>(
     `SELECT "nsfwLevel", "needsReview" FROM "Image" WHERE id = $1`,
     [TARGET.id]
@@ -101,10 +110,11 @@ const withheldStates = [
 
 describe('update_nsfw_levels_new on a withheld image', () => {
   it('carries the withheld rule as the builder writes it, in the migration and its mirror', () => {
-    const guard = `"nsfwLevel" = CASE WHEN f."nsfwLevel" > i."nsfwLevel" OR NOT ${moderatorWithheldSql(
-      'i',
-      { csamReview: false }
-    )} THEN f."nsfwLevel" ELSE i."nsfwLevel" END,`;
+    const guard = `CASE WHEN ${keepsWithheldLevelSql('i', {
+      next: 'f."nsfwLevel"',
+      unrated: 'first-rating',
+      csamReview: false,
+    })} THEN i."nsfwLevel" ELSE f."nsfwLevel" END "nsfwLevel"`;
     expect(readFileSync(MIGRATION, 'utf8')).toContain(guard);
     expect(readFileSync(PROGRAMMABILITY, 'utf8')).toContain(guard);
   });
@@ -141,6 +151,48 @@ describe('update_nsfw_levels_new on a withheld image', () => {
         withheld: true,
         nsfwLevel: X,
         needsReview: 'minor',
+      });
+    }
+  );
+
+  it.each(withheldStates)('gives an unrated image its first rating: $label', async (state) => {
+    // A row on a held url that stayed unrated would be hidden by the hold, which never hides.
+    expect(
+      await recompute({ stored: 0, tagId: PG13_TAG }, state.mark, state.needsReview)
+    ).toMatchObject({ withheld: true, nsfwLevel: PG13 });
+  });
+
+  it.each(withheldStates.filter((state) => state.needsReview === null))(
+    'sends a minor-flagged image to minor review at the level it keeps when the tags rate PG: $label',
+    async (state) => {
+      expect(await recompute({ stored: X, tagId: PG_TAG, hasMinor: true }, state.mark)).toEqual({
+        withheld: true,
+        nsfwLevel: X,
+        needsReview: 'minor',
+      });
+    }
+  );
+
+  it('does not send a minor-flagged image nothing withholds to review when the tags rate it PG', async () => {
+    expect(await recompute({ stored: X, tagId: PG_TAG, hasMinor: true }, '')).toEqual({
+      withheld: false,
+      nsfwLevel: 1,
+      needsReview: null,
+    });
+  });
+
+  it.each([`update_nsfw_levels(ARRAY[${TARGET.id}])`, `update_nsfw_level(${TARGET.id})`])(
+    '%s runs the same recompute: keeps a withheld level, lowers a clean one',
+    async (call) => {
+      const state = withheldStates[0];
+      expect(
+        await recompute({ stored: X, tagId: PG13_TAG, call }, state.mark, state.needsReview)
+      ).toMatchObject({ withheld: true, nsfwLevel: X });
+      await db.exec(csamCaseCleanupSql(TARGET));
+      await db.exec(`DELETE FROM "TagsOnImageDetails"; DELETE FROM "Image";`);
+      expect(await recompute({ stored: X, tagId: PG13_TAG, call }, '')).toMatchObject({
+        withheld: false,
+        nsfwLevel: PG13,
       });
     }
   );

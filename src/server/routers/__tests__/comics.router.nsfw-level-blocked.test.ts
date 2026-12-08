@@ -9,6 +9,10 @@ import { comicsRouter } from '../comics.router';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { OnboardingSteps } from '~/server/common/enums';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import {
+  CSAM_LINK_TABLES_SQL,
+  WITHHELD_TABLES_SQL,
+} from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 
 const PROJECT = 3;
 
@@ -18,9 +22,12 @@ beforeAll(async () => {
   await db.exec(`
     CREATE TYPE "ImageIngestionStatus" AS ENUM
       ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
+    ${CSAM_LINK_TABLES_SQL}
+    ${WITHHELD_TABLES_SQL}
     CREATE TABLE "Image" (
       id int PRIMARY KEY, ingestion "ImageIngestionStatus" NOT NULL,
-      "nsfwLevel" int NOT NULL, "blockedFor" text
+      "nsfwLevel" int NOT NULL, "blockedFor" text,
+      url text NOT NULL DEFAULT gen_random_uuid()::text, "pHash" bigint, "needsReview" text
     );
     CREATE TABLE "ComicPanel" ("imageId" int, "projectId" int, "chapterPosition" int);
     CREATE TABLE "ComicChapter" ("projectId" int, position int, "nsfwLevel" int NOT NULL DEFAULT 0);
@@ -56,7 +63,7 @@ beforeEach(async () => {
   );
 });
 
-const caller = () =>
+const caller = (features: Record<string, boolean> = {}) =>
   comicsRouter.createCaller({
     user: {
       id: 1,
@@ -69,7 +76,7 @@ const caller = () =>
     acceptableOrigin: true,
     needsUpdate: false,
     tokenScope: TokenScope.Full,
-    features: { comicCreator: true },
+    features: { comicCreator: true, ...features },
     req: undefined,
     res: { setHeader: () => undefined },
     cache: { edgeTTL: 0 },
@@ -112,5 +119,38 @@ describe("policy: a comic level stamp doesn't move a blocked panel image's level
     });
 
     expect(await levels()).toEqual({ 1: 32, 2: 32, 3: 32, 4: 32, 5: 32, 6: 1 });
+  });
+});
+
+describe('a comic level stamp leaves a withheld panel image unloosened', () => {
+  // In project 4: 6 clean at PG; 7 withheld (its own CSAM review) at X; 8 withheld and unrated.
+  beforeEach(async () => {
+    await db.exec(`
+      INSERT INTO "Image" (id, ingestion, "nsfwLevel", "needsReview") VALUES
+        (7, 'Scanned', 8, 'csam'), (8, 'Scanned', 0, 'csam');
+      INSERT INTO "ComicPanel" VALUES (7, 4, 0), (8, 4, 0);
+    `);
+  });
+
+  it('skips lowering or first-rating a withheld image, and stamps the clean one', async () => {
+    expect(await caller().setProjectNsfwLevel({ id: 4, nsfwLevel: 4 })).toEqual({
+      success: true,
+      skipped: 2,
+    });
+    expect(await levels()).toMatchObject({ 6: 4, 7: 8, 8: 0 });
+  });
+
+  it('raises a withheld image', async () => {
+    expect(
+      await caller().setChapterNsfwLevel({ projectId: 4, chapterPosition: 0, nsfwLevel: 16 })
+    ).toEqual({ success: true, skipped: 1 });
+    expect(await levels()).toMatchObject({ 6: 16, 7: 16, 8: 0 });
+  });
+
+  it('control: a moderator with the CSAM grant stamps every image', async () => {
+    expect(
+      await caller({ csamReports: true }).setProjectNsfwLevel({ id: 4, nsfwLevel: 4 })
+    ).toEqual({ success: true, skipped: 0 });
+    expect(await levels()).toMatchObject({ 6: 4, 7: 4, 8: 4 });
   });
 });

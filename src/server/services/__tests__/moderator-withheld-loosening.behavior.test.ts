@@ -156,6 +156,18 @@ describe('updateImageNsfwLevel', () => {
     expect((await row(WITHHELD)).nsfwLevel).toBe(4);
   });
 
+  it('refuses lowering a withheld image that rose since the read', async () => {
+    // Read at PG, so the rating looks like a raise; the row is at PG-13 by the write.
+    dbMock.dbWrite.image.findUnique.mockResolvedValue({
+      id: WITHHELD,
+      metadata: {},
+      postId: null,
+      nsfwLevel: 1,
+    } as never);
+    await forbidden(set(WITHHELD, 2));
+    expect((await row(WITHHELD)).nsfwLevel).toBe(4);
+  });
+
   it('lowers it for a moderator with the grant, and a clean image for any moderator', async () => {
     current(WITHHELD);
     await settle(set(WITHHELD, 1, true));

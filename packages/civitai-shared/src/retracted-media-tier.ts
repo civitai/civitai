@@ -6,6 +6,7 @@ import {
   heldItemImageSql,
   unreadableImageSql,
 } from './held-media';
+import { NsfwLevel } from './browsing-levels';
 import { csamInBlockedForSql } from './csam-blocked-for';
 import { heldUrlSql, reportListedUrlSql } from './held-url';
 import { blockedForSignal, type BlockedForPatterns, type ScannerVerdict } from './media-signals';
@@ -254,6 +255,35 @@ export type ModeratorWithheldLeg = 'on-row' | 'url-sibling' | 'CsamReport' | 'he
 function assertModeratorWithheldAlias(image: string) {
   if (!/^[a-z_][a-z0-9_]*$/i.test(image) || MODERATOR_WITHHELD_ALIASES.has(image.toLowerCase()))
     throw new Error(`Bad table alias: ${image}`);
+}
+
+/**
+ * Whether a write of level `next` over the level of the "Image" row aliased `image` must keep the
+ * row's level instead: the write lowers it and `moderatorWithheldSql` withholds the row (a NULL reads
+ * as withheld). `unrated` says what a write over an unrated row (0) is. `'loosens'`: a person's
+ * rating, which locks a level the scan then keeps; Blocked never loosens. `'first-rating'`: the
+ * scan's recompute (`next` a column), whose first rating stands, or a row on a held url would stay
+ * unrated, hidden by the hold.
+ */
+export function keepsWithheldLevelSql(
+  image: string,
+  opts: { csamReview: boolean } & (
+    | { unrated: 'loosens'; next: number }
+    | { unrated: 'first-rating'; next: string }
+  )
+): string {
+  const current = `${image}."nsfwLevel"`;
+  let lowers: string;
+  if (opts.unrated === 'loosens') {
+    if (!Number.isInteger(opts.next)) throw new Error(`Bad level: ${opts.next}`);
+    if (opts.next === NsfwLevel.Blocked) return 'false';
+    lowers = `(${current} = 0 OR ${opts.next} < ${current})`;
+  } else {
+    if (!/^[a-z_][a-z0-9_]*\."[a-zA-Z]+"$/.test(opts.next))
+      throw new Error(`Bad column: ${opts.next}`);
+    lowers = `${opts.next} <= ${current}`;
+  }
+  return `(${lowers} AND ${moderatorWithheldSql(image, { csamReview: opts.csamReview })})`;
 }
 
 /**

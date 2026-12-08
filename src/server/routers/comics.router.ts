@@ -93,6 +93,7 @@ import { assertCanGenerate, getUserQueueStatus } from '~/server/services/orchest
 import { getWorkflow, updateWorkflow } from '~/server/services/orchestrator/workflows';
 import { TRPCError } from '@trpc/server';
 import { Prisma } from '@prisma/client';
+import { keepsWithheldLevelSql } from '@civitai/shared/retracted-media-tier';
 import {
   assertUnlockAllowed,
   assertUnlockReleasesOutput,
@@ -5127,7 +5128,7 @@ export const comicsRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       // Stamp every panel image with the moderator's chosen level, skipping a blocked image
-      // unless the level is Blocked (`stampPanelImageLevel`). The
+      // unless the level is Blocked, and a withheld one it would loosen (`stampPanelImageLevel`). The
       // schema accepts only single-bit values (PG / PG-13 / R / X / XXX /
       // Blocked), so this is a "set" — it both lowers content above the
       // chosen level AND raises content below it. The previous cap-only
@@ -5136,7 +5137,8 @@ export const comicsRouter = router({
       // aggregates from the (unchanged) images.
       const skipped = await stampPanelImageLevel(
         input.nsfwLevel,
-        Prisma.sql`p."projectId" = ${input.id}`
+        Prisma.sql`p."projectId" = ${input.id}`,
+        { csamReview: !!ctx.features?.csamReports }
       );
 
       // Recompute chapter levels from the (now-stamped) images, then bubble
@@ -5173,7 +5175,8 @@ export const comicsRouter = router({
       // matching note on `setProjectNsfwLevel` for why "set" beats "cap".
       const skipped = await stampPanelImageLevel(
         input.nsfwLevel,
-        Prisma.sql`p."projectId" = ${input.projectId} AND p."chapterPosition" = ${input.chapterPosition}`
+        Prisma.sql`p."projectId" = ${input.projectId} AND p."chapterPosition" = ${input.chapterPosition}`,
+        { csamReview: !!ctx.features?.csamReports }
       );
 
       // Recompute the chapter level from its (now-stamped) images, then
@@ -6358,10 +6361,15 @@ export const comicsRouter = router({
 
 /**
  * Stamps `level` on the panel images `panels` selects (over `ComicPanel p`) and returns how many it
- * skipped: a blocked image keeps its Blocked level until a lift, unless the stamp is Blocked itself.
+ * skipped: a blocked image keeps its Blocked level until a lift, unless the stamp is Blocked itself,
+ * and a withheld image keeps its level against a stamp that loosens it (`keepsWithheldLevelSql`).
  * One statement, so the count is of the rows this write refused.
  */
-async function stampPanelImageLevel(level: number, panels: Prisma.Sql) {
+async function stampPanelImageLevel(
+  level: number,
+  panels: Prisma.Sql,
+  { csamReview }: { csamReview: boolean }
+) {
   const [{ skipped }] = await dbWrite.$queryRaw<{ skipped: number }[]>`
     WITH target AS (
       SELECT DISTINCT i.id
@@ -6374,6 +6382,9 @@ async function stampPanelImageLevel(level: number, panels: Prisma.Sql) {
       FROM target t
       WHERE i.id = t.id
         AND (${level}::int = ${NsfwLevel.Blocked} OR NOT ${hasBlockMarkerSql('i')})
+        AND NOT ${Prisma.raw(
+          keepsWithheldLevelSql('i', { next: level, unrated: 'loosens', csamReview })
+        )}
       RETURNING i.id
     )
     SELECT ((SELECT count(*) FROM target) - (SELECT count(*) FROM stamped))::int AS skipped

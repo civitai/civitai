@@ -1,38 +1,15 @@
+-- The old names, kept for callers outside this repo: the same recompute as update_nsfw_levels_new.
 CREATE OR REPLACE FUNCTION update_nsfw_levels(image_ids INTEGER[])
 RETURNS VOID AS $$
 BEGIN
-  WITH image_level AS (
-    SELECT
-      toi."imageId",
-      CASE
-        WHEN bool_or(t."nsfwLevel" = 32) THEN 32
-        WHEN bool_or(t."nsfwLevel" = 16) THEN 16
-        WHEN bool_or(t."nsfwLevel" = 8) THEN 8
-        WHEN bool_or(t."nsfwLevel" = 4) THEN 4
-        WHEN bool_or(t."nsfwLevel" = 2) THEN 2
-        ELSE 1
-      END "nsfwLevel"
-    FROM "TagsOnImageDetails" toi
-    LEFT JOIN "Tag" t ON t.id = toi."tagId" AND t."nsfwLevel" > 1
-    WHERE toi."imageId" = ANY(image_ids) AND NOT toi."disabled"
-    GROUP BY toi."imageId"
-  )
-  UPDATE "Image" i SET
-    "nsfwLevel" = il."nsfwLevel",
-    "needsReview" = CASE
-      WHEN (i."scanJobs"->'hasMinor')::boolean AND il."nsfwLevel" > 1 AND il."nsfwLevel" < 32
-        THEN 'minor'
-        ELSE i."needsReview"
-      END
-  FROM image_level il
-  WHERE il."imageId" = i.id AND NOT i."nsfwLevelLocked" AND il."nsfwLevel" != i."nsfwLevel" AND i.ingestion = 'Scanned' AND "blockedFor" IS NULL;
+  PERFORM update_nsfw_levels_new(image_ids);
 END;
 $$ LANGUAGE plpgsql;
 ---
 CREATE OR REPLACE FUNCTION update_nsfw_level(VARIADIC image_ids INTEGER[])
 RETURNS VOID AS $$
 BEGIN
-	PERFORM update_nsfw_levels(image_ids);
+	PERFORM update_nsfw_levels_new(image_ids);
 END;
 $$ LANGUAGE plpgsql;
 
@@ -72,8 +49,16 @@ BEGIN
     FROM image_level il
     JOIN "Image" i ON i.id = il."imageId"
   )
-  UPDATE "Image" i SET
-    "nsfwLevel" = CASE WHEN f."nsfwLevel" > i."nsfwLevel" OR NOT COALESCE((
+  UPDATE "Image" i SET ("nsfwLevel", "needsReview") = (
+    SELECT lv."nsfwLevel", CASE
+      WHEN i."needsReview" IN ('csam', 'appeal') THEN i."needsReview"
+      -- lv is f, or a kept level above it, so this is "either level is between PG and Blocked".
+      WHEN (i."scanJobs"->'hasMinor')::boolean AND lv."nsfwLevel" > 1 AND f."nsfwLevel" < 32
+        THEN 'minor'
+        ELSE i."needsReview"
+      END
+    -- Read on the row being written, so a hold that lands while the statement waits on the row counts.
+    FROM (SELECT CASE WHEN (f."nsfwLevel" <= i."nsfwLevel" AND COALESCE((
     (
     COALESCE((i."needsReview" = 'csam' OR EXISTS (
       SELECT 1 FROM unnest(string_to_array(i."blockedFor", ',')) AS mw_reason(value)
@@ -152,13 +137,8 @@ BEGIN
       AND cc.images @> jsonb_build_array(jsonb_build_object('id', hd."imageId"))
   )
   )
-  ), true) THEN f."nsfwLevel" ELSE i."nsfwLevel" END,
-    "needsReview" = CASE
-      WHEN i."needsReview" IN ('csam', 'appeal') THEN i."needsReview"
-      WHEN (i."scanJobs"->'hasMinor')::boolean AND f."nsfwLevel" > 1 AND f."nsfwLevel" < 32
-        THEN 'minor'
-        ELSE i."needsReview"
-      END
+  ), true)) THEN i."nsfwLevel" ELSE f."nsfwLevel" END "nsfwLevel") lv
+  )
   FROM floored f
   WHERE f."imageId" = i.id AND NOT i."nsfwLevelLocked" AND f."nsfwLevel" != i."nsfwLevel" AND i.ingestion = 'Scanned' AND "blockedFor" IS NULL;
 END;
