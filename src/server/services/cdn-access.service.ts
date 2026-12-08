@@ -1611,7 +1611,8 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
   // retracted by a later run.
   const deferred = new Map<string, string>();
   const maxRetracts = env.CDN_ACCESS_SYNC_MAX_RETRACTS_PER_RUN;
-  let retracts = 0;
+  // Retractions the image server never took: held back unsent, or refused busy (429).
+  let retractsNotSent = 0;
   let calls = 0;
   let failed = 0;
   // After a 429 or a timeout the rest of the run's retractions wait for the next run; denies and
@@ -1691,7 +1692,6 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
             call = 'deny';
           }
           calls++;
-          if (call === 'retract') retracts++;
           await applyCall(url, call, gate, claim);
           if (call === 'retract') retractSent.add(url);
         });
@@ -1703,12 +1703,10 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
         if (failedCall === 'deny') denyFailed++;
         if (failedCall === 'allow') liftFailed++;
         // As in the persist retry: held back unsent, a lost claim and load shedding are not failures.
-        if (
-          failedCall === 'retract' &&
-          !(error instanceof RetractionHeldBackError) &&
-          !(error instanceof ImageServerBusyError) &&
-          !(error instanceof CloudflarePurgeBusyError)
-        )
+        const notSent =
+          error instanceof RetractionHeldBackError || error instanceof ImageServerBusyError;
+        if (failedCall === 'retract' && notSent) retractsNotSent++;
+        if (failedCall === 'retract' && !notSent && !(error instanceof CloudflarePurgeBusyError))
           retractFailed.add(url);
         logToAxiom({
           type: error instanceof RetractionNotDoneError ? 'warning' : 'error',
@@ -1895,7 +1893,9 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
       liftFailed,
     });
 
-  if (retracts || deferred.size)
+  // Counted once `applyCall` returns: the image server accepted the retraction.
+  const retracts = retractSent.size;
+  if (retracts || retractsNotSent || deferred.size)
     logToAxiom({
       type: 'info',
       name: 'cdn-access-sync-retracts',
@@ -1903,6 +1903,7 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
       retracts,
       deferred: deferred.size,
       maxRetracts,
+      payload: { retractsNotSent },
     });
 
   return {

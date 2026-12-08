@@ -1649,6 +1649,29 @@ describe('image server busy (429)', () => {
     expect((await queued()).n).toBe(ids.length);
   });
 
+  // The run's line once reported every planned retraction as sent, including ones held back or
+  // refused, which read as thousands of takedowns done that the image server never took.
+  it('counts a refused or held-back retraction as not sent, never as sent', async () => {
+    const ids = Array.from({ length: 12 }, (_, i) => i + 1);
+    for (const id of ids) {
+      await image(id);
+      await moderatorBlock(id);
+    }
+    scripted = ids.map(() => 429);
+
+    expect(await syncCdnAccess()).toMatchObject({ retracts: 0 });
+    expect(logsOf('info', 'cdn-access-sync-retracts')).toEqual([
+      expect.objectContaining({ retracts: 0, payload: { retractsNotSent: ids.length } }),
+    ]);
+
+    scripted = [];
+    await syncCdnAccess();
+    expect(logsOf('info', 'cdn-access-sync-retracts').at(-1)).toMatchObject({
+      retracts: ids.length,
+      payload: { retractsNotSent: 0 },
+    });
+  });
+
   it('the persist retry keeps a busy row for the next run instead of dropping it', async () => {
     combinedOk.add(GONE);
     await sql`INSERT INTO "JobQueue" ("entityId", "entityType", type, data)
