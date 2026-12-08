@@ -545,7 +545,7 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
       expect(await entries()).toHaveLength(1);
     });
 
-    // civitai/civitai#11969 moved the fee charge after the write; these pin what it settled.
+    // civitai/civitai#11969
     describe('to a user challenge with an entry fee', () => {
       // The Buzz service is reached over HTTP. A charge either throws before committing
       // ('throw'), commits its legs and then throws ('commit-then-throw', as a gateway timeout

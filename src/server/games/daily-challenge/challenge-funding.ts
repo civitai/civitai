@@ -223,9 +223,7 @@ export async function chargeEntryFees({
   const paidSet = new Set(paidImageIds);
   const unpaidImageIds = imageIds.filter((id) => !paidSet.has(id));
 
-  // The pool grows once per credited image, when it is first recorded, so neither re-validation
-  // nor a retry after a pool leg committed and the call threw can miss or double the credit. A
-  // paid image the caller ends up not committing still backs the pool with real Buzz (never
+  // A paid image the caller ends up not committing still backs the pool with real Buzz (never
   // minted), and the void refund returns it.
   await recordPaidChallengeEntries(kyselyWrite, {
     challengeId,

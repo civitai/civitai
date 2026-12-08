@@ -380,7 +380,7 @@ describe.each(['existing-id', 'conflict'] as const)(
 );
 
 // A pod running the code from before ChallengeEntryFee credits the pool itself when it charges a
-// pool leg, so the first record of that leg must not credit it again (PR #12004 r1).
+// pool leg, so the first record of that leg must not credit it again.
 describe('chargeEntryFees — pool legs charged before this code', () => {
   const leg = (extId: string, details: Record<string, unknown>) => ({
     externalTransactionId: extId,

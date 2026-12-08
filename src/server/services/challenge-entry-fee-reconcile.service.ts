@@ -17,7 +17,10 @@ import { ChallengeSource } from '~/shared/utils/prisma/enums';
 // `backfillChallengeEntryFees` with `write`. Run through scripts/challenge-entry-fee-reconcile.ts.
 
 export type EntryFeeVerdict =
-  /** Legs on the ledger, no paid record: the charge committed and the call threw before recording. */
+  /**
+   * Legs on the ledger, no paid record: the charge committed and the call threw before recording.
+   * Legs charged by pre-table code also land here until `backfillChallengeEntryFees` has run.
+   */
   | 'charge-threw'
   /** Recorded as paid, never entered, and no removal stamped: the save that charged failed after. */
   | 'paid-never-entered'
