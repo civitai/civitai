@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeNextMilestoneTarget,
+  DEFAULT_PACE_KNOBS,
   type NextMilestoneTargetInput,
 } from '~/server/events/tree-farm/milestone-pace';
+import { resolvePaceKnobs } from '~/server/events/tree-farm/tuning';
 import {
   TREE_FARM_2026_ENDS_AT as ENDS_AT,
   TREE_FARM_2026_STARTS_AT as START,
@@ -76,5 +78,44 @@ describe('computeNextMilestoneTarget', () => {
     const ended = (ENDS_AT.getTime() - START.getTime()) / HOUR;
     expect(computeNextMilestoneTarget(input({ hours: ended, shipped: 900 }))).toBeNull();
     expect(computeNextMilestoneTarget(input({ hours: 48, rungsRemaining: 0 }))).toBeNull();
+  });
+});
+
+describe('pace knobs', () => {
+  const worked = input({
+    hours: 72,
+    shipped: 399,
+    shippedLast48h: 299,
+    prevTarget: 250,
+    prevPrevTarget: 50,
+  });
+
+  it('each knob moves the target off the default', () => {
+    const at = (knobs: Partial<typeof DEFAULT_PACE_KNOBS>) =>
+      computeNextMilestoneTarget(worked, { ...DEFAULT_PACE_KNOBS, ...knobs })?.at;
+    // Raw 977: 399 + 149.5/day over 19.3 days / 5 rungs.
+    expect(at({})).toBe(1000);
+    // The same 299 trees over 72 h instead of 48: a slower pace.
+    expect(at({ windowHours: 72 })).toBe(800);
+    // Cap 250 + 1 * 200.
+    expect(at({ capGapMultiplier: 1 })).toBe(450);
+    // Floor 399 + 700 is above the raw 977.
+    expect(at({ floorMargin: 700 })).toBe(1100);
+    expect(at({ roundingSteps: [{ below: Infinity, step: 7 }] })).toBe(980);
+  });
+
+  it('keeps every valid stored knob and falls back per field on a bad one', () => {
+    expect(resolvePaceKnobs(null)).toEqual(DEFAULT_PACE_KNOBS);
+    expect(
+      resolvePaceKnobs({
+        windowHours: 24,
+        capGapMultiplier: -1,
+        floorMargin: '5',
+        roundingSteps: [
+          { below: 500, step: 10 },
+          { below: 100, step: 5 },
+        ],
+      })
+    ).toEqual({ ...DEFAULT_PACE_KNOBS, windowHours: 24 });
   });
 });

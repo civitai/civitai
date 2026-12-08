@@ -78,7 +78,9 @@ describe('the line size', () => {
     expect(await onLine()).toEqual([0, 1, 2]);
 
     await h.pg.exec(CEILING_MIGRATION);
-    expect(await setTreeFarmTuning({ lineSlots: 5, moderatorId: 9 })).toEqual({ lineSlots: 5 });
+    expect(await setTreeFarmTuning({ lineSlots: 5, moderatorId: 9 })).toMatchObject({
+      lineSlots: 5,
+    });
     await shipDueTrees();
     expect(await onLine()).toEqual([0, 1, 2, 3, 4]);
 

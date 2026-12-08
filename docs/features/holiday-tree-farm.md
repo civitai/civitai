@@ -110,8 +110,12 @@ The result is at least 10 above the larger of the count and the previous target,
 rounding, at most the previous target plus four times the previous gap (the floor wins if they
 conflict). It is then rounded to the nearest 10, 25, 50 or 100 by size, so it can land up to half a
 step above that cap. It goes through the same checks as a moderator's target (below), and is logged
-with every input and the result. Nothing is paced once the event has ended. The pacing knobs are
-named constants at the top of `milestone-pace.ts`.
+with every input and the result. Nothing is paced once the event has ended. The pacing knobs
+(`windowHours`, `capGapMultiplier`, `floorMargin`, `roundingSteps`) default to the constants at the top
+of `milestone-pace.ts`; the `KeyValue` row `treefarm2026:pace-knobs` overrides any of them. A
+moderator sets them with `treeFarm.setTuning` `{ "pace": { ... } }`: fields left out keep their stored
+value, each is validated, and pods pick a change up within a minute. A paced target's log carries
+the knobs it used.
 
 To set or replace the next target, a moderator calls `treeFarm.setMilestoneTarget` with
 `{ "rung": "<rung id>", "at": <trees> }`, for example through `/api/trpc` with a full-scope token. It
