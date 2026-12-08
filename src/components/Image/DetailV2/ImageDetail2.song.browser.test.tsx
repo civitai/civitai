@@ -3,6 +3,7 @@ import '../../../../test/cascade-layer-order.css';
 import '@mantine/core/styles.layer.css';
 import '~/styles/globals.css';
 import type { ComponentProps, ReactNode } from 'react';
+import { useEffect, useState } from 'react';
 import { DEFAULT_THEME, MantineProvider } from '@mantine/core';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
@@ -57,6 +58,8 @@ const state = vi.hoisted(() => ({
   active: false,
   // Sections above the Discussion tall enough that it starts out of view.
   tallAbove: false,
+  // Sections that arrive after the detail does: the one above grows, then the comments below.
+  late: false,
   lyrics: [] as { t: number | null; text: string }[],
   viewer: null as { id: number; isModerator?: boolean } | null,
 }));
@@ -263,14 +266,28 @@ vi.mock('~/components/RemixGallery/RemixGalleryCard', async (o) => ({
   ...(await o<object>()),
   RemixGalleryCard: () => <div data-testid="remix-gallery" />,
 }));
+/** `full` px tall, or `start` px until `after` ms have passed when sections load late. */
+function useLateHeight(start: number, full: number, after: number) {
+  const [height, setHeight] = useState(state.late ? start : full);
+  useEffect(() => {
+    if (!state.late) return;
+    const timer = setTimeout(() => setHeight(full), after);
+    return () => clearTimeout(timer);
+  }, [full, after]);
+  return height;
+}
 vi.mock('~/components/Image/DetailV2/ImageGenerationData', async (o) => ({
   ...(await o<object>()),
-  ImageGenerationData: () => (
-    <div data-testid="generation-data" style={{ height: state.tallAbove ? 1200 : undefined }} />
-  ),
+  ImageGenerationData: function GenerationData() {
+    const height = useLateHeight(40, state.tallAbove ? 1200 : 40, 200);
+    return <div data-testid="generation-data" style={{ height }} />;
+  },
 }));
 vi.mock('~/components/Image/Detail/ImageDetailComments', () => ({
-  ImageDetailComments: () => <div data-testid="image-comments" />,
+  ImageDetailComments: function Comments() {
+    const height = useLateHeight(60, state.late ? 900 : 60, 450);
+    return <div data-testid="image-comments" style={{ height }} />;
+  },
 }));
 vi.mock('~/components/Image/DetailV2/ImageContestCollectionDetails', async (o) => ({
   ...(await o<object>()),
@@ -335,6 +352,7 @@ beforeEach(async () => {
   state.comments = false;
   state.active = false;
   state.tallAbove = false;
+  state.late = false;
   state.lyrics = [];
   state.viewer = null;
   localStorage.removeItem('image-detail-open');
@@ -459,6 +477,40 @@ describe('a link to the song’s comments', () => {
       .poll(() => page.getByTestId('image-detail-sheet').element().getBoundingClientRect().width)
       .toBe(450);
     await expect.poll(discussionInView).toBe(true);
+  });
+
+  test('on a phone, the landing holds still while the sections around the Discussion load', async () => {
+    await page.viewport(390, 844);
+    state.comments = true;
+    state.active = true;
+    state.tallAbove = true;
+    state.late = true;
+    await renderDetail({ width: 390, height: 844 });
+    await expect.element(page.getByTestId('image-comments')).toBeInTheDocument();
+
+    // Where the Discussion sits in its scroll area on every frame, until both late sections are in.
+    const offsets: number[] = [];
+    const until = performance.now() + 900;
+    await new Promise<void>((resolve) => {
+      const sample = () => {
+        const comments = page.getByTestId('image-comments').element();
+        let scroller = comments.parentElement;
+        while (scroller && !['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY))
+          scroller = scroller.parentElement;
+        if (scroller)
+          offsets.push(
+            Math.round(comments.getBoundingClientRect().top - scroller.getBoundingClientRect().top)
+          );
+        if (performance.now() < until) requestAnimationFrame(sample);
+        else resolve();
+      };
+      requestAnimationFrame(sample);
+    });
+    // From the first frame it is in view, it stays where it landed: at the top.
+    const landed = offsets.findIndex((offset) => offset >= 0 && offset < 844);
+    expect(landed, offsets.join(' ')).toBeGreaterThanOrEqual(0);
+    expect(new Set(offsets.slice(landed)), offsets.join(' ')).toEqual(new Set([offsets[landed]]));
+    expect(offsets[landed]).toBeLessThan(120);
   });
 
   test('without it, the sheet opens at its top', async () => {

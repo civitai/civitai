@@ -195,22 +195,35 @@ function nearestOverflowScroller(element: HTMLElement) {
 
 /**
  * Scrolls the sidebar (the sheet on a phone) to the Discussion for `imageId`, and holds it there
- * while the sections above it load, until the reader scrolls or a few seconds pass. Only the
+ * while the sections around it load, until the reader scrolls or a few seconds pass. Only the
  * nearest scroll area moves: `scrollIntoView` would also scroll the stage's clipped containers.
+ *
+ * The column below the Discussion is padded to a full scroll area while the comments under it are
+ * still loading, so the first landing can put it at the top and later ones keep it there; without
+ * it the landing stopped short and jumped each time a section arrived.
  */
 function useLandOnDiscussion(target: HTMLDivElement | null, imageId: number | undefined) {
   useEffect(() => {
-    if (imageId === undefined || !target) return;
+    const column = target?.parentElement;
+    if (imageId === undefined || !target || !column) return;
     // Looked up on each pass: the scroll area takes its overflow once it has measured.
     const land = () => {
       const scroller = nearestOverflowScroller(target);
       if (!scroller) return;
+      column.style.paddingBottom = '';
+      const below = column.getBoundingClientRect().bottom - target.getBoundingClientRect().top;
+      const short = scroller.clientHeight - below;
+      if (short > 0)
+        column.style.paddingBottom = `${
+          parseFloat(getComputedStyle(column).paddingBottom) + short
+        }px`;
       scroller.scrollTop +=
         target.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
     };
     land();
     const observer = new ResizeObserver(land);
-    if (target.parentElement) observer.observe(target.parentElement);
+    observer.observe(column);
+    observer.observe(target);
     const stop = () => observer.disconnect();
     const timer = setTimeout(stop, HOLD_DISCUSSION_MS);
     const readerEvents = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
@@ -219,6 +232,7 @@ function useLandOnDiscussion(target: HTMLDivElement | null, imageId: number | un
       stop();
       clearTimeout(timer);
       for (const event of readerEvents) window.removeEventListener(event, stop);
+      column.style.paddingBottom = '';
     };
   }, [target, imageId]);
 }
