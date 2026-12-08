@@ -48,6 +48,13 @@ const TOPUP_SETTLE_MS = 5 * 60 * 1000;
 /** The item's `withdrawnRefund` marker: who started the refund, why, and whether payouts reverse. */
 export type TopUpRefundTerms = NonNullable<CosmeticPurchaseMeta['withdrawnRefund']>;
 
+/** A takedown refunds as a rejection does, whatever the terms said: buyer first, payouts reversed. */
+export const asTakedownTerms = <T extends TopUpRefundTerms>(terms: T) => ({
+  ...terms,
+  trigger: 'reject' as const,
+  clawback: true as const,
+});
+
 export type TopUpLeg = {
   /** External id this leg is filed under; seeing it on the ledger means it was paid. */
   id: string;
@@ -425,7 +432,7 @@ export async function settleStickerTopUps({
     });
   if (settleUserIds && !settleUserIds.length) return { settled: [], failures: [] };
 
-  // primary: holdings this run froze a moment ago, read under the item's refund lock.
+  // primary: a holding frozen a moment ago must be visible.
   const owed = await dbWrite.$queryRaw<{ userId: number; stamp: TopUpStamp }[]>`
     SELECT "userId", data->'topUpRefund' AS stamp
     FROM "UserCosmetic"
@@ -443,8 +450,7 @@ export async function settleStickerTopUps({
   const settled: TopUpOutcome[] = [];
   const failures: TopUpFailure[] = [];
   for (const { userId, stamp: stamped } of owed) {
-    const stamp: TopUpStamp =
-      takenDown && !stamped.plan ? { ...stamped, trigger: 'reject', clawback: true } : stamped;
+    const stamp: TopUpStamp = takenDown && !stamped.plan ? asTakedownTerms(stamped) : stamped;
     try {
       const outcome = await settleHolding({ userId, cosmeticId, stamp, description });
       if ('error' in outcome) failures.push({ userId, ...outcome });

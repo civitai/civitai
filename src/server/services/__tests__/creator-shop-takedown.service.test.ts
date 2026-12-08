@@ -1415,6 +1415,7 @@ describe('takedownCosmeticShopItem against a moderator refund of the same item',
   });
 });
 
+// Pins the top-up takedown policy in docs/features/creator-shop.md (Takedown, step 4).
 describe('takedownCosmeticShopItem and sticker top-ups', () => {
   const TOPUP = 'sticker-topup';
   const COSMETIC = 7;

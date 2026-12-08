@@ -19,6 +19,7 @@ import { withDistributedLock } from '~/server/utils/distributed-lock';
 import { withRetries } from '~/server/utils/errorHandling';
 import { refundExternalTransactionId } from '~/server/services/buzz-refund-id';
 import {
+  asTakedownTerms,
   orphanTopUpSql,
   planTopUpRefund,
   readTopUpCharges,
@@ -352,19 +353,19 @@ type RefundableItem = NonNullable<Awaited<ReturnType<typeof loadItem>>>;
 // A creator buying their own item paid the platform; it is not a sale to refund.
 const creatorOf = (item: RefundableItem) => item.cosmetic?.createdById ?? item.addedById;
 
-/** A takedown refunds as a rejection does: buyer first, payouts reversed. */
 export const takedownTerms = (
   takedown: NonNullable<CosmeticShopItemMeta['takedown']>
-): TopUpRefundTerms => ({
-  trigger: 'reject',
-  clawback: true,
-  userId: takedown.moderatorId,
-  at: takedown.at,
-});
+): TopUpRefundTerms =>
+  asTakedownTerms({
+    trigger: 'reject',
+    clawback: true,
+    userId: takedown.moderatorId,
+    at: takedown.at,
+  });
 
 export const packMembersForTopUps = (packId: number) =>
-  // primary: read right after the takedown and under the refund lock; a member a lagging replica
-  // misses would have its top-ups revoked unpaid or left unsettled
+  // primary: a member a lagging replica misses would have its top-ups revoked unpaid or left
+  // unsettled
   dbWrite.cosmeticShopItemCosmetic.findMany({
     where: { shopItemId: packId },
     select: { cosmeticId: true, cosmetic: { select: { createdById: true } } },
@@ -436,7 +437,7 @@ async function runWithdrawnRefund(shopItemId: number, limit?: number) {
         ? // Taken down since it began: finished as a takedown would, buyer first and the
           // payouts reversed whatever the archive had said.
           meta.takedown
-          ? { ...started, trigger: 'reject' as const, clawback: true }
+          ? asTakedownTerms(started)
           : started
         : owedByMarker && purchase.purchasedAt <= new Date(owedByMarker.at)
         ? owedByMarker
@@ -1052,7 +1053,7 @@ async function refundItemPurchases(
       }
       // A takedown that lands after the stamp leaves the purchase here: finish it as the job would.
       const finishOn: RefundTerms = (await takenDown(shopItemId))
-        ? { ...(started ?? terms), trigger: 'reject', clawback: true }
+        ? asTakedownTerms(started ?? terms)
         : started ?? terms;
       const outcome = await settlePurchase(purchase, finishOn, item.cosmeticId);
       if (outcome.status === 'failed') {

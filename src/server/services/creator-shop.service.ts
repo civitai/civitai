@@ -2786,10 +2786,9 @@ export const takedownCosmeticShopItem = async ({
       reason,
       purchases: purchases.length,
     });
-    // A top-up of a member the buyer is about to hold no other way tops up nothing: refund it as the
-    // sticker's own takedown would. Frozen before any purchase is refunded: a freeze that throws
-    // stops the takedown with nothing refunded or revoked, so a retry finds it all again, and a run
-    // that dies after it leaves the holdings stamped for the withdrawn-refund job.
+    // Frozen before any purchase is refunded: if the freeze throws, nothing is refunded or revoked
+    // and a retry finds it all; if the run dies after it, the stamped holdings are left to the
+    // withdrawn-refund job.
     if (isPack) {
       packScope = await readRevokeScope();
       const { members, ownerIds, packClaimKeys } = packScope;
