@@ -30,8 +30,9 @@ const MAX32 = 0xffffffff;
 
 /** Bounds on reading the zip's structure, separate from the caption caps. */
 export const ZIP_READ_LIMITS = {
-  centralDirectoryBytes: 32 * 1024 * 1024,
-  entries: 500_000,
+  /** At most 256 directory requests; a real dataset's records are ~100 bytes, so ~40k entries. */
+  centralDirectoryBytes: 4 * 1024 * 1024,
+  entries: 50_000,
   /** Compressed bytes read for one caption; enough to inflate `CAPTION_LIMITS.captionBytes` of text. */
   compressedCaptionBytes: 2560,
   /** Directory bytes fetched per request: the most non-directory bytes a crafted zip can make us read. */
@@ -148,21 +149,30 @@ async function readDirectoryLocation(fetchFn: Fetch, url: string) {
  * arrive: every record must start where the last ended and carry only short variable fields. A directory that is really entry data, or that hides an
  * entry inside a record's fields, stops within one chunk.
  */
-async function readDirectoryBytes(fetchFn: Fetch, url: string, offset: number, size: number) {
-  const chunks: Buffer[] = [];
+async function readDirectoryBytes(
+  fetchFn: Fetch,
+  url: string,
+  offset: number,
+  size: number,
+  entries: number
+) {
+  const buf = Buffer.alloc(size);
   let have = 0;
   let next = 0; // offset of the next record not yet checked
+  let records = 0;
   let chunk = 1024;
   const L = ZIP_READ_LIMITS;
   while (have < size) {
     const end = Math.min(size, have + chunk);
-    chunks.push(
-      (await rangeGet(fetchFn, url, { start: offset + have, end: offset + end - 1 })).bytes
+    (await rangeGet(fetchFn, url, { start: offset + have, end: offset + end - 1 })).bytes.copy(
+      buf,
+      have
     );
     have = end;
     chunk = L.directoryChunk;
-    const buf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
     while (next + 46 <= have) {
+      // Every record is counted: one the end record leaves out would skip the overlap check.
+      if (++records > entries) throw new ZipRangeUnavailable('more directory records than counted');
       if (buf.readUInt32LE(next) !== CD_SIG)
         throw new ZipRangeUnavailable('malformed central directory');
       const [name, extra, comment] = [28, 30, 32].map((at) => buf.readUInt16LE(next + at));
@@ -171,7 +181,9 @@ async function readDirectoryBytes(fetchFn: Fetch, url: string, offset: number, s
       next += 46 + name + extra + comment;
     }
   }
-  return Buffer.concat(chunks);
+  if (next !== size || records !== entries)
+    throw new ZipRangeUnavailable('directory records do not match the end record');
+  return buf;
 }
 
 function parseDirectory(buf: Buffer, count: number): Entry[] {
@@ -201,6 +213,9 @@ function parseDirectory(buf: Buffer, count: number): Entry[] {
         const id = buf.readUInt16LE(e);
         const len = buf.readUInt16LE(e + 2);
         if (id === 0x0001) {
+          const wanted = [size, compressedSize, offset].filter((v) => v === MAX32).length * 8;
+          if (len < wanted || e + 4 + len > extraEnd)
+            throw new ZipRangeUnavailable('malformed zip64 field');
           let q = e + 4;
           if (size === MAX32) (size = u64(buf, q)), (q += 8);
           if (compressedSize === MAX32) (compressedSize = u64(buf, q)), (q += 8);
@@ -329,7 +344,7 @@ async function mapLimit<T, R>(items: T[], n: number, fn: (t: T) => Promise<R>): 
 export async function readZipCaptions(fetchFn: Fetch, url: string): Promise<ZipCaptionsResult> {
   try {
     const dir = await readDirectoryLocation(fetchFn, url);
-    const cd = await readDirectoryBytes(fetchFn, url, dir.offset, dir.size);
+    const cd = await readDirectoryBytes(fetchFn, url, dir.offset, dir.size, dir.entries);
     const entries = parseDirectory(cd, dir.entries);
 
     assertNoOverlap(entries, dir.offset);

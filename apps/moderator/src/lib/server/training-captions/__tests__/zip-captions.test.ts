@@ -255,6 +255,9 @@ describe('readZipCaptions: a lying server or zip never gets an image byte fetche
     const body = honest.subarray(0, cdOffset);
     const end = Buffer.from(honest.subarray(honest.length - 22));
     end.writeUInt32LE(records.length + tailJunk.length, 12);
+    // Counts more records than the junk can be read as within one chunk, so the count check is no help.
+    end.writeUInt16LE(1000, 8);
+    end.writeUInt16LE(1000, 10);
     const zip = Buffer.concat([body, records, tailJunk, end]);
     const server = rangeServer(zip);
     expect((await readZipCaptions(server.fetchFn, URL)).status).toBe('unavailable');
@@ -262,5 +265,79 @@ describe('readZipCaptions: a lying server or zip never gets an image byte fetche
       .filter(([s]) => s >= cdOffset)
       .reduce((n, [s, e]) => n + e - s + 1, 0);
     expect(cdRead).toBeLessThanOrEqual(records.length + ZIP_READ_LIMITS.directoryChunk + 42);
+  });
+});
+
+describe('a directory that disagrees with its end record', () => {
+  const endRecord = (entries: number, cdSize: number, cdOffset: number) => {
+    const e = Buffer.alloc(22);
+    e.writeUInt32LE(0x06054b50, 0);
+    e.writeUInt16LE(entries, 8);
+    e.writeUInt16LE(entries, 10);
+    e.writeUInt32LE(cdSize, 12);
+    e.writeUInt32LE(cdOffset, 16);
+    return e;
+  };
+
+  it('refuses an uncounted record, so a caption cannot run over the image it hides', async () => {
+    const cap = Buffer.concat([localHeader('a.txt', 2), Buffer.from('hi')]);
+    const img = Buffer.concat([localHeader('b.png', 4000), Buffer.from(fakeImage(4000))]);
+    // a.txt claims 2048 bytes, over b.png; b.png's record is there but the end record counts one.
+    const cd = Buffer.concat([
+      directoryEntry({ name: 'a.txt', size: 2048, offset: 0 }),
+      directoryEntry({ name: 'b.png', size: 4000, offset: cap.length }),
+    ]);
+    const zip = Buffer.concat([cap, img, cd, endRecord(1, cd.length, cap.length + img.length)]);
+    const server = rangeServer(zip);
+    expect(await readZipCaptions(server.fetchFn, URL)).toEqual({
+      status: 'unavailable',
+      reason: 'more directory records than counted',
+    });
+    const touched = imageMarkerOffsets(zip).filter((at) =>
+      server.served.some(([s, e]) => at >= s && at <= e)
+    );
+    expect(touched).toEqual([]);
+  });
+
+  it('refuses a directory with bytes after its last record too short to be one', async () => {
+    const honest = handZip([{ name: 'a.txt', data: Buffer.from('hi') }]);
+    const cdOffset = honest.readUInt32LE(honest.length - 6);
+    const records = honest.subarray(cdOffset, honest.length - 22);
+    const tail = Buffer.alloc(45);
+    const zip = Buffer.concat([
+      honest.subarray(0, cdOffset),
+      records,
+      tail,
+      endRecord(1, records.length + tail.length, cdOffset),
+    ]);
+    expect(await readZipCaptions(rangeServer(zip).fetchFn, URL)).toEqual({
+      status: 'unavailable',
+      reason: 'directory records do not match the end record',
+    });
+  });
+
+  // A literal, not the limit: 4 MB at 16 KB a request keeps one read to ~256 sequential requests.
+  it('refuses a directory over 4 MB before reading it', async () => {
+    const record = directoryEntry({ name: 'a.txt', size: 0, offset: 0 });
+    const n = Math.ceil((4 * 1024 * 1024) / record.length) + 1;
+    const cd = Buffer.concat(Array.from({ length: n }, () => record));
+    const zip = Buffer.concat([cd, endRecord(n & 0xffff, cd.length, 0)]);
+    const server = rangeServer(zip);
+    expect((await readZipCaptions(server.fetchFn, URL)).status).toBe('unavailable');
+    expect(server.served.length).toBe(1);
+  });
+
+  it('answers unavailable, not an error, for a zip64 field shorter than its values', async () => {
+    const cap = Buffer.concat([localHeader('a.txt', 2), Buffer.from('hi')]);
+    const record = directoryEntry({ name: 'a.txt', size: 0xffffffff, offset: 0xffffffff });
+    const extra = Buffer.alloc(4);
+    extra.writeUInt16LE(1, 0); // zip64 id, zero-length body
+    record.writeUInt16LE(extra.length, 30);
+    const cd = Buffer.concat([record, extra]);
+    const zip = Buffer.concat([cap, cd, endRecord(1, cd.length, cap.length)]);
+    expect(await readZipCaptions(rangeServer(zip).fetchFn, URL)).toEqual({
+      status: 'unavailable',
+      reason: 'malformed zip64 field',
+    });
   });
 });
