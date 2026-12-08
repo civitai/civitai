@@ -1245,7 +1245,8 @@ export const toggleFollowUser = async ({
     } else if (engagement.type === 'Hide') {
       const { count } = await dbWrite.userEngagement.updateMany({
         where: { userId, targetUserId, type: UserEngagementType.Hide },
-        data: { type: UserEngagementType.Follow },
+        // createdAt is read as the follow time (listRecentFollows); keeping the Hide's would age the follow.
+        data: { type: UserEngagementType.Follow, createdAt: new Date() },
       });
       // Matching nothing does NOT mean "not following". The Hide this call read is
       // gone, and one of the things that can hold the pair instead is a Follow — a

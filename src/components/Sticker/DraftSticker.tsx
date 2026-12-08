@@ -90,6 +90,21 @@ const HANDLE_OUTSET = 6;
 const HANDLE_HIT_AREA = "before:absolute before:-inset-3.5 before:content-['']";
 
 /**
+ * `compactChrome`: smaller, translucent dots for art only a few dots wide (a Tree
+ * Farm ornament), where the full-size ones cover it. `m-0.5` keeps an 8px corner
+ * centred where the 12px one was; the wider ring keeps the ~40px target.
+ */
+const COMPACT_HIT_AREA = "before:absolute before:-inset-4 before:content-['']";
+const HANDLE_LOOK = {
+  full: { corner: 'size-3 bg-blue-5', knob: 'size-4 bg-blue-5', border: 'border-blue-5' },
+  compact: {
+    corner: 'size-2 m-0.5 bg-blue-5/40',
+    knob: 'size-3 bg-blue-5/40',
+    border: 'border-blue-5/50',
+  },
+} as const;
+
+/**
  * The nearest ancestor that clips — the carousel's viewport on the image detail
  * page, whose bottom edge is the bottom of the media box.
  *
@@ -175,6 +190,7 @@ export function DraftSticker({
   opaque,
   liftOverTray,
   knobFlips,
+  compactChrome = false,
 }: {
   draft: StickerDraft;
   /** The sticker's artwork; or pass `artwork` to draw something else in its place. */
@@ -224,11 +240,15 @@ export function DraftSticker({
   liftOverTray?: boolean;
   /** Hang the rotate knob below when above would put it past the clipping edge (a Hat Turf hat). */
   knobFlips?: boolean;
+  /** Smaller, translucent resize and rotate dots, for small art (a Tree Farm ornament). */
+  compactChrome?: boolean;
 }) {
   const useStore = useDraftStoreHook();
   const markPurchased = useStore((state) => state.markPurchased);
   const markPaidForUse = useStore((state) => state.markPaidForUse);
   const previewing = useStore((state) => state.previewing);
+  const look = compactChrome ? HANDLE_LOOK.compact : HANDLE_LOOK.full;
+  const hitArea = compactChrome ? COMPACT_HIT_AREA : HANDLE_HIT_AREA;
   const { purchaseShopItem, purchasingShopItem } = useMutateCosmeticShop();
   const queryUtils = trpc.useUtils();
   // 🔴 ONE KEY PER STICKER PER SESSION, HELD IN THE STORE — not one per draft.
@@ -915,13 +935,15 @@ export function DraftSticker({
         {/* Hidden rather than unmounted: the chrome keeps its box, so the buy
             button's measured side is still right when it comes back. */}
         <div style={previewing ? HIDDEN : undefined}>
-          <span className="pointer-events-none absolute inset-0 border-2 border-dashed border-blue-5" />
+          <span
+            className={`pointer-events-none absolute inset-0 border-2 border-dashed ${look.border}`}
+          />
 
           {CORNERS.map((corner) => (
             <span
               key={corner.className}
               onPointerDown={begin('resize', corner)}
-              className={`absolute size-3 rounded-full border-2 border-white bg-blue-5 ${HANDLE_HIT_AREA} ${corner.className}`}
+              className={`absolute rounded-full border-2 border-white ${look.corner} ${hitArea} ${corner.className}`}
             />
           ))}
 
@@ -930,7 +952,7 @@ export function DraftSticker({
             data-testid="draft-rotate-knob"
             data-knob-below={knobBelow || undefined}
             className={clsx(
-              `absolute left-1/2 size-4 -translate-x-1/2 cursor-grab rounded-full border-2 border-white bg-blue-5 ${HANDLE_HIT_AREA}`,
+              `absolute left-1/2 -translate-x-1/2 cursor-grab rounded-full border-2 border-white ${look.knob} ${hitArea}`,
               knobBelow ? 'before:translate-y-2.5' : 'before:-translate-y-2.5'
             )}
             style={

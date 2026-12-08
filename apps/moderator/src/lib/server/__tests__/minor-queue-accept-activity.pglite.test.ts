@@ -29,7 +29,10 @@ vi.mock('../image-moderation-effects', () => ({
   emailAppealResolution: vi.fn(async () => undefined),
   trackImageRestore: vi.fn(async () => undefined),
 }));
-vi.mock('../tags-on-image.service', () => ({ upsertTagsOnImageNew: vi.fn() }));
+vi.mock('../tags-on-image.service', () => ({
+  upsertTagsOnImageNew: vi.fn(),
+  disableMinorTagsAfterRuling: vi.fn(async () => undefined),
+}));
 vi.mock('../search-index', () => ({ syncSearchIndex: vi.fn() }));
 // Covered in image-models-reindex.pglite.test.ts; this schema has no Post table.
 vi.mock('../image-models-reindex', () => ({
@@ -230,5 +233,15 @@ describe('getYouToday', () => {
     await acceptImage({ csamReview: true, imageId: TAG_QUEUE, userId: MOD });
 
     expect((await getYouToday(MOD)).actions).toBe(3);
+  });
+
+  it("does not count a ruling's minor tag disable as a second action", async () => {
+    await acceptImage({ csamReview: true, imageId: MINOR_PG, userId: MOD, removeMinorFlag: true });
+    await db.query(
+      `INSERT INTO "ModActivity" ("userId", "entityType", "entityId", activity) VALUES ($1, 'image', $2, 'minorTagsDisabled')`,
+      [MOD, MINOR_PG]
+    );
+
+    expect((await getYouToday(MOD)).actions).toBe(1);
   });
 });

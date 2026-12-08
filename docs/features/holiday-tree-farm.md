@@ -1,6 +1,6 @@
 # Holiday Tree Farm
 
-A December event. Three bare, generated trees stand "on the line" on the event page. Players hang
+A December event. Three bare, generated trees (the count is tunable, see below) stand "on the line" on the event page. Players hang
 ornaments on them; a tree that reaches 20 ships about a minute later into the feed and the
 CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 
@@ -51,6 +51,12 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
   dawn 07:15, day 08:45, dusk 16:45, night 18:00.
 - Staging prefers a tree for the current band and falls back to the nearest band, so a dry band never
   leaves a slot empty.
+- The line holds three trees unless the `KeyValue` row `tree-farm:line-slots` says otherwise (a whole
+  number, 1 to 12). A moderator sets it with `treeFarm.setTuning` `{ "lineSlots": <n> }`, logged as
+  `tree-farm-tuning-set`; pods pick it up within a minute. Above 3 needs the migration
+  `20280109130000_event_tree_slot_ceiling` applied, which widens the slot CHECK to 0..11: until then
+  staging stops at slot 2 and logs `treefarm.slot-over-ceiling`. Lowering it never pulls a tree; the
+  dropped slots are just not refilled.
 
 ## Switches
 
@@ -98,14 +104,19 @@ makes a cosmetic an event decoration, which profiles hide and frames skip.
 
 When the job opens a rung, or finds one opened by hand, it sets the next rung's target from the
 shipping pace, unless a target is already stored for it or its cosmetic has a start scheduled by
-hand (`computeNextMilestoneTarget` in `milestone-pace.ts`): trees shipped over the last 48 hours as
-a daily pace, times the days left divided by the rungs not yet opened, added to the trees shipped.
-The result is at least 10 above the larger of the count and the previous target, and, before
-rounding, at most the previous target plus four times the previous gap (the floor wins if they
-conflict). It is then rounded to the nearest 10, 25, 50 or 100 by size, so it can land up to half a
-step above that cap. It goes through the same checks as a moderator's target (below), and is logged
-with every input and the result. Nothing is paced once the event has ended. The pacing knobs are
-named constants at the top of `milestone-pace.ts`.
+hand (`computeNextMilestoneTarget` in `milestone-pace.ts`): trees shipped over the pace window (48
+hours by default) as a daily pace, times the days left divided by the rungs not yet opened, added to
+the trees shipped. The result is at least the floor margin (10 by default) above the larger of the
+count and the previous target, and, before rounding, at most the previous target plus the cap
+multiplier (4 by default) times the previous gap (the floor wins if they conflict). It is then
+rounded by size, to the nearest 10, 25, 50 or 100 by default, so it can land up to half a step above
+that cap. It goes through the same checks as a moderator's target (below), and is logged
+with every input and the result. Nothing is paced once the event has ended. The pacing knobs
+(`windowHours`, `capGapMultiplier`, `floorMargin`, `roundingSteps`) default to the constants at the top
+of `milestone-pace.ts`; the `KeyValue` row `treefarm2026:pace-knobs` overrides any of them. A
+moderator sets them with `treeFarm.setTuning` `{ "pace": { ... } }`: fields left out keep their stored
+value, each is validated, and pods pick a change up within a minute. A paced target's log carries
+the knobs it used.
 
 To set or replace the next target, a moderator calls `treeFarm.setMilestoneTarget` with
 `{ "rung": "<rung id>", "at": <trees> }`, for example through `/api/trpc` with a full-scope token. It
@@ -124,7 +135,9 @@ refused as `tree-farm-target-auto-refused` (the next run retries), and each open
 ## Launch
 
 1. Apply the `EventTree` migration by hand to each writable environment before the code merges (dry
-   run, then the scoped drift check in `.claude/rules/database.md`).
+   run, then the scoped drift check in `.claude/rules/database.md`). Apply
+   `20280109130000_event_tree_slot_ceiling` the same way before raising `tree-farm:line-slots` above 3;
+   it is safe in either order with the code.
 2. Deploy with `treeFarm2026Line` off.
 3. `tree-farm.concurrency.pg.test.ts` passes in CI: placers racing for the last slot and one placer
    on two trees at once (races), plus a deterministic check that publishTree's `shipDoneAt` guard
@@ -132,5 +145,6 @@ refused as `tree-farm-target-auto-refused` (the next run retries), and each open
 4. Switch `treeFarm2026Line` on and watch the line's health on `treeFarm.getLine` (moderators).
 5. Testers fill a tree: the 21st ornament is refused, the tree ships, Fresh Trees holds it, the slot
    refills.
-6. Add Fresh Trees to the home page blocks and open the player flag. The start date is
-   `TREE_FARM_2026_STARTS_AT`.
+6. Add the Fresh Trees collection to the home page blocks with `metadata.collection.treeFarm` set;
+   that block renders only the Tree Farm banner (`TreeFarmHomeHeader`), not the grid. Then open the
+   player flag. The start date is `TREE_FARM_2026_STARTS_AT`.

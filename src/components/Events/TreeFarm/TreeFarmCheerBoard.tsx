@@ -141,7 +141,7 @@ function CheerCard({
         style={{ background: `linear-gradient(90deg, ${COLOR}, ${GLOW})` }}
         aria-hidden
       />
-      <RankChip rank={item.rank} className="absolute right-3 top-5" />
+      <RankChip rank={item.rank} className="absolute right-3 top-5 z-10" />
       <div className="flex flex-col gap-3 p-3">
         {hero && item.showcase && (
           <HatArt url={item.showcase.url} color={GLOW} width={256} className="!aspect-[5/4]" />

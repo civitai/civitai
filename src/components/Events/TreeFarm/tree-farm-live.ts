@@ -7,7 +7,7 @@ import { addPlacementToBundle } from '~/components/Sticker/placement.util';
 import { useSignalConnection, useSignalTopic } from '~/components/Signals/SignalsProvider';
 import { SignalMessages } from '~/server/common/enums';
 import type { TreeFarmHungPush, TreeFarmLinePush } from '~/shared/utils/tree-farm-live';
-import { readHungPush, readLinePush } from '~/shared/utils/tree-farm-live';
+import { hungPushItems, readHungPush, readLinePush } from '~/shared/utils/tree-farm-live';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { trpc } from '~/utils/trpc';
 import { TREE_FARM_EVENT } from './tree-farm.types';
@@ -93,6 +93,23 @@ export function applyHungPush(
 }
 
 /**
+ * applyHungPush for each hang in a push, single or batched; returns the ones applied. `refreshMine`
+ * runs at most once per push.
+ */
+export function applyHungPushes(
+  queryClient: QueryClient,
+  raw: unknown,
+  { viewerId, refreshMine }: { viewerId: number | undefined; refreshMine: () => void }
+): TreeFarmHungPush[] {
+  let mine = false;
+  const applied = hungPushItems(raw, TREE_FARM_EVENT).flatMap(
+    (item) => applyHungPush(queryClient, item, { viewerId, refreshMine: () => (mine = true) }) ?? []
+  );
+  if (mine) refreshMine();
+  return applied;
+}
+
+/**
  * After a ship or a stage: re-reads the line (which carries the live shipped count) and the shipped
  * list. The first ship creates the list's collection, so with none cached yet its id is re-read.
  */
@@ -134,11 +151,11 @@ export function useTreeFarmLive({
 
   const handleHung = useCallback(
     (raw: unknown) => {
-      const push = applyHungPush(queryClient, raw, {
+      const pushes = applyHungPushes(queryClient, raw, {
         viewerId,
         refreshMine: () => void utils.treeFarm.getMine.invalidate(),
       });
-      if (push) callbacks.current.onHung?.(push);
+      for (const push of pushes) callbacks.current.onHung?.(push);
     },
     [queryClient, utils, viewerId]
   );

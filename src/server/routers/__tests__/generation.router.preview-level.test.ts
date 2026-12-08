@@ -139,7 +139,7 @@ describe('generation.getGenerationData with generationDataRequiresLogin', () => 
     mockGetGenerationData.mockReset().mockResolvedValue(SERVED);
   });
 
-  it.each(['image', 'video'] as const)(
+  it.each(['image', 'video', 'audio'] as const)(
     'ON, signed out, %s: UNAUTHORIZED and the service never runs',
     async (type) => {
       await expect(
@@ -149,7 +149,7 @@ describe('generation.getGenerationData with generationDataRequiresLogin', () => 
     }
   );
 
-  it.each(['image', 'video'] as const)('OFF, signed out, %s: served', async (type) => {
+  it.each(['image', 'video', 'audio'] as const)('OFF, signed out, %s: served', async (type) => {
     await expect(
       loginCallerFor(undefined, false).getGenerationData({ type, id: 3 })
     ).resolves.toEqual(SERVED);

@@ -44,6 +44,8 @@ const sheetIconButton =
   'flex size-11 shrink-0 items-center justify-center rounded-full text-white transition-colors hover:bg-white/10';
 
 const store = useMusicPlayerStore.getState;
+// Dropped below 900px so the waveform keeps a usable width.
+const BAR_NARROW_HIDDEN = 'max-[899px]:hidden';
 
 /**
  * Shuffle, previous, play/pause, next and repeat. `sheet` is the phone's now-playing sheet: the
@@ -53,10 +55,11 @@ export function Transport({ playing, sheet = false }: { playing: boolean; sheet?
   const shuffle = useMusicPlayerStore((s) => s.shuffle);
   const repeat = useMusicPlayerStore((s) => s.repeat);
   const toggleColour = (on: boolean) => (on && !sheet ? { color: ACCENT_TEXT } : undefined);
+  // Shuffle and repeat stay reachable in the Up next panel.
   const toggleClass = (on: boolean) =>
     sheet
       ? clsx(sheetIconButton, on ? 'bg-white/15' : 'text-white/70')
-      : clsx(smallIconButton, !on && dimmed);
+      : clsx(smallIconButton, !on && dimmed, BAR_NARROW_HIDDEN);
   const skipClass = sheet ? sheetIconButton : clsx(smallIconButton, 'text-gray-9 dark:text-dark-0');
   const toggleSize = sheet ? 22 : 18;
   const skipSize = sheet ? 28 : 20;
@@ -64,7 +67,7 @@ export function Transport({ playing, sheet = false }: { playing: boolean; sheet?
     <div
       className={clsx(
         'flex shrink-0 items-center',
-        sheet ? 'w-full justify-between px-2' : 'w-[200px] justify-center gap-2.5'
+        sheet ? 'w-full justify-between px-2' : 'justify-center gap-1 lg:w-[200px] lg:gap-2.5'
       )}
     >
       <PlayerTooltip label="Shuffle">
@@ -175,12 +178,15 @@ export function Timeline({
     seekMusicPlayer(timeFromPointer(e.clientX, e.currentTarget.getBoundingClientRect(), duration));
 
   const elapsed = (
-    <span className={clsx('shrink-0', !sheet && 'w-[34px]', timeClass)}>
+    <span className={clsx('shrink-0', !sheet && ['w-[34px]', BAR_NARROW_HIDDEN], timeClass)}>
       {formatPlaybackTime(currentTime)}
     </span>
   );
+  // Hidden times stay available through the slider's aria-valuetext.
   const length = (
-    <span className={clsx('shrink-0', timeClass)}>{formatPlaybackTime(duration)}</span>
+    <span className={clsx('shrink-0', !sheet && BAR_NARROW_HIDDEN, timeClass)}>
+      {formatPlaybackTime(duration)}
+    </span>
   );
   const waveform = (
     // The waveform alone sets this column's height, centred in the bar like the controls; the

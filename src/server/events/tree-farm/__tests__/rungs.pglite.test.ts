@@ -13,6 +13,12 @@ import {
   TREE_FARM_MILESTONES,
   validTargets,
 } from '~/server/events/tree-farm/boards.service';
+import { DEFAULT_PACE_KNOBS } from '~/server/events/tree-farm/milestone-pace';
+import {
+  __clearTuningMemosForTests,
+  PACE_KNOBS_KEY,
+  setTreeFarmTuning,
+} from '~/server/events/tree-farm/tuning';
 import {
   cosmeticQueryPasses,
   isCosmeticAvailable,
@@ -138,10 +144,16 @@ beforeEach(async () => {
       h.prisma.userCosmetic.findMany(args)) as never);
   dbMock.dbRead.cosmetic.findUnique.mockImplementation(((args: never) =>
     h.prisma.cosmetic.findUnique(args)) as never);
+  dbMock.dbWrite.keyValue.findUnique.mockImplementation(((args: never) =>
+    h.prisma.keyValue.findUnique(args)) as never);
+  dbMock.dbWrite.$executeRawUnsafe.mockImplementation(((...args: never[]) =>
+    (h.prisma.$executeRawUnsafe as (...a: never[]) => unknown)(...args)) as never);
 
   await h.pg.exec(
     `TRUNCATE "User", "EventTree", "Placement", "Cosmetic", "UserCosmetic", "KeyValue"`
   );
+  // The tuning rows are memoized per process: a knob one case stores must not outlive its row.
+  __clearTuningMemosForTests();
   await h.pg.exec(`INSERT INTO "User" (id) VALUES (${PARTICIPANT}), (${BYSTANDER})`);
   await h.pg.query(
     `INSERT INTO "EventTree" (id, event, status, "imageId", "shippedAt") VALUES (1, $1, 'shipped', 501, $2)`,
@@ -438,6 +450,34 @@ describe('pacing the next target when a rung opens', () => {
     expect(await storedTargets()).toBeNull();
     await openReachedRungs(70, NOW);
     expect(await storedTargets()).toEqual({ [SECOND.id]: 175 });
+  });
+
+  it('paces with the knobs stored in the tuning row', async () => {
+    // 70 trees over 72 h instead of 60 over 48 h.
+    await setTreeFarmTuning({ pace: { windowHours: 72 }, moderatorId: 9 });
+    await openReachedRungs(70, NOW);
+    expect(await storedTargets()).toEqual({ [SECOND.id]: 150 });
+  });
+
+  it('stores only the knobs set, keeping earlier ones, and answers with all four', async () => {
+    await setTreeFarmTuning({ pace: { windowHours: 72 }, moderatorId: 9 });
+    const { pace } = await setTreeFarmTuning({ pace: { floorMargin: 5 }, moderatorId: 9 });
+    expect(pace).toEqual({ ...DEFAULT_PACE_KNOBS, windowHours: 72, floorMargin: 5 });
+    const { rows } = await h.pg.query<{ value: unknown }>(
+      `SELECT value FROM "KeyValue" WHERE key = $1`,
+      [PACE_KNOBS_KEY]
+    );
+    expect(rows[0]?.value).toEqual({ windowHours: 72, floorMargin: 5 });
+  });
+
+  it('keeps a target a moderator stores between the pace read and the write', async () => {
+    dbMock.dbWrite.$queryRaw.mockImplementation((async (...args: never[]) => {
+      const query = args[0] as { sql?: string };
+      if (query.sql?.includes('FILTER')) await setTargets({ [SECOND.id]: 400 });
+      return (h.prisma.$queryRaw as (...a: never[]) => unknown)(...args);
+    }) as never);
+    await expect(openReachedRungs(70, NOW)).resolves.toEqual([idOf(0)]);
+    expect(await storedTargets()).toEqual({ [SECOND.id]: 400 });
   });
 });
 
