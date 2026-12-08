@@ -12,7 +12,7 @@ const TOKEN = 'test-webhook-token';
 
 const { trackModActivity, isUsernamePermitted } = vi.hoisted(() => ({
   trackModActivity: vi.fn(async () => undefined),
-  isUsernamePermitted: vi.fn(async () => true),
+  isUsernamePermitted: vi.fn<(username: string) => Promise<boolean>>(async () => true),
 }));
 
 vi.mock('~/server/prom/http-errors', () => ({ instrumentApiResponse: vi.fn() }));
@@ -244,4 +244,29 @@ describe('POST /api/admin/create-system-account', () => {
       expect(users).toHaveLength(0);
     }
   );
+  describe('named system accounts, against the real blocklist', () => {
+    beforeEach(async () => {
+      const actual = await vi.importActual<typeof UsernamePermitted>(
+        '~/server/services/username-permitted'
+      );
+      isUsernamePermitted.mockImplementation(actual.isUsernamePermitted);
+    });
+
+    it.each(['CivitaiRadio', 'civitairadio'])('creates the reserved name %s', async (username) => {
+      const { status, body } = await call({ email: 'radio@civitai.com', username });
+
+      expect(status).toBe(201);
+      expect(body).toMatchObject({ username, created: true });
+    });
+
+    it.each(['CivitaiRadio2', 'CivitaiTV', 'xCivitaiRadio'])(
+      'still refuses %s, which holds "civit" but is not reserved',
+      async (username) => {
+        const { status } = await call({ email: 'radio@civitai.com', username });
+
+        expect(status).toBe(400);
+        expect(users).toHaveLength(0);
+      }
+    );
+  });
 });

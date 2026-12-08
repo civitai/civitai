@@ -8,8 +8,17 @@ const state = vi.hoisted(() => ({ music: true, safe: true }));
 
 vi.mock('~/components/ImageGuard/ImageGuard2', async (o) => ({
   ...(await o<object>()),
-  ImageGuardContent: ({ children }: { children: (safe: boolean) => ReactNode }) => (
-    <>{children(state.safe)}</>
+  ImageGuardContent: ({
+    children,
+    explainLabel,
+  }: {
+    children: (safe: boolean) => ReactNode;
+    explainLabel?: string;
+  }) => (
+    <>
+      <span data-testid="guard-label">{explainLabel ?? ''}</span>
+      {children(state.safe)}
+    </>
   ),
 }));
 vi.mock('~/components/EdgeMedia/EdgeMedia', async (o) => ({
@@ -79,6 +88,7 @@ describe('a song slide in the detail carousel', () => {
     state.safe = false;
     await renderCarousel();
     await expect.element(page.getByTestId('song-stage')).toHaveAttribute('data-revealed', 'false');
+    await expect.element(page.getByTestId('guard-label')).toHaveTextContent('This song is rated');
   });
 
   test('is today’s media with the flag off', async () => {

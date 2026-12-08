@@ -191,9 +191,13 @@ const COMMENTS_LINK = -1;
 // What sits above the Discussion (tags, the post, generation data) loads after it lands.
 const HOLD_DISCUSSION_MS = 3000;
 
-function nearestOverflowScroller(element: HTMLElement) {
+/**
+ * The scroll container `element` is in. A scroll area that has not measured yet has `overflow:
+ * hidden`, and still scrolls from script.
+ */
+function nearestScrollContainer(element: HTMLElement) {
   let node = element.parentElement;
-  while (node && !['auto', 'scroll'].includes(getComputedStyle(node).overflowY))
+  while (node && ['visible', 'clip'].includes(getComputedStyle(node).overflowY))
     node = node.parentElement;
   return node;
 }
@@ -203,49 +207,53 @@ function nearestOverflowScroller(element: HTMLElement) {
  * while the sections around it load, until the reader scrolls or a few seconds pass. Only the
  * nearest scroll area moves: `scrollIntoView` would also scroll the stage's clipped containers.
  *
- * The column below the Discussion is padded to a full scroll area while the comments under it are
- * still loading, so the first landing can put it at the top and later ones keep it there; without
- * it the landing stopped short and jumped each time a section arrived.
+ * While it holds, the column is padded by a whole scroll area, so nothing below the Discussion
+ * shrinking can pull it down: a resize observer corrects that only a frame later when another
+ * observer's resize came first in the frame. The hold's end trims the padding to what still keeps
+ * the Discussion at the top.
  */
 function useLandOnDiscussion(target: HTMLDivElement | null, imageId: number | undefined) {
-  // Before paint, with the column hidden until it has landed: the scroll area takes its overflow
-  // only once it has measured, so a first landing can find nothing to scroll, and the column would
-  // paint unscrolled for a frame and then jump.
+  // Before paint, so the first frame the Discussion is in is already landed; a detail mounted again
+  // (the creator's songs replacing a lone song) lands in place.
   useIsomorphicLayoutEffect(() => {
     const column = target?.parentElement;
     if (imageId === undefined || !target || !column) return;
+    const basePadding = parseFloat(getComputedStyle(column).paddingBottom);
     let frame = 0;
-    const reveal = () => {
-      column.style.visibility = '';
-    };
-    // Looked up on each pass, and retried each frame until there is one to scroll.
     const land = () => {
-      const scroller = nearestOverflowScroller(target);
+      const scroller = nearestScrollContainer(target);
       if (!scroller) {
+        // Hidden until there is one to scroll, retried each frame.
+        column.style.visibility = 'hidden';
         cancelAnimationFrame(frame);
         frame = requestAnimationFrame(land);
         return;
       }
-      column.style.paddingBottom = '';
-      const below = column.getBoundingClientRect().bottom - target.getBoundingClientRect().top;
-      const short = scroller.clientHeight - below;
-      if (short > 0)
-        column.style.paddingBottom = `${
-          parseFloat(getComputedStyle(column).paddingBottom) + short
-        }px`;
+      column.style.paddingBottom = `${basePadding + scroller.clientHeight}px`;
       scroller.scrollTop +=
         target.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-      reveal();
+      column.style.visibility = '';
     };
-    column.style.visibility = 'hidden';
     land();
     const observer = new ResizeObserver(land);
     observer.observe(column);
     observer.observe(target);
+    let holding = true;
     const stop = () => {
+      if (!holding) return;
+      holding = false;
       observer.disconnect();
       cancelAnimationFrame(frame);
-      reveal();
+      column.style.visibility = '';
+      const scroller = nearestScrollContainer(target);
+      if (!scroller) return;
+      const padding = parseFloat(column.style.paddingBottom) || basePadding;
+      const below =
+        column.getBoundingClientRect().bottom -
+        target.getBoundingClientRect().top -
+        (padding - basePadding);
+      const short = scroller.clientHeight - below;
+      column.style.paddingBottom = short > 0 ? `${basePadding + short}px` : '';
     };
     const timer = setTimeout(stop, HOLD_DISCUSSION_MS);
     const readerEvents = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;

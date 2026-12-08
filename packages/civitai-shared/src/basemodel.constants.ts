@@ -611,6 +611,14 @@ export const ecosystems: EcosystemRecord[] = [
     familyId: 5,
     sortOrder: 62,
   },
+  {
+    // Also called Wan 4.0; Alibaba sells it as HappyWan.
+    id: ECO.HappyWan,
+    key: 'HappyWan',
+    displayName: 'HappyWan',
+    familyId: 5,
+    sortOrder: 63,
+  },
 
   // PixArt Family (familyId: 6)
   {
@@ -757,13 +765,6 @@ export const ecosystems: EcosystemRecord[] = [
     displayName: 'HappyHorse',
     familyId: 18,
     sortOrder: 130,
-  },
-  {
-    id: ECO.HappyWan,
-    key: 'HappyWan',
-    displayName: 'HappyWan',
-    familyId: 18,
-    sortOrder: 135,
   },
 
   // Krea AI Family (familyId: 20)
@@ -1323,11 +1324,17 @@ export const ecosystemSupport: EcosystemSupport[] = [
   { ecosystemId: ECO.Ernie, supportType: 'generation', modelTypes: checkpointAndLora },
   { ecosystemId: ECO.Ernie, supportType: 'training', modelTypes: loraOnly },
 
-  // Krea 2 - raw/turbo comfy variants support LoRA and community checkpoints (medium/large FAL tiers do not); LoRA training via AI-Toolkit
+  // Krea 2 - raw/turbo comfy variants support LoRA/LyCORIS and community checkpoints (medium/large FAL tiers do not); LoRA training via AI-Toolkit
   {
     ecosystemId: ECO.Krea2,
     supportType: 'generation',
-    modelTypes: [ModelType.Checkpoint, ModelType.LORA, ModelType.VAE],
+    modelTypes: [
+      ModelType.Checkpoint,
+      ModelType.LORA,
+      ModelType.LoCon,
+      ModelType.DoRA,
+      ModelType.VAE,
+    ],
   },
   { ecosystemId: ECO.Krea2, supportType: 'training', modelTypes: loraOnly },
 
