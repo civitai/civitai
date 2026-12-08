@@ -234,11 +234,11 @@ test('a failed primary insert is not teed', async () => {
   expect(h.teed).toEqual([]);
 });
 
-test('toMetricEventRow maps every column explicitly, numbers included', async () => {
-  const { toMetricEventRow } = await import('@/handlers/manual/update-compensation');
+test('compensationRowToMetricEventRow maps every column explicitly, numbers included', async () => {
+  const { compensationRowToMetricEventRow } = await import('@/handlers/manual/update-compensation');
   // ClickHouse quotes 64-bit integers in JSON, so numbers may arrive as strings.
   expect(
-    toMetricEventRow({
+    compensationRowToMetricEventRow({
       entity: 'ModelVersion',
       entityId: '31',
       userId: '0',
@@ -255,7 +255,7 @@ test('toMetricEventRow maps every column explicitly, numbers included', async ()
     createdAt: new Date(Date.UTC(2026, 2, 4)),
   });
   expect(() =>
-    toMetricEventRow({
+    compensationRowToMetricEventRow({
       entity: 'ModelVersion',
       entityId: 31,
       userId: 0,

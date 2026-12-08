@@ -30,7 +30,7 @@ function utcMidnight(day: string): Date {
 }
 
 /** Explicit column mapping for the positional INSERT ... SELECT (`entity` is `entityType`). */
-export function toMetricEventRow(row: CompensationRow): MetricEventRow {
+export function compensationRowToMetricEventRow(row: CompensationRow): MetricEventRow {
   return {
     entityType: row.entity,
     entityId: Number(row.entityId),
@@ -95,7 +95,7 @@ export const updateCompensation = createManualHandler<FetchCompensationData>({
     } else {
       logger.info(`Fetching compensation metrics for date ${data.date}`);
       const selected = await ch.query<CompensationRow>(metricEventQuery);
-      const rows = selected.map(toMetricEventRow);
+      const rows = selected.map(compensationRowToMetricEventRow);
       logger.info(`Inserting compensation metrics for date ${data.date}`);
       await ch.insert(config.clickhouse.metricEventsTable, rows);
       teeQuietly(teeMetricRows, rows);
@@ -124,7 +124,7 @@ export const updateCompensation = createManualHandler<FetchCompensationData>({
       modelEarnings[modelId] += comp.metricValue;
     }
 
-    // Insert Model earnings. When teeing, every Model row of the event shares one timestamp.
+    // One timestamp per event when teeing, so the primary and secondary rows carry identical keys.
     const teeCreatedAt = teeMetricRows ? new Date() : undefined;
     const modelEarningsEntries = Object.entries(modelEarnings).map(([modelId, metricValue]) => ({
       entityType: 'Model',
