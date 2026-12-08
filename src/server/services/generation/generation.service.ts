@@ -917,9 +917,21 @@ function perEntryStore<T extends { id: string }>({
   const ensureMigrated = async () => {
     if (!(await sysRedis.get(markerKey))) await migrate();
   };
+  const parse = (values: Record<string, string>) =>
+    parseEntries(
+      schema,
+      Object.values(values).map((value) => fromJson(value))
+    );
+  // The marker is never cleared, so once this process has read it set, a read needs only the hash.
+  // An empty hash still re-reads the marker, so a store that lost both migrates exactly as before.
+  let markerSeen = false;
 
   return {
     async read(): Promise<T[]> {
+      if (markerSeen) {
+        const stored = await sysRedis.hGetAll(hashKey);
+        if (Object.keys(stored).length > 0) return parse(stored);
+      }
       const [migrated, stored] = await Promise.all([
         sysRedis.get(markerKey),
         sysRedis.hGetAll(hashKey),
@@ -928,11 +940,8 @@ function perEntryStore<T extends { id: string }>({
       if (!migrated) {
         await migrate();
         values = await sysRedis.hGetAll(hashKey);
-      }
-      return parseEntries(
-        schema,
-        Object.values(values).map((value) => fromJson(value))
-      );
+      } else markerSeen = true;
+      return parse(values);
     },
     async save(entry: T) {
       await ensureMigrated();

@@ -281,6 +281,7 @@ import {
   fetchThroughCache,
 } from '~/server/utils/cache-helpers';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
+import { createTtlMemo } from '~/server/utils/ttl-memoize';
 import { isSessionOrFullUserKey } from '~/server/services/oauth/enforce-token-scope';
 import {
   anyMetricHidden,
@@ -8340,51 +8341,83 @@ export async function migrateResourceToCollection({
   return { ok: true };
 }
 
+/**
+ * The featured list is one global value, the same for every caller, and it sits on hot per-call
+ * paths: the mini endpoint (`/api/v1/model-versions/mini/[id]`) reads it for every resource the
+ * orchestrator resolves, and generation reads it per submit. Each pod keeps the decoded list for
+ * FEATURED_MODELS_MEMO_MS rather than pulling and unpacking the shared Redis entry on every read.
+ * Staleness bound: a pod may serve a list up to FEATURED_MODELS_MEMO_MS older than the shared
+ * entry, which itself refreshes every CacheTTL.sm; `bustFeaturedModelsCache` drops only the calling
+ * pod's copy. Only a resolved read is kept (createTtlMemo), so a failure is retried on the next call.
+ */
+const FEATURED_MODELS_MEMO_MS = CacheTTL.xs * 1000;
+const featuredModelsMemo = createTtlMemo(
+  () => fetchThroughCache(REDIS_KEYS.CACHES.FEATURED_MODELS, loadFeaturedModels),
+  FEATURED_MODELS_MEMO_MS,
+  () => Date.now(),
+  // One array is handed to every caller on the pod for the whole window.
+  { freeze: true }
+);
+
 export type GetFeaturedModels = AsyncReturnType<typeof getFeaturedModels>;
 export async function getFeaturedModels() {
   try {
-    return await fetchThroughCache(REDIS_KEYS.CACHES.FEATURED_MODELS, async () => {
-      // was trying to subtract 2 minutes
-      const now = dayjs();
+    return await featuredModelsMemo();
+  } catch (e) {
+    const error = e as Error;
+    logToAxiom({
+      name: 'featured-models',
+      type: 'error',
+      message: error.message,
+      stack: error.stack,
+      cause: error.cause,
+    });
+    return [];
+  }
+}
 
-      let retries = 0;
-      while (retries < 3) {
-        const nowDate = now.subtract(retries, 'day').toDate();
-        const data = await dbRead.featuredModelVersion.findMany({
-          where: {
-            validFrom: { lte: nowDate },
-            validTo: { gt: nowDate },
-          },
+async function loadFeaturedModels() {
+  // was trying to subtract 2 minutes
+  const now = dayjs();
+
+  let retries = 0;
+  while (retries < 3) {
+    const nowDate = now.subtract(retries, 'day').toDate();
+    const data = await dbRead.featuredModelVersion.findMany({
+      where: {
+        validFrom: { lte: nowDate },
+        validTo: { gt: nowDate },
+      },
+      select: {
+        position: true,
+        modelVersion: {
           select: {
-            position: true,
-            modelVersion: {
-              select: {
-                id: true,
-                modelId: true,
-                baseModel: true,
-                model: { select: { type: true } },
-              },
-            },
+            id: true,
+            modelId: true,
+            baseModel: true,
+            model: { select: { type: true } },
           },
-          orderBy: { position: 'asc' },
-        });
-        if (data.length === 0) {
-          retries++;
-        } else {
-          return data.map((row) => ({
-            modelId: row.modelVersion.modelId,
-            modelVersionId: row.modelVersion.id,
-            position: row.position,
-            baseModel: row.modelVersion.baseModel as BaseModel,
-            type: row.modelVersion.model.type,
-          }));
-        }
-      }
+        },
+      },
+      orderBy: { position: 'asc' },
+    });
+    if (data.length === 0) {
+      retries++;
+    } else {
+      return data.map((row) => ({
+        modelId: row.modelVersion.modelId,
+        modelVersionId: row.modelVersion.id,
+        position: row.position,
+        baseModel: row.modelVersion.baseModel as BaseModel,
+        type: row.modelVersion.model.type,
+      }));
+    }
+  }
 
-      // if nothing found, get from the collection
-      const query = await dbWrite.$queryRaw<
-        { modelId: number; modelVersionId: number; baseModel: string; type: string }[]
-      >`
+  // if nothing found, get from the collection
+  const query = await dbWrite.$queryRaw<
+    { modelId: number; modelVersionId: number; baseModel: string; type: string }[]
+  >`
         SELECT
           ci."modelId",
           mv.id AS "modelVersionId",
@@ -8399,28 +8432,17 @@ export async function getFeaturedModels() {
         ORDER BY ci."createdAt" desc, mv."createdAt" desc
         LIMIT 500
       `;
-      return query.map((row) => ({
-        modelId: row.modelId,
-        modelVersionId: row.modelVersionId,
-        position: 0,
-        baseModel: row.baseModel as BaseModel,
-        type: row.type as ModelType,
-      }));
-    });
-  } catch (e) {
-    const error = e as Error;
-    logToAxiom({
-      name: 'featured-models',
-      type: 'error',
-      message: error.message,
-      stack: error.stack,
-      cause: error.cause,
-    });
-    return [];
-  }
+  return query.map((row) => ({
+    modelId: row.modelId,
+    modelVersionId: row.modelVersionId,
+    position: 0,
+    baseModel: row.baseModel as BaseModel,
+    type: row.type as ModelType,
+  }));
 }
 
 export async function bustFeaturedModelsCache() {
+  featuredModelsMemo.clear();
   await bustFetchThroughCache(REDIS_KEYS.CACHES.FEATURED_MODELS);
 }
 
