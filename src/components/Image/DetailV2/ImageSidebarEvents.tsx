@@ -1,3 +1,4 @@
+import { readLocalStorageValue } from '@mantine/hooks';
 import { createContext, useContext, useEffect, useMemo, type ReactNode } from 'react';
 import {
   collapsibleCardStorageKey,
@@ -31,15 +32,6 @@ function takeFirstViewOfSession() {
   }
 }
 
-function readStoredBoolean(key: string, fallback: boolean) {
-  try {
-    const value = JSON.parse(localStorage.getItem(key) ?? 'null');
-    return typeof value === 'boolean' ? value : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
 /** Records interactions with the image detail sidebar's cards. Components it wraps report through
  * `useImageSidebarEvent`; the same components rendered anywhere else report nothing. */
 export function ImageSidebarEventsProvider({
@@ -62,9 +54,14 @@ export function ImageSidebarEventsProvider({
     const state = (open: boolean) => (open ? 'initialOpen' : 'initialClosed');
     send(
       'generationData',
-      state(readStoredBoolean(collapsibleCardStorageKey(GENERATION_DATA_CARD_KEY), true))
+      state(
+        readLocalStorageValue({
+          key: collapsibleCardStorageKey(GENERATION_DATA_CARD_KEY),
+          defaultValue: true,
+        })
+      )
     );
-    send('tags', state(readStoredBoolean(SHOW_ALL_TAGS_KEY, false)));
+    send('tags', state(readLocalStorageValue({ key: SHOW_ALL_TAGS_KEY, defaultValue: false })));
     // Once per session, on the first image's mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
