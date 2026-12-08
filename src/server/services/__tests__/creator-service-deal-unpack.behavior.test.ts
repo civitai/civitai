@@ -301,7 +301,19 @@ async function final(dealId: number, fileName: string, content: Buffer) {
     size: content.byteLength,
   });
   s3.headObject.mockResolvedValue({ status: 'present', size: content.byteLength });
-  s3.send.mockResolvedValue(body(content.subarray(0, 64)));
+  // A file over one part is copied in parts (`copyObject`).
+  s3.send.mockImplementation(async (command: { constructor: { name: string } }) => {
+    switch (command.constructor.name) {
+      case 'HeadObjectCommand':
+        return { ContentLength: content.byteLength, ETag: '"v1"' };
+      case 'CreateMultipartUploadCommand':
+        return { UploadId: 'up-1' };
+      case 'UploadPartCopyCommand':
+        return { CopyPartResult: { ETag: '"part"' } };
+      default:
+        return body(content.subarray(0, 64));
+    }
+  });
   await files.completeServiceDealUpload({ fileId, userId: SELLER });
   const row = await fileRow(fileId);
   expect(row.status).toBe('Ready');
