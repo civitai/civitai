@@ -1,5 +1,5 @@
 /**
- * Who may read the generation data (prompt, settings, resources) of an image or video.
+ * Who may read the generation data (prompt, settings, resources) of an image, video or song.
  *
  * `generationDataRequiresLogin` (a dark Flipt flag) decides it: off, everyone may; on, signed-in
  * users only. The server procedures, `/api/generation/data`, the image page's prefetch and the
@@ -10,7 +10,7 @@
 type GenerationDataFlags = { generationDataRequiresLogin?: boolean } | null | undefined;
 
 /** The generation-data query types that read a media item's own generation data. */
-export const MEDIA_GENERATION_DATA_TYPES = ['image', 'video'] as const;
+export const MEDIA_GENERATION_DATA_TYPES = ['image', 'video', 'audio'] as const;
 
 export function isMediaGenerationDataType(type: string) {
   return (MEDIA_GENERATION_DATA_TYPES as readonly string[]).includes(type);

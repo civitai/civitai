@@ -52,6 +52,7 @@ import {
   SERVICE_FINAL_SCAN_GIVE_UP_MS,
   SERVICE_FINAL_VIDEO_EXTENSIONS,
   SERVICE_FINAL_VIDEO_LENGTH_UNCLEAR,
+  SERVICE_FINAL_VIDEO_MAX_BYTES,
   SERVICE_FINAL_VIDEO_TOO_LONG,
   SERVICE_FINAL_SCAN_MAX_ATTEMPTS,
   SERVICE_FINAL_SCAN_RETRY_MS,
@@ -497,13 +498,29 @@ const VIDEO_UNREADABLE =
 const VIDEO_LENGTH_TOLERANCE_SECONDS = 1;
 
 /**
+ * One buffer of the stated length, filled as the body arrives: `transformToByteArray` collects the
+ * chunks and then joins them, holding several copies of a video at once.
+ */
+async function readWhole(body: AsyncIterable<Uint8Array>, length: number) {
+  const bytes = Buffer.allocUnsafe(length);
+  let read = 0;
+  for await (const chunk of body) {
+    if (read + chunk.byteLength > length) throw new Error('Video read ran past its stated length');
+    bytes.set(chunk, read);
+    read += chunk.byteLength;
+  }
+  if (read !== length) throw new Error('Video read ended before its stated length');
+  return bytes;
+}
+
+/**
  * A video Final has a single entry: the video itself, scanned as a site upload is. The scan copy is
  * the exact version of the held object the buyer will be served, and that version's ETag is recorded
  * on the file, so a download can refuse bytes the scan did not see. A video longer than site uploads
  * allow is refused before its copy is scanned.
  */
 async function unpackVideo(file: ClaimedFinal, probeVideo: typeof probeVideoDimensions) {
-  if (file.size > constants.mediaUpload.maxVideoFileSize)
+  if (file.size > SERVICE_FINAL_VIDEO_MAX_BYTES)
     throw new ZipRejectedError('That video is too large to deliver.');
   await dbWrite.$executeRaw`
     INSERT INTO "ServiceDealFileEntry" ("fileId", "dealId", "entryIndex", "path", "size")
@@ -517,10 +534,9 @@ async function unpackVideo(file: ClaimedFinal, probeVideo: typeof probeVideoDime
   const object: GetObjectCommandOutput = await getS3Client().send(
     new GetObjectCommand({ Bucket: await getBucket(), Key: file.s3Key })
   );
-  if (!object.Body || !object.ETag) throw new Error('Video read returned no body or ETag');
-  // A view over the bytes read, not a copy: one video's size in memory, not two.
-  const read = await object.Body.transformToByteArray();
-  const original = Buffer.from(read.buffer, read.byteOffset, read.byteLength);
+  if (!object.Body || !object.ETag || object.ContentLength === undefined)
+    throw new Error('Video read returned no body, ETag or length');
+  const original = await readWhole(object.Body as AsyncIterable<Uint8Array>, object.ContentLength);
   if (sniffEntry(original.subarray(0, 16)) !== 'video')
     throw new ZipRejectedError(VIDEO_UNREADABLE);
   // The header's length is the writer's claim; the samples are what plays. Both are measured.

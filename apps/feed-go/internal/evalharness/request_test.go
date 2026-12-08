@@ -11,24 +11,34 @@ import (
 
 // liftNodeDeleted lets a test drive the REST replay path with `[id]` cases: v1-models-id is the
 // corpus's only REST endpoint, and its Node implementation is deleted, so production refuses its cases
-// (nodeDeleted; TestPrepareRefusesNodeDeletedEndpoints). The machinery it exercises is unchanged.
+// (nodeDeleted; TestPrepareRefusesNodeDeletedEndpoints). The machinery it exercises is unchanged. Only
+// `[id]` is lifted: as-posts stays refused.
 func liftNodeDeleted(t *testing.T) {
 	t.Helper()
 	saved := nodeDeleted
-	nodeDeleted = map[string]bool{}
+	lifted := map[string]bool{}
+	for e, v := range saved {
+		if e != evalcorpus.EndpointV1ModelsID {
+			lifted[e] = v
+		}
+	}
+	nodeDeleted = lifted
 	t.Cleanup(func() { nodeDeleted = saved })
 }
 
-// v1-models-id's Node implementation is deleted: the Node app forwards it to the Go service, so a
-// replay "to Node" would compare the Go service with itself. Its cases are not_replayable
-// (`node-deleted`), refused before anything else is read (a case that would otherwise be
-// path-not-stored, or a full one that would be sent, alike); the tRPC endpoints are still prepared.
+// as-posts' and v1-models-id's Node implementations are deleted: the Node app forwards each to the Go
+// service, so a replay "to Node" would compare the Go service with itself. Their cases are
+// not_replayable (`node-deleted`), refused before anything else is read (a case that would otherwise
+// be path-not-stored, or a full one that would be sent, alike); the other tRPC endpoints are still
+// prepared.
 func TestPrepareRefusesNodeDeletedEndpoints(t *testing.T) {
-	if want := map[string]bool{evalcorpus.EndpointV1ModelsID: true}; !reflect.DeepEqual(nodeDeleted, want) {
+	want := map[string]bool{evalcorpus.EndpointAsPosts: true, evalcorpus.EndpointV1ModelsID: true}
+	if !reflect.DeepEqual(nodeDeleted, want) {
 		t.Fatalf("nodeDeleted = %v, want %v", nodeDeleted, want)
 	}
 	anon := Credentials{ViewerUsed: ViewerAnon}
 	for _, c := range []Case{
+		{Endpoint: evalcorpus.EndpointAsPosts, Request: evalcapture.StoredRequest{Input: `{"json":{"limit":20}}`}},
 		{Endpoint: evalcorpus.EndpointV1ModelsID},
 		{Endpoint: evalcorpus.EndpointV1ModelsID, Request: evalcapture.StoredRequest{Path: "/api/v1/models/1", Query: "nsfw=false",
 			Headers: map[string]string{"host": testHost}}},
@@ -113,9 +123,11 @@ func TestPrepareNotReplayable(t *testing.T) {
 		want string
 	}{
 		{Case{Endpoint: "v1-images"}, "endpoint"},
-		{Case{Endpoint: evalcorpus.EndpointAsPosts, SigText: `{"input":{"$envelope":"invalid"}}`}, "input-not-stored"},
-		{Case{Endpoint: evalcorpus.EndpointAsPosts, Request: evalcapture.StoredRequest{Input: `{"json":{"userId":"$self"}}`}}, "placeholder-unfilled"},
-		{Case{Endpoint: evalcorpus.EndpointAsPosts, Request: evalcapture.StoredRequest{Input: `{"json":"$self`}}, "input-invalid"},
+		// image.getImagesAsPostsInfinite: Node's implementation is deleted, so whatever the case holds.
+		{Case{Endpoint: evalcorpus.EndpointAsPosts, Request: evalcapture.StoredRequest{Input: `{"json":{"limit":20}}`}}, "node-deleted"},
+		{Case{Endpoint: evalcorpus.EndpointInfinite, SigText: `{"input":{"$envelope":"invalid"}}`}, "input-not-stored"},
+		{Case{Endpoint: evalcorpus.EndpointInfinite, Request: evalcapture.StoredRequest{Input: `{"json":{"userId":"$self"}}`}}, "placeholder-unfilled"},
+		{Case{Endpoint: evalcorpus.EndpointInfinite, Request: evalcapture.StoredRequest{Input: `{"json":"$self`}}, "input-invalid"},
 		{Case{Endpoint: evalcorpus.EndpointV1ModelsID}, "path-not-stored"},
 		{Case{Endpoint: evalcorpus.EndpointV1ModelsID, Request: evalcapture.StoredRequest{Path: "/api/v1/models/1", Query: "userId=%24self"}}, "placeholder-unfilled"},
 	} {

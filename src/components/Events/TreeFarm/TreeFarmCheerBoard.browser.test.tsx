@@ -2,8 +2,8 @@ import { afterEach, describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
 import { installTrpcWire, renderWithTrpcWire } from '../../../../test/trpcWireHarness';
 import { TreeFarmCelebrationBoard } from '~/components/Events/TreeFarm/TreeFarmCelebrationBoard';
-import { TreeFarmCheerBoard } from '~/components/Events/TreeFarm/TreeFarmCheerBoard';
 import {
+  TreeFarmCheerBoard,
   TreeFarmFullBoards,
   TreeFarmLeaderboardPreview,
 } from '~/components/Events/TreeFarm/TreeFarmLeaderboardPreview';
@@ -59,27 +59,30 @@ async function renderBoard(initial: boolean) {
   mounted = await renderWithTrpcWire(<TreeFarmCheerBoard />, { viewer: VIEWER, flags: {} });
 }
 
-describe('the Cheer Board', () => {
+describe('the Celebration board', () => {
   // A product decision for the Tree Farm launch (civitai/civitai#11740), not a default: the
   // competitive part is optional. Change it only with the event owner's say-so. The board stays
   // hidden, and is not even fetched, until the viewer opts in themselves.
-  test('stays hidden until you opt in, shows everyone, and hides again when you opt out', async () => {
+  // Also a product decision (civitai/civitai#11912): no opt-out on this page; opting out is on the
+  // event page only. The no-switch assertion after opt-in guards it: change both together.
+  test('is only the opt-in card until you opt in, then the picker and everyone, with no opt-out', async () => {
     await renderBoard(false);
-    await expect.element(page.getByTestId('cheer-locked')).toBeVisible();
+    await expect.element(page.getByText('Want a spot on the celebration board?')).toBeVisible();
     expect(page.getByText('snowmaker').all()).toHaveLength(0);
+    expect(page.getByTestId('showcase-hat-button').all()).toHaveLength(0);
     expect(wire?.callsTo('treeFarm.getRoster')).toHaveLength(0);
+    expect(page.getByRole('heading', { level: 1 }).all()).toHaveLength(1);
 
-    await page.getByRole('switch', { name: 'Show me on the Cheer Board' }).click();
+    await page.getByRole('switch', { name: 'Show me the celebration board' }).click();
     await expect.element(page.getByText('snowmaker')).toBeVisible();
     await expect.element(page.getByText(VIEWER.username)).toBeVisible();
     await expect.element(page.getByText('2 players', { exact: true })).toBeVisible();
+    await expect.element(page.getByTestId('showcase-hat-button')).toBeVisible();
     expect(
       wire?.callsTo('treeFarm.setRosterOptIn').map((c) => (c.input as { optIn: boolean }).optIn)
     ).toEqual([true]);
-
-    await page.getByRole('switch', { name: 'Show me on the Cheer Board' }).click();
-    await expect.element(page.getByTestId('cheer-locked')).toBeVisible();
-    expect(page.getByText('snowmaker').all()).toHaveLength(0);
+    expect(page.getByRole('switch').all()).toHaveLength(0);
+    expect(page.getByRole('heading', { level: 1 }).all()).toHaveLength(1);
   });
 
   // Each page is an offset into a board that can rebuild between fetches, so a player can come
@@ -105,13 +108,13 @@ describe('the Cheer Board', () => {
     expect(page.getByText('snowmaker').all()).toHaveLength(1);
   });
 
-  test('shows the locked prompt and an enabled switch when the opt-in status cannot be read', async () => {
+  test('shows the opt-in card and an enabled switch when the opt-in status cannot be read', async () => {
     // getMyRosterOptIn is left unscripted, so the wire answers it with a 500.
     wire = installTrpcWire({ 'treeFarm.getRoster': () => roster });
     mounted = await renderWithTrpcWire(<TreeFarmCheerBoard />, { viewer: VIEWER, flags: {} });
-    await expect.element(page.getByTestId('cheer-locked')).toBeVisible();
+    await expect.element(page.getByText('Want a spot on the celebration board?')).toBeVisible();
     await expect
-      .element(page.getByRole('switch', { name: 'Show me on the Cheer Board' }))
+      .element(page.getByRole('switch', { name: 'Show me the celebration board' }))
       .toBeEnabled();
   });
 
@@ -130,7 +133,7 @@ describe('the Cheer Board', () => {
 });
 
 describe('the event page celebration board', () => {
-  // Same decision as the Cheer Board: no names or ranks until the viewer opts in.
+  // Same decision as the Celebration board: no names or ranks until the viewer opts in.
   test('is only an invitation until you opt in, then shows the board', async () => {
     let optedIn = false;
     wire = installTrpcWire({
@@ -151,12 +154,15 @@ describe('the event page celebration board', () => {
     await page.getByRole('switch', { name: 'Show me the celebration board' }).click();
     await expect.element(page.getByText('snowmaker')).toBeVisible();
     await expect.element(page.getByRole('link', { name: 'View all' })).toBeVisible();
+    await expect.element(page.getByTestId('showcase-hat-button')).toBeVisible();
+    await expect.element(page.getByText("You're in.", { exact: true })).toBeVisible();
 
     await page.getByRole('switch', { name: 'Show me the celebration board' }).click();
     await expect.element(page.getByText('Want a spot on the celebration board?')).toBeVisible();
     expect(optedIn).toBe(false);
     expect(page.getByText('snowmaker').all()).toHaveLength(0);
     expect(page.getByRole('link', { name: 'View all' }).all()).toHaveLength(0);
+    expect(page.getByTestId('showcase-hat-button').all()).toHaveLength(0);
   });
 
   // The boards' content depends on the viewer's opt-in, so a board already on screen must refetch

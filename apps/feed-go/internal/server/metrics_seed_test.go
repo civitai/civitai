@@ -44,9 +44,10 @@ func TestRequestOutcomesAreSeeded(t *testing.T) {
 	// implementation is deleted) x the same 4, + v1-models-id served_cached, - served_empty on as-posts;
 	// + region_blocked on the 21 public routes that answer it (serve only; site-search hands it back);
 	// + feed_unavailable on infinite (serve only); + not_found on v1-models-id (serve only); +
-	// fixed_answer on the 22 public routes (serve only; site-search's is the profanity refusal).
-	if n := testutil.CollectAndCount(m.Requests); n != 22*4+1-18+7*4+1-1+21+1+1+22 {
-		t.Fatalf("feed_go_requests_total has %d series at construction, want 144", n)
+	// fixed_answer on the 22 public routes (serve only; site-search's is the profanity refusal); +
+	// training_data_omitted on v1-models and v1-models-id (serve only).
+	if n := testutil.CollectAndCount(m.Requests); n != 22*4+1-18+7*4+1-1+21+1+1+22+2 {
+		t.Fatalf("feed_go_requests_total has %d series at construction, want 146", n)
 	}
 	served := []string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "check-notifications", "generation-data"}
 	// The shadow's endpoints: model-associated (shadow only) and every public route but site-search (its
@@ -199,6 +200,18 @@ func TestRequestOutcomesAreSeeded(t *testing.T) {
 			t.Errorf("requests%v exists: the shadow never writes a fixed answer", l)
 		}
 	}
+	// training_data_omitted (a model answer with every Training Data file left out on a rules drift,
+	// FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT): the two public model routes, serve only.
+	for _, mode := range []string{"serve", "shadow"} {
+		for _, e := range append(slices.Clone(served), "model-associated") {
+			l := map[string]string{"feed_endpoint": e, "mode": mode, "outcome": "training_data_omitted"}
+			v, found := metricValue(t, reg, "feed_go_requests_total", l)
+			want := mode == "serve" && (e == "v1-models" || e == "v1-models-id")
+			if found != want || v != 0 {
+				t.Errorf("requests%v = %v found=%v, want found=%v at 0", l, v, found, want)
+			}
+		}
+	}
 	if _, found := metricValue(t, reg, "feed_go_requests_total", map[string]string{"feed_endpoint": "model-associated", "mode": "serve", "outcome": "served"}); found {
 		t.Error("model-associated has no public route, yet a serve series exists")
 	}
@@ -215,15 +228,15 @@ func TestShadowResultsAreSeeded(t *testing.T) {
 	// source="shadow": 7 endpoints (not site-search: not shadowed, its Node implementation is deleted) x
 	// 10 results, less match_cached on the 6 without a cached answer, order on v1-models-id (one model:
 	// ClassifyV1ModelID has no order), and match_empty on as-posts. source="serve-parity" (the
-	// same family, seedServeParity): the 3 replayed tRPC endpoints x 6 results, less match_empty on
-	// as-posts; the replayed model list x 6 (no match_cached), not v1-models-id (its Node
-	// implementation is deleted, so it is not replayed); the replayed images route x 6 (no
-	// match_cached); remix-gallery-visibility x 4 (match, fields, bad_request, node_not_found: one
-	// object, so no order, membership or match_empty; no cached answer); site search is not replayed
-	// (its Node implementation is deleted), so none of its serve-parity results. A curried vector
-	// collects the whole family.
-	if n := testutil.CollectAndCount(m.ShadowResults); n != 7*10-6-1-1+3*6-1+6+6+4 {
-		t.Fatalf("feed_go_shadow_compare_total has %d series at construction, want 62 + 17 + 6 + 6 + 4", n)
+	// same family, seedServeParity): the 2 replayed tRPC feed endpoints (infinite, model-getall: not
+	// as-posts, whose Node implementation is deleted, so it is not replayed) x 6 results; the replayed
+	// model list x 6 (no match_cached), not v1-models-id (its Node implementation is deleted, so it is
+	// not replayed); the replayed images route x 6 (no match_cached); remix-gallery-visibility x 4
+	// (match, fields, bad_request, node_not_found: one object, so no order, membership or match_empty;
+	// no cached answer); site search is not replayed (its Node implementation is deleted), so none of
+	// its serve-parity results. A curried vector collects the whole family.
+	if n := testutil.CollectAndCount(m.ShadowResults); n != 7*10-6-1-1+2*6+6+6+4 {
+		t.Fatalf("feed_go_shadow_compare_total has %d series at construction, want 62 + 12 + 6 + 6 + 4", n)
 	}
 	common := []string{"match", "fields", "membership", "unsupported", "deadline", "go_error", "bad_request"}
 	for _, e := range []string{"as-posts", "v1-images", "infinite", "model-getall", "v1-models", "v1-models-id", "model-associated"} {

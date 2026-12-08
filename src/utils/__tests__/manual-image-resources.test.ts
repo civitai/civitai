@@ -3,8 +3,9 @@ import {
   MAX_MANUAL_CHECKPOINTS_PER_IMAGE,
   MAX_MANUAL_RESOURCES_PER_IMAGE,
 } from '~/server/common/constants';
-import { ModelType } from '~/shared/utils/prisma/enums';
+import { MediaType, ModelType } from '~/shared/utils/prisma/enums';
 import {
+  canAddManualResources,
   getManualResourceLimitError,
   getManualResourceUsage,
   manualResourceLimitMessages,
@@ -112,5 +113,19 @@ describe('pickAddableResources', () => {
   it('accepts every pick that fits, with no error', () => {
     const picks = [manualCheckpoint(), manualLora()];
     expect(pickAddableResources([], picks)).toEqual({ accepted: picks, error: null });
+  });
+});
+
+describe('canAddManualResources', () => {
+  it('lets off-site images and any video take manual resources', () => {
+    expect(canAddManualResources({ type: MediaType.image, meta: { prompt: 'a cat' } })).toBe(true);
+    expect(canAddManualResources({ type: MediaType.video, meta: { civitaiResources: [] } })).toBe(
+      true
+    );
+  });
+
+  it('refuses a song made in the generator, which carries its own resources', () => {
+    const song = { prompt: 'a song', workflow: 'txt2music', ecosystem: 'SeedAudio' };
+    expect(canAddManualResources({ type: MediaType.audio, meta: song })).toBe(false);
   });
 });

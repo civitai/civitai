@@ -92,6 +92,9 @@ func (s *Server) serveV1ImagesLabelled(w http.ResponseWriter, r *http.Request) {
 	if s.answerRegionBlocked(ctx, span, start, w, endpoint, err) {
 		return
 	}
+	// generationDataRequiresLogin: a fixed answer written for a request marked for the count is counted
+	// first, as Node counts it before answering (chargeV1MetaFixed); past the ceiling its 429 replaces it.
+	err = s.chargeV1MetaFixed(ctx, r, err)
 	if s.answerV1Fixed(ctx, span, start, w, r, endpoint, err) {
 		return
 	}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildTagExcluder } from '$lib/autolabel-exclude';
-import { labelString, mergeAutoLabel } from './trainingFlow';
+import { labelString, mergeAutoLabel, parseTagLimit } from './trainingFlow';
 
 const none = () => false;
 const never = (...tags: string[]) =>
@@ -112,5 +112,62 @@ describe('mergeAutoLabel — tag format (the label is tag chips)', () => {
       '1girl',
       'solo',
     ]);
+  });
+});
+
+describe('mergeAutoLabel — tag limit and prepended tags', () => {
+  const ranked = { tags: ['watermark', 'smile', 'blue eyes', 'long hair'] };
+
+  it('keeps the most confident tags up to the limit, counted after exclusion', () => {
+    const out = mergeAutoLabel(tagged, ranked, 'tag', 'replace', never('watermark'), {
+      maxTags: 2,
+    });
+    expect(out.tags).toEqual(['smile', 'blue eyes']);
+  });
+
+  it('limits tagger tags written into a caption dataset too', () => {
+    const out = mergeAutoLabel(captioned, ranked, 'caption', 'replace', none, { maxTags: 1 });
+    expect(out.caption).toBe('watermark');
+  });
+
+  it('leads with the prepended tags, uncounted by the limit and not repeated in any casing', () => {
+    const out = mergeAutoLabel(
+      { tags: [], caption: '' },
+      { tags: ['Smile', 'solo', 'blue eyes'] },
+      'tag',
+      'replace',
+      none,
+      { maxTags: 2, prepend: ['mychar', 'smile'] }
+    );
+    expect(out.tags).toEqual(['mychar', 'smile', 'solo']);
+  });
+
+  it('keeps the prepended tags first when new tags go after an existing label', () => {
+    const out = mergeAutoLabel(tagged, { tags: ['smile'] }, 'tag', 'after', none, {
+      prepend: ['mychar'],
+    });
+    expect(out.tags).toEqual(['mychar', '1girl', 'solo', 'smile']);
+  });
+
+  it('adds nothing when the result is empty, so a failed label stays visibly unlabeled', () => {
+    const out = mergeAutoLabel({ tags: [], caption: '' }, { tags: [] }, 'tag', 'replace', none, {
+      prepend: ['mychar'],
+    });
+    expect(out.tags).toEqual([]);
+  });
+});
+
+describe('parseTagLimit', () => {
+  it('reads a cleared or non-positive field as no limit, not as a limit of 0', () => {
+    expect(['', '  ', '0', '-3', 'abc', null].map(parseTagLimit)).toEqual([
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+    ]);
+    expect(parseTagLimit('12')).toBe(12);
+    expect(parseTagLimit(7.9)).toBe(7);
   });
 });

@@ -3,7 +3,6 @@ import { chunk } from 'lodash-es';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { eventInGoodStandingSql } from '~/server/events/player-eligibility';
 import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
-import { leaderboardExcludedSql } from '~/server/jobs/leaderboard-board-query';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { cosmeticCache } from '~/server/redis/caches';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
@@ -18,7 +17,13 @@ import { keptOffPlacementIds } from '~/server/services/sticker-placement.service
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { inlineSqlValues } from '~/server/utils/sql-inline';
 import { isTreeFarmLaunched } from './live';
+import {
+  computeNextMilestoneTarget,
+  hoursSinceTreeFarmStart,
+  paceWindowStart,
+} from './milestone-pace';
 import { stickerOrnamentSql } from './ornament-row';
+import { getPaceKnobs } from './tuning';
 import { SHOWCASE_SETTING } from '~/server/events/showcase-hat';
 import { getWithheldCosmeticIds } from '~/server/services/creator-shop-withheld';
 import { STICKER_PLACEMENT_RATING_MASK } from '~/shared/constants/cosmetic-flags.constants';
@@ -26,6 +31,7 @@ import {
   TREE_FARM_2026_ENDS_AT,
   TREE_FARM_2026_EVENT,
   TREE_FARM_2026_MILESTONE_KEY,
+  TREE_FARM_2026_PREVIEW_FROM,
   TREE_FARM_2026_STARTS_AT,
 } from '~/shared/constants/treefarm2026.constants';
 import { Flags } from '~/shared/utils/flags';
@@ -57,7 +63,7 @@ export const TREE_FARM_RUNG_IDS = TREE_FARM_MILESTONES.map((rung) => rung.id) as
   ...TreeFarmRungId[]
 ];
 
-/** `{ [rungId]: trees }`. Written only by setTreeFarmMilestoneTarget. */
+/** `{ [rungId]: trees }`. Written only through applyMilestoneTarget: by a moderator, or paced by the job. */
 export const MILESTONE_TARGETS_KEY = `${EVENT}:milestone-targets`;
 // Only the first rung has a target before anyone sets one; a later default would reveal a number nobody picked.
 const FIRST_TARGET_DEFAULT = 50;
@@ -147,29 +153,44 @@ async function keptOffOrnamentIds(tx: Prisma.TransactionClient) {
   return [...(await keptOffPlacementIds(rows))];
 }
 
-export const treesShippedSql = () => Prisma.sql`
-  SELECT count(*)::int AS shipped FROM "EventTree"
-  WHERE event = ${EVENT} AND status = 'shipped' AND "shippedAt" >= ${START}
+/** The tester preview: before the start, counts include tester play so testers see them move. */
+export const isTreeFarmPreview = (now: Date) => now < START;
+
+/**
+ * A shipped tree `t` that counts. From the start: shipped since then. In the preview: while its post
+ * is public, so the preview reset, which unpublishes every preview tree, takes the counts to zero.
+ */
+const countedShipSql = (preview: boolean) =>
+  preview
+    ? Prisma.sql`EXISTS (SELECT 1 FROM "Post" po WHERE po.id = t."postId" AND po."publishedAt" IS NOT NULL)`
+    : Prisma.sql`t."shippedAt" >= ${START}`;
+
+export const treesShippedSql = (preview: boolean) => Prisma.sql`
+  SELECT count(*)::int AS shipped FROM "EventTree" t
+  WHERE t.event = ${EVENT} AND t.status = 'shipped' AND ${countedShipSql(preview)}
 `;
 
 /**
- * Per player since the start: approved ornaments on this event's trees (failed trees and kept-off
- * placements excluded), and distinct shipped trees carrying at least one of them.
+ * Per player since the start (in the preview, all of it): approved ornaments on this event's trees
+ * (failed trees and kept-off placements excluded), and distinct counted shipped trees carrying at
+ * least one of them.
  */
-export const boardRowsSql = (keptOff: number[]) => Prisma.sql`
+export const boardRowsSql = (keptOff: number[], preview: boolean) => Prisma.sql`
   SELECT p."placerId" AS "userId",
          count(*)::int AS ornaments,
          (count(DISTINCT t.id) FILTER (
-           WHERE t.status = 'shipped' AND t."shippedAt" >= ${START}))::int AS trees,
+           WHERE t.status = 'shipped' AND ${countedShipSql(preview)}))::int AS trees,
          bool_or(${rosterOptedIn()}) AS "optedIn"
   FROM "EventTree" t
   JOIN "Placement" p ON p.surface = 'sticker' AND p."targetType" = 'image'
     AND p."targetId" = t."imageId" AND p.status = 'approved'
-    AND p.data->>'event' = ${EVENT} AND p."createdAt" >= ${START}
+    AND p.data->>'event' = ${EVENT} ${
+  preview ? Prisma.empty : Prisma.sql`AND p."createdAt" >= ${START}`
+}
     AND p.id <> ALL(${keptOff}::int[])
   JOIN "User" u ON u.id = p."placerId"
   WHERE t.event = ${EVENT} AND t."imageId" IS NOT NULL AND t.status <> 'failed'
-    AND ${treeFarmPlayerSql()} AND NOT ${Prisma.raw(leaderboardExcludedSql())}
+    AND ${treeFarmPlayerSql()}
   GROUP BY p."placerId"
 `;
 
@@ -213,17 +234,18 @@ export const ownedRowsSql = (shown: number[]) => Prisma.sql`
   FROM "UserCosmetic" uc
   JOIN "User" u ON u.id = uc."userId"
   WHERE uc."cosmeticId" = ANY(${shown}::int[]) AND ${rosterOptedIn()}
-    AND ${treeFarmPlayerSql()} AND NOT ${Prisma.raw(leaderboardExcludedSql())}
+    AND ${treeFarmPlayerSql()}
   GROUP BY uc."userId"
 `;
 
-async function readCounts() {
+async function readCounts(preview: boolean) {
   // Replica lag is fine for a rebuilt board.
   return dbRead.$transaction(
     async (tx) => {
       await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '30s'`);
-      const [goal] = await tx.$queryRaw<{ shipped: number }[]>(treesShippedSql());
-      const rows = await tx.$queryRaw<BoardRow[]>(boardRowsSql(await keptOffOrnamentIds(tx)));
+      const [goal] = await tx.$queryRaw<{ shipped: number }[]>(treesShippedSql(preview));
+      const keptOff = await keptOffOrnamentIds(tx);
+      const rows = await tx.$queryRaw<BoardRow[]>(boardRowsSql(keptOff, preview));
       return { treesShipped: goal?.shipped ?? 0, rows };
     },
     { timeout: 60_000 }
@@ -257,7 +279,7 @@ async function writeBoard(key: string, members: { score: number; value: string }
 }
 
 /** The top-10 boards list only opted-in players; `treesShipped`, the goal and the rungs count everyone. */
-async function writeBoards(rows: BoardRow[], treesShipped: number) {
+async function writeBoards(rows: BoardRow[], treesShipped: number, preview: boolean) {
   const keys = boardKeys();
   const listed = rows.filter((row) => row.optedIn);
   await writeBoard(
@@ -270,9 +292,21 @@ async function writeBoards(rows: BoardRow[], treesShipped: number) {
       .filter((row) => row.trees > 0)
       .map((row) => ({ score: row.trees, value: String(row.userId) }))
   );
-  await redis.set(keys.goal, JSON.stringify({ treesShipped, updatedAt: new Date() }), {
+  await redis.set(keys.goal, JSON.stringify({ treesShipped, updatedAt: new Date(), preview }), {
     EX: BOARD_TTL_S,
   });
+}
+
+/**
+ * The goal record the job writes beside the boards, or null. `stale` once the start has passed on
+ * a run the preview wrote: until the job's first run after the start, every board still holds
+ * tester play, so the boards, roster, ranks and goal read as not yet written.
+ */
+async function readGoalRecord(now = new Date()) {
+  const raw = await redis.get(boardKeys().goal);
+  if (!raw) return null;
+  const goal = JSON.parse(raw) as { treesShipped: number; updatedAt: string; preview?: boolean };
+  return { ...goal, stale: !!goal.preview && !isTreeFarmPreview(now) };
 }
 
 /**
@@ -371,7 +405,11 @@ async function getRungCosmetics(db: typeof dbRead | typeof dbWrite = dbRead) {
     rawTargets,
     rungs.map((r) => hasOpened(r.cosmetic))
   );
-  return rungs.map((r, index) => ({ ...r, at: targets[index] }));
+  return rungs.map((r, index) => ({
+    ...r,
+    at: targets[index],
+    stored: rawTargets[index] !== undefined,
+  }));
 }
 
 type Rung = Awaited<ReturnType<typeof getRungCosmetics>>[number];
@@ -411,7 +449,8 @@ const claimEnd = (cosmetic: RungCosmetic) =>
 /** Opens rungs strictly in order: one opens only after the rung before it has. */
 export async function openReachedRungs(treesShipped: number, now: Date) {
   const opened: number[] = [];
-  for (const { rung, at, cosmetic, matches } of await getRungCosmetics(dbWrite)) {
+  const rungs = await getRungCosmetics(dbWrite);
+  for (const { rung, at, cosmetic, matches } of rungs) {
     if (!cosmetic) {
       if (now >= START)
         logToAxiom({
@@ -440,7 +479,120 @@ export async function openReachedRungs(treesShipped: number, now: Date) {
     });
   }
   if (opened.length) await cosmeticCache.refresh(opened);
+  await paceNextTarget(rungs, opened, now);
   return opened;
+}
+
+/**
+ * Sets the next rung's target from the shipping pace once a rung has opened (this run or by hand),
+ * unless one is stored; a moderator's is never replaced. Rungs opened together pace only the one
+ * after the last.
+ */
+async function paceNextTarget(snapshot: Rung[], openedIds: number[], now: Date) {
+  if (now >= TREE_FARM_2026_ENDS_AT) return;
+  const isOpen = (r: Rung) =>
+    (!!r.cosmetic && openedIds.includes(r.cosmetic.id)) || hasOpened(r.cosmetic, now);
+  // Decided on the snapshot first, so a run with nothing to pace makes no query.
+  const candidate = snapshot.findIndex((r) => !isOpen(r));
+  const c = snapshot[candidate];
+  if (candidate <= 0 || c.stored || !c.cosmetic || c.cosmetic.availableStart) return;
+
+  const rungs = await getRungCosmetics(dbWrite);
+  const index = nextRungIndex(rungs);
+  const next = rungs[index];
+  if (index <= 0 || next.stored || !next.cosmetic || next.cosmetic.availableStart) return;
+
+  const knobs = await getPaceKnobs();
+  // Primary count; the board's copy can lag.
+  const [count] = await dbWrite.$queryRaw<{ shipped: number; recent: number }[]>(
+    treesShippedPaceSql(paceWindowStart(now, knobs.windowHours))
+  );
+  const [prevTarget = 0, prevPrevTarget = 0] = rungs
+    .slice(0, index)
+    .flatMap((r) => (r.at === null ? [] : [r.at]))
+    .reverse();
+  const inputs = {
+    shipped: count?.shipped ?? 0,
+    shippedInWindow: count?.recent ?? 0,
+    hoursSinceStart: hoursSinceTreeFarmStart(now),
+    now,
+    rungsRemaining: rungs.length - index,
+    prevTarget,
+    prevPrevTarget,
+  };
+  const result = computeNextMilestoneTarget(inputs, knobs);
+  if (!result) return;
+  try {
+    const written = await applyMilestoneTarget(rungs, next.rung.id, result.at, {
+      onlyIfUnset: true,
+    });
+    if (!written) return;
+    logToAxiom({
+      type: 'info',
+      name: 'tree-farm-target-auto-set',
+      payload: { rung: next.rung.id, ...inputs, ...result, knobs },
+    });
+  } catch (e) {
+    // The guard refused (e.g. trees shipped past the target since our count); the next run tries again.
+    logToAxiom({
+      type: 'warning',
+      name: 'tree-farm-target-auto-refused',
+      payload: { rung: next.rung.id, ...inputs, ...result, knobs },
+      error: safeError(e),
+    });
+  }
+}
+
+const treesShippedPaceSql = (windowStart: Date) => Prisma.sql`
+  SELECT count(*)::int AS shipped, count(*) FILTER (WHERE t."shippedAt" >= ${windowStart})::int AS recent
+  FROM "EventTree" t
+  WHERE t.event = ${EVENT} AND t.status = 'shipped' AND ${countedShipSql(false)}
+`;
+
+/**
+ * The one write path for a target, with its guards: only the next unopened rung, above the last
+ * target set, and above the live count unless `allowImmediateOpen`. With `onlyIfUnset` it writes
+ * only if the rung has no stored target at the moment of the write, and says whether it did.
+ */
+async function applyMilestoneTarget(
+  rungs: Rung[],
+  rungId: TreeFarmRungId,
+  at: number,
+  { allowImmediateOpen = false, onlyIfUnset = false } = {}
+) {
+  const index = rungs.findIndex((r) => r.rung.id === rungId);
+  const next = nextRungIndex(rungs);
+  if (next === -1) throw throwBadRequestError('Every milestone has already unlocked.');
+  if (index !== next)
+    throw throwBadRequestError(
+      `Only the next milestone can be set: "${rungs[next].rung.id}", not "${rungId}".`
+    );
+  // The last target set before this rung; an opened rung without one is skipped (validTargets).
+  const prevAt = rungs.slice(0, index).findLast((r) => r.at !== null)?.at ?? 0;
+  if (at <= prevAt)
+    throw throwBadRequestError(`The target must be above the previous milestone's ${prevAt}.`);
+  if (!allowImmediateOpen) {
+    // The live count from the primary, not the board's copy, which can be minutes behind. The
+    // launch count, never the preview's: rungs open only on trees shipped since the start.
+    const [count] = await dbWrite.$queryRaw<{ shipped: number }[]>(treesShippedSql(false));
+    const treesShipped = count?.shipped ?? 0;
+    if (at <= treesShipped)
+      throw throwBadRequestError(
+        `${treesShipped} trees have already shipped, so ${at} would unlock "${rungId}" on the next board run. Pass allowImmediateOpen to do that.`
+      );
+  }
+
+  const written = await dbWrite.$executeRaw`
+    INSERT INTO "KeyValue" (key, value)
+    VALUES (${MILESTONE_TARGETS_KEY}, jsonb_build_object(${rungId}::text, ${at}::int))
+    ON CONFLICT (key) DO UPDATE SET value = CASE
+      WHEN jsonb_typeof("KeyValue".value) = 'object' THEN "KeyValue".value || EXCLUDED.value
+      ELSE EXCLUDED.value END
+    WHERE NOT ${onlyIfUnset}
+      OR jsonb_typeof("KeyValue".value) <> 'object'
+      OR coalesce("KeyValue".value -> ${rungId}::text, 'null') = 'null'
+  `;
+  return written > 0;
 }
 
 /**
@@ -460,38 +612,17 @@ export async function setTreeFarmMilestoneTarget({
   moderatorId: number;
 }) {
   const rungs = await getRungCosmetics(dbWrite);
-  const index = rungs.findIndex((r) => r.rung.id === rungId);
-  const next = nextRungIndex(rungs);
-  if (next === -1) throw throwBadRequestError('Every milestone has already unlocked.');
-  if (index !== next)
-    throw throwBadRequestError(
-      `Only the next milestone can be set: "${rungs[next].rung.id}", not "${rungId}".`
-    );
-  // The last target set before this rung; an opened rung without one is skipped (validTargets).
-  const prevAt = rungs.slice(0, index).findLast((r) => r.at !== null)?.at ?? 0;
-  if (at <= prevAt)
-    throw throwBadRequestError(`The target must be above the previous milestone's ${prevAt}.`);
-  if (!allowImmediateOpen) {
-    // The live count from the primary, not the board's copy, which can be minutes behind.
-    const [count] = await dbWrite.$queryRaw<{ shipped: number }[]>(treesShippedSql());
-    const treesShipped = count?.shipped ?? 0;
-    if (at <= treesShipped)
-      throw throwBadRequestError(
-        `${treesShipped} trees have already shipped, so ${at} would unlock "${rungId}" on the next board run. Pass allowImmediateOpen to do that.`
-      );
-  }
-
-  await dbWrite.$executeRaw`
-    INSERT INTO "KeyValue" (key, value)
-    VALUES (${MILESTONE_TARGETS_KEY}, jsonb_build_object(${rungId}::text, ${at}::int))
-    ON CONFLICT (key) DO UPDATE SET value = CASE
-      WHEN jsonb_typeof("KeyValue".value) = 'object' THEN "KeyValue".value || EXCLUDED.value
-      ELSE EXCLUDED.value END
-  `;
+  await applyMilestoneTarget(rungs, rungId, at, { allowImmediateOpen });
   logToAxiom({
     type: 'info',
     name: 'tree-farm-target-set',
-    payload: { rung: rungId, at, previous: rungs[index].at, moderatorId, allowImmediateOpen },
+    payload: {
+      rung: rungId,
+      at,
+      previous: rungs.find((r) => r.rung.id === rungId)?.at ?? null,
+      moderatorId,
+      allowImmediateOpen,
+    },
   });
   return getTreeFarmGoal();
 }
@@ -503,20 +634,23 @@ const treeFarmGates = {
 
 /** Opening rungs needs treeFarm2026 fully on: a no-user Flipt evaluation never matches the tester segment. */
 export async function refreshTreeFarmBoards(now = new Date(), gates = treeFarmGates) {
-  const from = new Date(START.getTime() - 24 * 60 * 60 * 1000);
-  if (now < from || now >= TREE_FARM_CLAIM_END) return { skipped: 'outside window' };
+  if (now < TREE_FARM_2026_PREVIEW_FROM || now >= TREE_FARM_CLAIM_END)
+    return { skipped: 'outside window' };
   if (!(await gates.machineryOn())) return { skipped: 'machinery off' };
 
   const started = Date.now();
-  const { treesShipped, rows } = await readCounts();
-  await writeBoards(rows, treesShipped);
+  const preview = isTreeFarmPreview(now);
+  const { treesShipped, rows } = await readCounts(preview);
+  await writeBoards(rows, treesShipped, preview);
   const owned = await readOwnedRows().catch((e) => {
     logToAxiom({ type: 'error', name: 'tree-farm-owned-board', error: safeError(e) });
     return null;
   });
   // Before the rungs, so a rung failure cannot leave the roster to expire.
   await writeRosterBoards(rows, owned ?? (await lastOwnedRows(rows)));
-  const opened = (await gates.launched()) ? await openReachedRungs(treesShipped, now) : [];
+  // Never on a preview count: a rung makes cosmetics claimable, and the preview reset cannot un-claim them.
+  const opened =
+    !preview && (await gates.launched()) ? await openReachedRungs(treesShipped, now) : [];
   const owners = owned?.length ?? null;
   const ms = Date.now() - started;
   if (ms > 30_000) logToAxiom({ type: 'warning', name: 'tree-farm-boards-slow', payload: { ms } });
@@ -551,9 +685,10 @@ export async function getTreeFarmLeaderboard({
     async () => {
       const [entries, goal] = await Promise.all([
         redis.zRangeWithScores(key, 0, take - 1, { REV: true }),
-        redis.get(boardKeys().goal),
+        readGoalRecord(),
       ]);
-      return { entries, updatedAt: goal ? new Date(JSON.parse(goal).updatedAt) : null };
+      if (goal?.stale) return { entries: [], updatedAt: null };
+      return { entries, updatedAt: goal ? new Date(goal.updatedAt) : null };
     },
     { onDegraded }
   );
@@ -625,8 +760,16 @@ export async function getTreeFarmRoster({
       const [entries, total, goal] = await Promise.all([
         redis.zRangeWithScores(keys[sort], cursor, cursor + take - 1, { REV: true }),
         redis.zCard(keys[sort]),
-        redis.get(boardKeys().goal),
+        readGoalRecord(),
       ]);
+      if (goal?.stale)
+        return {
+          entries: [],
+          total: 0,
+          above: 0,
+          stats: ROSTER_STATS.map(() => [] as (number | null)[]),
+          updatedAt: null,
+        };
       const members = entries.map((entry) => entry.value);
       const [above, ...stats] = await Promise.all([
         entries.length ? redis.zCount(keys[sort], `(${entries[0].score}`, '+inf') : 0,
@@ -639,7 +782,7 @@ export async function getTreeFarmRoster({
         total,
         above,
         stats,
-        updatedAt: goal ? (new Date(JSON.parse(goal).updatedAt) as Date | null) : null,
+        updatedAt: goal ? (new Date(goal.updatedAt) as Date | null) : null,
       };
     },
     { onDegraded }
@@ -830,6 +973,7 @@ export async function getMyTreeFarmRanks(userId: number) {
     },
     async () => {
       if (!(await listedOnRoster([userId])).has(userId)) return { ornaments: none, trees: none };
+      if ((await readGoalRecord())?.stale) return { ornaments: none, trees: none };
       const [ornaments, trees] = await Promise.all([
         myRank(keys.ornaments, userId),
         myRank(keys.trees, userId),
@@ -845,8 +989,8 @@ export async function getTreeFarmGoal({ onDegraded }: Degraded = {}) {
     'tree-farm-goal-read',
     null,
     async () => {
-      const goal = await redis.get(boardKeys().goal);
-      return goal ? (JSON.parse(goal).treesShipped as number) : null;
+      const goal = await readGoalRecord();
+      return goal && !goal.stale ? goal.treesShipped : null;
     },
     { onDegraded }
   );
