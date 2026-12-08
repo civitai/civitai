@@ -171,6 +171,9 @@
     "HappyHorse": [
       "Checkpoint"
     ],
+    "HappyWan": [
+      "Checkpoint"
+    ],
     "HiDream": [
       "Checkpoint",
       "LORA"
@@ -641,6 +644,9 @@
     "HappyHorse": [
       "HappyHorse"
     ],
+    "HappyWan": [
+      "HappyWan"
+    ],
     "HiDream": [
       "HiDream"
     ],
@@ -952,6 +958,7 @@
     "Gemini Omni",
     "Grok",
     "HappyHorse",
+    "HappyWan",
     "HiDream",
     "HiDream-O1",
     "Hunyuan Video",

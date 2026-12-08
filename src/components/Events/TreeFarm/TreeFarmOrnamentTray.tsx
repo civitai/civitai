@@ -4,6 +4,7 @@ import clsx from 'clsx';
 import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
 import { Popover } from '~/components/MantineOverlays';
+import { StickerPreviewToggle } from '~/components/Sticker/StickerPreviewToggle';
 import { useStickerCosmetics } from '~/components/Sticker/sticker.util';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useStickerPlacementDraftStore } from '~/store/sticker-placement-draft.store';
@@ -96,9 +97,12 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
   return (
     <div className="flex flex-col gap-2">
       {placing && (
-        <Text size="xs" c="gray.3">
-          Drag it where you like, then press Place.
-        </Text>
+        <div className="flex items-center justify-between gap-2">
+          <Text size="xs" c="gray.3">
+            Drag it where you like, then press Place.
+          </Text>
+          <StickerPreviewToggle imageId={tree.imageId} />
+        </div>
       )}
       <div className="grid grid-cols-6 gap-2">
         {available.slice(0, VISIBLE_TILES).map((o) => tile(o.cosmeticId, false))}
