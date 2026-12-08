@@ -1,5 +1,6 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { isMissingTableError } from '~/server/services/blocks/missing-table-error';
+import { CONNECT_PUBLISH_REQUEST_ID_PREFIX } from '~/shared/constants/connect-agent-review.constants';
 import {
   OFFSITE_CHANGELOG_MAX,
   pickReleaseNotes,
@@ -36,9 +37,9 @@ export type ReleaseNotesDb = Pick<
 
 export const RELEASE_NOTES_MAX = OFFSITE_CHANGELOG_MAX;
 
-/** `alpr_` ids are listing requests (`newAppListingPublishRequestId`); the rest are bundles. */
+/** Listing-request ids carry the connect lane's prefix; every other id is a bundle request. */
 export function releaseNotesKindFor(publishRequestId: string): ReleaseNotesRequestKind {
-  return publishRequestId.startsWith('alpr_') ? 'listing' : 'block';
+  return publishRequestId.startsWith(CONNECT_PUBLISH_REQUEST_ID_PREFIX) ? 'listing' : 'block';
 }
 
 /** Trimmed notes without NUL characters, or `null` for absent or blank. */
@@ -290,9 +291,8 @@ export async function releaseNotesEnabled(): Promise<boolean> {
 export type StartReleaseNotesOutcome = 'disabled' | 'started' | 'error';
 
 /**
- * Called after a submit created its request. Reads the flag (awaited, so a flag-off submit does
- * exactly what it did before) and starts {@link runReleaseNotesGeneration} without waiting for
- * it. Never throws.
+ * Called after a submit created its request: starts {@link runReleaseNotesGeneration} when
+ * `app-release-notes` is on, without waiting for it. Never throws.
  */
 export async function startReleaseNotesGeneration(
   args: GenerateReleaseNotesArgs,

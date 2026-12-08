@@ -5,6 +5,7 @@ import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { BlocklistType } from '~/server/common/enums';
 import {
   carryListingReleaseNotes,
+  type ReleaseNotesModelCall,
   ReleaseNotesEditError,
   editReleaseNotes,
   getPublicReleaseNotes,
@@ -327,11 +328,13 @@ describe('generation (best-effort, flag-gated)', () => {
   });
 
   it('stores what the model wrote', async () => {
-    const callModel = vi.fn(async () => ({ notes: '- Renamed the app to B.' }));
+    const callModel = vi.fn<ReleaseNotesModelCall>(async () => ({
+      notes: '- Renamed the app to B.',
+    }));
     expect(await runReleaseNotesGeneration(args('pubreq_rn_gen_0041'), { callModel })).toBe(
       'stored'
     );
-    expect(callModel.mock.calls[0][0].user).toBe(
+    expect(callModel.mock.lastCall?.[0].user).toBe(
       '## Manifest changes\n~ name: A -> B\n## Files\nadded src/share.ts'
     );
     const review = await getReleaseNotesForReview(db(), 'pubreq_rn_gen_0041');
@@ -590,7 +593,7 @@ describe('runReleaseNotesCheck (the agent review section)', () => {
   const loadDiff = async () => ({ files: { added: ['src/theme.ts'], removed: [], changed: [] } });
 
   it('compares both texts with the diff and stores the findings against the report', async () => {
-    const callModel = vi.fn(async () => ({
+    const callModel = vi.fn<ReleaseNotesModelCall>(async () => ({
       findings: [
         {
           notes: 'developer',
@@ -608,7 +611,7 @@ describe('runReleaseNotesCheck (the agent review section)', () => {
         { flagOn: on, callModel }
       )
     ).toBe('checked');
-    const prompt = callModel.mock.calls[0][0].user;
+    const prompt = callModel.mock.lastCall?.[0].user;
     expect(prompt).toContain(TEXT.pendingDeveloper);
     expect(prompt).toContain('added src/theme.ts');
     expect(await getReleaseNotesCheck(db(), REPORT)).toEqual({

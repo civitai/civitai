@@ -1804,7 +1804,7 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   if (replacedVersion)
     await markReplacedVersion(replacedVersion.publishRequestId, { publishRequestId, version });
 
-  // Not stored (the manual-apply table is missing) never fails the submit: it says so instead.
+  // A failed save of the typed notes never fails the submit; it adds an advisory instead.
   const releaseNotesNotStored =
     !!developerNotes &&
     !(await releaseNotes.saveDeveloperNotes(dbWrite, {
