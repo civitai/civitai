@@ -344,6 +344,16 @@ describe('collection covers', () => {
     expect(await list()).toEqual([expect.objectContaining({ id: 1, image: null })]);
   });
 
+  it('serves a cover without its server-owned metadata', async () => {
+    const image = await addImage();
+    await db.pg.exec(
+      `UPDATE "Image" SET metadata = '{"width": 512, "judgeRating": {"userId": 77}}' WHERE id = ${image}`
+    );
+    await addCollection(1, { imageId: image });
+    const [row] = await list();
+    expect(row.image?.metadata).toEqual({ width: 512 });
+  });
+
   it("drops a cover the viewer's browsing settings exclude (a POI image, mature viewer)", async () => {
     const image = await addImage({ nsfwLevel: R, poi: true });
     await addCollection(1, { imageId: image });

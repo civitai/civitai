@@ -18,6 +18,7 @@ import { relatedPostsBrowsingLevel } from '~/server/utils/browsing-level';
 import { createCachedObject } from '~/server/utils/cache-helpers';
 import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { TRPCError } from '@trpc/server';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 
 /** How many rows the image page shows. */
 export const PUBLIC_COLLECTIONS_LIMIT = 5;
@@ -202,21 +203,25 @@ export async function getPublicCollectionsByImage({
     user: { id: collection.userId, username: collection.username },
     image:
       image && !excludedUsers.has(image.userId)
-        ? {
-            id: image.id,
-            url: image.url,
-            name: image.name,
-            type: image.type,
-            width: image.width,
-            height: image.height,
-            hash: image.hash,
-            metadata: image.metadata as MixedObject | null,
-            nsfwLevel: image.nsfwLevel,
-            userId: image.userId,
-            poi: image.poi,
-            minor: image.minor,
-            tagIds: image.tags.map((t) => t.tag.id),
-          }
+        ? // The feed's projection: server-owned metadata keys never leave the server.
+          imageForViewer(
+            {
+              id: image.id,
+              url: image.url,
+              name: image.name,
+              type: image.type,
+              width: image.width,
+              height: image.height,
+              hash: image.hash,
+              metadata: image.metadata as MixedObject | null,
+              nsfwLevel: image.nsfwLevel,
+              userId: image.userId,
+              poi: image.poi,
+              minor: image.minor,
+              tagIds: image.tags.map((t) => t.tag.id),
+            },
+            false
+          )
         : null,
   }));
 }
