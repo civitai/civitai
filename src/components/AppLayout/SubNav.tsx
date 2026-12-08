@@ -34,6 +34,8 @@ export function SubNav2({ filters }: { filters?: React.ReactNode }) {
       ? 'home'
       : router.pathname === '/models' && features.modelsLanding
       ? 'models'
+      : router.pathname === '/music' && features.music
+      ? 'music'
       : undefined;
 
   return (

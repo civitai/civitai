@@ -20,6 +20,8 @@ that scrolls sideways. The feed controls (audience, sort, filters) stay in the s
 - A hidden section is not fetched. With Featured and Hot both hidden there is no `getLanding` call;
   with every section hidden the page is the plain feed. Hiding Recently viewed also stops recording
   model page views.
+- `/music` has the same gear over its own sections (`music.md`, Customize this page): both pages
+  use `LandingSectionsSettingsModal` and `useHiddenPageSections` (`src/components/Landing/`).
 
 ## Shelves
 
