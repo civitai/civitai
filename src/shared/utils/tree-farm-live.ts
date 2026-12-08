@@ -25,9 +25,9 @@ export type TreeFarmHungPush = {
 /**
  * Trees shipped off the line or staged onto it: the line's set of trees changed. `treesShipped` is
  * the count after it; null when the server could not read it, or from a server that predates it.
- * `rungOpened`: a milestone became claimable, so the goal changed too. `shipped`: the trees now in the
- * shipped list; null when the list changed some other way or from a server that predates it, so the
- * list must be re-read.
+ * `rungOpened`: the goal changed (a milestone became claimable or got a target), so re-read it.
+ * `shipped`: the trees now in the shipped list; null when the list changed some other way or from a
+ * server that predates it, so the list must be re-read.
  */
 export type TreeFarmLinePush = {
   event: string;

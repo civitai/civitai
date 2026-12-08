@@ -10,6 +10,7 @@ import {
   getOwnedOrnaments,
   getTreeFarmGoal,
   getTreeFarmRoster,
+  MILESTONE_TARGETS_KEY,
   getMyTreeFarmRosterOptIn,
   setTreeFarmRosterOptIn,
   refreshTreeFarmBoards,
@@ -339,6 +340,35 @@ describe('refreshTreeFarmBoards gates', () => {
       opened: [],
     });
     expect(send.mock.calls).toEqual([[first.treesShipped, true, []]]);
+  });
+
+  // Live viewers do not poll the goal: without this push a paced target stays off screen until the
+  // next rung opens.
+  it('tells live viewers when it paces the next target with no rung opening', async () => {
+    await h.pg.query(`UPDATE "Cosmetic" SET "availableStart" = now() WHERE id = $1`, [
+      FIRST_RUNG_ID,
+    ]);
+    await h.pg.query(
+      `INSERT INTO "Cosmetic" (id, name, source, data) VALUES ($1, $2, 'Claim', $3)`,
+      [
+        FIRST_RUNG_ID + 1,
+        TREE_FARM_MILESTONES[1].cosmeticName,
+        JSON.stringify({ [TREE_FARM_2026_MILESTONE_KEY]: EVENT }),
+      ]
+    );
+    const send = vi.fn();
+    try {
+      const result = await refreshTreeFarmBoards(AFTER_START, gates(true), send);
+      expect(result).toMatchObject({ opened: [] });
+      const targets = await h.pg.query<{ value: Record<string, number> }>(
+        `SELECT value FROM "KeyValue" WHERE key = $1`,
+        [MILESTONE_TARGETS_KEY]
+      );
+      expect(targets.rows[0]?.value[TREE_FARM_MILESTONES[1].id]).toBeGreaterThan(FIRST_AT);
+      expect(send.mock.calls).toEqual([[result.treesShipped, true, []]]);
+    } finally {
+      await h.pg.query(`DELETE FROM "KeyValue" WHERE key = $1`, [MILESTONE_TARGETS_KEY]);
+    }
   });
 
   // The push makes live viewers re-read the goal, which reads the rungs through a 30 s cache.

@@ -466,8 +466,11 @@ const claimEnd = (cosmetic: RungCosmetic) =>
     ? TREE_FARM_2026_ENDS_AT
     : TREE_FARM_CLAIM_END;
 
-/** Opens rungs strictly in order: one opens only after the rung before it has. */
-export async function openReachedRungs(treesShipped: number, now: Date) {
+/**
+ * Opens rungs strictly in order: one opens only after the rung before it has. `onPaced` runs when
+ * the next rung's target was set from the pace, which changes the goal with no rung opening.
+ */
+export async function openReachedRungs(treesShipped: number, now: Date, onPaced?: () => void) {
   const opened: number[] = [];
   const rungs = await readRungCosmetics(dbWrite);
   for (const { rung, at, cosmetic, matches } of rungs) {
@@ -499,7 +502,7 @@ export async function openReachedRungs(treesShipped: number, now: Date) {
     });
   }
   if (opened.length) await cosmeticCache.refresh(opened);
-  await paceNextTarget(rungs, opened, now);
+  if (await paceNextTarget(rungs, opened, now)) onPaced?.();
   return opened;
 }
 
@@ -509,18 +512,18 @@ export async function openReachedRungs(treesShipped: number, now: Date) {
  * after the last.
  */
 async function paceNextTarget(snapshot: Rung[], openedIds: number[], now: Date) {
-  if (now >= TREE_FARM_2026_ENDS_AT) return;
+  if (now >= TREE_FARM_2026_ENDS_AT) return false;
   const isOpen = (r: Rung) =>
     (!!r.cosmetic && openedIds.includes(r.cosmetic.id)) || hasOpened(r.cosmetic, now);
   // Decided on the snapshot first, so a run with nothing to pace makes no query.
   const candidate = snapshot.findIndex((r) => !isOpen(r));
   const c = snapshot[candidate];
-  if (candidate <= 0 || c.stored || !c.cosmetic || c.cosmetic.availableStart) return;
+  if (candidate <= 0 || c.stored || !c.cosmetic || c.cosmetic.availableStart) return false;
 
   const rungs = await readRungCosmetics(dbWrite);
   const index = nextRungIndex(rungs);
   const next = rungs[index];
-  if (index <= 0 || next.stored || !next.cosmetic || next.cosmetic.availableStart) return;
+  if (index <= 0 || next.stored || !next.cosmetic || next.cosmetic.availableStart) return false;
 
   // Primary count; the board's copy can lag.
   const [count] = await dbWrite.$queryRaw<{ shipped: number; recent: number }[]>(
@@ -540,17 +543,18 @@ async function paceNextTarget(snapshot: Rung[], openedIds: number[], now: Date) 
     prevPrevTarget,
   };
   const result = computeNextMilestoneTarget(inputs);
-  if (!result) return;
+  if (!result) return false;
   try {
     const written = await applyMilestoneTarget(rungs, next.rung.id, result.at, {
       onlyIfUnset: true,
     });
-    if (!written) return;
+    if (!written) return false;
     logToAxiom({
       type: 'info',
       name: 'tree-farm-target-auto-set',
       payload: { rung: next.rung.id, ...inputs, ...result },
     });
+    return true;
   } catch (e) {
     // The guard refused (e.g. trees shipped past the target since our count); the next run tries again.
     logToAxiom({
@@ -560,6 +564,7 @@ async function paceNextTarget(snapshot: Rung[], openedIds: number[], now: Date) 
       error: safeError(e),
     });
   }
+  return false;
 }
 
 const treesShippedPaceSql = (windowStart: Date) => Prisma.sql`
@@ -678,10 +683,13 @@ export async function refreshTreeFarmBoards(
   // Before the rungs, so a rung failure cannot leave the roster to expire.
   await writeRosterBoards(rows, owned ?? (await lastOwnedRows(rows)));
   // Never on a preview count: a rung makes cosmetics claimable, and the preview reset cannot un-claim them.
+  let paced = false;
   const opened =
-    !preview && (await gates.launched()) ? await openReachedRungs(treesShipped, now) : [];
-  // Live viewers do not poll the goal: refresh the rung cache first so the re-read this push triggers sees the rung open.
-  if (opened.length) {
+    !preview && (await gates.launched())
+      ? await openReachedRungs(treesShipped, now, () => (paced = true))
+      : [];
+  // Live viewers do not poll the goal: refresh the rung cache first so the re-read this push triggers sees the change.
+  if (opened.length || paced) {
     await refreshRungCache();
     send(treesShipped, true, []);
   }
