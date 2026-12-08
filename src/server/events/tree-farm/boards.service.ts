@@ -6,11 +6,7 @@ import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { cosmeticCache } from '~/server/redis/caches';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
-import {
-  bustFetchThroughCache,
-  fetchThroughCache,
-  setFetchThroughCache,
-} from '~/server/utils/cache-helpers';
+import { fetchThroughCache, refreshFetchThroughCache } from '~/server/utils/cache-helpers';
 import { cosmeticQueryPasses, isCosmeticWindowOpen } from '~/server/services/cosmetic.service';
 import type { TreeFarmMilestoneReason } from '~/shared/constants/treefarm2026.constants';
 import { toUtcTimestamp } from '~/server/services/creator-milestone-exclusions';
@@ -425,12 +421,8 @@ const RUNG_CACHE_OPTIONS = { ttl: 30 };
 const getRungCosmetics = () =>
   fetchThroughCache(RUNG_CACHE_KEY, () => readRungCosmetics(dbWrite), RUNG_CACHE_OPTIONS);
 
-const refreshRungCache = async () => {
-  const rungs = await readRungCosmetics(dbWrite).catch(() => null);
-  if (rungs)
-    await setFetchThroughCache(RUNG_CACHE_KEY, rungs, RUNG_CACHE_OPTIONS).catch(() => null);
-  else await bustFetchThroughCache(RUNG_CACHE_KEY).catch(() => null);
-};
+const refreshRungCache = () =>
+  refreshFetchThroughCache(RUNG_CACHE_KEY, () => readRungCosmetics(dbWrite), RUNG_CACHE_OPTIONS);
 
 type Rung = Awaited<ReturnType<typeof readRungCosmetics>>[number];
 
@@ -688,7 +680,8 @@ export async function refreshTreeFarmBoards(
     !preview && (await gates.launched())
       ? await openReachedRungs(treesShipped, now, () => (paced = true))
       : [];
-  // Live viewers do not poll the goal: refresh the rung cache first so the re-read this push triggers sees the change.
+  // Live viewers only backstop-poll the goal: refresh the rung cache first so the re-read this push
+  // triggers sees the change.
   if (opened.length || paced) {
     await refreshRungCache();
     send(treesShipped, true, []);

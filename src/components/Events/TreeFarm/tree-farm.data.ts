@@ -30,6 +30,7 @@ import { TREE_FARM_EVENT } from './tree-farm.types';
 import {
   goalPollMs,
   linePollMs,
+  milestonePollMs,
   pushedShippedToShow,
   refreshShippedList,
   usePushedShippedTrees,
@@ -98,11 +99,10 @@ export function useTreeFarmGoal() {
 }
 export function useTreeFarmMyMilestones() {
   const currentUser = useCurrentUser();
-  const live = useTreeFarmLineIsLive();
   const onScreen = useTreeFarmOnScreen();
   const query = trpc.treeFarm.getMyMilestones.useQuery(undefined, {
     enabled: !!currentUser,
-    refetchInterval: goalPollMs({ onScreen, live, signedIn: !!currentUser }),
+    refetchInterval: milestonePollMs({ onScreen }),
   });
   return { data: (query.data ?? []) as TreeFarmMyMilestone[], isLoading: query.isLoading };
 }

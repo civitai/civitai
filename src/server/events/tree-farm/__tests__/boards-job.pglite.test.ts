@@ -330,7 +330,8 @@ describe('refreshTreeFarmBoards gates', () => {
     expect(await boardCounts()).toEqual(WRITTEN);
   });
 
-  // Live viewers do not poll the goal, so the push is how they see the rung become claimable.
+  // Live viewers only backstop-poll the goal, so the push is how they see the rung become claimable
+  // within seconds.
   it('opens a reached rung once the flag is public, and only once, telling live viewers', async () => {
     const send = vi.fn();
     const first = await refreshTreeFarmBoards(AFTER_START, gates(true), send);
@@ -342,8 +343,8 @@ describe('refreshTreeFarmBoards gates', () => {
     expect(send.mock.calls).toEqual([[first.treesShipped, true, []]]);
   });
 
-  // Live viewers do not poll the goal: without this push a paced target stays off screen until the
-  // next rung opens.
+  // Live viewers only backstop-poll the goal: without this push a paced target stays off screen until
+  // that poll.
   it('tells live viewers when it paces the next target with no rung opening', async () => {
     await h.pg.query(`UPDATE "Cosmetic" SET "availableStart" = now() WHERE id = $1`, [
       FIRST_RUNG_ID,

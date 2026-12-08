@@ -112,9 +112,9 @@ export function useTreeFarmOnScreen() {
 }
 
 /**
- * How often the line, and the goal with the viewer's milestones, poll, on screen only. Both slow down
- * while the topic is live; the goal is then re-read by a rung push, and its poll is only a backstop
- * for a dropped one.
+ * How often the line, the goal and the viewer's milestones poll, on screen only. The line and goal
+ * slow down while the topic is live; the goal is then re-read by a rung push, and its poll is only a
+ * backstop for a dropped one.
  */
 export function linePollMs({ onScreen, live, signedIn }: PollState) {
   if (!onScreen) return false;
@@ -125,6 +125,10 @@ export function linePollMs({ onScreen, live, signedIn }: PollState) {
 export function goalPollMs({ onScreen, live }: PollState) {
   if (!onScreen) return false;
   return live ? 5 * 60_000 : 60_000;
+}
+// Per viewer and uncached: always the slow backstop. A rung push re-reads it at once.
+export function milestonePollMs({ onScreen }: Pick<PollState, 'onScreen'>) {
+  return onScreen ? 5 * 60_000 : false;
 }
 type PollState = { onScreen: boolean; live: boolean; signedIn: boolean };
 

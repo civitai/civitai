@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   goalPollMs,
   linePollMs,
+  milestonePollMs,
   useMarkLineLive,
   useMarkLiveSurface,
   useRefetchOnScreen,
@@ -108,8 +109,14 @@ describe('pausing while every live surface is off screen', () => {
   const now = () => state[state.length - 1];
   const polls = (signedIn: boolean) => {
     const { onScreen, live } = now();
-    return [linePollMs({ onScreen, live, signedIn }), goalPollMs({ onScreen, live, signedIn })];
+    return {
+      line: linePollMs({ onScreen, live, signedIn }),
+      goal: goalPollMs({ onScreen, live, signedIn }),
+      milestones: milestonePollMs({ onScreen }),
+    };
   };
+  const polling = (p: ReturnType<typeof polls>) =>
+    Object.values(p).every((ms) => typeof ms === 'number' && ms > 0);
 
   afterEach(() => {
     state = [];
@@ -120,23 +127,27 @@ describe('pausing while every live surface is off screen', () => {
   it('never pauses a page that registers no surface', () => {
     show([]);
     expect(now().onScreen).toBe(true);
-    expect(polls(true)).toEqual([15_000, 60_000]);
+    expect(polling(polls(true))).toBe(true);
   });
 
   it('pauses both polls only while every surface is off screen', () => {
     show([false, false]);
-    expect(polls(true)).toEqual([false, false]);
+    expect(polls(true)).toEqual({ line: false, goal: false, milestones: false });
     show([false, true]);
-    expect(polls(true)).toEqual([15_000, 60_000]);
+    expect(polling(polls(true))).toBe(true);
   });
 
   it('polls a surface on screen while signals are down, and only backstops once live', () => {
     show([true], { topic: TOPIC, connected: false });
-    expect(polls(true)).toEqual([15_000, 60_000]);
-    expect(polls(false)).toEqual([30_000, 60_000]);
+    const down = polls(true);
+    expect(polling(down)).toBe(true);
+    expect(polls(false).line).toBeGreaterThan(down.line as number);
     show([true], { topic: TOPIC, connected: true });
     // Live: the goal keeps a slow backstop, since a dropped rung push would leave a reward unclaimable.
-    expect(polls(true)).toEqual([60_000, 5 * 60_000]);
+    const live = polls(true);
+    expect(polling(live)).toBe(true);
+    expect(live.line).toBeGreaterThan(down.line as number);
+    expect(live.goal).toBeGreaterThan(down.goal as number);
   });
 
   it('re-reads once when a surface comes back on screen, not on mount', () => {

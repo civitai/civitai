@@ -22,7 +22,6 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { TREE_FARM_SHIPPED_NUMBERS_MAX } from '~/shared/constants/treefarm2026.constants';
 import { usageLimits } from '~/shared/constants/usage-limits';
 
-// Holiday Tree Farm (events/tree-farm). Hanging an ornament is the sticker placement mutation.
 /**
  * A push re-reads these; signed in, the re-read must reach the origin. assertLiveReadable does the
  * same, but a skip set in the resolver is invisible to the trpc-batching guard, which reads this.
@@ -32,6 +31,7 @@ const skipEdgeCacheSignedIn = middleware(async ({ ctx, next }) => {
   return next();
 });
 
+// Holiday Tree Farm (events/tree-farm). Hanging an ornament is the sticker placement mutation.
 export const treeFarmRouter = router({
   ...treeFarmBoardProcedures,
   // protectedProcedure, not guardedProcedure: anyone must be able to take themself off. Who may be
@@ -48,8 +48,8 @@ export const treeFarmRouter = router({
   getLine: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(z.object({ browsingLevel: z.number().int() }))
-    // Short: a signed-out viewer only polls it, and each ship changes it.
     .use(skipEdgeCacheSignedIn)
+    // Short: a signed-out viewer only polls it, and each ship changes it.
     .use(edgeCacheIt({ ttl: 10 }))
     .query(async ({ ctx, input }) => {
       const { isModerator } = await assertLiveReadable(ctx);

@@ -548,6 +548,21 @@ export async function setFetchThroughCache<T>(
   );
 }
 
+/**
+ * Re-reads `read` and writes it with `setFetchThroughCache`, or marks the entry stale when the read
+ * fails. Returns what it read, or null. Never throws: for a write path that has already committed.
+ */
+export async function refreshFetchThroughCache<T>(
+  key: RedisKeyTemplateCache,
+  read: () => Promise<T>,
+  options: Pick<FetchThroughCacheOptions, 'ttl' | 'compress' | 'cacheName'> = {}
+): Promise<T | null> {
+  const data = await read().catch(() => null);
+  if (data != null) await setFetchThroughCache(key, data, options).catch(() => null);
+  else await bustFetchThroughCache(key, { compress: options.compress }).catch(() => null);
+  return data;
+}
+
 /** What `refillFetchThroughCache` did. */
 export type FetchThroughRefillOutcome = 'wrote' | 'lock_held' | 'lock_failed' | 'write_failed';
 

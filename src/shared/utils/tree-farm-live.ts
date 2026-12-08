@@ -65,7 +65,7 @@ export function readLinePush(raw: unknown, event: string): TreeFarmLinePush | nu
   return {
     event,
     treesShipped: isId(push.treesShipped) ? push.treesShipped : null,
-    // Missing from a server that predates it: re-read the goal, as that server's clients did.
+    // Missing from a server that predates it: re-read the goal to be safe.
     rungOpened: push.rungOpened !== false,
     shipped: Array.isArray(push.shipped) ? push.shipped.filter(isId) : null,
   };

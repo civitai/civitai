@@ -6,11 +6,7 @@ import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { redis } from '~/server/redis/client';
 import { claimOnce } from '~/server/redis/claim-once';
-import {
-  bustFetchThroughCache,
-  fetchThroughCache,
-  setFetchThroughCache,
-} from '~/server/utils/cache-helpers';
+import { fetchThroughCache, refreshFetchThroughCache } from '~/server/utils/cache-helpers';
 import { publishedPlacementImageWhere } from '~/server/selectors/placement-image.selector';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import { uploadImageFromUrl } from '~/server/services/image.service';
@@ -652,9 +648,7 @@ export async function refreshLineCache({
   read = readLine,
   send = sendLineChanged,
 } = {}) {
-  const line = await read().catch(() => null);
-  if (line) await setFetchThroughCache(LINE_CACHE_KEY, line, LINE_CACHE_OPTIONS).catch(() => null);
-  else await bustFetchThroughCache(LINE_CACHE_KEY).catch(() => null);
+  const line = await refreshFetchThroughCache(LINE_CACHE_KEY, read, LINE_CACHE_OPTIONS);
   send(line?.treesShipped ?? null, false, shipped);
 }
 

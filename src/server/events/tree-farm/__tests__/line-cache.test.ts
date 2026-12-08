@@ -36,7 +36,7 @@ describe('refreshLineCache', () => {
         .filter(([key]) => String(key).endsWith(':line:view'))
         .map(([, entry]) => (entry as { cachedAt: number }).cachedAt)
     ).toEqual([0]);
-    // No shipped trees named (a preview reset's bust): viewers re-read the shipped list.
+    // No shipped trees named (a preview reset): viewers re-read the shipped list.
     expect(send.mock.calls).toEqual([[null, false, null]]);
   });
 });
