@@ -17,9 +17,8 @@ export const CAPTIONS_CHECK_TIMEOUT_MS = 3_000;
 const reasons = MINOR_UNPUBLISH_REASONS.map((r) => `'${r}'`).join(', ');
 
 /**
- * Whether a version's captions are withheld from a viewer without the CSAM review grant. One boolean
- * over the version, its model and its images, read on the primary so a mark the
- * replica has not seen still counts. Anything but a clean `false` (no such version, NULL, an error,
+ * Whether a version's captions are withheld from a viewer without the CSAM review grant. One query,
+ * read on the primary so a mark the replica has not seen still counts. Anything but a clean `false` (no such version, NULL, an error,
  * the timeout) reads as restricted.
  */
 export async function isCaptionsRestricted(versionId: number): Promise<boolean> {

@@ -14,7 +14,7 @@
     type TrainingTagsView,
   } from '$lib/training-tags-view';
 
-  /** The training tags one model file's metadata records, read when a mod opens it. */
+  /** One model file's training tags, from its metadata or else its dataset captions, read when a mod opens it. */
   let {
     file,
     onviewcaptions,

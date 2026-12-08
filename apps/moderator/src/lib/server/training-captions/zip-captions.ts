@@ -4,8 +4,8 @@ import { cleanText } from '$lib/training-tags';
 
 /**
  * Reads the caption `.txt` entries of a remote zip with HTTP range requests: the end-of-central-directory
- * record, the central directory, then each caption entry and nothing past it. No other entry's bytes are
- * requested, so dataset images never leave storage.
+ * record, the central directory, then each caption entry. Image entries are never requested; a crafted zip
+ * can pull a bounded number of neighbouring bytes into the server, never into a response.
  *
  * Fails closed: a server that answers a range request with anything but a matching 206 makes the whole
  * read `unavailable`. There is deliberately no whole-file fallback.
@@ -46,6 +46,8 @@ export const ZIP_READ_LIMITS = {
   concurrency: 16,
 } as const;
 
+const RANGE_TIMEOUT_MS = 15_000;
+
 /** GET `[start, end]` inclusive. Anything but a 206 for exactly that range is refused and its body cancelled. */
 async function rangeGet(
   fetchFn: Fetch,
@@ -53,7 +55,10 @@ async function rangeGet(
   range: { start: number; end: number } | { suffix: number }
 ): Promise<{ bytes: Buffer; start: number; total: number }> {
   const header = 'suffix' in range ? `bytes=-${range.suffix}` : `bytes=${range.start}-${range.end}`;
-  const res = await fetchFn(url, { headers: { range: header } });
+  const res = await fetchFn(url, {
+    headers: { range: header },
+    signal: AbortSignal.timeout(RANGE_TIMEOUT_MS),
+  });
   const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(res.headers.get('content-range') ?? '');
   const [first, last, size] = match ? match.slice(1).map(Number) : [NaN, NaN, NaN];
   // Exactly the range asked for, clipped only at the end of the file: a server that sends more (a
@@ -391,7 +396,9 @@ export async function readZipCaptions(fetchFn: Fetch, url: string): Promise<ZipC
     }
     return { status: 'ok', captions, captionFiles: all.length, truncated };
   } catch (e) {
-    if (e instanceof ZipRangeUnavailable) return { status: 'unavailable', reason: e.message };
-    throw e;
+    // A network failure or timeout is as unavailable as a refused zip: a caller never gets a 500.
+    const reason =
+      e instanceof ZipRangeUnavailable ? e.message : `storage read failed: ${String(e)}`;
+    return { status: 'unavailable', reason };
   }
 }

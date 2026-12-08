@@ -285,6 +285,14 @@ describe('getTrainingTags falling back to captions', () => {
     expect(view?.truncated).toBe(true);
   });
 
+  it('falls back to the metadata view when storage fails, not a 500', async () => {
+    const down = (async () => {
+      throw new TypeError('fetch failed');
+    }) as unknown as typeof fetch;
+    const view = await getTrainingTags(FILE, '', MOD, down);
+    expect(view?.source).toBe('metadata');
+  });
+
   it('refuses a restricted version: no captions, no storage request', async () => {
     await pg.exec(`INSERT INTO "CsamReport" ("userId", type, details)
       VALUES (500, 'TrainingData', '{"modelVersionIds":[${V}]}')`);
