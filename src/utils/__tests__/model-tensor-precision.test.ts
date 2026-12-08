@@ -59,7 +59,7 @@ describe('getWeightPrecision', () => {
 });
 
 describe('analyzeModelTensors', () => {
-  it('names the upscaler network of a safetensors file, and leaves other files without one', () => {
+  it('names the upscaler network a file holds, and leaves other files without one', () => {
     const esrgan = ['model.0.weight', 'model.1.sub.0.RDB1.conv1.0.weight', 'model.3.weight'];
     expect(
       analyzeModelTensors(

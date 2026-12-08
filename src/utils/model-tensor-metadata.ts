@@ -64,7 +64,7 @@ export type ModelTensorAnalysis = {
   vramEstimate: ModelVramEstimate | null;
   /** fp8, bf16, int8 and so on, for safetensors; null for GGUF. See getWeightPrecision. */
   precision: string | null;
-  /** Set when a safetensors file holds a known upscaler network (detectUpscalerArchitecture). */
+  /** Set when the file holds a known upscaler network (detectUpscalerArchitecture). */
   upscalerArchitecture?: string;
   tensors: ModelTensorInfo[];
 };
@@ -119,8 +119,7 @@ export function analyzeModelTensors(
     dtypeCounts.set(tensor.dtype, summary);
   }
 
-  const upscalerArchitecture =
-    format === 'SafeTensor' ? detectUpscalerArchitecture(tensors.map(({ name }) => name)) : null;
+  const upscalerArchitecture = detectUpscalerArchitecture(tensors.map(({ name }) => name));
 
   return {
     format,
