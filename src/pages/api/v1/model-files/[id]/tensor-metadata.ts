@@ -222,6 +222,7 @@ function getStatusCode(
     case 'failed-scan':
       return 403;
     case 'archived':
+    case 'data-removed':
       return 410;
     case 'not-found':
     case 'resolve-failed':
@@ -247,6 +248,8 @@ function getErrorMessage(
       return FAILED_SCAN_DOWNLOAD_MESSAGE;
     case 'archived':
       return 'Model archived, not available';
+    case 'data-removed':
+      return 'Training data removed after 30 days';
     case 'not-found':
     case 'resolve-failed':
       return 'File not found';

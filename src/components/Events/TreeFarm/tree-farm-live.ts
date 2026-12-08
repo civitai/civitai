@@ -13,7 +13,7 @@ import {
 } from '~/components/Signals/SignalsProvider';
 import { SignalMessages } from '~/server/common/enums';
 import type { TreeFarmHungPush, TreeFarmLinePush } from '~/shared/utils/tree-farm-live';
-import { readHungPush, readLinePush } from '~/shared/utils/tree-farm-live';
+import { hungPushItems, readHungPush, readLinePush } from '~/shared/utils/tree-farm-live';
 import { Flags } from '~/shared/utils/flags';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { trpc } from '~/utils/trpc';
@@ -296,6 +296,23 @@ export function applyShippedCount(queryClient: QueryClient, treesShipped: number
 }
 
 /**
+ * applyHungPush for each hang in a push, single or batched; returns the ones applied. `refreshMine`
+ * runs at most once per push.
+ */
+export function applyHungPushes(
+  queryClient: QueryClient,
+  raw: unknown,
+  { viewerId, refreshMine }: { viewerId: number | undefined; refreshMine: () => void }
+): TreeFarmHungPush[] {
+  let mine = false;
+  const applied = hungPushItems(raw, TREE_FARM_EVENT).flatMap(
+    (item) => applyHungPush(queryClient, item, { viewerId, refreshMine: () => (mine = true) }) ?? []
+  );
+  if (mine) refreshMine();
+  return applied;
+}
+
+/**
  * After a ship or a stage: re-reads the line's trees, and the goal and the viewer's milestones only
  * when a rung opened (the goal's count is taken from the line).
  */
@@ -388,12 +405,12 @@ export function useTreeFarmLive({
 
   const handleHung = useCallback(
     (raw: unknown) => {
-      const push = applyHungPush(queryClient, raw, {
+      const pushes = applyHungPushes(queryClient, raw, {
         viewerId,
         refreshMine: () =>
           void queryClient.invalidateQueries({ queryKey: getQueryKey(trpc.treeFarm.getMine) }),
       });
-      if (push) callbacks.current.onHung?.(push);
+      for (const push of pushes) callbacks.current.onHung?.(push);
     },
     [queryClient, viewerId]
   );

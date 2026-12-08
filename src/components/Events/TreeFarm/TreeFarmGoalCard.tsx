@@ -14,9 +14,7 @@ import { useTreeFarmLiveSurface } from './tree-farm-live';
  * background and a nameplate all fit uncropped.
  */
 export function TreeFarmGoalCard({ goal, className }: { goal: TreeFarmGoal; className?: string }) {
-  const { next, fraction } = goalProgress(goal.treesShipped, goal.milestones);
-  const pct = Math.round(fraction * 100);
-  const target = next?.at ?? null;
+  const { next } = goalProgress(goal.treesShipped, goal.milestones);
   const reward = next?.cosmetic ?? null;
   const sampleName = useNameplateSampleName();
   const surfaceRef = useTreeFarmLiveSurface();
@@ -50,27 +48,38 @@ export function TreeFarmGoalCard({ goal, className }: { goal: TreeFarmGoal; clas
           </Text>
         </div>
       </div>
-      {next && (
-        <div
-          role="progressbar"
-          aria-label="Trees shipped toward the next unlock"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={pct}
-          className="relative h-7 overflow-hidden rounded-full border border-white/20 bg-black/40"
-        >
-          <div
-            className="absolute inset-y-0 left-0 rounded-full bg-gradient-to-r from-green-700 to-green-300 transition-[width] duration-700 motion-reduce:transition-none"
-            style={{ width: `${Math.max(pct, 3)}%` }}
-          />
-          <div className="relative flex h-full items-center gap-2 px-3 text-sm font-semibold [text-shadow:0_1px_2px_rgb(0_0_0/0.6)]">
-            <IconTreeFarmPine size={16} aria-hidden className="text-yellow-4" />
-            {target === null
-              ? `${goal.treesShipped} trees shipped`
-              : `${goal.treesShipped} / ${target} trees shipped`}
-          </div>
-        </div>
+      <TreeFarmGoalBar goal={goal} />
+    </div>
+  );
+}
+
+/** Trees shipped toward the next unlock; nothing once every unlock is reached. */
+export function TreeFarmGoalBar({ goal, className }: { goal: TreeFarmGoal; className?: string }) {
+  const { next, fraction } = goalProgress(goal.treesShipped, goal.milestones);
+  if (!next) return null;
+  const pct = Math.round(fraction * 100);
+  return (
+    <div
+      role="progressbar"
+      aria-label="Trees shipped toward the next unlock"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={pct}
+      className={clsx(
+        'relative h-7 overflow-hidden rounded-full border border-white/20 bg-black/40',
+        className
       )}
+    >
+      <div
+        className="absolute inset-y-0 left-0 rounded-full bg-gradient-to-r from-green-700 to-green-300 transition-[width] duration-700 motion-reduce:transition-none"
+        style={{ width: `${Math.max(pct, 3)}%` }}
+      />
+      <div className="relative flex h-full items-center gap-2 truncate px-3 text-sm font-semibold [text-shadow:0_1px_2px_rgb(0_0_0/0.6)]">
+        <IconTreeFarmPine size={16} aria-hidden className="shrink-0 text-yellow-4" />
+        {next.at === null
+          ? `${goal.treesShipped} trees shipped`
+          : `${goal.treesShipped} / ${next.at} trees shipped`}
+      </div>
     </div>
   );
 }
