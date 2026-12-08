@@ -2,15 +2,12 @@ import { Anchor, Button, Loader, Stack, Text } from '@mantine/core';
 import NextLink from 'next/link';
 import type { ReactElement } from 'react';
 import { useState } from 'react';
-import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import { useFeedBrowsingLevel } from '~/components/BrowsingLevel/useFeedBrowsingLevel';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { HoverCard } from '~/components/MantineOverlays';
 import { HOVER_CARD_Z_INDEX, useHoverCapable } from '~/components/UserAvatar/UserHoverCard';
-import { useDomainColor } from '~/hooks/useDomainColor';
 import { useFiltersContext } from '~/providers/FiltersProvider';
-import { publicBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
-import { Flags } from '~/shared/utils/flags';
 import { trpc } from '~/utils/trpc';
 
 export const PREVIEW_OPEN_DELAY_MS = 650;
@@ -48,14 +45,10 @@ export function SimilarImagesHoverCard({
 }
 
 export function SimilarImagesPreview({ imageId }: { imageId: number }) {
-  const rawBrowsingLevel = useBrowsingLevelDebounced();
-  const domainColor = useDomainColor();
-  const includePG13 = useFiltersContext((state) => state.images.includePG13);
   // Same green-domain PG cap as the images feed that "More like this" opens.
-  const browsingLevel =
-    domainColor === 'green' && !includePG13
-      ? Flags.intersection(rawBrowsingLevel, publicBrowsingLevelsFlag)
-      : rawBrowsingLevel;
+  const browsingLevel = useFeedBrowsingLevel(
+    useFiltersContext((state) => state.images.includePG13)
+  );
   const { data, isPending, isError, refetch } = trpc.semanticImageSearch.search.useQuery(
     {
       imageId,

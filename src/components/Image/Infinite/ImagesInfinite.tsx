@@ -7,14 +7,11 @@ import { isEqual } from 'lodash-es';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import { useFeedBrowsingLevel } from '~/components/BrowsingLevel/useFeedBrowsingLevel';
 import type { GetInfiniteImagesInput } from '~/server/schema/image.schema';
-import { useDomainColor } from '~/hooks/useDomainColor';
 import { useIsomorphicLayoutEffect } from '~/hooks/useIsomorphicLayoutEffect';
 import { useResizeObserver } from '~/hooks/useResizeObserver';
 import { useScrollToTopOnChange } from '~/hooks/useScrollToTopOnChange';
-import { publicBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
-import { Flags } from '~/shared/utils/flags';
 import { EndOfFeed } from '~/components/EndOfFeed/EndOfFeed';
 import { SearchRetryBanner } from '~/components/EndOfFeed/SearchRetryBanner';
 import { FeedWrapper } from '~/components/Feed/FeedWrapper';
@@ -201,18 +198,10 @@ function ImagesFeed({
   const infiniteQueryKey = useMemo(() => getQueryKey(trpc.image.getInfinite), []);
   const searchQueryKey = useMemo(() => getQueryKey(trpc.semanticImageSearch.search), []);
 
-  const rawBrowsingLevel = useBrowsingLevelDebounced();
-  const domainColor = useDomainColor();
-  // On the green (SFW) domain we default to PG only on image/video feeds.
-  // Users opt in to PG-13 via the feed filter; otherwise narrow the forced
-  // domain cap (sfwBrowsingLevelsFlag = PG | PG-13) down to PG.
   // Read from merged `filters` (not just the Zustand store) so callers that
   // pass `filterOverrides` via URL params (Collection, UserMediaInfinite)
   // still drive the cap correctly.
-  const capToPublic = domainColor === 'green' && !filters.includePG13;
-  const browsingLevel = capToPublic
-    ? Flags.intersection(rawBrowsingLevel, publicBrowsingLevelsFlag)
-    : rawBrowsingLevel;
+  const browsingLevel = useFeedBrowsingLevel(filters.includePG13);
   const routeQuery = useRouter().query;
   const excludeOwn = parseExcludeOwn(routeQuery.excludeOwn);
   const preferTagId =
