@@ -1,3 +1,4 @@
+import { applyEnhancedPrompt } from '~/components/form-graph/generation/apply-enhanced-prompt';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { persistedStorage } from 'form-graph';
 import { Controller, FormProvider, useField, useForm } from 'form-graph/react';
@@ -342,11 +343,9 @@ function PromptEnhancePanelWrapper({
       snippetTargets={data.snippetTargets}
       images={data.images}
       onBack={onBack}
-      onApply={(enhancedPrompt, enhancedNegativePrompt) => {
-        store.set({ prompt: enhancedPrompt });
-        if (enhancedNegativePrompt) store.set({ negativePrompt: enhancedNegativePrompt });
-        onBack();
-      }}
+      onApply={(enhancedPrompt, enhancedNegativePrompt) =>
+        applyEnhancedPrompt(store, onBack, enhancedPrompt, enhancedNegativePrompt)
+      }
     />
   );
 }
