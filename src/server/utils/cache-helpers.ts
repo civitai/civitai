@@ -551,6 +551,8 @@ export async function setFetchThroughCache<T>(
 /**
  * Re-reads `read` and writes it with `setFetchThroughCache`, or marks the entry stale when the read
  * fails. Returns what it read, or null. Never throws: for a write path that has already committed.
+ * Unlike `refillFetchThroughCache` it takes no lock, so a reader's refill holding the lock cannot
+ * make it skip the write.
  */
 export async function refreshFetchThroughCache<T>(
   key: RedisKeyTemplateCache,
