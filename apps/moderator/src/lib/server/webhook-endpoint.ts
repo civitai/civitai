@@ -20,9 +20,8 @@ import { logAxiomError } from './axiom';
 // There is NO USER behind the token. `locals.user` is deliberately never populated here, so anything
 // reached this way cannot attribute a write — which is what keeps `human_judgement` human-only.
 //
-// FIVE CREDENTIALS ARE ACCEPTED INBOUND: MOD_INBOUND_TOKEN (general), MOD_CASES_TOKEN (case actions
-// only, below), KNIGHTS_TAG_REVIEW_TOKEN (Knights' tag write-back only), MOD_CASES_READ_TOKEN (the
-// case feed only) and MOD_CASE_DETAIL_TOKEN (one case for a named moderator only). MOD_INBOUND_TOKEN is inbound-only — this app never presents it outbound — which is
+// ACCEPTED_CREDENTIALS lists what is accepted inbound; only MOD_INBOUND_TOKEN is unscoped.
+// MOD_INBOUND_TOKEN is inbound-only — this app never presents it outbound — which is
 // what lets a service that only calls IN hold something narrower than the shared token it used to need. KNIGHTS_TAG_REVIEW_TOKEN is a candidate
 // only on the exact path in `CREDENTIAL_SCOPE`, compared for equality, never as a prefix; on any other
 // path it is an unknown token and gets the 401.

@@ -34,7 +34,6 @@ const caseDetailClient = createModeratorClient({
 
 type Actor = { id: number; roles?: string[] };
 
-// The rest of the case passes through as the moderator app sent it.
 const caseDetailShape = z.looseObject({ ref: z.string(), pii: z.boolean() });
 
 export type CaseReadDeps = {
@@ -47,10 +46,7 @@ const caseReadDeps: CaseReadDeps = {
   read: (input) => caseDetailClient.caseDetail(input),
 };
 
-/**
- * One case as the moderator app's /cases page shows it to `actor`. The moderator app re-checks the
- * actor's grants and decides what contact they see; the answer says which (`pii`).
- */
+/** One case as the moderator app's /cases page shows it to `actor`; `pii` says whether contact is included. */
 export async function readCaseAs(actor: Actor, ref: string, deps: CaseReadDeps = caseReadDeps) {
   if (!env.MOD_CASE_DETAIL_TOKEN)
     throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Case reads are not configured.' });

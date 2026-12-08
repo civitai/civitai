@@ -141,6 +141,10 @@ beforeEach(async () => {
      VALUES ($1, 0, 'removed', 'claimant', $2, 'h', $3, 'text')`,
     [rows[0].id, CANARY, `Re: your notice, ${CANARY_NAME}`]
   );
+  await pg.query(`INSERT INTO case_target (case_id, url) VALUES ($1, $2)`, [
+    rows[0].id,
+    `https://portfolio.example/${CANARY}`,
+  ]);
 });
 
 const caseId = async (ref: string) =>
@@ -185,6 +189,7 @@ describe('case detail', () => {
         sentAt: null,
       },
     ]);
+    expect(answer.detail.targets).toMatchObject([{ url: null, entityType: 'Image', entityId: 7 }]);
   });
 
   it('shows contact to a cases.pii holder and records exactly one read, as them', async () => {
@@ -193,6 +198,7 @@ describe('case detail', () => {
     expect(answer.detail.submitter).toEqual({ email: CANARY, name: CANARY_NAME });
     expect(answer.detail.details).toMatchObject({ 'claimant-phone': `call ${CANARY}` });
     expect(answer.detail.notices[0]).toMatchObject({ to: CANARY, body: `Dear ${CANARY_NAME}` });
+    expect(answer.detail.targets[0]).toMatchObject({ url: 'https://civitai.com/images/7' });
     expect(await piiReads()).toEqual([{ actor_id: PII_MOD, data: { via: 'api' } }]);
   });
 
@@ -208,11 +214,13 @@ describe('case detail', () => {
     expect(await piiReads()).toEqual([]);
   });
 
-  it('answers 404 for an unknown reference', async () => {
+  it('answers 404 for an unknown reference, and records no read', async () => {
+    const before = (await piiReads()).length;
     await expect(serveCaseDetail({ ref: 'TD-26-ZZZZZZ', userId: PII_MOD })).resolves.toMatchObject({
       ok: false,
       status: 404,
     });
+    expect(await piiReads()).toHaveLength(before);
   });
 
   it('answers 503 and reads nothing while the read-only role can read the case tables', async () => {

@@ -73,7 +73,6 @@ export class ModeratorClientError extends Error {
 export function createModeratorClient(config: ModeratorClientConfig = {}) {
   const doFetch = config.fetch ?? fetch;
 
-  /** `action` names the call in errors and `onFailure`; `path` is where it goes. */
   async function post(
     path: string,
     action: string,

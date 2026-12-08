@@ -532,7 +532,7 @@ export const casePartyActionInput = z.object({
 });
 export type CasePartyActionInput = z.infer<typeof casePartyActionInput>;
 
-/** One case, read by the main app for the moderator it names; the moderator app re-checks their grants. */
+/** One case, read for the moderator `userId` names. */
 export const caseDetailInput = z.object({
   ref: casePublicRef,
   userId: z.number().int().positive().max(2_147_483_647),

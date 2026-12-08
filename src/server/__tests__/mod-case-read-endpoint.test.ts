@@ -8,9 +8,8 @@ import { readCaseAs } from '~/server/services/takedown-requests.service';
 const setToken = (value: string | undefined) =>
   Object.assign(env as Record<string, unknown>, { MOD_CASE_DETAIL_TOKEN: value });
 
-// `/api/mod/cases/case`: a moderator's key reading one case through the moderator app. What that app
-// shows is its own concern (and tested there); pinned here are the page grant, who the read is made
-// as, and which refusals reach the caller.
+// `/api/mod/cases/case`: pinned here are the page grant, who the read is made as, and which refusals
+// reach the caller.
 
 const MOD = { id: 990000417, roles: ['moderator:cases'] };
 const REF = 'TD-26-K0W91N';

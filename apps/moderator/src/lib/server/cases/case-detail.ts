@@ -7,7 +7,7 @@ import { decisionAtSql } from './case-decide';
 import { withCaseData } from './case-routes';
 import { casesDb, type CasesDb } from './cases.db';
 
-/** Newest-first rows kept per list; past this the answer says `truncated`. */
+/** Newest-first rows kept per list. */
 export const CASE_DETAIL_CAP = 500;
 
 type CaseDetailVia = 'api' | 'page';
@@ -16,25 +16,17 @@ type Opts = { pii: boolean; actorId: number; via: CaseDetailVia; db?: CasesDb };
 
 const iso = (t: unknown) => (t == null ? null : new Date(t as string).toISOString());
 
-/** Newest first, at most CASE_DETAIL_CAP; the extra row fetched only says whether more exist. */
+/** Fetched as CAP + 1 rows; the extra only says whether more exist. */
 const capped = <T>(rows: T[]) => ({
   rows: rows.slice(0, CASE_DETAIL_CAP),
   truncated: rows.length > CASE_DETAIL_CAP,
 });
 
 /**
- * One case as the /cases page shows it, for a moderator who may open /cases.
- *
- * Without `pii` the answer is an allowlist: no submitter, a statement's id and label with only whether it
- * was given (a signature reads as given, never the name), no details, no notice subject or recipient,
- * and timeline rows without their data. Contact can sit in any free-text field, so nothing is shown by
- * default. Which detail fields are safe is Legal's call.
- *
- * With `pii` the case is shown as stored, and the read is recorded as one `pii_read` event. Unlike
- * `case_legal_dmca_notice_v` (cases/schema.sql), that includes an imported case's details: the same
- * grant already shows notice bodies.
- *
- * Returns null for an unknown reference.
+ * One case as the /cases page shows it. Without `pii` nothing free-text is shown, since contact can
+ * sit in any field; which fields are safe is Legal's call. With `pii` the case is shown as stored,
+ * imported details included (unlike `case_legal_dmca_notice_v`), and the read is logged as one
+ * `pii_read` event. Returns null for an unknown reference.
  */
 export async function loadCaseDetail(ref: string, { pii, actorId, via, db = casesDb() }: Opts) {
   const c = await db
@@ -161,7 +153,7 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
     details: pii ? details : {},
     targets: targets.map((t) => ({
       id: Number(t.id),
-      url: t.url,
+      url: pii ? t.url : null,
       entityType: t.entity_type,
       entityId: t.entity_id,
       state: t.state,
@@ -212,9 +204,8 @@ type CaseDetailAnswer =
   | { ok: false; status: 403 | 404 | 503; message: string };
 
 /**
- * The main app's read of one case for the moderator it names. That moderator is held here to what the
- * /cases page holds them to (an active moderator, the page grant, `cases.pii` for contact), resolved
- * from the id rather than taken from the caller.
+ * The main app's read of one case for the moderator it names, held to what /cases holds them to.
+ * Grants are resolved from the id, never taken from the caller.
  */
 export async function serveCaseDetail({ ref, userId }: CaseDetailInput): Promise<CaseDetailAnswer> {
   let moderator: Awaited<ReturnType<typeof moderatorById>>;

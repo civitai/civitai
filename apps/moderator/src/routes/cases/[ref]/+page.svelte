@@ -100,7 +100,9 @@
           {#each c.targets as t (t.id)}
             <TableRow>
               <TableCell class="break-all">
-                {#if linkable(t.url)}
+                {#if t.url == null}
+                  {t.entityType ? `${t.entityType} ${t.entityId}` : 'Link hidden (needs cases.pii)'}
+                {:else if linkable(t.url)}
                   <a class={LINK_CLASS} href={t.url} rel="noreferrer" target="_blank">{t.url}</a>
                 {:else}
                   {t.url}

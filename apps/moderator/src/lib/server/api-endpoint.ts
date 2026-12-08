@@ -25,7 +25,7 @@ import type { EndpointDoc } from './api-guard';
 //   defineCasesReadEndpoint — the case feed's read credential, GET only. Every other token and a
 //     session are refused. No user.
 //   defineCaseDetailEndpoint — the main app, reading one case for a moderator it names, POST only.
-//     Every other token and a session are refused. The handler re-checks that moderator's grants.
+//     No user is attached, so the handler re-checks that moderator's grants.
 //   defineEndpoint — a signed-in moderator holding the `page` grant. A token is refused.
 //
 // There is no separate guard to remember: defining an endpoint is what authenticates it.

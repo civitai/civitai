@@ -195,9 +195,7 @@ export const handle: Handle = async ({ event, resolve }) => {
     if (token.kind === 'refused') return token.response;
     if (token.kind === 'authenticated') {
       logCredentialAttribution(event, token.credential);
-      // The scoped classes get distinct values so the existing wrappers don't admit them: 'cases' only
-      // /api/mod/[action] does, for case actions; 'cases-read' only defineCasesReadEndpoint;
-      // 'case-detail' only defineCaseDetailEndpoint.
+      // Each scoped class gets its own value so the wrappers that admit 'webhook' refuse it.
       event.locals.tokenClient =
         token.credential === 'MOD_CASES_TOKEN'
           ? 'cases'
