@@ -2,8 +2,8 @@
  * Pure helpers for the gallery's LAZY per-post image carousel
  * (`ImagesAsPostsCard`, flag `galleryLazyPostImages`).
  *
- * The server returns only the first `GALLERY_POST_IMAGE_SLICE` images of a
- * showcase post plus the true `imageCount`; the carousel loads the remainder on
+ * The server (the Go feed service, `GalleryPostImageSlice` in apps/feed-go/internal/feed)
+ * returns only the first 6 images of a showcase post plus the true `imageCount`; the carousel loads the remainder on
  * demand via `trpc.image.getInfinite({ postId })`. These helpers keep the
  * fetch-on-approach decision and the seed⊕tail merge deterministic and unit-
  * testable in node (no React/DOM), so the browser test only has to cover wiring.

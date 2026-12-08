@@ -88,15 +88,26 @@ Opt-in defaults to off, so the boards start empty.
 A ladder of claimable cosmetics (`TREE_FARM_MILESTONES` in `boards.service.ts`), unlocked in order as
 trees ship. Players see the opened rungs and the next one in full. Later rungs reach the page as
 `lockedMilestones` on `treeFarm.getGoal`: name and cosmetic type only, for a placeholder shaped like
-the reward. Their targets and reward art never leave the server. Each target after the first is picked when the rung before it
-unlocks, and lives in the `KeyValue` row `treefarm2026:milestone-targets`. The first rung defaults
-to 50. The `tree-farm-boards` job opens a reached rung every 2 minutes once `treeFarm2026` is public.
+the reward. Their targets and reward art never leave the server. Each target after the first is set when the rung before it
+unlocks, by the job's pacing (below) or by a moderator, and lives in the `KeyValue` row
+`treefarm2026:milestone-targets`. The first rung defaults to 50 and is never paced. The `tree-farm-boards` job opens a reached rung every 2 minutes once `treeFarm2026` is public.
 
 Each rung's cosmetic is found by its exact name, `source = 'Claim'` and
 `data.treeFarmMilestone = 'treefarm2026'`. The row must not have `data.event`: a string `data.event`
 makes a cosmetic an event decoration, which profiles hide and frames skip.
 
-To set the next target, a moderator calls `treeFarm.setMilestoneTarget` with
+When the job opens a rung, or finds one opened by hand, it sets the next rung's target from the
+shipping pace, unless a target is already stored for it or its cosmetic has a start scheduled by
+hand (`computeNextMilestoneTarget` in `milestone-pace.ts`): trees shipped over the last 48 hours as
+a daily pace, times the days left divided by the rungs not yet opened, added to the trees shipped.
+The result is at least 10 above the larger of the count and the previous target, and, before
+rounding, at most the previous target plus four times the previous gap (the floor wins if they
+conflict). It is then rounded to the nearest 10, 25, 50 or 100 by size, so it can land up to half a
+step above that cap. It goes through the same checks as a moderator's target (below), and is logged
+with every input and the result. Nothing is paced once the event has ended. The pacing knobs are
+named constants at the top of `milestone-pace.ts`.
+
+To set or replace the next target, a moderator calls `treeFarm.setMilestoneTarget` with
 `{ "rung": "<rung id>", "at": <trees> }`, for example through `/api/trpc` with a full-scope token. It
 refuses:
 
@@ -105,8 +116,10 @@ refuses:
 - a target at or below the live trees-shipped count, which would open the rung on the next run,
   unless `allowImmediateOpen: true` is passed.
 
-The rung ids, in order, are the `id`s in `TREE_FARM_MILESTONES`. Each set is logged to Axiom as
-`tree-farm-target-set`, and each opening as `tree-farm-rung-opened`.
+The rung ids, in order, are the `id`s in `TREE_FARM_MILESTONES`. Each moderator set is logged to Axiom
+as `tree-farm-target-set`, each paced one as `tree-farm-target-auto-set`, a paced one the checks
+refused as `tree-farm-target-auto-refused` (the next run retries), and each opening as
+`tree-farm-rung-opened`.
 
 ## Launch
 

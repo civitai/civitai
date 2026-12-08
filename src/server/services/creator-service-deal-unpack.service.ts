@@ -52,6 +52,7 @@ import {
   SERVICE_FINAL_SCAN_GIVE_UP_MS,
   SERVICE_FINAL_VIDEO_EXTENSIONS,
   SERVICE_FINAL_VIDEO_LENGTH_UNCLEAR,
+  SERVICE_FINAL_VIDEO_MAX_BYTES,
   SERVICE_FINAL_VIDEO_TOO_LONG,
   SERVICE_FINAL_SCAN_MAX_ATTEMPTS,
   SERVICE_FINAL_SCAN_RETRY_MS,
@@ -519,7 +520,7 @@ async function readWhole(body: AsyncIterable<Uint8Array>, length: number) {
  * allow is refused before its copy is scanned.
  */
 async function unpackVideo(file: ClaimedFinal, probeVideo: typeof probeVideoDimensions) {
-  if (file.size > constants.mediaUpload.maxVideoFileSize)
+  if (file.size > SERVICE_FINAL_VIDEO_MAX_BYTES)
     throw new ZipRejectedError('That video is too large to deliver.');
   await dbWrite.$executeRaw`
     INSERT INTO "ServiceDealFileEntry" ("fileId", "dealId", "entryIndex", "path", "size")

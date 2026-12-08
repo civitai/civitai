@@ -148,13 +148,18 @@ export const SERVICE_PREVIEW_GIVE_UP_MS = 6 * HOUR;
 
 /** A video Final is delivered bare: the scan reads the video file itself, never one inside a .zip. */
 export const SERVICE_FINAL_VIDEO_EXTENSIONS = ['mp4', 'webm'] as const;
-/** A video Final has the site's video upload limits, and goes through the same scan. */
-const { maxVideoDurationSeconds, maxVideoFileSize } = constants.mediaUpload;
+/**
+ * A video Final has the site's video length limit and the same scan, but a lower size cap than a
+ * post upload: completing an upload copies the whole object server-side in one request, which fails
+ * for very large objects. Raise this only after that copy is fixed.
+ */
+export const SERVICE_FINAL_VIDEO_MAX_BYTES = 750 * 1024 ** 2;
+const { maxVideoDurationSeconds } = constants.mediaUpload;
 const videoLength =
   maxVideoDurationSeconds % 60 === 0
     ? `${maxVideoDurationSeconds / 60} minutes`
     : `${maxVideoDurationSeconds} seconds`;
-const videoSize = formatBytes(maxVideoFileSize);
+const videoSize = formatBytes(SERVICE_FINAL_VIDEO_MAX_BYTES);
 export const SERVICE_FINAL_VIDEO_HELP = `Videos: .mp4 or .webm, up to ${videoLength} and ${videoSize}, uploaded as the video file itself.`;
 export const SERVICE_FINAL_VIDEO_TOO_LARGE = `A video cannot be more than ${videoSize}.`;
 export const SERVICE_FINAL_VIDEO_NOT_MP4_OR_WEBM = `Upload a video as .mp4 or .webm, up to ${videoLength}.`;
