@@ -1308,6 +1308,10 @@ describe('videoFrameSampling for a clip shorter than one second', () => {
     expect(videoFrameSampling(0.4).first.frameRate).toBeGreaterThan(1 / 0.4);
   });
 
+  it('keeps a 1fps pass beside it, in case the probe under-read a longer stream', () => {
+    expect(videoFrameSampling(0.4).spreadRates).toEqual([1]);
+  });
+
   it('keeps 1fps from one second up', () => {
     expect(videoFrameSampling(1).first.frameRate).toBe(1);
     expect(videoFrameSampling(30).first.frameRate).toBe(1);
