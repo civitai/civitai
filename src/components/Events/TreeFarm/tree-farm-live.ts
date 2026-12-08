@@ -111,22 +111,19 @@ export function useTreeFarmOnScreen() {
   );
 }
 
-/**
- * How often the line, the goal and the viewer's milestones poll, on screen only. The line and goal
- * slow down while the topic is live; the goal is then re-read by a rung push, and its poll is only a
- * backstop for a dropped one.
- */
+// Each poll runs only while a live surface is on screen.
 export function linePollMs({ onScreen, live, signedIn }: PollState) {
   if (!onScreen) return false;
   // Live, only a backstop: pushes are fire-and-forget, and pulling a tree for moderation sends none.
   if (live) return 60_000;
   return signedIn ? 15_000 : 30_000;
 }
+// Live, a rung push re-reads the goal, so its poll only backstops a dropped one.
 export function goalPollMs({ onScreen, live }: PollState) {
   if (!onScreen) return false;
   return live ? 5 * 60_000 : 60_000;
 }
-// Per viewer and uncached: always the slow backstop. A rung push re-reads it at once.
+// Per viewer and uncached, so only ever a slow backstop for a dropped rung push.
 export function milestonePollMs({ onScreen }: Pick<PollState, 'onScreen'>) {
   return onScreen ? 5 * 60_000 : false;
 }
