@@ -2738,6 +2738,32 @@ export const takedownCosmeticShopItem = async ({
   let boxesPulled: Awaited<ReturnType<typeof pullCosmeticFromBoxes>> = { pulled: [], failed: [] };
   let topUps: Awaited<ReturnType<typeof settleStickerTopUps>> = { settled: [], failures: [] };
 
+  // Who loses what the takedown revokes.
+  const readRevokeScope = async () => {
+    const members = isPack ? await packMembersForTopUps(id) : [];
+    const memberIds = isPack ? members.map((m) => m.cosmeticId) : [item.cosmeticId as number];
+    // Empty is meaningful, and must not read as "unscoped": a pack that never
+    // sold (or whose only sale was already refunded) grants nothing, so there is
+    // nothing to revoke. Widening it here would strip every member cosmetic from
+    // everyone who ever obtained one, by any route, with no refund.
+    const packClaimKeys = isPack ? purchases.map((p) => p.buzzTransactionId) : undefined;
+    const owners =
+      memberIds.length && (!isPack || packClaimKeys?.length)
+        ? await dbWrite.userCosmetic.findMany({
+            where: {
+              cosmeticId: { in: memberIds },
+              ...(packClaimKeys ? { claimKey: { in: packClaimKeys } } : {}),
+            },
+            select: { userId: true, claimKey: true },
+          })
+        : [];
+    // A buyer's top-up holding is paid for: settled or left owed for the job, never revoked here.
+    const granted = owners.filter((o) => o.claimKey !== STICKER_TOPUP_CLAIM_KEY);
+    const ownerIds = [...new Set(granted.map((o) => o.userId))];
+    return { members, memberIds, packClaimKeys, owners, granted, ownerIds };
+  };
+  let packScope: Awaited<ReturnType<typeof readRevokeScope>> | undefined;
+
   const archiveAndRefundBuyers = async () => {
     updated = await archive();
     // Boxes stop drawing it too, before anything is refunded: openers are found after this, so none
@@ -2760,6 +2786,24 @@ export const takedownCosmeticShopItem = async ({
       reason,
       purchases: purchases.length,
     });
+    // A top-up of a member the buyer is about to hold no other way tops up nothing: refund it as the
+    // sticker's own takedown would. Frozen before any purchase is refunded: a freeze that throws
+    // stops the takedown with nothing refunded or revoked, so a retry finds it all again, and a run
+    // that dies after it leaves the holdings stamped for the withdrawn-refund job.
+    if (isPack) {
+      packScope = await readRevokeScope();
+      const { members, ownerIds, packClaimKeys } = packScope;
+      const terms = takedownTerms({ reason, moderatorId, at: now.toISOString() });
+      if (ownerIds.length)
+        for (const member of members)
+          await freezeStickerTopUps({
+            shopItemId: id,
+            cosmeticId: member.cosmeticId,
+            creatorId: member.cosmetic?.createdById ?? null,
+            terms,
+            scope: { userIds: ownerIds, orphansOnly: true, revoking: packClaimKeys },
+          });
+    }
     await refundTakedownPurchases();
     // Frozen for every buyer even if a pack still lists the sticker: a taken-down sticker is never
     // sold again.
@@ -3144,49 +3188,10 @@ export const takedownCosmeticShopItem = async ({
   // D14 again: a taken-down cosmetic can never be sold, in a pack or otherwise.
   if (item.cosmeticId != null) await delistPacksContaining(item.cosmeticId);
 
-  const members = isPack ? await packMembersForTopUps(id) : [];
-  const memberIds = isPack ? members.map((m) => m.cosmeticId) : [item.cosmeticId as number];
-  // Empty is meaningful, and must not read as "unscoped": a pack that never
-  // sold (or whose only sale was already refunded) grants nothing, so there is
-  // nothing to revoke. Widening it here would strip every member cosmetic from
-  // everyone who ever obtained one, by any route, with no refund.
-  const packClaimKeys = isPack ? purchases.map((p) => p.buzzTransactionId) : undefined;
-  const owners =
-    memberIds.length && (!isPack || packClaimKeys?.length)
-      ? await dbWrite.userCosmetic.findMany({
-          where: {
-            cosmeticId: { in: memberIds },
-            ...(packClaimKeys ? { claimKey: { in: packClaimKeys } } : {}),
-          },
-          select: { userId: true, claimKey: true },
-        })
-      : [];
-  // A buyer's top-up holding is paid for: settled or left owed for the job, never revoked here.
-  const granted = owners.filter((o) => o.claimKey !== STICKER_TOPUP_CLAIM_KEY);
-  const ownerIds = [...new Set(granted.map((o) => o.userId))];
-  // A top-up of a member the buyer is about to hold no other way tops up nothing: refund it as the
-  // sticker's own takedown would. Frozen before the revoke, so a run that dies after it leaves the
-  // holdings stamped for the withdrawn-refund job.
-  let packFreezeError: string | undefined;
-  if (isPack && ownerIds.length) {
-    const terms = takedownTerms({ reason, moderatorId, at: now.toISOString() });
-    try {
-      for (const member of members)
-        await freezeStickerTopUps({
-          shopItemId: id,
-          cosmeticId: member.cosmeticId,
-          creatorId: member.cosmetic?.createdById ?? null,
-          terms,
-          scope: { userIds: ownerIds, orphansOnly: true, revoking: packClaimKeys },
-        });
-    } catch (error) {
-      packFreezeError = errorMessage(error);
-    }
-  }
-  // Unfrozen, the pack grants stay: revoked, they would orphan the buyers' member top-ups unpaid,
-  // and nothing finds those again (a retry sees only unrefunded purchases).
+  const { memberIds, packClaimKeys, owners, granted, ownerIds } =
+    packScope ?? (await readRevokeScope());
   let { revoked } =
-    ownerIds.length && memberIds.length && !packFreezeError
+    ownerIds.length && memberIds.length
       ? await revokeCosmeticsFromUsers({
           userIds: ownerIds,
           cosmeticIds: memberIds,
@@ -3202,17 +3207,7 @@ export const takedownCosmeticShopItem = async ({
       })
     ).revoked;
 
-  if (packFreezeError)
-    topUps = {
-      settled: [],
-      failures: [
-        {
-          userId: 0,
-          error: `Top-ups not frozen, so pack grants kept and nothing owed to the job: ${packFreezeError}`,
-        },
-      ],
-    };
-  else if (isPack && ownerIds.length) {
+  if (isPack && ownerIds.length) {
     try {
       // Frozen before locking: if the lock is not had, the job still finds them stamped.
       const settled = await withShopItemRefundLock(

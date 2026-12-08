@@ -363,23 +363,25 @@ export async function freezeStickerTopUps({
       AND uc."userId" IS DISTINCT FROM ${creatorId}
       AND NOT coalesce(uc.data ? 'topUpRefund', false)
       ${scope?.userIds ? Prisma.sql`AND uc."userId" = ANY(${scope.userIds})` : Prisma.empty}
-      ${
-        scope?.orphansOnly
-          ? Prisma.sql`AND NOT EXISTS (
-              SELECT 1 FROM "UserCosmetic" o
-              WHERE o."userId" = uc."userId"
-                AND o."cosmeticId" = uc."cosmeticId"
-                AND o."claimKey" <> ${TOPUP_CLAIM_KEY_SQL}
-                ${
-                  scope.revoking?.length
-                    ? Prisma.sql`AND o."claimKey" NOT IN (${Prisma.join(scope.revoking)})`
-                    : Prisma.empty
-                }
-            )`
-          : Prisma.empty
-      }
+      ${scope?.orphansOnly ? Prisma.sql`AND ${orphanTopUpSql(scope.revoking)}` : Prisma.empty}
   `;
 }
+
+/**
+ * True for a top-up holding `uc` whose holder has the sticker by no other route (ignoring
+ * `revoking`, holdings about to go). The freeze and the withdrawn-refund sweep must agree on it.
+ */
+export const orphanTopUpSql = (revoking?: string[]) => Prisma.sql`NOT EXISTS (
+  SELECT 1 FROM "UserCosmetic" o
+  WHERE o."userId" = uc."userId"
+    AND o."cosmeticId" = uc."cosmeticId"
+    AND o."claimKey" <> ${TOPUP_CLAIM_KEY_SQL}
+    ${
+      revoking?.length
+        ? Prisma.sql`AND o."claimKey" NOT IN (${Prisma.join(revoking)})`
+        : Prisma.empty
+    }
+)`;
 
 /**
  * Freezes top-up holdings under `freezeWith` (every buyer's, or `freezeScope`'s), then settles every

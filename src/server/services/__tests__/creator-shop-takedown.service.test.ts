@@ -1813,7 +1813,7 @@ describe('takedownCosmeticShopItem and sticker top-ups', () => {
     expect(await holding(101)).toBeUndefined();
   });
 
-  it('keeps the pack grants when the top-up freeze fails, so the unpaid top-up is not orphaned', async () => {
+  it('stops a pack takedown whose top-up freeze fails before refunding anyone, so a retry finishes it', async () => {
     mocks.shopItemFindUnique.mockResolvedValue({
       ...shopItemRow,
       cosmeticId: null,
@@ -1832,23 +1832,38 @@ describe('takedownCosmeticShopItem and sticker top-ups', () => {
     topUp(101, 1);
     await hold(101, 'pack-1', 0);
     await hold(101, TOPUP, 3);
+    let down = true;
     const execute = dbMock.dbWrite.$executeRaw.getMockImplementation()!;
     dbMock.dbWrite.$executeRaw.mockImplementation((async (
       strings: unknown,
       ...values: unknown[]
     ) => {
-      if (Array.isArray(strings) && strings.join('').includes('{topUpRefund}'))
+      if (down && Array.isArray(strings) && strings.join('').includes('{topUpRefund}'))
         throw new Error('db down');
       return execute(strings as never, ...values);
     }) as never);
 
-    const result = await takedownCosmeticShopItem({ id: 42, reason: 'IP', moderatorId: MOD });
-
+    await expect(
+      takedownCosmeticShopItem({ id: 42, reason: 'IP', moderatorId: MOD })
+    ).rejects.toThrow('db down');
+    expect(mocks.purchaseUpdate).not.toHaveBeenCalled();
     expect(mocks.revokeCosmeticsFromUsers).not.toHaveBeenCalled();
     expect(await holding(101)).toMatchObject({ remaining: 3, data: null });
-    expect(result.failures).toContainEqual(
-      expect.objectContaining({ error: expect.stringMatching(/Top-ups not frozen.*db down$/) })
+
+    down = false;
+    mocks.shopItemFindUnique.mockResolvedValue({
+      ...takenDownItem(),
+      cosmeticId: null,
+      cosmetic: null,
+    });
+    await takedownCosmeticShopItem({ id: 42, reason: 'IP', moderatorId: MOD });
+
+    expect(mocks.purchaseUpdate).toHaveBeenCalled();
+    expect(mocks.revokeCosmeticsFromUsers).toHaveBeenCalledWith(
+      expect.objectContaining({ userIds: [101], claimKeys: ['pack-1'] })
     );
+    expect(sent()).toEqual(refundOf(101));
+    expect(await holding(101)).toBeUndefined();
   });
 
   it('refunds the top-up of a pack buyer left without the sticker, and keeps one still topping up', async () => {

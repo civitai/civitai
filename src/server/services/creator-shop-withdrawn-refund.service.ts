@@ -19,6 +19,7 @@ import { withDistributedLock } from '~/server/utils/distributed-lock';
 import { withRetries } from '~/server/utils/errorHandling';
 import { refundExternalTransactionId } from '~/server/services/buzz-refund-id';
 import {
+  orphanTopUpSql,
   planTopUpRefund,
   readTopUpCharges,
   settleStickerTopUps,
@@ -361,7 +362,6 @@ export const takedownTerms = (
   at: takedown.at,
 });
 
-/** A pack's members and their creators, as the pack takedown freezes and settles their top-ups. */
 export const packMembersForTopUps = (packId: number) =>
   // primary: read right after the takedown and under the refund lock; a member a lagging replica
   // misses would have its top-ups revoked unpaid or left unsettled
@@ -397,7 +397,6 @@ async function runWithdrawnRefund(shopItemId: number, limit?: number) {
   const item = await loadItem(shopItemId);
   const meta = (item?.meta ?? {}) as CosmeticShopItemMeta;
   const marker = meta.withdrawnRefund;
-  // A pack takedown freezes member top-ups under the pack's id; settle them here.
   if (item && item.cosmeticId == null) {
     const topUps = await settlePackTopUps(item, DESCRIPTIONS.reject);
     for (const failure of topUps.failures)
@@ -632,12 +631,7 @@ export async function sweepWithdrawnShopRefunds({ limit = 50 }: { limit?: number
               )
               -- Still sold elsewhere (stickerListingWhere): only an orphan is owed, as the run
               -- freezes it.
-              OR NOT EXISTS (
-                SELECT 1 FROM "UserCosmetic" o
-                WHERE o."userId" = uc."userId"
-                  AND o."cosmeticId" = uc."cosmeticId"
-                  AND o."claimKey" <> ${TOPUP_CLAIM_KEY_SQL}
-              )
+              OR ${orphanTopUpSql()}
             )
           )
         )
