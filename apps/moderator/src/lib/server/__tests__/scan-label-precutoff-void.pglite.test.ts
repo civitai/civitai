@@ -16,6 +16,8 @@ import {
   readInScopeDetail,
   readScopeCounts,
   readVoteReasons,
+  ReopenFailed,
+  reopenAfterVoid,
   runScopeVoid,
   voidScope,
 } from '../scan-label-void';
@@ -308,6 +310,73 @@ describe('preCutoffScope', () => {
       other: { minorKept: 0, keptOther: 1, voided: 0 },
       bestiality: { minorKept: 0, keptOther: 1, voided: 0 },
       '(none)': { minorKept: 0, keptOther: 0, voided: 1 },
+    });
+  });
+
+  it('keeps a minor vote on an unrated image and on one whose level reads NULL', async () => {
+    const unrated = await seed(40, { image: { nsfwLevel: 0 }, votes: ['minor-sexual'] });
+    const nullLevel = await seed(41, { image: { nsfwLevel: null }, votes: ['school-nsfw'] });
+    const voided = await voidScope(db, scope());
+    expect(voided).not.toContain(unrated);
+    expect(voided).not.toContain(nullLevel);
+  });
+
+  describe('reopenAfterVoid', () => {
+    const firstFlagged = async (id: number) =>
+      (
+        await pg.query<{ firstFlaggedAt: Date }>(
+          `SELECT "firstFlaggedAt" FROM "ScanLabelItem" WHERE id = $1`,
+          [id]
+        )
+      ).rows[0].firstFlaggedAt.getTime();
+    const claim = (id: number, userId: number, expires: string, released = false) =>
+      pg.query(
+        `INSERT INTO "ScanLabelClaim" ("itemId", "userId", "expiresAt", "releasedAt")
+         VALUES ($1, $2, now() + $3::interval, CASE WHEN $4 THEN now() END)`,
+        [id, userId, expires, released]
+      );
+
+    it('reopens a card served after the run began, status and reason only', async () => {
+      const runStart = new Date().toISOString();
+      const voided = await voidScope(db, scope());
+      const before = await firstFlagged(ids.stale);
+      await claim(ids.stale, 1, '5 minutes');
+      await claim(ids.staleMinorBelowR, 1, '-1 minute'); // lapsed before the run began
+      await claim(ids.staleMinorScanFlag, 1, '5 minutes', true); // released
+      expect(await reopenAfterVoid(db, scope(), voided, runStart)).toEqual({
+        reopenedServed: 1,
+        reopenedKept: {},
+        reopenedIds: [ids.stale],
+      });
+      expect(await statusOf(ids.stale)).toEqual({ status: 'open', voidReason: null });
+      expect(await firstFlagged(ids.stale)).toBe(before);
+      for (const k of ['staleMinorBelowR', 'staleMinorVoteBelowR', 'staleMinorScanFlag'])
+        expect((await statusOf(ids[k])).status).toBe('void');
+    });
+
+    it('reopens an item whose image met a keep after the run began, by keep', async () => {
+      const runStart = new Date().toISOString();
+      const voided = await voidScope(db, scope());
+      await pg.exec(`
+        UPDATE "Image" SET "needsReview" = 'csam' WHERE id = 1;
+        UPDATE "Image" SET "nsfwLevel" = 8 WHERE id = 4;
+      `);
+      expect(await reopenAfterVoid(db, scope(), voided, runStart)).toEqual({
+        reopenedServed: 0,
+        reopenedKept: { keptCsamNeedsReview: 1, keptMinorVote: 1 },
+        reopenedIds: [ids.stale, ids.staleMinorVoteBelowR],
+      });
+      expect((await statusOf(ids.staleMinorBelowR)).status).toBe('void');
+    });
+
+    it('fails loudly with the ids it did not finish', async () => {
+      const voided = await voidScope(db, scope());
+      const broken = { ...scope(), reopenKeeps: { bad: 'lk."noSuchColumn"' } };
+      const err = await reopenAfterVoid(db, broken, voided, new Date().toISOString(), 2).catch(
+        (e: unknown) => e
+      );
+      expect(err).toBeInstanceOf(ReopenFailed);
+      expect((err as ReopenFailed).ids).toEqual(voided);
     });
   });
 

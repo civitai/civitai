@@ -37,7 +37,9 @@ const { ACTION_CLAIM_MS, applyCsamHolds, applyMajorityBlocks, castVote, claimNex
   '../scan-label.service'
 );
 const { isModerationBlocked } = await import('../image-moderation.service');
-const { voidBlockedElsewhere } = await import('../scan-label-void');
+const { preCutoffScope, reopenAfterVoid, voidBlockedElsewhere } = await import(
+  '../scan-label-void'
+);
 
 const noop = () => vi.fn(async (_args: BlockImageArgs) => undefined);
 const deps = (block: BlockDeps['block'] = noop()): BlockDeps => ({ block, isModerationBlocked });
@@ -677,6 +679,26 @@ describe('votes on an item the pre-cutoff void dismissed', () => {
     expect(
       (await pg.query(`SELECT 1 FROM "ScanLabelVote" WHERE "itemId" = $1`, [id])).rows
     ).toEqual([]);
+  });
+
+  it('a card served mid-run takes a minor vote once the post-commit pass reopens it', async () => {
+    const runStart = new Date(Date.now() - 60_000).toISOString();
+    const id = await seedItem(IMAGE);
+    await pg.query(`UPDATE "ScanLabelItem" SET status = 'void', "voidReason" = $2 WHERE id = $1`, [
+      id,
+      PRE_CUTOFF_VOID_REASON,
+    ]);
+    await pg.query(
+      `INSERT INTO "ScanLabelClaim" ("itemId", "userId", "expiresAt") VALUES ($1, $2, now() + interval '5 minutes')`,
+      [id, VOTER]
+    );
+    expect(await castAs(id, MINOR_SEXUAL)).toEqual({ ok: false, reason: 'dismissed' });
+    // Only the served leg: this schema has none of the image keeps' columns.
+    const scope = { ...preCutoffScope(new Date('2026-12-01T19:54:00Z')), reopenKeeps: {} };
+    expect(
+      await reopenAfterVoid(dbHandle.current as Kysely<DB>, scope, [id], runStart)
+    ).toMatchObject({ reopenedServed: 1, reopenedIds: [id] });
+    expect(await castAs(id, MINOR_SEXUAL)).toMatchObject({ ok: true });
   });
 
   it('refuses a CSAM vote from a moderator the item was never served to', async () => {

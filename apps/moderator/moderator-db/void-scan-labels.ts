@@ -9,6 +9,7 @@
  *   pnpm exec tsx --env-file=.env moderator-db/void-scan-labels.ts --scope=<s> [--cutoff=…] --readback
  *   pnpm exec tsx --env-file=.env moderator-db/void-scan-labels.ts --scope=<s> [--cutoff=…]
  *   pnpm exec tsx --env-file=.env moderator-db/void-scan-labels.ts --scope=<s> [--cutoff=…] --apply --expect=<n>
+ *   pnpm exec tsx --env-file=.env moderator-db/void-scan-labels.ts --scope=pre-cutoff --cutoff=… --reopen-from=<file>
  *
  * `--readback` only counts, on `DATABASE_REPLICA_URL`: run it before and after the apply.
  * Without `--apply` the void runs on `DATABASE_URL` inside a transaction that is rolled back, so the
@@ -33,11 +34,18 @@
  * (`recordScanLabelFlag` in the main app); the item's votes stay and count toward its decision, and
  * whoever voted before cannot vote again. The web release carrying that reopen must be live before
  * an apply. Its cutoff may not be in the future.
+ * After a pre-cutoff apply commits, `reopenAfterVoid` puts back, outside the run's snapshot, what the
+ * run voided but could not see: a card served mid-run (`reopenedServed`) and an item whose image met a
+ * keep mid-run (`reopenedKept`, by keep). Status and reason only; `firstFlaggedAt` stays. A later run
+ * leaves a reopened served card while its claim is live and takes it once the claim is released or
+ * expired, unless a keep holds by then. If that pass fails, the void stays committed, the script exits
+ * 1 and writes the ids it did not finish to a file: re-run just that step with `--reopen-from=<file>`.
  * A run, the dry run too, locks every row it voids until it ends: a vote or a new flag on one of them
  * waits for it. Run it when the queue is quiet.
  * The report is JSON on stdout.
  */
 import { execSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { Kysely, PostgresDialect } from 'kysely';
 import pg from 'pg';
 // Type-only: tsx does not transpile `node_modules`; see migrate-legacy-strikes.ts.
@@ -48,6 +56,8 @@ import {
   readInScopeDetail,
   readScopeCounts,
   readVoteReasons,
+  ReopenFailed,
+  reopenAfterVoid,
   runScopeVoid,
   VoidAborted,
   type VoidReadback,
@@ -61,6 +71,7 @@ const readback = args.includes('--readback');
 const apply = args.includes('--apply');
 const expectArg = arg('expect');
 const expected = expectArg === undefined ? undefined : Number(expectArg);
+const reopenFrom = arg('reopen-from');
 const scopeName = arg('scope');
 const LOG = `[void-scan-labels:${scopeName}]`;
 
@@ -141,8 +152,26 @@ async function main() {
     return;
   }
 
+  if (reopenFrom) {
+    const { runStart, ids } = JSON.parse(readFileSync(reopenFrom, 'utf8')) as {
+      runStart: string;
+      ids: number[];
+    };
+    const db = connect('DATABASE_URL');
+    try {
+      const reopened = await reopenAfterVoid(db, scope, ids, runStart);
+      console.log(
+        JSON.stringify({ mode: 'reopen', scope: scopeName, cutoff, sha, runStart, reopened })
+      );
+      console.error(`${LOG} reopen pass done over ${ids.length} ids`);
+    } finally {
+      await db.destroy();
+    }
+    return;
+  }
+
   if (apply) {
-    if (expected === undefined || !Number.isInteger(expected) || expected < 0)
+    if (expectArg === '' || expected === undefined || !Number.isInteger(expected) || expected < 0)
       throw new Error('--apply needs --expect=<the in-scope count from the dry run>');
     if (dirty) throw new Error('refusing --apply: tracked files differ from HEAD');
   }
@@ -157,6 +186,14 @@ async function main() {
         console.log(
           JSON.stringify({ ...stamp(), ...e.report, inScopeDetail, done: isDone(e.report.after) })
         );
+      if (e instanceof ReopenFailed) {
+        const file = `void-scan-labels-reopen-${Date.now()}.json`;
+        writeFileSync(file, JSON.stringify({ runStart: e.runStart, ids: e.ids }));
+        if (e.report) console.log(JSON.stringify({ ...stamp(), ...e.report, inScopeDetail }));
+        console.error(`${LOG} COMMITTED, but the reopen pass did not finish ${e.ids.length} ids:`);
+        console.error(`${LOG} ${e.ids.join(',')}`);
+        console.error(`${LOG} re-run just that step with --reopen-from=${file}`);
+      }
       throw e;
     });
     console.log(JSON.stringify({ ...stamp(), ...run, inScopeDetail, done: isDone(run.after) }));

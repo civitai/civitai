@@ -150,8 +150,7 @@ export function csamSignalImageSql(
 
 /**
  * Whether an open "ScanLabelItem" on the image `imageId` (an aliased column, e.g. `img.id`) has a scan flag that reads
- * the image as photographic. The Knights gate keeps such an image out of Knights; the moderator app's pre-cutoff void
- * leaves such an item open for the same reason.
+ * the image as photographic.
  */
 export function openRealisticFlagSql(imageId: string): string {
   if (!/^[a-z_][a-z0-9_]*\.(id|"[a-z_][a-z0-9_]*")$/i.test(imageId))

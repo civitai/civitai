@@ -61,6 +61,8 @@ export type VoidScope<K extends string = never> = {
   control: ItemPredicate;
   /** Counted over the candidates, each non-exclusive. A void never takes what these count, so none may move. */
   kept?: Record<K, ItemPredicate>;
+  /** Image keeps (SQL over `lk`) that `reopenAfterVoid` re-reads after an apply; set, it reopens served cards too. */
+  reopenKeeps?: Record<string, string>;
 };
 
 /** An open candidate the queue did not block itself, before the exclusions. */
@@ -206,6 +208,7 @@ export function preCutoffScope(cutoff: Date, now = new Date()) {
     keep: (eb) => eb.or(Object.values(keeps).map((keep) => keep(eb))),
     control: (eb) => eb.and([eb('i.status', '=', 'open'), eb.not(candidate(eb))]),
     kept: { ...keeps, ...imageLegs },
+    reopenKeeps: IMAGE_KEEPS,
   } satisfies VoidScope<string>;
 }
 
@@ -467,6 +470,10 @@ export type VoidRun<K extends string = never> = {
   /** Wall time of each pass; the run holds its snapshot and its row locks for their sum. */
   ms: { before: number; void: number; after: number };
   voidedIds: number[];
+  /** The transaction's `now()`: what `liveClaim` read a lease against. */
+  runStart: string;
+  /** An apply's post-commit pass (`reopenAfterVoid`); absent on a dry run, which commits nothing. */
+  reopened?: ReopenReport;
 };
 
 /** Thrown out of the transaction, so nothing is written; carries the report when there is one. */
@@ -502,12 +509,15 @@ export async function runScopeVoid<K extends string>(
   };
   const kept = Object.keys(scope.kept ?? {}) as K[];
   let report: VoidRun<K> | undefined;
+  let runStart = '';
   try {
     await db
       .transaction()
       .setIsolationLevel('repeatable read')
       .execute(async (trx) => {
         const [[ranges, before, startIds], msBefore] = await timed(async () => {
+          const { rows } = await sql<{ now: Date }>`SELECT now() AS now`.execute(trx);
+          runStart = new Date(rows[0].now).toISOString();
           const ranges = await idRanges(trx, opts.size);
           return [
             ranges,
@@ -531,6 +541,7 @@ export async function runScopeVoid<K extends string>(
           checks,
           ms: { before: msBefore, void: msVoid, after: msAfter },
           voidedIds,
+          runStart,
         };
         if (!Object.values(checks).every(Boolean))
           throw new VoidAborted('a check failed: nothing written', report);
@@ -541,10 +552,108 @@ export async function runScopeVoid<K extends string>(
     if (e instanceof DryRunRollback && report) return report;
     throw e;
   }
-  return report!;
+  const committed = report!;
+  try {
+    committed.reopened = await reopenAfterVoid(db, scope, committed.voidedIds, runStart);
+  } catch (e) {
+    if (e instanceof ReopenFailed) throw new ReopenFailed(e.message, e.ids, e.runStart, committed);
+    throw e;
+  }
+  return committed;
 }
 
 class DryRunRollback extends Error {}
+
+export type ReopenReport = {
+  reopenedServed: number;
+  /** By image keep, non-exclusive; only the keeps that reopened something. */
+  reopenedKept: Record<string, number>;
+  reopenedIds: number[];
+};
+
+/** The post-commit pass failed after the void committed: `ids` are the voided ids it did not finish. */
+export class ReopenFailed extends Error {
+  constructor(
+    message: string,
+    readonly ids: number[],
+    readonly runStart: string,
+    readonly report?: VoidRun<string>
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * After a committed run, outside its snapshot: put back what the snapshot could not see. A card served
+ * mid-run (an unreleased claim expiring after `runStart`; one live at the start was never voided), and
+ * an item whose image now meets a `reopenKeeps` keep. Only `ids`, only while still void for this scope;
+ * status and reason only, so the item returns where it stood.
+ */
+export async function reopenAfterVoid<K extends string>(
+  db: Db,
+  scope: VoidScope<K>,
+  ids: readonly number[],
+  runStart: string,
+  size = VOID_BATCH_SIZE
+): Promise<ReopenReport> {
+  const out: ReopenReport = { reopenedServed: 0, reopenedKept: {}, reopenedIds: [] };
+  const keeps = scope.reopenKeeps;
+  if (!keeps) return out;
+  for (let at = 0; at < ids.length; at += size) {
+    const chunk = ids.slice(at, at + size);
+    try {
+      const rows = (await db
+        .selectFrom('ScanLabelItem as i')
+        .select((eb) => [
+          'i.id',
+          eb
+            .exists(
+              eb
+                .selectFrom('ScanLabelClaim as c')
+                .select(sql`1`.as('one'))
+                .whereRef('c.itemId', '=', 'i.id')
+                .where('c.releasedAt', 'is', null)
+                .where('c.expiresAt', '>', new Date(runStart))
+            )
+            .as('served'),
+          ...Object.entries(keeps).map(([key, keep]) => imageKept(keep).as(key)),
+        ])
+        .where(sql<SqlBool>`i.id = ANY(${chunk}::int[])`)
+        .where('i.status', '=', 'void')
+        .where('i.voidReason', '=', scope.reason)
+        .orderBy('i.id')
+        .execute()) as unknown as ({ id: number; served: boolean } & Record<string, boolean>)[];
+      const legs = (r: Record<string, boolean>) => Object.keys(keeps).filter((key) => r[key]);
+      const targets = rows.filter((r) => r.served || legs(r).length > 0);
+      if (!targets.length) continue;
+      const reopened = new Set(
+        (
+          await db
+            .updateTable('ScanLabelItem')
+            .set({ status: 'open', voidReason: null })
+            .where(sql<SqlBool>`id = ANY(${targets.map((r) => r.id)}::int[])`)
+            .where('status', '=', 'void')
+            .where('voidReason', '=', scope.reason)
+            .returning('id')
+            .execute()
+        ).map((r) => r.id)
+      );
+      for (const r of targets) {
+        if (!reopened.has(r.id)) continue;
+        out.reopenedIds.push(r.id);
+        if (r.served) out.reopenedServed++;
+        for (const key of legs(r)) out.reopenedKept[key] = (out.reopenedKept[key] ?? 0) + 1;
+      }
+    } catch (e) {
+      throw new ReopenFailed(
+        `the post-commit reopen failed (${(e as Error).message}); the void is committed`,
+        ids.slice(at),
+        runStart
+      );
+    }
+  }
+  return out;
+}
 
 export const readVoidCounts = (db: Db, at?: number | IdRanges) =>
   readScopeCounts(db, BLOCKED_ELSEWHERE_SCOPE, at);
