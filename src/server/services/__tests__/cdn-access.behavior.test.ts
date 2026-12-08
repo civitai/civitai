@@ -3678,17 +3678,40 @@ describe('hard deletes', () => {
     expect(callsFor(u(2))).not.toContain('retract');
   });
 
-  it('leaves a url to the takedown path, shop artwork or two owners alone', async () => {
+  it('leaves a url to the takedown path or shop artwork alone', async () => {
     await recordModeratorDelete(1);
     await hardDelete(1);
     await sql`INSERT INTO "ItemDefinition" (id, "imageUrl") VALUES (1, ${u(2)})`;
     await hardDelete(2);
-    await hardDelete(3);
-    await hardDelete(4, { url: u(3), userId: OTHER_OWNER });
     await retractHardDeletes();
     expect(calls).toEqual([]);
     expect(await owed(u(1))).toBeUndefined();
-    for (const n of [2, 3]) expect(await owed(u(n))).toMatchObject({ owed: true, dueInDays: 1 });
+    expect(await owed(u(2))).toMatchObject({ owed: true, dueInDays: 1 });
+  });
+
+  // Moderation lead's ruling: the owner count is no refusal. Once every row is gone, storage has
+  // deleted the object; refusing a url two owners deleted would hold its derived copies forever.
+  it('retracts a url two owners deleted once no live row remains, and marks both deletes', async () => {
+    await image(2, { url: u(1), userId: OTHER_OWNER });
+    await hardDelete(1);
+    await retractHardDeletes();
+    expect(callsFor(u(1))).toEqual([]);
+    expect(await owed(u(1))).toMatchObject({ owed: true, dueInDays: 7 });
+
+    await sql`UPDATE "ImageCdnHardDelete" SET "nextAttemptAt" = now()`;
+    await retractHardDeletes();
+    expect(callsFor(u(1))).toEqual([]);
+    expect(await owed(u(1))).toMatchObject({ owed: true, dueInDays: 7 });
+
+    await sql`DELETE FROM "Image" WHERE id = 2`;
+    await hardDelete(2, { url: u(1), userId: OTHER_OWNER });
+    await sql`UPDATE "ImageCdnHardDelete" SET "nextAttemptAt" = now()`;
+    await retractHardDeletes();
+    await retractHardDeletes();
+    expect(callsFor(u(1))).toEqual(['retract']);
+    const owedRows = await sql`SELECT 1 FROM "ImageCdnHardDelete"
+                               WHERE url = ${u(1)} AND "retractedAt" IS NULL`;
+    expect(owedRows.rows).toEqual([]);
   });
 
   it('retracts a url denied before its hard delete', async () => {
@@ -3708,26 +3731,47 @@ describe('hard deletes', () => {
     expect(await owed(u(1))).toMatchObject({ owed: false });
   });
 
-  // Moderation lead's ruling: a retraction exists so the derived copies stop being served, and the
-  // edge serves them until its TTL unless purged, as the takedown path does.
-  it('purges the edge after a hard-delete retraction, and keeps it owed until the purge lands', async () => {
-    await hardDelete(1);
-    purgeFails = 1;
-    await retractHardDeletes();
-    expect(callsFor(u(1))).toEqual(['retract']);
-    expect(await owed(u(1))).toMatchObject({ owed: true });
+  const BLOB = 'https://blobs.example/file/public/BLOB1.jpg';
+  const retractAnswer = () =>
+    fetchFake.mockImplementationOnce(async (input: string, init?: { method?: string }) => {
+      calls.push({ method: init?.method ?? 'GET', path: input.replace(CACHER, '') });
+      return new Response(
+        JSON.stringify({
+          retracted: [{ variant: '450', url: BLOB }],
+          publicBlobRetraction: { candidates: 1, retracted: 1, unverified: 0 },
+        }),
+        { status: 200 }
+      );
+    });
 
-    await sql`UPDATE "ImageCdnHardDelete" SET "nextAttemptAt" = now()`;
+  // Moderation lead's ruling: a retraction exists so the derived copies stop being served. The edge
+  // serves the image host's urls and the deleted blobs themselves until purged, as the takedown path
+  // purges its own.
+  it('purges the image host urls and the deleted blobs at the edge after a retraction', async () => {
+    retractAnswer();
+    await hardDelete(1);
     await retractHardDeletes();
     expect(purged.flat()).toEqual(
-      expect.arrayContaining(getImageEdgePurgeUrls({ url: u(1), id: 1 }))
+      expect.arrayContaining([...getImageEdgePurgeUrls({ url: u(1), id: 1 }), BLOB])
     );
     expect(await owed(u(1))).toMatchObject({ owed: false });
   });
 
-  // Matches storage: once its rows are gone, `image-storage-deletes` deletes the stored object even
-  // where a non-Image column names it (only an Image row or shop artwork keeps it,
-  // `deleteImageFromStorage`). Refuse on such a column here only if storage keeps the object too.
+  // Moderation lead's ruling: the retraction is sent once per url. A failed purge is left to the edge
+  // TTL (48 h, measured), never answered with a second retraction.
+  it('marks a url whose edge purge failed, and never sends its retraction again', async () => {
+    retractAnswer();
+    await hardDelete(1);
+    purgeFails = 1;
+    await retractHardDeletes();
+    expect(await owed(u(1))).toMatchObject({ owed: false });
+    expect(logsOf('error', 'cdn-access-hard-delete-edge-purge-failed')).toHaveLength(1);
+
+    await sql`UPDATE "ImageCdnHardDelete" SET "nextAttemptAt" = now()`;
+    await retractHardDeletes();
+    expect(callsFor(u(1))).toEqual(['retract']);
+  });
+
   it('retracts a url only a non-Image column still names, as storage deletes its object', async () => {
     await sql`ALTER TABLE "User" ADD COLUMN IF NOT EXISTS image text`;
     await sql`INSERT INTO "User" (id, image) VALUES (7701, ${u(1)}) ON CONFLICT DO NOTHING`;
@@ -3736,17 +3780,17 @@ describe('hard deletes', () => {
     expect(callsFor(u(1))).toEqual(['retract']);
   });
 
-  it('counts only the owners of deletes not yet retracted', async () => {
-    await sql`INSERT INTO "ImageCdnAccess" (url, state, "retractedAt") VALUES (${u(
-      1
-    )}, 'Retracted', now())`;
+  // The migration keeps a delete after its retraction; the takedown path's drop takes only the
+  // deletes still owed.
+  it('keeps a retracted delete when the takedown path takes its url', async () => {
     await hardDelete(1);
     await retractHardDeletes();
-    await hardDelete(2, { url: u(1), userId: OTHER_OWNER });
+    await recordModeratorDelete(1);
+    await hardDelete(2, { url: u(1) });
     await retractHardDeletes();
-    const rows = await sql`SELECT "imageId" FROM "ImageCdnHardDelete"
-                           WHERE url = ${u(1)} AND "retractedAt" IS NULL`;
-    expect(rows.rows).toEqual([]);
+    const rows = await sql`SELECT "imageId", "retractedAt" IS NOT NULL AS retracted
+                           FROM "ImageCdnHardDelete" WHERE url = ${u(1)}`;
+    expect(rows.rows).toEqual([{ imageId: 1, retracted: true }]);
   });
 
   // An owner can re-add their own key while the retraction waits for a slot; the facts are read

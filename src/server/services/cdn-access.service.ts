@@ -242,11 +242,11 @@ export class ClaimLostError extends RetractionHeldBackError {
   }
 }
 
-/** A live row took a hard-deleted url's key while its retraction waited for a slot. */
-export class LiveRowReturnedError extends RetractionHeldBackError {
+/** Something came to stand on a hard-deleted url while its retraction waited for a slot. */
+export class HardDeleteChangedError extends RetractionHeldBackError {
   constructor() {
-    super('a live row uses the url again; retraction not sent');
-    this.name = 'LiveRowReturnedError';
+    super('the url is no longer free to retract; retraction not sent');
+    this.name = 'HardDeleteChangedError';
   }
 }
 
@@ -258,12 +258,14 @@ export type PublicBlobRetraction = {
   /** Deleted blobs found by their image-key tag. 0 on a fresh delete means untagged blobs or an old server. */
   tagged: number;
   notCovered: number;
+  /** The deleted blobs' public urls, for the edge purge. */
+  urls: string[];
 };
 
 async function readRetraction(res: Response): Promise<PublicBlobRetraction | null> {
   try {
     const body = (await res.json()) as {
-      retracted?: { variant?: string }[] | null;
+      retracted?: { variant?: string; url?: string }[] | null;
       notCovered?: string[] | null;
       publicBlobRetraction?: { candidates: number; retracted: number; unverified: number } | null;
     };
@@ -275,6 +277,7 @@ async function readRetraction(res: Response): Promise<PublicBlobRetraction | nul
       unverified: counts.unverified,
       tagged: (body.retracted ?? []).filter((b) => b.variant === 'tagged').length,
       notCovered: body.notCovered?.length ?? 0,
+      urls: (body.retracted ?? []).flatMap((b) => (typeof b.url === 'string' ? [b.url] : [])),
     };
   } catch {
     return null;
@@ -1784,13 +1787,13 @@ export type HardDeleteStep =
   | 'already-retracted'
   | 'live-row'
   | 'takedown'
-  | 'shop-artwork'
-  | 'shared';
+  | 'shop-artwork';
 
 /**
  * Whether a url whose image rows were hard deleted has its derived public copies retracted. Only when
  * nothing else stands on the url: no live image row (a row re-added with the key keeps it), no
- * moderator delete or shop takedown (the takedown path decides those), no shop artwork, and one owner.
+ * moderator delete or shop takedown (the takedown path decides those) and no shop artwork, however
+ * many owners deleted it: storage has already deleted the object (`deleteImageFromStorage`).
  *
  * 🔴 Holds are not read here, on purpose: a hard delete's bytes are purged even when `heldUrlSql` or an
  * owner hold would cap a takedown at deny. Preservation is the evidence archiver's job. Pinned by
@@ -1798,22 +1801,46 @@ export type HardDeleteStep =
  */
 export function hardDeleteStep({
   facts,
-  owners,
   shopArtwork,
   state,
 }: {
   facts: UrlAccessFacts | undefined;
-  /** The owner of every hard delete recorded on the url. */
-  owners: number[];
   shopArtwork: boolean;
   state: StateRow['state'] | undefined;
 }): HardDeleteStep {
   if (facts?.images.length) return 'live-row';
   if (facts?.deletes.length) return 'takedown';
   if (shopArtwork) return 'shop-artwork';
-  if (new Set(owners).size > 1) return 'shared';
   if (state === 'Retracted') return 'already-retracted';
   return 'retract';
+}
+
+/**
+ * Purges a retracted url's edge copies: its image host urls and the deleted blobs, which the edge
+ * caches past their own headers. Best effort: the retraction is sent once, and a failed purge leaves
+ * the copies to the edge TTL. The rows are gone, so the image host urls are keyed by id only.
+ */
+async function purgeHardDeleteEdge(url: string, ids: number[], blobUrls: string[]) {
+  try {
+    await purgeUrlsOrThrow(
+      uniq([
+        ...[null, ...ids].flatMap((id) =>
+          getImageEdgePurgeUrls({ url, id, name: null, type: null })
+        ),
+        ...blobUrls,
+      ])
+    );
+    return true;
+  } catch (error) {
+    logToAxiom({
+      type: 'error',
+      name: 'cdn-access-hard-delete-edge-purge-failed',
+      message: 'hard-delete retraction sent; edge purge failed, left to the edge TTL',
+      imageKey: url,
+      error: safeError(error),
+    });
+    return false;
+  }
 }
 
 /**
@@ -1828,111 +1855,110 @@ export async function retractHardDeletes({
     WHERE "retractedAt" IS NULL AND "nextAttemptAt" <= now()
     GROUP BY url ORDER BY min("nextAttemptAt"), url LIMIT ${limit}
   `;
-  const totals: Record<HardDeleteStep | 'failed' | 'busy', number> = {
+  const totals: Record<HardDeleteStep | 'failed' | 'busy' | 'purgeFailed', number> = {
     retract: 0,
     'already-retracted': 0,
     'live-row': 0,
     takedown: 0,
     'shop-artwork': 0,
-    shared: 0,
     failed: 0,
     busy: 0,
+    purgeFailed: 0,
   };
   const gate = newRetractionGate();
 
   await limitConcurrency(
     due.map(({ url }) => async () => {
+      // The rows this look read; one recorded since is due as it was.
+      let seen: number[] | null = null;
       try {
         const result = await withUrlClaim(url, async (claim) => {
-          // Read under the claim, just before the call: a row re-added with the key since keeps it.
-          // The recorded deletes first: one committed after this read is never touched below.
-          const recorded = await dbWrite.$queryRaw<{ imageId: number; userId: number }[]>`
-            SELECT "imageId", "userId" FROM "ImageCdnHardDelete"
+          const recorded = await dbWrite.$queryRaw<{ imageId: number }[]>`
+            SELECT "imageId" FROM "ImageCdnHardDelete"
             WHERE url = ${url} AND "retractedAt" IS NULL`;
-          const [facts, state, shop] = await Promise.all([
-            loadFacts([url]),
-            loadState([url]),
-            shopArtworkUrls([url]),
-          ]);
-          const step = hardDeleteStep({
-            facts: facts.get(url),
-            owners: recorded.map((r) => r.userId),
-            shopArtwork: shop.has(url),
-            state: state.get(url)?.state,
-          });
+          const ids = recorded.map((r) => r.imageId);
+          seen = ids;
+          const look = async () => {
+            const [facts, state, shop] = await Promise.all([
+              loadFacts([url]),
+              loadState([url]),
+              shopArtworkUrls([url]),
+            ]);
+            return hardDeleteStep({
+              facts: facts.get(url),
+              shopArtwork: shop.has(url),
+              state: state.get(url)?.state,
+            });
+          };
+          const step = await look();
+          let blobUrls: string[] = [];
           if (step === 'retract') {
-            const hasLiveRow = async () => !!(await loadFacts([url])).get(url)?.images.length;
-            // An owner can re-add their own key (`createImage` checks who it was issued to, not
-            // whether a row has it), so the facts are read again after the slot wait.
+            // Looked at again after the slot wait: an owner can re-add their own key (`createImage`
+            // checks who it was issued to, not whether a row has it).
             const retraction = await callCdnAccess(url, 'retract', {
               gate,
               beforeSend: async () => {
                 await claim.renew();
-                if (await hasLiveRow()) throw new LiveRowReturnedError();
+                if ((await look()) !== 'retract') throw new HardDeleteChangedError();
               },
             });
-            if (await hasLiveRow())
+            if ((await loadFacts([url])).get(url)?.images.length)
               logToAxiom({
                 type: 'error',
                 name: 'cdn-access-hard-delete-live-row-retracted',
                 message: 'a live row took the key while its hard-delete retraction was in flight',
                 imageKey: url,
               });
+            const { urls = [], ...counts } = retraction ?? {};
+            blobUrls = urls;
             logToAxiom({
               type: 'info',
               name: 'cdn-access-retraction',
               message: 'retracted the public copies of a hard-deleted image',
               imageKey: url,
-              payload: { requestedBy: 'hard-delete', ...retraction },
+              payload: { requestedBy: 'hard-delete', ...(retraction ? counts : {}) },
             });
-            // The edge can still hold a derived copy. Not a persist: nothing would ever lift its
-            // deny. A failed purge leaves the facts due, so the next run retracts (a no-op) and
-            // purges again. The rows are gone, so a name-keyed variant is not covered.
-            await purgeUrlsOrThrow(
-              uniq(
-                [null, ...recorded.map((r) => r.imageId)].flatMap((id) =>
-                  getImageEdgePurgeUrls({ url, id, name: null, type: null })
-                )
-              )
-            );
           }
-          // Only the rows this look read; one recorded since is due as it was.
-          const seen = recorded.map((r) => r.imageId);
+          // Marked before the purge, so a purge that fails never sends the retraction again.
           if (step === 'retract' || step === 'already-retracted')
             await dbWrite.$executeRaw`
               UPDATE "ImageCdnHardDelete" SET "retractedAt" = now()
-              WHERE "imageId" = ANY(${seen}::int[]) AND "retractedAt" IS NULL`;
-          else {
-            // The takedown path owns a taken-down url, so its facts are dropped. Any other refusal
-            // is kept, as a live row can go by a delete that records nothing (keep-files), and looked
-            // at again later: a live row weekly, so standing refusals never crowd out fresh deletes.
-            if (step === 'takedown')
-              await dbWrite.$executeRaw`
-                DELETE FROM "ImageCdnHardDelete" WHERE "imageId" = ANY(${seen}::int[])`;
-            else
-              await dbWrite.$executeRaw`
-                UPDATE "ImageCdnHardDelete"
-                SET "nextAttemptAt" = now() + ${step === 'live-row' ? '7 days' : '1 day'}::interval
-                WHERE "imageId" = ANY(${seen}::int[]) AND "retractedAt" IS NULL`;
-          }
+              WHERE "imageId" = ANY(${ids}::int[]) AND "retractedAt" IS NULL`;
+          // The takedown path owns a taken-down url, so its facts are dropped. Any other refusal is
+          // kept, as a live row can go by a delete that records nothing (keep-files), and looked at
+          // again later: a live row weekly, so standing refusals never crowd out fresh deletes.
+          else if (step === 'takedown')
+            await dbWrite.$executeRaw`
+              DELETE FROM "ImageCdnHardDelete" WHERE "imageId" = ANY(${ids}::int[])`;
+          else
+            await dbWrite.$executeRaw`
+              UPDATE "ImageCdnHardDelete"
+              SET "nextAttemptAt" = now() + ${step === 'live-row' ? '7 days' : '1 day'}::interval
+              WHERE "imageId" = ANY(${ids}::int[]) AND "retractedAt" IS NULL`;
+          if (step === 'retract' && !(await purgeHardDeleteEdge(url, ids, blobUrls)))
+            totals.purgeFailed++;
           totals[step]++;
         });
         if (!result.claimed) totals.busy++;
       } catch (error) {
         // Held back unsent, a lost claim and load shedding wait for the next run as they are.
         const notSent =
-          error instanceof RetractionHeldBackError ||
-          error instanceof ImageServerBusyError ||
-          error instanceof CloudflarePurgeBusyError;
+          error instanceof RetractionHeldBackError || error instanceof ImageServerBusyError;
         if (notSent) totals.busy++;
         else {
           totals.failed++;
+          // Only the rows this look read (all owed rows if it failed before reading them).
           const [row] = await dbWrite.$queryRaw<{ attempts: number }[]>`
+            WITH scope AS (
+              SELECT "imageId" FROM "ImageCdnHardDelete"
+              WHERE url = ${url} AND "retractedAt" IS NULL
+                AND (${seen}::int[] IS NULL OR "imageId" = ANY(${seen}::int[]))
+            )
             UPDATE "ImageCdnHardDelete"
             SET attempts = attempts + 1,
               -- Capped before the cast, so a long run of failures never overflows an int.
               "nextAttemptAt" = now() + make_interval(mins => LEAST(1440, power(2, LEAST(attempts + 1, 11)))::int)
-            WHERE url = ${url} AND "retractedAt" IS NULL
+            WHERE "imageId" IN (SELECT "imageId" FROM scope)
             RETURNING attempts
           `;
           logToAxiom({
