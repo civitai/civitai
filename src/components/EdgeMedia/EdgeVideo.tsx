@@ -28,8 +28,7 @@ import clsx from 'clsx';
 import { setMediaDragData } from '~/components/EdgeMedia/media-drag-data';
 import styles from './EdgeVideo.module.scss';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
-import { useDialogId } from '~/components/Dialog/dialogId';
-import { useDialogStore } from '~/components/Dialog/dialogStore';
+import { useIsFrontLayer } from '~/components/Dialog/dialogId';
 import { getVideoPosition, recordVideoPosition } from '~/store/video-playback.store';
 
 type VideoProps = Omit<
@@ -344,11 +343,7 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
     // ensure that video only plays when it is in the current view/dialog
     // Not a depth captured at mount: a player that mounts under an already-open dialog (the page
     // behind the image detail remounts on a remix click) would take that depth as its own.
-    const dialogId = useDialogId();
-    const isCurrentStack = useDialogStore((state) => {
-      const top = state.dialogs[state.dialogs.length - 1];
-      return dialogId === undefined ? !top : top?.id === dialogId;
-    });
+    const isCurrentStack = useIsFrontLayer();
 
     const [canPlay, setCanPlay] = useState(false);
     const isPreview = !controls && !html5Controls;

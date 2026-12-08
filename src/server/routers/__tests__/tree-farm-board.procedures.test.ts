@@ -110,10 +110,14 @@ describe('reads', () => {
   });
 
   // The home bar polls getGoal for every signed-in viewer; only a live page's re-read skips the edge.
+  // Inputs are what the client sends: authedCacheBypassLink spreads every input, undefined too, into
+  // an object and adds `authed: true` when signed in, so the home bar's call is never undefined
+  // (both non-live payloads were a 400 in 5.1.628).
   it.each([
-    ['not live', undefined, undefined],
-    ['live', { live: true }, true],
-  ])('edge-caches a signed-in getGoal only when %s', async (_label, input, skip) => {
+    ['signed out, not live', undefined, {}, undefined],
+    ['signed in, not live', OUTSIDER, { authed: true }, undefined],
+    ['signed in, live', OUTSIDER, { live: true, authed: true }, true],
+  ])('edge-caches getGoal unless signed in and live: %s', async (_label, userId, input, skip) => {
     flipt.isPublic = true;
     vi.setSystemTime(AFTER_START);
     const { get, setNxKeepTtlWithEx } = redisMock.redis;
@@ -125,8 +129,8 @@ describe('reads', () => {
     get.mockResolvedValue(JSON.stringify({ treesShipped: 3, updatedAt: '' }) as never);
     setNxKeepTtlWithEx.mockResolvedValue(true as never);
     try {
-      const { caller, cache } = ctxFor(OUTSIDER);
-      await caller.getGoal(input);
+      const { caller, cache } = ctxFor(userId);
+      await caller.getGoal(input as never);
       expect(cache.skip).toBe(skip);
     } finally {
       get.mockImplementation(getImpl as never);

@@ -7,6 +7,7 @@ import React, { createContext, useContext, useEffect, useRef, useState } from 'r
 import { create } from 'zustand';
 import { isUsingNextRouter } from '~/components/BrowserRouter/BrowserRouterProvider';
 import { useThirdPartyConsent } from '~/components/Consent/consent.context';
+import { selectTopDialogId, useDialogStore } from '~/components/Dialog/dialogStore';
 import { detectPrivacyUi } from '~/components/Consent/privacy-ui';
 import { env } from '~/env/client';
 import { outwardTrafficAllowed } from '~/env/local-origin';
@@ -293,9 +294,8 @@ function useSparteoPageVars(enabled: boolean, pageType: string, noAdPage: boolea
   useEffect(() => {
     if (!enabled) return;
     const update = () => {
-      const href = window.location.pathname + window.location.search;
-      const routedQuery = new URLSearchParams(String(history.state?.url ?? '').split('?')[1]);
-      const imageModal = routedQuery.getAll('dialog').includes('imageDetail');
+      const href = currentHref();
+      const imageModal = isImageModalUrl();
       setLocation((prev) =>
         prev?.href === href && prev.imageModal === imageModal ? prev : { href, imageModal }
       );
@@ -310,16 +310,34 @@ function useSparteoPageVars(enabled: boolean, pageType: string, noAdPage: boolea
     return () => removeEventListener('locationchange', onLocationChange);
   }, [enabled, router.asPath]);
 
+  // Sparteo rescans on every push, so a layer change pushes too. A task later, reading the URL and
+  // top dialog then: a URL change and the dialog it opens, or a Back that updates them in separate
+  // renders, push once, after the page's placements have changed. (A frame would wait for a hidden tab.)
+  const frontLayer = useDialogStore(selectTopDialogId);
+  const lastPushRef = useRef<string>();
   useEffect(() => {
     if (!enabled || !location) return;
-    window._hbdbrk = window._hbdbrk || [];
-    window._hbdbrk.push([
-      '_vars',
-      {
-        page_type: location.imageModal ? IMAGE_MODAL_PAGE_TYPE : pageTypeRef.current,
+    const timeout = setTimeout(() => {
+      const vars = {
+        page_type: isImageModalUrl() ? IMAGE_MODAL_PAGE_TYPE : pageTypeRef.current,
         // Sparteo's docs set `no_ad` only to true; other pages leave it out.
         ...(noAdPage && { no_ad: true }),
-      },
-    ]);
-  }, [enabled, location, noAdPage]);
+      };
+      const top = selectTopDialogId(useDialogStore.getState());
+      const key = JSON.stringify([currentHref(), String(top), vars]);
+      if (key === lastPushRef.current) return;
+      lastPushRef.current = key;
+      window._hbdbrk = window._hbdbrk || [];
+      window._hbdbrk.push(['_vars', vars]);
+    });
+    return () => clearTimeout(timeout);
+  }, [enabled, location, noAdPage, frontLayer]);
+}
+
+const currentHref = () => window.location.pathname + window.location.search;
+
+/** Routed dialogs keep their own query in `history.state.url`. */
+function isImageModalUrl() {
+  const routedQuery = new URLSearchParams(String(history.state?.url ?? '').split('?')[1]);
+  return routedQuery.getAll('dialog').includes('imageDetail');
 }

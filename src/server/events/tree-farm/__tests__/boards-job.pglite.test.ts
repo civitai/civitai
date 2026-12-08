@@ -796,17 +796,18 @@ describe('the roster', () => {
       expect(await showcase([1, 2])).toEqual([O1, undefined]);
     });
 
-    // The roster's user lookup fails on this schema and drops the harness connection, which degrades
-    // the roster to no showcase. Retry only those reads: a dropped connection is the harness, not the
-    // roster.
+    // The roster's user lookup fails on this schema (42P01, no "Image" table) and can drop the shared
+    // harness connection under the concurrent showcase read, which degrades the roster to no showcase.
+    // Retry on any other failed read: how the dropped connection surfaces varies by runner.
     const rosterOnLiveConnection = async () => {
+      let lastError: unknown;
       for (let attempt = 0; attempt < 5; attempt++) {
         let dropped = false;
         dbMock.dbRead.$queryRaw.mockImplementation((async (...args: never[]) => {
           try {
             return await (h.prisma.$queryRaw as (...a: never[]) => Promise<unknown>)(...args);
           } catch (e) {
-            if (String(e).includes('unexpected message from server')) dropped = true;
+            if (!String(e).includes('42P01')) [dropped, lastError] = [true, e];
             throw e;
           }
         }) as never);
@@ -814,7 +815,7 @@ describe('the roster', () => {
         if (!dropped) return page;
         await h.recover();
       }
-      throw new Error('the harness connection dropped on 5 roster reads in a row');
+      throw new Error(`the roster read failed 5 times in a row; last: ${String(lastError)}`);
     };
 
     it('carries the default and the off switch onto the roster rows', async () => {

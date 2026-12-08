@@ -172,6 +172,14 @@ async function assertSubjectHeld(subject: string) {
     log('platform route missing', { path: PLATFORM_SUBJECT_PATH, status: reply.status });
   if (!isRouteMissing(reply) && signerErrorCode(reply) === PlatformRefusal.UnknownSubject)
     throw refused('Unknown feature');
+  // Any other answer (a refused token, a bad request, a 200 with another shape) is retried by the
+  // writer, so it is logged here or it is seen nowhere.
+  if (!isRouteMissing(reply))
+    log('subject lookup failed', {
+      path: PLATFORM_SUBJECT_PATH,
+      status: reply.status,
+      code: signerErrorCode(reply) ?? null,
+    });
   throw tryAgain();
 }
 
