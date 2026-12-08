@@ -92,6 +92,7 @@ import { isImageDetailPoiHidden } from '~/components/Image/DetailV2/image-detail
 import { ImageExternalMeta } from '~/components/Image/DetailV2/ImageExternalMeta';
 import { ImageGenerationData } from '~/components/Image/DetailV2/ImageGenerationData';
 import { ImageHowMadeCard } from '~/components/Image/DetailV2/ImageHowMadeCard';
+import { ImageDetailPostSummary } from '~/components/Image/DetailV2/ImageDetailPostSummary';
 import { ImageSidebarEventsProvider } from '~/components/Image/DetailV2/ImageSidebarEvents';
 import { ImagePublishedWithApp } from '~/components/Image/DetailV2/ImagePublishedWithApp';
 import { RemixGalleryCard } from '~/components/RemixGallery/RemixGalleryCard';
@@ -1118,6 +1119,9 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                           imageId={image.id}
                           howMade={!!features.imageDetailHowMade}
                         >
+                          {features.imageDetailPostCard && image.postId && (
+                            <ImageDetailPostSummary imageId={image.id} postId={image.postId} />
+                          )}
                           <VotableTags
                             entityType="image"
                             entityId={image.id}
@@ -1127,7 +1131,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                             nsfwLevel={image.nsfwLevel}
                             mediaType={image.type}
                           />
-                          <ImageDetailPostCard post={post} />
+                          {!features.imageDetailPostCard && <ImageDetailPostCard post={post} />}
                           {features.imageDetailHowMade ? (
                             <ImageHowMadeCard imageId={image.id} />
                           ) : (

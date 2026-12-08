@@ -1,6 +1,6 @@
 # Plan: image detail sidebar rework (tasks 2–7)
 
-**Status:** In progress — tasks 2 and 3 planned (v2: two plan-review rounds, five lanes, all thumbs up; the scale lane was skipped because neither adds a query); tasks 2 and 3 built; later tasks are added as sections when they are
+**Status:** In progress — tasks 2 and 3 planned (v2: two plan-review rounds, five lanes, all thumbs up; the scale lane was skipped because neither adds a query) and built; task 4 planned (v3: a redesign after round 1, then two rounds, six lanes, all thumbs up) and built; later tasks are added as sections when they are
 planned. The interaction events (task 1) are in `docs/image-sidebar-events-plan.md`.
 
 The rework ships as one PR. Each task is its own section, behind its own Flipt flag, mods first,
@@ -66,7 +66,7 @@ and the bounty entry page pass `collapsible`, so `variant` is chosen per caller 
   can apply moderation tags. Kept mods-only; the question goes to the moderation owner with the
   sign-off ask.
 - Chip click still links to the tag feed (`getTagFeedHref`).
-- **Before widening past mods:** every visible chip stays mounted (median 32, the full list) so the
+- **Before widening past mods:** every chip in the full list stays mounted (median 32) so the
   row cut can re-measure; the full variant mounts 6 when collapsed. Measure the compact list's mount
   time at a p99 tag count on a low-end phone before widening; if it is too slow, mount only the
   shown chips plus one row ahead (code review, perf lane).
@@ -147,3 +147,101 @@ Searches: `grep -rn "<Tabs" src/components` (Mantine `Tabs` in `Apps/ReportTabs.
 - Flag off, real components: the Process and Remixed-from cards still render and still hide when
   empty, and Generation data's Resources still shows 3 items and "show more" (`ImageResources`
   without `limit`).
+
+## Task 4 · Post card on every image
+
+Flag: `imageDetailPostCard` (`image-detail-post-card`).
+
+33% of posts have a title and 49% more than one image, but the post card loads from the contest
+query, so it shows only on contest entries. Show it whenever the image is in a published post,
+with the rest of the post as a strip.
+
+**Version 3** (v2 was a redesign after round 1; v3 answers the v2 round). v1 added a procedure, `image.getPostSummary`,
+over a shared Redis copy of each post's images. Round 1 found that copy re-implements the viewer
+rules the post page's own query already enforces, and missed three: a minor or SFW-only model's
+held gallery level, the selectable-level trim (Blocked-rated images), and the viewer's
+browsing-settings tag exclusions; it also needed new busts in paths the flag does not gate. v2
+reads what the post page reads.
+
+### Existing systems
+
+Searches: `grep -rn getPostDetailByImageId src`, `grep -rn useImageContestCollectionDetails src`,
+`grep -rn usePostImagesWithTail src`, `grep -rn "image.getInfinite" src/components/Post`,
+`grep -rn getPostDetailVisibility src/server`, `grep -rn getHeldGalleryLevel src/server`.
+
+| Part                                                                  | Exists today                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Extend or new                                                                                                                                                                                                |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Post title, detail, visibility                                        | `post.get` (`getPostDetail`, `getPostDetailVisibility`: published, not model-restricted, nsfwLevel set; owner and mods see their own). Already called by `ImageDetail2` for text slides                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Reuse: `post.get({ id: image.postId })`                                                                                                                                                                      |
+| A post's images, with the server's viewer rules                       | The post page's query, `image.getInfinite({ postId, … })` (`PostDetail.tsx`). `getInfiniteImagesHandler` clamps to the held gallery level of a minor or SFW-only model (`getHeldGalleryLevel`; covered for `postId` by `image-feeds-gallery-hold.test.ts`); `getAllImages` applies published post, not Private, selectable levels, `enforceBlockedBrowsingTags` (browsing-settings tag, POI and minor exclusions), songs per viewer, review state, restricted, blocked media; ordered `index, id`. Not on the server: a contest collection's level cap, which the post page applies on the client (`viewerCollectionCap`, `PostDetail.tsx`) | Reuse through the hook below, **without** `pending` (only published, reviewed images; the owner's pending images are not siblings). `getAllImages` does not query-cache a `postId` read                      |
+| The hook that wraps that query                                        | `usePostImagesWithTail({ seed, postId, browsingLevel, enabled })` (`Image/AsPosts/usePostImagesWithTail.ts`): `image.getInfinite({ postId, limit: POST_IMAGE_LIMIT, include: ['cosmetics','tagIds'] })` + `useApplyHiddenPreferences`, `skipBatch`, 5-minute stale time, never broadens on a null `postId`                                                                                                                                                                                                                                                                                                                                  | Reuse with an empty module-level `seed`; extend it to also return `hasMore` (the page's next cursor), so it can share its query key with the detail modal opened from an unfiltered gallery                  |
+| Post-scoped detail                                                    | `ImageDetailProvider` runs `useQueryImages({ postId, browsingLevel })` when the detail is opened scoped to a post (`?postId=`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Not reused: it is only present for post-scoped opens and carries the viewer's own browsing level and paging; the card needs the same answer on every open. The hook's query is cached per post for 5 minutes |
+| Tiles                                                                 | `AspectRatioImageCard` (wraps `ImageGuard2`: the viewer's blur) with `RoutedDialogLink`, as `ImageRemixOfDetails` draws its tiles                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Reuse                                                                                                                                                                                                        |
+| Viewer's level                                                        | `useViewerBrowsingLevelDebounced` (as `RemixGalleryCard`: the sidebar's provider is set to this image's rating, which must not scope other images)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Reuse                                                                                                                                                                                                        |
+| Card                                                                  | `ImageDetailPostCard` (title, 75px-clamped detail; storyline mode drops the detail)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Extend: optional `postId`, `siblings`, `moreCount`, `countLabel`; same storyline rule                                                                                                                        |
+| Readers of the contest `post` field                                   | only `ImageDetail2`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Flag on: not read. Flag off: still read, so the field stays while the flag exists                                                                                                                            |
+| A new procedure and cache (the spec's `image.getPostSummary` + Redis) | —                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | **Not built**: a departure from the spec's letter, for the reasons above; put to the spec author (see Departures)                                                                                            |
+
+### Design
+
+- With the flag on and the image in a post (`image.postId`; not a text slide): `post.get({ id })`
+  and `usePostImagesWithTail({ seed: [], postId, browsingLevel: viewerLevel, enabled })`, both
+  enabled only when the flag is on. Nothing renders while either loads, or after an error.
+- **Contest posts** (`post.collectionId` set): no sibling strip. The post page caps a contest's
+  images at the collection's level on the client, and repeating that here (collection metadata,
+  manager bypass, judging) is more than this card needs; contest entries already have the Contests
+  card. Title and detail still show, without a count.
+- `siblings` = the hook's images without the current one. The strip shows the first 4 as
+  `AspectRatioImageCard` tiles (blurred per the viewer's settings) linking into the image detail;
+  a `+N` tile counts the rest and links to the post. "N images" counts the whole post including
+  this image; when the hook reports `hasMore` (more than 20, the most a post can hold today; only
+  older posts exceed it) it reads "20+ images".
+- Header: the title, linking to `/posts/{postId}`; an untitled post reads "From this post", as in
+  the mockup.
+- Hidden when there is no title and no sibling the viewer can see. Storyline mode keeps today's rule
+  (title only).
+- Position: with the flag on, above tags (the spec's proposed order). Asked of the spec author on
+  2026-12-08, unanswered; default above tags under the flag. Flag off: today's card, today's place.
+- Events: `post` `click` with `targetId` = the sibling clicked; a title or `+N` click sends none.
+
+### How it ships
+
+Inside the one PR, behind its flag. No server change. The contest controller's `post` field and the
+old card's read of it stay while the flag exists (the flag-off path reads them). Removing both is a
+follow-up whose closing condition is "flag at 100% and the flag-off branch deleted", checked by the
+reviewer of the flag-removal PR.
+
+### Cost and the widening gate
+
+Per image detail view with the flag on: one `post.get` (3–5 reads: the post, a block check,
+storyline texts, an app-chip marker) and one `image.getInfinite` by `postId`, which runs the whole
+`getAllImages` DB path (blocked-tags, held-level and gallery lookups, the indexed SQL, its cache
+fetches) and holds a slot in the shared `heavy-image` bulkhead (20 per pod, shared with the main
+feed). The post read is cached by React Query for the session; the images read for 5 minutes (the hook's stale time), so paging through one post costs them about once. Detail views are about 2.8M a day
+(told by `docs/features/feed-impressions.md`, not measured here).
+
+Gate before widening past mods, run by the PR author (or whoever widens the flag) at a 5% rollout,
+compared with the day before: `heavy-image` bulkhead rejects (`request-bulkhead.ts`) do not rise
+above the prior day's rate, and `image.getInfinite` p95 does not rise by more than 10%. If either
+fails, stop at 5% and the owner decides between a sidebar read that does not take a heavy slot and
+a `postId` cache tag in `getAllImages`. Turning the flag off stops new page loads only; open tabs
+keep it until they reload.
+
+### Tests
+
+- Browser, real components over the scripted tRPC network (the network answers what the server
+  would): a non-contest image in a multi-image post shows the title link, 4 sibling tiles and `+N`;
+  a contest post shows no strip; an X sibling renders behind the blur for a viewer with blur on;
+  an untitled post shows "From this post"; a one-image untitled post shows nothing; a sibling
+  hidden by the viewer's preferences is not shown; a full page reads "N+"; storyline mode drops the
+  detail; the request carries no `pending` and the viewer's level; flag off renders today's card.
+  Phone width (375px) checked.
+- No new server code, so no new router test; the visibility the spec's router test asked for is the
+  post page's own, already covered (`image-feeds-gallery-hold.test.ts` for the held level on a
+  `postId` read, `post-detail-visibility.test.ts` for the post).
+
+### Departures from the spec, put to the spec author (mail 2026-12-08)
+
+No `image.getPostSummary` procedure; no Redis cache (replaced by the widening gate above); no new
+router test (the existing ones cover the reused reads); the contest `post` field kept while the
+flag exists; the owner's pending images not shown as siblings; no strip on contest posts. Default
+until answered: this plan.

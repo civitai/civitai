@@ -69,6 +69,7 @@ const featureFlags = createFeatureFlags({
   // Image detail sidebar rework (docs/image-sidebar-rework-plan.md), one flag per card. Off: today's card.
   imageDetailCompactTags: { availability: ['mod'], fliptKey: 'image-detail-compact-tags' },
   imageDetailHowMade: { availability: ['mod'], fliptKey: 'image-detail-how-made' },
+  imageDetailPostCard: { availability: ['mod'], fliptKey: 'image-detail-post-card' },
   // App mode of /intent/post (manifest links from approved apps). Off: every intent is open mode.
   appPostIntent: { availability: ['mod'], fliptKey: 'app-post-intent' },
   // Faro RUM frontend observability. Default OFF (mods only); widen the cohort via
