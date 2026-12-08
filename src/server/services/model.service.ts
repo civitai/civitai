@@ -5240,7 +5240,8 @@ export const upsertModel = async (
     }
     await preventReplicationLag('model', id);
     await userModelCountCache.refresh(userId);
-    // Becoming a Checkpoint brings the model's weight files into the ones pricing reads precision from.
+    // Becoming a Checkpoint or an Upscaler brings the model's weight files into the ones with a
+    // stored tensor summary.
     if (typeBeforeUpdate !== undefined && data.type !== typeBeforeUpdate)
       await queueTensorSummaryReads({ modelId: id as number });
 

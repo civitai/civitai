@@ -39,6 +39,7 @@ import {
   updateImageAcceptableMinor,
   raiseOwnImageNsfwLevel,
   updateImageNsfwLevel,
+  rerateLiftedSongs,
   getOpenImageReportIds,
   updateImageReportStatusByReason,
   logCsamBlocklistNoHash,
@@ -186,6 +187,13 @@ export const moderateImageHandler = async ({
         canConfirmReRemoval: await canConfirmReRemoval(ctx.user),
       }),
     });
+    // The spoke, called with the service token, has no moderator session to ask for a lifted song's
+    // re-rate: rated here. Songs only: other images keep the spoke's own unblock. The unblock has
+    // landed, so a failure only logs.
+    if (input.reviewAction === 'unblock')
+      await rerateLiftedSongs(input.ids).catch((e: Error) =>
+        logToAxiom({ type: 'error', name: 'unblock-rerate', imageIds: input.ids, error: e.message })
+      );
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     // A spoke 4xx is a refusal, not a server fault: surface it as the matching tRPC code with the

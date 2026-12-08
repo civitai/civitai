@@ -4,7 +4,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { DB } from '@civitai/db-schema/kysely';
 import { createQueueDb } from '../../../test/pglite-kysely';
 import { ensureVotePartitions } from '../queue/queue.service';
-import { AGREEMENT_INTAKE, takeAgreementIntake } from './agreement-intake.service';
+import {
+  agreementCandidates,
+  AGREEMENT_INTAKE,
+  takeAgreementIntake,
+} from './agreement-intake.service';
 import { runHarvestJob } from './harvest.service';
 
 const Q = 'knights.image.nsfwLevel';
@@ -199,6 +203,28 @@ describe('takeAgreementIntake', () => {
       [1, 'probation'],
       [90, 'active'],
     ]);
+  });
+});
+
+describe('the candidate read', () => {
+  // Most recent verdicts qualify, so a newest-first walk stops after a few dozen items; sorting them all timed out.
+  it('walks the intake index newest-first rather than sorting every recent verdict', async () => {
+    await verdict(1);
+    const { sql, parameters } = agreementCandidates(db, {
+      level: 4,
+      since: new Date(NOW.getTime() - AGREEMENT_INTAKE.maxAgeDays * 86_400_000),
+      need: 40,
+      minPlayers: AGREEMENT_INTAKE.minPlayers,
+    }).compile();
+    await pg.exec('SET enable_seqscan = off');
+    const plan = await pg.query<{ 'QUERY PLAN': string }>(`EXPLAIN ${sql}`, [...parameters]);
+    await pg.exec('RESET enable_seqscan');
+
+    const text = plan.rows.map((r) => r['QUERY PLAN']).join('\n');
+    expect(text).toMatch(
+      /Index Scan using "KnightsQueueItem_agreement_intake_idx" on "KnightsQueueItem" i\b/
+    );
+    expect(text).not.toMatch(/Sort Key: i\."resolvedAt"/);
   });
 });
 

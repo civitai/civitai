@@ -286,6 +286,7 @@ type Body = {
   isPromoted?: boolean;
   evictable?: boolean;
   precision?: string | null;
+  upscalerArchitecture?: string | null;
 };
 
 async function run(
@@ -483,15 +484,28 @@ describe('GET /api/v1/model-versions/mini/[id] — precision', () => {
     expect(body.precision).toBe(expected);
   });
 
+  it('reports the upscaler architecture the stored summary names, and none without one', async () => {
+    const upscaler = { version: 1, precision: 'fp32', upscalerArchitecture: 'ESRGAN' };
+    const named = await run([{ ...SAFETENSOR, tensorSummary: upscaler }]);
+    expect(named.body.upscalerArchitecture).toBe('ESRGAN');
+
+    const unnamed = await run([
+      { ...SAFETENSOR, tensorSummary: { version: 1, precision: 'bf16' } },
+    ]);
+    expect(unnamed.body.upscalerArchitecture).toBeNull();
+  });
+
   it('reports none for an epoch download, whose bytes the summary does not describe', async () => {
+    const summary = { version: 1, precision: 'bf16', upscalerArchitecture: 'ESRGAN' };
     const { status, body } = await run(
-      [{ ...TRAINING_FILE, tensorSummary: { version: 1, precision: 'bf16' } }],
+      [{ ...TRAINING_FILE, tensorSummary: summary }],
       {},
       { availability: 'Private' }
     );
     expect(status).toBe(200);
     expect(body.downloadUrls[0]).toContain('/jobs/');
     expect(body.precision).toBeNull();
+    expect(body.upscalerArchitecture).toBeNull();
   });
 });
 

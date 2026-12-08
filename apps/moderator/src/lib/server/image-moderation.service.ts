@@ -26,6 +26,7 @@ import {
   ownerSelfFlagUnruledSql,
 } from '@civitai/shared/minor-review-activity';
 import { syncSearchIndex } from './search-index';
+import { logToAxiom } from './axiom';
 import { disableMinorTagsAfterRuling, upsertTagsOnImageNew } from './tags-on-image.service';
 import {
   applyBlockSideEffects,
@@ -345,6 +346,24 @@ const rescanIfUnrated = async (imageId: number, csamReview: boolean) => {
     .values({ type: 'ImageScan', entityType: 'Image', entityId: imageId })
     .onConflict((oc) => oc.columns(['entityType', 'entityId', 'type']).doNothing())
     .execute();
+};
+
+// A song is rated only by its own scans, never by the recompute, so the lift's level 0 would stay:
+// the main app's song rating rates it again. Best-effort, as the lift has committed.
+const rerateIfSong = async (imageId: number, type: string | null) => {
+  if (type !== 'audio') return;
+  let error: string | undefined;
+  try {
+    // Loaded here: its `$app/server` import resolves only inside SvelteKit, not in this service's
+    // unit tests.
+    const { callModEndpoint } = await import('./user-actions.service');
+    const result = await callModEndpoint('image/rerate-song', { songId: imageId }, 'Re-rate song');
+    if (!result.ok) error = result.error;
+  } catch (e) {
+    error = (e as Error).message;
+  }
+  if (error)
+    void logToAxiom({ type: 'error', name: 'song-rerate-after-lift', message: error, imageId });
 };
 
 // pHash is a signed 64-bit value; the Kysely clients parse INT8 as a float, which rounds it.
@@ -667,7 +686,10 @@ async function acceptImageUnder(
     await queueArticlesForCoverImages([imageId]);
     await queueDocumentsForImageMinorChanges({ minorImageIds: [imageId] });
   }
-  if (restored) await rescanIfUnrated(imageId, csamReview);
+  if (restored) {
+    await rerateIfSong(imageId, img.type);
+    await rescanIfUnrated(imageId, csamReview);
+  }
 
   // Only a moderator removal is logged as one, so only its undoing is a restore. A scanner block
   // (`AiNotVerified` in the POI queue) has no removal event to pair with.
@@ -1506,6 +1528,7 @@ export async function resolveImageAppeal({
     if (restored) {
       await dropBlockedImageDeleteQueue(imageId);
       await recompute(imageId);
+      await rerateIfSong(imageId, row?.type ?? null);
       await rescanIfUnrated(imageId, csamReview);
     }
     syncSearchIndex({

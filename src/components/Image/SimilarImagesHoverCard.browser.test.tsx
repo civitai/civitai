@@ -1,6 +1,6 @@
 import '@mantine/core/styles.css';
 import type { ReactElement } from 'react';
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { LOADABLE_IMAGE_DATA_URI } from '../../../test/component-setup';
 import { advanceBy, fakeTimeouts } from '../../../test/fakeTimeouts';
@@ -22,6 +22,22 @@ const match = {
 };
 
 let wire: ReturnType<typeof installTrpcWire> | undefined;
+
+const realMatches = Object.getOwnPropertyDescriptor(MediaQueryList.prototype, 'matches')?.get;
+if (!realMatches) throw new Error('Missing Chromium matchMedia support');
+
+/** Answers `matchMedia` as a device with or without a fine, hovering pointer. */
+function pinHoverCapable(capable: boolean) {
+  vi.spyOn(MediaQueryList.prototype, 'matches', 'get').mockImplementation(function (
+    this: MediaQueryList
+  ) {
+    return this.media.includes('pointer: fine') ? capable : realMatches!.call(this);
+  });
+}
+
+// Touch emulation is CDP state on the browser page, not the test file, so a file in the same shard
+// that turns it on (`useMobileGenerator`, `ImageDetailCarouselHat`) can switch the hover card off here.
+beforeEach(() => pinHoverCapable(true));
 
 function render(
   ui: ReactElement,
@@ -133,13 +149,7 @@ describe('similar images hover preview', () => {
   });
 
   test('keeps the normal button on a touch-only device', async () => {
-    const media = Object.getOwnPropertyDescriptor(MediaQueryList.prototype, 'matches')?.get;
-    if (!media) throw new Error('Missing Chromium matchMedia support');
-    vi.spyOn(MediaQueryList.prototype, 'matches', 'get').mockImplementation(function (
-      this: MediaQueryList
-    ) {
-      return this.media.includes('pointer: fine') ? false : media.call(this);
-    });
+    pinHoverCapable(false);
     await expectNoPreviewOnHover(render(<Card />));
   });
 
