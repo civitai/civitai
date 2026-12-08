@@ -246,7 +246,6 @@ export async function chargeEntryFees({
   return { paidImageIds, unpaidImageIds };
 }
 
-/** Ledger truth for "was this image's leg charged?" — survives crashes and unknown batch results. */
 /** The images whose entry fee is settled on the ledger (every leg `chargeEntryFees` sends). */
 export async function paidEntryImageIds({
   challengeId,
@@ -265,6 +264,7 @@ export async function paidEntryImageIds({
   return filterChargedImageIds(housePaid, (imageId) => poolFeeExternalId(challengeId, imageId));
 }
 
+/** Ledger truth for "was this image's leg charged?" — survives crashes and unknown batch results. */
 async function filterChargedImageIds(
   imageIds: number[],
   toExternalId: (imageId: number) => string
