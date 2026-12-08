@@ -47,7 +47,9 @@ export async function copyObject({
 
   const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: sourceKey }));
   const size = head.ContentLength;
-  if (typeof size !== 'number' || size <= partBytes) return copyWhole();
+  // The source may have been rewritten since the caller measured it: never copy what was not expected.
+  if (size !== expectedSize)
+    throw new Error(`multipart copy: source is ${size} bytes, expected ${expectedSize}`);
   if (!head.ETag) throw new Error('multipart copy: source has no ETag');
   const CopySourceIfMatch = head.ETag;
 
@@ -81,8 +83,9 @@ export async function copyObject({
         parts[index] = { ETag: CopyPartResult.ETag, PartNumber: index + 1 };
       }
     };
-    // Not limitConcurrency: a failed part must stop the other workers taking new parts.
-    await Promise.all(
+    // Not limitConcurrency: a failed part must stop the other workers taking new parts, and every
+    // part in flight must settle before the abort, or one finishing after it can outlive it.
+    const settled = await Promise.allSettled(
       Array.from({ length: Math.min(COPY_CONCURRENCY, count) }, () =>
         worker().catch((error) => {
           failed = true;
@@ -90,6 +93,8 @@ export async function copyObject({
         })
       )
     );
+    const rejected = settled.find((s): s is PromiseRejectedResult => s.status === 'rejected');
+    if (rejected) throw rejected.reason;
     await client.send(
       new CompleteMultipartUploadCommand({
         Bucket: bucket,

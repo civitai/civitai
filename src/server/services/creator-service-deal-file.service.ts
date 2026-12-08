@@ -430,7 +430,7 @@ async function completeUpload(fileId: number, scope: Prisma.Sql) {
     await discardFailedUpload(bucket, file, heldKey);
     throw throwBadRequestError(reason);
   };
-  // Refused before copying, so an upload larger than declared is never copied at the server's cost.
+  // Before the copy, so an upload of the wrong size is never copied.
   if (uploaded.size !== null && uploaded.size !== file.size) return sizeMismatch();
   try {
     await copyObject({

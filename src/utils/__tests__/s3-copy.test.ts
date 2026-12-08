@@ -14,11 +14,14 @@ function fakeBucket({
   etag = '"v1"',
   failPart,
   rewriteAfterParts,
+  slowParts,
 }: {
   size?: number;
   etag?: string;
   failPart?: number;
   rewriteAfterParts?: number;
+  /** Successful parts finish a tick later, and record a `PartDone` when they do. */
+  slowParts?: boolean;
 }) {
   const sent: Sent[] = [];
   let currentETag = etag;
@@ -40,6 +43,10 @@ function fakeBucket({
           partsCopied++;
           if (rewriteAfterParts !== undefined && partsCopied >= rewriteAfterParts)
             currentETag = '"v2"';
+          if (slowParts) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            sent.push({ name: 'PartDone', input: { PartNumber: part } });
+          }
           return { CopyPartResult: { ETag: `"p${part}"` } };
         }
         default:
@@ -71,10 +78,20 @@ describe('copyObject', () => {
     });
   });
 
-  it('copies whole when the stored object is smaller than the caller expected', async () => {
-    const bucket = fakeBucket({ size: 5 * MB });
-    await run(bucket, 30 * MB);
-    expect(bucket.names()).toEqual(['HeadObject', 'CopyObject']);
+  it('copies nothing when the stored object is not the size the caller expected', async () => {
+    for (const stored of [5 * MB, 90 * MB]) {
+      const bucket = fakeBucket({ size: stored });
+      await expect(run(bucket, 30 * MB)).rejects.toThrow(/expected/);
+      expect(bucket.names()).toEqual(['HeadObject']);
+    }
+  });
+
+  it('aborts only after every part in flight has settled', async () => {
+    const bucket = fakeBucket({ size: 30 * MB, failPart: 1, slowParts: true });
+    await expect(run(bucket, 30 * MB)).rejects.toThrow('part 1 failed');
+    const names = bucket.names();
+    expect(names.lastIndexOf('PartDone')).toBeLessThan(names.indexOf('AbortMultipartUpload'));
+    expect(names.filter((n) => n === 'PartDone')).toHaveLength(2);
   });
 
   it('copies a larger object in parts that cover every byte exactly once, then completes', async () => {

@@ -641,11 +641,18 @@ describe('completing an upload', () => {
           return body(ZIP);
       }
     });
+    const uploaderKey = (await fileRow(fileId)).s3Key;
     await files.deleteServiceDealFile({ fileId, userId: SELLER });
 
     const sent = s3.send.mock.calls.map(([command]) => command.constructor.name);
     expect(sent.filter((name) => name === 'UploadPartCopyCommand')).toHaveLength(4);
     expect(sent).not.toContain('CopyObjectCommand');
+    const [kept] = await q<{ s3Key: string }>(
+      `SELECT "s3Key" FROM "ServiceDealFile" WHERE id = $1`,
+      [fileId]
+    );
+    expect(kept.s3Key).toMatch(/^service-deals\/held\//);
+    expect(kept.s3Key).not.toBe(uploaderKey);
   });
 
   it('refuses an upload larger than declared without copying it', async () => {
