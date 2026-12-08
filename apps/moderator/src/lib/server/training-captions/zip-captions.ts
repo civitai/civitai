@@ -47,6 +47,7 @@ export const ZIP_READ_LIMITS = {
 } as const;
 
 const RANGE_TIMEOUT_MS = 15_000;
+const READ_DEADLINE_MS = 60_000;
 
 /** GET `[start, end]` inclusive. Anything but a 206 for exactly that range is refused and its body cancelled. */
 async function rangeGet(
@@ -336,17 +337,35 @@ export function assertNoOverlap(entries: Entry[], directoryOffset: number) {
 async function mapLimit<T, R>(items: T[], n: number, fn: (t: T) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length);
   let next = 0;
+  let failed = false;
   const worker = async () => {
-    while (next < items.length) {
+    while (next < items.length && !failed) {
       const i = next++;
-      out[i] = await fn(items[i]);
+      try {
+        out[i] = await fn(items[i]);
+      } catch (e) {
+        failed = true;
+        throw e;
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker));
   return out;
 }
 
-export async function readZipCaptions(fetchFn: Fetch, url: string): Promise<ZipCaptionsResult> {
+export async function readZipCaptions(
+  storageFetch: Fetch,
+  url: string
+): Promise<ZipCaptionsResult> {
+  // One deadline for the whole read, and on return every request still in flight, or about to start,
+  // is aborted: a failed caption read must not leave the other workers fetching.
+  const done = new AbortController();
+  const deadline = setTimeout(() => done.abort(), READ_DEADLINE_MS);
+  const fetchFn: Fetch = (input, init) =>
+    storageFetch(input, {
+      ...init,
+      signal: init?.signal ? AbortSignal.any([done.signal, init.signal]) : done.signal,
+    });
   try {
     const dir = await readDirectoryLocation(fetchFn, url);
     const cd = await readDirectoryBytes(fetchFn, url, dir.offset, dir.size, dir.entries);
@@ -400,5 +419,8 @@ export async function readZipCaptions(fetchFn: Fetch, url: string): Promise<ZipC
     const reason =
       e instanceof ZipRangeUnavailable ? e.message : `storage read failed: ${String(e)}`;
     return { status: 'unavailable', reason };
+  } finally {
+    clearTimeout(deadline);
+    done.abort();
   }
 }

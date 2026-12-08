@@ -13,8 +13,8 @@ import { datasetZip, rangeServer } from '../training-captions/__tests__/zip-rang
 /**
  * Restricted versions show no captions to a moderator without the CSAM review grant: one test per leg
  * of the check, each beside a clean control, plus the grant holder and the training-tags fallback.
- * The rule is the Moderation Lead's, set for the captions feature (civitai/civitai#11981); change these
- * tests only with that rule.
+ * The rule was set with the captions feature (civitai/civitai#11981); change these tests only with
+ * that rule.
  */
 
 vi.setConfig({ hookTimeout: 60_000 });

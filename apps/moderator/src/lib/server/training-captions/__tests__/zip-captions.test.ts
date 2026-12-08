@@ -341,3 +341,26 @@ describe('a directory that disagrees with its end record', () => {
     });
   });
 });
+
+describe('a storage failure mid-read', () => {
+  it('stops issuing requests once the read has failed', async () => {
+    const files = Object.fromEntries(
+      Array.from({ length: 400 }, (_, i) => [`${String(i).padStart(3, '0')}.txt`, 'a cat'])
+    );
+    const server = rangeServer(await datasetZip(files));
+    let calls = 0;
+    let returned = false;
+    let afterReturn = 0;
+    const flaky = (async (url: string, init?: RequestInit) => {
+      calls++;
+      if (returned) afterReturn++;
+      if (calls === 10) throw new TypeError('fetch failed');
+      return server.fetchFn(url, init);
+    }) as unknown as typeof fetch;
+    const out = await readZipCaptions(flaky, URL);
+    returned = true;
+    expect(out.status).toBe('unavailable');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(afterReturn).toBe(0);
+  });
+});
