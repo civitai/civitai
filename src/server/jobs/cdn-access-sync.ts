@@ -17,7 +17,7 @@ export const cdnAccessSync = createJob('cdn-access-sync', '* * * * *', async () 
   // After every takedown, and not while the image server is shedding load.
   const hardDeletes = !(await isFlipt(FLIPT_FEATURE_FLAGS.CDN_ACCESS_RETRACT_HARD_DELETES))
     ? 'flag-off'
-    : sync.throttled
+    : sync.throttled || persistRetries.throttled
     ? 'throttled'
     : sync.deferred
     ? 'takedowns-deferred'

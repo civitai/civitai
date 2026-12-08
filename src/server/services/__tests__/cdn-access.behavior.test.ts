@@ -3956,6 +3956,20 @@ describe('hard deletes', () => {
     expect(callsFor(u(1))).toEqual([]);
   });
 
+  it('holds hard-delete retractions while a persist retry is shed', async () => {
+    combinedOk.add(GONE);
+    await sql`INSERT INTO "JobQueue" ("entityId", "entityType", type, data)
+              VALUES (7, 'Image', 'ImageCdnPersistRetry',
+                      ${JSON.stringify({ url: GONE, retract: true, purgeEdge: false })}::jsonb)`;
+    await hardDelete(1);
+    scripted = [429];
+    expect(await cdnAccessSync.run({}).result).toMatchObject({
+      persistRetries: { throttled: 1 },
+      hardDeletes: 'throttled',
+    });
+    expect(callsFor(u(1))).toEqual([]);
+  });
+
   // Moderation lead's ruling: takedowns go first. A run that deferred takedown retractions past the
   // cap spends nothing on hard deletes.
   it('holds hard-delete retractions while takedown retractions are deferred', async () => {

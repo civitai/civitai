@@ -1802,11 +1802,8 @@ const REFUSAL_REVISIT = {
 } as const;
 
 /**
- * Whether a url whose image rows were hard deleted has its derived public copies retracted. Only when
- * nothing else stands on the url: no live image row (a row re-added with the key keeps it), no
- * moderator delete or shop takedown (the takedown path decides those) and no shop artwork, however
- * many owners deleted it, and only once storage has deleted the original: a variant asked for while
- * it is still in the bucket is derived again, after the retraction (`storagePending`).
+ * `storagePending`: a variant asked for while the original is still in the bucket is derived again,
+ * after the retraction, so wait for storage to delete it.
  *
  * 🔴 Holds are not read here, on purpose: a hard delete's bytes are purged even when `heldUrlSql` or an
  * owner hold would cap a takedown at deny. Preservation is the evidence archiver's job. Pinned by

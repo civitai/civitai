@@ -7,10 +7,8 @@ import { uniq } from 'lodash-es';
 /**
  * `retractPublicBlobs` asks the image-cache service to delete an image's public copies and purge
  * them from the CDN, not just invalidate its caches. It is a takedown, and the whole design is that
- * only moderation takedowns can reach it. The one other route is `retractHardDeletes` in
- * cdn-access.service.ts, which retracts the derived public copies of a hard-deleted image once no
- * live row, takedown or shop artwork stands on its url (a deny, block or ban never
- * gets there). It goes through cdn-access's own call, not this option. That claim is about a SET OF CALL
+ * only moderation takedowns can reach it. Hard deletes go through cdn-access's own call, not this
+ * option. That claim is about a SET OF CALL
  * SITES, so no behavioural test can pin it — a test asserts what the sites it knows about do, and
  * the risk is the site nobody thought to write a test for.
  *
