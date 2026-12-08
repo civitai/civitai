@@ -2281,6 +2281,7 @@ export type ChallengeEntryFee = {
   userId: number;
   paidAt: Generated<Timestamp>;
   entryRemovedAt: Timestamp | null;
+  backfilled: Generated<boolean>;
 };
 export type ChallengeEntryStanding = {
   challengeId: number;

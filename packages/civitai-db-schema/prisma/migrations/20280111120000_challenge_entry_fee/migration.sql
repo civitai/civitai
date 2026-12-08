@@ -13,6 +13,8 @@ CREATE TABLE "ChallengeEntryFee" (
   "userId" INTEGER NOT NULL,
   "paidAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "entryRemovedAt" TIMESTAMP(3),
+  -- Written by the backfill for legs charged before this table existed: no removal trace before then.
+  "backfilled" BOOLEAN NOT NULL DEFAULT false,
   PRIMARY KEY ("challengeId", "imageId")
 );
 CREATE INDEX "ChallengeEntryFee_collectionId_imageId_idx" ON "ChallengeEntryFee" ("collectionId", "imageId");

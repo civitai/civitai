@@ -5723,6 +5723,7 @@ export interface ChallengeEntryFee {
   userId: number;
   paidAt: Date;
   entryRemovedAt: Date | null;
+  backfilled: boolean;
 }
 
 export interface ChallengeEntryStanding {

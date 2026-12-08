@@ -9725,6 +9725,7 @@ model ChallengeEntryFee {
   userId         Int
   paidAt         DateTime  @default(now())
   entryRemovedAt DateTime?
+  backfilled     Boolean   @default(false) // charged before the table existed: no removal trace
 
   @@id([challengeId, imageId])
   @@index([collectionId, imageId])
