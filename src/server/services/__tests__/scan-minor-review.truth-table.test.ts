@@ -596,6 +596,7 @@ describe('with the age-verdict flag on, the age classifier decides', () => {
     ).toMatchObject({ minor: true, reviewKey: 'minor' });
   });
 
+  // PR #12002: a moderator's not-a-minor ruling stands until a kept ruling or the owner's flag.
   it.each([
     ['a model hit', [{ name: 'scene', nsfwLevel: R }], [ageFrame('ran', true)]],
     ['an explicit tag', [{ ...EXPLICIT_ONLY, nsfwLevel: R }], [ageFrame('ran')]],

@@ -2,7 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { standingMinorClearSql } from '@civitai/shared/minor-review-activity';
 
-// Only a moderator's ruling counts; a later kept ruling or the owner's own flag ends it.
+// PR #12002: only a moderator's ruling counts; a later kept ruling or the owner's own flag ends it.
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
