@@ -271,6 +271,15 @@ describe('a detail with no feed behind it', () => {
       await expect.element(items()).toHaveTextContent('301,302,303');
       expect(state.loaderRenders).toBe(0);
       expect(state.imageRequests).toEqual(requested);
+      // The list rides in router state, as the next detail reads it, marked so a detail opened
+      // from here leaves it behind.
+      const { query } = getBrowserRouter();
+      expect(parseImageQueryParams(query)).toMatchObject({
+        userId: CREATOR,
+        types: ['audio'],
+        sort: 'Newest',
+      });
+      expect(query).toMatchObject({ imageId: 303, creatorSongs: 1 });
       // A dialog keeps its detail; the page mounts one per image, as it does for any image.
       if (route === 'dialog') expect(state.mounts).toBe(mounts);
     }
