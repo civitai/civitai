@@ -631,9 +631,7 @@ export const getModel3DsInfinite = async ({
     if (userId) AND.push({ userId });
     if (username) AND.push({ user: { username } });
 
-    // As the models feed: a model hidden from listings shows only to its owner and moderators,
-    // and the browsing-settings addons are resolved here at the served level, not trusted to the
-    // client. The viewer's own poi/minor models stay, as there.
+    // The browsing-settings addons are resolved here at the served level, not trusted to the client.
     if (!canSeeDrafts) AND.push(model3dListedToOthersWhere);
     const { disablePoi, disableMinor, excludedTagIds } = await resolveFeedAddonExclusions({
       browsingLevel,
