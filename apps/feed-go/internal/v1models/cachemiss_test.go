@@ -423,6 +423,7 @@ func TestServeShowcaseStaleRevalidated(t *testing.T) {
 	}
 	staleCurated := func(w *testWorld) { w.entries[showcaseKey6001] = showcaseAged(3*time.Hour, curatedRow(8001, "com")) }
 	noEntry := func(w *testWorld) { w.entries[showcaseKey6001] = nil }
+	debounce := func(w *testWorld) { w.entries[showcaseKey6001] = meta("debounce", true) }
 	on := func(c *Config) { c.ServeShowcaseMiss = true }
 	for _, c := range []struct {
 		name              string
@@ -443,8 +444,12 @@ func TestServeShowcaseStaleRevalidated(t *testing.T) {
 		{"stale and lag-flagged, switch off", staleFlagged, nil, true, true, false, "v1-models-showcase-stale", 0, 0},
 		{"stale and curated, switch on: curated wins, no lookup", staleCurated, on, true, true, false, "v1-models-curated-showcase", 0, 0},
 		{"stale and curated, switch off", staleCurated, nil, true, true, false, "v1-models-curated-showcase", 0, 0},
+		// The unknown path, unchanged: a plain miss is computed with the miss computation alone; a
+		// debounce marker only with the switch.
 		{"no entry, switch on: unchanged", noEntry, on, true, true, false, "", 1, 0},
-		{"no entry, switch off: unchanged", noEntry, nil, true, true, false, "v1-models-showcase-miss", 0, 0},
+		{"no entry, switch off: unchanged", noEntry, nil, true, true, false, "", 1, 0},
+		{"debounce marker, switch on: unchanged", debounce, on, true, true, false, "", 1, 0},
+		{"debounce marker, switch off: unchanged", debounce, nil, true, true, false, "v1-models-showcase-miss", 0, 0},
 	} {
 		for _, detail := range []bool{false, true} {
 			w := newTestWorld()
