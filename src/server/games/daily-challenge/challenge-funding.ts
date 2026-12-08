@@ -177,23 +177,23 @@ export async function chargeEntryFees({
   // ends up pool-only. entryFee <= house cut ⇒ no pool leg at all (fee is all house).
   let poolPaidIds = housePaidIds;
   let newPoolCharges = 0;
+  let poolCreditIds: number[] = [];
   if (poolAmount > 0 && housePaidIds.length > 0) {
-    const poolCharged = await filterChargedImageIds(housePaidIds, (imageId) =>
+    const poolLegs = await readLegs(housePaidIds, (imageId) =>
       poolFeeExternalId(challengeId, imageId)
     );
-    const poolResult = await chargeMissingLegs(
-      housePaidIds.filter((imageId) => !poolCharged.includes(imageId)),
-      (imageId) => ({
-        fromAccountId: userId,
-        toAccountId: 0,
-        fromAccountType,
-        type: TransactionType.Purchase,
-        amount: poolAmount,
-        description: 'Challenge entry fee (prize pool)',
-        externalTransactionId: poolFeeExternalId(challengeId, imageId),
-        details: { challengeId, imageId },
-      })
-    );
+    const poolCharged = housePaidIds.filter((imageId) => poolLegs.get(imageId) != null);
+    const poolToCharge = housePaidIds.filter((imageId) => poolLegs.get(imageId) == null);
+    const poolResult = await chargeMissingLegs(poolToCharge, (imageId) => ({
+      fromAccountId: userId,
+      toAccountId: 0,
+      fromAccountType,
+      type: TransactionType.Purchase,
+      amount: poolAmount,
+      description: 'Challenge entry fee (prize pool)',
+      externalTransactionId: poolFeeExternalId(challengeId, imageId),
+      details: { challengeId, imageId, [POOL_CREDIT_MARKER]: true },
+    }));
     newPoolCharges = poolResult.transactions.length;
     const poolSettled = poolCharged.length + newPoolCharges + poolResult.conflicts.length;
     poolPaidIds =
@@ -202,21 +202,37 @@ export async function chargeEntryFees({
         : await filterChargedImageIds(housePaidIds, (imageId) =>
             poolFeeExternalId(challengeId, imageId)
           );
+
+    // A pool leg funds the pool only when this code charged it: a pod running the code from
+    // before ChallengeEntryFee credited its own legs, so crediting one again on its first record
+    // would double the pool. A leg found on the ledger, or sent in a batch that reported a
+    // conflict, credits only with the marker; a missing marker records it uncredited.
+    const noConflicts = poolResult.conflicts.length === 0;
+    const recheck = noConflicts
+      ? new Map<number, LedgerLeg>()
+      : await readLegs(poolToCharge, (imageId) => poolFeeExternalId(challengeId, imageId));
+    const paidPool = new Set(poolPaidIds);
+    poolCreditIds = housePaidIds.filter((imageId) => {
+      if (!paidPool.has(imageId)) return false;
+      if (poolLegs.get(imageId) != null) return hasPoolCreditMarker(poolLegs.get(imageId));
+      return noConflicts || hasPoolCreditMarker(recheck.get(imageId));
+    });
   }
 
   const paidImageIds = poolPaidIds;
   const paidSet = new Set(paidImageIds);
   const unpaidImageIds = imageIds.filter((id) => !paidSet.has(id));
 
-  // The pool grows once per paid image, when it is first recorded, so neither re-validation nor
-  // a retry after a pool leg committed and the call threw can miss or double the credit. A paid
-  // image the caller ends up not committing still backs the pool with real Buzz (never minted),
-  // and the void refund returns it.
+  // The pool grows once per credited image, when it is first recorded, so neither re-validation
+  // nor a retry after a pool leg committed and the call threw can miss or double the credit. A
+  // paid image the caller ends up not committing still backs the pool with real Buzz (never
+  // minted), and the void refund returns it.
   await recordPaidChallengeEntries(kyselyWrite, {
     challengeId,
     collectionId,
     userId,
     imageIds: paidImageIds,
+    creditImageIds: poolCreditIds,
     poolContribution: poolAmount > 0 ? getEntryPoolContribution(entryFee) : 0,
   });
 
@@ -250,16 +266,28 @@ export async function chargeEntryFees({
   return { paidImageIds, unpaidImageIds };
 }
 
-/** Ledger truth for "was this image's leg charged?" — survives crashes and unknown batch results. */
+type LedgerLeg = Awaited<ReturnType<typeof getTransactionByExternalId>> | undefined;
+
+/** Ledger truth per image for one leg kind — survives crashes and unknown batch results. */
+async function readLegs(imageIds: number[], toExternalId: (imageId: number) => string) {
+  const legs = await Promise.all(
+    imageIds.map((imageId) => getTransactionByExternalId(toExternalId(imageId)))
+  );
+  return new Map<number, LedgerLeg>(imageIds.map((imageId, i) => [imageId, legs[i]]));
+}
+
 async function filterChargedImageIds(
   imageIds: number[],
   toExternalId: (imageId: number) => string
 ) {
-  const transactions = await Promise.all(
-    imageIds.map((imageId) => getTransactionByExternalId(toExternalId(imageId)))
-  );
-  return imageIds.filter((_, i) => transactions[i] != null);
+  const legs = await readLegs(imageIds, toExternalId);
+  return imageIds.filter((imageId) => legs.get(imageId) != null);
 }
+
+/** Set in the details of every pool leg charged by code that records the leg in ChallengeEntryFee. */
+const POOL_CREDIT_MARKER = 'recordsPaid';
+const hasPoolCreditMarker = (leg: LedgerLeg) =>
+  (leg?.details as Record<string, unknown> | null | undefined)?.[POOL_CREDIT_MARKER] === true;
 
 /** One batch for the legs not yet on the ledger; no call when there are none. */
 async function chargeMissingLegs(

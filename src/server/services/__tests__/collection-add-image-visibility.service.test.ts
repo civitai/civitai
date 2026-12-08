@@ -553,7 +553,7 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
       // each leg once a charge has committed it.
       type Charge = 'throw' | 'commit-then-throw' | 'refuse' | 'ok';
       // `next` overrides `charge` for the next batches, one entry per batch.
-      let buzz: { charge: Charge; next: Charge[]; ledger: Set<string> };
+      let buzz: { charge: Charge; next: Charge[]; ledger: Map<string, unknown> };
       const prizePool = async () =>
         (await withheld.db.query<{ prizePool: number }>(`SELECT "prizePool" FROM "Challenge"`))
           .rows[0].prizePool;
@@ -598,7 +598,7 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
           entryFee: 10,
           buzzType: 'yellow',
         } as never);
-        buzz = { charge: 'throw', next: [], ledger: new Set() };
+        buzz = { charge: 'throw', next: [], ledger: new Map() };
         entriesAtCharge = [];
         await withheld.db.exec(`
           DELETE FROM "ChallengeEntryFee";
@@ -609,7 +609,8 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
         buzzFetch.mockImplementation(async (url: string, init?: RequestInit) => {
           const isRead = (init?.method ?? 'GET').toUpperCase() === 'GET';
           if (isRead && String(url).includes('/transactions/')) {
-            return buzz.ledger.has(decodeURIComponent(String(url).split('/transactions/')[1]))
+            const leg = decodeURIComponent(String(url).split('/transactions/')[1]);
+            return buzz.ledger.has(leg)
               ? new Response(
                   JSON.stringify({
                     date: '2026-12-08T00:00:00Z',
@@ -619,6 +620,7 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
                     fromAccountType: 'yellow',
                     toAccountType: 'yellow',
                     amount: 10,
+                    details: buzz.ledger.get(leg),
                   }),
                   { status: 200 }
                 )
@@ -627,8 +629,12 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
           entriesAtCharge.push((await entries()).length);
           const charge = buzz.next.shift() ?? buzz.charge;
           if (charge === 'throw') throw new Error('buzz unavailable');
-          const sent = JSON.parse(String(init?.body)) as { externalTransactionId: string }[];
-          const commit = () => sent.forEach((t) => buzz.ledger.add(t.externalTransactionId));
+          const sent = JSON.parse(String(init?.body)) as {
+            externalTransactionId: string;
+            details?: unknown;
+          }[];
+          const commit = () =>
+            sent.forEach((t) => buzz.ledger.set(t.externalTransactionId, t.details));
           if (charge === 'commit-then-throw') {
             commit();
             throw new Error('buzz unavailable');

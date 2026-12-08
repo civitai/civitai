@@ -379,6 +379,77 @@ describe.each(['existing-id', 'conflict'] as const)(
   }
 );
 
+// A pod running the code from before ChallengeEntryFee credits the pool itself when it charges a
+// pool leg, so the first record of that leg must not credit it again (PR #12004 r1).
+describe('chargeEntryFees — pool legs charged before this code', () => {
+  const leg = (extId: string, details: Record<string, unknown>) => ({
+    externalTransactionId: extId,
+    details,
+  });
+  const charge = () =>
+    chargeEntryFees({
+      challengeId: CHALLENGE_ID,
+      collectionId: ENTRY_COLLECTION_ID,
+      userId: USER_ID,
+      imageIds: [10],
+      entryFee: ENTRY_FEE,
+      fromAccountType: 'yellow',
+    });
+  const recorded = async () =>
+    (await pg.db.query(`SELECT "imageId" FROM "ChallengeEntryFee"`)).rows.length;
+
+  it('records a pool leg with no marker without crediting the pool', async () => {
+    mockGetTransactionByExternalId.mockImplementation(async (extId: string) =>
+      leg(extId, { challengeId: CHALLENGE_ID, imageId: 10 })
+    );
+
+    expect(await charge()).toEqual({ paidImageIds: [10], unpaidImageIds: [] });
+    expect(await recorded()).toBe(1);
+    expect(await prizePool()).toBe(0);
+    expect(mockCreateBuzzTransactionMany).not.toHaveBeenCalled();
+  });
+
+  it('credits a marked pool leg left by a charge that threw before recording it', async () => {
+    mockGetTransactionByExternalId.mockImplementation(async (extId: string) =>
+      leg(extId, { challengeId: CHALLENGE_ID, imageId: 10, recordsPaid: true })
+    );
+
+    await charge();
+    await charge();
+
+    expect(await prizePool()).toBe(getEntryPoolContribution(ENTRY_FEE));
+  });
+
+  it('marks the pool legs it charges', async () => {
+    mockCreateBuzzTransactionMany
+      .mockResolvedValueOnce(batchResult(1))
+      .mockResolvedValueOnce(batchResult(1));
+
+    await charge();
+
+    expect(mockCreateBuzzTransactionMany.mock.calls[1][0][0].details).toMatchObject({
+      recordsPaid: true,
+    });
+  });
+
+  it('does not credit a leg the batch reported as a conflict unless the ledger shows the marker', async () => {
+    // Another pod charged the pool leg between this call's ledger read and its batch.
+    let poolCharged = false;
+    mockGetTransactionByExternalId.mockImplementation(async (extId: string) =>
+      extId.startsWith('challenge-entry-house-') || poolCharged
+        ? leg(extId, { challengeId: CHALLENGE_ID, imageId: 10 })
+        : null
+    );
+    mockCreateBuzzTransactionMany.mockImplementationOnce(async () => {
+      poolCharged = true;
+      return batchResult(0, ['challenge-entry-fee-7-10']);
+    });
+
+    expect(await charge()).toEqual({ paidImageIds: [10], unpaidImageIds: [] });
+    expect(await prizePool()).toBe(0);
+  });
+});
+
 describe('chargeInitialPrize fromAccountType', () => {
   it('forwards fromAccountType to createBuzzTransaction', async () => {
     mockCreateBuzzTransaction.mockResolvedValueOnce({});

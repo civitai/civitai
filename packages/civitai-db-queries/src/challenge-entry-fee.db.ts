@@ -6,9 +6,10 @@ import type { DB } from '@civitai/db-schema/kysely';
 
 /**
  * Records the images whose fee legs are both on the ledger and grows the challenge's prizePool by
- * `poolContribution` for each one not recorded before, in one statement. An image is credited once
- * however many times its fee is re-validated, including a retry after a pool leg committed and the
- * call then threw. Returns how many images were newly recorded.
+ * `poolContribution` for each image of `creditImageIds` not recorded before, in one statement. An
+ * image is credited at most once however many times its fee is re-validated. Images outside
+ * `creditImageIds` are recorded without a credit (their pool leg was credited elsewhere). Returns
+ * how many images were newly recorded.
  */
 export async function recordPaidChallengeEntries(
   db: Kysely<DB>,
@@ -17,12 +18,14 @@ export async function recordPaidChallengeEntries(
     collectionId,
     userId,
     imageIds,
+    creditImageIds,
     poolContribution,
   }: {
     challengeId: number;
     collectionId: number;
     userId: number;
     imageIds: number[];
+    creditImageIds: number[];
     poolContribution: number;
   }
 ): Promise<number> {
@@ -32,11 +35,13 @@ export async function recordPaidChallengeEntries(
       INSERT INTO "ChallengeEntryFee" ("challengeId", "imageId", "collectionId", "userId")
       SELECT ${challengeId}, i, ${collectionId}, ${userId} FROM unnest(${imageIds}::int[]) AS i
       ON CONFLICT ("challengeId", "imageId") DO NOTHING
-      RETURNING 1
+      RETURNING "imageId"
+    ), credit AS (
+      SELECT count(*) AS n FROM paid WHERE "imageId" = ANY(${creditImageIds}::int[])
     ), credited AS (
       UPDATE "Challenge"
-      SET "prizePool" = "prizePool" + ${poolContribution}::int * (SELECT count(*) FROM paid)
-      WHERE "id" = ${challengeId} AND ${poolContribution}::int > 0 AND EXISTS (SELECT 1 FROM paid)
+      SET "prizePool" = "prizePool" + ${poolContribution}::int * (SELECT n FROM credit)
+      WHERE "id" = ${challengeId} AND ${poolContribution}::int > 0 AND (SELECT n FROM credit) > 0
       RETURNING 1
     )
     -- credited runs though nothing reads it: Postgres executes every data-modifying CTE.
