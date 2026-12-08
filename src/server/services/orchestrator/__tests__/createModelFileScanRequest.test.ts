@@ -1304,17 +1304,22 @@ describe('createImageIngestionRequest video frame sampling', () => {
 });
 
 describe('videoFrameSampling for a clip shorter than one second', () => {
-  it('samples it faster than 1fps, which would extract no frame', () => {
-    expect(videoFrameSampling(0.4).first.frameRate).toBeGreaterThan(1 / 0.4);
+  it("keeps main's 1fps pass first and adds a pass fast enough to catch a frame", () => {
+    const { first, spreadRates } = videoFrameSampling(0.4);
+    expect(first).toEqual(videoFrameSampling(30).first);
+    expect(Math.max(...spreadRates)).toBeGreaterThan(1 / 0.4);
   });
 
-  it('keeps a 1fps pass beside it, in case the probe under-read a longer stream', () => {
-    expect(videoFrameSampling(0.4).spreadRates).toEqual([1]);
+  it('adds the fast pass when a longer reported length also adds coverage', () => {
+    const { first, spreadRates } = videoFrameSampling(0.4, 300);
+    expect(first).toEqual(videoFrameSampling(50, 300).first);
+    expect(spreadRates).toEqual(expect.arrayContaining(videoFrameSampling(50, 300).spreadRates));
+    expect(Math.max(...spreadRates)).toBeGreaterThan(1 / 0.4);
   });
 
-  it('keeps 1fps from one second up', () => {
-    expect(videoFrameSampling(1).first.frameRate).toBe(1);
-    expect(videoFrameSampling(30).first.frameRate).toBe(1);
+  it('adds no fast pass from one second up', () => {
+    expect(videoFrameSampling(1).spreadRates).toEqual([]);
+    expect(videoFrameSampling(30).spreadRates).toEqual([]);
   });
 });
 

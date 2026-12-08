@@ -143,16 +143,16 @@ export function videoFrameSampling(
     Math.max(durationSeconds + REPORTED_LONGER_TOLERANCE_SECONDS, SPREAD_MIN_DURATION_SECONDS)
   );
   if (durationSeconds <= SPREAD_MIN_DURATION_SECONDS) {
-    if (coverage.length)
-      return { first: { ...VIDEO_FRAME_EXTRACTION, ...KEEP_EVERY_FRAME }, spreadRates: coverage };
-    // The fast pass covers only a few seconds, so a 1fps pass runs beside it: a probe that
-    // under-reads a longer stream keeps at least its old coverage.
-    if (durationSeconds < 1 / VIDEO_FRAME_EXTRACTION.frameRate)
-      return {
-        first: { ...VIDEO_FRAME_EXTRACTION, frameRate: SHORT_CLIP_FRAME_RATE },
-        spreadRates: [VIDEO_FRAME_EXTRACTION.frameRate],
-      };
-    return { first: VIDEO_FRAME_EXTRACTION, spreadRates: [] };
+    // Beside the usual passes, never in place of one, so a probe that under-reads a longer stream
+    // keeps all of their coverage.
+    const shortClip =
+      durationSeconds < 1 / VIDEO_FRAME_EXTRACTION.frameRate ? [SHORT_CLIP_FRAME_RATE] : [];
+    return coverage.length
+      ? {
+          first: { ...VIDEO_FRAME_EXTRACTION, ...KEEP_EVERY_FRAME },
+          spreadRates: [...coverage, ...shortClip],
+        }
+      : { first: VIDEO_FRAME_EXTRACTION, spreadRates: shortClip };
   }
   return {
     first: VIDEO_FRAME_EXTRACTION,

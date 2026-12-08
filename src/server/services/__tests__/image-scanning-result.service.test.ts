@@ -553,7 +553,17 @@ describe('parseImageScanningSteps', () => {
 });
 
 describe('parseImageScanningSteps on a very short video', () => {
-  const emptyExtraction = { $type: 'videoFrameExtraction', output: { frames: [] } };
+  // Shaped as submitted: each extraction is named, and its repeat iterates that step's frames.
+  const extraction = (name: string, output?: unknown) => ({
+    $type: 'videoFrameExtraction',
+    name,
+    ...(output === undefined ? {} : { output }),
+  });
+  const repeatOver = (name: string, ...outputs: unknown[]) => ({
+    $type: 'repeat',
+    input: { for: { $ref: name, path: 'output.frames', as: 'frame' } },
+    output: { steps: outputs.map(parserScanStep) },
+  });
   const reasonFor = (steps: unknown[]) => {
     try {
       parseImageScanningSteps(steps, 'wf');
@@ -562,18 +572,43 @@ describe('parseImageScanningSteps on a very short video', () => {
     }
     return '';
   };
+  const riskyFrame = scanOutput({ nsfwLevel: 'x' });
+  const fastPassFound = [
+    extraction('videoFrames', { frames: [] }),
+    repeatOver('videoFrames'),
+    extraction('videoFramesSpread', { frames: ['a', 'b', 'c', 'd'].map((url) => ({ url })) }),
+    repeatOver('videoFramesSpread', scanOutput(), riskyFrame, scanOutput(), scanOutput()),
+  ];
 
-  it('reads an extraction that found no frames as unscannable, so it is not retried', () => {
-    const reason = reasonFor([emptyExtraction, frames()]);
+  it('scans the frames one pass found when the other finished with none', () => {
+    expect(parseImageScanningSteps(fastPassFound, 'wf')).toMatchObject({ nsfwLevel: 'x' });
+  });
+
+  it('keeps retrying when an extraction has not finished', () => {
+    const steps = [extraction('videoFrames'), repeatOver('videoFrames'), ...fastPassFound.slice(2)];
+    const reason = reasonFor(steps);
+    expect(reason).toContain('Missing imageScanning output');
+    expect(
+      classifyImageScanFailure({ reason, failureType: 'unusable-result', failedSteps: [] })
+    ).not.toBe(ImageScanFailureClass.Permanent);
+  });
+
+  it('keeps retrying when a pass found frames but its scans did not come back', () => {
+    const steps = [...fastPassFound.slice(0, 3), repeatOver('videoFramesSpread')];
+    expect(reasonFor(steps)).toContain('Missing imageScanning output');
+  });
+
+  it('reads every extraction finishing with no frames as unscannable, so it is not retried', () => {
+    const reason = reasonFor([
+      extraction('videoFrames', { frames: [] }),
+      repeatOver('videoFrames'),
+      extraction('videoFramesSpread', { frames: [] }),
+      repeatOver('videoFramesSpread'),
+    ]);
     expect(reason).toContain('Unscannable video');
     expect(
       classifyImageScanFailure({ reason, failureType: 'unusable-result', failedSteps: [] })
     ).toBe(ImageScanFailureClass.Permanent);
-  });
-
-  it('keeps retrying when one extraction found frames and another did not', () => {
-    const found = { $type: 'videoFrameExtraction', output: { frames: [{ url: 'f' }] } };
-    expect(reasonFor([found, emptyExtraction, frames()])).toContain('Missing imageScanning output');
   });
 });
 
