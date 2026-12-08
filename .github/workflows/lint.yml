@@ -947,7 +947,7 @@ jobs:
     # Raised 20 -> 25m on 2026-11-10: shard medians had reached 13-16m at N=4 and the
     # heaviest hash shard hit 20m on slow runners. Left at 25m when N went to 6 (shards
     # 8-15m at N=6 on 2026-11-17): the headroom is for slow runners, which do not shard.
-    timeout-minutes: ${{ matrix.shard == 6 && 4 || 25 }} # TEMP positive control: revert before merge
+    timeout-minutes: 25
     # On civitai-dc the images come from the private ghcr mirror (mirror-ci-images.yml), because
     # Docker Hub rate-limits those runners' anonymous pulls, and the job logs in to ghcr with its own
     # read-only token. Each image and its credentials use the runs-on condition above, so a hosted
@@ -1009,9 +1009,6 @@ jobs:
       # on this server, so it needs the superuser URL.
       IMAGE_DELIVERY_LOOKUP_FN_PARITY_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
     steps:
-      - name: TEMP positive control - hang shard 6 so the job timeout cancels it
-        if: matrix.shard == 6
-        run: sleep 900
       - uses: actions/checkout@v7
         with:
           submodules: true
@@ -2318,7 +2315,7 @@ jobs:
     name: Unit verified (main batch)
     needs: unit
     runs-on: ubuntu-latest
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.only == 'unit' }} # TEMP positive control: actor guard dropped, revert before merge
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && inputs.only == 'unit' }}
     timeout-minutes: 45
     permissions:
       actions: read
