@@ -31,6 +31,8 @@ const scan = {
   minorDetected: true,
   aiRecognition: { label: 'AI', score: 0.9 },
   animeRecognition: { label: 'Real', score: 0.6 },
+  blockedReason: null,
+  ageFrames: [] as AgeVerdict[],
 };
 
 type Row = Record<string, unknown>;
