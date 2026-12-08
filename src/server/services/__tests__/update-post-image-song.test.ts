@@ -20,8 +20,6 @@ const mocks = vi.hoisted(() => ({
   invalidateHiddenImageMetadata: vi.fn(async () => undefined),
   /** Runs once, right after `updatePostImage` reads the row. */
   afterRead: undefined as undefined | (() => Promise<unknown>),
-  /** The song's post: a draft unless a test publishes it. */
-  publishedAt: null as Date | null,
 }));
 
 vi.mock('~/server/services/blocklist.service', async (importOriginal) => ({
@@ -84,8 +82,9 @@ beforeAll(async () => {
   await db.exec(`
     CREATE TABLE "Image" (
       id int PRIMARY KEY, type text NOT NULL, metadata jsonb,
-      "hideMeta" boolean NOT NULL DEFAULT false
+      "hideMeta" boolean NOT NULL DEFAULT false, "postId" int NOT NULL DEFAULT 1
     );
+    CREATE TABLE "Post" (id int PRIMARY KEY, "publishedAt" timestamp);
   `);
 });
 afterAll(() => db.close());
@@ -93,9 +92,8 @@ afterAll(() => db.close());
 beforeEach(async () => {
   vi.clearAllMocks();
   mocks.afterRead = undefined;
-  mocks.publishedAt = null;
   mocks.throwOnBlockedUserContent.mockResolvedValue(undefined);
-  await db.exec(`DELETE FROM "Image";`);
+  await db.exec(`DELETE FROM "Image"; DELETE FROM "Post"; INSERT INTO "Post" VALUES (1, NULL);`);
   await insert(SONG, 'audio', stored);
   await insert(IMAGE, 'image', { width: 1, height: 1, title: 'kept' });
   await insert(VIDEO, 'video', { width: 1, height: 1 });
@@ -119,7 +117,6 @@ beforeEach(async () => {
       blockedFor: null,
       nsfwLevel: 1,
       meta: null,
-      post: { publishedAt: mocks.publishedAt },
     };
   }) as never);
   // Applies the columns these tests read, as Prisma would.
@@ -201,10 +198,15 @@ describe("updatePostImage — a song's title and remix setting", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(scans()).toHaveLength(count);
     };
-    const publish = () => afterPostsPublish([{ postId: 1, userId: 5 }]);
+    const publish = async () => {
+      await db.exec(`UPDATE "Post" SET "publishedAt" = '2026-12-01' WHERE id = 1`);
+      await afterPostsPublish([{ postId: 1, userId: 5 }]);
+    };
 
     beforeEach(() => {
       dbMock.dbWrite.trackLyrics.findUnique.mockResolvedValue({ text: 'la la' } as never);
+      // The submit's pending row, written as Prisma answers it.
+      dbMock.dbWrite.entityModeration.upsert.mockResolvedValue({} as never);
     });
 
     it('does not scan a draft title saved while typing', async () => {
@@ -235,9 +237,28 @@ describe("updatePostImage — a song's title and remix setting", () => {
     });
 
     it('scans a title saved on a published song, once per change', async () => {
-      mocks.publishedAt = new Date('2026-12-01');
+      await db.exec(`UPDATE "Post" SET "publishedAt" = '2026-12-01' WHERE id = 1`);
       await update({ title: 'Night Drive' });
       await update({ title: 'Night Drive' });
+      await settled(1);
+    });
+
+    // A save that read the post as a draft, whose title lands after a publish scanned the old one.
+    it('scans a title whose save read the post before a publish that landed first', async () => {
+      mocks.afterRead = publish;
+      await update({ title: 'Night Drive' });
+      await settled(2);
+      expect(await storedMetadata()).toMatchObject({ scannedTitle: 'Night Drive' });
+    });
+
+    // Nothing records a submit that threw, so the title is left for the next save or publish.
+    it('leaves a title whose scan submit threw unclaimed, so the publish scans it', async () => {
+      dbMock.dbWrite.trackLyrics.findUnique.mockRejectedValueOnce(new Error('connection reset'));
+      await update({ title: 'Night Drive', scanTitle: true });
+      await vi.waitFor(async () =>
+        expect(await storedMetadata()).not.toHaveProperty('scannedTitle')
+      );
+      await publish();
       await settled(1);
     });
   });

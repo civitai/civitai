@@ -200,7 +200,10 @@ import {
   submitTrackLyricsLanguageScan,
   submitTrackLyricsScan,
 } from '~/server/services/audio-scan/track-lyrics';
-import { claimSongTitleScans } from '~/server/services/audio-scan/song-rating';
+import {
+  claimSongTitleScans,
+  releaseSongTitleScan,
+} from '~/server/services/audio-scan/song-rating';
 import { alignTrackLyrics } from '~/server/services/audio-scan/lyrics-alignment';
 import { queueSongSearchUpdate } from '~/server/search-index/songs-search-queue';
 import {
@@ -2352,10 +2355,20 @@ async function refreshModelShowcases(versionIds: number[], modelIds: number[]) {
     );
 }
 
-/** Scans each song whose title changed since its last scan; not awaited, as at post time. */
-async function scanChangedSongTitles(imageIds: number[]) {
-  for (const imageId of await claimSongTitleScans(imageIds))
-    submitTrackLyricsScan({ imageId }).catch(handleLogError);
+/**
+ * Scans each song whose title changed since its last scan; not awaited, as at post time. A submit
+ * that throws wrote no pending scan for the retry job, so its claim is given back for the next save
+ * or publish.
+ */
+async function scanChangedSongTitles(
+  imageIds: number[],
+  options?: Parameters<typeof claimSongTitleScans>[1]
+) {
+  for (const { id, title } of await claimSongTitleScans(imageIds, options))
+    submitTrackLyricsScan({ imageId: id }).catch(async (error: Error) => {
+      handleLogError(error);
+      await releaseSongTitleScan(id, title).catch(handleLogError);
+    });
 }
 
 function writeSongTitle(imageId: number, title: string) {
@@ -2398,7 +2411,6 @@ export const updatePostImage = async (
       blockedFor: true,
       nsfwLevel: true,
       meta: true,
-      post: { select: { publishedAt: true } },
     },
   });
 
@@ -2467,8 +2479,9 @@ export const updatePostImage = async (
   // editor commits it (`scanTitle`), else at publish; a published song's on any save. A cleared one
   // leaves no text to scan on a song without lyrics.
   if (title === '') await dropTitleVerdictWithoutLyrics(image.id);
-  if (title !== undefined && (scanTitle || currentImage.post?.publishedAt))
-    await scanChangedSongTitles([image.id]);
+  // Whether the post is public is read in the claim, after the title write: a publish that landed
+  // since this save's read claimed the old title.
+  if (title !== undefined) await scanChangedSongTitles([image.id], { onlyPublished: !scanTitle });
   if (result.type === MediaType.audio && (title !== undefined || allowRemix !== undefined))
     await queueSongSearchUpdate([image.id]);
   // Blocked for missing metadata: another scan, decided on the row as it stands now.

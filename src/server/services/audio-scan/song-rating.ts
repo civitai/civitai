@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import {
   songScanLevel,
   TRACK_LYRICS_ENTITY_TYPE,
@@ -44,21 +45,38 @@ export async function songLevel(song: { id: number; userId: number }) {
 
 /**
  * Marks each song whose title differs from the last one sent for a scan (`scannedTitle`) as scanned
- * with its current title, and returns them: the caller scans exactly those. Claimed in the write, so
- * two saves of one title scan it once.
+ * with its current title, and returns them with that title: the caller scans exactly those. Claimed
+ * in the write, so two saves of one title scan it once. In active mode the text scan's own
+ * `contentHash` dedupe skips an unchanged resend too, but only this marker gates XGuard and shadow
+ * mode, and only it records that a stored title was scanned by the time the post is published.
+ * `onlyPublished` claims only a song whose post is public (or scheduled) as the write runs.
  */
-export async function claimSongTitleScans(imageIds: number[]) {
+export async function claimSongTitleScans(
+  imageIds: number[],
+  { onlyPublished = false }: { onlyPublished?: boolean } = {}
+) {
   if (!imageIds.length) return [];
-  const rows = await dbWrite.$queryRaw<{ id: number }[]>`
+  const published = onlyPublished
+    ? Prisma.sql`AND EXISTS (SELECT 1 FROM "Post" p WHERE p.id = "Image"."postId" AND p."publishedAt" IS NOT NULL)`
+    : Prisma.empty;
+  return dbWrite.$queryRaw<{ id: number; title: string | null }[]>`
     UPDATE "Image"
     SET "metadata" = CASE WHEN COALESCE("metadata", '{}'::jsonb) ? 'title'
       THEN COALESCE("metadata", '{}'::jsonb) || jsonb_build_object('scannedTitle', "metadata"->'title')
       ELSE COALESCE("metadata", '{}'::jsonb) - 'scannedTitle' END
     WHERE id = ANY(${imageIds}::int[]) AND type = 'audio'
       AND ("metadata"->>'title') IS DISTINCT FROM ("metadata"->>'scannedTitle')
-    RETURNING id
+      ${published}
+    RETURNING id, "metadata"->>'title' AS title
   `;
-  return rows.map((row) => row.id);
+}
+
+/** Gives back a claim whose scan was never sent, unless a later claim replaced it. */
+export async function releaseSongTitleScan(imageId: number, title: string | null) {
+  await dbWrite.$executeRaw`
+    UPDATE "Image" SET "metadata" = "metadata" - 'scannedTitle'
+    WHERE id = ${imageId} AND ("metadata"->>'scannedTitle') IS NOT DISTINCT FROM ${title}
+  `;
 }
 
 /** Reads before giving up on a level another writer keeps moving: a race, not a loop. */
