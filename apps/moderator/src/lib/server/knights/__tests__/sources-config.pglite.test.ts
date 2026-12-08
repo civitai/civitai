@@ -467,6 +467,10 @@ describe('saveGameSettings', () => {
       { skillCheckRetireFailureRate: 0 },
     ],
     ['a miss retire rate above 1', { skillCheckRetireMissRate: 1.2 }],
+    [
+      'a retire rate under 5%, which would retire checks on a handful of misses',
+      { skillCheckRetireMissRate: 0.01 },
+    ],
     ['a string number', { hiddenCheckRate: '0.4' }],
     ['a setting that is no longer on the page', { yesNoStretch: 4 }],
     ['a string toggle', { apprenticeSmites: 'off' }],

@@ -88,8 +88,9 @@ ordinary vote in every way a player can see.
   Axiom as `knights-skill-check-retired` with the check id, the rule and its counts. The answer that retires a check costs
   nothing, and once the grading commits, the active smites the check cost (matched through the vote that cost each, settled
   when the smite was written) are cleansed with reason `Skill check retired` (`pardonSmitesOf`,
-  `knights_smites_pardoned_total`, and a `knights-smites-pardoned` log per check). A repeat pardon lifts nothing, and a smite
-  another check cost at the same moment stays. A career the smite limit already reset stays reset.
+  `knights_smites_pardoned_total`, and a `knights-smites-pardoned` log per check). A smite is matched to its check by player
+  and moment only, so a moment holding more than one smite is left alone and logged as `knights-smite-pardon-ambiguous`; a
+  repeat pardon lifts nothing. Each rate accepts 5% to 100%. A career the smite limit already reset stays reset.
   A check whose answers were already graded at another level is never moved into the mod-confirmed pool.
   A check still pending when its reference is retired (by this rule or by hand) is graded `inconclusive`: no pay, no penalty.
 - A wrong answer can cost the player a warning or a smite, decided when the check is graded: the first failure (a `warning`,

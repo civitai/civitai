@@ -39,7 +39,7 @@ is recorded. The second closes the review:
 
 - the same level: `confirmed`. When it is the players' consensus, the image enters the skill-check pool at that level when the
   pool can take it (see below). When it overrules the players, the image is borderline: no check (`confirmed-no-check`), and a
-  check it already was at another level retires (logged as `knights-skill-check-retired`, rule `overruled`);
+  check or probation candidate it already was at another level retires (logged as `knights-skill-check-retired`, rule `overruled`);
 - another level: `split`, no check, the image keeps the players' level, both votes are kept.
 
 When the two moderators agree on a level other than the image's, that level is written to the image as a moderator ruling

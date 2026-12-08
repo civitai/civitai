@@ -514,6 +514,19 @@ describe('overriding the image level', () => {
     );
   });
 
+  it('retires a probation check at the overruled level, so it never becomes an active check', async () => {
+    const id = await reviewed(1);
+    await pg.query(
+      `INSERT INTO "KnightsReferenceImage" ("imageId","pool","answer","source","status","questionKey") VALUES (1,'hiddenCheck','4','agreement','probation',$1)`,
+      [Q]
+    );
+    await voteWith(id, MOD_A, '8');
+    expect(await voteWith(id, MOD_B, '8')).toEqual({ status: 'confirmed-no-check' });
+    expect(
+      (await pg.query(`SELECT answer, status FROM "KnightsReferenceImage" WHERE "imageId"=1`)).rows
+    ).toEqual([{ answer: '4', status: 'retired' }]);
+  });
+
   it('records no vote and leaves the review open and unclaimed when the main app refuses, so the mod can retry', async () => {
     const id = await reviewed(1);
     await voteWith(id, MOD_A, '8');

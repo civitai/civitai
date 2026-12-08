@@ -854,7 +854,8 @@ async function voteOrClaim(
       .updateTable('KnightsReferenceImage')
       .set({ status: REFERENCE_STATUS.retired, updatedAt: utc(now) })
       .where('imageId', '=', review.imageId)
-      .where('status', '=', REFERENCE_STATUS.active)
+      // Probation too: players agreed at the level moderators overruled, so it would otherwise be promoted to a check.
+      .where('status', '!=', REFERENCE_STATUS.retired)
       .where('source', '!=', REFERENCE_SOURCE.core)
       .where('answer', '!=', input.answer)
       .returning('id')

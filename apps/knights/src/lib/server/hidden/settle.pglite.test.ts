@@ -595,7 +595,39 @@ describe('retiring unreliable mod-confirmed checks', () => {
     );
   });
 
-  it('pardons a smite once, and leaves the smite another check cost at the same moment', async () => {
+  it('pardons a smite once: a repeat call for the same check lifts nothing', async () => {
+    await seedPlayer(pg, 1);
+    await seedPlayer(pg, 2);
+    const ref = await inquisitorRef(10);
+    const costAt = new Date('2026-12-14 06:00:00Z');
+    await pg.query(
+      `INSERT INTO "KnightsVote" ("itemId","playerId","createdAt","questionKey","imageId","stage","answer","weight","verdict","consequence","settledAt")
+       VALUES ($1, 2, $2, $3, 0, 'Knight', '1', 1, 'failed', 'smite', $2)`,
+      [-ref, costAt, Q]
+    );
+    await pg.query(
+      `INSERT INTO "NewOrderSmite" ("targetPlayerId","givenById","reason","size","remaining","createdAt")
+       VALUES (2, $1, $2, 25, 25, $3)`,
+      [SMITES.systemGiverId, SMITE_REASON, costAt]
+    );
+    await priorVotes(ref, [...Array(2).fill('failed'), ...Array(16).fill('correct')]);
+    vi.mocked(logToAxiom).mockClear();
+    await answer(1, ref, '16');
+    await settle(minutes(31));
+    expect(await statusOf(ref)).toBe('retired');
+    expect(logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'knights-smites-pardoned',
+        payload: { checkId: ref, smitesCancelled: 1 },
+      })
+    );
+    expect(await pardonSmitesOf(db, [ref], minutes(40))).toBe(0);
+    expect(
+      (await pg.query(`SELECT "cleansedReason" FROM "NewOrderSmite" WHERE "targetPlayerId"=2`)).rows
+    ).toEqual([{ cleansedReason: PARDON_REASON }]);
+  });
+
+  it('lifts nothing at a moment that holds two smites, since it cannot tell which one the check cost', async () => {
     await seedPlayer(pg, 1);
     await seedPlayer(pg, 2);
     const ref = await inquisitorRef(10);
@@ -619,15 +651,11 @@ describe('retiring unreliable mod-confirmed checks', () => {
     await answer(1, ref, '16');
     await settle(minutes(31));
     expect(await statusOf(ref)).toBe('retired');
-    expect(await pardonSmitesOf(db, [ref], minutes(40))).toBe(0);
-    const left = await pg.query<{ cleansedReason: string | null }>(
-      `SELECT "cleansedReason" FROM "NewOrderSmite" WHERE "targetPlayerId"=2 ORDER BY "cleansedReason" NULLS LAST`
-    );
-    expect(left.rows).toEqual([{ cleansedReason: PARDON_REASON }, { cleansedReason: null }]);
+    expect(await smites(2)).toHaveLength(2);
     expect(logToAxiom).toHaveBeenCalledWith(
       expect.objectContaining({
-        name: 'knights-smites-pardoned',
-        payload: { checkId: ref, smitesCancelled: 1 },
+        name: 'knights-smite-pardon-ambiguous',
+        payload: { checkId: ref, playerId: 2, at: costAt.toISOString() },
       })
     );
   });

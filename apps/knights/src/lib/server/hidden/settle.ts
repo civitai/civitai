@@ -297,7 +297,7 @@ export const PARDON_REASON = 'Skill check retired';
  * smite is matched to its check through the vote that cost it, which was settled at the moment the smite was written. Runs
  * in its own transaction after the grading one commits, since it locks other players than the ones graded, in id order.
  * Never throws: the grading has committed, so a failure is logged and the smites stay, to lapse as any smite does. Safe to
- * call again for the same checks: a smite already pardoned is not lifted twice, nor replaced by another check's.
+ * call again: a lifted smite is not lifted twice, and a moment holding more than one smite is left alone and logged.
  */
 export async function pardonSmitesOf(
   db: Kysely<DB>,
@@ -306,7 +306,9 @@ export async function pardonSmitesOf(
 ): Promise<number> {
   if (checkIds.length === 0) return 0;
   try {
-    const cancelled = await pardonInTransaction(db, checkIds, now);
+    const { cancelled, ambiguous } = await withRetry(() => pardonInTransaction(db, checkIds, now));
+    for (const payload of ambiguous)
+      void logToAxiom({ type: 'warn', name: 'knights-smite-pardon-ambiguous', payload });
     let pardoned = 0;
     for (const [checkId, smitesCancelled] of cancelled) {
       pardoned += smitesCancelled;
@@ -329,12 +331,25 @@ export async function pardonSmitesOf(
   }
 }
 
-/** Smites lifted, per check. */
-function pardonInTransaction(
-  db: Kysely<DB>,
-  checkIds: number[],
-  now: Date
-): Promise<Map<number, number>> {
+/** One more try after a deadlock or serialization failure: the main app updates smites without taking player locks. */
+async function withRetry<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    if (code !== '40P01' && code !== '40001') throw error;
+    return run();
+  }
+}
+
+type PardonResult = {
+  /** Smites lifted, per check. */
+  cancelled: Map<number, number>;
+  /** Moments left alone because they hold more than one smite. */
+  ambiguous: { checkId: number; playerId: number; at: string }[];
+};
+
+function pardonInTransaction(db: Kysely<DB>, checkIds: number[], now: Date): Promise<PardonResult> {
   return db.transaction().execute(async (trx) => {
     const costly = await trx
       .selectFrom('KnightsVote as v')
@@ -353,6 +368,7 @@ function pardonInTransaction(
       .orderBy('v.playerId', 'asc')
       .execute();
     const cancelled = new Map(checkIds.map((id) => [id, 0]));
+    const ambiguous: { checkId: number; playerId: number; at: string }[] = [];
     if (costly.length > 0) {
       await trx
         .selectFrom('NewOrderPlayer')
@@ -361,63 +377,47 @@ function pardonInTransaction(
         .orderBy('userId', 'asc')
         .forUpdate()
         .execute();
-      // A smite is matched to its vote by player and moment, and two checks graded together write two smites at the same
-      // moment. So each moment lifts no more smites than its votes on retired mod-confirmed checks, less those already
-      // pardoned: a repeat call lifts nothing, and a smite from a check still serving stays.
-      const moments = new Map<string, { playerId: number; at: Date; checks: number[] }>();
+      // A smite is matched to its vote by player and moment only. A moment holding one smite vote and one game smite is
+      // exact; anything more (two checks graded together) cannot tell whose smite is whose, so it lifts nothing and is logged.
+      const moments = new Map<string, { playerId: number; at: Date; checkId: number }>();
       for (const v of costly) {
         const at = v.settledAt as Date;
-        const key = `${v.playerId}:${at.getTime()}`;
-        const moment = moments.get(key) ?? { playerId: v.playerId, at, checks: [] };
-        moment.checks.push(-v.itemId);
-        moments.set(key, moment);
+        moments.set(`${v.playerId}:${at.getTime()}`, {
+          playerId: v.playerId,
+          at,
+          checkId: -v.itemId,
+        });
       }
-      for (const { playerId, at, checks } of moments.values()) {
-        const { entitled } = await trx
-          .selectFrom('KnightsVote as v')
-          .innerJoin('KnightsReferenceImage as r', (join) =>
-            join.on(sql<SqlBool>`-"r"."id" = v."itemId"`)
-          )
-          .select((eb) => eb.fn.countAll<string>().as('entitled'))
-          .where('v.playerId', '=', playerId)
-          .where('v.settledAt', '=', utc(at))
-          .where('v.consequence', '=', 'smite')
-          .where('r.source', '=', REFERENCE_SOURCE.inquisitor)
-          .where('r.status', '=', REFERENCE_STATUS.retired)
+      for (const { playerId, at, checkId } of moments.values()) {
+        const { votes } = await trx
+          .selectFrom('KnightsVote')
+          .select((eb) => eb.fn.countAll<string>().as('votes'))
+          .where('playerId', '=', playerId)
+          .where('settledAt', '=', utc(at))
+          .where('consequence', '=', 'smite')
           .executeTakeFirstOrThrow();
-        const { done } = await trx
+        const smitesAt = await trx
           .selectFrom('NewOrderSmite')
-          .select((eb) => eb.fn.countAll<string>().as('done'))
+          .select(['id', 'cleansedAt'])
           .where('targetPlayerId', '=', playerId)
           .where('reason', '=', SMITE_REASON)
           .where('createdAt', '=', utc(at))
-          .where('cleansedReason', '=', PARDON_REASON)
-          .executeTakeFirstOrThrow();
-        const owed = Math.min(checks.length, Number(entitled) - Number(done));
-        if (owed <= 0) continue;
-        const lifted = await trx
+          .execute();
+        if (Number(votes) !== 1 || smitesAt.length !== 1) {
+          ambiguous.push({ checkId, playerId, at: at.toISOString() });
+          continue;
+        }
+        // Already lifted, by an earlier pardon or by anything else: nothing is owed.
+        if (smitesAt[0].cleansedAt) continue;
+        await trx
           .updateTable('NewOrderSmite')
           .set({ cleansedAt: utc(now), cleansedReason: PARDON_REASON })
-          .where(
-            'id',
-            'in',
-            trx
-              .selectFrom('NewOrderSmite')
-              .select('id')
-              .where('targetPlayerId', '=', playerId)
-              .where('reason', '=', SMITE_REASON)
-              .where('createdAt', '=', utc(at))
-              .where('cleansedAt', 'is', null)
-              .orderBy('id', 'asc')
-              .limit(owed)
-          )
-          .executeTakeFirst();
-        const n = Number(lifted.numUpdatedRows);
-        for (const check of checks.slice(0, n))
-          cancelled.set(check, (cancelled.get(check) ?? 0) + 1);
+          .where('id', '=', smitesAt[0].id)
+          .execute();
+        cancelled.set(checkId, (cancelled.get(checkId) ?? 0) + 1);
       }
     }
-    return cancelled;
+    return { cancelled, ambiguous };
   });
 }
 
