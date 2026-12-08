@@ -1877,6 +1877,7 @@ async function chargeSavedContestEntries({
             collectionId,
             userId,
             imageIds: [imageId],
+            payload: { collectionItemId: insertedItemIds.get(collectionId) ?? null },
           });
       });
   }
