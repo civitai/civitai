@@ -168,8 +168,10 @@ Note: making a new ecosystem **generatable** (`GenerationBaseModel`) and **featu
   url: '<canonical license URL>',
   notice?: string,              // Only if the license requires a copyright notice
   poweredBy?: string,           // Only if attribution is required
+  usageTerms?: LicenseTextPart[], // Only if using the model binds the user to extra terms; shown on the model page and in the generator footer. Relative hrefs; see `fiboUsageTerms`
 }
 ```
+A `usageTerms` link to a ToS section needs a row in `sections` in `src/components/Markdown/rehype-tos-section-ids.ts` (never an anchor in the ToS file: that changes its hash and re-prompts every user), plus a case like the FIBO one in its test.
 
 ## Notes
 

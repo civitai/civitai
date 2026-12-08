@@ -174,12 +174,14 @@ name: Lint
 # ── THE PER-PR TIER ─────────────────────────────────────────────────────────
 #
 # A ready (non-draft) PR runs: ESLint + Prettier with its blocking smoke steps (`eslint`),
-# `Typecheck test files`, `Package unit tests` and `Related unit tests + smoke (PR)`
-# (`related-tests`); the whole-repo typecheck is the `tekton / typecheck` status, and the app
+# `Typecheck test files`, `Package unit tests`, `Related unit tests + smoke (PR)`
+# (`related-tests`) and `Colocated browser tests (PR)` (`colocated-browser`: the browser tests
+# beside the changed files, capped); the whole-repo typecheck is the `tekton / typecheck` status, and the app
 # typecheck is apps.yml's. The unit, component and geometry suites (and apps.yml's app suites) do
-# NOT run on a PR: they are verified in batches on `main` (above), and for a PR only through the
+# NOT run whole on a PR (only the related and colocated slices above): they are verified in batches
+# on `main` (above), and for a PR only through the
 # `full-ci` label, which dispatches the batch's suites on the branch (below). A unit, component or app regression
-# the related selection misses is found by the next batch run, on `main`, and lands as a red
+# the related or colocated selection misses is found by the next batch run, on `main`, and lands as a red
 # status on the commit that caused it.
 #
 # ── DRAFT PRs RUN ESLINT ONLY ────────────────────────────────────────────────
@@ -187,7 +189,7 @@ name: Lint
 # Every job but `eslint` carries `github.event_name != 'pull_request' ||
 # !github.event.pull_request.draft || <the PR has the full-ci label>` in its `if`
 # (`unit`, `component` and `component-ledger` never run on a pull_request event at all, and
-# `related-tests` skips drafts outright), so on a draft they skip and start
+# `related-tests` and `colocated-browser` skip drafts outright), so on a draft they skip and start
 # when the PR is marked ready, or on a PR opened carrying the `full-ci` label (below; adding the
 # label later starts the separate full-ci dispatch instead). Measured over 24h (2026-10): 92 of 308 PR
 # Lint runs (30%), about 31% of PR job-minutes, ran while the PR was a draft,
@@ -1465,6 +1467,98 @@ jobs:
           path: *related-nm-paths
           key: *related-nm-key
 
+  # ── THE PER-PR BROWSER TIER: COLOCATED COMPONENT TESTS ONLY ──
+  #
+  # The `component` job never runs on a pull request, so a PR without `full-ci` that edits `X.tsx`
+  # merged without running the `X.browser.test.tsx` beside it, and the main batch found the break
+  # on `main` (#11704). A person's own merge passes no merge-desk rule; only a CI check sees it.
+  # scripts/ci/colocated-browser-tests.mjs picks the browser tests colocated with the changed files
+  # (no import graph), capped at COLOCATED_BROWSER_CAP: over it, nothing runs and the summary says
+  # "Deferred to batch". With nothing selected, no install and no Chromium: the job costs a checkout.
+  #
+  # Ready PRs only, as `related-tests`. A fast signal, not the verdict: the batch still runs every
+  # browser test after merge.
+  colocated-browser:
+    name: Colocated browser tests (PR)
+    # Pinned as the `component` job: Playwright 1.57 cannot install chromium deps on ubuntu-latest.
+    runs-on: ubuntu-24.04
+    if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
+    timeout-minutes: 20
+    env:
+      COLOCATED_BROWSER_CAP: 25
+    steps:
+      # Depth 2: the plan diffs the PR's merge commit against its first parent (the base).
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          submodules: true
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - name: Plan
+        id: plan
+        run: node scripts/ci/colocated-browser-tests.mjs HEAD^1 "$RUNNER_TEMP/colocated-browser.txt"
+
+      - uses: pnpm/action-setup@v6
+        if: steps.plan.outputs.count != '0'
+
+      - uses: ./.github/actions/pnpm-store-restore
+        if: steps.plan.outputs.count != '0'
+
+      - name: Install
+        if: steps.plan.outputs.count != '0'
+        run: pnpm install --frozen-lockfile
+
+      # Restore only: the main batch's `component` job saves this entry (see that job).
+      - name: Resolve Playwright version
+        id: playwright
+        if: steps.plan.outputs.count != '0'
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('playwright/package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Playwright browsers
+        id: playwright-cache
+        if: steps.plan.outputs.count != '0'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+
+      - name: Install Chromium for Playwright
+        if: steps.plan.outputs.count != '0'
+        env:
+          CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          if [ "$CACHE_HIT" = true ]; then
+            pnpm exec playwright install-deps chromium
+            pnpm exec playwright install chromium
+          else
+            pnpm exec playwright install --with-deps chromium
+          fi
+
+      # vitest drops a file filter that matches nothing and runs the rest, so two gates follow: the zero check
+      # (`--narrowed`: a file list makes the floor meaningless) and every listed file in the
+      # report. Neither turns vitest's red into green.
+      # 🔴 NO `--` SEPARATOR: vitest discards everything after a bare `--` and runs the whole suite.
+      - name: Colocated browser tests
+        if: steps.plan.outputs.count != '0'
+        run: |
+          rc=0
+          LIST="$RUNNER_TEMP/colocated-browser.txt"
+          mapfile -t files < "$LIST"
+          pnpm exec vitest run --project component "${files[@]}" \
+            --reporter=default --reporter=json --reporter=github-actions \
+            --outputFile.json="$RUNNER_TEMP/colocated-report.json" || rc=$?
+          node scripts/ci/assert-component-suite-ran.mjs "$RUNNER_TEMP/colocated-report.json" --narrowed || exit 1
+          node scripts/ci/related-tests.mjs assert "$LIST" "$RUNNER_TEMP/colocated-report.json" || exit 1
+          exit $rc
+
   packages:
     name: Package unit tests
     runs-on: ${{ github.repository == 'civitai/civitai' && (vars.CIVITAI_DC_OFF != 'true' || (github.event_name == 'workflow_dispatch' && inputs.runner == 'dc')) && !endsWith(github.actor, '[bot]') && !endsWith(github.event.pull_request.user.login || '', '[bot]') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER'))) && 'civitai-dc' || 'ubuntu-latest' }}
@@ -1621,8 +1715,8 @@ jobs:
     # on a dispatch, including the bot's `only: unit` batch dispatch (the first clause's last
     # alternative), after which `component-verify` posts the verdict as a `Component tests (main
     # batch)` commit status, on the first bad commit when red (scripts/ci/unit-batched.mjs). A
-    # person's `only: unit` dispatch runs the unit shards alone, as before. The per-PR tier has no
-    # browser suite; a PR gets the `related-tests` job instead (header, "THE PER-PR TIER").
+    # person's `only: unit` dispatch runs the unit shards alone, as before. A PR gets only the
+    # `colocated-browser` job's capped slice of this suite (header, "THE PER-PR TIER").
     #
     # No PR run runs this job, so a full-ci dispatch has no PR verdict to reuse: it does not
     # read the `passed` job. (`!cancelled()` stays: a cancelled run should not start shards.)

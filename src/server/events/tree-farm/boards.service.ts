@@ -3,7 +3,6 @@ import { chunk } from 'lodash-es';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { eventInGoodStandingSql } from '~/server/events/player-eligibility';
 import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
-import { leaderboardExcludedSql } from '~/server/jobs/leaderboard-board-query';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { cosmeticCache } from '~/server/redis/caches';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
@@ -23,6 +22,11 @@ import { keptOffPlacementIds } from '~/server/services/sticker-placement.service
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { inlineSqlValues } from '~/server/utils/sql-inline';
 import { isTreeFarmLaunched, sendLineChanged } from './live';
+import {
+  computeNextMilestoneTarget,
+  hoursSinceTreeFarmStart,
+  paceWindowStart,
+} from './milestone-pace';
 import { stickerOrnamentSql } from './ornament-row';
 import { SHOWCASE_SETTING } from '~/server/events/showcase-hat';
 import { getWithheldCosmeticIds } from '~/server/services/creator-shop-withheld';
@@ -63,7 +67,7 @@ export const TREE_FARM_RUNG_IDS = TREE_FARM_MILESTONES.map((rung) => rung.id) as
   ...TreeFarmRungId[]
 ];
 
-/** `{ [rungId]: trees }`. Written only by setTreeFarmMilestoneTarget. */
+/** `{ [rungId]: trees }`. Written only through applyMilestoneTarget: by a moderator, or paced by the job. */
 export const MILESTONE_TARGETS_KEY = `${EVENT}:milestone-targets`;
 // Only the first rung has a target before anyone sets one; a later default would reveal a number nobody picked.
 const FIRST_TARGET_DEFAULT = 50;
@@ -190,7 +194,7 @@ export const boardRowsSql = (keptOff: number[], preview: boolean) => Prisma.sql`
     AND p.id <> ALL(${keptOff}::int[])
   JOIN "User" u ON u.id = p."placerId"
   WHERE t.event = ${EVENT} AND t."imageId" IS NOT NULL AND t.status <> 'failed'
-    AND ${treeFarmPlayerSql()} AND NOT ${Prisma.raw(leaderboardExcludedSql())}
+    AND ${treeFarmPlayerSql()}
   GROUP BY p."placerId"
 `;
 
@@ -234,7 +238,7 @@ export const ownedRowsSql = (shown: number[]) => Prisma.sql`
   FROM "UserCosmetic" uc
   JOIN "User" u ON u.id = uc."userId"
   WHERE uc."cosmeticId" = ANY(${shown}::int[]) AND ${rosterOptedIn()}
-    AND ${treeFarmPlayerSql()} AND NOT ${Prisma.raw(leaderboardExcludedSql())}
+    AND ${treeFarmPlayerSql()}
   GROUP BY uc."userId"
 `;
 
@@ -405,7 +409,11 @@ async function readRungCosmetics(db: typeof dbRead | typeof dbWrite) {
     rawTargets,
     rungs.map((r) => hasOpened(r.cosmetic))
   );
-  return rungs.map((r, index) => ({ ...r, at: targets[index] }));
+  return rungs.map((r, index) => ({
+    ...r,
+    at: targets[index],
+    stored: rawTargets[index] !== undefined,
+  }));
 }
 
 const RUNG_CACHE_KEY = `${EVENT}:rungs:view` as const;
@@ -461,7 +469,8 @@ const claimEnd = (cosmetic: RungCosmetic) =>
 /** Opens rungs strictly in order: one opens only after the rung before it has. */
 export async function openReachedRungs(treesShipped: number, now: Date) {
   const opened: number[] = [];
-  for (const { rung, at, cosmetic, matches } of await readRungCosmetics(dbWrite)) {
+  const rungs = await readRungCosmetics(dbWrite);
+  for (const { rung, at, cosmetic, matches } of rungs) {
     if (!cosmetic) {
       if (now >= START)
         logToAxiom({
@@ -490,29 +499,86 @@ export async function openReachedRungs(treesShipped: number, now: Date) {
     });
   }
   if (opened.length) await cosmeticCache.refresh(opened);
+  await paceNextTarget(rungs, opened, now);
   return opened;
 }
 
 /**
- * Sets the next rung's target. Only the next unopened rung: setting a later one early would let a
- * read or a reply reveal it. A target at or below the current count opens the rung on the job's next
- * run (every 2 minutes once the event is public), so it needs `allowImmediateOpen`.
+ * Sets the next rung's target from the shipping pace once a rung has opened (this run or by hand),
+ * unless one is stored; a moderator's is never replaced. Rungs opened together pace only the one
+ * after the last.
  */
-export async function setTreeFarmMilestoneTarget(
-  {
-    rung: rungId,
-    at,
-    allowImmediateOpen = false,
-    moderatorId,
-  }: {
-    rung: TreeFarmRungId;
-    at: number;
-    allowImmediateOpen?: boolean;
-    moderatorId: number;
-  },
-  send: typeof sendLineChanged = sendLineChanged
-) {
+async function paceNextTarget(snapshot: Rung[], openedIds: number[], now: Date) {
+  if (now >= TREE_FARM_2026_ENDS_AT) return;
+  const isOpen = (r: Rung) =>
+    (!!r.cosmetic && openedIds.includes(r.cosmetic.id)) || hasOpened(r.cosmetic, now);
+  // Decided on the snapshot first, so a run with nothing to pace makes no query.
+  const candidate = snapshot.findIndex((r) => !isOpen(r));
+  const c = snapshot[candidate];
+  if (candidate <= 0 || c.stored || !c.cosmetic || c.cosmetic.availableStart) return;
+
   const rungs = await readRungCosmetics(dbWrite);
+  const index = nextRungIndex(rungs);
+  const next = rungs[index];
+  if (index <= 0 || next.stored || !next.cosmetic || next.cosmetic.availableStart) return;
+
+  // Primary count; the board's copy can lag.
+  const [count] = await dbWrite.$queryRaw<{ shipped: number; recent: number }[]>(
+    treesShippedPaceSql(paceWindowStart(now))
+  );
+  const [prevTarget = 0, prevPrevTarget = 0] = rungs
+    .slice(0, index)
+    .flatMap((r) => (r.at === null ? [] : [r.at]))
+    .reverse();
+  const inputs = {
+    shipped: count?.shipped ?? 0,
+    shippedLast48h: count?.recent ?? 0,
+    hoursSinceStart: hoursSinceTreeFarmStart(now),
+    now,
+    rungsRemaining: rungs.length - index,
+    prevTarget,
+    prevPrevTarget,
+  };
+  const result = computeNextMilestoneTarget(inputs);
+  if (!result) return;
+  try {
+    const written = await applyMilestoneTarget(rungs, next.rung.id, result.at, {
+      onlyIfUnset: true,
+    });
+    if (!written) return;
+    logToAxiom({
+      type: 'info',
+      name: 'tree-farm-target-auto-set',
+      payload: { rung: next.rung.id, ...inputs, ...result },
+    });
+  } catch (e) {
+    // The guard refused (e.g. trees shipped past the target since our count); the next run tries again.
+    logToAxiom({
+      type: 'warning',
+      name: 'tree-farm-target-auto-refused',
+      payload: { rung: next.rung.id, ...inputs, ...result },
+      error: safeError(e),
+    });
+  }
+}
+
+const treesShippedPaceSql = (windowStart: Date) => Prisma.sql`
+  SELECT count(*)::int AS shipped, count(*) FILTER (WHERE t."shippedAt" >= ${windowStart})::int AS recent
+  FROM "EventTree" t
+  WHERE t.event = ${EVENT} AND t.status = 'shipped' AND ${countedShipSql(false)}
+`;
+
+/**
+ * The one write path for a target, with its guards: only the next unopened rung, above the last
+ * target set, and above the live count unless `allowImmediateOpen`. With `onlyIfUnset` it writes
+ * only if the rung has no stored target at the moment of the write, and says whether it did.
+ */
+async function applyMilestoneTarget(
+  rungs: Rung[],
+  rungId: TreeFarmRungId,
+  at: number,
+  { allowImmediateOpen = false, onlyIfUnset = false } = {}
+) {
   const index = rungs.findIndex((r) => r.rung.id === rungId);
   const next = nextRungIndex(rungs);
   if (next === -1) throw throwBadRequestError('Every milestone has already unlocked.');
@@ -535,17 +601,50 @@ export async function setTreeFarmMilestoneTarget(
       );
   }
 
-  await dbWrite.$executeRaw`
+  const written = await dbWrite.$executeRaw`
     INSERT INTO "KeyValue" (key, value)
     VALUES (${MILESTONE_TARGETS_KEY}, jsonb_build_object(${rungId}::text, ${at}::int))
     ON CONFLICT (key) DO UPDATE SET value = CASE
       WHEN jsonb_typeof("KeyValue".value) = 'object' THEN "KeyValue".value || EXCLUDED.value
       ELSE EXCLUDED.value END
+    WHERE NOT ${onlyIfUnset}
+      OR jsonb_typeof("KeyValue".value) <> 'object'
+      OR coalesce("KeyValue".value -> ${rungId}::text, 'null') = 'null'
   `;
+  return written > 0;
+}
+
+/**
+ * Sets the next rung's target. Only the next unopened rung: setting a later one early would let a
+ * read or a reply reveal it. A target at or below the current count opens the rung on the job's next
+ * run (every 2 minutes once the event is public), so it needs `allowImmediateOpen`.
+ */
+export async function setTreeFarmMilestoneTarget(
+  {
+    rung: rungId,
+    at,
+    allowImmediateOpen = false,
+    moderatorId,
+  }: {
+    rung: TreeFarmRungId;
+    at: number;
+    allowImmediateOpen?: boolean;
+    moderatorId: number;
+  },
+  send: typeof sendLineChanged = sendLineChanged
+) {
+  const rungs = await readRungCosmetics(dbWrite);
+  await applyMilestoneTarget(rungs, rungId, at, { allowImmediateOpen });
   logToAxiom({
     type: 'info',
     name: 'tree-farm-target-set',
-    payload: { rung: rungId, at, previous: rungs[index].at, moderatorId, allowImmediateOpen },
+    payload: {
+      rung: rungId,
+      at,
+      previous: rungs.find((r) => r.rung.id === rungId)?.at ?? null,
+      moderatorId,
+      allowImmediateOpen,
+    },
   });
   // Refresh before the push so the re-read sees the new target.
   await refreshRungCache();

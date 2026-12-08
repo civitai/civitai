@@ -138,7 +138,10 @@ import { ThumbsDownIcon, ThumbsUpIcon } from '~/components/ThumbsIcon/ThumbsIcon
 import { TrackView } from '~/components/TrackView/TrackView';
 import { TrainedWords } from '~/components/TrainedWords/TrainedWords';
 import { ToggleVaultButton } from '~/components/Vault/ToggleVaultButton';
-import { BaseModelLicense } from '~/components/Model/ModelVersions/BaseModelLicense';
+import {
+  BaseModelLicense,
+  LicenseUsageTerms,
+} from '~/components/Model/ModelVersions/BaseModelLicense';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useEngagedModelMembership } from '~/hooks/useEngagedModelMembership';
 import { applyNotifyToggled } from '~/store/engaged-models.optimistic';
@@ -2024,6 +2027,7 @@ function ModelVersionDetailsContent({
               {license.notice}
             </Text>
           )}
+          {license?.usageTerms && <LicenseUsageTerms parts={license.usageTerms} />}
           {license?.poweredBy && (
             <Text size="xs" fw={500}>
               {license.poweredBy}

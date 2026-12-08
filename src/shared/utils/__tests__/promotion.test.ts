@@ -7,7 +7,6 @@ import {
   isPromotionLive,
   parseGalleryPromotionData,
   parseHostModelId,
-  sponsoredBrowsingLevel,
   sponsoredSlotIndex,
   parseModelPromotionData,
   promotionDeclineTerms,
@@ -160,24 +159,6 @@ describe('parseHostModelId', () => {
     expect(parseHostModelId('https://civitai.com/posts/4201')).toBeNull();
     expect(parseHostModelId('0')).toBeNull();
     expect(parseHostModelId('')).toBeNull();
-  });
-});
-
-describe('sponsoredBrowsingLevel', () => {
-  it("sees past today's gallery cap, up to what the run may be served at", () => {
-    expect(
-      sponsoredBrowsingLevel({
-        browsingLevel: NsfwLevel.PG,
-        preCapBrowsingLevel: NsfwLevel.PG | NsfwLevel.R | NsfwLevel.X,
-        servingLevel: NsfwLevel.PG | NsfwLevel.R,
-      })
-    ).toBe(NsfwLevel.PG | NsfwLevel.R);
-  });
-
-  it('falls back to the gallery-capped level from a client that sends no viewer level', () => {
-    expect(sponsoredBrowsingLevel({ browsingLevel: NsfwLevel.PG, servingLevel: allLevels })).toBe(
-      NsfwLevel.PG
-    );
   });
 });
 

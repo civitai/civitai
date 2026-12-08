@@ -106,6 +106,8 @@ import {
   resolveActorRole,
   stableStringify,
 } from '~/server/utils/entity-change-helpers';
+import { htmlEdited, moderatorActor, nameEdited } from '~/server/utils/moderator-edit-activity';
+import { modelUpsertSchema } from '~/server/schema/model.schema';
 import {
   dataForModelsCache,
   modelTagCache,
@@ -259,6 +261,7 @@ import {
 } from '~/server/services/model-version.service';
 import { availabilityToRestoreAfterPublish } from '~/server/services/model-version-availability';
 import { trackModActivity } from '~/server/services/moderator.service';
+import { recordModelUnpublish } from '~/server/services/model-mod-activity';
 import { getHighestTierSubscription } from '~/server/services/subscriptions.service';
 import { getCategoryTags } from '~/server/services/system-cache';
 import {
@@ -3877,6 +3880,28 @@ function moderatorFlagActivities(
 // the version caches themselves.
 const coverageModelFields = ['allowCommercialUse', 'availability', 'type', 'uploadType'] as const;
 
+function modelTextEditActivities(
+  stored: Pick<NonNullable<LockedModelRow>, 'name' | 'description' | 'sfwName' | 'sfwDescription'>,
+  data: {
+    name?: string;
+    description?: string | null;
+    sfwName?: string | null;
+    sfwDescription?: string | null;
+  }
+) {
+  const activities: Array<'editName' | 'editDescription' | 'editSfwName' | 'editSfwDescription'> =
+    [];
+  if (nameEdited(stored.name, data.name)) activities.push('editName');
+  if (htmlEdited(modelUpsertSchema.shape.description, stored.description, data.description))
+    activities.push('editDescription');
+  if (nameEdited(stored.sfwName, data.sfwName)) activities.push('editSfwName');
+  if (
+    htmlEdited(modelUpsertSchema.shape.sfwDescription, stored.sfwDescription, data.sfwDescription)
+  )
+    activities.push('editSfwDescription');
+  return activities;
+}
+
 /** The model's row, re-read under a lock held for the write that follows in the same transaction. */
 async function lockModelRow(tx: Prisma.TransactionClient, id: number) {
   await tx.$queryRaw`SELECT id FROM "Model" WHERE id = ${id} FOR NO KEY UPDATE`;
@@ -3897,6 +3922,7 @@ async function lockModelRow(tx: Prisma.TransactionClient, id: number) {
       name: true,
       description: true,
       sfwName: true,
+      sfwDescription: true,
       sfwCoverImageId: true,
     },
   });
@@ -4462,6 +4488,7 @@ export const upsertModel = async (
     userId: number;
     // meta?: Prisma.ModelCreateInput['meta']; // TODO.manuel: hardcoding meta type since it causes type issues in lots of places if we set it in the schema
     isModerator?: boolean;
+    impersonatedBy?: number | null;
     gallerySettings?: Partial<ModelGallerySettingsSchema>;
     tracker?: Tracker;
     /** Server-owned meta keys (SERVER_OWNED_META_KEYS). Never from a request — `input.meta` is
@@ -4490,12 +4517,14 @@ export const upsertModel = async (
     templateId,
     bountyId,
     isModerator,
+    impersonatedBy,
     status,
     gallerySettings,
     tracker,
     serverMeta,
     ...data
   } = input;
+  const modActor = moderatorActor({ id: userId, isModerator, impersonatedBy });
   // `modelUpsertSchema.meta` is a looseObject and the client's copy wins the merge
   // below, so moderation-owned keys have to be dropped before anything reads them.
   // Runs ahead of the profanity branch, which adds its own keys to this same object.
@@ -5070,11 +5099,14 @@ export const upsertModel = async (
           },
         });
 
-        // In the transaction, so a moderator's flag change cannot commit without its log row.
-        if (isModerator && replaced)
-          for (const activity of moderatorFlagActivities(replaced, data))
+        // In the transaction, so a moderator's edit cannot commit without its log row.
+        if (modActor && replaced && locked)
+          for (const activity of [
+            ...moderatorFlagActivities(replaced, data),
+            ...modelTextEditActivities(locked, data),
+          ])
             await trackModActivity(
-              userId,
+              modActor,
               { entityType: 'model', entityId: updated.id, activity },
               tx
             );
@@ -5909,6 +5941,7 @@ export const unpublishModelById = async ({
     }
   }
 
+  let preservedModStatus = false;
   const model = await dbWrite.$transaction(
     async (tx) => {
       // 🔴 Never write a moderator's verdict down. A reasonless unpublish — every owner-initiated
@@ -5933,6 +5966,7 @@ export const unpublishModelById = async ({
       // clearing it lets an owner republish a soft-deleted model.
       const preserveModStatus =
         !reason && constants.modPublishOnlyStatuses.includes(existing.status);
+      preservedModStatus = preserveModStatus;
 
       const stored =
         existing.meta && typeof existing.meta === 'object' && !Array.isArray(existing.meta)
@@ -6041,6 +6075,23 @@ export const unpublishModelById = async ({
       return updatedModel;
     },
     { timeout: 30000, maxWait: 10000 }
+  );
+
+  // After the commit: a failed audit insert must not roll back a take-down.
+  await recordModelUnpublish({
+    modelId: id,
+    ownerId: model.userId,
+    actorId: userId,
+    isModerator,
+    reason,
+    preservedModStatus,
+  }).catch((error) =>
+    logToAxiom({
+      type: 'error',
+      name: 'model-unpublish-track-activity',
+      message: `Failed to track mod activity for model ${id}`,
+      error,
+    })
   );
 
   // Flag replica-lag and refresh feed-side caches so the unpublished model
@@ -8535,6 +8586,8 @@ export const privateModelFromTraining = async ({
   ...input
 }: PrivateModelFromTrainingInput & {
   user: SessionUser; // @luis: Against this personally, but the way createPostImage is implemented requires this.
+  impersonatedBy?: number | null;
+  tracker?: Tracker;
 }) => {
   // The .com face and covers are set from the model editor, where they are checked; a model
   // created from training starts without them.
@@ -8550,8 +8603,11 @@ export const privateModelFromTraining = async ({
     sfwDescription: _sfwDescription,
     coverImageId: _coverImageId,
     sfwCoverImageId: _sfwCoverImageId,
+    impersonatedBy,
+    tracker,
     ...data
   } = input;
+  const modActor = moderatorActor({ id: user.id, isModerator: user.isModerator, impersonatedBy });
 
   // Primary: the gates below fail fast on it; the transaction re-checks them on the locked row.
   const model = await dbWrite.model.findUnique({
@@ -8628,6 +8684,7 @@ export const privateModelFromTraining = async ({
   let takenDown = false;
   // The flags as the locked row had them, for the side effects of the sfwOnly this flow forces on.
   let flagsBefore: Parameters<typeof applyModelFlagSideEffects>[0]['before'] | undefined;
+  let textBefore: Pick<NonNullable<LockedModelRow>, 'userId' | 'name' | 'description'> | undefined;
 
   try {
     // One transaction: the model row stays locked until its versions are written, so a model
@@ -8651,6 +8708,7 @@ export const privateModelFromTraining = async ({
           takenDown = true;
           throw error;
         }
+        textBefore = { userId: locked.userId, name: locked.name, description: locked.description };
         flagsBefore = {
           poi: locked.poi,
           minor: locked.minor,
@@ -8735,13 +8793,21 @@ export const privateModelFromTraining = async ({
         else if (user.isModerator && (locked.minor || locked.poi) && !result.minor && !result.poi)
           await heldVerdict.holdLeadAfterFlagLift(tx, id, 'moderator');
 
-        // In the transaction, like upsertModel's, so a moderator's lock change cannot commit unlogged.
-        if (user.isModerator && data.lockedProperties)
-          for (const activity of moderatorFlagActivities(
-            { poi: false, minor: false, sfwOnly: false, lockedProperties: locked.lockedProperties },
-            { lockedProperties: data.lockedProperties }
-          ))
-            await trackModActivity(user.id, { entityType: 'model', entityId: id, activity }, tx);
+        // In the transaction, like upsertModel's, so a moderator's edit cannot commit unlogged.
+        if (modActor)
+          for (const activity of [
+            ...moderatorFlagActivities(
+              {
+                poi: false,
+                minor: false,
+                sfwOnly: false,
+                lockedProperties: locked.lockedProperties,
+              },
+              { lockedProperties: data.lockedProperties }
+            ),
+            ...modelTextEditActivities(locked, data),
+          ])
+            await trackModActivity(modActor, { entityType: 'model', entityId: id, activity }, tx);
 
         if (result.modelVersions.length > 0) {
           const now = new Date();
@@ -8803,6 +8869,24 @@ export const privateModelFromTraining = async ({
         })
       );
     await applyHeldVerdictAfterOwnerSave(model, result, { isModerator: user.isModerator });
+
+    if (tracker && textBefore)
+      tracker
+        .entityChanges(
+          diffEntityChanges({
+            entityType: 'Model',
+            entityId: id,
+            ownerId: textBefore.userId,
+            before: textBefore,
+            after: { name: data.name, description: data.description },
+            actorRole: resolveActorRole({
+              actorUserId: user.id,
+              ownerId: textBefore.userId,
+              isModerator: user.isModerator,
+            }),
+          })
+        )
+        .catch(() => null);
 
     return withoutModeratorOnlyMeta(result);
   } catch (error) {
