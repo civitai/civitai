@@ -7,7 +7,12 @@
   import { keepLast } from '$lib/keep-last.svelte';
   import { fileScanFlag } from '$lib/model-preview-file';
   import type { ModelFile } from '$lib/server/model-files.service';
-  import { TRAINING_TAGS_VIEW, type TrainingTagsView } from '$lib/training-tags-view';
+  import { CAPTIONS_CAVEAT } from '$lib/training-captions';
+  import {
+    TRAINING_TAGS_VIEW,
+    type TrainingTagsResponse,
+    type TrainingTagsView,
+  } from '$lib/training-tags-view';
 
   /** The training tags one model file's metadata records, read when a mod opens it. */
   let {
@@ -44,13 +49,13 @@
   });
 
   const read = (q: string) =>
-    fetchJson<TrainingTagsView>(
+    fetchJson<TrainingTagsResponse>(
       `/api/training-tags/${file.id}${q ? `?q=${encodeURIComponent(q)}` : ''}`
     );
 
   // Read once on first open, not on every reopen: each read parses the whole header server-side.
   // Set from the toggle handler, never an $effect, so no older answer can land after a newer one.
-  let view = $state<Promise<TrainingTagsView> | null>(null);
+  let view = $state<Promise<TrainingTagsResponse> | null>(null);
   let viewFailed = false;
   const toggle = (isOpen: boolean) => {
     open = isOpen;
@@ -102,6 +107,12 @@
       <p class="mt-2 text-sm text-dark-2">Reading the file's metadata…</p>
     {:then v}
       <div class="mt-2 space-y-2 text-sm">
+        {#if v.source === 'captions'}
+          <p class="text-xs text-dark-2">
+            The file's metadata has no tags, so these are counted from the version's training dataset
+            captions.
+          </p>
+        {/if}
         {#if v.status === 'no-header' && scanFlag?.kind === 'pending'}
           <p class="text-dark-2">Not scanned yet, so no metadata has been read.</p>
         {:else if v.status !== 'ok'}
@@ -191,6 +202,12 @@
         View uploaded training data
       </Button>
     {/if}
-    <p class="mt-2 text-xs text-dark-2 italic">{CAVEAT}</p>
+    {#await view then v}
+      <p class="mt-2 text-xs text-dark-2 italic">
+        {v.source === 'captions' ? CAPTIONS_CAVEAT : CAVEAT}
+      </p>
+    {:catch}
+      <p class="mt-2 text-xs text-dark-2 italic">{CAVEAT}</p>
+    {/await}
   {/if}
 </details>

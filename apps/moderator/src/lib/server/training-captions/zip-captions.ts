@@ -1,0 +1,316 @@
+import { inflateRawSync, constants as zlibConstants } from 'node:zlib';
+import { CAPTION_LIMITS, type TrainingCaption } from '$lib/training-captions';
+import { cleanText } from '$lib/training-tags';
+
+/**
+ * Reads the caption `.txt` entries of a remote zip with HTTP range requests: the end-of-central-directory
+ * record, the central directory, then each caption entry and nothing past it. No other entry's bytes are
+ * requested, so dataset images never leave storage.
+ *
+ * Fails closed: a server that answers a range request with anything but a matching 206 makes the whole
+ * read `unavailable`. There is deliberately no whole-file fallback.
+ */
+
+export class ZipRangeUnavailable extends Error {}
+
+type Fetch = typeof fetch;
+
+export type ZipCaptionsResult =
+  | { status: 'ok'; captions: TrainingCaption[]; captionFiles: number; truncated: boolean }
+  | { status: 'unavailable'; reason: string };
+
+const EOCD_SIG = 0x06054b50;
+const ZIP64_LOCATOR_SIG = 0x07064b50;
+const ZIP64_EOCD_SIG = 0x06064b50;
+const CD_SIG = 0x02014b50;
+const LOCAL_SIG = 0x04034b50;
+const EOCD_LEN = 22;
+const ZIP64_LOCATOR_LEN = 20;
+const MAX32 = 0xffffffff;
+
+/** Bounds on reading the zip's structure, separate from the caption caps. */
+export const ZIP_READ_LIMITS = {
+  centralDirectoryBytes: 32 * 1024 * 1024,
+  entries: 500_000,
+  /** Compressed bytes read for one caption; enough to inflate `CAPTION_LIMITS.captionBytes` of text. */
+  compressedCaptionBytes: 16 * 1024,
+  concurrency: 16,
+} as const;
+
+/** GET `[start, end]` inclusive. Anything but a 206 for exactly that range is refused and its body cancelled. */
+async function rangeGet(
+  fetchFn: Fetch,
+  url: string,
+  range: { start: number; end: number } | { suffix: number }
+): Promise<{ bytes: Buffer; start: number; total: number }> {
+  const header = 'suffix' in range ? `bytes=-${range.suffix}` : `bytes=${range.start}-${range.end}`;
+  const res = await fetchFn(url, { headers: { range: header } });
+  const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(res.headers.get('content-range') ?? '');
+  const ok =
+    res.status === 206 &&
+    match &&
+    ('suffix' in range
+      ? Number(match[2]) === Number(match[3]) - 1
+      : Number(match[1]) === range.start && Number(match[2]) <= range.end);
+  if (!ok || !res.body) {
+    await res.body?.cancel().catch(() => {});
+    throw new ZipRangeUnavailable(`range request answered ${res.status}`);
+  }
+  const start = Number(match[1]);
+  const expected = Number(match[2]) - start + 1;
+  const bytes = await readAtMost(res.body, expected);
+  if (bytes.length !== expected) throw new ZipRangeUnavailable('range body length mismatch');
+  return { bytes, start, total: Number(match[3]) };
+}
+
+/** Reads the body, refusing it the moment it runs past `limit` bytes. */
+async function readAtMost(body: ReadableStream<Uint8Array>, limit: number): Promise<Buffer> {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > limit) {
+      await reader.cancel().catch(() => {});
+      throw new ZipRangeUnavailable('range body longer than requested');
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
+}
+
+type Entry = {
+  name: string;
+  nameLen: number;
+  method: number;
+  flags: number;
+  compressedSize: number;
+  size: number;
+  offset: number;
+};
+
+/** Little-endian u64 that must fit a JS number. */
+function u64(buf: Buffer, at: number): number {
+  const v = buf.readBigUInt64LE(at);
+  if (v > BigInt(Number.MAX_SAFE_INTEGER)) throw new ZipRangeUnavailable('zip64 value too large');
+  return Number(v);
+}
+
+async function readDirectoryLocation(fetchFn: Fetch, url: string) {
+  // Only the fixed-size tail: a zip comment would push the record further back, and searching for it
+  // means reading bytes that may belong to the last entry, so a commented zip is refused instead.
+  // shortcut: no zip comment support; dataset zips are written without one.
+  const tail = await rangeGet(fetchFn, url, { suffix: EOCD_LEN + ZIP64_LOCATOR_LEN });
+  const buf = tail.bytes;
+  const at = buf.length - EOCD_LEN;
+  if (at < 0 || buf.readUInt32LE(at) !== EOCD_SIG || buf.readUInt16LE(at + 20) !== 0)
+    throw new ZipRangeUnavailable('no end-of-central-directory record at the end');
+  let entries = buf.readUInt16LE(at + 10);
+  let size = buf.readUInt32LE(at + 12);
+  let offset = buf.readUInt32LE(at + 16);
+
+  if (entries === 0xffff || size === MAX32 || offset === MAX32) {
+    const loc = at - ZIP64_LOCATOR_LEN;
+    if (loc < 0 || buf.readUInt32LE(loc) !== ZIP64_LOCATOR_SIG)
+      throw new ZipRangeUnavailable('zip64 locator missing');
+    const z64At = u64(buf, loc + 8);
+    const z64 = await rangeGet(fetchFn, url, { start: z64At, end: z64At + 55 });
+    if (z64.bytes.readUInt32LE(0) !== ZIP64_EOCD_SIG)
+      throw new ZipRangeUnavailable('zip64 record missing');
+    entries = u64(z64.bytes, 32);
+    size = u64(z64.bytes, 40);
+    offset = u64(z64.bytes, 48);
+  }
+  if (entries > ZIP_READ_LIMITS.entries || size > ZIP_READ_LIMITS.centralDirectoryBytes)
+    throw new ZipRangeUnavailable('central directory over the read bound');
+  if (offset + size > tail.total) throw new ZipRangeUnavailable('central directory out of range');
+  return { entries, size, offset, total: tail.total };
+}
+
+function parseDirectory(buf: Buffer, count: number): Entry[] {
+  const out: Entry[] = [];
+  let p = 0;
+  for (let n = 0; n < count; n++) {
+    if (p + 46 > buf.length || buf.readUInt32LE(p) !== CD_SIG)
+      throw new ZipRangeUnavailable('malformed central directory');
+    const flags = buf.readUInt16LE(p + 8);
+    const method = buf.readUInt16LE(p + 10);
+    let compressedSize = buf.readUInt32LE(p + 20);
+    let size = buf.readUInt32LE(p + 24);
+    const nameLen = buf.readUInt16LE(p + 28);
+    const extraLen = buf.readUInt16LE(p + 30);
+    const commentLen = buf.readUInt16LE(p + 32);
+    let offset = buf.readUInt32LE(p + 42);
+    const nameEnd = p + 46 + nameLen;
+    const extraEnd = nameEnd + extraLen;
+    if (extraEnd + commentLen > buf.length)
+      throw new ZipRangeUnavailable('malformed central directory');
+    const name = buf.toString('utf8', p + 46, nameEnd);
+
+    // Zip64 extended information: present fields appear in this order, only for values saturated above.
+    if (size === MAX32 || compressedSize === MAX32 || offset === MAX32) {
+      let e = nameEnd;
+      while (e + 4 <= extraEnd) {
+        const id = buf.readUInt16LE(e);
+        const len = buf.readUInt16LE(e + 2);
+        if (id === 0x0001) {
+          let q = e + 4;
+          if (size === MAX32) (size = u64(buf, q)), (q += 8);
+          if (compressedSize === MAX32) (compressedSize = u64(buf, q)), (q += 8);
+          if (offset === MAX32) offset = u64(buf, q);
+          break;
+        }
+        e += 4 + len;
+      }
+    }
+    out.push({ name, nameLen, method, flags, compressedSize, size, offset });
+    p = extraEnd + commentLen;
+  }
+  return out;
+}
+
+/** A caption file: a `.txt` that is not a directory, macOS resource fork or hidden file. */
+export function isCaptionEntry(name: string): boolean {
+  if (!/\.txt$/i.test(name) || name.endsWith('/')) return false;
+  const base = name.split('/').pop() ?? '';
+  return !name.startsWith('__MACOSX/') && !base.startsWith('.');
+}
+
+/**
+ * Decodes caption bytes as UTF-8 text, or null when they are not text: a NUL byte, or more than one
+ * invalid sequence, means binary content behind a `.txt` name, which is never passed on.
+ */
+export function decodeCaption(bytes: Buffer): string | null {
+  if (bytes.includes(0)) return null;
+  const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  const bad = (text.match(/�/g) ?? []).length;
+  // A cut at the byte cap can split one multi-byte character; that is the only tolerated damage.
+  if (bad > 1) return null;
+  // Line breaks become spaces; other controls and bidi overrides, which can reorder the mod UI, go.
+  return cleanText(text.replace(/�$/, '').replace(/[\r\n\t]+/g, ' '), CAPTION_LIMITS.captionBytes)
+    .text;
+}
+
+async function readCaption(
+  fetchFn: Fetch,
+  url: string,
+  entry: Entry,
+  regionEnd: number
+): Promise<{ text: string | null; cut: boolean }> {
+  if (entry.flags & 0x1) return { text: null, cut: false }; // encrypted
+  if (entry.method !== 0 && entry.method !== 8) return { text: null, cut: false };
+  const cap = CAPTION_LIMITS.captionBytes;
+  const dataWanted =
+    entry.method === 0
+      ? Math.min(entry.compressedSize, cap)
+      : Math.min(entry.compressedSize, ZIP_READ_LIMITS.compressedCaptionBytes);
+  // Never past the next entry's first byte: the local header's own extra field may differ in length
+  // from the directory's, so the guess is bounded and topped up below.
+  const guessEnd = Math.min(entry.offset + 30 + entry.nameLen + 64 + dataWanted, regionEnd) - 1;
+  if (guessEnd < entry.offset + 29) throw new ZipRangeUnavailable('entry has no room for a header');
+  const head = await rangeGet(fetchFn, url, { start: entry.offset, end: guessEnd });
+  const h = head.bytes;
+  if (h.length < 30 || h.readUInt32LE(0) !== LOCAL_SIG)
+    throw new ZipRangeUnavailable('bad local header');
+  const localName = h.toString('utf8', 30, 30 + h.readUInt16LE(26));
+  if (localName !== entry.name)
+    throw new ZipRangeUnavailable('local header does not match directory');
+  const dataStart = 30 + h.readUInt16LE(26) + h.readUInt16LE(28);
+  const dataEnd = dataStart + dataWanted;
+  if (entry.offset + dataEnd > regionEnd)
+    throw new ZipRangeUnavailable('entry overruns its region');
+  let raw = h.subarray(dataStart, dataEnd);
+  if (raw.length < dataWanted) {
+    const more = await rangeGet(fetchFn, url, {
+      start: entry.offset + dataStart + raw.length,
+      end: entry.offset + dataEnd - 1,
+    });
+    raw = Buffer.concat([raw, more.bytes]);
+  }
+
+  let plain: Buffer;
+  if (entry.method === 0) plain = raw;
+  else {
+    try {
+      // Sync flush accepts a stream cut short at the compressed-byte bound; output is capped either way.
+      plain = inflateRawSync(raw, {
+        finishFlush: zlibConstants.Z_SYNC_FLUSH,
+        // Far above any caption; only a deliberate bomb reaches it, and that reads as not text.
+        maxOutputLength: 1024 * 1024,
+      });
+    } catch {
+      return { text: null, cut: false };
+    }
+  }
+  const cut = entry.size > cap || plain.length > cap;
+  return { text: decodeCaption(plain.subarray(0, cap)), cut };
+}
+
+/** Runs `fn` over `items` with at most `n` in flight, in order of results. */
+async function mapLimit<T, R>(items: T[], n: number, fn: (t: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker));
+  return out;
+}
+
+export async function readZipCaptions(fetchFn: Fetch, url: string): Promise<ZipCaptionsResult> {
+  try {
+    const dir = await readDirectoryLocation(fetchFn, url);
+    const cd =
+      dir.size === 0
+        ? Buffer.alloc(0)
+        : (await rangeGet(fetchFn, url, { start: dir.offset, end: dir.offset + dir.size - 1 }))
+            .bytes;
+    const entries = parseDirectory(cd, dir.entries);
+
+    // Each entry's region ends where the next entry (or the directory) begins.
+    const starts = [...new Set(entries.map((e) => e.offset)), dir.offset].sort((a, b) => a - b);
+    const regionEnd = (offset: number) => {
+      let lo = 0;
+      let hi = starts.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (starts[mid] <= offset) lo = mid + 1;
+        else hi = mid;
+      }
+      return starts[lo] > offset ? starts[lo] : dir.offset;
+    };
+
+    const all = entries.filter((e) => isCaptionEntry(e.name));
+    const picked = all
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+      .slice(0, CAPTION_LIMITS.files);
+    const read = await mapLimit(picked, ZIP_READ_LIMITS.concurrency, (e) =>
+      readCaption(fetchFn, url, e, regionEnd(e.offset))
+    );
+
+    let total = 0;
+    let truncated = all.length > picked.length;
+    const captions: TrainingCaption[] = [];
+    for (let i = 0; i < picked.length; i++) {
+      const { text, cut } = read[i];
+      if (text !== null) {
+        const bytes = Buffer.byteLength(text, 'utf8');
+        if (total + bytes > CAPTION_LIMITS.totalBytes) {
+          truncated = true;
+          break;
+        }
+        total += bytes;
+      }
+      captions.push({ file: cleanText(picked[i].name, 300).text, text, cut });
+    }
+    return { status: 'ok', captions, captionFiles: all.length, truncated };
+  } catch (e) {
+    if (e instanceof ZipRangeUnavailable) return { status: 'unavailable', reason: e.message };
+    throw e;
+  }
+}

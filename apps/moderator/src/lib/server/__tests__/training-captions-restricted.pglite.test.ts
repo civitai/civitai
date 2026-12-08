@@ -1,0 +1,236 @@
+import type { PGlite } from '@electric-sql/pglite';
+import { Kysely } from 'kysely';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { freshPglite } from '../../../test/pglite';
+import { pgliteDialect } from './abuse-detection-pglite.harness';
+import {
+  CSAM_LINK_TABLES_SQL,
+  WITHHELD_TABLES_SQL,
+} from '../../../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
+import { datasetZip, rangeServer } from '../training-captions/__tests__/zip-range-fixture';
+
+/**
+ * Restricted versions show no captions to a moderator without the CSAM review grant: one test per leg
+ * of the check, each beside a clean control, plus the grant holder and the training-tags fallback.
+ */
+
+vi.setConfig({ hookTimeout: 60_000 });
+
+const { dbHandle, callModEndpoint, recordModActivity } = vi.hoisted(() => ({
+  dbHandle: { current: null as unknown },
+  callModEndpoint: vi.fn(),
+  recordModActivity: vi.fn(),
+}));
+
+vi.mock('../db', () => ({
+  get dbRead() {
+    return dbHandle.current;
+  },
+  get dbWrite() {
+    return dbHandle.current;
+  },
+}));
+// The grant is the auth hub's; a role stands in for it here.
+vi.mock('../access', () => ({
+  canAccess: (user: { roles?: string[] } | null, path: string) =>
+    path === '/images/csam' ? !!user?.roles?.includes('csam') : true,
+}));
+vi.mock('../user-actions.service', () => ({ callModEndpoint }));
+vi.mock('../mod-activity', () => ({ recordModActivity }));
+vi.mock('../axiom', () => ({ logToAxiom: vi.fn() }));
+vi.mock('$env/dynamic/private', () => ({ env: {} }));
+
+const { isCaptionsRestricted, readTrainingCaptions, CAPTIONS_ACTIVITY } = await import(
+  '../training-captions.service'
+);
+const { getTrainingTags } = await import('../training-tags.service');
+const { HELD_MEDIA_PAGE } = await import('../held-media');
+
+const OWNER = 7;
+const MODEL = 10;
+const V = 100;
+const FILE = 1000;
+const MOD = { id: 2, roles: ['moderator'] };
+const GRANTED = { id: 3, roles: ['moderator', 'csam'] };
+
+let pg: PGlite;
+
+beforeAll(async () => {
+  expect(HELD_MEDIA_PAGE).toBe('/images/csam');
+  pg = await freshPglite();
+  await pg.exec(CSAM_LINK_TABLES_SQL);
+  await pg.exec(WITHHELD_TABLES_SQL);
+  await pg.exec(`
+    ALTER TABLE "User" ADD "deletedAt" TIMESTAMP, ADD "bannedAt" TIMESTAMP;
+    CREATE TABLE "Image" (
+      id INTEGER PRIMARY KEY, url TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'image',
+      "nsfwLevel" INTEGER NOT NULL DEFAULT 16, ingestion TEXT NOT NULL DEFAULT 'Scanned',
+      "blockedFor" TEXT, "needsReview" TEXT, "userId" INTEGER NOT NULL DEFAULT 5, "postId" INTEGER,
+      "pHash" BIGINT, minor BOOLEAN NOT NULL DEFAULT false, metadata JSONB NOT NULL DEFAULT '{}',
+      "acceptableMinor" BOOLEAN NOT NULL DEFAULT false, poi BOOLEAN NOT NULL DEFAULT false,
+      "scanJobs" JSONB, "tosViolation" BOOLEAN NOT NULL DEFAULT false
+    );
+    ALTER TABLE "Model" ADD "userId" int;
+    ALTER TABLE "CsamReport" ADD type text NOT NULL DEFAULT 'Image';
+    CREATE TABLE "ModelFile" (
+      id int PRIMARY KEY, "modelVersionId" int NOT NULL, type text NOT NULL,
+      "dataPurged" boolean NOT NULL DEFAULT false, "headerData" jsonb
+    );
+  `);
+  dbHandle.current = new Kysely({ dialect: pgliteDialect(pg) });
+});
+
+afterAll(async () => {
+  await pg?.close();
+});
+
+beforeEach(async () => {
+  vi.clearAllMocks();
+  await pg.exec(`
+    TRUNCATE "Model", "ModelVersion", "Post", "Image", "CsamReport", "TextScanHold", "ModelFile" CASCADE;
+    INSERT INTO "Model" (id, meta, "userId") VALUES (${MODEL}, '{}', ${OWNER});
+    INSERT INTO "ModelVersion" (id, meta, "modelId") VALUES (${V}, '{}', ${MODEL});
+    INSERT INTO "Post" (id, "modelVersionId", "userId", metadata) VALUES (1, ${V}, ${OWNER}, '{}'), (2, ${V}, 99, '{}');
+    INSERT INTO "Image" (id, url, "postId", "userId") VALUES (11, 'own-1', 1, ${OWNER}), (21, 'other-1', 2, 99);
+    INSERT INTO "ModelFile" (id, "modelVersionId", type) VALUES
+      (${FILE}, ${V}, 'Model'), (${FILE + 1}, ${V}, 'Training Data');
+  `);
+  const zip = await datasetZip({ 'a.png': 'png', 'a.txt': 'a cat, sitting', 'b.txt': 'a cat' });
+  server = rangeServer(zip);
+  callModEndpoint.mockResolvedValue({ ok: true, body: { url: 'https://storage.example/d.zip' } });
+});
+
+let server: ReturnType<typeof rangeServer>;
+
+describe('isCaptionsRestricted', () => {
+  it('is false for a clean version (the control every leg below is read against)', async () => {
+    expect(await isCaptionsRestricted(V)).toBe(false);
+  });
+
+  it("leg 1: an owner's showcase image that is withheld", async () => {
+    await pg.exec(`UPDATE "Image" SET "blockedFor" = 'CSAM' WHERE id = 11`);
+    expect(await isCaptionsRestricted(V)).toBe(true);
+  });
+
+  it("leg 1 reads the owner's posts only, not other users' review images", async () => {
+    await pg.exec(`UPDATE "Image" SET "blockedFor" = 'CSAM' WHERE id = 21`);
+    expect(await isCaptionsRestricted(V)).toBe(false);
+  });
+
+  it('leg 2: a training-data report naming this version', async () => {
+    await pg.exec(`INSERT INTO "CsamReport" ("userId", type, details)
+      VALUES (500, 'TrainingData', '{"modelVersionIds":[${V}]}')`);
+    expect(await isCaptionsRestricted(V)).toBe(true);
+  });
+
+  it('leg 2 matches a version id stored as text', async () => {
+    await pg.exec(`INSERT INTO "CsamReport" ("userId", type, details)
+      VALUES (500, 'TrainingData', '{"modelVersionIds":["${V}"]}')`);
+    expect(await isCaptionsRestricted(V)).toBe(true);
+  });
+
+  it('leg 2 ignores a report naming another version, or of another type', async () => {
+    await pg.exec(`INSERT INTO "CsamReport" ("userId", type, details) VALUES
+      (${OWNER}, 'TrainingData', '{"modelVersionIds":[999]}'),
+      (500, 'Image', '{"modelVersionIds":[${V}]}')`);
+    expect(await isCaptionsRestricted(V)).toBe(false);
+  });
+
+  it("leg 2b: an owner's training-data report that names no version", async () => {
+    for (const details of ['{}', '{"modelVersionIds":[]}', '{"modelVersionIds":5}', 'null']) {
+      await pg.exec(`TRUNCATE "CsamReport" CASCADE; INSERT INTO "CsamReport" ("userId", type, details)
+        VALUES (${OWNER}, 'TrainingData', '${details}')`);
+      expect(await isCaptionsRestricted(V), details).toBe(true);
+    }
+  });
+
+  it('leg 3a: the version or the model unpublished for a minor reason', async () => {
+    await pg.exec(`UPDATE "ModelVersion" SET meta = '{"unpublishedReason":"mature-underage"}'`);
+    expect(await isCaptionsRestricted(V)).toBe(true);
+    await pg.exec(`UPDATE "ModelVersion" SET meta = '{}';
+      UPDATE "Model" SET meta = '{"unpublishedReason":"photo-real-underage"}'`);
+    expect(await isCaptionsRestricted(V)).toBe(true);
+    await pg.exec(`UPDATE "Model" SET meta = '{"unpublishedReason":"spam"}'`);
+    expect(await isCaptionsRestricted(V)).toBe(false);
+  });
+
+  it('leg 3b: a live CSAM text hold on the model', async () => {
+    await pg.exec(`INSERT INTO "TextScanHold" ("entityType", "entityId", label, status)
+      VALUES ('Model', ${MODEL}, 'csam', 'Pending')`);
+    expect(await isCaptionsRestricted(V)).toBe(true);
+    await pg.exec(`UPDATE "TextScanHold" SET status = 'Dismissed'`);
+    expect(await isCaptionsRestricted(V)).toBe(false);
+  });
+
+  it('reads a missing version, or a failed check, as restricted', async () => {
+    expect(await isCaptionsRestricted(990000001)).toBe(true);
+    await pg.exec(`ALTER TABLE "CsamReport" RENAME TO "CsamReportGone"`);
+    try {
+      expect(await isCaptionsRestricted(V)).toBe(true);
+    } finally {
+      await pg.exec(`ALTER TABLE "CsamReportGone" RENAME TO "CsamReport"`);
+    }
+  });
+});
+
+describe('readTrainingCaptions', () => {
+  const restrict = () =>
+    pg.exec(`INSERT INTO "CsamReport" ("userId", type, details)
+      VALUES (500, 'TrainingData', '{"modelVersionIds":[${V}]}')`);
+
+  it('serves captions on a clean version and writes the audit row', async () => {
+    const out = await readTrainingCaptions(V, MOD, server.fetchFn);
+    expect(out.status === 'ok' && out.captions.map((c) => c.text)).toEqual([
+      'a cat, sitting',
+      'a cat',
+    ]);
+    expect(recordModActivity).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: MOD.id, entityId: V, activity: CAPTIONS_ACTIVITY })
+    );
+  });
+
+  it('answers unavailable on a restricted version, before any resolve or storage request', async () => {
+    await restrict();
+    expect(await readTrainingCaptions(V, MOD, server.fetchFn)).toEqual({
+      status: 'unavailable',
+    });
+    expect(callModEndpoint).not.toHaveBeenCalled();
+    expect(server.served).toEqual([]);
+    expect(recordModActivity).toHaveBeenCalledTimes(1);
+  });
+
+  it('serves the CSAM review grant holder on a restricted version, and still audits it', async () => {
+    await restrict();
+    const out = await readTrainingCaptions(V, GRANTED, server.fetchFn);
+    expect(out.status).toBe('ok');
+    expect(recordModActivity).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: GRANTED.id, entityId: V, activity: CAPTIONS_ACTIVITY })
+    );
+  });
+});
+
+describe('getTrainingTags falling back to captions', () => {
+  it('counts tags from the captions when the model file has none', async () => {
+    const view = await getTrainingTags(FILE, '', MOD, server.fetchFn);
+    expect(view?.source).toBe('captions');
+    expect(view?.tags).toEqual([
+      { tag: 'a cat', count: 2 },
+      { tag: 'sitting', count: 1 },
+    ]);
+    expect(recordModActivity).toHaveBeenCalledWith(
+      expect.objectContaining({ activity: CAPTIONS_ACTIVITY, entityId: V })
+    );
+  });
+
+  it('refuses a restricted version: no captions, no storage request', async () => {
+    await pg.exec(`INSERT INTO "CsamReport" ("userId", type, details)
+      VALUES (500, 'TrainingData', '{"modelVersionIds":[${V}]}')`);
+    const view = await getTrainingTags(FILE, '', MOD, server.fetchFn);
+    expect(view?.source).toBe('metadata');
+    expect(view?.tags).toEqual([]);
+    expect(server.served).toEqual([]);
+    expect(recordModActivity).toHaveBeenCalledWith(
+      expect.objectContaining({ activity: CAPTIONS_ACTIVITY, entityId: V })
+    );
+  });
+});
