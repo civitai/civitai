@@ -4,6 +4,7 @@ import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import {
   getMyTreeFarmMilestones,
+  getOpenedTreeFarmRungs,
   getTreeFarmGoal,
   MILESTONE_TARGETS_KEY,
   openReachedRungs,
@@ -324,6 +325,17 @@ describe('only the next milestone leaves the server in full', () => {
       [FIRST.id, 50],
       [SECOND.id, null],
     ]);
+  });
+});
+
+describe('getOpenedTreeFarmRungs', () => {
+  // The claim notices go out for these rungs: a start set by hand for later is not an unlock yet.
+  it('counts a rung only once its start has arrived', async () => {
+    const start = new Date(AFTER_START.getTime() + 86_400_000);
+    await h.pg.query(`UPDATE "Cosmetic" SET "availableStart" = $2 WHERE id = $1`, [idOf(0), start]);
+    const opened = async (now: Date) => (await getOpenedTreeFarmRungs(now)).map((r) => r.rung);
+    expect(await opened(new Date(start.getTime() - 60_000))).toEqual([]);
+    expect(await opened(new Date(start.getTime() + 60_000))).toEqual([FIRST.id]);
   });
 });
 
