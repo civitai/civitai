@@ -2283,6 +2283,17 @@ jobs:
             -f "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           echo "::error title=Component batch verification crashed::step $step failed; posted error on ${GITHUB_SHA:0:10}"
 
+      # A release cut reads check-run conclusions, not commit statuses: red unless the verdict step posted success on HEAD.
+      - name: Fail unless the posted verdict is success
+        if: always()
+        env:
+          STATE: ${{ steps.verdict.outputs.state }}
+        run: |
+          if [ "$STATE" != success ]; then
+            echo "::error title=Component tests (main batch) not verified::the verdict posted on ${GITHUB_SHA:0:10} is ${STATE:-none (not posted)}"
+            exit 1
+          fi
+
   # ── THE BATCHED UNIT VERDICT, AS A COMMIT STATUS ─────────────────────────────────────────────
   #
   # Only on the batch dispatch (unit-batched.yml dispatches this workflow as github-actions[bot]
@@ -2347,7 +2358,8 @@ jobs:
 
       - name: Download unit reports
         id: download
-        if: needs.unit.result == 'failure'
+        # On success too: a green needs every shard's passing report (reportsOnSuccess in unit-batched.mjs).
+        if: needs.unit.result == 'failure' || needs.unit.result == 'success'
         uses: actions/download-artifact@v7
         with:
           pattern: unit-report-*
@@ -2388,6 +2400,17 @@ jobs:
             -f "description=Batch verification crashed at step: $step. The next batch run re-verifies." \
             -f "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           echo "::error title=Unit batch verification crashed::step $step failed; posted error on ${GITHUB_SHA:0:10}"
+
+      # A release cut reads check-run conclusions, not commit statuses: red unless the verdict step posted success on HEAD.
+      - name: Fail unless the posted verdict is success
+        if: always()
+        env:
+          STATE: ${{ steps.verdict.outputs.state }}
+        run: |
+          if [ "$STATE" != success ]; then
+            echo "::error title=Unit tests (main batch) not verified::the verdict posted on ${GITHUB_SHA:0:10} is ${STATE:-none (not posted)}"
+            exit 1
+          fi
 
   # ── A full-ci DISPATCH POSTS ITS UNIT VERDICT ON THE COMMIT: `full-ci / unit` ─────────────────
   #
@@ -2444,6 +2467,7 @@ jobs:
           persist-credentials: false
 
       - name: Post the verdict
+        id: verdict
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ inputs.pr }}
@@ -2473,6 +2497,7 @@ jobs:
               started=$(gh api "repos/$REPO/actions/runs/${RUN_URL##*/}" --jq '.run_started_at // ""' || echo "")
               if [ -z "$at" ] || [ -z "$started" ] || ! [[ "$at" < "$started" ]]; then
                 echo "A newer run owns full-ci / unit on this commit ($url, $at; this run started $started); not posting error."
+                echo "state=$state" >> "${GITHUB_OUTPUT:-/dev/null}"
                 exit 0
               fi
               echo "The newest full-ci / unit ($url, $at) predates this run ($started): replacing it with error."
@@ -2481,7 +2506,20 @@ jobs:
           gh api -X POST "repos/$REPO/statuses/$SHA" -f "state=$state" -f "context=full-ci / unit" \
             -f "description=$description (full-ci for #$PR)" -f "target_url=$RUN_URL" >/dev/null \
             || { echo "::warning::could not post the full-ci / unit status ($state)"; exit 0; }
+          echo "state=$state" >> "${GITHUB_OUTPUT:-/dev/null}"
           echo "Posted full-ci / unit: $state ($description) on $SHA"
+
+      # Red unless the suite passed: a cancelled, skipped or failed shard (whatever the status
+      # above says, or whether a newer run owns it) must not leave this check-run green.
+      - name: Fail unless the suite passed
+        if: always()
+        env:
+          STATE: ${{ steps.verdict.outputs.state }}
+        run: |
+          if [ "$STATE" != success ]; then
+            echo "::error title=full-ci / unit not verified::unit, component and ledger did not all pass (${STATE:-no verdict})"
+            exit 1
+          fi
 
   # ── THE MAIN BATCH'S OTHER SUITES, AS ONE COMMIT STATUS ──────────────────────────────────────
   #
@@ -2558,3 +2596,14 @@ jobs:
             -f "description=Batch suites verification crashed at step: $step. No verdict at this commit." \
             -f "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           echo "::error title=Batch suites verification crashed::step $step failed; posted error on ${GITHUB_SHA:0:10}"
+
+      # A release cut reads check-run conclusions, not commit statuses: red unless the verdict step posted success on HEAD.
+      - name: Fail unless the posted verdict is success
+        if: always()
+        env:
+          STATE: ${{ steps.verdict.outputs.state }}
+        run: |
+          if [ "$STATE" != success ]; then
+            echo "::error title=Batch suites (main batch) not verified::the verdict posted on ${GITHUB_SHA:0:10} is ${STATE:-none (not posted)}"
+            exit 1
+          fi
