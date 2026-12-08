@@ -173,10 +173,14 @@ export async function disableMinorTagsAfterRuling({
   imageIds,
   moderatorId,
   kind,
+  rulingModeratorId,
 }: {
   imageIds: number[];
+  /** The ModActivity row's actor: the ruling moderator, or the system user for a backfill. */
   moderatorId: number;
   kind: MinorTagsDisabledKind;
+  /** A backfill's: the moderator whose earlier ruling this carries out. */
+  rulingModeratorId?: number;
 }) {
   if (!imageIds.length) return [];
   const rows = await dbWrite.$queryRaw<{ imageId: number; tagId: number; attributes: number }[]>`
@@ -209,6 +213,7 @@ export async function disableMinorTagsAfterRuling({
             imageId
           )}, ${MINOR_TAGS_DISABLED_ACTIVITY}, ${JSON.stringify({
             kind,
+            rulingModeratorId,
             tags: tags.map(({ tagId, attributes }) => ({ tagId, attributes })),
           })}::jsonb, clock_timestamp())`
       )

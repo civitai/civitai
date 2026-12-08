@@ -9,6 +9,7 @@ import {
 } from '@civitai/shared/minor-review-activity';
 import { notWithheldImageSql } from '@civitai/shared/retracted-media-tier';
 import { dataProcessor } from '~/server/db/db-helpers';
+import { constants } from '~/server/common/constants';
 import { dbWrite } from '~/server/db/client';
 import { disableMinorTagsAfterRuling } from '~/server/services/tagsOnImageNew.service';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
@@ -18,6 +19,7 @@ import { booleanString } from '~/utils/zod-helpers';
  * Disables the live minor-related tags on images a moderator ruled not a minor before that ruling
  * did so itself. Re-runnable: it selects live tags only, so a second run writes nothing. The dry
  * run reports images and tags per kind of ruling.
+ * A write run needs a `limit`. Its rows are the system user's, naming the ruling moderator.
  *   /api/admin/temp/backfill-minor-ruling-tags?token=$WEBHOOK_TOKEN&dryRun=false&limit=100
  */
 const schema = z.object({
@@ -38,6 +40,8 @@ type Target = { id: number; moderatorId: number; ruling: string; tagIds: number[
 
 export default WebhookEndpoint(async (req, res) => {
   const params = schema.parse(req.query);
+  if (!params.dryRun && params.limit === undefined)
+    return res.status(400).json({ ok: false, error: 'A write run needs a limit' });
   const targets: Target[] = [];
 
   await dataProcessor({
@@ -85,7 +89,8 @@ export default WebhookEndpoint(async (req, res) => {
       for (const [moderatorId, images] of Object.entries(groupBy(batch, 'moderatorId')))
         await disableMinorTagsAfterRuling({
           imageIds: images.map((image) => image.id),
-          moderatorId: Number(moderatorId),
+          moderatorId: constants.system.user.id,
+          rulingModeratorId: Number(moderatorId),
           kind: 'backfill',
         });
     },

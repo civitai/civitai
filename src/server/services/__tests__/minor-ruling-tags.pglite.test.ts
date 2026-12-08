@@ -101,12 +101,14 @@ const seed = async (cols: { minor: boolean; nsfwLevel?: number; needsReview?: st
 /** The undo rows a ruling's tag disable wrote. */
 const undoRows = async () =>
   (
-    await holder.db.query<{ userId: number; details: { kind: string; tags: { tagId: number }[] } }>(
-      `SELECT "userId", details FROM "ModActivity" WHERE activity = 'minorTagsDisabled'`
-    )
+    await holder.db.query<{
+      userId: number;
+      details: { kind: string; rulingModeratorId?: number; tags: { tagId: number }[] };
+    }>(`SELECT "userId", details FROM "ModActivity" WHERE activity = 'minorTagsDisabled'`)
   ).rows.map((row) => ({
     userId: row.userId,
     kind: row.details.kind,
+    ...(row.details.rulingModeratorId && { rulingModeratorId: row.details.rulingModeratorId }),
     tagIds: row.details.tags.map((tag) => tag.tagId),
   }));
 
@@ -294,20 +296,29 @@ describe('the backfill of images ruled not a minor before the ruling disabled th
     expect(await disabledImages()).toEqual([]);
   });
 
-  it('disables the tags, with an undo row under the newest ruling moderator', async () => {
+  it('disables the tags, with a system undo row naming the newest ruling moderator', async () => {
     await seedImages([11]);
     await ruling(11, 7, 'minor:false', 20);
     await ruling(11, MOD, 'minorQueueAccept', 10, { minor: false });
-    await run({ dryRun: 'false' });
+    await run({ dryRun: 'false', limit: '10' });
     expect(await disabledImages()).toEqual([11]);
-    expect(await undoRows()).toEqual([{ userId: MOD, kind: 'backfill', tagIds: [MINOR_TAG] }]);
+    expect(await undoRows()).toEqual([
+      { userId: -1, kind: 'backfill', rulingModeratorId: MOD, tagIds: [MINOR_TAG] },
+    ]);
+  });
+
+  it('refuses a write run without a limit', async () => {
+    await seedImages([11]);
+    await ruling(11, MOD, 'clearMinor', 10);
+    expect(await run({ dryRun: 'false' })).toMatchObject({ ok: false });
+    expect(await disabledImages()).toEqual([]);
   });
 
   it('skips an image a moderator ruled a minor after the not-a-minor ruling', async () => {
     await seedImages([11]);
     await ruling(11, MOD, 'clearMinor', 20);
     await ruling(11, MOD, 'minorQueueAccept', 10, { minor: true });
-    expect(await run({ dryRun: 'false' })).toMatchObject({ images: 0 });
+    expect(await run({ dryRun: 'false', limit: '10' })).toMatchObject({ images: 0 });
     expect(await disabledImages()).toEqual([]);
   });
 
@@ -315,7 +326,7 @@ describe('the backfill of images ruled not a minor before the ruling disabled th
     await seedImages([11]);
     await holder.db.exec(withholdImageSql(11));
     await ruling(11, MOD, 'clearMinor', 10);
-    expect(await run({ dryRun: 'false' })).toMatchObject({ images: 0 });
+    expect(await run({ dryRun: 'false', limit: '10' })).toMatchObject({ images: 0 });
     expect(await disabledImages()).toEqual([]);
     expect(await undoRows()).toEqual([]);
   });
@@ -323,7 +334,7 @@ describe('the backfill of images ruled not a minor before the ruling disabled th
   it('skips an owner clearing their own flag', async () => {
     await seedImages([11]);
     await ruling(11, 1, 'minor:false', 10, { by: 'owner' });
-    expect(await run({ dryRun: 'false' })).toMatchObject({ images: 0 });
+    expect(await run({ dryRun: 'false', limit: '10' })).toMatchObject({ images: 0 });
   });
 
   it('writes at most `limit` images across batches', async () => {
