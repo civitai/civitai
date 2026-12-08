@@ -58,6 +58,8 @@ export default WebhookEndpoint(async (req, res) => {
       return { start: range?.start ?? 0, end: range?.end ?? 0 };
     },
     processor: async ({ start, end }) => {
+      // dataProcessor has no early stop: once the limit is met, skip the rest of the range.
+      if (params.limit !== undefined && targets.length >= params.limit) return;
       // The newest ruling with no moderator's kept ruling after it, on an image unflagged now.
       const rows = await dbWrite.$queryRaw<Target[]>`
         SELECT DISTINCT ON (i.id) i.id, ma."userId" AS "moderatorId", ma.activity AS ruling,

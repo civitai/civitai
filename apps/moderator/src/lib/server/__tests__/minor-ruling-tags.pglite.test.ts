@@ -12,7 +12,7 @@ import {
   WITHHELD_TABLES_SQL,
 } from '../../../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 
-// Policy: a moderator's ruling that an image does not show a minor also disables its minor-related
+// Policy (civitai/civitai#11949): a moderator's ruling that an image does not show a minor also disables its minor-related
 // tags (disabled, not deleted). A ruling that keeps the flag leaves them.
 
 vi.setConfig({ hookTimeout: 60_000 });
@@ -165,6 +165,7 @@ describe('a minor-queue accept', () => {
     await seed({ nsfwLevel: 16, minor: false });
     await accept(false);
     expect(await tags()).toEqual({ [MINOR_TAG]: true, [OTHER_TAG]: false });
+    expect(await undoRows()).toEqual([{ userId: 2, kind: 'implicit', tagIds: [MINOR_TAG] }]);
   });
 
   it('that keeps the flag leaves them', async () => {

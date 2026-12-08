@@ -234,4 +234,14 @@ describe('getYouToday', () => {
 
     expect((await getYouToday(MOD)).actions).toBe(3);
   });
+
+  it("does not count a ruling's minor tag disable as a second action", async () => {
+    await acceptImage({ csamReview: true, imageId: MINOR_PG, userId: MOD, removeMinorFlag: true });
+    await db.query(
+      `INSERT INTO "ModActivity" ("userId", "entityType", "entityId", activity) VALUES ($1, 'image', $2, 'minorTagsDisabled')`,
+      [MOD, MINOR_PG]
+    );
+
+    expect((await getYouToday(MOD)).actions).toBe(1);
+  });
 });

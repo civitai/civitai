@@ -9,7 +9,7 @@ import { IMAGE_WRITE_TABLES_SQL, withholdImageSql } from '~/__tests__/pglite-ima
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 
-// Policy: a moderator's ruling that an image does not show a minor also disables its minor-related
+// Policy (civitai/civitai#11949): a moderator's ruling that an image does not show a minor also disables its minor-related
 // tags (disabled, not deleted). A ruling that keeps the flag leaves them.
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
@@ -194,7 +194,7 @@ describe('a moderator flag write (update-image-flag, the image menu toggle)', ()
 });
 
 describe('a restore out of the minor queue (restore-images)', () => {
-  const unblock = (removeMinorFlag: boolean) => {
+  const unblock = (removeMinorFlag: boolean, needsReview = 'minor') => {
     dbMock.dbRead.image.findMany.mockResolvedValue([
       {
         id: IMAGE,
@@ -203,7 +203,7 @@ describe('a restore out of the minor queue (restore-images)', () => {
         postId: null,
         nsfwLevel: 1,
         blockedFor: null,
-        needsReview: 'minor',
+        needsReview,
       },
     ] as never);
     return handleUnblockImages({
@@ -232,6 +232,13 @@ describe('a restore out of the minor queue (restore-images)', () => {
     await seed({ minor: true, nsfwLevel: 1, needsReview: 'minor' });
     await unblock(false);
     expect(await tags()).toEqual({ [MINOR_TAG]: false, [OTHER_TAG]: false });
+  });
+
+  it('a restore out of another queue leaves them on an unflagged image', async () => {
+    await seed({ minor: false, nsfwLevel: 1, needsReview: 'tag' });
+    await unblock(false, 'tag');
+    expect(await tags()).toEqual({ [MINOR_TAG]: false, [OTHER_TAG]: false });
+    expect(await undoRows()).toEqual([]);
   });
 });
 
@@ -345,5 +352,16 @@ describe('the backfill of images ruled not a minor before the ruling disabled th
       images: 2,
     });
     expect(await disabledImages()).toEqual([11, 12]);
+  });
+
+  it('stops querying once the limit is met', async () => {
+    await seedImages([11, 12, 13]);
+    for (const id of [11, 12, 13]) await ruling(id, MOD, 'clearMinor', 10);
+    dbMock.dbWrite.$queryRaw.mockClear();
+    await run({ dryRun: 'false', limit: '1', batchSize: '1' });
+    const selections = dbMock.dbWrite.$queryRaw.mock.calls.filter(([s]) =>
+      (s as unknown as string[]).join('').includes('DISTINCT ON')
+    );
+    expect(selections).toHaveLength(1);
   });
 });
