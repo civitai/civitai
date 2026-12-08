@@ -713,7 +713,7 @@ describe('votes on an item the pre-cutoff void dismissed', () => {
     const id = await seedItem(IMAGE);
     expect(await vote(21, MINOR_SEXUAL)).toMatchObject({ ok: true });
     expect(await vote(22, KEEP)).toMatchObject({ ok: true, votes: 2, blockVotes: 1 });
-    // Dismissed, then reopened by a new flag (status and reason, as the flag writer sets them).
+    // Dismissed, then reopened by a new flag (its status and reason; castVote never reads firstFlaggedAt).
     await pg.query(`UPDATE "ScanLabelItem" SET status = 'void', "voidReason" = $2 WHERE id = $1`, [
       id,
       PRE_CUTOFF_VOID_REASON,

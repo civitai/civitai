@@ -126,6 +126,11 @@ async function main() {
       ? { ...(await readInScopeDetail(db, scope)), voteReasons: await readVoteReasons(db, scope) }
       : undefined;
 
+  if (reopenFrom) {
+    if (scopeName !== 'pre-cutoff') throw new Error('--reopen-from is for --scope=pre-cutoff');
+    if (apply || readback) throw new Error('--reopen-from runs alone: no --apply or --readback');
+  }
+
   if (readback) {
     const db = connect('DATABASE_REPLICA_URL');
     try {
@@ -153,8 +158,6 @@ async function main() {
   }
 
   if (reopenFrom) {
-    if (scopeName !== 'pre-cutoff') throw new Error('--reopen-from is for --scope=pre-cutoff');
-    if (apply || readback) throw new Error('--reopen-from runs alone: no --apply or --readback');
     const { runStart, ids } = JSON.parse(readFileSync(reopenFrom, 'utf8')) as {
       runStart: unknown;
       ids: unknown;
