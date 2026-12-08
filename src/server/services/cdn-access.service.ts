@@ -293,7 +293,7 @@ function retractionGaveUp(path: RetractionPath, imageKey: string, error: unknown
   retractionGaveUpCounter.inc({ path, reason: shortfall ? 'shortfall' : 'error' });
 }
 
-/** What the image server says a 2xx retraction deleted. */
+/** What the image server says a retraction deleted; also read from a 503 partial failure. */
 export type PublicBlobRetraction = RetractionCounts & {
   /** Deleted blobs found by their image-key tag. 0 on a fresh delete means untagged blobs or an old server. */
   tagged: number;
