@@ -7,11 +7,14 @@ import {
   CSAM_LINK_TABLES_SQL,
   WITHHELD_TABLES_SQL,
 } from '../../../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
+import { CAPTION_LIMITS } from '$lib/training-captions';
 import { datasetZip, rangeServer } from '../training-captions/__tests__/zip-range-fixture';
 
 /**
  * Restricted versions show no captions to a moderator without the CSAM review grant: one test per leg
  * of the check, each beside a clean control, plus the grant holder and the training-tags fallback.
+ * The rule is the Moderation Lead's, set for the captions feature (civitai/civitai#11981); change these
+ * tests only with that rule.
  */
 
 vi.setConfig({ hookTimeout: 60_000 });
@@ -86,7 +89,19 @@ afterAll(async () => {
   await pg?.close();
 });
 
+// The captions cache holds a read for 2 minutes; each test starts past it, so no test is answered by
+// another test's read.
+let clock = Date.parse('2030-01-01T00:00:00Z');
+beforeAll(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+});
+afterAll(() => {
+  vi.useRealTimers();
+});
+
 beforeEach(async () => {
+  clock += 3 * 60_000;
+  vi.setSystemTime(clock);
   vi.clearAllMocks();
   await pg.exec(`
     TRUNCATE "Model", "ModelVersion", "Post", "Image", "CsamReport", "TextScanHold", "ModelFile", "ModActivity" CASCADE;
@@ -260,6 +275,16 @@ describe('getTrainingTags falling back to captions', () => {
     expect(await audits()).toEqual([`${MOD.id}:${V}`]);
   });
 
+  it('says the tag list is partial when the captions read was cut at a cap', async () => {
+    const files = Object.fromEntries(
+      Array.from({ length: CAPTION_LIMITS.files + 1 }, (_, i) => [`${i}.txt`, 'a cat'])
+    );
+    const cut = rangeServer(await datasetZip(files));
+    const view = await getTrainingTags(FILE, '', MOD, cut.fetchFn);
+    expect(view?.source).toBe('captions');
+    expect(view?.truncated).toBe(true);
+  });
+
   it('refuses a restricted version: no captions, no storage request', async () => {
     await pg.exec(`INSERT INTO "CsamReport" ("userId", type, details)
       VALUES (500, 'TrainingData', '{"modelVersionIds":[${V}]}')`);
@@ -268,6 +293,23 @@ describe('getTrainingTags falling back to captions', () => {
     expect(view?.tags).toEqual([]);
     expect(server.served).toEqual([]);
     expect(await audits()).toEqual([`${MOD.id}:${V}`]);
+  });
+});
+
+describe('the captions cache', () => {
+  it('answers a repeat read without storage, but re-reads after a failed one', async () => {
+    await readTrainingCaptions(V, MOD, server.fetchFn);
+    const requests = server.served.length;
+    expect(requests).toBeGreaterThan(0);
+    expect((await readTrainingCaptions(V, MOD, server.fetchFn)).status).toBe('ok');
+    expect(server.served.length).toBe(requests);
+
+    vi.setSystemTime((clock += 3 * 60_000));
+    const zip = await datasetZip({ 'a.txt': 'a cat' });
+    expect(
+      (await readTrainingCaptions(V, MOD, rangeServer(zip, { ranges: false }).fetchFn)).status
+    ).toBe('unavailable');
+    expect((await readTrainingCaptions(V, MOD, rangeServer(zip).fetchFn)).status).toBe('ok');
   });
 });
 

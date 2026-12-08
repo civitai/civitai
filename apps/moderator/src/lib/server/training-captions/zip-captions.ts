@@ -30,7 +30,7 @@ const MAX32 = 0xffffffff;
 
 /** Bounds on reading the zip's structure, separate from the caption caps. */
 export const ZIP_READ_LIMITS = {
-  /** At most 256 directory requests; a real dataset's records are ~100 bytes, so ~40k entries. */
+  /** Bounds the directory requests in one read, at `directoryChunk` bytes each. */
   centralDirectoryBytes: 4 * 1024 * 1024,
   entries: 50_000,
   /** Compressed bytes read for one caption; enough to inflate `CAPTION_LIMITS.captionBytes` of text. */
