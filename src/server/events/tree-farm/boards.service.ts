@@ -498,17 +498,20 @@ export async function openReachedRungs(treesShipped: number, now: Date) {
  * read or a reply reveal it. A target at or below the current count opens the rung on the job's next
  * run (every 2 minutes once the event is public), so it needs `allowImmediateOpen`.
  */
-export async function setTreeFarmMilestoneTarget({
-  rung: rungId,
-  at,
-  allowImmediateOpen = false,
-  moderatorId,
-}: {
-  rung: TreeFarmRungId;
-  at: number;
-  allowImmediateOpen?: boolean;
-  moderatorId: number;
-}) {
+export async function setTreeFarmMilestoneTarget(
+  {
+    rung: rungId,
+    at,
+    allowImmediateOpen = false,
+    moderatorId,
+  }: {
+    rung: TreeFarmRungId;
+    at: number;
+    allowImmediateOpen?: boolean;
+    moderatorId: number;
+  },
+  send: typeof sendLineChanged = sendLineChanged
+) {
   const rungs = await readRungCosmetics(dbWrite);
   const index = rungs.findIndex((r) => r.rung.id === rungId);
   const next = nextRungIndex(rungs);
@@ -545,6 +548,8 @@ export async function setTreeFarmMilestoneTarget({
     payload: { rung: rungId, at, previous: rungs[index].at, moderatorId, allowImmediateOpen },
   });
   await refreshRungCache();
+  // Live viewers do not poll the goal: a rung push makes them re-read the new target.
+  send(null, true, []);
   return getTreeFarmGoal();
 }
 
@@ -576,11 +581,10 @@ export async function refreshTreeFarmBoards(
   // Never on a preview count: a rung makes cosmetics claimable, and the preview reset cannot un-claim them.
   const opened =
     !preview && (await gates.launched()) ? await openReachedRungs(treesShipped, now) : [];
-  // Live viewers do not poll the goal: tell them to re-read it, now that the rung is claimable, after
-  // the cached rungs the re-read serves show it open.
+  // Live viewers do not poll the goal: refresh the rung cache first so the re-read this push triggers sees the rung open.
   if (opened.length) {
     await refreshRungCache();
-    send(treesShipped, true);
+    send(treesShipped, true, []);
   }
   const owners = owned?.length ?? null;
   const ms = Date.now() - started;

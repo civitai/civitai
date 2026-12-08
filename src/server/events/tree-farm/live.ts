@@ -62,6 +62,13 @@ export function hungPush(hang: {
 export const sendOrnamentHung = (hang: Parameters<typeof hungPush>[0]) =>
   send(SignalMessages.TreeFarmHung, hungPush(hang));
 
-/** The line's set of trees changed: viewers take the count and re-read the line. */
-export const sendLineChanged = (treesShipped: number | null, rungOpened = false) =>
-  send(SignalMessages.TreeFarmLine, { event: EVENT, treesShipped, rungOpened });
+/**
+ * The line's set of trees changed: viewers take the count and re-read the line. `shipped`: the trees
+ * that left it for the shipped list; null when the list changed some other way (a preview reset), so
+ * viewers re-read it.
+ */
+export const sendLineChanged = (
+  treesShipped: number | null,
+  rungOpened = false,
+  shipped: number[] | null = null
+) => send(SignalMessages.TreeFarmLine, { event: EVENT, treesShipped, rungOpened, shipped });

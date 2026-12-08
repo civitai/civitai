@@ -323,11 +323,12 @@ describe('only the next milestone leaves the server in full', () => {
 });
 
 describe('setTreeFarmMilestoneTarget', () => {
+  const send = vi.fn();
   const set = (
     rung: (typeof TREE_FARM_MILESTONES)[number]['id'],
     at: number,
     allowImmediateOpen?: boolean
-  ) => setTreeFarmMilestoneTarget({ rung, at, allowImmediateOpen, moderatorId: 9 });
+  ) => setTreeFarmMilestoneTarget({ rung, at, allowImmediateOpen, moderatorId: 9 }, send);
 
   // 60 trees shipped in Postgres; the board's Redis copy is set per test.
   beforeEach(async () => {
@@ -341,8 +342,11 @@ describe('setTreeFarmMilestoneTarget', () => {
   });
 
   it('sets the next rung, keeps the others, and answers with the revealed rungs only', async () => {
+    send.mockClear();
     const goal = await set(SECOND.id, 180);
     expect(await storedTargets()).toEqual({ [SECOND.id]: 180 });
+    // Live viewers stopped polling the goal: the push is what shows them the new target.
+    expect(send.mock.calls).toEqual([[null, true, []]]);
     expect(goal.milestones.map((m) => [m.id, m.at])).toEqual([
       [FIRST.id, 50],
       [SECOND.id, 180],

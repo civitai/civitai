@@ -1,11 +1,15 @@
 import { QueryClient } from '@tanstack/react-query';
 import { getQueryKey } from '@trpc/react-query';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  addShippedFromLine,
   applyHungPush,
   applyHungToLine,
   applyShippedCount,
+  dropPushedShipped,
+  getPushedShippedTrees,
   refreshAfterLinePush,
+  refreshShippedList,
 } from '~/components/Events/TreeFarm/tree-farm-live';
 import { trpc } from '~/utils/trpc';
 import type { PlacedSticker, StickerPlacementBundle } from '~/components/Sticker/placement.util';
@@ -169,18 +173,13 @@ describe('refreshAfterLinePush', () => {
   const stale = (client: QueryClient, key: unknown[]) =>
     client.getQueryState(key)?.isInvalidated ?? 'not cached';
 
-  it('re-reads the line and the shipped list, and leaves other image feeds alone', () => {
+  it('re-reads the line, and leaves the shipped list to its own re-read', () => {
     const client = new QueryClient();
     client.setQueryData(lineKey, line());
     client.setQueryData(shippedKey, { collectionId: 5 });
     client.setQueryData(feed(5), { pages: [], pageParams: [] });
-    client.setQueryData(feed(6), { pages: [], pageParams: [] });
     refreshAfterLinePush(client, { rungOpened: false });
-    expect([stale(client, lineKey), stale(client, feed(5)), stale(client, feed(6))]).toEqual([
-      true,
-      true,
-      false,
-    ]);
+    expect([stale(client, lineKey), stale(client, feed(5))]).toEqual([true, false]);
   });
 
   // Every live viewer gets each ship: the goal is re-read only when its rungs changed.
@@ -196,12 +195,83 @@ describe('refreshAfterLinePush', () => {
     refreshAfterLinePush(client, { rungOpened });
     expect([stale(client, goalKey), stale(client, milestonesKey)]).toEqual(want);
   });
+});
 
-  it('re-reads the collection id before the first ship has made one', () => {
+describe('the shipped list after a ship push', () => {
+  const feed = (collectionId: number) => [
+    ...getQueryKey(trpc.image.getInfinite),
+    { input: { collectionId, limit: 24, sort: 'Newest', browsingLevel: 1 }, type: 'infinite' },
+  ];
+  const shippedKey = [...getQueryKey(trpc.treeFarm.getShipped), { type: 'query' }];
+  const lineKey = (browsingLevel: number) => [
+    ...getQueryKey(trpc.treeFarm.getLine),
+    { input: { browsingLevel }, type: 'query' },
+  ];
+  const stale = (client: QueryClient, key: unknown[]) =>
+    client.getQueryState(key)?.isInvalidated ?? 'not cached';
+  const tree = (treeId: number, image: unknown) => ({
+    treeId,
+    number: treeId + 100,
+    ornaments: 30,
+    status: 'full' as const,
+    shipsAt: null,
+    image,
+  });
+  const shown = (id: number) => ({
+    viewable: true,
+    withinViewerLevel: true,
+    id,
+    url: `u${id}`,
+    nsfwLevel: 1,
+  });
+
+  // The pushed trees are module state: every case starts and ends empty.
+  beforeEach(() => dropPushedShipped(getPushedShippedTrees().map((t) => t.id)));
+
+  // A line read at a level the viewer has since left stays cached, masked for that old level.
+  it('adds a shipped tree from the line at the viewer’s level now, and skips one they may not see', () => {
     const client = new QueryClient();
+    client.setQueryData(lineKey(1), {
+      trees: [
+        tree(1, shown(10)),
+        tree(2, { ...shown(20), withinViewerLevel: false }),
+        tree(3, { viewable: false, id: 30 }),
+      ],
+    });
+    client.setQueryData(lineKey(31), {
+      trees: [tree(1, shown(10)), tree(2, shown(20)), tree(3, shown(30))],
+    });
+    expect(addShippedFromLine(client, [1, 2, 3], 1)).toBe(true);
+    expect(getPushedShippedTrees()).toEqual([{ id: 10, url: 'u10', number: 101, nsfwLevel: 1 }]);
+  });
+
+  it('says so when a shipped tree is not on the cached line, so the list is re-read at once', () => {
+    const client = new QueryClient();
+    client.setQueryData(lineKey(1), { trees: [tree(1, shown(10))] });
+    expect(addShippedFromLine(client, [1, 3], 1)).toBe(false);
+    expect(getPushedShippedTrees().map((t) => t.id)).toEqual([10]);
+  });
+
+  it('re-reads the list, then forgets the pushed trees it now holds', async () => {
+    const client = new QueryClient();
+    client.setQueryData(lineKey(1), { trees: [tree(1, shown(10))] });
+    client.setQueryData(shippedKey, { collectionId: 5 });
+    client.setQueryData(feed(5), { pages: [], pageParams: [] });
+    client.setQueryData(feed(6), { pages: [], pageParams: [] });
+    addShippedFromLine(client, [1], 1);
+    await refreshShippedList(client);
+    expect([stale(client, feed(5)), stale(client, feed(6))]).toEqual([true, false]);
+    expect(getPushedShippedTrees()).toEqual([]);
+  });
+
+  it('re-reads the collection id before the first ship has made one', async () => {
+    const client = new QueryClient();
+    client.setQueryData(lineKey(1), { trees: [tree(1, shown(10))] });
     client.setQueryData(shippedKey, { collectionId: null });
-    refreshAfterLinePush(client, { rungOpened: false });
+    addShippedFromLine(client, [1], 1);
+    await refreshShippedList(client);
     expect(stale(client, shippedKey)).toBe(true);
+    expect(getPushedShippedTrees()).toEqual([]);
   });
 });
 

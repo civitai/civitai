@@ -337,7 +337,7 @@ describe('refreshTreeFarmBoards gates', () => {
     expect(await refreshTreeFarmBoards(AFTER_START, gates(true), send)).toMatchObject({
       opened: [],
     });
-    expect(send.mock.calls).toEqual([[first.treesShipped, true]]);
+    expect(send.mock.calls).toEqual([[first.treesShipped, true, []]]);
   });
 
   // The push makes live viewers re-read the goal, which reads the rungs through a 30 s cache.

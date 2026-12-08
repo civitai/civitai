@@ -60,10 +60,15 @@ describe('the line push', () => {
   it('is read for this event only, with the shipped count it carries', () => {
     expect(
       readLinePush(
-        { event: TREE_FARM_2026_EVENT, treesShipped: 42, rungOpened: false },
+        { event: TREE_FARM_2026_EVENT, treesShipped: 42, rungOpened: false, shipped: [7, -1, 8] },
         TREE_FARM_2026_EVENT
       )
-    ).toEqual({ event: TREE_FARM_2026_EVENT, treesShipped: 42, rungOpened: false });
+    ).toEqual({
+      event: TREE_FARM_2026_EVENT,
+      treesShipped: 42,
+      rungOpened: false,
+      shipped: [7, 8],
+    });
     expect(readLinePush({ event: 'other', treesShipped: 42 }, TREE_FARM_2026_EVENT)).toBeNull();
   });
 
@@ -76,6 +81,8 @@ describe('the line push', () => {
         event: TREE_FARM_2026_EVENT,
         treesShipped: null,
         rungOpened: true,
+        // No list of shipped trees: the shipped list is re-read.
+        shipped: null,
       });
   });
 });

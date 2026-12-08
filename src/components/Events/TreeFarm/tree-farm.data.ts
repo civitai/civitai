@@ -1,6 +1,8 @@
 import { keepPreviousData } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import { useHiddenPreferencesContext } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
+import { Flags } from '~/shared/utils/flags';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { canPlayEvent, canReadEvent } from '~/shared/constants/event-access.constants';
 import {
@@ -26,7 +28,7 @@ import type {
   TreeFarmMyRanks,
 } from './tree-farm.types';
 import { TREE_FARM_EVENT } from './tree-farm.types';
-import { useTreeFarmLineIsLive } from './tree-farm-live';
+import { usePushedShippedTrees, useTreeFarmLineIsLive } from './tree-farm-live';
 
 /** Read/play access for the viewer; both false until the query resolves. */
 export function useTreeFarmAccess({ enabled = true } = {}) {
@@ -148,13 +150,31 @@ export function useTreeFarmShipped() {
     { imageIds },
     { enabled: imageIds.length > 0, placeholderData: keepPreviousData }
   );
+  // Shipped since the feed was read: the live push added them from the line. Filtered again here,
+  // since the viewer can lower their level or hide an image before the feed's re-read drops them.
+  const pushed = usePushedShippedTrees();
+  const browsingLevel = useBrowsingLevelDebounced();
+  const { hiddenImages } = useHiddenPreferencesContext();
+  const read = new Set(images.map((image) => image.id));
   return {
-    data: images.map((image) => ({
-      id: image.id,
-      url: image.url,
-      number: numbers?.[image.id] ?? null,
+    data: [
+      ...pushed
+        .filter(
+          (tree) =>
+            !read.has(tree.id) &&
+            !hiddenImages.get(tree.id) &&
+            Flags.intersects(tree.nsfwLevel, browsingLevel)
+        )
+        .map(({ id, url, number }) => ({ id, url, number })),
+      ...images.map((image) => ({
+        id: image.id,
+        url: image.url,
+        number: numbers?.[image.id] ?? null,
+      })),
+    ].map((tree) => ({
+      ...tree,
       // Ornaments are the point of a shipped tree: open it with stickers showing.
-      href: imageWithStickersUrl(image.id),
+      href: imageWithStickersUrl(tree.id),
     })),
     isLoading,
     fetchNextPage,

@@ -381,15 +381,16 @@ async function shipTree(treeId: number, { endOfEvent = false } = {}) {
     return false;
   }
   // Shipped either way: a side effect that fails is finished by repairShipped on a later run.
-  await publishTree(shipped.id).catch((error) =>
+  const published = await publishTree(shipped.id).catch((error) => {
     logToAxiom({
       name: 'treefarm.publish',
       type: 'error',
       message: (error as Error).message,
       payload: { treeId: shipped.id },
-    })
-  );
-  return true;
+    });
+    return false;
+  });
+  return { published };
 }
 
 /**
@@ -440,10 +441,11 @@ async function publishTree(treeId: number) {
       await redis.del(keys.freshTrees as never).catch(() => null);
       throw error;
     });
-  if (!postId) return;
+  if (!postId) return false;
   // Safe to repeat: the search queue and the count refreshes it runs are idempotent.
   await afterPostPublish({ postId, userId: OFFICIAL });
   await dbWrite.$executeRaw`UPDATE "EventTree" SET "shipDoneAt" = now() WHERE id = ${treeId}`;
+  return true;
 }
 
 /** Shipped trees whose ship side effects have not all finished, oldest first. */
@@ -519,9 +521,18 @@ export async function shipDueTrees({ endOfEvent = false } = {}) {
           )})
       `;
   let shipped = 0;
-  for (const { id } of due) if (await shipTree(id, { endOfEvent })) shipped++;
+  const ids: number[] = [];
+  for (const { id } of due) {
+    const result = await shipTree(id, { endOfEvent });
+    if (!result) continue;
+    shipped++;
+    if (result.published) ids.push(id);
+  }
   const staged = endOfEvent ? 0 : await stageTrees();
-  return { shipped, staged };
+  // The trees now in the shipped list, which viewers add without re-reading it; null when a publish
+  // did not finish (blocked, or failed partway), so they re-read it.
+  const published = ids.length === shipped ? ids : null;
+  return { shipped, staged, published };
 }
 
 /** The `tree-farm-line` job's body. */
@@ -535,8 +546,8 @@ export async function runTreeFarmLine(now = new Date()) {
   }
 
   await unstageBadTrees();
-  const ship = await shipDueTrees();
-  if (ship.shipped || ship.staged) await bustLineCache();
+  const { published, ...ship } = await shipDueTrees();
+  if (ship.shipped || ship.staged) await bustLineCache({ shipped: published });
   await repairShipped();
   await collectTrees();
   const generation = await submitTrees(now);
@@ -636,11 +647,15 @@ async function readTreesShipped() {
  * After the line's set of trees changes: the shared read is rewritten before the push, so the
  * viewers it sends re-read the new line rather than the old one a bust leaves to lock losers.
  */
-export async function bustLineCache(read = readLine, send = sendLineChanged) {
+export async function bustLineCache({
+  shipped = null as number[] | null,
+  read = readLine,
+  send = sendLineChanged,
+} = {}) {
   const line = await read().catch(() => null);
   if (line) await setFetchThroughCache(LINE_CACHE_KEY, line, LINE_CACHE_OPTIONS).catch(() => null);
   else await bustFetchThroughCache(LINE_CACHE_KEY).catch(() => null);
-  send(line?.treesShipped ?? null);
+  send(line?.treesShipped ?? null, false, shipped);
 }
 
 async function liveLineTopic() {
@@ -656,8 +671,8 @@ const SHIP_ON_READ_EVERY_S = 3;
 
 async function shipOnRead() {
   if (!(await claimOnce(keys.shipOnRead as never, SHIP_ON_READ_EVERY_S))) return;
-  const { shipped, staged } = await shipDueTrees();
-  if (shipped || staged) await bustLineCache();
+  const { shipped, staged, published } = await shipDueTrees();
+  if (shipped || staged) await bustLineCache({ shipped: published });
 }
 
 /**

@@ -1,4 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
+import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { useQueryClient } from '@tanstack/react-query';
 import { getQueryKey } from '@trpc/react-query';
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
@@ -24,6 +25,10 @@ import { TREE_FARM_EVENT } from './tree-farm.types';
 
 // Every viewer gets a ship at once: spread their re-reads of the line over this window.
 const LINE_REFETCH_SPREAD_MS = 3_000;
+// A ship's trees are added to the shipped list from the cached line at once, so the list's own
+// re-read is only a backstop and spreads wider.
+const SHIPPED_REFETCH_AFTER_MS = 10_000;
+const SHIPPED_REFETCH_SPREAD_MS = 10_000;
 
 // How many useTreeFarmLive are subscribed to a line topic over a live connection.
 let liveSubscribers = 0;
@@ -61,6 +66,65 @@ type LineTree = {
   status: 'line' | 'full';
   shipsAt: Date | null;
 };
+
+/** A shipped tree as the shipped list draws it, with the level the hook filters it by. */
+export type PushedShippedTree = { id: number; url: string; number: number; nsfwLevel: number };
+
+type LineTreeImage =
+  | { viewable: false; id: number }
+  | { viewable: true; withinViewerLevel: boolean; id: number; url: string; nsfwLevel: number };
+
+// Shipped trees taken from a push, newest first, until the shipped list's re-read has them.
+let pushedShipped: PushedShippedTree[] = [];
+const shippedListeners = new Set<() => void>();
+const setPushedShipped = (next: PushedShippedTree[]) => {
+  pushedShipped = next;
+  shippedListeners.forEach((listener) => listener());
+};
+const subscribeShipped = (listener: () => void) => {
+  shippedListeners.add(listener);
+  return () => void shippedListeners.delete(listener);
+};
+const NO_SHIPPED: PushedShippedTree[] = [];
+export const getPushedShippedTrees = () => pushedShipped;
+
+/** Trees a push shipped that the shipped list may not have read yet. */
+export function usePushedShippedTrees() {
+  return useSyncExternalStore(subscribeShipped, getPushedShippedTrees, () => NO_SHIPPED);
+}
+
+/**
+ * Adds the shipped trees to the pushed list from the cached line read at the viewer's browsing level
+ * now, whose images the server masked for this viewer; a tree the viewer may not see is skipped. True
+ * when every tree was found on that line, so the shipped list need not be re-read at once.
+ */
+export function addShippedFromLine(
+  queryClient: QueryClient,
+  treeIds: number[],
+  browsingLevel: number
+) {
+  const line = queryClient.getQueryData<{
+    trees: (LineTree & { number: number; image: LineTreeImage | null })[];
+  }>(getQueryKey(trpc.treeFarm.getLine, { browsingLevel }, 'query'));
+  const added: PushedShippedTree[] = [];
+  let found = 0;
+  for (const treeId of treeIds) {
+    const tree = line?.trees.find((t) => t.treeId === treeId);
+    if (!tree) continue;
+    found++;
+    const image = tree.image;
+    if (image?.viewable && image.withinViewerLevel && !pushedShipped.some((t) => t.id === image.id))
+      added.push({ id: image.id, url: image.url, number: tree.number, nsfwLevel: image.nsfwLevel });
+  }
+  if (added.length) setPushedShipped([...added, ...pushedShipped]);
+  return found === treeIds.length;
+}
+
+/** Forgets pushed trees once the shipped list's re-read has landed. */
+export function dropPushedShipped(imageIds: number[]) {
+  const next = pushedShipped.filter((t) => !imageIds.includes(t.id));
+  if (next.length !== pushedShipped.length) setPushedShipped(next);
+}
 
 /**
  * The line with the hang's count, fill and ship time on its tree; the same object if the tree is not
@@ -138,9 +202,8 @@ export function applyShippedCount(queryClient: QueryClient, treesShipped: number
 }
 
 /**
- * After a ship or a stage: re-reads the line's trees and the shipped list, and the goal and the
- * viewer's milestones only when a rung opened (the goal's count is taken from the line). The first
- * ship creates the list's collection, so with none cached yet its id is re-read.
+ * After a ship or a stage: re-reads the line's trees, and the goal and the viewer's milestones only
+ * when a rung opened (the goal's count is taken from the line).
  */
 export function refreshAfterLinePush(
   queryClient: QueryClient,
@@ -150,14 +213,24 @@ export function refreshAfterLinePush(
     ? [trpc.treeFarm.getLine, trpc.treeFarm.getGoal, trpc.treeFarm.getMyMilestones]
     : [trpc.treeFarm.getLine];
   for (const query of queries) void queryClient.invalidateQueries({ queryKey: getQueryKey(query) });
+}
+
+/**
+ * Re-reads the shipped list, then forgets the pushed trees it held before, even when the re-read
+ * failed, so a pushed tree never outlives one backstop. The first ship creates the list's
+ * collection, so with none cached yet its id is re-read.
+ */
+export async function refreshShippedList(queryClient: QueryClient) {
+  const pending = pushedShipped.map((t) => t.id);
   const shipped = queryClient.getQueryData<{ collectionId: number | null }>(
     getQueryKey(trpc.treeFarm.getShipped, undefined, 'query')
   );
-  void queryClient.invalidateQueries({
+  await queryClient.invalidateQueries({
     queryKey: shipped?.collectionId
       ? getQueryKey(trpc.image.getInfinite, { collectionId: shipped.collectionId })
       : getQueryKey(trpc.treeFarm.getShipped),
   });
+  dropPushedShipped(pending);
 }
 
 /**
@@ -177,6 +250,7 @@ export function useTreeFarmLive({
 }) {
   const queryClient = useQueryClient();
   const viewerId = useCurrentUser()?.id;
+  const browsingLevel = useBrowsingLevelDebounced();
   // Latest callbacks without re-registering the signal handlers on every render.
   const callbacks = useRef({ onHung, onLine });
   callbacks.current = { onHung, onLine };
@@ -201,13 +275,24 @@ export function useTreeFarmLive({
       const push = readLinePush(raw, TREE_FARM_EVENT);
       if (!push) return;
       if (push.treesShipped !== null) applyShippedCount(queryClient, push.treesShipped);
+      // Before the line's re-read drops the shipped trees from the cache.
+      const added =
+        !!push.shipped?.length && addShippedFromLine(queryClient, push.shipped, browsingLevel);
       setTimeout(
         () => refreshAfterLinePush(queryClient, push),
         Math.random() * LINE_REFETCH_SPREAD_MS
       );
+      // A stage or a rung changes nothing in the shipped list; a server that predates `shipped` says null.
+      if (push.shipped === null || push.shipped.length)
+        setTimeout(
+          () => void refreshShippedList(queryClient),
+          added
+            ? SHIPPED_REFETCH_AFTER_MS + Math.random() * SHIPPED_REFETCH_SPREAD_MS
+            : Math.random() * LINE_REFETCH_SPREAD_MS
+        );
       callbacks.current.onLine?.(push);
     },
-    [queryClient]
+    [queryClient, browsingLevel]
   );
 
   useSignalConnection(SignalMessages.TreeFarmHung, handleHung);

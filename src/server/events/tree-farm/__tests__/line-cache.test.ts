@@ -20,16 +20,23 @@ beforeEach(() => {
 describe('bustLineCache', () => {
   it('writes the fresh line to the shared read and pushes its count', async () => {
     const send = vi.fn();
-    await bustLineCache(async () => LINE as never, send);
+    await bustLineCache({ shipped: [7], read: async () => LINE as never, send });
     expect(written()).toEqual([LINE]);
-    expect(send.mock.calls).toEqual([[42]]);
+    expect(send.mock.calls).toEqual([[42, false, [7]]]);
   });
 
-  // Viewers still re-read the trees; they only miss the pushed count.
-  it('still pushes, with no count, when the line cannot be read', async () => {
+  // Viewers still re-read the trees; they only miss the pushed count. The old line is marked stale,
+  // so the next read refills it rather than serving it.
+  it('marks the shared read stale and still pushes, with no count, when the line cannot be read', async () => {
+    redisMock.redis.packed.get.mockResolvedValueOnce({ data: LINE, cachedAt: 1 } as never);
     const send = vi.fn();
-    await bustLineCache(async () => Promise.reject(new Error('db down')), send);
-    expect(written()).toEqual([]);
-    expect(send.mock.calls).toEqual([[null]]);
+    await bustLineCache({ read: async () => Promise.reject(new Error('db down')), send });
+    expect(
+      redisMock.redis.packed.set.mock.calls
+        .filter(([key]) => String(key).endsWith(':line:view'))
+        .map(([, entry]) => (entry as { cachedAt: number }).cachedAt)
+    ).toEqual([0]);
+    // No shipped trees named (a preview reset's bust): viewers re-read the shipped list.
+    expect(send.mock.calls).toEqual([[null, false, null]]);
   });
 });
