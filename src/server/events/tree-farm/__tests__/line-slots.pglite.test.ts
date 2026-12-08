@@ -5,7 +5,10 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { shipDueTrees } from '~/server/events/tree-farm/line.service';
 import { setTreeFarmTuning } from '~/server/events/tree-farm/tuning';
-import { TREE_FARM_2026_EVENT as EVENT } from '~/shared/constants/treefarm2026.constants';
+import {
+  TREE_FARM_2026_EVENT as EVENT,
+  TREE_LINE_SLOTS_MAX,
+} from '~/shared/constants/treefarm2026.constants';
 
 /**
  * The line size from the KeyValue row, against the real slot CHECK: raising it stages more trees once
@@ -89,6 +92,18 @@ describe('the line size', () => {
     await h.pg.exec(`UPDATE "EventTree" SET status = 'shipped', slot = NULL WHERE slot IN (1, 4)`);
     await shipDueTrees();
     expect(await onLine()).toEqual([0, 1, 2, 3]);
+  });
+
+  it('stages the full TREE_LINE_SLOTS_MAX once the ceiling migration is applied', async () => {
+    await h.pg.query(
+      `INSERT INTO "EventTree" (event, status, band, "readyAt")
+       SELECT $1, 'ready', 'night', now() - make_interval(secs => g) FROM generate_series(1, $2::int) g`,
+      [EVENT, TREE_LINE_SLOTS_MAX]
+    );
+    await h.pg.exec(CEILING_MIGRATION);
+    await setTreeFarmTuning({ lineSlots: TREE_LINE_SLOTS_MAX, moderatorId: 9 });
+    await shipDueTrees();
+    expect(await onLine()).toEqual([...Array(TREE_LINE_SLOTS_MAX).keys()]);
   });
 
   it('keeps staging three trees when the row is raised before the ceiling migration', async () => {
