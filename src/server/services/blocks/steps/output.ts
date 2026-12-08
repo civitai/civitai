@@ -122,7 +122,7 @@ export function mediaSlotsFromBlobs(
 
 /**
  * A blob's media type — the one place it is read: its own `type`, else `'model3d'` when it
- * carries a `format`, else null.
+ * carries a `format`, else `'video'` when it carries a numeric `duration`, else null.
  *
  * 🔴 THE ORCHESTRATOR OMITS `type` ON A BLOB DECLARED AS ITS SUBTYPE. Measured on a live
  * `polyGen` output: `model` and `fbxModel` carry `format`, `id`, `available`, `url`,
@@ -143,7 +143,8 @@ export function orchestratorBlobType(blob: unknown): string | null {
   };
   if (typeof type === 'string') return type;
   if (typeof format === 'string' && format.length > 0) return MODEL3D_BLOB_TYPE;
-  // Likewise `duration`: of the blob types only `VideoBlob` declares it.
+  // Likewise `duration`, declared by `VideoBlob` and `AudioBlob`. A typeless audio blob read as
+  // video fails publish's video sniff, so it is refused rather than posted.
   return typeof duration === 'number' ? 'video' : null;
 }
 
