@@ -58,6 +58,21 @@ describe('getWeightPrecision', () => {
   });
 });
 
+describe('analyzeModelTensors', () => {
+  it('names the upscaler network of a safetensors file, and leaves other files without one', () => {
+    const esrgan = ['model.0.weight', 'model.1.sub.0.RDB1.conv1.0.weight', 'model.3.weight'];
+    expect(
+      analyzeModelTensors(
+        'SafeTensor',
+        esrgan.map((name) => tensor(name, 'F32', 64))
+      ).upscalerArchitecture
+    ).toBe('ESRGAN');
+    expect(
+      analyzeModelTensors('SafeTensor', [tensor('model.diffusion_model.w', 'BF16', 64)])
+    ).not.toHaveProperty('upscalerArchitecture');
+  });
+});
+
 describe('isTransientTensorReadError', () => {
   it.each([
     ['a host 503', new ModelFileFetchError('range: 503', 503), true],
@@ -73,7 +88,8 @@ describe('isTransientTensorReadError', () => {
   });
 });
 
-// The pricing scope: generation pricing reads precision from checkpoint, diffusionmodel and unet AIRs.
+// The pricing scope: generation pricing reads precision from checkpoint, diffusionmodel and unet
+// AIRs, and the architecture from upscaler AIRs.
 describe('storesTensorSummary', () => {
   it.each([
     ['a checkpoint model file', 'Checkpoint', 'Model', 'SafeTensor', true],
@@ -83,6 +99,9 @@ describe('storesTensorSummary', () => {
     ['a LoRA', 'LORA', 'Model', 'SafeTensor', false],
     ['a checkpoint VAE', 'Checkpoint', 'VAE', 'SafeTensor', false],
     ['a GGUF checkpoint', 'Checkpoint', 'Model', 'GGUF', false],
+    ['an upscaler model file', 'Upscaler', 'Model', 'SafeTensor', true],
+    ['an upscaler in a pickle file', 'Upscaler', 'Model', null, false],
+    ['an upscaler config', 'Upscaler', 'Config', 'SafeTensor', false],
   ] as const)('%s: %s', (_case, modelType, fileType, format, expected) => {
     expect(storesTensorSummary({ modelType, fileType, format })).toBe(expected);
   });

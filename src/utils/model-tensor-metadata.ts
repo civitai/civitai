@@ -1,3 +1,6 @@
+import type { ModelType } from '~/shared/utils/prisma/enums';
+import { detectUpscalerArchitecture } from '~/utils/upscaler-architecture';
+
 const MiB = 1024 * 1024;
 const GiB = 1024 * MiB;
 
@@ -61,6 +64,8 @@ export type ModelTensorAnalysis = {
   vramEstimate: ModelVramEstimate | null;
   /** fp8, bf16, int8 and so on, for safetensors; null for GGUF. See getWeightPrecision. */
   precision: string | null;
+  /** Set when a safetensors file holds a known upscaler network (detectUpscalerArchitecture). */
+  upscalerArchitecture?: string;
   tensors: ModelTensorInfo[];
 };
 
@@ -114,6 +119,9 @@ export function analyzeModelTensors(
     dtypeCounts.set(tensor.dtype, summary);
   }
 
+  const upscalerArchitecture =
+    format === 'SafeTensor' ? detectUpscalerArchitecture(tensors.map(({ name }) => name)) : null;
+
   return {
     format,
     tensorCount: tensors.length,
@@ -123,6 +131,7 @@ export function analyzeModelTensors(
     vramEstimate: estimateVram ? estimateComfyDynamicOffloadVram(tensors) : null,
     // Pricing reads safetensors only, and a GGUF quantisation names no precision.
     precision: format === 'SafeTensor' ? getWeightPrecision(tensors) : null,
+    ...(upscalerArchitecture ? { upscalerArchitecture } : {}),
     tensors,
   };
 }
@@ -192,9 +201,12 @@ export function supportsTensorVramEstimate({ modelType, fileType }: ModelTensorV
 /** File types whose AIR names the file kind whatever the model's type (see `stringifyAIR`). */
 export const STANDALONE_WEIGHT_FILE_TYPES = ['UNet', 'Diffusion Model'];
 
+/** Model types whose weight files (`CHECKPOINT_WEIGHT_FILE_TYPES`) get a stored summary. */
+export const SUMMARISED_MODEL_TYPES: ModelType[] = ['Checkpoint', 'Upscaler'];
+
 /**
- * The files generation pricing reads precision from: safetensors whose AIR type is checkpoint,
- * diffusionmodel or unet. Only these get a stored `ModelFile.tensorSummary`.
+ * The files generation pricing reads from: safetensors with a checkpoint, diffusionmodel or unet
+ * AIR (precision) or an upscaler AIR (architecture). Only these get a stored summary.
  */
 export function storesTensorSummary({
   modelType,
@@ -204,7 +216,8 @@ export function storesTensorSummary({
   return (
     format === 'SafeTensor' &&
     (STANDALONE_WEIGHT_FILE_TYPES.includes(fileType ?? '') ||
-      supportsTensorVramEstimate({ modelType, fileType }))
+      (SUMMARISED_MODEL_TYPES.some((type) => type === modelType) &&
+        CHECKPOINT_WEIGHT_FILE_TYPES.has(fileType ?? '')))
   );
 }
 
