@@ -716,6 +716,8 @@ describe('the roster', () => {
     expect((await getOwnedOrnaments([2])).get(2)?.map((o) => o.cosmeticId)).toEqual([O1, O2]);
   });
 
+  // civitai/civitai#11950: with no valid pick, show the first ornament (requested via the Holiday
+  // Event lead); "off", which the picker's None tile stores, shows none (the lead's call).
   describe('showcase', () => {
     const pick = (userId: number, cosmeticId: number | typeof SHOWCASE_OFF) =>
       h.pg.query(
