@@ -153,10 +153,20 @@ async function main() {
   }
 
   if (reopenFrom) {
+    if (scopeName !== 'pre-cutoff') throw new Error('--reopen-from is for --scope=pre-cutoff');
+    if (apply || readback) throw new Error('--reopen-from runs alone: no --apply or --readback');
     const { runStart, ids } = JSON.parse(readFileSync(reopenFrom, 'utf8')) as {
-      runStart: string;
-      ids: number[];
+      runStart: unknown;
+      ids: unknown;
     };
+    if (
+      typeof runStart !== 'string' ||
+      Number.isNaN(Date.parse(runStart)) ||
+      !runStart.endsWith('Z')
+    )
+      throw new Error(`${reopenFrom}: runStart must be the ISO time (Z) the failed run wrote`);
+    if (!Array.isArray(ids) || !ids.every((id) => Number.isInteger(id) && id > 0))
+      throw new Error(`${reopenFrom}: ids must be positive integers`);
     const db = connect('DATABASE_URL');
     try {
       const reopened = await reopenAfterVoid(db, scope, ids, runStart);
@@ -187,11 +197,12 @@ async function main() {
           JSON.stringify({ ...stamp(), ...e.report, inScopeDetail, done: isDone(e.report.after) })
         );
       if (e instanceof ReopenFailed) {
-        const file = `void-scan-labels-reopen-${Date.now()}.json`;
-        writeFileSync(file, JSON.stringify({ runStart: e.runStart, ids: e.ids }));
+        // Printed before the file is written, so a failed write still leaves them on screen.
         if (e.report) console.log(JSON.stringify({ ...stamp(), ...e.report, inScopeDetail }));
         console.error(`${LOG} COMMITTED, but the reopen pass did not finish ${e.ids.length} ids:`);
-        console.error(`${LOG} ${e.ids.join(',')}`);
+        console.error(`${LOG} runStart ${e.runStart} ids ${e.ids.join(',')}`);
+        const file = `void-scan-labels-reopen-${Date.now()}.json`;
+        writeFileSync(file, JSON.stringify({ runStart: e.runStart, ids: e.ids }));
         console.error(`${LOG} re-run just that step with --reopen-from=${file}`);
       }
       throw e;
