@@ -111,7 +111,6 @@ export function useTreeFarmOnScreen() {
   );
 }
 
-// Each poll runs only while a live surface is on screen.
 export function linePollMs({ onScreen, live, signedIn }: PollState) {
   if (!onScreen) return false;
   // Live, only a backstop: pushes are fire-and-forget, and pulling a tree for moderation sends none.
@@ -373,7 +372,6 @@ export function useTreeFarmLive({
   const callbacks = useRef({ onHung, onLine });
   callbacks.current = { onHung, onLine };
 
-  // Off screen, unsubscribed: the polls pause too (useTreeFarmOnScreen).
   const liveTopic = useTreeFarmOnScreen() ? topic : null;
   // Hangs pushed while unsubscribed never reached the cached ornaments.
   useRefetchOnScreen(
