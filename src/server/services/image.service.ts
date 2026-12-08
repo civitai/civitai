@@ -7734,8 +7734,7 @@ export async function updateImageNsfwLevel({
       },
     });
     if (!image) throw throwNotFoundError('Image not found');
-    // A lock counts as the song's review, which only its own scan may give: a moderator rates a song
-    // once it has, as the moderator app does, and a Knights consensus never does.
+    // A Knights consensus never rates a song; a moderator may once its own scans reviewed it (ingestion Scanned), as in the moderator app.
     if (image.type === MediaType.audio && activity === 'setNsfwLevelKono')
       throw throwBadRequestError(
         'A song is published only by its own scan, which is retried automatically; it cannot be rated here.'

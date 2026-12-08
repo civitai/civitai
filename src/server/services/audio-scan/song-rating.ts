@@ -44,12 +44,10 @@ export async function songLevel(song: { id: number; userId: number }) {
 }
 
 /**
- * Marks each song whose title differs from the last one sent for a scan (`scannedTitle`) as scanned
- * with its current title, and returns them with that title: the caller scans exactly those. Claimed
- * in the write, so two saves of one title scan it once. In active mode the text scan's own
- * `contentHash` dedupe skips an unchanged resend too, but only this marker gates XGuard and shadow
- * mode, and only it records that a stored title was scanned by the time the post is published.
- * `onlyPublished` claims only a song whose post is public (or scheduled) as the write runs.
+ * Marks songs whose title differs from `scannedTitle` as scanned with it and returns them: the
+ * caller scans exactly those. The marker, not the text scan's contentHash dedupe, is what stops
+ * a resend on the XGuard and shadow paths. `onlyPublished` claims only songs whose post is
+ * public (or scheduled), checked in the same UPDATE.
  */
 export async function claimSongTitleScans(
   imageIds: number[],

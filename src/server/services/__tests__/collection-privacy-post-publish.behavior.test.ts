@@ -227,15 +227,16 @@ describe('collection privacy toggle and its posts', () => {
       `SELECT metadata FROM "Image" WHERE "postId" = 1`
     );
     expect(rows[0].metadata).toEqual({ title: 'Solo', scannedTitle: 'Solo' });
-    await vi.waitFor(() =>
-      expect(
-        dbMock.dbWrite.entityModeration.upsert.mock.calls.filter(
-          ([args]) =>
-            (args as { where: { entityType_entityId: { entityType: string } } }).where
-              .entityType_entityId.entityType === 'TrackLyrics'
-        )
-      ).toHaveLength(1)
-    );
+    const titleScans = () =>
+      dbMock.dbWrite.entityModeration.upsert.mock.calls.filter(
+        ([args]) =>
+          (args as { where: { entityType_entityId: { entityType: string } } }).where
+            .entityType_entityId.entityType === 'TrackLyrics'
+      );
+    // The scan is not awaited: let a second one land before counting again.
+    await vi.waitFor(() => expect(titleScans()).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(titleScans()).toHaveLength(1);
   });
 
   it('hides published posts on private and restores them, exact date and metadata, on public', async () => {

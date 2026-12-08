@@ -61,9 +61,7 @@ function SongTitleInput({ id, title: savedTitle }: { id: number; title: string }
   const updateImage = usePostEditStore((state) => state.updateImage);
   const registerPendingSave = usePostEditStore((state) => state.registerPendingSave);
   const debounce = useDebouncer(1000);
-  // A save while typing stores a draft's title unscanned, so a pause mid-word doesn't scan a
-  // fragment; blur and save as draft commit it (`scanTitle`). The server scans a changed title once,
-  // and at publish scans one never committed.
+  // A draft's typing saves send scanTitle: false, so a pause mid-word doesn't scan a fragment; blur and pending-save flush send true.
   const typedRef = useRef(savedTitle.trim());
   const sentRef = useRef(savedTitle.trim());
   const committedRef = useRef<string | null>(savedTitle.trim());

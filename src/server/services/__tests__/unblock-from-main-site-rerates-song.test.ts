@@ -36,7 +36,7 @@ describe('moderateImageHandler', () => {
     expect(rerateSong).toHaveBeenCalledExactlyOnceWith(SONG);
   });
 
-  it('still answers the unblock when the re-rate fails', async () => {
+  it("still answers the unblock when the lift's recompute throws", async () => {
     dbMock.dbWrite.$executeRawUnsafe.mockRejectedValueOnce(new Error('connection reset'));
     await expect(
       moderateImageHandler({ input: { ids: [SONG], reviewAction: 'unblock' }, ctx })

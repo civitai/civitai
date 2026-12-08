@@ -2128,7 +2128,7 @@ export const upsertCollection = async ({
         postIds: restored.map((post) => post.id),
         onReviews: (reviews) => refreshHasReceivedReviews(reviews),
       });
-      // Back live without afterPostsPublish: a song title its draft never scanned is scanned now.
+      // Restore bypasses afterPostsPublish.
       await scanSongTitlesOfPosts(restored.map((post) => post.id)).catch(handleLogError);
     } else if (!updated.mode && updated.read !== CollectionReadConfiguration.Public) {
       // otherwise set publishedAt to null when no mode is setup. Already-unpublished posts are

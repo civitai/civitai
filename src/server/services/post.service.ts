@@ -2371,7 +2371,7 @@ async function scanChangedSongTitles(
     );
 }
 
-/** Scans the changed song titles of posts put live by a path other than `afterPostsPublish`. */
+/** Scans the changed song titles of posts put live without `afterPostsPublish`. */
 export async function scanSongTitlesOfPosts(postIds: number[]) {
   if (!postIds.length) return;
   // primary: the posts were just restored
@@ -2486,9 +2486,7 @@ export const updatePostImage = async (
     ...(title ? [writeSongTitle(image.id, title)] : title === '' ? [clearSongTitle(image.id)] : []),
     ...(allowRemix !== undefined ? [writeSongAllowRemix(image.id, allowRemix)] : []),
   ]);
-  // A new title is scanned with the lyrics, or alone on a song without them: a draft's once the
-  // editor commits it (`scanTitle`), else at publish; a published song's on any save. A cleared one
-  // leaves no text to scan on a song without lyrics.
+  // A cleared title leaves no text to scan on a song without lyrics.
   if (title === '') await dropTitleVerdictWithoutLyrics(image.id);
   // Whether the post is public is read in the claim, after the title write: a publish that landed
   // since this save's read claimed the old title.
