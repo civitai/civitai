@@ -536,8 +536,10 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
       // The Buzz service is reached over HTTP. A charge either throws before committing
       // ('throw'), commits its legs and then throws ('commit-then-throw', as a gateway timeout
       // can), is refused for lack of funds ('refuse'), or succeeds ('ok'). A ledger read finds
-      // the legs once a charge has committed them.
-      let buzz: { charge: 'throw' | 'commit-then-throw' | 'refuse' | 'ok'; committed: boolean };
+      // each leg once a charge has committed it.
+      let buzz: { charge: 'throw' | 'commit-then-throw' | 'refuse' | 'ok'; ledger: Set<string> };
+      // How many entries existed as each charge was sent.
+      let entriesAtCharge: number[];
       const charges = () =>
         buzzFetch.mock.calls.filter(([, init]) => (init?.method ?? 'GET').toUpperCase() !== 'GET')
           .length;
@@ -568,12 +570,13 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
           entryFee: 10,
           buzzType: 'yellow',
         } as never);
-        buzz = { charge: 'throw', committed: false };
+        buzz = { charge: 'throw', ledger: new Set() };
+        entriesAtCharge = [];
         vi.stubGlobal('fetch', buzzFetch);
         buzzFetch.mockImplementation(async (url: string, init?: RequestInit) => {
           const isRead = (init?.method ?? 'GET').toUpperCase() === 'GET';
           if (isRead && String(url).includes('/transactions/')) {
-            return buzz.committed
+            return buzz.ledger.has(decodeURIComponent(String(url).split('/transactions/')[1]))
               ? new Response(
                   JSON.stringify({
                     date: '2026-12-08T00:00:00Z',
@@ -588,13 +591,15 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
                 )
               : new Response(null, { status: 404 });
           }
+          entriesAtCharge.push((await entries()).length);
           if (buzz.charge === 'throw') throw new Error('buzz unavailable');
+          const sent = JSON.parse(String(init?.body)) as { externalTransactionId: string }[];
+          const commit = () => sent.forEach((t) => buzz.ledger.add(t.externalTransactionId));
           if (buzz.charge === 'commit-then-throw') {
-            buzz.committed = true;
+            commit();
             throw new Error('buzz unavailable');
           }
-          const sent = JSON.parse(String(init?.body)) as unknown[];
-          if (buzz.charge === 'ok') buzz.committed = true;
+          if (buzz.charge === 'ok') commit();
           // The batch endpoint leaves a refused leg out of both arrays.
           const transactions = buzz.charge === 'ok' ? sent.map((_, i) => ({ id: `t${i}` })) : [];
           return new Response(JSON.stringify({ transactions, conflicts: [] }), { status: 200 });
@@ -611,13 +616,14 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
           return { count: affectedRows ?? 0 };
         }) as never);
       });
-      afterEach(() => {
+      afterEach(async () => {
         vi.unstubAllGlobals();
+        await withheld.db.exec(`DELETE FROM "TagsOnCollection"`);
       });
-      const contestSave = () =>
+      const contestSave = (tagId?: number) =>
         save({
           imageId: TARGET,
-          collections: [{ collectionId: COLLECTION_ID }],
+          collections: [{ collectionId: COLLECTION_ID, tagId }],
           userId: MOD,
           isModerator: true,
           canAccessUserChallenges: true,
@@ -653,6 +659,41 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
       it('keeps its entry and fails the save when the charge throws', async () => {
         await expect(contestSave()).rejects.toThrow('buzz unavailable');
         expect(await entries()).toHaveLength(1);
+      });
+
+      it('charges nothing for an entry the write drops for its tag', async () => {
+        // The tag was a category tag when the save read the collection, and is a system tag by
+        // the time it writes, so the write leaves the entry out.
+        const contest = {
+          ...collectionRow,
+          mode: 'Contest',
+          tags: [{ tag: { id: 77, name: 'cat' }, filterableOnly: false }],
+        };
+        mockDbRead.collection.findMany.mockResolvedValue([contest]);
+        mockDbRead.collection.findUnique.mockResolvedValue(contest);
+        await withheld.db.exec(
+          `INSERT INTO "TagsOnCollection" VALUES (${COLLECTION_ID}, 77, true)`
+        );
+        buzz.charge = 'ok';
+        await contestSave(77).catch(() => undefined);
+        expect(await entries()).toEqual([]);
+        expect(charges()).toBe(0);
+      });
+
+      it('charges both legs of a fee above the house cut, each after the entry landed', async () => {
+        mockDbWrite.challenge.findFirst.mockResolvedValue({
+          id: 5,
+          createdById: OWNER_ID,
+          status: 'Active',
+          entryFee: 50,
+          buzzType: 'yellow',
+        } as never);
+        buzz.charge = 'ok';
+        await expect(contestSave()).resolves.toBe('added');
+        expect(entriesAtCharge).toEqual([1, 1]);
+        expect(mockDbWrite.challenge.update).toHaveBeenCalledWith(
+          expect.objectContaining({ data: { prizePool: { increment: expect.any(Number) } } })
+        );
       });
 
       it('settles a kept entry on retry without charging it again', async () => {

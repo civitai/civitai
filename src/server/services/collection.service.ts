@@ -1183,7 +1183,8 @@ async function notifyCollectionSubmissionReceived({
  * Adds or re-tags collection entries. With `withheld`, an ACCEPTED image entry is inserted only if
  * the image is not withheld from that moderator, read in the write itself; an entry already there
  * for such an image is only re-tagged. Returns the collections whose entry that check left out
- * (`withheld`), and the entries this statement inserted (`inserted`, with the row id).
+ * (`withheld`), the entries this statement inserted (`inserted`, with the row id), and those that
+ * were already there (`present`). A collection in none of them has no entry: the write dropped it.
  */
 export function upsertCollectionItemsQuery(
   {
@@ -1266,12 +1267,20 @@ export function upsertCollectionItemsQuery(
       WHERE ci."collectionId" = v."collectionId" AND ci.${key} = v.${key}
     )
     UNION ALL
-    SELECT w."collectionId", w."id", 'inserted' FROM written w WHERE w."inserted";
+    SELECT w."collectionId", w."id", 'inserted' FROM written w WHERE w."inserted"
+    UNION ALL
+    SELECT v."collectionId", NULL::int, 'present' FROM v
+    WHERE EXISTS (
+      SELECT 1 FROM "CollectionItem" ci
+      WHERE ci."collectionId" = v."collectionId" AND ci.${key} = v.${key}
+    ) OR EXISTS (
+      SELECT 1 FROM written w WHERE w."collectionId" = v."collectionId" AND NOT w."inserted"
+    );
   `;
 }
 
 export type UpsertedCollectionItem =
-  | { collectionId: number; id: null; outcome: 'withheld' }
+  | { collectionId: number; id: null; outcome: 'withheld' | 'present' }
   | { collectionId: number; id: number; outcome: 'inserted' };
 
 /**
@@ -1696,10 +1705,11 @@ export const saveItemInCollections = async ({
   const feeCharge =
     itemKey === 'imageId' && input.imageId
       ? await chargeSavedContestEntries({
+          // Only an entry that exists after the write is charged.
           collectionIds: contestCollections
             .map((c) => c.id)
-            .filter(
-              (id) => data.some((d) => d.collectionId === id) && !withheldCollectionIds.includes(id)
+            .filter((id) =>
+              upsertedRows.some((r) => r.collectionId === id && r.outcome !== 'withheld')
             ),
           insertedItemIds: new Map(
             upsertedRows.flatMap((r) => (r.outcome === 'inserted' ? [[r.collectionId, r.id]] : []))
