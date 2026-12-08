@@ -611,6 +611,14 @@ export const ecosystems: EcosystemRecord[] = [
     familyId: 5,
     sortOrder: 62,
   },
+  {
+    // Also called Wan 4.0; Alibaba sells it as HappyWan.
+    id: ECO.HappyWan,
+    key: 'HappyWan',
+    displayName: 'HappyWan',
+    familyId: 5,
+    sortOrder: 63,
+  },
 
   // PixArt Family (familyId: 6)
   {
@@ -757,13 +765,6 @@ export const ecosystems: EcosystemRecord[] = [
     displayName: 'HappyHorse',
     familyId: 18,
     sortOrder: 130,
-  },
-  {
-    id: ECO.HappyWan,
-    key: 'HappyWan',
-    displayName: 'HappyWan',
-    familyId: 18,
-    sortOrder: 135,
   },
 
   // Krea AI Family (familyId: 20)
