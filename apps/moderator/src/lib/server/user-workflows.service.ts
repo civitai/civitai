@@ -1,5 +1,6 @@
 import { Air } from '@civitai/orchestration-client';
 import { MODERATOR_WORKFLOW_FILTER_MAX } from '@civitai/shared/moderator-paths';
+import { orchestratorNsfwSeverity } from '@civitai/shared/orchestrator-nsfw-level';
 import { generationRequestUrl } from './generation-request';
 import { logToAxiom } from './axiom';
 import { mapBounded } from './bounded';
@@ -66,9 +67,6 @@ export type GeneratedMedia = {
   width: number | null;
   height: number | null;
   nsfwLevel: string | null;
-  /** Set when the orchestrator served the bytes but blocked the output for its owner. Its url serves a
-   *  placeholder or a blur, not the output, so the request view draws it as blocked. */
-  blockedReason: string | null;
 };
 
 export type GeneratedWorkflow = {
@@ -157,16 +155,29 @@ function mediaTypeFromName(name: string): 'image' | 'video' {
   return VIDEO_EXTENSIONS.some((ext) => path.endsWith(ext)) ? 'video' : 'image';
 }
 
+/** The blocked reason the main app's generator gives an output over its workflow's rating cap. */
+export const NSFW_CAPPED_REASON = 'nsfwCapped';
+
+/**
+ * An output is media only when its url serves the output itself. Withheld (`available: false`, whose url
+ * 404s), blocked (`blockedReason` set) and over the workflow's rating cap all come back with a url that
+ * serves nothing or a placeholder or blur, so they are kept as withheld, without the url: drawn as the
+ * output, a placeholder would read as what the user generated.
+ */
 function readBlob(
   raw: unknown,
-  type: 'image' | 'video' | 'byName'
+  type: 'image' | 'video' | 'byName',
+  nsfwCap: string | null
 ): GeneratedMedia | WithheldOutput | null {
   if (!raw || typeof raw !== 'object') return null;
   const b = raw as Blobish;
   const url = str(b.url);
-  // `available: false` still carries a URL, and it 404s.
-  if (!url || b.available === false) {
-    return { id: str(b.id), reason: blockedReason(b), nsfwLevel: str(b.nsfwLevel) };
+  const nsfwLevel = str(b.nsfwLevel);
+  const reason = blockedReason(b);
+  const capRank = orchestratorNsfwSeverity(nsfwCap);
+  const overCap = capRank >= 0 && orchestratorNsfwSeverity(nsfwLevel) > capRank;
+  if (!url || b.available === false || reason || overCap) {
+    return { id: str(b.id), reason: reason ?? (overCap ? NSFW_CAPPED_REASON : null), nsfwLevel };
   }
   const id = str(b.id) ?? url;
   return {
@@ -175,8 +186,7 @@ function readBlob(
     type: type === 'byName' ? mediaTypeFromName(id) : type,
     width: int(b.width),
     height: int(b.height),
-    nsfwLevel: str(b.nsfwLevel),
-    blockedReason: blockedReason(b),
+    nsfwLevel,
   };
 }
 
@@ -186,7 +196,10 @@ function blockedReason(b: Blobish): string | null {
   return reason === 'none' ? null : reason;
 }
 
-function readStepMedia(step: unknown): { media: GeneratedMedia[]; withheld: WithheldOutput[] } {
+function readStepMedia(
+  step: unknown,
+  nsfwCap: string | null
+): { media: GeneratedMedia[]; withheld: WithheldOutput[] } {
   const media: GeneratedMedia[] = [];
   const withheld: WithheldOutput[] = [];
   const output = (step as { output?: unknown } | null)?.output;
@@ -203,7 +216,7 @@ function readStepMedia(step: unknown): { media: GeneratedMedia[]; withheld: With
   ];
 
   for (const [raw, type] of candidates) {
-    const read = readBlob(raw, type);
+    const read = readBlob(raw, type, nsfwCap);
     if (!read) continue;
     if ('url' in read) media.push(read);
     else withheld.push(read);
@@ -321,6 +334,7 @@ function readWorkflow(raw: unknown): GeneratedWorkflow | null {
     steps?: unknown;
     tags?: unknown;
     transactions?: unknown;
+    nsfwLevel?: unknown;
   };
   const id = str(w.id);
   if (!id) return null;
@@ -337,7 +351,7 @@ function readWorkflow(raw: unknown): GeneratedWorkflow | null {
   const withheld: WithheldOutput[] = [];
   const resources = readResources(w.metadata);
   for (const step of steps) {
-    const read = readStepMedia(step);
+    const read = readStepMedia(step, str(w.nsfwLevel));
     media.push(...read.media);
     withheld.push(...read.withheld);
     resources.push(...readResources((step as { metadata?: unknown } | null)?.metadata));

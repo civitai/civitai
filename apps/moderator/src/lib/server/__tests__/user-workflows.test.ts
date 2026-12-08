@@ -14,8 +14,12 @@ process.env.ORCHESTRATOR_ACCESS_TOKEN = 'test-token';
 const logToAxiom = vi.fn(async (_data: Record<string, unknown>) => undefined);
 vi.mock('../axiom', () => ({ logToAxiom }));
 
-const { getUserGeneratedWorkflows, MAX_RESOURCES_PER_WORKFLOW, MAX_SETTINGS_PER_WORKFLOW } =
-  await import('../user-workflows.service');
+const {
+  getUserGeneratedWorkflows,
+  MAX_RESOURCES_PER_WORKFLOW,
+  MAX_SETTINGS_PER_WORKFLOW,
+  NSFW_CAPPED_REASON,
+} = await import('../user-workflows.service');
 
 const fetchMock = vi.fn();
 
@@ -306,22 +310,27 @@ describe('getUserGeneratedWorkflows', () => {
     expect(unknown.charges).toBeNull();
   });
 
-  it("keeps a served output's blockedReason, so the request view can withhold it", async () => {
+  it('withholds a served output that is blocked or over the rating cap, without its url', async () => {
     respond({
       items: [
         {
           id: '5-20260818171734285',
+          // The workflow's cap: outputs rated above it are served as a placeholder.
+          nsfwLevel: 'PG13',
           steps: [
             {
               $type: 'imageGen',
               output: {
                 images: [
+                  // Within the cap, so only its blockedReason withholds it.
                   {
-                    id: 'm.png',
                     url: 'https://blobs/m.png',
                     available: true,
-                    blockedReason: 'MatureContent',
+                    nsfwLevel: 'pg13',
+                    blockedReason: 'tos',
                   },
+                  { id: 'c.png', url: 'https://blobs/c.png', available: true, nsfwLevel: 'x' },
+                  { id: 'k.png', url: 'https://blobs/k.png', available: true, nsfwLevel: 'pg13' },
                   {
                     id: 'n.png',
                     url: 'https://blobs/n.png',
@@ -337,12 +346,15 @@ describe('getUserGeneratedWorkflows', () => {
       next: null,
     });
 
-    const { media } = (await getUserGeneratedWorkflows(7)).items[0];
+    const [w] = (await getUserGeneratedWorkflows(7)).items;
 
-    expect(media.map((m) => [m.id, m.blockedReason])).toEqual([
-      ['m.png', 'MatureContent'],
-      ['n.png', null],
+    expect(w.media.map((m) => m.id)).toEqual(['k.png', 'n.png']);
+    // A blob with no id must not fall back to its url as one.
+    expect(w.withheld).toStrictEqual([
+      { id: null, reason: 'tos', nsfwLevel: 'pg13' },
+      { id: 'c.png', reason: NSFW_CAPPED_REASON, nsfwLevel: 'x' },
     ]);
+    expect(JSON.stringify(w)).not.toMatch(/blobs\/(m|c)\.png/);
   });
 
   it('keeps at most MAX_RESOURCES_PER_WORKFLOW resources per workflow', async () => {

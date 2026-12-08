@@ -1,10 +1,6 @@
-import { dbRead } from './db';
-import {
-  splitRequestOutputs,
-  type GenerationRequestResult,
-  type RequestOwner,
-} from './generation-request';
+import type { GenerationRequestResult, RequestOwner } from './generation-request';
 import { getUserWorkflowsByIds } from './user-workflows.service';
+import { usersByIds } from './users.service';
 import { parseWorkflowId } from './workflow-id';
 import { nameWorkflowResources } from './workflow-resources.service';
 
@@ -12,8 +8,9 @@ import { nameWorkflowResources } from './workflow-resources.service';
  * One generation request by its workflow id, read once.
  *
  * The owner comes from the id, and the workflow through that owner's own listing
- * (`getUserWorkflowsByIds`) — never the by-id GET, which would answer for any id alone. Blocked outputs
- * come back without a url (`splitRequestOutputs`), so nothing on the page can load their bytes.
+ * (`getUserWorkflowsByIds`) — never the by-id GET, which would answer for any id alone. The reader
+ * keeps every output that does not serve itself as withheld, without its url, so nothing on the page can
+ * load a blocked output's bytes.
  */
 export async function getGenerationRequest(workflowId: string): Promise<GenerationRequestResult> {
   const parsed = parseWorkflowId(workflowId);
@@ -24,7 +21,11 @@ export async function getGenerationRequest(workflowId: string): Promise<Generati
   try {
     const result = await getUserWorkflowsByIds(ownerId, workflowId);
     if (result.unchecked.length)
-      return { kind: 'unavailable', ownerId, error: 'The orchestrator did not answer in time.' };
+      return {
+        kind: 'unavailable',
+        ownerId,
+        error: 'The orchestrator did not answer, or refused the read.',
+      };
     found = result.items[0];
   } catch (e) {
     console.error('[generation-request] read failed', e);
@@ -32,22 +33,14 @@ export async function getGenerationRequest(workflowId: string): Promise<Generati
   }
   if (!found) return { kind: 'notFound', ownerId };
 
-  const [[named], owner] = await Promise.all([nameWorkflowResources([found]), getOwner(ownerId)]);
-  const { media, withheld, ...workflow } = named;
-  return {
-    kind: 'found',
-    workflow,
-    outputs: splitRequestOutputs({ media, withheld }),
-    owner,
-    ownerId,
-  };
+  const [[workflow], owner] = await Promise.all([
+    nameWorkflowResources([found]),
+    getOwner(ownerId),
+  ]);
+  return { kind: 'found', workflow, owner, ownerId };
 }
 
 async function getOwner(id: number): Promise<RequestOwner | null> {
-  const row = await dbRead
-    .selectFrom('User')
-    .select(['id', 'username', 'bannedAt', 'deletedAt', 'muted'])
-    .where('id', '=', id)
-    .executeTakeFirst();
-  return row ?? null;
+  const user = (await usersByIds([id])).get(id);
+  return user ? { id, ...user, muted: !!user.muted } : null;
 }

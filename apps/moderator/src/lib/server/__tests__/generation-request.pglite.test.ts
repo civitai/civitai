@@ -36,7 +36,7 @@ beforeEach(async () => {
   db = await freshPglite();
   await db.exec(`
     CREATE TABLE "User" (id INTEGER PRIMARY KEY, username TEXT, "bannedAt" TIMESTAMP,
-      "deletedAt" TIMESTAMP, muted BOOLEAN NOT NULL DEFAULT false);
+      "deletedAt" TIMESTAMP, muted BOOLEAN NOT NULL DEFAULT false, "isModerator" BOOLEAN);
     CREATE TABLE "Model" (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
     CREATE TABLE "ModelVersion" (id INTEGER PRIMARY KEY, "modelId" INTEGER NOT NULL, name TEXT NOT NULL, "baseModel" TEXT);
     INSERT INTO "User" (id, username, muted) VALUES (990004821, 'owner', true);
@@ -100,10 +100,10 @@ describe('getGenerationRequest', () => {
     const result = await getGenerationRequest(ID);
 
     if (result.kind !== 'found') throw new Error(`expected found, got ${result.kind}`);
-    expect(result.outputs.shown.map((m) => [m.id, m.url])).toEqual([
+    expect(result.workflow.media.map((m) => [m.id, m.url])).toEqual([
       ['shown.png', 'https://blobs/shown.png'],
     ]);
-    expect(result.outputs.blocked).toEqual([
+    expect(result.workflow.withheld).toEqual([
       { id: 'served-blocked.png', reason: 'MatureContent', nsfwLevel: 'r' },
       { id: 'withheld.png', reason: 'tos', nsfwLevel: 'x' },
     ]);
@@ -133,7 +133,10 @@ describe('getGenerationRequest', () => {
 
   it('says the orchestrator could not be asked rather than not found', async () => {
     fetchMock.mockRejectedValue(new Error('socket hang up'));
-    expect(await getGenerationRequest(ID)).toMatchObject({ kind: 'unavailable', ownerId: 990004821 });
+    expect(await getGenerationRequest(ID)).toMatchObject({
+      kind: 'unavailable',
+      ownerId: 990004821,
+    });
   });
 
   it('refuses a string that is not a workflow id without asking anyone', async () => {
