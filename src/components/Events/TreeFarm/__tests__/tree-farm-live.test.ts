@@ -3,6 +3,7 @@ import { getQueryKey } from '@trpc/react-query';
 import { describe, expect, it, vi } from 'vitest';
 import {
   applyHungPush,
+  applyHungPushes,
   applyHungToLine,
   refreshAfterLinePush,
 } from '~/components/Events/TreeFarm/tree-farm-live';
@@ -151,6 +152,61 @@ describe('applyHungPush', () => {
       })
     ).toBeNull();
     expect(client.getQueryData<StickerPlacementBundle>(key)?.placements).toEqual([]);
+  });
+});
+
+describe('applyHungPushes', () => {
+  const placementsKey = [
+    ...getQueryKey(trpc.placement.getStickerPlacementsAndCounts),
+    { input: { imageIds: [10, 20] }, type: 'query' },
+  ];
+  const withLine = () => {
+    const client = new QueryClient();
+    client.setQueryData(
+      [...getQueryKey(trpc.treeFarm.getLine), { input: {}, type: 'query' }],
+      line()
+    );
+    client.setQueryData<StickerPlacementBundle>(placementsKey, { placements: [], counts: {} });
+    return client;
+  };
+  const other = { ...placement, id: 101, imageId: 20 };
+  // Through JSON, as signals delivers it.
+  const batch = (hangs: TreeFarmHungPush[], event = 'treefarm2026') =>
+    JSON.parse(JSON.stringify({ event, hangs }));
+
+  it('applies every hang in a batch, each ornament drawn on its tree', () => {
+    const client = withLine();
+    const refreshMine = vi.fn();
+    const applied = applyHungPushes(
+      client,
+      batch([push(), push({ treeId: 2, ornaments: 10, placement: other })]),
+      { viewerId: 7, refreshMine }
+    );
+    expect(applied.map((p) => p.placement.id)).toEqual([100, 101]);
+    expect(
+      client.getQueryData<StickerPlacementBundle>(placementsKey)?.placements.map((p) => p.id)
+    ).toEqual([100, 101]);
+    // Both hangs are the viewer's own: one refresh for the push, not one per hang.
+    expect(refreshMine).toHaveBeenCalledTimes(1);
+  });
+
+  it('still applies the single shape a one-hang window sends', () => {
+    const client = withLine();
+    const applied = applyHungPushes(client, JSON.parse(JSON.stringify(push())), {
+      viewerId: undefined,
+      refreshMine: () => undefined,
+    });
+    expect(applied.map((p) => p.placement.id)).toEqual([100]);
+  });
+
+  it("applies nothing from another event's batch, and skips a malformed hang", () => {
+    const client = withLine();
+    const opts = { viewerId: undefined, refreshMine: () => undefined };
+    expect(applyHungPushes(client, batch([push()], 'birthday2026'), opts)).toEqual([]);
+    const malformed = { ...push(), placement: { ...placement, status: 'pending' } };
+    expect(
+      applyHungPushes(client, batch([malformed as TreeFarmHungPush, push()]), opts).length
+    ).toBe(1);
   });
 });
 
