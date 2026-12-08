@@ -3995,8 +3995,8 @@ describe('hard deletes', () => {
   });
 });
 
-// Moderation lead's ruling: every path that sends a retraction purges the blobs it deleted at the
-// edge, which caches them past their own headers, as the hard-delete path does.
+// Every path that sends a retraction purges the blobs it deleted; the edge caches them past their own
+// headers.
 describe('takedown retractions purge the blobs they deleted', () => {
   const BLOB = 'https://blobs.example/file/public/BLOB1.jpg';
   const retractAnswer = () =>
@@ -4017,7 +4017,8 @@ describe('takedown retractions purge the blobs they deleted', () => {
     await moderatorBlock(1);
     await syncCdnAccess();
     expect(callsFor(u(1))).toEqual(['retract']);
-    expect(purged).toContainEqual([BLOB]);
+    // Once: the persist that follows the retraction is a deny, which names no blobs.
+    expect(purged.filter((urls) => urls.includes(BLOB))).toHaveLength(1);
     expect(await stateOf(u(1))).toBe('Retracted');
   });
 

@@ -831,8 +831,8 @@ describe('a moderator delete', () => {
   });
 });
 
-// Moderation lead's ruling: every path that sends a retraction purges the blobs it deleted at the
-// edge, which caches them past their own headers. The retraction's outcome never depends on it.
+// Every path that sends a retraction purges the blobs it deleted; the edge caches them past their own
+// headers. The retraction's outcome never depends on the purge.
 describe('a retraction purges the blobs it deleted at the edge', () => {
   const BLOB = 'https://blobs.example/file/public/BLOB1.jpg';
   const answer = (body: unknown) =>

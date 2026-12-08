@@ -789,11 +789,11 @@ type UrlClaim = {
  *
  * A retraction renews the claim in its slot just before it is sent (`beforeSend`), so a plan whose
  * claim lapsed while it waited for a slot is never sent. The 5 minutes then has to cover only the
- * longest stretch between renewals: a slot wait (`RETRACTION_SLOT_WAIT_MS`, 60s) before the first,
- * a request (`IMAGE_CACHER_WAIT_MS`, 70s) plus backoff and the next slot wait between attempts
- * (~132s), and after the last the request, its persist (CALL_ATTEMPTS x CALL_TIMEOUT_MS plus
- * backoff, ~18s) and the CDN purges (a 5s bound per batch of `purgeUrlsOrThrow`: ~45s, plus ~5s for
- * the deleted blobs): ~138s.
+ * longest stretch between renewals: a `RETRACTION_SLOT_WAIT_MS` slot wait before the first, an
+ * `IMAGE_CACHER_WAIT_MS` request plus backoff and the next slot wait between attempts, and after the
+ * last the request, its persist (`CALL_ATTEMPTS` x `CALL_TIMEOUT_MS` plus backoff) and the CDN
+ * purges (`purgeUrlsOrThrow`'s per-batch bound, for the image host urls and then the deleted blobs).
+ * Raise the claim TTL if those add up to more than it.
  */
 async function withUrlClaim<T>(
   url: string,
