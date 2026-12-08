@@ -32,6 +32,6 @@ export const minorRelatedTagIds = [
   115249, //teenager
 ];
 
-/** Kept apart from `minorRelatedTagIds`: a ruling disables that list's tags and re-rates the image
- *  without them. */
+/** Tags that set an image's minor flag on their own. A ruling disables `minorRelatedTagIds` and
+ *  re-rates the image without them, so ids added here stay out of that list. */
 export const explicitMinorTagIds = [114467, 124418, 6641, 190195, 161828, 163790, 164048];

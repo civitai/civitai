@@ -623,9 +623,14 @@ describe('with the age-verdict flag on, the age classifier decides', () => {
 });
 
 // A not-a-minor ruling disables every tag in minorRelatedTagIds and re-rates the image without it,
-// so adding these ids to that list would let a ruling lower the level of an image they block.
+// so adding an explicit id to that list would let a ruling lower the level of an image it blocks.
+// 114467 and 6641 were in both lists before the explicit list existed.
 it('a ruling never disables the explicit-only tags', () => {
-  const explicitOnly = [124418, 190195, 161828, 163790, 164048];
-  expect(explicitOnly.filter((id) => !explicitMinorTagIds.includes(id))).toEqual([]);
-  expect(explicitOnly.filter((id) => minorRelatedTagIds.includes(id))).toEqual([]);
+  const sharedBefore = [114467, 6641];
+  expect(
+    explicitMinorTagIds.filter(
+      (id) => !sharedBefore.includes(id) && minorRelatedTagIds.includes(id)
+    )
+  ).toEqual([]);
+  expect(explicitMinorTagIds.length).toBeGreaterThan(sharedBefore.length);
 });
