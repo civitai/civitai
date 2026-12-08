@@ -179,4 +179,29 @@ describe('a minor-queue accept', () => {
     await accept(true);
     expect(await tags()).toEqual({ [MINOR_TAG]: false, [OTHER_TAG]: false });
   });
+
+  it('leaves them on an image withheld from moderators, even when the ruling moderator has the grant', async () => {
+    await seed({ nsfwLevel: 1 });
+    await pg.exec(
+      `INSERT INTO "Image" (id, url, ingestion, "blockedFor") VALUES (101, 'key-100', 'Blocked', 'CSAM')`
+    );
+    await acceptImage({ imageId: IMAGE, userId: 2, csamReview: true, removeMinorFlag: true });
+    expect(await tags()).toEqual({ [MINOR_TAG]: false, [OTHER_TAG]: false });
+    expect(await undoRows()).toEqual([]);
+  });
+
+  it('that clears the flag still succeeds when the tag disable fails', async () => {
+    await seed({ nsfwLevel: 1 });
+    // The disable's read of the tags' prior attributes fails.
+    await pg.exec(`ALTER TABLE "TagsOnImageNew" RENAME COLUMN attributes TO attributes_gone`);
+    try {
+      await accept(true);
+    } finally {
+      await pg.exec(`ALTER TABLE "TagsOnImageNew" RENAME COLUMN attributes_gone TO attributes`);
+    }
+    expect((await pg.query(`SELECT minor FROM "Image" WHERE id = ${IMAGE}`)).rows).toEqual([
+      { minor: false },
+    ]);
+    expect(await tags()).toEqual({ [MINOR_TAG]: false, [OTHER_TAG]: false });
+  });
 });

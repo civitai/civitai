@@ -44,10 +44,12 @@ export default WebhookEndpoint(async (req, res) => {
     params,
     runContext: res,
     rangeFetcher: async () => {
+      // The ruling filter stays in the batches: no index covers activity, so it here would scan
+      // all of ModActivity, and (entityType, entityId) answers MIN/MAX alone.
       const [range] = await dbWrite.$queryRaw<{ start: number | null; end: number | null }[]>`
         SELECT MIN(ma."entityId") AS start, MAX(ma."entityId") AS end
         FROM "ModActivity" ma
-        WHERE ma."entityType" = 'image' AND ${rulingSql('ma')}
+        WHERE ma."entityType" = 'image'
       `;
       return { start: range?.start ?? 0, end: range?.end ?? 0 };
     },
@@ -64,7 +66,7 @@ export default WebhookEndpoint(async (req, res) => {
         WHERE ma."entityType" = 'image'
           AND ma."entityId" BETWEEN ${start} AND ${end}
           AND ${rulingSql('ma')}
-          AND ${Prisma.raw(notWithheldImageSql('i.id', { csamReview: false }))}
+          AND ${Prisma.raw(notWithheldImageSql('i."id"', { csamReview: false }))}
           AND EXISTS (
             SELECT 1 FROM "TagsOnImageDetails" t
             WHERE t."imageId" = i.id AND ${Prisma.raw(liveMinorTagOnClearedImageSql('t', 'i'))}

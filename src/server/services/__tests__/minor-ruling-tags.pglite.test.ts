@@ -76,7 +76,8 @@ beforeAll(async () => {
   const raw = pgliteRaw(holder.db);
   // Only the flag writes and the tag reads reach the database: the other follow-ups read tables
   // this schema lacks.
-  const passes = /UPDATE "Image"|FROM "TagsOnImageDetails" t|SELECT id FROM "Image"/;
+  const passes =
+    /UPDATE "Image"|FROM "TagsOnImageDetails" t|SELECT id FROM "Image"|FROM "ModActivity" ma/;
   dbMock.dbWrite.$queryRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>
     passes.test(s.join('')) ? raw.queryRaw(s, ...v) : Promise.resolve([])) as never);
   dbMock.dbWrite.$executeRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>
@@ -166,6 +167,26 @@ describe('a moderator flag write (update-image-flag, the image menu toggle)', ()
     // Cleared without the fence, as a moderator with the grant would; the tag write keeps its own.
     await updateImagesFlag({ ids: [IMAGE], flag: 'minor', value: false, moderatorId: MOD });
     expect(await tags()).toEqual({ [MINOR_TAG]: false, [OTHER_TAG]: false });
+    expect(await undoRows()).toEqual([]);
+  });
+
+  it('a failed tag disable does not fail the flag write', async () => {
+    const query = dbMock.dbWrite.$queryRaw.getMockImplementation();
+    dbMock.dbWrite.$queryRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>
+      /JOIN "TagsOnImageNew" n/.test(s.join(''))
+        ? Promise.reject(new Error('tag read failed'))
+        : query!(s, ...v)) as never);
+    try {
+      await expect(
+        updateImagesFlag({ ids: [IMAGE], flag: 'minor', value: false, moderatorId: MOD })
+      ).resolves.toEqual([IMAGE]);
+    } finally {
+      dbMock.dbWrite.$queryRaw.mockImplementation(query as never);
+    }
+    expect(await tags()).toEqual({ [MINOR_TAG]: false, [OTHER_TAG]: false });
+    expect((await holder.db.query(`SELECT minor FROM "Image" WHERE id = ${IMAGE}`)).rows).toEqual([
+      { minor: false },
+    ]);
   });
 });
 
@@ -208,5 +229,109 @@ describe('a restore out of the minor queue (restore-images)', () => {
     await seed({ minor: true, nsfwLevel: 1, needsReview: 'minor' });
     await unblock(false);
     expect(await tags()).toEqual({ [MINOR_TAG]: false, [OTHER_TAG]: false });
+  });
+});
+
+const { default: backfill } = await import(
+  '~/server/api-routes/admin/temp/backfill-minor-ruling-tags'
+);
+
+describe('the backfill of images ruled not a minor before the ruling disabled their tags', () => {
+  const run = (query: Record<string, string>) => {
+    let body: unknown;
+    const res = {
+      status: () => res,
+      json(payload: unknown) {
+        body = payload;
+        return res;
+      },
+      setHeader: () => res,
+      end: () => res,
+      on: () => res,
+    };
+    const req = { method: 'GET', headers: {}, query: { token: 'test-webhook-token', ...query } };
+    return (backfill as (req: unknown, res: unknown) => Promise<unknown>)(req, res).then(
+      () => body as { images: number; byRuling: Record<string, { images: number }> }
+    );
+  };
+  /** Images, each unflagged now with a live minor-related tag. */
+  const seedImages = async (ids: number[]) => {
+    await holder.db.exec(`
+      DELETE FROM "Image"; DELETE FROM "TagsOnImageNew"; DELETE FROM "ModActivity";
+      ${ids
+        .map(
+          (id) => `
+        INSERT INTO "Image" (id, url, minor, "nsfwLevel") VALUES (${id}, 'a', false, 4);
+        SELECT upsert_tag_on_image(${id}, ${MINOR_TAG}, 'WD14'::"TagSource", 20, true, false, false);`
+        )
+        .join('')}
+    `);
+  };
+  const ruling = (
+    id: number,
+    userId: number,
+    activity: string,
+    minutesAgo: number,
+    details: object = {}
+  ) =>
+    holder.db.exec(`
+      INSERT INTO "ModActivity" ("userId", "entityType", "entityId", activity, details, "createdAt")
+      VALUES (${userId}, 'image', ${id}, '${activity}', '${JSON.stringify(details)}',
+        now() - interval '${minutesAgo} minutes')
+    `);
+  const disabledImages = async () =>
+    (
+      await holder.db.query<{ imageId: number }>(
+        `SELECT "imageId" FROM "TagsOnImageDetails" WHERE "tagId" = ${MINOR_TAG} AND disabled
+         ORDER BY "imageId"`
+      )
+    ).rows.map((row) => row.imageId);
+
+  it('a dry run reports the images and writes nothing', async () => {
+    await seedImages([11]);
+    await ruling(11, MOD, 'clearMinor', 10);
+    expect(await run({})).toMatchObject({ images: 1, byRuling: { clearMinor: { images: 1 } } });
+    expect(await disabledImages()).toEqual([]);
+  });
+
+  it('disables the tags, with an undo row under the newest ruling moderator', async () => {
+    await seedImages([11]);
+    await ruling(11, 7, 'minor:false', 20);
+    await ruling(11, MOD, 'minorQueueAccept', 10, { minor: false });
+    await run({ dryRun: 'false' });
+    expect(await disabledImages()).toEqual([11]);
+    expect(await undoRows()).toEqual([{ userId: MOD, kind: 'backfill', tagIds: [MINOR_TAG] }]);
+  });
+
+  it('skips an image a moderator ruled a minor after the not-a-minor ruling', async () => {
+    await seedImages([11]);
+    await ruling(11, MOD, 'clearMinor', 20);
+    await ruling(11, MOD, 'minorQueueAccept', 10, { minor: true });
+    expect(await run({ dryRun: 'false' })).toMatchObject({ images: 0 });
+    expect(await disabledImages()).toEqual([]);
+  });
+
+  it('skips an image withheld from moderators', async () => {
+    await seedImages([11]);
+    await holder.db.exec(withholdImageSql(11));
+    await ruling(11, MOD, 'clearMinor', 10);
+    expect(await run({ dryRun: 'false' })).toMatchObject({ images: 0 });
+    expect(await disabledImages()).toEqual([]);
+    expect(await undoRows()).toEqual([]);
+  });
+
+  it('skips an owner clearing their own flag', async () => {
+    await seedImages([11]);
+    await ruling(11, 1, 'minor:false', 10, { by: 'owner' });
+    expect(await run({ dryRun: 'false' })).toMatchObject({ images: 0 });
+  });
+
+  it('writes at most `limit` images across batches', async () => {
+    await seedImages([11, 12, 13]);
+    for (const id of [11, 12, 13]) await ruling(id, MOD, 'clearMinor', 10);
+    expect(await run({ dryRun: 'false', limit: '2', batchSize: '1' })).toMatchObject({
+      images: 2,
+    });
+    expect(await disabledImages()).toEqual([11, 12]);
   });
 });

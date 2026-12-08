@@ -1672,7 +1672,7 @@ export async function handleUnblockImages({
             );
           }),
         ]);
-        // Any minor-queue accept that leaves the image unflagged is a not-a-minor ruling.
+        // An accept that never cleared the flag (the image was already unflagged) is a ruling too.
         const fromMinorQueue = new Set(grouped[MINOR_REVIEW_QUEUE] ?? []);
         if (minorRulingModeratorId)
           await disableMinorTagsAfterRulingLogged({

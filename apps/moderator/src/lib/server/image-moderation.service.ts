@@ -651,8 +651,8 @@ async function acceptImageUnder(
     await recompute(imageId);
     syncSearchIndex({ entityType: 'image', entityId: imageId, action: 'update' });
   }
-  // Any minor-queue accept that leaves the image unflagged is a not-a-minor ruling. The accept has
-  // committed: a failed tag disable is logged, never thrown.
+  // An accept that never cleared the flag (an R+ image) is a ruling too. The accept has committed: a
+  // failed tag disable is logged, never thrown.
   if (nr === 'minor' && updated.minor === false)
     await disableMinorTagsAfterRuling({
       imageIds: [imageId],
