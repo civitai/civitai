@@ -270,14 +270,19 @@ describe('a song on a card built for images', () => {
     expect(page.getByText('This image is rated').elements()).toHaveLength(0);
     await expect.element(page.getByTestId('song-cover-tile')).toBeInTheDocument();
     expect(page.getByTestId('music-cover-placeholder').elements()).toHaveLength(0);
+    // Only the loading tile pulses: a blurred one is not waiting on anything.
+    expect(page.getByTestId('song-cover-tile').element().className).not.toContain('animate-pulse');
   });
 
-  test('a song whose cover is still being read shows a plain tile', async () => {
+  test('a song whose cover is still being read shows a pulsing plain tile', async () => {
     renderOnNetwork(<NotificationThumbnail image={song as never} />, { covers: 'unanswered' });
 
     await expect.poll(() => coverRequests.flat(), { timeout: 5000 }).toContain(song.id);
     await expect.element(page.getByTestId('song-cover-tile')).toBeInTheDocument();
     expect(page.getByTestId('music-cover-placeholder').elements()).toHaveLength(0);
+    expect(page.getByTestId('song-cover-tile').element().className).toContain(
+      'motion-safe:animate-pulse'
+    );
   });
 
   test('a song the read finds no cover for shows the default song art', async () => {

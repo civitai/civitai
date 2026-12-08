@@ -27,7 +27,11 @@ export function SongCardArt({
     return (
       <div
         data-testid="song-cover-tile"
-        className={clsx('shrink-0 bg-gray-2 dark:bg-dark-5', art.className)}
+        className={clsx(
+          'shrink-0 bg-gray-2 dark:bg-dark-5',
+          showCover && 'motion-safe:animate-pulse',
+          art.className
+        )}
       />
     );
   return <SongArt url={cover?.url} {...art} />;

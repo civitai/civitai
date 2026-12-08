@@ -36,11 +36,14 @@ export function shownCovers(covers: PlayerSongCover[], browsingLevel: number) {
   return shown;
 }
 
-/** `useMusicPlayerCovers` for a list of any length (a feed), read in chunks. */
+/**
+ * `useMusicPlayerCovers` for a list of any length (a feed), read in chunks, and the songs whose
+ * chunk has not answered yet (`pending`).
+ */
 export function useSongListCovers(songIds: number[]) {
   const browsingLevel = useBrowsingLevelDebounced();
   const chunks = useSongListReads('getSongCovers', songIds);
-  return useMemo(
+  const covers = useMemo(
     () =>
       shownCovers(
         chunks.flatMap((data) => data ?? []),
@@ -48,6 +51,15 @@ export function useSongListCovers(songIds: number[]) {
       ),
     [chunks, browsingLevel]
   );
+  const pendingKey = chunkIds(songIds, MAX_SONG_IDS_PER_READ)
+    .filter((_, i) => !chunks[i])
+    .flat()
+    .join(',');
+  const pending = useMemo(
+    () => new Set(pendingKey ? pendingKey.split(',').map(Number) : []),
+    [pendingKey]
+  );
+  return useMemo(() => ({ covers, pending }), [covers, pending]);
 }
 
 // The engaged-models batcher's window: long enough for one render's cards to mount together.
