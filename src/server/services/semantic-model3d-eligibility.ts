@@ -4,8 +4,8 @@ import { semanticImageCsamFlaggedText } from '~/server/services/semantic-image-f
 import { OWNER_ONLY_LISTING_AVAILABILITY } from '~/server/utils/listing-availability';
 
 /**
- * Which 3D models a feed lists to someone other than the owner or a moderator, over "Model3D" `m`
- * and its owner "User" `u`. Status is not part of it: each caller filters that itself. The 3D feed reads `model3dListedToOthersWhere`, the
+ * Which 3D models a feed lists to someone other than the owner or a moderator. Each caller filters
+ * status itself. The 3D feed reads `model3dListedToOthersWhere`, the
  * semantic search this text; model3d-listing.parity.test.ts holds the two to the same rows.
  */
 export const model3dListedToOthersText = ({ m = 'm', u = 'u' } = {}) =>

@@ -632,7 +632,6 @@ export const getModel3DsInfinite = async ({
     if (username) AND.push({ user: { username } });
 
     if (!canSeeDrafts) AND.push(model3dListedToOthersWhere);
-    // Resolved here at the served level, not trusted to the client.
     const { disablePoi, disableMinor, excludedTagIds } = await resolveFeedAddonExclusions({
       browsingLevel,
       userId,
